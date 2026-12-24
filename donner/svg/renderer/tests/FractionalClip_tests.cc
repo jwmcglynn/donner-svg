@@ -1,7 +1,7 @@
 /// @file
-/// Rectangular overflow clips and clip paths whose edges lie between device pixels. Such a clip
-/// covers part of the pixels on its edges, so what it clips must fade there as the edge of a
-/// rectangle does.
+/// Rectangular overflow clips and clip paths whose edges lie between device pixels, or cross them at
+/// an angle. Such a clip covers part of the pixels on its edges, so what it clips must fade there as
+/// the edge of a rectangle does.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -595,6 +595,116 @@ TEST(FractionalClipCoverage, ClipPathOnTheSidesOfTheMaskShapeMultiplies) {
                                        "clip_path_on_mask_shape",
                                        editor::tests::PixelmatchIdentityParams());
 }
+
+/// Content that is drawn as a textured rectangle, in a clip that is turned or skewed against the
+/// pixel grid. All views refer to string literals.
+struct TurnedClipScene {
+  std::string_view name;
+  std::string_view body;
+  /// The same picture without a clip inside another clip or a mask, where TinySkia keeps the
+  /// smaller of the two coverages. Empty if \ref body has no such pair.
+  std::string_view reference;
+
+  friend void PrintTo(const TurnedClipScene& scene, std::ostream* os) { *os << scene.name; }
+};
+
+constexpr TurnedClipScene kTurnedClipScenes[] = {
+    {"Image",
+     R"svg(<g transform="translate(32 4) rotate(40)"><svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g>)svg"},
+    {"ImageInSkewedClip",
+     R"svg(<g transform="translate(8 8) skewX(20)"><svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g>)svg"},
+    {"ImageOnALayer",
+     R"svg(<g transform="translate(32 4) rotate(40)"><svg width="30.5" height="28">
+             <g opacity="0.5">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/>
+             <rect x="9" y="9" width="1" height="1" fill="blue"/></g></svg></g>)svg"},
+    {"FilterReachingOutsideTheClip",
+     R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-20" y="-20" width="90"
+             height="90"><feFlood flood-color="blue"/></filter>
+             <g transform="translate(32 4) rotate(40)"><svg width="30.5" height="28">
+             <g filter="url(#f)"><rect width="9" height="9"/></g></svg></g>)svg"},
+    {"Mask",
+     R"svg(<mask id="n" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white"/></mask>
+             <g transform="translate(32 4) rotate(40)"><svg width="30.5" height="28">
+             <g mask="url(#n)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>
+             </svg></g>)svg"},
+    {"ImageInTwoClips",
+     R"svg(<svg x="9.25" y="6.5" width="40.5" height="22.25">
+             <g transform="translate(32 4) rotate(40)"><svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g></svg>)svg",
+     R"svg(<path d="M41.25 10.5 L49.75 17.6323 V28.75 H25.9364 Z" fill="blue"/>)svg"},
+    {"ImageInTwoClipsWithTheSameTurn",
+     R"svg(<g transform="translate(32 4) rotate(40)"><svg width="30.5" height="28">
+             <svg x="6" y="-5" width="40" height="20.5">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></svg></g>)svg",
+     R"svg(<rect transform="translate(32 4) rotate(40)" x="6" width="24.5" height="15.5"
+             fill="blue"/>)svg"},
+    {"ImageInTwoClipsOnTheSameEdges",
+     R"svg(<g transform="translate(32 4) rotate(40)"><svg width="30.5" height="28">
+             <svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></svg></g>)svg",
+     R"svg(<rect transform="translate(32 4) rotate(40)" width="30.5" height="28"
+             fill="blue"/>)svg"},
+    {"MaskOnTheClippedElement",
+     R"svg(<mask id="n" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white" opacity="0.5"/></mask>
+             <g transform="translate(32 4) rotate(40)"><svg width="30.5" height="28" mask="url(#n)">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g>)svg",
+     R"svg(<g transform="translate(32 4) rotate(40)" opacity="0.5"><svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g>)svg"},
+    {"MaskAroundAndInsideTheClip",
+     R"svg(<mask id="n" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white" opacity="0.5"/></mask>
+             <g transform="translate(32 4) rotate(40)" mask="url(#n)"><svg width="30.5" height="28">
+             <g mask="url(#n)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>
+             </svg></g>)svg",
+     R"svg(<g transform="translate(32 4) rotate(40)" opacity="0.25"><svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g>)svg"},
+};
+
+/// The renderer suite's threshold, for areas that the two renderers round differently by one level.
+/// No pixel, anti-aliased or not, may exceed it.
+constexpr editor::tests::BitmapGoldenCompareParams kRoundingParams =
+    editor::tests::ApprovedPixelToleranceParams(0.02f, 0, /*includeAntiAliasing=*/true);
+
+class TurnedClip : public testing::TestWithParam<TurnedClipScene> {};
+
+TEST_P(TurnedClip, GeodeCoversTheAreaInsideTheClip) {
+  if (!IsRendererBackendAvailable(RendererBackend::Geode)) {
+    GTEST_SKIP() << "Requires the Geode backend";
+  }
+  const TurnedClipScene& scene = GetParam();
+  const std::string_view reference = scene.reference.empty() ? scene.body : scene.reference;
+  editor::tests::CompareBitmapToBitmap(Render(scene.body, RendererBackend::Geode),
+                                       Render(reference, RendererBackend::TinySkia),
+                                       "turned_clip_" + std::string(scene.name), kRoundingParams);
+}
+
+INSTANTIATE_TEST_SUITE_P(Scenes, TurnedClip, testing::ValuesIn(kTurnedClipScenes),
+                         [](const testing::TestParamInfo<TurnedClipScene>& info) {
+                           return std::string(info.param.name);
+                         });
 
 INSTANTIATE_TEST_SUITE_P(Scenes, FractionalClip, testing::ValuesIn(kScenes), SceneName);
 
