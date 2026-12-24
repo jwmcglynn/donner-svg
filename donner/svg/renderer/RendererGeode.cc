@@ -5214,6 +5214,74 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                  Vector2d(std::ceil(rect.bottomRight.x), std::ceil(rect.bottomRight.y)));
   }
 
+  /// Whether \p path is one outline with four corners and straight sides. The last side may be
+  /// drawn or left to the closing of the path.
+  static bool isFourSidedOutline(const Path& path) {
+    using Verb = Path::Verb;
+    std::span<const Path::Command> commands = path.commands();
+    const std::span<const Vector2d> points = path.points();
+    if (!commands.empty() && commands.back().verb == Verb::ClosePath) {
+      commands = commands.first(commands.size() - 1);
+    }
+    const bool hasFourCorners =
+        points.size() == 4 || (points.size() == 5 && points.front() == points.back());
+    return hasFourCorners && commands.size() == points.size() &&
+           commands.front().verb == Verb::MoveTo &&
+           std::ranges::all_of(commands.subspan(1), [](const Path::Command& command) {
+             return command.verb == Verb::LineTo;
+           });
+  }
+
+  /// The box that \p path outlines, if it is one rectangle with sides along the axes.
+  static std::optional<Box2d> axisAlignedRectangle(const Path& path) {
+    if (!isFourSidedOutline(path)) {
+      return std::nullopt;
+    }
+    const std::span<const Vector2d> points = path.points();
+    const Vector2d alongX(points[2].x, points[0].y);
+    const Vector2d alongY(points[0].x, points[2].y);
+    if (!(points[1] == alongX && points[3] == alongY) &&
+        !(points[1] == alongY && points[3] == alongX)) {
+      return std::nullopt;
+    }
+    Box2d box = Box2d::CreateEmpty(points[0]);
+    box.addPoint(points[2]);
+    return box;
+  }
+
+  /// The device rectangle \p clip's paths clip to, if they are a single rectangle that stays along
+  /// the pixel grid. Such a clip needs no mask, and an edge it shares with the content is covered
+  /// once.
+  std::optional<Box2d> rectangularClipPath(const ResolvedClip& clip) const {
+    if (clip.clipPaths.size() != 1) {
+      return std::nullopt;
+    }
+    const ClipPathShape& shape = clip.clipPaths.front();
+    if (shape.layer != 0 || shape.groupPathCount != 0) {
+      return std::nullopt;
+    }
+    const std::optional<Box2d> box = axisAlignedRectangle(shape.path);
+    const Transform2d deviceFromShape =
+        shape.parentFromEntity * clip.clipPathUnitsTransform * deviceFromLocalTransform;
+    if (!box || !fitsGpuFloat(deviceFromShape) || RequiresMaskRegionClip(box, deviceFromShape)) {
+      return std::nullopt;
+    }
+    const Box2d deviceBox = deviceFromShape.transformBox(*box);
+    if (!fitsGpuFloat(deviceBox.topLeft) || !fitsGpuFloat(deviceBox.bottomRight)) {
+      return std::nullopt;
+    }
+    return deviceBox;
+  }
+
+  /// The overlap of \p a and \p b, of zero size when there is none.
+  static Box2d intersectRectangles(const Box2d& a, const Box2d& b) {
+    const double x0 = std::max(a.topLeft.x, b.topLeft.x);
+    const double y0 = std::max(a.topLeft.y, b.topLeft.y);
+    const double x1 = std::min(a.bottomRight.x, b.bottomRight.x);
+    const double y1 = std::min(a.bottomRight.y, b.bottomRight.y);
+    return Box2d(Vector2d(x0, y0), Vector2d(std::max(x0, x1), std::max(y0, y1)));
+  }
+
   bool initializeClipEntry(const ResolvedClip& clip, ClipStackEntry& entry) {
     if (rejectedFilterDepth != 0) {
       pushClipEntry(std::move(entry));
@@ -6107,13 +6175,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (!fold.scissor.has_value()) {
         fold.scissor = entry.pixelRect;
       } else {
-        // Intersect: take the overlap of the two rectangles.
-        const Box2d& active = *fold.scissor;
-        const double x0 = std::max(active.topLeft.x, entry.pixelRect.topLeft.x);
-        const double y0 = std::max(active.topLeft.y, entry.pixelRect.topLeft.y);
-        const double x1 = std::min(active.bottomRight.x, entry.pixelRect.bottomRight.x);
-        const double y1 = std::min(active.bottomRight.y, entry.pixelRect.bottomRight.y);
-        fold.scissor = Box2d(Vector2d(x0, y0), Vector2d(std::max(x0, x1), std::max(y0, y1)));
+        fold.scissor = intersectRectangles(*fold.scissor, entry.pixelRect);
       }
     }
     FoldClipPolygon(fold.polygon, entry, intersections, overflowPolygon);
@@ -10897,7 +10959,8 @@ void RendererGeode::pushClip(const ResolvedClip& clip) {
   // `<image>` dest-rect cases) is implemented via the WebGPU scissor rect, with
   // the shaders covering the pixels that edges between pixels cross
   // (plus the convex polygon clip for non-axis-aligned ancestors).
-  // Path-based clip-paths are implemented via the mask pipeline below.
+  // A clip-path that is one rectangle along the pixel grid joins them; every other one is
+  // implemented via the mask pipeline below.
   // `<mask>` alpha masks run through the mask
   // blit pipeline via `pushMaskLayer` - by the time `pushClip` runs the
   // mask is already composed upstream, so there's nothing to do for
@@ -10916,6 +10979,13 @@ void RendererGeode::pushClip(const ResolvedClip& clip) {
     if (impl_->simpleClipMissesTarget(clip)) {
       entry.knownEmpty = true;
       ++impl_->simpleClipCulls;
+    } else if (const std::optional<Box2d> rectangle = impl_->rectangularClipPath(clip)) {
+      if (entry.valid) {
+        entry.pixelRect = Impl::intersectRectangles(entry.pixelRect, *rectangle);
+      } else {
+        entry.pixelRect = *rectangle;
+        entry.valid = true;
+      }
     } else {
       impl_->buildClipMask(clip, entry);
     }
