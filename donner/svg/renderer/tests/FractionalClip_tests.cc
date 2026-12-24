@@ -1,6 +1,7 @@
 /// @file
-/// Rectangular overflow clips whose edges lie between device pixels. Such a clip covers part of the
-/// pixels on its edges, so what it clips must fade there as the edge of a rectangle does.
+/// Rectangular overflow clips and clip paths whose edges lie between device pixels. Such a clip
+/// covers part of the pixels on its edges, so what it clips must fade there as the edge of a
+/// rectangle does.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -379,6 +380,85 @@ constexpr ClipScene kScenes[] = {
              <feOffset/></filter>
              <g filter="url(#f)">
              <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g>)svg"},
+    {"ClipPathOnTheEdgesOfTheShape",
+     R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"
+             clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathInsideTheShape",
+     R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathFromAPath",
+     R"svg(<clipPath id="c"><path d="M10.25 39.75 V9.5 H40.75 V39.75"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathInBoundingBoxUnits",
+     R"svg(<clipPath id="c" clipPathUnits="objectBoundingBox">
+             <rect x="0.25" y="0.25" width="0.5" height="0.5"/></clipPath>
+             <rect x="3" y="4" width="50" height="50" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="15.5" y="16.5" width="25" height="25" fill="blue"/>)svg"},
+    {"ClipPathWithTransforms",
+     R"svg(<clipPath id="c" transform="translate(5 5)"><rect transform="scale(0.5)"
+             x="10.5" y="9" width="61" height="60.5"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathWithAnUnfilledChild",
+     R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"
+             fill="none" stroke="red" stroke-width="9"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathWithAHiddenChild",
+     R"svg(<clipPath id="c"><rect width="30" height="30" visibility="hidden"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<g/>)svg"},
+    {"ClipPathWithoutWidth",
+     R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="0" height="30"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<g/>)svg"},
+    {"ClipPathWithoutArea",
+     R"svg(<clipPath id="c"><path d="M10.25 9.5 H40 V9.5 H10.25 Z"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<g/>)svg"},
+    {"StackedClipPaths",
+     R"svg(<clipPath id="a"><rect x="5.5" y="5.5" width="30" height="30"/></clipPath>
+             <clipPath id="c"><rect x="15.75" y="15.5" width="40" height="40"/></clipPath>
+             <g clip-path="url(#a)">
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/></g>)svg",
+     R"svg(<rect x="15.75" y="15.5" width="19.75" height="20" fill="blue"/>)svg"},
+    {"ClipPathInsideAnOverflowClip",
+     R"svg(<clipPath id="c"><rect x="10.25" y="10" width="40" height="40"/></clipPath>
+             <svg x="5.5" y="5.5" width="30" height="30">
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/></svg>)svg",
+     R"svg(<rect x="15.75" y="15.5" width="19.75" height="20" fill="blue"/>)svg"},
+    {"StackedClipPathsSharedEdgeCountsOnce",
+     R"svg(<clipPath id="a"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <clipPath id="c"><rect x="10.25" y="9.5" width="40" height="30.25"/></clipPath>
+             <g clip-path="url(#a)">
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/></g>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathOnTheEdgesOfAnOverflowClip",
+     R"svg(<clipPath id="c"><rect width="30.5" height="30.25"/></clipPath>
+             <svg x="10.25" y="9.5" width="30.5" height="30.25">
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/></svg>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    // A mask multiplies, and so does a clip over a masked layer whose content ends on its edges.
+    {"ClipPathOnTheSidesOfMaskedContent",
+     R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="-9" y="-9" width="90" height="90">
+             <rect x="-9" y="-9" width="90" height="90" fill="white"/></mask>
+             <clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <g clip-path="url(#c)"><g mask="url(#m)">
+             <rect x="10.25" y="-9" width="30.5" height="90" fill="blue"/></g></g>)svg",
+     R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="-9" y="-9" width="90" height="90">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="white"/></mask>
+             <g mask="url(#m)">
+             <rect x="10.25" y="-9" width="30.5" height="90" fill="blue"/></g>)svg"},
+    {"ClipPathOnALayer",
+     R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <g clip-path="url(#c)" opacity="0.5"><rect width="64" height="64" fill="blue"/>
+             <rect width="1" height="1" fill="blue"/></g>)svg",
+     R"svg(<g opacity="0.5">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g>)svg"},
     {"RasterImage",
      R"svg(<image x="10.25" y="9.25" width="30.5" height="30.5" preserveAspectRatio="none"
              href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
@@ -460,6 +540,27 @@ TEST_P(FractionalClip, GeodeMatchesTinySkia) {
                                        Render(scene.clipped, RendererBackend::TinySkia),
                                        std::string("clip_backends_") + std::string(scene.name),
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+// TinySkia takes the smaller of a mask and a clip, so it is no reference where their edges meet.
+TEST(FractionalClipCoverage, ClipPathOnTheSidesOfTheMaskShapeMultiplies) {
+  if (!IsRendererBackendAvailable(RendererBackend::Geode)) {
+    GTEST_SKIP() << "Requires the Geode backend";
+  }
+  constexpr std::string_view kClipped =
+      R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="-9" y="-9" width="90" height="90">
+             <rect x="10.25" y="-9" width="30.5" height="90" fill="white"/></mask>
+             <clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <g clip-path="url(#c)"><g mask="url(#m)">
+             <rect width="64" height="64" fill="blue"/></g></g>)svg";
+  constexpr std::string_view kReference =
+      R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="-9" y="-9" width="90" height="90">
+             <rect x="10.25" y="-9" width="30.5" height="90" fill="white"/></mask>
+             <g mask="url(#m)">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g>)svg";
+  editor::tests::CompareBitmapToBitmap(
+      Render(kClipped, RendererBackend::Geode), Render(kReference, RendererBackend::TinySkia),
+      "clip_path_on_mask_shape", editor::tests::PixelmatchIdentityParams());
 }
 
 INSTANTIATE_TEST_SUITE_P(Scenes, FractionalClip, testing::ValuesIn(kScenes), SceneName);
