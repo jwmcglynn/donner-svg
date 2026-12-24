@@ -1,6 +1,7 @@
 #include "donner/svg/renderer/geode/GeoEncoder.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -1487,6 +1488,16 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
     outRect[1] = static_cast<float>(fractionalClip->topLeft.y);
     outRect[2] = static_cast<float>(fractionalClip->bottomRight.x);
     outRect[3] = static_cast<float>(fractionalClip->bottomRight.y);
+  }
+
+  /// Clip a textured quad by the active rectangle and polygon. The scissor applies a rectangle on
+  /// whole pixels.
+  void writeQuadClip(GeodeTextureEncoder::QuadParams& params) const {
+    params.fractionalClip = fractionalClip;
+    if (clipPolygonActive) {
+      params.clipPolygonPlanes = std::to_array(clipPolygonPlanes);
+      params.clipPolygonTestsCenters = !antialias;
+    }
   }
 
   /// Fill the fractional clip of a gradient draw, which the scissor clips on whole pixels.
@@ -4090,7 +4101,7 @@ void GeoEncoder::blitFullTarget(const gpu::Texture& src, double opacity,
   qp.sourceIsPremultiplied = true;
   qp.clipMaskView = impl_->activeClipMaskView;
   if (clipEdges == ClipEdges::Cover) {
-    qp.fractionalClip = impl_->fractionalClip;
+    impl_->writeQuadClip(qp);
   }
 
   impl_->drawRetainableQuad(src, mvp, qp, retained);
@@ -4135,12 +4146,7 @@ void GeoEncoder::blitFullTargetMasked(const gpu::Texture& content, const gpu::Te
                 : colorInterpolation == svg::ColorInterpolation::LinearRGB ? 3u
                                                                            : 1u;
   qp.clipMaskView = impl_->activeClipMaskView;
-  qp.fractionalClip = impl_->fractionalClip;
-  qp.hasClipPolygon = impl_->clipPolygonActive;
-  if (impl_->clipPolygonActive) {
-    std::copy(impl_->clipPolygonPlanes, impl_->clipPolygonPlanes + 16,
-              qp.clipPolygonPlanes.begin());
-  }
+  impl_->writeQuadClip(qp);
   if (maskBounds.has_value()) {
     qp.applyMaskBounds = true;
     qp.maskBounds = *maskBounds;
@@ -4294,8 +4300,9 @@ void ApplyImageEdgeCoverage(GeodeTextureEncoder::QuadParams& params, const Box2d
           deviceFromLocalTransform.transformPosition(
               Vector2d(destRect.topLeft.x, destRect.bottomRight.y)),
       };
-      ComputeClipPolygonPlanes(corners, params.clipPolygonPlanes.data());
-      params.hasClipPolygon = true;
+      std::array<float, 16> planes = {};
+      ComputeClipPolygonPlanes(corners, planes.data());
+      params.clipPolygonPlanes = planes;
     }
     return;
   }
@@ -4317,11 +4324,11 @@ void ApplyImageEdgeCoverage(GeodeTextureEncoder::QuadParams& params, const Box2d
 }
 
 /// Builds textured-quad parameters for an uploaded image draw.
-GeodeTextureEncoder::QuadParams MakeImageQuadParams(
-    const Vector2i& imageSize, const Box2d& destRect, double opacity,
-    svg::ImageRendering imageRendering, const Transform2d& deviceFromLocalTransform,
-    const gpu::TextureView* clipMaskView, const std::optional<Box2d>& fractionalClip,
-    bool clipPolygonActive, const float clipPolygonPlanes[16]) {
+GeodeTextureEncoder::QuadParams MakeImageQuadParams(const Vector2i& imageSize,
+                                                    const Box2d& destRect, double opacity,
+                                                    svg::ImageRendering imageRendering,
+                                                    const Transform2d& deviceFromLocalTransform,
+                                                    const gpu::TextureView* clipMaskView) {
   GeodeTextureEncoder::QuadParams params;
   params.destRect = destRect;
   params.srcRect = Box2d({0.0, 0.0}, {1.0, 1.0});
@@ -4337,13 +4344,6 @@ GeodeTextureEncoder::QuadParams MakeImageQuadParams(
   params.pixelatedScaleX = deviceFromImage.transformVector(Vector2d(1.0, 0.0)).length();
   params.pixelatedScaleY = deviceFromImage.transformVector(Vector2d(0.0, 1.0)).length();
   params.clipMaskView = clipMaskView;
-  params.fractionalClip = fractionalClip;
-  params.hasClipPolygon = clipPolygonActive;
-  if (clipPolygonActive) {
-    std::copy(clipPolygonPlanes, clipPolygonPlanes + 16, params.clipPolygonPlanes.begin());
-  }
-  ApplyImageEdgeCoverage(params, destRect, deviceFromLocalTransform, fractionalClip,
-                         clipPolygonActive);
   return params;
 }
 
@@ -4411,9 +4411,11 @@ void GeoEncoder::drawImageTexture(const gpu::Texture& texture, const Vector2i& i
   float mvp[16];
   impl_->buildMvp(mvp);
 
-  const GeodeTextureEncoder::QuadParams qp = MakeImageQuadParams(
-      imageSize, destRect, opacity, imageRendering, impl_->transform, impl_->activeClipMaskView,
-      impl_->fractionalClip, impl_->clipPolygonActive, impl_->clipPolygonPlanes);
+  GeodeTextureEncoder::QuadParams qp = MakeImageQuadParams(
+      imageSize, destRect, opacity, imageRendering, impl_->transform, impl_->activeClipMaskView);
+  impl_->writeQuadClip(qp);
+  ApplyImageEdgeCoverage(qp, destRect, impl_->transform, impl_->fractionalClip,
+                         impl_->clipPolygonActive);
 
   impl_->drawRetainableQuad(texture, mvp, qp, retained);
 }
@@ -4465,12 +4467,7 @@ void GeoEncoder::drawTextureWithFilter(const gpu::Texture& texture, const Box2d&
   // straight-alpha and need the shader's straight-to-premultiplied conversion instead.
   qp.sourceIsPremultiplied = sourceIsPremultiplied;
   qp.clipMaskView = impl_->activeClipMaskView;
-  qp.fractionalClip = impl_->fractionalClip;
-  qp.hasClipPolygon = impl_->clipPolygonActive;
-  if (impl_->clipPolygonActive) {
-    std::copy(impl_->clipPolygonPlanes, impl_->clipPolygonPlanes + 16,
-              qp.clipPolygonPlanes.begin());
-  }
+  impl_->writeQuadClip(qp);
 
   impl_->drawRetainableQuad(texture, mvp, qp, retained);
 }

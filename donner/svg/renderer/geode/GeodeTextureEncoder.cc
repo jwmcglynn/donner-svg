@@ -139,8 +139,11 @@ bool FillAnchoredTexelRows(const GeodeTextureEncoder::QuadParams& params,
   return true;
 }
 
-/// Populate the clip-rect, clip-polygon, and quad-dilation fields of \p u from \p params.
-void ApplyClipUniforms(Uniforms& u, const GeodeTextureEncoder::QuadParams& params) {
+/// Fill the clip edges and quad-dilation fields of the blit shader's uniform block.
+///
+/// @param params Quad parameters.
+/// @param u Uniform block, zeroed.
+void WriteQuadClip(const GeodeTextureEncoder::QuadParams& params, Uniforms& u) {
   if (params.fractionalClip.has_value()) {
     u.hasFractionalClip = 1u;
     u.clipRect[0] = static_cast<float>(params.fractionalClip->topLeft.x);
@@ -148,10 +151,10 @@ void ApplyClipUniforms(Uniforms& u, const GeodeTextureEncoder::QuadParams& param
     u.clipRect[2] = static_cast<float>(params.fractionalClip->bottomRight.x);
     u.clipRect[3] = static_cast<float>(params.fractionalClip->bottomRight.y);
   }
-  u.hasClipPolygon = params.hasClipPolygon ? 1u : 0u;
   u.dilateQuad = params.dilateQuad ? 1u : 0u;
-  if (params.hasClipPolygon) {
-    std::copy(params.clipPolygonPlanes.begin(), params.clipPolygonPlanes.end(),
+  if (params.clipPolygonPlanes.has_value()) {
+    u.hasClipPolygon = params.clipPolygonTestsCenters ? 2u : 1u;
+    std::copy(params.clipPolygonPlanes->begin(), params.clipPolygonPlanes->end(),
               u.clipPolygonPlanes);
   }
 }
@@ -186,7 +189,7 @@ Uniforms BuildQuadUniforms(const float mvp[16], uint32_t targetWidth, uint32_t t
   u.maskBounds[3] = static_cast<float>(params.maskBounds.bottomRight.y);
   u.blendMode = params.blendMode;
   u.hasClipMask = params.clipMaskView != nullptr ? 1u : 0u;
-  ApplyClipUniforms(u, params);
+  WriteQuadClip(params, u);
   static_assert(static_cast<uint32_t>(GeodeTextureEncoder::Filter::Linear) == 0u &&
                     static_cast<uint32_t>(GeodeTextureEncoder::Filter::Nearest) == 1u &&
                     static_cast<uint32_t>(GeodeTextureEncoder::Filter::Pixelated) == 2u &&

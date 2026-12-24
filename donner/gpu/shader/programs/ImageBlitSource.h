@@ -94,9 +94,13 @@ struct Uniforms {
   // Anchored sampling: the anchor pixel.
   anchorX: i32,
   anchorY: i32,
+  // Nonzero under a clip that is not aligned with the pixel grid: 1 scales by
+  // the area inside `clipPolygonPlanes`, 2 keeps the pixels whose center is inside.
   hasClipPolygon: u32,
   dilateQuad: u32,
   clipRect: vec4f,
+  // Four inward-facing half-planes in target pixels, one per polygon edge, as
+  // in the fill shader: `nx*x + ny*y + c >= 0` inside.
   clipPolygonPlanes: array<vec4f, 4>,
 };
 
@@ -131,6 +135,16 @@ fn fractional_clip_coverage(pixel_center: vec2f) -> f32 {
   let high = min(pixel_center + vec2f(0.5), uniforms.clipRect.zw);
   let size = max(high - low, vec2f(0.0));
   return size.x * size.y;
+}
+
+fn pixel_center_in_clip_polygon(pixel_center: vec2f) -> bool {
+  for (var i = 0u; i < 4u; i = i + 1u) {
+    let plane = uniforms.clipPolygonPlanes[i];
+    if (plane.x * pixel_center.x + plane.y * pixel_center.y + plane.z < -1e-4) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Area of the pixel (or its fractional-clip sub-rect) inside the convex clip polygon.
@@ -215,7 +229,7 @@ fn polygon_clip_coverage(pixel_center: vec2f) -> f32 {
     let b = verts[(j + 1u) % count];
     twice_area = twice_area + (a.x * b.y - b.x * a.y);
   }
-  return abs(twice_area) * 0.5;
+  return clamp(abs(twice_area) * 0.5, 0.0, 1.0);
 }
 
 fn pixelated_texel(intermediate_coord: vec2i, source_origin: vec2i, source_size: vec2i,
@@ -732,10 +746,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let clipCoverage = clip_mask_coverage(in.clip_pos.xy);
     color = color * clipCoverage;
   }
-  if (uniforms.hasClipPolygon != 0u) {
+  if (uniforms.hasClipPolygon == 1u) {
     color = color * polygon_clip_coverage(in.clip_pos.xy);
   } else if (uniforms.hasFractionalClip != 0u) {
     color = color * fractional_clip_coverage(in.clip_pos.xy);
+  }
+  if (uniforms.hasClipPolygon == 2u && !pixel_center_in_clip_polygon(in.clip_pos.xy)) {
+    color = vec4f(0.0);
   }
 
   if (uniforms.blendMode != 0u) {
