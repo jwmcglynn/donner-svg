@@ -1390,7 +1390,9 @@ EdgeClassificationResult ClassifyEdge(const Edge& edge, PathBooleanOp op,
                                       ClassificationWorkBudget* budget) {
   EdgeClassificationResult result =
       ClassifyEdgeAt(edge, 0.5, op, inputs, tolerance, sampling, budget);
-  if (sampling.severalPoints && edge.kind != SegmentKind::Line) {
+  const bool zeroMidpointTangent = edge.kind != SegmentKind::Line &&
+                                   NearZero(EdgeTangentAt(edge, 0.5).normalize().lengthSquared());
+  if (edge.kind != SegmentKind::Line && (sampling.severalPoints || zeroMidpointTangent)) {
     for (const double t : {0.25, 0.75}) {
       if (result.status != EdgeClassificationStatus::Drop) {
         break;
@@ -1707,6 +1709,101 @@ std::optional<PathBooleanResult> RecordSegmentPairIntersections(
   return std::nullopt;
 }
 
+struct SelfIntersection {
+  double t0 = 0.0;
+  double t1 = 0.0;
+};
+
+std::optional<SelfIntersection> SelfIntersectionRootsInUnitInterval(double s, double discriminant,
+                                                                    double tolerance) {
+  if (!std::isfinite(discriminant) || discriminant <= 0.0) {
+    return std::nullopt;
+  }
+
+  const double sqrtDiscriminant = std::sqrt(discriminant);
+  const double rawT0 = 0.5 * (s - sqrtDiscriminant);
+  const double rawT1 = 0.5 * (s + sqrtDiscriminant);
+  if (rawT0 < -tolerance || rawT1 > 1.0 + tolerance) {
+    return std::nullopt;
+  }
+
+  const double t0 = ClampUnit(rawT0);
+  const double t1 = ClampUnit(rawT1);
+  if (t0 <= tolerance && t1 >= 1.0 - tolerance) {
+    return std::nullopt;
+  }
+  return SelfIntersection{.t0 = t0, .t1 = t1};
+}
+
+std::optional<SelfIntersection> FindCubicSelfIntersection(const Segment& segment,
+                                                          double tolerance) {
+  if (segment.kind != SegmentKind::Cubic) {
+    return std::nullopt;
+  }
+
+  const Vector2d a = -segment.p0 + 3.0 * segment.p1 - 3.0 * segment.p2 + segment.p3;
+  const Vector2d b = 3.0 * (segment.p0 - 2.0 * segment.p1 + segment.p2);
+  const Vector2d c = 3.0 * (segment.p1 - segment.p0);
+
+  // B(t0) == B(t1) with t0 != t1 solves (s^2 - p) * a + s * b + c == 0 for s = t0 + t1, p = t0 *
+  // t1.
+  const double denom = a.cross(b);
+  const double denomScale = a.length() * b.length();
+  if (!std::isfinite(denom) || !(std::abs(denom) > denomScale * 1e-12)) {
+    return std::nullopt;
+  }
+
+  const double s = c.cross(a) / denom;
+  const double q = b.cross(c) / denom;
+  const std::optional<SelfIntersection> roots =
+      SelfIntersectionRootsInUnitInterval(s, 4.0 * q - 3.0 * s * s, tolerance);
+  if (!roots.has_value()) {
+    return std::nullopt;
+  }
+
+  const Vector2d point0 = SegmentPointAt(segment, roots->t0);
+  const Vector2d point1 = SegmentPointAt(segment, roots->t1);
+  if (!NearPoint(point0, point1, std::max(tolerance * 8.0, 1e-9))) {
+    return std::nullopt;
+  }
+  return roots;
+}
+
+std::optional<PathBooleanResult> RecordCubicSelfIntersection(Segment* segment,
+                                                             const PathBooleanOptions& options,
+                                                             double tolerance,
+                                                             std::size_t* intersectionCount) {
+  const std::optional<SelfIntersection> selfIntersection =
+      FindCubicSelfIntersection(*segment, tolerance);
+  if (!selfIntersection.has_value()) {
+    return std::nullopt;
+  }
+
+  ++*intersectionCount;
+  if (*intersectionCount > options.maxIntersections) {
+    return PathBooleanResult{
+        .status = PathBooleanStatus::TooComplex,
+        .diagnostics = {"Path boolean input exceeded maxIntersections"},
+    };
+  }
+
+  const Vector2d point0 = SegmentPointAt(*segment, selfIntersection->t0);
+  const Vector2d point1 = SegmentPointAt(*segment, selfIntersection->t1);
+  const Vector2d snapPoint = (point0 + point1) * 0.5;
+  AddSplit(segment, selfIntersection->t0, snapPoint, tolerance);
+  AddSplit(segment, selfIntersection->t1, snapPoint, tolerance);
+
+  if (selfIntersection->t1 - selfIntersection->t0 > tolerance) {
+    // Split a non-degenerate loop at its midpoint so TraceOutput receives open half-loop edges.
+    const double midT = 0.5 * (selfIntersection->t0 + selfIntersection->t1);
+    const Vector2d midPoint = SegmentPointAt(*segment, midT);
+    if (!NearPoint(midPoint, snapPoint, tolerance)) {
+      AddSplit(segment, midT, midPoint, tolerance);
+    }
+  }
+  return std::nullopt;
+}
+
 std::optional<PathBooleanResult> ComputeSegmentIntersections(
     std::vector<Segment>* segments, const PathBooleanOptions& options, double tolerance,
     ClassificationWorkBudget* classificationBudget, std::size_t* intersectionCount) {
@@ -1727,6 +1824,10 @@ std::optional<PathBooleanResult> ComputeSegmentIntersections(
       .maxSteps = MaxIntersectionSearchSteps(options, segments->size()),
   };
   for (std::size_t i = 0; i < segments->size(); ++i) {
+    if (std::optional<PathBooleanResult> error =
+            RecordCubicSelfIntersection(&(*segments)[i], options, tolerance, intersectionCount)) {
+      return error;
+    }
     for (std::size_t j = i + 1; j < segments->size(); ++j) {
       if (!BoxesOverlap(segmentBounds[i], segmentBounds[j], tolerance)) {
         continue;
@@ -1807,9 +1908,9 @@ PathBooleanResult ApplyPathBoolean(PathBooleanOp op, std::span<const PathBoolean
   }
 
   std::vector<Edge> classifiedEdges;
-  if (std::optional<PathBooleanResult> error =
-          ClassifySplitEdges(&segments, op, std::span<const InputPath>(transformedInputs),
-                             tolerance, EdgeSampling(), &classificationBudget, &classifiedEdges)) {
+  if (std::optional<PathBooleanResult> error = ClassifySplitEdges(
+          &segments, op, std::span<const InputPath>(transformedInputs), tolerance,
+          EdgeSampling{.severalPoints = true}, &classificationBudget, &classifiedEdges)) {
     return *error;
   }
 
