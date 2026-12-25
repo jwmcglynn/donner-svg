@@ -15,6 +15,7 @@
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
+#include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg {
@@ -56,7 +57,15 @@ void ExpectDragMatchesFullRender(std::string_view id) {
     compositor.renderFrame(viewport);
     const RendererBitmap composited = renderer.takeSnapshot();
     reference.draw(document);
-    editor::tests::CompareBitmapToBitmap(composited, renderer.takeSnapshot(),
+    const RendererBitmap expected = renderer.takeSnapshot();
+    EXPECT_THAT(test::CountPixelsWhere(expected, testing::Matches(test::RgbaEq(0, 0, 255, 255))),
+                testing::Gt(0u))
+        << "The clipped group is missing";
+    EXPECT_THAT(
+        test::CountPixelsWhere(expected, testing::Matches(test::RgbaEq(255, 255, 255, 255))),
+        testing::Gt(0u))
+        << "The background is missing";
+    editor::tests::CompareBitmapToBitmap(composited, expected,
                                          "rect_clip_path_drag_" + std::string(id),
                                          editor::tests::PixelmatchIdentityParams());
   }

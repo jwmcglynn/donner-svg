@@ -40,12 +40,14 @@ RendererBitmap Render(std::string_view body, RendererBackend backend) {
   return RenderDocumentWithBackend(document, backend);
 }
 
-/// A clipped scene and the same picture drawn without the clip. All members refer to string
+/// A clipped scene and the same picture drawn without the clip. All views refer to string
 /// literals.
 struct ClipScene {
   std::string_view name;
   std::string_view clipped;
   std::string_view reference;
+  /// Whether the clip leaves nothing to draw.
+  bool isBlank = false;
 
   friend void PrintTo(const ClipScene& scene, std::ostream* os) { *os << scene.name; }
 };
@@ -403,6 +405,18 @@ constexpr ClipScene kScenes[] = {
              x="10.5" y="9" width="61" height="60.5"/></clipPath>
              <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
      R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathWithAMirroredChild",
+     R"svg(<clipPath id="c"><rect transform="matrix(-1 0 0 1 51 0)"
+             x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"
+             clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathWithAUsedChild",
+     R"svg(<defs><rect id="r" x="5.25" y="6.5" width="30.5" height="30.25"/></defs>
+             <clipPath id="c"><use href="#r" x="5" y="3"/></clipPath>
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"
+             clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
     {"ClipPathWithAnUnfilledChild",
      R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"
              fill="none" stroke="red" stroke-width="9"/></clipPath>
@@ -411,15 +425,15 @@ constexpr ClipScene kScenes[] = {
     {"ClipPathWithAHiddenChild",
      R"svg(<clipPath id="c"><rect width="30" height="30" visibility="hidden"/></clipPath>
              <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
-     R"svg(<g/>)svg"},
+     R"svg(<g/>)svg", /*isBlank=*/true},
     {"ClipPathWithoutWidth",
      R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="0" height="30"/></clipPath>
              <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
-     R"svg(<g/>)svg"},
+     R"svg(<g/>)svg", /*isBlank=*/true},
     {"ClipPathWithoutArea",
      R"svg(<clipPath id="c"><path d="M10.25 9.5 H40 V9.5 H10.25 Z"/></clipPath>
              <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
-     R"svg(<g/>)svg"},
+     R"svg(<g/>)svg", /*isBlank=*/true},
     {"StackedClipPaths",
      R"svg(<clipPath id="a"><rect x="5.5" y="5.5" width="30" height="30"/></clipPath>
              <clipPath id="c"><rect x="15.75" y="15.5" width="40" height="40"/></clipPath>
@@ -457,6 +471,12 @@ constexpr ClipScene kScenes[] = {
      R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
              <g clip-path="url(#c)" opacity="0.5"><rect width="64" height="64" fill="blue"/>
              <rect width="1" height="1" fill="blue"/></g>)svg",
+     R"svg(<g opacity="0.5">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g>)svg"},
+    {"ClipPathAroundALayer",
+     R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <g clip-path="url(#c)"><g opacity="0.5"><rect width="64" height="64" fill="blue"/>
+             <rect width="1" height="1" fill="blue"/></g></g>)svg",
      R"svg(<g opacity="0.5">
              <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g>)svg"},
     {"RasterImage",
@@ -525,19 +545,30 @@ TEST(FractionalClipTinySkia, HalfTransparentMaskAndSharedClipEdgeMatchReference)
   }
 }
 
+/// Checks that \p reference has something in it, or nothing if \p isBlank.
+void ExpectDrawn(const RendererBitmap& reference, bool isBlank = false) {
+  if (isBlank) {
+    EXPECT_THAT(reference.pixels, testing::Each(testing::Eq(0))) << "The reference is not blank";
+  } else {
+    EXPECT_THAT(reference.pixels, testing::Contains(testing::Gt(0))) << "The reference is blank";
+  }
+}
+
 // TinySkia draws the shape, since Geode does not cover the corner pixels of a shape by their area.
 TEST_P(FractionalClip, GeodeMatchesTheSameShapeWithoutAClip) {
   const ClipScene& scene = GetParam();
-  editor::tests::CompareBitmapToBitmap(Render(scene.clipped, RendererBackend::Geode),
-                                       Render(scene.reference, RendererBackend::TinySkia),
+  const RendererBitmap expected = Render(scene.reference, RendererBackend::TinySkia);
+  ExpectDrawn(expected, scene.isBlank);
+  editor::tests::CompareBitmapToBitmap(Render(scene.clipped, RendererBackend::Geode), expected,
                                        std::string("clip_reference_") + std::string(scene.name),
                                        editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_P(FractionalClip, GeodeMatchesTinySkia) {
   const ClipScene& scene = GetParam();
-  editor::tests::CompareBitmapToBitmap(Render(scene.clipped, RendererBackend::Geode),
-                                       Render(scene.clipped, RendererBackend::TinySkia),
+  const RendererBitmap expected = Render(scene.clipped, RendererBackend::TinySkia);
+  ExpectDrawn(expected, scene.isBlank);
+  editor::tests::CompareBitmapToBitmap(Render(scene.clipped, RendererBackend::Geode), expected,
                                        std::string("clip_backends_") + std::string(scene.name),
                                        editor::tests::PixelmatchIdentityParams());
 }
@@ -558,9 +589,11 @@ TEST(FractionalClipCoverage, ClipPathOnTheSidesOfTheMaskShapeMultiplies) {
              <rect x="10.25" y="-9" width="30.5" height="90" fill="white"/></mask>
              <g mask="url(#m)">
              <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g>)svg";
-  editor::tests::CompareBitmapToBitmap(
-      Render(kClipped, RendererBackend::Geode), Render(kReference, RendererBackend::TinySkia),
-      "clip_path_on_mask_shape", editor::tests::PixelmatchIdentityParams());
+  const RendererBitmap expected = Render(kReference, RendererBackend::TinySkia);
+  ExpectDrawn(expected);
+  editor::tests::CompareBitmapToBitmap(Render(kClipped, RendererBackend::Geode), expected,
+                                       "clip_path_on_mask_shape",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 INSTANTIATE_TEST_SUITE_P(Scenes, FractionalClip, testing::ValuesIn(kScenes), SceneName);
