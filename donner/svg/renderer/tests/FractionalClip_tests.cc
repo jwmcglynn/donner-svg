@@ -1,7 +1,7 @@
 /// @file
-/// Rectangular overflow clips and clip paths whose edges lie between device pixels, or cross them at
-/// an angle. Such a clip covers part of the pixels on its edges, so what it clips must fade there as
-/// the edge of a rectangle does.
+/// Rectangular overflow clips and clip paths whose edges lie between device pixels, or cross them
+/// at an angle. Such a clip covers part of the pixels on its edges, so what it clips must fade
+/// there as the edge of a rectangle does.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -652,6 +652,14 @@ constexpr TurnedClipScene kTurnedClipScenes[] = {
              href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
              2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g></svg>)svg",
      R"svg(<path d="M29.25 10.5 L49.75 20.75 V28.75 H20.125 Z" fill="blue"/>)svg"},
+    {"ImageInTurnedClipInsideAClipPath",
+     R"svg(<clipPath id="c"><rect x="9.25" y="6.5" width="40.5" height="22.25"/></clipPath>
+             <g clip-path="url(#c)">
+             <g transform="matrix(1 0.5 -0.5 1 29.25 10.5)"><svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g></g>)svg",
+     R"svg(<path d="M29.25 10.5 L49.75 20.75 V28.75 H20.125 Z" fill="blue"/>)svg"},
     {"ImageInTwoClipsWithTheSameTurn",
      R"svg(<g transform="matrix(1 0.5 -0.5 1 20 4)"><svg width="30.5" height="28">
              <svg x="6" y="-5" width="40" height="20.5">
@@ -700,7 +708,7 @@ TEST_P(TurnedClip, GeodeCoversTheAreaInsideTheClip) {
   const TurnedClipScene& scene = GetParam();
   const std::string_view reference = scene.reference.empty() ? scene.body : scene.reference;
   const RendererBitmap expected = Render(reference, RendererBackend::TinySkia);
-  EXPECT_THAT(expected.pixels, testing::Contains(testing::Gt(0))) << "The reference is blank";
+  ExpectDrawn(expected);
   editor::tests::CompareBitmapToBitmap(Render(scene.body, RendererBackend::Geode), expected,
                                        "turned_clip_" + std::string(scene.name),
                                        editor::tests::PixelmatchIdentityParams());
