@@ -2114,4 +2114,61 @@ TEST_F(TextSystemTest, FirstLineOpacityAppliesToDescendantTspans) {
               testing::Optional(testing::DoubleNear(0.4, 1e-6)));
 }
 
+TEST_F(TextSystemTest, FirstLinePseudoSpansShareSnapshotsAndRespectRetainedStyleBudget) {
+  auto document = ParseAndCompute(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { stroke-dasharray: 1 2 3 4 5 6 7 8; }
+        text::first-line { fill: red; }
+      </style>
+      <text id="t">
+        <tspan>One</tspan><tspan>Two</tspan><tspan>Three</tspan><tspan>Four</tspan>
+      </text>
+    </svg>
+  )");
+
+  Registry& registry = document.registry();
+  const Entity textEntity = document.querySelector("#t")->unsafeEntityHandle().entity();
+  const auto& computed = registry.get<ComputedTextComponent>(textEntity);
+  const PropertyRegistry* sharedSnapshot = nullptr;
+  int tspanCount = 0;
+  for (const auto& span : computed.spans) {
+    if (span.text == "One" || span.text == "Two" || span.text == "Three" || span.text == "Four") {
+      ASSERT_NE(span.pseudoStyle, nullptr);
+      if (sharedSnapshot == nullptr) {
+        sharedSnapshot = span.pseudoStyle.get();
+      } else {
+        EXPECT_EQ(span.pseudoStyle.get(), sharedSnapshot);
+      }
+      ++tspanCount;
+    }
+  }
+  EXPECT_EQ(tspanCount, 4);
+
+  auto* pseudo = registry.try_get<ComputedTextPseudoStylesComponent>(textEntity);
+  ASSERT_NE(pseudo, nullptr);
+  ASSERT_NE(pseudo->retainedStyleBytes, nullptr);
+  const std::size_t bytesBeforeRemove = pseudo->retainedStyleBytes->retainedBytes();
+  EXPECT_GT(bytesBeforeRemove, 0u);
+
+  // Removing ComputedTextComponent releases the retained pseudo snapshot bytes.
+  registry.remove<ComputedTextComponent>(textEntity);
+  EXPECT_LT(pseudo->retainedStyleBytes->retainedBytes(), bytesBeforeRemove);
+
+  // Exhausting RetainedStyleBytes causes mergeSpanPseudoStyle to fail closed without
+  // mutating span override masks or paint-override flags.
+  pseudo->retainedStyleBytes = std::make_shared<RetainedStyleBytes>(1u);
+  ParseWarningSink warningSink;
+  TextSystem().instantiateComputedComponent(EntityHandle(registry, textEntity), warningSink);
+  const auto& rejectedComputed = registry.get<ComputedTextComponent>(textEntity);
+  EXPECT_EQ(pseudo->retainedStyleBytes->retainedBytes(), 0u);
+  for (const auto& span : rejectedComputed.spans) {
+    EXPECT_EQ(span.pseudoStyle, nullptr);
+    EXPECT_FALSE(span.hasFirstLinePseudoStyle);
+    EXPECT_TRUE(span.firstLineOverrideMask.none());
+    EXPECT_FALSE(span.pseudoOverridesFill);
+    EXPECT_FALSE(span.pseudoOverridesStroke);
+  }
+}
+
 }  // namespace donner::svg::components

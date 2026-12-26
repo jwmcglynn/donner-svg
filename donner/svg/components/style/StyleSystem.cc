@@ -496,6 +496,7 @@ void InheritExternalProperty(Property<T, cascade>& property, const Property<T, c
     }
   }
   property.state = PropertyState::Set;
+  property.inherited = true;
   property.specificity = css::Specificity().toUserAgentSpecificity();
 }
 
@@ -5404,9 +5405,9 @@ bool ApplyPseudoSheetRules(const css::Stylesheet& sheet, const RuleIndex& index,
                            const ShadowedElementAdapter& adapter,
                            const RuleIndexElementView& elementKeys,
                            const css::SelectorMatchOptions<ShadowedElementAdapter>& options,
-                           StyleResourceBudget& styleBudget, std::vector<std::uint32_t>& candidates,
-                           ComputedStyle& rawRecord, bool& anyMatched,
-                           ParseWarningSink& warningSink) {
+                           StyleResourceBudget& styleBudget, StyleCascadeCounters& counters,
+                           std::vector<std::uint32_t>& candidates, ComputedStyle& rawRecord,
+                           bool& anyMatched, ParseWarningSink& warningSink) {
   if (!index.hasPseudoElementRules()) {
     return true;
   }
@@ -5429,10 +5430,13 @@ bool ApplyPseudoSheetRules(const css::Stylesheet& sheet, const RuleIndex& index,
     anyMatched = true;
     const css::Specificity specificity =
         CascadeSpecificity(match.specificity.withLayerRank(*rank), isUserAgentStylesheet);
-    for (const css::Declaration& declaration : rule.declarations) {
-      if (auto error = rawRecord.properties.parseProperty(declaration, specificity)) {
-        warningSink.add(std::move(*error));
-      }
+    AdmitRuleDeclarations(
+        rule, specificity, styleBudget, counters,
+        [&](const css::Declaration& declaration, css::Specificity declSpecificity) {
+          ParseRuleDeclaration(declaration, declSpecificity, rawRecord.properties, warningSink);
+        });
+    if (styleBudget.rejected()) {
+      return false;
     }
   }
   return true;
@@ -5528,21 +5532,25 @@ Entity FindFirstLetterContainingEntity(Registry& registry, Entity rootEntity) {
   return found != entt::null ? found : rootEntity;
 }
 
+template <typename Prop>
+bool IsConcretePropertyOverride(const Prop& prop) {
+  return prop.isSpecified() && !prop.inherited && prop.state != PropertyState::Inherit &&
+         prop.state != PropertyState::ExplicitUnset;
+}
+
 template <typename Prop, typename Getter>
 bool DescendantSpecifiedPseudoProperty(const Registry& registry, Entity rootEntity,
                                        Entity spanEntity, Getter&& getProp) {
   Entity current = spanEntity;
   while (current != entt::null && current != rootEntity) {
-    if (const auto* authored = registry.try_get<StyleComponent>(current);
-        authored && getProp(authored->properties()).isSpecified()) {
-      return true;
-    }
     if (const auto* style = registry.try_get<ComputedStyleComponent>(current);
         style && style->properties()) {
-      const auto& prop = getProp(*style->properties());
-      if (prop.isSpecified() && !prop.inherited) {
+      if (IsConcretePropertyOverride(getProp(*style->properties()))) {
         return true;
       }
+    } else if (const auto* authored = registry.try_get<StyleComponent>(current);
+               authored && IsConcretePropertyOverride(getProp(authored->properties()))) {
+      return true;
     }
     const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
     current = tree ? tree->parent() : entt::null;
@@ -5607,8 +5615,8 @@ std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
   const auto applySheet = [&](const css::Stylesheet& sheet, const RuleIndex& index,
                               bool isUserAgentStylesheet) {
     if (!ApplyPseudoSheetRules(sheet, index, isUserAgentStylesheet, layers, adapter, elementKeys,
-                               options, styleBudget, candidates, rawRecord, anyMatched,
-                               warningSink)) {
+                               options, styleBudget, metrics.counters, candidates, rawRecord,
+                               anyMatched, warningSink)) {
       budgetExhausted = true;
       return false;
     }
@@ -5651,8 +5659,9 @@ bool ApplyDescendantCustomPropSheetRules(
     const DocumentLayerOrder* layers, const ShadowedElementAdapter& adapter,
     const RuleIndexElementView& elementKeys,
     const css::SelectorMatchOptions<ShadowedElementAdapter>& options,
-    StyleResourceBudget& styleBudget, std::vector<std::uint32_t>& candidates,
-    ComputedStyle& descRecord, ParseWarningSink& warningSink) {
+    StyleResourceBudget& styleBudget, StyleCascadeCounters& counters,
+    std::vector<std::uint32_t>& candidates, ComputedStyle& descRecord,
+    ParseWarningSink& warningSink) {
   const RuleLayerRanks ranks(layers, isUserAgentStylesheet, sheet);
   const std::span<const css::SelectorRule> rules = sheet.rules();
   CollectCandidateRules(rules, index, elementKeys, false, candidates);
@@ -5671,36 +5680,47 @@ bool ApplyDescendantCustomPropSheetRules(
     }
     const css::Specificity specificity =
         CascadeSpecificity(match.specificity.withLayerRank(*rank), isUserAgentStylesheet);
-    for (const css::Declaration& declaration : rule.declarations) {
-      if (std::string_view(declaration.name).starts_with("--")) {
-        if (auto error = descRecord.properties.parseProperty(declaration, specificity)) {
-          warningSink.add(std::move(*error));
-        }
-      }
+    AdmitRuleDeclarations(
+        rule, specificity, styleBudget, counters,
+        [&](const css::Declaration& declaration, css::Specificity declSpecificity) {
+          if (std::string_view(declaration.name).starts_with("--")) {
+            ParseRuleDeclaration(declaration, declSpecificity, descRecord.properties, warningSink);
+          }
+        });
+    if (styleBudget.rejected()) {
+      return false;
     }
   }
   return true;
 }
 
-void ApplyDescendantInlineCustomProperties(const Registry& registry, Entity descEntity,
+bool ApplyDescendantInlineCustomProperties(const Registry& registry, Entity descEntity,
+                                           StyleResourceBudget& styleBudget,
+                                           StyleCascadeCounters& counters,
                                            ComputedStyle& descRecord,
                                            ParseWarningSink& warningSink) {
   const auto* inlineStyle = registry.try_get<StyleComponent>(descEntity);
   if (!inlineStyle) {
-    return;
+    return true;
   }
   for (const auto& [name, entry] : inlineStyle->properties().unparsedProperties) {
-    if (std::string_view(name).starts_with("--")) {
-      if (auto error = descRecord.properties.parseProperty(entry.declaration, entry.specificity)) {
-        warningSink.add(std::move(*error));
-      }
+    if (!std::string_view(name).starts_with("--")) {
+      continue;
     }
+    if (!styleBudget.reserveDeclarationApplication(entry.declaration.values.size(),
+                                                   entry.declaration.sourceByteSize)) {
+      return false;
+    }
+    ++counters.declarationsApplied;
+    ParseRuleDeclaration(entry.declaration, entry.specificity, descRecord.properties, warningSink);
   }
+  return true;
 }
 
 bool CollectDescendantCustomProperties(Registry& registry, Entity descEntity,
                                        const DocumentLayerOrder* layers,
-                                       StyleResourceBudget& styleBudget, ComputedStyle& descRecord,
+                                       StyleResourceBudget& styleBudget,
+                                       StyleCascadeCounters& counters, ComputedStyle& descRecord,
                                        ParseWarningSink& warningSink) {
   const auto* shadow = registry.try_get<ShadowEntityComponent>(descEntity);
   const Entity dataEntity = shadow ? shadow->lightEntity : descEntity;
@@ -5714,8 +5734,8 @@ bool CollectDescendantCustomProperties(Registry& registry, Entity descEntity,
   const auto applySheet = [&](const css::Stylesheet& sheet, const RuleIndex& index,
                               bool isUserAgentStylesheet) {
     if (!ApplyDescendantCustomPropSheetRules(sheet, index, isUserAgentStylesheet, layers, adapter,
-                                             elementKeys, options, styleBudget, candidates,
-                                             descRecord, warningSink)) {
+                                             elementKeys, options, styleBudget, counters,
+                                             candidates, descRecord, warningSink)) {
       budgetExhausted = true;
       return false;
     }
@@ -5740,8 +5760,8 @@ bool CollectDescendantCustomProperties(Registry& registry, Entity descEntity,
   if (budgetExhausted || styleBudget.rejected()) {
     return false;
   }
-  ApplyDescendantInlineCustomProperties(registry, dataEntity, descRecord, warningSink);
-  return true;
+  return ApplyDescendantInlineCustomProperties(registry, dataEntity, styleBudget, counters,
+                                               descRecord, warningSink);
 }
 
 std::shared_ptr<const CustomPropertyMap> BuildFirstLetterCustomProperties(
@@ -5775,8 +5795,8 @@ std::shared_ptr<const CustomPropertyMap> BuildFirstLetterCustomProperties(
   for (const Entity descEntity : chain) {
     ComputedStyle descRecord;
     descRecord.customProperties = currentMap;
-    if (!CollectDescendantCustomProperties(registry, descEntity, layers, styleBudget, descRecord,
-                                           warningSink)) {
+    if (!CollectDescendantCustomProperties(registry, descEntity, layers, styleBudget,
+                                           metrics.counters, descRecord, warningSink)) {
       return nullptr;
     }
     if (HasLocalCustomProperties(descRecord.properties)) {
@@ -5832,7 +5852,8 @@ void ComputeTextPseudoStylesForEntityWithLayers(Registry& registry, Entity entit
     registry.emplace_or_replace<ComputedTextPseudoStylesComponent>(
         entity,
         ComputedTextPseudoStylesComponent{std::move(firstLine), std::move(firstLetter),
-                                          std::move(firstLineRaw), std::move(firstLetterRaw)});
+                                          std::move(firstLineRaw), std::move(firstLetterRaw),
+                                          GetStyleResourceBudget(registry).retainedStyleBytes()});
   } else {
     registry.remove<ComputedTextPseudoStylesComponent>(entity);
   }
@@ -6045,7 +6066,7 @@ std::shared_ptr<const CustomPropertyMap> ReplayOccurrenceCustomPropertyChain(
     ComputedStyle descRecord;
     descRecord.customProperties = currentMap;
     if (!CollectDescendantCustomProperties(registry, descEntity, layers.get(), styleBudget,
-                                           descRecord, localWarnings)) {
+                                           metrics.counters, descRecord, localWarnings)) {
       return nullptr;
     }
     if (HasLocalCustomProperties(descRecord.properties)) {

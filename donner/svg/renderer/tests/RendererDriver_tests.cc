@@ -4372,5 +4372,61 @@ TEST_F(RendererDriverTest, FirstLineRelativeLengthResolvesAgainstOccurrenceTextR
   EXPECT_THAT(letterSpacingPx, testing::Optional(testing::DoubleNear(20.0, 1e-6)));
 }
 
+TEST_F(RendererDriverTest, DescendantExplicitInheritAndUnsetResolveThroughFirstLineAndFirstLetter) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-line { fill: red; font-size: 24px; line-height: 40px; }
+      text::first-letter { fill: inherit; font-size: 200%; }
+    </style>
+    <text x="10" y="50" font-family="sans-serif" font-size="12" fill="blue">
+      <tspan fill="inherit" font-size="inherit" style="line-height: inherit">Hello</tspan>
+      <tspan style="fill: unset">World</tspan>
+      <tspan fill="green">Stay</tspan>
+    </text>
+  )svg",
+                                      Vector2i(300, 100));
+
+  std::optional<components::ResolvedPaintServer> firstLetterFill;
+  std::optional<Lengthd> firstLetterFontSize;
+  std::optional<components::ResolvedPaintServer> elloFill;
+  std::optional<double> elloLineHeightPx;
+  std::optional<components::ResolvedPaintServer> worldFill;
+  std::optional<components::ResolvedPaintServer> stayFill;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* h = FindSpanWithText(text, "H")) {
+              firstLetterFill = h->resolvedFill;
+              firstLetterFontSize = h->fontSize;
+            }
+            if (const auto* ello = FindSpanWithText(text, "ello")) {
+              elloFill = ello->resolvedFill;
+              elloLineHeightPx = ello->pseudoLineHeightPx;
+            }
+            if (const auto* world = FindSpanWithText(text, "World")) {
+              worldFill = world->resolvedFill;
+            }
+            if (const auto* stay = FindSpanWithText(text, "Stay")) {
+              stayFill = stay->resolvedFill;
+            }
+          });
+
+  driver.draw(document);
+
+  const PaintServer::Solid kRed(css::Color(css::RGBA(255, 0, 0, 255)));
+  const PaintServer::Solid kGreen(css::Color(css::RGBA(0, 128, 0, 255)));
+  EXPECT_THAT(firstLetterFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kRed)));
+  EXPECT_THAT(firstLetterFontSize, testing::Optional(Lengthd(48.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(elloFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kRed)));
+  EXPECT_THAT(elloLineHeightPx, testing::Optional(testing::DoubleNear(40.0, 1e-6)));
+  EXPECT_THAT(worldFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kRed)));
+  EXPECT_THAT(stayFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kGreen)));
+}
+
 }  // namespace
 }  // namespace donner::svg

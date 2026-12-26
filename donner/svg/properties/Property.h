@@ -214,12 +214,11 @@ struct Property {
       if (parent.isSpecified() && canInherit &&
           (state == PropertyState::NotSet || state == PropertyState::Inherit ||
            state == PropertyState::ExplicitUnset)) {
-        const bool wasNotSet = state == PropertyState::NotSet;
         // Inherit from parent.
         value = parent.get();
         // Keep current specificity.
         state = PropertyState::Set;
-        inherited = wasNotSet;
+        inherited = true;
       }
     } else {
       // Inherit only if the state is Inherit.
@@ -227,7 +226,7 @@ struct Property {
         value = parent.get();
         // Keep current specificity.
         state = PropertyState::Set;
-        inherited = false;
+        inherited = true;
       }
     }
   }

@@ -221,6 +221,8 @@ struct ComputedTextPseudoStylesComponent {
   /// Unresolved allowed declarations for `::first-letter`, used to re-resolve relative font and
   /// inherited values against `<use>` occurrence styles.
   std::shared_ptr<const PropertyRegistry> firstLetterRaw;
+  /// Shared retained-byte budget account for per-span merged pseudo-element snapshots.
+  std::shared_ptr<RetainedStyleBytes> retainedStyleBytes;
 };
 
 // A stored record may be shared by other entities and by render snapshots, so nothing reachable

@@ -5936,4 +5936,37 @@ TEST_F(StyleSystemTest, OfTypePseudoClassesCompareLocalNamesCaseSensitively) {
   }
 }
 
+TEST_F(StyleSystemTest, PseudoRulesChargeDeclarationBudgetAndFailClosed) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-line {
+          fill: red;
+          stroke: blue;
+          font-size: 20px;
+          font-weight: bold;
+          letter-spacing: 2px;
+          word-spacing: 3px;
+          opacity: 0.8;
+        }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  Registry& registry = document.registry();
+  StyleResourceBudget::Limits tightLimits;
+  tightLimits.declarationApplications = 3;
+  registry.ctx().erase<StyleResourceBudget>();
+  auto& budget = registry.ctx().emplace<StyleResourceBudget>(tightLimits);
+
+  ParseWarningSink warningSink;
+  StyleSystem().computeAllStyles(registry, warningSink);
+
+  EXPECT_TRUE(budget.rejected());
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  EXPECT_EQ(text->entityHandle().try_get<ComputedTextPseudoStylesComponent>(), nullptr);
+}
+
 }  // namespace donner::svg::components

@@ -1109,20 +1109,24 @@ private:
     return it != kFirstLetterPunctuationRanges.begin() && cp <= (it - 1)->last;
   }
 
+  template <typename Prop>
+  static bool IsConcretePropertyOverride(const Prop& prop) {
+    return prop.isSpecified() && !prop.inherited && prop.state != PropertyState::Inherit &&
+           prop.state != PropertyState::ExplicitUnset;
+  }
+
   template <typename Prop, typename Getter>
   bool DescendantSpecifiedProperty(Entity spanEntity, Getter&& getProp) const {
     Entity current = spanEntity;
     while (current != entt::null && current != rootHandle_.entity()) {
-      if (const auto* authored = registry_.try_get<StyleComponent>(current);
-          authored && getProp(authored->properties()).isSpecified()) {
-        return true;
-      }
       if (const auto* style = registry_.try_get<ComputedStyleComponent>(current);
           style && style->properties()) {
-        const auto& prop = getProp(*style->properties());
-        if (prop.isSpecified() && !prop.inherited) {
+        if (IsConcretePropertyOverride(getProp(*style->properties()))) {
           return true;
         }
+      } else if (const auto* authored = registry_.try_get<StyleComponent>(current);
+                 authored && IsConcretePropertyOverride(getProp(authored->properties()))) {
+        return true;
       }
       const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
       current = tree ? tree->parent() : entt::null;
@@ -1143,15 +1147,69 @@ private:
   }
 
   template <typename PropType>
-  static void RecordPseudoPaintOverride(ComputedTextComponent::TextSpan& span,
+  static void RecordPseudoPaintOverride(bool& overridesFill, bool& overridesStroke,
                                         const PropertyRegistry& pseudoProps, const PropType& src) {
     if constexpr (std::is_same_v<PropType, decltype(pseudoProps.fill)>) {
       if (&src == &pseudoProps.fill) {
-        span.pseudoOverridesFill = true;
+        overridesFill = true;
       } else if (&src == &pseudoProps.stroke) {
-        span.pseudoOverridesStroke = true;
+        overridesStroke = true;
       }
     }
+  }
+
+  static void CommitPseudoSpanMetadata(
+      ComputedTextComponent::TextSpan& span, bool isFirstLine,
+      const ComputedTextComponent::TextSpan::PseudoPropertyMask& appliedMask, bool overridesFill,
+      bool overridesStroke) {
+    if (overridesFill) {
+      span.pseudoOverridesFill = true;
+    }
+    if (overridesStroke) {
+      span.pseudoOverridesStroke = true;
+    }
+    if (isFirstLine) {
+      span.firstLineOverrideMask |= appliedMask;
+    } else {
+      span.firstLetterOverrideMask |= appliedMask;
+    }
+  }
+
+  struct MergedPseudoCacheEntry {
+    const PropertyRegistry* baseProps = nullptr;
+    const PropertyRegistry* pseudoProps = nullptr;
+    bool isFirstLine = false;
+    ComputedTextComponent::TextSpan::PseudoPropertyMask appliedMask;
+    std::shared_ptr<const PropertyRegistry> merged;
+  };
+
+  std::shared_ptr<const PropertyRegistry> allocateMergedPseudoStyle(
+      PropertyRegistry&& merged) const {
+    const std::size_t bytes = sizeof(PropertyRegistry) + merged.complexPropertyBytes();
+    const std::shared_ptr<RetainedStyleBytes> account = retainedStyleBytes_;
+    if (account && !account->reserve(bytes)) {
+      return nullptr;
+    }
+    auto* heapProps = new PropertyRegistry(std::move(merged));
+    auto deleter = [account, bytes](const PropertyRegistry* ptr) {
+      delete ptr;
+      if (account) {
+        account->release(bytes);
+      }
+    };
+    return std::shared_ptr<const PropertyRegistry>(heapProps, std::move(deleter));
+  }
+
+  std::shared_ptr<const PropertyRegistry> findCachedPseudoStyle(
+      const PropertyRegistry* baseProps, const PropertyRegistry* pseudoProps, bool isFirstLine,
+      const ComputedTextComponent::TextSpan::PseudoPropertyMask& appliedMask) const {
+    for (const auto& entry : pseudoStyleCache_) {
+      if (entry.baseProps == baseProps && entry.pseudoProps == pseudoProps &&
+          entry.isFirstLine == isFirstLine && entry.appliedMask == appliedMask) {
+        return entry.merged;
+      }
+    }
+    return nullptr;
   }
 
   std::shared_ptr<const PropertyRegistry> mergeSpanPseudoStyle(
@@ -1162,9 +1220,10 @@ private:
       return nullptr;
     }
 
-    PropertyRegistry merged = *baseProps;
+    ComputedTextComponent::TextSpan::PseudoPropertyMask appliedMask;
+    bool overridesFill = false;
+    bool overridesStroke = false;
     const auto srcTuple = pseudoProps.allProperties();
-    auto dstTuple = merged.allPropertiesMutable();
     const bool isDescendant = span.sourceEntity != rootHandle_.entity();
     PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
       const auto& src = std::get<index.value>(srcTuple);
@@ -1186,15 +1245,30 @@ private:
           }
         }
       }
-      RecordPseudoPaintOverride(span, pseudoProps, src);
-      if (isFirstLine) {
-        span.firstLineOverrideMask.set(index.value);
-      } else {
-        span.firstLetterOverrideMask.set(index.value);
-      }
-      std::get<index.value>(dstTuple) = src;
+      RecordPseudoPaintOverride(overridesFill, overridesStroke, pseudoProps, src);
+      appliedMask.set(index.value);
     });
-    return std::make_shared<const PropertyRegistry>(std::move(merged));
+
+    std::shared_ptr<const PropertyRegistry> result =
+        findCachedPseudoStyle(baseProps, &pseudoProps, isFirstLine, appliedMask);
+    if (!result) {
+      PropertyRegistry merged = *baseProps;
+      auto dstTuple = merged.allPropertiesMutable();
+      PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+        if (appliedMask.test(index.value)) {
+          std::get<index.value>(dstTuple) = std::get<index.value>(srcTuple);
+        }
+      });
+      result = allocateMergedPseudoStyle(std::move(merged));
+      if (!result) {
+        return nullptr;
+      }
+      pseudoStyleCache_.push_back(
+          MergedPseudoCacheEntry{baseProps, &pseudoProps, isFirstLine, appliedMask, result});
+    }
+
+    CommitPseudoSpanMetadata(span, isFirstLine, appliedMask, overridesFill, overridesStroke);
+    return result;
   }
 
   void splitSpanAtByte(std::size_t spanIndex, std::size_t splitByte) {
@@ -1274,7 +1348,11 @@ private:
 
   void applyPseudoStyleToSpan(ComputedTextComponent::TextSpan& span,
                               const PropertyRegistry& pseudoProps, bool isFirstLine) const {
-    span.pseudoStyle = mergeSpanPseudoStyle(span, pseudoProps, isFirstLine);
+    auto merged = mergeSpanPseudoStyle(span, pseudoProps, isFirstLine);
+    if (!merged) {
+      return;
+    }
+    span.pseudoStyle = std::move(merged);
     if (isFirstLine) {
       span.hasFirstLinePseudoStyle = true;
     } else {
@@ -1425,6 +1503,7 @@ private:
     if (!pseudoStyles) {
       return;
     }
+    retainedStyleBytes_ = pseudoStyles->retainedStyleBytes;
     if (pseudoStyles->firstLine) {
       applyFirstLinePseudoStyle(*pseudoStyles->firstLine);
       const auto* rootStyle = rootHandle_.try_get<ComputedStyleComponent>();
@@ -1449,6 +1528,8 @@ private:
   std::vector<PendingTextSpan> pendingSpans_;
   std::vector<RcString> userLanguages_;
   std::vector<RcString> supportedExtensions_;
+  std::shared_ptr<RetainedStyleBytes> retainedStyleBytes_;
+  mutable std::vector<MergedPseudoCacheEntry> pseudoStyleCache_;
 };
 
 }  // namespace
