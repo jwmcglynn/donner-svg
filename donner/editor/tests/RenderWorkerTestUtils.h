@@ -31,19 +31,14 @@
 #include "donner/editor/CapturedPresentation.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
-#include "donner/editor/GlTextureCache.h"
 #include "donner/editor/OverlayRenderer.h"
-#include "donner/editor/PresentationRenderScheduler.h"
 #include "donner/editor/PresentedFrameComposer.h"
-#include "donner/editor/RenderCoordinator.h"
 #include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/TracyWrapper.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/editor/tests/AsyncTestPolling.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
-#include "donner/editor/tests/FramePresentationTestAccess.h"
-#include "donner/editor/tests/RenderCoordinatorTestAccess.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/compositor/CompositorController.h"
@@ -180,14 +175,6 @@ inline std::optional<RenderResult> WaitForRenderResult(RenderWorker& renderWorke
   return PollForResult([&] { return renderWorker.pollResult(); });
 }
 
-/// Consumes the coordinator's worker results until its worker is idle, as the editor's frame loop
-/// does, under the shared stall guard. @return Whether the worker went idle.
-inline bool DrainCoordinator(RenderCoordinator& coordinator, EditorApp& app,
-                             const ViewportState& viewport, GlTextureCache& textures) {
-  return PollUntil([&] { coordinator.pollRenderResult(app, viewport, textures); },
-                   [&] { return !coordinator.renderWorker().isBusy(); });
-}
-
 inline std::string DescribeCompositeSegments(
     const std::vector<svg::compositor::CompositorController::CompositeTileSnapshot>& tiles) {
   std::ostringstream out;
@@ -272,7 +259,6 @@ constexpr bool kRenderWorkerWallclockTestsEnabled =
 using render_worker_test_support::AsGraphicsElement;
 using render_worker_test_support::ContainsFullCanvasTile;
 using render_worker_test_support::DescribeCompositeSegments;
-using render_worker_test_support::DrainCoordinator;
 using render_worker_test_support::FindLayerTile;
 using render_worker_test_support::FullCanvasPixels;
 using render_worker_test_support::HasPresentationPayload;

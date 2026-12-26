@@ -967,21 +967,20 @@ donner_perf_cc_test(
 _RENDER_WORKER_TEST_DEPS = [
     ":async_test_polling",
     ":bitmap_golden_compare",
-    ":frame_presentation_test_access",
-    ":render_coordinator_test_access",
     "//donner/base:base_test_utils",
     "//donner/base:threading_config",
     "//donner/base/tasks:task_scheduler",
-    "//donner/editor:render_worker",
     "//donner/editor:async_svg_document",
+    "//donner/editor:attribute_writeback",
     "//donner/editor:captured_presentation",
     "//donner/editor:command_queue",
     "//donner/editor:editor_app",
-    "//donner/editor:gl_texture_cache",
     "//donner/editor:overlay_renderer",
     "//donner/editor:presented_frame_composer",
-    "//donner/editor:render_coordinator",
+    "//donner/editor:render_worker",
+    "//donner/editor:select_tool",
     "//donner/editor:tracy_wrapper",
+    "//donner/editor:viewport_state",
     "//donner/svg/compositor",
     "//donner/svg/internal:rendering_diagnostics",
     "//donner/svg/renderer",
@@ -989,6 +988,14 @@ _RENDER_WORKER_TEST_DEPS = [
     "//donner/svg/renderer/tests:rgba_test_matchers",
     "//donner/svg/tests:parser_test_utils",
     "@com_google_gtest//:gtest",
+]
+
+_RENDER_WORKER_COORDINATOR_TEST_DEPS = _RENDER_WORKER_TEST_DEPS + [
+    ":frame_presentation_test_access",
+    ":render_coordinator_test_access",
+    "//donner/editor:gl_texture_cache",
+    "//donner/editor:presentation_render_scheduler",
+    "//donner/editor:render_coordinator",
 ]
 
 donner_cc_test(
@@ -1031,8 +1038,6 @@ cc_library(
 
 donner_cc_library(
     name = "render_worker_test_utils",
-    # Sees Geode-only editor deps through _RENDER_WORKER_TEST_DEPS.
-    variant_neutral = False,
     testonly = 1,
     srcs = ["RenderWorkerTestMain.cc"],
     hdrs = ["RenderWorkerTestUtils.h"],
@@ -1042,10 +1047,18 @@ donner_cc_library(
     }),
 )
 
+donner_cc_library(
+    name = "render_worker_coordinator_test_utils",
+    # Sees Geode-only editor deps through _RENDER_WORKER_COORDINATOR_TEST_DEPS.
+    variant_neutral = False,
+    testonly = 1,
+    hdrs = ["RenderWorkerCoordinatorTestUtils.h"],
+    deps = [":render_worker_test_utils"] + _RENDER_WORKER_COORDINATOR_TEST_DEPS,
+)
+
 donner_cc_test(
     name = "render_worker_tests",
-    # Sees Geode-only editor deps through _RENDER_WORKER_TEST_DEPS.
-    variant_neutral = False,
+    renderer_backend = "tiny_skia",
     srcs = ["RenderWorker_tests.cc"],
     data = [
         "//:donner_splash.svg",
@@ -1061,8 +1074,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_worker_compositing_tests",
-    # Sees Geode-only editor deps through _RENDER_WORKER_TEST_DEPS.
-    variant_neutral = False,
+    renderer_backend = "tiny_skia",
     srcs = ["RenderWorkerCompositing_tests.cc"],
     data = [
         "//:donner_splash.svg",
@@ -1076,7 +1088,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_worker_e2e_tests",
-    # Sees Geode-only editor deps through _RENDER_WORKER_TEST_DEPS.
+    # Sees Geode-only editor deps through _RENDER_WORKER_COORDINATOR_TEST_DEPS.
     variant_neutral = False,
     srcs = ["RenderWorkerE2E_tests.cc"],
     data = [
@@ -1086,12 +1098,12 @@ donner_cc_test(
     opens_gpu_device = True,
     shard_count = 2,
     variants = ["geode"],
-    deps = [":render_worker_test_utils"] + _RENDER_WORKER_TEST_DEPS,
+    deps = [":render_worker_coordinator_test_utils"] + _RENDER_WORKER_COORDINATOR_TEST_DEPS,
 )
 
 donner_cc_test(
     name = "render_worker_coordinator_tests",
-    # Sees Geode-only editor deps through _RENDER_WORKER_TEST_DEPS.
+    # Sees Geode-only editor deps through _RENDER_WORKER_COORDINATOR_TEST_DEPS.
     variant_neutral = False,
     srcs = ["RenderWorkerCoordinator_tests.cc"],
     data = [
@@ -1101,7 +1113,7 @@ donner_cc_test(
     opens_gpu_device = True,
     shard_count = 2,
     variants = ["geode"],
-    deps = [":render_worker_test_utils"] + _RENDER_WORKER_TEST_DEPS,
+    deps = [":render_worker_coordinator_test_utils"] + _RENDER_WORKER_COORDINATOR_TEST_DEPS,
 )
 
 # INVARIANT: Count GPU owner round trips with the fake bridge so browser scheduling
@@ -1157,7 +1169,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_worker_wallclock_tests",
-    # Sees Geode-only editor deps through _RENDER_WORKER_TEST_DEPS.
+    # Sees Geode-only editor deps through _RENDER_WORKER_COORDINATOR_TEST_DEPS.
     variant_neutral = False,
     srcs = [
         "RenderWorkerCoordinator_tests.cc",
@@ -1171,7 +1183,7 @@ donner_cc_test(
         "manual",
         "perf",
     ],
-    deps = [":render_worker_test_utils"] + _RENDER_WORKER_TEST_DEPS,
+    deps = [":render_worker_coordinator_test_utils"] + _RENDER_WORKER_COORDINATOR_TEST_DEPS,
 )
 
 donner_cc_test(
