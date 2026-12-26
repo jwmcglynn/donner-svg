@@ -1048,6 +1048,7 @@ private:
   RendererTextMaterializationBudget* clipGeometryCopyBudget_ = &ownedClipGeometryCopyBudget_;
   CssMaskRasterWorkBudget ownedCssMaskRasterWorkBudget_;
   CssMaskRasterWorkBudget* cssMaskRasterWorkBudget_ = &ownedCssMaskRasterWorkBudget_;
+  int maskReplayDepth_ = 0;
   const std::function<bool()>* activeCancelPoll_ = nullptr;
   SecurityStats* securityStats_ = nullptr;
   class DeferredWarnings;
@@ -1057,6 +1058,9 @@ private:
   StylePassScheduler scheduler_ = {};
 
   void syncFilterPreparationStats();
+  bool shouldStopTraversal() const;
+  static bool ShouldStopTraversalThunk(const void* driver);
+  void popRemainingSubtrees(std::vector<DeferredPop>& stack);
   bool pushRangeEntityIsolatedLayer(Entity entity, const components::ComputedStyleComponent& style,
                                     bool filterHidesElement);
   /// Paints the canvas background as the first draw of the root element group when @p entity is

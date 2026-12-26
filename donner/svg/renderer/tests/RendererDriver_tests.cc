@@ -3782,5 +3782,122 @@ TEST_F(RendererDriverTest, MultiLayerMaskReplayBudgetStopsRepeatedMaskAmplificat
   EXPECT_LT(maskCompositeLayerPushes, 1200);
 }
 
+TEST_F(RendererDriverTest, MaskBranchResolutionBudgetExhaustionFailsClosed) {
+  std::string body = "<defs>";
+  for (int i = 0; i < 6; ++i) {
+    body += "<mask id=\"m" + std::to_string(i) + "\"/>";
+  }
+  body += "</defs>";
+  // Repeated identical hrefs in one declaration must deduplicate before charging resolutions.
+  // With cap 2 across 3 distinct styles, whichever rect is visited third must fail closed rather
+  // than discarding its mask.
+  body += R"svg(<rect id="r0" style="mask-image: url(#m0), url(#m0), url(#m0)" )svg"
+          R"svg(width="8" height="8" fill="red"/>)svg";
+  body += R"svg(<rect id="r1" style="mask-image: url(#m1)" width="8" height="8" fill="red"/>)svg";
+  body += R"svg(<rect id="r2" style="mask-image: url(#m2)" width="8" height="8" fill="red"/>)svg";
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  auto& branchBudget =
+      document.registry().ctx().emplace<components::MaskShadowBranchResourceBudget>();
+  branchBudget.setMaxMaskResolutionsForTesting(2u);
+
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  EXPECT_TRUE(branchBudget.rejected());
+  EXPECT_EQ(branchBudget.maskResolutions(), 2u);
+
+  int admittedCount = 0;
+  int rejectedCount = 0;
+  for (const char* selector : {"#r0", "#r1", "#r2"}) {
+    const auto elem = document.querySelector(selector);
+    ASSERT_TRUE(elem.has_value());
+    const auto* instance = elem->entityHandle().try_get<components::RenderingInstanceComponent>();
+    ASSERT_NE(instance, nullptr);
+    ASSERT_TRUE(instance->mask.has_value());
+    EXPECT_TRUE(instance->mask->valid());
+    if (instance->mask->sharedLayers == components::ResolvedMask::RejectedEmptyMaskLayers()) {
+      ++rejectedCount;
+    } else {
+      ++admittedCount;
+    }
+  }
+  EXPECT_EQ(admittedCount, 2);
+  EXPECT_EQ(rejectedCount, 1);
+}
+
+TEST_F(RendererDriverTest, MaskExtraBranchRefsBudgetExhaustionFailsClosed) {
+  std::string body = "<defs>";
+  for (int i = 0; i < 4; ++i) {
+    body += "<mask id=\"m" + std::to_string(i) +
+            R"svg("><rect width="8" height="8" fill="white"/></mask>)svg";
+  }
+  body += "</defs>";
+  body += R"svg(<rect id="victim" style="mask-image: url(#m0), url(#m1), url(#m2), url(#m3)" )svg"
+          R"svg(width="8" height="8" fill="red"/>)svg";
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  auto& branchBudget =
+      document.registry().ctx().emplace<components::MaskShadowBranchResourceBudget>();
+  branchBudget.setMaxExtraBranchRefsForTesting(1u);
+
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  EXPECT_TRUE(branchBudget.rejected());
+  const auto victim = document.querySelector("#victim");
+  ASSERT_TRUE(victim.has_value());
+  const auto* instance = victim->entityHandle().try_get<components::RenderingInstanceComponent>();
+  ASSERT_NE(instance, nullptr);
+  ASSERT_TRUE(instance->mask.has_value());
+  EXPECT_TRUE(instance->mask->valid());
+  EXPECT_EQ(instance->mask->sharedLayers, components::ResolvedMask::RejectedEmptyMaskLayers());
+}
+
+TEST_F(RendererDriverTest, MultiLayerMaskInlineSvgImageSubdocumentChargesReplayBudget) {
+  // Build an inline SVG <image> containing 200 child <rect> elements inside #m. The host mask
+  // subtree itself has only 2 instances, so 16 hosts x 64 layers would only charge 2,048 host
+  // instances unless traverseSubDocument charges the child registry's entities too.
+  std::string childSvg =
+      "%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%208%208%22%3E";
+  for (int i = 0; i < 200; ++i) {
+    childSvg += "%3Crect%20width=%224%22%20height=%224%22%20fill=%22white%22/%3E";
+  }
+  childSvg += "%3C/svg%3E";
+
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m)";
+  }
+  std::string body =
+      "<defs><mask id=\"m\"><image width=\"8\" height=\"8\" href=\"data:image/svg+xml," + childSvg +
+      "\"/></mask></defs><style>rect.host { mask-image: " + maskList + "; }</style>";
+  for (int i = 0; i < 16; ++i) {
+    body += R"svg(<rect class="host" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  RendererCssMaskRasterWorkBudget budget;
+  ::testing::NiceMock<MockRendererInterface> mockRenderer;
+  ON_CALL(mockRenderer, cssMaskRasterWorkBudget()).WillByDefault(testing::Return(&budget));
+
+  int maskCompositeLayerPushes = 0;
+  ON_CALL(mockRenderer, pushMaskCompositeLayer(_)).WillByDefault([&](MaskCompositeMode) {
+    ++maskCompositeLayerPushes;
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskRasterRejected);
+  EXPECT_TRUE(budget.maskReplayExhausted);
+  // 16 * 64 = 1,024 potential layers; ~203 instances/layer hits the 64K budget around ~323 layers.
+  EXPECT_LT(maskCompositeLayerPushes, 400);
+}
+
 }  // namespace
 }  // namespace donner::svg

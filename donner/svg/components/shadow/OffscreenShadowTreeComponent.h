@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <span>
@@ -13,6 +14,64 @@
 #include "donner/svg/graph/Reference.h"
 
 namespace donner::svg::components {
+
+/**
+ * Aggregate budget bounding uncached `<mask>` URL resolutions and retained extra `<mask>` shadow
+ * branch references during a render-tree rebuild.
+ */
+class MaskShadowBranchResourceBudget {
+public:
+  /// Maximum newly allocated extra `<mask>` branch references retained per rebuild pass.
+  static constexpr std::size_t kMaximumExtraBranchRefs = 16 * 1024;
+  /// Maximum uncached `<mask>` URL resolutions performed per rebuild pass.
+  static constexpr std::size_t kMaximumMaskResolutions = 64 * 1024;
+
+  /// Reset counters before a full render-tree rebuild while preserving any test-configured limits.
+  void reset() {
+    allocatedExtraRefs_ = 0;
+    maskResolutions_ = 0;
+    rejected_ = false;
+  }
+
+  /// Reserve one uncached `<mask>` URL resolution.
+  [[nodiscard]] bool reserveResolution() {
+    if (maskResolutions_ >= maxMaskResolutions_) {
+      rejected_ = true;
+      return false;
+    }
+    ++maskResolutions_;
+    return true;
+  }
+
+  /// Reserve \p extraCount newly allocated extra `<mask>` branch references.
+  [[nodiscard]] bool reserveExtraRefs(std::size_t extraCount) {
+    if (extraCount > maxExtraBranchRefs_ - allocatedExtraRefs_) {
+      rejected_ = true;
+      return false;
+    }
+    allocatedExtraRefs_ += extraCount;
+    return true;
+  }
+
+  /// Number of uncached `<mask>` URL resolutions admitted in the current rebuild.
+  [[nodiscard]] std::size_t maskResolutions() const { return maskResolutions_; }
+  /// Number of newly allocated extra `<mask>` branch references admitted in the current rebuild.
+  [[nodiscard]] std::size_t allocatedExtraRefs() const { return allocatedExtraRefs_; }
+  /// Whether either mask-branch limit was exceeded in the current rebuild.
+  [[nodiscard]] bool rejected() const { return rejected_; }
+
+  /// Override the uncached `<mask>` URL resolution limit for unit tests.
+  void setMaxMaskResolutionsForTesting(std::size_t limit) { maxMaskResolutions_ = limit; }
+  /// Override the extra `<mask>` branch reference limit for unit tests.
+  void setMaxExtraBranchRefsForTesting(std::size_t limit) { maxExtraBranchRefs_ = limit; }
+
+private:
+  std::size_t maxExtraBranchRefs_ = kMaximumExtraBranchRefs;
+  std::size_t maxMaskResolutions_ = kMaximumMaskResolutions;
+  std::size_t allocatedExtraRefs_ = 0;
+  std::size_t maskResolutions_ = 0;
+  bool rejected_ = false;
+};
 
 /**
  * Defines an offscreen shadow tree attached to the current entity (the shadow host).
@@ -105,11 +164,20 @@ public:
     return extraMaskBranches_;
   }
 
+  /// Records whether resolving or allocating `<mask>` shadow branches exceeded resource budgets.
+  void setMaskBranchesRejected(bool rejected) { maskBranchesRejected_ = rejected; }
+
+  /// True if resolving or allocating `<mask>` shadow branches exceeded resource budgets and the
+  /// host's mask must fail closed.
+  [[nodiscard]] bool maskBranchesRejected() const { return maskBranchesRejected_; }
+
 private:
   /// Contains all of the branches for this shadow tree.
   std::map<ShadowBranchType, Reference> branches_;
   /// Shared immutable additional `<mask>` references for multi-layer CSS masks.
   std::shared_ptr<const std::vector<Reference>> extraMaskBranches_;
+  /// True when mask shadow-branch resolution or allocation exceeded its rebuild budget.
+  bool maskBranchesRejected_ = false;
 };
 
 }  // namespace donner::svg::components

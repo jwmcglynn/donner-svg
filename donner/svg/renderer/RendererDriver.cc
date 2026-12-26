@@ -5668,6 +5668,22 @@ bool IsSingleDefaultMaskLayer(const components::ResolvedMask& mask) {
   return layers.empty() || (!layers[0].isCssImage() && layers[0].mode == MaskMode::MatchSource);
 }
 
+bool RendererDriver::shouldStopTraversal() const {
+  return (activeCancelPoll_ != nullptr && *activeCancelPoll_ && (*activeCancelPoll_)()) ||
+         (maskReplayDepth_ > 0 && cssMaskRasterWorkBudget_ != nullptr &&
+          cssMaskRasterWorkBudget_->maskReplayExhausted);
+}
+
+bool RendererDriver::ShouldStopTraversalThunk(const void* driver) {
+  return static_cast<const RendererDriver*>(driver)->shouldStopTraversal();
+}
+
+void RendererDriver::popRemainingSubtrees(std::vector<DeferredPop>& stack) {
+  while (!stack.empty()) {
+    popEndedSubtrees(stack, stack.back().lastEntity);
+  }
+}
+
 void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
   while (!view.done()) {
     const components::RenderingInstanceComponent& instance = view.get();
@@ -5826,7 +5842,7 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
 
   // Draw until (and including) the end entity.
   bool foundEnd = false;
-  while (!view.done() && !foundEnd) {
+  while (!view.done() && !foundEnd && !shouldStopTraversal()) {
     foundEnd = view.currentEntity() == endEntity;
 
     const components::RenderingInstanceComponent& instance = view.get();
@@ -5935,6 +5951,7 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
 
     popEndedSubtrees(localDeferred, entity);
   }
+  popRemainingSubtrees(localDeferred);
 }
 
 void RendererDriver::paintRootGroupBackground(
@@ -7284,6 +7301,12 @@ void RendererDriver::replayMaskSubtree(RenderingInstanceView& view, Registry& re
   if (bounds.isEmpty()) {
     return;
   }
+  struct ScopedMaskReplayDepth {
+    int& depth;
+    explicit ScopedMaskReplayDepth(int& d) : depth(d) { ++depth; }
+    ~ScopedMaskReplayDepth() { --depth; }
+  };
+  const ScopedMaskReplayDepth replayScope(maskReplayDepth_);
   RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_, registry);
   const RenderingInstanceView::SavedState savedPosition = view.save();
   if (view.isFullSnapshot() && view.seek(subtree.firstRenderedEntity)) {
@@ -7362,17 +7385,22 @@ bool RendererDriver::renderMaskLayerIntoActiveTarget(
     replayMaskSubtree(view, registry, *layer.subtreeInfo, shapeBounds);
   }
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
+  const bool replayFailed =
+      IsCancelRequested(activeCancelPoll_) ||
+      (cssMaskRasterWorkBudget_ != nullptr && cssMaskRasterWorkBudget_->maskReplayExhausted);
   renderer_.transitionMaskToContent();
-  renderer_.setTransform(surfaceFromEntity);
-  PaintParams whitePaint;
-  whitePaint.fill = PaintServer::Solid(css::Color(css::RGBA(255, 255, 255, 255)));
-  whitePaint.stroke = PaintServer::None();
-  whitePaint.opacity = 1.0;
-  whitePaint.fillOpacity = 1.0;
-  renderer_.setPaint(whitePaint);
-  renderer_.drawRect(coverRect, StrokeParams{});
+  if (!replayFailed) {
+    renderer_.setTransform(surfaceFromEntity);
+    PaintParams whitePaint;
+    whitePaint.fill = PaintServer::Solid(css::Color(css::RGBA(255, 255, 255, 255)));
+    whitePaint.stroke = PaintServer::None();
+    whitePaint.opacity = 1.0;
+    whitePaint.fillOpacity = 1.0;
+    renderer_.setPaint(whitePaint);
+    renderer_.drawRect(coverRect, StrokeParams{});
+  }
   renderer_.popMask();
-  return true;
+  return !replayFailed;
 }
 
 void RendererDriver::skipAheadMaskSubtrees(RenderingInstanceView& view, Registry& registry,
@@ -8740,8 +8768,9 @@ void RendererDriver::drawAdmittedSubDocument(SVGDocument& subDocument, const Box
                                              const PreserveAspectRatio& aspectRatio,
                                              const Transform2d& parentAbsoluteTransform,
                                              Registry& hostRegistry, Entity hostEntity) {
-  if (!std::isfinite(viewportBounds.width()) || !std::isfinite(viewportBounds.height()) ||
-      viewportBounds.width() <= 0.0 || viewportBounds.height() <= 0.0) {
+  if (shouldStopTraversal() || !std::isfinite(viewportBounds.width()) ||
+      !std::isfinite(viewportBounds.height()) || viewportBounds.width() <= 0.0 ||
+      viewportBounds.height() <= 0.0) {
     return;
   }
   EnsureSubDocumentOccurrenceViewport(subDocument, viewportBounds);
@@ -8786,6 +8815,9 @@ void RendererDriver::drawAdmittedSubDocument(SVGDocument& subDocument, const Box
 void RendererDriver::drawExternalUseInstance(SVGDocument& subDocument, std::string_view fragmentId,
                                              const Transform2d& parentAbsoluteTransform,
                                              Registry& hostRegistry, Entity hostEntity) {
+  if (shouldStopTraversal()) {
+    return;
+  }
   hostRegistry.get_or_emplace<components::FontPaintDependenciesComponent>(hostEntity).prepared =
       true;
   // Prepare the sub-document's render tree.
@@ -9041,8 +9073,21 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
 }
 
 void RendererDriver::traverseSubDocument(Registry& registry) {
+  if (shouldStopTraversal()) {
+    return;
+  }
   // Snapshot before preparing filters: feImage preparation can reorder instance storage.
   const std::vector<Entity> entities = CollectMainEntities(registry);
+  if (maskReplayDepth_ > 0 && cssMaskRasterWorkBudget_ != nullptr) {
+    const std::uint64_t subEntities =
+        std::max<std::uint64_t>(1u, static_cast<std::uint64_t>(entities.size()));
+    if (!cssMaskRasterWorkBudget_->reserveMaskReplay(subEntities)) {
+      if (securityStats_ != nullptr) {
+        securityStats_->cssMaskRasterRejected = true;
+      }
+      return;
+    }
+  }
   // Bounds measured in this registry belong to the layout of another occurrence.
   forgetEffectBounds(registry);
   auto hostFilterGraphs = std::exchange(preparedFilterGraphs_, {});
@@ -9055,6 +9100,7 @@ void RendererDriver::traverseSubDocument(Registry& registry) {
   std::vector<entt::id_type>* hostFeImageGuard = std::exchange(feImageFragmentGuard_, nullptr);
   prepareFilterGraphs(registry, entities);
   RenderingInstanceView view(registry, entities);
+  view.setStopPredicate(&ShouldStopTraversalThunk, this);
   traverse(view, registry);
   // A subtree whose last entity was never visited would leave its layers open; close them here so
   // the host's layer stack stays balanced.
