@@ -4087,5 +4087,213 @@ TEST_F(RendererDriverTest, PseudoOpacityVarsRefreshPerUseOccurrence) {
   EXPECT_NEAR(restOpacities[2], 1.0, 1e-6);
 }
 
+TEST_F(RendererDriverTest, FirstLineCustomPropertyOnlyLayerFlowsIntoFirstLetterOnUseOccurrence) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-line { --accent: red; }
+      text::first-letter { fill: var(--accent, blue); }
+    </style>
+    <defs>
+      <text id="t" x="10" y="50" font-family="sans-serif" font-size="24">Hello</text>
+    </defs>
+    <use href="#t"/>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::optional<components::ResolvedPaintServer> firstLetterFill;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* h = FindSpanWithText(text, "H")) {
+              firstLetterFill = h->resolvedFill;
+            }
+          });
+
+  driver.draw(document);
+
+  const PaintServer::Solid kRed(css::Color(css::RGBA(255, 0, 0, 255)));
+  EXPECT_THAT(firstLetterFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kRed)));
+}
+
+TEST_F(RendererDriverTest,
+       DescendantCustomPropertyOverridesFirstLineCustomPropertyOnUseOccurrence) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-line { --accent: red; font-weight: bold; }
+      text::first-letter { fill: var(--accent, blue); }
+    </style>
+    <defs>
+      <text id="t" x="10" y="50" font-family="sans-serif" font-size="24">
+        <tspan style="--accent: green">Hello</tspan>
+      </text>
+    </defs>
+    <use href="#t"/>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::optional<components::ResolvedPaintServer> firstLetterFill;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* h = FindSpanWithText(text, "H")) {
+              firstLetterFill = h->resolvedFill;
+            }
+          });
+
+  driver.draw(document);
+
+  const PaintServer::Solid kGreen(css::Color(css::RGBA(0, 128, 0, 255)));
+  EXPECT_THAT(firstLetterFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kGreen)));
+}
+
+TEST_F(RendererDriverTest, OccurrenceResolvedDecorationCreatesAndClearsOrigins) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-line { text-decoration: var(--line-dec, underline); }
+      text::first-letter { text-decoration: var(--dec, none); }
+    </style>
+    <defs>
+      <text id="t" x="10" y="50" font-family="sans-serif" font-size="24">Hello</text>
+    </defs>
+    <use href="#t" style="--dec: overline; --line-dec: none"/>
+    <use href="#t" y="40"/>
+  )svg",
+                                      Vector2i(200, 120));
+
+  std::vector<TextDecoration> firstLetterDecorations;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* h = FindSpanWithText(text, "H")) {
+              firstLetterDecorations.push_back(h->textDecoration);
+            }
+          });
+
+  driver.draw(document);
+
+  ASSERT_THAT(firstLetterDecorations, SizeIs(2));
+  EXPECT_EQ(firstLetterDecorations[0], TextDecoration::Overline);
+  EXPECT_EQ(firstLetterDecorations[1], TextDecoration::Underline);
+}
+
+TEST_F(RendererDriverTest, ZeroSpecificityWhereRulePreservesDescendantPrecedenceOverFirstLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      :where(tspan) { fill: blue; }
+      text::first-line { fill: red; }
+    </style>
+    <text x="10" y="50" font-family="sans-serif" font-size="24"><tspan>Hello</tspan></text>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::optional<components::ResolvedPaintServer> helloFill;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* hello = FindSpanWithText(text, "Hello")) {
+              helloFill = hello->resolvedFill;
+            }
+          });
+
+  driver.draw(document);
+
+  const PaintServer::Solid kBlue(css::Color(css::RGBA(0, 0, 255, 255)));
+  EXPECT_THAT(helloFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kBlue)));
+}
+
+TEST_F(RendererDriverTest, FirstLetterBaselineShiftAppliesOnTextRootSpan) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-letter { baseline-shift: 10px; }
+    </style>
+    <text x="10" y="50" font-family="sans-serif" font-size="24">Hello</text>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::optional<Lengthd> firstLetterShift;
+  std::optional<Lengthd> restShift;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* h = FindSpanWithText(text, "H")) {
+              firstLetterShift = h->baselineShift;
+            }
+            if (const auto* ello = FindSpanWithText(text, "ello")) {
+              restShift = ello->baselineShift;
+            }
+          });
+
+  driver.draw(document);
+
+  EXPECT_THAT(firstLetterShift, testing::Optional(Lengthd(10, Lengthd::Unit::Px)));
+  EXPECT_THAT(restShift, testing::Optional(Lengthd(0, Lengthd::Unit::None)));
+}
+
+TEST_F(RendererDriverTest, FirstLineDecorationOnUseResolvesAgainstTextRootNotTspan) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-line { text-decoration: var(--line-dec); }
+    </style>
+    <defs>
+      <text id="t" x="10" y="50" font-family="sans-serif" font-size="24">
+        <tspan style="--line-dec: overline; fill: blue">Hello</tspan>
+      </text>
+    </defs>
+    <use href="#t" style="--line-dec: underline" fill="red"/>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::optional<TextDecoration> decoration;
+  std::optional<components::ResolvedPaintServer> decorationFill;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* hello = FindSpanWithText(text, "Hello"); hello && hello->decorations) {
+              decoration = hello->textDecoration;
+              for (const auto& origin : hello->decorations->origins()) {
+                if (origin.lines == TextDecoration::Underline) {
+                  decorationFill = origin.fill;
+                }
+              }
+            }
+          });
+
+  driver.draw(document);
+
+  const PaintServer::Solid kRed(css::Color(css::RGBA(255, 0, 0, 255)));
+  EXPECT_THAT(decoration, testing::Optional(TextDecoration::Underline));
+  EXPECT_THAT(decorationFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kRed)));
+}
+
 }  // namespace
 }  // namespace donner::svg

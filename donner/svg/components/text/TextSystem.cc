@@ -1119,7 +1119,8 @@ private:
       }
       if (const auto* style = registry_.try_get<ComputedStyleComponent>(current);
           style && style->properties()) {
-        if (getProp(*style->properties()).specificity != css::Specificity()) {
+        const auto& prop = getProp(*style->properties());
+        if (prop.isSpecified() && !prop.inherited) {
           return true;
         }
       }

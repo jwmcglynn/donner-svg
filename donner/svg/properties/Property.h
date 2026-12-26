@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstdint>
 #include <optional>
 #include <ostream>
 
@@ -36,7 +37,7 @@ enum class PropertyCascade {
  * The current property state, which can be either set, not set, or a specific CSS keyword such as
  * "inherit", "initial", or "unset".
  */
-enum class PropertyState {
+enum class PropertyState : std::uint8_t {
   NotSet = 0,          ///< If the property has no value set.
   Set = 1,             ///< If the property has a value set.
   Inherit = 2,         ///< If the property's value is "inherit".
@@ -138,6 +139,7 @@ struct Property {
   void set(std::optional<T> newValue, css::Specificity newSpecificity) {
     value = std::move(newValue);
     state = PropertyState::Set;
+    inherited = false;
     specificity = newSpecificity;
   }
 
@@ -150,6 +152,7 @@ struct Property {
   void set(PropertyState newState, css::Specificity newSpecificity) {
     value.reset();
     state = newState;
+    inherited = false;
     specificity = newSpecificity;
   }
 
@@ -161,6 +164,7 @@ struct Property {
   void substitute(std::optional<T> newValue) {
     value = std::move(newValue);
     state = PropertyState::Set;
+    inherited = false;
   }
 
   /**
@@ -169,6 +173,7 @@ struct Property {
   void clear() {
     value.reset();
     state = PropertyState::NotSet;
+    inherited = false;
     specificity = css::Specificity();
   }
 
@@ -209,10 +214,12 @@ struct Property {
       if (parent.isSpecified() && canInherit &&
           (state == PropertyState::NotSet || state == PropertyState::Inherit ||
            state == PropertyState::ExplicitUnset)) {
+        const bool wasNotSet = state == PropertyState::NotSet;
         // Inherit from parent.
         value = parent.get();
         // Keep current specificity.
         state = PropertyState::Set;
+        inherited = wasNotSet;
       }
     } else {
       // Inherit only if the state is Inherit.
@@ -220,6 +227,7 @@ struct Property {
         value = parent.get();
         // Keep current specificity.
         state = PropertyState::Set;
+        inherited = false;
       }
     }
   }
@@ -241,6 +249,7 @@ struct Property {
   std::optional<T> value;                       ///< Property value, or `std::nullopt` if not set.
   PropertyState state = PropertyState::NotSet;  ///< Current state of the property, such as set or
                                                 ///< inherited.
+  bool inherited = false;                       ///< True if value came from parent inheritance.
   css::Specificity specificity;  ///< Specificity of the property, used for inheritance.
 
   GetInitialFn<T>

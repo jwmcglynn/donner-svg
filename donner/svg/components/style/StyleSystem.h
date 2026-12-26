@@ -804,6 +804,9 @@ public:
     std::optional<double> pseudoOpacity;  ///< Combined `::first-line` / `::first-letter` opacity.
     bool overridesFill = false;           ///< True if a pseudo layer overrode `fill`.
     bool overridesStroke = false;         ///< True if a pseudo layer overrode `stroke`.
+    bool overridesBaselineShift = false;  ///< True if a pseudo layer overrode `baseline-shift`.
+    TextDecoration firstLineDecoration = TextDecoration::None;    ///< `::first-line` decoration.
+    TextDecoration firstLetterDecoration = TextDecoration::None;  ///< `::first-letter` decoration.
   };
 
   /**

@@ -866,9 +866,102 @@ Entity DecorationProvider(Registry& registry, Entity origin, Entity nearestText)
   return nearestText == entt::null ? origin : nearestText;
 }
 
+struct ResolvedPseudoDecoration {
+  const PropertyRegistry* properties = nullptr;
+  Entity provider = entt::null;
+  bool overridesFill = false;
+  bool overridesStroke = false;
+};
+
+Entity OccurrenceTextRootEntity(const Registry& registry, Entity textRootEntity,
+                                Entity spanSourceEntity, Entity styleEntity) {
+  std::size_t depth = 0;
+  for (Entity cur = spanSourceEntity; cur != entt::null && cur != textRootEntity;) {
+    ++depth;
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(cur);
+    cur = tree ? tree->parent() : entt::null;
+  }
+  Entity occCur = styleEntity;
+  for (std::size_t i = 0; i < depth && occCur != entt::null; ++i) {
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(occCur);
+    occCur = tree ? tree->parent() : entt::null;
+  }
+  return occCur != entt::null ? occCur : styleEntity;
+}
+
+ResolvedPseudoDecoration ResolveLightTreePseudoDecoration(
+    const components::ComputedTextComponent::TextSpan::PseudoDecorationStyle& decStyle,
+    Entity provider) {
+  if (!decStyle.style || decStyle.style->textDecoration.get().value() == TextDecoration::None) {
+    return {};
+  }
+  return {decStyle.style.get(), provider, decStyle.overridesFill, decStyle.overridesStroke};
+}
+
+struct OccurrenceDecorationTarget {
+  Entity styleEntity = entt::null;
+  Entity sourceEntity = entt::null;
+  Entity provider = entt::null;
+  bool hasLayer = false;
+  bool applyFirstLine = false;
+};
+
+OccurrenceDecorationTarget ResolveOccurrenceDecorationTarget(
+    const Registry& registry, Entity textRootEntity, Entity styleEntity, Entity provider,
+    const components::ComputedTextComponent::TextSpan& span, bool isFirstLine) {
+  if (isFirstLine) {
+    const Entity occRoot =
+        OccurrenceTextRootEntity(registry, textRootEntity, span.sourceEntity, styleEntity);
+    return {occRoot, textRootEntity, occRoot, span.hasFirstLinePseudoStyle, true};
+  }
+  return {styleEntity, span.sourceEntity, provider, span.hasFirstLetterPseudoStyle,
+          span.hasFirstLinePseudoStyle};
+}
+
+std::pair<components::ComputedTextComponent::TextSpan::PseudoPropertyMask,
+          components::ComputedTextComponent::TextSpan::PseudoPropertyMask>
+PseudoDecorationMasks(
+    const components::ComputedTextComponent::TextSpan& span,
+    const components::ComputedTextComponent::TextSpan::PseudoDecorationStyle& decStyle,
+    bool isFirstLine) {
+  if (isFirstLine) {
+    return {decStyle.style ? decStyle.overrideMask : span.firstLineOverrideMask, {}};
+  }
+  return {span.firstLineOverrideMask,
+          decStyle.style ? decStyle.overrideMask : span.firstLetterOverrideMask};
+}
+
+ResolvedPseudoDecoration ResolvePseudoDecorationForOrigin(
+    Registry& registry, Entity textRootEntity, Entity styleEntity, Entity provider,
+    const components::ComputedTextComponent::TextSpan& span,
+    const components::ComputedTextComponent::TextSpan::PseudoDecorationStyle& decStyle,
+    bool isFirstLine, std::optional<PropertyRegistry>& mergedStorage) {
+  if (styleEntity == span.sourceEntity) {
+    return ResolveLightTreePseudoDecoration(decStyle, provider);
+  }
+  const OccurrenceDecorationTarget target = ResolveOccurrenceDecorationTarget(
+      registry, textRootEntity, styleEntity, provider, span, isFirstLine);
+  const auto* occStyle = registry.try_get<components::ComputedStyleComponent>(target.styleEntity);
+  if (!target.hasLayer || !occStyle || !occStyle->properties()) {
+    return {};
+  }
+  const auto [firstLineMask, firstLetterMask] = PseudoDecorationMasks(span, decStyle, isFirstLine);
+  components::StyleSystem::OccurrencePseudoMetadata occMeta;
+  mergedStorage.emplace(components::StyleSystem::resolveOccurrencePseudoStyle(
+      registry, textRootEntity, target.sourceEntity, target.styleEntity, *occStyle->properties(),
+      target.applyFirstLine, !isFirstLine, firstLineMask, firstLetterMask, &occMeta));
+  const TextDecoration layerDec =
+      isFirstLine ? occMeta.firstLineDecoration : occMeta.firstLetterDecoration;
+  if (layerDec == TextDecoration::None) {
+    return {};
+  }
+  mergedStorage->textDecoration.set(layerDec, css::Specificity::FromABC(0, 0, 0));
+  return {&*mergedStorage, target.provider, occMeta.overridesFill, occMeta.overridesStroke};
+}
+
 template <typename ResolvePaint>
 void AppendPseudoDecorationOrigin(
-    Registry& registry, Entity textRootEntity, Entity provider,
+    Registry& registry, Entity textRootEntity, Entity styleEntity, Entity provider,
     const components::ComputedTextComponent::TextSpan& span,
     const components::ComputedTextComponent::TextSpan::PseudoDecorationStyle& decStyle,
     bool isFirstLine, const Box2d& viewBox, const FontMetrics& baseFm, double strokeScale,
@@ -877,33 +970,19 @@ void AppendPseudoDecorationOrigin(
     std::array<components::TextDecorationOrigin, components::TextDecorationData::kMaximumOrigins>&
         origins,
     std::size_t& count) {
-  if (!decStyle.style || count >= origins.size() ||
-      decStyle.style->textDecoration.get().value() == TextDecoration::None) {
+  if (count >= origins.size()) {
     return;
   }
-  const PropertyRegistry* decProperties = decStyle.style.get();
-  bool overridesFill = decStyle.overridesFill;
-  bool overridesStroke = decStyle.overridesStroke;
   std::optional<PropertyRegistry> mergedDecStyle;
-  if (provider != span.sourceEntity) {
-    if (const auto* providerStyle = registry.try_get<components::ComputedStyleComponent>(provider);
-        providerStyle && providerStyle->properties()) {
-      const components::ComputedTextComponent::TextSpan::PseudoPropertyMask emptyMask;
-      const bool applyFirstLine = isFirstLine || span.hasFirstLinePseudoStyle;
-      const auto& firstLineMask = isFirstLine ? decStyle.overrideMask : span.firstLineOverrideMask;
-      const auto& firstLetterMask = isFirstLine ? emptyMask : decStyle.overrideMask;
-      components::StyleSystem::OccurrencePseudoMetadata occMeta;
-      mergedDecStyle.emplace(components::StyleSystem::resolveOccurrencePseudoStyle(
-          registry, textRootEntity, span.sourceEntity, provider, *providerStyle->properties(),
-          applyFirstLine, !isFirstLine, firstLineMask, firstLetterMask, &occMeta));
-      decProperties = &*mergedDecStyle;
-      overridesFill = occMeta.overridesFill;
-      overridesStroke = occMeta.overridesStroke;
-    }
+  const ResolvedPseudoDecoration resolved = ResolvePseudoDecorationForOrigin(
+      registry, textRootEntity, styleEntity, provider, span, decStyle, isFirstLine, mergedDecStyle);
+  if (!resolved.properties) {
+    return;
   }
-  if (const auto origin = BuildDecorationOrigin(registry, provider, *decProperties, viewBox, baseFm,
-                                                strokeScale, patternSlots, resolveSpanPaint,
-                                                decProperties, overridesFill, overridesStroke)) {
+  if (const auto origin =
+          BuildDecorationOrigin(registry, resolved.provider, *resolved.properties, viewBox, baseFm,
+                                strokeScale, patternSlots, resolveSpanPaint, resolved.properties,
+                                resolved.overridesFill, resolved.overridesStroke)) {
     origins[count++] = *origin;
   }
 }
@@ -918,14 +997,16 @@ void AppendPseudoSpanDecorations(
     std::array<components::TextDecorationOrigin, components::TextDecorationData::kMaximumOrigins>&
         origins,
     std::size_t& count) {
-  if (!span.firstLineDecorationStyle.style && !span.firstLetterDecorationStyle.style) {
+  const bool hasAnyPseudo = span.hasFirstLinePseudoStyle || span.hasFirstLetterPseudoStyle;
+  if (!span.firstLineDecorationStyle.style && !span.firstLetterDecorationStyle.style &&
+      (!hasAnyPseudo || styleEntity == span.sourceEntity)) {
     return;
   }
   const Entity provider = DecorationProvider(registry, styleEntity, nearestTextStyleEntity);
-  AppendPseudoDecorationOrigin(registry, textRootEntity, provider, span,
+  AppendPseudoDecorationOrigin(registry, textRootEntity, styleEntity, provider, span,
                                span.firstLineDecorationStyle, /*isFirstLine=*/true, viewBox, baseFm,
                                strokeScale, patternSlots, resolveSpanPaint, origins, count);
-  AppendPseudoDecorationOrigin(registry, textRootEntity, provider, span,
+  AppendPseudoDecorationOrigin(registry, textRootEntity, styleEntity, provider, span,
                                span.firstLetterDecorationStyle, /*isFirstLine=*/false, viewBox,
                                baseFm, strokeScale, patternSlots, resolveSpanPaint, origins, count);
 }

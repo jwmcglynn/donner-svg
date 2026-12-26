@@ -5342,7 +5342,8 @@ std::shared_ptr<const PropertyRegistry> FilterAllowedTextPseudoProperties(
   });
 
   const bool hasPendingVars = preVarRaw.hasPendingVariableDeclarations();
-  if (!anySet && !hasPendingVars) {
+  const bool hasLocalCustomProps = HasLocalCustomProperties(preVarRaw);
+  if (!anySet && !hasPendingVars && !hasLocalCustomProps) {
     return nullptr;
   }
   if (outRawFiltered != nullptr) {
@@ -5493,9 +5494,11 @@ bool DescendantSpecifiedPseudoProperty(const Registry& registry, Entity rootEnti
       return true;
     }
     if (const auto* style = registry.try_get<ComputedStyleComponent>(current);
-        style && style->properties() &&
-        getProp(*style->properties()).specificity != css::Specificity()) {
-      return true;
+        style && style->properties()) {
+      const auto& prop = getProp(*style->properties());
+      if (prop.isSpecified() && !prop.inherited) {
+        return true;
+      }
     }
     const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
     current = tree ? tree->parent() : entt::null;
@@ -5655,8 +5658,10 @@ bool CollectDescendantCustomProperties(Registry& registry, Entity descEntity,
                                        const DocumentLayerOrder* layers,
                                        StyleResourceBudget& styleBudget, ComputedStyle& descRecord,
                                        ParseWarningSink& warningSink) {
-  const ShadowedElementAdapter adapter(registry, descEntity, descEntity);
-  const RuleIndexElementView elementKeys(registry, descEntity, descEntity);
+  const auto* shadow = registry.try_get<ShadowEntityComponent>(descEntity);
+  const Entity dataEntity = shadow ? shadow->lightEntity : descEntity;
+  const ShadowedElementAdapter adapter(registry, descEntity, dataEntity);
+  const RuleIndexElementView elementKeys(registry, descEntity, dataEntity);
   css::SelectorMatchOptions<ShadowedElementAdapter> options;
   options.traversalBudget = &styleBudget.selectorTraversal();
   std::vector<std::uint32_t> candidates;
@@ -5674,7 +5679,7 @@ bool CollectDescendantCustomProperties(Registry& registry, Entity descEntity,
   };
 
   VisitCascadeStylesheets(registry, layers, [&](const StylesheetComponent& stylesheet, Entity se) {
-    if (!IsApplicableStylesheet(registry, stylesheet, se, descEntity)) {
+    if (!IsApplicableStylesheet(registry, stylesheet, se, dataEntity)) {
       return true;
     }
     for (std::size_t i = 0; i < stylesheet.importedStylesheets.size(); ++i) {
@@ -5691,7 +5696,7 @@ bool CollectDescendantCustomProperties(Registry& registry, Entity descEntity,
   if (budgetExhausted || styleBudget.rejected()) {
     return false;
   }
-  ApplyDescendantInlineCustomProperties(registry, descEntity, descRecord, warningSink);
+  ApplyDescendantInlineCustomProperties(registry, dataEntity, descRecord, warningSink);
   return true;
 }
 
@@ -5850,7 +5855,8 @@ bool CanAdmitUnmaskedPseudoVar(const Registry& registry, Entity textRootEntity,
 void AccumulateOccurrencePseudoOpacity(const PropertyRegistry& activeLayer,
                                        const PropertyRegistry& merged,
                                        StyleSystem::OccurrencePseudoMetadata& outMeta) {
-  if (!activeLayer.opacity.isSpecified()) {
+  if (!activeLayer.opacity.isSpecified() ||
+      activeLayer.opacity.state == PropertyState::PendingSubstitution) {
     return;
   }
   Property<double, PropertyCascade::None> resolvedOpacity(
@@ -5865,13 +5871,33 @@ void AccumulateOccurrencePseudoOpacity(const PropertyRegistry& activeLayer,
       outMeta.pseudoOpacity.has_value() ? (*outMeta.pseudoOpacity * alpha) : alpha;
 }
 
-void RecordOccurrencePseudoPaintOverrides(const PropertyRegistry& filtered,
-                                          StyleSystem::OccurrencePseudoMetadata& outMeta) {
+void RecordOccurrencePseudoDecoration(const PropertyRegistry& activeLayer,
+                                      const PropertyRegistry& merged,
+                                      TextDecoration& outDecoration) {
+  if (!activeLayer.textDecoration.isSpecified() ||
+      activeLayer.textDecoration.state == PropertyState::PendingSubstitution) {
+    return;
+  }
+  Property<TextDecoration, PropertyCascade::None> resolvedDecoration(
+      "text-decoration", []() -> std::optional<TextDecoration> { return TextDecoration::None; });
+  bool anySet = false;
+  CopyAllowedPseudoProperty(activeLayer.textDecoration, merged.textDecoration, resolvedDecoration,
+                            anySet);
+  if (anySet && resolvedDecoration.get().has_value()) {
+    outDecoration = resolvedDecoration.get().value();
+  }
+}
+
+void RecordOccurrencePseudoOverrides(const PropertyRegistry& filtered,
+                                     StyleSystem::OccurrencePseudoMetadata& outMeta) {
   if (filtered.fill.isSpecified()) {
     outMeta.overridesFill = true;
   }
   if (filtered.stroke.isSpecified()) {
     outMeta.overridesStroke = true;
+  }
+  if (filtered.baselineShift.isSpecified()) {
+    outMeta.overridesBaselineShift = true;
   }
 }
 
@@ -5880,13 +5906,16 @@ void ApplyRawPseudoLayerToOccurrence(
     const PropertyRegistry& rawLayer, const std::bitset<PropertyRegistry::numProperties()>& mask,
     bool allowAllResolvedVars, bool allowInheritedResolvedVars,
     std::shared_ptr<const CustomPropertyMap>& currentCustomProperties, PropertyRegistry& merged,
-    StyleSystem::OccurrencePseudoMetadata* outMeta) {
+    StyleSystem::OccurrencePseudoMetadata* outMeta, TextDecoration* outDecoration) {
   PropertyRegistry varResolved;
   const bool resolvedVars =
       ResolveOccurrencePseudoVariables(registry, rawLayer, currentCustomProperties, varResolved);
   const PropertyRegistry& activeLayer = resolvedVars ? varResolved : rawLayer;
   if (outMeta != nullptr) {
     AccumulateOccurrencePseudoOpacity(activeLayer, merged, *outMeta);
+  }
+  if (outDecoration != nullptr) {
+    RecordOccurrencePseudoDecoration(activeLayer, merged, *outDecoration);
   }
 
   PropertyRegistry filtered;
@@ -5913,7 +5942,7 @@ void ApplyRawPseudoLayerToOccurrence(
     return;
   }
   if (outMeta != nullptr) {
-    RecordOccurrencePseudoPaintOverrides(filtered, *outMeta);
+    RecordOccurrencePseudoOverrides(filtered, *outMeta);
   }
   ResolvePseudoRelativeFontProperties(registry, styleEntity, merged, filtered);
   const auto resolvedTuple = filtered.allProperties();
@@ -5923,6 +5952,96 @@ void ApplyRawPseudoLayerToOccurrence(
       std::get<index.value>(mergedTuple) = std::get<index.value>(resolvedTuple);
     }
   });
+}
+
+std::shared_ptr<const CustomPropertyMap> EntityCustomProperties(const Registry& registry,
+                                                                Entity entity) {
+  const auto* comp = registry.try_get<ComputedStyleComponent>(entity);
+  return (comp && comp->style) ? comp->style->customProperties : nullptr;
+}
+
+Entity FindOccurrenceTextRoot(const Registry& registry, Entity textRootEntity,
+                              Entity spanSourceEntity, Entity styleEntity,
+                              std::vector<Entity>& outOccChain) {
+  std::size_t depth = 0;
+  for (Entity cur = spanSourceEntity; cur != entt::null && cur != textRootEntity;) {
+    ++depth;
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(cur);
+    cur = tree ? tree->parent() : entt::null;
+  }
+  Entity occCur = styleEntity;
+  for (std::size_t i = 0; i < depth && occCur != entt::null; ++i) {
+    outOccChain.push_back(occCur);
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(occCur);
+    occCur = tree ? tree->parent() : entt::null;
+  }
+  std::reverse(outOccChain.begin(), outOccChain.end());
+  return occCur != entt::null ? occCur : styleEntity;
+}
+
+std::shared_ptr<const CustomPropertyMap> ReplayOccurrenceCustomPropertyChain(
+    Registry& registry, std::span<const Entity> chain,
+    std::shared_ptr<const CustomPropertyMap> currentMap) {
+  if (chain.empty()) {
+    return currentMap;
+  }
+  const auto layers = DocumentLayerOrder::Build(registry);
+  auto& styleBudget = GetStyleResourceBudget(registry);
+  StyleCascadeMetrics& metrics = GetStyleCascadeMetrics(registry);
+  MatchedPropertiesCache tempCache;
+  StyleSystem::CascadePass pass{
+      .budget = styleBudget,
+      .counters = metrics.counters,
+      .cache = tempCache,
+      .layers = layers.get(),
+  };
+  ParseWarningSink localWarnings;
+  for (const Entity descEntity : chain) {
+    ComputedStyle descRecord;
+    descRecord.customProperties = currentMap;
+    if (!CollectDescendantCustomProperties(registry, descEntity, layers.get(), styleBudget,
+                                           descRecord, localWarnings)) {
+      return nullptr;
+    }
+    if (HasLocalCustomProperties(descRecord.properties)) {
+      ResolveCustomProperties(descRecord, pass, localWarnings);
+      if (styleBudget.rejected()) {
+        return nullptr;
+      }
+    }
+    currentMap = std::move(descRecord.customProperties);
+  }
+  return currentMap;
+}
+
+std::shared_ptr<const CustomPropertyMap> ApplyOccurrenceFirstLineLayer(
+    Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
+    const PropertyRegistry& firstLineRaw,
+    const std::bitset<PropertyRegistry::numProperties()>& firstLineMask, PropertyRegistry& merged,
+    StyleSystem::OccurrencePseudoMetadata* outMeta) {
+  const bool isRootSpan = spanSourceEntity == textRootEntity;
+  const bool needsRootCustomProps = !isRootSpan && (HasLocalCustomProperties(firstLineRaw) ||
+                                                    firstLineRaw.hasPendingVariableDeclarations());
+  std::vector<Entity> occChain;
+  Entity baseEntity = styleEntity;
+  if (needsRootCustomProps) {
+    baseEntity =
+        FindOccurrenceTextRoot(registry, textRootEntity, spanSourceEntity, styleEntity, occChain);
+  }
+  auto currentCustomProperties = EntityCustomProperties(registry, baseEntity);
+  ApplyRawPseudoLayerToOccurrence(registry, textRootEntity, spanSourceEntity, styleEntity,
+                                  firstLineRaw, firstLineMask, /*allowAllResolvedVars=*/isRootSpan,
+                                  /*allowInheritedResolvedVars=*/!isRootSpan,
+                                  currentCustomProperties, merged, outMeta,
+                                  outMeta ? &outMeta->firstLineDecoration : nullptr);
+  if (!needsRootCustomProps) {
+    return currentCustomProperties;
+  }
+  if (HasLocalCustomProperties(firstLineRaw)) {
+    return ReplayOccurrenceCustomPropertyChain(registry, occChain,
+                                               std::move(currentCustomProperties));
+  }
+  return EntityCustomProperties(registry, styleEntity);
 }
 
 }  // namespace
@@ -5954,23 +6073,20 @@ PropertyRegistry StyleSystem::resolveOccurrencePseudoStyle(
   if (!pseudo) {
     return merged;
   }
-  const auto* occStyle = registry.try_get<ComputedStyleComponent>(styleEntity);
-  std::shared_ptr<const CustomPropertyMap> currentCustomProperties =
-      (occStyle && occStyle->style) ? occStyle->style->customProperties : nullptr;
-  const bool isRootSpan = spanSourceEntity == textRootEntity;
+  std::shared_ptr<const CustomPropertyMap> currentCustomProperties;
   if (hasFirstLine && pseudo->firstLineRaw) {
-    ApplyRawPseudoLayerToOccurrence(registry, textRootEntity, spanSourceEntity, styleEntity,
-                                    *pseudo->firstLineRaw, firstLineMask,
-                                    /*allowAllResolvedVars=*/isRootSpan,
-                                    /*allowInheritedResolvedVars=*/!isRootSpan,
-                                    currentCustomProperties, merged, outMeta);
+    currentCustomProperties =
+        ApplyOccurrenceFirstLineLayer(registry, textRootEntity, spanSourceEntity, styleEntity,
+                                      *pseudo->firstLineRaw, firstLineMask, merged, outMeta);
+  } else {
+    currentCustomProperties = EntityCustomProperties(registry, styleEntity);
   }
   if (hasFirstLetter && pseudo->firstLetterRaw) {
-    ApplyRawPseudoLayerToOccurrence(registry, textRootEntity, spanSourceEntity, styleEntity,
-                                    *pseudo->firstLetterRaw, firstLetterMask,
-                                    /*allowAllResolvedVars=*/true,
-                                    /*allowInheritedResolvedVars=*/true, currentCustomProperties,
-                                    merged, outMeta);
+    ApplyRawPseudoLayerToOccurrence(
+        registry, textRootEntity, spanSourceEntity, styleEntity, *pseudo->firstLetterRaw,
+        firstLetterMask, /*allowAllResolvedVars=*/true, /*allowInheritedResolvedVars=*/true,
+        currentCustomProperties, merged, outMeta,
+        outMeta ? &outMeta->firstLetterDecoration : nullptr);
   }
   return merged;
 }

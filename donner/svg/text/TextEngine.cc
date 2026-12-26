@@ -1303,9 +1303,26 @@ void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent
       properties.wordSpacing.get().value().toPixels(viewBox, *span.fontMetrics, Lengthd::Extent::X);
 }
 
+std::size_t BaselineShiftPropertyIndex() {
+  static const std::size_t kIndex = []() {
+    PropertyRegistry proto;
+    std::size_t found = 0;
+    const auto tuple = proto.allProperties();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+      if (static_cast<const void*>(&std::get<index.value>(tuple)) ==
+          static_cast<const void*>(&proto.baselineShift)) {
+        found = index.value;
+      }
+    });
+    return found;
+  }();
+  return kIndex;
+}
+
 void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::TextSpan& span,
                          Entity styleEntity, const PropertyRegistry& properties,
-                         const TextStyleContext* styleContext, SpanMetricsCache& metrics) {
+                         const TextStyleContext* styleContext, SpanMetricsCache& metrics,
+                         bool pseudoOverridesBaselineShift) {
   span.baselineShift = properties.baselineShift.get().value();
   const DominantBaseline alignment = properties.alignmentBaseline.get().value();
   const DominantBaseline dominant = ResolveSpanDominantBaseline(registry, styleEntity, properties);
@@ -1313,7 +1330,11 @@ void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::
   span.baselineShiftKeyword = SpanBaselineKeyword::Length;
   span.ancestorBaselineShifts.clear();
   if (IsTextRoot(registry, styleEntity, styleContext)) {
-    span.baselineShift = Lengthd(0, Lengthd::Unit::None);
+    if (pseudoOverridesBaselineShift) {
+      span.baselineShiftKeyword = SpanBaselineKeywordFor(span.baselineShift);
+    } else {
+      span.baselineShift = Lengthd(0, Lengthd::Unit::None);
+    }
     return;
   }
   span.baselineShiftKeyword = SpanBaselineKeywordFor(span.baselineShift);
@@ -1380,17 +1401,24 @@ void BindOwnedPositionLists(Registry& registry, components::ComputedTextComponen
 const PropertyRegistry* ResolveSpanLayoutProperties(
     Registry& registry, Entity textRootEntity,
     const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
-    const PropertyRegistry* occurrenceProperties, std::optional<PropertyRegistry>& mergedStorage) {
+    const PropertyRegistry* occurrenceProperties, std::optional<PropertyRegistry>& mergedStorage,
+    bool& overridesBaselineShift) {
+  overridesBaselineShift = false;
   if (!span.pseudoStyle) {
     return occurrenceProperties;
   }
   if (styleEntity != span.sourceEntity && occurrenceProperties != nullptr) {
+    components::StyleSystem::OccurrencePseudoMetadata occMeta;
     mergedStorage.emplace(components::StyleSystem::resolveOccurrencePseudoStyle(
         registry, textRootEntity, span.sourceEntity, styleEntity, *occurrenceProperties,
         span.hasFirstLinePseudoStyle, span.hasFirstLetterPseudoStyle, span.firstLineOverrideMask,
-        span.firstLetterOverrideMask));
+        span.firstLetterOverrideMask, &occMeta));
+    overridesBaselineShift = occMeta.overridesBaselineShift;
     return &*mergedStorage;
   }
+  const std::size_t baselineIdx = BaselineShiftPropertyIndex();
+  overridesBaselineShift = span.firstLineOverrideMask.test(baselineIdx) ||
+                           span.firstLetterOverrideMask.test(baselineIdx);
   return span.pseudoStyle.get();
 }
 
@@ -1409,9 +1437,11 @@ void ResolvePerSpanLayoutStyles(Registry& registry, Entity textRootEntity,
 
     const ResolvedSpanStyle resolved = FindSpanStyle(registry, span.sourceEntity, styleContext);
     std::optional<PropertyRegistry> mergedOccurrenceStyle;
-    const PropertyRegistry* propertiesPtr = ResolveSpanLayoutProperties(
-        registry, textRootEntity, span, resolved.entity,
-        resolved.style ? resolved.style->properties() : nullptr, mergedOccurrenceStyle);
+    bool pseudoOverridesBaselineShift = false;
+    const PropertyRegistry* propertiesPtr =
+        ResolveSpanLayoutProperties(registry, textRootEntity, span, resolved.entity,
+                                    resolved.style ? resolved.style->properties() : nullptr,
+                                    mergedOccurrenceStyle, pseudoOverridesBaselineShift);
     if (!propertiesPtr) {
       continue;
     }
@@ -1421,7 +1451,8 @@ void ResolvePerSpanLayoutStyles(Registry& registry, Entity textRootEntity,
     ResolveSpanTypography(registry, span, resolved.entity, properties, viewBox, fontFamilyLists,
                           metrics);
 
-    ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics);
+    ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics,
+                        pseudoOverridesBaselineShift);
   }
 
   const auto resolveOwnerMetrics = [&](Entity owner) {
