@@ -1558,8 +1558,9 @@ std::optional<ParseDiagnostic> EnableCssStylesheetWithBudget(
 }
 
 void DisableCssStylesheetWithBudget(SVGStyleElement element,
-                                      components::StylesheetComponent& stylesheet) {
+                                    components::StylesheetComponent& stylesheet) {
   const RcString retainedText = stylesheet.text;
+  const components::StylesheetSourceMap sourceMap = std::move(stylesheet.sourceMap);
   const bool wasDisabled = stylesheet.disabled;
   stylesheet = stylesheet.withoutContents();
   stylesheet.disabled = wasDisabled;
@@ -1589,6 +1590,7 @@ void DisableCssStylesheetWithBudget(SVGStyleElement element,
     return;
   }
   stylesheet.text = retainedText;
+  stylesheet.sourceMap = sourceMap;
 }
 
 }  // namespace

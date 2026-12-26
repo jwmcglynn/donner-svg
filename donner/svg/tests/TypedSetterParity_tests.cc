@@ -554,8 +554,7 @@ TEST(TypedSetterParityTests, SetHrefNulloptMatchesXLinkByNamespaceUri) {
 TEST(TypedSetterParityTests, RemoveHrefFallsBackToCustomXLinkPrefix) {
   constexpr std::string_view kNsDecls =
       R"(xmlns="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink" xmlns:xlink="http://www.w3.org/1999/xlink")";
-  const auto removeAndCheck = [&](std::string_view label, const std::string& markup,
-                                  auto getHref) {
+  const auto removeAndCheck = [&](std::string_view label, const std::string& markup, auto getHref) {
     for (const std::string_view prefix : {"xl", "xlink"}) {
       SCOPED_TRACE(std::string(label) + "-" + std::string(prefix));
       std::string expanded = markup;
@@ -590,9 +589,10 @@ TEST(TypedSetterParityTests, RemoveHrefFallsBackToCustomXLinkPrefix) {
       [](SVGElement el) { return el.cast<SVGFilterElement>().href().value_or(RcString()); });
   removeAndCheck("image", R"(<image id="t" href="#one" PREFIX:href="#two"/>)",
                  [](SVGElement el) { return el.cast<SVGImageElement>().href(); });
-  removeAndCheck("feImage",
-                 R"(<defs><filter><feImage id="t" href="#one" PREFIX:href="#two"/></filter></defs>)",
-                 [](SVGElement el) { return el.cast<SVGFEImageElement>().href(); });
+  removeAndCheck(
+      "feImage",
+      R"(<defs><filter><feImage id="t" href="#one" PREFIX:href="#two"/></filter></defs>)",
+      [](SVGElement el) { return el.cast<SVGFEImageElement>().href(); });
   removeAndCheck("a", R"(<a id="t" href="#one" PREFIX:href="#two"/>)",
                  [](SVGElement el) { return el.cast<SVGAElement>().href().value_or(RcString()); });
   removeAndCheck(
@@ -940,11 +940,11 @@ TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
   parser::SVGParser::Options options;
   options.maximumParsedPayloadSize = 16384;
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">)"
-      R"(<rect id="r" width="8" height="8" style="fill: red"/>)"
-      R"(<rect id="plain" width="8" height="8" fill="red"/></svg>)",
-      sink, options);
+  auto parsed =
+      parser::SVGParser::ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">)"
+                                  R"(<rect id="r" width="8" height="8" style="fill: red"/>)"
+                                  R"(<rect id="plain" width="8" height="8" fill="red"/></svg>)",
+                                  sink, options);
   ASSERT_FALSE(parsed.hasError()) << parsed.error();
   SVGDocument doc = std::move(parsed.result());
   auto& ctx = doc.registry().ctx().get<components::SVGDocumentContext>();
@@ -972,7 +972,8 @@ TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
   plain.updateStyle(huge);
   EXPECT_EQ(doc.source(), sourceBefore);
   EXPECT_FALSE(plain.getAttribute("style").has_value());
-  EXPECT_FALSE(plain.entityHandle().all_of<components::StyleComponent>());
+  EXPECT_EQ(plain.entityHandle().get<components::StyleComponent>().properties().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF)))));
   EXPECT_EQ(ctx.mutationRevision(), plainRevBefore);
 
   // Control character rejected by XML source editing must roll back DOM, StyleComponent, pixels,

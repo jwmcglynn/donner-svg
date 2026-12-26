@@ -11,6 +11,7 @@
 #include "donner/css/selectors/SelectorMatchOptions.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
@@ -122,6 +123,7 @@ void CompleteSelectorContentProjection(EntityHandle parent, bool contentsReparse
 
 void ResetSelectorTextContent(EntityHandle parent) {
   parent.remove<SelectorRejectedTextTag>();
+  ScopedSuppressProjectedContentRefresh suppressRefresh(*parent.registry());
   for (xml::XMLNode& text : RawTextChildren(parent)) {
     text.remove();
   }

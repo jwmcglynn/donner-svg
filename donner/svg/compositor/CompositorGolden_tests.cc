@@ -9966,9 +9966,9 @@ TEST_F(CompositorGoldenTest, SettledFractionalTranslationMatchesFreshRender) {
     fresh.setCanvasSize(48, 48);
     svg::Renderer referenceRenderer;
     RendererDriver(referenceRenderer).draw(fresh, viewport, Transform2d());
-    editor::tests::CompareBitmapToBitmap(
-        composited, referenceRenderer.takeSnapshot(), "settled_whole_pixel_translation_fast_path",
-        editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(composited, referenceRenderer.takeSnapshot(),
+                                         "settled_whole_pixel_translation_fast_path",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 

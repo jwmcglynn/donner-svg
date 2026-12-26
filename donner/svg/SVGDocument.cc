@@ -2412,6 +2412,7 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
     // Collect below once the deferral ends.
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
+    components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
     std::optional<ContentsBeforeEdit> before;
     if (KeepsSource(source(), intent)) {
       before.emplace(source(), svgElement());
@@ -2559,6 +2560,7 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
         result.diagnostic = std::move(refusal);
         return result;
       }
+      components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
       xml::ApplySourceEditResult result = xmlDocument().setAttribute(*xmlNode, name, value);
       applyXMLMutations(result, /*sourceEdit=*/false, markSettledTransformPaint);
       return result;
@@ -2578,6 +2580,7 @@ xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
   if (hasSourceStore()) {
     std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.handle_);
     if (IsInSource(element.handle_)) {
+      components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
       xml::ApplySourceEditResult result = xmlDocument().removeAttribute(*xmlNode, name);
       applyXMLMutations(result);
       return result;
@@ -2666,8 +2669,12 @@ xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
     components::TreeMutation::Remove(handle);
   }
   xml::XMLDocument document = xmlDocument();
-  xml::ApplySourceEditResult result = document.insertNode(parent, node, sourceReference);
-  applyXMLMutations(result);
+  xml::ApplySourceEditResult result;
+  {
+    components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
+    result = document.insertNode(parent, node, sourceReference);
+    applyXMLMutations(result);
+  }
   // An applied insertion can still have a diagnostic, such as for an invalid attribute.
   const bool inserted = result.applied || !result.diagnostic;
   if (!inserted && treeOnlyParent != entt::null) {
@@ -2702,6 +2709,7 @@ xml::ApplySourceEditResult SVGDocument::removeElement(const SVGElement& element)
   if (hasSourceStore()) {
     std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.handle_);
     if (IsInSource(element.handle_)) {
+      components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
       xml::ApplySourceEditResult result = xmlDocument().removeNode(*xmlNode);
       applyXMLMutations(result);
       if (result.applied && parent.has_value()) {
@@ -2835,6 +2843,7 @@ xml::ApplySourceEditResult SVGDocument::removeElements(std::span<const SVGElemen
     }
 
     if (!xmlNodes.empty()) {
+      components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
       result = xmlDocument().removeNodes(xmlNodes);
       applyXMLMutations(result);
     }
@@ -2881,8 +2890,11 @@ xml::ApplySourceEditResult SVGDocument::revertElementInsertions(
     parents.push_back(*parent);
   }
 
-  result = xmlDocument().revertNodeInsertions(nodes);
-  applyXMLMutations(result);
+  {
+    components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
+    result = xmlDocument().revertNodeInsertions(nodes);
+    applyXMLMutations(result);
+  }
   for (std::size_t i = 0; i < elements.size(); ++i) {
     if (!elements[i].parentElement().has_value()) {
       MarkChildRemoved(parents[i].entityHandle());
@@ -2920,6 +2932,7 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
   {
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
+    components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
     result = xmlDocument().replaceElementContent(*elementNode, text);
     if (DropReplacedText(handle, result, text.empty())) {
       applyXMLMutations(result);
@@ -2951,6 +2964,7 @@ xml::ApplySourceEditResult SVGDocument::replaceElementTextSpans(
   {
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
+    components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
     std::optional<ContentsBeforeEdit> before;
     if (KeepLength(edits)) {
       before.emplace(source(), element);

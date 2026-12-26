@@ -166,29 +166,32 @@ std::optional<RcString> WhyTextCannotBeStored(EntityHandle element, std::size_t 
 void ReplaceContentWithText(EntityHandle element, const RcString& text) {
   Registry& registry = *element.registry();
   const bool wasEmpty = components::IsSelectorEmpty(registry, element.entity(), nullptr);
-  for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;) {
-    const Entity next = registry.get<TreeComponent>(child).nextSibling();
-    if (!registry.all_of<components::ShadowEntityComponent>(child)) {
-      components::TreeMutation::RemoveChild(element, EntityHandle(registry, child));
-    }
-    child = next;
-  }
-
-  components::ResetSelectorTextContent(element);
-  ApplyElementContents(element, text);
-  if (!text.empty() && StorageOf(element) != TextStorage::None) {
-    // Stylesheet CSS path may already have replaced direct text nodes; ensure exactly one Data
-    // node.
-    bool hasDataChild = false;
-    for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;
-         child = registry.get<TreeComponent>(child).nextSibling()) {
-      if (IsTextXmlNode(EntityHandle(registry, child))) {
-        hasDataChild = true;
-        break;
+  {
+    components::ScopedSuppressProjectedContentRefresh suppressRefresh(registry);
+    for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;) {
+      const Entity next = registry.get<TreeComponent>(child).nextSibling();
+      if (!registry.all_of<components::ShadowEntityComponent>(child)) {
+        components::TreeMutation::RemoveChild(element, EntityHandle(registry, child));
       }
+      child = next;
     }
-    if (!hasDataChild) {
-      ReplaceXmlTextChildren(element, text);
+
+    components::ResetSelectorTextContent(element);
+    ApplyElementContents(element, text);
+    if (!text.empty() && StorageOf(element) != TextStorage::None) {
+      // Stylesheet CSS path may already have replaced direct text nodes; ensure exactly one Data
+      // node.
+      bool hasDataChild = false;
+      for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;
+           child = registry.get<TreeComponent>(child).nextSibling()) {
+        if (IsTextXmlNode(EntityHandle(registry, child))) {
+          hasDataChild = true;
+          break;
+        }
+      }
+      if (!hasDataChild) {
+        ReplaceXmlTextChildren(element, text);
+      }
     }
   }
   if (wasEmpty != components::IsSelectorEmpty(registry, element.entity(), nullptr)) {

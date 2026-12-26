@@ -172,6 +172,11 @@ public:
   /// introducing a dependency cycle from `components_core` to `text_invalidation`.
   void (*invalidateTextLayout)(EntityHandle) = nullptr;
 
+  /// Nesting depth of active batch mutations that project `<text>`, descriptive, or `<style>`
+  /// content once after XML tree changes complete, suppressing per-child refreshes in
+  /// \ref TreeMutation.
+  std::uint32_t suppressProjectedContentRefreshDepth = 0;
+
   /**
    * Get the entity with the given ID, using the internal id-to-entity mapping.
    *
@@ -314,6 +319,34 @@ private:
 
   /// Mapping from ID to the elements that have it.
   std::unordered_map<RcString, ElementsWithId> elementsById_;
+};
+
+/// RAII guard that suppresses per-child projected-content refreshes in \ref TreeMutation while a
+/// multi-node XML mutation or source edit runs and refreshes projections once on completion.
+class ScopedSuppressProjectedContentRefresh {
+public:
+  /// Begin suppressing per-child projected-content refreshes on \p registry, if it has an
+  /// \ref SVGDocumentContext.
+  explicit ScopedSuppressProjectedContentRefresh(Registry& registry)
+      : context_(registry.ctx().find<SVGDocumentContext>()) {
+    if (context_ != nullptr) {
+      ++context_->suppressProjectedContentRefreshDepth;
+    }
+  }
+
+  /// Restore the previous suppression depth.
+  ~ScopedSuppressProjectedContentRefresh() {
+    if (context_ != nullptr) {
+      --context_->suppressProjectedContentRefreshDepth;
+    }
+  }
+
+  ScopedSuppressProjectedContentRefresh(const ScopedSuppressProjectedContentRefresh&) = delete;
+  ScopedSuppressProjectedContentRefresh& operator=(const ScopedSuppressProjectedContentRefresh&) =
+      delete;
+
+private:
+  SVGDocumentContext* context_ = nullptr;
 };
 
 }  // namespace donner::svg::components

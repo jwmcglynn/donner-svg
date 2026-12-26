@@ -26,6 +26,7 @@
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
@@ -2189,6 +2190,71 @@ TEST(SVGTextElementPublicApiTests, XmlNodeInsertReplaceMoveAndSetValueRefreshTex
       R"(<text id="dst" x="10" y="35" font-family="fallback-font" font-size="12px">tail</text>)"
       R"(<title id="ti"></title><desc id="de">new-desc</desc>)"
       R"(<style id="st">rect { fill: lime; }</style><rect id="r" width="10" height="10"/></svg>)");
+  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+            RendererTestUtils::renderToAsciiImage(std::move(fresh)).generated);
+}
+
+TEST(SVGTextElementPublicApiTests, XmlNodeDescriptiveElementEnforcesProjectedTextBudget) {
+  constexpr std::size_t kLimit = 16384;
+  SVGDocument doc = instantiateSubtree(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><title id="ti">ok</title><desc id="de">ok</desc></svg>)");
+  auto& registry = doc.registry();
+  registry.ctx().erase<components::ParsedPayloadResourceBudget>();
+  auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = kLimit});
+
+  xml::XMLDocument xmlDoc = doc.xmlDocument();
+  const std::string huge(100000, 'z');
+
+  auto title = doc.querySelector("#ti").value();
+  auto titleNode = *xml::XMLNode::TryCast(title.entityHandle());
+  titleNode.firstChild()->setValue(std::string_view(huge));
+  EXPECT_TRUE(budget.securityStats().rejected);
+  EXPECT_EQ(title.entityHandle().get<components::DescriptiveTextComponent>().text, RcString(""));
+
+  auto desc = doc.querySelector("#de").value();
+  auto descNode = *xml::XMLNode::TryCast(desc.entityHandle());
+  descNode.appendChild(xml::XMLNode::CreateDataNode(xmlDoc, std::string_view(huge)));
+  EXPECT_EQ(desc.entityHandle().get<components::DescriptiveTextComponent>().text, RcString(""));
+  EXPECT_EQ(budget.securityStats().projectedTextBytes, 0u);
+}
+
+TEST(SVGTextElementPublicApiTests,
+     XmlNodeAppendIntoEmptyStyleTitleAndDescCreatesComponentsAndRenders) {
+  SVGDocument doc =
+      instantiateSubtree(R"(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">)"
+                         R"(<style id="e"></style><title id="ti"></title><desc id="de"></desc>)"
+                         R"(<rect id="r" width="20" height="20"/></svg>)");
+  xml::XMLDocument xmlDoc = doc.xmlDocument();
+
+  auto style = doc.querySelector("#e").value();
+  auto title = doc.querySelector("#ti").value();
+  auto desc = doc.querySelector("#de").value();
+  auto rect = doc.querySelector("#r").value();
+
+  xml::XMLNode::TryCast(style.entityHandle())
+      ->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "rect { fill: lime; }"));
+  xml::XMLNode::TryCast(title.entityHandle())
+      ->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "My Title"));
+  xml::XMLNode::TryCast(desc.entityHandle())
+      ->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "My Desc"));
+
+  ASSERT_TRUE(style.entityHandle().all_of<components::StylesheetComponent>());
+  EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().stylesheet.rules().size(),
+            1u);
+  ASSERT_TRUE(title.entityHandle().all_of<components::DescriptiveTextComponent>());
+  EXPECT_EQ(title.entityHandle().get<components::DescriptiveTextComponent>().text,
+            RcString("My Title"));
+  ASSERT_TRUE(desc.entityHandle().all_of<components::DescriptiveTextComponent>());
+  EXPECT_EQ(desc.entityHandle().get<components::DescriptiveTextComponent>().text,
+            RcString("My Desc"));
+  EXPECT_EQ(rect.getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0xFF, 0, 0xFF)))));
+
+  SVGDocument fresh = instantiateSubtree(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">)"
+      R"(<style id="e">rect { fill: lime; }</style><title id="ti">My Title</title>)"
+      R"(<desc id="de">My Desc</desc><rect id="r" width="20" height="20"/></svg>)");
   EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
             RendererTestUtils::renderToAsciiImage(std::move(fresh)).generated);
 }

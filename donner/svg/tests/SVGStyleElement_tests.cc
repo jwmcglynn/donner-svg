@@ -19,6 +19,7 @@
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::svg {
 namespace {
@@ -413,14 +414,18 @@ TEST(SVGStyleElementTests, NonCssSourceEditEnforcesParsedPayloadBudget) {
 
 TEST(SVGStyleElementTests, NonCssXmlNodeMutationsAndTypeTransitionEnforceBudget) {
   constexpr std::size_t kLimit = 16384;
-  SVGDocument document;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto baseParsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s" type="text/plain">initial</style><style id="c">rect { fill: red; }</style></svg>)",
+      warnings);
+  ASSERT_FALSE(baseParsed.hasError());
+  SVGDocument document = std::move(baseParsed).result();
   auto& registry = document.registry();
   registry.ctx().erase<components::ParsedPayloadResourceBudget>();
   auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
       components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = kLimit});
 
-  SVGStyleElement style = SVGStyleElement::Create(document);
-  style.setType("text/plain");
+  auto style = document.querySelector("#s")->cast<SVGStyleElement>();
   style.setContents("initial");
   ASSERT_GT(budget.securityStats().stylesheetBytes, 0u);
 
@@ -434,7 +439,9 @@ TEST(SVGStyleElementTests, NonCssXmlNodeMutationsAndTypeTransitionEnforceBudget)
   EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().text, RcString(""));
 
   // setValue over budget after a small setContents also clears retained text and reserves 0.
-  styleNode.removeChild(*styleNode.firstChild());
+  while (auto child = styleNode.firstChild()) {
+    styleNode.removeChild(*child);
+  }
   style.setContents("small");
   ASSERT_GT(budget.securityStats().stylesheetBytes, 0u);
   styleNode.firstChild()->setValue(std::string_view(huge));
@@ -444,7 +451,6 @@ TEST(SVGStyleElementTests, NonCssXmlNodeMutationsAndTypeTransitionEnforceBudget)
   // Small setContents followed by an unrelated source edit keeps its reservation intact.
   constexpr std::string_view kSourceSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s" type="text/plain"></style><rect id="r"/></svg>)";
-  ParseWarningSink warnings = ParseWarningSink::Disabled();
   auto parsed = parser::SVGParser::ParseSVG(kSourceSvg, warnings);
   ASSERT_FALSE(parsed.hasError());
   SVGDocument sourceDoc = std::move(parsed).result();
@@ -468,11 +474,13 @@ TEST(SVGStyleElementTests, NonCssXmlNodeMutationsAndTypeTransitionEnforceBudget)
             RcString("keep"));
 
   // CSS -> non-CSS type transition releases parsed CSS cost and reserves retained raw text.
-  styleNode.removeChild(*styleNode.firstChild());
+  while (auto child = styleNode.firstChild()) {
+    styleNode.removeChild(*child);
+  }
   style.setContents("keep");
   const std::size_t keepBytes = budget.securityStats().stylesheetBytes;
   EXPECT_EQ(keepBytes, expectedKeep);
-  SVGStyleElement cssStyle = SVGStyleElement::Create(document);
+  auto cssStyle = document.querySelector("#c")->cast<SVGStyleElement>();
   cssStyle.setContents("rect { fill: red; }");
   const std::size_t cssBytesBefore = budget.securityStats().stylesheetBytes;
   ASSERT_GT(cssBytesBefore, keepBytes);
@@ -485,6 +493,70 @@ TEST(SVGStyleElementTests, NonCssXmlNodeMutationsAndTypeTransitionEnforceBudget)
   EXPECT_EQ(cssStyle.entityHandle().get<components::StylesheetComponent>().text,
             RcString("rect { fill: red; }"));
   EXPECT_EQ(budget.securityStats().stylesheetBytes, keepBytes + expectedRaw);
+}
+
+TEST(SVGStyleElementTests,
+     ManyCDataStyleReplacementParsesConstantTimesAndSourceEditStaysIncremental) {
+  auto buildManyChunkSvg = []() {
+    std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s">)";
+    for (int i = 0; i < 800; ++i) {
+      svg += "<![CDATA[/* c" + std::to_string(i) + " */]]><!-- m" + std::to_string(i) + " -->";
+    }
+    svg += "rect { fill: red; }</style><rect id=\"r\" width=\"10\" height=\"10\"/></svg>";
+    return svg;
+  };
+  const std::string manyChunkSvg = buildManyChunkSvg();
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  {
+    auto parsed = parser::SVGParser::ParseSVG(manyChunkSvg, warnings);
+    ASSERT_FALSE(parsed.hasError());
+    SVGDocument doc = std::move(parsed).result();
+    auto style = doc.querySelector("#s")->cast<SVGStyleElement>();
+    const std::uint64_t revBefore =
+        style.entityHandle().get<components::StylesheetComponent>().contentRevision();
+    ASSERT_THAT(style.setTextContent("rect { fill: blue; }"), Succeeds());
+    const std::uint64_t revAfter =
+        style.entityHandle().get<components::StylesheetComponent>().contentRevision();
+    EXPECT_EQ(revAfter - revBefore, 1u);
+    EXPECT_EQ(style.contents(), RcString("rect { fill: blue; }"));
+  }
+
+  {
+    auto parsed = parser::SVGParser::ParseSVG(manyChunkSvg, warnings);
+    ASSERT_FALSE(parsed.hasError());
+    SVGDocument doc = std::move(parsed).result();
+    auto style = doc.querySelector("#s")->cast<SVGStyleElement>();
+    const std::uint64_t revBefore =
+        style.entityHandle().get<components::StylesheetComponent>().contentRevision();
+    style.setContents("rect { fill: lime; }");
+    const std::uint64_t revAfter =
+        style.entityHandle().get<components::StylesheetComponent>().contentRevision();
+    EXPECT_EQ(revAfter - revBefore, 1u);
+    EXPECT_EQ(style.contents(), RcString("rect { fill: lime; }"));
+  }
+
+  // Incremental source edit on a multi-rule stylesheet keeps its source map and updates cleanly.
+  constexpr std::string_view kMultiRuleSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s">rect { fill: red; } circle { fill: green; }</style><rect id="r"/></svg>)";
+  auto parsed = parser::SVGParser::ParseSVG(kMultiRuleSvg, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  SVGDocument doc = std::move(parsed).result();
+  auto style = doc.querySelector("#s")->cast<SVGStyleElement>();
+  const std::size_t redPos = kMultiRuleSvg.find("red");
+  ASSERT_NE(redPos, std::string_view::npos);
+  const auto edit = doc.applySourceEdit(xml::XMLEditIntent{
+      .range = {FileOffset::Offset(redPos), FileOffset::Offset(redPos + 3)},
+      .replacement = "blue",
+      .sourceVersion = doc.sourceVersion(),
+  });
+  EXPECT_TRUE(edit.applied);
+  EXPECT_FALSE(edit.diagnostic.has_value());
+  const auto& sheet = style.entityHandle().get<components::StylesheetComponent>();
+  EXPECT_EQ(sheet.stylesheet.rules().size(), 2u);
+  EXPECT_FALSE(sheet.sourceMap.empty());
+  EXPECT_EQ(doc.querySelector("#r")->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0xFF, 0xFF)))));
 }
 
 }  // namespace

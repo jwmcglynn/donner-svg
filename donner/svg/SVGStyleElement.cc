@@ -99,6 +99,7 @@ void SVGStyleElement::setContents(std::string_view style) {
   DocumentMutationBatch mutation(contentsAccess.documentState(), true);
   auto& stylesheetComponent = components::GetOrCreateStylesheet(unsafeEntityHandle());
   auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
+  components::ScopedSuppressProjectedContentRefresh suppressRefresh(*handle_.registry());
   if (!stylesheetComponent.isCssType()) {
     if (!TryReserveNonCssStyleText(budget, handle_.entity(), style)) {
       mutation.cancel();

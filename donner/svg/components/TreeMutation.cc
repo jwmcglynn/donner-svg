@@ -8,10 +8,12 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
+#include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
 #include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/NodeLifetimeCollector.h"
@@ -294,8 +296,7 @@ void ResetOverLimitTextInTree(EntityHandle parent, const xml::XMLNode& parentNod
   }
   if (auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
       budget != nullptr) {
-    (void)budget->reserve(parent.entity(), 0,
-                          ParsedPayloadResourceBudget::Category::ProjectedText);
+    (void)budget->reserve(parent.entity(), 0, ParsedPayloadResourceBudget::Category::ProjectedText);
   }
   InvalidateTextLayoutIfPresent(parent);
   MarkDirty(parent, components::DirtyFlagsComponent::All);
@@ -416,28 +417,90 @@ void RefreshParentStylesheetComponent(EntityHandle parent, const xml::XMLNode& p
   stylesheet.text = RcString(CollectDirectText(parentNode, stats.bytes));
 }
 
+bool IsProjectedContentRefreshSuppressed(const Registry& registry) {
+  const auto* context = registry.ctx().find<const SVGDocumentContext>();
+  return context != nullptr && context->suppressProjectedContentRefreshDepth > 0;
+}
+
+bool IsDescriptiveElement(EntityHandle parent) {
+  if (parent.all_of<components::DescriptiveTextComponent>()) {
+    return true;
+  }
+  const auto* elementType = parent.try_get<components::ElementTypeComponent>();
+  if (elementType == nullptr) {
+    return false;
+  }
+  const ElementType type = elementType->type();
+  return type == ElementType::Title || type == ElementType::Desc || type == ElementType::Metadata;
+}
+
+bool StyleTracksDirectXmlText(EntityHandle parent, const xml::XMLNode& parentNode) {
+  const auto* elementType = parent.try_get<components::ElementTypeComponent>();
+  if (elementType == nullptr || elementType->type() != ElementType::Style) {
+    return false;
+  }
+  const auto* xmlContext =
+      parent.registry()->ctx().find<const xml::components::XMLDocumentContext>();
+  const bool hasSourceStore = xmlContext != nullptr && xmlContext->sourceStoreHolder != nullptr &&
+                              xmlContext->sourceStoreHolder->store != nullptr;
+  return !hasSourceStore || parentNode.getNodeLocation().has_value();
+}
+
+void ResetOverLimitDescriptiveText(EntityHandle parent) {
+  if (auto* desc = parent.try_get<components::DescriptiveTextComponent>()) {
+    desc->text = RcString();
+  }
+  if (auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>()) {
+    (void)budget->reserve(parent.entity(), 0, ParsedPayloadResourceBudget::Category::ProjectedText);
+  }
+}
+
+void RefreshParentDescriptiveTextComponent(EntityHandle parent, const xml::XMLNode& parentNode,
+                                           const DirectTextStats& stats) {
+  if (stats.bytes == 0) {
+    ResetOverLimitDescriptiveText(parent);
+    return;
+  }
+  if (!TryReserveProjectedBytes(parent, stats,
+                                ParsedPayloadResourceBudget::Category::ProjectedText)) {
+    ResetOverLimitDescriptiveText(parent);
+    return;
+  }
+  parent.get_or_emplace<components::DescriptiveTextComponent>().text =
+      RcString(CollectDirectText(parentNode, stats.bytes));
+}
+
+void RefreshParentStylesheetIfTracked(EntityHandle parent, const xml::XMLNode& parentNode,
+                                      const DirectTextStats& stats) {
+  if (stats.bytes > 0 || parent.all_of<components::StylesheetComponent>()) {
+    (void)components::GetOrCreateStylesheet(parent);
+    RefreshParentStylesheetComponent(parent, parentNode, stats);
+  }
+}
+
 void RefreshParentProjectedContent(EntityHandle parent) {
-  if (!parent.valid()) {
+  if (!parent.valid() || IsProjectedContentRefreshSuppressed(*parent.registry())) {
     return;
   }
   const auto parentNode = xml::XMLNode::TryCast(parent);
   if (!parentNode.has_value()) {
     return;
   }
-  if (!parent.any_of<components::TextComponent, components::DescriptiveTextComponent,
-                     components::StylesheetComponent>()) {
+  const bool isText = parent.all_of<components::TextComponent>();
+  const bool isDescriptive = IsDescriptiveElement(parent);
+  const bool isStyle = StyleTracksDirectXmlText(parent, *parentNode);
+  if (!(isText || isDescriptive || isStyle)) {
     return;
   }
   const DirectTextStats stats = MeasureDirectText(*parentNode);
-  if (parent.all_of<components::TextComponent>()) {
+  if (isText) {
     RefreshParentTextComponent(parent, *parentNode, stats);
   }
-  if (parent.all_of<components::DescriptiveTextComponent>()) {
-    parent.get<components::DescriptiveTextComponent>().text =
-        RcString(CollectDirectText(*parentNode, stats.bytes));
+  if (isDescriptive) {
+    RefreshParentDescriptiveTextComponent(parent, *parentNode, stats);
   }
-  if (parent.all_of<components::StylesheetComponent>()) {
-    RefreshParentStylesheetComponent(parent, *parentNode, stats);
+  if (isStyle) {
+    RefreshParentStylesheetIfTracked(parent, *parentNode, stats);
   }
 }
 
