@@ -4697,6 +4697,7 @@ void TextEngine::prepareForElement(EntityHandle handle, ParseWarningSink& outWar
   styleSystem.computeStyle(textRootHandle, outWarnings);
   donner::components::ForAllChildrenRecursive(
       textRootHandle, [&](EntityHandle child) { styleSystem.computeStyle(child, outWarnings); });
+  styleSystem.computeTextPseudoStylesForEntity(registry_, textRootEntity, outWarnings);
 
   components::TextSystem().instantiateComputedComponent(textRootHandle, outWarnings);
 }

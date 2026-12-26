@@ -6544,6 +6544,61 @@ B</text>
   EXPECT_GT(measureSecondLineDelta("#enlarged"), 35.0);
 }
 
+TEST(TextEngineTest, LazyPrepareResolvesFirstLetterRelativeFontSizeAfterDescendantStyles) {
+  constexpr std::string_view kSvg = R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+        <style>
+          text::first-letter { font-size: 200%; }
+        </style>
+        <text id="t" font-size="20"><tspan font-size="40">Hello</tspan></text>
+      </svg>
+      )";
+
+  ParseWarningSink lazyWarnings;
+  auto lazyParsed = parser::SVGParser::ParseSVG(kSvg, lazyWarnings);
+  ASSERT_TRUE(lazyParsed.hasResult());
+  SVGDocument lazyDoc = std::move(lazyParsed.result());
+  Registry& lazyRegistry = lazyDoc.registry();
+  const auto lazyElem = lazyDoc.querySelector("#t");
+  ASSERT_THAT(lazyElem, testing::Optional(testing::_));
+  const EntityHandle lazyHandle = lazyElem->entityHandle();
+  FontManager lazyFonts(lazyRegistry);
+  TextEngine lazyEngine = MakeScriptedEngine(lazyRegistry, lazyFonts);
+  lazyEngine.prepareForElement(lazyHandle, lazyWarnings);
+  auto& lazyText = lazyRegistry.get<components::ComputedTextComponent>(lazyHandle.entity());
+  lazyEngine.resolvePerSpanLayoutStyles(lazyHandle, lazyText);
+  const auto firstLetterIt = std::find_if(lazyText.spans.begin(), lazyText.spans.end(),
+                                          [](const auto& span) { return span.text == "H"; });
+  ASSERT_NE(firstLetterIt, lazyText.spans.end());
+  EXPECT_THAT(firstLetterIt->fontSize, Eq(Lengthd(80.0, Lengthd::Unit::Px)));
+  const double lazyLength = lazyEngine.getComputedTextLength(lazyHandle);
+  const std::optional<Box2d> lazyExtent = lazyEngine.getExtentOfChar(lazyHandle, 0);
+
+  constexpr std::string_view kExpectedSvg = R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+        <text id="t" font-size="20">
+          <tspan font-size="80">H</tspan><tspan font-size="40">ello</tspan>
+        </text>
+      </svg>
+      )";
+  ParseWarningSink expectedWarnings;
+  auto expectedParsed = parser::SVGParser::ParseSVG(kExpectedSvg, expectedWarnings);
+  ASSERT_TRUE(expectedParsed.hasResult());
+  SVGDocument expectedDoc = std::move(expectedParsed.result());
+  Registry& expectedRegistry = expectedDoc.registry();
+  const auto expectedElem = expectedDoc.querySelector("#t");
+  ASSERT_THAT(expectedElem, testing::Optional(testing::_));
+  const EntityHandle expectedHandle = expectedElem->entityHandle();
+  FontManager expectedFonts(expectedRegistry);
+  TextEngine expectedEngine = MakeScriptedEngine(expectedRegistry, expectedFonts);
+  expectedEngine.prepareForElement(expectedHandle, expectedWarnings);
+  const double expectedLength = expectedEngine.getComputedTextLength(expectedHandle);
+  const std::optional<Box2d> expectedExtent = expectedEngine.getExtentOfChar(expectedHandle, 0);
+
+  EXPECT_DOUBLE_EQ(lazyLength, expectedLength);
+  EXPECT_EQ(lazyExtent, expectedExtent);
+}
+
 TEST(TextEngineTest, FirstLineLargerFontSizeExpandsFirstLineHeight) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
