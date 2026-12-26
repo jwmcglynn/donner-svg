@@ -7,9 +7,19 @@ successful main build automatically composes and publishes a development-docs up
 
 The public site contains `/0.8.0/` and `/main/`. Release documentation stays bound to its tag;
 `main` names a development channel and displays its underlying module version and source commit.
-The root is a compatibility copy of the latest stable version, preserving existing deep links.
-Each version has its own search index, assets and reports. The selector preserves a page and
-section when they exist in the target version, with an explained index fallback otherwise.
+Every page of the latest stable version also has a small page at its old unversioned address, which
+redirects there, so existing deep links still work. Its script keeps the query and section; without
+scripts the reader arrives at the top of the page and the query is lost. Besides these redirects the
+root holds only `docs-site.json` and the version metadata, selector script and styles in `_docs/`;
+images, search data and build markers exist only below a version.
+Each version has its own search index, assets and binary-size report. The coverage report exists only
+below `main/`. Composition verifies a release's complete archive first and leaves its coverage files
+out afterwards. The release's links lead to the report of `main` and say so, and
+`reports/coverage/index.html`, at the root and below each release, redirects there. Other old
+addresses of single coverage pages are not redirected. The `.map` and `.md5` files that Doxygen
+writes beside a graph's image are left out of every version, because no page loads them.
+The selector preserves a page and section when they exist in the target version, with an explained
+index fallback otherwise.
 
 ## Automatic development documentation
 
@@ -18,7 +28,7 @@ section when they exist in the target version, with an explained index fallback 
 `main` branch. The source attempt, workflow, repository and commit are independently checked
 through GitHub. The read-only assembly job cannot publish or write the archive branch. It retains
 one normalized complete tar, a signed composition record and the signature bundle. Packing places
-unchanged release/root content first, development content next and changing metadata last; upload
+unchanged releases and root redirects first, development content next and changing metadata last; upload
 stores those exact tar bytes without recreating the archive.
 
 The separate `github-pages-main` publisher checks that handoff belongs to its exact workflow
@@ -239,9 +249,13 @@ first offline composition can use `snapshot_commit: "none"`, but publication sti
 verified recovery selection and a fresh composition bound to the seeded branch tip.
 
 The read-only assembly job combines all versions, adds common navigation and inventories, keeps
-the stable root compatibility tree, verifies the exact archive uploaded to Pages storage, and
+the redirects from unversioned addresses, verifies the exact archive uploaded to Pages storage, and
 attests that archive plus `composition.json`. It retains `github-pages` and
 `docs-site-payload-ATTEMPT` for 90 days. The run summary records the composition record SHA-256.
+GitHub Pages accepts at most 1 GB, and this tool fewer than 100,000 files and directories. Composition
+and packing print what every version contributes, the space that is left and how many more releases
+fit. That number uses the larger of the newest release and `main` without its coverage report. They
+stop above either limit.
 The recomposed site is a derived artifact; its manifest records original source hashes and
 common chrome hashes. It is not mislabeled as the unmodified release source artifact.
 
@@ -281,6 +295,8 @@ Historical archives remain readable for provenance and composition, but a bare-p
 cannot be selected directly for deployment or recovery. Repacking changes the archive digest:
 retain the original evidence and obtain a newly signed, explicitly selected composition rather
 than treating the replacement as the previously approved archive.
+Compositions from before the root redirects hold a complete second copy of the stable version at the
+root. They stay valid as the live prior site, as a recovery archive and as a rollback target.
 
 The Pages build version is the publication execution commit (`GITHUB_SHA`), matching its upload
 and OIDC job. The signed assembly retains its separate verified workflow/source identities.
@@ -329,5 +345,5 @@ Rollback restores the complete selected site from the data branch, verifies its 
 attestation bundles against the original trusted workflow commit, and uploads the exact restored
 archive for Pages. It preserves the current site as the recovery artifact, then uses the same
 approval, serialization, health and identity guards as publication. It does not need the original
-Actions artifacts to remain available. A rollback covers main content, release trees, root alias
-and selector metadata together.
+Actions artifacts to remain available. A rollback covers main content, release trees, root
+redirects and selector metadata together.

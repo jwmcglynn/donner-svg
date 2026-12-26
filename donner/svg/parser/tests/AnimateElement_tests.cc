@@ -668,7 +668,7 @@ TEST(SVGAnimateElement, NegativeBeginAlreadyFinished) {
 }
 
 TEST(SVGAnimateElement, NegativeBeginFrozen) {
-  // Animation finished before t=0 but fill=freeze → frozen at final value.
+  // An interval that ends before t=0 is not an interval of the animation, so nothing is frozen.
   auto document = parseSVGWithExperimental(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
       <rect id="r" width="100" height="100">
@@ -677,9 +677,7 @@ TEST(SVGAnimateElement, NegativeBeginFrozen) {
     </svg>
   )");
 
-  auto val0 = getAnimatedValue(document, "#r", "width", 0.0);
-  ASSERT_TRUE(val0.has_value());
-  EXPECT_NEAR(std::stod(val0.value()), 100.0, 0.5);
+  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 0.0), testing::Eq(std::nullopt));
 }
 
 TEST(SVGAnimateElement, MultipleBeginValues) {
@@ -1398,13 +1396,23 @@ TEST(SVGAnimateElement, EndBeforeBeginSuppressesInterval) {
   EXPECT_THAT(getAnimatedValue(frozen, "#r", "width", 6.0), testing::Eq(std::nullopt));
   EXPECT_THAT(getAnimatedValue(frozen, "#r", "width", 10.0), testing::Eq(std::nullopt));
 
-  // A rejected later begin must not truncate an earlier valid interval extended by min.
+  // Under default restart="always", a later begin ends the active interval even when no interval
+  // can follow; under restart="whenNotActive", the active interval runs through min.
   auto earlier = parseSVGWithExperimental(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
       <rect id="r"><animate attributeName="width" from="0" to="100" begin="0s;5s" end="2s"
         dur="10s" min="8s"/></rect>
     </svg>)");
-  EXPECT_THAT(getAnimatedValue(earlier, "#r", "width", 6.0),
+  EXPECT_THAT(getAnimatedValue(earlier, "#r", "width", 4.0),
+              testing::Optional(testing::StrEq("40")));
+  EXPECT_THAT(getAnimatedValue(earlier, "#r", "width", 6.0), testing::Eq(std::nullopt));
+
+  auto earlierWhenNotActive = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="r"><animate attributeName="width" from="0" to="100" begin="0s;5s" end="2s"
+        dur="10s" min="8s" restart="whenNotActive"/></rect>
+    </svg>)");
+  EXPECT_THAT(getAnimatedValue(earlierWhenNotActive, "#r", "width", 6.0),
               testing::Optional(testing::StrEq("60")));
 
   // A resolved syncbase end before begin suppresses the interval.
@@ -1563,12 +1571,15 @@ TEST(SVGAnimateElement, UnseededTimingCycleRemainsUnresolved) {
   EXPECT_THAT(getAnimatedValue(document, "#r", "width", 10.0), testing::Eq(std::nullopt));
 }
 
-TEST(SVGAnimateElement, ExpandingTimingCycleFailsClosedAtTheInstanceBudget) {
+TEST(SVGAnimateElement, AnimationThatStartsItselfRepeats) {
   auto document = parseSVGWithExperimental(R"(
     <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
       <animate id="a" attributeName="width" from="0" to="100" begin="0s;a.end" dur="1s"/>
     </rect></svg>)");
-  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 0.5), testing::Eq(std::nullopt));
+  for (const double time : {0.5, 1.5, 1000.5}) {
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", time),
+                testing::Optional(testing::StrEq("50")));
+  }
 }
 
 TEST(SVGAnimateElement, PacedValuesUseDistanceAndIgnoreKeyTimes) {
@@ -1928,6 +1939,51 @@ TEST(AnimationPathValue, TypedGeometryKeepsPrecisionAndEmptyValues) {
               testing::Optional(std::string{}));
 }
 
+// A moveto that is not in the path data would add a vertex, and so a marker.
+TEST(AnimationPathValue, TypedGeometryAddsNoMoveToAfterClosePath) {
+  using namespace components;
+  for (const std::string_view d :
+       {"M50 50L150 50L150 150ZL50 150", "M50 50L150 50L150 150ZM50 50L50 150"}) {
+    SCOPED_TRACE(d);
+    const ParseResult<Path> path = parser::PathParser::Parse(d);
+    ASSERT_THAT(path, NoParseError());
+    AnimationResourceBudget budget;
+    EXPECT_THAT(SerializeAnimationPathGeometry(path.result(), budget),
+                testing::Optional(std::string(d)));
+  }
+}
+
+TEST(AnimationPathValue, TypedGeometryPreservesAndAccountsForRepeatedClosePaths) {
+  using namespace components;
+  const ParseResult<Path> path = parser::PathParser::Parse("M0 0L30 0ZZ");
+  ASSERT_THAT(path, NoParseError());
+  ASSERT_EQ(path.result().commands().size(), 3u);
+
+  AnimationResourceBudget budget;
+  const std::size_t before = budget.remainingContextualWork();
+  EXPECT_THAT(SerializeAnimationPathGeometry(path.result(), budget),
+              testing::Optional(std::string("M0 0L30 0ZZ")));
+  const std::size_t perCommand = sizeof(parser::PathParser::Command) + 6 * sizeof(double);
+  const std::size_t spent = before - budget.remainingContextualWork();
+  EXPECT_GE(spent, 4u * perCommand);
+
+  // Reserve down to exactly 3 commands' worth of work: must refuse once repeated Z expands to 4.
+  PathBuilder manyCloses;
+  manyCloses.moveTo({0, 0}).lineTo({30, 0});
+  for (int i = 0; i < 64; ++i) {
+    manyCloses.closePath();
+  }
+  const Path manyClosePath = manyCloses.build();
+  ASSERT_EQ(manyClosePath.commands().size(), 3u);
+  AnimationResourceBudget tightBudget;
+  const std::size_t allowOnlyStored = 3u * perCommand;
+  ASSERT_TRUE(
+      tightBudget.reserveContextualWork(tightBudget.remainingContextualWork() - allowOnlyStored));
+  EXPECT_THAT(SerializeAnimationPathGeometry(manyClosePath, tightBudget),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(tightBudget.rejected(), testing::IsFalse());
+}
+
 TEST(AnimationPathValue, TypedGeometryRefusalDoesNotBecomeAnEmptyPath) {
   using namespace components;
   PathBuilder nonfinite;
@@ -1965,6 +2021,36 @@ TEST(SVGAnimateElement, ReplacementPathValuesDoNotReadAnUnusedTypedBase) {
   }
   document.querySelector("#p")->cast<SVGPathElement>().setSpline(oversized.build());
   EXPECT_THAT(getAnimatedValue(document, "#p", "d", 1), testing::Optional(std::string("M0 0L6 0")));
+}
+
+// A path set from geometry animates like the same path set from text.
+TEST(SVGAnimateElement, TypedBasePathDrawingAfterClosePathIsAnimated) {
+  constexpr std::string_view kBase = "M50 50L150 50L150 150ZL50 150";
+  const auto valueAt = [&](bool typedBase) {
+    auto document = parseSVGWithExperimental(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg"><path id="p" d="M50 50L150 50L150 150ZL50 150">
+        <animate attributeName="d" by="M0 0L10 0L0 0ZL0 20" dur="2s"/>
+      </path></svg>)svg");
+    if (typedBase) {
+      document.querySelector("#p")->cast<SVGPathElement>().setSpline(
+          parser::PathParser::Parse(kBase).result());
+    }
+    return getAnimatedValue(document, "#p", "d", 1);
+  };
+  EXPECT_THAT(valueAt(false), testing::Optional(std::string("M50 50L155 50L150 150ZL50 160")));
+  EXPECT_THAT(valueAt(true), testing::Optional(std::string("M50 50L155 50L150 150ZL50 160")));
+}
+
+TEST(SVGAnimateElement, TypedBasePathWithRepeatedClosePathsInterpolates) {
+  auto document = parseSVGWithExperimental(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><path id="p" d="M0 0L30 0ZZ">
+      <animate attributeName="d" to="M0 0L60 0ZZ" dur="2s"/>
+    </path></svg>)svg");
+  const ParseResult<Path> base = parser::PathParser::Parse("M0 0L30 0ZZ");
+  ASSERT_THAT(base, NoParseError());
+  document.querySelector("#p")->cast<SVGPathElement>().setSpline(base.result());
+  EXPECT_THAT(getAnimatedValue(document, "#p", "d", 0.5),
+              testing::Optional(std::string("M0 0L37.5 0ZZ")));
 }
 
 // Interpolated number lists are serialized to text and parsed back, so the C++ global locale must

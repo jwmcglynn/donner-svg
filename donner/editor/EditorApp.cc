@@ -20,9 +20,9 @@
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLTokenizer.h"
-#include "donner/css/CSS.h"
 #include "donner/css/Declaration.h"
 #include "donner/css/Serialize.h"
+#include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/details/Tokenizer.h"
 #include "donner/editor/AnimatedHrefReference.h"
 #include "donner/editor/AttributeWriteback.h"
@@ -296,15 +296,27 @@ void ForEachScopeSelectable(const svg::SVGElement& root, bool includeSymbolChild
 std::optional<std::string> MergeStyleProperty(std::string_view existingStyle,
                                               std::string_view propertyName,
                                               std::string_view propertyValue) {
-  const std::string update = std::string(propertyName) + ": " + std::string(propertyValue);
-  std::vector<css::Declaration> updateDeclarations = css::CSS::ParseStyleAttribute(update);
-  if (updateDeclarations.empty()) {
-    return std::nullopt;
+  using css::parser::DeclarationListParser;
+  std::vector<std::string_view> existingSpellings;
+  const std::vector<css::Declaration> existing =
+      DeclarationListParser::ParseOnlyDeclarations(existingStyle, nullptr, &existingSpellings);
+
+  // Keep the spelling of a property name that the style already declares, such as `FILL`.
+  const RcString name = css::NormalizePropertyName(RcString(propertyName));
+  for (std::size_t i = 0; i < existing.size(); ++i) {
+    if (existing[i].name == name) {
+      propertyName = existingSpellings[i].substr(0, existing[i].nameSourceByteLength);
+    }
   }
 
-  const std::vector<css::Declaration> existingDeclarations =
-      css::CSS::ParseStyleAttribute(existingStyle);
-  return css::mergeStyleDeclarations(existingDeclarations, updateDeclarations);
+  const std::string update = std::string(propertyName) + ": " + std::string(propertyValue);
+  std::vector<std::string_view> updateSpellings;
+  const std::vector<css::Declaration> updates =
+      DeclarationListParser::ParseOnlyDeclarations(update, nullptr, &updateSpellings);
+  if (updates.empty()) {
+    return std::nullopt;
+  }
+  return css::mergeStyleDeclarations(existing, updates, existingSpellings, updateSpellings);
 }
 
 struct PathOperationSelection {
@@ -392,32 +404,6 @@ Path CombineBooleanPaths(std::span<const Path> paths) {
   PathBuilder builder;
   for (const Path& path : paths) {
     builder.addPath(path);
-  }
-  return builder.build();
-}
-
-Path TransformPath(const Path& path, const Transform2d& outputFromPath) {
-  PathBuilder builder;
-  const std::span<const Vector2d> points = path.points();
-  for (const Path::Command& command : path.commands()) {
-    switch (command.verb) {
-      case Path::Verb::MoveTo:
-        builder.moveTo(outputFromPath.transformPosition(points[command.pointIndex]));
-        break;
-      case Path::Verb::LineTo:
-        builder.lineTo(outputFromPath.transformPosition(points[command.pointIndex]));
-        break;
-      case Path::Verb::QuadTo:
-        builder.quadTo(outputFromPath.transformPosition(points[command.pointIndex]),
-                       outputFromPath.transformPosition(points[command.pointIndex + 1]));
-        break;
-      case Path::Verb::CurveTo:
-        builder.curveTo(outputFromPath.transformPosition(points[command.pointIndex]),
-                        outputFromPath.transformPosition(points[command.pointIndex + 1]),
-                        outputFromPath.transformPosition(points[command.pointIndex + 2]));
-        break;
-      case Path::Verb::ClosePath: builder.closePath(); break;
-    }
   }
   return builder.build();
 }
@@ -3229,7 +3215,7 @@ bool EditorApp::applyPathOperation(PathOperationKind operation) {
     parentFromDocument = documentFromParent.inverse();
   }
 
-  const Path resultSpline = TransformPath(resultDocumentSpline, parentFromDocument);
+  const Path resultSpline = resultDocumentSpline.transformed(parentFromDocument);
   const RcString resultPathData = resultSpline.toSVGPathData();
   svg::SVGPathElement resultPath = svg::SVGPathElement::Create(document);
   resultPath.setAttribute("d", std::string_view(resultPathData));
@@ -3400,7 +3386,7 @@ void EditorApp::rememberSelectionPaint() {
       return;
     }
     const svg::PropertyRegistry& style = selected.getComputedStyle();
-    const css::RGBA currentColor = style.color.get().value().resolve(css::RGBA(0, 0, 0, 255), 1.0f);
+    const css::RGBA currentColor = style.resolveColor(css::Color(css::Color::CurrentColor()));
     activePaintStyle_.fill = AuthoringPaintValue(style.fill.get().value(), currentColor);
     activePaintStyle_.stroke = AuthoringPaintValue(style.stroke.get().value(), currentColor);
     activePaintStyle_.strokeWidth = AuthoredOrComputedStrokeWidth(selected, style);

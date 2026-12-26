@@ -14,6 +14,7 @@
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
@@ -84,7 +85,7 @@ std::optional<std::string> MotionPathSource(Registry& registry, Entity entity,
       }
     }
     if (!authoredHref && attributes) {
-      authoredHref = attributes->getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+      authoredHref = xml::components::FindXLinkAttribute(registry, child, *attributes, "href");
     }
     const std::string_view href =
         authoredHref ? std::string_view(*authoredHref)
@@ -166,15 +167,20 @@ std::optional<std::vector<double>> AuthoredMotionTimingPoints(
   points.reserve(segmentEndDistances.size() + 1);
   points.push_back(0);
   std::size_t segmentIndex = 0;
-  for (const Path::Command& command : path.commands()) {
-    if (command.verb == Path::Verb::MoveTo) {
+  const std::span<const Path::Command> commands = path.commands();
+  for (std::size_t i = 0; i < commands.size(); ++i) {
+    if (commands[i].verb == Path::Verb::MoveTo) {
       continue;
     }
     if (segmentIndex >= segmentEndDistances.size()) {
       return std::nullopt;
     }
     const double endDistance = segmentEndDistances[segmentIndex++];
-    if (!command.isInternal) {
+    // The last arc of an ellipse or a rounded rect is internal only for markers. It still ends a
+    // timing segment.
+    const bool endsBeforeClose =
+        i + 1 < commands.size() && commands[i + 1].verb == Path::Verb::ClosePath;
+    if (!commands[i].isInternal || endsBeforeClose) {
       points.push_back(measured.pathLength() > 0 ? endDistance / measured.pathLength() : 0);
     }
   }

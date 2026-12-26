@@ -749,7 +749,7 @@ def _runner_loss_violations(workflow):
     violations = []
     if _triggers(workflow) != RUNNER_LOSS_TRIGGERS:
         violations.append("runner-loss triggers changed: %s" % sorted(_triggers(workflow)))
-    if not re.search(r'(?m)^    workflows: \["CI", "Editor WASM"\]\n    types: \[completed\]\n'
+    if not re.search(r'(?m)^    workflows: \["CI"\]\n    types: \[completed\]\n'
                      r'    branches: \[main\]$', workflow):
         violations.append("runner-loss workflow_run filter changed")
     violations.extend("runner-loss workflow reads %r" % match.group(0)
@@ -3154,7 +3154,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertLess(heads[0], plan.index(query))
         self.assertIn("matrix:", consumer)
         self.assertIn("os: [ubuntu-24.04, xcode-27]", consumer)
-        self.assertIn("bazel: ['7.x', '8.x']", consumer)
+        self.assertIn("bazel: ['7.x', '8.x', '9.x']", consumer)
 
     def test_every_bcr_preflight_run_is_the_full_matrix(self):
         # Every run qualifies a release candidate: nightly, dispatched, or on a pull request
@@ -3171,7 +3171,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertEqual("github.ref == 'refs/heads/main'",
                          _job_key(jobs["attest-artifacts"], "if"))
         self.assertIn("        os: [ubuntu-24.04, xcode-27]\n", jobs["consumer"])
-        self.assertIn("        bazel: ['7.x', '8.x']\n", jobs["consumer"])
+        self.assertIn("        bazel: ['7.x', '8.x', '9.x']\n", jobs["consumer"])
         self.assertNotIn("exclude:", jobs["consumer"])
         self.assertNotIn("include:", jobs["consumer"])
         self.assertEqual("[prepare, consumer, cli-linux, cli-macos]",
@@ -3569,8 +3569,12 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertEqual({".github/workflows/editor_wasm.yml": {"pull_request"},
                           ".github/workflows/sanitizers-pr.yml": {"pull_request"}},
                          {path: set(paths) for path, paths in filtered.items() if paths})
-        self.assertIn("tools/ci/**",
-                      filtered[".github/workflows/sanitizers-pr.yml"]["pull_request"])
+        sanitizers_paths = filtered[".github/workflows/sanitizers-pr.yml"]["pull_request"]
+        self.assertNotIn("tools/ci/**", sanitizers_paths)
+        self.assertLessEqual(
+            {"tools/ci/BUILD.bazel", "build_defs/sanitizer_variants.bzl"},
+            set(sanitizers_paths),
+        )
         self.assertEqual({"push": ['["a/**"]']},
                          _trigger_paths('on:\n  push:\n    paths: ["a/**"]\njobs:\n'))
         for layout in ('on: {push: {paths: ["a/**"]}}\n',
@@ -4693,7 +4697,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "branch filter": (path, workflow.replace(
                 "    branches: [main]\n", "    branches: ['**']\n", 1), "filter changed"),
             "other workflows": (path, workflow.replace(
-                'workflows: ["CI", "Editor WASM"]', 'workflows: ["CI", "Perf"]', 1),
+                'workflows: ["CI"]', 'workflows: ["CI", "Perf"]', 1),
                 "filter changed"),
             "event text run ID": (path, workflow.replace(
                 "RUN_ID: ${{ github.event.workflow_run.id }}",
@@ -4926,7 +4930,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         hosted = "    runs-on: ubuntu-26.04\n"
         ungated = "without the trusted gate"
         self.assertEqual(1, files[bcr].count("        os: [ubuntu-24.04, xcode-27]\n"))
-        bazel = "        bazel: ['7.x', '8.x']\n"
+        bazel = "        bazel: ['7.x', '8.x', '9.x']\n"
         self.assertEqual(1, files[bcr].count(bazel))
         contract = _jobs(files[main])["coverage-contract"]
         self.assertIn(hosted, contract)

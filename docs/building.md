@@ -151,10 +151,12 @@ tools/build_docs.sh
 `MODULE.bazel`, generates Doxygen, and rejects mismatched page headers. It copies
 `docs/reports/binary-size/` into the generated HTML output, and
 extracts `docs/reports/coverage.zip` into `reports/coverage/` so the
-deployed docs site has both reports live. The docs site builds from the
+generated site has both reports. The published site keeps the coverage
+report only below `main/`; releases link to that report. The docs site builds from the
 repository checkout; `.gitattributes` leaves `coverage.zip` out of the
 release source archive, so `tools/build_docs.sh` run from that archive
-skips the coverage report. A source-archive build without Git metadata records a
+skips the coverage report. In a Git checkout, a missing `coverage.zip` is an
+error. A source-archive build without Git metadata records a
 null source commit rather than inheriting an enclosing repository; publication requires
 a separately verified source identity.
 
@@ -256,6 +258,31 @@ The CMake build does not build the Geode GPU backend or the native GPU runtime y
 | `--config=asan-fuzzer` | Build fuzzers with AddressSanitizer                                                                               |
 | `--config=latest_llvm` | Use the latest LLVM toolchain (required for coverage)                                                             |
 | `--config=lld`         | Force the `lld` linker; workaround for dev boxes whose default linker can't link the suite (see FAQ below)        |
+| `--//build_defs/pch:mode=off` | Disable the C++20 stdlib + EnTT precompiled header (useful for checking missing includes)                  |
+
+### Precompiled header {#BuildingDonnerPch}
+
+Donner compiles eligible C++ targets under `//donner/css/...`, `//donner/svg/...`, and
+`//donner/editor/...` with a shared Clang precompiled header (`build_defs/pch/stdlib_entt.h`) by
+default on macOS and on Linux builds that use the hermetic LLVM toolchain (`--config=latest_llvm`
+and remote execution / CI lanes).
+
+**What belongs in the PCH:** Only stable, high-fan-in C++20 standard library headers and the
+vendored EnTT headers (`<entt/entity/*.hpp>`). Do **not** add Donner project headers to the PCH:
+benchmarks showed that stdlib + EnTT already delivers almost all of the clean-build compile-time
+reduction while keeping the PCH compact (~22 MB per optimization bucket) and incurring zero PCH
+rebuilds or extra cache misses when any Donner header is edited. Including Donner headers grows
+the PCH significantly, degrades remote-execution staging, and increases incremental rebuild blast
+radius on header edits.
+
+**Disabling the PCH:** Pass `--//build_defs/pch:mode=off` on any `bazel build` or `bazel test`
+invocation (or set `pch = False` on a specific target if it requires custom flags). The setting
+defaults to `off` in `build_defs/pch/BUILD.bazel` and is enabled only in Donner's `.bazelrc`, so
+external BCR consumers, CMake builds, GCC builds, WebAssembly builds, coverage builds, and
+`--config=clang-tidy` never use it. To ensure missing `#include`s are still caught, the
+GitHub-hosted nightly full-tree build (`github_hosted_nightly.yml`) explicitly runs with
+`--//build_defs/pch:mode=off`, alongside the PR GCC consumer build (`gcc_consumer.yml`) and the
+CMake and BCR preflight builds.
 
 ### Threading {#BuildingDonnerThreading}
 
@@ -298,7 +325,7 @@ from a source checkout with `--override_module`. `repo_name` keeps the labels at
 without it they start with `@donner-svg//`. Its root `@donner` library renders with tiny-skia by
 default, with base text and filters enabled, and none of Donner's development-only dependencies are
 fetched. Donner's BCR preflight checks each release candidate in that default configuration: on
-Linux and macOS, with Bazel 7 and 8, it builds `@donner//donner/base`, `@donner//donner/css`,
+Linux and macOS, with Bazel 7, 8 and 9, it builds `@donner//donner/base`, `@donner//donner/css`,
 `@donner//donner/svg` and `@donner//donner/svg/renderer` from the candidate's source archive and
 builds and runs the checked-in consumer module against it. See \ref GettingStarted for the
 `MODULE.bazel`, `BUILD.bazel` and `.bazelrc` a consumer needs.

@@ -159,6 +159,19 @@ TEST(PropertyRegistryTest, EveryAdvertisedKeywordParsesForItsProperty) {
   EXPECT_GT(advertised, 100u);
 }
 
+TEST(PropertyRegistry, ResolveColorUsesColorForCurrentColor) {
+  const Color currentColor{Color::CurrentColor()};
+  PropertyRegistry registry;
+  EXPECT_THAT(registry.resolveColor(currentColor), Eq(RGBA(0, 0, 0, 0xFF)));
+
+  registry.color.set(Color(RGBA(0, 0, 0xFF, 0x80)), Specificity::FromABC(0, 0, 1));
+  EXPECT_THAT(registry.resolveColor(currentColor), Eq(RGBA(0, 0, 0xFF, 0x80)));
+  EXPECT_THAT(registry.resolveColor(Color(RGBA(0xFF, 0, 0, 0x40))), Eq(RGBA(0xFF, 0, 0, 0x40)));
+
+  registry.color.set(currentColor, Specificity::FromABC(0, 0, 1));
+  EXPECT_THAT(registry.resolveColor(currentColor), Eq(RGBA(0, 0, 0, 0xFF)));
+}
+
 TEST(PropertyRegistry, Set) {
   PropertyRegistry registry;
   EXPECT_GE(registry.numProperties(), 0);
@@ -2480,6 +2493,23 @@ TEST(PropertyRegistry, PathClipStoresParsedGeometryAndChargesCapacity) {
   const auto copiedBytes = std::get<PathClipPath>(copiedClip->value).data.retainedBytes();
   ASSERT_THAT(copiedBytes, Optional(testing::Gt(0u)));
   EXPECT_EQ(copy.complexPropertyBytes(), *copiedBytes);
+}
+
+// A repeated closepath changes the path, so it changes the key that decides whether two
+// declarations are equal. The source text of both has the same length.
+TEST(PropertyRegistry, PathClipDeclarationKeySeesRepeatedClosePath) {
+  const auto parse = [](std::string_view data) {
+    PropertyRegistry registry;
+    registry.parseStyle("clip-path:path('" + std::string(data) + "')");
+    return registry;
+  };
+  const PropertyRegistry once = parse("M0 0H9V9Z ");
+  const PropertyRegistry twice = parse("M0 0H9V9ZZ");
+
+  ASSERT_THAT(once.localDeclarationKey(), Optional(testing::_));
+  EXPECT_THAT(parse("M0 0H9V9Z ").localDeclarationKey(), Eq(once.localDeclarationKey()));
+  EXPECT_THAT(twice.localDeclarationKey(), testing::Ne(once.localDeclarationKey()));
+  EXPECT_FALSE(twice.exactlyEquals(once));
 }
 
 TEST(PropertyRegistry, PathClipDecodedByteLimitAndEscapes) {

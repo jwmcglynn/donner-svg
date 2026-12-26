@@ -2,12 +2,24 @@
 
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
 from python.runfiles import runfiles
 
-from verify_unified_tests import ARCHIVE, Evidence, KERNELS, darwin_classes, editor_browser_cases, firefox_cases, report_kernels, verify
+from verify_unified_tests import (
+    ARCHIVE,
+    EDITOR_BROWSER,
+    Evidence,
+    KERNELS,
+    WASM_CHECKS,
+    darwin_classes,
+    editor_browser_cases,
+    firefox_cases,
+    report_kernels,
+    verify,
+)
 
 
 SUITE = "//tools/ci:dual_platform_canary"
@@ -278,6 +290,306 @@ class UnifiedTest(unittest.TestCase):
                 records = list(events())
                 records[-1]["testResult"].update(change)
                 verify(records, [SUITE, METAL])
+
+    def test_paired_target_skipped_in_both_lanes_fails(self):
+        linux_label = "//donner/editor/tests:editor_native_basic_dependency_test"
+        darwin_label = "//donner/editor/tests:ci_darwin_editor_native_basic_dependency_test"
+        linux_configured = {"id": {"targetConfigured": {"label": linux_label}}, "configured": {"testSize": "SMALL"}}
+        darwin_configured = {"id": {"targetConfigured": {"label": darwin_label}}, "configured": {"testSize": "SMALL"}}
+        linux_skip = {"id": {"targetCompleted": {"label": linux_label}}, "aborted": {"reason": "SKIPPED"}}
+        darwin_skip = {"id": {"targetCompleted": {"label": darwin_label}}, "aborted": {"reason": "SKIPPED"}}
+        with self.assertRaisesRegex(ValueError, "incompatible in both Linux and Darwin"):
+            verify(list(events()) + [linux_configured, darwin_configured, linux_skip, darwin_skip],
+                   [SUITE, METAL], ordinary=[darwin_label], linux=[linux_label])
+
+    def test_paired_non_test_targets_skipped_in_both_lanes_pass(self):
+        non_tests = (
+            ("//donner/editor:editor_app", "//donner/editor:ci_darwin_editor_app"),
+            ("//donner/svg/renderer/benchmarks:renderer_bench_no_text_resource_audit_checker",
+             "//donner/svg/renderer/benchmarks:ci_darwin_renderer_bench_no_text_resource_audit_checker"),
+            ("//donner/editor:requires_text_true_and_text_full_true",
+             "//donner/editor:ci_darwin_requires_text_true_and_text_full_true"),
+            ("//donner/editor/wasm:_asyncify_wasm", "//donner/editor/wasm:ci_darwin__asyncify_wasm"),
+        )
+        records = list(events())
+        ordinary, linux = [], []
+        for linux_label, darwin_label in non_tests:
+            linux.append(linux_label)
+            ordinary.append(darwin_label)
+            records += [
+                {"id": {"targetConfigured": {"label": linux_label}}, "configured": {"targetKind": "cc_library rule"}},
+                {"id": {"targetConfigured": {"label": darwin_label}}, "configured": {"targetKind": "cc_library rule"}},
+                {"id": {"targetCompleted": {"label": linux_label}}, "aborted": {"reason": "SKIPPED"}},
+                {"id": {"targetCompleted": {"label": darwin_label}}, "aborted": {"reason": "SKIPPED"}},
+            ]
+        verify(records, [SUITE, METAL], ordinary=ordinary, linux=linux)
+
+    def test_paired_target_built_on_one_platform_passes(self):
+        linux_label = "//donner/gpu/vulkan/tests:vulkan_smoke_test"
+        darwin_label = "//donner/gpu/vulkan/tests:ci_darwin_vulkan_smoke_test"
+        shard = {"label": linux_label, "configuration": {"id": "linux"}, "shard": 1, "run": 1}
+        records = list(events()) + [
+            {"id": {"targetConfigured": {"label": linux_label}}, "configured": {"testSize": "SMALL"}},
+            {"id": {"targetCompleted": {"label": linux_label}}, "completed": {"success": True}},
+            {"id": {"testSummary": {"label": linux_label, "configuration": {"id": "linux"}}},
+             "testSummary": {"overallStatus": "PASSED", "runCount": 1}},
+            {"id": {"testResult": shard}, "testResult": {"status": "PASSED", "executionInfo": {"strategy": "remote"}}},
+            {"id": {"targetCompleted": {"label": darwin_label}}, "aborted": {"reason": "SKIPPED"}},
+        ]
+        verify(records, [SUITE, METAL], ordinary=[darwin_label], linux=[linux_label])
+
+    def test_paired_base_target_skipped_when_variant_built_passes(self):
+        base = "//donner/svg/renderer/tests:text_engine_tests"
+        variant = base + "_text_full"
+        darwin_base = "//donner/svg/renderer/tests:ci_darwin_text_engine_tests"
+        darwin_variant = "//donner/svg/renderer/tests:ci_darwin_text_engine_tests_text_full"
+        shard = {"label": variant, "configuration": {"id": "linux"}, "shard": 1, "run": 1}
+        records = list(events()) + [
+            {"id": {"targetConfigured": {"label": base}}, "configured": {"testSize": "SMALL"}},
+            {"id": {"targetConfigured": {"label": darwin_base}}, "configured": {"testSize": "SMALL"}},
+            {"id": {"targetCompleted": {"label": base}}, "aborted": {"reason": "SKIPPED"}},
+            {"id": {"targetCompleted": {"label": darwin_base}}, "aborted": {"reason": "SKIPPED"}},
+            {"id": {"targetConfigured": {"label": variant}}, "configured": {"testSize": "SMALL"}},
+            {"id": {"targetCompleted": {"label": variant}}, "completed": {"success": True}},
+            {"id": {"testSummary": {"label": variant, "configuration": {"id": "linux"}}},
+             "testSummary": {"overallStatus": "PASSED", "runCount": 1}},
+            {"id": {"testResult": shard}, "testResult": {"status": "PASSED", "executionInfo": {"strategy": "remote"}}},
+            {"id": {"targetConfigured": {"label": darwin_variant}}, "configured": {"testSize": "SMALL"}},
+            {"id": {"targetCompleted": {"label": darwin_variant}}, "aborted": {"reason": "SKIPPED"}},
+        ]
+        verify(records, [SUITE, METAL], ordinary=[darwin_base, darwin_variant], linux=[base, variant])
+        # If the variant itself is also skipped in both lanes, fail.
+        variant_skip = {"id": {"targetCompleted": {"label": variant}}, "aborted": {"reason": "SKIPPED"}}
+        with self.assertRaisesRegex(ValueError, "incompatible in both Linux and Darwin"):
+            verify(list(events()) + [
+                {"id": {"targetConfigured": {"label": base}}, "configured": {"testSize": "SMALL"}},
+                {"id": {"targetConfigured": {"label": darwin_base}}, "configured": {"testSize": "SMALL"}},
+                {"id": {"targetCompleted": {"label": base}}, "aborted": {"reason": "SKIPPED"}},
+                {"id": {"targetCompleted": {"label": darwin_base}}, "aborted": {"reason": "SKIPPED"}},
+                {"id": {"targetConfigured": {"label": variant}}, "configured": {"testSize": "SMALL"}},
+                {"id": {"targetConfigured": {"label": darwin_variant}}, "configured": {"testSize": "SMALL"}},
+                variant_skip,
+                {"id": {"targetCompleted": {"label": darwin_variant}}, "aborted": {"reason": "SKIPPED"}},
+            ], [SUITE, METAL], ordinary=[darwin_base, darwin_variant], linux=[base, variant])
+
+    def _skipped_pair(self, linux_label, darwin_label, tags=()):
+        configured = {"testSize": "SMALL"}
+        if tags:
+            configured["tag"] = list(tags)
+        return [
+            {"id": {"targetConfigured": {"label": linux_label}}, "configured": configured},
+            {"id": {"targetConfigured": {"label": darwin_label}}, "configured": configured},
+            {"id": {"targetCompleted": {"label": linux_label}}, "aborted": {"reason": "SKIPPED"}},
+            {"id": {"targetCompleted": {"label": darwin_label}}, "aborted": {"reason": "SKIPPED"}},
+        ]
+
+    def _passed_test(self, label, config_id="linux"):
+        shard = {"label": label, "configuration": {"id": config_id}, "shard": 1, "run": 1}
+        return [
+            {"id": {"targetConfigured": {"label": label}}, "configured": {"testSize": "SMALL"}},
+            {"id": {"targetCompleted": {"label": label}}, "completed": {"success": True}},
+            {"id": {"testSummary": {"label": label, "configuration": {"id": config_id}}},
+             "testSummary": {"overallStatus": "PASSED", "runCount": 1}},
+            {"id": {"testResult": shard},
+             "testResult": {"status": "PASSED", "executionInfo": {"strategy": "remote"}}},
+        ]
+
+    def test_paired_impl_skipped_passes_only_when_wrapper_built(self):
+        cases = (
+            ("//donner/svg/renderer/geode:geode_device_tests_impl",
+             "//donner/svg/renderer/geode:ci_darwin_geode_device_tests_impl",
+             "//donner/svg/renderer/geode:geode_device_tests",
+             "//donner/svg/renderer/geode:ci_darwin_geode_device_tests"),
+            ("//donner/svg/renderer/geode/benchmarks:draw_cpu_benchmark_impl_correctness",
+             "//donner/svg/renderer/geode/benchmarks:ci_darwin_draw_cpu_benchmark_impl_correctness",
+             "//donner/svg/renderer/geode/benchmarks:draw_cpu_benchmark_correctness",
+             "//donner/svg/renderer/geode/benchmarks:ci_darwin_draw_cpu_benchmark_correctness"),
+        )
+        for impl, darwin_impl, wrapper, darwin_wrapper in cases:
+            with self.subTest(impl=impl, platform="linux"):
+                records = (list(events()) + self._skipped_pair(impl, darwin_impl)
+                           + self._passed_test(wrapper, "linux")
+                           + [{"id": {"targetCompleted": {"label": darwin_wrapper}},
+                               "aborted": {"reason": "SKIPPED"}}])
+                verify(records, [SUITE, METAL],
+                       ordinary=[darwin_impl, darwin_wrapper], linux=[impl, wrapper])
+            with self.subTest(impl=impl, platform="darwin"):
+                records = (list(events()) + self._skipped_pair(impl, darwin_impl)
+                           + self._passed_test(darwin_wrapper, "darwin")
+                           + [{"id": {"targetCompleted": {"label": wrapper}},
+                               "aborted": {"reason": "SKIPPED"}}])
+                verify(records, [SUITE, METAL],
+                       ordinary=[darwin_impl, darwin_wrapper], linux=[impl, wrapper])
+            with self.subTest(impl=impl, platform="none"):
+                records = (list(events()) + self._skipped_pair(impl, darwin_impl)
+                           + self._skipped_pair(wrapper, darwin_wrapper))
+                with self.assertRaisesRegex(
+                    ValueError, f"incompatible in both Linux and Darwin.*{re.escape(impl)}"
+                ):
+                    verify(records, [SUITE, METAL],
+                           ordinary=[darwin_impl, darwin_wrapper], linux=[impl, wrapper])
+
+    def test_paired_impl_passes_when_wrapper_ran_via_suite(self):
+        impl = "//donner/svg/renderer/tests:renderer_geode_surface_target_tests_impl"
+        darwin_impl = (
+            "//donner/svg/renderer/tests:ci_darwin_renderer_geode_surface_target_tests_impl"
+        )
+        wrapper = "//donner/svg/renderer/tests:renderer_geode_surface_target_tests"
+        records = (list(events()) + self._skipped_pair(impl, darwin_impl)
+                   + self._passed_test(wrapper))
+        records[0]["expanded"]["testSuiteExpansions"].append(
+            {"suiteLabel": "//tools/ci:unified_editor_geode", "testLabels": [wrapper]})
+        verify(records, [SUITE, METAL, "//tools/ci:unified_editor_geode"],
+               ordinary=[darwin_impl], linux=[impl])
+
+    def test_variant_fuzzer_tags_exempt_only_tagged_fuzzers(self):
+        linux_label = "//donner/svg/renderer/geode:geode_svg_geometry_budget_fuzzer"
+        darwin_label = "//donner/svg/renderer/geode:ci_darwin_geode_svg_geometry_budget_fuzzer"
+        for tag in ("fuzz_geode", "fuzz_text_full"):
+            with self.subTest(tag=tag):
+                records = list(events()) + self._skipped_pair(
+                    linux_label, darwin_label, tags=("fuzz_target", tag))
+                verify(records, [SUITE, METAL], ordinary=[darwin_label], linux=[linux_label])
+        non_fuzzer_linux = "//donner/svg/renderer/geode:non_fuzzer_variant_tag_test"
+        non_fuzzer_darwin = "//donner/svg/renderer/geode:ci_darwin_non_fuzzer_variant_tag_test"
+        records = list(events()) + self._skipped_pair(
+            non_fuzzer_linux, non_fuzzer_darwin, tags=("fuzz_geode",))
+        with self.assertRaisesRegex(
+            ValueError, f"incompatible in both Linux and Darwin.*{re.escape(non_fuzzer_linux)}"
+        ):
+            verify(records, [SUITE, METAL], ordinary=[non_fuzzer_darwin], linux=[non_fuzzer_linux])
+        untagged_linux = "//tools/mcp-servers/editor-control:editor_control_mcp_fuzzer"
+        untagged_darwin = "//tools/mcp-servers/editor-control:ci_darwin_editor_control_mcp_fuzzer"
+        records = list(events()) + self._skipped_pair(
+            untagged_linux, untagged_darwin, tags=("fuzz_target", "fuzz_ubsan"))
+        with self.assertRaisesRegex(
+            ValueError, f"incompatible in both Linux and Darwin.*{re.escape(untagged_linux)}"
+        ):
+            verify(records, [SUITE, METAL], ordinary=[untagged_darwin], linux=[untagged_linux])
+
+    def test_darwin_geode_suite_variant_requires_exact_passing_target(self):
+        linux_label = "//donner/svg/compositor:compositor_geode_splash_tests"
+        darwin_label = "//donner/svg/compositor:ci_darwin_compositor_geode_splash_tests"
+        geode_label = "//donner/svg/compositor:ci_darwin_geode_compositor_geode_splash_tests"
+        geode_suite = "//tools/ci:unified_editor_geode"
+
+        with self.subTest(case="passed"):
+            records = (list(events()) + self._skipped_pair(linux_label, darwin_label)
+                       + self._passed_test(geode_label, "darwin_geode"))
+            records[0]["expanded"]["testSuiteExpansions"].append(
+                {"suiteLabel": geode_suite, "testLabels": [geode_label]})
+            verify(records, [SUITE, METAL, geode_suite],
+                   ordinary=[darwin_label], linux=[linux_label])
+
+        with self.subTest(case="skipped"):
+            records = (list(events()) + self._skipped_pair(linux_label, darwin_label) + [
+                {"id": {"targetConfigured": {"label": geode_label}},
+                 "configured": {"testSize": "SMALL"}},
+                {"id": {"targetCompleted": {"label": geode_label}},
+                 "aborted": {"reason": "SKIPPED"}},
+            ])
+            with self.assertRaisesRegex(
+                ValueError, f"incompatible in both Linux and Darwin.*{re.escape(linux_label)}"
+            ):
+                verify(records, [SUITE, METAL],
+                       ordinary=[darwin_label], linux=[linux_label])
+
+        with self.subTest(case="missing"):
+            records = list(events()) + self._skipped_pair(linux_label, darwin_label)
+            with self.assertRaisesRegex(
+                ValueError, f"incompatible in both Linux and Darwin.*{re.escape(linux_label)}"
+            ):
+                verify(records, [SUITE, METAL],
+                       ordinary=[darwin_label], linux=[linux_label])
+
+        with self.subTest(case="unmapped_prefix_not_accepted"):
+            other_linux = "//donner/svg/compositor:other_geode_only_test"
+            other_darwin = "//donner/svg/compositor:ci_darwin_other_geode_only_test"
+            other_geode = "//donner/svg/compositor:ci_darwin_geode_other_geode_only_test"
+            records = (list(events()) + self._skipped_pair(other_linux, other_darwin)
+                       + self._passed_test(other_geode, "darwin_geode"))
+            records[0]["expanded"]["testSuiteExpansions"].append(
+                {"suiteLabel": geode_suite, "testLabels": [other_geode]})
+            with self.assertRaisesRegex(
+                ValueError, f"incompatible in both Linux and Darwin.*{re.escape(other_linux)}"
+            ):
+                verify(records, [SUITE, METAL, geode_suite],
+                       ordinary=[other_darwin], linux=[other_linux])
+
+    def test_x86_64_linux_only_entries_allow_paired_skips_and_reject_stale(self):
+        x86_pairs = (
+            ("//donner/editor/wasm/tests:linux_browser_archive_tests",
+             "//donner/editor/wasm/tests:ci_darwin_linux_browser_archive_tests"),
+            ("//tools:native_delivery_elf_tests",
+             "//tools:ci_darwin_native_delivery_elf_tests"),
+        )
+        for linux_label, darwin_label in x86_pairs:
+            with self.subTest(label=linux_label, case="skipped_both_arm64"):
+                records = list(events()) + self._skipped_pair(linux_label, darwin_label)
+                verify(records, [SUITE, METAL], ordinary=[darwin_label], linux=[linux_label])
+
+            with self.subTest(label=linux_label, case="stale_built_on_linux"):
+                records = (list(events()) + self._passed_test(linux_label, "linux")
+                           + [{"id": {"targetCompleted": {"label": darwin_label}},
+                               "aborted": {"reason": "SKIPPED"}}])
+                with self.assertRaisesRegex(
+                    ValueError, f"Stale x86_64-only.*{re.escape(linux_label)}"
+                ):
+                    verify(records, [SUITE, METAL], ordinary=[darwin_label], linux=[linux_label])
+
+            with self.subTest(label=linux_label, case="stale_built_on_darwin"):
+                records = (list(events()) + self._passed_test(darwin_label, "darwin")
+                           + [{"id": {"targetCompleted": {"label": linux_label}},
+                               "aborted": {"reason": "SKIPPED"}}])
+                with self.assertRaisesRegex(
+                    ValueError, f"Stale x86_64-only.*{re.escape(linux_label)}"
+                ):
+                    verify(records, [SUITE, METAL], ordinary=[darwin_label], linux=[linux_label])
+
+        with self.subTest(case="unlisted_target_still_fails"):
+            unlisted_linux = "//tools:unlisted_x86_64_only_test"
+            unlisted_darwin = "//tools:ci_darwin_unlisted_x86_64_only_test"
+            records = list(events()) + self._skipped_pair(unlisted_linux, unlisted_darwin)
+            with self.assertRaisesRegex(
+                ValueError, f"incompatible in both Linux and Darwin.*{re.escape(unlisted_linux)}"
+            ):
+                verify(records, [SUITE, METAL], ordinary=[unlisted_darwin], linux=[unlisted_linux])
+
+        with self.subTest(case="stale_absent_in_full_graph"):
+            records = list(events())
+            ordinary, linux = [], []
+            for label in sorted(EDITOR_BROWSER | WASM_CHECKS):
+                records += self._passed_test(label, "wasm")
+                if ":ci_darwin_" in label:
+                    ordinary.append(label)
+                else:
+                    linux.append(label)
+            # Only include one of the two x86_64 entries; the missing one must fail full_graph.
+            present_linux, present_darwin = x86_pairs[0]
+            missing_linux = x86_pairs[1][0]
+            records += self._skipped_pair(present_linux, present_darwin)
+            ordinary.append(present_darwin)
+            linux.append(present_linux)
+            with self.assertRaisesRegex(
+                ValueError, f"Stale x86_64-only.*{re.escape(missing_linux)}"
+            ):
+                verify(records, [SUITE, METAL], ordinary=ordinary, linux=linux, full_graph=True)
+
+            # Including both x86_64 entries plus the passing Geode splash suite passes full_graph.
+            records += self._skipped_pair(x86_pairs[1][0], x86_pairs[1][1])
+            ordinary.append(x86_pairs[1][1])
+            linux.append(x86_pairs[1][0])
+            splash_linux = "//donner/svg/compositor:compositor_geode_splash_tests"
+            splash_darwin = "//donner/svg/compositor:ci_darwin_compositor_geode_splash_tests"
+            splash_geode = "//donner/svg/compositor:ci_darwin_geode_compositor_geode_splash_tests"
+            records += self._skipped_pair(splash_linux, splash_darwin)
+            records += self._passed_test(splash_geode, "darwin_geode")
+            records[0]["expanded"]["testSuiteExpansions"].append(
+                {"suiteLabel": "//tools/ci:unified_editor_geode", "testLabels": [splash_geode]})
+            ordinary.append(splash_darwin)
+            linux.append(splash_linux)
+            verify(records, [SUITE, METAL, "//tools/ci:unified_editor_geode"],
+                   ordinary=ordinary, linux=linux, full_graph=True)
 
 
 if __name__ == "__main__":

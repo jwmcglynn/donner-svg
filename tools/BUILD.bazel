@@ -32,6 +32,7 @@ exports_files(
 exports_files(
     [
         "docs/selector.js",
+        "support/doxygen_page.js",
         "treemap.js",
         "treemap.test.js",
     ],
@@ -526,7 +527,7 @@ py_test(
 py_test(
     name = "ci_macos_remote_shadow_tests",
     # The lane-run, starvation and budget cases run real stand-in processes for seconds each
-    # (about 30 s in all), so the small size's 60 s would leave too little room on a loaded host.
+    # (about 30 s total unsharded), so shard across 4 processes to shorten the CI tail.
     size = "medium",
     srcs = ["ci_macos_remote_shadow_tests.py"],
     data = [
@@ -544,8 +545,10 @@ py_test(
         "//tools/ci:verify_unified_tests.py",
         "testdata/macos_remote_shadow_build_events.json",
     ],
+    shard_count = 4,
     deps = [
         ":bazelrc_configs",
+        ":py_test_sharding",
         ":test_executable_fixtures",
         "//tools/ci:lanes",
         "//tools/ci:macos_remote_shadow",
@@ -578,6 +581,20 @@ py_test(
     size = "small",
     srcs = ["bazelrc_configs_tests.py"],
     deps = [":bazelrc_configs"],
+)
+
+py_library(
+    name = "py_test_sharding",
+    testonly = 1,
+    srcs = ["py_test_sharding.py"],
+    visibility = ["//tools:__subpackages__"],
+)
+
+py_test(
+    name = "py_test_sharding_tests",
+    size = "small",
+    srcs = ["py_test_sharding_tests.py"],
+    deps = [":py_test_sharding"],
 )
 
 py_library(
@@ -818,7 +835,12 @@ py_test(
     name = "bcr_dependency_closure_tests",
     size = "small",
     srcs = ["bcr_dependency_closure_tests.py"],
-    data = ["//:MODULE.bazel"],
+    data = [
+        "//:.bcr/presubmit.yml",
+        "//:MODULE.bazel",
+        "//:docs_files",
+        "//:github_action_definitions",
+    ],
     deps = [
         ":bcr_dependency_closure",
         "@rules_python//python/runfiles",
@@ -1074,6 +1096,7 @@ py_test(
         "--exact-component-file=resvg-test-suite=fonts/NotoSans-Italic.ttf",
         "--exact-component-file=resvg-test-suite=fonts/NotoSans-Regular.ttf",
         "--require=vulkan_headers",
+        "--require=metal-cpp",
         "--require=public-sans",
         "--require=stb",
     ],
@@ -1452,6 +1475,10 @@ py_test(
     name = "docs_site_tests",
     size = "small",
     srcs = ["docs_site_tests.py"],
+    data = [
+        "build_docs.sh",
+        "support/doxygen_header.html",
+    ],
     deps = [":docs_site"],
 )
 
@@ -1501,6 +1528,11 @@ py_test(
 py_binary(
     name = "docs_selector_fixture",
     srcs = ["docs_fixture.py"],
+    data = [
+        "support/doxygen_css.css",
+        "support/doxygen_header.html",
+        "//third_party:doxygen_theme_css",
+    ],
     main = "docs_fixture.py",
     deps = [
         ":docs_site",

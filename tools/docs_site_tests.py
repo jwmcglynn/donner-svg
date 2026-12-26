@@ -1,13 +1,55 @@
 """Source identity, composition integrity and legacy-link regression coverage."""
+import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
 from unittest import mock
 
 from tools import docs_site as site
+
+
+class BuildDocsTest(unittest.TestCase):
+    def build(self, git=None, coverage=False):
+        """Runs build_docs.sh in a small tree, with stand-ins for Doxygen and unzip."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "tools").mkdir()
+            shutil.copy(Path(__file__).parent / "build_docs.sh", root / "tools")
+            for name, command in (("doxygen.sh", "mkdir -p generated-doxygen/html"),
+                                  ("unzip", 'mkdir "$4/coverage"')):
+                (root / "tools" / name).write_text(f"#!/bin/bash\n{command}\n")
+                (root / "tools" / name).chmod(0o755)
+            if git == "directory":
+                (root / ".git").mkdir()
+            elif git == "file":
+                (root / ".git").write_text("gitdir: elsewhere\n")
+            if coverage:
+                (root / "docs/reports").mkdir(parents=True)
+                (root / "docs/reports/coverage.zip").write_bytes(b"zip")
+            path = f"{root / 'tools'}:{os.environ['PATH']}"
+            return subprocess.run(["bash", str(root / "tools/build_docs.sh")], capture_output=True,
+                                  text=True, check=False, env={**os.environ, "PATH": path})
+
+    def test_a_checkout_needs_the_coverage_archive_and_a_source_archive_does_not(self):
+        # In a worktree or a submodule, .git is a file.
+        for git in ("directory", "file"):
+            with self.subTest(git=git):
+                checkout = self.build(git)
+                self.assertNotEqual(checkout.returncode, 0, checkout.stderr)
+                self.assertIn("ERROR: docs/reports/coverage.zip is missing", checkout.stderr)
+                complete = self.build(git, coverage=True)
+                self.assertEqual(complete.returncode, 0, complete.stderr)
+                self.assertIn("Extracted docs/reports/coverage.zip", complete.stdout)
+        archive = self.build()
+        self.assertEqual(archive.returncode, 0, archive.stderr)
+        self.assertIn("coverage.zip not present; skipping", archive.stderr)
 
 
 class DocsSiteTest(unittest.TestCase):
@@ -44,19 +86,44 @@ class DocsSiteTest(unittest.TestCase):
     def test_two_versions_have_isolated_search_and_stable_legacy_links(self):
         output, marker = self.compose()
         self.assertEqual(site.verify_site(output), marker)
-        self.assertEqual((output / "search/data.js").read_bytes(), (output / "0.8.0/search/data.js").read_bytes())
         self.assertNotEqual((output / "main/search/data.js").read_bytes(), (output / "0.8.0/search/data.js").read_bytes())
         self.assertIn('/donner-svg/0.8.0/api/type.html', (output / "api/type.html").read_text())
         self.assertEqual(site.Page((output / "main/index.html").read_text()).versions, ["main"])
         self.assertEqual(site.Page((output / "0.8.0/index.html").read_text()).versions, ["0.8.0"])
-        self.assertIn('Documentation version', (output / "api/type.html").read_text())
+
+    def test_the_root_holds_only_redirects_and_the_composition_metadata(self):
+        output, _ = self.compose()
+        root = {name for name in site.inventory(output) if not name.startswith(("0.8.0/", "main/"))}
+        self.assertEqual(root, {"index.html", "api/type.html", "reports/report.html", "docs-site.json",
+                                "_docs/versions.json", "_docs/selector.js", "_docs/selector.css"})
+        for name in ("index.html", "api/type.html", "reports/report.html"):
+            target = "/donner-svg/0.8.0/" + name
+            with self.subTest(name=name):
+                self.assertTrue((output / "0.8.0" / name).is_file())
+                text = (output / name).read_text()
+                self.assertLess(len(text), 1024)
+                self.assertIn(f'<link rel="canonical" href="{target}" />', text)
+                self.assertIn(f'location.replace("{target}" + location.search + location.hash)', text)
+                self.assertIn(f'<noscript><meta http-equiv="refresh" content="0; url={target}" />', text)
+                self.assertIn(f'<a href="{target}">', text)
+
+    def test_only_pages_with_an_outline_reserve_its_space(self):
+        extra = {"outline.html": b'<html><head></head><body><span id="projectnumber">0.8.0</span>'
+                                 b'<div id="container"><div id="page-nav"></div></div></body></html>'}
+        output = self.root / "outline-site"
+        site.compose({"0.8.0": self.source(extra=extra), "main": self.source("development", extra=extra)},
+                     "0.8.0", output)
+        for version in ("0.8.0", "main"):
+            head = (output / version / "outline.html").read_text().split("</head>")[0]
+            self.assertIn("classList.add('docs-outline')", head)
+            self.assertNotIn("docs-outline", (output / version / "index.html").read_text())
 
     def test_recovery_composition_labels_main_as_a_release_snapshot(self):
         source = self.source()
         output = self.root / "recovery-site"
         site.compose({"0.8.0": source, "main": source}, "0.8.0", output)
         self.assertEqual(site.read_json(output / "_docs/versions.json")["recovery_release"], "0.8.0")
-        for name in ("index.html", "main/index.html", "0.8.0/api/type.html"):
+        for name in ("0.8.0/index.html", "main/index.html", "0.8.0/api/type.html"):
             text = (output / name).read_text()
             self.assertIn("main (recovery snapshot from 0.8.0)", text)
             self.assertNotIn("main (development)", text)
@@ -84,25 +151,183 @@ class DocsSiteTest(unittest.TestCase):
         other = '<a href="https://jwmcglynn.github.io/donner-editor/">Editor</a>'
         self.assertEqual(site.version_links(other, "main", ["main"], "/donner-svg/"), other)
 
-    def test_hostile_filename_cannot_inject_markup_into_root_canonical_link(self):
+    def test_hostile_filename_cannot_inject_markup_into_a_root_redirect(self):
         name = 'bad"><script>alert(1)</script>.html'
         page = b'<html><head></head><body><span id="projectnumber">0.8.0</span></body></html>'
         sources = {"0.8.0": self.source(extra={name: page}), "main": self.source("main")}
         output = self.root / "site"
         site.compose(sources, "0.8.0", output)
         text = (output / name).read_text()
-        self.assertNotIn('<script>alert(1)</script>', text)
-        self.assertIn('%22%3E%3Cscript%3E', text)
-        self.assertEqual(site.Page(text).versions, ["0.8.0"])
+        target = '/donner-svg/0.8.0/bad%22%3E%3Cscript%3Ealert%281%29%3C/script%3E.html'
+        self.assertEqual(text, site.redirect_page(target))
+        self.assertEqual(text.count("<script"), 1)
+        self.assertEqual(text.count(target), 4)
 
-    def test_page_and_anchor_inventory_describes_real_nested_pages(self):
-        output, _ = self.compose()
+    def test_a_root_redirect_encodes_quotes_and_ampersands(self):
+        page = b'<html><head></head><body><span id="projectnumber">0.8.0</span></body></html>'
+        output = self.root / "site"
+        site.compose({"0.8.0": self.source(extra={"a&b's.html": page}), "main": self.source("main")},
+                     "0.8.0", output)
+        self.assertEqual((output / "a&b's.html").read_text(),
+                         site.redirect_page("/donner-svg/0.8.0/a%26b%27s.html"))
+
+    def test_only_main_keeps_a_coverage_report_and_releases_link_to_it(self):
+        address = "https://jwmcglynn.github.io/donner-svg/reports/coverage/"
+        page = ('<html><head></head><body><span id="projectnumber">%s</span>'
+                f'<a class="el" href="{address}index.html">coverage\nview</a>'
+                '<a href="reports/coverage/a.cc.gcov.html#L1">A</a><a href="reports/coverage.zip">ZIP</a>'
+                '</body></html>')
+        def extra(version):
+            return {"build.html": (page % version).encode(), "reports/coverage/index.html": b"Coverage",
+                    "reports/coverage/a.cc.gcov.html": b"A", "reports/coverage/gcov.css": b"css"}
+        releases = {key: self.source(key, key, extra=extra(key)) for key in ("0.8.0", "0.8.1")}
+        output = self.root / "site"
+        marker = site.compose({**releases, "main": self.source("main", "0.9.0-pre", extra=extra("0.9.0-pre"))},
+                              "0.8.1", output)
+        self.assertEqual(site.verify_site(output), marker)
+        report = "/donner-svg/main/reports/coverage/"
+        files = [name for name in site.inventory(output) if "/coverage/" in name]
+        redirects = ["0.8.0/reports/coverage/index.html", "0.8.1/reports/coverage/index.html",
+                     "reports/coverage/index.html"]
+        self.assertCountEqual(files, redirects + ["main/reports/coverage/" + name for name in
+                                                  ("index.html", "a.cc.gcov.html", "gcov.css")])
+        for name in redirects:
+            self.assertEqual((output / name).read_text(), site.redirect_page(report + "index.html"))
+        for version in ("0.8.0", "0.8.1"):
+            text = (output / version / "build.html").read_text()
+            self.assertIn(f'href="{report}index.html">coverage\nview</a> (current report of main)', text)
+            self.assertIn(f'href="{report}index.html">A</a> (current report of main)', text)
+            pages = site.read_json(output / version / "_docs/pages.json")["pages"]
+            self.assertFalse([name for name in pages if "coverage" in name])
+        for version in ("0.8.0", "0.8.1", "main"):
+            self.assertIn('href="https://github.com/jwmcglynn/donner-svg/raw/' + "a" * 40
+                          + '/docs/reports/coverage.zip">ZIP</a></body>', (output / version / "build.html").read_text())
+        self.assertNotIn("current report of main", (output / "main/build.html").read_text())
+        # The original content of a release still names every file of its signed archive.
+        site.read_source(*releases["0.8.0"], self.root / "original")
+        self.assertEqual(site.read_json(output / "_docs/versions.json")["original_content"]["0.8.0"],
+                         site.digest(site.canonical(site.inventory(self.root / "original"))))
+        with self.assertRaisesRegex(ValueError, "main has no coverage report"):
+            site.compose({"0.8.0": releases["0.8.0"], "main": self.source("bare", "0.9.0-pre")},
+                         "0.8.0", self.root / "bare-site")
+
+    def test_a_release_without_a_report_links_only_to_an_existing_one(self):
+        page = ('<html><head></head><body><span id="projectnumber">0.8.0</span>'
+                '<a href="reports/coverage/index.html">Coverage</a></body></html>').encode()
+        linking = self.source(extra={"build.html": page})
+        report = {"reports/coverage/index.html": b"Coverage"}
+        output = self.root / "site"
+        site.compose({"0.8.0": linking, "main": self.source("main", "0.9.0-pre", extra=report)}, "0.8.0", output)
+        self.assertIn('href="/donner-svg/main/reports/coverage/index.html"',
+                      (output / "0.8.0/build.html").read_text())
+        bare = self.source("bare", "0.9.0-pre")
+        partial = self.source("partial", "0.9.0-pre", extra={"reports/coverage/gcov.css": b"css"})
+        for name, main in (("bare", bare), ("partial", partial)):
+            with self.subTest(main=name), self.assertRaisesRegex(ValueError, "main has no coverage report"):
+                site.compose({"0.8.0": linking, "main": main}, "0.8.0", self.root / (name + "-site"))
+        # The old address of a report needs one too, even if no page links to it.
+        with self.assertRaisesRegex(ValueError, "main has no coverage report"):
+            site.compose({"0.8.0": self.source("reporting", extra=report), "main": bare}, "0.8.0",
+                         self.root / "redirect-site")
+        # Without a link or a report there is nothing to check.
+        site.compose({"0.8.0": self.source("unlinked"), "main": bare}, "0.8.0", self.root / "unlinked-site")
+
+    def test_a_page_cannot_load_a_script_or_style_that_the_build_lacks(self):
+        folder = self.root / "shared"
+        (folder / "api").mkdir(parents=True)
+        (folder / "page.js").write_text("")
+        (folder / "page.css").write_text("")
+        (folder / "api/type.html").write_text(
+            '<script src="https://example.com/a.js"></script><script src="../page.js"></script>'
+            '<link rel="stylesheet" href="../page.css"/><span id="projectnumber">0.8.0</span>')
+        self.assertEqual(site.check_version(folder, "0.8.0"), 1)
+        for name in ("page.js", "page.css"):
+            with self.subTest(name=name):
+                (folder / name).rename(folder / "elsewhere")
+                with self.assertRaisesRegex(ValueError, "type.html loads a missing file: ../" + name):
+                    site.check_version(folder, "0.8.0")
+                (folder / "elsewhere").rename(folder / name)
+
+    def test_a_folder_does_not_count_as_a_loaded_file(self):
+        (self.root / "page.js").mkdir()
+        (self.root / "index.html").write_text('<script src="page.js"></script><span id="projectnumber">0.8.0</span>')
+        with self.assertRaisesRegex(ValueError, "loads a missing file: page.js"):
+            site.check_version(self.root, "0.8.0")
+
+    def test_the_page_script_loads_after_the_theme_scripts_that_it_starts(self):
+        header = (Path(__file__).parent / "support/doxygen_header.html").read_text(encoding="utf-8")
+        scripts = re.findall(r'<script\b[^>]*\bsrc="\$relpath\^([^"]+)"', header)
+        self.assertEqual(sum(name.startswith("doxygen-awesome-") for name in scripts), 5)
+        self.assertEqual(scripts[-1], "doxygen_page.js")
+
+    def test_an_older_doxygen_may_lack_the_files_of_a_header_block_that_it_does_not_know(self):
+        folder = self.root / "older"
+        folder.mkdir()
+        page = ('<!--BEGIN COPY_CLIPBOARD-->\n<script src="clipboard.js"></script>\n<!--END COPY_CLIPBOARD-->\n'
+                '%s<span id="projectnumber">0.8.0</span>')
+        (folder / "index.html").write_text(page % "")
+        self.assertEqual(site.check_version(folder, "0.8.0"), 1)
+        (folder / "index.html").write_text(page % '<script src="page.js"></script>')
+        with self.assertRaisesRegex(ValueError, "loads a missing file: page.js"):
+            site.check_version(folder, "0.8.0")
+
+    def test_only_a_closed_header_block_excuses_a_missing_file(self):
+        script = '<script src="page.js"></script>'
+        number = '<span id="projectnumber">%s</span>'
+        page = self.root / "index.html"
+        for text in ("<!--BEGIN A-->" + script, "<!--BEGIN A-->" + script + "<!--END B-->",
+                     script + "<!--END A-->", "<!--BEGIN A--><!--END A-->" + script,
+                     "<!--BEGIN A--><!--BEGIN B--><!--END B-->" + script,
+                     script + "<!--BEGIN A-->" + script + "<!--END A-->"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "loads a missing file: page.js"):
+                page.write_text(text + number % "0.8.0")
+                site.check_version(self.root, "0.8.0")
+        for text in ("<!--BEGIN A--><!--BEGIN B--><!--END B-->" + script + "<!--END A-->",
+                     "<!--BEGIN A--><!--BEGIN B-->" + script + "<!--END A-->"):
+            with self.subTest(text=text):
+                page.write_text(text + number % "0.8.0")
+                self.assertEqual(site.check_version(self.root, "0.8.0"), 1)
+        page.write_text("<!--BEGIN A-->" + number % "0.8.0" + "<!--END A-->")
+        self.assertEqual(site.check_version(self.root, "0.8.0"), 1)
+        page.write_text("<!--BEGIN A-->" + number % "0.7.0" + "<!--END A-->")
+        with self.assertRaisesRegex(ValueError, "version differs"):
+            site.check_version(self.root, "0.8.0")
+
+    def test_graph_byproducts_are_left_out_of_every_version(self):
+        extra = {"a_graph.svg": b"<svg/>", "a_graph.map": b"map",
+                 "api/a_graph.png": b"png", "api/a_graph.md5": b"md5"}
+        output = self.root / "site"
+        release = self.source(extra=extra)
+        site.compose({"0.8.0": release, "main": self.source("main", "0.9.0-pre", extra=extra)}, "0.8.0", output)
+        self.assertEqual([name for name in site.inventory(output) if "a_graph" in name],
+                         ["0.8.0/a_graph.svg", "0.8.0/api/a_graph.png",
+                          "main/a_graph.svg", "main/api/a_graph.png"])
+        # The original content still names the files that were left out.
+        site.read_source(*release, self.root / "original")
+        self.assertEqual(site.read_json(output / "_docs/versions.json")["original_content"]["0.8.0"],
+                         site.digest(site.canonical(site.inventory(self.root / "original"))))
+
+    def test_other_map_and_checksum_files_stay(self):
+        names = ["lib/app.js.map", "lib/download.md5", "lib/regions.map"]
+        # An image counts only with exactly the same name.
+        images = ("lib/app.svg", "lib/download_graph.png", "lib/regions_large.svg")
+        extra = {name: b"data" for name in ("lib/app.js", *images, *names)}
+        extra["regions.html"] = b'<html><head></head><body><a href="lib/regions.map">Map</a></body></html>'
+        output = self.root / "site"
+        site.compose({"0.8.0": self.source(extra=extra),
+                      "main": self.source("main", "0.9.0-pre", extra=extra)}, "0.8.0", output)
+        self.assertEqual([name for name in site.inventory(output) if name.endswith((".map", ".md5"))],
+                         [f"{version}/{name}" for version in ("0.8.0", "main") for name in names])
+
+    def test_page_inventory_lists_the_pages_with_a_version_selector(self):
+        output = self.root / "site"
+        report = {"reports/binary.html": b"<html><body>No selector</body></html>"}
+        site.compose({"0.8.0": self.source(extra=report), "main": self.source("main", "0.9.0-pre")},
+                     "0.8.0", output)
         pages = json.loads((output / "0.8.0/_docs/pages.json").read_bytes())["pages"]
-        entry = pages["api/type.html"]
-        raw = (output / "0.8.0" / entry["anchors"]).read_bytes()
-        self.assertEqual(site.digest(raw), entry["sha256"])
-        self.assertIn("member", json.loads(raw)["anchors"])
-        self.assertNotIn("missing.html", pages)
+        self.assertEqual(pages, ["api/type.html", "index.html"])
+        self.assertEqual([name for name in site.inventory(output / "0.8.0") if name.startswith("_docs/")],
+                         ["_docs/pages.json"])
 
     def test_every_source_and_view_has_an_integrity_binding(self):
         output, _ = self.compose()
@@ -276,6 +501,12 @@ class DocsSiteTest(unittest.TestCase):
         self.assertEqual(site.read_json(output / "docs-version.json"),
                          {"schema": 1, "semantic_version": "0.8.0", "source_commit": None})
 
+    def test_a_source_commit_is_a_full_hash(self):
+        archive, identity = self.source()
+        for commit in ("", "a" * 39, "a" * 41, "A" * 40, "g" * 40, "a" * 40 + "\n", "main", 'a"' * 20):
+            with self.subTest(commit=commit), self.assertRaisesRegex(ValueError, "invalid source identity"):
+                site.read_source(archive, {**identity, "source_commit": commit}, self.root / "wrong")
+
     def test_source_identity_and_optional_version_record_are_bound(self):
         archive, identity = self.source(extra={"docs-version.json": site.canonical({"schema": 1,
             "semantic_version": "0.8.0-pre", "source_commit": "a" * 40})})
@@ -323,6 +554,68 @@ class DocsSiteTest(unittest.TestCase):
         archive, _ = self.source()
         with mock.patch.object(site, "MAX_FILE", 2), self.assertRaisesRegex(ValueError, "size limit"):
             site.unpack(archive, self.root / "limited")
+
+    def test_an_oversized_site_is_refused_with_the_size_of_every_version(self):
+        output, _ = self.compose()
+        archive = self.root / "fits.tar"
+        site.pack(output, archive)
+        size = archive.stat().st_size
+        parts = (r"0\.8\.0: [\d,]+ bytes, \d+ files and directories; "
+                 r"main: [\d,]+ bytes, \d+ files and directories; "
+                 r"root: [\d,]+ bytes, \d+ files and directories$")
+        with mock.patch.object(site, "MAX_SITE", size - 1), self.assertRaisesRegex(
+                ValueError, f"{size:,} bytes of at most {size - 1:,} and .*; " + parts):
+            site.pack(output, self.root / "oversized.tar")
+        sources = {"0.8.0": self.source(), "main": self.source("development", "0.9.0-pre")}
+        content = sum(path.stat().st_size for path in output.rglob("*") if path.is_file())
+        # Composition checks the size before it writes docs-site.json.
+        members = sum(1 for _ in output.rglob("*")) - 1
+        for limit, value in (("MAX_SITE", content), ("MAX_FILES", members)):
+            with self.subTest(limit=limit), mock.patch.object(site, limit, value), \
+                 self.assertRaisesRegex(ValueError, "too large to publish: .*; " + parts):
+                site.compose(sources, "0.8.0", self.root / ("over-" + limit))
+
+    def test_packing_reports_the_space_left_and_how_many_releases_fit(self):
+        root = self.root / "sized"
+        for name, size in (("0.8.0", 5000), ("0.10.0", 1024), ("main", 512)):
+            (root / name).mkdir(parents=True)
+            (root / name / "index.html").write_bytes(b"x" * size)
+        # The newest release takes two headers and two blocks of 512 bytes, as two members.
+        def report(**limits):
+            with mock.patch.multiple(site, **limits), \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                site.pack(root, self.root / f"sized-{len(list(self.root.iterdir()))}.tar")
+            return output.getvalue()
+        archive = self.root / "reference.tar"
+        with contextlib.redirect_stdout(io.StringIO()):
+            site.pack(root, archive)
+        size = archive.stat().st_size
+        text = report(MAX_SITE=size + 3 * 2048 + 2047, MAX_FILES=100)
+        self.assertIn("0.10.0: 2,048 bytes, 2 files and directories", text)
+        self.assertIn("Space left: 8,191 bytes and 93 files and directories,"
+                      " room for 3 more releases as large as 0.10.0 or main without its coverage report,"
+                      " whichever is larger\n", text)
+        # The site has 6 members and must stay below the limit, so 9 leaves 2 and 11 leaves 4.
+        for limit, room in ((7, 0), (8, 0), (9, 1), (10, 1), (11, 2)):
+            with self.subTest(limit=limit):
+                text = report(MAX_SITE=size + 10 * 2048, MAX_FILES=limit)
+                self.assertIn(f"{limit - 7} files and directories, room for {room} more releases", text)
+        with self.assertRaisesRegex(ValueError, "6 files and directories of fewer than 6"):
+            report(MAX_SITE=size + 10 * 2048, MAX_FILES=6)
+        self.assertIn("room for 0 more releases", report(MAX_SITE=size, MAX_FILES=100))
+        # Main counts without its coverage report, once it is larger than the newest release.
+        (root / "main/reports/coverage").mkdir(parents=True)
+        (root / "main/reports/coverage/index.html").write_bytes(b"x" * 50_000)
+        (root / "main/index.html").write_bytes(b"x" * 2560)
+        larger = self.root / "larger.tar"
+        with contextlib.redirect_stdout(io.StringIO()):
+            site.pack(root, larger)
+        size = larger.stat().st_size
+        # Without the report, main has two directories and a file: 3 headers and 5 blocks.
+        self.assertIn("room for 2 more releases", report(MAX_SITE=size + 3 * 4096 - 1, MAX_FILES=100))
+        self.assertIn("room for 3 more releases", report(MAX_SITE=size + 3 * 4096, MAX_FILES=100))
+        # The site has 9 members, and main 3 without its report and 5 with it.
+        self.assertIn("room for 2 more releases", report(MAX_SITE=size + 10 * 4096, MAX_FILES=16))
 
     def test_navigation_inputs_cannot_escape_the_site(self):
         for path in ("../x", "/x", "a//b", "a/./b", "%2e%2e/x", "x?next=y", "x\\y", "x#y"):
