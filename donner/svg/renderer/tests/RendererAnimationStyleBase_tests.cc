@@ -1235,6 +1235,22 @@ TEST(RendererAnimationFontUnitsEdit, InactiveHrefAnimationStillResolvesInherited
       "inactive_href_inherited_length", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererAnimationFontUnitsEdit, DescendantActiveAnimationSeesResolvedAncestorLength) {
+  auto document = instantiateSubtree(
+      "<g font-size='40' stroke='black' stroke-width='1em'>"
+      "<animate attributeName='stroke-width' by='10' begin='10s' dur='1s'/>"
+      "<path d='M0 50H100' font-size='20'>"
+      "<animate attributeName='stroke-width' by='0' dur='2s'/>"
+      "</path></g>",
+      parser::SVGParser::Options(), Vector2i(100, 100));
+  document.setTime(1.0);
+  auto expected = instantiateSubtree("<path d='M0 50H100' stroke='black' stroke-width='40'/>",
+                                     parser::SVGParser::Options(), Vector2i(100, 100));
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
+      "descendant_active_resolved_ancestor_length", editor::tests::PixelmatchIdentityParams());
+}
+
 /// A path whose `path-length` comes from a style while `pathLength` is animated.
 struct AnimatedPathLengthCase {
   std::string name;
@@ -1510,6 +1526,28 @@ TEST(RendererAnimationStyleBase, AnimatedPathLengthToOnlyPreservesCombinedUnderl
   editor::tests::CompareBitmapToBitmap(
       RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
       "animated_path_length_combined_to_underlier", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererAnimationStyleBase, PathLengthFontUnitsResolveBeforeExplicitInherit) {
+  const auto render = [](std::string_view animation, std::string_view expectedLength) {
+    auto document = instantiateSubtree(
+        "<g style='font-size: 40px; path-length: 1em'>"
+        "<path d='M10 50H110' style='font-size: 20px; path-length: inherit' stroke='black' "
+        "stroke-width='10' stroke-dasharray='10 10'>" +
+            std::string(animation) + "</path></g>",
+        parser::SVGParser::Options(), Vector2i(120, 100));
+    auto expected = instantiateSubtree(
+        "<path d='M10 50H110' style='path-length: " + std::string(expectedLength) +
+            "' stroke='black' stroke-width='10' stroke-dasharray='10 10'/>",
+        parser::SVGParser::Options(), Vector2i(120, 100));
+    document.setTime(1.0);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
+        "path_length_explicit_inherit_" + std::string(expectedLength),
+        editor::tests::PixelmatchIdentityParams());
+  };
+  render("", "40px");
+  render("<animate attributeName='pathLength' by='10' dur='1s' fill='freeze'/>", "50px");
 }
 
 }  // namespace

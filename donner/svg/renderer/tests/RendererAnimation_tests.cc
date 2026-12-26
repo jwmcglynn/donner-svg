@@ -2367,6 +2367,35 @@ TEST_P(RendererAnimatedAuto, DrawsLikeTheAttribute) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererAnimatedAutoToOnly, ToOnlyAboveAutoIsDiscrete) {
+  auto document = parseAnimated(
+      "<rect width='4' height='9'>"
+      "<set attributeName='width' to='auto'/>"
+      "<animate attributeName='width' to='8' dur='4s'/>"
+      "</rect>");
+  auto empty = parseAnimated("");
+  auto widthEight = parseAnimated("<rect width='8' height='9'/>");
+  document.setTime(1.0);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(empty),
+      "to_only_above_auto_first_half", editor::tests::PixelmatchIdentityParams());
+  document.setTime(3.0);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(widthEight),
+      "to_only_above_auto_second_half", editor::tests::PixelmatchIdentityParams());
+
+  auto additive = parseAnimated(
+      "<rect width='4' height='9'>"
+      "<set attributeName='width' to='auto'/>"
+      "<animate attributeName='width' by='4' dur='2s'/>"
+      "</rect>");
+  auto widthTwo = parseAnimated("<rect width='2' height='9'/>");
+  additive.setTime(1.0);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(additive), RenderDocumentWithActiveBackend(widthTwo),
+      "additive_above_auto_uses_numeric_fallback", editor::tests::PixelmatchIdentityParams());
+}
+
 INSTANTIATE_TEST_SUITE_P(
     Set, RendererAnimatedAuto,
     testing::Values(

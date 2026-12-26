@@ -5193,6 +5193,10 @@ void PropertyRegistry::resolveFontSize(double parentFontSizePx, double rootFontS
     ResolveStoredFontSizeRelativeDasharray(strokeDasharray, resolvedPx, effectiveRootFontSizePx);
     ResolveStoredFontSizeRelativeLength(letterSpacing, resolvedPx, effectiveRootFontSizePx);
     ResolveStoredFontSizeRelativeLength(wordSpacing, resolvedPx, effectiveRootFontSizePx);
+    if (const Lengthd* stored = pathLength.getStoredValue()) {
+      pathLength.value =
+          ResolveFontSizeRelativeLength(*stored, resolvedPx, effectiveRootFontSizePx);
+    }
   }
 }
 

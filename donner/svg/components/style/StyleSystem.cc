@@ -3353,7 +3353,8 @@ bool HasFontMetricInheritedLengths(const PropertyRegistry& properties) {
     return stored && stored->usesFontMetricUnit();
   };
   if (hasMetric(properties.strokeWidth) || hasMetric(properties.strokeDashoffset) ||
-      hasMetric(properties.letterSpacing) || hasMetric(properties.wordSpacing)) {
+      hasMetric(properties.letterSpacing) || hasMetric(properties.wordSpacing) ||
+      hasMetric(properties.pathLength)) {
     return true;
   }
   if (const StrokeDasharray* dashes = properties.strokeDasharray.getStoredValue()) {
@@ -3386,6 +3387,7 @@ void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontM
   resolveProp(properties.strokeDashoffset);
   resolveProp(properties.letterSpacing);
   resolveProp(properties.wordSpacing);
+  resolveProp(properties.pathLength);
   if (properties.strokeDasharray.value.has_value()) {
     for (Lengthd& dash : *properties.strokeDasharray.value) {
       dash = ResolveFontMetricLength(dash, metrics);
@@ -3393,92 +3395,47 @@ void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontM
   }
 }
 
-bool IsFontRelativeStrokeOrSpacing(std::string_view name) {
-  return name == "stroke-width" || name == "stroke-dasharray" || name == "stroke-dashoffset" ||
-         name == "letter-spacing" || name == "word-spacing";
+bool HasFontRelativeOrMathUnit(const Lengthd& length) {
+  return length.unit == Lengthd::Unit::Em || length.unit == Lengthd::Unit::Rem ||
+         length.usesFontMetricUnit() || length.hasMathExpr();
 }
 
-bool MatchesSameDocumentFragmentId(std::string_view href, std::string_view id) {
-  return href.starts_with('#') && href.substr(1) == id;
-}
-
-bool HasHrefStrokeOrSpacingAnimation(const Registry& registry, std::string_view targetId) {
-  for (const auto [animEntity, anim] :
-       std::as_const(registry).view<const AnimateValueComponent>().each()) {
-    (void)animEntity;
-    if (anim.href.has_value() && IsFontRelativeStrokeOrSpacing(anim.attributeName) &&
-        MatchesSameDocumentFragmentId(*anim.href, targetId)) {
-      return true;
+std::shared_ptr<const UnresolvedStrokeAndSpacing> CaptureUnresolvedAnimationBases(
+    const PropertyRegistry& properties) {
+  std::shared_ptr<UnresolvedStrokeAndSpacing> bases;
+  const auto ensure = [&]() -> UnresolvedStrokeAndSpacing& {
+    if (!bases) {
+      bases = std::make_shared<UnresolvedStrokeAndSpacing>();
+    }
+    return *bases;
+  };
+  const auto captureLength = [&](const auto& property,
+                                 std::optional<Lengthd> UnresolvedStrokeAndSpacing::* field) {
+    if (property.specificity == css::Specificity::Animation()) {
+      return;
+    }
+    if (const Lengthd* stored = property.getStoredValue();
+        stored && HasFontRelativeOrMathUnit(*stored)) {
+      ensure().*field = *stored;
+    }
+  };
+  captureLength(properties.strokeWidth, &UnresolvedStrokeAndSpacing::strokeWidth);
+  captureLength(properties.strokeDashoffset, &UnresolvedStrokeAndSpacing::strokeDashoffset);
+  captureLength(properties.letterSpacing, &UnresolvedStrokeAndSpacing::letterSpacing);
+  captureLength(properties.wordSpacing, &UnresolvedStrokeAndSpacing::wordSpacing);
+  if (properties.strokeDasharray.specificity != css::Specificity::Animation()) {
+    if (const StrokeDasharray* stored = properties.strokeDasharray.getStoredValue();
+        stored && std::any_of(stored->begin(), stored->end(), HasFontRelativeOrMathUnit)) {
+      ensure().strokeDasharray = *stored;
     }
   }
-  return false;
-}
-
-bool HasChildStrokeOrSpacingAnimation(const Registry& registry, Entity dataEntity) {
-  const auto* tree = registry.try_get<donner::components::TreeComponent>(dataEntity);
-  if (!tree) {
-    return false;
-  }
-  for (Entity child = tree->firstChild(); child != entt::null;
-       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
-    if (const auto* anim = registry.try_get<const AnimateValueComponent>(child);
-        anim && !anim->href.has_value() && IsFontRelativeStrokeOrSpacing(anim->attributeName)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/// Whether \p entity has an animation targeting an inherited stroke or spacing length whose base
-/// value still needs its relative units during animation sampling.
-bool HasPendingStrokeOrSpacingAnimation(const Registry& registry, Entity entity) {
-  const auto* animationStyle = registry.ctx().find<AnimationStyleContext>();
-  if (!animationStyle || animationStyle->enabled ||
-      std::as_const(registry).view<const AnimateValueComponent>().empty()) {
-    return false;
-  }
-  const auto* shadow = registry.try_get<ShadowEntityComponent>(entity);
-  const Entity dataEntity = shadow ? shadow->lightEntity : entity;
-  if (HasChildStrokeOrSpacingAnimation(registry, dataEntity)) {
-    return true;
-  }
-  if (const auto* id = registry.try_get<const IdComponent>(dataEntity); id && !id->id().empty()) {
-    return HasHrefStrokeOrSpacingAnimation(registry, id->id());
-  }
-  return false;
-}
-
-bool HasStoredStrokeOrSpacingLength(const PropertyRegistry& properties) {
-  return properties.strokeWidth.getStoredValue() || properties.strokeDashoffset.getStoredValue() ||
-         properties.strokeDasharray.value.has_value() ||
-         properties.letterSpacing.getStoredValue() || properties.wordSpacing.getStoredValue();
-}
-
-void MarkDeferredInheritedLengths(const Registry& registry) {
-  if (const auto* animationStyle = registry.ctx().find<AnimationStyleContext>()) {
-    animationStyle->deferredInherited.store(true, std::memory_order_relaxed);
-  }
-}
-
-bool ShouldResolveInheritedFontLengths(const Registry& registry, Entity entity,
-                                       const PropertyRegistry& properties) {
-  if (!HasPendingStrokeOrSpacingAnimation(registry, entity)) {
-    return true;
-  }
-  if (HasStoredStrokeOrSpacingLength(properties)) {
-    MarkDeferredInheritedLengths(registry);
-  }
-  return false;
+  return bases;
 }
 
 void ResolveFontMetricInheritedLengthsIfPresent(
     const Registry& registry, Entity entity, bool isSerial,
     const std::shared_ptr<ComputedStyle>& mutableRecord) {
   if (!isSerial || !mutableRecord || !HasFontMetricInheritedLengths(mutableRecord->properties)) {
-    return;
-  }
-  if (HasPendingStrokeOrSpacingAnimation(registry, entity)) {
-    MarkDeferredInheritedLengths(registry);
     return;
   }
   if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>()) {
@@ -3541,8 +3498,6 @@ void StyleSystem::resolveComputedParentFonts(const Registry& registry, Entity en
   const std::optional<FontMetrics> resolvedParentMetrics =
       TryResolveFontMetricParentContext(registry, document, entity, parent, properties, rootCtx);
   const FontMetrics* resolvedPtr = resolvedParentMetrics ? &*resolvedParentMetrics : nullptr;
-  const bool resolveInheritedFontLengths =
-      ShouldResolveInheritedFontLengths(registry, entity, properties);
   if (const auto* occurrence = ExternalRootContext(registry, entity)) {
     const PropertyRegistry& host = *occurrence->parent.properties();
     const auto hostLineHeightPx = ComputeLineHeightPxForProperties(
@@ -3550,8 +3505,7 @@ void StyleSystem::resolveComputedParentFonts(const Registry& registry, Entity en
         rootCtx.rootVertical);
     properties.resolveFontSize(host.fontSize.get().value().value, rootCtx.rootFontSizePx,
                                rootCtx.viewportBox, /*isRootElement=*/false, hostLineHeightPx,
-                               rootCtx.rootLineHeightPx, rootCtx.rootVertical, resolvedPtr,
-                               resolveInheritedFontLengths);
+                               rootCtx.rootLineHeightPx, rootCtx.rootVertical, resolvedPtr);
     properties.resolveFontWeight(host.fontWeight.get().value());
     properties.resolveFontStretch(host.fontStretch.get().value());
     return;
@@ -3573,7 +3527,7 @@ void StyleSystem::resolveComputedParentFonts(const Registry& registry, Entity en
   }
   properties.resolveFontSize(parentFontSizePx, rootCtx.rootFontSizePx, rootCtx.viewportBox,
                              rootCtx.isRootElement, parentLineHeightPx, rootCtx.rootLineHeightPx,
-                             rootCtx.rootVertical, resolvedPtr, resolveInheritedFontLengths);
+                             rootCtx.rootVertical, resolvedPtr);
   properties.resolveFontWeight(parentFontWeight);
   properties.resolveFontStretch(parentFontStretch);
 }
@@ -3847,6 +3801,7 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
   // Inherit from parent, then charge the dynamic bytes retained by the final computed style.
   // Charging the parent's source value alone misses large locally parsed vectors and can also
   // differ from the actual value selected by the cascade.
+  record->unresolvedAnimationBases = CaptureUnresolvedAnimationBases(properties);
   inheritComputedParent(registry, entity, parent, properties, computedStyle, late, serial);
 
   record->cachePlacement = static_cast<std::uint32_t>(entity);
@@ -5148,9 +5103,6 @@ void StyleSystem::discardComputedStyles(Registry& registry) {
   if (const auto* viewportState = registry.ctx().find<ViewportFontSizeState>()) {
     viewportState->present.store(false, std::memory_order_relaxed);
     viewportState->needsOwnerReplay.store(false, std::memory_order_relaxed);
-  }
-  if (const auto* animationStyle = registry.ctx().find<AnimationStyleContext>()) {
-    animationStyle->deferredInherited.store(false, std::memory_order_relaxed);
   }
   MatchedPropertiesCache::discardComputedStyles(registry);
 }

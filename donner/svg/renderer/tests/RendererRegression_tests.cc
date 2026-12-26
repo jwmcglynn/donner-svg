@@ -2013,7 +2013,8 @@ TEST_F(RendererRegressionTests, ReferenceContractRadialNegativeRadiiDoNotPaint) 
   const auto lastStopExpected = RenderReferenceContract(
       R"svg(<rect x="8" y="8" width="48" height="48" fill="blue"/>
       <rect x="1" y="1" width="3" height="3" fill="lime"/>)svg");
-  ExpectBitmapsIdentical(zeroRadius, lastStopExpected, "zero_radius_last_stop_blue");
+  editor::tests::CompareBitmapToBitmap(zeroRadius, lastStopExpected, "zero_radius_last_stop_blue",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(RendererRegressionTests, ReferenceContractRadialNegativeCalcRadiiAreZero) {

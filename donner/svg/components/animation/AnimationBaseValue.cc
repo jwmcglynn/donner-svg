@@ -1093,6 +1093,31 @@ std::optional<RcString> CascadedAnimationPathData(Registry& registry, Entity tar
   return AnimationPathData(registry, target, budget, true);
 }
 
+std::optional<std::string> UnresolvedAnimationBaseValue(const UnresolvedStrokeAndSpacing& bases,
+                                                        std::string_view attribute,
+                                                        const AnimationValueContext& context,
+                                                        AnimationResourceBudget& budget) {
+  const auto serialize = [&](const auto& base) {
+    return base ? SerializeValue(*base, context, &budget) : std::nullopt;
+  };
+  if (attribute == "stroke-width") {
+    return serialize(bases.strokeWidth);
+  }
+  if (attribute == "stroke-dashoffset") {
+    return serialize(bases.strokeDashoffset);
+  }
+  if (attribute == "stroke-dasharray") {
+    return serialize(bases.strokeDasharray);
+  }
+  if (attribute == "letter-spacing") {
+    return serialize(bases.letterSpacing);
+  }
+  if (attribute == "word-spacing") {
+    return serialize(bases.wordSpacing);
+  }
+  return std::nullopt;
+}
+
 static std::optional<std::string> CascadedStyleBaseValue(Registry& registry, Entity target,
                                                          std::string_view attribute,
                                                          const AnimationValueContext& context,
@@ -1100,6 +1125,12 @@ static std::optional<std::string> CascadedStyleBaseValue(Registry& registry, Ent
   const auto* style = registry.try_get<ComputedStyleComponent>(target);
   if (!style || !style->properties()) {
     return std::nullopt;
+  }
+  if (style->style->unresolvedAnimationBases) {
+    if (const auto value = UnresolvedAnimationBaseValue(*style->style->unresolvedAnimationBases,
+                                                        attribute, context, budget)) {
+      return value;
+    }
   }
   if (const auto value = StyleValue(*style->properties(), attribute, context, budget)) {
     return value;

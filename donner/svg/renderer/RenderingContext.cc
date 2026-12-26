@@ -4039,9 +4039,7 @@ void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarnin
     // pass stay. Layout sizes the instances after this. Animations start from the values without
     // them, as in the first pass.
     RestoreAnimationPresentation(registry);
-    auto& animationStyle = registry.ctx().get<AnimationStyleContext>();
-    animationStyle.enabled = false;
-    animationStyle.deferredInherited.store(false, std::memory_order_relaxed);
+    registry.ctx().get<AnimationStyleContext>().enabled = false;
     StyleSystem().computeAllStyles(registry, warningSink, StyleSystem::FullRestyle::ComputeMissing,
                                    scheduler);
     ApplyAnimationPresentation(registry, AnimationPass::AfterResources);
@@ -4050,7 +4048,6 @@ void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarnin
     if (auto* animationStyle = registry.ctx().find<AnimationStyleContext>();
         animationStyle && animationStyle->enabled) {
       animationStyle->enabled = false;
-      animationStyle->deferredInherited.store(false, std::memory_order_relaxed);
       StyleSystem::discardComputedStyles(registry);
       StyleSystem().computeAllStyles(registry, warningSink,
                                      StyleSystem::FullRestyle::ComputeMissing, scheduler);
@@ -4218,9 +4215,7 @@ RenderingContext::ComputedComponentsResult RenderingContext::createComputedCompo
   if (!registry_.ctx().contains<AnimationStyleContext>()) {
     registry_.ctx().emplace<AnimationStyleContext>();
   }
-  auto& animationStyle = registry_.ctx().get<AnimationStyleContext>();
-  animationStyle.enabled = false;
-  animationStyle.deferredInherited.store(false, std::memory_order_relaxed);
+  registry_.ctx().get<AnimationStyleContext>().enabled = false;
 
   const ComputedComponentsResult styleResult =
       computeFrameStylesForRebuild(renderState, warningSink, scheduler, shouldCancel);

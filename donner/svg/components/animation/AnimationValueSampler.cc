@@ -613,7 +613,15 @@ std::optional<AnimatedLengthOrAuto> SampleContextualLengthOrAutoRecipe(
       recipe, AnimatedLengthOrAuto{underlying},
       [&](const ContextualLengthSample& sample,
           const AnimatedLengthOrAuto& lower) -> std::optional<AnimatedLengthOrAuto> {
-        const auto value = SampleLengthLayer(sample, lower.length, context);
+        const auto* animate = std::get_if<AnimateValueComponent>(&sample.declaration);
+        const bool toOnly = animate && animate->values.empty() && !animate->from && animate->to;
+        const bool preserveAuto = lower.isAuto && toOnly && !animate->additive;
+        const std::string lowerValue =
+            preserveAuto ? std::string("auto") : lower.length.toRcString().str();
+        const auto value =
+            SampleAnimationValue(sample.progress, sample.iteration,
+                                 std::get_if<SetAnimationComponent>(&sample.declaration), animate,
+                                 nullptr, lowerValue, context);
         if (!value) {
           return std::nullopt;
         }
