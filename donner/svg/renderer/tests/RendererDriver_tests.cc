@@ -4295,5 +4295,49 @@ TEST_F(RendererDriverTest, FirstLineDecorationOnUseResolvesAgainstTextRootNotTsp
   EXPECT_THAT(decorationFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kRed)));
 }
 
+TEST_F(RendererDriverTest, UseOccurrenceFirstLetterVarStagesPatternFillAndStroke) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-letter {
+        fill: var(--paint, red);
+        stroke: var(--stroke-paint, none);
+        stroke-width: 2;
+      }
+    </style>
+    <defs>
+      <pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse">
+        <rect width="4" height="4" fill="green"/>
+      </pattern>
+      <text id="t" x="10" y="50" font-family="sans-serif" font-size="24">Hello</text>
+    </defs>
+    <use href="#t" style="--paint: url(#p); --stroke-paint: url(#p)"/>
+  )svg",
+                                      Vector2i(200, 100));
+
+  bool fillSlotStaged = false;
+  bool strokeSlotStaged = false;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, beginPatternTile(_, _)).WillRepeatedly(testing::Return(true));
+  EXPECT_CALL(renderer, endPatternTile(_, _)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawPath(_, _)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* h = FindSpanWithText(text, "H")) {
+              fillSlotStaged = h->fillPatternSlot.has_value();
+              strokeSlotStaged = h->strokePatternSlot.has_value();
+            }
+          });
+
+  driver.draw(document);
+
+  EXPECT_TRUE(fillSlotStaged);
+  EXPECT_TRUE(strokeSlotStaged);
+}
+
 }  // namespace
 }  // namespace donner::svg

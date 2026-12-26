@@ -787,6 +787,18 @@ void ResolveDecorationThicknessLength(components::TextDecorationOrigin& origin,
   origin.thickness.value = Lengthd(value, Lengthd::Unit::Px);
 }
 
+components::ResolvedPaintServer ResolveCurrentColorInPaint(components::ResolvedPaintServer paint,
+                                                           const css::RGBA& currentColor) {
+  if (auto* solid = std::get_if<PaintServer::Solid>(&paint);
+      solid != nullptr && solid->color.isCurrentColor()) {
+    solid->color = css::Color(currentColor);
+  } else if (auto* ref = std::get_if<components::PaintResolvedReference>(&paint);
+             ref != nullptr && ref->fallback.has_value() && ref->fallback->isCurrentColor()) {
+    ref->fallback = css::Color(currentColor);
+  }
+  return paint;
+}
+
 template <typename ResolvePaint>
 std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
     Registry& registry, Entity provider, const PropertyRegistry& declaringProperties,
@@ -807,10 +819,13 @@ std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
     const PaintServer strokePaint = props.stroke.get().value();
     const FontMetrics decMetrics =
         ResolveDecorationMetrics(registry, provider, viewBox, paintAndFontOverride);
+    const css::RGBA decorationCurrentColor = ResolvedCurrentColor(props);
     components::TextDecorationOrigin origin;
     origin.lines = declaringProperties.textDecoration.get().value();
-    origin.fill = resolveSpanPaint(fillPaint, externalFill, false);
-    origin.stroke = resolveSpanPaint(strokePaint, externalStroke, true);
+    origin.fill = ResolveCurrentColorInPaint(resolveSpanPaint(fillPaint, externalFill, false),
+                                             decorationCurrentColor);
+    origin.stroke = ResolveCurrentColorInPaint(resolveSpanPaint(strokePaint, externalStroke, true),
+                                               decorationCurrentColor);
     origin.fillOpacity = props.fillOpacity.get().value();
     origin.strokeOpacity = props.strokeOpacity.get().value();
     origin.strokeWidth =
@@ -1300,9 +1315,11 @@ std::optional<double> ApplySpanComputedStyle(
   const PropertyRegistry& properties = *paintContext.properties;
   const PaintServer fillPaint = properties.fill.get().value();
   const PaintServer strokePaint = properties.stroke.get().value();
-  span.resolvedFill = resolveSpanPaint(fillPaint, paintContext.externalFill, false);
-  span.resolvedStroke = resolveSpanPaint(strokePaint, paintContext.externalStroke, true);
   span.currentColor = ResolvedCurrentColor(properties);
+  span.resolvedFill = ResolveCurrentColorInPaint(
+      resolveSpanPaint(fillPaint, paintContext.externalFill, false), span.currentColor);
+  span.resolvedStroke = ResolveCurrentColorInPaint(
+      resolveSpanPaint(strokePaint, paintContext.externalStroke, true), span.currentColor);
   span.hasComputedPaint = true;
   span.fillOpacity = properties.fillOpacity.get().value();
   span.strokeOpacity = properties.strokeOpacity.get().value();
