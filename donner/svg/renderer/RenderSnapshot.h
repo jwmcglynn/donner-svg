@@ -38,6 +38,9 @@ public:
   /// Maximum renderer commands retained in one captured snapshot.
   static constexpr std::size_t kMaximumCommandCount = 512 * 1024;
 
+  /// Maximum cumulative copied raster image payload bytes retained in one captured snapshot.
+  static constexpr std::size_t kMaximumCapturedImageBytes = 128 * 1024 * 1024;
+
   /// Move constructor.
   RenderSnapshot(RenderSnapshot&& other) noexcept;
 
@@ -78,6 +81,13 @@ public:
 
   /// True when the recorded command stream exceeded \ref kMaximumCommandCount and failed closed.
   [[nodiscard]] bool commandLimitExceeded() const;
+
+  /// True when copied raster image payloads exceeded \ref kMaximumCapturedImageBytes and failed
+  /// closed.
+  [[nodiscard]] bool imagePayloadLimitExceeded() const;
+
+  /// Cumulative copied raster image payload bytes retained in this snapshot (for unit tests).
+  [[nodiscard]] std::size_t capturedImagePayloadBytesForTesting() const;
 
   /**
    * Replay the captured command stream into \p renderer.
@@ -124,6 +134,10 @@ public:
   /// Override the maximum recorded command count for unit tests.
   /// @param maximumCommandCount Maximum commands accepted before failing closed.
   void setMaximumCommandCountForTesting(std::size_t maximumCommandCount);
+
+  /// Override the maximum copied raster image payload bytes for unit tests.
+  /// @param maximumBytes Maximum copied image bytes accepted before failing closed.
+  void setMaximumCapturedImageBytesForTesting(std::size_t maximumBytes);
 
   /**
    * The recorder is the backend a \ref RendererDriver records into; it never prepares or draws a

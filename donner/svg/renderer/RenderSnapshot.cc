@@ -131,7 +131,7 @@ struct DrawEllipseCommand {
 };
 
 struct DrawImageCommand {
-  ImageResource image;
+  std::shared_ptr<const ImageResource> image;
   ImageParams params;
 };
 
@@ -705,7 +705,11 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
           [&](const DrawEllipseCommand& value) {
             renderer.drawEllipse(value.bounds, value.stroke);
           },
-          [&](const DrawImageCommand& value) { renderer.drawImage(value.image, value.params); },
+          [&](const DrawImageCommand& value) {
+            if (value.image != nullptr) {
+              renderer.drawImage(*value.image, value.params);
+            }
+          },
           [&](const DrawTextCommand& value) {
             // A refused domain still emits the command, but cannot borrow any other face or
             // loading namespace. It has no retained key and is isolated for this draw.
@@ -759,6 +763,9 @@ struct RenderSnapshot::Impl {
   std::vector<RenderCommand> commands;
   std::size_t maximumCommandCount = RenderSnapshot::kMaximumCommandCount;
   bool commandLimitExceeded = false;
+  std::size_t maximumCapturedImageBytes = RenderSnapshot::kMaximumCapturedImageBytes;
+  std::size_t capturedImageBytes = 0;
+  bool imagePayloadLimitExceeded = false;
 #ifdef DONNER_TEXT_ENABLED
   /// Number of each text root whose shared SVG glyph selection was recorded. The recorded
   /// selections are kept for the snapshot's life, so that no other root's selection can reuse an
@@ -802,6 +809,14 @@ bool RenderSnapshot::fontPayloadLimitExceeded() const {
 
 bool RenderSnapshot::commandLimitExceeded() const {
   return impl_->commandLimitExceeded;
+}
+
+bool RenderSnapshot::imagePayloadLimitExceeded() const {
+  return impl_->imagePayloadLimitExceeded;
+}
+
+std::size_t RenderSnapshot::capturedImagePayloadBytesForTesting() const {
+  return impl_->capturedImageBytes;
 }
 
 void RenderSnapshot::replay(RendererInterface& renderer) const {
@@ -968,9 +983,39 @@ struct RenderSnapshotRecorder::PathDeduplicator {
     return owned;
   }
 
+  struct EntityImageKey {
+    const Registry* registry = nullptr;
+    Entity entity = entt::null;
+    const std::uint8_t* dataPtr = nullptr;
+    std::size_t dataSize = 0;
+    int width = 0;
+    int height = 0;
+
+    bool operator==(const EntityImageKey& other) const = default;
+  };
+
+  struct EntityImageKeyHash {
+    std::size_t operator()(const EntityImageKey& key) const noexcept {
+      std::uint64_t hash = 14695981039346656037ULL;
+      const auto mix = [&](std::uint64_t value) {
+        hash ^= value;
+        hash *= 1099511628211ULL;
+      };
+      mix(reinterpret_cast<std::uintptr_t>(key.registry));
+      mix(static_cast<std::uint64_t>(entt::to_integral(key.entity)));
+      mix(reinterpret_cast<std::uintptr_t>(key.dataPtr));
+      mix(static_cast<std::uint64_t>(key.dataSize));
+      mix(static_cast<std::uint64_t>(key.width));
+      mix(static_cast<std::uint64_t>(key.height));
+      return static_cast<std::size_t>(hash ^ (hash >> 32));
+    }
+  };
+
   std::shared_ptr<const Path> emptyPath = std::make_shared<const Path>();
   std::unordered_map<EntityPathKey, std::shared_ptr<const Path>, EntityPathKeyHash> entityPaths;
   std::unordered_map<std::uint64_t, std::vector<std::shared_ptr<const Path>>> contentPaths;
+  std::unordered_map<EntityImageKey, std::shared_ptr<const ImageResource>, EntityImageKeyHash>
+      entityImages;
   std::size_t contentPathEntries = 0;
 };
 
@@ -1019,6 +1064,10 @@ bool AppendSnapshotCommand(std::vector<RenderCommand>& commands, std::size_t max
 
 void RenderSnapshotRecorder::setMaximumCommandCountForTesting(std::size_t maximumCommandCount) {
   snapshot_.impl_->maximumCommandCount = maximumCommandCount;
+}
+
+void RenderSnapshotRecorder::setMaximumCapturedImageBytesForTesting(std::size_t maximumBytes) {
+  snapshot_.impl_->maximumCapturedImageBytes = maximumBytes;
 }
 
 void RenderSnapshotRecorder::beginFrame(const RenderViewport& viewport) {
@@ -1179,6 +1228,38 @@ void RenderSnapshotRecorder::drawImage(const ImageResource& image, const ImagePa
   if (snapshot_.impl_->commandLimitExceeded) {
     return;
   }
+  std::shared_ptr<const ImageResource> sharedImage;
+  const bool cacheable = params.sourceEntity.valid();
+  PathDeduplicator::EntityImageKey key;
+  if (cacheable) {
+    key = PathDeduplicator::EntityImageKey{params.sourceEntity.registry(),
+                                           params.sourceEntity.entity(), image.data.data(),
+                                           image.data.size(), image.width, image.height};
+    if (const auto it = pathDeduplicator_->entityImages.find(key);
+        it != pathDeduplicator_->entityImages.end()) {
+      sharedImage = it->second;
+    }
+  }
+  if (sharedImage == nullptr) {
+    const std::size_t payloadBytes = image.data.size();
+    if (payloadBytes >
+        snapshot_.impl_->maximumCapturedImageBytes - snapshot_.impl_->capturedImageBytes) {
+      snapshot_.impl_->imagePayloadLimitExceeded = true;
+      snapshot_.impl_->commandLimitExceeded = true;
+      snapshot_.impl_->commands.clear();
+      snapshot_.impl_->commands.shrink_to_fit();
+      pathDeduplicator_->entityImages.clear();
+      if (auto* maskBudget = cssMaskRasterWorkBudget()) {
+        maskBudget->rejectMaskComposites();
+      }
+      return;
+    }
+    snapshot_.impl_->capturedImageBytes += payloadBytes;
+    sharedImage = std::make_shared<const ImageResource>(image);
+    if (cacheable) {
+      pathDeduplicator_->entityImages.emplace(key, sharedImage);
+    }
+  }
   ImageParams snapshotParams = params;
   // Same rule as `drawPath`: a replayed command must not carry a handle into the live document
   // registry, so backends replaying a snapshot convert the image per draw instead of caching it
@@ -1186,7 +1267,7 @@ void RenderSnapshotRecorder::drawImage(const ImageResource& image, const ImagePa
   snapshotParams.sourceEntity = EntityHandle();
   AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
                         snapshot_.impl_->commandLimitExceeded,
-                        DrawImageCommand{image, std::move(snapshotParams)});
+                        DrawImageCommand{std::move(sharedImage), std::move(snapshotParams)});
 }
 
 void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,

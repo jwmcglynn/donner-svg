@@ -895,5 +895,80 @@ TEST(RendererSnapshotTests, CommandLimitExceededFailsClosedAndClearsRecordedComm
   snapshot.replay(renderer);
 }
 
+TEST(RendererSnapshotTests, RepeatedMaskImageSharesDeduplicatedSnapshotPayload) {
+  SVGDocument document = MakeDocument(R"svg(
+    <rect id="host" width="8" height="8" fill="green" />
+  )svg");
+  const auto host = document.querySelector("#host");
+  ASSERT_TRUE(host.has_value());
+
+  ImageResource raster;
+  raster.width = 64;
+  raster.height = 64;
+  raster.data.assign(64u * 64u * 4u, 255u);
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    ImageParams params;
+    params.targetRect = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+    params.sourceEntity = host->unsafeEntityHandle();
+    for (int i = 0; i < 64; ++i) {
+      recorder.drawImage(raster, params);
+    }
+  }
+
+  EXPECT_FALSE(snapshot.commandLimitExceeded());
+  EXPECT_FALSE(snapshot.imagePayloadLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 64u);
+  EXPECT_EQ(snapshot.capturedImagePayloadBytesForTesting(), raster.data.size());
+
+  const std::uint8_t* firstReplayedData = nullptr;
+  int replayCount = 0;
+  EXPECT_CALL(renderer, drawImage(_, _))
+      .Times(64)
+      .WillRepeatedly([&](const ImageResource& replayed, const ImageParams&) {
+        if (firstReplayedData == nullptr) {
+          firstReplayedData = replayed.data.data();
+        } else {
+          EXPECT_EQ(replayed.data.data(), firstReplayedData);
+        }
+        ++replayCount;
+      });
+  snapshot.replay(renderer);
+  EXPECT_EQ(replayCount, 64);
+}
+
+TEST(RendererSnapshotTests, SnapshotImagePayloadBudgetFailsClosedWhenExceeded) {
+  ImageResource raster;
+  raster.width = 32;
+  raster.height = 32;
+  raster.data.assign(32u * 32u * 4u, 255u);
+
+  RendererCssMaskRasterWorkBudget maskBudget;
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  ON_CALL(renderer, cssMaskRasterWorkBudget()).WillByDefault(::testing::Return(&maskBudget));
+
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCapturedImageBytesForTesting(raster.data.size() * 2u);
+    ImageParams params;
+    params.targetRect = Box2d::FromXYWH(0.0, 0.0, 32.0, 32.0);
+    // Uncached draws charge each copy; the 3rd exceeds the 2x byte limit and fails closed.
+    for (int i = 0; i < 5; ++i) {
+      recorder.drawImage(raster, params);
+    }
+  }
+
+  EXPECT_TRUE(snapshot.imagePayloadLimitExceeded());
+  EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_TRUE(maskBudget.maskCompositeExhausted);
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+  EXPECT_CALL(renderer, drawImage(_, _)).Times(0);
+  snapshot.replay(renderer);
+}
+
 }  // namespace
 }  // namespace donner::svg
