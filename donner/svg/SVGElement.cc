@@ -1935,6 +1935,16 @@ SVGElement SVGElement::cloneNode(bool deep) const {
   return result;
 }
 
+namespace {
+
+DomError OperationErrorFromEditResult(const xml::ApplySourceEditResult& result,
+                                      std::string_view fallback) {
+  return DomError{DomErrorType::OperationError,
+                  result.diagnostic ? result.diagnostic->reason : RcString(fallback)};
+}
+
+}  // namespace
+
 Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
                                                   std::optional<SVGElement> referenceNode) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
@@ -1948,9 +1958,7 @@ Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
   if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
     const xml::ApplySourceEditResult res = document.insertElement(*this, newNode, referenceNode);
     if (!res.applied) {
-      return Unexpected(
-          DomError{DomErrorType::OperationError,
-                   res.diagnostic ? res.diagnostic->reason : RcString("Insertion was refused")});
+      return Unexpected(OperationErrorFromEditResult(res, "Insertion was refused"));
     }
     return {};
   }
@@ -1974,9 +1982,7 @@ Expected<void, DomError> SVGElement::appendChild(const SVGElement& child) {
   if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
     const xml::ApplySourceEditResult res = document.insertElement(*this, child, std::nullopt);
     if (!res.applied) {
-      return Unexpected(
-          DomError{DomErrorType::OperationError,
-                   res.diagnostic ? res.diagnostic->reason : RcString("Insertion was refused")});
+      return Unexpected(OperationErrorFromEditResult(res, "Insertion was refused"));
     }
     return {};
   }
@@ -2009,18 +2015,14 @@ Expected<void, DomError> SVGElement::replaceChild(const SVGElement& newChild,
     const xml::ApplySourceEditResult insertResult =
         document.insertElement(*this, newChild, oldChild);
     if (!insertResult.applied) {
-      return Unexpected(DomError{DomErrorType::OperationError,
-                                 insertResult.diagnostic ? insertResult.diagnostic->reason
-                                                         : RcString("Replacement was refused")});
+      return Unexpected(OperationErrorFromEditResult(insertResult, "Replacement was refused"));
     }
     const xml::ApplySourceEditResult removeResult = document.removeElement(oldChild);
     if (!removeResult.applied) {
       if (!newChildWasInSource) {
         (void)document.removeElement(newChild);
       }
-      return Unexpected(DomError{DomErrorType::OperationError,
-                                 removeResult.diagnostic ? removeResult.diagnostic->reason
-                                                         : RcString("Replacement was refused")});
+      return Unexpected(OperationErrorFromEditResult(removeResult, "Replacement was refused"));
     }
     return {};
   }
@@ -2043,9 +2045,7 @@ Expected<void, DomError> SVGElement::removeChild(const SVGElement& child) {
   if (document.hasSourceStore()) {
     const xml::ApplySourceEditResult res = document.removeElement(child);
     if (!res.applied) {
-      return Unexpected(
-          DomError{DomErrorType::OperationError,
-                   res.diagnostic ? res.diagnostic->reason : RcString("Removal was refused")});
+      return Unexpected(OperationErrorFromEditResult(res, "Removal was refused"));
     }
     return {};
   }
