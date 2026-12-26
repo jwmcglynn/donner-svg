@@ -206,8 +206,8 @@ INSTANTIATE_TEST_SUITE_P(
                 R"svg(<rect width="0.5em" height="0.5em" fill-opacity="0.5"/>)svg"},
             Content{
                 "AdditiveAnimation",
-                R"svg(<rect x="4" y="4" width="1em" height="1em" stroke="red" stroke-width="1"><animate attributeName="stroke-width" by="2" begin="-2s" dur="1s" fill="freeze"/></rect>)svg",
-                R"svg(<rect x="4" y="4" width="1em" height="1em" stroke="red" stroke-width="3"/>)svg"}),
+                R"svg(<rect x="4" y="4" width="1em" height="1em" stroke="red" stroke-width="1"><animate attributeName="stroke-width" by="2" begin="-0.5s" dur="1s" fill="freeze"/></rect>)svg",
+                R"svg(<rect x="4" y="4" width="1em" height="1em" stroke="red" stroke-width="2"/>)svg"}),
         testing::Values(std::string_view("2ex"), std::string_view("2ch")),
         testing::Values(RendererThreading::Scheduled, RendererThreading::Serial)),
     TestName);

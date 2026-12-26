@@ -10,9 +10,11 @@
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/EvaluatedReferenceComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
@@ -30,6 +32,7 @@
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
+#include "donner/svg/renderer/AnimationPresentation.h"
 
 namespace donner::svg::components {
 namespace {
@@ -164,9 +167,15 @@ struct PendingReferenceChange {
   std::optional<RcString> previous;
 };
 
+struct AuthoredHrefEntry {
+  std::optional<xml::XMLQualifiedName> name;
+  std::optional<RcString> value;
+};
+
 struct AnimationReferenceBackup {
   ElementType type;
   std::optional<RcString> original;
+  std::optional<xml::XMLQualifiedName> sourceName;
   std::optional<RcString> source;
   RcString applied;
   std::optional<ShadowTreeComponent> originalUse;
@@ -177,13 +186,56 @@ std::optional<RcString> RawHref(Registry& registry, Entity entity) {
   return attributes ? attributes->getAttribute("href") : std::nullopt;
 }
 
-std::optional<RcString> AuthoredHref(Registry& registry, Entity entity) {
+AuthoredHrefEntry AuthoredHref(Registry& registry, Entity entity) {
   if (auto href = RawHref(registry, entity)) {
-    return href;
+    return {xml::XMLQualifiedName("href"), std::move(href)};
   }
   const auto* attributes = registry.try_get<donner::components::AttributesComponent>(entity);
-  return attributes ? xml::components::FindXLinkAttribute(registry, entity, *attributes, "href")
-                    : std::nullopt;
+  if (!attributes) {
+    return {};
+  }
+  if (auto name = xml::components::FindXLinkAttributeName(registry, entity, *attributes, "href")) {
+    const auto value = attributes->getAttribute(*name);
+    return {std::move(name), value};
+  }
+  return {};
+}
+
+bool IsDetachedFromDocument(const Registry& registry, Entity entity) {
+  const auto* context = registry.ctx().find<SVGDocumentContext>();
+  const Entity root = context ? context->rootEntity : entt::null;
+  if (root == entt::null) {
+    return false;
+  }
+  Entity current = entity;
+  constexpr std::size_t kMaxDepth = 4096;
+  for (std::size_t depth = 0; current != entt::null && depth < kMaxDepth; ++depth) {
+    if (current == root) {
+      return false;
+    }
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
+    current = tree ? tree->parent() : entt::null;
+  }
+  return current == entt::null;
+}
+
+bool LostPrefixBindingWhileDetached(const Registry& registry, Entity entity,
+                                    const AnimationReferenceBackup& backup) {
+  if (!backup.source || !backup.sourceName || backup.sourceName->namespacePrefix.empty() ||
+      !IsDetachedFromDocument(registry, entity)) {
+    return false;
+  }
+  const auto* attributes = registry.try_get<donner::components::AttributesComponent>(entity);
+  if (!attributes || attributes->getAttribute(*backup.sourceName) != backup.source) {
+    return false;
+  }
+  const auto* nsCtx = registry.ctx().find<xml::components::XMLNamespaceContext>();
+  if (!nsCtx) {
+    return false;
+  }
+  const std::optional<RcString> uri =
+      nsCtx->getNamespaceUri(registry, entity, backup.sourceName->namespacePrefix);
+  return !uri.has_value() || uri->empty();
 }
 
 std::optional<ElementType> ReferenceTargetType(Registry& registry, Entity entity) {
@@ -274,9 +326,10 @@ void RestoreReference(Registry& registry, Entity entity) {
   }
   auto backup = std::move(*stored);
   registry.remove<AnimationReferenceBackup>(entity);
-  const auto source = AuthoredHref(registry, entity);
-  if (source != backup.source) {
-    SetReference(registry, entity, backup.type, source);
+  const AuthoredHrefEntry source = AuthoredHref(registry, entity);
+  if (source.value != backup.source &&
+      (source.value.has_value() || !LostPrefixBindingWhileDetached(registry, entity, backup))) {
+    SetReference(registry, entity, backup.type, source.value);
   } else if (AnimationReferenceValue(registry, entity) == std::optional(backup.applied)) {
     SetReference(registry, entity, backup.type, backup.original);
     if (backup.originalUse) {
@@ -285,28 +338,41 @@ void RestoreReference(Registry& registry, Entity entity) {
   }
 }
 
+bool IsImageReferenceType(ElementType type) {
+  return type == ElementType::Image || type == ElementType::FeImage;
+}
+
+bool ReserveReferenceBackupBudget(AnimationResourceBudget& budget, const std::string& value,
+                                  const std::optional<RcString>& original,
+                                  const AuthoredHrefEntry& source) {
+  const std::size_t sourceNameBytes =
+      source.name ? source.name->namespacePrefix.size() + source.name->name.size() : 0;
+  return budget.reserveOutput(sizeof(AnimationReferenceBackup) + sizeof(PendingReferenceChange)) &&
+         budget.reserveOutput(value.size()) &&
+         budget.reserveOutput(original ? original->size() : 0) &&
+         budget.reserveOutput(source.value ? source.value->size() : 0) &&
+         budget.reserveOutput(sourceNameBytes);
+}
+
 bool ApplyReference(Registry& registry, Entity entity, ElementType type, const std::string& value) {
   auto& budget = registry.ctx().get<AnimationResourceBudget>();
-  const bool image = type == ElementType::Image || type == ElementType::FeImage;
+  const bool image = IsImageReferenceType(type);
   const auto maximum =
       image ? AnimationResourceBudget::kMaximumSourceBytes : Reference::kMaximumHrefBytes;
   if (value.size() > maximum || value.find('\0') != std::string::npos) {
     return true;
   }
   const auto original = AnimationReferenceValue(registry, entity);
-  const auto source = AuthoredHref(registry, entity);
-  if (!budget.reserveOutput(sizeof(AnimationReferenceBackup) + sizeof(PendingReferenceChange)) ||
-      !budget.reserveOutput(value.size()) ||
-      !budget.reserveOutput(original ? original->size() : 0) ||
-      !budget.reserveOutput(source ? source->size() : 0)) {
+  const AuthoredHrefEntry source = AuthoredHref(registry, entity);
+  if (!ReserveReferenceBackupBudget(budget, value, original, source)) {
     return false;
   }
   RcString applied(value);
   if (!image && !Reference(applied).hasSafeRepresentation()) {
     return true;
   }
-  auto& backup =
-      registry.emplace<AnimationReferenceBackup>(entity, type, original, source, applied);
+  auto& backup = registry.emplace<AnimationReferenceBackup>(entity, type, original, source.name,
+                                                            source.value, applied);
   if (type == ElementType::Use) {
     if (const auto* shadow = registry.try_get<ShadowTreeComponent>(entity)) {
       backup.originalUse = *shadow;
@@ -317,6 +383,13 @@ bool ApplyReference(Registry& registry, Entity entity, ElementType type, const s
 }
 
 }  // namespace
+
+std::optional<RcString> AuthoredReferenceValue(EntityHandle handle) {
+  if (const auto* backup = handle.try_get<AnimationReferenceBackup>()) {
+    return backup->original;
+  }
+  return AnimationReferenceValue(*handle.registry(), handle.entity());
+}
 
 void FinalizeAnimationReferences(Registry& registry, AnimationPass pass) {
   for (Entity entity : registry.view<PendingReferenceChange>()) {
