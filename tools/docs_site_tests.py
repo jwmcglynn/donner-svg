@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -196,9 +197,11 @@ class DocsSiteTest(unittest.TestCase):
             text = (output / version / "build.html").read_text()
             self.assertIn(f'href="{report}index.html">coverage\nview</a> (current report of main)', text)
             self.assertIn(f'href="{report}index.html">A</a> (current report of main)', text)
-            self.assertIn('href="reports/coverage.zip">ZIP</a></body>', text)
             pages = site.read_json(output / version / "_docs/pages.json")["pages"]
             self.assertFalse([name for name in pages if "coverage" in name])
+        for version in ("0.8.0", "0.8.1", "main"):
+            self.assertIn('href="https://github.com/jwmcglynn/donner-svg/raw/' + "a" * 40
+                          + '/docs/reports/coverage.zip">ZIP</a></body>', (output / version / "build.html").read_text())
         self.assertNotIn("current report of main", (output / "main/build.html").read_text())
         # The original content of a release still names every file of its signed archive.
         site.read_source(*releases["0.8.0"], self.root / "original")
@@ -229,6 +232,67 @@ class DocsSiteTest(unittest.TestCase):
         # Without a link or a report there is nothing to check.
         site.compose({"0.8.0": self.source("unlinked"), "main": bare}, "0.8.0", self.root / "unlinked-site")
 
+    def test_a_page_cannot_load_a_script_or_style_that_the_build_lacks(self):
+        folder = self.root / "shared"
+        (folder / "api").mkdir(parents=True)
+        (folder / "page.js").write_text("")
+        (folder / "page.css").write_text("")
+        (folder / "api/type.html").write_text(
+            '<script src="https://example.com/a.js"></script><script src="../page.js"></script>'
+            '<link rel="stylesheet" href="../page.css"/><span id="projectnumber">0.8.0</span>')
+        self.assertEqual(site.check_version(folder, "0.8.0"), 1)
+        for name in ("page.js", "page.css"):
+            with self.subTest(name=name):
+                (folder / name).rename(folder / "elsewhere")
+                with self.assertRaisesRegex(ValueError, "type.html loads a missing file: ../" + name):
+                    site.check_version(folder, "0.8.0")
+                (folder / "elsewhere").rename(folder / name)
+
+    def test_a_folder_does_not_count_as_a_loaded_file(self):
+        (self.root / "page.js").mkdir()
+        (self.root / "index.html").write_text('<script src="page.js"></script><span id="projectnumber">0.8.0</span>')
+        with self.assertRaisesRegex(ValueError, "loads a missing file: page.js"):
+            site.check_version(self.root, "0.8.0")
+
+    def test_the_page_script_loads_after_the_theme_scripts_that_it_starts(self):
+        header = (Path(__file__).parent / "support/doxygen_header.html").read_text(encoding="utf-8")
+        scripts = re.findall(r'<script\b[^>]*\bsrc="\$relpath\^([^"]+)"', header)
+        self.assertEqual(sum(name.startswith("doxygen-awesome-") for name in scripts), 5)
+        self.assertEqual(scripts[-1], "doxygen_page.js")
+
+    def test_an_older_doxygen_may_lack_the_files_of_a_header_block_that_it_does_not_know(self):
+        folder = self.root / "older"
+        folder.mkdir()
+        page = ('<!--BEGIN COPY_CLIPBOARD-->\n<script src="clipboard.js"></script>\n<!--END COPY_CLIPBOARD-->\n'
+                '%s<span id="projectnumber">0.8.0</span>')
+        (folder / "index.html").write_text(page % "")
+        self.assertEqual(site.check_version(folder, "0.8.0"), 1)
+        (folder / "index.html").write_text(page % '<script src="page.js"></script>')
+        with self.assertRaisesRegex(ValueError, "loads a missing file: page.js"):
+            site.check_version(folder, "0.8.0")
+
+    def test_only_a_closed_header_block_excuses_a_missing_file(self):
+        script = '<script src="page.js"></script>'
+        number = '<span id="projectnumber">%s</span>'
+        page = self.root / "index.html"
+        for text in ("<!--BEGIN A-->" + script, "<!--BEGIN A-->" + script + "<!--END B-->",
+                     script + "<!--END A-->", "<!--BEGIN A--><!--END A-->" + script,
+                     "<!--BEGIN A--><!--BEGIN B--><!--END B-->" + script,
+                     script + "<!--BEGIN A-->" + script + "<!--END A-->"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "loads a missing file: page.js"):
+                page.write_text(text + number % "0.8.0")
+                site.check_version(self.root, "0.8.0")
+        for text in ("<!--BEGIN A--><!--BEGIN B--><!--END B-->" + script + "<!--END A-->",
+                     "<!--BEGIN A--><!--BEGIN B-->" + script + "<!--END A-->"):
+            with self.subTest(text=text):
+                page.write_text(text + number % "0.8.0")
+                self.assertEqual(site.check_version(self.root, "0.8.0"), 1)
+        page.write_text("<!--BEGIN A-->" + number % "0.8.0" + "<!--END A-->")
+        self.assertEqual(site.check_version(self.root, "0.8.0"), 1)
+        page.write_text("<!--BEGIN A-->" + number % "0.7.0" + "<!--END A-->")
+        with self.assertRaisesRegex(ValueError, "version differs"):
+            site.check_version(self.root, "0.8.0")
+
     def test_graph_byproducts_are_left_out_of_every_version(self):
         extra = {"a_graph.svg": b"<svg/>", "a_graph.map": b"map",
                  "api/a_graph.png": b"png", "api/a_graph.md5": b"md5"}
@@ -255,14 +319,15 @@ class DocsSiteTest(unittest.TestCase):
         self.assertEqual([name for name in site.inventory(output) if name.endswith((".map", ".md5"))],
                          [f"{version}/{name}" for version in ("0.8.0", "main") for name in names])
 
-    def test_page_and_anchor_inventory_describes_real_nested_pages(self):
-        output, _ = self.compose()
+    def test_page_inventory_lists_the_pages_with_a_version_selector(self):
+        output = self.root / "site"
+        report = {"reports/binary.html": b"<html><body>No selector</body></html>"}
+        site.compose({"0.8.0": self.source(extra=report), "main": self.source("main", "0.9.0-pre")},
+                     "0.8.0", output)
         pages = json.loads((output / "0.8.0/_docs/pages.json").read_bytes())["pages"]
-        entry = pages["api/type.html"]
-        raw = (output / "0.8.0" / entry["anchors"]).read_bytes()
-        self.assertEqual(site.digest(raw), entry["sha256"])
-        self.assertIn("member", json.loads(raw)["anchors"])
-        self.assertNotIn("missing.html", pages)
+        self.assertEqual(pages, ["api/type.html", "index.html"])
+        self.assertEqual([name for name in site.inventory(output / "0.8.0") if name.startswith("_docs/")],
+                         ["_docs/pages.json"])
 
     def test_every_source_and_view_has_an_integrity_binding(self):
         output, _ = self.compose()
@@ -435,6 +500,12 @@ class DocsSiteTest(unittest.TestCase):
         git.assert_not_called()
         self.assertEqual(site.read_json(output / "docs-version.json"),
                          {"schema": 1, "semantic_version": "0.8.0", "source_commit": None})
+
+    def test_a_source_commit_is_a_full_hash(self):
+        archive, identity = self.source()
+        for commit in ("", "a" * 39, "a" * 41, "A" * 40, "g" * 40, "a" * 40 + "\n", "main", 'a"' * 20):
+            with self.subTest(commit=commit), self.assertRaisesRegex(ValueError, "invalid source identity"):
+                site.read_source(archive, {**identity, "source_commit": commit}, self.root / "wrong")
 
     def test_source_identity_and_optional_version_record_are_bound(self):
         archive, identity = self.source(extra={"docs-version.json": site.canonical({"schema": 1,

@@ -32,6 +32,7 @@ exports_files(
 exports_files(
     [
         "docs/selector.js",
+        "support/doxygen_page.js",
         "treemap.js",
         "treemap.test.js",
     ],
@@ -1474,7 +1475,10 @@ py_test(
     name = "docs_site_tests",
     size = "small",
     srcs = ["docs_site_tests.py"],
-    data = ["build_docs.sh"],
+    data = [
+        "build_docs.sh",
+        "support/doxygen_header.html",
+    ],
     deps = [":docs_site"],
 )
 

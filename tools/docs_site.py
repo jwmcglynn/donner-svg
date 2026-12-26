@@ -69,6 +69,8 @@ class Page(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.anchors: set[str] = set()
         self.versions: list[str] = []
+        self.loads: set[str] = set()
+        self.marked_blocks: list[tuple[str, set[str]]] = []
         self.in_number = False
         self.feed(text)
 
@@ -80,10 +82,27 @@ class Page(HTMLParser):
             self.anchors.add(values["name"])
         if values.get("id") == "projectnumber":
             self.in_number = True
+        if tag == "script" and values.get("src"):
+            self.loads.add(values["src"])
+        if tag == "link" and values.get("rel") == "stylesheet" and values.get("href"):
+            self.loads.add(values["href"])
 
     def handle_endtag(self, tag):
         if tag == "span":
             self.in_number = False
+
+    def handle_comment(self, data):
+        # Doxygen leaves the marks of a header block only if it is too old to know the block. It then
+        # does not write the files of the block either, so forget what the closed block loads.
+        mark, _, name = data.strip().partition(" ")
+        if mark == "BEGIN":
+            self.marked_blocks.append((name, set(self.loads)))
+        elif mark == "END":
+            for index in reversed(range(len(self.marked_blocks))):
+                if self.marked_blocks[index][0] == name:
+                    self.loads = self.marked_blocks[index][1]
+                    del self.marked_blocks[index:]
+                    break
 
     def handle_data(self, data):
         if self.in_number and data.strip():
@@ -98,6 +117,9 @@ def check_version(site: Path, version: str) -> int:
         page = Page(path.read_text(encoding="utf-8"))
         if "projectnumber" in page.anchors:
             require(page.versions == [version], "generated project version differs: " + str(path))
+            for name in page.loads:
+                require(re.match(r"/|[a-z]+:", name) or (path.parent / name).is_file(),
+                        f"{path} loads a missing file: {name}")
             checked += 1
     require(checked > 0, "Doxygen site has no versioned pages")
     return checked
@@ -222,7 +244,7 @@ OUTLINE_SCRIPT = (
 
 def decorate(root: Path, current: str, identity: dict, versions: list[str], base: str,
              recovery_release: str | None = None, main_coverage: bool = True) -> dict:
-    pages = {}
+    pages = []
     for path in sorted(root.rglob("*.html")):
         relative = path.relative_to(root).as_posix()
         text = version_links(path.read_text(encoding="utf-8"), current, versions, base)
@@ -230,17 +252,15 @@ def decorate(root: Path, current: str, identity: dict, versions: list[str], base
             linked = link_main_coverage(text, current, base)
             require(main_coverage or linked == text, NO_COVERAGE)
             text = linked
+        # The site holds the coverage report unpacked; its archive is only in the repository.
+        text = text.replace('href="reports/coverage.zip"', 'href="https://github.com/'
+                            + repository_identity.NAME + "/raw/" + identity["source_commit"]
+                            + '/docs/reports/coverage.zip"')
         page = Page(text)
-        anchor_bytes = canonical({"anchors": sorted(page.anchors)})
-        anchor_name = "_docs/anchors/" + digest(relative.encode()) + ".json"
-        target = root / anchor_name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        require(len(anchor_bytes) <= 1024 * 1024, "anchor inventory is oversized")
-        target.write_bytes(anchor_bytes)
-        pages[relative] = {"anchors": anchor_name, "sha256": digest(anchor_bytes)}
         if "projectnumber" not in page.anchors:
             path.write_text(text, encoding="utf-8")
             continue
+        pages.append(relative)
         label = identity["version"] if current != "main" else "main"
         number = NUMBER.search(text)
         require(number is not None, "Doxygen version span is malformed")
@@ -260,6 +280,7 @@ def decorate(root: Path, current: str, identity: dict, versions: list[str], base
         path.write_text(text, encoding="utf-8")
     data = canonical({"schema": SCHEMA, "pages": pages})
     require(len(data) <= 8 * 1024 * 1024, "page inventory is oversized")
+    (root / "_docs").mkdir()
     (root / "_docs/pages.json").write_bytes(data)
     return {"identity": identity, "pages_sha256": digest(data)}
 

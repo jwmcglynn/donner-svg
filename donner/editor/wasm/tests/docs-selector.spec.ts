@@ -1,4 +1,5 @@
-import {test, expect, type Page} from '@playwright/test';
+import {test, expect, type Page, type Route} from '@playwright/test';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 
 import {comparePngBuffers} from './overlay-bitmap-compare';
@@ -93,6 +94,55 @@ test('missing sections do not leave a stale fragment', async ({page}) => {
   await expect(page).toHaveURL(`${site}0.8.0/api/type.html?docs-anchor-missing=1`);
   await expect(page.getByRole('status')).toContainText('does not contain the section');
 });
+
+test('a section named by a link keeps its quotes', async ({page}) => {
+  const section = '#a%20%22quoted%22%20name';
+  await page.goto(`${site}main/api/type.html${section}`);
+  await page.getByLabel('Documentation version').selectOption('0.8.0');
+  await expect(page).toHaveURL(`${site}0.8.0/api/type.html${section}`);
+});
+
+const unreadable: [string, string, (route: Route) => Promise<void>][] = [
+  ['a missing answer', '#member', route => route.fulfill({status: 404, body: 'Missing'})],
+  ['a network error', '#member', route => route.abort()],
+  ['an oversized page', '#member', route => route.fulfill({body: 'x'.repeat(16 * 1024 * 1024 + 1)})],
+  ['invalid UTF-8', '#member', route => route.fulfill({body: Buffer.from([0xff])})],
+  ['a malformed section', '#%E0%A4%A', route => route.fallback()],
+];
+for (const [name, section, answer] of unreadable) {
+  test(`${name} opens the page without the section`, async ({page}) => {
+    await page.route('**/0.8.0/api/type.html*', route =>
+      route.request().resourceType() === 'fetch' ? answer(route) : route.fallback());
+    await page.goto(`${site}main/api/type.html${section}`);
+    await page.getByLabel('Documentation version').selectOption('0.8.0');
+    await expect(page).toHaveURL(`${site}0.8.0/api/type.html?docs-anchor-missing=unknown`);
+    await expect(page.getByRole('status')).toContainText('could not be looked up');
+  });
+}
+
+for (const [name, silent, address] of [
+  ['page', 'api/type.html', 'api/type.html?docs-anchor-missing=unknown'],
+  ['page list', '_docs/pages.json', 'index.html?docs-missing=api%2Ftype.html'],
+]) {
+  test(`a ${name} that never answers does not hold the reader`, async ({page}) => {
+    // The script waits for the time that it asks for; only its length is shortened.
+    await page.addInitScript(() => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = milliseconds => timeout(milliseconds === 10000 && document.readyState === 'complete' ? 200 : 60000);
+    });
+    let release = () => {};
+    const released = new Promise<void>(resolve => { release = resolve; });
+    await page.route(`**/0.8.0/${silent}`, async route => {
+      if (route.request().resourceType() === 'fetch') await released;
+      await route.fallback().catch(() => {});
+    });
+    await page.goto(`${site}main/api/type.html#member`);
+    await expect(page.getByLabel('Documentation version')).toBeEnabled();
+    await page.getByLabel('Documentation version').selectOption('0.8.0');
+    await expect(page).toHaveURL(`${site}0.8.0/${address}`);
+    release();
+  });
+}
 
 test('legacy root pages move to the stable release and switch into main', async ({page}) => {
   await page.goto(`${site}api/type.html?from=link#member`);
@@ -200,7 +250,25 @@ test('blocked storage leaves the default outline width and a usable selector', a
 });
 
 test('changed page inventories fall back safely', async ({page}) => {
-  await page.route('**/0.8.0/_docs/pages.json', route => route.fulfill({contentType: 'application/json', body: '{"schema":1,"pages":{}}'}));
+  await page.route('**/0.8.0/_docs/pages.json', route => route.fulfill({contentType: 'application/json', body: '{"schema":1,"pages":[]}'}));
+  await page.goto(`${site}main/api/type.html`);
+  await page.getByLabel('Documentation version').selectOption('0.8.0');
+  await expect(page).toHaveURL(/\/0\.8\.0\/index.html\?docs-missing=api%2Ftype.html$/);
+});
+
+test('a page list that the version list does not vouch for is not used', async ({page}) => {
+  await page.route('**/0.8.0/_docs/pages.json', route => route.fulfill({contentType: 'application/json', body: '{"schema":1,"pages":["api/type.html"]}'}));
+  await page.goto(`${site}main/api/type.html`);
+  await page.getByLabel('Documentation version').selectOption('0.8.0');
+  await expect(page).toHaveURL(/\/0\.8\.0\/index.html\?docs-missing=api%2Ftype.html$/);
+});
+
+test('a page list that is no list is not used', async ({page}) => {
+  const body = '{"schema":1,"pages":"api/type.html"}';
+  const versions = JSON.parse(files['_docs/versions.json']);
+  versions.versions['0.8.0'].pages_sha256 = createHash('sha256').update(body).digest('hex');
+  await page.route('**/_docs/versions.json', route => route.fulfill({contentType: 'application/json', body: JSON.stringify(versions)}));
+  await page.route('**/0.8.0/_docs/pages.json', route => route.fulfill({contentType: 'application/json', body}));
   await page.goto(`${site}main/api/type.html`);
   await page.getByLabel('Documentation version').selectOption('0.8.0');
   await expect(page).toHaveURL(/\/0\.8\.0\/index.html\?docs-missing=api%2Ftype.html$/);
