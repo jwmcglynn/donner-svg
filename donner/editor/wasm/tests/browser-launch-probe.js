@@ -104,9 +104,14 @@ async function bounded(work, timeoutMs) {
 /**
  * Report a browser whose close is still pending. The recorder decides whether this host may be
  * described at all; its module is loaded only here, so a browser that closes never loads it.
+ *
+ * The module is loaded with `require`, as the specs load it: Playwright compiles their imports to
+ * `require`, runs global setup in the process that then loads the specs, and caches one compiled
+ * form per file name there. A dynamic import would cache the ES module form, and the first spec
+ * that uses the recorder would fail to load with "Cannot use import statement outside a module".
  */
 async function reportCloseStall(stall) {
-  const { recordCloseStall } = await import("./browser-stall-diagnostics.mjs");
+  const { recordCloseStall } = require("./browser-stall-diagnostics.mjs");
   await recordCloseStall(stall);
 }
 
@@ -292,3 +297,4 @@ module.exports = async function globalSetup(config) {
 module.exports.launchProbes = launchProbes;
 module.exports.probeLaunchTimeout = probeLaunchTimeout;
 module.exports.probeBrowserLaunch = probeBrowserLaunch;
+module.exports.reportCloseStall = reportCloseStall;
