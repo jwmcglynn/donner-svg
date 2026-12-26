@@ -7499,18 +7499,31 @@ bool ReserveMaskLayerReplayBudget(const Registry& registry,
                                   const components::ResolvedMaskLayer& layer,
                                   RendererCssMaskRasterWorkBudget* workBudget,
                                   RendererDriver::SecurityStats* securityStats) {
-  if (!layer.isMaskElement() || workBudget == nullptr) {
+  if (workBudget == nullptr) {
     return true;
   }
-  const std::uint64_t instances =
-      layer.subtreeInfo.has_value() ? MaskSubtreeInstanceCount(registry, *layer.subtreeInfo) : 1u;
-  if (workBudget->reserveMaskReplay(instances)) {
+  if (layer.isMaskElement()) {
+    const std::uint64_t instances =
+        layer.subtreeInfo.has_value() ? MaskSubtreeInstanceCount(registry, *layer.subtreeInfo) : 1u;
+    if (!workBudget->reserveMaskReplay(instances)) {
+      if (securityStats != nullptr) {
+        securityStats->cssMaskRasterRejected = true;
+      }
+      return false;
+    }
+  }
+  if (workBudget->reserveMaskCompositePass()) {
     return true;
   }
   if (securityStats != nullptr) {
     securityStats->cssMaskRasterRejected = true;
   }
   return false;
+}
+
+bool IsMaskReplayAllowed(const RendererCssMaskRasterWorkBudget* workBudget) {
+  return workBudget == nullptr ||
+         (!workBudget->maskReplayExhausted && !workBudget->maskCompositeExhausted);
 }
 
 bool IsIdentityNoneMaskLayer(const components::ResolvedMaskLayer& layer, MaskCompositeMode mode) {
@@ -7539,8 +7552,7 @@ int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& 
 
   const auto layers = mask.layers();
   PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
-  const bool replayAllowed =
-      cssMaskRasterWorkBudget_ == nullptr || !cssMaskRasterWorkBudget_->maskReplayExhausted;
+  const bool replayAllowed = IsMaskReplayAllowed(cssMaskRasterWorkBudget_);
   bool drewAnyLayer = false;
   if (replayAllowed) {
     for (std::size_t idx = layers.size(); idx-- > 0;) {
@@ -7564,6 +7576,12 @@ int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& 
       const bool layerOk = renderMaskLayerIntoActiveTarget(view, registry, instance, layer, fillBox,
                                                            strokeBox, coverRect, surfaceFromEntity);
       renderer_.popMaskCompositeLayer();
+      if (!IsMaskReplayAllowed(cssMaskRasterWorkBudget_)) {
+        if (securityStats_ != nullptr) {
+          securityStats_->cssMaskRasterRejected = true;
+        }
+        break;
+      }
       if (!layerOk) {
         ClearAccumulatedMaskOnRejection(renderer_, drewAnyLayer);
         break;

@@ -4517,6 +4517,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       // Fail closed when the frame filter budget is exhausted or the backdrop copy texture cannot
       // be allocated: clearing the mask target prevents `subtract`/`intersect`/`exclude` from
       // silently falling back to source-over and revealing masked-out content.
+      cssMaskRasterWorkBudget->rejectMaskComposites();
       reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
       releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
       return;
@@ -4545,6 +4546,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
     if (filtered.kind == geode::FilterExecutionResult::Kind::Output && filtered.texture.isValid()) {
       encoder->blitFullTarget(filtered.texture, 1.0);
+    } else if (filterExecutionBudget->rejected()) {
+      cssMaskRasterWorkBudget->rejectMaskComposites();
     }
     releaseTextureWithinFrame(std::move(filtered.texture), filtered.desc);
     releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
@@ -11584,6 +11587,7 @@ void RendererGeode::pushMaskCompositeLayer(MaskCompositeMode mode) {
     frame.failed = true;
     // Fail closed: clear the accumulated mask target and detach the active encoder so layer
     // drawing is suppressed rather than leaking into the mask as source-over.
+    impl_->cssMaskRasterWorkBudget->rejectMaskComposites();
     impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
     impl_->retireActiveEncoder();
     impl_->replaceActiveEncoder(nullptr);
@@ -11632,6 +11636,7 @@ void RendererGeode::popMaskCompositeLayer() {
         blitGraph, pixels, components::FilterMemoryModel::GpuAllNodes, /*captureBytes=*/0,
         /*retainedGpuBufferBytes=*/0, pixels, /*executions=*/1);
     if (!reservation.has_value()) {
+      impl_->cssMaskRasterWorkBudget->rejectMaskComposites();
       impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
       impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
       return;

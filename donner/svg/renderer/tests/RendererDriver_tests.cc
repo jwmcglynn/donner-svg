@@ -3973,5 +3973,76 @@ TEST_F(RendererDriverTest, ScaleInvariantBoundsClipPathAppliesRootTransformAndOr
   }
 }
 
+TEST_F(RendererDriverTest, MultiLayerMaskCompositeBudgetStopsRepeatedNoneSubtractLayers) {
+  // 64 hosts x (1 url(#m) + 63 none layers under subtract) = 4,096 potential mask composite
+  // passes. Once the per-frame composite ceiling latches, all remaining layers and subsequent
+  // elements must fail closed immediately without pushing more composite layers.
+  std::string maskList = "url(#m)";
+  for (int i = 1; i < 64; ++i) {
+    maskList += ", none";
+  }
+  std::string body =
+      R"svg(<defs><mask id="m"><rect width="4" height="4" fill="white"/></mask></defs>)svg";
+  body += "<style>rect.host { mask-image: " + maskList + "; mask-composite: subtract; }</style>";
+  for (int i = 0; i < 64; ++i) {
+    body += R"svg(<rect class="host" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  RendererCssMaskRasterWorkBudget budget;
+  ::testing::NiceMock<MockRendererInterface> mockRenderer;
+  ON_CALL(mockRenderer, cssMaskRasterWorkBudget()).WillByDefault(testing::Return(&budget));
+
+  int maskCompositeLayerPushes = 0;
+  ON_CALL(mockRenderer, pushMaskCompositeLayer(_)).WillByDefault([&](MaskCompositeMode) {
+    ++maskCompositeLayerPushes;
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskRasterRejected);
+  EXPECT_TRUE(budget.maskCompositeExhausted);
+  // At most kMaxMaskCompositePassesPerFrame admitted layers plus 1 fail-closed clear on the element
+  // that tripped the ceiling; all subsequent elements push zero composite layers.
+  EXPECT_LE(maskCompositeLayerPushes,
+            static_cast<int>(RendererCssMaskRasterWorkBudget::kMaxMaskCompositePassesPerFrame) + 1);
+}
+
+TEST_F(RendererDriverTest, BackendMaskCompositeRejectionStopsRemainingCompositePasses) {
+  std::string maskList = "url(#m)";
+  for (int i = 1; i < 16; ++i) {
+    maskList += ", none";
+  }
+  std::string body =
+      R"svg(<defs><mask id="m"><rect width="4" height="4" fill="white"/></mask></defs>)svg";
+  body += "<style>rect.host { mask-image: " + maskList + "; mask-composite: intersect; }</style>";
+  for (int i = 0; i < 16; ++i) {
+    body += R"svg(<rect class="host" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  RendererCssMaskRasterWorkBudget budget;
+  ::testing::NiceMock<MockRendererInterface> mockRenderer;
+  ON_CALL(mockRenderer, cssMaskRasterWorkBudget()).WillByDefault(testing::Return(&budget));
+
+  int maskCompositeLayerPushes = 0;
+  ON_CALL(mockRenderer, pushMaskCompositeLayer(_)).WillByDefault([&](MaskCompositeMode) {
+    ++maskCompositeLayerPushes;
+    if (maskCompositeLayerPushes >= 3) {
+      budget.rejectMaskComposites();
+    }
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskRasterRejected);
+  EXPECT_TRUE(budget.maskCompositeExhausted);
+  EXPECT_EQ(maskCompositeLayerPushes, 3);
+}
+
 }  // namespace
 }  // namespace donner::svg

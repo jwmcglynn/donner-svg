@@ -384,6 +384,10 @@ struct RendererCssMaskRasterWorkBudget {
   /// mask stacks, bounding `hosts * layers * maskShapes` amplification (including snapshot
   /// capture).
   static constexpr std::uint64_t kMaxMaskReplayInstancesPerFrame = 64ULL * 1024;
+  /// Default aggregate multi-layer mask composite pass ceiling per frame, bounding
+  /// `pushMaskCompositeLayer`/`popMaskCompositeLayer` passes (including `none` layers under
+  /// `subtract`/`intersect` and backend filter-budget exhaustion).
+  static constexpr std::uint64_t kMaxMaskCompositePassesPerFrame = 1024;
 
   std::uint64_t remainingUnits = kMaxWorkUnitsPerFrame;  ///< Remaining work units in this frame.
   bool exhausted = false;                                ///< Latched true after a rejected reserve.
@@ -391,6 +395,10 @@ struct RendererCssMaskRasterWorkBudget {
   std::uint64_t remainingMaskReplayInstances = kMaxMaskReplayInstancesPerFrame;
   /// Latched true after a rejected mask-replay reservation.
   bool maskReplayExhausted = false;
+  /// Remaining multi-layer mask composite passes permitted in this frame.
+  std::uint64_t remainingMaskCompositePasses = kMaxMaskCompositePassesPerFrame;
+  /// Latched true after a rejected mask-composite pass or backend filter-budget rejection.
+  bool maskCompositeExhausted = false;
 
   /// Reset the budget for a new top-level frame.
   void reset() {
@@ -398,6 +406,8 @@ struct RendererCssMaskRasterWorkBudget {
     exhausted = false;
     remainingMaskReplayInstances = kMaxMaskReplayInstancesPerFrame;
     maskReplayExhausted = false;
+    remainingMaskCompositePasses = kMaxMaskCompositePassesPerFrame;
+    maskCompositeExhausted = false;
   }
 
   /// Reserve \p units of CPU mask rasterization work, returning false and latching exhaustion if
@@ -422,6 +432,25 @@ struct RendererCssMaskRasterWorkBudget {
     }
     remainingMaskReplayInstances -= instanceCount;
     return true;
+  }
+
+  /// Reserve one multi-layer mask composite pass, returning false and latching exhaustion if the
+  /// frame composite ceiling would be exceeded.
+  bool reserveMaskCompositePass() {
+    if (maskCompositeExhausted || remainingMaskCompositePasses == 0) {
+      maskCompositeExhausted = true;
+      remainingMaskCompositePasses = 0;
+      return false;
+    }
+    --remainingMaskCompositePasses;
+    return true;
+  }
+
+  /// Latch mask-composite exhaustion (for example after a backend filter-budget rejection) so
+  /// remaining layers and subsequent elements fail closed without opening more composite passes.
+  void rejectMaskComposites() {
+    maskCompositeExhausted = true;
+    remainingMaskCompositePasses = 0;
   }
 };
 
