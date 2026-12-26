@@ -586,24 +586,40 @@ bool AddTerm(LengthSum& sum, const Lengthd& length, double weight) {
   return true;
 }
 
-/// Read the terms between the parentheses of a `calc()` sum. A number is refused, also 0, because
-/// `calc()` cannot add it to a length.
-std::optional<LengthSum> ReadSumTerms(std::string_view input) {
+/// Find the earliest `" + "` or `" - "` separator in \p input, with the next term's sign.
+std::pair<std::size_t, double> NextTermSeparator(std::string_view input) {
   constexpr std::string_view kPlus = " + ";
+  constexpr std::string_view kMinus = " - ";
+  const std::size_t plusPos = input.find(kPlus);
+  const std::size_t minusPos = input.find(kMinus);
+  if (plusPos < minusPos) {
+    return {plusPos, 1.0};
+  }
+  if (minusPos < plusPos) {
+    return {minusPos, -1.0};
+  }
+  return {input.size(), 1.0};
+}
+
+/// Read the terms between the parentheses of a `calc()` sum or difference. A number is refused,
+/// also 0, because `calc()` cannot add it to a length.
+std::optional<LengthSum> ReadSumTerms(std::string_view input) {
   LengthSum sum;
+  double weight = 1.0;
   while (true) {
-    const std::size_t end = std::min(input.find(kPlus), input.size());
+    const auto [end, nextWeight] = NextTermSeparator(input);
     const auto parsed = donner::parser::LengthParser::Parse(input.substr(0, end));
     if (parsed.hasError() || parsed.result().consumedChars != end ||
         !std::isfinite(parsed.result().length.value) ||
         parsed.result().length.unit == Lengthd::Unit::None ||
-        !AddTerm(sum, parsed.result().length, 1)) {
+        !AddTerm(sum, parsed.result().length, weight)) {
       return std::nullopt;
     }
     if (end == input.size()) {
       return sum;
     }
-    input.remove_prefix(end + kPlus.size());
+    weight = nextWeight;
+    input.remove_prefix(end + 3);
   }
 }
 
@@ -787,6 +803,10 @@ std::optional<std::string> TryCombineLengthOrCalcValues(std::string_view first,
 }
 
 }  // namespace
+
+bool CanParseAnimationLengthSum(std::string_view input) {
+  return ReadSumList(input).has_value();
+}
 
 bool AnimationValueIsNonNegative(std::string_view attribute) {
   static constexpr std::array<std::string_view, 12> kNonNegative = {"width",

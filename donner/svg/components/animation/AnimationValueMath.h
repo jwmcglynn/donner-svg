@@ -103,6 +103,10 @@ bool AnimationValueIsNonNegative(std::string_view attribute);
 /// @return The value within its range. Other values, such as keywords, are returned as they are.
 std::string ClampCombinedAnimationValue(std::string_view attribute, std::string value);
 
+/// Whether \p input can be parsed as a list of lengths and `calc()` sums/differences for symbolic
+/// font-unit combination.
+bool CanParseAnimationLengthSum(std::string_view input);
+
 /** Combine compatible numeric, length-list, or color values with linear weights.
  * @param first First value.
  * @param second Second value.

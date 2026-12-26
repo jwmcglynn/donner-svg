@@ -1251,6 +1251,28 @@ TEST(RendererAnimationFontUnitsEdit, DescendantActiveAnimationSeesResolvedAncest
       "descendant_active_resolved_ancestor_length", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererAnimationFontUnitsEdit, PreservedMathBasesEvaluateAndClampBeforeAdding) {
+  const auto expectStrokeWidth = [](std::string_view baseStrokeWidth, std::string_view by,
+                                    std::string_view expectedWidth, const std::string& label) {
+    SCOPED_TRACE(label);
+    auto document = instantiateSubtree(
+        "<g font-size='40' stroke='black' stroke-width='" + std::string(baseStrokeWidth) +
+            "'><animate attributeName='stroke-width' by='" + std::string(by) +
+            "' dur='2s'/><path d='M0 50H100' font-size='20'/></g>",
+        parser::SVGParser::Options(), Vector2i(100, 100));
+    document.setTime(1.0);
+    auto expected = instantiateSubtree(
+        "<path d='M0 50H100' stroke='black' stroke-width='" + std::string(expectedWidth) + "'/>",
+        parser::SVGParser::Options(), Vector2i(100, 100));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
+                                         RenderDocumentWithActiveBackend(expected), label,
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+  expectStrokeWidth("calc(1em - 2px)", "4", "40", "preserved_math_subtraction");
+  expectStrokeWidth("calc(1em + -100px)", "100", "50", "preserved_math_negative_base_clamped");
+  expectStrokeWidth("min(1em, 30px)", "4", "32", "preserved_math_min");
+}
+
 /// A path whose `path-length` comes from a style while `pathLength` is animated.
 struct AnimatedPathLengthCase {
   std::string name;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
@@ -1094,27 +1095,56 @@ std::optional<RcString> CascadedAnimationPathData(Registry& registry, Entity tar
   return AnimationPathData(registry, target, budget, true);
 }
 
+Lengthd ResolvePreservedBaseLength(const Lengthd& base, std::string_view attribute,
+                                   const AnimationValueContext& context) {
+  const bool nonNegative = AnimationValueIsNonNegative(attribute);
+  if (!base.hasMathExpr()) {
+    return (nonNegative && base.value < 0.0) ? Lengthd(0.0, Lengthd::Unit::Px) : base;
+  }
+  const double evaluated =
+      base.mathExpr->evaluate(context.viewBox, context.fontMetrics, context.extent);
+  // Treat 0.0 as clamped too: mathExpr may already have minClamp_ = 0.0 from property parsing.
+  if (nonNegative && !(evaluated > 0.0)) {
+    return Lengthd(0.0, Lengthd::Unit::Px);
+  }
+  if (!CanParseAnimationLengthSum(base.toRcString())) {
+    return std::isfinite(evaluated) ? Lengthd(evaluated, Lengthd::Unit::Px) : base;
+  }
+  return base;
+}
+
 std::optional<std::string> UnresolvedAnimationBaseValue(const UnresolvedStrokeAndSpacing& bases,
                                                         std::string_view attribute,
                                                         const AnimationValueContext& context,
                                                         AnimationResourceBudget& budget) {
-  const auto serialize = [&](const auto& base) {
-    return base ? SerializeValue(*base, context, &budget) : std::nullopt;
+  const auto serializeLength = [&](const std::optional<Lengthd>& base) {
+    if (!base) {
+      return std::optional<std::string>{};
+    }
+    return SerializeValue(ResolvePreservedBaseLength(*base, attribute, context), context, &budget);
   };
   if (attribute == "stroke-width") {
-    return serialize(bases.strokeWidth);
+    return serializeLength(bases.strokeWidth);
   }
   if (attribute == "stroke-dashoffset") {
-    return serialize(bases.strokeDashoffset);
+    return serializeLength(bases.strokeDashoffset);
   }
   if (attribute == "stroke-dasharray") {
-    return serialize(bases.strokeDasharray);
+    if (!bases.strokeDasharray) {
+      return std::nullopt;
+    }
+    StrokeDasharray resolved;
+    resolved.reserve(bases.strokeDasharray->size());
+    for (const Lengthd& dash : *bases.strokeDasharray) {
+      resolved.push_back(ResolvePreservedBaseLength(dash, attribute, context));
+    }
+    return SerializeValue(resolved, context, &budget);
   }
   if (attribute == "letter-spacing") {
-    return serialize(bases.letterSpacing);
+    return serializeLength(bases.letterSpacing);
   }
   if (attribute == "word-spacing") {
-    return serialize(bases.wordSpacing);
+    return serializeLength(bases.wordSpacing);
   }
   return std::nullopt;
 }
