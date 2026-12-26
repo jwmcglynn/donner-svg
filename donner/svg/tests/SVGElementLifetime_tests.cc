@@ -1421,6 +1421,81 @@ TEST(SVGElementLifetimeTests, TwoThreadsReleaseTheLastHandles) {
   }
 }
 
+/// Run two functions on two threads that start them at nearly the same time.
+void RunTogether(const std::function<void()>& first, const std::function<void()>& second) {
+  std::atomic<int> ready = 0;
+  const auto start = [&ready](const std::function<void()>& function) {
+    ++ready;
+    while (ready.load() < 2) {
+      std::this_thread::yield();
+    }
+    function();
+  };
+  std::thread other([&]() { start(second); });
+  start(first);
+  other.join();
+}
+
+TEST(SVGElementLifetimeTests, ReleaseWhileAnotherThreadRemovesTheElement) {
+  constexpr int kElements = 500;
+  SVGDocument document;
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  int left = 0;
+  for (int i = 0; i < kElements; ++i) {
+    std::optional<SVGElement> element = SVGRectElement::Create(document);
+    const Entity entity = element->unsafeEntityHandle().entity();
+    document.svgElement().appendChild(*element);
+
+    RunTogether([&]() { element.reset(); },
+                [&]() {
+                  DocumentWriteAccess access = document.writeAccess();
+                  components::TreeMutation::Remove(EntityHandle(access.registry(), entity));
+                });
+
+    left += document.withReadAccess(
+        [&](DocumentReadAccess& access) { return access.registry().valid(entity) ? 1 : 0; });
+  }
+  EXPECT_THAT(left, Eq(0));
+}
+
+/// Makes a handle from an entity, as a lookup in the document does.
+struct ElementFromEntity : public SVGElement {
+  using SVGElement::CreateFromEntityHandle;
+};
+
+TEST(SVGElementLifetimeTests, HandleMadeWhileAnotherThreadReleasesTheLastOne) {
+  constexpr int kElements = 500;
+  SVGDocument document;
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  const auto exists = [&](Entity entity) {
+    return document.withReadAccess(
+        [&](DocumentReadAccess& access) { return access.registry().valid(entity); });
+  };
+  int freedWhileHeld = 0;
+  int left = 0;
+  for (int i = 0; i < kElements; ++i) {
+    std::optional<SVGElement> last = SVGRectElement::Create(document);
+    const Entity entity = last->unsafeEntityHandle().entity();
+    std::optional<SVGElement> made;
+
+    RunTogether([&]() { last.reset(); },
+                [&]() {
+                  document.withReadAccess([&](DocumentReadAccess& access) {
+                    if (access.registry().valid(entity)) {
+                      made = ElementFromEntity::CreateFromEntityHandle(
+                          EntityHandle(access.registry(), entity));
+                    }
+                  });
+                });
+
+    freedWhileHeld += made && !exists(entity) ? 1 : 0;
+    made.reset();
+    left += exists(entity) ? 1 : 0;
+  }
+  EXPECT_THAT(freedWhileHeld, Eq(0));
+  EXPECT_THAT(left, Eq(0));
+}
+
 /// Loader that calls a function instead of loading.
 class CallbackLoader : public ResourceLoaderInterface {
 public:

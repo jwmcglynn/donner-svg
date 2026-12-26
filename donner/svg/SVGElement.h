@@ -243,10 +243,11 @@ public:
   }
 
 private:
+  void acquire() noexcept;
   void release() noexcept;
 
   SVGDocumentHandle documentHandle_;
-  std::shared_ptr<components::NodeExternalRefState> externalRefs_;
+  components::NodeExternalRefState* externalRefs_ = nullptr;
   Entity entity_ = entt::null;
   std::uint32_t generation_ = 0;
 };
