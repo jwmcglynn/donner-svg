@@ -221,6 +221,9 @@ public:
     return getSharedDocumentState()->hasActiveDetachedNodeCollectionDeferral();
   }
 
+  /// Rehydrate the shared_ptr for the Registry.
+  std::shared_ptr<Registry> sharedRegistry() const { return getSharedRegistry(); }
+
   /// Keep detached nodes alive until the result is destroyed, while the document calls user code.
   DetachedNodeCollectionDeferral deferDetachedNodeCollection() const {
     return getSharedDocumentState()->deferDetachedNodeCollection();
