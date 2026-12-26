@@ -228,6 +228,9 @@ jobs:
         with:
           bazelisk-cache: true
           repository-cache: true
+          # One server analyzes, builds and tests //...; Bazel's default heap, a quarter of the
+          # runner's 16 GB, is too small for that. The rest stays free for local tests and links.
+          bazelrc: startup --host_jvm_args=-Xmx6g
           external-cache: true
           cache-save: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
 

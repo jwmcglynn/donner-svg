@@ -1105,6 +1105,24 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertIn("          cache-save: false\n", lane_setup)
         self.assertNotIn("disk-cache:", lane_setup)
 
+    def test_hosted_linux_job_gives_every_bazel_command_the_larger_heap(self):
+        # setup-bazel writes the line to the home bazelrc, so all commands of the job share one
+        # server. A command with other startup options would restart it and lose the analysis; one
+        # that skips the home bazelrc would fall back to the default heap.
+        linux = self._job_body("linux", self.main_text)
+        self.assertIn("\n    runs-on: ubuntu-26.04\n", linux)
+        self.assertEqual(1, linux.count("uses: bazel-contrib/setup-bazel@"))
+        self.assertIn("          bazelrc: startup --host_jvm_args=-Xmx6g\n",
+                      self._step_body(linux, "Setup Bazel"))
+        self.assertEqual(1, linux.count("host_jvm_args"))
+        self.assertNotIn("host_jvm_args", self.bazelrc)
+        lane = lanes.LINUX_LANES["linux"]
+        self.assertEqual((), lane.startup)
+        commands = [action for phase in lane.phases.values() for action in phase.actions
+                    if isinstance(action, lanes.Bazel)]
+        self.assertEqual(4, len(commands))
+        self.assertEqual({()}, {action.startup for action in commands})
+
     def test_retired_closure_scanner_is_not_invoked(self):
         self.assertNotIn("configured_rust_closure.py", self.main)
         self.assertNotIn("configured-rust-closure-", self.main)
