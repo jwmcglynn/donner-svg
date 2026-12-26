@@ -43,6 +43,7 @@ donner_cc_test(
     ],
 )
 
+# Also runs under ThreadSanitizer, as ci_tsan_svg_element_lifetime_tests.
 donner_cc_test(
     name = "svg_element_lifetime_tests",
     srcs = [
