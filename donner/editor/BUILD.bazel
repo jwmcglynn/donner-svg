@@ -1072,6 +1072,7 @@ donner_cc_library(
     implementation_deps = [
         "//donner/svg/properties:paint_attribute_fast_parse",
     ],
+    pch_profile = "o1",
     deps = [
         ":command_queue",
         ":editor_app",
@@ -1404,6 +1405,7 @@ donner_cc_library(
         ":xml_autocomplete",
         "//donner/base:memory_attribution",
         "//donner/base/xml",
+        "//donner/css/parser",
         "//donner/svg/internal:presented_root_viewport",
         "//donner/svg/renderer:renderer_geode",
         "//donner/svg/renderer:renderer_interface",

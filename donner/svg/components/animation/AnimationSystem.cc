@@ -275,7 +275,7 @@ Entity ResolveAuthoredAnimationTarget(Registry& registry, Entity entity,
   }
   auto href = attributes->getAttribute("href");
   if (!href) {
-    href = attributes->getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+    href = xml::components::FindXLinkAttribute(registry, entity, *attributes, "href");
   }
   if (!href) {
     return resolveTargetByHrefOrParent(registry, entity, std::nullopt, budget);
@@ -1261,6 +1261,7 @@ std::optional<double> NextDeclarativeAnimationFrameTime(Registry& registry, doub
     const bool isSet = registry.all_of<SetAnimationComponent>(entity);
     const auto& timing = registry.get<AnimationTimingComponent>(entity);
     const auto& state = registry.get<AnimationStateComponent>(entity);
+    earliest = OptionalMinTime(earliest, state.beginWithoutEnd);
     auto steps = StepsFor(registry.try_get<AnimateValueComponent>(entity));
     if (!steps) {
       steps = StepsFor(registry.try_get<AnimateTransformComponent>(entity));
@@ -1286,7 +1287,8 @@ bool RepeatsFromStart(const AnimationInterval& interval) {
 std::pair<double, bool> AnimationSystem::previewRange(Registry& registry) {
   const auto animations = CollectAnimationEntities(registry, AnimationCollectionMode::ReadOnly);
   if (!ResolveAnimationTimeline(registry, animations,
-                                registry.ctx().get<SVGDocumentContext>().documentTime)) {
+                                registry.ctx().get<SVGDocumentContext>().documentTime,
+                                std::numeric_limits<double>::infinity())) {
     return {};
   }
   double extent = 0;

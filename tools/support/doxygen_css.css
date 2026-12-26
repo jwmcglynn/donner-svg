@@ -1,6 +1,44 @@
+/* The corner comes from https://tholman.com/github-corners/. Its position is in the header, so that
+ * a browser with an older copy of this file still draws it above the page. */
 .github-corner svg {
   fill: var(--primary-color);
   color: var(--page-background-color);
+}
+
+.github-corner .octo-arm {
+  transform-origin: 130px 106px;
+}
+
+#projectlogo img {
+  min-height: calc(var(--title-font-size) * 5);
+}
+.github-corner:hover .octo-arm {
+  animation: octocat-wave 560ms ease-in-out;
+}
+@keyframes octocat-wave {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  20%,
+  60% {
+    transform: rotate(-25deg);
+  }
+  40%,
+  80% {
+    transform: rotate(10deg);
+  }
+}
+#page-nav-contents {
+  padding-top: 48px;
+}
+@media (max-width: 500px) {
+  .github-corner:hover .octo-arm {
+    animation: none;
+  }
+  .github-corner .octo-arm {
+    animation: octocat-wave 560ms ease-in-out;
+  }
 }
 
 /* Scale diagrams that define their own coordinate system. Fixed-coordinate

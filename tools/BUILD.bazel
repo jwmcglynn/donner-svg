@@ -32,6 +32,7 @@ exports_files(
 exports_files(
     [
         "docs/selector.js",
+        "support/doxygen_page.js",
         "treemap.js",
         "treemap.test.js",
     ],
@@ -834,7 +835,12 @@ py_test(
     name = "bcr_dependency_closure_tests",
     size = "small",
     srcs = ["bcr_dependency_closure_tests.py"],
-    data = ["//:MODULE.bazel"],
+    data = [
+        "//:.bcr/presubmit.yml",
+        "//:MODULE.bazel",
+        "//:docs_files",
+        "//:github_action_definitions",
+    ],
     deps = [
         ":bcr_dependency_closure",
         "@rules_python//python/runfiles",
@@ -1090,6 +1096,7 @@ py_test(
         "--exact-component-file=resvg-test-suite=fonts/NotoSans-Italic.ttf",
         "--exact-component-file=resvg-test-suite=fonts/NotoSans-Regular.ttf",
         "--require=vulkan_headers",
+        "--require=metal-cpp",
         "--require=public-sans",
         "--require=stb",
     ],
@@ -1468,6 +1475,10 @@ py_test(
     name = "docs_site_tests",
     size = "small",
     srcs = ["docs_site_tests.py"],
+    data = [
+        "build_docs.sh",
+        "support/doxygen_header.html",
+    ],
     deps = [":docs_site"],
 )
 
@@ -1517,6 +1528,11 @@ py_test(
 py_binary(
     name = "docs_selector_fixture",
     srcs = ["docs_fixture.py"],
+    data = [
+        "support/doxygen_css.css",
+        "support/doxygen_header.html",
+        "//third_party:doxygen_theme_css",
+    ],
     main = "docs_fixture.py",
     deps = [
         ":docs_site",
