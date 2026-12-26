@@ -252,6 +252,10 @@ def decorate(root: Path, current: str, identity: dict, versions: list[str], base
             linked = link_main_coverage(text, current, base)
             require(main_coverage or linked == text, NO_COVERAGE)
             text = linked
+        # The site holds the coverage report unpacked; its archive is only in the repository.
+        text = text.replace('href="reports/coverage.zip"', 'href="https://github.com/'
+                            + repository_identity.NAME + "/raw/" + identity["source_commit"]
+                            + '/docs/reports/coverage.zip"')
         page = Page(text)
         if "projectnumber" not in page.anchors:
             path.write_text(text, encoding="utf-8")

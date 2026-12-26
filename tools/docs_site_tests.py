@@ -197,9 +197,11 @@ class DocsSiteTest(unittest.TestCase):
             text = (output / version / "build.html").read_text()
             self.assertIn(f'href="{report}index.html">coverage\nview</a> (current report of main)', text)
             self.assertIn(f'href="{report}index.html">A</a> (current report of main)', text)
-            self.assertIn('href="reports/coverage.zip">ZIP</a></body>', text)
             pages = site.read_json(output / version / "_docs/pages.json")["pages"]
             self.assertFalse([name for name in pages if "coverage" in name])
+        for version in ("0.8.0", "0.8.1", "main"):
+            self.assertIn('href="https://github.com/jwmcglynn/donner-svg/raw/' + "a" * 40
+                          + '/docs/reports/coverage.zip">ZIP</a></body>', (output / version / "build.html").read_text())
         self.assertNotIn("current report of main", (output / "main/build.html").read_text())
         # The original content of a release still names every file of its signed archive.
         site.read_source(*releases["0.8.0"], self.root / "original")
@@ -498,6 +500,12 @@ class DocsSiteTest(unittest.TestCase):
         git.assert_not_called()
         self.assertEqual(site.read_json(output / "docs-version.json"),
                          {"schema": 1, "semantic_version": "0.8.0", "source_commit": None})
+
+    def test_a_source_commit_is_a_full_hash(self):
+        archive, identity = self.source()
+        for commit in ("", "a" * 39, "a" * 41, "A" * 40, "g" * 40, "a" * 40 + "\n", "main", 'a"' * 20):
+            with self.subTest(commit=commit), self.assertRaisesRegex(ValueError, "invalid source identity"):
+                site.read_source(archive, {**identity, "source_commit": commit}, self.root / "wrong")
 
     def test_source_identity_and_optional_version_record_are_bound(self):
         archive, identity = self.source(extra={"docs-version.json": site.canonical({"schema": 1,
