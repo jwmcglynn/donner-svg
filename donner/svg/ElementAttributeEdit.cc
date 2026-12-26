@@ -6,6 +6,8 @@
 #include <string_view>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
@@ -68,8 +70,10 @@ bool IsLineCoordinate(const SVGElement& element, const XMLQualifiedNameRef& name
          MatchesAttributeName(name.name, kLineCoords);
 }
 
-bool IsHrefAttribute(const XMLQualifiedNameRef& name) {
-  return name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href");
+bool IsHrefAttribute(const SVGElement& element, const XMLQualifiedNameRef& name) {
+  return name == XMLQualifiedNameRef("href") ||
+         xml::components::IsXLinkAttribute(*element.entityHandle().registry(),
+                                           element.entityHandle().entity(), name, "href");
 }
 
 bool IsSeparatedViewBoxElementType(ElementType type) {
@@ -230,13 +234,21 @@ void DropComputedFilterGraph(Registry& registry, const SVGElement& /*element*/) 
 void ReapplyRemainingLink(AttributeParseContext& context, SVGElement& element,
                           const XMLQualifiedNameRef& editedName) {
   const XMLQualifiedNameRef plain("href");
-  const XMLQualifiedNameRef xlink("xlink", "href");
   const std::optional<RcString> plainValue = element.getAttribute(plain);
-  const std::optional<RcString> xlinkValue = element.getAttribute(xlink);
+  std::optional<xml::XMLQualifiedName> xlinkName;
+  std::optional<RcString> xlinkValue;
+  if (const auto* attributes =
+          element.entityHandle().try_get<donner::components::AttributesComponent>()) {
+    xlinkName = xml::components::FindXLinkAttributeName(
+        *element.entityHandle().registry(), element.entityHandle().entity(), *attributes, "href");
+    if (xlinkName) {
+      xlinkValue = attributes->getAttribute(*xlinkName);
+    }
+  }
   if (plainValue && editedName != plain) {
     (void)ApplyLoadedElementAttribute(context, element, plain, *plainValue);
-  } else if (!plainValue && xlinkValue && editedName != xlink) {
-    (void)ApplyLoadedElementAttribute(context, element, xlink, *xlinkValue);
+  } else if (!plainValue && xlinkName && xlinkValue && editedName != *xlinkName) {
+    (void)ApplyLoadedElementAttribute(context, element, *xlinkName, *xlinkValue);
   }
   (void)context.takeCommonAttributeFallThrough();
 }
@@ -390,7 +402,7 @@ void ClearRemovedAndReapplyLink(AttributeParseContext& context, SVGElement& elem
     ClearRemovedPaintServerAttribute(element.entityHandle(), name);
     ClearRemovedViewAttribute(element.entityHandle(), name);
   }
-  if (IsHrefAttribute(name)) {
+  if (IsHrefAttribute(element, name)) {
     ReapplyRemainingLink(context, element, name);
   }
 }

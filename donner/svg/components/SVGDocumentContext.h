@@ -168,6 +168,10 @@ public:
                                                const xml::XMLNode&)>
       parseEditedElementContents;
 
+  /// Optional callback installed by \ref SVGDocument to invalidate cached text layout without
+  /// introducing a dependency cycle from `components_core` to `text_invalidation`.
+  void (*invalidateTextLayout)(EntityHandle) = nullptr;
+
   /**
    * Get the entity with the given ID, using the internal id-to-entity mapping.
    *

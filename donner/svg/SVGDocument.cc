@@ -1158,9 +1158,9 @@ bool TryNarrowStylesheetEdit(Registry& registry, const components::StylesheetCom
                                                             components::ApplyLiveStyleUpdate);
 }
 
-/// The stylesheet of \p handle if its contents are CSS. The stylesheet of a `<style>` with another
-/// type holds no contents, so its bytes are released.
-components::StylesheetComponent* FindCssStylesheet(EntityHandle handle) {
+/// The stylesheet of \p handle if its contents are CSS. When \p releaseIfNonCss is true, a
+/// non-CSS `<style>` releases any previous stylesheet budget reservation.
+components::StylesheetComponent* FindCssStylesheet(EntityHandle handle, bool releaseIfNonCss) {
   if (!handle.all_of<components::ElementTypeComponent>() ||
       handle.get<components::ElementTypeComponent>().type() != ElementType::Style) {
     return nullptr;
@@ -1168,8 +1168,10 @@ components::StylesheetComponent* FindCssStylesheet(EntityHandle handle) {
 
   auto* stylesheet = handle.try_get<components::StylesheetComponent>();
   if (stylesheet != nullptr && !stylesheet->isCssType()) {
-    (void)handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
-        handle.entity(), 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
+    if (releaseIfNonCss) {
+      (void)handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
+          handle.entity(), 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
+    }
     return nullptr;
   }
   return stylesheet;
@@ -1227,9 +1229,29 @@ std::optional<ParseDiagnostic> ReserveStylesheet(EntityHandle handle, const xml:
 }
 
 /// Update raw text on a non-CSS `<style>` element without parsing it as CSS.
-void SyncNonCssStylesheet(EntityHandle handle, const xml::XMLNode& node,
-                          components::StylesheetComponent& stylesheet) {
+std::optional<ParseDiagnostic> SyncNonCssStylesheet(EntityHandle handle, const xml::XMLNode& node,
+                                                    components::StylesheetComponent& stylesheet) {
+  auto& context = handle.registry()->ctx();
+  auto& budget = context.get<components::ParsedPayloadResourceBudget>();
+  const auto counts = CountStyleProjection(
+      node, context.get<components::SVGDocumentContext>().maximumContentProjectionChunks);
+  if (counts.hasError()) {
+    return counts.error();
+  }
+  const auto [contentBytes, chunkCount] = counts.result();
+  const std::optional<std::size_t> projectedSourceBytes =
+      ProjectedContentBytes(contentBytes, chunkCount);
+  if (!projectedSourceBytes.has_value() ||
+      !budget.reserve(handle.entity(), *projectedSourceBytes,
+                      components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
+    if (!projectedSourceBytes.has_value()) {
+      budget.recordRejection();
+    }
+    return StylesheetBudgetError(node);
+  }
+
   std::string rawText;
+  rawText.reserve(contentBytes);
   for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
     if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
       if (const std::optional<RcString> value = child->value()) {
@@ -1239,19 +1261,20 @@ void SyncNonCssStylesheet(EntityHandle handle, const xml::XMLNode& node,
   }
   stylesheet = stylesheet.withoutContents();
   stylesheet.text = RcString(rawText);
-  (void)handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
-      handle.entity(), 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
+  return std::nullopt;
 }
 
-void MaybeSyncNonCssStylesheet(EntityHandle handle, const xml::XMLNode& node) {
+std::optional<ParseDiagnostic> MaybeSyncNonCssStylesheet(EntityHandle handle,
+                                                         const xml::XMLNode& node) {
   const auto* elementType = handle.try_get<components::ElementTypeComponent>();
   if (elementType == nullptr || elementType->type() != ElementType::Style) {
-    return;
+    return std::nullopt;
   }
   if (auto* nonCss = handle.try_get<components::StylesheetComponent>();
       nonCss != nullptr && !nonCss->isCssType()) {
-    SyncNonCssStylesheet(handle, node, *nonCss);
+    return SyncNonCssStylesheet(handle, node, *nonCss);
   }
+  return std::nullopt;
 }
 
 /// Apply a source edit to the stylesheet of \p handle. Only the edited rules are parsed again if
@@ -1259,10 +1282,10 @@ void MaybeSyncNonCssStylesheet(EntityHandle handle, const xml::XMLNode& node) {
 std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const xml::XMLNode& node,
                                                     std::span<const xml::XMLSourceDelta> deltas,
                                                     bool* narrowed) {
-  components::StylesheetComponent* stylesheet = FindCssStylesheet(handle);
+  components::StylesheetComponent* stylesheet =
+      FindCssStylesheet(handle, /*releaseIfNonCss=*/false);
   if (stylesheet == nullptr) {
-    MaybeSyncNonCssStylesheet(handle, node);
-    return std::nullopt;
+    return MaybeSyncNonCssStylesheet(handle, node);
   }
   auto contents = ReadStyleWithinLimits(handle, node);
   if (contents.hasError()) {
@@ -1293,7 +1316,7 @@ std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const x
 /// after an edit.
 std::optional<ParseDiagnostic> ParseNewStyleContents(EntityHandle handle,
                                                      const xml::XMLNode& node) {
-  components::StylesheetComponent* stylesheet = FindCssStylesheet(handle);
+  components::StylesheetComponent* stylesheet = FindCssStylesheet(handle, /*releaseIfNonCss=*/true);
   if (stylesheet == nullptr) {
     return std::nullopt;
   }
@@ -1402,6 +1425,9 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
 
   auto& ctx = registry.ctx().emplace<components::SVGDocumentContext>(
       components::SVGDocumentContext::InternalCtorTag{}, documentState_);
+  ctx.invalidateTextLayout = [](EntityHandle handle) {
+    (void)components::InvalidateTextLayout(handle);
+  };
   if (ontoEntityHandle) {
     ctx.rootEntity = SVGSVGElement::CreateOn(ontoEntityHandle, settings.userAgentStylesheet)
                          .unsafeEntityHandle()

@@ -820,7 +820,11 @@ bool CanReuseSettledPaintLayer(
   if (!settledPaintDirty) {
     return true;
   }
-  if (!bitmapEntityFromEntity.isTranslation() || LayerRangeHasResolvedFilter(registry, layer)) {
+  const Vector2d translation = bitmapEntityFromEntity.translation();
+  if (!bitmapEntityFromEntity.isTranslation() ||
+      !NearEquals(translation.x, std::round(translation.x)) ||
+      !NearEquals(translation.y, std::round(translation.y)) ||
+      LayerRangeHasResolvedFilter(registry, layer)) {
     return false;
   }
   return LayerClippedCanvasEdges(layer) == CompositorLayer::kClipEdgeNone ||

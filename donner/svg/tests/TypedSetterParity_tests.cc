@@ -549,6 +549,47 @@ TEST(TypedSetterParityTests, SetHrefNulloptMatchesXLinkByNamespaceUri) {
   }
 }
 
+TEST(TypedSetterParityTests, RemoveHrefFallsBackToCustomXLinkPrefix) {
+  constexpr std::string_view kNsDecls =
+      R"(xmlns="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink")";
+  const auto removeAndCheck = [&](std::string_view label, const std::string& markup, auto getHref) {
+    SCOPED_TRACE(label);
+    SVGDocument doc = ParseOrFail("<svg " + std::string(kNsDecls) + ">" + markup + "</svg>");
+    auto element = doc.querySelector("#t").value();
+    element.removeAttribute("href");
+    EXPECT_EQ(getHref(element), "#two") << label;
+    ExpectParity(doc, label);
+  };
+
+  removeAndCheck(
+      "linearGradient",
+      R"(<defs><linearGradient id="one"/><linearGradient id="two"/><linearGradient id="t" href="#one" xl:href="#two"/></defs>)",
+      [](SVGElement el) { return el.cast<SVGGradientElement>().href().value_or(RcString()); });
+  removeAndCheck(
+      "radialGradient",
+      R"(<defs><radialGradient id="one"/><radialGradient id="two"/><radialGradient id="t" href="#one" xl:href="#two"/></defs>)",
+      [](SVGElement el) { return el.cast<SVGGradientElement>().href().value_or(RcString()); });
+  removeAndCheck(
+      "pattern",
+      R"(<defs><pattern id="one"/><pattern id="two"/><pattern id="t" href="#one" xl:href="#two"/></defs>)",
+      [](SVGElement el) { return el.cast<SVGPatternElement>().href().value_or(RcString()); });
+  removeAndCheck(
+      "filter",
+      R"(<defs><filter id="one"/><filter id="two"/><filter id="t" href="#one" xl:href="#two"/></defs>)",
+      [](SVGElement el) { return el.cast<SVGFilterElement>().href().value_or(RcString()); });
+  removeAndCheck("image", R"(<image id="t" href="#one" xl:href="#two"/>)",
+                 [](SVGElement el) { return el.cast<SVGImageElement>().href(); });
+  removeAndCheck("feImage",
+                 R"(<defs><filter><feImage id="t" href="#one" xl:href="#two"/></filter></defs>)",
+                 [](SVGElement el) { return el.cast<SVGFEImageElement>().href(); });
+  removeAndCheck("a", R"(<a id="t" href="#one" xl:href="#two"/>)",
+                 [](SVGElement el) { return el.cast<SVGAElement>().href().value_or(RcString()); });
+  removeAndCheck(
+      "textPath",
+      R"(<defs><path id="one" d="M0 0L1 1"/><path id="two" d="M0 0L2 2"/></defs><text><textPath id="t" href="#one" xl:href="#two">hi</textPath></text>)",
+      [](SVGElement el) { return el.cast<SVGTextPathElement>().href().value_or(RcString()); });
+}
+
 TEST(TypedSetterParityTests, ListAndPathSettersRejectOverLimitWithoutModifying) {
   // Polygon and Polyline: PointsListParser::kMaximumPoints.
   {

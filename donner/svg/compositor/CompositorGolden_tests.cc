@@ -9877,4 +9877,62 @@ TEST_F(CompositorGoldenTest, CachedLayerChildScaleViaSetAttributeMatchesFreshRen
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(CompositorGoldenTest, SettledFractionalTranslationMatchesFreshRender) {
+  struct Case {
+    std::string_view name;
+    std::string_view svg;
+    bool promote;
+  };
+  constexpr Case kCases[] = {
+      {"promoted_layer",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+         <g id="target"><rect x="4" y="4" width="12" height="12" fill="red"/></g>
+       </svg>)svg",
+       true},
+      {"opacity_group",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+         <g id="target" opacity="0.5"><rect x="4" y="4" width="12" height="12" fill="red"/></g>
+       </svg>)svg",
+       false},
+      {"masked_group",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+         <defs><mask id="m"><rect x="0" y="0" width="48" height="48" fill="white"/></mask></defs>
+         <g id="target" mask="url(#m)"><rect x="4" y="4" width="12" height="12" fill="red"/></g>
+       </svg>)svg",
+       false},
+  };
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = parseDocument(testCase.svg);
+    document.setCanvasSize(48, 48);
+    const RenderViewport viewport{Vector2d(48, 48)};
+    auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+
+    svg::Renderer caseRenderer;
+    CompositorController compositor(document, caseRenderer);
+    if (testCase.promote) {
+      ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
+    }
+    compositor.renderFrame(viewport);
+
+    ASSERT_TRUE(target->setAttribute("transform", "translate(1.5, 2.25)").has_value());
+    for (int i = 0; i < 6; ++i) {
+      compositor.renderFrame(viewport);
+    }
+    const RendererBitmap composited = caseRenderer.takeSnapshot();
+
+    SVGDocument fresh = parseDocument(document.source());
+    fresh.setCanvasSize(48, 48);
+    svg::Renderer referenceRenderer;
+    RendererDriver(referenceRenderer).draw(fresh, viewport, Transform2d());
+    const RendererBitmap reference = referenceRenderer.takeSnapshot();
+
+    editor::tests::CompareBitmapToBitmap(
+        composited, reference, "settled_fractional_translation_" + std::string(testCase.name),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace donner::svg::compositor

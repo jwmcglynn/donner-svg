@@ -362,5 +362,52 @@ TEST(SVGStyleElementTests, NonCssSetTextContentRetainsBudgetAcrossElements) {
   EXPECT_EQ(second.textContent(), RcString(""));
 }
 
+TEST(SVGStyleElementTests, NonCssSourceEditEnforcesParsedPayloadBudget) {
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s" type="text/plain">initial</style></svg>)";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(kSource, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  SVGDocument document = std::move(parsed).result();
+  auto style = document.querySelector("#s")->cast<SVGStyleElement>();
+  const std::optional<std::size_t> initialExpected =
+      components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(7, 1);
+  ASSERT_TRUE(initialExpected.has_value());
+
+  auto& registry = document.registry();
+  registry.ctx().erase<components::ParsedPayloadResourceBudget>();
+  auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes =
+                                                          *initialExpected + 64});
+  ASSERT_TRUE(budget.reserve(style.entityHandle().entity(), *initialExpected,
+                             components::ParsedPayloadResourceBudget::Category::Stylesheet));
+
+  const std::size_t start = kSource.find("initial");
+  ASSERT_NE(start, std::string_view::npos);
+  const auto accepted = document.applySourceEdit(xml::XMLEditIntent{
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + 7)},
+      .replacement = "updated!",
+      .sourceVersion = document.sourceVersion(),
+  });
+  EXPECT_TRUE(accepted.applied);
+  EXPECT_FALSE(accepted.diagnostic.has_value());
+  const std::optional<std::size_t> updatedExpected =
+      components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(8, 1);
+  ASSERT_TRUE(updatedExpected.has_value());
+  EXPECT_EQ(budget.securityStats().stylesheetBytes, *updatedExpected);
+  EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().text, RcString("updated!"));
+
+  const std::string oversized(256, 'x');
+  const auto rejected = document.applySourceEdit(xml::XMLEditIntent{
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + 8)},
+      .replacement = oversized,
+      .sourceVersion = document.sourceVersion(),
+  });
+  EXPECT_TRUE(rejected.diagnostic.has_value());
+  EXPECT_TRUE(budget.securityStats().rejected);
+  EXPECT_EQ(budget.securityStats().stylesheetBytes, *updatedExpected);
+  EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().text, RcString("updated!"));
+}
+
 }  // namespace
 }  // namespace donner::svg
