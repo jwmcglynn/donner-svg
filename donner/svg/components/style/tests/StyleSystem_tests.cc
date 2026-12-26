@@ -4873,6 +4873,7 @@ TEST_F(StyleSystemTest, SharedSelectorBudgetBoundsCompoundSelectorMatchingAcross
     }
   }
   EXPECT_GT(unmatchedCount, 0);
+  EXPECT_LT(unmatchedCount, 8);
 }
 
 TEST_F(StyleSystemTest, StylesheetSourceIndexLookupsDoNotGrowWithSheetCount) {
