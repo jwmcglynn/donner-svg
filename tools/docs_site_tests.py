@@ -1,4 +1,5 @@
 """Source identity, composition integrity and legacy-link regression coverage."""
+import contextlib
 import io
 import json
 import os
@@ -502,6 +503,48 @@ class DocsSiteTest(unittest.TestCase):
             with self.subTest(limit=limit), mock.patch.object(site, limit, value), \
                  self.assertRaisesRegex(ValueError, "too large to publish: .*; " + parts):
                 site.compose(sources, "0.8.0", self.root / ("over-" + limit))
+
+    def test_packing_reports_the_space_left_and_how_many_releases_fit(self):
+        root = self.root / "sized"
+        for name, size in (("0.8.0", 5000), ("0.10.0", 1024), ("main", 512)):
+            (root / name).mkdir(parents=True)
+            (root / name / "index.html").write_bytes(b"x" * size)
+        # The newest release takes two headers and two blocks of 512 bytes, as two members.
+        def report(**limits):
+            with mock.patch.multiple(site, **limits), \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                site.pack(root, self.root / f"sized-{len(list(self.root.iterdir()))}.tar")
+            return output.getvalue()
+        archive = self.root / "reference.tar"
+        with contextlib.redirect_stdout(io.StringIO()):
+            site.pack(root, archive)
+        size = archive.stat().st_size
+        text = report(MAX_SITE=size + 3 * 2048 + 2047, MAX_FILES=100)
+        self.assertIn("0.10.0: 2,048 bytes, 2 files and directories", text)
+        self.assertIn("Space left: 8,191 bytes and 93 files and directories,"
+                      " room for 3 more releases as large as 0.10.0 or main without its coverage report,"
+                      " whichever is larger\n", text)
+        # The site has 6 members and must stay below the limit, so 9 leaves 2 and 11 leaves 4.
+        for limit, room in ((7, 0), (8, 0), (9, 1), (10, 1), (11, 2)):
+            with self.subTest(limit=limit):
+                text = report(MAX_SITE=size + 10 * 2048, MAX_FILES=limit)
+                self.assertIn(f"{limit - 7} files and directories, room for {room} more releases", text)
+        with self.assertRaisesRegex(ValueError, "6 files and directories of fewer than 6"):
+            report(MAX_SITE=size + 10 * 2048, MAX_FILES=6)
+        self.assertIn("room for 0 more releases", report(MAX_SITE=size, MAX_FILES=100))
+        # Main counts without its coverage report, once it is larger than the newest release.
+        (root / "main/reports/coverage").mkdir(parents=True)
+        (root / "main/reports/coverage/index.html").write_bytes(b"x" * 50_000)
+        (root / "main/index.html").write_bytes(b"x" * 2560)
+        larger = self.root / "larger.tar"
+        with contextlib.redirect_stdout(io.StringIO()):
+            site.pack(root, larger)
+        size = larger.stat().st_size
+        # Without the report, main has two directories and a file: 3 headers and 5 blocks.
+        self.assertIn("room for 2 more releases", report(MAX_SITE=size + 3 * 4096 - 1, MAX_FILES=100))
+        self.assertIn("room for 3 more releases", report(MAX_SITE=size + 3 * 4096, MAX_FILES=100))
+        # The site has 9 members, and main 3 without its report and 5 with it.
+        self.assertIn("room for 2 more releases", report(MAX_SITE=size + 10 * 4096, MAX_FILES=16))
 
     def test_navigation_inputs_cannot_escape_the_site(self):
         for path in ("../x", "/x", "a//b", "a/./b", "%2e%2e/x", "x?next=y", "x\\y", "x#y"):

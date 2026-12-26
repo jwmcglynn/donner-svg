@@ -253,7 +253,9 @@ the redirects from unversioned addresses, verifies the exact archive uploaded to
 attests that archive plus `composition.json`. It retains `github-pages` and
 `docs-site-payload-ATTEMPT` for 90 days. The run summary records the composition record SHA-256.
 GitHub Pages accepts at most 1 GB, and this tool fewer than 100,000 files and directories. Composition
-and packing stop above either limit and list what every version contributes.
+and packing print what every version contributes, the space that is left and how many more releases
+fit. That number uses the larger of the newest release and `main` without its coverage report. They
+stop above either limit.
 The recomposed site is a derived artifact; its manifest records original source hashes and
 common chrome hashes. It is not mislabeled as the unmodified release source artifact.
 

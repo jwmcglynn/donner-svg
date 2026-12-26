@@ -274,25 +274,54 @@ def redirect_page(target: str) -> str:
             f'</head><body><a href="{target}">Continue to this page</a></body></html>\n')
 
 
+def _stored_sizes(root: Path) -> tuple[dict[str, list[int]], list[int]]:
+    """The bytes and members of every part of the site, and those of the coverage report of main."""
+    sizes: dict[str, list[int]] = {}
+    main_coverage = [0, 0]
+    for path in root.rglob("*"):
+        relative = path.relative_to(root)
+        name = relative.parts[0]
+        parts = [sizes.setdefault(name if name == "main" or VERSION.fullmatch(name) else "root", [0, 0])]
+        if (relative.as_posix() + "/").startswith("main/" + COVERAGE):
+            parts.append(main_coverage)
+        # Tar stores a 512-byte header for every member and pads the data to whole blocks.
+        stored = 512 + (0 if path.is_dir() else -(-path.stat().st_size // 512) * 512)
+        for part in parts:
+            part[0] += stored
+            part[1] += 1
+    return sizes, main_coverage
+
+
+def _print_space_left(sizes: dict[str, list[int]], main_coverage: list[int], space: int, members: int) -> None:
+    releases = [name for name in sizes if VERSION.fullmatch(name)]
+    if not releases:
+        return
+    newest = max(releases, key=lambda name: tuple(map(int, name.split("."))))
+    # The next release will resemble main, which can have grown since the newest release.
+    main = sizes.get("main", [0, 0])
+    room = min(space // max(sizes[newest][0], main[0] - main_coverage[0]),
+               members // max(sizes[newest][1], main[1] - main_coverage[1]))
+    print(f"Space left: {space:,} bytes and {members:,} files and directories,"
+          f" room for {room} more releases as large as {newest} or main without its coverage report,"
+          " whichever is larger")
+
+
 def require_site_size(root: Path, archive: Path | None = None) -> None:
-    """Refuses a site above the publication limits and names what every version contributes.
+    """Prints what every version contributes and the space left; refuses a site above the limits.
 
     Without `archive`, the size is estimated without the records that tar adds for long names.
     """
-    sizes: dict[str, list[int]] = {}
-    for path in root.rglob("*"):
-        name = path.relative_to(root).parts[0]
-        part = sizes.setdefault(name if name == "main" or VERSION.fullmatch(name) else "root", [0, 0])
-        # Tar stores a 512-byte header for every member and pads the data to whole blocks.
-        part[0] += 512 + (0 if path.is_dir() else -(-path.stat().st_size // 512) * 512)
-        part[1] += 1
+    sizes, main_coverage = _stored_sizes(root)
     size = archive.stat().st_size if archive else sum(part[0] for part in sizes.values())
     count = sum(part[1] for part in sizes.values())
-    require(size <= MAX_SITE and count < MAX_FILES,
-            f"the documentation site is too large to publish: {size:,} bytes of at most {MAX_SITE:,}"
+    used = (f"{size:,} bytes of at most {MAX_SITE:,}"
             f" and {count:,} files and directories of fewer than {MAX_FILES:,}; "
             + "; ".join(f"{name}: {part[0]:,} bytes, {part[1]:,} files and directories"
                         for name, part in sorted(sizes.items())))
+    require(size <= MAX_SITE and count < MAX_FILES,
+            "the documentation site is too large to publish: " + used)
+    print("Documentation site: " + used)
+    _print_space_left(sizes, main_coverage, MAX_SITE - size, MAX_FILES - 1 - count)
 
 
 def _validate_pages_member(member: tarfile.TarInfo, seen: set[str], directories: set[str]) -> None:
