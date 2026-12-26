@@ -3176,6 +3176,7 @@ void RendererTinySkia::pushMaskCompositeLayer(MaskCompositeMode mode) {
   frame.kind = SurfaceKind::MaskCompositeLayer;
   frame.maskCompositeMode = mode;
   if (rejectedFilterDepth_ != 0) {
+    cssMaskRasterWorkBudget_->rejectMaskComposites();
     frame.allocationRejected = true;
     surfaceStack_.push_back(std::move(frame));
     return;
@@ -3183,12 +3184,14 @@ void RendererTinySkia::pushMaskCompositeLayer(MaskCompositeMode mode) {
   const int width = static_cast<int>(currentPixmap().width());
   const int height = static_cast<int>(currentPixmap().height());
   if (!surfaceBudget_->reserve(width, height)) {
+    cssMaskRasterWorkBudget_->rejectMaskComposites();
     frame.allocationRejected = true;
     surfaceStack_.push_back(std::move(frame));
     return;
   }
   frame.pixmap = createTransparentPixmap(width, height);
   if (frame.pixmap.width() == 0 || frame.pixmap.height() == 0) {
+    cssMaskRasterWorkBudget_->rejectMaskComposites();
     frame.allocationRejected = true;
   }
   surfaceStack_.push_back(std::move(frame));
@@ -3204,8 +3207,9 @@ void RendererTinySkia::popMaskCompositeLayer() {
   SurfaceFrame frame = std::move(surfaceStack_.back());
   surfaceStack_.pop_back();
   if (frame.allocationRejected) {
-    // Fail closed: clear the accumulated mask pixmap so a rejected composite layer cannot leave
-    // prior coverage intact and reveal masked-out content.
+    // Fail closed: latch composite exhaustion so the driver stops after this single clear, and
+    // zero the accumulated mask pixmap so prior coverage cannot reveal masked-out content.
+    cssMaskRasterWorkBudget_->rejectMaskComposites();
     auto dstData = currentPixmap().data();
     std::fill(dstData.begin(), dstData.end(), std::uint8_t{0});
     return;

@@ -15833,6 +15833,8 @@ TEST_F(RendererRegressionTests, CssMaskTinySkiaRejectedCompositeLayerFailsClosed
   renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 16.0, 16.0), StrokeParams{});
   renderer.popMaskCompositeLayer();
   ASSERT_TRUE(renderer.resourceStats().surfaceBudgetRejected);
+  ASSERT_NE(renderer.cssMaskRasterWorkBudget(), nullptr);
+  EXPECT_TRUE(renderer.cssMaskRasterWorkBudget()->maskCompositeExhausted);
 
   renderer.transitionMaskToContent();
   PaintParams greenFill;
@@ -15845,6 +15847,37 @@ TEST_F(RendererRegressionTests, CssMaskTinySkiaRejectedCompositeLayerFailsClosed
   renderer.popMask();
   renderer.endFrame();
 
+  const RendererBitmap actual = renderer.takeSnapshot();
+  ASSERT_EQ(actual.dimensions, Vector2i(16, 16));
+  EXPECT_THAT(PixelAt(actual, 8, 8), testing::ElementsAre(0, 0, 0, 0));
+}
+
+TEST_F(RendererRegressionTests, CssMaskTinySkiaSurfaceRejectionStopsRemainingCompositeLayers) {
+  std::string maskList = "url(#m)";
+  for (int i = 1; i < 64; ++i) {
+    maskList += ", none";
+  }
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)svg"
+      R"svg(<defs><mask id="m"><rect width="16" height="16" fill="white"/></mask></defs>)svg"
+      "<rect width=\"16\" height=\"16\" fill=\"green\" style=\"mask-image: " +
+      maskList + "; mask-composite: subtract;\"/></svg>";
+  SVGDocument document = ParseSvg(source);
+  document.setCanvasSize(16, 16);
+
+  RendererTinySkia renderer;
+  // Admit frame target + outer mask (2 surfaces), then reject the first composite layer so
+  // TinySkia latches `maskCompositeExhausted` and `RendererDriver` stops after one clear.
+  renderer.replaceSurfaceBudgetLimitsForTesting(
+      {.bytes = RendererSurfaceBudget::kMaximumBytes, .surfaces = 2});
+  RendererDriver::SecurityStats stats;
+  RendererDriver driver(renderer, /*verbose=*/false, &stats);
+  driver.draw(document);
+
+  EXPECT_TRUE(renderer.resourceStats().surfaceBudgetRejected);
+  ASSERT_NE(renderer.cssMaskRasterWorkBudget(), nullptr);
+  EXPECT_TRUE(renderer.cssMaskRasterWorkBudget()->maskCompositeExhausted);
+  EXPECT_TRUE(stats.cssMaskRasterRejected);
   const RendererBitmap actual = renderer.takeSnapshot();
   ASSERT_EQ(actual.dimensions, Vector2i(16, 16));
   EXPECT_THAT(PixelAt(actual, 8, 8), testing::ElementsAre(0, 0, 0, 0));
