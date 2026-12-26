@@ -26,6 +26,8 @@ SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 NUMBER = re.compile(r'(<span\b[^>]*\bid=["\']projectnumber["\'][^>]*>)(.*?)(</span\s*>)', re.S)
 ROOT = Path(__file__).parent
+COVERAGE = "reports/coverage/"
+NO_COVERAGE = "main has no coverage report for the releases to link to"
 
 
 def require(condition: object, message: str) -> None:
@@ -173,11 +175,13 @@ def _navigation(versions: list[str], current: str, base: str, identity: dict,
         ("main (recovery snapshot from " + recovery_release + ")" if recovery_release else "main (development)")
         if key == "main" else key + " (stable)" if key == versions[0] else key)
         for key in versions)
-    links = " ".join('<a href="%s%s/index.html">%s</a>' % (base, key, key) for key in versions)
+    links = " ".join('<a href="%s%s/index.html"%s>%s</a>' % (
+        base, key, ' aria-current="true"' if key == current else "", key) for key in versions)
     return ('<div class="docs-version"><label for="docs-version-select">Documentation version</label>'
             '<select id="docs-version-select" disabled="disabled">' + options + '</select>'
             '<span class="docs-source">' + identity['version'] + ' · ' + identity['source_commit'][:8]
-            + '</span><span class="docs-version-links">' + links + '</span></div>')
+            + '</span><span class="docs-version-links" role="group" aria-label="Index of each version">'
+            + links + '</span></div>')
 
 
 def version_links(text: str, current: str, versions: list[str], base: str) -> str:
@@ -196,12 +200,36 @@ def version_links(text: str, current: str, versions: list[str], base: str) -> st
     return re.sub(r'((?:href|src)=["\'])(.*?)(["\'])', replace, text)
 
 
+def link_main_coverage(text: str, current: str, base: str) -> str:
+    """Leads a release page's links to the coverage report to the only one, which describes main."""
+    links = re.compile(r'(<a\b[^>]*\bhref=["\'])(?:' + re.escape(base + current + "/") + ")?"
+                       + re.escape(COVERAGE) + r'[^"\']*(["\'].*?</a>)', re.S)
+    return links.sub(lambda match: match[1] + base + "main/" + COVERAGE + "index.html" + match[2]
+                     + " (current report of main)", text)
+
+
+# On a page with an outline, the browser can paint the content before it has read the outline at the
+# end of the page, and Doxygen applies the outline width that a reader chose even later. With the
+# class and the width, selector.css reserves the right space from the start.
+OUTLINE_SCRIPT = (
+    "<script>document.documentElement.classList.add('docs-outline');try{"
+    # Doxygen's cookie.js uses the storage only in browsers that have `window.chrome`.
+    "const width=parseInt(window.chrome?localStorage.getItem('doxygen_pagenav')"
+    ":/doxygen_pagenav=(\\d+)/.exec(document.cookie)?.[1]);"
+    "if(width>0)document.documentElement.style.setProperty('--docs-outline-width',width+'px')}"
+    "catch(error){}</script>")
+
+
 def decorate(root: Path, current: str, identity: dict, versions: list[str], base: str,
-             recovery_release: str | None = None) -> dict:
+             recovery_release: str | None = None, main_coverage: bool = True) -> dict:
     pages = {}
     for path in sorted(root.rglob("*.html")):
         relative = path.relative_to(root).as_posix()
         text = version_links(path.read_text(encoding="utf-8"), current, versions, base)
+        if current != "main":
+            linked = link_main_coverage(text, current, base)
+            require(main_coverage or linked == text, NO_COVERAGE)
+            text = linked
         page = Page(text)
         anchor_bytes = canonical({"anchors": sorted(page.anchors)})
         anchor_name = "_docs/anchors/" + digest(relative.encode()) + ".json"
@@ -218,10 +246,13 @@ def decorate(root: Path, current: str, identity: dict, versions: list[str], base
         require(number is not None, "Doxygen version span is malformed")
         text = NUMBER.sub(lambda m: m[1] + "&#160;" + label + m[3]
                           + _navigation(versions, current, base, identity, recovery_release), text, count=1)
-        metadata = ('<link rel="stylesheet" href="' + base + '_docs/selector.css" />'
+        metadata = ((OUTLINE_SCRIPT if 'id="page-nav"' in text else "") +
+                    '<link rel="stylesheet" href="' + base + '_docs/selector.css" />'
                     '<script defer="defer" src="' + base + '_docs/selector.js"'
                     ' data-docs-current="' + current + '" data-docs-base="' + base + '"'
-                    ' data-docs-page="' + html.escape(relative, quote=True) + '"></script>')
+                    ' data-docs-page="' + html.escape(relative, quote=True) + '"'
+                    # Without the script the select cannot act, so show the links.
+                    ' onerror="document.documentElement.classList.add(\'docs-version-failed\')"></script>')
         if current == "main":
             metadata += '<meta name="docs-source" content="' + identity["version"] + ' ' + identity["source_commit"] + '" />'
         text = text.replace("</head>", metadata + "</head>", 1)
@@ -231,6 +262,66 @@ def decorate(root: Path, current: str, identity: dict, versions: list[str], base
     require(len(data) <= 8 * 1024 * 1024, "page inventory is oversized")
     (root / "_docs/pages.json").write_bytes(data)
     return {"identity": identity, "pages_sha256": digest(data)}
+
+
+def redirect_page(target: str) -> str:
+    """A small page that sends an unversioned address to `target`, a percent-encoded site path."""
+    return ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" />'
+            '<title>Donner documentation</title>'
+            f'<link rel="canonical" href="{target}" />'
+            f'<script>location.replace("{target}" + location.search + location.hash)</script>'
+            f'<noscript><meta http-equiv="refresh" content="0; url={target}" /></noscript>'
+            f'</head><body><a href="{target}">Continue to this page</a></body></html>\n')
+
+
+def _stored_sizes(root: Path) -> tuple[dict[str, list[int]], list[int]]:
+    """The bytes and members of every part of the site, and those of the coverage report of main."""
+    sizes: dict[str, list[int]] = {}
+    main_coverage = [0, 0]
+    for path in root.rglob("*"):
+        relative = path.relative_to(root)
+        name = relative.parts[0]
+        parts = [sizes.setdefault(name if name == "main" or VERSION.fullmatch(name) else "root", [0, 0])]
+        if (relative.as_posix() + "/").startswith("main/" + COVERAGE):
+            parts.append(main_coverage)
+        # Tar stores a 512-byte header for every member and pads the data to whole blocks.
+        stored = 512 + (0 if path.is_dir() else -(-path.stat().st_size // 512) * 512)
+        for part in parts:
+            part[0] += stored
+            part[1] += 1
+    return sizes, main_coverage
+
+
+def _print_space_left(sizes: dict[str, list[int]], main_coverage: list[int], space: int, members: int) -> None:
+    releases = [name for name in sizes if VERSION.fullmatch(name)]
+    if not releases:
+        return
+    newest = max(releases, key=lambda name: tuple(map(int, name.split("."))))
+    # The next release will resemble main, which can have grown since the newest release.
+    main = sizes.get("main", [0, 0])
+    room = min(space // max(sizes[newest][0], main[0] - main_coverage[0]),
+               members // max(sizes[newest][1], main[1] - main_coverage[1]))
+    print(f"Space left: {space:,} bytes and {members:,} files and directories,"
+          f" room for {room} more releases as large as {newest} or main without its coverage report,"
+          " whichever is larger")
+
+
+def require_site_size(root: Path, archive: Path | None = None) -> None:
+    """Prints what every version contributes and the space left; refuses a site above the limits.
+
+    Without `archive`, the size is estimated without the records that tar adds for long names.
+    """
+    sizes, main_coverage = _stored_sizes(root)
+    size = archive.stat().st_size if archive else sum(part[0] for part in sizes.values())
+    count = sum(part[1] for part in sizes.values())
+    used = (f"{size:,} bytes of at most {MAX_SITE:,}"
+            f" and {count:,} files and directories of fewer than {MAX_FILES:,}; "
+            + "; ".join(f"{name}: {part[0]:,} bytes, {part[1]:,} files and directories"
+                        for name, part in sorted(sizes.items())))
+    require(size <= MAX_SITE and count < MAX_FILES,
+            "the documentation site is too large to publish: " + used)
+    print("Documentation site: " + used)
+    _print_space_left(sizes, main_coverage, MAX_SITE - size, MAX_FILES - 1 - count)
 
 
 def _validate_pages_member(member: tarfile.TarInfo, seen: set[str], directories: set[str]) -> None:
@@ -295,7 +386,41 @@ def pack(root: Path, destination: Path) -> str:
             info.mode = 0o644
             with path.open("rb") as source:
                 tar.addfile(info, source)
+    require_site_size(root, destination)
     return bcr_source.digest(destination)
+
+
+def _remove_graph_byproducts(root: Path) -> None:
+    """Removes the image map and the checksum that Doxygen writes beside every graph.
+
+    No page loads them. Any other file with such a name, for example a source map, stays.
+    """
+    for path in sorted(root.rglob("*")):
+        if (path.suffix in {".map", ".md5"} and path.is_file()
+                and any(path.with_suffix(image).is_file() for image in (".svg", ".png"))):
+            path.unlink()
+
+
+def _remove_coverage(root: Path) -> bool:
+    """Removes the coverage report of one version and tells whether it had one."""
+    if not (root / COVERAGE).exists():
+        return False
+    shutil.rmtree(root / COVERAGE)
+    return True
+
+
+def _write_redirects(output: Path, stable: str, old_reports: list[Path], base: str) -> None:
+    """Leads the unversioned pages to `stable`, and the removed coverage reports to that of main."""
+    for path in sorted((output / stable).rglob("*.html")):
+        relative = path.relative_to(output / stable).as_posix()
+        page = output / relative
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(redirect_page(base + stable + "/" + quote(relative, safe="/")), encoding="utf-8")
+    if old_reports:
+        report = COVERAGE + "index.html"
+        for place in (output, *old_reports):
+            (place / COVERAGE).mkdir(parents=True)
+            (place / report).write_text(redirect_page(base + "main/" + report), encoding="utf-8")
 
 
 def compose(sources: dict[str, tuple[Path, dict]], stable: str, output: Path,
@@ -316,16 +441,16 @@ def compose(sources: dict[str, tuple[Path, dict]], stable: str, output: Path,
         require(key == "main" or identity["version"] == key, "release route differs from module version")
         read_source(archive, identity, output / key)
         originals[key] = digest(canonical(inventory(output / key)))
-        records[key] = decorate(output / key, key, identity, versions, base, recovery_release)
-    shutil.copytree(output / stable, output, dirs_exist_ok=True)
-    for path in output.rglob("*.html"):
-        relative = path.relative_to(output)
-        if relative.parts[0] in sources:
-            continue
-        text = path.read_text(encoding="utf-8")
-        canonical_url = base + stable + '/' + quote(relative.as_posix(), safe="/")
-        canonical_link = '<link rel="canonical" href="' + html.escape(canonical_url, quote=True) + '" />'
-        path.write_text(text.replace("</head>", canonical_link + "</head>", 1), encoding="utf-8")
+        _remove_graph_byproducts(output / key)
+    old_reports = [output / key for key in versions if key != "main" and _remove_coverage(output / key)]
+    # Every version is in place now, so a link to the report of main can be checked.
+    main_coverage = (output / "main" / COVERAGE / "index.html").is_file()
+    require(main_coverage or not old_reports, NO_COVERAGE)
+    for key in versions:
+        records[key] = decorate(output / key, key, sources[key][1], versions, base, recovery_release,
+                                main_coverage)
+    _write_redirects(output, stable, old_reports, base)
+    (output / "_docs").mkdir()
     chrome = {}
     for name in ("selector.js", "selector.css"):
         data = (ROOT / "docs" / name).read_bytes()
@@ -336,6 +461,7 @@ def compose(sources: dict[str, tuple[Path, dict]], stable: str, output: Path,
     if recovery_release:
         manifest["recovery_release"] = recovery_release
     (output / "_docs/versions.json").write_bytes(canonical(manifest))
+    require_site_size(output)
     files = inventory(output)
     marker = {"schema": SCHEMA, "manifest_sha256": digest(canonical(manifest)), "files": files}
     (output / "docs-site.json").write_bytes(canonical(marker))

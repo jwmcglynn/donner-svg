@@ -18,6 +18,14 @@
 
 cd "$(dirname "$0")/.."
 
+# A release source archive leaves the coverage archive out on purpose, a checkout always has it. The
+# published releases link to the coverage report of main, so do not build a site without it.
+if [ -e .git ] && [ ! -f docs/reports/coverage.zip ]; then
+  echo "ERROR: docs/reports/coverage.zip is missing from this checkout" >&2
+  echo "       Regenerate with: python3 tools/generate_build_report.py --all --save docs/build_report.md" >&2
+  exit 1
+fi
+
 # Use the same wrapper as local documentation QA so the deployed site receives
 # the MODULE.bazel version and the same Doxygen binary-selection behavior.
 tools/doxygen.sh
@@ -62,5 +70,4 @@ if [ -f "$REPORTS_SRC/coverage.zip" ]; then
   echo "Extracted $REPORTS_SRC/coverage.zip → $REPORTS_DST/coverage/"
 else
   echo "Note: $REPORTS_SRC/coverage.zip not present; skipping." >&2
-  echo "      Regenerate with: python3 tools/generate_build_report.py --all --save docs/build_report.md" >&2
 fi

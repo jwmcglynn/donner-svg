@@ -151,10 +151,12 @@ tools/build_docs.sh
 `MODULE.bazel`, generates Doxygen, and rejects mismatched page headers. It copies
 `docs/reports/binary-size/` into the generated HTML output, and
 extracts `docs/reports/coverage.zip` into `reports/coverage/` so the
-deployed docs site has both reports live. The docs site builds from the
+generated site has both reports. The published site keeps the coverage
+report only below `main/`; releases link to that report. The docs site builds from the
 repository checkout; `.gitattributes` leaves `coverage.zip` out of the
 release source archive, so `tools/build_docs.sh` run from that archive
-skips the coverage report. A source-archive build without Git metadata records a
+skips the coverage report. In a Git checkout, a missing `coverage.zip` is an
+error. A source-archive build without Git metadata records a
 null source commit rather than inheriting an enclosing repository; publication requires
 a separately verified source identity.
 
@@ -323,7 +325,7 @@ from a source checkout with `--override_module`. `repo_name` keeps the labels at
 without it they start with `@donner-svg//`. Its root `@donner` library renders with tiny-skia by
 default, with base text and filters enabled, and none of Donner's development-only dependencies are
 fetched. Donner's BCR preflight checks each release candidate in that default configuration: on
-Linux and macOS, with Bazel 7 and 8, it builds `@donner//donner/base`, `@donner//donner/css`,
+Linux and macOS, with Bazel 7, 8 and 9, it builds `@donner//donner/base`, `@donner//donner/css`,
 `@donner//donner/svg` and `@donner//donner/svg/renderer` from the candidate's source archive and
 builds and runs the checked-in consumer module against it. See \ref GettingStarted for the
 `MODULE.bazel`, `BUILD.bazel` and `.bazelrc` a consumer needs.
