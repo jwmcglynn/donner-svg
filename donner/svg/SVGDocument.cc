@@ -2491,31 +2491,32 @@ bool SVGDocument::prepareInsertionOutsideSource(const SVGElement& parent, const 
 xml::ApplySourceEditResult SVGDocument::setElementAttribute(const SVGElement& element,
                                                             const xml::XMLQualifiedNameRef& name,
                                                             std::string_view value) {
-  // §concurrent-dom: this is a mutation entry point. Acquire write access up front so the implicit
-  // `EntityHandle` conversions of `element.handle_` below (resolve() through the guarded path)
-  // don't fire the scoped-access assert under ThreadingMode::ConcurrentDom.
-  [[maybe_unused]] DocumentWriteAccess access = writeAccess();
+  return setElementAttributeImpl(element, name, value, /*markSettledTransformPaint=*/true);
+}
+
+xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
+    const SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
+    bool markSettledTransformPaint) {
+  DocumentMutationBatch mutation(*documentState_, /*commitOnScopeExit=*/false);
   if (hasSourceStore()) {
     std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.handle_);
     if (IsInSource(element.handle_)) {
       xml::ApplySourceEditResult result = xmlDocument().setAttribute(*xmlNode, name, value);
-      applyXMLMutations(result);
+      applyXMLMutations(result, /*sourceEdit=*/false, markSettledTransformPaint);
       return result;
     }
   }
 
   xml::ApplySourceEditResult result;
   SVGElement mutableElement(element.handle_);
-  result.diagnostic = setAttributeLikeParse(mutableElement, name, value);
+  result.diagnostic = setAttributeLikeParse(
+      mutableElement, name, value, /*reportTypedDiagnostic=*/true, markSettledTransformPaint);
   return result;
 }
 
 xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
     const SVGElement& element, const xml::XMLQualifiedNameRef& name) {
-  // §concurrent-dom: this is a mutation entry point. Acquire write access up front so the implicit
-  // `EntityHandle` conversions of `element.handle_` below don't fire the scoped-access assert under
-  // ThreadingMode::ConcurrentDom.
-  [[maybe_unused]] DocumentWriteAccess access = writeAccess();
+  DocumentMutationBatch mutation(*documentState_, /*commitOnScopeExit=*/false);
   if (hasSourceStore()) {
     std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.handle_);
     if (IsInSource(element.handle_)) {
@@ -2991,7 +2992,8 @@ xml::XMLDocument SVGDocument::xmlDocument() const {
   return xml::XMLDocument::EnsureFromRegistry(documentState_->sharedRegistry());
 }
 
-void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sourceEdit) {
+void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sourceEdit,
+                                    bool markSettledTransformPaint) {
   const std::span<const xml::XMLSourceDelta> deltas =
       sourceEdit ? std::span<const xml::XMLSourceDelta>(result.sourceDeltas)
                  : std::span<const xml::XMLSourceDelta>();
@@ -3004,7 +3006,8 @@ void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sou
         mutation.kind == xml::XMLMutation::Kind::NodeValueChanged) {
       continue;
     }
-    std::optional<ParseDiagnostic> projectionDiagnostic = applyXMLMutation(mutation, deltas);
+    std::optional<ParseDiagnostic> projectionDiagnostic =
+        applyXMLMutation(mutation, deltas, markSettledTransformPaint);
     if (projectionDiagnostic.has_value() && !result.diagnostic.has_value()) {
       result.diagnostic = std::move(projectionDiagnostic);
     } else if (!projectionDiagnostic.has_value() &&
@@ -3037,7 +3040,8 @@ bool HasValidElementOrDocumentTarget(EntityHandle handle, const xml::XMLMutation
 }  // namespace
 
 std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
-    const xml::XMLMutation& mutation, std::span<const xml::XMLSourceDelta> deltas) {
+    const xml::XMLMutation& mutation, std::span<const xml::XMLSourceDelta> deltas,
+    bool markSettledTransformPaint) {
   if (mutation.kind == xml::XMLMutation::Kind::SourceDiagnosticChanged) {
     // Never an edit failure: the wrapped XML result already carries this edit's own failure,
     // while this mutation also fires when an unrelated older span shifts under a successful
@@ -3071,7 +3075,7 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
   }
 
   if (IsAttributeMutation(mutation.kind)) {
-    return applyAttributeXMLMutation(mutation, handle);
+    return applyAttributeXMLMutation(mutation, handle, markSettledTransformPaint);
   }
   if (mutation.kind == xml::XMLMutation::Kind::SubtreeReplaced) {
     if (std::optional<ParseDiagnostic> diagnostic =
@@ -3121,10 +3125,11 @@ std::optional<ParseDiagnostic> SVGDocument::reparseDescriptiveText(const xml::XM
 
 std::optional<ParseDiagnostic> SVGDocument::setAttributeLikeParse(
     SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
-    bool reportTypedDiagnostic) {
+    bool reportTypedDiagnostic, bool markSettledTransformPaint) {
+  DocumentMutationBatch batch(*documentState_, /*commitOnScopeExit=*/false);
   bool consumedAsPresentationAttribute = false;
-  std::optional<ParseDiagnostic> diagnostic =
-      element.setAttributeFromXMLMutation(name, value, &consumedAsPresentationAttribute);
+  std::optional<ParseDiagnostic> diagnostic = element.setAttributeFromXMLMutation(
+      name, value, &consumedAsPresentationAttribute, markSettledTransformPaint);
   if (!consumedAsPresentationAttribute) {
     std::optional<ParseDiagnostic> typedDiagnostic = ApplyEditedTypedAttribute(element, name);
     if (reportTypedDiagnostic && !diagnostic.has_value()) {
@@ -3135,7 +3140,8 @@ std::optional<ParseDiagnostic> SVGDocument::setAttributeLikeParse(
 }
 
 std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
-    const xml::XMLMutation& mutation, EntityHandle handle) {
+    const xml::XMLMutation& mutation, EntityHandle handle, bool markSettledTransformPaint) {
+  DocumentMutationBatch batch(*documentState_, /*commitOnScopeExit=*/false);
   if (IsNamespaceDeclaration(mutation.attributeName)) {
     UpdateNamespaceMembership(mutation.node);
     MarkSubtreeReplaced(handle);
@@ -3158,7 +3164,8 @@ std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
       return diagnostic;
     }
     std::optional<ParseDiagnostic> diagnostic =
-        setAttributeLikeParse(element, mutation.attributeName, *mutation.value);
+        setAttributeLikeParse(element, mutation.attributeName, *mutation.value,
+                              /*reportTypedDiagnostic=*/true, markSettledTransformPaint);
     if (diagnostic.has_value()) {
       diagnostic->range = MutationRange(source(), mutation);
     }
