@@ -27,6 +27,7 @@
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/FontMetricDependenciesComponent.h"
 #include "donner/svg/components/FontPaintDependenciesComponent.h"
+#include "donner/svg/components/NodeLifetimeCollector.h"
 #include "donner/svg/components/ReferenceInvalidation.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
@@ -2634,6 +2635,8 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
                                                           ParseWarningSink& warningSink,
                                                           const std::function<bool()>& shouldCancel,
                                                           StylePassScheduler scheduler) {
+  // A callback of the last frame can have released elements.
+  NodeLifetimeCollector::CollectPutOff(registry_);
   const auto deferral = DeferDetachedNodeCollection(registry_);
   if (IsPreparationCancelled(shouldCancel)) {
     return false;

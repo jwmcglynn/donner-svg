@@ -1544,7 +1544,7 @@ TEST(SVGElementCreatedLifetimeTests, ReleaseInAResourceLoaderWaits) {
 class SVGElementResourceLoaderTests : public testing::TestWithParam<bool> {};
 
 /// The resources are loaded for a frame, or alone as for a text query, which defers nothing itself.
-TEST_P(SVGElementResourceLoaderTests, RemovedImagesReleasedInTheLoaderWait) {
+TEST_P(SVGElementResourceLoaderTests, RemovedImagesReleasedInTheLoaderAreFreedByTheNextFrame) {
   std::vector<SVGImageElement> images;
   std::vector<Entity> entities;
   std::optional<SVGDocument> document;
@@ -1571,15 +1571,16 @@ TEST_P(SVGElementResourceLoaderTests, RemovedImagesReleasedInTheLoaderWait) {
     images.push_back(image);
   }
 
+  components::RenderingContext context(document->registry());
   if (GetParam()) {
-    components::RenderingContext(document->registry()).instantiateRenderTree(false, warnings);
+    context.instantiateRenderTree(false, warnings);
   } else {
     document->registry().ctx().get<components::ResourceManagerContext>().loadResources(
         warnings, [](const css::FontFaceSource&) { return FontSourceVerdict::Font; });
   }
   EXPECT_THAT(existInCallback, testing::AllOf(testing::Not(IsEmpty()), testing::Each(true)));
 
-  components::NodeLifetimeCollector::Collect(document->registry());
+  context.instantiateRenderTree(false, warnings);
   EXPECT_THAT(
       entities,
       testing::Each(testing::Truly([&](Entity entity) { return !Exists(*document, entity); })));

@@ -44,6 +44,14 @@ public:
   static void Collect(Registry& registry);
 
   /**
+   * Do the collections that were put off because nothing could be freed at the time. Without any,
+   * this only checks two flags.
+   *
+   * @param registry Document registry.
+   */
+  static void CollectPutOff(Registry& registry);
+
+  /**
    * Free the detached subtree that contains \p node if no public handle refers to a node in it.
    * Call this after the last public handle to \p node went away.
    *

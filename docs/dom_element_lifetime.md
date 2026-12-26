@@ -26,12 +26,19 @@ Detached subtrees become collectible only after all of these are true:
 - No public `SVGElement` handle retains a node in the subtree.
 - No render snapshot or observer epoch is deferring detached-node collection.
 
-`NodeLifetimeComponent` stores the generation, external-reference state, and
-detached-root metadata for each node. `NodeLifetimeCollector` destroys detached
-roots once the retained handles and snapshot deferrals are gone. The document also defers
-collection while it prepares a frame, applies a source edit or calls a resource loader, so a handle
-released in a callback does not free a node that is in use. Such a node is freed by a later
-collection.
+`NodeLifetimeComponent` stores the generation and detached-root metadata for each node. The number
+of handles and the detached flag are in one atomic value, `NodeExternalRefState`. When a handle goes
+away, the change of that value shows whether it was the last handle of a detached node. The last
+release and a removal on another thread therefore cannot miss each other.
+
+`NodeLifetimeCollector` destroys detached roots once the retained handles and snapshot deferrals are
+gone. It runs under write access and reads the number of handles again there. The document also
+defers collection while it prepares a frame, applies a source edit or calls a resource loader, and
+`CompositorController` while it renders a frame. A handle released in a callback therefore does not
+free a node that is in use. Such a node is freed at the start of the next frame or of a query that
+prepares one, such as `getBBox()`, or before that by a removal, a source edit, or the release of
+another element that is not in the document. Setting an attribute does not free it. If none of these
+follows, the node stays until the document is destroyed.
 
 If the last handle to a never-inserted tree goes away while another thread reads the document, the
 next collection looks at the root of every never-inserted tree. The total cost is therefore the

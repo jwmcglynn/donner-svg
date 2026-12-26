@@ -362,6 +362,13 @@ void NodeLifetimeCollector::Collect(Registry& registry) {
   detachedNodeState.isCollecting = false;
 }
 
+void NodeLifetimeCollector::CollectPutOff(Registry& registry) {
+  const auto* context = FindDocumentContext(registry);
+  if (context != nullptr && HasPutOffCollection(*context)) {
+    Collect(registry);
+  }
+}
+
 void NodeLifetimeCollector::CollectReleased(EntityHandle node) {
   Registry& registry = *node.registry();
   auto* context = FindDocumentContext(registry);
