@@ -271,6 +271,23 @@ TEST_P(RendererAnimationReferenceBase, KeepsTheAuthoredValueWhenTheElementIsRemo
   EXPECT_THAT(item.getter(target), hasAuthoredValue) << "after the next render";
 }
 
+TEST(RendererAnimationReferenceDetachedEdit, KeepsNewHrefAddedToDetachedXlinkElement) {
+  SVGDocument document = instantiateSubtree(
+      "<g xmlns:xlink='http://www.w3.org/1999/xlink'>" + std::string(kShapes) +
+          "<use id='p' xlink:href='#a'/>"
+          "<set id='s' href='#p' attributeName='xlink:href' to='#b' dur='1s'/></g>",
+      parser::SVGParser::Options(), Vector2i(16, 16));
+  const std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  (void)DrawAt(*renderer, document, 0.5);
+
+  SVGElement target = Target(document);
+  target.remove();
+  target.setAttribute("href", "#c");
+  EXPECT_THAT(target.cast<SVGUseElement>().href(), Eq(RcString("#c"))) << "before the next render";
+  (void)DrawAt(*renderer, document, 0.5);
+  EXPECT_THAT(target.cast<SVGUseElement>().href(), Eq(RcString("#c"))) << "after the next render";
+}
+
 /// Three large image references exceed what a long animated point list leaves of the animation's
 /// memory budget, so nothing is animated. One `<use>` is animated before the images and one after
 /// them, so that a reference was already replaced when the budget runs out, whichever order the
