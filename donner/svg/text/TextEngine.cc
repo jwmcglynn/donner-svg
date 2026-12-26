@@ -9543,7 +9543,7 @@ private:
     double maxNormalHeight = baseLineHeight;
     for (size_t ri = 0; ri < runs_.size() && ri < text_.spans.size(); ++ri) {
       const TextSpan& span = text_.spans[ri];
-      if (!span.hasFirstLinePseudoStyle) {
+      if (!span.hasFirstLinePseudoStyle && !span.hasFirstLetterPseudoStyle) {
         continue;
       }
       if (span.pseudoLineHeightPx.has_value()) {

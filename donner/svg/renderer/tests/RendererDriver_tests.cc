@@ -4339,5 +4339,38 @@ TEST_F(RendererDriverTest, UseOccurrenceFirstLetterVarStagesPatternFillAndStroke
   EXPECT_TRUE(strokeSlotStaged);
 }
 
+TEST_F(RendererDriverTest, FirstLineRelativeLengthResolvesAgainstOccurrenceTextRootNotTspan) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-line { letter-spacing: 1em; }
+    </style>
+    <defs>
+      <text id="t" x="10" y="50" font-family="sans-serif" font-size="20">
+        <tspan font-size="10">Hello</tspan>
+      </text>
+    </defs>
+    <use href="#t"/>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::optional<double> letterSpacingPx;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* hello = FindSpanWithText(text, "Hello")) {
+              letterSpacingPx = hello->letterSpacingPx;
+            }
+          });
+
+  driver.draw(document);
+
+  EXPECT_THAT(letterSpacingPx, testing::Optional(testing::DoubleNear(20.0, 1e-6)));
+}
+
 }  // namespace
 }  // namespace donner::svg

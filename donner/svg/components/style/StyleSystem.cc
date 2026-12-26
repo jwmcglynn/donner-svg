@@ -5902,9 +5902,10 @@ void RecordOccurrencePseudoOverrides(const PropertyRegistry& filtered,
 }
 
 void ApplyRawPseudoLayerToOccurrence(
-    Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
-    const PropertyRegistry& rawLayer, const std::bitset<PropertyRegistry::numProperties()>& mask,
-    bool allowAllResolvedVars, bool allowInheritedResolvedVars,
+    Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity resolveEntity,
+    const PropertyRegistry& resolveBase, const PropertyRegistry& rawLayer,
+    const std::bitset<PropertyRegistry::numProperties()>& mask, bool allowAllResolvedVars,
+    bool allowInheritedResolvedVars,
     std::shared_ptr<const CustomPropertyMap>& currentCustomProperties, PropertyRegistry& merged,
     StyleSystem::OccurrencePseudoMetadata* outMeta, TextDecoration* outDecoration) {
   PropertyRegistry varResolved;
@@ -5912,17 +5913,17 @@ void ApplyRawPseudoLayerToOccurrence(
       ResolveOccurrencePseudoVariables(registry, rawLayer, currentCustomProperties, varResolved);
   const PropertyRegistry& activeLayer = resolvedVars ? varResolved : rawLayer;
   if (outMeta != nullptr) {
-    AccumulateOccurrencePseudoOpacity(activeLayer, merged, *outMeta);
+    AccumulateOccurrencePseudoOpacity(activeLayer, resolveBase, *outMeta);
   }
   if (outDecoration != nullptr) {
-    RecordOccurrencePseudoDecoration(activeLayer, merged, *outDecoration);
+    RecordOccurrencePseudoDecoration(activeLayer, resolveBase, *outDecoration);
   }
 
   PropertyRegistry filtered;
   bool anySet = false;
   const auto& allowedMask = AllowedTextPseudoPropertyMask();
   const auto rawTuple = activeLayer.allProperties();
-  const auto baseTuple = merged.allProperties();
+  const auto baseTuple = resolveBase.allProperties();
   auto dstTuple = filtered.allPropertiesMutable();
   PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
     if (!allowedMask.test(index.value)) {
@@ -5944,7 +5945,7 @@ void ApplyRawPseudoLayerToOccurrence(
   if (outMeta != nullptr) {
     RecordOccurrencePseudoOverrides(filtered, *outMeta);
   }
-  ResolvePseudoRelativeFontProperties(registry, styleEntity, merged, filtered);
+  ResolvePseudoRelativeFontProperties(registry, resolveEntity, resolveBase, filtered);
   const auto resolvedTuple = filtered.allProperties();
   auto mergedTuple = merged.allPropertiesMutable();
   PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
@@ -6014,23 +6015,37 @@ std::shared_ptr<const CustomPropertyMap> ReplayOccurrenceCustomPropertyChain(
   return currentMap;
 }
 
+const PropertyRegistry& OccurrenceFirstLineBase(const Registry& registry, bool isRootSpan,
+                                                Entity occRootEntity,
+                                                const PropertyRegistry& fallback) {
+  if (isRootSpan) {
+    return fallback;
+  }
+  const auto* occRootStyle = registry.try_get<ComputedStyleComponent>(occRootEntity);
+  return (occRootStyle && occRootStyle->properties()) ? *occRootStyle->properties() : fallback;
+}
+
 std::shared_ptr<const CustomPropertyMap> ApplyOccurrenceFirstLineLayer(
     Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
     const PropertyRegistry& firstLineRaw,
     const std::bitset<PropertyRegistry::numProperties()>& firstLineMask, PropertyRegistry& merged,
     StyleSystem::OccurrencePseudoMetadata* outMeta) {
   const bool isRootSpan = spanSourceEntity == textRootEntity;
-  const bool needsRootCustomProps = !isRootSpan && (HasLocalCustomProperties(firstLineRaw) ||
-                                                    firstLineRaw.hasPendingVariableDeclarations());
   std::vector<Entity> occChain;
-  Entity baseEntity = styleEntity;
-  if (needsRootCustomProps) {
-    baseEntity =
+  Entity occRootEntity = styleEntity;
+  if (!isRootSpan) {
+    occRootEntity =
         FindOccurrenceTextRoot(registry, textRootEntity, spanSourceEntity, styleEntity, occChain);
   }
-  auto currentCustomProperties = EntityCustomProperties(registry, baseEntity);
-  ApplyRawPseudoLayerToOccurrence(registry, textRootEntity, spanSourceEntity, styleEntity,
-                                  firstLineRaw, firstLineMask, /*allowAllResolvedVars=*/isRootSpan,
+  const PropertyRegistry& firstLineBase =
+      OccurrenceFirstLineBase(registry, isRootSpan, occRootEntity, merged);
+  const bool needsRootCustomProps = !isRootSpan && (HasLocalCustomProperties(firstLineRaw) ||
+                                                    firstLineRaw.hasPendingVariableDeclarations());
+  auto currentCustomProperties =
+      EntityCustomProperties(registry, needsRootCustomProps ? occRootEntity : styleEntity);
+  ApplyRawPseudoLayerToOccurrence(registry, textRootEntity, spanSourceEntity, occRootEntity,
+                                  firstLineBase, firstLineRaw, firstLineMask,
+                                  /*allowAllResolvedVars=*/isRootSpan,
                                   /*allowInheritedResolvedVars=*/!isRootSpan,
                                   currentCustomProperties, merged, outMeta,
                                   outMeta ? &outMeta->firstLineDecoration : nullptr);
@@ -6083,7 +6098,7 @@ PropertyRegistry StyleSystem::resolveOccurrencePseudoStyle(
   }
   if (hasFirstLetter && pseudo->firstLetterRaw) {
     ApplyRawPseudoLayerToOccurrence(
-        registry, textRootEntity, spanSourceEntity, styleEntity, *pseudo->firstLetterRaw,
+        registry, textRootEntity, spanSourceEntity, styleEntity, merged, *pseudo->firstLetterRaw,
         firstLetterMask, /*allowAllResolvedVars=*/true, /*allowInheritedResolvedVars=*/true,
         currentCustomProperties, merged, outMeta,
         outMeta ? &outMeta->firstLetterDecoration : nullptr);

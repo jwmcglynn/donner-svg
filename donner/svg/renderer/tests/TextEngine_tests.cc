@@ -6498,6 +6498,52 @@ Line3</text>
   EXPECT_LT(line2Y - line1Y, 20.0);
 }
 
+TEST(TextEngineTest, FirstLetterOnlyPseudoLineHeightAndFontSizeShiftSecondLine) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+        <style>
+          text { font-size: 12px; white-space: pre; }
+          #explicit::first-letter { line-height: 48px; }
+          #enlarged::first-letter { font-size: 40px; }
+        </style>
+        <text id="explicit">A
+B</text>
+        <text id="enlarged">A
+B</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+
+  const auto measureSecondLineDelta = [&](std::string_view selector) -> double {
+    const auto elem = document.querySelector(selector);
+    EXPECT_THAT(elem, testing::Optional(testing::_));
+    const EntityHandle rootHandle = elem->entityHandle();
+    engine.prepareForElement(rootHandle, warnings);
+    auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+    engine.resolvePerSpanLayoutStyles(rootHandle, text);
+    const auto runs = engine.layout(text, MakeTextParams(12.0));
+    EXPECT_THAT(runs, SizeIs(2));
+    const double y0 = runs[0].glyphs.front().yPosition;
+    for (const auto& glyph : runs[1].glyphs) {
+      if (glyph.yPosition > y0 + 1.0) {
+        return glyph.yPosition - y0;
+      }
+    }
+    return 0.0;
+  };
+
+  EXPECT_NEAR(measureSecondLineDelta("#explicit"), 48.0, 1e-3);
+  EXPECT_GT(measureSecondLineDelta("#enlarged"), 35.0);
+}
+
 TEST(TextEngineTest, FirstLineLargerFontSizeExpandsFirstLineHeight) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
