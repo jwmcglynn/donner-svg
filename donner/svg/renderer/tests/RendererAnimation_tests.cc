@@ -65,6 +65,7 @@
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/tests/ParserTestUtils.h"
+#include "donner/svg/text/tests/TextTierTestUtils.h"
 
 /// @file
 /// Time-sampled golden render checks for the initial SMIL animation subset. Each test renders a
@@ -617,6 +618,7 @@ TEST(RendererAnimation, AnimatedLengthsAcceptEscapesInUnits) {
 }
 
 TEST(RendererAnimation, AnimatedTextListsAcceptEscapesInUnits) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const auto draw = [](std::string_view attributes, const std::string& animations) {
     auto document = parseAnimated("<text y='12' font-size='10' " + std::string(attributes) + ">" +
                                   animations + "ll</text>");
