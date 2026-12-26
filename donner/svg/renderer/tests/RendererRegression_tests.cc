@@ -16982,5 +16982,36 @@ TEST_F(RendererRegressionTests, DynamicNestedViewportEditUpdatesUserSpaceGradien
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, CssMaskOriginBorderBoxUsesFillBoxWhileClipUsesStrokeBox) {
+  // CSS Masking 1 section 7.6: for SVG elements without a CSS layout box, `mask-origin: border-box`
+  // computes to `fill-box`, while `mask-clip: border-box` computes to `stroke-box`.
+  {
+    const RendererBitmap actual = RenderReferenceContract(R"svg(
+      <rect x="16" y="16" width="32" height="32" fill="#00a86b" stroke="#00a86b" stroke-width="16"
+            style="mask-image: linear-gradient(white, white); mask-size: 16px 16px;
+                   mask-repeat: no-repeat;"/>
+    )svg");
+    const RendererBitmap expected = RenderReferenceContract(R"svg(
+      <rect x="16" y="16" width="16" height="16" fill="#00a86b"/>
+    )svg");
+    ExpectVisibleBitmap(expected, "css_mask_origin_border_box_fill_box_expected");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "css_mask_origin_border_box_fill_box",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  {
+    const RendererBitmap actual = RenderReferenceContract(R"svg(
+      <rect x="16" y="16" width="32" height="32" fill="#00a86b" stroke="#00a86b" stroke-width="16"
+            style="mask-image: linear-gradient(white, white);"/>
+    )svg");
+    const RendererBitmap expected = RenderReferenceContract(R"svg(
+      <rect x="8" y="8" width="48" height="48" fill="#00a86b"/>
+    )svg");
+    ExpectVisibleBitmap(expected, "css_mask_clip_border_box_stroke_box_expected");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "css_mask_clip_border_box_stroke_box",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

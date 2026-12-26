@@ -303,8 +303,15 @@ bool HasStableDamageMask(const components::RenderingInstanceComponent& instance)
   if (!instance.mask.has_value() || !instance.mask->valid()) {
     return true;
   }
+  const auto layers = instance.mask->layers();
+  if (!layers.empty() && (layers.size() != 1 || !layers[0].isMaskElement())) {
+    return false;
+  }
   // An active animation can switch the units, so read the presented mask.
   const EntityHandle maskHandle = instance.mask->reference.handle;
+  if (!maskHandle.valid()) {
+    return false;
+  }
   const std::optional<components::MaskComponent> mask =
       components::PresentedMaskComponent(*maskHandle.registry(), maskHandle.entity());
   return mask.has_value() && mask->maskUnits == MaskUnits::UserSpaceOnUse &&

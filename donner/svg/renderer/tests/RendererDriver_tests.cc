@@ -3899,5 +3899,79 @@ TEST_F(RendererDriverTest, MultiLayerMaskInlineSvgImageSubdocumentChargesReplayB
   EXPECT_LT(maskCompositeLayerPushes, 400);
 }
 
+TEST_F(RendererDriverTest, ScaleInvariantBoundsCssGradientMaskIsConservativeUnknown) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <mask id="m"><rect width="20" height="20" fill="white"/></mask>
+    </defs>
+    <rect id="grad" x="10" y="10" width="20" height="20" fill="red"
+          style="mask-image: linear-gradient(white, white)"/>
+    <rect id="multi" x="10" y="10" width="20" height="20" fill="blue"
+          style="mask-image: url(#m), linear-gradient(white, white)"/>
+  )svg",
+                                      Vector2i(64, 64));
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  for (const char* selector : {"#grad", "#multi"}) {
+    const auto elem = document.querySelector(selector);
+    ASSERT_TRUE(elem.has_value());
+    const Entity entity = elem->entityHandle().entity();
+    bool unknown = false;
+    const std::optional<Box2d> bounds = RendererDriver::ComputeScaleInvariantRangeBounds(
+        document.registry(), entity, entity, unknown);
+    EXPECT_TRUE(unknown) << selector;
+    EXPECT_FALSE(bounds.has_value()) << selector;
+  }
+}
+
+TEST_F(RendererDriverTest, ScaleInvariantBoundsClipPathAppliesRootTransformAndOrder) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <clipPath id="shifted" transform="translate(100 0)">
+        <rect x="0" y="0" width="50" height="50"/>
+      </clipPath>
+      <clipPath id="obbShifted" clipPathUnits="objectBoundingBox">
+        <rect x="0" y="0" width="0.5" height="1" transform="translate(0.5 0)"/>
+      </clipPath>
+    </defs>
+    <rect id="r1" x="100" y="0" width="50" height="50" fill="red" clip-path="url(#shifted)"/>
+    <rect id="r2" x="20" y="10" width="40" height="20" fill="blue" clip-path="url(#obbShifted)"/>
+  )svg",
+                                      Vector2i(200, 100));
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  {
+    const auto r1 = document.querySelector("#r1");
+    ASSERT_TRUE(r1.has_value());
+    const Entity entity = r1->entityHandle().entity();
+    bool unknown = true;
+    const std::optional<Box2d> bounds = RendererDriver::ComputeScaleInvariantRangeBounds(
+        document.registry(), entity, entity, unknown);
+    EXPECT_FALSE(unknown);
+    ASSERT_TRUE(bounds.has_value());
+    EXPECT_NEAR(bounds->topLeft.x, 100.0, 1e-6);
+    EXPECT_NEAR(bounds->topLeft.y, 0.0, 1e-6);
+    EXPECT_NEAR(bounds->bottomRight.x, 150.0, 1e-6);
+    EXPECT_NEAR(bounds->bottomRight.y, 50.0, 1e-6);
+  }
+
+  {
+    const auto r2 = document.querySelector("#r2");
+    ASSERT_TRUE(r2.has_value());
+    const Entity entity = r2->entityHandle().entity();
+    bool unknown = true;
+    const std::optional<Box2d> bounds = RendererDriver::ComputeScaleInvariantRangeBounds(
+        document.registry(), entity, entity, unknown);
+    EXPECT_FALSE(unknown);
+    ASSERT_TRUE(bounds.has_value());
+    EXPECT_NEAR(bounds->topLeft.x, 40.0, 1e-6);
+    EXPECT_NEAR(bounds->topLeft.y, 10.0, 1e-6);
+    EXPECT_NEAR(bounds->bottomRight.x, 60.0, 1e-6);
+    EXPECT_NEAR(bounds->bottomRight.y, 30.0, 1e-6);
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

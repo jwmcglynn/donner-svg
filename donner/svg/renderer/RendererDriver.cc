@@ -4586,10 +4586,10 @@ std::optional<Box2d> IntersectRangeBoxes(const std::optional<Box2d>& lhs,
 class ClipPathBoundsEvaluator {
 public:
   ClipPathBoundsEvaluator(std::span<const components::ComputedClipPathsComponent::ClipPath> paths,
-                          const Transform2d& clipUnitsFromShape,
+                          const Transform2d& entityFromClipPath,
                           const Transform2d& surfaceFromEntity)
       : paths_(paths),
-        clipUnitsFromShape_(clipUnitsFromShape),
+        entityFromClipPath_(entityFromClipPath),
         surfaceFromEntity_(surfaceFromEntity),
         index_(static_cast<std::ptrdiff_t>(paths.size()) - 1) {}
 
@@ -4611,7 +4611,7 @@ private:
       return std::nullopt;
     }
     const Transform2d surfaceFromClipShape =
-        clipUnitsFromShape_ * shape.parentFromEntity * surfaceFromEntity_;
+        shape.parentFromEntity * entityFromClipPath_ * surfaceFromEntity_;
     return TransformPositiveBox(surfaceFromClipShape, shape.path->bounds());
   }
 
@@ -4659,7 +4659,7 @@ private:
   }
 
   std::span<const components::ComputedClipPathsComponent::ClipPath> paths_;
-  Transform2d clipUnitsFromShape_;
+  Transform2d entityFromClipPath_;
   Transform2d surfaceFromEntity_;
   std::ptrdiff_t index_ = -1;
   std::size_t depth_ = 0;
@@ -4788,44 +4788,50 @@ private:
     if (!budget_.reserveClip(*computed)) {
       return {.bounds = std::nullopt, .unknown = true};
     }
-    Transform2d clipUnitsFromShape;
-    if (instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
-      const std::optional<Box2d> clippedBox = objectBounds(instance);
-      if (!clippedBox.has_value() || clippedBox->isEmpty()) {
-        return {.bounds = std::nullopt, .unknown = budget_.rejected()};
+    Transform2d entityFromClipPath;
+    if (instance.clipPath && instance.clipPath->valid()) {
+      const Transform2d userFromClipPath =
+          components::LayoutSystem()
+              .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
+              .worldFromEntity;
+      if (instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
+        const std::optional<Box2d> clippedBox = objectBounds(instance);
+        if (!clippedBox.has_value() || clippedBox->isEmpty()) {
+          return {.bounds = std::nullopt, .unknown = budget_.rejected()};
+        }
+        entityFromClipPath = Transform2d::Scale(clippedBox->size()) *
+                             Transform2d::Translate(clippedBox->topLeft) * userFromClipPath;
+      } else {
+        entityFromClipPath = userFromClipPath;
       }
-      clipUnitsFromShape =
-          Transform2d::Scale(clippedBox->size()) * Transform2d::Translate(clippedBox->topLeft);
     }
     const std::vector<components::ComputedClipPathsComponent::ClipPath> flattenedClipPaths =
         computed->flattenedClipPaths();
     return {
-        .bounds = ClipPathBoundsEvaluator(flattenedClipPaths, clipUnitsFromShape, surfaceFromEntity)
+        .bounds = ClipPathBoundsEvaluator(flattenedClipPaths, entityFromClipPath, surfaceFromEntity)
                       .evaluate(),
         .unknown = false};
   }
 
-  ScannedRangeBounds evaluateMaskBounds(const components::RenderingInstanceComponent& instance,
-                                        const Transform2d& surfaceFromEntity, int depth) {
-    const EntityHandle maskHandle = instance.mask->reference.handle;
-    const auto* maskComponent =
-        maskHandle.valid() ? maskHandle.try_get<components::MaskComponent>() : nullptr;
-    if (maskComponent == nullptr || !instance.mask->subtreeInfo.has_value()) {
-      return {};
-    }
-    const auto maskFirst = indexByEntity_.find(instance.mask->subtreeInfo->firstRenderedEntity);
-    if (maskFirst == indexByEntity_.end()) {
-      return {};
-    }
+  static bool IsSingleMaskElement(const components::ResolvedMask& mask) {
+    const auto layers = mask.layers();
+    return (layers.empty() && mask.reference.valid()) ||
+           (layers.size() == 1 && layers[0].isMaskElement());
+  }
+
+  ScannedRangeBounds evaluateSingleMaskElementBounds(
+      const components::RenderingInstanceComponent& instance,
+      const components::MaskComponent& maskComponent, const Transform2d& surfaceFromEntity,
+      std::size_t maskFirstIndex, int depth) {
     std::optional<Box2d> measuredBox;
     Transform2d surfaceFromMaskContent = surfaceFromEntity;
-    if (maskComponent->maskContentUnits == MaskContentUnits::ObjectBoundingBox) {
+    if (maskComponent.maskContentUnits == MaskContentUnits::ObjectBoundingBox) {
       measuredBox = objectBounds(instance).value_or(Box2d());
       const Transform2d entityFromMaskContent =
           Transform2d::Scale(measuredBox->size()) * Transform2d::Translate(measuredBox->topLeft);
       surfaceFromMaskContent = entityFromMaskContent * surfaceFromEntity;
     }
-    std::size_t maskCursor = maskFirst->second;
+    std::size_t maskCursor = maskFirstIndex;
     const ScannedRangeBounds maskContent =
         scanSubtreeRange(maskCursor, instance.mask->subtreeInfo->lastRenderedEntity,
                          surfaceFromMaskContent, depth + 1);
@@ -4838,10 +4844,32 @@ private:
       return {};
     }
     const std::optional<Box2d> localMaskRegion =
-        MaskRegionBounds(instance.mask->reference.handle, *maskComponent, shapeLocalBounds);
+        MaskRegionBounds(instance.mask->reference.handle, maskComponent, shapeLocalBounds);
     const std::optional<Box2d> surfaceMaskRegion =
         localMaskRegion ? TransformPositiveBox(surfaceFromEntity, *localMaskRegion) : std::nullopt;
     return {.bounds = IntersectRangeBoxes(surfaceMaskRegion, maskContent.bounds), .unknown = false};
+  }
+
+  ScannedRangeBounds evaluateMaskBounds(const components::RenderingInstanceComponent& instance,
+                                        const Transform2d& surfaceFromEntity, int depth) {
+    if (!IsSingleMaskElement(*instance.mask)) {
+      if (instance.mask->sharedLayers == components::ResolvedMask::RejectedEmptyMaskLayers()) {
+        return {};
+      }
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    const EntityHandle maskHandle = instance.mask->reference.handle;
+    const auto* maskComponent =
+        maskHandle.valid() ? maskHandle.try_get<components::MaskComponent>() : nullptr;
+    if (maskComponent == nullptr || !instance.mask->subtreeInfo.has_value()) {
+      return {};
+    }
+    const auto maskFirst = indexByEntity_.find(instance.mask->subtreeInfo->firstRenderedEntity);
+    if (maskFirst == indexByEntity_.end()) {
+      return {};
+    }
+    return evaluateSingleMaskElementBounds(instance, *maskComponent, surfaceFromEntity,
+                                           maskFirst->second, depth);
   }
 
   ScannedRangeBounds boundOwnVisibleContent(Entity entity,
@@ -6863,9 +6891,26 @@ std::array<double, 4> SamplePreparedCssGradient(const PreparedCssGradient& prepa
   return {0.0, 0.0, 0.0, 0.0};
 }
 
-Box2d ResolveMaskGeometryBox(Registry& registry,
-                             const components::RenderingInstanceComponent& instance,
-                             MaskGeometryBox box, const Box2d& fillBox, const Box2d& strokeBox) {
+Box2d ResolveMaskOriginBox(Registry& registry,
+                           const components::RenderingInstanceComponent& instance,
+                           MaskGeometryBox box, const Box2d& fillBox, const Box2d& strokeBox) {
+  // CSS Masking 1 section 7.6: for SVG elements without an associated CSS layout box,
+  // `content-box`, `padding-box`, and `border-box` compute to `fill-box`.
+  switch (box) {
+    case MaskGeometryBox::FillBox:
+    case MaskGeometryBox::PaddingBox:
+    case MaskGeometryBox::ContentBox:
+    case MaskGeometryBox::BorderBox: return fillBox;
+    case MaskGeometryBox::StrokeBox:
+    case MaskGeometryBox::NoClip: return strokeBox.isEmpty() ? fillBox : strokeBox;
+    case MaskGeometryBox::ViewBox:
+      return components::LayoutSystem().getViewBox(instance.dataHandle(registry));
+  }
+  return fillBox;
+}
+
+Box2d ResolveMaskClipBox(Registry& registry, const components::RenderingInstanceComponent& instance,
+                         MaskGeometryBox box, const Box2d& fillBox, const Box2d& strokeBox) {
   switch (box) {
     case MaskGeometryBox::FillBox:
     case MaskGeometryBox::PaddingBox:
@@ -6938,7 +6983,7 @@ std::optional<Box2d> ComputeTotalMaskBounds(Registry& registry,
       }
     } else {
       ExpandOptionalBox(totalBounds,
-                        ResolveMaskGeometryBox(registry, instance, layer.clip, fillBox, strokeBox));
+                        ResolveMaskClipBox(registry, instance, layer.clip, fillBox, strokeBox));
     }
   }
   return totalBounds;
@@ -6966,9 +7011,9 @@ MaskLayerTileLayout ResolveMaskLayerTileLayout(
     const FontMetrics& fontMetrics) {
   MaskLayerTileLayout layout;
   const Box2d originBox =
-      ResolveMaskGeometryBox(registry, instance, layer.origin, fillBox, strokeBox);
+      ResolveMaskOriginBox(registry, instance, layer.origin, fillBox, strokeBox);
   if (layer.clip != MaskGeometryBox::NoClip) {
-    layout.clipBox = ResolveMaskGeometryBox(registry, instance, layer.clip, fillBox, strokeBox);
+    layout.clipBox = ResolveMaskClipBox(registry, instance, layer.clip, fillBox, strokeBox);
   }
   layout.tileW = originBox.width();
   layout.tileH = originBox.height();
