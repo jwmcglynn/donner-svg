@@ -2137,6 +2137,60 @@ TEST(SVGTextElementPublicApiTests, XmlNodeInsertReplaceMoveAndSetValueRefreshTex
                          *styleNode.firstChild());
   EXPECT_EQ(rect.getComputedStyle().fill.get(),
             PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0xFF, 0, 0xFF)))));
+  EXPECT_EQ(doc.querySelector("#st")
+                ->entityHandle()
+                .get<components::StylesheetComponent>()
+                .stylesheet.rules()
+                .size(),
+            1u);
+
+  // removeChild, insertBefore, replaceChild with Comment and CData, and empty appendChild.
+  auto commentNode = xml::XMLNode::CreateCommentNode(xmlDoc, "note");
+  dstNode.replaceChild(commentNode, *dstNode.firstChild());
+  EXPECT_EQ(dst.getNumberOfChars(), 0);
+  EXPECT_EQ(dst.textContent(), RcString(""));
+
+  dstNode.appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "tail"));
+  EXPECT_EQ(dst.textContent(), RcString("tail"));
+  dstNode.insertBefore(xml::XMLNode::CreateCDataNode(xmlDoc, "head-"), *dstNode.firstChild());
+  EXPECT_EQ(dst.textContent(), RcString("head-tail"));
+  dstNode.removeChild(*dstNode.firstChild());
+  EXPECT_EQ(dst.textContent(), RcString("tail"));
+
+  // Move <style> text out to <text id="dst"> and verify both parents match expectations.
+  auto styleFirst = *styleNode.firstChild();
+  dstNode.appendChild(styleFirst);
+  EXPECT_EQ(doc.querySelector("#st")
+                ->entityHandle()
+                .get<components::StylesheetComponent>()
+                .stylesheet.rules()
+                .size(),
+            0u);
+  EXPECT_EQ(dst.textContent(), RcString("tailrect { fill: lime; }"));
+  // Move it back into <style> and confirm rule count and computed fill restore.
+  styleNode.appendChild(styleFirst);
+  EXPECT_EQ(dst.textContent(), RcString("tail"));
+  EXPECT_EQ(doc.querySelector("#st")
+                ->entityHandle()
+                .get<components::StylesheetComponent>()
+                .stylesheet.rules()
+                .size(),
+            1u);
+  EXPECT_EQ(rect.getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0xFF, 0, 0xFF)))));
+
+  // Compare rendered output of the mutated document against a fresh parse of equivalent markup.
+  SVGDocument fresh = instantiateSubtree(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+      R"(<defs><path id="p" d="M 0 20 L 100 20"/></defs>)"
+      R"(<text id="t" x="10" y="20" font-family="fallback-font" font-size="12px">)"
+      R"(<tspan id="sp">AZ</tspan><textPath id="tp" href="#p">XY</textPath>)"
+      R"(<a id="link" href="#p"></a></text>)"
+      R"(<text id="dst" x="10" y="35" font-family="fallback-font" font-size="12px">tail</text>)"
+      R"(<title id="ti"></title><desc id="de">new-desc</desc>)"
+      R"(<style id="st">rect { fill: lime; }</style><rect id="r" width="10" height="10"/></svg>)");
+  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+            RendererTestUtils::renderToAsciiImage(std::move(fresh)).generated);
 }
 
 }  // namespace donner::svg

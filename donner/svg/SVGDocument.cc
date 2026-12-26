@@ -141,48 +141,6 @@ std::optional<std::size_t> AttributePayloadBytes(const xml::XMLNode& node) {
                                                                          attributeCount);
 }
 
-bool AddAttributePayloadBytes(std::size_t& sourceBytes, std::size_t& attributeCount,
-                              const xml::XMLQualifiedNameRef& name, std::string_view value) {
-  if (!CheckedAddProjectionSize(sourceBytes, name.namespacePrefix.size()) ||
-      !CheckedAddProjectionSize(sourceBytes, name.name.size()) ||
-      !CheckedAddProjectionSize(sourceBytes, value.size())) {
-    return false;
-  }
-  ++attributeCount;
-  return true;
-}
-
-std::optional<std::size_t> ProspectiveAttributePayloadBytes(
-    const SVGElement& element, const xml::XMLQualifiedNameRef& editedName,
-    std::optional<std::string_view> newValue) {
-  std::size_t sourceBytes = 0;
-  std::size_t attributeCount = 0;
-  bool sawEdited = false;
-  for (const xml::XMLQualifiedNameRef& attr : element.attributes()) {
-    std::optional<RcString> existingValue;
-    std::optional<std::string_view> effectiveValue = newValue;
-    if (attr == editedName) {
-      sawEdited = true;
-    } else {
-      existingValue = element.getAttribute(attr);
-      if (!existingValue.has_value()) {
-        return std::nullopt;
-      }
-      effectiveValue = *existingValue;
-    }
-    if (effectiveValue.has_value() &&
-        !AddAttributePayloadBytes(sourceBytes, attributeCount, attr, *effectiveValue)) {
-      return std::nullopt;
-    }
-  }
-  if (!sawEdited && newValue.has_value() &&
-      !AddAttributePayloadBytes(sourceBytes, attributeCount, editedName, *newValue)) {
-    return std::nullopt;
-  }
-  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(sourceBytes,
-                                                                         attributeCount);
-}
-
 std::optional<ParseDiagnostic> CheckAttributePayloadBudget(
     const SVGElement& element, const xml::XMLQualifiedNameRef& name,
     std::optional<std::string_view> newValue) {

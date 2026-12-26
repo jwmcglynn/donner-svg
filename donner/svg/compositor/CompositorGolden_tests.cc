@@ -9882,24 +9882,29 @@ TEST_F(CompositorGoldenTest, SettledFractionalTranslationMatchesFreshRender) {
     std::string_view name;
     std::string_view svg;
     bool promote;
+    int warmupFrames;
+    std::string_view transform;
   };
   constexpr Case kCases[] = {
       {"promoted_layer",
        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+         <rect width="48" height="48" fill="white"/>
          <g id="target"><rect x="4" y="4" width="12" height="12" fill="red"/></g>
        </svg>)svg",
-       true},
-      {"opacity_group",
+       true, 1, "translate(1.5, 2.25)"},
+      {"opacity_group_unpromoted",
        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
-         <g id="target" opacity="0.5"><rect x="4" y="4" width="12" height="12" fill="red"/></g>
+         <rect width="48" height="48" fill="white"/>
+         <g id="target" opacity="0.5"><rect x="4" y="4" width="10" height="10" fill="red"/></g>
        </svg>)svg",
-       false},
-      {"masked_group",
+       false, 2, "translate(3.5 0)"},
+      {"masked_group_unpromoted",
        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
-         <defs><mask id="m"><rect x="0" y="0" width="48" height="48" fill="white"/></mask></defs>
-         <g id="target" mask="url(#m)"><rect x="4" y="4" width="12" height="12" fill="red"/></g>
+         <rect width="48" height="48" fill="white"/>
+         <defs><mask id="m"><rect width="40" height="40" fill="white"/></mask></defs>
+         <g id="target" mask="url(#m)" transform="translate(1 1)"><rect x="4" y="4" width="10" height="10" fill="red"/></g>
        </svg>)svg",
-       false},
+       false, 2, "translate(0.5 0.25)"},
   };
 
   for (const Case& testCase : kCases) {
@@ -9915,12 +9920,12 @@ TEST_F(CompositorGoldenTest, SettledFractionalTranslationMatchesFreshRender) {
     if (testCase.promote) {
       ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
     }
-    compositor.renderFrame(viewport);
-
-    ASSERT_TRUE(target->setAttribute("transform", "translate(1.5, 2.25)").has_value());
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < testCase.warmupFrames; ++i) {
       compositor.renderFrame(viewport);
     }
+
+    ASSERT_TRUE(target->setAttribute("transform", testCase.transform).has_value());
+    compositor.renderFrame(viewport);
     const RendererBitmap composited = caseRenderer.takeSnapshot();
 
     SVGDocument fresh = parseDocument(document.source());
@@ -9931,6 +9936,38 @@ TEST_F(CompositorGoldenTest, SettledFractionalTranslationMatchesFreshRender) {
 
     editor::tests::CompareBitmapToBitmap(
         composited, reference, "settled_fractional_translation_" + std::string(testCase.name),
+        editor::tests::PixelmatchIdentityParams());
+  }
+
+  // Whole-pixel move on a promoted layer must still take the fast path.
+  {
+    SVGDocument document = parseDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="white"/>
+          <g id="target"><rect x="4" y="4" width="10" height="10" fill="red"/></g>
+        </svg>)svg");
+    document.setCanvasSize(48, 48);
+    const RenderViewport viewport{Vector2d(48, 48)};
+    auto target = document.querySelector("#target");
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    svg::Renderer caseRenderer;
+    CompositorController compositor(document, caseRenderer);
+    ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
+    compositor.renderFrame(viewport);
+    compositor.renderFrame(viewport);
+    const uint64_t fastBefore = compositor.fastPathCountersForTesting().fastPathFrames;
+
+    ASSERT_TRUE(target->setAttribute("transform", "translate(3 4)").has_value());
+    compositor.renderFrame(viewport);
+    EXPECT_GT(compositor.fastPathCountersForTesting().fastPathFrames, fastBefore);
+    const RendererBitmap composited = caseRenderer.takeSnapshot();
+
+    SVGDocument fresh = parseDocument(document.source());
+    fresh.setCanvasSize(48, 48);
+    svg::Renderer referenceRenderer;
+    RendererDriver(referenceRenderer).draw(fresh, viewport, Transform2d());
+    editor::tests::CompareBitmapToBitmap(
+        composited, referenceRenderer.takeSnapshot(), "settled_whole_pixel_translation_fast_path",
         editor::tests::PixelmatchIdentityParams());
   }
 }

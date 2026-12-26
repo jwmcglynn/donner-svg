@@ -12,6 +12,8 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGTitleElement.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -407,6 +409,82 @@ TEST(SVGStyleElementTests, NonCssSourceEditEnforcesParsedPayloadBudget) {
   EXPECT_TRUE(budget.securityStats().rejected);
   EXPECT_EQ(budget.securityStats().stylesheetBytes, *updatedExpected);
   EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().text, RcString("updated!"));
+}
+
+TEST(SVGStyleElementTests, NonCssXmlNodeMutationsAndTypeTransitionEnforceBudget) {
+  constexpr std::size_t kLimit = 16384;
+  SVGDocument document;
+  auto& registry = document.registry();
+  registry.ctx().erase<components::ParsedPayloadResourceBudget>();
+  auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = kLimit});
+
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setType("text/plain");
+  style.setContents("initial");
+  ASSERT_GT(budget.securityStats().stylesheetBytes, 0u);
+
+  xml::XMLDocument xmlDoc = document.xmlDocument();
+  auto styleNode = *xml::XMLNode::TryCast(style.entityHandle());
+  const std::string huge(100000, 'z');
+  // appendChild over budget clears retained text and releases the reservation.
+  styleNode.appendChild(xml::XMLNode::CreateDataNode(xmlDoc, huge));
+  EXPECT_TRUE(budget.securityStats().rejected);
+  EXPECT_EQ(budget.securityStats().stylesheetBytes, 0u);
+  EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().text, RcString(""));
+
+  // setValue over budget after a small setContents also clears retained text and reserves 0.
+  styleNode.removeChild(*styleNode.firstChild());
+  style.setContents("small");
+  ASSERT_GT(budget.securityStats().stylesheetBytes, 0u);
+  styleNode.firstChild()->setValue(huge);
+  EXPECT_EQ(budget.securityStats().stylesheetBytes, 0u);
+  EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().text, RcString(""));
+
+  // Small setContents followed by an unrelated source edit keeps its reservation intact.
+  constexpr std::string_view kSourceSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s" type="text/plain"></style><rect id="r"/></svg>)";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(kSourceSvg, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  SVGDocument sourceDoc = std::move(parsed).result();
+  auto sourceStyle = sourceDoc.querySelector("#s")->cast<SVGStyleElement>();
+  sourceStyle.setContents("keep");
+  auto& sourceBudget = sourceDoc.registry().ctx().get<components::ParsedPayloadResourceBudget>();
+  const std::size_t expectedKeep =
+      *components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(4, 1);
+  EXPECT_EQ(sourceBudget.securityStats().stylesheetBytes, expectedKeep);
+  const std::size_t rectPos = kSourceSvg.find("/>", kSourceSvg.find("id=\"r\""));
+  ASSERT_NE(rectPos, std::string_view::npos);
+  const auto unrelated = sourceDoc.applySourceEdit(xml::XMLEditIntent{
+      .range = {FileOffset::Offset(rectPos), FileOffset::Offset(rectPos)},
+      .replacement = " width=\"5\"",
+      .sourceVersion = sourceDoc.sourceVersion(),
+  });
+  EXPECT_TRUE(unrelated.applied);
+  EXPECT_FALSE(unrelated.diagnostic.has_value());
+  EXPECT_EQ(sourceBudget.securityStats().stylesheetBytes, expectedKeep);
+  EXPECT_EQ(sourceStyle.entityHandle().get<components::StylesheetComponent>().text,
+            RcString("keep"));
+
+  // CSS -> non-CSS type transition releases parsed CSS cost and reserves retained raw text.
+  styleNode.removeChild(*styleNode.firstChild());
+  style.setContents("keep");
+  const std::size_t keepBytes = budget.securityStats().stylesheetBytes;
+  EXPECT_EQ(keepBytes, expectedKeep);
+  SVGStyleElement cssStyle = SVGStyleElement::Create(document);
+  cssStyle.setContents("rect { fill: red; }");
+  const std::size_t cssBytesBefore = budget.securityStats().stylesheetBytes;
+  ASSERT_GT(cssBytesBefore, keepBytes);
+  const std::size_t expectedRaw =
+      *components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(
+          std::string_view("rect { fill: red; }").size(), 1);
+  cssStyle.setType("text/plain");
+  EXPECT_TRUE(
+      cssStyle.entityHandle().get<components::StylesheetComponent>().stylesheet.rules().empty());
+  EXPECT_EQ(cssStyle.entityHandle().get<components::StylesheetComponent>().text,
+            RcString("rect { fill: red; }"));
+  EXPECT_EQ(budget.securityStats().stylesheetBytes, keepBytes + expectedRaw);
 }
 
 }  // namespace

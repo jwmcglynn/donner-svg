@@ -22,6 +22,7 @@
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/MatchedPropertiesCache.h"
+#include "donner/svg/components/text/TextChunkPositionComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
 
@@ -283,10 +284,43 @@ bool TryReserveProjectedBytes(EntityHandle handle, const DirectTextStats& stats,
   return budget->reserve(handle.entity(), *estimated, category);
 }
 
+void ResetOverLimitTextInTree(EntityHandle parent, const xml::XMLNode& parentNode) {
+  auto& text = parent.get<components::TextComponent>();
+  text.text = RcString();
+  text.textChunks.clear();
+  text.textChunks.emplace_back();
+  for (std::optional<xml::XMLNode> child = parentNode.firstChild(); child;
+       child = child->nextSibling()) {
+    child->entityHandle().remove<components::TextChunkPositionComponent>();
+  }
+  if (auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
+      budget != nullptr) {
+    (void)budget->reserve(parent.entity(), 0,
+                          ParsedPayloadResourceBudget::Category::ProjectedText);
+  }
+  InvalidateTextLayoutIfPresent(parent);
+  MarkDirty(parent, components::DirtyFlagsComponent::All);
+}
+
+void ResetOverLimitStylesheet(EntityHandle parent, StylesheetComponent& stylesheet, bool isCss) {
+  stylesheet = stylesheet.withoutContents();
+  stylesheet.text = RcString();
+  if (isCss) {
+    stylesheet.parseStylesheet("");
+    stylesheet.disabled = false;
+    MarkNeedsFullRebuild(parent);
+  }
+  if (auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
+      budget != nullptr) {
+    (void)budget->reserve(parent.entity(), 0, ParsedPayloadResourceBudget::Category::Stylesheet);
+  }
+}
+
 void RefreshParentTextComponent(EntityHandle parent, const xml::XMLNode& parentNode,
                                 const DirectTextStats& stats) {
   if (!TryReserveProjectedBytes(parent, stats,
                                 ParsedPayloadResourceBudget::Category::ProjectedText)) {
+    ResetOverLimitTextInTree(parent, parentNode);
     return;
   }
   auto& text = parent.get<components::TextComponent>();
@@ -348,6 +382,7 @@ void RefreshCssStylesheetComponent(EntityHandle parent, const xml::XMLNode& pare
       ParsedPayloadResourceBudget::estimateProjectedContentBytes(stats.bytes, stats.chunks);
   if (budget != nullptr &&
       !PreflightCssStylesheetBudget(*budget, parent.entity(), stats.bytes, projectedSourceBytes)) {
+    ResetOverLimitStylesheet(parent, stylesheet, /*isCss=*/true);
     return;
   }
 
@@ -356,6 +391,7 @@ void RefreshCssStylesheetComponent(EntityHandle parent, const xml::XMLNode& pare
   projected.parseStylesheet(std::string_view(rawText));
   if (budget != nullptr &&
       !ReserveCssStylesheetBudget(*budget, parent.entity(), projectedSourceBytes, projected)) {
+    ResetOverLimitStylesheet(parent, stylesheet, /*isCss=*/true);
     return;
   }
   stylesheet = std::move(projected);
@@ -370,15 +406,11 @@ void RefreshParentStylesheetComponent(EntityHandle parent, const xml::XMLNode& p
     return;
   }
   if (stats.bytes == 0) {
-    if (auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
-        budget != nullptr) {
-      (void)budget->reserve(parent.entity(), 0, ParsedPayloadResourceBudget::Category::Stylesheet);
-    }
-    stylesheet = stylesheet.withoutContents();
-    stylesheet.text = RcString();
+    ResetOverLimitStylesheet(parent, stylesheet, /*isCss=*/false);
     return;
   }
   if (!TryReserveProjectedBytes(parent, stats, ParsedPayloadResourceBudget::Category::Stylesheet)) {
+    ResetOverLimitStylesheet(parent, stylesheet, /*isCss=*/false);
     return;
   }
   stylesheet = stylesheet.withoutContents();

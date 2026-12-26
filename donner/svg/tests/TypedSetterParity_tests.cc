@@ -15,6 +15,8 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/parser/ListParser.h"
 #include "donner/svg/parser/PathParser.h"
 #include "donner/svg/parser/PointsListParser.h"
@@ -551,43 +553,56 @@ TEST(TypedSetterParityTests, SetHrefNulloptMatchesXLinkByNamespaceUri) {
 
 TEST(TypedSetterParityTests, RemoveHrefFallsBackToCustomXLinkPrefix) {
   constexpr std::string_view kNsDecls =
-      R"(xmlns="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink")";
-  const auto removeAndCheck = [&](std::string_view label, const std::string& markup, auto getHref) {
-    SCOPED_TRACE(label);
-    SVGDocument doc = ParseOrFail("<svg " + std::string(kNsDecls) + ">" + markup + "</svg>");
-    auto element = doc.querySelector("#t").value();
-    element.removeAttribute("href");
-    EXPECT_EQ(getHref(element), "#two") << label;
-    ExpectParity(doc, label);
+      R"(xmlns="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink" xmlns:xlink="http://www.w3.org/1999/xlink")";
+  const auto removeAndCheck = [&](std::string_view label, const std::string& markup,
+                                  auto getHref) {
+    for (const std::string_view prefix : {"xl", "xlink"}) {
+      SCOPED_TRACE(std::string(label) + "-" + std::string(prefix));
+      std::string expanded = markup;
+      const std::string placeholder = "PREFIX:";
+      for (std::size_t pos = expanded.find(placeholder); pos != std::string::npos;
+           pos = expanded.find(placeholder, pos)) {
+        expanded.replace(pos, placeholder.size(), std::string(prefix) + ":");
+      }
+      SVGDocument doc = ParseOrFail("<svg " + std::string(kNsDecls) + ">" + expanded + "</svg>");
+      auto element = doc.querySelector("#t").value();
+      element.removeAttribute("href");
+      EXPECT_EQ(getHref(element), "#two") << label << "-" << prefix;
+      ExpectParity(doc, std::string(label) + "-" + std::string(prefix));
+    }
   };
 
   removeAndCheck(
       "linearGradient",
-      R"(<defs><linearGradient id="one"/><linearGradient id="two"/><linearGradient id="t" href="#one" xl:href="#two"/></defs>)",
+      R"(<defs><linearGradient id="one"/><linearGradient id="two"/><linearGradient id="t" href="#one" PREFIX:href="#two"/></defs>)",
       [](SVGElement el) { return el.cast<SVGGradientElement>().href().value_or(RcString()); });
   removeAndCheck(
       "radialGradient",
-      R"(<defs><radialGradient id="one"/><radialGradient id="two"/><radialGradient id="t" href="#one" xl:href="#two"/></defs>)",
+      R"(<defs><radialGradient id="one"/><radialGradient id="two"/><radialGradient id="t" href="#one" PREFIX:href="#two"/></defs>)",
       [](SVGElement el) { return el.cast<SVGGradientElement>().href().value_or(RcString()); });
   removeAndCheck(
       "pattern",
-      R"(<defs><pattern id="one"/><pattern id="two"/><pattern id="t" href="#one" xl:href="#two"/></defs>)",
+      R"(<defs><pattern id="one"/><pattern id="two"/><pattern id="t" href="#one" PREFIX:href="#two"/></defs>)",
       [](SVGElement el) { return el.cast<SVGPatternElement>().href().value_or(RcString()); });
   removeAndCheck(
       "filter",
-      R"(<defs><filter id="one"/><filter id="two"/><filter id="t" href="#one" xl:href="#two"/></defs>)",
+      R"(<defs><filter id="one"/><filter id="two"/><filter id="t" href="#one" PREFIX:href="#two"/></defs>)",
       [](SVGElement el) { return el.cast<SVGFilterElement>().href().value_or(RcString()); });
-  removeAndCheck("image", R"(<image id="t" href="#one" xl:href="#two"/>)",
+  removeAndCheck("image", R"(<image id="t" href="#one" PREFIX:href="#two"/>)",
                  [](SVGElement el) { return el.cast<SVGImageElement>().href(); });
   removeAndCheck("feImage",
-                 R"(<defs><filter><feImage id="t" href="#one" xl:href="#two"/></filter></defs>)",
+                 R"(<defs><filter><feImage id="t" href="#one" PREFIX:href="#two"/></filter></defs>)",
                  [](SVGElement el) { return el.cast<SVGFEImageElement>().href(); });
-  removeAndCheck("a", R"(<a id="t" href="#one" xl:href="#two"/>)",
+  removeAndCheck("a", R"(<a id="t" href="#one" PREFIX:href="#two"/>)",
                  [](SVGElement el) { return el.cast<SVGAElement>().href().value_or(RcString()); });
   removeAndCheck(
       "textPath",
-      R"(<defs><path id="one" d="M0 0L1 1"/><path id="two" d="M0 0L2 2"/></defs><text><textPath id="t" href="#one" xl:href="#two">hi</textPath></text>)",
+      R"(<defs><path id="one" d="M0 0L1 1"/><path id="two" d="M0 0L2 2"/></defs><text><textPath id="t" href="#one" PREFIX:href="#two">hi</textPath></text>)",
       [](SVGElement el) { return el.cast<SVGTextPathElement>().href().value_or(RcString()); });
+  removeAndCheck(
+      "use",
+      R"(<defs><rect id="one" width="2" height="2"/><rect id="two" width="4" height="4"/></defs><use id="t" href="#one" PREFIX:href="#two"/>)",
+      [](SVGElement el) { return el.cast<SVGUseElement>().href(); });
 }
 
 TEST(TypedSetterParityTests, ListAndPathSettersRejectOverLimitWithoutModifying) {
@@ -912,22 +927,64 @@ TEST(TypedSetterParityTests, SetTransformListReturnsFalseOverBudgetAndKeepsOverr
 }
 
 TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
+  auto pixelAtCenter = [](SVGDocument& document) {
+    Renderer renderer;
+    renderer.draw(document);
+    const RendererBitmap bitmap = renderer.takeSnapshot();
+    const std::size_t idx = (static_cast<std::size_t>(bitmap.dimensions.y / 2) * bitmap.rowBytes) +
+                            (static_cast<std::size_t>(bitmap.dimensions.x / 2) * 4u);
+    return std::array<std::uint8_t, 4>{bitmap.pixels[idx], bitmap.pixels[idx + 1],
+                                       bitmap.pixels[idx + 2], bitmap.pixels[idx + 3]};
+  };
+
   parser::SVGParser::Options options;
   options.maximumParsedPayloadSize = 16384;
   ParseWarningSink sink = ParseWarningSink::Disabled();
   auto parsed = parser::SVGParser::ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" style="fill: red"/></svg>)", sink,
-      options);
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">)"
+      R"(<rect id="r" width="8" height="8" style="fill: red"/>)"
+      R"(<rect id="plain" width="8" height="8" fill="red"/></svg>)",
+      sink, options);
   ASSERT_FALSE(parsed.hasError()) << parsed.error();
   SVGDocument doc = std::move(parsed.result());
+  auto& ctx = doc.registry().ctx().get<components::SVGDocumentContext>();
+
   auto rect = doc.querySelector("#r").value();
   const std::string sourceBefore(doc.source());
   const std::optional<RcString> styleBefore = rect.getAttribute("style");
+  const auto pixelBefore = pixelAtCenter(doc);
+  EXPECT_EQ(pixelBefore[0], 255u);
+  EXPECT_EQ(pixelBefore[1], 0u);
+  const std::uint64_t revBefore = ctx.mutationRevision();
 
-  const std::string huge = "--pad: " + std::string(4000, 'x');
+  const std::string huge = "fill: lime; --pad: " + std::string(4000, 'x');
   rect.updateStyle(huge);
   EXPECT_EQ(doc.source(), sourceBefore);
   EXPECT_EQ(rect.getAttribute("style"), styleBefore);
+  EXPECT_EQ(rect.entityHandle().get<components::StyleComponent>().inlineStyle,
+            RcString("fill: red"));
+  EXPECT_EQ(ctx.mutationRevision(), revBefore);
+  EXPECT_EQ(pixelAtCenter(doc), pixelBefore);
+
+  // Element without an initial style attribute also refuses over-budget updates without mutating.
+  auto plain = doc.querySelector("#plain").value();
+  const std::uint64_t plainRevBefore = ctx.mutationRevision();
+  plain.updateStyle(huge);
+  EXPECT_EQ(doc.source(), sourceBefore);
+  EXPECT_FALSE(plain.getAttribute("style").has_value());
+  EXPECT_FALSE(plain.entityHandle().all_of<components::StyleComponent>());
+  EXPECT_EQ(ctx.mutationRevision(), plainRevBefore);
+
+  // Control character rejected by XML source editing must roll back DOM, StyleComponent, pixels,
+  // and revision cleanly.
+  const std::uint64_t ctrlRevBefore = ctx.mutationRevision();
+  rect.updateStyle(std::string_view("fill: lime; --x: a\x01b", 21));
+  EXPECT_EQ(doc.source(), sourceBefore);
+  EXPECT_EQ(rect.getAttribute("style"), styleBefore);
+  EXPECT_EQ(rect.entityHandle().get<components::StyleComponent>().inlineStyle,
+            RcString("fill: red"));
+  EXPECT_EQ(ctx.mutationRevision(), ctrlRevBefore);
+  EXPECT_EQ(pixelAtCenter(doc), pixelBefore);
 }
 
 TEST(TypedSetterParityTests, NumericSettersRejectNonFiniteValues) {

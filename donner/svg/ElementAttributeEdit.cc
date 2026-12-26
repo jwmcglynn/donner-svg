@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -12,6 +13,7 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/filter/FilterComponent.h"
@@ -452,6 +454,59 @@ std::optional<ParseDiagnostic> ApplyEditedTypedAttribute(const SVGElement& eleme
   }
   return EditDiagnostic(warnings, editedValue, std::move(diagnostic), warningsBefore,
                         editedWarningsEnd);
+}
+
+namespace {
+
+bool AddPayloadBytes(std::size_t& sourceBytes, std::size_t& attributeCount,
+                     const xml::XMLQualifiedNameRef& name, std::string_view value) {
+  if (name.namespacePrefix.size() > std::numeric_limits<std::size_t>::max() - sourceBytes) {
+    return false;
+  }
+  sourceBytes += name.namespacePrefix.size();
+  if (name.name.size() > std::numeric_limits<std::size_t>::max() - sourceBytes) {
+    return false;
+  }
+  sourceBytes += name.name.size();
+  if (value.size() > std::numeric_limits<std::size_t>::max() - sourceBytes) {
+    return false;
+  }
+  sourceBytes += value.size();
+  ++attributeCount;
+  return true;
+}
+
+}  // namespace
+
+std::optional<std::size_t> ProspectiveAttributePayloadBytes(
+    const SVGElement& element, const xml::XMLQualifiedNameRef& editedName,
+    std::optional<std::string_view> newValue) {
+  std::size_t sourceBytes = 0;
+  std::size_t attributeCount = 0;
+  bool sawEdited = false;
+  for (const xml::XMLQualifiedNameRef& attr : element.attributes()) {
+    std::optional<RcString> existingValue;
+    std::optional<std::string_view> effectiveValue = newValue;
+    if (attr == editedName) {
+      sawEdited = true;
+    } else {
+      existingValue = element.getAttribute(attr);
+      if (!existingValue.has_value()) {
+        return std::nullopt;
+      }
+      effectiveValue = *existingValue;
+    }
+    if (effectiveValue.has_value() &&
+        !AddPayloadBytes(sourceBytes, attributeCount, attr, *effectiveValue)) {
+      return std::nullopt;
+    }
+  }
+  if (!sawEdited && newValue.has_value() &&
+      !AddPayloadBytes(sourceBytes, attributeCount, editedName, *newValue)) {
+    return std::nullopt;
+  }
+  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(sourceBytes,
+                                                                         attributeCount);
 }
 
 }  // namespace donner::svg

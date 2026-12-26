@@ -21,6 +21,7 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
+#include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementClone.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/ElementText.h"
@@ -1098,52 +1099,18 @@ DomError ListTooLargeError() {
                   "The list exceeds the document's limit for parsed values"};
 }
 
-std::optional<std::size_t> ElementAttributePayloadBytes(const ElementAnchor& handle,
-                                                        std::string_view editedName,
-                                                        std::optional<std::string_view> newValue) {
-  using Budget = components::ParsedPayloadResourceBudget;
-  const auto* attrs = handle.try_get<donner::components::AttributesComponent>();
-  std::size_t sourceBytes = 0;
-  std::size_t attributeCount = 0;
-  if (attrs != nullptr) {
-    for (const xml::XMLQualifiedNameRef& attrName : attrs->attributes()) {
-      if (attrName.namespacePrefix.empty() && attrName.name == editedName) {
-        continue;
-      }
-      const std::optional<RcString> value = attrs->getAttribute(attrName);
-      if (!value.has_value()) {
-        continue;
-      }
-      const std::size_t entry =
-          attrName.namespacePrefix.size() + attrName.name.size() + value->size();
-      if (entry > std::numeric_limits<std::size_t>::max() - sourceBytes) {
-        return std::nullopt;
-      }
-      sourceBytes += entry;
-      ++attributeCount;
-    }
-  }
-  if (newValue.has_value()) {
-    const std::size_t entry = editedName.size() + newValue->size();
-    if (entry > std::numeric_limits<std::size_t>::max() - sourceBytes) {
-      return std::nullopt;
-    }
-    sourceBytes += entry;
-    ++attributeCount;
-  }
-  return Budget::estimateAttributeBytes(sourceBytes, attributeCount);
-}
-
 bool StyleUpdateFitsBudget(const ElementAnchor& handle, DocumentWriteAccess& access,
                            const std::optional<RcString>& previousStyleAttr,
                            std::string_view mergedStyle) {
   using Budget = components::ParsedPayloadResourceBudget;
-  const std::optional<std::size_t> currentBytes = ElementAttributePayloadBytes(
-      handle, "style",
+  const SVGElement element(handle.resolve());
+  const xml::XMLQualifiedNameRef styleName("style");
+  const std::optional<std::size_t> currentBytes = ProspectiveAttributePayloadBytes(
+      element, styleName,
       previousStyleAttr.has_value() ? std::optional<std::string_view>(*previousStyleAttr)
                                     : std::nullopt);
   const std::optional<std::size_t> prospectiveBytes =
-      ElementAttributePayloadBytes(handle, "style", mergedStyle);
+      ProspectiveAttributePayloadBytes(element, styleName, mergedStyle);
   if (currentBytes.has_value() && prospectiveBytes.has_value() &&
       *prospectiveBytes <= *currentBytes) {
     return true;
@@ -1336,6 +1303,7 @@ void SVGElement::updateStyle(std::string_view style) {
           ? std::optional<components::StyleComponent>(*existingStyleComponent)
           : std::nullopt;
   if (!components::StyleSystem().updateStyle(handle_, style, false)) {
+    mutation.cancel();
     return;
   }
   const std::optional<RcString> merged = getAttribute("style");
@@ -1347,9 +1315,17 @@ void SVGElement::updateStyle(std::string_view style) {
         if (!StyleUpdateFitsBudget(handle_, access, previousStyleAttr, *merged)) {
           RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr,
                                             previousStyleComponent);
+          mutation.cancel();
           return;
         }
-        (void)xmlDocument.setAttribute(*xmlNode, xml::XMLQualifiedNameRef("style"), *merged);
+        const xml::ApplySourceEditResult sourceEdit =
+            xmlDocument.setAttribute(*xmlNode, xml::XMLQualifiedNameRef("style"), *merged);
+        if (!sourceEdit.applied) {
+          RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr,
+                                            previousStyleComponent);
+          mutation.cancel();
+          return;
+        }
       }
     }
   }

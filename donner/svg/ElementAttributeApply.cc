@@ -1557,6 +1557,40 @@ std::optional<ParseDiagnostic> EnableCssStylesheetWithBudget(
   return std::nullopt;
 }
 
+void DisableCssStylesheetWithBudget(SVGStyleElement element,
+                                      components::StylesheetComponent& stylesheet) {
+  const RcString retainedText = stylesheet.text;
+  const bool wasDisabled = stylesheet.disabled;
+  stylesheet = stylesheet.withoutContents();
+  stylesheet.disabled = wasDisabled;
+
+  const EntityHandle handle = element.entityHandle();
+  auto* budget = handle.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
+  if (retainedText.empty()) {
+    if (budget != nullptr) {
+      (void)budget->reserve(handle.entity(), 0,
+                            components::ParsedPayloadResourceBudget::Category::Stylesheet);
+    }
+    return;
+  }
+
+  const std::optional<std::size_t> projectedBytes =
+      components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(retainedText.size(),
+                                                                             1);
+  if (budget != nullptr &&
+      (!projectedBytes.has_value() ||
+       !budget->reserve(handle.entity(), *projectedBytes,
+                        components::ParsedPayloadResourceBudget::Category::Stylesheet))) {
+    if (!projectedBytes.has_value()) {
+      budget->recordRejection();
+    }
+    (void)budget->reserve(handle.entity(), 0,
+                          components::ParsedPayloadResourceBudget::Category::Stylesheet);
+    return;
+  }
+  stylesheet.text = retainedText;
+}
+
 }  // namespace
 
 template <>
@@ -1579,6 +1613,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGStyleElement>(AttributeParseCon
     stylesheet.type = RcString(value);
     if (context.typedAttributesOnly && !wasCss && stylesheet.isCssType()) {
       return EnableCssStylesheetWithBudget(context, element, name, stylesheet);
+    }
+    if (context.typedAttributesOnly && wasCss && !stylesheet.isCssType()) {
+      DisableCssStylesheetWithBudget(element, stylesheet);
     }
   } else if (name == XMLQualifiedNameRef("media")) {
     if (context.warningsEnabled() &&
