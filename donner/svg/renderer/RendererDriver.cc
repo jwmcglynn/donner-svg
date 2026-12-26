@@ -7432,7 +7432,9 @@ bool RendererDriver::renderMaskLayerIntoActiveTarget(
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
   const bool replayFailed =
       IsCancelRequested(activeCancelPoll_) ||
-      (cssMaskRasterWorkBudget_ != nullptr && cssMaskRasterWorkBudget_->maskReplayExhausted);
+      (cssMaskRasterWorkBudget_ != nullptr &&
+       (cssMaskRasterWorkBudget_->maskReplayExhausted ||
+        cssMaskRasterWorkBudget_->maskCompositeExhausted));
   renderer_.transitionMaskToContent();
   if (!replayFailed) {
     renderer_.setTransform(surfaceFromEntity);
@@ -7576,13 +7578,10 @@ int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& 
       const bool layerOk = renderMaskLayerIntoActiveTarget(view, registry, instance, layer, fillBox,
                                                            strokeBox, coverRect, surfaceFromEntity);
       renderer_.popMaskCompositeLayer();
-      if (!IsMaskReplayAllowed(cssMaskRasterWorkBudget_)) {
+      if (!layerOk || !IsMaskReplayAllowed(cssMaskRasterWorkBudget_)) {
         if (securityStats_ != nullptr) {
           securityStats_->cssMaskRasterRejected = true;
         }
-        break;
-      }
-      if (!layerOk) {
         ClearAccumulatedMaskOnRejection(renderer_, drewAnyLayer);
         break;
       }

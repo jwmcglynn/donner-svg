@@ -15883,6 +15883,38 @@ TEST_F(RendererRegressionTests, CssMaskTinySkiaSurfaceRejectionStopsRemainingCom
   EXPECT_THAT(PixelAt(actual, 8, 8), testing::ElementsAre(0, 0, 0, 0));
 }
 
+TEST_F(RendererRegressionTests, CssMaskNestedMaskBudgetExhaustionClearsEnclosingExcludeMask) {
+  std::string innerMaskList = "url(#inner)";
+  for (int i = 1; i < 64; ++i) {
+    innerMaskList += ", none";
+  }
+  std::string nestedShapes;
+  for (int i = 0; i < 20; ++i) {
+    nestedShapes += R"svg(<rect class="exhaust" width="16" height="16" fill="white"/>)svg";
+  }
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)svg"
+      R"svg(<defs>)svg"
+      R"svg(<mask id="opaque"><rect width="16" height="16" fill="white"/></mask>)svg"
+      R"svg(<mask id="inner"><rect width="16" height="16" fill="white"/></mask>)svg"
+      "<mask id=\"nested\">" +
+      nestedShapes +
+      "</mask>"
+      "</defs>"
+      "<style>rect.exhaust { mask-image: " +
+      innerMaskList +
+      "; mask-composite: subtract; }</style>"
+      R"svg(<rect width="16" height="16" fill="green" )svg"
+      R"svg(style="mask-image: url(#nested), url(#opaque); mask-composite: exclude;"/>)svg"
+      "</svg>";
+  SVGDocument document = ParseSvg(source);
+  document.setCanvasSize(16, 16);
+
+  const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  ASSERT_EQ(actual.dimensions, Vector2i(16, 16));
+  EXPECT_THAT(PixelAt(actual, 8, 8), testing::ElementsAre(0, 0, 0, 0));
+}
+
 TEST_F(RendererRegressionTests, CssMaskNoClipCoversFilteredOutputOutsideLocalBoxes) {
   const auto render64 = [&](std::string_view source) {
     SVGDocument document = ParseSvg(source);

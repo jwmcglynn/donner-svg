@@ -4041,7 +4041,9 @@ TEST_F(RendererDriverTest, BackendMaskCompositeRejectionStopsRemainingCompositeP
 
   EXPECT_TRUE(stats.cssMaskRasterRejected);
   EXPECT_TRUE(budget.maskCompositeExhausted);
-  EXPECT_EQ(maskCompositeLayerPushes, 3);
+  // 3 pushes up to rejection plus 1 fail-closed clear on the tripping element; all remaining
+  // layers and subsequent elements push zero composite layers.
+  EXPECT_EQ(maskCompositeLayerPushes, 4);
 }
 
 }  // namespace
