@@ -191,6 +191,7 @@ eslint_bin.eslint_test(
         "//donner/svg/renderer/wasm:renderer-resources.spec.mjs",
         "//examples:svg_viewer_test.mjs",
         "//tools:docs/selector.js",
+        "//tools:support/doxygen_page.js",
         "//tools:treemap.js",
         "//tools:treemap.test.js",
     ],

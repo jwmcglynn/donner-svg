@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -228,6 +229,67 @@ class DocsSiteTest(unittest.TestCase):
                          self.root / "redirect-site")
         # Without a link or a report there is nothing to check.
         site.compose({"0.8.0": self.source("unlinked"), "main": bare}, "0.8.0", self.root / "unlinked-site")
+
+    def test_a_page_cannot_load_a_script_or_style_that_the_build_lacks(self):
+        folder = self.root / "shared"
+        (folder / "api").mkdir(parents=True)
+        (folder / "page.js").write_text("")
+        (folder / "page.css").write_text("")
+        (folder / "api/type.html").write_text(
+            '<script src="https://example.com/a.js"></script><script src="../page.js"></script>'
+            '<link rel="stylesheet" href="../page.css"/><span id="projectnumber">0.8.0</span>')
+        self.assertEqual(site.check_version(folder, "0.8.0"), 1)
+        for name in ("page.js", "page.css"):
+            with self.subTest(name=name):
+                (folder / name).rename(folder / "elsewhere")
+                with self.assertRaisesRegex(ValueError, "type.html loads a missing file: ../" + name):
+                    site.check_version(folder, "0.8.0")
+                (folder / "elsewhere").rename(folder / name)
+
+    def test_a_folder_does_not_count_as_a_loaded_file(self):
+        (self.root / "page.js").mkdir()
+        (self.root / "index.html").write_text('<script src="page.js"></script><span id="projectnumber">0.8.0</span>')
+        with self.assertRaisesRegex(ValueError, "loads a missing file: page.js"):
+            site.check_version(self.root, "0.8.0")
+
+    def test_the_page_script_loads_after_the_theme_scripts_that_it_starts(self):
+        header = (Path(__file__).parent / "support/doxygen_header.html").read_text(encoding="utf-8")
+        scripts = re.findall(r'<script\b[^>]*\bsrc="\$relpath\^([^"]+)"', header)
+        self.assertEqual(sum(name.startswith("doxygen-awesome-") for name in scripts), 5)
+        self.assertEqual(scripts[-1], "doxygen_page.js")
+
+    def test_an_older_doxygen_may_lack_the_files_of_a_header_block_that_it_does_not_know(self):
+        folder = self.root / "older"
+        folder.mkdir()
+        page = ('<!--BEGIN COPY_CLIPBOARD-->\n<script src="clipboard.js"></script>\n<!--END COPY_CLIPBOARD-->\n'
+                '%s<span id="projectnumber">0.8.0</span>')
+        (folder / "index.html").write_text(page % "")
+        self.assertEqual(site.check_version(folder, "0.8.0"), 1)
+        (folder / "index.html").write_text(page % '<script src="page.js"></script>')
+        with self.assertRaisesRegex(ValueError, "loads a missing file: page.js"):
+            site.check_version(folder, "0.8.0")
+
+    def test_only_a_closed_header_block_excuses_a_missing_file(self):
+        script = '<script src="page.js"></script>'
+        number = '<span id="projectnumber">%s</span>'
+        page = self.root / "index.html"
+        for text in ("<!--BEGIN A-->" + script, "<!--BEGIN A-->" + script + "<!--END B-->",
+                     script + "<!--END A-->", "<!--BEGIN A--><!--END A-->" + script,
+                     "<!--BEGIN A--><!--BEGIN B--><!--END B-->" + script,
+                     script + "<!--BEGIN A-->" + script + "<!--END A-->"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "loads a missing file: page.js"):
+                page.write_text(text + number % "0.8.0")
+                site.check_version(self.root, "0.8.0")
+        for text in ("<!--BEGIN A--><!--BEGIN B--><!--END B-->" + script + "<!--END A-->",
+                     "<!--BEGIN A--><!--BEGIN B-->" + script + "<!--END A-->"):
+            with self.subTest(text=text):
+                page.write_text(text + number % "0.8.0")
+                self.assertEqual(site.check_version(self.root, "0.8.0"), 1)
+        page.write_text("<!--BEGIN A-->" + number % "0.8.0" + "<!--END A-->")
+        self.assertEqual(site.check_version(self.root, "0.8.0"), 1)
+        page.write_text("<!--BEGIN A-->" + number % "0.7.0" + "<!--END A-->")
+        with self.assertRaisesRegex(ValueError, "version differs"):
+            site.check_version(self.root, "0.8.0")
 
     def test_graph_byproducts_are_left_out_of_every_version(self):
         extra = {"a_graph.svg": b"<svg/>", "a_graph.map": b"map",
