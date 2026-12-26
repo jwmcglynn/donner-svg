@@ -216,12 +216,19 @@ bool UsesSeparatedAnimationGeometry(const SVGElement& element, const XMLQualifie
          IsSeparatedTextAttribute(handle, name.name);
 }
 
+bool IsTextPathGeometryAttribute(const SVGElement& element, const XMLQualifiedNameRef& name) {
+  constexpr std::array<std::string_view, 4> kTextPathAttrs{"side", "method", "spacing", "path"};
+  return element.type() == ElementType::TextPath && name.namespacePrefix.empty() &&
+         MatchesAttributeName(name.name, kTextPathAttrs);
+}
+
 bool HasTypedStateToReapply(const SVGElement& element, const XMLQualifiedNameRef& name) {
   if (name == XMLQualifiedNameRef("id") || name == XMLQualifiedNameRef("class") ||
       name == XMLQualifiedNameRef("style") || IsLineCoordinate(element, name)) {
     return false;
   }
-  if (UsesSeparatedAnimationGeometry(element, name)) {
+  if (UsesSeparatedAnimationGeometry(element, name) || IsHrefAttribute(element, name) ||
+      IsTextPathGeometryAttribute(element, name)) {
     return true;
   }
   const auto* animated = element.entityHandle().try_get<components::AnimatedValuesComponent>();
