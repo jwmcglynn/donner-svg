@@ -442,7 +442,7 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
       expectCleared(doc, fl, "filter", fl.href().has_value());
     }
 
-    // MPath: template reference cleared across both attributes.
+    // MPath: setHref(std::nullopt) removes only `href`, leaving `xlink:href` fallback active.
     {
       const std::string svg =
           R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">)"
@@ -453,8 +453,99 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
       auto mp = doc.querySelector("#mp")->cast<SVGMPathElement>();
       ASSERT_EQ(mp.href(), "#tmpl") << attrs;
       mp.setHref(std::nullopt);
-      expectCleared(doc, mp, "mpath", mp.href().has_value());
+      EXPECT_FALSE(mp.hasAttribute(xml::XMLQualifiedNameRef("href"))) << attrs;
+      const std::string_view attrText(attrs);
+      if (attrText.find("xlink:href") != std::string_view::npos) {
+        EXPECT_TRUE(mp.hasAttribute(xml::XMLQualifiedNameRef("xlink", "href"))) << attrs;
+        EXPECT_EQ(mp.href(), "#tmpl") << attrs;
+      } else {
+        EXPECT_FALSE(mp.href().has_value()) << attrs;
+      }
+      ExpectParity(doc, "mpath");
     }
+  }
+}
+
+TEST(TypedSetterParityTests, SetHrefNulloptMatchesXLinkByNamespaceUri) {
+  auto verifyClearedCustomPrefix = [](SVGDocument& doc, SVGElement& element, std::string_view label,
+                                      bool hasHref) {
+    EXPECT_FALSE(hasHref) << label;
+    EXPECT_FALSE(element.hasAttribute(xml::XMLQualifiedNameRef("href"))) << label;
+    EXPECT_FALSE(element.hasAttribute(xml::XMLQualifiedNameRef("xl", "href"))) << label;
+    EXPECT_TRUE(element.hasAttribute(xml::XMLQualifiedNameRef("xlink", "href"))) << label;
+    EXPECT_EQ(element.getAttribute(xml::XMLQualifiedNameRef("xlink", "href")),
+              std::optional<RcString>("#other"))
+        << label;
+    ExpectParity(doc, label);
+  };
+
+  constexpr std::string_view kNsDecls =
+      R"(xmlns="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink" )"
+      R"(xmlns:xlink="https://example.com/not-xlink")";
+
+  // Linear gradient.
+  {
+    SVGDocument doc = ParseOrFail(
+        "<svg " + std::string(kNsDecls) +
+        R"(><defs><linearGradient id="tmpl"/><linearGradient id="g" href="#tmpl" xl:href="#tmpl" xlink:href="#other"/></defs></svg>)");
+    auto grad = doc.querySelector("#g")->cast<SVGGradientElement>();
+    grad.setHref(std::nullopt);
+    verifyClearedCustomPrefix(doc, grad, "linearGradient-xl", grad.href().has_value());
+  }
+
+  // Radial gradient.
+  {
+    SVGDocument doc = ParseOrFail(
+        "<svg " + std::string(kNsDecls) +
+        R"(><defs><radialGradient id="tmpl"/><radialGradient id="g" href="#tmpl" xl:href="#tmpl" xlink:href="#other"/></defs></svg>)");
+    auto grad = doc.querySelector("#g")->cast<SVGGradientElement>();
+    grad.setHref(std::nullopt);
+    verifyClearedCustomPrefix(doc, grad, "radialGradient-xl", grad.href().has_value());
+  }
+
+  // Pattern.
+  {
+    SVGDocument doc = ParseOrFail(
+        "<svg " + std::string(kNsDecls) +
+        R"(><defs><pattern id="tmpl"/><pattern id="p" href="#tmpl" xl:href="#tmpl" xlink:href="#other"/></defs></svg>)");
+    auto pat = doc.querySelector("#p")->cast<SVGPatternElement>();
+    pat.setHref(std::nullopt);
+    verifyClearedCustomPrefix(doc, pat, "pattern-xl", pat.href().has_value());
+  }
+
+  // Filter.
+  {
+    SVGDocument doc = ParseOrFail(
+        "<svg " + std::string(kNsDecls) +
+        R"(><defs><filter id="tmpl"/><filter id="f" href="#tmpl" xl:href="#tmpl" xlink:href="#other"/></defs></svg>)");
+    auto fl = doc.querySelector("#f")->cast<SVGFilterElement>();
+    fl.setHref(std::nullopt);
+    verifyClearedCustomPrefix(doc, fl, "filter-xl", fl.href().has_value());
+  }
+
+  // Anchor element.
+  {
+    SVGDocument doc =
+        ParseOrFail("<svg " + std::string(kNsDecls) +
+                    R"(><a id="a" href="#tmpl" xl:href="#tmpl" xlink:href="#other"/></svg>)");
+    auto anchor = doc.querySelector("#a")->cast<SVGAElement>();
+    anchor.setHref(std::nullopt);
+    verifyClearedCustomPrefix(doc, anchor, "a-xl", anchor.href().has_value());
+  }
+
+  // MPath removes only `href`, leaving custom-prefix XLink `xl:href` fallback active.
+  {
+    SVGDocument doc = ParseOrFail(
+        "<svg " + std::string(kNsDecls) +
+        R"(><defs><path id="tmpl" d="M 0 0 L 10 10"/></defs><mpath id="mp" href="#tmpl" xl:href="#tmpl" xlink:href="#other"/></svg>)");
+    auto mp = doc.querySelector("#mp")->cast<SVGMPathElement>();
+    ASSERT_EQ(mp.href(), "#tmpl");
+    mp.setHref(std::nullopt);
+    EXPECT_FALSE(mp.hasAttribute(xml::XMLQualifiedNameRef("href")));
+    EXPECT_TRUE(mp.hasAttribute(xml::XMLQualifiedNameRef("xl", "href")));
+    EXPECT_TRUE(mp.hasAttribute(xml::XMLQualifiedNameRef("xlink", "href")));
+    EXPECT_EQ(mp.href(), "#tmpl");
+    ExpectParity(doc, "mpath-xl");
   }
 }
 
@@ -624,24 +715,24 @@ TEST(TypedSetterParityTests, NumericSettersRejectNonFiniteValuesWithoutModifying
   EXPECT_EQ(mk.orient(), beforeOrient);
 
   auto grp = doc.querySelector("#grp")->cast<SVGGraphicsElement>();
-  const Transform2d beforeTransform = grp.transform();
-  Transform2d badTransform;
-  badTransform.data[4] = kNaN;
-  grp.setTransform(badTransform);
-  EXPECT_EQ(grp.transform(), beforeTransform);
-  badTransform.data[4] = kInf;
-  grp.setTransform(badTransform);
-  EXPECT_EQ(grp.transform(), beforeTransform);
+  const Transform2d parentFromEntityBefore = grp.transform();
+  Transform2d invalidDestFromSource;
+  invalidDestFromSource.data[4] = kNaN;
+  grp.setTransform(invalidDestFromSource);
+  EXPECT_EQ(grp.transform(), parentFromEntityBefore);
+  invalidDestFromSource.data[4] = kInf;
+  grp.setTransform(invalidDestFromSource);
+  EXPECT_EQ(grp.transform(), parentFromEntityBefore);
 
   auto lg = doc.querySelector("#lg")->cast<SVGGradientElement>();
-  const Transform2d beforeGradTransform = lg.gradientTransform();
-  lg.setGradientTransform(badTransform);
-  EXPECT_EQ(lg.gradientTransform(), beforeGradTransform);
+  const Transform2d userFromGradientBefore = lg.gradientTransform();
+  lg.setGradientTransform(invalidDestFromSource);
+  EXPECT_EQ(lg.gradientTransform(), userFromGradientBefore);
 
   auto pt = doc.querySelector("#pt")->cast<SVGPatternElement>();
-  const Transform2d beforePatTransform = pt.patternTransform();
-  pt.setPatternTransform(badTransform);
-  EXPECT_EQ(pt.patternTransform(), beforePatTransform);
+  const Transform2d userFromPatternBefore = pt.patternTransform();
+  pt.setPatternTransform(invalidDestFromSource);
+  EXPECT_EQ(pt.patternTransform(), userFromPatternBefore);
 
   auto st = doc.querySelector("#st")->cast<SVGStopElement>();
   const float beforeOffset = st.offset();
@@ -736,6 +827,190 @@ TEST(TypedSetterParityTests, AttributePayloadBudgetRejectsOversizedEditsBeforeMu
   ASSERT_TRUE(image.setAttribute("data-pad", maxAccepted).has_value());
   image.removeAttribute("data-pad");
   EXPECT_FALSE(image.hasAttribute("data-pad"));
+}
+
+TEST(TypedSetterParityTests, ShrinkingAttributeWithinBudgetSucceeds) {
+  parser::SVGParser::Options options;
+  options.maximumParsedPayloadSize = 16384;
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  const std::string initial(2000, 'a');
+  const std::string shrunk(1900, 'b');
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect data-x=")" + initial + R"("/></svg>)", sink,
+      options);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  SVGDocument doc = std::move(parsed.result());
+  auto rect = doc.querySelector("rect").value();
+  ASSERT_TRUE(rect.setAttribute("data-x", shrunk).has_value());
+  EXPECT_EQ(rect.getAttribute("data-x"), RcString(shrunk));
+  EXPECT_NE(doc.source().find(shrunk), std::string_view::npos);
+}
+
+TEST(TypedSetterParityTests, SetTransformListReturnsFalseOverBudgetAndKeepsOverride) {
+  parser::SVGParser::Options options;
+  options.maximumParsedPayloadSize = 16384;
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="10" height="10"/></svg>)",
+      sink, options);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  SVGDocument doc = std::move(parsed.result());
+  auto rect = doc.querySelector("#r")->cast<SVGGraphicsElement>();
+  const Transform2d dragOverride = Transform2d::Translate(7.0, 9.0);
+  rect.setTransform(dragOverride);
+  const std::string sourceBefore(doc.source());
+
+  std::vector<TransformFunction> huge;
+  huge.reserve(400);
+  for (int i = 0; i < 400; ++i) {
+    huge.push_back(TransformFunction::Translate(Vector2d(i, i)));
+  }
+  EXPECT_FALSE(rect.setTransformList(huge));
+  EXPECT_EQ(doc.source(), sourceBefore);
+  EXPECT_EQ(rect.transform(), dragOverride);
+}
+
+TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
+  parser::SVGParser::Options options;
+  options.maximumParsedPayloadSize = 16384;
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" style="fill: red"/></svg>)", sink,
+      options);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  SVGDocument doc = std::move(parsed.result());
+  auto rect = doc.querySelector("#r").value();
+  const std::string sourceBefore(doc.source());
+  const std::optional<RcString> styleBefore = rect.getAttribute("style");
+
+  const std::string huge = "--pad: " + std::string(4000, 'x');
+  rect.updateStyle(huge);
+  EXPECT_EQ(doc.source(), sourceBefore);
+  EXPECT_EQ(rect.getAttribute("style"), styleBefore);
+}
+
+TEST(TypedSetterParityTests, NumericSettersRejectNonFiniteValues) {
+  const double kBadValues[] = {
+      std::numeric_limits<double>::quiet_NaN(),
+      std::numeric_limits<double>::infinity(),
+      -std::numeric_limits<double>::infinity(),
+  };
+  for (const double bad : kBadValues) {
+    SCOPED_TRACE(bad);
+    SVGDocument doc = ParseOrFail(
+        R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+        R"(<rect id="r" x="1" y="2" width="10" height="20" rx="3" ry="4"/>)"
+        R"(<circle id="c" cx="5" cy="6" r="7"/>)"
+        R"(<ellipse id="e" cx="5" cy="6" rx="7" ry="8"/>)"
+        R"(<line id="l" x1="1" y1="2" x2="3" y2="4"/>)"
+        R"(<path id="p" d="M 0 0 L 10 10" pathLength="50"/>)"
+        R"(<filter id="fl" x="1" y="2" width="30" height="40">)"
+        R"(<feOffset id="fo" dx="1" dy="2"/>)"
+        R"(<feGaussianBlur id="fg" stdDeviation="2"/>)"
+        R"(<feComposite id="fc" operator="arithmetic" k1="1" k2="2" k3="3" k4="4"/>)"
+        R"(<feDisplacementMap id="fdm" scale="5"/>)"
+        R"(<feConvolveMatrix id="fcm" divisor="2" bias="1"/>)"
+        R"(<feDiffuseLighting id="fdl" surfaceScale="2" diffuseConstant="1">)"
+        R"(<feDistantLight id="fdist" azimuth="10" elevation="20"/></feDiffuseLighting>)"
+        R"(<feSpecularLighting id="fsl" surfaceScale="2" specularConstant="1" specularExponent="3">)"
+        R"(<fePointLight id="fpt" x="1" y="2" z="3"/></feSpecularLighting>)"
+        R"(<feTurbulence id="ft" baseFrequency="0.5"/>)"
+        R"(<feSpotLight id="fspot" x="1" y="2" z="3" pointsAtX="4" pointsAtY="5" pointsAtZ="6" )"
+        R"(specularExponent="7" limitingConeAngle="8"/>)"
+        R"(</filter></svg>)");
+    const std::string before(doc.source());
+    const Lengthd badLen(bad, Lengthd::Unit::Px);
+
+    auto rect = doc.querySelector("#r")->cast<SVGRectElement>();
+    rect.setX(badLen);
+    rect.setY(badLen);
+    rect.setWidth(badLen);
+    rect.setHeight(badLen);
+    rect.setRx(badLen);
+    rect.setRy(badLen);
+    rect.setTransform(Transform2d::Translate(bad, 0.0));
+
+    auto circle = doc.querySelector("#c")->cast<SVGCircleElement>();
+    circle.setCx(badLen);
+    circle.setCy(badLen);
+    circle.setR(badLen);
+
+    auto ellipse = doc.querySelector("#e")->cast<SVGEllipseElement>();
+    ellipse.setCx(badLen);
+    ellipse.setCy(badLen);
+    ellipse.setRx(badLen);
+    ellipse.setRy(badLen);
+
+    auto line = doc.querySelector("#l")->cast<SVGLineElement>();
+    line.setX1(badLen);
+    line.setY1(badLen);
+    line.setX2(badLen);
+    line.setY2(badLen);
+
+    auto path = doc.querySelector("#p")->cast<SVGPathElement>();
+    path.setPathLength(bad);
+
+    auto filter = doc.querySelector("#fl")->cast<SVGFilterElement>();
+    filter.setX(badLen);
+    filter.setY(badLen);
+    filter.setWidth(badLen);
+    filter.setHeight(badLen);
+
+    auto fo = doc.querySelector("#fo")->cast<SVGFEOffsetElement>();
+    fo.setOffset(bad, 0.0);
+    fo.setOffset(0.0, bad);
+
+    auto fg = doc.querySelector("#fg")->cast<SVGFEGaussianBlurElement>();
+    fg.setStdDeviation(bad, 1.0);
+    fg.setStdDeviation(1.0, bad);
+
+    auto fc = doc.querySelector("#fc")->cast<SVGFECompositeElement>();
+    fc.setK1(bad);
+    fc.setK2(bad);
+    fc.setK3(bad);
+    fc.setK4(bad);
+
+    auto fdm = doc.querySelector("#fdm")->cast<SVGFEDisplacementMapElement>();
+    fdm.setScale(bad);
+
+    auto fcm = doc.querySelector("#fcm")->cast<SVGFEConvolveMatrixElement>();
+    fcm.setDivisor(bad);
+    fcm.setBias(bad);
+
+    auto fdl = doc.querySelector("#fdl")->cast<SVGFEDiffuseLightingElement>();
+    fdl.setSurfaceScale(bad);
+    fdl.setDiffuseConstant(bad);
+
+    auto fdist = doc.querySelector("#fdist")->cast<SVGFEDistantLightElement>();
+    fdist.setAzimuth(bad);
+    fdist.setElevation(bad);
+
+    auto fsl = doc.querySelector("#fsl")->cast<SVGFESpecularLightingElement>();
+    fsl.setSurfaceScale(bad);
+    fsl.setSpecularConstant(bad);
+    fsl.setSpecularExponent(bad);
+
+    auto fpt = doc.querySelector("#fpt")->cast<SVGFEPointLightElement>();
+    fpt.setX(bad);
+    fpt.setY(bad);
+    fpt.setZ(bad);
+
+    auto ft = doc.querySelector("#ft")->cast<SVGFETurbulenceElement>();
+    ft.setBaseFrequency(bad, 0.5);
+    ft.setBaseFrequency(0.5, bad);
+
+    auto fspot = doc.querySelector("#fspot")->cast<SVGFESpotLightElement>();
+    fspot.setX(bad);
+    fspot.setY(bad);
+    fspot.setZ(bad);
+    fspot.setPointsAtX(bad);
+    fspot.setPointsAtY(bad);
+    fspot.setPointsAtZ(bad);
+    fspot.setSpecularExponent(bad);
+    fspot.setLimitingConeAngle(bad);
+
+    EXPECT_EQ(doc.source(), before);
+  }
 }
 
 }  // namespace

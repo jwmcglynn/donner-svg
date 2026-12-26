@@ -1098,6 +1098,82 @@ DomError ListTooLargeError() {
                   "The list exceeds the document's limit for parsed values"};
 }
 
+std::optional<std::size_t> ElementAttributePayloadBytes(const ElementAnchor& handle,
+                                                        std::string_view editedName,
+                                                        std::optional<std::string_view> newValue) {
+  using Budget = components::ParsedPayloadResourceBudget;
+  const auto* attrs = handle.try_get<donner::components::AttributesComponent>();
+  std::size_t sourceBytes = 0;
+  std::size_t attributeCount = 0;
+  if (attrs != nullptr) {
+    for (const xml::XMLQualifiedNameRef& attrName : attrs->attributes()) {
+      if (attrName.namespacePrefix.empty() && attrName.name == editedName) {
+        continue;
+      }
+      const std::optional<RcString> value = attrs->getAttribute(attrName);
+      if (!value.has_value()) {
+        continue;
+      }
+      const std::size_t entry =
+          attrName.namespacePrefix.size() + attrName.name.size() + value->size();
+      if (entry > std::numeric_limits<std::size_t>::max() - sourceBytes) {
+        return std::nullopt;
+      }
+      sourceBytes += entry;
+      ++attributeCount;
+    }
+  }
+  if (newValue.has_value()) {
+    const std::size_t entry = editedName.size() + newValue->size();
+    if (entry > std::numeric_limits<std::size_t>::max() - sourceBytes) {
+      return std::nullopt;
+    }
+    sourceBytes += entry;
+    ++attributeCount;
+  }
+  return Budget::estimateAttributeBytes(sourceBytes, attributeCount);
+}
+
+bool StyleUpdateFitsBudget(const ElementAnchor& handle, DocumentWriteAccess& access,
+                           const std::optional<RcString>& previousStyleAttr,
+                           std::string_view mergedStyle) {
+  using Budget = components::ParsedPayloadResourceBudget;
+  const std::optional<std::size_t> currentBytes = ElementAttributePayloadBytes(
+      handle, "style",
+      previousStyleAttr.has_value() ? std::optional<std::string_view>(*previousStyleAttr)
+                                    : std::nullopt);
+  const std::optional<std::size_t> prospectiveBytes =
+      ElementAttributePayloadBytes(handle, "style", mergedStyle);
+  if (currentBytes.has_value() && prospectiveBytes.has_value() &&
+      *prospectiveBytes <= *currentBytes) {
+    return true;
+  }
+  auto& budget = access.registry().ctx().get<Budget>();
+  if (prospectiveBytes.has_value() &&
+      budget.canReserve(handle.entity(), *prospectiveBytes, Budget::Category::Attribute)) {
+    return true;
+  }
+  budget.recordRejection();
+  return false;
+}
+
+void RestoreStyleAttributeAndComponent(
+    const ElementAnchor& handle, DocumentWriteAccess& access,
+    const std::optional<RcString>& previousStyleAttr,
+    const std::optional<components::StyleComponent>& previousStyleComponent) {
+  auto& attrs = handle.get_or_emplace<donner::components::AttributesComponent>(access);
+  if (previousStyleAttr.has_value()) {
+    attrs.setAttribute(access.registry(), xml::XMLQualifiedName("style"), *previousStyleAttr);
+  } else {
+    attrs.removeAttribute(access.registry(), xml::XMLQualifiedNameRef("style"));
+  }
+  if (previousStyleComponent.has_value()) {
+    handle.emplace_or_replace<components::StyleComponent>(access, *previousStyleComponent);
+  } else {
+    handle.remove<components::StyleComponent>(access);
+  }
+}
+
 /// Scans \p value token-by-token without allocating a list.
 bool ContainsClassToken(std::string_view value, std::string_view name) {
   if (name.empty()) {
@@ -1252,17 +1328,28 @@ void SVGElement::setStyleImpl(std::string_view style) {
 
 void SVGElement::updateStyle(std::string_view style) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
+  DocumentWriteAccess& access = mutation.access();
+  const std::optional<RcString> previousStyleAttr = getAttribute("style");
+  const auto* existingStyleComponent = handle_.try_get<components::StyleComponent>(access);
+  const std::optional<components::StyleComponent> previousStyleComponent =
+      existingStyleComponent != nullptr
+          ? std::optional<components::StyleComponent>(*existingStyleComponent)
+          : std::nullopt;
   if (!components::StyleSystem().updateStyle(handle_, style, false)) {
     return;
   }
-  if (const std::shared_ptr<Registry> registry = mutation.access().documentState().sharedRegistry();
-      registry->ctx().contains<xml::components::XMLDocumentContext>()) {
+  const std::optional<RcString> merged = getAttribute("style");
+  if (const std::shared_ptr<Registry> registry = access.documentState().sharedRegistry();
+      merged.has_value() && registry->ctx().contains<xml::components::XMLDocumentContext>()) {
     xml::XMLDocument xmlDocument = xml::XMLDocument::CreateFromRegistry(registry);
     if (xmlDocument.hasSourceStore()) {
       if (const std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(handle_.resolve())) {
-        if (const std::optional<RcString> merged = getAttribute("style")) {
-          (void)xmlDocument.setAttribute(*xmlNode, xml::XMLQualifiedNameRef("style"), *merged);
+        if (!StyleUpdateFitsBudget(handle_, access, previousStyleAttr, *merged)) {
+          RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr,
+                                            previousStyleComponent);
+          return;
         }
+        (void)xmlDocument.setAttribute(*xmlNode, xml::XMLQualifiedNameRef("style"), *merged);
       }
     }
   }
@@ -1487,10 +1574,23 @@ Expected<void, DomError> SVGElement::setAttribute(const xml::XMLQualifiedNameRef
 void SVGElement::setHrefAttribute(std::optional<std::string_view> value) {
   if (value) {
     (void)setAttribute("href", *value);
-  } else {
-    DocumentMutationBatch mutation = handle_.mutationBatch();
-    removeAttribute("href");
-    removeAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+    return;
+  }
+
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  std::vector<xml::XMLQualifiedName> xlinkHrefNames;
+  if (const auto* attributes = handle_.try_get<donner::components::AttributesComponent>()) {
+    for (const xml::XMLQualifiedNameRef& attrName : attributes->attributes()) {
+      if (xml::components::IsXLinkAttribute(*handle_.registry(), handle_.entity(), attrName,
+                                            "href")) {
+        xlinkHrefNames.emplace_back(attrName.namespacePrefix, attrName.name);
+      }
+    }
+  }
+
+  removeAttribute("href");
+  for (const xml::XMLQualifiedName& attrName : xlinkHrefNames) {
+    removeAttribute(attrName);
   }
 }
 
@@ -2299,12 +2399,15 @@ bool SVGElement::setTransformListAttribute(std::string_view name,
   }
 
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  // A matrix from a typed setter outranks the attribute, so it would hide the new value.
+  // Write the attribute before clearing a typed-setter override so a refused write leaves the
+  // element unchanged.
+  if (!setAttribute(xml::XMLQualifiedNameRef(name), value).has_value()) {
+    return false;
+  }
   if (auto* component = handle_.try_get<components::TransformComponent>(mutation.access());
       component && component->transform.specificity == css::Specificity::Override()) {
     component->transform.clear();
   }
-  (void)setAttribute(xml::XMLQualifiedNameRef(name), value);
   return true;
 }
 

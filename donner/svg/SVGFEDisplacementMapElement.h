@@ -89,8 +89,8 @@ public:
 
   /**
    * Set the displacement range, in the coordinate system of the filter's `primitiveUnits`. This
-   * writes the `scale` attribute, and does not edit the document's source text. A NaN or infinite
-   * value is ignored, since an attribute cannot represent it.
+   * writes the `scale` attribute. A NaN or infinite value is ignored, since an attribute cannot
+   * represent it.
    *
    * @param value New value, which must be finite.
    */
@@ -105,7 +105,7 @@ public:
 
   /**
    * Set the channel of the second input that displaces pixels along the X-axis. This writes the
-   * `xChannelSelector` attribute, and does not edit the document's source text.
+   * `xChannelSelector` attribute.
    *
    * @param value New value.
    */
@@ -120,7 +120,7 @@ public:
 
   /**
    * Set the channel of the second input that displaces pixels along the Y-axis. This writes the
-   * `yChannelSelector` attribute, and does not edit the document's source text.
+   * `yChannelSelector` attribute.
    *
    * @param value New value.
    */

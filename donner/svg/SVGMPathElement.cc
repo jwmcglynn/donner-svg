@@ -30,9 +30,9 @@ std::optional<RcString> SVGMPathElement::href() const {
 
 void SVGMPathElement::setHref(const std::optional<RcStringOrRef>& value) {
   if (value) {
-    setHrefAttribute(std::string_view(*value));
+    setAttribute("href", std::string_view(*value));
   } else {
-    setHrefAttribute(std::nullopt);
+    removeAttribute("href");
   }
 }
 

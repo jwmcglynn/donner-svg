@@ -32,9 +32,10 @@ inline bool IsFiniteBox(const Box2d& box) {
   return std::isfinite(size.x) && std::isfinite(size.y);
 }
 
-/// True when all six affine coefficients of \p transform are finite.
-inline bool IsFiniteTransform(const Transform2d& transform) {
-  return std::ranges::all_of(transform.data, [](double entry) { return std::isfinite(entry); });
+/// True when all six affine coefficients of \p destFromSource are finite.
+inline bool IsFiniteTransform(const Transform2d& destFromSource) {
+  return std::ranges::all_of(destFromSource.data,
+                             [](double entry) { return std::isfinite(entry); });
 }
 
 /// True when every value in \p values is finite.

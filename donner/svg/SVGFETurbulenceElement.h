@@ -248,8 +248,7 @@ public:
   int numOctaves() const;
 
   /**
-   * Set the number of noise octaves. This writes the `numOctaves` attribute, and does not edit the
-   * document's source text.
+   * Set the number of noise octaves. This writes the `numOctaves` attribute.
    *
    * @param value Number of octaves, up to 16. The filter does not render with more.
    */
@@ -262,9 +261,8 @@ public:
   double seed() const;
 
   /**
-   * Set the starting number of the random number generator. This writes the `seed` attribute, and
-   * does not edit the document's source text. A NaN or infinite value is ignored, since an
-   * attribute cannot represent it.
+   * Set the starting number of the random number generator. This writes the `seed` attribute. A NaN
+   * or infinite value is ignored, since an attribute cannot represent it.
    *
    * @param value New value, which must be finite.
    */
@@ -279,7 +277,7 @@ public:
 
   /**
    * Set whether the noise is continuous across the border of tiles of the primitive subregion. This
-   * writes the `stitchTiles` attribute, and does not edit the document's source text.
+   * writes the `stitchTiles` attribute.
    *
    * @param value True for `stitch`, false for `noStitch`.
    */
@@ -292,8 +290,7 @@ public:
   TurbulenceType turbulenceType() const;
 
   /**
-   * Set the noise function. This writes the `type` attribute, and does not edit the document's
-   * source text.
+   * Set the noise function. This writes the `type` attribute.
    *
    * @param value New value.
    */

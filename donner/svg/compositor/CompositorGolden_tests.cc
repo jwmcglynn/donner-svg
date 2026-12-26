@@ -9840,4 +9840,41 @@ TEST_F(CompositorGoldenTest, SmallStrokeEdgeCoverageMatchesDirectRenderThroughCo
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(CompositorGoldenTest, CachedLayerChildScaleViaSetAttributeMatchesFreshRender) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+      <rect width="48" height="48" fill="white"/>
+      <g id="layer">
+        <rect id="child" x="4" y="4" width="10" height="10" fill="red"/>
+      </g>
+    </svg>
+  )svg";
+
+  SVGDocument document = parseDocument(kSvg);
+  document.setCanvasSize(48, 48);
+  const RenderViewport viewport{Vector2d(48, 48)};
+  auto layer = document.querySelector("#layer");
+  auto child = document.querySelector("#child");
+  ASSERT_THAT(layer, testing::Optional(testing::_));
+  ASSERT_THAT(child, testing::Optional(testing::_));
+
+  CompositorController compositor(document, renderer_);
+  ASSERT_TRUE(compositor.promoteEntity(layer->unsafeEntityHandle().entity()));
+  compositor.renderFrame(viewport);
+
+  ASSERT_TRUE(child->setAttribute("transform", "scale(2)").has_value());
+  compositor.renderFrame(viewport);
+  const RendererBitmap composited = renderer_.takeSnapshot();
+
+  SVGDocument fresh = parseDocument(document.source());
+  fresh.setCanvasSize(48, 48);
+  svg::Renderer referenceRenderer;
+  RendererDriver(referenceRenderer).draw(fresh, viewport, Transform2d());
+  const RendererBitmap reference = referenceRenderer.takeSnapshot();
+
+  editor::tests::CompareBitmapToBitmap(composited, reference,
+                                       "cached_layer_child_scale_set_attribute_parity",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace donner::svg::compositor

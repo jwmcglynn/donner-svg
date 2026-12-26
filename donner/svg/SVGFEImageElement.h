@@ -250,7 +250,7 @@ public:
 
   /**
    * Set the image to render. This writes the `href` attribute, which takes precedence over
-   * `xlink:href`, and does not edit the document's source text.
+   * `xlink:href`.
    *
    * @param value Image URL or fragment. An empty string renders no image.
    */
@@ -265,7 +265,7 @@ public:
 
   /**
    * Set how the image fits into the primitive subregion. This writes the `preserveAspectRatio`
-   * attribute, and does not edit the document's source text.
+   * attribute.
    *
    * @param value Alignment and scaling.
    */

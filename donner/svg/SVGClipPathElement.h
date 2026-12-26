@@ -137,8 +137,6 @@ public:
    * Set the `transform` attribute from a list of functions. An empty list sets an empty
    * attribute, which is the identity. A CSS `transform` declaration still overrides it.
    *
-   * Like the other typed setters, this does not edit \ref SVGDocument::source.
-   *
    * @param functions Functions in authored order, so the last one applies to the content first.
    * @return False, leaving the element unchanged, if an argument or the combined matrix is not
    *   finite.

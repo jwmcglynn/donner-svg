@@ -144,7 +144,7 @@ public:
 
   /**
    * Set the `method` attribute, which selects how glyphs are placed along the path. This writes the
-   * `method` attribute, and does not edit the document's source text.
+   * `method` attribute.
    *
    * @param method Glyph placement method.
    */
@@ -159,8 +159,7 @@ public:
 
   /**
    * Set the `spacing` attribute, which controls the spacing between glyphs. Both values currently
-   * produce the same layout. This writes the `spacing` attribute, and does not edit the document's
-   * source text.
+   * produce the same layout. This writes the `spacing` attribute.
    *
    * @param spacing Glyph spacing mode.
    */
@@ -175,7 +174,7 @@ public:
 
   /**
    * Set the `side` attribute, which selects the side of the path text is placed on. This writes the
-   * `side` attribute, and does not edit the document's source text.
+   * `side` attribute.
    *
    * @param side Side of the path.
    */

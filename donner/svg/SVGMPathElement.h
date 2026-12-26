@@ -50,7 +50,7 @@ public:
 
   /**
    * Set the reference to the motion path. This writes the `href` attribute, which takes precedence
-   * over `xlink:href`, and does not edit the document's source text.
+   * over `xlink:href`.
    *
    * @param value Reference to a \ref xml_path element in this document, such as `#route`. Pass \c
    *   std::nullopt to remove the `href` attribute, after which `xlink:href` applies if present.

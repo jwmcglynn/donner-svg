@@ -272,8 +272,7 @@ public:
   int orderY() const;
 
   /**
-   * Set the size of the kernel. This writes the `order` attribute, and does not edit the document's
-   * source text.
+   * Set the size of the kernel. This writes the `order` attribute.
    *
    * @param valueX Number of columns, from 1 to 64.
    * @param valueY Number of rows, from 1 to 64.
@@ -296,8 +295,7 @@ public:
   [[nodiscard]] Expected<std::vector<double>, DomError> kernelMatrix() const;
 
   /**
-   * Set the kernel. This writes the `kernelMatrix` attribute, and does not edit the document's
-   * source text.
+   * Set the kernel. This writes the `kernelMatrix` attribute.
    *
    * @param value \ref orderX times \ref orderY numbers, in row order.
    * @return `TypeError` if a number is NaN or infinite, since an attribute cannot represent it, or
@@ -314,9 +312,8 @@ public:
   std::optional<double> divisor() const;
 
   /**
-   * Set the number that divides the result of the kernel. This writes the `divisor` attribute, and
-   * does not edit the document's source text. A NaN or infinite value is ignored, since an
-   * attribute cannot represent it.
+   * Set the number that divides the result of the kernel. This writes the `divisor` attribute. A
+   * NaN or infinite value is ignored, since an attribute cannot represent it.
    *
    * @param value Divisor, which must be finite. Pass \c std::nullopt to remove the attribute.
    */
@@ -331,8 +328,7 @@ public:
 
   /**
    * Set the offset that is added to the result after the division. This writes the `bias`
-   * attribute, and does not edit the document's source text. A NaN or infinite value is ignored,
-   * since an attribute cannot represent it.
+   * attribute. A NaN or infinite value is ignored, since an attribute cannot represent it.
    *
    * @param value Offset, which must be finite.
    */
@@ -348,7 +344,7 @@ public:
 
   /**
    * Set the column of the kernel that is placed over the output pixel. This writes the `targetX`
-   * attribute, and does not edit the document's source text.
+   * attribute.
    *
    * @param value Index from 0 to \ref orderX - 1. Pass \c std::nullopt to remove the attribute.
    */
@@ -364,7 +360,7 @@ public:
 
   /**
    * Set the row of the kernel that is placed over the output pixel. This writes the `targetY`
-   * attribute, and does not edit the document's source text.
+   * attribute.
    *
    * @param value Index from 0 to \ref orderY - 1. Pass \c std::nullopt to remove the attribute.
    */
@@ -393,7 +389,7 @@ public:
 
   /**
    * Set whether the kernel only applies to the color channels. This writes the `preserveAlpha`
-   * attribute, and does not edit the document's source text.
+   * attribute.
    *
    * @param value True to copy the alpha channel from the input.
    */
