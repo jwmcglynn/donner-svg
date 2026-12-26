@@ -686,6 +686,7 @@ void ApplyTimelineSnapshot(EditorApp& app, AsyncSVGDocument& document,
         .sourceTransformAttributeValue = snapshot.sourceTransformAttributeValue,
         .restoreSourceTransformAttributeValue = snapshot.restoreSourceTransformAttributeValue,
         .writesToInlineStyle = snapshot.writesToInlineStyle,
+        .writesImportantInlineStyle = snapshot.writesImportantInlineStyle,
         .sourceStyleAttributeValue = snapshot.sourceStyleAttributeValue,
         .restoreSourceStyleAttributeValue = snapshot.restoreSourceStyleAttributeValue});
   } else if (auto target = captureAttributeWritebackTarget(*liveElement); target.has_value()) {
@@ -695,6 +696,7 @@ void ApplyTimelineSnapshot(EditorApp& app, AsyncSVGDocument& document,
         .sourceTransformAttributeValue = snapshot.sourceTransformAttributeValue,
         .restoreSourceTransformAttributeValue = snapshot.restoreSourceTransformAttributeValue,
         .writesToInlineStyle = snapshot.writesToInlineStyle,
+        .writesImportantInlineStyle = snapshot.writesImportantInlineStyle,
         .sourceStyleAttributeValue = snapshot.sourceStyleAttributeValue,
         .restoreSourceStyleAttributeValue = snapshot.restoreSourceStyleAttributeValue});
   }
