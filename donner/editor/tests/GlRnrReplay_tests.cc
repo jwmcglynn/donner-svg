@@ -13,6 +13,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -3647,6 +3648,66 @@ TEST(GlRnrReplayTest, HoldFramesBehindRecordsWithheldReplayDiagnostics) {
   EXPECT_EQ(released->replayResultHoldPollsThisFrame, 0u);
   EXPECT_FALSE(released->replayResultWithheld);
   EXPECT_NE(FindCapture(result, kFirstPresentedReplayFrame + 1), nullptr);
+
+  RemoveDiagnosticOutputOnSuccess(outputDir);
+}
+
+TEST(GlRnrReplayTest, WaitsForPresentationSlotBeforeCapture) {
+  constexpr std::uint64_t kCaptureFrame = kFirstPresentedReplayFrame + 1;
+  constexpr std::uint64_t kLastFrame = kCaptureFrame + 1;
+  const std::filesystem::path outputDir = DiagnosticOutputDir() / "wait_for_presentation_slot";
+  const std::optional<std::filesystem::path> replayPath =
+      WriteStaticContentReplay(outputDir, "wait_for_presentation_slot.rnr", kLastFrame);
+  ASSERT_TRUE(replayPath.has_value());
+
+  repro::GlRnrReplayOptions baselineOptions;
+  baselineOptions.rnrPath = *replayPath;
+  baselineOptions.outputDir = outputDir / "baseline";
+  baselineOptions.captureFrames.insert(kCaptureFrame);
+  baselineOptions.maxFrame = kLastFrame;
+  baselineOptions.cropMode = repro::GlRnrReplayCropMode::DocumentCanvas;
+  baselineOptions.pace = false;
+  baselineOptions.workerScheduling = repro::GlRnrReplayWorkerScheduling::DrainEachFrame;
+  baselineOptions.contentOnlyCapture = true;
+
+  repro::GlRnrReplayResult baselineResult;
+  std::string baselineError;
+  ASSERT_GL_REPLAY_OR_SKIP(baselineOptions, baselineResult, baselineError);
+  const std::optional<svg::RendererBitmap> baselineCapture =
+      LoadCaptureBitmap(baselineResult, kCaptureFrame);
+  ASSERT_TRUE(baselineCapture.has_value());
+  const svg::RendererBitmap normalizedBaseline = NormalizeBitmap(*baselineCapture);
+  const std::string baselineDiagnostics =
+      CanonicalReplayDiagnostics(baselineResult, kCaptureFrame, kLastFrame);
+
+  // Hold completion at 0 across the first three non-capture frames (filling the three-slot
+  // presentation queue) and the first five slot polls on the capture frame.
+  constexpr std::size_t kReadyAfterCall = 9;
+  for (const bool pace : {false, true}) {
+    SCOPED_TRACE(pace ? "paced" : "unpaced");
+    std::size_t probeCalls = 0;
+    repro::GlRnrReplayOptions options = baselineOptions;
+    options.outputDir = outputDir / (pace ? "paced" : "unpaced");
+    options.pace = pace;
+    options.presentationCompletionProbeForTesting = [&probeCalls]() -> std::uint64_t {
+      if (++probeCalls < kReadyAfterCall) {
+        return 0u;
+      }
+      return std::numeric_limits<std::uint64_t>::max();
+    };
+
+    repro::GlRnrReplayResult result;
+    std::string error;
+    ASSERT_GL_REPLAY_OR_SKIP(options, result, error);
+    EXPECT_GE(probeCalls, kReadyAfterCall);
+
+    const std::optional<svg::RendererBitmap> capture = LoadCaptureBitmap(result, kCaptureFrame);
+    ASSERT_TRUE(capture.has_value());
+    tests::CompareBitmapToBitmap(NormalizeBitmap(*capture), normalizedBaseline,
+                                 pace ? "gl_replay_slot_wait_paced" : "gl_replay_slot_wait_unpaced",
+                                 tests::PixelmatchIdentityParams());
+    EXPECT_EQ(CanonicalReplayDiagnostics(result, kCaptureFrame, kLastFrame), baselineDiagnostics);
+  }
 
   RemoveDiagnosticOutputOnSuccess(outputDir);
 }
