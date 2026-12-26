@@ -440,10 +440,24 @@ struct RenderingInstanceComponent {
    * @param visit Called with the \ref SubtreeInfo of each content subtree.
    */
   template <typename Visit>
-  void forEachDrawnContent(Visit&& visit) const {
-    if (mask.has_value() && mask->subtreeInfo.has_value()) {
-      visit(*mask->subtreeInfo);
+  void forEachMaskDrawnContent(Visit&& visit) const {
+    if (!mask.has_value()) {
+      return;
     }
+    if (mask->subtreeInfo.has_value()) {
+      visit(*mask->subtreeInfo);
+      return;
+    }
+    for (const ResolvedMaskLayer& layer : mask->layers()) {
+      if (layer.subtreeInfo.has_value()) {
+        visit(*layer.subtreeInfo);
+      }
+    }
+  }
+
+  template <typename Visit>
+  void forEachDrawnContent(Visit&& visit) const {
+    forEachMaskDrawnContent(visit);
     for (const auto* marker : {&markerStart, &markerMid, &markerEnd}) {
       if (marker->has_value() && (*marker)->subtreeInfo.has_value()) {
         visit(*(*marker)->subtreeInfo);

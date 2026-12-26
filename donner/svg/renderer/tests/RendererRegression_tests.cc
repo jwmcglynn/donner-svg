@@ -15911,8 +15911,13 @@ TEST_F(RendererRegressionTests, CssMaskNestedMaskBudgetExhaustionClearsEnclosing
   document.setCanvasSize(16, 16);
 
   const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
-  ASSERT_EQ(actual.dimensions, Vector2i(16, 16));
-  EXPECT_THAT(PixelAt(actual, 8, 8), testing::ElementsAre(0, 0, 0, 0));
+  SVGDocument emptyDocument =
+      ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>)svg");
+  emptyDocument.setCanvasSize(16, 16);
+  const RendererBitmap expected = RenderDocumentWithBackend(emptyDocument, ActiveRendererBackend());
+  editor::tests::CompareBitmapToBitmap(actual, expected,
+                                       "css_mask_nested_budget_exhaustion_clears_exclude",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(RendererRegressionTests, CssMaskNoClipCoversFilteredOutputOutsideLocalBoxes) {

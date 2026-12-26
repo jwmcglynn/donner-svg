@@ -7387,6 +7387,11 @@ bool DrawSingleCssMaskLayerImage(RendererInterface& renderer, Registry& registry
   return true;
 }
 
+bool IsMaskReplayBudgetExhausted(const RendererCssMaskRasterWorkBudget* workBudget) {
+  return workBudget != nullptr &&
+         (workBudget->maskReplayExhausted || workBudget->maskCompositeExhausted);
+}
+
 bool RendererDriver::renderMaskLayerIntoActiveTarget(
     RenderingInstanceView& view, Registry& registry,
     const components::RenderingInstanceComponent& instance,
@@ -7431,10 +7436,7 @@ bool RendererDriver::renderMaskLayerIntoActiveTarget(
   }
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
   const bool replayFailed =
-      IsCancelRequested(activeCancelPoll_) ||
-      (cssMaskRasterWorkBudget_ != nullptr &&
-       (cssMaskRasterWorkBudget_->maskReplayExhausted ||
-        cssMaskRasterWorkBudget_->maskCompositeExhausted));
+      IsCancelRequested(activeCancelPoll_) || IsMaskReplayBudgetExhausted(cssMaskRasterWorkBudget_);
   renderer_.transitionMaskToContent();
   if (!replayFailed) {
     renderer_.setTransform(surfaceFromEntity);

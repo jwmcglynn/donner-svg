@@ -1232,9 +1232,14 @@ void RenderSnapshotRecorder::drawImage(const ImageResource& image, const ImagePa
   const bool cacheable = params.sourceEntity.valid();
   PathDeduplicator::EntityImageKey key;
   if (cacheable) {
-    key = PathDeduplicator::EntityImageKey{params.sourceEntity.registry(),
-                                           params.sourceEntity.entity(), image.data.data(),
-                                           image.data.size(), image.width, image.height};
+    key = PathDeduplicator::EntityImageKey{
+        .registry = params.sourceEntity.registry(),
+        .entity = params.sourceEntity.entity(),
+        .dataPtr = image.data.data(),
+        .dataSize = image.data.size(),
+        .width = image.width,
+        .height = image.height,
+    };
     if (const auto it = pathDeduplicator_->entityImages.find(key);
         it != pathDeduplicator_->entityImages.end()) {
       sharedImage = it->second;
