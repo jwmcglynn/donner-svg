@@ -111,6 +111,20 @@ test('legacy root pages move to the stable release without scripts', async ({bro
   await context.close();
 });
 
+test('old coverage addresses and a release\'s build report lead to the report of main', async ({page}) => {
+  for (const address of ['reports/coverage/index.html', '0.8.0/reports/coverage/index.html']) {
+    await page.goto(`${site}${address}`);
+    await expect(page).toHaveURL(`${site}main/reports/coverage/index.html`);
+    await expect(page.getByRole('heading')).toHaveText('Coverage of main');
+  }
+  await page.goto(`${site}main/build-report.html`);
+  await page.getByLabel('Documentation version').selectOption('0.8.0');
+  await expect(page).toHaveURL(`${site}0.8.0/build-report.html`);
+  await expect(page.locator('body')).toContainText('Coverage view (current report of main)');
+  const link = page.getByRole('link', {name: 'Coverage view'});
+  await expect(link).toHaveAttribute('href', `${base}main/reports/coverage/index.html`);
+});
+
 test('failed metadata keeps usable index navigation', async ({page}) => {
   await page.route('**/_docs/versions.json', route => route.fulfill({status: 503, body: 'Unavailable'}));
   await page.goto(`${site}main/index.html`);

@@ -1474,6 +1474,7 @@ py_test(
     name = "docs_site_tests",
     size = "small",
     srcs = ["docs_site_tests.py"],
+    data = ["build_docs.sh"],
     deps = [":docs_site"],
 )
 

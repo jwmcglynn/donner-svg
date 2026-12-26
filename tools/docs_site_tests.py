@@ -1,13 +1,53 @@
 """Source identity, composition integrity and legacy-link regression coverage."""
 import io
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
 from unittest import mock
 
 from tools import docs_site as site
+
+
+class BuildDocsTest(unittest.TestCase):
+    def build(self, git=None, coverage=False):
+        """Runs build_docs.sh in a small tree, with stand-ins for Doxygen and unzip."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "tools").mkdir()
+            shutil.copy(Path(__file__).parent / "build_docs.sh", root / "tools")
+            for name, command in (("doxygen.sh", "mkdir -p generated-doxygen/html"),
+                                  ("unzip", 'mkdir "$4/coverage"')):
+                (root / "tools" / name).write_text(f"#!/bin/bash\n{command}\n")
+                (root / "tools" / name).chmod(0o755)
+            if git == "directory":
+                (root / ".git").mkdir()
+            elif git == "file":
+                (root / ".git").write_text("gitdir: elsewhere\n")
+            if coverage:
+                (root / "docs/reports").mkdir(parents=True)
+                (root / "docs/reports/coverage.zip").write_bytes(b"zip")
+            path = f"{root / 'tools'}:{os.environ['PATH']}"
+            return subprocess.run(["bash", str(root / "tools/build_docs.sh")], capture_output=True,
+                                  text=True, check=False, env={**os.environ, "PATH": path})
+
+    def test_a_checkout_needs_the_coverage_archive_and_a_source_archive_does_not(self):
+        # In a worktree or a submodule, .git is a file.
+        for git in ("directory", "file"):
+            with self.subTest(git=git):
+                checkout = self.build(git)
+                self.assertNotEqual(checkout.returncode, 0, checkout.stderr)
+                self.assertIn("ERROR: docs/reports/coverage.zip is missing", checkout.stderr)
+                complete = self.build(git, coverage=True)
+                self.assertEqual(complete.returncode, 0, complete.stderr)
+                self.assertIn("Extracted docs/reports/coverage.zip", complete.stdout)
+        archive = self.build()
+        self.assertEqual(archive.returncode, 0, archive.stderr)
+        self.assertIn("coverage.zip not present; skipping", archive.stderr)
 
 
 class DocsSiteTest(unittest.TestCase):
@@ -128,6 +168,65 @@ class DocsSiteTest(unittest.TestCase):
                      "0.8.0", output)
         self.assertEqual((output / "a&b's.html").read_text(),
                          site.redirect_page("/donner-svg/0.8.0/a%26b%27s.html"))
+
+    def test_only_main_keeps_a_coverage_report_and_releases_link_to_it(self):
+        address = "https://jwmcglynn.github.io/donner-svg/reports/coverage/"
+        page = ('<html><head></head><body><span id="projectnumber">%s</span>'
+                f'<a class="el" href="{address}index.html">coverage\nview</a>'
+                '<a href="reports/coverage/a.cc.gcov.html#L1">A</a><a href="reports/coverage.zip">ZIP</a>'
+                '</body></html>')
+        def extra(version):
+            return {"build.html": (page % version).encode(), "reports/coverage/index.html": b"Coverage",
+                    "reports/coverage/a.cc.gcov.html": b"A", "reports/coverage/gcov.css": b"css"}
+        releases = {key: self.source(key, key, extra=extra(key)) for key in ("0.8.0", "0.8.1")}
+        output = self.root / "site"
+        marker = site.compose({**releases, "main": self.source("main", "0.9.0-pre", extra=extra("0.9.0-pre"))},
+                              "0.8.1", output)
+        self.assertEqual(site.verify_site(output), marker)
+        report = "/donner-svg/main/reports/coverage/"
+        files = [name for name in site.inventory(output) if "/coverage/" in name]
+        redirects = ["0.8.0/reports/coverage/index.html", "0.8.1/reports/coverage/index.html",
+                     "reports/coverage/index.html"]
+        self.assertCountEqual(files, redirects + ["main/reports/coverage/" + name for name in
+                                                  ("index.html", "a.cc.gcov.html", "gcov.css")])
+        for name in redirects:
+            self.assertEqual((output / name).read_text(), site.redirect_page(report + "index.html"))
+        for version in ("0.8.0", "0.8.1"):
+            text = (output / version / "build.html").read_text()
+            self.assertIn(f'href="{report}index.html">coverage\nview</a> (current report of main)', text)
+            self.assertIn(f'href="{report}index.html">A</a> (current report of main)', text)
+            self.assertIn('href="reports/coverage.zip">ZIP</a></body>', text)
+            pages = site.read_json(output / version / "_docs/pages.json")["pages"]
+            self.assertFalse([name for name in pages if "coverage" in name])
+        self.assertNotIn("current report of main", (output / "main/build.html").read_text())
+        # The original content of a release still names every file of its signed archive.
+        site.read_source(*releases["0.8.0"], self.root / "original")
+        self.assertEqual(site.read_json(output / "_docs/versions.json")["original_content"]["0.8.0"],
+                         site.digest(site.canonical(site.inventory(self.root / "original"))))
+        with self.assertRaisesRegex(ValueError, "main has no coverage report"):
+            site.compose({"0.8.0": releases["0.8.0"], "main": self.source("bare", "0.9.0-pre")},
+                         "0.8.0", self.root / "bare-site")
+
+    def test_a_release_without_a_report_links_only_to_an_existing_one(self):
+        page = ('<html><head></head><body><span id="projectnumber">0.8.0</span>'
+                '<a href="reports/coverage/index.html">Coverage</a></body></html>').encode()
+        linking = self.source(extra={"build.html": page})
+        report = {"reports/coverage/index.html": b"Coverage"}
+        output = self.root / "site"
+        site.compose({"0.8.0": linking, "main": self.source("main", "0.9.0-pre", extra=report)}, "0.8.0", output)
+        self.assertIn('href="/donner-svg/main/reports/coverage/index.html"',
+                      (output / "0.8.0/build.html").read_text())
+        bare = self.source("bare", "0.9.0-pre")
+        partial = self.source("partial", "0.9.0-pre", extra={"reports/coverage/gcov.css": b"css"})
+        for name, main in (("bare", bare), ("partial", partial)):
+            with self.subTest(main=name), self.assertRaisesRegex(ValueError, "main has no coverage report"):
+                site.compose({"0.8.0": linking, "main": main}, "0.8.0", self.root / (name + "-site"))
+        # The old address of a report needs one too, even if no page links to it.
+        with self.assertRaisesRegex(ValueError, "main has no coverage report"):
+            site.compose({"0.8.0": self.source("reporting", extra=report), "main": bare}, "0.8.0",
+                         self.root / "redirect-site")
+        # Without a link or a report there is nothing to check.
+        site.compose({"0.8.0": self.source("unlinked"), "main": bare}, "0.8.0", self.root / "unlinked-site")
 
     def test_page_and_anchor_inventory_describes_real_nested_pages(self):
         output, _ = self.compose()

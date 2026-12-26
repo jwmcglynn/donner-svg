@@ -12,8 +12,13 @@ redirects there, so existing deep links still work. Its script keeps the query a
 scripts the reader arrives at the top of the page and the query is lost. Besides these redirects the
 root holds only `docs-site.json` and the version metadata, selector script and styles in `_docs/`;
 images, search data and build markers exist only below a version.
-Each version has its own search index, assets and reports. The selector preserves a page and
-section when they exist in the target version, with an explained index fallback otherwise.
+Each version has its own search index, assets and binary-size report. The coverage report exists only
+below `main/`. Composition verifies a release's complete archive first and leaves its coverage files
+out afterwards. The release's links lead to the report of `main` and say so, and
+`reports/coverage/index.html`, at the root and below each release, redirects there. Other old
+addresses of single coverage pages are not redirected.
+The selector preserves a page and section when they exist in the target version, with an explained
+index fallback otherwise.
 
 ## Automatic development documentation
 

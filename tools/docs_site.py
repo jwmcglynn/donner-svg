@@ -26,6 +26,8 @@ SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 NUMBER = re.compile(r'(<span\b[^>]*\bid=["\']projectnumber["\'][^>]*>)(.*?)(</span\s*>)', re.S)
 ROOT = Path(__file__).parent
+COVERAGE = "reports/coverage/"
+NO_COVERAGE = "main has no coverage report for the releases to link to"
 
 
 def require(condition: object, message: str) -> None:
@@ -198,6 +200,14 @@ def version_links(text: str, current: str, versions: list[str], base: str) -> st
     return re.sub(r'((?:href|src)=["\'])(.*?)(["\'])', replace, text)
 
 
+def link_main_coverage(text: str, current: str, base: str) -> str:
+    """Leads a release page's links to the coverage report to the only one, which describes main."""
+    links = re.compile(r'(<a\b[^>]*\bhref=["\'])(?:' + re.escape(base + current + "/") + ")?"
+                       + re.escape(COVERAGE) + r'[^"\']*(["\'].*?</a>)', re.S)
+    return links.sub(lambda match: match[1] + base + "main/" + COVERAGE + "index.html" + match[2]
+                     + " (current report of main)", text)
+
+
 # On a page with an outline, the browser can paint the content before it has read the outline at the
 # end of the page, and Doxygen applies the outline width that a reader chose even later. With the
 # class and the width, selector.css reserves the right space from the start.
@@ -211,11 +221,15 @@ OUTLINE_SCRIPT = (
 
 
 def decorate(root: Path, current: str, identity: dict, versions: list[str], base: str,
-             recovery_release: str | None = None) -> dict:
+             recovery_release: str | None = None, main_coverage: bool = True) -> dict:
     pages = {}
     for path in sorted(root.rglob("*.html")):
         relative = path.relative_to(root).as_posix()
         text = version_links(path.read_text(encoding="utf-8"), current, versions, base)
+        if current != "main":
+            linked = link_main_coverage(text, current, base)
+            require(main_coverage or linked == text, NO_COVERAGE)
+            text = linked
         page = Page(text)
         anchor_bytes = canonical({"anchors": sorted(page.anchors)})
         anchor_name = "_docs/anchors/" + digest(relative.encode()) + ".json"
@@ -347,6 +361,28 @@ def pack(root: Path, destination: Path) -> str:
     return bcr_source.digest(destination)
 
 
+def _remove_coverage(root: Path) -> bool:
+    """Removes the coverage report of one version and tells whether it had one."""
+    if not (root / COVERAGE).exists():
+        return False
+    shutil.rmtree(root / COVERAGE)
+    return True
+
+
+def _write_redirects(output: Path, stable: str, old_reports: list[Path], base: str) -> None:
+    """Leads the unversioned pages to `stable`, and the removed coverage reports to that of main."""
+    for path in sorted((output / stable).rglob("*.html")):
+        relative = path.relative_to(output / stable).as_posix()
+        page = output / relative
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(redirect_page(base + stable + "/" + quote(relative, safe="/")), encoding="utf-8")
+    if old_reports:
+        report = COVERAGE + "index.html"
+        for place in (output, *old_reports):
+            (place / COVERAGE).mkdir(parents=True)
+            (place / report).write_text(redirect_page(base + "main/" + report), encoding="utf-8")
+
+
 def compose(sources: dict[str, tuple[Path, dict]], stable: str, output: Path,
             base: str | None = None) -> dict:
     base = repository_identity.site_base() if base is None else base
@@ -365,12 +401,14 @@ def compose(sources: dict[str, tuple[Path, dict]], stable: str, output: Path,
         require(key == "main" or identity["version"] == key, "release route differs from module version")
         read_source(archive, identity, output / key)
         originals[key] = digest(canonical(inventory(output / key)))
-        records[key] = decorate(output / key, key, identity, versions, base, recovery_release)
-    for path in sorted((output / stable).rglob("*.html")):
-        relative = path.relative_to(output / stable).as_posix()
-        page = output / relative
-        page.parent.mkdir(parents=True, exist_ok=True)
-        page.write_text(redirect_page(base + stable + "/" + quote(relative, safe="/")), encoding="utf-8")
+    old_reports = [output / key for key in versions if key != "main" and _remove_coverage(output / key)]
+    # Every version is in place now, so a link to the report of main can be checked.
+    main_coverage = (output / "main" / COVERAGE / "index.html").is_file()
+    require(main_coverage or not old_reports, NO_COVERAGE)
+    for key in versions:
+        records[key] = decorate(output / key, key, sources[key][1], versions, base, recovery_release,
+                                main_coverage)
+    _write_redirects(output, stable, old_reports, base)
     (output / "_docs").mkdir()
     chrome = {}
     for name in ("selector.js", "selector.css"):

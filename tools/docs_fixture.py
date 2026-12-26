@@ -109,6 +109,10 @@ def source(root: Path, channel: str, themed: bool = False) -> tuple[Path, dict]:
              "api/type.html": header + '<h1 id="member">API type</h1>'
              + ('<h2 id="new-section">Development section</h2>' if channel == "main" else '')
              + '</body></html>',
+             "build-report.html": header + '<a href="' + repository_identity.PAGES_ORIGIN + BASE
+             + 'reports/coverage/index.html">Coverage view</a></body></html>',
+             "reports/coverage/index.html": '<!doctype html><html><head><title>Coverage</title></head>'
+             '<body><h1>Coverage of ' + channel + '</h1></body></html>',
              "docs-build.json": site.canonical({"source_commit": "a" * 40,
                  "source_run_id": 123, "source_attempt": 1}).decode()}
     code = 'donner::svg::parser::SVGParser::ParseSVG(svgContents, disabled); // <img src=x>'
