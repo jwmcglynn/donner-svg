@@ -228,6 +228,32 @@ class DocsSiteTest(unittest.TestCase):
         # Without a link or a report there is nothing to check.
         site.compose({"0.8.0": self.source("unlinked"), "main": bare}, "0.8.0", self.root / "unlinked-site")
 
+    def test_graph_byproducts_are_left_out_of_every_version(self):
+        extra = {"a_graph.svg": b"<svg/>", "a_graph.map": b"map",
+                 "api/a_graph.png": b"png", "api/a_graph.md5": b"md5"}
+        output = self.root / "site"
+        release = self.source(extra=extra)
+        site.compose({"0.8.0": release, "main": self.source("main", "0.9.0-pre", extra=extra)}, "0.8.0", output)
+        self.assertEqual([name for name in site.inventory(output) if "a_graph" in name],
+                         ["0.8.0/a_graph.svg", "0.8.0/api/a_graph.png",
+                          "main/a_graph.svg", "main/api/a_graph.png"])
+        # The original content still names the files that were left out.
+        site.read_source(*release, self.root / "original")
+        self.assertEqual(site.read_json(output / "_docs/versions.json")["original_content"]["0.8.0"],
+                         site.digest(site.canonical(site.inventory(self.root / "original"))))
+
+    def test_other_map_and_checksum_files_stay(self):
+        names = ["lib/app.js.map", "lib/download.md5", "lib/regions.map"]
+        # An image counts only with exactly the same name.
+        images = ("lib/app.svg", "lib/download_graph.png", "lib/regions_large.svg")
+        extra = {name: b"data" for name in ("lib/app.js", *images, *names)}
+        extra["regions.html"] = b'<html><head></head><body><a href="lib/regions.map">Map</a></body></html>'
+        output = self.root / "site"
+        site.compose({"0.8.0": self.source(extra=extra),
+                      "main": self.source("main", "0.9.0-pre", extra=extra)}, "0.8.0", output)
+        self.assertEqual([name for name in site.inventory(output) if name.endswith((".map", ".md5"))],
+                         [f"{version}/{name}" for version in ("0.8.0", "main") for name in names])
+
     def test_page_and_anchor_inventory_describes_real_nested_pages(self):
         output, _ = self.compose()
         pages = json.loads((output / "0.8.0/_docs/pages.json").read_bytes())["pages"]

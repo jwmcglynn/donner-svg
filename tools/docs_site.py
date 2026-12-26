@@ -361,6 +361,17 @@ def pack(root: Path, destination: Path) -> str:
     return bcr_source.digest(destination)
 
 
+def _remove_graph_byproducts(root: Path) -> None:
+    """Removes the image map and the checksum that Doxygen writes beside every graph.
+
+    No page loads them. Any other file with such a name, for example a source map, stays.
+    """
+    for path in sorted(root.rglob("*")):
+        if (path.suffix in {".map", ".md5"} and path.is_file()
+                and any(path.with_suffix(image).is_file() for image in (".svg", ".png"))):
+            path.unlink()
+
+
 def _remove_coverage(root: Path) -> bool:
     """Removes the coverage report of one version and tells whether it had one."""
     if not (root / COVERAGE).exists():
@@ -401,6 +412,7 @@ def compose(sources: dict[str, tuple[Path, dict]], stable: str, output: Path,
         require(key == "main" or identity["version"] == key, "release route differs from module version")
         read_source(archive, identity, output / key)
         originals[key] = digest(canonical(inventory(output / key)))
+        _remove_graph_byproducts(output / key)
     old_reports = [output / key for key in versions if key != "main" and _remove_coverage(output / key)]
     # Every version is in place now, so a link to the report of main can be checked.
     main_coverage = (output / "main" / COVERAGE / "index.html").is_file()

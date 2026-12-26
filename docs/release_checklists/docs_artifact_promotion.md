@@ -16,7 +16,8 @@ Each version has its own search index, assets and binary-size report. The covera
 below `main/`. Composition verifies a release's complete archive first and leaves its coverage files
 out afterwards. The release's links lead to the report of `main` and say so, and
 `reports/coverage/index.html`, at the root and below each release, redirects there. Other old
-addresses of single coverage pages are not redirected.
+addresses of single coverage pages are not redirected. The `.map` and `.md5` files that Doxygen
+writes beside a graph's image are left out of every version, because no page loads them.
 The selector preserves a page and section when they exist in the target version, with an explained
 index fallback otherwise.
 
