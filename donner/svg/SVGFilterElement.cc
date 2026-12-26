@@ -91,9 +91,8 @@ FilterUnits SVGFilterElement::filterUnits() const {
 }
 
 void SVGFilterElement::setFilterUnits(FilterUnits value) {
-  (void)setAttribute("filterUnits", value == FilterUnits::UserSpaceOnUse
-                                        ? "userSpaceOnUse"
-                                        : "objectBoundingBox");
+  (void)setAttribute("filterUnits",
+                     value == FilterUnits::UserSpaceOnUse ? "userSpaceOnUse" : "objectBoundingBox");
 }
 
 PrimitiveUnits SVGFilterElement::primitiveUnits() const {
