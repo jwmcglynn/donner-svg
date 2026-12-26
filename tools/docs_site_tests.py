@@ -317,14 +317,15 @@ class DocsSiteTest(unittest.TestCase):
         self.assertEqual([name for name in site.inventory(output) if name.endswith((".map", ".md5"))],
                          [f"{version}/{name}" for version in ("0.8.0", "main") for name in names])
 
-    def test_page_and_anchor_inventory_describes_real_nested_pages(self):
-        output, _ = self.compose()
+    def test_page_inventory_lists_the_pages_with_a_version_selector(self):
+        output = self.root / "site"
+        report = {"reports/binary.html": b"<html><body>No selector</body></html>"}
+        site.compose({"0.8.0": self.source(extra=report), "main": self.source("main", "0.9.0-pre")},
+                     "0.8.0", output)
         pages = json.loads((output / "0.8.0/_docs/pages.json").read_bytes())["pages"]
-        entry = pages["api/type.html"]
-        raw = (output / "0.8.0" / entry["anchors"]).read_bytes()
-        self.assertEqual(site.digest(raw), entry["sha256"])
-        self.assertIn("member", json.loads(raw)["anchors"])
-        self.assertNotIn("missing.html", pages)
+        self.assertEqual(pages, ["api/type.html", "index.html"])
+        self.assertEqual([name for name in site.inventory(output / "0.8.0") if name.startswith("_docs/")],
+                         ["_docs/pages.json"])
 
     def test_every_source_and_view_has_an_integrity_binding(self):
         output, _ = self.compose()

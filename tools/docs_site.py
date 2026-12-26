@@ -244,7 +244,7 @@ OUTLINE_SCRIPT = (
 
 def decorate(root: Path, current: str, identity: dict, versions: list[str], base: str,
              recovery_release: str | None = None, main_coverage: bool = True) -> dict:
-    pages = {}
+    pages = []
     for path in sorted(root.rglob("*.html")):
         relative = path.relative_to(root).as_posix()
         text = version_links(path.read_text(encoding="utf-8"), current, versions, base)
@@ -253,16 +253,10 @@ def decorate(root: Path, current: str, identity: dict, versions: list[str], base
             require(main_coverage or linked == text, NO_COVERAGE)
             text = linked
         page = Page(text)
-        anchor_bytes = canonical({"anchors": sorted(page.anchors)})
-        anchor_name = "_docs/anchors/" + digest(relative.encode()) + ".json"
-        target = root / anchor_name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        require(len(anchor_bytes) <= 1024 * 1024, "anchor inventory is oversized")
-        target.write_bytes(anchor_bytes)
-        pages[relative] = {"anchors": anchor_name, "sha256": digest(anchor_bytes)}
         if "projectnumber" not in page.anchors:
             path.write_text(text, encoding="utf-8")
             continue
+        pages.append(relative)
         label = identity["version"] if current != "main" else "main"
         number = NUMBER.search(text)
         require(number is not None, "Doxygen version span is malformed")
@@ -282,6 +276,7 @@ def decorate(root: Path, current: str, identity: dict, versions: list[str], base
         path.write_text(text, encoding="utf-8")
     data = canonical({"schema": SCHEMA, "pages": pages})
     require(len(data) <= 8 * 1024 * 1024, "page inventory is oversized")
+    (root / "_docs").mkdir()
     (root / "_docs/pages.json").write_bytes(data)
     return {"identity": identity, "pages_sha256": digest(data)}
 

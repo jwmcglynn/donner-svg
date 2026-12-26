@@ -52,7 +52,6 @@
   wrapCodeTokens();
   mobileCode.addEventListener("change", wrapCodeTokens);
   const hex = bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
-  const sha = text => crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)).then(hex);
   async function read(path, limit, expected, timeout) {
     const url = new URL(path, base);
     if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) throw new Error("Invalid docs URL");
@@ -73,7 +72,7 @@
     let offset = 0;
     for (const part of parts) { bytes.set(part, offset); offset += part.length; }
     if (expected && hex(await crypto.subtle.digest("SHA-256", bytes)) !== expected) throw new Error("Docs inventory changed");
-    return JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
+    return new TextDecoder("utf-8", {fatal: true}).decode(bytes);
   }
   function notice(text) {
     const element = document.createElement("div");
@@ -91,10 +90,13 @@
   if (parameters.has("docs-missing")) {
     const missing = parameters.get("docs-missing");
     if (safePage(missing)) notice("This page is unavailable in this version: " + missing);
+  } else if (parameters.get("docs-anchor-missing") === "unknown") {
+    notice("The section you were viewing could not be looked up in this version.");
   } else if (parameters.has("docs-anchor-missing")) {
     notice("The selected version does not contain the section you were viewing.");
   }
-  read("_docs/versions.json", 65536, undefined, 10000).then(manifest => {
+  read("_docs/versions.json", 65536, undefined, 10000).then(text => {
+    const manifest = JSON.parse(text);
     const keys = Object.keys(manifest.versions || {});
     if (manifest.schema !== 1 || keys.length < 2 || keys.length > 32 || !keys.includes("main") ||
         !keys.includes(manifest.stable) || keys.some(key => key !== "main" && !/^\d+\.\d+\.\d+$/.test(key)) ||
@@ -115,19 +117,23 @@
       const destination = new URL(target + "/index.html", base);
       try {
         if (!safePage(page)) throw new Error("Invalid page");
-        const pages = await read(target + "/_docs/pages.json", 8 * 1024 * 1024, manifest.versions[target].pages_sha256);
-        if (pages.schema !== 1 || !Object.hasOwn(pages.pages || {}, page)) {
+        const pages = JSON.parse(await read(target + "/_docs/pages.json", 8 * 1024 * 1024,
+                                            manifest.versions[target].pages_sha256, 10000));
+        if (pages.schema !== 1 || !Array.isArray(pages.pages) || !pages.pages.includes(page)) {
           destination.searchParams.set("docs-missing", page);
         } else {
-          const record = pages.pages[page];
-          const anchorFile = "_docs/anchors/" + await sha(page) + ".json";
-          if (record.anchors !== anchorFile || !/^[0-9a-f]{64}$/.test(record.sha256 || "")) throw new Error("Invalid anchor path");
           destination.pathname = base.pathname + target + "/" + page;
           if (location.hash) {
-            const anchors = await read(target + "/" + anchorFile, 1024 * 1024, record.sha256);
-            if (Array.isArray(anchors.anchors) && anchors.anchors.includes(decodeURIComponent(location.hash.slice(1)))) {
-              destination.hash = location.hash;
-            } else destination.searchParams.set("docs-anchor-missing", "1");
+            try {
+              const text = await read(target + "/" + page, 16 * 1024 * 1024, undefined, 10000);
+              const section = decodeURIComponent(location.hash.slice(1));
+              const other = new DOMParser().parseFromString(text, "text/html");
+              if (other.getElementById(section) || other.querySelector('a[name="' + CSS.escape(section) + '"]')) {
+                destination.hash = location.hash;
+              } else destination.searchParams.set("docs-anchor-missing", "1");
+            } catch {
+              destination.searchParams.set("docs-anchor-missing", "unknown");
+            }
           }
         }
       } catch {

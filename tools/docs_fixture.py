@@ -106,7 +106,7 @@ def source(root: Path, channel: str, themed: bool = False) -> tuple[Path, dict]:
               '<span id="projectnumber">' + version + '</span></div>'
               '<input aria-label="Search" /></div>')
     files = {"index.html": header + '<h1 id="intro">Introduction</h1></body></html>',
-             "api/type.html": header + '<h1 id="member">API type</h1>'
+             "api/type.html": header + '<h1 id="member">API type</h1><a name="a &quot;quoted&quot; name"></a>'
              + ('<h2 id="new-section">Development section</h2>' if channel == "main" else '')
              + '</body></html>',
              "build-report.html": header + '<a href="' + repository_identity.PAGES_ORIGIN + BASE
