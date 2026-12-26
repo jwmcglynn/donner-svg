@@ -961,8 +961,8 @@ TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
   rect.updateStyle(huge);
   EXPECT_EQ(doc.source(), sourceBefore);
   EXPECT_EQ(rect.getAttribute("style"), styleBefore);
-  EXPECT_EQ(rect.entityHandle().get<components::StyleComponent>().inlineStyle,
-            RcString("fill: red"));
+  EXPECT_EQ(rect.entityHandle().get<components::StyleComponent>().properties().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF)))));
   EXPECT_EQ(ctx.mutationRevision(), revBefore);
   EXPECT_EQ(pixelAtCenter(doc), pixelBefore);
 
@@ -981,8 +981,8 @@ TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
   rect.updateStyle(std::string_view("fill: lime; --x: a\x01b", 21));
   EXPECT_EQ(doc.source(), sourceBefore);
   EXPECT_EQ(rect.getAttribute("style"), styleBefore);
-  EXPECT_EQ(rect.entityHandle().get<components::StyleComponent>().inlineStyle,
-            RcString("fill: red"));
+  EXPECT_EQ(rect.entityHandle().get<components::StyleComponent>().properties().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF)))));
   EXPECT_EQ(ctx.mutationRevision(), ctrlRevBefore);
   EXPECT_EQ(pixelAtCenter(doc), pixelBefore);
 }

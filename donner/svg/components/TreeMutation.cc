@@ -22,7 +22,6 @@
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/MatchedPropertiesCache.h"
-#include "donner/svg/components/text/TextChunkPositionComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
 

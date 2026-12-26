@@ -428,7 +428,7 @@ TEST(SVGStyleElementTests, NonCssXmlNodeMutationsAndTypeTransitionEnforceBudget)
   auto styleNode = *xml::XMLNode::TryCast(style.entityHandle());
   const std::string huge(100000, 'z');
   // appendChild over budget clears retained text and releases the reservation.
-  styleNode.appendChild(xml::XMLNode::CreateDataNode(xmlDoc, huge));
+  styleNode.appendChild(xml::XMLNode::CreateDataNode(xmlDoc, std::string_view(huge)));
   EXPECT_TRUE(budget.securityStats().rejected);
   EXPECT_EQ(budget.securityStats().stylesheetBytes, 0u);
   EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().text, RcString(""));
@@ -437,7 +437,7 @@ TEST(SVGStyleElementTests, NonCssXmlNodeMutationsAndTypeTransitionEnforceBudget)
   styleNode.removeChild(*styleNode.firstChild());
   style.setContents("small");
   ASSERT_GT(budget.securityStats().stylesheetBytes, 0u);
-  styleNode.firstChild()->setValue(huge);
+  styleNode.firstChild()->setValue(std::string_view(huge));
   EXPECT_EQ(budget.securityStats().stylesheetBytes, 0u);
   EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().text, RcString(""));
 

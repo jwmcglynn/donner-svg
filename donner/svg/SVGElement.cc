@@ -1099,11 +1099,11 @@ DomError ListTooLargeError() {
                   "The list exceeds the document's limit for parsed values"};
 }
 
-bool StyleUpdateFitsBudget(const ElementAnchor& handle, DocumentWriteAccess& access,
+bool StyleUpdateFitsBudget(const SVGElement& element, const ElementAnchor& handle,
+                           DocumentWriteAccess& access,
                            const std::optional<RcString>& previousStyleAttr,
                            std::string_view mergedStyle) {
   using Budget = components::ParsedPayloadResourceBudget;
-  const SVGElement element(handle.resolve());
   const xml::XMLQualifiedNameRef styleName("style");
   const std::optional<std::size_t> currentBytes = ProspectiveAttributePayloadBytes(
       element, styleName,
@@ -1312,7 +1312,7 @@ void SVGElement::updateStyle(std::string_view style) {
     xml::XMLDocument xmlDocument = xml::XMLDocument::CreateFromRegistry(registry);
     if (xmlDocument.hasSourceStore()) {
       if (const std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(handle_.resolve())) {
-        if (!StyleUpdateFitsBudget(handle_, access, previousStyleAttr, *merged)) {
+        if (!StyleUpdateFitsBudget(*this, handle_, access, previousStyleAttr, *merged)) {
           RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr,
                                             previousStyleComponent);
           mutation.cancel();
