@@ -6135,4 +6135,73 @@ TEST_F(StyleSystemTest, OccurrenceCustomPropertyReplayReusesLayerOrderAndRespect
   EXPECT_THAT(rejected.fill.get(), testing::Eq(tspanStyle->properties()->fill.get()));
 }
 
+TEST_F(StyleSystemTest, TextPseudoStylesHonorImportProvenanceRefusal) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>@import 'bad.css' layer(theme);</style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto style = document.querySelector("style");
+  ASSERT_THAT(style, testing::Optional(testing::_));
+  auto& sheet = style->entityHandle().get<StylesheetComponent>();
+  ParseWarningSink warnings;
+  std::vector<css::Stylesheet> imported;
+  imported.push_back(css::CSS::ParseStylesheet("text::first-letter { fill: red; }", warnings));
+  // Empty origins refuse the imported stylesheet via DocumentLayerOrder::allowsImportsOf.
+  sheet.setImportedStylesheets(std::move(imported), 1, {});
+
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  EXPECT_THAT(pseudo, testing::IsNull());
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterSkipsUnresolvedAndEmptyTextPath) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <defs>
+        <path id="emptyPath" d=""/>
+      </defs>
+      <style>
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="t" font-size="12"><textPath href="#missing" font-size="40">X</textPath><textPath href="#emptyPath" font-size="30">Y</textPath><tspan font-size="20">Hello</tspan></text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(40.0, Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, LazyComputeStyleComputesDescendantStylesBeforePseudoInheritance) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="t" font-size="12"><tspan font-size="24">Hello</tspan></text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  ParseWarningSink warnings;
+  StyleSystem().computeStyle(text->entityHandle(), warnings);
+
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(48.0, Lengthd::Unit::Px)));
+}
+
 }  // namespace donner::svg::components

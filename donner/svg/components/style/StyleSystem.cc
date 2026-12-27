@@ -58,6 +58,8 @@
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
+#include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/CustomPropertyMap.h"
 #include "donner/svg/components/style/DoNotInheritFillOrStrokeTag.h"
@@ -80,6 +82,7 @@
 #include "donner/svg/components/text/TextPositioningComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 #include "donner/svg/properties/PropertyParsing.h"
 
@@ -2828,6 +2831,37 @@ std::shared_ptr<const ComputedStyle> StyleSystem::StagedRecords::retain(Computed
   return std::shared_ptr<const ComputedStyle>(storage_, &staged);
 }
 
+namespace {
+
+bool HasAnyPseudoElementRules(const Registry& registry);
+
+template <typename ComputeFn>
+void ComputeTextSubtreeStyles(Registry& registry, Entity root, ComputeFn&& computeEntity) {
+  std::vector<Entity> pending;
+  const auto pushChildren = [&](Entity parent) {
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(parent);
+    for (Entity child = tree ? tree->firstChild() : entt::null; child != entt::null;) {
+      pending.push_back(child);
+      const auto* childTree = registry.try_get<donner::components::TreeComponent>(child);
+      child = childTree ? childTree->nextSibling() : entt::null;
+    }
+  };
+  pushChildren(root);
+  while (!pending.empty() && !GetStyleResourceBudget(registry).rejected()) {
+    const Entity desc = pending.back();
+    pending.pop_back();
+    if (registry.all_of<ElementTypeComponent>(desc)) {
+      const auto* existing = registry.try_get<ComputedStyleComponent>(desc);
+      if (!existing || !existing->style) {
+        computeEntity(desc);
+      }
+    }
+    pushChildren(desc);
+  }
+}
+
+}  // namespace
+
 const ComputedStyleComponent& StyleSystem::computeStyle(EntityHandle handle,
                                                         ParseWarningSink& warningSink) {
   if (auto* existing = handle.try_get<ComputedStyleComponent>(); existing && existing->style) {
@@ -2839,13 +2873,18 @@ const ComputedStyleComponent& StyleSystem::computeStyle(EntityHandle handle,
   if (!handle.registry()->ctx().contains<ViewportFontSizeState>()) {
     handle.registry()->ctx().emplace<ViewportFontSizeState>();
   }
-  const ComputedStyleComponent& result =
-      SerialCascade(*handle.registry(), warningSink, nullptr, false).compute(handle.entity());
+  Registry& registry = *handle.registry();
+  SerialCascade cascade(registry, warningSink, nullptr, false);
+  cascade.compute(handle.entity());
   if (const auto* type = handle.try_get<ElementTypeComponent>();
-      type && type->type() == ElementType::Text && result.style) {
-    computeTextPseudoStylesForEntity(*handle.registry(), handle.entity(), warningSink);
+      type && type->type() == ElementType::Text && handle.get<ComputedStyleComponent>().style) {
+    if (HasAnyPseudoElementRules(registry)) {
+      ComputeTextSubtreeStyles(registry, handle.entity(),
+                               [&](Entity desc) { cascade.compute(desc); });
+    }
+    computeTextPseudoStylesForEntity(registry, handle.entity(), warningSink);
   }
-  return result;
+  return handle.get<ComputedStyleComponent>();
 }
 
 void StyleSystem::computePreparedStyle(const Registry& registry, Entity entity,
@@ -5611,19 +5650,54 @@ bool HasNonWhitespaceText(std::string_view text) {
   return false;
 }
 
-bool IsHiddenTextPathForFirstLetter(const Registry& registry, Entity current) {
+bool HasNonEmptyPathDataString(std::string_view d) {
+  for (const char ch : d) {
+    if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f') {
+      continue;
+    }
+    return ch == 'M' || ch == 'm';
+  }
+  return false;
+}
+
+bool HasUsableReferencedTextPath(Registry& registry, const RcString& href) {
+  if (href.empty()) {
+    return false;
+  }
+  const std::optional<ResolvedReference> resolved = Reference(href).resolve(registry);
+  if (!resolved || !resolved->handle) {
+    return false;
+  }
+  if (const auto* computedPath = resolved->handle.try_get<ComputedPathComponent>()) {
+    return !computedPath->spline.empty();
+  }
+  const auto* pathComponent = resolved->handle.try_get<PathComponent>();
+  if (!pathComponent) {
+    return false;
+  }
+  const auto* animatedPath = resolved->handle.try_get<AnimatedPathComponent>();
+  if (pathComponent->splineOverride.has_value() && !animatedPath) {
+    return !pathComponent->splineOverride->empty();
+  }
+  const std::optional<RcString> actualD =
+      animatedPath ? std::optional<RcString>(animatedPath->d) : pathComponent->d.get();
+  return actualD.has_value() && HasNonEmptyPathDataString(*actualD);
+}
+
+bool IsHiddenTextPathForFirstLetter(Registry& registry, Entity current) {
   const auto* textPath = registry.try_get<TextPathComponent>(current);
   if (!textPath) {
     return false;
   }
-  const bool hasSource =
-      (textPath->inlinePath && !textPath->inlinePath->empty()) || !textPath->href.empty();
-  if (!hasSource) {
+  const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
+  if (!tree || tree->parent() == entt::null ||
+      !registry.any_of<TextRootComponent>(tree->parent())) {
     return true;
   }
-  const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
-  return !tree || tree->parent() == entt::null ||
-         !registry.any_of<TextRootComponent>(tree->parent());
+  if (textPath->inlinePath && !textPath->inlinePath->empty()) {
+    return false;
+  }
+  return !HasUsableReferencedTextPath(registry, textPath->href);
 }
 
 bool CanCollectFirstLetterSpan(const Registry& registry, Entity current, std::size_t depth) {
@@ -5632,7 +5706,7 @@ bool CanCollectFirstLetterSpan(const Registry& registry, Entity current, std::si
          (depth == 0 || !registry.all_of<TextRootComponent>(current));
 }
 
-bool IsHiddenSpanForFirstLetter(const Registry& registry, Entity current,
+bool IsHiddenSpanForFirstLetter(Registry& registry, Entity current,
                                 const ConditionalProcessingContext& conditionalContext) {
   if (const auto* style = registry.try_get<ComputedStyleComponent>(current);
       style && style->properties() && style->properties()->display.get().value() == Display::None) {
@@ -5796,12 +5870,12 @@ std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
     if (!IsApplicableStylesheet(registry, stylesheet, se, entity)) {
       return true;
     }
-    for (std::size_t i = 0; i < stylesheet.importedStylesheets.size(); ++i) {
-      if (i < stylesheet.importedRuleIndexes.size() &&
-          !applySheet(stylesheet.importedStylesheets[i], stylesheet.importedRuleIndexes[i],
-                      stylesheet.isUserAgentStylesheet)) {
-        return false;
-      }
+    const auto applyImported = [&](std::uint64_t, std::size_t, const css::Stylesheet& sheet,
+                                   const RuleIndex& index, bool isUserAgent) {
+      return applySheet(sheet, index, isUserAgent);
+    };
+    if (!VisitCascadeImports(stylesheet, layers, applyImported)) {
+      return false;
     }
     return applySheet(stylesheet.stylesheet, stylesheet.ruleIndex,
                       stylesheet.isUserAgentStylesheet);
@@ -5915,12 +5989,12 @@ bool CollectDescendantCustomProperties(Registry& registry, Entity descEntity,
     if (!IsApplicableStylesheet(registry, stylesheet, se, dataEntity)) {
       return true;
     }
-    for (std::size_t i = 0; i < stylesheet.importedStylesheets.size(); ++i) {
-      if (i < stylesheet.importedRuleIndexes.size() &&
-          !applySheet(stylesheet.importedStylesheets[i], stylesheet.importedRuleIndexes[i],
-                      stylesheet.isUserAgentStylesheet)) {
-        return false;
-      }
+    const auto applyImported = [&](std::uint64_t, std::size_t, const css::Stylesheet& sheet,
+                                   const RuleIndex& index, bool isUserAgent) {
+      return applySheet(sheet, index, isUserAgent);
+    };
+    if (!VisitCascadeImports(stylesheet, layers, applyImported)) {
+      return false;
     }
     return applySheet(stylesheet.stylesheet, stylesheet.ruleIndex,
                       stylesheet.isUserAgentStylesheet);

@@ -194,6 +194,7 @@ donner_perf_sensitive_cc_library(
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/components/shadow:components",
         "//donner/svg/components/shadow:shadow_tree_system",
+        "//donner/svg/components/shape:components",
         "//donner/svg/components/text:components",
         "//donner/svg/parser:parser_core",
         "//donner/svg/properties:property_parsing",
