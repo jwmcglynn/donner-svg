@@ -1179,4 +1179,32 @@ TEST(SVGMPathElementTests, SetHref) {
   EXPECT_THAT(MotionAtOneSecond(document), Optional(StrEq("translate(50, 0)")));
 }
 
+TEST(SVGAnimationElementTests, MaskToOnlyAnimationPreservesBaseMaskReference) {
+  auto document = ParseContent(R"svg(
+    <defs>
+      <mask id="m1"><rect width="10" height="10" fill="white"/></mask>
+      <mask id="m2"><rect width="10" height="10" fill="white"/></mask>
+    </defs>
+    <style>#target { mask: url(#m1); }</style>
+    <rect id="target" width="10" height="10">
+      <animate attributeName="mask" to="url(#m2)" begin="0s" dur="2s"/>
+    </rect>)svg");
+
+  // Populate ComputedStyleComponent so AnimationBaseValue reads the cascaded CSS `mask` value.
+  std::ignore = document.querySelector("#target")->getComputedStyle();
+
+  const Entity target = document.querySelector("#target").value().entityHandle().entity();
+  const auto maskOverrideAt = [&](double time) -> std::optional<std::string> {
+    components::AnimationSystem().advance(document.registry(), time);
+    const auto* values = document.registry().try_get<components::AnimatedValuesComponent>(target);
+    if (values == nullptr || !values->overrides.contains("mask")) {
+      return std::nullopt;
+    }
+    return values->overrides.at("mask");
+  };
+
+  EXPECT_THAT(maskOverrideAt(0.25), Optional(StrEq(R"(url("#m1"))")));
+  EXPECT_THAT(maskOverrideAt(1.5), Optional(StrEq("url(#m2)")));
+}
+
 }  // namespace donner::svg

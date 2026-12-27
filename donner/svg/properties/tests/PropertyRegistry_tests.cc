@@ -2502,7 +2502,8 @@ TEST(PropertyRegistry, MaskShorthandAndLonghandsParseAllLayers) {
                 Optional(testing::ElementsAre(MaskComposite::Subtract, MaskComposite::Add)));
 
     const css::Declaration badOrigin = css::CSS::ParseStyleAttribute("mask-origin: no-clip").at(0);
-    EXPECT_TRUE(registry.parseProperty(badOrigin, Specificity::Override()).has_value());
+    EXPECT_THAT(registry.parseProperty(badOrigin, Specificity::Override()),
+                testing::Ne(std::nullopt));
   }
 }
 
@@ -2519,7 +2520,8 @@ TEST(PropertyRegistry, MaskLayersAndGradientStopsEnforceUpperLimits) {
     registry.parseStyle("mask-image: url(#ok)");
     const css::Declaration overflowImage =
         css::CSS::ParseStyleAttribute("mask-image: " + tooManyLayers).at(0);
-    EXPECT_TRUE(registry.parseProperty(overflowImage, Specificity::Override()).has_value());
+    EXPECT_THAT(registry.parseProperty(overflowImage, Specificity::Override()),
+                testing::Ne(std::nullopt));
     ASSERT_TRUE(registry.maskImage.get().has_value());
     EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
   }
@@ -2528,7 +2530,8 @@ TEST(PropertyRegistry, MaskLayersAndGradientStopsEnforceUpperLimits) {
     registry.parseStyle("mask: url(#ok)");
     const css::Declaration overflowShorthand =
         css::CSS::ParseStyleAttribute("mask: " + tooManyLayers).at(0);
-    EXPECT_TRUE(registry.parseProperty(overflowShorthand, Specificity::Override()).has_value());
+    EXPECT_THAT(registry.parseProperty(overflowShorthand, Specificity::Override()),
+                testing::Ne(std::nullopt));
     ASSERT_TRUE(registry.maskImage.get().has_value());
     EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
   }
@@ -2545,10 +2548,12 @@ TEST(PropertyRegistry, MaskLayersAndGradientStopsEnforceUpperLimits) {
     registry.parseStyle("mask-image: url(#ok)");
     const css::Declaration overflowLinear =
         css::CSS::ParseStyleAttribute("mask-image: linear-gradient(" + tooManyStops + ")").at(0);
-    EXPECT_TRUE(registry.parseProperty(overflowLinear, Specificity::Override()).has_value());
+    EXPECT_THAT(registry.parseProperty(overflowLinear, Specificity::Override()),
+                testing::Ne(std::nullopt));
     const css::Declaration overflowRadial =
         css::CSS::ParseStyleAttribute("mask-image: radial-gradient(" + tooManyStops + ")").at(0);
-    EXPECT_TRUE(registry.parseProperty(overflowRadial, Specificity::Override()).has_value());
+    EXPECT_THAT(registry.parseProperty(overflowRadial, Specificity::Override()),
+                testing::Ne(std::nullopt));
     ASSERT_TRUE(registry.maskImage.get().has_value());
     EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
   }
@@ -2620,7 +2625,8 @@ TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {
          }) {
       SCOPED_TRACE(decl);
       const css::Declaration parsed = css::CSS::ParseStyleAttribute(decl).at(0);
-      EXPECT_TRUE(registry.parseProperty(parsed, Specificity::Override()).has_value());
+      EXPECT_THAT(registry.parseProperty(parsed, Specificity::Override()),
+                  testing::Ne(std::nullopt));
     }
     EXPECT_THAT(registry.maskSize.get(),
                 Optional(testing::ElementsAre(MaskSize{MaskSize::Mode::Lengths,
@@ -2635,7 +2641,7 @@ TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {
         css::CSS::ParseStyleAttribute(
             "mask-image: radial-gradient(circle calc(10px + 5px), white, transparent)")
             .at(0);
-    EXPECT_FALSE(registry.parseProperty(validCircleCalc, Specificity::Override()).has_value());
+    EXPECT_EQ(registry.parseProperty(validCircleCalc, Specificity::Override()), std::nullopt);
   }
 
   // `no-clip` may appear either before or after the `<geometry-box>` in the `mask` shorthand,
@@ -2659,7 +2665,7 @@ TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {
       SCOPED_TRACE(invalid);
       PropertyRegistry reg;
       const css::Declaration decl = css::CSS::ParseStyleAttribute(invalid).at(0);
-      EXPECT_TRUE(reg.parseProperty(decl, Specificity::Override()).has_value());
+      EXPECT_THAT(reg.parseProperty(decl, Specificity::Override()), testing::Ne(std::nullopt));
     }
   }
 }
@@ -4915,7 +4921,7 @@ TEST(PropertyRegistry, MaskPositionCenterInfersAxisFromExplicitEdge) {
     PropertyRegistry registry;
     const css::Declaration decl =
         css::CSS::ParseStyleAttribute(std::string("mask-position: ") + std::string(invalid)).at(0);
-    EXPECT_TRUE(registry.parseProperty(decl, Specificity::Override()).has_value());
+    EXPECT_THAT(registry.parseProperty(decl, Specificity::Override()), testing::Ne(std::nullopt));
   }
 }
 

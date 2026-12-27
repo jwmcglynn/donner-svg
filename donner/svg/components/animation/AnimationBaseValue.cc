@@ -918,6 +918,12 @@ template <typename PropertyType>
                                                         std::string_view attribute,
                                                         const AnimationValueContext& context,
                                                         AnimationResourceBudget& budget) {
+  if (attribute == "mask") {
+    if (const auto ref = properties.firstMaskUrlReference()) {
+      return SerializeValue(*ref, context, &budget);
+    }
+    return std::string("none");
+  }
   std::optional<std::string> result;
   const auto all = properties.allProperties();
   PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
