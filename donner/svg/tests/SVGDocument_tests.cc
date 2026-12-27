@@ -1615,15 +1615,20 @@ TEST(SVGDocument, WhitespaceInSvgElementCanBeEditedInTheSource) {
   }
 }
 
-TEST(SVGDocument, StyleProjectionRejectsElementChildren) {
+TEST(SVGDocument, StyleProjectionIgnoresElementChildrenWithWarning) {
   parser::SVGParser::Options options;
   options.disableUserAttributes = false;
 
-  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  ParseWarningSink warnings;
   auto result = parser::SVGParser::ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><style><rect/></style></svg>)", disabled, options);
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style><rect/></style></svg>)", warnings, options);
 
-  EXPECT_THAT(result, ParseErrorIs(testing::HasSubstr("Unexpected <style> element contents")));
+  EXPECT_THAT(result, NoParseError());
+  EXPECT_THAT(warnings.warnings(),
+              testing::ElementsAre(testing::AllOf(
+                  testing::Field(&ParseDiagnostic::severity, DiagnosticSeverity::Warning),
+                  testing::Field(&ParseDiagnostic::reason,
+                                 testing::HasSubstr("Unexpected <style> element contents")))));
 }
 
 TEST(SVGDocument, ApplySourceEditProjectsSubtreeReplacement) {
