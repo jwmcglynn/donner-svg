@@ -1350,18 +1350,18 @@ ParseResult<bool> SVGElement::trySetPresentationAttribute(std::string_view name,
   return trySetPresentationAttributeImpl<true>(
       name, value,
       [](const ElementAnchor& handle, DocumentWriteAccess& access, std::string_view attrName,
-         std::string_view attrValue) {
+         std::string_view attrValue) -> bool {
         const std::shared_ptr<Registry> registry = access.documentState().sharedRegistry();
         if (HasTreeObserver(*registry)) {
           donner::components::TreeChange change = donner::components::TreeChange::SetAttribute(
               handle.resolve(), xml::XMLQualifiedNameRef(attrName), RcString(attrValue));
           change.skipModelHook = true;
           std::vector<donner::components::TreeChange> group{std::move(change)};
-          (void)donner::components::ExecuteTreeChanges(*registry, group);
-          return;
+          return donner::components::ExecuteTreeChanges(*registry, group).has_value();
         }
         handle.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
             *handle.registry(), xml::XMLQualifiedName(RcString(attrName)), RcString(attrValue));
+        return true;
       });
 }
 
@@ -1405,7 +1405,7 @@ void ClearSizeReplacedByVariable(EntityHandle handle, ElementType elementType,
   }
 }
 
-using PresentationAttributeStoreFn = void (*)(const ElementAnchor&, DocumentWriteAccess&,
+using PresentationAttributeStoreFn = bool (*)(const ElementAnchor&, DocumentWriteAccess&,
                                               std::string_view, std::string_view);
 
 std::string_view ResolvedPresentationAttributeName(ElementType elementType, std::string_view name) {
@@ -1417,15 +1417,15 @@ std::string_view ResolvedPresentationAttributeName(ElementType elementType, std:
   return name;
 }
 
-void StorePresentationAttribute(const ElementAnchor& handle, DocumentWriteAccess& access,
+bool StorePresentationAttribute(const ElementAnchor& handle, DocumentWriteAccess& access,
                                 std::string_view name, std::string_view value,
                                 PresentationAttributeStoreFn syncSource) {
   if (syncSource != nullptr) {
-    syncSource(handle, access, name, value);
-    return;
+    return syncSource(handle, access, name, value);
   }
   handle.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
       *handle.registry(), xml::XMLQualifiedName(RcString(name)), RcString(value));
+  return true;
 }
 
 }  // namespace
@@ -1449,6 +1449,8 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(std::string_view n
   const ElementType elementType = type();
   const std::string_view actualName = ResolvedPresentationAttributeName(elementType, name);
 
+  const std::optional<RcString> previousAttrValue =
+      syncSource != nullptr ? getAttribute(xml::XMLQualifiedNameRef(name)) : std::nullopt;
   const bool initial = applied == PresentationValue::Initial;
   const bool previouslyPendingVariable = HasPendingPresentationVariable(handle_, actualName);
   // Try common CSS properties first (fill, stroke, opacity, transform, etc.).
@@ -1471,7 +1473,15 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(std::string_view n
 
   if (trySetResult.hasResult() && trySetResult.result()) {
     // Set succeeded, so store the attribute value (and sync the XML source when called directly).
-    StorePresentationAttribute(handle_, access, name, value, syncSource);
+    if (!StorePresentationAttribute(handle_, access, name, value, syncSource)) {
+      if (previousAttrValue.has_value()) {
+        (void)setAttributeFromXMLMutation(xml::XMLQualifiedNameRef(name), *previousAttrValue);
+      } else {
+        removeAttributeFromXMLMutation(xml::XMLQualifiedNameRef(name));
+      }
+      mutation.cancel();
+      return false;
+    }
 
     MarkPresentationVariableReplacement(handle_, access, elementType, actualName, commonProperty,
                                         previouslyPendingVariable);
@@ -2169,9 +2179,14 @@ Expected<void, DomError> ReplaceChildWithObserver(SVGDocument& document, EntityH
   }
   const EntityHandle nextHandle =
       next == entt::null ? EntityHandle() : EntityHandle(*parent.registry(), next);
-  std::vector<donner::components::TreeChange> group{
-      donner::components::TreeChange::RemoveNode(parent, oldHandle),
-      donner::components::TreeChange::InsertNode(parent, newHandle, nextHandle)};
+  std::vector<donner::components::TreeChange> group;
+  group.push_back(donner::components::TreeChange::RemoveNode(parent, oldHandle));
+  const Entity existingNewParent = newHandle.get<donner::components::TreeComponent>().parent();
+  if (existingNewParent != entt::null) {
+    group.push_back(donner::components::TreeChange::RemoveNode(
+        EntityHandle(*parent.registry(), existingNewParent), newHandle));
+  }
+  group.push_back(donner::components::TreeChange::InsertNode(parent, newHandle, nextHandle));
   return donner::components::ExecuteTreeChanges(*parent.registry(), group);
 }
 

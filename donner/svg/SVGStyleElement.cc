@@ -33,39 +33,37 @@ bool PreflightStylesheetBudget(components::ParsedPayloadResourceBudget& budget, 
   return true;
 }
 
-bool ReserveStylesheetBudget(components::ParsedPayloadResourceBudget& budget, Entity entity,
-                             std::optional<std::size_t> projectedSourceBytes,
-                             const components::StylesheetComponent& projected) {
-  const auto& stats = projected.stylesheet.securityStats();
-  const std::optional<std::size_t> retainedBytes =
-      projectedSourceBytes.has_value()
-          ? components::ParsedPayloadResourceBudget::estimateStylesheetBytes(
-                *projectedSourceBytes, stats.componentValues, stats.declarations, stats.rules,
-                projected.selectorCacheBytes())
-          : std::nullopt;
-  if (!retainedBytes.has_value()) {
-    budget.recordRejection();
-    return false;
+std::optional<std::size_t> EstimateStylesheetRetainedBytes(
+    std::optional<std::size_t> projectedSourceBytes,
+    const components::StylesheetComponent& projected) {
+  if (!projectedSourceBytes.has_value()) {
+    return std::nullopt;
   }
-  return budget.reserve(entity, *retainedBytes,
-                        components::ParsedPayloadResourceBudget::Category::Stylesheet);
+  const auto& stats = projected.stylesheet.securityStats();
+  return components::ParsedPayloadResourceBudget::estimateStylesheetBytes(
+      *projectedSourceBytes, stats.componentValues, stats.declarations, stats.rules,
+      projected.selectorCacheBytes());
 }
 
-bool TryReserveNonCssStyleText(components::ParsedPayloadResourceBudget* budget, Entity entity,
-                               std::string_view style) {
+bool CanReserveStylesheetBytes(components::ParsedPayloadResourceBudget* budget, Entity entity,
+                               std::optional<std::size_t> retainedBytes) {
   if (budget == nullptr) {
     return true;
   }
-  const std::optional<std::size_t> projectedSourceBytes =
-      style.empty()
-          ? std::optional<std::size_t>(0)
-          : components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(style.size(), 1);
-  if (!projectedSourceBytes.has_value()) {
+  if (!retainedBytes.has_value() ||
+      !budget->canReserve(entity, *retainedBytes,
+                          components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
     budget->recordRejection();
     return false;
   }
-  return budget->reserve(entity, *projectedSourceBytes,
-                         components::ParsedPayloadResourceBudget::Category::Stylesheet);
+  return true;
+}
+
+std::optional<std::size_t> EstimateNonCssStyleBytes(std::string_view style) {
+  return style.empty()
+             ? std::optional<std::size_t>(0)
+             : components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(style.size(),
+                                                                                      1);
 }
 
 }  // namespace
@@ -136,10 +134,15 @@ void SVGStyleElement::setContents(std::string_view style) {
   auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
   components::ScopedSuppressProjectedContentRefresh suppressRefresh(*handle_.registry());
   if (!stylesheetComponent.isCssType()) {
-    if (!TryReserveNonCssStyleText(budget, handle_.entity(), style) ||
+    const std::optional<std::size_t> nonCssBytes = EstimateNonCssStyleBytes(style);
+    if (!CanReserveStylesheetBytes(budget, handle_.entity(), nonCssBytes) ||
         !ReplaceStyleDataNodes(unsafeEntityHandle(), style)) {
       mutation.cancel();
       return;
+    }
+    if (budget != nullptr) {
+      (void)budget->reserve(handle_.entity(), *nonCssBytes,
+                            components::ParsedPayloadResourceBudget::Category::Stylesheet);
     }
     stylesheetComponent = stylesheetComponent.withoutContents();
     stylesheetComponent.text = RcString(style);
@@ -169,15 +172,16 @@ void SVGStyleElement::setContents(std::string_view style) {
   components::StylesheetComponent projected = stylesheetComponent.withoutContents();
   projected.parseStylesheet(style);
 
-  if (budget != nullptr &&
-      !ReserveStylesheetBudget(*budget, handle_.entity(), projectedSourceBytes, projected)) {
+  const std::optional<std::size_t> retainedBytes =
+      EstimateStylesheetRetainedBytes(projectedSourceBytes, projected);
+  if (!CanReserveStylesheetBytes(budget, handle_.entity(), retainedBytes) ||
+      !ReplaceStyleDataNodes(unsafeEntityHandle(), style)) {
     mutation.cancel();
     return;
   }
-
-  if (!ReplaceStyleDataNodes(unsafeEntityHandle(), style)) {
-    mutation.cancel();
-    return;
+  if (budget != nullptr) {
+    (void)budget->reserve(handle_.entity(), *retainedBytes,
+                          components::ParsedPayloadResourceBudget::Category::Stylesheet);
   }
   stylesheetComponent = std::move(projected);
   components::RenderingContext(*handle_.registry()).invalidateRenderTree();

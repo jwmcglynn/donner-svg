@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cassert>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
@@ -134,10 +136,14 @@ std::string BuildNamespaceWrapperOpen(const Registry& registry, Entity parent) {
   std::string tag = "<";
   tag.append(kRunTag);
   for (const auto& [prefix, uri] : bindings) {
+    const std::optional<RcString> escaped = xml::EscapeAttributeValue(uri, '"');
+    if (!escaped.has_value()) {
+      continue;
+    }
     tag.push_back(' ');
     tag.append(prefix.empty() ? std::string("xmlns") : ("xmlns:" + prefix));
     tag.append("=\"");
-    tag.append(uri);
+    tag.append(*escaped);
     tag.push_back('"');
   }
   tag.push_back('>');
@@ -329,6 +335,12 @@ bool DraftTouchesSlice(const SourceDraft& draft, std::size_t sliceStart, std::si
   return draft.overlapsRange(sliceStart, sliceEnd);
 }
 
+bool IsActiveFoldedDraft(const SourceViewImpl& impl, const SourceDraft& draft) {
+  return std::ranges::any_of(impl.activeFoldedDrafts, [&](const auto& range) {
+    return range.first == draft.start && range.second == draft.end;
+  });
+}
+
 std::string SpliceSliceWithDraftsAndEdit(const SourceViewImpl& impl, std::size_t sliceStart,
                                          std::size_t sliceEnd, std::size_t editStart,
                                          std::size_t editEnd, std::string_view replacement,
@@ -340,10 +352,11 @@ std::string SpliceSliceWithDraftsAndEdit(const SourceViewImpl& impl, std::size_t
     if (!DraftTouchesSlice(draft, sliceStart, sliceEnd)) {
       continue;
     }
-    if (editApplied && draft.start >= editStart && draft.end <= editEnd) {
+    const bool folded = IsActiveFoldedDraft(impl, draft);
+    if (editApplied && folded) {
       continue;
     }
-    if (editInSlice && !editApplied && RangeOverlaps(editStart, editEnd, draft.start, draft.end)) {
+    if (editInSlice && !editApplied && folded) {
       AppendCleanSegment(out, impl.sourceText, cursor, std::min(draft.start, editStart),
                          /*editInSlice=*/false, editApplied, editStart, editEnd, replacement);
       out.append(replacement);
@@ -408,23 +421,23 @@ void BuildOpeningTagOnlyRun(const SourceViewImpl& impl, SiblingRun& run, Entity 
   run.runText.append(SpliceSliceWithDraftsAndEdit(impl, *open->start.offset, *open->end.offset,
                                                   docStart, docEnd, replacement, editApplied));
   std::vector<Entity> keptEntities;
-  std::size_t firstStart = 0;
-  std::size_t lastEnd = 0;
+  std::size_t firstStart = *open->end.offset;
+  std::size_t cursor = *open->end.offset;
   for (Entity grand = reg.get<TreeComponent>(child).firstChild(); grand != entt::null;
        grand = reg.get<TreeComponent>(grand).nextSibling()) {
     if (!IsXmlSourceEntity(reg, grand)) {
       continue;
     }
-    const auto gRange = ComputeNodeRange(reg, impl.rootEntity(), grand, impl.prologBytes);
-    if (gRange.has_value()) {
+    const auto* gLengths = reg.try_get<SourceNodeLengths>(grand);
+    if (gLengths != nullptr) {
       if (keptEntities.empty()) {
-        firstStart = *gRange->start.offset;
+        firstStart = cursor;
       }
-      lastEnd = *gRange->end.offset;
+      cursor += gLengths->totalBytes;
       keptEntities.push_back(grand);
     }
   }
-  AppendKeptRangePlaceholder(run, std::move(keptEntities), firstStart, lastEnd);
+  AppendKeptRangePlaceholder(run, std::move(keptEntities), firstStart, cursor);
   run.runText.append(
       impl.sourceText.substr(*close->start.offset, *close->end.offset - *close->start.offset));
 }
@@ -491,7 +504,9 @@ void AssembleRunText(const SourceViewImpl& impl, SiblingRun& run, std::size_t ed
   run.kept.clear();
   if (!TryOpeningTagOnlyOptimization(impl, run, editStart, editEnd, replacement)) {
     if (run.firstIndex == run.lastIndex) {
-      run.runText = std::string(replacement);
+      bool editApplied = false;
+      run.runText = SpliceSliceWithDraftsAndEdit(impl, run.docStart, run.docEnd, editStart, editEnd,
+                                                 replacement, editApplied);
     } else {
       std::vector<Entity> pendingKept;
       std::size_t keptStart = 0;
@@ -507,15 +522,16 @@ void AssembleRunText(const SourceViewImpl& impl, SiblingRun& run, std::size_t ed
           hasNonKept = false;
         }
       };
+      std::size_t cursor = run.docStart;
       for (std::size_t i = run.firstIndex; i < run.lastIndex; ++i) {
         const Entity child = run.children[i];
-        const auto r =
-            ComputeNodeRange(impl.registry(), impl.rootEntity(), child, impl.prologBytes);
-        if (!r.has_value()) {
+        const auto* lengths = impl.registry().try_get<SourceNodeLengths>(child);
+        if (lengths == nullptr) {
           continue;
         }
-        const std::size_t cStart = *r->start.offset;
-        const std::size_t cEnd = *r->end.offset;
+        const std::size_t cStart = cursor;
+        const std::size_t cEnd = cursor + lengths->totalBytes;
+        cursor = cEnd;
         if (ChildCanBeKeptAsPlaceholder(impl, child, cStart, cEnd, editStart, editEnd)) {
           flushNonKept();
           if (pendingKept.empty()) {
@@ -1107,8 +1123,13 @@ void BuildRunDiff(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedRunRoot,
 }
 
 void RecordDraft(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                 std::string replacement, const ParseDiagnostic& diagnostic, bool limitExceeded,
+                 std::string replacement,
+                 std::span<const std::pair<std::size_t, std::size_t>> foldedDraftRanges,
+                 const ParseDiagnostic& diagnostic, bool limitExceeded,
                  SourceEditResult& outResult) {
+  for (const auto& [start, end] : foldedDraftRanges) {
+    impl.drafts.eraseDraftExact(start, end);
+  }
   SourceDraft draft;
   draft.start = docStart;
   draft.end = docEnd;
@@ -1279,12 +1300,11 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
   xml::XMLDocument dstDoc =
       xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
   PendingCommitState state;
-  BuildRunDiff(dstDoc, parsedRunRoot, run, state);
-
   ClearModelHookDiagnostic(impl.registry());
   {
     SuppressObserverGuard guard(impl);
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(dstDoc.registry());
+    BuildRunDiff(dstDoc, parsedRunRoot, run, state);
     if (Expected<void, DomError> ok =
             donner::components::ExecuteTreeChanges(dstDoc.registry(), state.changes);
         !ok) {
@@ -1670,11 +1690,12 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
   xml::XMLDocument dstDoc =
       xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
   PendingCommitState state;
-  DiffAttributes(dstDoc.registry(), impl.rootEntity(), parsedRoot, state);
-  BuildRunDiff(dstDoc, parsedRoot, run, state);
   ClearModelHookDiagnostic(impl.registry());
   {
     SuppressObserverGuard guard(impl);
+    components::ScopedSuppressProjectedContentRefresh suppressRefresh(dstDoc.registry());
+    DiffAttributes(dstDoc.registry(), impl.rootEntity(), parsedRoot, state);
+    BuildRunDiff(dstDoc, parsedRoot, run, state);
     if (Expected<void, DomError> ok =
             donner::components::ExecuteTreeChanges(dstDoc.registry(), state.changes);
         !ok) {
@@ -1890,9 +1911,24 @@ bool TryApplyRootOrOutsideWithFallback(SourceViewImpl& impl, std::size_t docStar
   return false;
 }
 
-bool CheckWholeDocumentEntityBudget(SourceViewImpl& impl, const std::string& candidatePane,
+bool EditTouchesEntityOrDoctype(std::string_view sourceText, std::size_t docStart,
+                                std::size_t docEnd, std::string_view replacement) {
+  if (ContainsEntityReference(replacement) || ContainsDoctype(replacement)) {
+    return true;
+  }
+  if (docStart > docEnd || docEnd > sourceText.size()) {
+    return false;
+  }
+  const std::string_view oldSlice = sourceText.substr(docStart, docEnd - docStart);
+  return ContainsEntityReference(oldSlice) || ContainsDoctype(oldSlice);
+}
+
+bool CheckWholeDocumentEntityBudget(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
+                                    std::string_view replacement, const std::string& candidatePane,
                                     SourceEditResult& outResult) {
-  if (!impl.hasDoctypeOrEntities || !ContainsEntityReference(candidatePane)) {
+  if (!impl.hasDoctypeOrEntities ||
+      !EditTouchesEntityOrDoctype(impl.sourceText, docStart, docEnd, replacement) ||
+      !ContainsEntityReference(candidatePane)) {
     return true;
   }
   auto parsed = xml::XMLParser::Parse(candidatePane, BuildFragmentXmlOptions(impl.options));
@@ -1907,7 +1943,8 @@ bool CheckWholeDocumentEntityBudget(SourceViewImpl& impl, const std::string& can
 bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                            std::string_view replacement, const std::string& candidatePane,
                            bool allowFullDocumentReparse, SourceEditResult& outResult) {
-  if (!CheckWholeDocumentEntityBudget(impl, candidatePane, outResult)) {
+  if (!CheckWholeDocumentEntityBudget(impl, docStart, docEnd, replacement, candidatePane,
+                                      outResult)) {
     return false;
   }
   ParseWarningSink warnings = ParseWarningSink::Disabled();
@@ -1967,12 +2004,15 @@ bool TryApplyDisjointFromDrafts(SourceViewImpl& impl, std::size_t docStart, std:
                                    replacement.size(), outResult);
 }
 
-bool DraftStrictlyOverlapsEdit(const SourceDraftList& drafts, std::size_t docStart,
+bool DraftStrictlyOverlapsEdit(const SourceViewImpl& impl, std::size_t docStart,
                                std::size_t docEnd) {
-  for (const SourceDraft& draft : drafts.entries()) {
+  for (const SourceDraft& draft : impl.drafts.entries()) {
     if (docStart == docEnd) {
-      if (draft.start == draft.end ? (draft.start == docStart)
-                                   : (docStart > draft.start && docStart < draft.end)) {
+      if (draft.start == draft.end) {
+        if (draft.start == docStart && IsActiveFoldedDraft(impl, draft)) {
+          return true;
+        }
+      } else if (docStart > draft.start && docStart < draft.end) {
         return true;
       }
     } else if (draft.overlapsRange(docStart, docEnd)) {
@@ -1992,7 +2032,7 @@ bool ApplyResolvedEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t d
   const bool prologDraftBlocksEntity =
       impl.drafts.overlaps(0, impl.prologBytes) && ContainsEntityReference(replacement);
   if (!outResult.refused && !outResult.limitExceeded && !impl.drafts.empty() &&
-      !prologDraftBlocksEntity && !DraftStrictlyOverlapsEdit(impl.drafts, docStart, docEnd)) {
+      !prologDraftBlocksEntity && !DraftStrictlyOverlapsEdit(impl, docStart, docEnd)) {
     return TryApplyDisjointFromDrafts(impl, docStart, docEnd, replacement, outResult);
   }
   return false;
@@ -2187,13 +2227,26 @@ bool ApplyOrFallbackCleanEdit(SourceViewImpl& impl, const SourceEdit& edit,
   return applied;
 }
 
+void FinalizeAcceptedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
+                              const std::string& candidatePane) {
+  if (impl.sourceText == candidatePane) {
+    impl.drafts.clear();
+  }
+  if (!edit.deferDraftRetry && !impl.drafts.empty()) {
+    (void)impl.retryDraftsImpl(edit.allowFullDocumentReparse);
+  }
+}
+
 }  // namespace
 
 SourceEditResult SourceView::applyEdit(const SourceEdit& edit) {
+  DocumentWriteAccess access = impl_->document.writeAccess();
+  DocumentMutationBatch batch(access.documentState(), /*bumpRevision=*/true);
   SourceEditResult result;
   result.sourceVersion = impl_->sourceVersion;
   const std::string currentPane = impl_->drafts.buildPaneText(impl_->sourceText);
   if (!ValidateEditPreconditions(*impl_, edit, currentPane.size(), result)) {
+    batch.cancel();
     return result;
   }
   SourceDraftList::ResolvedPaneEdit resolved =
@@ -2201,47 +2254,57 @@ SourceEditResult SourceView::applyEdit(const SourceEdit& edit) {
   std::string candidatePane = currentPane;
   candidatePane.replace(edit.start, edit.end - edit.start, edit.replacement);
   if (candidatePane == currentPane && impl_->drafts.empty()) {
+    batch.cancel();
     result.accepted = true;
     return result;
   }
   if (candidatePane.size() > impl_->options.maximumSourceSize) {
+    batch.cancel();
     RecordDraft(*impl_, resolved.docStart, resolved.docEnd, resolved.replacement,
+                resolved.foldedDraftRanges,
                 ParseDiagnostic::Error("Source text exceeds maximum configured size",
                                        SourceRange{FileOffset::Offset(resolved.docStart),
                                                    FileOffset::Offset(resolved.docEnd)}),
                 /*limitExceeded=*/true, result);
+    assert(impl_->drafts.buildPaneText(impl_->sourceText) == candidatePane &&
+           "SourceView pane text diverged from candidate pane");
     return result;
   }
   if (TryRestoreFoldedDraftToCleanSource(*impl_, resolved, candidatePane,
                                          edit.allowFullDocumentReparse, edit.deferDraftRetry,
                                          result)) {
+    assert(impl_->drafts.buildPaneText(impl_->sourceText) == candidatePane &&
+           "SourceView pane text diverged from candidate pane");
     return result;
   }
   if (ApplyOrFallbackCleanEdit(*impl_, edit, resolved, candidatePane, result)) {
-    if (impl_->sourceText == candidatePane) {
-      impl_->drafts.clear();
-    }
-    if (!edit.deferDraftRetry && !impl_->drafts.empty()) {
-      (void)impl_->retryDraftsImpl(edit.allowFullDocumentReparse);
-    }
+    FinalizeAcceptedPaneEdit(*impl_, edit, candidatePane);
+    assert(impl_->drafts.buildPaneText(impl_->sourceText) == candidatePane &&
+           "SourceView pane text diverged from candidate pane");
     return result;
   }
+  batch.cancel();
   if (result.refused) {
     return result;
   }
   const ParseDiagnostic diagnostic = result.diagnostic.value_or(ParseDiagnostic::Error(
       "Source edit could not be applied",
       SourceRange{FileOffset::Offset(resolved.docStart), FileOffset::Offset(resolved.docEnd)}));
-  RecordDraft(*impl_, resolved.docStart, resolved.docEnd, resolved.replacement, diagnostic,
-              result.limitExceeded, result);
+  RecordDraft(*impl_, resolved.docStart, resolved.docEnd, resolved.replacement,
+              resolved.foldedDraftRanges, diagnostic, result.limitExceeded, result);
+  assert(impl_->drafts.buildPaneText(impl_->sourceText) == candidatePane &&
+         "SourceView pane text diverged from candidate pane");
   return result;
 }
 
 SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std::size_t docEnd,
                                                        std::string_view replacement) {
+  DocumentWriteAccess access = impl_->document.writeAccess();
+  DocumentMutationBatch batch(access.documentState(), /*bumpRevision=*/true);
   SourceEditResult result;
   result.sourceVersion = impl_->sourceVersion;
   if (docStart > docEnd || docEnd > impl_->sourceText.size()) {
+    batch.cancel();
     result.refused = true;
     result.diagnostic = ParseDiagnostic::Error(
         "Document edit range is out of bounds",
@@ -2263,13 +2326,21 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
                                                        .oldLength = docEnd - docStart,
                                                        .newText = std::string(replacement),
                                                        .oldText = std::move(oldSlice)});
+  } else {
+    batch.cancel();
   }
   impl_->drafts = std::move(savedDrafts);
   return result;
 }
 
 std::size_t SourceView::retryDrafts() {
-  return impl_->retryDraftsImpl();
+  DocumentWriteAccess access = impl_->document.writeAccess();
+  DocumentMutationBatch batch(access.documentState(), /*bumpRevision=*/true);
+  const std::size_t accepted = impl_->retryDraftsImpl();
+  if (accepted == 0) {
+    batch.cancel();
+  }
+  return accepted;
 }
 
 }  // namespace donner::svg::source

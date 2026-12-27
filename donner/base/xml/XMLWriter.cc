@@ -222,11 +222,12 @@ std::optional<WriteError> AppendTextData(std::string_view value, std::string& ou
     return WriteError{WriteErrorType::InvalidCharacter,
                       RcString("Text content contains characters forbidden in XML")};
   }
-  for (const char ch : std::string_view(*escaped)) {
-    if (ch == '\r') {
+  const std::string_view escapedView(*escaped);
+  for (std::size_t i = 0; i < escapedView.size(); ++i) {
+    if (escapedView[i] == '\r' && (i + 1 >= escapedView.size() || escapedView[i + 1] != '\n')) {
       out.append("&#13;");
     } else {
-      out.push_back(ch);
+      out.push_back(escapedView[i]);
     }
   }
   return std::nullopt;

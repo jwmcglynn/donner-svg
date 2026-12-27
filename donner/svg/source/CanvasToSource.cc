@@ -386,16 +386,20 @@ Expected<std::string, DomError> SerializeNodeForInsert(const Registry& registry,
 
 void SpliceRemoveIndent(Registry& registry, const TreeChange& change,
                         std::vector<TreeChange>& expanded,
-                        std::unordered_map<Entity, std::string>& carriedIndents) {
+                        std::unordered_map<Entity, std::string>& carriedIndents,
+                        std::unordered_set<Entity>& alreadyRemoved) {
   if (!change.node.valid() || !change.child.valid() ||
       DrawsWhitespace(registry, change.node.entity())) {
     expanded.push_back(change);
     return;
   }
   const Entity prev = registry.get<TreeComponent>(change.child.entity()).previousSibling();
-  if (const std::optional<std::string> indent = NewlineIndentValue(registry, prev)) {
-    carriedIndents[change.child.entity()] = *indent;
-    expanded.push_back(TreeChange::RemoveNode(change.node, EntityHandle(registry, prev)));
+  if (!alreadyRemoved.contains(prev)) {
+    if (const std::optional<std::string> indent = NewlineIndentValue(registry, prev)) {
+      carriedIndents[change.child.entity()] = *indent;
+      alreadyRemoved.insert(prev);
+      expanded.push_back(TreeChange::RemoveNode(change.node, EntityHandle(registry, prev)));
+    }
   }
   expanded.push_back(change);
 }
@@ -438,8 +442,12 @@ void SpliceInsertIntoIndentedParent(SourceViewImpl& impl, const TreeChange& chan
       xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
   xml::XMLNode indentNode = xml::XMLNode::CreateDataNode(xmlDoc, std::string_view(indentText));
   if (change.reference.valid()) {
-    expanded.push_back(change);
-    if (!NewlineIndentValue(registry, change.reference.entity()).has_value()) {
+    if (NewlineIndentValue(registry, change.reference.entity()).has_value()) {
+      expanded.push_back(
+          TreeChange::InsertNode(change.node, indentNode.entityHandle(), change.reference));
+      expanded.push_back(change);
+    } else {
+      expanded.push_back(change);
       expanded.push_back(
           TreeChange::InsertNode(change.node, indentNode.entityHandle(), change.reference));
     }
@@ -512,12 +520,18 @@ void SpliceInsertIndent(SourceViewImpl& impl, const TreeChange& change,
 
 void ExpandWhitespaceMoves(SourceViewImpl& impl, std::vector<TreeChange>& group) {
   Registry& registry = impl.registry();
+  std::unordered_set<Entity> alreadyRemoved;
+  for (const TreeChange& change : group) {
+    if (change.kind == TreeChangeKind::RemoveNode && change.child.valid()) {
+      alreadyRemoved.insert(change.child.entity());
+    }
+  }
   std::unordered_map<Entity, std::string> carriedIndents;
   std::vector<TreeChange> expanded;
   expanded.reserve(group.size());
   for (const TreeChange& change : group) {
     if (change.kind == TreeChangeKind::RemoveNode) {
-      SpliceRemoveIndent(registry, change, expanded, carriedIndents);
+      SpliceRemoveIndent(registry, change, expanded, carriedIndents, alreadyRemoved);
     } else if (change.kind == TreeChangeKind::InsertNode) {
       SpliceInsertIndent(impl, change, expanded, carriedIndents);
     } else {
@@ -532,7 +546,7 @@ Expected<void, DomError> ReplaceExistingAttribute(SourceViewImpl& impl, Pending&
                                                   std::string_view newValue) {
   const std::size_t vStart = *existing.valueRange.start.offset;
   const std::size_t vEnd = *existing.valueRange.end.offset;
-  if (impl.drafts.overlapsSyntaxDraft(vStart, vEnd) ||
+  if (impl.drafts.overlaps(vStart, vEnd) ||
       ContainsEntityReference(
           std::string_view(CurrentSourceText(impl, pending)).substr(vStart, vEnd - vStart))) {
     return Refuse("Attribute value overlaps an unaccepted draft or entity reference");
@@ -571,7 +585,7 @@ Expected<void, DomError> InsertNewAttribute(SourceViewImpl& impl, Pending& pendi
     --trimPos;
   }
   const std::size_t trimmedBytes = *insertPos - trimPos;
-  if (impl.drafts.overlapsSyntaxDraft(trimPos, *insertPos)) {
+  if (impl.drafts.overlaps(trimPos, *insertPos)) {
     return Refuse("Attribute insertion overlaps an unaccepted draft");
   }
   std::string addition = " ";
@@ -591,23 +605,29 @@ Expected<void, DomError> InsertNewAttribute(SourceViewImpl& impl, Pending& pendi
 }
 
 bool IsOpeningTagIntactInPane(const SourceViewImpl& impl, Entity entity) {
-  if (!impl.drafts.hasSyntaxDrafts()) {
+  if (impl.drafts.empty()) {
     return true;
   }
   const std::optional<SourceRange> origOpen = impl.openingTagRange(entity);
   if (!origOpen.has_value() || !origOpen->start.offset.has_value()) {
     return true;
   }
-  const std::size_t paneStart = impl.drafts.documentToPaneOffset(*origOpen->start.offset);
+  const std::size_t docOpenStart = *origOpen->start.offset;
+  if (impl.drafts.entries().front().start > docOpenStart) {
+    return true;
+  }
+  const std::size_t paneStart = impl.drafts.documentToPaneOffset(docOpenStart);
   const std::string pane = impl.drafts.buildPaneText(impl.sourceText);
+  const std::size_t scanLimit = std::min(pane.size(), paneStart + 1);
+  const std::string_view prefix(pane.data(), scanLimit);
   bool foundTagOpen = false;
-  xml::detail::XMLTokenizerImpl tokenizer(pane);
+  xml::detail::XMLTokenizerImpl tokenizer(prefix);
   tokenizer.run([&](const xml::XMLToken& token) {
     if (foundTagOpen || token.type != xml::XMLTokenType::TagOpen ||
         !token.range.start.offset.has_value()) {
       return;
     }
-    if (*token.range.start.offset == paneStart && token.text(pane) == "<") {
+    if (*token.range.start.offset == paneStart && token.text(prefix) == "<") {
       foundTagOpen = true;
     }
   });
@@ -662,7 +682,7 @@ Expected<void, DomError> CheckRemoveAttribute(SourceViewImpl& impl, Pending& pen
   }
   const std::size_t rmStart = existing->leadingWhitespaceStart;
   const std::size_t rmEnd = *existing->fullRange.end.offset;
-  if (impl.drafts.overlapsSyntaxDraft(rmStart, rmEnd)) {
+  if (impl.drafts.overlaps(rmStart, rmEnd)) {
     return Refuse("Attribute removal overlaps an unaccepted draft");
   }
   const std::size_t removedLen = rmEnd - rmStart;
@@ -727,7 +747,7 @@ Expected<void, DomError> CheckReplaceText(SourceViewImpl& impl, Pending& pending
   }
   const std::size_t start = *range->start.offset;
   const std::size_t end = *range->end.offset;
-  if (impl.drafts.overlapsSyntaxDraft(start, end) ||
+  if (impl.drafts.overlaps(start, end) ||
       ContainsEntityReference(
           std::string_view(CurrentSourceText(impl, pending)).substr(start, end - start))) {
     return Refuse("Text edit overlaps an unaccepted draft or entity reference");
@@ -803,7 +823,7 @@ Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
   }
   const std::size_t start = *range->start.offset;
   const std::size_t end = *range->end.offset;
-  if (impl.drafts.overlapsSyntaxDraft(start, end)) {
+  if (impl.drafts.overlaps(start, end)) {
     return Refuse("Removal overlaps an unaccepted draft");
   }
   const std::ptrdiff_t delta = -static_cast<std::ptrdiff_t>(end - start);
@@ -912,10 +932,11 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
   SourceNodeLengths parentLengths = *WorkingLengths(impl.registry(), pending, parent);
   const std::size_t insertPos =
       ComputeInsertOffset(impl, pending, parent, *parentRange, parentLengths, change.reference);
-  if (impl.drafts.overlapsSyntaxDraft(insertPos, insertPos)) {
+  if (impl.drafts.overlaps(insertPos, insertPos)) {
     return Refuse("Insertion overlaps an unaccepted draft");
   }
   ApplyTextDelta(impl, pending, insertPos, 0, *serialized);
+  pending.removalCaches.push_back({change.child.entity(), std::nullopt});
   RecordInsertedChild(impl.registry(), pending, impl.rootEntity(), parent, change.child.entity(),
                       change.reference, *serialized);
   return {};
@@ -941,8 +962,13 @@ void ApplyPendingDropsAndCaches(Registry& reg, Pending& pending) {
     }
   }
   for (auto& entry : pending.removalCaches) {
-    if (reg.valid(entry.entity) && entry.cache.has_value()) {
+    if (!reg.valid(entry.entity)) {
+      continue;
+    }
+    if (entry.cache.has_value()) {
       reg.emplace_or_replace<RemovedNodeSourceCache>(entry.entity, std::move(*entry.cache));
+    } else {
+      reg.remove<RemovedNodeSourceCache>(entry.entity);
     }
   }
 }
@@ -1108,7 +1134,6 @@ void SourceViewImpl::commitChanges() {
       sourceText.replace(delta.start, delta.oldLength, delta.newText);
     }
     shiftStylesheetSourceMaps(delta.start, delta.oldLength, delta.newText.size());
-    drafts.eraseOverlappingLimitDrafts(delta.start, delta.start + delta.oldLength);
     drafts.shiftAfterDocumentEdit(delta.start, delta.oldLength, delta.newText.size());
     AppendOrCoalescePendingDelta(pendingByteDeltas, commitDeltasStart, delta);
   }

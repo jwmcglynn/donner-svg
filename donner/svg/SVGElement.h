@@ -1183,7 +1183,7 @@ protected:
                                  const std::vector<TransformFunction>& functions);
 
 private:
-  using PresentationAttributeStore = void (*)(const ElementAnchor&, DocumentWriteAccess&,
+  using PresentationAttributeStore = bool (*)(const ElementAnchor&, DocumentWriteAccess&,
                                               std::string_view, std::string_view);
   /// Which value a presentation attribute contributes to the cascade.
   enum class PresentationValue {

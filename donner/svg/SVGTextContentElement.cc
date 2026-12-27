@@ -304,18 +304,6 @@ void SVGTextContentElement::appendText(std::string_view text) {
   const EntityHandle selectorHandle = unsafeEntityHandle();
   const bool wasEmpty =
       components::IsSelectorEmpty(*selectorHandle.registry(), selectorHandle.entity(), nullptr);
-  auto& textComponent = handle_.get_or_emplace<components::TextComponent>(access);
-
-  if (textComponent.text.empty()) {
-    textComponent.text = text;
-  } else {
-    textComponent.text = textComponent.text + text;
-  }
-
-  if (textComponent.textChunks.empty()) {
-    components::PlaceTextBeforeChildren(selectorHandle);
-  }
-  textComponent.appendToLastChunk(text);
   if (!text.empty()) {
     xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
         selectorHandle.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
@@ -333,6 +321,18 @@ void SVGTextContentElement::appendText(std::string_view text) {
       components::TreeMutation::AppendChild(selectorHandle, data.entityHandle());
     }
   }
+  auto& textComponent = handle_.get_or_emplace<components::TextComponent>(access);
+
+  if (textComponent.text.empty()) {
+    textComponent.text = text;
+  } else {
+    textComponent.text = textComponent.text + text;
+  }
+
+  if (textComponent.textChunks.empty()) {
+    components::PlaceTextBeforeChildren(selectorHandle);
+  }
+  textComponent.appendToLastChunk(text);
 
   invalidateTextGeometry();
   if (wasEmpty !=

@@ -1,5 +1,4 @@
 load("//build_defs:rules.bzl", "donner_cc_library")
-load("//build_defs:visibility.bzl", "donner_internal_visibility")
 
 donner_cc_library(
     name = "source_view",
@@ -17,7 +16,7 @@ donner_cc_library(
         "SourceDraft.h",
         "SourceView.h",
     ],
-    visibility = donner_internal_visibility(),
+    visibility = ["//visibility:public"],
     deps = [
         "//donner/base",
         "//donner/base/encoding:decompress",

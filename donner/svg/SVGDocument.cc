@@ -1265,6 +1265,9 @@ bool RebalanceDocumentAttributeBudgets(Registry& registry, Entity targetEntity,
   auto& budget = registry.ctx().get<components::ParsedPayloadResourceBudget>();
   const std::vector<Entity> elements =
       CollectAttachedElementsPreOrder(registry, docCtx->rootEntity);
+  const std::unordered_set<Entity> attachedElements(elements.begin(), elements.end());
+  std::erase_if(docCtx->overAttributeBudgetEntities,
+                [&](Entity entity) { return !attachedElements.contains(entity); });
   for (const Entity entity : elements) {
     (void)budget.reserve(entity, 0, components::ParsedPayloadResourceBudget::Category::Attribute);
   }
