@@ -168,8 +168,8 @@ TEST(WebpAnimationTest, StoredPlayCountBecomesRepetitions) {
 }
 
 TEST(WebpAnimationTest, FirstFrameLeavesTheRestOfTheCanvasTransparent) {
-  const std::vector<RendererBitmap> canvases = DecodeAll(MakeAnimatedWebp(
-      4, 3, 0, {{.left = 2, .top = 2, .width = 2, .height = 1, .rgba = kRed}}));
+  const std::vector<RendererBitmap> canvases = DecodeAll(
+      MakeAnimatedWebp(4, 3, 0, {{.left = 2, .top = 2, .width = 2, .height = 1, .rgba = kRed}}));
   ASSERT_THAT(canvases, SizeIs(1));
   CompareBitmapToBitmap(canvases[0],
                         MakeBitmap({4, 3}, {kClear, kClear, kClear, kClear,  //
