@@ -87,8 +87,7 @@ public:
   MorphologyOperator morphologyOperator() const;
 
   /**
-   * Set whether the primitive erodes or dilates its input. This writes the `operator` attribute,
-   * and does not edit the document's source text.
+   * Set whether the primitive erodes or dilates its input. This writes the `operator` attribute.
    *
    * @param value New value.
    */
@@ -107,9 +106,8 @@ public:
   double radiusY() const;
 
   /**
-   * Set the radius of the window. This writes the `radius` attribute, and does not edit the
-   * document's source text. The call is ignored if a value is NaN or infinite, since an attribute
-   * cannot represent it.
+   * Set the radius of the window. This writes the `radius` attribute. The call is ignored if a
+   * value is NaN or infinite, since an attribute cannot represent it.
    *
    * @param valueX Value along the X-axis, which must be finite.
    * @param valueY Value along the Y-axis, which must be finite.

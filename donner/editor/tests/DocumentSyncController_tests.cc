@@ -131,14 +131,14 @@ TEST_F(DocumentSyncControllerTest, ThrottledCompletedStyleEditReportsWakeAndAppl
   EXPECT_TRUE(controller_.nextTextSyncWakeSeconds().has_value());
 
   auto rect = app_.document().document().querySelector("#r1");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
   EXPECT_FALSE(rect->getAttribute("style").has_value());
 
   controller_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/0.2f);
   EXPECT_FALSE(controller_.nextTextSyncWakeSeconds().has_value());
 
   rect = app_.document().document().querySelector("#r1");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
   EXPECT_EQ(rect->getAttribute("style"), std::optional<RcString>(RcString("display:none")));
   EXPECT_EQ(rect->getComputedStyle().display.get().value(), svg::Display::None);
 }
@@ -213,7 +213,7 @@ TEST_F(DocumentSyncControllerTest, PartialOpeningTagEditPreservesSelectionWhileI
   controller_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/0.0f);
 
   std::optional<svg::SVGElement> rect = app_.document().document().querySelector("#r1");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
   app_.setSelection(*rect);
 
   const std::size_t rectTagOffset = textEditor_.getText().find("<rect");
@@ -567,7 +567,7 @@ TEST_F(DocumentSyncControllerTest, SourceBackedDeleteWritebackMirrorsFlushDeltaW
   const std::uint64_t documentGeneration = app_.document().documentGeneration();
 
   std::optional<svg::SVGElement> rect = app_.document().document().querySelector("#r1");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
   std::optional<AttributeWritebackTarget> target = captureAttributeWritebackTarget(*rect);
   ASSERT_TRUE(target.has_value());
 
@@ -592,7 +592,7 @@ TEST_F(DocumentSyncControllerTest, MirrorsDeltasFlushedBeforeALaterNoOpFlush) {
   ASSERT_FALSE(textEditor_.isTextChanged());
 
   std::optional<svg::SVGElement> rect = app_.document().document().querySelector("#r1");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
   // A tool flushes its own edit (the text tool does this for wrap measurement), then the frame's
   // ordinary flush runs with nothing queued before the source pane mirrors anything.
   app_.applyMutation(EditorCommand::SetAttributeCommand(*rect, "fill", "blue"));
@@ -619,7 +619,7 @@ TEST_F(DocumentSyncControllerTest, MirrorsWholeSourceAfterTooManyUnmirroredDelta
   ASSERT_FALSE(textEditor_.isTextChanged());
 
   std::optional<svg::SVGElement> rect = app_.document().document().querySelector("#r1");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
   // A host without a source pane never takes the deltas; past the cap they are dropped.
   for (std::size_t i = 0; i <= AsyncSVGDocument::kMaxUnmirroredSourceDeltas; ++i) {
     app_.applyMutation(EditorCommand::SetAttributeCommand(*rect, "x", std::to_string(i % 7)));
@@ -741,7 +741,7 @@ TEST_F(DocumentSyncControllerTest, UiDeleteUndoRestoresDeletedElementAndSourceTe
   textEditor.resetTextChanged();
 
   auto rect = app.document().document().querySelector("#r1");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
   app.setSelection(*rect);
 
   ASSERT_TRUE(app.deleteSelectionWithUndo());
@@ -1145,7 +1145,7 @@ TEST(DocumentSyncControllerStructuredTest, BatchedSiblingSourceEditsStayLocal) {
   EXPECT_EQ(app.document().document().source(), edited);
 
   auto rect = app.document().document().querySelector("#a");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
   EXPECT_EQ(rect->getAttribute("fill"), RcString("blue"));
 
   auto circle = app.document().document().querySelector("#b");
@@ -1591,7 +1591,7 @@ TEST(DocumentSyncControllerStructuredTest, DebouncedTrailingEditAppliesOnIdle) {
 
   (void)app.flushFrame();
   auto rect = app.document().document().querySelector("#r1");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
   EXPECT_EQ(rect->getAttribute("width"), std::optional<RcString>(RcString("24")));
 }
 
@@ -1651,7 +1651,7 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasPreservesLocalEditA
   textEditor.resetTextChanged();
 
   auto rect = app.document().document().querySelector("#r1");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
   xml::ApplySourceEditResult result =
       app.document().document().setElementAttribute(*rect, "fill", "green");
   ASSERT_TRUE(result.applied);
@@ -1683,7 +1683,7 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasMapsBeforeLocalEdit
   textEditor.resetTextChanged();
 
   auto rect = app.document().document().querySelector("#r1");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
   xml::ApplySourceEditResult result =
       app.document().document().setElementAttribute(*rect, "fill", "green");
   ASSERT_TRUE(result.applied);
@@ -1715,7 +1715,7 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasMapsAfterLocalEdit)
   textEditor.resetTextChanged();
 
   auto rect = app.document().document().querySelector("#r2");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
   xml::ApplySourceEditResult result =
       app.document().document().setElementAttribute(*rect, "fill", "blue");
   ASSERT_TRUE(result.applied);
@@ -1751,7 +1751,7 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenDelete
   textEditor.resetTextChanged();
 
   auto rect = app.document().document().querySelector("#r1");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
   xml::ApplySourceEditResult result = app.document().document().removeElement(*rect);
   ASSERT_TRUE(result.applied);
   ASSERT_EQ(result.sourceDeltas.size(), 1u);
@@ -2183,6 +2183,142 @@ TEST_F(RefusedSourceTextTest, ReplacedPaneTextClearsTheError) {
   ExpectDocumentKept();
   EXPECT_EQ(textEditor_.getText(), document().source());
   EXPECT_THAT(app_.document().lastParseError(), testing::Eq(std::nullopt));
+}
+
+TEST_F(DocumentSyncControllerTest, DraggingCssStyledTransformUpdatesInlineStyleAndUndoes) {
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+         <style>#r { transform: translate(10px, 20px); fill: red; }</style>
+         <rect id="r" x="0" y="0" width="20" height="20" style="opacity: 0.8"/>
+       </svg>)svg";
+  ASSERT_TRUE(app_.loadFromString(kSvg));
+  app_.setCleanSourceText(kSvg);
+  textEditor_.setText(kSvg);
+  controller_.resetForLoadedDocument(std::string(kSvg));
+  SelectTool tool;
+
+  tool.onMouseDown(app_, Vector2d(20.0, 30.0), MouseModifiers{});
+  tool.onMouseMove(app_, Vector2d(35.0, 40.0), /*buttonHeld=*/true);
+  tool.onMouseUp(app_, Vector2d(35.0, 40.0));
+  ASSERT_TRUE(app_.flushFrame());
+  controller_.applyPendingWritebacks(app_, tool, textEditor_);
+
+  auto rect = app_.document().document().querySelector("#r");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  EXPECT_EQ(rect->getAttribute("transform"), std::nullopt);
+  EXPECT_EQ(rect->getAttribute("style"),
+            std::optional<RcString>("opacity: 0.8; transform: translate(25px, 30px)"));
+  const Transform2d parentFromEntityAfterMove = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterMove.data[4], 25.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterMove.data[5], 30.0, 1e-6);
+  EXPECT_EQ(textEditor_.getText(), app_.document().document().source());
+
+  app_.undo();
+  ASSERT_TRUE(app_.flushFrame());
+  controller_.applyPendingWritebacks(app_, tool, textEditor_);
+
+  rect = app_.document().document().querySelector("#r");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  EXPECT_EQ(rect->getAttribute("transform"), std::nullopt);
+  EXPECT_EQ(rect->getAttribute("style"), std::optional<RcString>("opacity: 0.8"));
+  const Transform2d parentFromEntityAfterUndo = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterUndo.data[4], 10.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterUndo.data[5], 20.0, 1e-6);
+  EXPECT_EQ(textEditor_.getText(), kSvg);
+
+  app_.redo();
+  ASSERT_TRUE(app_.flushFrame());
+  controller_.applyPendingWritebacks(app_, tool, textEditor_);
+
+  rect = app_.document().document().querySelector("#r");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  EXPECT_EQ(rect->getAttribute("style"),
+            std::optional<RcString>("opacity: 0.8; transform: translate(25px, 30px)"));
+  const Transform2d parentFromEntityAfterRedo = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterRedo.data[4], 25.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterRedo.data[5], 30.0, 1e-6);
+}
+
+TEST_F(DocumentSyncControllerTest, DraggingCssStyledTransformWithoutInlineStyleRemovesOnUndo) {
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+         <style>#r { transform: translate(10px, 20px); }</style>
+         <rect id="r" x="0" y="0" width="20" height="20"/>
+       </svg>)svg";
+  ASSERT_TRUE(app_.loadFromString(kSvg));
+  app_.setCleanSourceText(kSvg);
+  textEditor_.setText(kSvg);
+  controller_.resetForLoadedDocument(std::string(kSvg));
+  SelectTool tool;
+
+  tool.onMouseDown(app_, Vector2d(20.0, 30.0), MouseModifiers{});
+  tool.onMouseMove(app_, Vector2d(10.0, 10.0), /*buttonHeld=*/true);
+  tool.onMouseUp(app_, Vector2d(10.0, 10.0));
+  ASSERT_TRUE(app_.flushFrame());
+  controller_.applyPendingWritebacks(app_, tool, textEditor_);
+
+  auto rect = app_.document().document().querySelector("#r");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  EXPECT_EQ(rect->getAttribute("transform"), std::nullopt);
+  EXPECT_EQ(rect->getAttribute("style"), std::optional<RcString>("transform: none"));
+  const Transform2d parentFromEntityAfterMove = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterMove.data[4], 0.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterMove.data[5], 0.0, 1e-6);
+
+  app_.undo();
+  ASSERT_TRUE(app_.flushFrame());
+  controller_.applyPendingWritebacks(app_, tool, textEditor_);
+
+  rect = app_.document().document().querySelector("#r");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  EXPECT_EQ(rect->getAttribute("style"), std::nullopt);
+  const Transform2d parentFromEntityAfterUndo = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterUndo.data[4], 10.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterUndo.data[5], 20.0, 1e-6);
+  EXPECT_EQ(textEditor_.getText(), kSvg);
+}
+
+TEST_F(DocumentSyncControllerTest,
+       DraggingImportantCssStyledTransformPreservesImportanceAndUndoes) {
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+         <style>#r { transform: translate(10px, 20px) !important; fill: red; }</style>
+         <rect id="r" x="0" y="0" width="20" height="20" style="opacity: 0.8"/>
+       </svg>)svg";
+  ASSERT_TRUE(app_.loadFromString(kSvg));
+  app_.setCleanSourceText(kSvg);
+  textEditor_.setText(kSvg);
+  controller_.resetForLoadedDocument(std::string(kSvg));
+  SelectTool tool;
+
+  tool.onMouseDown(app_, Vector2d(20.0, 30.0), MouseModifiers{});
+  tool.onMouseMove(app_, Vector2d(35.0, 40.0), /*buttonHeld=*/true);
+  tool.onMouseUp(app_, Vector2d(35.0, 40.0));
+  ASSERT_TRUE(app_.flushFrame());
+  controller_.applyPendingWritebacks(app_, tool, textEditor_);
+
+  auto rect = app_.document().document().querySelector("#r");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  EXPECT_THAT(rect->getAttribute("transform"), testing::Eq(std::nullopt));
+  EXPECT_THAT(
+      rect->getAttribute("style"),
+      testing::Optional(RcString("opacity: 0.8; transform: translate(25px, 30px) !important")));
+  const Transform2d parentFromEntityAfterMove = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterMove.data[4], 25.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterMove.data[5], 30.0, 1e-6);
+  EXPECT_THAT(textEditor_.getText(), testing::Eq(app_.document().document().source()));
+
+  app_.undo();
+  ASSERT_TRUE(app_.flushFrame());
+  controller_.applyPendingWritebacks(app_, tool, textEditor_);
+
+  rect = app_.document().document().querySelector("#r");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  EXPECT_THAT(rect->getAttribute("style"), testing::Optional(RcString("opacity: 0.8")));
+  const Transform2d parentFromEntityAfterUndo = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterUndo.data[4], 10.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterUndo.data[5], 20.0, 1e-6);
+  EXPECT_THAT(textEditor_.getText(), testing::Eq(kSvg));
 }
 
 }  // namespace

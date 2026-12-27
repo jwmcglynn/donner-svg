@@ -41,8 +41,7 @@ public:
   std::optional<RcString> in1() const;
 
   /**
-   * Set the input image of this element. This writes the `in` attribute, and does not edit the
-   * document's source text.
+   * Set the input image of this element. This writes the `in` attribute.
    *
    * @param value One of the input keywords or the result name of an earlier primitive, see \ref
    * in1. A name that no earlier primitive provides behaves as if the input was not set. Pass \c
@@ -114,8 +113,8 @@ public:
 
   /**
    * Set the distance between the columns and the rows of the grid. This writes the
-   * `kernelUnitLength` attribute, and does not edit the document's source text. The call is ignored
-   * if a value is NaN or infinite, since an attribute cannot represent it.
+   * `kernelUnitLength` attribute. The call is ignored if a value is NaN or infinite, since an
+   * attribute cannot represent it.
    *
    * @param valueX Horizontal distance in the units of the filter's `primitiveUnits`, above 0.
    * @param valueY Vertical distance in the same units, above 0.

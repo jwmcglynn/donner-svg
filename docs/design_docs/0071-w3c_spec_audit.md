@@ -193,13 +193,14 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         `feat:css-color-4/non-rgba-storage-paths` in
         [color_compositing](../spec_audit/color_compositing.md).
 - [ ] **Milestone 2: remaining small defects with visible effect (17.5 to 31 days)**
-  - [ ] Clipping and masking correctness: `clip-rule` on the referencing element must not change the
+  - [x] Clipping and masking correctness: `clip-rule` on the referencing element must not change the
         clip; apply the bounding-box mapping after the child transform for
         `clipPathUnits="objectBoundingBox"`; ignore `display`, `opacity` and `filter` on the `mask`
-        element (3 to 5 days). `prop:clip-rule`,
+        element; accept `<geometry-box>` alone in `clip-path`. `prop:clip-rule`,
         `feat:css-masking-1/clip-rule-referencing-element-ignored`,
         `val:clipPathUnits/objectBoundingBox`,
-        `feat:css-masking-1/mask-display-opacity-filter-not-applied` in
+        `feat:css-masking-1/mask-display-opacity-filter-not-applied`,
+        `val:clip-path/<geometry-box> alone` in
         [clipping_masking](../spec_audit/clipping_masking.md).
   - [x] Mask and pattern content inherits from the element's own ancestors.
         `feat:css-masking-1/mask-property-inheritance` in
@@ -1299,7 +1300,7 @@ name.
 | `SVGAnimateTransformElement.TwoNumberRotatePadsCenterY` | A two-number `rotate` value is accepted. | `val:type/rotate` in [animation](../spec_audit/animation.md) |
 | `SVGStyleCascadeTests.UseWidthHeightAndSymbolMaskPatternAttributesBeatCss`, `LayoutSystemTest.NestedSvgUseAndSymbolIgnoreCssSizing`, `RendererRegressionTests.NestedSvgUseAndSymbolIgnoreCssSizingDuringRender` | CSS `x` and `y` have no effect on `symbol`. | `feat:svg2/styling-presattr/x`, `feat:svg2/styling-presattr/y` in [styling_properties](../spec_audit/styling_properties.md) |
 | `AttributeParserTest.MarkerOrientTrailingDataAndInvalidLengths` | An `orient` angle followed by extra text still applies. | `attr:orient@marker` in [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) |
-| `RendererAnimationPresentation.EditedPatternWidthRestoresAuthorCascadePriority` | A style sheet `width` applies to `pattern`. | `feat:svg2/pattern-attributes-not-css` in [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) |
+| `RendererAnimationPresentation.RemovedPatternTileRestoresAuthorCascadePriority` | A style sheet `width` applies to a `pattern` without the attribute. | `feat:svg2/pattern-attributes-not-css` in [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) |
 | `AttributeParserTest.ExperimentalFilterInvalidNumberBranchesPreserveDefaults` | `baseFrequency` ignores an invalid second number. | `attr:baseFrequency@feTurbulence` in [filters_generators_lighting](../spec_audit/filters_generators_lighting.md) |
 | `SVGParser.RootElementNotSvgFails` | A document whose root is not `svg` is rejected. | `feat:svg2-conform/svg-fragment-in-parent-xml` in [xml_data_formats](../spec_audit/xml_data_formats.md) |
 | `XMLParserTests.ParseCData` | A top-level CDATA section is accepted. | `feat:xml/doc-content-after-root` in [xml_data_formats](../spec_audit/xml_data_formats.md) |

@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
@@ -58,8 +59,12 @@ std::optional<Transform2d> ClipUnitsTransform(
   if (!instance.clipPath) {
     return std::nullopt;
   }
+  const Transform2d userFromClipPath =
+      components::LayoutSystem()
+          .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
+          .worldFromEntity;
   if (instance.clipPath->units == ClipPathUnits::UserSpaceOnUse) {
-    return Transform2d();
+    return userFromClipPath;
   }
   if (instance.clipPath->units != ClipPathUnits::ObjectBoundingBox ||
       !owner.isa<SVGGeometryElement>()) {
@@ -75,7 +80,8 @@ std::optional<Transform2d> ClipUnitsTransform(
   if (!FiniteBox(bounds)) {
     return std::nullopt;
   }
-  return Transform2d::Scale(bounds.size()) * Transform2d::Translate(bounds.topLeft);
+  return Transform2d::Scale(bounds.size()) * Transform2d::Translate(bounds.topLeft) *
+         userFromClipPath;
 }
 
 /// Whether an attribute with a value of \p valueSize bytes can fit the document's limit for parsed
@@ -169,8 +175,15 @@ Transform2d SVGGraphicsElement::transform() const {
 }
 
 void SVGGraphicsElement::setTransform(const Transform2d& transform) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  components::LayoutSystem().setRawEntityFromParentTransform(handle_, transform);
+  if (!details::IsFiniteTransform(transform)) {
+    return;
+  }
+  const RcString serialized = toSVGTransformString(transform);
+  if (serialized.empty()) {
+    removeAttribute("transform");
+  } else {
+    setAttributeWithoutSettledTransformPaint("transform", serialized);
+  }
 }
 
 std::vector<TransformFunction> SVGGraphicsElement::transformList() const {
@@ -244,7 +257,7 @@ Expected<std::optional<std::vector<RcString>>, DomError> SVGGraphicsElement::req
 Expected<void, DomError> SVGGraphicsElement::setRequiredExtensions(
     const std::optional<std::vector<RcString>>& value) {
   if (!value) {
-    removeAttributeFromXMLMutation("requiredExtensions");
+    removeAttribute("requiredExtensions");
     return {};
   }
   const std::optional<std::string> joined =
@@ -252,8 +265,7 @@ Expected<void, DomError> SVGGraphicsElement::setRequiredExtensions(
   if (!joined) {
     return Unexpected(ListTooLargeError());
   }
-  (void)setAttributeFromXMLMutation("requiredExtensions", *joined);
-  return {};
+  return setAttribute("requiredExtensions", *joined);
 }
 
 Expected<std::optional<std::vector<RcString>>, DomError> SVGGraphicsElement::systemLanguage()
@@ -271,7 +283,7 @@ Expected<std::optional<std::vector<RcString>>, DomError> SVGGraphicsElement::sys
 Expected<void, DomError> SVGGraphicsElement::setSystemLanguage(
     const std::optional<std::vector<RcString>>& value) {
   if (!value) {
-    removeAttributeFromXMLMutation("systemLanguage");
+    removeAttribute("systemLanguage");
     return {};
   }
   const std::optional<std::string> joined =
@@ -279,8 +291,7 @@ Expected<void, DomError> SVGGraphicsElement::setSystemLanguage(
   if (!joined) {
     return Unexpected(ListTooLargeError());
   }
-  (void)setAttributeFromXMLMutation("systemLanguage", *joined);
-  return {};
+  return setAttribute("systemLanguage", *joined);
 }
 
 double SVGGraphicsElement::computedStrokeWidth() const {
@@ -341,7 +352,7 @@ std::optional<Path> SVGGraphicsElement::resolvedSimpleClipPathOutline(std::size_
     return std::nullopt;
   }
   const Transform2d documentFromClip =
-      source->unitsTransform * source->parentFromEntity *
+      source->parentFromEntity * source->unitsTransform *
       components::LayoutSystem().getEntityFromWorldTransform(handle_);
   return TransformClipOutline(*source->path, documentFromClip, maxBytes);
 }

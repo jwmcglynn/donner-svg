@@ -86,8 +86,6 @@ public:
    * Set the `transform` attribute from a list of functions. An empty list sets an empty
    * attribute, which is the identity. A CSS `transform` declaration still overrides it.
    *
-   * Like the other typed setters, this does not edit \ref SVGDocument::source.
-   *
    * @param functions Functions in authored order, so the last one applies to the content first.
    * @return False, leaving the element unchanged, if an argument or the combined matrix is not
    *   finite.
@@ -217,8 +215,7 @@ public:
   [[nodiscard]] Expected<std::optional<std::vector<RcString>>, DomError> requiredExtensions() const;
 
   /**
-   * Set the extensions that this element requires. This writes the `requiredExtensions` attribute,
-   * and does not edit the document's source text.
+   * Set the extensions that this element requires. This writes the `requiredExtensions` attribute.
    *
    * @param value Extension names, joined with spaces, so one that contains whitespace reads back as
    *   several. Pass \c std::nullopt to remove the attribute.
@@ -244,8 +241,7 @@ public:
   [[nodiscard]] Expected<std::optional<std::vector<RcString>>, DomError> systemLanguage() const;
 
   /**
-   * Set the languages that this element is meant for. This writes the `systemLanguage` attribute,
-   * and does not edit the document's source text.
+   * Set the languages that this element is meant for. This writes the `systemLanguage` attribute.
    *
    * @param value BCP 47 language tags, joined with commas, so one that contains a comma reads back
    *   as several. Pass \c std::nullopt to remove the attribute.

@@ -179,8 +179,8 @@ public:
 
   /**
    * Set the X position of the light, in the coordinate system of the filter's `primitiveUnits`.
-   * This writes the `x` attribute, and does not edit the document's source text. A NaN or infinite
-   * value is ignored, since an attribute cannot represent it.
+   * This writes the `x` attribute. A NaN or infinite value is ignored, since an attribute cannot
+   * represent it.
    *
    * @param value New value, which must be finite.
    */
@@ -195,8 +195,8 @@ public:
 
   /**
    * Set the Y position of the light, in the coordinate system of the filter's `primitiveUnits`.
-   * This writes the `y` attribute, and does not edit the document's source text. A NaN or infinite
-   * value is ignored, since an attribute cannot represent it.
+   * This writes the `y` attribute. A NaN or infinite value is ignored, since an attribute cannot
+   * represent it.
    *
    * @param value New value, which must be finite.
    */
@@ -211,8 +211,8 @@ public:
 
   /**
    * Set the Z position of the light, in the coordinate system of the filter's `primitiveUnits`.
-   * This writes the `z` attribute, and does not edit the document's source text. A NaN or infinite
-   * value is ignored, since an attribute cannot represent it.
+   * This writes the `z` attribute. A NaN or infinite value is ignored, since an attribute cannot
+   * represent it.
    *
    * @param value New value, which must be finite.
    */

@@ -34,6 +34,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/style/StyleComponent.h"
+#include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/renderer/RendererUtils.h"
 
 using testing::AllOf;
@@ -333,6 +334,43 @@ TEST(SVGParser, ExpandedMaskLayersAreChargedToParsedPayloadBudget) {
   }
   EXPECT_EQ(elementsWithMask, 1u);
   EXPECT_LE(totalRetainedComplexBytes, options.maximumParsedPayloadSize);
+}
+
+TEST(SVGParser, RejectedUpdateStyleRestoresStyleAttributeAndSubsequentMerges) {
+  std::string compactLayers;
+  for (std::size_t i = 0; i < 64; ++i) {
+    if (i > 0) {
+      compactLayers += ",";
+    }
+    compactLayers += "0";
+  }
+
+  SVGParser::Options options;
+  options.maximumParsedPayloadSize = 16 * 1024;
+  ParseWarningSink warnings;
+  auto result = SVGParser::ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' style='fill: red'/></svg>", warnings,
+      options);
+  ASSERT_THAT(result, NoParseError());
+
+  auto rect = result.result().querySelector("#r");
+  ASSERT_THAT(rect, testing::Optional(testing::_));
+
+  // Expanding 64 mask layers requires ~20 KiB > 16 KiB budget and must roll back both
+  // StyleComponent and the `style` attribute so subsequent merges do not see the rejected mask.
+  rect->updateStyle("mask: " + compactLayers);
+  EXPECT_THAT(rect->getAttribute("style"), testing::Optional(testing::Eq("fill: red")));
+  EXPECT_THAT(rect->specifiedStyle(), testing::NotNull());
+  EXPECT_THAT(rect->specifiedStyle()->maskImage.get(), testing::Eq(std::nullopt));
+
+  rect->updateStyle("opacity: 0.5");
+  const auto mergedStyle = rect->getAttribute("style");
+  ASSERT_THAT(mergedStyle, testing::Optional(testing::_));
+  EXPECT_THAT(std::string_view(*mergedStyle), testing::HasSubstr("fill: red"));
+  EXPECT_THAT(std::string_view(*mergedStyle), testing::HasSubstr("opacity: 0.5"));
+  EXPECT_THAT(std::string_view(*mergedStyle), testing::Not(testing::HasSubstr("mask")));
+  EXPECT_THAT(rect->specifiedStyle()->maskImage.get(), testing::Eq(std::nullopt));
+  EXPECT_THAT(rect->specifiedStyle()->opacity.get(), testing::Optional(testing::DoubleEq(0.5)));
 }
 
 TEST(SVGParser, StylesheetPointMappingDoesNotChangeExistingRangeEndSemantics) {
@@ -1184,7 +1222,12 @@ TEST(SVGParser, AttributeDiagnosticsPrecedeContentBudgetDiagnostics) {
   const auto text = result.result().querySelector("text");
   ASSERT_THAT(text, testing::Ne(std::nullopt));
   EXPECT_THAT(text->getAttribute("stroke-width"), testing::Optional(RcString("invalid")));
-  EXPECT_THAT(text->cast<SVGTextElement>().textContent(), testing::IsEmpty());
+  // Text stays in the XML tree even when the projected TextComponent is rejected.
+  EXPECT_THAT(text->cast<SVGTextElement>().textContent(), testing::Eq("onetwo"));
+  const auto* projectedText = text->entityHandle().try_get<components::TextComponent>();
+  if (projectedText != nullptr) {
+    EXPECT_THAT(projectedText->text, testing::IsEmpty());
+  }
 }
 
 TEST(SVGParser, NestedElementsConsumeTextChunksButNotDescriptiveChunks) {
@@ -1204,8 +1247,12 @@ TEST(SVGParser, NestedElementsConsumeTextChunksButNotDescriptiveChunks) {
       ASSERT_THAT(parent, testing::Ne(std::nullopt));
       const bool rejected = tag == "text" && limit == 2;
       if (tag == "text") {
-        EXPECT_THAT(parent->cast<SVGTextElement>().textContent(),
-                    testing::Eq(rejected ? "" : "onetwo"));
+        // Text stays in the XML tree even when the projected TextComponent is rejected.
+        EXPECT_THAT(parent->cast<SVGTextElement>().textContent(), testing::Eq("onetwo"));
+        const auto* projectedText = parent->entityHandle().try_get<components::TextComponent>();
+        const std::string_view projected =
+            projectedText != nullptr ? std::string_view(projectedText->text) : std::string_view();
+        EXPECT_THAT(projected, testing::Eq(rejected ? "" : "onetwo"));
       } else {
         EXPECT_THAT(parent->entityHandle().get<components::DescriptiveTextComponent>().text,
                     testing::Eq("onetwo"));
@@ -1574,7 +1621,14 @@ TEST_P(NestedSvgOptionsTest, ContentProjectionLimitAppliesToDataChild) {
   auto child = SVGDocument::CreateFromHandle(childHandle);
   const DocumentReadAccess access = child.readAccess();
   ASSERT_TRUE(child.querySelector("#t"));
-  EXPECT_TRUE(child.querySelector("#t")->cast<SVGTextElement>().textContent().empty());
+  // Text stays in the XML tree even when the projected TextComponent is rejected.
+  EXPECT_THAT(child.querySelector("#t")->cast<SVGTextElement>().textContent(),
+              testing::Eq("onetwo"));
+  const auto* projectedText =
+      child.querySelector("#t")->entityHandle().try_get<components::TextComponent>();
+  if (projectedText != nullptr) {
+    EXPECT_THAT(projectedText->text, testing::IsEmpty());
+  }
   EXPECT_TRUE(child.registry()
                   .ctx()
                   .get<components::ParsedPayloadResourceBudget>()

@@ -53,14 +53,6 @@ namespace donner::svg::components {
 
 class TreeMutation;
 
-/// Result of \ref SVGDocumentContext::reapplyTypedAttribute.
-struct TypedAttributeEdit {
-  /// Whether the edited attribute is one of the element's type-specific attributes.
-  bool typed = false;
-  /// The edited attribute's parse error or warning, if its value did not parse.
-  std::optional<ParseDiagnostic> diagnostic;
-};
-
 /**
  * Holds global state of an SVG document, such as the root element, id-to-element mapping, and the
  * document size.
@@ -176,42 +168,14 @@ public:
                                                const xml::XMLNode&)>
       parseEditedElementContents;
 
-  /// Process-wide default callback type for \ref reapplyTypedAttribute.
-  using DefaultTypedAttributeReapplierFn = TypedAttributeEdit (*)(std::string_view,
-                                                                  const SVGElement&,
-                                                                  const xml::XMLQualifiedNameRef&);
+  /// Optional callback installed by \ref SVGDocument to invalidate cached text layout without
+  /// introducing a dependency cycle from `components_core` to `text_invalidation`.
+  void (*invalidateTextLayout)(EntityHandle) = nullptr;
 
-  /**
-   * Register the process-wide default \ref reapplyTypedAttribute callback installed by
-   * `//donner/svg/parser` at startup for documents constructed programmatically without
-   * \ref parser::SVGParser.
-   *
-   * @param reapplier Non-null callback function pointer.
-   */
-  static void SetDefaultTypedAttributeReapplier(DefaultTypedAttributeReapplierFn reapplier);
-
-  /**
-   * Return the registered process-wide default \ref reapplyTypedAttribute callback installed by
-   * `//donner/svg/parser` at startup.
-   */
-  static DefaultTypedAttributeReapplierFn DefaultTypedAttributeReapplier();
-
-  /**
-   * Re-derives the state of one type-specific attribute of an element, such as a marker's `refX`, a
-   * polyline's `points` or a filter primitive's `dx`, after a mutation set or removed it, the way
-   * the parser that built this document does: a removed or invalid value takes its initial value
-   * exactly as a fresh parse gives. Every other attribute's state, including values set through the
-   * typed setters, is untouched. Initialized from \ref DefaultTypedAttributeReapplier for
-   * programmatic documents and overridden with the parse's \ref parser::SVGParser::Options for
-   * parsed documents.
-   *
-   * Takes the current document source, the element and the edited attribute's name, and returns
-   * whether that attribute is one of the element's type-specific attributes and, if its new value
-   * did not parse, the error or warning.
-   */
-  std::function<TypedAttributeEdit(std::string_view, const SVGElement&,
-                                   const xml::XMLQualifiedNameRef&)>
-      reapplyTypedAttribute;
+  /// Nesting depth of active batch mutations that project `<text>`, descriptive, or `<style>`
+  /// content once after XML tree changes complete, suppressing per-child refreshes in
+  /// \ref TreeMutation.
+  std::uint32_t suppressProjectedContentRefreshDepth = 0;
 
   /**
    * Get the entity with the given ID, using the internal id-to-entity mapping.
@@ -265,6 +229,9 @@ public:
   bool hasActiveDetachedNodeCollectionDeferral() const {
     return getSharedDocumentState()->hasActiveDetachedNodeCollectionDeferral();
   }
+
+  /// Rehydrate the shared_ptr for the Registry.
+  std::shared_ptr<Registry> sharedRegistry() const { return getSharedRegistry(); }
 
   /// Keep detached nodes alive until the result is destroyed, while the document calls user code.
   DetachedNodeCollectionDeferral deferDetachedNodeCollection() const {
@@ -352,6 +319,34 @@ private:
 
   /// Mapping from ID to the elements that have it.
   std::unordered_map<RcString, ElementsWithId> elementsById_;
+};
+
+/// RAII guard that suppresses per-child projected-content refreshes in \ref TreeMutation while a
+/// multi-node XML mutation or source edit runs and refreshes projections once on completion.
+class ScopedSuppressProjectedContentRefresh {
+public:
+  /// Begin suppressing per-child projected-content refreshes on \p registry, if it has an
+  /// \ref SVGDocumentContext.
+  explicit ScopedSuppressProjectedContentRefresh(Registry& registry)
+      : context_(registry.ctx().find<SVGDocumentContext>()) {
+    if (context_ != nullptr) {
+      ++context_->suppressProjectedContentRefreshDepth;
+    }
+  }
+
+  /// Restore the previous suppression depth.
+  ~ScopedSuppressProjectedContentRefresh() {
+    if (context_ != nullptr) {
+      --context_->suppressProjectedContentRefreshDepth;
+    }
+  }
+
+  ScopedSuppressProjectedContentRefresh(const ScopedSuppressProjectedContentRefresh&) = delete;
+  ScopedSuppressProjectedContentRefresh& operator=(const ScopedSuppressProjectedContentRefresh&) =
+      delete;
+
+private:
+  SVGDocumentContext* context_ = nullptr;
 };
 
 }  // namespace donner::svg::components

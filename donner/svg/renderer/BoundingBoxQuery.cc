@@ -655,6 +655,8 @@ private:
             return shapes_.insetClipPath(element, value, budget);
           } else if constexpr (std::is_same_v<T, PathClipPath>) {
             return shapes_.pathClipPath(element, value, budget);
+          } else if constexpr (std::is_same_v<T, GeometryBoxClipPath>) {
+            return shapes_.geometryBoxClipPath(element, value, budget);
           } else {
             return Path();
           }
@@ -683,7 +685,14 @@ private:
       return ClipRegion{.applies = true};
     }
 
+    // Apply the objectBoundingBox mapping before the `<clipPath>`'s own transform so child
+    // transforms apply in normalized OBB space and the `<clipPath>`'s self-transform applies in
+    // referencing user space, matching RendererDriver. Keep `targetFromClipRoot` free of the
+    // outermost `<clipPath>`'s own transform so nested `objectBoundingBox` clips reset to the
+    // referencing space.
+    const Transform2d userFromClipPath = layout_.getEntityFromWorldTransform(*clipPathElement);
     Transform2d targetFromClipRoot = targetFromUser;
+    Transform2d targetFromClipContent = userFromClipPath * targetFromUser;
     if (PresentedClipPathUnits(registry_, clipPathElement->entity()) ==
         ClipPathUnits::ObjectBoundingBox) {
       // The object bounding box, in the same user space as the clip.
@@ -692,11 +701,13 @@ private:
         endReference(clipPathElement->entity());
         return ClipRegion{.applies = true};
       }
-      targetFromClipRoot = Transform2d::Scale(objectBox->size()) *
-                           Transform2d::Translate(objectBox->topLeft) * targetFromUser;
+      const Transform2d userFromObjectBox =
+          Transform2d::Scale(objectBox->size()) * Transform2d::Translate(objectBox->topLeft);
+      targetFromClipRoot = userFromObjectBox * targetFromUser;
+      targetFromClipContent = userFromObjectBox * targetFromClipContent;
     }
     const ClipRegion region =
-        clipPathContentRegion(*clipPathElement, targetFromClipRoot, targetFromClipRoot);
+        clipPathContentRegion(*clipPathElement, targetFromClipContent, targetFromClipRoot);
     endReference(clipPathElement->entity());
     return region;
   }
@@ -716,17 +727,14 @@ private:
    * the `clipPath` element's own `clip-path`.
    *
    * @param clipPathElement The `clipPath` element.
-   * @param targetFromReference Maps the space this `clipPath` is placed in into the target.
+   * @param targetFromClipContent Maps this `clipPath`'s content space into the target.
    * @param targetFromClipRoot Maps the space the outermost `clipPath` of the chain is applied in
    *   (the referencing user space, after the object bounding box mapping for `objectBoundingBox`
    *   units) into the target.
    */
   ClipRegion clipPathContentRegion(EntityHandle clipPathElement,
-                                   const Transform2d& targetFromReference,
+                                   const Transform2d& targetFromClipContent,
                                    const Transform2d& targetFromClipRoot) {
-    // `clipPath` content does not inherit the `clipPath`'s ancestors' transforms, only its own.
-    const Transform2d targetFromClipContent =
-        layout_.getEntityFromWorldTransform(clipPathElement) * targetFromReference;
     ClipRegion region{.applies = true};
     const BoundingBoxOptions contentOptions{.clipped = true};
     for (Entity child = clipPathElement.get<TreeComponent>().firstChild(); child != entt::null;
@@ -773,9 +781,11 @@ private:
     }
     const bool objectBoundingBoxUnits =
         PresentedClipPathUnits(registry_, nested->entity()) == ClipPathUnits::ObjectBoundingBox;
-    const ClipRegion region = clipPathContentRegion(
-        *nested, objectBoundingBoxUnits ? targetFromClipRoot : targetFromClipContent,
-        targetFromClipRoot);
+    const Transform2d userFromNested = layout_.getEntityFromWorldTransform(*nested);
+    const Transform2d targetFromNestedContent =
+        userFromNested * (objectBoundingBoxUnits ? targetFromClipRoot : targetFromClipContent);
+    const ClipRegion region =
+        clipPathContentRegion(*nested, targetFromNestedContent, targetFromClipRoot);
     endReference(nested->entity());
     return region;
   }

@@ -224,8 +224,7 @@ public:
   RcString title() const;
 
   /**
-   * Set the title of the stylesheet. This writes the `title` attribute, and does not edit the
-   * document's source text.
+   * Set the title of the stylesheet. This writes the `title` attribute.
    *
    * @param value Stylesheet title.
    */

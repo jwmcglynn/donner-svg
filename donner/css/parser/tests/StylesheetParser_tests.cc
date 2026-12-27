@@ -1753,4 +1753,16 @@ TEST(StylesheetParser, DefaultNamespaceImplicitUniversalPreservesSpecificity) {
   EXPECT_EQ(Specificity(sheet.rules()[5].selector.maxSpecificity()), Specificity::FromABC(0, 1, 1));
 }
 
+TEST(StylesheetParser, NestedSelectorFiltersPseudoElementsFromParentIs) {
+  ParseWarningSink warnings;
+  const Stylesheet sheet =
+      StylesheetParser::Parse(".group, text::first-letter { g { rect { fill: red; } } }", warnings);
+  ASSERT_EQ(sheet.rules().size(), 1u);
+  const Selector& selector = sheet.rules()[0].selector;
+  ASSERT_EQ(selector.entries.size(), 1u);
+  EXPECT_TRUE(selector.entries[0].isValid());
+  // Outer .group survives both nesting levels while text::first-letter is excluded from :is().
+  EXPECT_EQ(Specificity(selector.maxSpecificity()), Specificity::FromABC(0, 1, 2));
+}
+
 }  // namespace donner::css::parser

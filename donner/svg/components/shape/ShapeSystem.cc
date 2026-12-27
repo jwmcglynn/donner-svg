@@ -952,7 +952,9 @@ public:
       const auto& tree = current.get<donner::components::TreeComponent>();
       for (Entity child = tree.lastChild(); child != entt::null;
            child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
-        stack.push_back(child);
+        if (registry.any_of<ElementTypeComponent, ShadowEntityComponent>(child)) {
+          stack.push_back(child);
+        }
       }
     }
   }
@@ -1035,6 +1037,9 @@ private:
                          Stack& stack) const {
     const EntityHandle childHandle(registry, childEntity);
     const EntityHandle childLight = LightElement(childHandle);
+    if (!childLight.all_of<ElementTypeComponent>()) {
+      return;
+    }
     const auto* behavior = childLight.try_get<RenderingBehaviorComponent>();
     Transform2d parentFromChild;
     if (!behavior || behavior->appliesSelfTransform) {
@@ -1199,10 +1204,10 @@ private:
   /// directly (for example CSS basic-shape `clip-path` reference boxes on `<clipPath>`).
   static bool IsNonrenderedForBounds(EntityHandle child, EntityHandle light, bool isRoot) {
     const auto* type = light.try_get<ElementTypeComponent>();
-    if (type && (type->type() == ElementType::Unknown || IsFilterElementFamily(type->type()))) {
+    if (!type || type->type() == ElementType::Unknown || IsFilterElementFamily(type->type())) {
       return true;
     }
-    if (isRoot && type && IsNonrenderedContainerType(type->type())) {
+    if (isRoot && IsNonrenderedContainerType(type->type())) {
       return false;
     }
     const auto* behavior = light.try_get<RenderingBehaviorComponent>();
@@ -1670,6 +1675,23 @@ Path ShapeSystem::insetClipPath(EntityHandle handle, const InsetClipPath& inset,
     return {};
   }
   return BuildRoundedInsetClip(rect, *radii);
+}
+
+Path ShapeSystem::geometryBoxClipPath(EntityHandle handle, const GeometryBoxClipPath& geometryBox,
+                                      CircleClipGeometryBudget& budget) {
+  if (!budget.reserve(9)) {
+    return {};
+  }
+  const std::optional<Box2d> box = getCircleReferenceBox(handle, geometryBox.box, budget);
+  if (!box || box->isEmpty()) {
+    return {};
+  }
+  const std::array<double, 4> coordinates = {box->topLeft.x, box->topLeft.y, box->bottomRight.x,
+                                             box->bottomRight.y};
+  if (!std::all_of(coordinates.begin(), coordinates.end(), IsRenderableClipCoordinate)) {
+    return {};
+  }
+  return PathBuilder().addRect(*box).build();
 }
 
 Path ShapeSystem::pathClipPath(EntityHandle handle, const PathClipPath& path,

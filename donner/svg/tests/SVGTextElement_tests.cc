@@ -19,13 +19,19 @@
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/css/FontFace.h"
 #include "donner/svg/SVGTSpanElement.h"
+#include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
+#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/tests/ParserTestUtils.h"
@@ -2036,6 +2042,491 @@ TEST(SVGTextElementTests, PositionListsAreIndependentCopies) {
   EXPECT_THAT(rotate, testing::ElementsAre(7.0, 8.0));
   EXPECT_THAT(text->xList(), testing::ElementsAre(Lengthd(100)));
   EXPECT_THAT(text->rotateList(), testing::ElementsAre(200.0));
+}
+
+TEST(SVGTextElementPublicApiTests, XmlNodeRemoveTextChildClearsLayoutAndPixels) {
+  constexpr std::string_view kWithText =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">)"
+      R"(<text id="t" x="10" y="25" font-family="fallback-font" font-size="16px">Hello</text></svg>)";
+  constexpr std::string_view kEmpty =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><text id="t"/></svg>)";
+
+  SVGDocument doc = instantiateSubtree(kWithText);
+  auto text = doc.querySelector("#t")->cast<SVGTextElement>();
+  ASSERT_EQ(text.getNumberOfChars(), 5);
+  ASSERT_GT(text.getComputedTextLength(), 0.0);
+
+  auto xmlText = xml::XMLNode::TryCast(text.entityHandle());
+  ASSERT_THAT(xmlText, Ne(std::nullopt));
+  auto dataChild = xmlText->firstChild();
+  ASSERT_THAT(dataChild, Ne(std::nullopt));
+  ASSERT_EQ(dataChild->type(), xml::XMLNode::Type::Data);
+  dataChild->remove();
+
+  EXPECT_EQ(text.textContent(), RcString(""));
+  EXPECT_EQ(text.getNumberOfChars(), 0);
+  EXPECT_DOUBLE_EQ(text.getComputedTextLength(), 0.0);
+
+  SVGDocument emptyDoc = instantiateSubtree(kEmpty);
+  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+            RendererTestUtils::renderToAsciiImage(std::move(emptyDoc)).generated);
+}
+
+TEST(SVGTextElementPublicApiTests, XmlNodeInsertReplaceMoveAndSetValueRefreshTextLayout) {
+  SVGDocument doc = instantiateSubtree(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+      R"(<defs><path id="p" d="M 0 20 L 100 20"/></defs>)"
+      R"(<text id="t" x="10" y="20" font-family="fallback-font" font-size="12px">)"
+      R"(<tspan id="sp">A</tspan><textPath id="tp" href="#p">B</textPath>)"
+      R"(<a id="link" href="#p">C</a></text>)"
+      R"(<text id="dst" x="10" y="35" font-family="fallback-font" font-size="12px"></text>)"
+      R"(<title id="ti">old-title</title><desc id="de">old-desc</desc>)"
+      R"(<style id="st">rect { fill: red; }</style><rect id="r" width="10" height="10"/></svg>)");
+  xml::XMLDocument xmlDoc = doc.xmlDocument();
+
+  auto tspan = doc.querySelector("#sp")->cast<SVGTSpanElement>();
+  auto textPath = doc.querySelector("#tp")->cast<SVGTextContentElement>();
+  auto dst = doc.querySelector("#dst")->cast<SVGTextElement>();
+  ASSERT_EQ(tspan.getNumberOfChars(), 1);
+  ASSERT_EQ(textPath.getNumberOfChars(), 1);
+  ASSERT_EQ(dst.getNumberOfChars(), 0);
+
+  // Insert CDATA into <tspan> and replace Data inside <textPath>.
+  auto tspanNode = *xml::XMLNode::TryCast(tspan.entityHandle());
+  tspanNode.appendChild(xml::XMLNode::CreateCDataNode(xmlDoc, "Z"));
+  EXPECT_EQ(tspan.getNumberOfChars(), 2);
+  EXPECT_EQ(tspan.textContent(), RcString("AZ"));
+
+  auto tpNode = *xml::XMLNode::TryCast(textPath.entityHandle());
+  tpNode.replaceChild(xml::XMLNode::CreateDataNode(xmlDoc, "XY"), *tpNode.firstChild());
+  EXPECT_EQ(textPath.getNumberOfChars(), 2);
+  EXPECT_EQ(textPath.textContent(), RcString("XY"));
+
+  // Move Data from <a> to <text id="dst">.
+  auto link = doc.querySelector("#link")->cast<SVGTextContentElement>();
+  auto linkNode = *xml::XMLNode::TryCast(link.entityHandle());
+  auto dstNode = *xml::XMLNode::TryCast(dst.entityHandle());
+  auto moved = *linkNode.firstChild();
+  dstNode.appendChild(moved);
+  EXPECT_EQ(link.getNumberOfChars(), 0);
+  EXPECT_EQ(dst.getNumberOfChars(), 1);
+  EXPECT_EQ(dst.textContent(), RcString("C"));
+
+  // setValue on moved node updates <text id="dst">.
+  moved.setValue("WXYZ");
+  EXPECT_EQ(dst.getNumberOfChars(), 4);
+  EXPECT_EQ(dst.textContent(), RcString("WXYZ"));
+
+  // <title> and <desc> update DescriptiveTextComponent on Data removal.
+  auto titleNode = *xml::XMLNode::TryCast(doc.querySelector("#ti")->entityHandle());
+  titleNode.firstChild()->remove();
+  EXPECT_EQ(
+      doc.querySelector("#ti")->entityHandle().get<components::DescriptiveTextComponent>().text,
+      RcString(""));
+  auto descNode = *xml::XMLNode::TryCast(doc.querySelector("#de")->entityHandle());
+  descNode.firstChild()->setValue("new-desc");
+  EXPECT_EQ(
+      doc.querySelector("#de")->entityHandle().get<components::DescriptiveTextComponent>().text,
+      RcString("new-desc"));
+
+  // <style> re-parses when its Data child is replaced.
+  auto rect = doc.querySelector("#r").value();
+  EXPECT_EQ(rect.getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF)))));
+  auto styleNode = *xml::XMLNode::TryCast(doc.querySelector("#st")->entityHandle());
+  styleNode.replaceChild(xml::XMLNode::CreateDataNode(xmlDoc, "rect { fill: lime; }"),
+                         *styleNode.firstChild());
+  EXPECT_EQ(rect.getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0xFF, 0, 0xFF)))));
+  EXPECT_EQ(doc.querySelector("#st")
+                ->entityHandle()
+                .get<components::StylesheetComponent>()
+                .stylesheet.rules()
+                .size(),
+            1u);
+
+  // removeChild, insertBefore, replaceChild with Comment and CData, and empty appendChild.
+  auto commentNode = xml::XMLNode::CreateCommentNode(xmlDoc, "note");
+  dstNode.replaceChild(commentNode, *dstNode.firstChild());
+  EXPECT_EQ(dst.getNumberOfChars(), 0);
+  EXPECT_EQ(dst.textContent(), RcString(""));
+
+  dstNode.appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "tail"));
+  EXPECT_EQ(dst.textContent(), RcString("tail"));
+  dstNode.insertBefore(xml::XMLNode::CreateCDataNode(xmlDoc, "head-"), *dstNode.firstChild());
+  EXPECT_EQ(dst.textContent(), RcString("head-tail"));
+  dstNode.removeChild(*dstNode.firstChild());
+  EXPECT_EQ(dst.textContent(), RcString("tail"));
+
+  // Move <style> text out to <text id="dst"> and verify both parents match expectations.
+  auto styleFirst = *styleNode.firstChild();
+  dstNode.appendChild(styleFirst);
+  EXPECT_EQ(doc.querySelector("#st")
+                ->entityHandle()
+                .get<components::StylesheetComponent>()
+                .stylesheet.rules()
+                .size(),
+            0u);
+  EXPECT_EQ(dst.textContent(), RcString("tailrect { fill: lime; }"));
+  // Move it back into <style> and confirm rule count and computed fill restore.
+  styleNode.appendChild(styleFirst);
+  EXPECT_EQ(dst.textContent(), RcString("tail"));
+  EXPECT_EQ(doc.querySelector("#st")
+                ->entityHandle()
+                .get<components::StylesheetComponent>()
+                .stylesheet.rules()
+                .size(),
+            1u);
+  EXPECT_EQ(rect.getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0xFF, 0, 0xFF)))));
+
+  // Compare rendered output of the mutated document against a fresh parse of equivalent markup.
+  SVGDocument fresh = instantiateSubtree(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+      R"(<defs><path id="p" d="M 0 20 L 100 20"/></defs>)"
+      R"(<text id="t" x="10" y="20" font-family="fallback-font" font-size="12px">)"
+      R"(<tspan id="sp">AZ</tspan><textPath id="tp" href="#p">XY</textPath>)"
+      R"(<a id="link" href="#p"></a></text>)"
+      R"(<text id="dst" x="10" y="35" font-family="fallback-font" font-size="12px">tail</text>)"
+      R"(<title id="ti"></title><desc id="de">new-desc</desc>)"
+      R"(<style id="st">rect { fill: lime; }</style><rect id="r" width="10" height="10"/></svg>)");
+  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+            RendererTestUtils::renderToAsciiImage(std::move(fresh)).generated);
+}
+
+TEST(SVGTextElementPublicApiTests, XmlNodeDescriptiveElementEnforcesProjectedTextBudget) {
+  constexpr std::size_t kLimit = 16384;
+  SVGDocument doc = instantiateSubtree(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><title id="ti">ok</title><desc id="de">ok</desc></svg>)");
+  auto& registry = doc.registry();
+  registry.ctx().erase<components::ParsedPayloadResourceBudget>();
+  auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = kLimit});
+
+  xml::XMLDocument xmlDoc = doc.xmlDocument();
+  const std::string huge(100000, 'z');
+
+  auto title = doc.querySelector("#ti").value();
+  auto titleNode = *xml::XMLNode::TryCast(title.entityHandle());
+  titleNode.firstChild()->setValue(std::string_view(huge));
+  EXPECT_TRUE(budget.securityStats().rejected);
+  EXPECT_EQ(title.entityHandle().get<components::DescriptiveTextComponent>().text, RcString(""));
+
+  auto desc = doc.querySelector("#de").value();
+  auto descNode = *xml::XMLNode::TryCast(desc.entityHandle());
+  descNode.appendChild(xml::XMLNode::CreateDataNode(xmlDoc, std::string_view(huge)));
+  EXPECT_EQ(desc.entityHandle().get<components::DescriptiveTextComponent>().text, RcString(""));
+  EXPECT_EQ(budget.securityStats().projectedTextBytes, 0u);
+}
+
+TEST(SVGTextElementPublicApiTests,
+     XmlNodeAppendIntoEmptyStyleTitleAndDescCreatesComponentsAndRenders) {
+  SVGDocument doc =
+      instantiateSubtree(R"(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">)"
+                         R"(<style id="e"></style><title id="ti"></title><desc id="de"></desc>)"
+                         R"(<rect id="r" width="20" height="20"/></svg>)");
+  xml::XMLDocument xmlDoc = doc.xmlDocument();
+
+  auto style = doc.querySelector("#e").value();
+  auto title = doc.querySelector("#ti").value();
+  auto desc = doc.querySelector("#de").value();
+  auto rect = doc.querySelector("#r").value();
+
+  xml::XMLNode::TryCast(style.entityHandle())
+      ->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "rect { fill: lime; }"));
+  xml::XMLNode::TryCast(title.entityHandle())
+      ->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "My Title"));
+  xml::XMLNode::TryCast(desc.entityHandle())
+      ->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "My Desc"));
+
+  ASSERT_TRUE(style.entityHandle().all_of<components::StylesheetComponent>());
+  EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().stylesheet.rules().size(),
+            1u);
+  ASSERT_TRUE(title.entityHandle().all_of<components::DescriptiveTextComponent>());
+  EXPECT_EQ(title.entityHandle().get<components::DescriptiveTextComponent>().text,
+            RcString("My Title"));
+  ASSERT_TRUE(desc.entityHandle().all_of<components::DescriptiveTextComponent>());
+  EXPECT_EQ(desc.entityHandle().get<components::DescriptiveTextComponent>().text,
+            RcString("My Desc"));
+  EXPECT_EQ(rect.getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0xFF, 0, 0xFF)))));
+
+  SVGDocument fresh = instantiateSubtree(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">)"
+      R"(<style id="e">rect { fill: lime; }</style><title id="ti">My Title</title>)"
+      R"(<desc id="de">My Desc</desc><rect id="r" width="20" height="20"/></svg>)");
+  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+            RendererTestUtils::renderToAsciiImage(std::move(fresh)).generated);
+}
+
+TEST(SVGTextElementPublicApiTests,
+     XmlNodeInsertReplaceAndRemoveTspanBetweenDataAndCDataRendersInDomOrder) {
+  // The default test canvas is 16x16 and shows only the first letter, so draw the whole text.
+  const auto parseFullSize = [](std::string_view source) {
+    return instantiateSubtree(source, parser::SVGParser::Options(), Vector2i(180, 60));
+  };
+
+  // 1. Insert <tspan>X</tspan> between Data("A") and CData("B"), then remove it.
+  {
+    SVGDocument doc =
+        parseFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+                      R"(<defs><tspan id="x">X</tspan></defs>)"
+                      R"(<text id="t" x="4" y="24" font-size="16">A<![CDATA[B]]></text></svg>)");
+    auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
+    auto textNode = xml::XMLNode::TryCast(text.entityHandle());
+    ASSERT_THAT(textNode, Ne(std::nullopt));
+    auto cdataB = textNode->lastChild();
+    ASSERT_THAT(cdataB, Ne(std::nullopt));
+    ASSERT_EQ(cdataB->type(), xml::XMLNode::Type::CData);
+
+    auto tspan = doc.querySelector("#x").value();
+    auto tspanNode = xml::XMLNode::TryCast(tspan.entityHandle());
+    ASSERT_THAT(tspanNode, Ne(std::nullopt));
+    textNode->insertBefore(*tspanNode, *cdataB);
+
+    SVGDocument freshAxb = parseFullSize(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAxb)).generated);
+
+    tspanNode->remove();
+    SVGDocument freshAb =
+        parseFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+                      R"(<defs></defs>)"
+                      R"(<text id="t" x="4" y="24" font-size="16">AB</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAb)).generated);
+  }
+
+  // 2. Replace a comment between Data("A") and CData("B") with <tspan>X</tspan>.
+  {
+    SVGDocument doc = parseFullSize(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+        R"(<defs><tspan id="x">X</tspan></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<!--c--><![CDATA[B]]></text></svg>)");
+    auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
+    auto textNode = xml::XMLNode::TryCast(text.entityHandle());
+    ASSERT_THAT(textNode, Ne(std::nullopt));
+    std::optional<xml::XMLNode> commentNode;
+    for (std::optional<xml::XMLNode> child = textNode->firstChild(); child;
+         child = child->nextSibling()) {
+      if (child->type() == xml::XMLNode::Type::Comment) {
+        commentNode = child;
+        break;
+      }
+    }
+    ASSERT_THAT(commentNode, Ne(std::nullopt));
+
+    auto tspanNode = xml::XMLNode::TryCast(doc.querySelector("#x").value().entityHandle());
+    ASSERT_THAT(tspanNode, Ne(std::nullopt));
+    textNode->replaceChild(*tspanNode, *commentNode);
+
+    SVGDocument freshAxb = parseFullSize(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAxb)).generated);
+  }
+
+  // 3. Insert <tspan>X</tspan> before a trailing comment after Data("A").
+  {
+    SVGDocument doc =
+        parseFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+                      R"(<defs><tspan id="x">X</tspan></defs>)"
+                      R"(<text id="t" x="4" y="24" font-size="16">A<!--c--></text></svg>)");
+    auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
+    auto textNode = xml::XMLNode::TryCast(text.entityHandle());
+    ASSERT_THAT(textNode, Ne(std::nullopt));
+    auto commentNode = textNode->lastChild();
+    ASSERT_THAT(commentNode, Ne(std::nullopt));
+    ASSERT_EQ(commentNode->type(), xml::XMLNode::Type::Comment);
+
+    auto tspanNode = xml::XMLNode::TryCast(doc.querySelector("#x").value().entityHandle());
+    ASSERT_THAT(tspanNode, Ne(std::nullopt));
+    textNode->insertBefore(*tspanNode, *commentNode);
+
+    SVGDocument freshAx = parseFullSize(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan></text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAx)).generated);
+  }
+
+  // 4. Insert before first text child, move within same parent (before first -> between -> after
+  // last), and remove + re-insert.
+  {
+    SVGDocument doc =
+        parseFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+                      R"(<defs><tspan id="x">X</tspan></defs>)"
+                      R"(<text id="t" x="4" y="24" font-size="16">A<![CDATA[B]]></text></svg>)");
+    auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
+    auto textNode = xml::XMLNode::TryCast(text.entityHandle());
+    ASSERT_THAT(textNode, Ne(std::nullopt));
+    auto firstData = textNode->firstChild();
+    auto cdataB = textNode->lastChild();
+    ASSERT_THAT(firstData, Ne(std::nullopt));
+    ASSERT_THAT(cdataB, Ne(std::nullopt));
+
+    auto tspan = doc.querySelector("#x").value();
+    auto tspanNode = xml::XMLNode::TryCast(tspan.entityHandle());
+    ASSERT_THAT(tspanNode, Ne(std::nullopt));
+
+    // Insert before first text child -> XAB.
+    textNode->insertBefore(*tspanNode, *firstData);
+    SVGDocument freshXab = parseFullSize(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16"><tspan id="x">X</tspan>AB</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshXab)).generated);
+
+    // Move within same parent to between A and B -> AXB.
+    textNode->insertBefore(*tspanNode, *cdataB);
+    SVGDocument freshAxb = parseFullSize(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAxb)).generated);
+
+    // Move within same parent to after last text child -> ABX.
+    textNode->appendChild(*tspanNode);
+    SVGDocument freshAbx = parseFullSize(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">AB<tspan id="x">X</tspan></text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAbx)).generated);
+
+    // Remove and re-insert between A and B -> AB then AXB.
+    tspanNode->remove();
+    SVGDocument freshAb =
+        parseFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+                      R"(<defs></defs>)"
+                      R"(<text id="t" x="4" y="24" font-size="16">AB</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAb)).generated);
+
+    textNode->insertBefore(*tspanNode, *cdataB);
+    SVGDocument freshAxb2 = parseFullSize(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAxb2)).generated);
+  }
+
+  // 5. <tspan> and <textPath> as parents, with inserted child <tspan> having its own text children.
+  {
+    SVGDocument doc = parseFullSize(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="180" height="60">)"
+        R"(<defs><path id="p" d="M 4 45 L 176 45"/>)"
+        R"(<tspan id="x1"></tspan><tspan id="x2"></tspan></defs>)"
+        R"(<text x="4" y="20" font-size="14"><tspan id="ts">A<![CDATA[B]]></tspan></text>)"
+        R"(<text font-size="14"><textPath id="tp" href="#p">C<![CDATA[D]]></textPath></text>)"
+        R"(</svg>)");
+    xml::XMLDocument xmlDoc = doc.xmlDocument();
+
+    auto parentTspanNode = xml::XMLNode::TryCast(doc.querySelector("#ts").value().entityHandle());
+    auto inner1Node = xml::XMLNode::TryCast(doc.querySelector("#x1").value().entityHandle());
+    ASSERT_THAT(parentTspanNode, Ne(std::nullopt));
+    ASSERT_THAT(inner1Node, Ne(std::nullopt));
+    inner1Node->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "X"));
+    inner1Node->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "Y"));
+    parentTspanNode->insertBefore(*inner1Node, *parentTspanNode->lastChild());
+
+    auto parentTextPathNode =
+        xml::XMLNode::TryCast(doc.querySelector("#tp").value().entityHandle());
+    auto inner2Node = xml::XMLNode::TryCast(doc.querySelector("#x2").value().entityHandle());
+    ASSERT_THAT(parentTextPathNode, Ne(std::nullopt));
+    ASSERT_THAT(inner2Node, Ne(std::nullopt));
+    inner2Node->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "Z"));
+    parentTextPathNode->insertBefore(*inner2Node, *parentTextPathNode->lastChild());
+
+    SVGDocument fresh = parseFullSize(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="180" height="60">)"
+        R"(<defs><path id="p" d="M 4 45 L 176 45"/></defs>)"
+        R"(<text x="4" y="20" font-size="14"><tspan id="ts">A<tspan id="x1">XY</tspan>B</tspan></text>)"
+        R"(<text font-size="14"><textPath id="tp" href="#p">C<tspan id="x2">Z</tspan>D</textPath></text>)"
+        R"(</svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(fresh)).generated);
+  }
+
+  // 6. A refused hierarchy cycle and an over-limit text edit leave the existing text chunks and
+  // rendered order untouched.
+  {
+    SVGDocument doc = parseFullSize(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan><![CDATA[B]]></text></svg>)");
+    auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
+    auto tspan = doc.querySelector("#x").value();
+    // Inserting an ancestor into its descendant is refused with HierarchyRequestError and must not
+    // alter chunks.
+    EXPECT_THAT(tspan.insertBefore(text, std::nullopt),
+                IsDomError(DomErrorType::HierarchyRequestError));
+
+    // An over-limit source edit inside the text content between A and <tspan> is refused and
+    // leaves existing chunks and rendering intact.
+    {
+      constexpr std::string_view kLimitedSource =
+          R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+          R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan><![CDATA[B]]></text></svg>)";
+      const std::size_t insertAt = kLimitedSource.find("<tspan");
+      ASSERT_NE(insertAt, std::string_view::npos);
+      ParseWarningSink sink = ParseWarningSink::Disabled();
+      parser::SVGParser::Options opts;
+      opts.maximumInputSize = 512;
+      auto limited = parser::SVGParser::ParseSVG(kLimitedSource, sink, opts);
+      ASSERT_FALSE(limited.hasError());
+      SVGDocument limitedDoc = std::move(limited.result());
+      limitedDoc.setCanvasSize(180, 60);
+      const std::string huge(600, 'z');
+      const xml::ApplySourceEditResult overLimit =
+          limitedDoc.xmlDocument().applySourceEdit(xml::XMLEditIntent{
+              .range = SourceRange{FileOffset::Offset(insertAt), FileOffset::Offset(insertAt)},
+              .replacement = huge});
+      EXPECT_FALSE(overLimit.applied);
+      EXPECT_TRUE(overLimit.limitExceeded);
+
+      auto freshAxbLimited = parser::SVGParser::ParseSVG(
+          R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+          R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)",
+          sink, opts);
+      ASSERT_FALSE(freshAxbLimited.hasError());
+      SVGDocument freshAxbLimitedDoc = std::move(freshAxbLimited.result());
+      freshAxbLimitedDoc.setCanvasSize(180, 60);
+      EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(limitedDoc)).generated,
+                RendererTestUtils::renderToAsciiImage(std::move(freshAxbLimitedDoc)).generated);
+    }
+
+    SVGDocument freshAxb = parseFullSize(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAxb)).generated);
+  }
+
+  // 7. Appending 500 <tspan> elements into one long <text> preserves DOM order.
+  {
+    const std::string longPrefix(4096, 'a');
+    SVGDocument doc = parseFullSize(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><text id="t">)" +
+        longPrefix + R"(</text></svg>)");
+    auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
+    for (int i = 0; i < 500; ++i) {
+      auto tspan = SVGTSpanElement::Create(doc);
+      tspan.setTextContent("z");
+      text.appendChild(tspan);
+    }
+    EXPECT_EQ(text.textContent().size(), longPrefix.size() + 500u);
+    EXPECT_EQ(text.textContent().str().substr(0, 4), "aaaa");
+    EXPECT_EQ(text.textContent().str().substr(longPrefix.size(), 4), "zzzz");
+  }
 }
 
 }  // namespace donner::svg

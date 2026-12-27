@@ -15,8 +15,7 @@ namespace donner::svg {
  * xml_feComponentTransfer: \ref xml_feFuncR, \ref xml_feFuncG, \ref xml_feFuncB and \ref
  * xml_feFuncA.
  *
- * The getters return the authored values. The setters write the content attributes, and do not edit
- * the document's source text.
+ * The getters return the authored values. The setters write the content attributes.
  *
  * @see https://www.w3.org/TR/filter-effects-1/#InterfaceSVGComponentTransferFunctionElement
  */

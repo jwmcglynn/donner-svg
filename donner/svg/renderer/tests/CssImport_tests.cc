@@ -1127,7 +1127,7 @@ TEST_F(CssImportTest, XmlStylesheetRefreshesAfterIncrementalSourceEdits) {
         .sourceVersion = doc.sourceVersion(),
     });
     ASSERT_TRUE(edit.applied);
-    ASSERT_FALSE(edit.diagnostic.has_value());
+    ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
   };
 
   // 1. Editing `href` in place replaces the active stylesheet.
@@ -1202,6 +1202,41 @@ TEST_F(CssImportTest, DescendantHtmlLinkResynchronizesOnNamespaceDeclarationEdit
   doc.svgElement().removeAttribute(xml::XMLQualifiedNameRef("xmlns", "h"));
   prepare(doc);
   EXPECT_THAT(fill(doc), Optional(kGreen));
+}
+
+TEST_F(CssImportTest, PrologXmlStylesheetWithCommentsIgnoresEpilogAndUpdatesOnSourceEdit) {
+  respond("a.css", "rect { fill: red; }");
+  respond("b.css", "rect { fill: blue; }");
+
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  ParseWarningSink parseWarnings;
+  auto result = parser::SVGParser::ParseSVG(
+      "<!-- before --><?xml-stylesheet type='text/css' href='a.css'?><!-- after -->"
+      "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+      "<rect id='r' width='10' height='10' fill='green'/></svg>"
+      "<?xml-stylesheet type='text/css' href='b.css'?>",
+      parseWarnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_FALSE(result.hasError());
+
+  SVGDocument doc = std::move(result.result());
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kRed));
+  EXPECT_THAT(state_->requests, ElementsAre("a.css"));
+
+  const std::size_t pos = doc.source().find("a.css");
+  ASSERT_NE(pos, std::string_view::npos);
+  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(pos), FileOffset::Offset(pos + 5)},
+      .replacement = "b.css",
+      .sourceVersion = doc.sourceVersion(),
+  });
+  ASSERT_TRUE(edit.applied);
+  ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
+
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
 }
 
 }  // namespace

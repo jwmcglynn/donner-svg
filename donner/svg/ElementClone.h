@@ -19,8 +19,11 @@ namespace donner::svg::details {
  * @param source Element to copy from. The caller holds document write access.
  * @param target New element in the same document, which has its final children.
  * @param copyText Whether to copy the element's own text, which the DOM treats as child nodes.
+ * @return True if \ref CopyTextNodes should copy direct text/CDATA XML children onto \p target,
+ *   or false when text copying was disabled or a cloned `<style>` exceeded the document's payload
+ *   resource budget.
  */
-void CopyElementState(EntityHandle source, EntityHandle target, bool copyText);
+bool CopyElementState(EntityHandle source, EntityHandle target, bool copyText);
 
 /**
  * Give copied elements the current text of their originals as XML nodes, for

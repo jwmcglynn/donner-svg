@@ -213,8 +213,7 @@ public:
   CompositeOperator compositeOperator() const;
 
   /**
-   * Set the compositing operator. This writes the `operator` attribute, and does not edit the
-   * document's source text.
+   * Set the compositing operator. This writes the `operator` attribute.
    *
    * @param value Compositing operator.
    */
@@ -246,8 +245,8 @@ public:
 
   /**
    * Set the arithmetic coefficient `k1`, which only affects \ref CompositeOperator::Arithmetic.
-   * This writes the `k1` attribute, and does not edit the document's source text. A NaN or infinite
-   * value is ignored, since an attribute cannot represent it.
+   * This writes the `k1` attribute. A NaN or infinite value is ignored, since an attribute cannot
+   * represent it.
    *
    * @param value Coefficient, which must be finite.
    */

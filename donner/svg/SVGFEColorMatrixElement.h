@@ -91,8 +91,7 @@ public:
   ColorMatrixType matrixType() const;
 
   /**
-   * Set the matrix operation. This writes the `type` attribute, and does not edit the document's
-   * source text.
+   * Set the matrix operation. This writes the `type` attribute.
    *
    * @param value Matrix operation, which determines the meaning of \ref values.
    */
