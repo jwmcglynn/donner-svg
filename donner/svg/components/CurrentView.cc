@@ -30,9 +30,10 @@ const SvgViewSpec* ViewSpecOverridingRoot(const Registry& registry, Entity entit
   return &*context->currentViewSpec;
 }
 
-std::optional<Transform2d> ViewTransformOverridingRoot(const Registry& registry, Entity entity) {
+std::optional<Transform2d> UnzoomedCanvasFromRootOverridingRoot(const Registry& registry,
+                                                                Entity entity) {
   const SvgViewSpec* spec = ViewSpecOverridingRoot(registry, entity);
-  return spec != nullptr ? spec->transform : std::nullopt;
+  return spec != nullptr ? spec->unzoomedCanvasFromRoot : std::nullopt;
 }
 
 Entity ViewOverridingRoot(const Registry& registry, Entity entity) {

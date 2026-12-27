@@ -96,7 +96,7 @@ std::optional<ParseDiagnostic> ApplyPreserveAspectRatio(SvgViewSpec& spec, std::
 
 std::optional<ParseDiagnostic> ApplyTransform(SvgViewSpec& spec, std::string_view value,
                                               size_t valueOffset) {
-  if (spec.transform.has_value()) {
+  if (spec.unzoomedCanvasFromRoot.has_value()) {
     return MakeError("Duplicate transform parameter in svgView()", valueOffset,
                      valueOffset + value.size());
   }
@@ -108,7 +108,7 @@ std::optional<ParseDiagnostic> ApplyTransform(SvgViewSpec& spec, std::string_vie
   if (parsed.hasError()) {
     return RebaseError(std::move(parsed.error()), value, valueOffset);
   }
-  spec.transform = parsed.result();
+  spec.unzoomedCanvasFromRoot = parsed.result();
   return std::nullopt;
 }
 

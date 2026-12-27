@@ -24,8 +24,9 @@ struct SvgViewSpec {
   /// Optional `preserveAspectRatio(...)` override.
   std::optional<PreserveAspectRatio> preserveAspectRatio;
 
-  /// Optional `transform(...)` override.
-  std::optional<Transform2d> transform;
+  /// Optional `transform(...)` override replacing the root `<svg>`'s `unzoomedCanvasFromRoot`
+  /// transform.
+  std::optional<Transform2d> unzoomedCanvasFromRoot;
 
   /// Equality operator.
   bool operator==(const SvgViewSpec& other) const = default;

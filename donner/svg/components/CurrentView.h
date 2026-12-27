@@ -33,15 +33,16 @@ Entity FindViewById(const Registry& registry, const RcString& id);
 const SvgViewSpec* ViewSpecOverridingRoot(const Registry& registry, Entity entity);
 
 /**
- * Returns the `transform(...)` override from the active `#svgView(...)` specification for
- * \p entity, if any.
+ * Returns the `transform(...)` override replacing the root `<svg>`'s `unzoomedCanvasFromRoot`
+ * transform from the active `#svgView(...)` specification for \p entity, if any.
  *
  * @param registry Document registry.
  * @param entity Entity to check.
- * @return Override transform when \p entity is the root `<svg>` and the active view specification
- *   includes `transform(...)`, otherwise `std::nullopt`.
+ * @return Override `unzoomedCanvasFromRoot` transform when \p entity is the root `<svg>` and the
+ *   active view specification includes `transform(...)`, otherwise `std::nullopt`.
  */
-std::optional<Transform2d> ViewTransformOverridingRoot(const Registry& registry, Entity entity);
+std::optional<Transform2d> UnzoomedCanvasFromRootOverridingRoot(const Registry& registry,
+                                                                Entity entity);
 
 /**
  * Finds the `<view>` whose attributes replace those of \p entity.

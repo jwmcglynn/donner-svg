@@ -14,7 +14,7 @@ namespace donner::svg {
 void PrintTo(const SvgViewSpec& spec, std::ostream* os) {
   *os << "SvgViewSpec{viewBox=" << testing::PrintToString(spec.viewBox)
       << ", preserveAspectRatio=" << testing::PrintToString(spec.preserveAspectRatio)
-      << ", transform=" << testing::PrintToString(spec.transform) << "}";
+      << ", unzoomedCanvasFromRoot=" << testing::PrintToString(spec.unzoomedCanvasFromRoot) << "}";
 }
 
 }  // namespace donner::svg
@@ -34,7 +34,7 @@ TEST(SvgViewSpecParserTest, ViewBoxOnly) {
   EXPECT_THAT(SvgViewSpecParser::Parse("svgView(viewBox(0,0,16,32))"),
               ParseResultIs(AllOf(Field(&SvgViewSpec::viewBox, Optional(Box2d({0, 0}, {16, 32}))),
                                   Field(&SvgViewSpec::preserveAspectRatio, Eq(std::nullopt)),
-                                  Field(&SvgViewSpec::transform, Eq(std::nullopt)))));
+                                  Field(&SvgViewSpec::unzoomedCanvasFromRoot, Eq(std::nullopt)))));
 }
 
 TEST(SvgViewSpecParserTest, ViewBoxWithSpacesAndCalc) {
@@ -55,7 +55,7 @@ TEST(SvgViewSpecParserTest, PreserveAspectRatioOnly) {
       ParseResultIs(AllOf(Field(&SvgViewSpec::viewBox, Eq(std::nullopt)),
                           Field(&SvgViewSpec::preserveAspectRatio,
                                 Optional(PreserveAspectRatio{Align::None, MeetOrSlice::Meet})),
-                          Field(&SvgViewSpec::transform, Eq(std::nullopt)))));
+                          Field(&SvgViewSpec::unzoomedCanvasFromRoot, Eq(std::nullopt)))));
   EXPECT_THAT(
       SvgViewSpecParser::Parse("svgView(preserveAspectRatio(xMinYMax slice))"),
       ParseResultIs(Field(&SvgViewSpec::preserveAspectRatio,
@@ -66,8 +66,8 @@ TEST(SvgViewSpecParserTest, TransformOnly) {
   const ParseResult<SvgViewSpec> parsed =
       SvgViewSpecParser::Parse("svgView(transform(translate(10, 20) scale(2)))");
   ASSERT_THAT(parsed, NoParseError());
-  ASSERT_THAT(parsed.result().transform.has_value(), Eq(true));
-  EXPECT_THAT(*parsed.result().transform,
+  ASSERT_THAT(parsed.result().unzoomedCanvasFromRoot.has_value(), Eq(true));
+  EXPECT_THAT(*parsed.result().unzoomedCanvasFromRoot,
               TransformEq(Transform2d::Scale(2.0) * Transform2d::Translate(10.0, 20.0)));
   EXPECT_THAT(parsed.result().viewBox, Eq(std::nullopt));
   EXPECT_THAT(parsed.result().preserveAspectRatio, Eq(std::nullopt));
@@ -80,8 +80,9 @@ TEST(SvgViewSpecParserTest, MultipleParametersCombined) {
   EXPECT_THAT(parsed.result().viewBox, Optional(Box2d({16, 0}, {24, 16})));
   EXPECT_THAT(parsed.result().preserveAspectRatio,
               Optional(PreserveAspectRatio{Align::XMaxYMin, MeetOrSlice::Slice}));
-  ASSERT_THAT(parsed.result().transform.has_value(), Eq(true));
-  EXPECT_THAT(*parsed.result().transform, TransformEq(Transform2d::Translate(4.0, 2.0)));
+  ASSERT_THAT(parsed.result().unzoomedCanvasFromRoot.has_value(), Eq(true));
+  EXPECT_THAT(*parsed.result().unzoomedCanvasFromRoot,
+              TransformEq(Transform2d::Translate(4.0, 2.0)));
 }
 
 TEST(SvgViewSpecParserTest, RejectsInvalidWrapperAndEmptySpec) {

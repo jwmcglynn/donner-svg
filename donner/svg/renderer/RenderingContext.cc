@@ -286,9 +286,9 @@ public:
       if (documentContext.hasZoomOrPan()) {
         const EntityHandle root(registry_, documentContext.rootEntity);
         Transform2d canvasFromClipViewport;
-        if (const std::optional<Transform2d> viewTransform =
-                ViewTransformOverridingRoot(registry_, documentContext.rootEntity)) {
-          canvasFromClipViewport = *viewTransform;
+        if (const std::optional<Transform2d> viewUnzoomedCanvasFromRoot =
+                UnzoomedCanvasFromRootOverridingRoot(registry_, documentContext.rootEntity)) {
+          canvasFromClipViewport = *viewUnzoomedCanvasFromRoot;
         } else if (root.all_of<TransformComponent>()) {
           canvasFromClipViewport = LayoutSystem().getEntityFromParentTransform(root);
         }

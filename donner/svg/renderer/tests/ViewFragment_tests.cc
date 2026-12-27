@@ -1185,5 +1185,59 @@ TEST(ViewFragmentTests, ImageTakesItsNaturalSizeFromSvgView) {
   EXPECT_THAT(changedPixels, Gt(0));
 }
 
+TEST(ViewFragmentTests, SetAndClearCurrentViewOverrideSvgViewSpec) {
+  const auto loadSvgViewSubDocument = []() {
+    std::optional<SVGDocument> lastDocument;
+    SVGDocument::Settings settings;
+    settings.resourceLoader =
+        std::make_unique<InMemoryLoader>(Files{{"sprites.svg", SpriteFile(kRootAttributes)}});
+    settings.svgParseCallback =
+        [&](const std::vector<uint8_t>& content,
+            ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+      const std::string_view source(reinterpret_cast<const char*>(content.data()), content.size());
+      auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+      if (parsed.hasError()) {
+        return std::nullopt;
+      }
+      lastDocument.emplace(std::move(parsed).result());
+      return lastDocument->handle();
+    };
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto hostParsed = parser::SVGParser::ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">)svg"
+        R"svg(<image width="32" height="32" href="sprites.svg#svgView(viewBox(16,0,16,16))"/>)svg"
+        R"svg(</svg>)svg",
+        warnings, parser::SVGParser::Options(), std::move(settings));
+    EXPECT_THAT(hostParsed, NoParseError());
+    if (hostParsed.hasResult()) {
+      SVGDocument host = std::move(hostParsed).result();
+      (void)Draw(host);
+    }
+    return lastDocument;
+  };
+
+  SVGDocument right = ParseSprites("viewBox=\"16 0 16 16\"");
+  SVGDocument left = ParseSprites("viewBox=\"0 0 16 16\"");
+  SVGDocument whole = ParseSprites(kRootAttributes);
+
+  std::optional<SVGDocument> subForSet = loadSvgViewSubDocument();
+  ASSERT_THAT(subForSet, testing::Optional(testing::_));
+  subForSet->setCanvasSize(32, 32);
+  CompareBitmapToBitmap(Draw(*subForSet), Draw(right), "svgview_override_before_set",
+                        PixelmatchIdentityParams());
+  subForSet->setCurrentView("left");
+  CompareBitmapToBitmap(Draw(*subForSet), Draw(left), "svgview_override_after_set",
+                        PixelmatchIdentityParams());
+
+  std::optional<SVGDocument> subForClear = loadSvgViewSubDocument();
+  ASSERT_THAT(subForClear, testing::Optional(testing::_));
+  subForClear->setCanvasSize(32, 32);
+  CompareBitmapToBitmap(Draw(*subForClear), Draw(right), "svgview_override_before_clear",
+                        PixelmatchIdentityParams());
+  subForClear->clearCurrentView();
+  CompareBitmapToBitmap(Draw(*subForClear), Draw(whole), "svgview_override_after_clear",
+                        PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

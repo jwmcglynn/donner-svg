@@ -1231,10 +1231,10 @@ std::optional<Transform2d> LayoutSystem::tryGetCanvasFromDocumentTransform(Regis
     return std::nullopt;
   }
   Transform2d unzoomedCanvasFromRoot;
-  if (const std::optional<Transform2d> viewTransform =
-          ViewTransformOverridingRoot(registry, rootEntity.entity())) {
-    // `svgView(transform(...))` replaces the root `<svg>`'s own transform in the same slot.
-    unzoomedCanvasFromRoot = *viewTransform;
+  if (const std::optional<Transform2d> viewUnzoomedCanvasFromRoot =
+          UnzoomedCanvasFromRootOverridingRoot(registry, rootEntity.entity())) {
+    // SPEC: `svgView(transform(...))` replaces the root `<svg>`'s own transform in the same slot.
+    unzoomedCanvasFromRoot = *viewUnzoomedCanvasFromRoot;
   } else if (rootEntity.all_of<TransformComponent>()) {
     // SVG 2 section 8.6: `transform` on the outermost `<svg>` applies conceptually outside the
     // element, after its `viewBox` mapping. In left-first multiplication, `rootFromDocument` runs
@@ -1712,8 +1712,6 @@ void LayoutSystem::invalidateCanvasTransform(Registry& registry) {
 Transform2d LayoutSystem::elementContentFromViewBoxTransform(
     EntityHandle entity, const ComputedSizedElementComponent& computedSizedElement) const {
   const PreserveAspectRatio& preserveAspectRatio = GetPreserveAspectRatio(entity);
-  // If this entity also has a viewBox (authored, animated, or from an active view), it defines a
-  // viewport.
   const std::optional<Box2d> presentedViewBox =
       PresentedViewBox(*entity.registry(), entity.entity());
   if (presentedViewBox.has_value() || entity.any_of<ViewBoxComponent, AnimatedViewBoxComponent>()) {
