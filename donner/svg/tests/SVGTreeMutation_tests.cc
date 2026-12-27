@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGRectElement.h"
@@ -181,9 +182,7 @@ TEST(SVGTreeMutationTests, RejectsCycleBeforeMutatingTree) {
   group.appendChild(rect);
   const std::uint64_t revisionBefore = document.handle()->revision();
 
-  const auto result = rect.appendChild(group);
-  ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().type, DomErrorType::HierarchyRequestError);
+  EXPECT_THAT(rect.appendChild(group), IsDomError(DomErrorType::HierarchyRequestError));
   EXPECT_EQ(group.parentElement(), root);
   EXPECT_EQ(rect.parentElement(), group);
   EXPECT_EQ(document.handle()->revision(), revisionBefore);
@@ -201,10 +200,8 @@ TEST(SVGTreeMutationTests, RejectsReferenceNodeFromAnotherParentBeforeMutatingTr
   otherParent.appendChild(reference);
   const std::uint64_t revisionBefore = document.handle()->revision();
 
-  const auto result = parent.insertBefore(inserted, reference);
-  ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().type, DomErrorType::NotFoundError);
-  EXPECT_FALSE(inserted.parentElement().has_value());
+  EXPECT_THAT(parent.insertBefore(inserted, reference), IsDomError(DomErrorType::NotFoundError));
+  EXPECT_THAT(inserted.parentElement(), testing::Eq(std::nullopt));
   EXPECT_EQ(reference.parentElement(), otherParent);
   EXPECT_EQ(document.handle()->revision(), revisionBefore);
 }

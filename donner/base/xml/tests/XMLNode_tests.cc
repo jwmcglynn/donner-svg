@@ -8,6 +8,7 @@
 
 #include "donner/base/ParseResult.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
@@ -594,7 +595,7 @@ TEST_F(XMLNodeTests, ClearSourceLocationRemovesNodeAndAttributeSourceAnchors) {
 TEST_F(XMLNodeTests, WriteXmlNode_SelfClosingElement) {
   XMLDocument doc;
   XMLNode el = XMLNode::CreateElementNode(doc, "br");
-  ASSERT_TRUE(WriteXmlNode(el).has_value());
+  ASSERT_THAT(WriteXmlNode(el), HoldsValue(testing::_));
   EXPECT_EQ(WriteXmlNode(el).value(), "<br/>");
 }
 
@@ -603,7 +604,7 @@ TEST_F(XMLNodeTests, WriteXmlNode_ElementWithAttributes) {
   XMLNode el = XMLNode::CreateElementNode(doc, "rect");
   el.setAttribute("width", "100");
   el.setAttribute("height", "200");
-  ASSERT_TRUE(WriteXmlNode(el).has_value());
+  ASSERT_THAT(WriteXmlNode(el), HoldsValue(testing::_));
   const std::string s = WriteXmlNode(el).value();
   EXPECT_THAT(s, testing::StartsWith("<rect "));
   EXPECT_THAT(s, testing::HasSubstr("width=\"100\""));
@@ -615,7 +616,7 @@ TEST_F(XMLNodeTests, WriteXmlNode_AttributeEscaping) {
   XMLDocument doc;
   XMLNode el = XMLNode::CreateElementNode(doc, "node");
   el.setAttribute("val", "a&b<c>d\"e");
-  ASSERT_TRUE(WriteXmlNode(el).has_value());
+  ASSERT_THAT(WriteXmlNode(el), HoldsValue(testing::_));
   EXPECT_THAT(WriteXmlNode(el).value(), testing::HasSubstr("val=\"a&amp;b&lt;c&gt;d&quot;e\""));
 }
 
@@ -626,7 +627,7 @@ TEST_F(XMLNodeTests, WriteXmlNode_RefusesInvalidAttributeValues) {
   el.setAttribute("invalid", std::string("bad\001value", 9));
 
   const auto written = WriteXmlNode(el);
-  ASSERT_FALSE(written.has_value());
+  ASSERT_THAT(written, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(written.error().type, WriteErrorType::InvalidCharacter);
 }
 
@@ -634,13 +635,13 @@ TEST_F(XMLNodeTests, WriteXmlNode_RefusesInvalidNames) {
   XMLDocument doc;
   XMLNode el = XMLNode::CreateElementNode(doc, "1bad");
   const auto badElement = WriteXmlNode(el);
-  ASSERT_FALSE(badElement.has_value());
+  ASSERT_THAT(badElement, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(badElement.error().type, WriteErrorType::InvalidName);
 
   XMLNode valid = XMLNode::CreateElementNode(doc, "rect");
   valid.setAttribute("a:b:c", "1");
   const auto badAttr = WriteXmlNode(valid);
-  ASSERT_FALSE(badAttr.has_value());
+  ASSERT_THAT(badAttr, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(badAttr.error().type, WriteErrorType::InvalidName);
 }
 
@@ -666,7 +667,7 @@ TEST_F(XMLNodeTests, WriteXmlNode_RefusesInvalidTextData) {
   XMLNode data = XMLNode::CreateDataNode(doc, std::string_view(invalidText));
 
   const auto written = WriteXmlNode(data);
-  ASSERT_FALSE(written.has_value());
+  ASSERT_THAT(written, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(written.error().type, WriteErrorType::InvalidCharacter);
 }
 
@@ -696,17 +697,17 @@ TEST_F(XMLNodeTests, WriteXmlNode_CommentAndInvalidComments) {
 
   XMLNode doubleDash = XMLNode::CreateCommentNode(doc, "a--b");
   const auto badDoubleDash = WriteXmlNode(doubleDash);
-  ASSERT_FALSE(badDoubleDash.has_value());
+  ASSERT_THAT(badDoubleDash, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(badDoubleDash.error().type, WriteErrorType::InvalidComment);
 
   XMLNode trailingDash = XMLNode::CreateCommentNode(doc, "end-");
   const auto badTrailingDash = WriteXmlNode(trailingDash);
-  ASSERT_FALSE(badTrailingDash.has_value());
+  ASSERT_THAT(badTrailingDash, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(badTrailingDash.error().type, WriteErrorType::InvalidComment);
 
   XMLNode singleDash = XMLNode::CreateCommentNode(doc, "-");
   const auto badSingleDash = WriteXmlNode(singleDash);
-  ASSERT_FALSE(badSingleDash.has_value());
+  ASSERT_THAT(badSingleDash, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(badSingleDash.error().type, WriteErrorType::InvalidComment);
 }
 
@@ -717,7 +718,7 @@ TEST_F(XMLNodeTests, WriteXmlNode_CDataAndInvalidCData) {
 
   XMLNode invalid = XMLNode::CreateCDataNode(doc, "bad]]>end");
   const auto written = WriteXmlNode(invalid);
-  ASSERT_FALSE(written.has_value());
+  ASSERT_THAT(written, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(written.error().type, WriteErrorType::InvalidCData);
 }
 
@@ -738,23 +739,23 @@ TEST_F(XMLNodeTests, WriteXmlNode_ProcessingInstructionAndValidation) {
 
   XMLNode badBody = XMLNode::CreateProcessingInstructionNode(doc, "foo", "a?>b");
   const auto badBodyRes = WriteXmlNode(badBody);
-  ASSERT_FALSE(badBodyRes.has_value());
+  ASSERT_THAT(badBodyRes, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(badBodyRes.error().type, WriteErrorType::InvalidProcessingInstruction);
 
   XMLNode reservedTarget = XMLNode::CreateProcessingInstructionNode(doc, "xMl", "version=\"1.0\"");
   const auto reservedRes = WriteXmlNode(reservedTarget);
-  ASSERT_FALSE(reservedRes.has_value());
+  ASSERT_THAT(reservedRes, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(reservedRes.error().type, WriteErrorType::InvalidProcessingInstruction);
 
   XMLNode colonTarget = XMLNode::CreateProcessingInstructionNode(doc, "ns:pi", "data");
   const auto colonRes = WriteXmlNode(colonTarget);
-  ASSERT_FALSE(colonRes.has_value());
+  ASSERT_THAT(colonRes, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(colonRes.error().type, WriteErrorType::InvalidProcessingInstruction);
 }
 
 TEST_F(XMLNodeTests, WriteXmlEntity_RefusesInvalidHandleAndExcessiveDepth) {
   const auto invalidRes = internal::WriteXmlEntity(EntityHandle());
-  ASSERT_FALSE(invalidRes.has_value());
+  ASSERT_THAT(invalidRes, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(invalidRes.error().type, WriteErrorType::InvalidName);
 
   XMLDocument doc;
@@ -766,7 +767,7 @@ TEST_F(XMLNodeTests, WriteXmlEntity_RefusesInvalidHandleAndExcessiveDepth) {
     current = next;
   }
   const auto deepRes = WriteXmlNode(root);
-  ASSERT_FALSE(deepRes.has_value());
+  ASSERT_THAT(deepRes, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(deepRes.error().type, WriteErrorType::NestingLimitExceeded);
 }
 
@@ -789,7 +790,7 @@ TEST_F(XMLNodeTests, WriteXmlNode_XMLDeclarationRefusesInvalidAttributeValues) {
   decl.setAttribute("invalid", std::string("bad\001value", 9));
 
   const auto written = WriteXmlNode(decl);
-  ASSERT_FALSE(written.has_value());
+  ASSERT_THAT(written, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(written.error().type, WriteErrorType::InvalidCharacter);
 }
 
@@ -835,7 +836,7 @@ TEST_F(XMLNodeTests, WriteXmlNode_RoundTrip) {
   root.appendChild(g);
 
   const auto serialized = WriteXmlNode(root);
-  ASSERT_TRUE(serialized.has_value());
+  ASSERT_THAT(serialized, HoldsValue(testing::_));
 
   ParseResult<XMLDocument> maybeDoc = XMLParser::Parse(serialized.value());
   ASSERT_THAT(maybeDoc, NoParseError());

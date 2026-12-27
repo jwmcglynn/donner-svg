@@ -156,7 +156,7 @@ TEST(SVGStyleElementTests, SetContentsUpdatesParsedPayloadBudget) {
   SVGDocument document = std::move(parsed.result());
 
   auto styleElement = document.querySelector("style");
-  ASSERT_TRUE(styleElement.has_value());
+  ASSERT_THAT(styleElement, testing::Ne(std::nullopt));
   SVGStyleElement style = styleElement->cast<SVGStyleElement>();
 
   const auto& budget = document.registry().ctx().get<components::ParsedPayloadResourceBudget>();
@@ -200,7 +200,7 @@ TEST(SVGStyleElementTests, SetContentsRefusesStylesheetExceedingBudget) {
   SVGDocument document = std::move(parsed.result());
 
   auto styleElement = document.querySelector("style");
-  ASSERT_TRUE(styleElement.has_value());
+  ASSERT_THAT(styleElement, testing::Ne(std::nullopt));
   SVGStyleElement style = styleElement->cast<SVGStyleElement>();
 
   // Install a lowered budget that fits the initial one-rule stylesheet but rejects a large one.
@@ -292,7 +292,7 @@ TEST(SVGStyleElementTests, EnablingCssTypeEnforcesParsedPayloadBudget) {
 
   SVGDocument document = std::move(parsed.result());
   auto styleElement = document.querySelector("style");
-  ASSERT_TRUE(styleElement.has_value());
+  ASSERT_THAT(styleElement, testing::Ne(std::nullopt));
   SVGStyleElement style = styleElement->cast<SVGStyleElement>();
 
   style.setType("text/plain");
@@ -302,7 +302,7 @@ TEST(SVGStyleElementTests, EnablingCssTypeEnforcesParsedPayloadBudget) {
       components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 1024});
 
   const xml::ApplySourceEditResult result = document.setElementAttribute(style, "type", "text/css");
-  ASSERT_TRUE(result.diagnostic.has_value());
+  ASSERT_THAT(result.diagnostic, testing::Ne(std::nullopt));
   EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("parsed-payload budget"));
   EXPECT_TRUE(budget.securityStats().rejected);
   EXPECT_EQ(budget.securityStats().rejectedReservations, 1u);
@@ -339,11 +339,11 @@ TEST(SVGStyleElementTests, NonCssSetTextContentRetainsBudgetAcrossElements) {
   constexpr std::size_t kTextSize = 300;
   const std::optional<std::size_t> projected =
       components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(kTextSize, 1);
-  ASSERT_TRUE(projected.has_value());
+  ASSERT_THAT(projected, testing::Ne(std::nullopt));
   const std::optional<std::size_t> preflight =
       components::ParsedPayloadResourceBudget::estimateStylesheetPreflightBytes(kTextSize,
                                                                                 *projected);
-  ASSERT_TRUE(preflight.has_value());
+  ASSERT_THAT(preflight, testing::Ne(std::nullopt));
 
   SVGDocument document;
   auto& registry = document.registry();
@@ -360,7 +360,7 @@ TEST(SVGStyleElementTests, NonCssSetTextContentRetainsBudgetAcrossElements) {
   SVGStyleElement second = SVGStyleElement::Create(document);
   second.setType("text/plain");
   const auto result = second.setTextContent(std::string(kTextSize, 'b'));
-  ASSERT_FALSE(result.has_value());
+  ASSERT_THAT(result, testing::Not(Succeeds()));
   EXPECT_EQ(budget.securityStats().stylesheetBytes, afterFirst);
   EXPECT_EQ(second.textContent(), RcString(""));
 }
@@ -375,7 +375,7 @@ TEST(SVGStyleElementTests, NonCssSourceEditEnforcesParsedPayloadBudget) {
   auto style = document.querySelector("#s")->cast<SVGStyleElement>();
   const std::optional<std::size_t> initialExpected =
       components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(7, 1);
-  ASSERT_TRUE(initialExpected.has_value());
+  ASSERT_THAT(initialExpected, testing::Ne(std::nullopt));
 
   auto& registry = document.registry();
   registry.ctx().erase<components::ParsedPayloadResourceBudget>();
@@ -393,10 +393,10 @@ TEST(SVGStyleElementTests, NonCssSourceEditEnforcesParsedPayloadBudget) {
       .sourceVersion = document.sourceVersion(),
   });
   EXPECT_TRUE(accepted.applied);
-  EXPECT_FALSE(accepted.diagnostic.has_value());
+  EXPECT_THAT(accepted.diagnostic, testing::Eq(std::nullopt));
   const std::optional<std::size_t> updatedExpected =
       components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(8, 1);
-  ASSERT_TRUE(updatedExpected.has_value());
+  ASSERT_THAT(updatedExpected, testing::Ne(std::nullopt));
   EXPECT_EQ(budget.securityStats().stylesheetBytes, *updatedExpected);
   EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().text, RcString("updated!"));
 
@@ -406,7 +406,7 @@ TEST(SVGStyleElementTests, NonCssSourceEditEnforcesParsedPayloadBudget) {
       .replacement = oversized,
       .sourceVersion = document.sourceVersion(),
   });
-  EXPECT_TRUE(rejected.diagnostic.has_value());
+  EXPECT_THAT(rejected.diagnostic, testing::Ne(std::nullopt));
   EXPECT_TRUE(budget.securityStats().rejected);
   EXPECT_EQ(budget.securityStats().stylesheetBytes, *updatedExpected);
   EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().text, RcString("updated!"));
@@ -468,7 +468,7 @@ TEST(SVGStyleElementTests, NonCssXmlNodeMutationsAndTypeTransitionEnforceBudget)
       .sourceVersion = sourceDoc.sourceVersion(),
   });
   EXPECT_TRUE(unrelated.applied);
-  EXPECT_FALSE(unrelated.diagnostic.has_value());
+  EXPECT_THAT(unrelated.diagnostic, testing::Eq(std::nullopt));
   EXPECT_EQ(sourceBudget.securityStats().stylesheetBytes, expectedKeep);
   EXPECT_EQ(sourceStyle.entityHandle().get<components::StylesheetComponent>().text,
             RcString("keep"));
@@ -551,7 +551,7 @@ TEST(SVGStyleElementTests,
       .sourceVersion = doc.sourceVersion(),
   });
   EXPECT_TRUE(edit.applied);
-  EXPECT_FALSE(edit.diagnostic.has_value());
+  EXPECT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
   const auto& sheet = style.entityHandle().get<components::StylesheetComponent>();
   EXPECT_EQ(sheet.stylesheet.rules().size(), 2u);
   EXPECT_FALSE(sheet.sourceMap.empty());

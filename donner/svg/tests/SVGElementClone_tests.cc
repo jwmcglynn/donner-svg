@@ -634,9 +634,9 @@ TEST(SVGElementClone, RefusesTextThatXmlCannotRepresent) {
   const auto textResult = target.appendChild(text.cloneNode(true));
   const auto groupResult = target.appendChild(group.cloneNode(true));
 
-  EXPECT_FALSE(textResult.has_value());
+  EXPECT_THAT(textResult, testing::Not(Succeeds()));
   EXPECT_EQ(textResult.error().type, DomErrorType::OperationError);
-  EXPECT_FALSE(groupResult.has_value());
+  EXPECT_THAT(groupResult, testing::Not(Succeeds()));
   EXPECT_EQ(groupResult.error().type, DomErrorType::OperationError);
   EXPECT_EQ(document.source(), sourceBefore);
 }

@@ -2480,8 +2480,8 @@ TEST(SVGTextElementPublicApiTests,
       ASSERT_FALSE(limited.hasError());
       SVGDocument limitedDoc = std::move(limited.result());
       const std::string huge(600, 'z');
-      const xml::ApplySourceEditResult overLimit = limitedDoc.xmlDocument().applySourceEdit(
-          xml::XMLEditIntent{
+      const xml::ApplySourceEditResult overLimit =
+          limitedDoc.xmlDocument().applySourceEdit(xml::XMLEditIntent{
               .range = SourceRange{FileOffset::Offset(insertAt), FileOffset::Offset(insertAt)},
               .replacement = huge});
       EXPECT_FALSE(overLimit.applied);

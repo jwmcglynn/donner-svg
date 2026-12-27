@@ -1127,7 +1127,7 @@ TEST_F(CssImportTest, XmlStylesheetRefreshesAfterIncrementalSourceEdits) {
         .sourceVersion = doc.sourceVersion(),
     });
     ASSERT_TRUE(edit.applied);
-    ASSERT_FALSE(edit.diagnostic.has_value());
+    ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
   };
 
   // 1. Editing `href` in place replaces the active stylesheet.
@@ -1233,7 +1233,7 @@ TEST_F(CssImportTest, PrologXmlStylesheetWithCommentsIgnoresEpilogAndUpdatesOnSo
       .sourceVersion = doc.sourceVersion(),
   });
   ASSERT_TRUE(edit.applied);
-  ASSERT_FALSE(edit.diagnostic.has_value());
+  ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
 
   prepare(doc);
   EXPECT_THAT(fill(doc), Optional(kBlue));

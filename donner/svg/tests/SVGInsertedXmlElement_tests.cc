@@ -1461,19 +1461,19 @@ TEST(SVGInsertedXmlElement, RemovesTreeOnlyChildFromDetachedParentInParsedDocume
   SVGDocument document = ParseSVG(Source(""));
   SVGGElement detachedParent = SVGGElement::Create(document);
   SVGRectElement detachedChild = SVGRectElement::Create(document);
-  ASSERT_TRUE(detachedParent.appendChild(detachedChild).has_value());
+  ASSERT_THAT(detachedParent.appendChild(detachedChild), Succeeds());
 
   const auto removeDetached = detachedParent.removeChild(detachedChild);
-  ASSERT_TRUE(removeDetached.has_value());
-  EXPECT_FALSE(detachedChild.parentElement().has_value());
+  ASSERT_THAT(removeDetached, Succeeds());
+  EXPECT_THAT(detachedChild.parentElement(), testing::Eq(std::nullopt));
 
   SVGElement inSourceParent = document.querySelector("#to").value();
   SVGRectElement inSourceChild = SVGRectElement::Create(document);
-  ASSERT_TRUE(inSourceParent.appendChild(inSourceChild).has_value());
+  ASSERT_THAT(inSourceParent.appendChild(inSourceChild), Succeeds());
 
   const auto removeInSource = inSourceParent.removeChild(inSourceChild);
-  ASSERT_TRUE(removeInSource.has_value());
-  EXPECT_FALSE(inSourceChild.parentElement().has_value());
+  ASSERT_THAT(removeInSource, Succeeds());
+  EXPECT_THAT(inSourceChild.parentElement(), testing::Eq(std::nullopt));
 }
 
 }  // namespace

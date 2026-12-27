@@ -12,6 +12,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Path.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
@@ -321,8 +322,8 @@ TEST(TypedSetterParityTests, ViewportPaintTextAndFilterSettersMatchFreshParse) {
   box.setStyle("fill: blue;");
   box.updateStyle("stroke: green;");
   box.setTransform(Transform2d::Translate(7, 8));
-  ASSERT_TRUE(box.setRequiredExtensions(std::vector<RcString>{"ext1"}).has_value());
-  ASSERT_TRUE(box.setSystemLanguage(std::vector<RcString>{"en", "fr"}).has_value());
+  ASSERT_THAT(box.setRequiredExtensions(std::vector<RcString>{"ext1"}), Succeeds());
+  ASSERT_THAT(box.setSystemLanguage(std::vector<RcString>{"en", "fr"}), Succeeds());
   box.setId("box2");
 
   ExpectParity(doc, "all element families");
@@ -461,7 +462,7 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
         EXPECT_TRUE(mp.hasAttribute(xml::XMLQualifiedNameRef("xlink", "href"))) << attrs;
         EXPECT_EQ(mp.href(), "#tmpl") << attrs;
       } else {
-        EXPECT_FALSE(mp.href().has_value()) << attrs;
+        EXPECT_THAT(mp.href(), testing::Eq(std::nullopt)) << attrs;
       }
       ExpectParity(doc, "mpath");
     }
@@ -839,7 +840,7 @@ TEST(TypedSetterParityTests, AttributePayloadBudgetRejectsOversizedEditsBeforeMu
 
   const std::string twoMiBDataUrl = "data:image/png;base64," + std::string(2u * 1024u * 1024u, 'A');
   const Expected<void, DomError> err = image.setAttribute("href", twoMiBDataUrl);
-  ASSERT_FALSE(err.has_value());
+  ASSERT_THAT(err, testing::Not(Succeeds()));
   EXPECT_EQ(err.error().type, DomErrorType::OperationError);
   EXPECT_EQ(doc.source(), sourceBefore);
   EXPECT_EQ(image.getAttribute("href"), attrBefore);
@@ -865,22 +866,22 @@ TEST(TypedSetterParityTests, AttributePayloadBudgetRejectsOversizedEditsBeforeMu
     }
   }
   const std::string maxAccepted(lo, 'x');
-  ASSERT_TRUE(image.setAttribute("data-pad", maxAccepted).has_value());
+  ASSERT_THAT(image.setAttribute("data-pad", maxAccepted), Succeeds());
   ASSERT_EQ(image.getAttribute("data-pad")->size(), lo);
 
   // One byte above the limit must fail without changing the existing attribute.
   const std::string oneOver(lo + 1u, 'y');
   const Expected<void, DomError> overErr = image.setAttribute("data-pad", oneOver);
-  ASSERT_FALSE(overErr.has_value());
+  ASSERT_THAT(overErr, testing::Not(Succeeds()));
   EXPECT_EQ(overErr.error().type, DomErrorType::OperationError);
   EXPECT_EQ(image.getAttribute("data-pad")->size(), lo);
 
   // Shrinking at the limit must succeed.
-  ASSERT_TRUE(image.setAttribute("data-pad", "small").has_value());
+  ASSERT_THAT(image.setAttribute("data-pad", "small"), Succeeds());
   EXPECT_EQ(image.getAttribute("data-pad"), RcString("small"));
 
   // Restoring to the exact limit and removing must succeed.
-  ASSERT_TRUE(image.setAttribute("data-pad", maxAccepted).has_value());
+  ASSERT_THAT(image.setAttribute("data-pad", maxAccepted), Succeeds());
   image.removeAttribute("data-pad");
   EXPECT_FALSE(image.hasAttribute("data-pad"));
 }
@@ -897,7 +898,7 @@ TEST(TypedSetterParityTests, ShrinkingAttributeWithinBudgetSucceeds) {
   ASSERT_FALSE(parsed.hasError()) << parsed.error();
   SVGDocument doc = std::move(parsed.result());
   auto rect = doc.querySelector("rect").value();
-  ASSERT_TRUE(rect.setAttribute("data-x", shrunk).has_value());
+  ASSERT_THAT(rect.setAttribute("data-x", shrunk), Succeeds());
   EXPECT_EQ(rect.getAttribute("data-x"), RcString(shrunk));
   EXPECT_NE(doc.source().find(shrunk), std::string_view::npos);
 }
@@ -971,7 +972,7 @@ TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
   const std::uint64_t plainRevBefore = ctx.mutationRevision();
   plain.updateStyle(huge);
   EXPECT_EQ(doc.source(), sourceBefore);
-  EXPECT_FALSE(plain.getAttribute("style").has_value());
+  EXPECT_THAT(plain.getAttribute("style"), testing::Eq(std::nullopt));
   EXPECT_EQ(plain.entityHandle().get<components::StyleComponent>().properties().fill.get(),
             PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF)))));
   EXPECT_EQ(ctx.mutationRevision(), plainRevBefore);

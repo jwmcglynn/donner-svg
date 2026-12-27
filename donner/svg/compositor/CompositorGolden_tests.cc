@@ -22,6 +22,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/DonnerController.h"
@@ -9862,7 +9863,7 @@ TEST_F(CompositorGoldenTest, CachedLayerChildScaleViaSetAttributeMatchesFreshRen
   ASSERT_TRUE(compositor.promoteEntity(layer->unsafeEntityHandle().entity()));
   compositor.renderFrame(viewport);
 
-  ASSERT_TRUE(child->setAttribute("transform", "scale(2)").has_value());
+  ASSERT_THAT(child->setAttribute("transform", "scale(2)"), Succeeds());
   compositor.renderFrame(viewport);
   const RendererBitmap composited = renderer_.takeSnapshot();
 
@@ -9924,7 +9925,7 @@ TEST_F(CompositorGoldenTest, SettledFractionalTranslationMatchesFreshRender) {
       compositor.renderFrame(viewport);
     }
 
-    ASSERT_TRUE(target->setAttribute("transform", testCase.transform).has_value());
+    ASSERT_THAT(target->setAttribute("transform", testCase.transform), Succeeds());
     compositor.renderFrame(viewport);
     const RendererBitmap composited = caseRenderer.takeSnapshot();
 
@@ -9957,7 +9958,7 @@ TEST_F(CompositorGoldenTest, SettledFractionalTranslationMatchesFreshRender) {
     compositor.renderFrame(viewport);
     const uint64_t fastBefore = compositor.fastPathCountersForTesting().fastPathFrames;
 
-    ASSERT_TRUE(target->setAttribute("transform", "translate(3 4)").has_value());
+    ASSERT_THAT(target->setAttribute("transform", "translate(3 4)"), Succeeds());
     compositor.renderFrame(viewport);
     EXPECT_GT(compositor.fastPathCountersForTesting().fastPathFrames, fastBefore);
     const RendererBitmap composited = caseRenderer.takeSnapshot();

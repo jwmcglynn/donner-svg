@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLWriter.h"
@@ -34,7 +35,7 @@ void ExpectRoundTripParity(std::string_view source) {
   original.setCanvasSize(64, 64);
 
   const auto written = WriteSvg(original);
-  ASSERT_TRUE(written.has_value()) << written.error();
+  ASSERT_THAT(written, HoldsValue(testing::_));
 
   SVGDocument reparsed = ParseOrFail(written.value());
   reparsed.setCanvasSize(64, 64);
@@ -66,24 +67,24 @@ TEST(SVGWriterTests, RoundTripsDiverseSvgDocuments) {
 TEST(SVGWriterTests, AddsSvgXmlnsForBuiltDocumentsAndRoundTrips) {
   SVGDocument built;
   SVGGElement group = SVGGElement::Create(built);
-  ASSERT_TRUE(group.setAttribute("id", "layer").has_value());
+  ASSERT_THAT(group.setAttribute("id", "layer"), Succeeds());
   SVGRectElement rect = SVGRectElement::Create(built);
-  ASSERT_TRUE(rect.setAttribute("x", "2").has_value());
-  ASSERT_TRUE(rect.setAttribute("width", "10").has_value());
-  ASSERT_TRUE(rect.setAttribute("height", "8").has_value());
-  ASSERT_TRUE(group.appendChild(rect).has_value());
+  ASSERT_THAT(rect.setAttribute("x", "2"), Succeeds());
+  ASSERT_THAT(rect.setAttribute("width", "10"), Succeeds());
+  ASSERT_THAT(rect.setAttribute("height", "8"), Succeeds());
+  ASSERT_THAT(group.appendChild(rect), Succeeds());
   SVGTextElement text = SVGTextElement::Create(built);
-  ASSERT_TRUE(text.setTextContent("hi & bye").has_value());
-  ASSERT_TRUE(group.appendChild(text).has_value());
-  ASSERT_TRUE(built.svgElement().appendChild(group).has_value());
+  ASSERT_THAT(text.setTextContent("hi & bye"), Succeeds());
+  ASSERT_THAT(group.appendChild(text), Succeeds());
+  ASSERT_THAT(built.svgElement().appendChild(group), Succeeds());
 
   const auto written = WriteSvg(built);
-  ASSERT_TRUE(written.has_value()) << written.error();
+  ASSERT_THAT(written, HoldsValue(testing::_));
   EXPECT_THAT(written.value(), HasSubstr(R"(xmlns="http://www.w3.org/2000/svg")"));
 
   SVGDocument reparsed = ParseOrFail(written.value());
-  ASSERT_TRUE(reparsed.querySelector("#layer").has_value()) << written.value();
-  ASSERT_TRUE(reparsed.querySelector("text").has_value()) << written.value();
+  ASSERT_THAT(reparsed.querySelector("#layer"), testing::Ne(std::nullopt)) << written.value();
+  ASSERT_THAT(reparsed.querySelector("text"), testing::Ne(std::nullopt)) << written.value();
   EXPECT_EQ(reparsed.querySelector("text")->textContent(), "hi & bye");
 }
 
@@ -97,7 +98,7 @@ TEST(SVGWriterTests, OmitsUseShadowTrees) {
   (void)document.querySelector("#u")->cast<SVGGraphicsElement>().getBBox();
 
   const auto written = WriteSvg(document);
-  ASSERT_TRUE(written.has_value()) << written.error();
+  ASSERT_THAT(written, HoldsValue(testing::_));
   EXPECT_THAT(written.value(), HasSubstr("<use "));
   EXPECT_THAT(written.value(), Not(HasSubstr("use><rect")));
 }
@@ -105,11 +106,11 @@ TEST(SVGWriterTests, OmitsUseShadowTrees) {
 TEST(SVGWriterTests, RefusesUnrepresentableTextContent) {
   SVGDocument document;
   SVGTextElement text = SVGTextElement::Create(document);
-  ASSERT_TRUE(text.setTextContent("bad\x01text").has_value());
-  ASSERT_TRUE(document.svgElement().appendChild(text).has_value());
+  ASSERT_THAT(text.setTextContent("bad\x01text"), Succeeds());
+  ASSERT_THAT(document.svgElement().appendChild(text), Succeeds());
 
   const auto written = WriteSvg(document);
-  ASSERT_FALSE(written.has_value());
+  ASSERT_THAT(written, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(written.error().type, xml::WriteErrorType::InvalidCharacter);
 }
 
@@ -121,16 +122,16 @@ TEST(SVGWriterTests, RefusesInvalidElementNames) {
   root.appendChild(bad);
 
   const auto written = WriteSvg(document);
-  ASSERT_FALSE(written.has_value());
+  ASSERT_THAT(written, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(written.error().type, xml::WriteErrorType::InvalidName);
 }
 
 TEST(SVGWriterTests, DoesNotDuplicateExistingXmlnsAndEscapesCarriageReturn) {
   SVGDocument document =
       ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><text>a</text></svg>)");
-  ASSERT_TRUE(document.querySelector("text")->setTextContent("a\rb").has_value());
+  ASSERT_THAT(document.querySelector("text")->setTextContent("a\rb"), Succeeds());
   const auto written = WriteSvg(document);
-  ASSERT_TRUE(written.has_value()) << written.error();
+  ASSERT_THAT(written, HoldsValue(testing::_));
   const std::size_t first = written.value().find("xmlns=");
   ASSERT_NE(first, std::string::npos);
   EXPECT_EQ(written.value().find("xmlns=", first + 1), std::string::npos);
@@ -139,10 +140,10 @@ TEST(SVGWriterTests, DoesNotDuplicateExistingXmlnsAndEscapesCarriageReturn) {
 
 TEST(SVGWriterTests, AcceptsLexicalQualifiedAttributeNamesAndRefusesMalformedOnes) {
   SVGDocument built;
-  ASSERT_TRUE(built.svgElement().setAttribute("xml:space", "preserve").has_value());
+  ASSERT_THAT(built.svgElement().setAttribute("xml:space", "preserve"), Succeeds());
 
   const auto written = WriteSvg(built);
-  ASSERT_TRUE(written.has_value()) << written.error();
+  ASSERT_THAT(written, HoldsValue(testing::_));
   EXPECT_THAT(written.value(), HasSubstr(R"(xml:space="preserve")"));
 
   for (const std::string_view badName : {"a:b:c", ":bad", "bad:"}) {
@@ -153,7 +154,7 @@ TEST(SVGWriterTests, AcceptsLexicalQualifiedAttributeNamesAndRefusesMalformedOne
     root.setAttribute(xml::XMLQualifiedNameRef(badName), "v");
 
     const auto badWritten = WriteSvg(document);
-    ASSERT_FALSE(badWritten.has_value());
+    ASSERT_THAT(badWritten, testing::Not(HoldsValue(testing::_)));
     EXPECT_EQ(badWritten.error().type, xml::WriteErrorType::InvalidName);
   }
 }
@@ -179,7 +180,7 @@ TEST(SVGWriterTests, PreservesAttachedPrologXmlStylesheetInstructionsInOrder) {
                                        R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)";
   const SVGDocument singleDoc = ParseOrFail(kSingle);
   const auto singleWritten = WriteSvg(singleDoc);
-  ASSERT_TRUE(singleWritten.has_value()) << singleWritten.error();
+  ASSERT_THAT(singleWritten, HoldsValue(testing::_));
   EXPECT_EQ(singleWritten.value(), kSingle);
 
   constexpr std::string_view kTwo =
@@ -188,7 +189,7 @@ TEST(SVGWriterTests, PreservesAttachedPrologXmlStylesheetInstructionsInOrder) {
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)";
   const SVGDocument twoDoc = ParseOrFail(kTwo);
   const auto twoWritten = WriteSvg(twoDoc);
-  ASSERT_TRUE(twoWritten.has_value()) << twoWritten.error();
+  ASSERT_THAT(twoWritten, HoldsValue(testing::_));
   EXPECT_EQ(twoWritten.value(), kTwo);
 
   const SVGDocument reparsed = ParseOrFail(twoWritten.value());

@@ -648,7 +648,7 @@ TEST(SVGElementTextContent, SetterWithTheOldTextRemovesNodesThatAreNotInTheSourc
     EXPECT_THAT(text.setTextContent("a"), Succeeds());
 
     EXPECT_THAT(text.textContent(), Eq("a"));
-    ASSERT_TRUE(node.firstChild().has_value());
+    ASSERT_THAT(node.firstChild(), testing::Ne(std::nullopt));
     EXPECT_THAT(node.firstChild()->type(), Eq(xml::XMLNode::Type::Data));
     EXPECT_THAT(node.firstChild()->value(), testing::Optional(Eq("a")));
     EXPECT_THAT(node.firstChild()->nextSibling(), Eq(std::nullopt));

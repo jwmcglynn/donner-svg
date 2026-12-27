@@ -19,6 +19,7 @@
 #include "donner/base/Transform.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
@@ -5019,7 +5020,7 @@ TEST(SVGDocument, RejectsTextThatXmlCannotRepresentOnInsert) {
   SVGTextElement text = SVGTextElement::Create(document);
   text.setTextContent("\x01");
   const auto inserted = ElementById(document, "to").appendChild(text);
-  EXPECT_FALSE(inserted.has_value());
+  EXPECT_THAT(inserted, testing::Not(Succeeds()));
   EXPECT_EQ(inserted.error().type, DomErrorType::OperationError);
   EXPECT_EQ(document.source(), initial);
 }

@@ -87,7 +87,7 @@ TEST(SVGElementCreate, RefusesInvalidNames) {
 TEST(SVGElementCreate, InsertsIntoAParsedDocument) {
   auto document = instantiateSubtree(R"(<g id="target"/>)");
   Expected<SVGElement, DomError> circle = SVGElement::CreateElement(document, "circle");
-  ASSERT_TRUE(circle.has_value());
+  ASSERT_THAT(circle, HoldsValue(testing::_));
   circle->setAttribute("r", "4");
   document.querySelector("#target")->appendChild(*circle);
 
@@ -100,7 +100,7 @@ TEST(SVGElementCreate, WorksWithConcurrentDom) {
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   const Expected<SVGElement, DomError> element = SVGElement::CreateElement(document, "rect");
-  ASSERT_TRUE(element.has_value());
+  ASSERT_THAT(element, HoldsValue(testing::_));
   EXPECT_TRUE(element->isKnownType());
 }
 

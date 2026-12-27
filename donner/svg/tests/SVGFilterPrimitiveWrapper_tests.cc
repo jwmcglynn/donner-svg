@@ -1005,7 +1005,7 @@ TEST_P(FilterListAttributeLimitTest, SetterRefusesWhatTheGetterWouldRefuse) {
   detachedTooLong.back() = detachedTooLong.back() * 10;
   Expected<SVGElement, DomError> detachedResult =
       SVGElement::CreateElement(document, GetParam().tag);
-  ASSERT_TRUE(detachedResult.has_value());
+  ASSERT_THAT(detachedResult, Succeeds());
   const SVGElement detached = std::move(*detachedResult);
   EXPECT_THAT(GetParam().set(detached, detachedValues), Succeeds());
   EXPECT_THAT(detached.getAttribute(GetParam().name)->size(), Eq(detachedLongest));

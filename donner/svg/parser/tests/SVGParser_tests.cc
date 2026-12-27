@@ -1144,7 +1144,9 @@ TEST(SVGParser, AttributeDiagnosticsPrecedeContentBudgetDiagnostics) {
   // Text stays in the XML tree even when the projected TextComponent is rejected.
   EXPECT_THAT(text->cast<SVGTextElement>().textContent(), testing::Eq("onetwo"));
   const auto* projectedText = text->entityHandle().try_get<components::TextComponent>();
-  EXPECT_TRUE(projectedText == nullptr || projectedText->text.empty());
+  if (projectedText != nullptr) {
+    EXPECT_THAT(projectedText->text, testing::IsEmpty());
+  }
 }
 
 TEST(SVGParser, NestedElementsConsumeTextChunksButNotDescriptiveChunks) {
@@ -1543,7 +1545,9 @@ TEST_P(NestedSvgOptionsTest, ContentProjectionLimitAppliesToDataChild) {
               testing::Eq("onetwo"));
   const auto* projectedText =
       child.querySelector("#t")->entityHandle().try_get<components::TextComponent>();
-  EXPECT_TRUE(projectedText == nullptr || projectedText->text.empty());
+  if (projectedText != nullptr) {
+    EXPECT_THAT(projectedText->text, testing::IsEmpty());
+  }
   EXPECT_TRUE(child.registry()
                   .ctx()
                   .get<components::ParsedPayloadResourceBudget>()
