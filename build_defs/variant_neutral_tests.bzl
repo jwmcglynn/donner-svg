@@ -3,6 +3,7 @@
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("//build_defs:rules.bzl", "variant_analysis_test")
 load("//build_defs:variant_neutral.bzl", "variant_neutral_srcs", "variant_neutral_test_lib")
 load("//build_defs:variant_settings.bzl", "unclassified_variant_outputs")
 
@@ -323,6 +324,21 @@ def variant_neutral_test_suite(name):
     )
     _test_fixture(name = "_variant_neutral_test_clean")
     _test_fixture(
+        name = "_variant_neutral_test_tier_select",
+        local_defines = _tier_select(["VARIANT_NEUTRAL_TEST_TEXT_FULL"], []),
+    )
+    for fixture, dep, settings in [
+        ("clean", "clean", {"full_text_only": True}),
+        ("text_full", "tier_select", {"full_text_only": True}),
+        ("geode", "own_select", {"renderer_backend": "geode"}),
+    ]:
+        variant_analysis_test(
+            name = "_variant_neutral_analysis_" + fixture,
+            dep = ":_variant_neutral_test_" + dep,
+            tags = ["manual"],
+            **settings
+        )
+    _test_fixture(
         name = "_variant_neutral_test_own_select",
         local_defines = select({
             "//donner/svg/renderer:renderer_backend_geode": ["VARIANT_NEUTRAL_TEST_GEODE"],
@@ -345,6 +361,10 @@ def variant_neutral_test_suite(name):
         "variant_neutral_test_links_neutral_objects_test": (
             _test_links_neutral_objects_geode_test,
             "test_clean",
+        ),
+        "variant_neutral_analysis_test_accepts_shared_compile_test": (
+            _test_links_neutral_objects_geode_test,
+            "analysis_clean",
         ),
         "variant_neutral_test_compiles_in_place_without_flag_test": (
             _test_compiles_in_place_test,
@@ -392,6 +412,16 @@ def variant_neutral_test_suite(name):
         "variant_neutral_rejects_test_own_select_test": (
             _rejected_geode_test,
             "test_own_select",
+            "local_defines: VARIANT_NEUTRAL_TEST_GEODE",
+        ),
+        "variant_neutral_analysis_test_rejects_text_full_select_test": (
+            _rejected_default_test,
+            "analysis_text_full",
+            "local_defines: VARIANT_NEUTRAL_TEST_TEXT_FULL",
+        ),
+        "variant_neutral_analysis_test_rejects_geode_select_test": (
+            _rejected_default_test,
+            "analysis_geode",
             "local_defines: VARIANT_NEUTRAL_TEST_GEODE",
         ),
         "variant_neutral_rejects_compile_command_test": (

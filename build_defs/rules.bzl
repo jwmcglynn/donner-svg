@@ -550,6 +550,30 @@ _donner_multi_transitioned_test = rule(
     } | _PRIVATE_DRIVER_CACHE_ATTRS | _TRANSITIONED_TEST_COVERAGE_ATTRS,
 )
 
+def _variant_analysis_test_impl(ctx):
+    script = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(script, "#!/bin/sh\nexit 0\n", is_executable = True)
+    return [DefaultInfo(executable = script)]
+
+# Passes when `dep` can be analyzed in the variant. Its outputs are not used, so nothing builds it.
+variant_analysis_test = rule(
+    implementation = _variant_analysis_test_impl,
+    test = True,
+    attrs = {
+        "dep": attr.label(mandatory = True, cfg = _multi_transition),
+        "full_text_only": attr.bool(default = False),
+        "renderer_backend": attr.string(default = "inherit", values = ["geode", "inherit"]),
+        "text": attr.string(default = "true", values = ["true", "false"]),
+        "text_full": attr.string(default = "false", values = ["true", "false"]),
+    },
+)
+
+# Variant fuzz lanes, by the fuzzer tag that selects them. Only nightly jobs build these variants.
+_FUZZER_ANALYSIS_VARIANTS = {
+    "fuzz_geode": ("geode", {"renderer_backend": "geode"}),
+    "fuzz_text_full": ("text_full", {"full_text_only": True}),
+}
+
 def _sanitizer_transition_impl(settings, attr):
     variant = SANITIZER_VARIANTS[attr.sanitizer]
     copt = "//command_line_option:copt"
@@ -1467,6 +1491,8 @@ def donner_cc_fuzzer(
       {name}        - corpus regression test. Replays every checked-in corpus
                       input, no time budget, always on the PR gate. This is the
                       target that catches a regression.
+      {name}_{variant}_analysis_test - for the tags `fuzz_text_full` and `fuzz_geode`, analyzes
+                      the corpus test in that variant on the PR gate without building it.
       {name}_bin    - the raw fuzzer binary, for interactive fuzzing.
       {name}_soak   - exploratory mutation, tagged `fuzz_soak` so PR CI can
                       exclude it. Time budget is controlled by
@@ -1602,6 +1628,17 @@ def donner_cc_fuzzer(
             target_compatible_with = fuzzer_compatible_with(),
             **{key: kwargs[key] for key in _VARIANT_FORWARDED_ATTRS if key in kwargs and key != "target_compatible_with"}
         )
+        return
+
+    for tag, (variant, settings) in _FUZZER_ANALYSIS_VARIANTS.items():
+        if tag in common_tags:
+            variant_analysis_test(
+                name = "{}_{}_analysis_test".format(name, variant),
+                size = "small",
+                dep = ":" + name,
+                target_compatible_with = fuzzer_compatible_with(),
+                **settings
+            )
 
 def _is_compilation_outputs_empty(compilation_outputs):
     return (len(compilation_outputs.pic_objects) == 0 and
