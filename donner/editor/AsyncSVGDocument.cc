@@ -474,7 +474,8 @@ void AsyncSVGDocument::applyDeleteBatch(
 
 void AsyncSVGDocument::recordAppliedCommand(const EditorCommand& cmd) {
   lastFlushResult_.appliedCommands = true;
-  lastFlushResult_.onlyTransformCommands &= cmd.kind == EditorCommand::Kind::SetTransform;
+  lastFlushResult_.onlyTransformCommands &= (cmd.kind == EditorCommand::Kind::SetTransform ||
+                                             cmd.kind == EditorCommand::Kind::SettleTransform);
   if (cmd.kind == EditorCommand::Kind::DeleteElement) {
     lastFlushResult_.removedElements = true;
   }

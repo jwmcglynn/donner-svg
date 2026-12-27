@@ -3195,7 +3195,13 @@ void SVGDocument::upgradeTreeModelHooksForLiveEditing(Registry& registry) {
       +[](EntityHandle handle, const xml::XMLQualifiedNameRef& name, std::string_view value,
           bool* consumed, bool markSettledTransformPaint) {
         SVGElement element(handle);
-        (void)element.setAttributeFromXMLMutation(name, value, consumed, markSettledTransformPaint);
+        if (std::optional<ParseDiagnostic> diag = element.setAttributeFromXMLMutation(
+                name, value, consumed, markSettledTransformPaint)) {
+          auto* ctx = handle.registry()->ctx().find<components::SVGDocumentContext>();
+          if (ctx != nullptr && !ctx->lastModelHookDiagnostic.has_value()) {
+            ctx->lastModelHookDiagnostic = std::move(diag);
+          }
+        }
       },
       +[](EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
         SVGElement element(handle);
@@ -3203,7 +3209,12 @@ void SVGDocument::upgradeTreeModelHooksForLiveEditing(Registry& registry) {
       },
       +[](EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
         SVGElement element(handle);
-        (void)ApplyEditedTypedAttribute(element, name);
+        if (std::optional<ParseDiagnostic> diag = ApplyEditedTypedAttribute(element, name)) {
+          auto* ctx = handle.registry()->ctx().find<components::SVGDocumentContext>();
+          if (ctx != nullptr && !ctx->lastModelHookDiagnostic.has_value()) {
+            ctx->lastModelHookDiagnostic = std::move(diag);
+          }
+        }
       },
       +[](SVGDocumentHandle state, EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
         SVGDocument doc(std::move(state));
@@ -3393,9 +3404,9 @@ std::optional<ParseDiagnostic> SVGDocument::reprojectXMLSubtreeNonIncremental(
     return std::nullopt;
   }
   const EntityHandle handle = node.entityHandle();
+  const bool isNewElement = !handle.all_of<components::ElementTypeComponent>();
   const ProjectedElement projected = EnsureProjectedElementComponents(handle, node);
-  const bool updateAttributes = !handle.all_of<components::ElementTypeComponent>() ||
-                                projected.builtTypedElement || !contentsReparsed;
+  const bool updateAttributes = isNewElement || projected.builtTypedElement || !contentsReparsed;
   std::optional<ParseDiagnostic> contentDiagnostic =
       updateAttributes ? ReserveProjectedAttributes(handle, node) : std::nullopt;
   std::optional<ParseDiagnostic> attributeDiagnostic;
