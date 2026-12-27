@@ -1541,14 +1541,7 @@ private:
     retainedStyleBytes_ = pseudoStyles->retainedStyleBytes;
     if (pseudoStyles->firstLine) {
       applyFirstLinePseudoStyle(*pseudoStyles->firstLine);
-      const auto* rootStyle = rootHandle_.try_get<ComputedStyleComponent>();
-      if (rootStyle && rootStyle->properties() &&
-          rootStyle->properties()->inlineSize.isSpecified()) {
-        const Lengthd inlineSize = rootStyle->properties()->inlineSize.get().value();
-        if (inlineSize.hasMathExpr() || inlineSize.value > 0.0) {
-          computed_.needsWrappedFirstLineTrim = true;
-        }
-      }
+      computed_.needsWrappedFirstLineTrim = true;
     }
     if (pseudoStyles->firstLetter) {
       applyFirstLetterPseudoStyle(*pseudoStyles->firstLetter);

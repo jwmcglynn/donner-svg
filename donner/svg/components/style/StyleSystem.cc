@@ -20,6 +20,7 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Mutex.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/Utf8.h"
 #include "donner/base/VectorMap.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
@@ -5442,10 +5443,24 @@ bool ApplyPseudoSheetRules(const css::Stylesheet& sheet, const RuleIndex& index,
   return true;
 }
 
+bool IsFirstLetterAsciiWhitespace(char32_t cp) {
+  return cp == U' ' || cp == U'\t' || cp == U'\r' || cp == U'\n' || cp == U'\f' || cp == U'\v';
+}
+
+bool IsFirstLetterBidiControl(char32_t cp) {
+  return cp == 0x061c || cp == 0x200e || cp == 0x200f || (cp >= 0x202a && cp <= 0x202e) ||
+         (cp >= 0x2066 && cp <= 0x2069);
+}
+
 bool HasNonWhitespaceText(std::string_view text) {
-  return std::ranges::any_of(text, [](unsigned char ch) {
-    return ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' && ch != '\f' && ch != '\v';
-  });
+  for (std::size_t offset = 0; offset < text.size();) {
+    const auto [cp, len] = Utf8::NextCodepoint(text.substr(offset));
+    if (!IsFirstLetterAsciiWhitespace(cp) && !IsFirstLetterBidiControl(cp)) {
+      return true;
+    }
+    offset += static_cast<std::size_t>(len);
+  }
+  return false;
 }
 
 bool IsHiddenTextPathForFirstLetter(const Registry& registry, Entity current) {

@@ -33,6 +33,7 @@
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/RendererInterface.h"
@@ -4497,6 +4498,140 @@ TEST_F(RendererDriverTest, MultipleUseOccurrencesWithPseudoStylePreserveRelative
 
   EXPECT_THAT(firstLetterX, testing::ElementsAre(testing::DoubleNear(20.0, 1e-6),
                                                  testing::DoubleNear(40.0, 1e-6)));
+}
+
+TEST_F(RendererDriverTest, FirstLetterDecorationThicknessUsesPseudoFontMetrics) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text { font-family: BaseFace; font-size: 20px; }
+      text::first-letter {
+        font-family: OtherFace;
+        text-decoration: underline;
+        text-decoration-thickness: 1cap;
+      }
+    </style>
+    <text id="t" x="10" y="50">Hello</text>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::optional<double> thicknessPx;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, endFrame()).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* h = FindSpanWithText(text, "H"); h && h->decorations) {
+              for (const auto& origin : h->decorations->origins()) {
+                if (origin.thickness.kind == TextDecorationThickness::Kind::Length) {
+                  thicknessPx = origin.thickness.value.value;
+                }
+              }
+            }
+          });
+
+  // First draw builds the render tree and initializes TextEngine.
+  driver.draw(document);
+
+  // Override FontMetricsProvider with distinct cap-heights for OtherFace vs BaseFace, then redraw.
+  Registry& registry = document.registry();
+  auto resolveForProps = [](const Registry&, Entity, const PropertyRegistry& props, const Box2d&) {
+    FontMetrics fm = FontMetrics::DefaultsWithFontSize(20.0);
+    const auto families = props.fontFamily.get().value();
+    const bool isOtherFace = !families.empty() && std::string_view(families.front()) == "OtherFace";
+    fm.capUnitInEm = isOtherFace ? 0.8 : 0.4;
+    return fm;
+  };
+  auto resolveEntity = [](const Registry&, Entity, const Box2d&) {
+    FontMetrics fm = FontMetrics::DefaultsWithFontSize(20.0);
+    fm.capUnitInEm = 0.4;
+    return fm;
+  };
+  registry.ctx().erase<FontMetricsProvider>();
+  registry.ctx().emplace<FontMetricsProvider>(
+      FontMetricsProvider{resolveEntity, resolveEntity, resolveForProps});
+
+  thicknessPx.reset();
+  driver.draw(document);
+
+  EXPECT_THAT(thicknessPx, testing::Optional(testing::DoubleNear(16.0, 1e-4)));
+}
+
+TEST_F(RendererDriverTest, UseOccurrenceIntroducingInlineSizeTrimsFirstLinePseudoStyle) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text { font-size: 12px; inline-size: var(--width, 0px); }
+      text::first-line { fill: red; }
+    </style>
+    <defs>
+      <text id="t" x="10" y="50" font-family="sans-serif">aaaaaaaaaa bbbbbbbbbb</text>
+    </defs>
+    <use href="#t" style="--width: 40px"/>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::optional<bool> firstHasFirstLine;
+  std::optional<bool> secondHasFirstLine;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (text.spans.size() >= 2) {
+              firstHasFirstLine = text.spans[0].hasFirstLinePseudoStyle;
+              secondHasFirstLine = text.spans[1].hasFirstLinePseudoStyle;
+            }
+          });
+
+  driver.draw(document);
+
+  EXPECT_THAT(firstHasFirstLine, testing::Optional(true));
+  EXPECT_THAT(secondHasFirstLine, testing::Optional(false));
+}
+
+TEST_F(RendererDriverTest, FirstLinePseudoSpansShareResolvedStrokeDashArray) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text { stroke: black; stroke-dasharray: 4 2 6 3; }
+      text::first-line { fill: red; }
+      .n { stroke-dasharray: none; }
+    </style>
+    <text x="10" y="50">A<tspan class="n">x</tspan>B<tspan class="n">y</tspan>C</text>
+  )svg",
+                                      Vector2i(200, 100));
+
+  const std::vector<double>* dashA = nullptr;
+  const std::vector<double>* dashB = nullptr;
+  const std::vector<double>* dashC = nullptr;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* a = FindSpanWithText(text, "A")) {
+              dashA = a->strokeDashArray.get();
+            }
+            if (const auto* b = FindSpanWithText(text, "B")) {
+              dashB = b->strokeDashArray.get();
+            }
+            if (const auto* c = FindSpanWithText(text, "C")) {
+              dashC = c->strokeDashArray.get();
+            }
+          });
+
+  driver.draw(document);
+
+  ASSERT_NE(dashA, nullptr);
+  EXPECT_EQ(dashB, dashA);
+  EXPECT_EQ(dashC, dashA);
 }
 
 }  // namespace

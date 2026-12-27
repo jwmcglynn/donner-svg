@@ -73,6 +73,7 @@
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/core/Overflow.h"
@@ -747,6 +748,16 @@ std::optional<std::uint64_t> ResolveDecorationPatternSlot(
 
 FontMetrics ResolveDecorationMetrics(Registry& registry, Entity provider, const Box2d& viewBox,
                                      const PropertyRegistry* paintAndFontOverride) {
+  if (paintAndFontOverride != nullptr) {
+    if (const auto* metricsProvider = registry.ctx().find<FontMetricsProvider>();
+        metricsProvider && metricsProvider->resolveForPropertiesReadOnly) {
+      FontMetrics decMetrics = metricsProvider->resolveForPropertiesReadOnly(
+          registry, provider, *paintAndFontOverride, viewBox);
+      decMetrics.fontSize = paintAndFontOverride->fontSize.get().value().toPixels(
+          viewBox, decMetrics, Lengthd::Extent::Mixed);
+      return decMetrics;
+    }
+  }
   FontMetrics decMetrics =
       components::LayoutSystem::resolveFontMetrics(registry, provider, viewBox);
   if (paintAndFontOverride != nullptr) {
@@ -1124,7 +1135,42 @@ public:
     return found->second;
   }
 
+  /// The stroke lengths of a pseudo-styled span. When \p stablePseudoKey is non-null, results are
+  /// cached by `(styleEntity, stablePseudoKey)`; dash arrays are always shared via \ref share.
+  SpanStrokeLengths lengthsForPseudo(Entity styleEntity, const PropertyRegistry& properties,
+                                     const PropertyRegistry* stablePseudoKey, const Box2d& viewBox,
+                                     double strokeScale) {
+    if (stablePseudoKey != nullptr) {
+      const PseudoKey key{styleEntity, stablePseudoKey};
+      auto [found, inserted] = byPseudoStyle_.try_emplace(key);
+      if (inserted) {
+        auto [lengths, dashes] = ResolveSpanStrokeLengths(EntityHandle(registry_, styleEntity),
+                                                          properties, viewBox, strokeScale);
+        lengths.dashArray = share(std::move(dashes));
+        found->second = std::move(lengths);
+      }
+      return found->second;
+    }
+    auto [lengths, dashes] = ResolveSpanStrokeLengths(EntityHandle(registry_, styleEntity),
+                                                      properties, viewBox, strokeScale);
+    lengths.dashArray = share(std::move(dashes));
+    return lengths;
+  }
+
 private:
+  struct PseudoKey {
+    Entity styleEntity = entt::null;
+    const PropertyRegistry* properties = nullptr;
+    bool operator==(const PseudoKey&) const = default;
+  };
+
+  struct PseudoKeyHash {
+    std::size_t operator()(const PseudoKey& key) const {
+      const std::size_t h1 = std::hash<Entity>()(key.styleEntity);
+      const std::size_t h2 = std::hash<const PropertyRegistry*>()(key.properties);
+      return h1 ^ (h2 + 0x9e3779b9u + (h1 << 6) + (h1 >> 2));
+    }
+  };
   /// The kept copy of \p dashes, or null for a solid stroke.
   std::shared_ptr<const std::vector<double>> share(std::vector<double> dashes) {
     if (dashes.empty()) {
@@ -1147,6 +1193,7 @@ private:
 
   Registry& registry_;
   std::unordered_map<Entity, SpanStrokeLengths> byStyle_;
+  std::unordered_map<PseudoKey, SpanStrokeLengths, PseudoKeyHash> byPseudoStyle_;
   std::unordered_multimap<std::size_t, std::shared_ptr<const std::vector<double>>> distinctDashes_;
 };
 
@@ -1167,11 +1214,12 @@ void ResolveSpanStroke(const PropertyRegistry& properties, Entity styleEntity, c
                        double strokeScale, SpanStrokeLengthCache& strokeLengths,
                        components::ComputedTextComponent::TextSpan& span) {
   if (span.pseudoStyle) {
-    auto [lengths, dashes] = ResolveSpanStrokeLengths(
-        EntityHandle(strokeLengths.registry(), styleEntity), properties, viewBox, strokeScale);
+    const PropertyRegistry* stableKey =
+        (&properties == span.pseudoStyle.get()) ? span.pseudoStyle.get() : nullptr;
+    const SpanStrokeLengths lengths =
+        strokeLengths.lengthsForPseudo(styleEntity, properties, stableKey, viewBox, strokeScale);
     span.strokeWidth = lengths.width;
-    span.strokeDashArray =
-        dashes.empty() ? nullptr : std::make_shared<const std::vector<double>>(std::move(dashes));
+    span.strokeDashArray = lengths.dashArray;
     span.strokeDashOffset = lengths.dashOffset;
   } else {
     const SpanStrokeLengths& lengths =
