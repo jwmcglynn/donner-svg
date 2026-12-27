@@ -156,6 +156,14 @@ bool IsRange(AccessibilityRole role) {
          role == AccessibilityRole::Spinbutton;
 }
 
+/// Whether a role is one of those that https://www.w3.org/TR/wai-aria-1.2/#combobox allows for the
+/// popup of a combo box, or a kind of one.
+bool IsComboBoxPopup(AccessibilityRole role) {
+  return role == AccessibilityRole::Listbox || role == AccessibilityRole::Tree ||
+         role == AccessibilityRole::Grid || role == AccessibilityRole::Treegrid ||
+         role == AccessibilityRole::Dialog || role == AccessibilityRole::Alertdialog;
+}
+
 /// Whether the element has bounds of its own, rather than those of its children.
 bool HasOwnBounds(ElementType type) {
   return IsShape(type) || type == ElementType::Text || type == ElementType::Image ||
@@ -241,6 +249,7 @@ private:
     Index root = kNoIndex;       ///< Element that gets the name or description.
     bool inReference = false;    ///< An ID list names the element or an ancestor.
     bool includeHidden = false;  ///< The element that the ID list names is hidden.
+    bool inComboBox = false;     ///< The element is part of the content of a combo box.
     std::size_t depth = 0;
 
     /// The traversal of the content of an element that was reached with this one.
@@ -248,6 +257,7 @@ private:
       return Traversal{.root = root,
                        .inReference = inReference,
                        .includeHidden = includeHidden,
+                       .inComboBox = inComboBox,
                        .depth = depth + 1};
     }
   };
@@ -1060,8 +1070,8 @@ private:
    * https://www.w3.org/TR/accname-1.2/#comp_embedded_control
    *
    * The value of a text box is its content, and that of a list box its chosen options. A combo box
-   * has the chosen option inside of it, or else its content, or else the chosen option of a list
-   * box that it owns or controls.
+   * has the chosen option inside of it, or else its content without popups, or else the chosen
+   * option of a list box that it owns or controls.
    *
    * @return Whether the element is a control with a value. Without one, its label contributes.
    */
@@ -1152,9 +1162,21 @@ private:
     return true;
   }
 
+  /// Whether the text alternative of a child element is part of the content of its parent. The
+  /// popup of a combo box is not, at any depth.
+  bool isPartOfContent(const Occurrence& element, const Traversal& traversal) const {
+    const std::optional<AccessibilityRole> role = semanticsOf(element).role;
+    if (traversal.inComboBox && role && IsComboBoxPopup(*role)) {
+      return false;
+    }
+    return element.type == ElementType::Switch ||
+           DefaultMappingOf(element.type, false).mapping != Mapping::NoObject;
+  }
+
   /// Appends the text and the text alternatives of the child elements of an element.
   void appendContent(Index index, const Traversal& traversal, std::string& out) {
-    const Traversal childTraversal = traversal.inside();
+    Traversal childTraversal = traversal.inside();
+    childTraversal.inComboBox |= hasRole(occurrences_[index], AccessibilityRole::Combobox);
     const Index end = occurrences_[index].end;
     for (Index child = index + 1; child < end; child = occurrences_[child].end) {
       if (!Spend(remainingTextWork_, kVisitWork, tree_.complete)) {
@@ -1168,8 +1190,7 @@ private:
         }
         continue;
       }
-      if (element.type != ElementType::Switch &&
-          DefaultMappingOf(element.type, false).mapping == Mapping::NoObject) {
+      if (!isPartOfContent(element, childTraversal)) {
         continue;
       }
       if (element.inText && element.type != ElementType::Text) {
