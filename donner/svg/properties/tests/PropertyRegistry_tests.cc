@@ -2477,6 +2477,26 @@ TEST(PropertyRegistry, MaskShorthandAndLonghandsParseAllLayers) {
                 Optional(testing::ElementsAre(MaskComposite::Intersect, MaskComposite::Exclude)));
   }
 
+  // Verify `margin-box` is accepted in the `mask` shorthand as well as `mask-clip`/`mask-origin`.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask: url(#m) margin-box");
+    const auto maskImages = registry.maskImage.get();
+    ASSERT_THAT(maskImages, Optional(testing::SizeIs(1)));
+    EXPECT_THAT((*maskImages)[0].value, testing::VariantWith<Reference>(Reference("#m")));
+    EXPECT_THAT(registry.maskOrigin.get(),
+                Optional(testing::ElementsAre(MaskGeometryBox::MarginBox)));
+    EXPECT_THAT(registry.maskClip.get(),
+                Optional(testing::ElementsAre(MaskGeometryBox::MarginBox)));
+
+    PropertyRegistry longhands;
+    longhands.parseStyle("mask-origin: margin-box; mask-clip: margin-box");
+    EXPECT_THAT(longhands.maskOrigin.get(),
+                Optional(testing::ElementsAre(MaskGeometryBox::MarginBox)));
+    EXPECT_THAT(longhands.maskClip.get(),
+                Optional(testing::ElementsAre(MaskGeometryBox::MarginBox)));
+  }
+
   // Verify longhands parse independently and `mask-origin` rejects `no-clip`.
   {
     PropertyRegistry registry;

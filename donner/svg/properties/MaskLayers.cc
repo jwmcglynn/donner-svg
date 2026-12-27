@@ -331,6 +331,9 @@ std::optional<MaskGeometryBox> ParseGeometryBoxKeyword(const Component& componen
   if (IsIdent(component, "content-box")) {
     return MaskGeometryBox::ContentBox;
   }
+  if (IsIdent(component, "margin-box")) {
+    return MaskGeometryBox::MarginBox;
+  }
   if (IsIdent(component, "fill-box")) {
     return MaskGeometryBox::FillBox;
   }
@@ -731,6 +734,7 @@ std::ostream& operator<<(std::ostream& os, MaskGeometryBox box) {
     case MaskGeometryBox::BorderBox: return os << "border-box";
     case MaskGeometryBox::PaddingBox: return os << "padding-box";
     case MaskGeometryBox::ContentBox: return os << "content-box";
+    case MaskGeometryBox::MarginBox: return os << "margin-box";
     case MaskGeometryBox::FillBox: return os << "fill-box";
     case MaskGeometryBox::StrokeBox: return os << "stroke-box";
     case MaskGeometryBox::ViewBox: return os << "view-box";

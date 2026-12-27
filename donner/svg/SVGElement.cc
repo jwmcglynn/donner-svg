@@ -1320,7 +1320,7 @@ void SVGElement::setStyle(std::string_view style) {
 }
 
 template <bool kLiveStyle>
-void SVGElement::setStyleImpl(std::string_view style) {
+std::optional<ParseDiagnostic> SVGElement::setStyleImpl(std::string_view style) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   components::StyleComponent candidate;
@@ -1332,7 +1332,8 @@ void SVGElement::setStyleImpl(std::string_view style) {
     if (auto* existing = handle_.try_get<components::StyleComponent>(access)) {
       existing->styleParseRejected = true;
     }
-    return;
+    return ParseDiagnostic::Error("Style attribute exceeds the document parsed-payload budget",
+                                  SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
   }
   handle_.get_or_emplace<components::StyleComponent>(access) = std::move(candidate);
 
@@ -1345,6 +1346,7 @@ void SVGElement::setStyleImpl(std::string_view style) {
   if (!routed) {
     MarkFullClassOrStyleEdit(handle_);
   }
+  return std::nullopt;
 }
 
 namespace {
@@ -1869,8 +1871,7 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualif
     return std::nullopt;
   }
   if (name == xml::XMLQualifiedNameRef("style")) {
-    setStyleImpl<kLiveStyle>(value);
-    return std::nullopt;
+    return setStyleImpl<kLiveStyle>(value);
   }
   if (SetCoreXMLAttribute(*this, name, value)) {
     return std::nullopt;
@@ -1951,7 +1952,7 @@ void SVGElement::removeAttributeImpl(const xml::XMLQualifiedNameRef& name) {
   } else if (name == xml::XMLQualifiedNameRef("class")) {
     setClassNameImpl<kLiveStyle>("");
   } else if (name == xml::XMLQualifiedNameRef("style")) {
-    setStyleImpl<kLiveStyle>("");
+    (void)setStyleImpl<kLiveStyle>("");
   } else if (components::IsConditionalProcessingAttribute(name)) {
     RemoveConditionalAttribute(handle_, access, name);
   } else if (RemoveTypedPresentationAttribute(handle_, name)) {

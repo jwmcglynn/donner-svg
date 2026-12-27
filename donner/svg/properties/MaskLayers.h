@@ -58,6 +58,7 @@ enum class MaskGeometryBox : std::uint8_t {
   BorderBox,   //!< `border-box` (maps to stroke-box in SVG).
   PaddingBox,  //!< `padding-box` (maps to fill-box in SVG).
   ContentBox,  //!< `content-box` (maps to fill-box in SVG).
+  MarginBox,   //!< `margin-box` (maps to stroke-box in SVG).
   FillBox,     //!< `fill-box` (object bounding box).
   StrokeBox,   //!< `stroke-box` (stroke bounding box).
   ViewBox,     //!< `view-box` (nearest SVG viewport).

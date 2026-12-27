@@ -141,6 +141,74 @@ std::optional<std::size_t> AttributePayloadBytes(const xml::XMLNode& node) {
                                                                          attributeCount);
 }
 
+bool FitsCombinedAttributeAndStylePayload(const components::ParsedPayloadResourceBudget& budget,
+                                          Entity entity,
+                                          std::optional<std::size_t> prospectiveAttrBytes,
+                                          std::size_t complexStyleBytes) {
+  using Budget = components::ParsedPayloadResourceBudget;
+  const std::size_t prevAttr = budget.reservedBytes(entity, Budget::Category::Attribute);
+  const std::size_t prevStyle = budget.reservedBytes(entity, Budget::Category::StylePayload);
+  const std::size_t retained = budget.securityStats().retainedBytes;
+  if (prevAttr > retained || prevStyle > retained - prevAttr) {
+    return false;
+  }
+  const std::size_t retainedWithout = retained - prevAttr - prevStyle;
+  const std::size_t newAttr = prospectiveAttrBytes.value_or(prevAttr);
+  const std::size_t maxRetained = budget.maximumRetainedBytes();
+  if (retainedWithout > maxRetained || newAttr > maxRetained - retainedWithout ||
+      complexStyleBytes > maxRetained - retainedWithout - newAttr) {
+    return false;
+  }
+  const std::size_t newTotal = retainedWithout + newAttr + complexStyleBytes;
+  if (newTotal <= retained) {
+    return true;
+  }
+  const auto family = budget.familyBudget();
+  return family == nullptr ||
+         family->canReserve(components::DocumentResourceFamilyBudget::Kind::ParsedPayload,
+                            newTotal - retained);
+}
+
+std::optional<components::StyleComponent> TryBuildStyleCandidate(const SVGElement& element,
+                                                                 std::string_view attrName,
+                                                                 std::string_view newValue) {
+  components::StyleComponent candidate;
+  if (const auto* existing = element.entityHandle().try_get<components::StyleComponent>()) {
+    candidate = *existing;
+  }
+  if (attrName == "style") {
+    return candidate.setStyle(newValue) ? std::optional(std::move(candidate)) : std::nullopt;
+  }
+  auto res = candidate.trySetPresentationAttribute(element.entityHandle(), attrName, newValue);
+  return (!res.hasError() && res.result()) ? std::optional(std::move(candidate)) : std::nullopt;
+}
+
+std::optional<ParseDiagnostic> CheckExpandedStylePayloadBudget(
+    const SVGElement& element, const xml::XMLQualifiedNameRef& name,
+    std::optional<std::string_view> newValue, std::optional<std::size_t> prospectiveAttrBytes,
+    components::ParsedPayloadResourceBudget& budget) {
+  if (!name.namespacePrefix.empty() || !newValue.has_value()) {
+    return std::nullopt;
+  }
+  if (name.name != "style" && !PropertyRegistry::isPresentationAttributeName(name.name)) {
+    return std::nullopt;
+  }
+  const std::optional<components::StyleComponent> candidate =
+      TryBuildStyleCandidate(element, name.name, *newValue);
+  if (!candidate.has_value()) {
+    return std::nullopt;
+  }
+  const std::size_t complexBytes = candidate->complexPropertyBytes();
+  if (complexBytes == 0 ||
+      FitsCombinedAttributeAndStylePayload(budget, element.entityHandle().entity(),
+                                           prospectiveAttrBytes, complexBytes)) {
+    return std::nullopt;
+  }
+  budget.recordRejection();
+  return ParseDiagnostic::Error("Style attribute exceeds the document parsed-payload budget",
+                                FallbackRange());
+}
+
 std::optional<ParseDiagnostic> CheckAttributePayloadBudget(
     const SVGElement& element, const xml::XMLQualifiedNameRef& name,
     std::optional<std::string_view> newValue) {
@@ -148,20 +216,20 @@ std::optional<ParseDiagnostic> CheckAttributePayloadBudget(
       ProspectiveAttributePayloadBytes(element, xml::XMLQualifiedNameRef(""), std::nullopt);
   const std::optional<std::size_t> prospectiveBytes =
       ProspectiveAttributePayloadBytes(element, name, newValue);
-  if (prospectiveBytes.has_value() && currentBytes.has_value() &&
-      *prospectiveBytes <= *currentBytes) {
-    return std::nullopt;
-  }
   auto& budget =
       element.entityHandle().registry()->ctx().get<components::ParsedPayloadResourceBudget>();
-  if (prospectiveBytes.has_value() &&
-      budget.canReserve(element.entityHandle().entity(), *prospectiveBytes,
-                        components::ParsedPayloadResourceBudget::Category::Attribute)) {
-    return std::nullopt;
+  const bool attrFits =
+      (prospectiveBytes.has_value() && currentBytes.has_value() &&
+       *prospectiveBytes <= *currentBytes) ||
+      (prospectiveBytes.has_value() &&
+       budget.canReserve(element.entityHandle().entity(), *prospectiveBytes,
+                         components::ParsedPayloadResourceBudget::Category::Attribute));
+  if (!attrFits) {
+    budget.recordRejection();
+    return ParseDiagnostic::Error("Attributes exceed the document parsed-payload budget",
+                                  FallbackRange());
   }
-  budget.recordRejection();
-  return ParseDiagnostic::Error("Attributes exceed the document parsed-payload budget",
-                                FallbackRange());
+  return CheckExpandedStylePayloadBudget(element, name, newValue, prospectiveBytes, budget);
 }
 
 std::optional<ParseDiagnostic> ReserveProjectedAttributes(EntityHandle handle,
