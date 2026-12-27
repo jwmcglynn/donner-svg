@@ -1382,26 +1382,46 @@ void RevertXmlStyleAttribute(xml::XMLDocument& xmlDocument, const xml::XMLNode& 
   }
 }
 
-bool ApplyStyleUpdateOrdered(xml::XMLDocument& xmlDocument, const xml::XMLNode& xmlNode,
-                             const ElementAnchor& handle,
-                             const std::optional<RcString>& previousStyleAttr,
-                             const RcString& merged, const components::StyleComponent* updated,
-                             bool attributeShrinks) {
+bool ApplyShrinkingStyleUpdate(xml::XMLDocument& xmlDocument, const xml::XMLNode& xmlNode,
+                               const ElementAnchor& handle,
+                               const std::optional<RcString>& previousStyleAttr,
+                               const RcString& merged, const components::StyleComponent* updated,
+                               components::ParsedPayloadResourceBudget& budget,
+                               std::size_t prevAttr, std::size_t prospectiveAttrBytes) {
+  using Budget = components::ParsedPayloadResourceBudget;
   const xml::XMLQualifiedNameRef styleName("style");
-  if (attributeShrinks) {
-    if (!xmlDocument.setAttribute(xmlNode, styleName, merged).applied) {
-      return false;
-    }
-    if (updated != nullptr && !SyncExpandedStylePayload(handle, *updated)) {
-      RevertXmlStyleAttribute(xmlDocument, xmlNode, previousStyleAttr);
-      return false;
-    }
-    return true;
+  if (!xmlDocument.setAttribute(xmlNode, styleName, merged).applied) {
+    return false;
   }
+  if (!budget.reserve(handle.entity(), prospectiveAttrBytes, Budget::Category::Attribute)) {
+    RevertXmlStyleAttribute(xmlDocument, xmlNode, previousStyleAttr);
+    return false;
+  }
+  if (updated != nullptr && !SyncExpandedStylePayload(handle, *updated)) {
+    RevertXmlStyleAttribute(xmlDocument, xmlNode, previousStyleAttr);
+    (void)budget.reserve(handle.entity(), prevAttr, Budget::Category::Attribute);
+    return false;
+  }
+  return true;
+}
+
+bool ApplyGrowingStyleUpdate(xml::XMLDocument& xmlDocument, const xml::XMLNode& xmlNode,
+                             const ElementAnchor& handle, const RcString& merged,
+                             const components::StyleComponent* updated,
+                             components::ParsedPayloadResourceBudget& budget, std::size_t prevAttr,
+                             std::size_t prospectiveAttrBytes) {
+  using Budget = components::ParsedPayloadResourceBudget;
   if (updated != nullptr && !SyncExpandedStylePayload(handle, *updated)) {
     return false;
   }
-  return xmlDocument.setAttribute(xmlNode, styleName, merged).applied;
+  if (!budget.reserve(handle.entity(), prospectiveAttrBytes, Budget::Category::Attribute)) {
+    return false;
+  }
+  if (!xmlDocument.setAttribute(xmlNode, xml::XMLQualifiedNameRef("style"), merged).applied) {
+    (void)budget.reserve(handle.entity(), prevAttr, Budget::Category::Attribute);
+    return false;
+  }
+  return true;
 }
 
 bool CommitStyleUpdatePayloadAndXml(const SVGElement& element, const ElementAnchor& handle,
@@ -1424,8 +1444,13 @@ bool CommitStyleUpdatePayloadAndXml(const SVGElement& element, const ElementAnch
     return false;
   }
   const std::size_t prevAttr = budget.reservedBytes(handle.entity(), Budget::Category::Attribute);
-  return ApplyStyleUpdateOrdered(sourceNode->first, sourceNode->second, handle, previousStyleAttr,
-                                 *merged, updated, *prospectiveAttrBytes < prevAttr);
+  if (*prospectiveAttrBytes < prevAttr) {
+    return ApplyShrinkingStyleUpdate(sourceNode->first, sourceNode->second, handle,
+                                     previousStyleAttr, *merged, updated, budget, prevAttr,
+                                     *prospectiveAttrBytes);
+  }
+  return ApplyGrowingStyleUpdate(sourceNode->first, sourceNode->second, handle, *merged, updated,
+                                 budget, prevAttr, *prospectiveAttrBytes);
 }
 
 }  // namespace

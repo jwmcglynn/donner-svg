@@ -525,18 +525,17 @@ TEST(SVGParser, ReplacingExpandedMaskWithLongerOrdinaryStyleSucceedsNearBudget) 
 }
 
 TEST(SVGParser, UpdateStyleAdmitsNetShrinkingMaskReplacementNearPayloadBudget) {
-  // Start with a long whitespace-padded `style` attribute whose Attribute charge is large (~14 KiB)
-  // and whose expanded StylePayload is tiny (1 mask layer), then replace it via `updateStyle` with
-  // a compact multi-layer mask that grows StylePayload beyond remaining headroom while shrinking
-  // total combined bytes.
+  // Attribute payload estimates charge 64 bytes per source byte plus 128 per attribute.
+  // 512 spaces of padding put `<rect>`'s initial Attribute charge at 34,432 bytes (+2,112 for
+  // `<svg xmlns=...>` = 36,544 bytes), leaving ~4.4 KiB under the 40 KiB budget.
   std::string longMask = "mask: ";
-  longMask.append(14 * 1024, ' ');
+  longMask.append(512, ' ');
   longMask += "url(#m);";
   const std::string source =
       "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' style='" + longMask + "'/></svg>";
 
   SVGParser::Options options;
-  options.maximumParsedPayloadSize = 20 * 1024;
+  options.maximumParsedPayloadSize = 40 * 1024;
   ParseWarningSink warnings;
   auto parsed = SVGParser::ParseSVG(source, warnings, options);
   ASSERT_THAT(parsed, NoParseError());
@@ -548,11 +547,13 @@ TEST(SVGParser, UpdateStyleAdmitsNetShrinkingMaskReplacementNearPayloadBudget) {
   ASSERT_THAT(budget, testing::NotNull());
   constexpr auto kStylePayload = components::ParsedPayloadResourceBudget::Category::StylePayload;
   const std::size_t retainedBefore = budget->securityStats().retainedBytes;
+  ASSERT_LE(retainedBefore, options.maximumParsedPayloadSize);
+  const std::size_t headroomBefore = options.maximumParsedPayloadSize - retainedBefore;
   const std::size_t styleBefore =
       budget->reservedBytes(rect->entityHandle().entity(), kStylePayload);
 
-  // Build a compact 24-layer mask (~200 bytes authored) whose expanded StylePayload exceeds the
-  // ~5.5 KiB remaining headroom on its own, yet reduces total Attribute + StylePayload bytes.
+  // A compact 24-layer mask (197 authored bytes, ~13.4 KiB Attribute charge) grows StylePayload
+  // (~6-8 KiB) past the ~4.4 KiB remaining headroom on its own, yet shrinks total retained bytes.
   std::string compactMultiLayerMask = "mask: ";
   for (int i = 0; i < 24; ++i) {
     if (i > 0) {
@@ -564,7 +565,10 @@ TEST(SVGParser, UpdateStyleAdmitsNetShrinkingMaskReplacementNearPayloadBudget) {
 
   ASSERT_THAT(rect->specifiedStyle(), testing::NotNull());
   EXPECT_THAT(rect->specifiedStyle()->maskImage.get(), testing::Optional(testing::SizeIs(24)));
-  EXPECT_GT(budget->reservedBytes(rect->entityHandle().entity(), kStylePayload), styleBefore);
+  const std::size_t styleAfter =
+      budget->reservedBytes(rect->entityHandle().entity(), kStylePayload);
+  EXPECT_GT(styleAfter, styleBefore);
+  EXPECT_GT(styleAfter, styleBefore + headroomBefore);
   EXPECT_LT(budget->securityStats().retainedBytes, retainedBefore);
 }
 
