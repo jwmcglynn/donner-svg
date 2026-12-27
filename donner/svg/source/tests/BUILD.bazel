@@ -491,3 +491,19 @@ donner_cc_test(
         "@com_google_gtest//:gtest_main",
     ],
 )
+
+donner_cc_test(
+    name = "unusual_sources_tests",
+    size = "small",
+    srcs = [
+        "UnusualSources_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)

@@ -9,6 +9,7 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLQualifiedName.h"
@@ -25,6 +26,7 @@ using namespace std::string_view_literals;
 using testing::Eq;
 using testing::IsEmpty;
 using testing::Ne;
+using testing::SizeIs;
 
 /// Content in front of the changed element: a comment and an element that looks almost the same.
 constexpr std::string_view kBefore = "<!-- note --><rect width=\"1\"/>";
@@ -74,6 +76,7 @@ TEST_P(AttributePlanTest, IsWhatTheChangeWrites) {
   ASSERT_THAT(plan, Ne(std::nullopt));
   EXPECT_THAT(Apply(before.sourceText, *plan), Eq(DocumentWith(param.expected)));
 
+  (void)view.takePendingByteDeltas();
   if (param.value) {
     EXPECT_THAT(element.setAttribute(param.attribute, *param.value), Succeeds());
   } else {
@@ -81,6 +84,10 @@ TEST_P(AttributePlanTest, IsWhatTheChangeWrites) {
   }
   EXPECT_THAT(view.sourceText(), Eq(DocumentWith(param.expected)));
   EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+
+  const std::vector<SourceByteDelta> written = view.takePendingByteDeltas();
+  ASSERT_THAT(written, SizeIs(1));
+  EXPECT_THAT(Apply(before.sourceText, written.front()), Eq(DocumentWith(param.expected)));
 }
 
 INSTANTIATE_TEST_SUITE_P(Values, AttributePlanTest,
@@ -102,6 +109,8 @@ INSTANTIATE_TEST_SUITE_P(
     Insertions, AttributePlanTest,
     testing::Values(
         PlanCase{"IntoEmptyTag", "<rect/>", "fill", "blue", R"(<rect fill="blue"/>)"},
+        PlanCase{"BeforeSpaceAtTheEnd", R"(<rect x="1" />)", "fill", "blue",
+                 R"(<rect x="1" fill="blue"/>)"},
         PlanCase{"IntoTagWithContent", "<g></g>", "fill", "blue", R"(<g fill="blue"></g>)"},
         PlanCase{"BehindTab", "<rect\tx=\"1\"/>", "fill", "blue", "<rect\tx=\"1\" fill=\"blue\"/>"},
         PlanCase{"BehindLineBreak", "<rect\nx=\"1\"/>", "fill", "blue",

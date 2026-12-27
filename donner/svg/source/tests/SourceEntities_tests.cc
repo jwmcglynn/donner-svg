@@ -275,7 +275,7 @@ INSTANTIATE_TEST_SUITE_P(
                                false}),
     CaseName<testing::TestParamInfo<SubsetCase>>);
 
-/// Quotes and tags in a comment of the doctype have no meaning.
+/// Quotes and tags in a comment or instruction of the doctype have no meaning.
 class CommentInDoctypeTest : public testing::TestWithParam<NoDoctypeCase> {};
 
 TEST_P(CommentInDoctypeTest, KeepsTheDeclaredEntities) {
@@ -289,7 +289,9 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values(NoDoctypeCase{"Plain", "<!-- the name of the paint -->", ""},
                     NoDoctypeCase{"Apostrophe", "<!-- the paint's name -->", ""},
                     NoDoctypeCase{"Quote", "<!-- 5\" wide -->", ""},
-                    NoDoctypeCase{"Tag", "<!-- <a> -->", ""}),
+                    NoDoctypeCase{"Tag", "<!-- <a> -->", ""},
+                    NoDoctypeCase{"InstructionWithApostrophe", "<?p the paint's name ?>", ""},
+                    NoDoctypeCase{"InstructionWithQuote", "<?p 5\" wide ?>", ""}),
     CaseName<testing::TestParamInfo<NoDoctypeCase>>);
 
 /// A document with \p count references to a declared entity.
