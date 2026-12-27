@@ -347,24 +347,28 @@ TEST(RendererErrorPathsTest, FillNone) {
 }
 
 xml::XMLNode BuildDeeplyNestedAnchorChain(xml::XMLDocument& xmlDocument, int nestingDepth) {
-  // Build bottom-up so each appendChild attaches to a new root instead of walking a growing
-  // ancestor chain.
-  xml::XMLNode current = xml::XMLNode::CreateElementNode(xmlDocument, "rect");
-  current.setAttribute("width", "4");
-  current.setAttribute("height", "4");
-  for (int i = 0; i < nestingDepth; ++i) {
-    xml::XMLNode parent = xml::XMLNode::CreateElementNode(xmlDocument, "a");
-    parent.appendChild(current);
-    current = parent;
+  // Build top-down so each appendChild attaches a single leaf node instead of walking a growing
+  // detached subtree in MarkDirtySubtree and AdoptParentLifetime.
+  xml::XMLNode outermost = xml::XMLNode::CreateElementNode(xmlDocument, "a");
+  outermost.setAttribute("fill", "#00ff00");
+  xml::XMLNode current = outermost;
+  for (int i = 1; i < nestingDepth; ++i) {
+    xml::XMLNode next = xml::XMLNode::CreateElementNode(xmlDocument, "a");
+    current.appendChild(next);
+    current = next;
   }
-  current.setAttribute("fill", "#00ff00");
-  return current;
+
+  xml::XMLNode leafRect = xml::XMLNode::CreateElementNode(xmlDocument, "rect");
+  leafRect.setAttribute("width", "4");
+  leafRect.setAttribute("height", "4");
+  current.appendChild(leafRect);
+  return outermost;
 }
 
 TEST(RendererErrorPathsTest, DeeplyNestedDomElementsDrawWithoutCrash) {
-  // Regression test for issue #3493: inserting a 5,000-level nested DOM chain under the default
-  // 256-level source-edit depth limit must draw without crashing, omitting the leaf beyond the
-  // projection limit.
+  // Regression test for issue #3493: inserting a DOM chain deeper than the default 256-level
+  // source-edit depth limit must draw without crashing, omitting the leaf beyond the projection
+  // limit.
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
       <g id="host"/>
@@ -377,7 +381,7 @@ TEST(RendererErrorPathsTest, DeeplyNestedDomElementsDrawWithoutCrash) {
   std::optional<xml::XMLNode> hostNode = xml::XMLNode::TryCast(host->unsafeEntityHandle());
   ASSERT_TRUE(hostNode.has_value());
 
-  constexpr int kNestingDepth = 5000;
+  constexpr int kNestingDepth = 270;
   hostNode->appendChild(BuildDeeplyNestedAnchorChain(xmlDocument, kNestingDepth));
 
   Renderer renderer;

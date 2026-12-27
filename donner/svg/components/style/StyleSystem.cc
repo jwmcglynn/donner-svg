@@ -4125,15 +4125,17 @@ std::optional<StyleSystem::PendingStyleFrame> StyleSystem::SerialCascade::beginE
 }
 
 const ComputedStyleComponent* StyleSystem::SerialCascade::resumeFrame(PendingStyleFrame& frame) {
-  OrderedElementWarnings diagnostics(
-      warnings_, frame.replay ? frame.replay->diagnostics.get() : nullptr, nullptr,
-      frame.replay ? &frame.replay->reusedWarningPhases : nullptr);
-  diagnostics.markBeforeFlushed();
-  auto& late = diagnostics.after();
-  frame.warningAttemptsAfterParent = late.warningAttempts();
-  // When beginComputeProperties deferred materialization, RuleTrace guaranteed no staged
-  // diagnostics exist, so warnings_ is the exact early sink used during phase 1.
-  finishComputeProperties(registry_, frame, pass_, warnings_, late, this, nullptr, frame.replay);
+  {
+    OrderedElementWarnings diagnostics(
+        warnings_, frame.replay ? frame.replay->diagnostics.get() : nullptr, nullptr,
+        frame.replay ? &frame.replay->reusedWarningPhases : nullptr);
+    diagnostics.markBeforeFlushed();
+    auto& late = diagnostics.after();
+    frame.warningAttemptsAfterParent = late.warningAttempts();
+    // When beginComputeProperties deferred materialization, RuleTrace guaranteed no staged
+    // diagnostics exist, so warnings_ is the exact early sink used during phase 1.
+    finishComputeProperties(registry_, frame, pass_, warnings_, late, this, nullptr, frame.replay);
+  }
   if (frame.replay) {
     countTrace(*frame.replay);
   }
