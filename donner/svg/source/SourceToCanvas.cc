@@ -1370,10 +1370,6 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
       return false;
     }
   }
-  if (auto* mutCtx = impl.registry().ctx().find<donner::components::TreeMutationContext>();
-      mutCtx != nullptr && mutCtx->freeRemovedNodes) {
-    mutCtx->freeRemovedNodes();
-  }
   if (!state.changes.empty()) {
     ++impl.domMutationCount;
   }
@@ -1942,10 +1938,6 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
       outResult.limitExceeded = IsLimitDiagnostic(*outResult.diagnostic);
       return false;
     }
-  }
-  if (auto* mutCtx = impl.registry().ctx().find<donner::components::TreeMutationContext>();
-      mutCtx != nullptr && mutCtx->freeRemovedNodes) {
-    mutCtx->freeRemovedNodes();
   }
   if (!state.changes.empty()) {
     ++impl.domMutationCount;
