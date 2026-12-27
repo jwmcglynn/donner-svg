@@ -1508,12 +1508,13 @@ TEST_F(FontSourceLoadingTest, UnknownHintSkipsWithoutFetching) {
 }
 
 TEST_F(FontSourceLoadingTest, FormatHintsSkipUnsupportedWithoutFetching) {
-  load({"url(a.ttc) format(collection), "
-        "url(b.eot) format(embedded-opentype), "
-        "url(c.svg) format(svg), "
-        "url(d.foo) format(\"unknown\"), "
-        "url(font1) format(\"WOFF\"), "
-        "url(font2) format(truetype)"});
+  load(
+      {"url(a.ttc) format(collection), "
+       "url(b.eot) format(embedded-opentype), "
+       "url(c.svg) format(svg), "
+       "url(d.foo) format(\"unknown\"), "
+       "url(font1) format(\"WOFF\"), "
+       "url(font2) format(truetype)"});
   EXPECT_THAT(requests_, testing::ElementsAre("font1"));
   EXPECT_EQ(loadedBytes(), "F");
 }
@@ -1529,16 +1530,17 @@ TEST_F(FontSourceLoadingTest, FormatHintsGateWoff2OnBuildTier) {
 }
 
 TEST_F(FontSourceLoadingTest, TechHintsSkipUnsupportedWithoutFetching) {
-  load({"url(a) tech(features-aat), "
-        "url(b) tech(features-graphite), "
-        "url(c) tech(color-COLRv1), "
-        "url(d) tech(color-SVG), "
-        "url(e) tech(color-sbix), "
-        "url(f) tech(palettes), "
-        "url(g) tech(incremental), "
-        "url(h) tech(color-COLRv0, features-graphite), "
-        "url(font1) tech(color-COLRv0, color-CBDT), "
-        "url(font2)"});
+  load(
+      {"url(a) tech(features-aat), "
+       "url(b) tech(features-graphite), "
+       "url(c) tech(color-COLRv1), "
+       "url(d) tech(color-SVG), "
+       "url(e) tech(color-sbix), "
+       "url(f) tech(palettes), "
+       "url(g) tech(incremental), "
+       "url(h) tech(color-COLRv0, features-graphite), "
+       "url(font1) tech(color-COLRv0, color-CBDT), "
+       "url(font2)"});
   EXPECT_THAT(requests_, testing::ElementsAre("font1"));
   EXPECT_EQ(loadedBytes(), "F");
 }
@@ -1554,11 +1556,12 @@ TEST_F(FontSourceLoadingTest, TechHintsGateFullTextCapabilitiesOnBuildTier) {
 }
 
 TEST_F(FontSourceLoadingTest, DataSourceSkipsExplicitUnsupportedHints) {
-  load({"url(data:,F) format(\"svg\"), "
-        "url(data:font/woff;base64,Rg==) format(\"application/x-unknown\"), "
-        "url(bad.woff) format(\"font/woff\"), "
-        "url(data:,F) tech(features-graphite), "
-        "url(font2)"});
+  load(
+      {"url(data:,F) format(\"svg\"), "
+       "url(data:font/woff;base64,Rg==) format(\"application/x-unknown\"), "
+       "url(bad.woff) format(\"font/woff\"), "
+       "url(data:,F) tech(features-graphite), "
+       "url(font2)"});
   EXPECT_THAT(requests_, testing::ElementsAre("font2"));
   EXPECT_EQ(loadedBytes(), "F");
 }
@@ -1592,9 +1595,8 @@ TEST_F(FontSourceLoadingTest, CollectPendingExternalFetchesSkipsUnsupportedHints
   const auto pending = resourceManager_.collectPendingExternalFetches(
       /*includeImages=*/false, /*includeStylesheetImports=*/false, /*includeFonts=*/true);
   EXPECT_THAT(pending.urls,
-              testing::ElementsAre(
-                  testing::Field("url", &ResourceManagerContext::PendingExternalUrl::url,
-                                 testing::Eq("d.woff"))));
+              testing::ElementsAre(testing::Field(
+                  "url", &ResourceManagerContext::PendingExternalUrl::url, testing::Eq("d.woff"))));
 }
 
 TEST_F(FontSourceLoadingTest, LocalFontMovesOn) {

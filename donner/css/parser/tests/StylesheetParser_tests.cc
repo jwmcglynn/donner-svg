@@ -1305,10 +1305,9 @@ TEST(StylesheetParser, FontFaceSecondSrcDescriptorReplacesFirst) {
   )",
                                                    disabled);
 
-  EXPECT_THAT(
-      sheet.fontFaces(),
-      ElementsAre(FontFaceIs("Replaced",
-                             ElementsAre(UrlFontSourceIs("second.woff", "woff", IsEmpty())))));
+  EXPECT_THAT(sheet.fontFaces(),
+              ElementsAre(FontFaceIs(
+                  "Replaced", ElementsAre(UrlFontSourceIs("second.woff", "woff", IsEmpty())))));
 }
 
 TEST(StylesheetParser, FontFaceInvalidOrImportantSrcDescriptorPreservesFirst) {
@@ -1321,10 +1320,9 @@ TEST(StylesheetParser, FontFaceInvalidOrImportantSrcDescriptorPreservesFirst) {
             std::string(secondSrc) + "; }",
         disabled);
 
-    EXPECT_THAT(
-        sheet.fontFaces(),
-        ElementsAre(FontFaceIs("Kept",
-                               ElementsAre(UrlFontSourceIs("first.woff", "woff", IsEmpty())))));
+    EXPECT_THAT(sheet.fontFaces(),
+                ElementsAre(FontFaceIs(
+                    "Kept", ElementsAre(UrlFontSourceIs("first.woff", "woff", IsEmpty())))));
   }
 }
 

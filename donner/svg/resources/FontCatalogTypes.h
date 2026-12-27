@@ -52,7 +52,7 @@ struct FontSourceCapabilities {
   bool fullText = false;  ///< Whether the full text tier (FreeType/HarfBuzz) is built in.
 };
 
-namespace detail {
+namespace font_source_detail {
 
 /// Locale-independent ASCII lowercase conversion for a single byte.
 inline unsigned char ToLowerAsciiChar(unsigned char ch) {
@@ -73,7 +73,7 @@ inline bool EqualsAsciiIgnoreCase(std::string_view a, std::string_view b) {
   return true;
 }
 
-}  // namespace detail
+}  // namespace font_source_detail
 
 /**
  * Check whether an `@font-face` `src` `format()` hint is supported by this build per CSS Fonts 4.
@@ -93,12 +93,12 @@ inline bool IsFontSourceFormatHintSupported(std::string_view formatHint, bool fo
   if (formatHint.empty() || formatHintFromMime) {
     return true;
   }
-  if (detail::EqualsAsciiIgnoreCase(formatHint, "truetype") ||
-      detail::EqualsAsciiIgnoreCase(formatHint, "opentype") ||
-      detail::EqualsAsciiIgnoreCase(formatHint, "woff")) {
+  if (font_source_detail::EqualsAsciiIgnoreCase(formatHint, "truetype") ||
+      font_source_detail::EqualsAsciiIgnoreCase(formatHint, "opentype") ||
+      font_source_detail::EqualsAsciiIgnoreCase(formatHint, "woff")) {
     return true;
   }
-  if (detail::EqualsAsciiIgnoreCase(formatHint, "woff2")) {
+  if (font_source_detail::EqualsAsciiIgnoreCase(formatHint, "woff2")) {
     return capabilities.woff2;
   }
   // `collection`, `embedded-opentype`, `svg`, and unknown keywords are unsupported.
@@ -120,12 +120,12 @@ inline bool IsFontSourceFormatHintSupported(std::string_view formatHint, bool fo
  */
 inline bool IsFontSourceTechHintSupported(std::string_view techHint,
                                           FontSourceCapabilities capabilities) {
-  if (detail::EqualsAsciiIgnoreCase(techHint, "color-COLRv0") ||
-      detail::EqualsAsciiIgnoreCase(techHint, "color-CBDT")) {
+  if (font_source_detail::EqualsAsciiIgnoreCase(techHint, "color-COLRv0") ||
+      font_source_detail::EqualsAsciiIgnoreCase(techHint, "color-CBDT")) {
     return true;
   }
-  if (detail::EqualsAsciiIgnoreCase(techHint, "features-opentype") ||
-      detail::EqualsAsciiIgnoreCase(techHint, "variations")) {
+  if (font_source_detail::EqualsAsciiIgnoreCase(techHint, "features-opentype") ||
+      font_source_detail::EqualsAsciiIgnoreCase(techHint, "variations")) {
     return capabilities.fullText;
   }
   // `features-aat`, `features-graphite`, `color-COLRv1`, `color-SVG`, `color-sbix`, `palettes`,

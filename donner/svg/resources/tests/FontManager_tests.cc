@@ -2043,8 +2043,7 @@ TEST(FontManagerTest, CheckRespectsFormatAndTechHints) {
   EXPECT_EQ(manager.checkSource(withFormat("woff2")),
             IsWoff2BuiltIn() ? FontSourceVerdict::Font : FontSourceVerdict::NotAFont);
 
-  EXPECT_EQ(manager.checkSource(withTech({"color-COLRv0", "color-CBDT"})),
-            FontSourceVerdict::Font);
+  EXPECT_EQ(manager.checkSource(withTech({"color-COLRv0", "color-CBDT"})), FontSourceVerdict::Font);
   EXPECT_EQ(manager.checkSource(withTech({"features-opentype", "variations"})),
             IsFullTextBuiltIn() ? FontSourceVerdict::Font : FontSourceVerdict::NotAFont);
   for (const std::string_view tech : {"features-aat", "features-graphite", "color-COLRv1",
