@@ -88,13 +88,13 @@ void SourceDraftList::insertOrMerge(std::string_view documentText, SourceDraft d
 }
 
 void SourceDraftList::shiftAfterDocumentEdit(std::size_t offset, std::size_t oldLen,
-                                             std::size_t newLen) {
+                                             std::size_t newLen, bool insertBeforePointDraft) {
   const std::ptrdiff_t delta =
       static_cast<std::ptrdiff_t>(newLen) - static_cast<std::ptrdiff_t>(oldLen);
   const std::size_t editEnd = offset + oldLen;
   for (SourceDraft& draft : drafts_) {
-    // An insertion exactly at a point draft goes behind it.
-    const bool insertedBehind = oldLen == 0 && draft.start == draft.end && draft.start == offset;
+    const bool insertedBehind = oldLen == 0 && !insertBeforePointDraft &&
+                                draft.start == draft.end && draft.start == offset;
     if (draft.start >= editEnd && !insertedBehind) {
       draft.start = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(draft.start) + delta);
       draft.end = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(draft.end) + delta);
@@ -223,12 +223,16 @@ SourceDraftList::ResolvedPaneEdit SourceDraftList::resolvePaneEdit(
     };
   }
   PaneSpanMap map{.paneStart = paneStart, .paneEnd = paneEnd};
+  bool insertBeforePointDraft = false;
   std::size_t paneCursor = 0;
   std::size_t docCursor = 0;
   for (const SourceDraft& draft : drafts_) {
     const std::size_t cleanLen = draft.start > docCursor ? draft.start - docCursor : 0;
     map.mapClean(paneCursor, docCursor, cleanLen);
     paneCursor += cleanLen;
+    if (draft.start == draft.end && paneEnd <= paneCursor) {
+      insertBeforePointDraft = true;
+    }
     map.mapDraft(paneCursor, paneCursor + draft.text.size(), draft);
     paneCursor += draft.text.size();
     docCursor = draft.end;
@@ -251,6 +255,7 @@ SourceDraftList::ResolvedPaneEdit SourceDraftList::resolvePaneEdit(
       .docEnd = lastDoc,
       .replacement = std::move(merged),
       .foldedDraftRanges = CollectFoldedDrafts(drafts_, firstPane, lastPane, firstDoc, lastDoc),
+      .insertBeforePointDraft = insertBeforePointDraft,
   };
 }
 
@@ -268,16 +273,6 @@ void SourceDraftList::eraseDraftExact(std::size_t start, std::size_t end) {
   std::erase_if(drafts_, [start, end](const SourceDraft& draft) {
     return draft.start == start && draft.end == end;
   });
-}
-
-std::optional<std::size_t> SourceDraftList::findCovering(std::size_t docStart,
-                                                         std::size_t docEnd) const {
-  for (std::size_t i = 0; i < drafts_.size(); ++i) {
-    if (drafts_[i].overlapsRange(docStart, docEnd)) {
-      return i;
-    }
-  }
-  return std::nullopt;
 }
 
 void SourceDraftList::coalesceAdjacentIfOverCap(std::string_view documentText) {

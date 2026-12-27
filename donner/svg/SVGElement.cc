@@ -2267,14 +2267,37 @@ SVGElement SVGElement::cloneNode(bool deep) const {
 namespace {
 
 void EnsureXmlNodeSubtreeForElement(xml::XMLDocument& xmlDoc, const SVGElement& element) {
-  const EntityHandle handle = element.entityHandle();
-  if (!xml::XMLNode::TryCast(handle).has_value()) {
-    (void)xml::XMLNode::CreateElementNodeOn(xmlDoc, handle, element.tagName());
+  std::vector<SVGElement> stack{element};
+  while (!stack.empty()) {
+    SVGElement current = stack.back();
+    stack.pop_back();
+    const EntityHandle handle = current.entityHandle();
+    if (!xml::XMLNode::TryCast(handle).has_value()) {
+      (void)xml::XMLNode::CreateElementNodeOn(xmlDoc, handle, current.tagName());
+    }
+    for (std::optional<SVGElement> child = current.firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      stack.push_back(*child);
+    }
   }
-  for (std::optional<SVGElement> child = element.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    EnsureXmlNodeSubtreeForElement(xmlDoc, *child);
+}
+
+void InsertElementWithModelHook(EntityHandle parent, EntityHandle child, EntityHandle reference) {
+  if (auto* ctx = parent.registry()->ctx().find<donner::components::TreeMutationContext>();
+      ctx != nullptr && ctx->modelHooks.onInsert) {
+    ctx->modelHooks.onInsert(parent, child, reference);
+    return;
   }
+  components::TreeMutation::InsertBefore(parent, child, reference);
+}
+
+void RemoveElementWithModelHook(EntityHandle parent, EntityHandle child) {
+  if (auto* ctx = parent.registry()->ctx().find<donner::components::TreeMutationContext>();
+      ctx != nullptr && ctx->modelHooks.onRemove) {
+    ctx->modelHooks.onRemove(parent, child);
+    return;
+  }
+  components::TreeMutation::RemoveChild(parent, child);
 }
 
 }  // namespace
@@ -2300,8 +2323,9 @@ Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
     xml::XMLDocument xmlDoc = document.xmlDocument();
     EnsureXmlNodeSubtreeForElement(xmlDoc, newNode);
   }
-  components::TreeMutation::InsertBefore(handle_, newNode.handle_,
-                                         referenceNode ? referenceNode->handle_ : EntityHandle());
+  document.ensureTreeModelHooks(*handle_.registry());
+  InsertElementWithModelHook(handle_.resolve(), newNode.handle_.resolve(),
+                             referenceNode ? referenceNode->handle_.resolve() : EntityHandle());
   document.buildInsertedXMLElements(newNode.unsafeEntityHandle());
   return {};
 }
@@ -2322,7 +2346,8 @@ Expected<void, DomError> SVGElement::appendChild(const SVGElement& child) {
     xml::XMLDocument xmlDoc = document.xmlDocument();
     EnsureXmlNodeSubtreeForElement(xmlDoc, child);
   }
-  components::TreeMutation::AppendChild(handle_, child.handle_);
+  document.ensureTreeModelHooks(*handle_.registry());
+  InsertElementWithModelHook(handle_.resolve(), child.handle_.resolve(), EntityHandle());
   document.buildInsertedXMLElements(child.unsafeEntityHandle());
   return {};
 }
@@ -2371,7 +2396,25 @@ Expected<void, DomError> SVGElement::replaceChild(const SVGElement& newChild,
     document.buildInsertedXMLElements(newChild.unsafeEntityHandle());
     return ReplaceChildWithObserver(document, handle_.resolve(), newChild, oldChild);
   }
-  components::TreeMutation::ReplaceChild(handle_, newChild.handle_, oldChild.handle_);
+  if (xml::XMLNode::TryCast(handle_.resolve()).has_value()) {
+    xml::XMLDocument xmlDoc = document.xmlDocument();
+    EnsureXmlNodeSubtreeForElement(xmlDoc, newChild);
+  }
+  document.ensureTreeModelHooks(*handle_.registry());
+  const EntityHandle oldHandle = oldChild.handle_.resolve();
+  const EntityHandle newHandle = newChild.handle_.resolve();
+  Entity next = oldHandle.get<donner::components::TreeComponent>().nextSibling();
+  if (next == newHandle.entity()) {
+    next = newHandle.get<donner::components::TreeComponent>().nextSibling();
+  }
+  const EntityHandle nextHandle =
+      next == entt::null ? EntityHandle() : EntityHandle(*handle_.registry(), next);
+  RemoveElementWithModelHook(handle_.resolve(), oldHandle);
+  if (const Entity prevParent = newHandle.get<donner::components::TreeComponent>().parent();
+      prevParent != entt::null) {
+    RemoveElementWithModelHook(EntityHandle(*handle_.registry(), prevParent), newHandle);
+  }
+  InsertElementWithModelHook(handle_.resolve(), newHandle, nextHandle);
   document.buildInsertedXMLElements(newChild.unsafeEntityHandle());
   return {};
 }

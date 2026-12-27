@@ -80,31 +80,6 @@ public:
         drafts_, [start, end](const SourceDraft& d) { return d.overlapsRange(start, end); });
   }
 
-  /// Return true if a DOM edit replacing `[start, end)` overlaps the interior of any draft.
-  /// Point edits at either edge of a point draft do not overlap it (insertions go behind it).
-  [[nodiscard]] bool overlapsDomEdit(std::size_t start, std::size_t end) const {
-    return std::ranges::any_of(drafts_, [start, end](const SourceDraft& d) {
-      if (d.start == d.end) {
-        return start < d.start && d.start < end;
-      }
-      return start < d.end && d.start < end;
-    });
-  }
-
-  /// Return true if any non-limit (syntax) draft overlaps `[start, end)`.
-  [[nodiscard]] bool overlapsSyntaxDraft(std::size_t start, std::size_t end) const {
-    return std::ranges::any_of(drafts_, [start, end](const SourceDraft& d) {
-      return !d.limitExceeded && d.overlapsRange(start, end);
-    });
-  }
-
-  /// Drop any limit-exceeded draft overlapping `[start, end)`.
-  void eraseOverlappingLimitDrafts(std::size_t start, std::size_t end) {
-    std::erase_if(drafts_, [start, end](const SourceDraft& d) {
-      return d.limitExceeded && d.overlapsRange(start, end);
-    });
-  }
-
   /// Drop all limit-exceeded drafts.
   void eraseLimitDrafts() {
     std::erase_if(drafts_, [](const SourceDraft& d) { return d.limitExceeded; });
@@ -115,7 +90,10 @@ public:
 
   /// Shift draft offsets after an accepted document edit replacing `[offset, offset + oldLen)`
   /// with \p newLen bytes. Caller must ensure the edit does not overlap any draft interior.
-  void shiftAfterDocumentEdit(std::size_t offset, std::size_t oldLen, std::size_t newLen);
+  /// When \p insertBeforePointDraft is true, a point insertion at a point draft's offset shifts
+  /// that draft forward instead of leaving it at \p offset.
+  void shiftAfterDocumentEdit(std::size_t offset, std::size_t oldLen, std::size_t newLen,
+                              bool insertBeforePointDraft = false);
 
   /// Build the full source-pane text by substituting every draft into \p documentText.
   [[nodiscard]] std::string buildPaneText(std::string_view documentText) const;
@@ -136,6 +114,8 @@ public:
     std::string replacement;
     /// Document `[start, end)` spans of drafts whose text was folded into \ref replacement.
     std::vector<std::pair<std::size_t, std::size_t>> foldedDraftRanges;
+    /// True when the pane edit ended at or before a point draft's pane start.
+    bool insertBeforePointDraft = false;
   };
 
   /// Resolve a pane-space edit `[paneStart, paneEnd) -> replacement` into accepted document
@@ -149,10 +129,6 @@ public:
 
   /// Drop any draft matching exact document range `[start, end)`.
   void eraseDraftExact(std::size_t start, std::size_t end);
-
-  /// Return the draft covering accepted offset \p docOffset (or immediately touching it), if any.
-  [[nodiscard]] std::optional<std::size_t> findCovering(std::size_t docStart,
-                                                        std::size_t docEnd) const;
 
 private:
   void coalesceAdjacentIfOverCap(std::string_view documentText);

@@ -465,20 +465,6 @@ std::optional<SourceRange> ComputeValueRange(const Registry& registry, Entity ro
   return SourceRange{FileOffset::Offset(innerStart), FileOffset::Offset(innerEnd)};
 }
 
-bool IsAttachedToRoot(const Registry& registry, Entity rootEntity, Entity node) {
-  Entity current = node;
-  while (current != entt::null) {
-    if (!registry.valid(current) || !registry.all_of<SourceNodeLengths, TreeComponent>(current)) {
-      return false;
-    }
-    if (current == rootEntity) {
-      return true;
-    }
-    current = registry.get<TreeComponent>(current).parent();
-  }
-  return false;
-}
-
 void AddTotalBytesDelta(Registry& registry, Entity rootEntity, Entity node, std::ptrdiff_t delta) {
   if (delta == 0) {
     return;
@@ -506,17 +492,6 @@ void AddTotalBytesDelta(Registry& registry, Entity rootEntity, Entity node, std:
     }
     current = parent;
   }
-}
-
-std::size_t SumChildrenBytes(const Registry& registry, Entity parent) {
-  std::size_t total = 0;
-  for (Entity child = registry.get<TreeComponent>(parent).firstChild(); child != entt::null;
-       child = registry.get<TreeComponent>(child).nextSibling()) {
-    if (const auto* lengths = registry.try_get<SourceNodeLengths>(child)) {
-      total += lengths->totalBytes;
-    }
-  }
-  return total;
 }
 
 bool VerifyNodeLengthSums(const Registry& registry, Entity rootEntity) {

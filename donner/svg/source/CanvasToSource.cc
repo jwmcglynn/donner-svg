@@ -41,7 +41,7 @@ const std::string& CurrentSourceText(const SourceViewImpl& impl, const Pending& 
 bool WorkingRangeOverlapsDraft(const SourceViewImpl& /*impl*/, const Pending& pending,
                                std::size_t workingStart, std::size_t workingEnd) {
   return !pending.workingDrafts.empty() &&
-         pending.workingDrafts.overlapsSyntaxDraft(workingStart, workingEnd);
+         pending.workingDrafts.overlaps(workingStart, workingEnd);
 }
 
 std::string SliceSourceAtWorkingRange(const SourceViewImpl& impl, const Pending& pending,
@@ -50,16 +50,14 @@ std::string SliceSourceAtWorkingRange(const SourceViewImpl& impl, const Pending&
     return "";
   }
   const std::string& src = CurrentSourceText(impl, pending);
-  if (start >= src.size()) {
-    return "";
-  }
+  UTILS_RELEASE_ASSERT_MSG(start <= src.size() && len <= src.size() - start,
+                           "Working source slice out of bounds");
   return src.substr(start, len);
 }
 
 void ApplyTextDelta(const SourceViewImpl& impl, Pending& pending, std::size_t start,
                     std::size_t oldLen, std::string_view newText) {
   std::string oldText = SliceSourceAtWorkingRange(impl, pending, start, oldLen);
-  pending.workingDrafts.eraseOverlappingLimitDrafts(start, start + oldLen);
   const std::size_t paneStart = pending.workingDrafts.documentToPaneOffset(start);
   pending.projectedSourceSize = pending.projectedSourceSize - oldLen + newText.size();
   if (!pending.useInPlaceDeltas) {
@@ -983,6 +981,10 @@ Expected<void, DomError> CheckOutsideRootRemoveNode(SourceViewImpl& impl, Pendin
   if (WorkingRangeOverlapsDraft(impl, pending, start, end)) {
     return Refuse("Removal overlaps an unaccepted draft");
   }
+  if (const auto xmlNode = xml::XMLNode::TryCast(EntityHandle(impl.registry(), child));
+      xmlNode.has_value() && xmlNode->type() == xml::XMLNode::Type::DocType) {
+    pending.removedDoctype = true;
+  }
   ApplyTextDelta(impl, pending, start, end - start, "");
   RecordOutsideRootDelta(impl, pending, start, -static_cast<std::ptrdiff_t>(end - start));
   return {};
@@ -1391,6 +1393,10 @@ void SourceViewImpl::commitChanges() {
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(prologBytes) + pending.prologBytesDelta);
   epilogBytes =
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(epilogBytes) + pending.epilogBytesDelta);
+  if (pending.removedDoctype) {
+    doctypeDeclaration = ExtractParsedDoctypeDeclarations(reg, sourceText);
+    hasDoctypeOrEntities = !doctypeDeclaration.empty();
+  }
   ++sourceVersion;
   if (!pending.byteDeltas.empty()) {
     ++domMutationCount;

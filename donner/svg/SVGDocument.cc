@@ -548,22 +548,29 @@ SourceRange FallbackRange() {
 }
 
 xml::XMLNode EnsureXMLSubtreeForSVGElement(xml::XMLDocument& document, const SVGElement& element) {
-  std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element.unsafeEntityHandle());
-  const bool createMissingDescendants = !node.has_value();
-  if (!node.has_value()) {
-    node = xml::XMLNode::CreateElementNodeOn(document, element.unsafeEntityHandle(),
-                                             element.tagName());
-  }
-
-  for (std::optional<SVGElement> child = element.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    if (createMissingDescendants ||
-        xml::XMLNode::TryCast(child->unsafeEntityHandle()).has_value()) {
-      (void)EnsureXMLSubtreeForSVGElement(document, *child);
+  std::optional<xml::XMLNode> rootNode;
+  std::vector<std::pair<SVGElement, bool>> stack{{element, true}};
+  while (!stack.empty()) {
+    auto [current, isRoot] = stack.back();
+    stack.pop_back();
+    const EntityHandle handle = current.unsafeEntityHandle();
+    std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle);
+    const bool createMissingDescendants = !node.has_value();
+    if (!node.has_value()) {
+      node = xml::XMLNode::CreateElementNodeOn(document, handle, current.tagName());
+    }
+    if (isRoot) {
+      rootNode = *node;
+    }
+    for (std::optional<SVGElement> child = current.firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      if (createMissingDescendants ||
+          xml::XMLNode::TryCast(child->unsafeEntityHandle()).has_value()) {
+        stack.emplace_back(*child, false);
+      }
     }
   }
-
-  return *node;
+  return *rootNode;
 }
 
 void ResetOverLimitTextComponent(EntityHandle handle, const xml::XMLNode& node) {

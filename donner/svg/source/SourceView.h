@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iosfwd>
 #include <memory>
 #include <optional>
 #include <span>
@@ -49,6 +50,26 @@ struct SourceEdit {
   bool allowFullDocumentReparse = true;
 };
 
+/// Typed reason why a \ref SourceEdit was refused or stayed a draft.
+enum class SourceEditFailureReason : std::uint8_t {
+  None,
+  LockedByCurrentThreadReader,
+  StaleVersion,
+  InvalidRange,
+  OverlapsDraft,
+  IncrementalBudgetExhausted,
+  RequiresFullDocumentReparse,
+  SourceSizeLimit,
+  TreeNodeLimit,
+  TreeDepthLimit,
+  EntitySubstitutionLimit,
+  ParsedPayloadLimit,
+  ParseError,
+};
+
+/// Stream formatter for \ref SourceEditFailureReason.
+std::ostream& operator<<(std::ostream& os, SourceEditFailureReason reason);
+
 /// Result of applying a \ref SourceEdit through \ref SourceView.
 struct SourceEditResult {
   /// True when the edit was accepted into the live document tree.
@@ -59,6 +80,8 @@ struct SourceEditResult {
   bool limitExceeded = false;
   /// True when a stale version or invalid range caused the edit to be ignored.
   bool refused = false;
+  /// Typed classification of refusal or draft failure.
+  SourceEditFailureReason failureReason = SourceEditFailureReason::None;
   /// Diagnostic explaining refusal or why the edit stayed a draft.
   std::optional<ParseDiagnostic> diagnostic;
   /// Resulting source version.
@@ -174,11 +197,6 @@ public:
   /// Apply a source-pane edit using the bounded run algorithm and draft tracking.
   SourceEditResult applyEdit(const SourceEdit& edit);
 
-  /// Apply a known-valid byte edit directly to the accepted document text without touching
-  /// unrelated drafts, shifting draft offsets accordingly.
-  SourceEditResult applyAcceptedDocumentEdit(std::size_t docStart, std::size_t docEnd,
-                                             std::string_view replacement);
-
   /// Retry pending drafts until none is accepted; returns the count accepted.
   std::size_t retryDrafts();
 
@@ -251,7 +269,8 @@ public:
                                                               const SourceRange& cssRange) const;
 
   /// Drain accepted byte deltas produced since the previous call (used by undo/sync).
-  std::vector<SourceByteDelta> takePendingByteDeltas();
+  /// When \p overflowed is non-null, it is set to true if deltas were dropped past the queue cap.
+  std::vector<SourceByteDelta> takePendingByteDeltas(bool* overflowed = nullptr);
 
   /// Testing/benchmark helper: cumulative bytes inspected by source-to-canvas parses.
   [[nodiscard]] std::uint64_t bytesReadForTesting() const;

@@ -123,15 +123,8 @@ void RechunkDirtyChildBlocks(Registry& registry, Entity parent, std::size_t bMin
                                                            Entity rootEntity, Entity node,
                                                            std::size_t prologBytes);
 
-/// Return `true` when \p node is attached to \p rootEntity and every node on its path carries
-/// \ref SourceNodeLengths.
-[[nodiscard]] bool IsAttachedToRoot(const Registry& registry, Entity rootEntity, Entity node);
-
 /// Adjust `totalBytes` on \p node and all attached ancestors up through \p rootEntity.
 void AddTotalBytesDelta(Registry& registry, Entity rootEntity, Entity node, std::ptrdiff_t delta);
-
-/// Sum `totalBytes` across all direct children of \p parent.
-[[nodiscard]] std::size_t SumChildrenBytes(const Registry& registry, Entity parent);
 
 /// Verify that every attached node's `totalBytes` equals its own tag bytes plus the sum of its
 /// children's `totalBytes` (debug/test invariant).

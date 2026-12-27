@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <ostream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -745,8 +746,11 @@ std::optional<SourceRange> ComputeOutsideRootNodeRange(const SourceViewImpl& imp
     return std::nullopt;
   }
   if (xmlNode->type() == xml::XMLNode::Type::DocType) {
-    if (!slot->inEpilog && slot->index < xmlCtx->doctypeRanges.size()) {
-      return xmlCtx->doctypeRanges[slot->index];
+    const std::size_t base = slot->inEpilog ? (impl.sourceText.size() - impl.epilogBytes) : 0;
+    const std::size_t len = slot->inEpilog ? impl.epilogBytes : impl.prologBytes;
+    if (const auto range = FindNthTokenRange(std::string_view(impl.sourceText).substr(base, len),
+                                             base, XMLTokenType::Doctype, slot->index)) {
+      return range;
     }
     return xmlNode->getNodeLocation();
   }
@@ -932,7 +936,9 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
   }
   auto impl = std::make_unique<SourceViewImpl>(std::move(parsed.result()), std::move(ownedSource),
                                                0, 0, options, std::move(retainedSettings));
-  (void)impl->initializeLengthsFromSource();
+  if (!impl->initializeLengthsFromSource()) {
+    impl->lengthsValid = false;
+  }
   return SourceView(std::move(impl));
 }
 
@@ -957,7 +963,9 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
   }
   auto impl = std::make_unique<SourceViewImpl>(std::move(document), std::move(*written), 0, 0,
                                                options, std::move(retainedSettings));
-  (void)impl->initializeLengthsFromSource();
+  if (!impl->initializeLengthsFromSource()) {
+    impl->lengthsValid = false;
+  }
   return SourceView(std::move(impl));
 }
 
@@ -1282,7 +1290,33 @@ std::optional<SourceRange> SourceView::attributeValueRange(
   return impl_->attributeValueRange(element.unsafeEntityHandle().entity(), name);
 }
 
-std::vector<SourceByteDelta> SourceView::takePendingByteDeltas() {
+std::ostream& operator<<(std::ostream& os, SourceEditFailureReason reason) {
+  switch (reason) {
+    case SourceEditFailureReason::None: return os << "None";
+    case SourceEditFailureReason::LockedByCurrentThreadReader:
+      return os << "LockedByCurrentThreadReader";
+    case SourceEditFailureReason::StaleVersion: return os << "StaleVersion";
+    case SourceEditFailureReason::InvalidRange: return os << "InvalidRange";
+    case SourceEditFailureReason::OverlapsDraft: return os << "OverlapsDraft";
+    case SourceEditFailureReason::IncrementalBudgetExhausted:
+      return os << "IncrementalBudgetExhausted";
+    case SourceEditFailureReason::RequiresFullDocumentReparse:
+      return os << "RequiresFullDocumentReparse";
+    case SourceEditFailureReason::SourceSizeLimit: return os << "SourceSizeLimit";
+    case SourceEditFailureReason::TreeNodeLimit: return os << "TreeNodeLimit";
+    case SourceEditFailureReason::TreeDepthLimit: return os << "TreeDepthLimit";
+    case SourceEditFailureReason::EntitySubstitutionLimit:
+      return os << "EntitySubstitutionLimit";
+    case SourceEditFailureReason::ParsedPayloadLimit: return os << "ParsedPayloadLimit";
+    case SourceEditFailureReason::ParseError: return os << "ParseError";
+  }
+  return os << "Unknown";
+}
+
+std::vector<SourceByteDelta> SourceView::takePendingByteDeltas(bool* overflowed) {
+  if (overflowed != nullptr) {
+    *overflowed = impl_->pendingByteDeltasOverflowed;
+  }
   std::vector<SourceByteDelta> out;
   out.swap(impl_->pendingByteDeltas);
   impl_->pendingByteDeltasBytes = 0;

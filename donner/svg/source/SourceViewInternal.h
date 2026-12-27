@@ -77,14 +77,6 @@ struct RetainedDocumentSettings {
 /// Internal state of \ref SourceView, heap-allocated so moving \ref SourceView keeps the
 /// registered \ref donner::components::TreeObserver pointer valid.
 struct SourceViewImpl {
-  struct PreparedLengthUpdate {
-    Entity entity = entt::null;
-    Entity parent = entt::null;
-    SourceNodeLengths lengths;
-    bool erase = false;
-    std::optional<std::string> initSubtreeFromBytes;
-  };
-
   struct PreparedRemovalCache {
     Entity entity = entt::null;
     std::optional<RemovedNodeSourceCache> cache;
@@ -100,7 +92,6 @@ struct SourceViewImpl {
     std::string nextSourceText;
     SourceDraftList workingDrafts;
     std::vector<SourceByteDelta> byteDeltas;
-    std::vector<PreparedLengthUpdate> lengthUpdates;
     std::vector<PreparedRemovalCache> removalCaches;
     std::vector<Entity> droppedRemovalCaches;
     std::unordered_map<Entity, SourceNodeLengths> workingLengths;
@@ -117,6 +108,7 @@ struct SourceViewImpl {
     bool trackWorkingChildren = false;
     bool useInPlaceDeltas = false;
     bool useFastChildShifts = false;
+    bool removedDoctype = false;
   };
 
   class Observer final : public donner::components::TreeObserver {
