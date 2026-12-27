@@ -25,9 +25,16 @@
 
 /// Default ThreadSanitizer suppression list consulted by the sanitizer runtime at startup.
 ///
+/// The runtime calls this function while it is still setting up the state of the main thread, so
+/// the function must not call back into the runtime. `disable_sanitizer_instrumentation` removes
+/// the function entry and exit hooks, which `no_sanitize("thread")` keeps. The atomic counters of
+/// a coverage build add those hooks to this function, and without the attribute every test linked
+/// with it crashes before `main()`.
+///
 /// @return Newline-separated ThreadSanitizer suppression rules.
 // NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,readability-identifier-naming)
-extern "C" const char* __tsan_default_suppressions() {
+extern "C" __attribute__((disable_sanitizer_instrumentation)) const char*
+__tsan_default_suppressions() {
   return "race:libvulkan_lvp.so\n"
          "race:libLLVM\n";
 }
