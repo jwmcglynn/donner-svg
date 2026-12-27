@@ -89,6 +89,7 @@ class EditAtTheEdgeOfADraftTest : public testing::TestWithParam<DraftEdgeCase> {
 
 TEST_P(EditAtTheEdgeOfADraftTest, KeepsTheTypedText) {
   SourceView view = OpenView(InSvg(GetParam().content));
+  const std::uint64_t opened = view.document().handle()->revision();
   EXPECT_THAT(ApplyPlaced(view, GetParam().draft), IsSyntaxDraft());
 
   (void)ApplyPlaced(view, GetParam().edit);
@@ -97,7 +98,14 @@ TEST_P(EditAtTheEdgeOfADraftTest, KeepsTheTypedText) {
 
   EXPECT_THAT(ApplyPlaced(view, GetParam().repair), IsAccepted());
   EXPECT_THAT(view.sourceText(), Eq(InSvg(GetParam().result)));
-  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+  if (GetParam().result == GetParam().content) {
+    // The text is the opened one again, so the document has no new revision.
+    EXPECT_THAT(view.document().handle()->revision(), Eq(opened));
+    EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+    EXPECT_THAT(DifferencesInNodes(view), IsEmpty());
+  } else {
+    EXPECT_THAT(DifferencesAfterSourceEdits(view, opened), IsEmpty());
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(Edits, EditAtTheEdgeOfADraftTest,

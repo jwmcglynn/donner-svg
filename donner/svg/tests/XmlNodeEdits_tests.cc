@@ -456,9 +456,9 @@ class ExternalUseWithASourceTest : public testing::TestWithParam<ExternalUseCase
 /// later edits.
 TEST_P(ExternalUseWithASourceTest, KeepsTheSource) {
   SVGDocument::Settings settings;
-  settings.resourceLoader = std::make_unique<ExternalFileLoader>(source::InSvg(GetParam().file));
+  settings.resourceLoader = std::make_unique<ExternalFileLoader>(InSvg(GetParam().file));
   source::SourceView view =
-      source::OpenView(source::InSvg(GetParam().content), /*options=*/{}, std::move(settings));
+      source::OpenView(InSvg(GetParam().content), /*options=*/{}, std::move(settings));
   const source::ViewState before = source::StateOf(view);
   SVGDocument expected = ParseSvg(GetParam().result);
 

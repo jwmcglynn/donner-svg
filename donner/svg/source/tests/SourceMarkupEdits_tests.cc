@@ -280,7 +280,10 @@ TEST(SourceMarkupEdits, RootNameCanBeChangedAndRestored) {
   EXPECT_THAT(ApplyToPane(view, {"<svgX", "<svg"}), IsAccepted());
   EXPECT_THAT(view.drafts().entries(), IsEmpty());
   EXPECT_THAT(view.document().svgElement(), IsElement(root));
-  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+  // The text is the opened one again, so the document has no new revision.
+  EXPECT_THAT(view.document().handle()->revision(), Eq(before.revision));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+  EXPECT_THAT(DifferencesInNodes(view), IsEmpty());
 }
 
 struct TextsCase {
