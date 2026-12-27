@@ -342,7 +342,7 @@ TEST(SourceViewTests, MiddleAndEdgeEditScalingUnindentedAndIndented) {
 
       SourceView view = OpenOrFail(svg);
       SVGDocument& doc = view.document();
-      const SVGElement root = doc.svgElement();
+      SVGElement root = doc.svgElement();
       const auto first = doc.querySelector("#r0").value();
       const auto mid = doc.querySelector("#r" + std::to_string(count / 2)).value();
       const auto last = doc.querySelector("#r" + std::to_string(count - 1)).value();
