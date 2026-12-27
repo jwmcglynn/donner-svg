@@ -4372,6 +4372,42 @@ TEST_F(RendererDriverTest, FirstLineRelativeLengthResolvesAgainstOccurrenceTextR
   EXPECT_THAT(letterSpacingPx, testing::Optional(testing::DoubleNear(20.0, 1e-6)));
 }
 
+TEST_F(RendererDriverTest, FirstLineRelativeLengthUsesFirstLineFontSizeWhenTspanOverridesFontSize) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-line { font-size: 40px; letter-spacing: 1em; }
+    </style>
+    <defs>
+      <text id="t" x="10" y="50" font-family="sans-serif" font-size="20">
+        <tspan font-size="10">Hello</tspan>
+      </text>
+    </defs>
+    <use href="#t"/>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::optional<double> letterSpacingPx;
+  std::optional<Lengthd> fontSize;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* hello = FindSpanWithText(text, "Hello")) {
+              letterSpacingPx = hello->letterSpacingPx;
+              fontSize = hello->fontSize;
+            }
+          });
+
+  driver.draw(document);
+
+  EXPECT_THAT(letterSpacingPx, testing::Optional(testing::DoubleNear(40.0, 1e-6)));
+  EXPECT_THAT(fontSize, testing::Optional(Lengthd(10.0, Lengthd::Unit::Px)));
+}
+
 TEST_F(RendererDriverTest, DescendantExplicitInheritAndUnsetResolveThroughFirstLineAndFirstLetter) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(

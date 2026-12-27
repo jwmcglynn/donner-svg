@@ -5969,4 +5969,50 @@ TEST_F(StyleSystemTest, PseudoRulesChargeDeclarationBudgetAndFailClosed) {
   EXPECT_EQ(text->entityHandle().try_get<ComputedTextPseudoStylesComponent>(), nullptr);
 }
 
+TEST_F(StyleSystemTest, OccurrencePseudoCustomPropertyReplayChargesStyleBudgetAndFailsClosed) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-line { --a: 1; --b: 2; --c: 3; --d: 4; fill: red; }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  Registry& registry = document.registry();
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const Entity textEntity = text->entityHandle().entity();
+  const auto* baseStyle = registry.try_get<ComputedStyleComponent>(textEntity);
+  ASSERT_THAT(baseStyle, NotNull());
+  ASSERT_THAT(baseStyle->properties(), NotNull());
+  ASSERT_THAT(registry.try_get<ComputedTextPseudoStylesComponent>(textEntity), NotNull());
+
+  StyleResourceBudget::Limits tightLimits;
+  tightLimits.declarationApplications = 6;
+  registry.ctx().erase<StyleResourceBudget>();
+  auto& budget = registry.ctx().emplace<StyleResourceBudget>(tightLimits);
+
+  std::bitset<PropertyRegistry::numProperties()> allMask;
+  allMask.set();
+  const std::bitset<PropertyRegistry::numProperties()> emptyMask;
+
+  // First occurrence replay charges the 4 custom properties and succeeds.
+  StyleSystem::OccurrencePseudoMetadata meta1;
+  const PropertyRegistry resolved1 = StyleSystem::resolveOccurrencePseudoStyle(
+      registry, textEntity, textEntity, textEntity, *baseStyle->properties(),
+      /*hasFirstLine=*/true, /*hasFirstLetter=*/false, allMask, emptyMask, &meta1);
+  EXPECT_FALSE(budget.rejected());
+  const PaintServer::Solid kRed(css::Color(css::RGBA(255, 0, 0, 255)));
+  EXPECT_THAT(resolved1.fill.get(), testing::Optional(PaintServer(kRed)));
+
+  // Second occurrence replay exceeds the 6-declaration budget and fails closed before copying.
+  StyleSystem::OccurrencePseudoMetadata meta2;
+  const PropertyRegistry resolved2 = StyleSystem::resolveOccurrencePseudoStyle(
+      registry, textEntity, textEntity, textEntity, *baseStyle->properties(),
+      /*hasFirstLine=*/true, /*hasFirstLetter=*/false, allMask, emptyMask, &meta2);
+  EXPECT_TRUE(budget.rejected());
+  EXPECT_THAT(resolved2.fill.get(), testing::Eq(baseStyle->properties()->fill.get()));
+}
+
 }  // namespace donner::svg::components
