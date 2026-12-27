@@ -1232,9 +1232,11 @@ TEST(SVGAnimationElementTests, MaskLonghandSetAnimationAppliesToComputedStyle) {
   ASSERT_THAT(maskImages, Optional(testing::SizeIs(1)));
   EXPECT_THAT((*maskImages)[0].value, testing::VariantWith<Reference>(Reference("#m")));
 
-  // Raw XML presentation-attribute parsing must still reject CSS-only mask longhands.
+  // Raw XML presentation-attribute parsing must still reject CSS-only mask longhands, and
+  // non-presentation CSS shorthands like `font` must remain ignored by animation overrides.
   PropertyRegistry rawAttr;
   EXPECT_THAT(rawAttr.parsePresentationAttribute("mask-image", "url(#m)"), ParseResultIs(false));
+  EXPECT_FALSE(rawAttr.parseAnimatedCssProperty("font", "24px serif"));
 }
 
 TEST(SVGAnimationElementTests, MaskSizeToOnlyAnimationPreservesBaseMaskSize) {

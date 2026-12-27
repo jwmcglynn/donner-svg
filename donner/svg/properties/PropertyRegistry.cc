@@ -4952,7 +4952,20 @@ ParseResult<bool> PropertyRegistry::parsePresentationAttribute(std::string_view 
   return false;
 }
 
+namespace {
+
+bool IsAnimatedCssMaskLonghand(std::string_view name) {
+  return name == "mask-image" || name == "mask-mode" || name == "mask-repeat" ||
+         name == "mask-position" || name == "mask-clip" || name == "mask-origin" ||
+         name == "mask-size" || name == "mask-composite";
+}
+
+}  // namespace
+
 bool PropertyRegistry::parseAnimatedCssProperty(std::string_view name, std::string_view value) {
+  if (!IsAnimatedCssMaskLonghand(name)) {
+    return false;
+  }
   const PropertyParseFn* parseFn = kProperties.find(name);
   if (parseFn == nullptr) {
     return false;

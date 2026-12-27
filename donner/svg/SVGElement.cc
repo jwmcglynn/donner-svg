@@ -122,6 +122,10 @@ ParseResult<bool> TrySetCommonPresentationAttribute(const ElementAnchor& handle,
   if (!PropertyRegistry::isPresentationAttributeName(name)) {
     return false;
   }
+  if (name != "mask") {
+    return handle.get_or_emplace<components::StyleComponent>(access).trySetPresentationAttribute(
+        handle, name, value);
+  }
   components::StyleComponent candidate;
   if (const auto* existing = handle.try_get<components::StyleComponent>()) {
     candidate = *existing;
