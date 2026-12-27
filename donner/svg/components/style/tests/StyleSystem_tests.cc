@@ -6204,4 +6204,55 @@ TEST_F(StyleSystemTest, LazyComputeStyleComputesDescendantStylesBeforePseudoInhe
               testing::Optional(Lengthd(48.0, Lengthd::Unit::Px)));
 }
 
+TEST_F(StyleSystemTest, TextPseudoPreservesExplicitResetToNullValue) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { stroke: black; stroke-dasharray: 4 2; }
+        text::first-letter { stroke-dasharray: initial; }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_TRUE(pseudo->firstLetter->strokeDasharray.isSpecified());
+  EXPECT_EQ(pseudo->firstLetter->strokeDasharray.get(), std::nullopt);
+}
+
+TEST_F(StyleSystemTest, LazyComputeStyleOnTextInitializesPseudoStylesAfterDescendantFirstQuery) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-letter { fill: red; font-size: 200%; }
+      </style>
+      <text id="t" font-size="12"><tspan id="s" font-size="24">Hello</tspan></text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  const auto tspan = document.querySelector("#s");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  ASSERT_THAT(tspan, testing::Optional(testing::_));
+
+  ParseWarningSink warnings;
+  // Querying the descendant first caches the ancestor <text>'s ordinary style without pseudo
+  // styles.
+  StyleSystem().computeStyle(tspan->entityHandle(), warnings);
+  ASSERT_NE(text->entityHandle().try_get<ComputedStyleComponent>(), nullptr);
+  EXPECT_EQ(text->entityHandle().try_get<ComputedTextPseudoStylesComponent>(), nullptr);
+
+  // Subsequent computeStyle on the <text> root must still initialize its pseudo styles.
+  StyleSystem().computeStyle(text->entityHandle(), warnings);
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(48.0, Lengthd::Unit::Px)));
+}
+
 }  // namespace donner::svg::components

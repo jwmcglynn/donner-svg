@@ -2860,24 +2860,42 @@ void ComputeTextSubtreeStyles(Registry& registry, Entity root, ComputeFn&& compu
   }
 }
 
+bool IsTextElement(const Registry& registry, Entity entity) {
+  const auto* type = registry.try_get<ElementTypeComponent>(entity);
+  return type != nullptr && type->type() == ElementType::Text;
+}
+
+bool NeedsLazyTextPseudoStyles(const Registry& registry, Entity entity) {
+  return IsTextElement(registry, entity) &&
+         !registry.all_of<ComputedTextPseudoStylesComponent>(entity) &&
+         HasAnyPseudoElementRules(registry);
+}
+
+void EnsureFontSizeStates(Registry& registry) {
+  if (!registry.ctx().contains<FontMetricFontSizeState>()) {
+    registry.ctx().emplace<FontMetricFontSizeState>();
+  }
+  if (!registry.ctx().contains<ViewportFontSizeState>()) {
+    registry.ctx().emplace<ViewportFontSizeState>();
+  }
+}
+
 }  // namespace
 
 const ComputedStyleComponent& StyleSystem::computeStyle(EntityHandle handle,
                                                         ParseWarningSink& warningSink) {
-  if (auto* existing = handle.try_get<ComputedStyleComponent>(); existing && existing->style) {
+  Registry& registry = *handle.registry();
+  const auto* existing = handle.try_get<ComputedStyleComponent>();
+  const bool alreadyComputed = existing != nullptr && existing->style != nullptr;
+  if (alreadyComputed && !NeedsLazyTextPseudoStyles(registry, handle.entity())) {
     return *existing;
   }
-  if (!handle.registry()->ctx().contains<FontMetricFontSizeState>()) {
-    handle.registry()->ctx().emplace<FontMetricFontSizeState>();
-  }
-  if (!handle.registry()->ctx().contains<ViewportFontSizeState>()) {
-    handle.registry()->ctx().emplace<ViewportFontSizeState>();
-  }
-  Registry& registry = *handle.registry();
+  EnsureFontSizeStates(registry);
   SerialCascade cascade(registry, warningSink, nullptr, false);
-  cascade.compute(handle.entity());
-  if (const auto* type = handle.try_get<ElementTypeComponent>();
-      type && type->type() == ElementType::Text && handle.get<ComputedStyleComponent>().style) {
+  if (!alreadyComputed) {
+    cascade.compute(handle.entity());
+  }
+  if (IsTextElement(registry, handle.entity()) && handle.get<ComputedStyleComponent>().style) {
     if (HasAnyPseudoElementRules(registry)) {
       ComputeTextSubtreeStyles(registry, handle.entity(),
                                [&](Entity desc) { cascade.compute(desc); });
@@ -5239,11 +5257,11 @@ void CopyAllowedPseudoProperty(const Prop& src, const Prop& base, Prop& dst, boo
   if (resolved.state == PropertyState::Inherit || (resolved.state == PropertyState::ExplicitUnset &&
                                                    Prop::kCascadeMode != PropertyCascade::None)) {
     resolved.value = base.get();
-    resolved.state = resolved.value.has_value() ? PropertyState::Set : PropertyState::NotSet;
+    resolved.state = PropertyState::Set;
   } else if (resolved.state == PropertyState::ExplicitInitial ||
              resolved.state == PropertyState::ExplicitUnset) {
     resolved.value = resolved.getInitialFn();
-    resolved.state = resolved.value.has_value() ? PropertyState::Set : PropertyState::NotSet;
+    resolved.state = PropertyState::Set;
   }
   dst = resolved;
   anySet = anySet || resolved.isSpecified();
