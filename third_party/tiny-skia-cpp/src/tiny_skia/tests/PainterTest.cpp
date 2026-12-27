@@ -1135,9 +1135,12 @@ TEST(PainterTest, WideStrokeOfSmallCircleAndEllipseHasNoHole) {
   };
 
   // Conic-based circle from Path::fromCircle (r = 1, stroke-width = 40).
-  const auto conicCircle = Path::fromCircle(32.0f, 32.0f, 1.0f);
-  ASSERT_THAT(conicCircle, ::testing::Optional(::testing::_));
-  expectSolidDisc(render(*conicCircle, 40.0f));
+  {
+    SCOPED_TRACE("conic circle (32, 32) r=1");
+    const auto conicCircle = Path::fromCircle(32.0f, 32.0f, 1.0f);
+    ASSERT_THAT(conicCircle, ::testing::Optional(::testing::_));
+    expectSolidDisc(render(*conicCircle, 40.0f));
+  }
 
   // Cubic-approximated CW and CCW circles (r = 1, stroke-width = 40).
   for (const bool ccw : {false, true}) {
@@ -1151,6 +1154,7 @@ TEST(PainterTest, WideStrokeOfSmallCircleAndEllipseHasNoHole) {
 
   // Cubic-approximated small ellipse (rx = 1, ry = 0.5, stroke-width = 40).
   {
+    SCOPED_TRACE("small ellipse (32, 32) rx=1 ry=0.5");
     PathBuilder pb;
     appendCubicEllipse(pb, 32.0f, 32.0f, 1.0f, 0.5f, false);
     const auto path = pb.finish();

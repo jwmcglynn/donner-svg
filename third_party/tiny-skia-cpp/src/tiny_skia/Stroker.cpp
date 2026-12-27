@@ -636,15 +636,24 @@ void ContourTracker::reset(Point start) {
 }
 
 void ContourTracker::recordTurn(double ax, double ay, double bx, double by) {
-  const double scale = std::hypot(ax, ay) * std::hypot(bx, by);
+  const double lenA = std::hypot(ax, ay);
+  const double lenB = std::hypot(bx, by);
+  const double scale = lenA * lenB;
   if (!(scale > 0.0) || !std::isfinite(scale)) {
     convex_ = false;
     return;
   }
+  // Conic-to-quad subdivision introduces a few float32 ULPs of noise scaled by coordinate
+  // magnitude, which can slightly invert collinear control edges on small circles away from 0.
+  const double maxCoord =
+      std::max({std::abs(static_cast<double>(min_.x)), std::abs(static_cast<double>(min_.y)),
+                std::abs(static_cast<double>(max_.x)), std::abs(static_cast<double>(max_.y))});
+  constexpr double kFloatEps = std::numeric_limits<float>::epsilon();
+  const double crossTol = std::max(1e-6 * scale, 4.0 * kFloatEps * maxCoord * (lenA + lenB));
   const double cross = ax * by - ay * bx;
   const double dot = ax * bx + ay * by;
   // Ignore near-collinear forward jitter; reject 180-degree reversals.
-  if (std::abs(cross) <= 1e-6 * scale) {
+  if (std::abs(cross) <= crossTol) {
     if (dot < 0.0) {
       convex_ = false;
     }
@@ -707,7 +716,7 @@ bool ContourTracker::isFilledByWideStroke(float strokeWidth) const {
     return false;
   }
   constexpr double kTwoPi = 6.28318530717958647692;
-  if (totalTurn_ > kTwoPi + 1e-3) {
+  if (totalTurn_ > kTwoPi + 0.1) {
     return false;
   }
   const double width = static_cast<double>(max_.x) - min_.x;
