@@ -22,6 +22,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
+#include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/ElementTypeComponent.h"
@@ -284,9 +285,13 @@ public:
       // the root's own transform, which moves both, so take that one out again.
       if (documentContext.hasZoomOrPan()) {
         const EntityHandle root(registry_, documentContext.rootEntity);
-        const Transform2d canvasFromClipViewport =
-            root.all_of<TransformComponent>() ? LayoutSystem().getEntityFromParentTransform(root)
-                                              : Transform2d();
+        Transform2d canvasFromClipViewport;
+        if (const std::optional<Transform2d> viewTransform =
+                ViewTransformOverridingRoot(registry_, documentContext.rootEntity)) {
+          canvasFromClipViewport = *viewTransform;
+        } else if (root.all_of<TransformComponent>()) {
+          canvasFromClipViewport = LayoutSystem().getEntityFromParentTransform(root);
+        }
         const Transform2d clipViewportFromCanvas = canvasFromClipViewport.inverse();
         const Transform2d clipViewportFromDocumentWorld =
             canvasFromDocumentWorldTransform_ * clipViewportFromCanvas;

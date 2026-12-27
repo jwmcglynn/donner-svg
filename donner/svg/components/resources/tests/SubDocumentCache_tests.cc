@@ -1711,6 +1711,44 @@ TEST_F(ResourceManagerContextTest, ImageViewsShareOneFetch) {
   EXPECT_EQ(parses, 3);
 }
 
+/// `#svgView(...)` fragments share one fetch, deduplicate after percent-decoding, and fall back to
+/// the plain document when invalid.
+TEST_F(ResourceManagerContextTest, SvgViewFragmentsShareOneFetch) {
+  int fetches = 0;
+  auto loader = std::make_unique<TestResourceLoader>([&fetches]() { ++fetches; });
+  const std::string source = SvgWithViews(1);
+  loader->addFile("sprites.svg", {source.begin(), source.end()});
+  setResourceLoader(std::move(loader));
+  int parses = 0;
+  setSvgParseCallback(MakeProductionSvgParseCallback(parses));
+
+  const std::array images = {
+      addImage("sprites.svg#svgView(viewBox(0,0,10,10))"),
+      addImage("sprites.svg#svgView(viewBox(0%2C0%2C10%2C10))"),
+      addImage("sprites.svg#svgView(viewBox(10,0,10,10))"),
+      addImage("sprites.svg"),
+      addImage("sprites.svg#svgView(invalid)"),
+  };
+  ParseWarningSink warnings;
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+
+  std::vector<SVGDocumentHandle> documents;
+  for (const Entity image : images) {
+    SCOPED_TRACE(registry_.get<ImageComponent>(image).href);
+    const auto* loaded = registry_.try_get<LoadedSVGImageComponent>(image);
+    ASSERT_THAT(loaded, testing::NotNull());
+    documents.push_back(loaded->subDocument);
+  }
+  std::vector<std::ptrdiff_t> firstUses;
+  for (const SVGDocumentHandle& document : documents) {
+    firstUses.push_back(std::ranges::find(documents, document) - documents.begin());
+  }
+  EXPECT_THAT(firstUses, testing::ElementsAre(0, 0, 2, 3, 3));
+  EXPECT_EQ(fetches, 1);
+  EXPECT_EQ(parses, 3);
+}
+
 /// Thousands of views of one file stay inside the limits for sub-documents, and views past them
 /// neither parse nor charge the file's bytes again.
 TEST_F(ResourceManagerContextTest, ImageViewsCountAgainstSubDocumentLimits) {

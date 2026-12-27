@@ -1231,7 +1231,11 @@ std::optional<Transform2d> LayoutSystem::tryGetCanvasFromDocumentTransform(Regis
     return std::nullopt;
   }
   Transform2d unzoomedCanvasFromRoot;
-  if (rootEntity.all_of<TransformComponent>()) {
+  if (const std::optional<Transform2d> viewTransform =
+          ViewTransformOverridingRoot(registry, rootEntity.entity())) {
+    // `svgView(transform(...))` replaces the root `<svg>`'s own transform in the same slot.
+    unzoomedCanvasFromRoot = *viewTransform;
+  } else if (rootEntity.all_of<TransformComponent>()) {
     // SVG 2 section 8.6: `transform` on the outermost `<svg>` applies conceptually outside the
     // element, after its `viewBox` mapping. In left-first multiplication, `rootFromDocument` runs
     // first and the root element's own `unzoomedCanvasFromRoot` transform runs second.
@@ -1708,10 +1712,13 @@ void LayoutSystem::invalidateCanvasTransform(Registry& registry) {
 Transform2d LayoutSystem::elementContentFromViewBoxTransform(
     EntityHandle entity, const ComputedSizedElementComponent& computedSizedElement) const {
   const PreserveAspectRatio& preserveAspectRatio = GetPreserveAspectRatio(entity);
-  // If this entity also has a viewBox, it defines a viewport.
-  if (entity.any_of<ViewBoxComponent, AnimatedViewBoxComponent>()) {
-    return preserveAspectRatio.elementContentFromViewBoxTransform(
-        computedSizedElement.bounds, PresentedViewBox(*entity.registry(), entity.entity()));
+  // If this entity also has a viewBox (authored, animated, or from an active view), it defines a
+  // viewport.
+  const std::optional<Box2d> presentedViewBox =
+      PresentedViewBox(*entity.registry(), entity.entity());
+  if (presentedViewBox.has_value() || entity.any_of<ViewBoxComponent, AnimatedViewBoxComponent>()) {
+    return preserveAspectRatio.elementContentFromViewBoxTransform(computedSizedElement.bounds,
+                                                                  presentedViewBox);
   } else if (PlacesContentInUserSpace(entity)) {
     // Images compute their transform based on the image's intrinsic size, not the viewBox, and
     // foreignObject content is not rendered.
@@ -2105,7 +2112,8 @@ std::optional<Box2d> LayoutSystem::clipRect(EntityHandle handle) const {
   }
 
   // Check for regular sized element component
-  if (handle.all_of<ViewBoxComponent>()) {
+  if (handle.all_of<ViewBoxComponent>() ||
+      PresentedViewBox(*handle.registry(), handle.entity()).has_value()) {
     if (const auto* sizedElement = handle.try_get<ComputedSizedElementComponent>()) {
       return sizedElement->bounds;
     }
@@ -2119,8 +2127,9 @@ Box2d LayoutSystem::calculateSizedElementBounds(EntityHandle entity,
                                                 const Box2d& inheritedViewBox,
                                                 FontMetrics fontMetrics) {
   Registry& registry = *entity.registry();
-  if (entity.all_of<ViewBoxComponent>() &&
-      registry.ctx().get<SVGDocumentContext>().rootEntity == entity.entity()) {
+  if (registry.ctx().get<SVGDocumentContext>().rootEntity == entity.entity() &&
+      (entity.all_of<ViewBoxComponent>() ||
+       PresentedViewBox(registry, entity.entity()).has_value())) {
     const Vector2i documentSize =
         calculateCanvasScaledDocumentSize(registry, InvalidSizeBehavior::ZeroSize);
     return Box2d(Vector2d(), documentSize);

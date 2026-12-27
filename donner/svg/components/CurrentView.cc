@@ -22,9 +22,23 @@ Entity FindViewById(const Registry& registry, const RcString& id) {
   return type != nullptr && type->type() == ElementType::View ? entity : Entity(entt::null);
 }
 
+const SvgViewSpec* ViewSpecOverridingRoot(const Registry& registry, Entity entity) {
+  const auto* context = registry.ctx().find<SVGDocumentContext>();
+  if (context == nullptr || context->rootEntity != entity || !context->currentViewSpec) {
+    return nullptr;
+  }
+  return &*context->currentViewSpec;
+}
+
+std::optional<Transform2d> ViewTransformOverridingRoot(const Registry& registry, Entity entity) {
+  const SvgViewSpec* spec = ViewSpecOverridingRoot(registry, entity);
+  return spec != nullptr ? spec->transform : std::nullopt;
+}
+
 Entity ViewOverridingRoot(const Registry& registry, Entity entity) {
   const auto* context = registry.ctx().find<SVGDocumentContext>();
-  if (context == nullptr || context->currentViewId.empty() || context->rootEntity != entity) {
+  if (context == nullptr || context->currentViewSpec.has_value() ||
+      context->currentViewId.empty() || context->rootEntity != entity) {
     return entt::null;
   }
   return FindViewById(registry, context->currentViewId);

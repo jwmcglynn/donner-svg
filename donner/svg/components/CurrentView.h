@@ -1,8 +1,12 @@
 #pragma once
 /// @file
 
+#include <optional>
+
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcString.h"
+#include "donner/base/Transform.h"
+#include "donner/svg/core/SvgViewSpec.h"
 
 namespace donner::svg::components {
 
@@ -19,12 +23,33 @@ namespace donner::svg::components {
 Entity FindViewById(const Registry& registry, const RcString& id);
 
 /**
+ * Returns the active `#svgView(...)` specification overriding \p entity, or null.
+ *
+ * @param registry Document registry.
+ * @param entity Entity to check.
+ * @return Pointer to \ref SVGDocumentContext::currentViewSpec when \p entity is the root `<svg>`
+ *   and a view specification is active, otherwise null.
+ */
+const SvgViewSpec* ViewSpecOverridingRoot(const Registry& registry, Entity entity);
+
+/**
+ * Returns the `transform(...)` override from the active `#svgView(...)` specification for
+ * \p entity, if any.
+ *
+ * @param registry Document registry.
+ * @param entity Entity to check.
+ * @return Override transform when \p entity is the root `<svg>` and the active view specification
+ *   includes `transform(...)`, otherwise `std::nullopt`.
+ */
+std::optional<Transform2d> ViewTransformOverridingRoot(const Registry& registry, Entity entity);
+
+/**
  * Finds the `<view>` whose attributes replace those of \p entity.
  *
  * @param registry Document registry.
  * @param entity Entity to check.
  * @return The view selected by \ref SVGDocumentContext::currentViewId when \p entity is the root
- *   `<svg>`, or `entt::null` when \p entity is another element or no view applies.
+ *   `<svg>` and no `#svgView(...)` specification is active, or `entt::null` otherwise.
  */
 Entity ViewOverridingRoot(const Registry& registry, Entity entity);
 
