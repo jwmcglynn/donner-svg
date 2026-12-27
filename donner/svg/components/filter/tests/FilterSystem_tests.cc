@@ -1456,6 +1456,12 @@ TEST_F(FilterSystemTest, PrimitiveLimitMarkerClearsWhenFilterIsRecomputedWithinL
   EXPECT_THAT(computed->filterGraph.nodes, SizeIs(32));
 }
 
+/// A document whose filter `f` holds \p primitive.
+std::string SinglePrimitiveDocument(std::string_view primitive) {
+  return std::string(R"(<svg xmlns="http://www.w3.org/2000/svg"><defs><filter id="f">)") +
+         std::string(primitive) + "</filter></defs></svg>";
+}
+
 TEST_F(FilterSystemTest, PrimitiveLimitMarkerClearsWhenRejectedByPerPrimitiveLimit) {
   auto document =
       ParseSVG(SinglePrimitiveDocument("<feMerge>" + Repeat("<feMergeNode/>", 16) +
@@ -1470,12 +1476,6 @@ TEST_F(FilterSystemTest, PrimitiveLimitMarkerClearsWhenRejectedByPerPrimitiveLim
 }
 
 // --- Per-primitive resource limits ---
-
-/// A document whose filter `f` holds \p primitive.
-std::string SinglePrimitiveDocument(std::string_view primitive) {
-  return std::string(R"(<svg xmlns="http://www.w3.org/2000/svg"><defs><filter id="f">)") +
-         std::string(primitive) + "</filter></defs></svg>";
-}
 
 TEST_F(FilterSystemTest, MergeInputLimitKeepsEveryInputAtTheLimit) {
   auto document =

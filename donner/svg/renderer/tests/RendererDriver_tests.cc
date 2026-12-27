@@ -3463,27 +3463,27 @@ TEST_F(RendererDriverTest, FilterPrimitiveLimitRendersUnfilteredAndWarns) {
             /*expectedFilterLayers=*/0, /*expectedDraws=*/1,
             testing::ElementsAre(warningReason("Filter primitive limit exceeded")));
   checkCase("url_chain_over_limit",
-            "<defs><filter id=\"a\">" + repeat("<feOffset/>", 16) +
-                "</filter><filter id=\"b\">" + repeat("<feOffset/>", 17) +
+            "<defs><filter id=\"a\">" + repeat("<feOffset/>", 16) + "</filter><filter id=\"b\">" +
+                repeat("<feOffset/>", 17) +
                 R"svg(</filter></defs><rect x="4" y="4" width="8" height="8" fill="seagreen"
                       filter="url(#a) url(#b)"/>)svg",
             /*expectedFilterLayers=*/0, /*expectedDraws=*/1,
             testing::ElementsAre(warningReason("Filter primitive limit exceeded")));
-  checkCase("svg_filter_over_limit_no_duplicate_warning",
-            "<defs><filter id=\"over\">" + repeat("<feOffset/>", 33) +
-                R"svg(</filter></defs><rect x="4" y="4" width="8" height="8" fill="seagreen"
+  checkCase(
+      "svg_filter_over_limit_no_duplicate_warning",
+      "<defs><filter id=\"over\">" + repeat("<feOffset/>", 33) +
+          R"svg(</filter></defs><rect x="4" y="4" width="8" height="8" fill="seagreen"
                       filter="url(#over)"/>)svg",
-            /*expectedFilterLayers=*/0, /*expectedDraws=*/1,
-            testing::ElementsAre(
-                warningReason("Filter primitive limit exceeded in filter \"over\"")));
-  checkCase("mixed_chain_with_over_limit_svg_filter",
-            "<defs><filter id=\"over\">" + repeat("<feOffset/>", 33) +
-                "</filter><filter id=\"ok\"><feOffset/></filter></defs>"
-                R"svg(<rect x="4" y="4" width="8" height="8" fill="seagreen"
+      /*expectedFilterLayers=*/0, /*expectedDraws=*/1,
+      testing::ElementsAre(warningReason("Filter primitive limit exceeded in filter \"over\"")));
+  checkCase(
+      "mixed_chain_with_over_limit_svg_filter",
+      "<defs><filter id=\"over\">" + repeat("<feOffset/>", 33) +
+          "</filter><filter id=\"ok\"><feOffset/></filter></defs>"
+          R"svg(<rect x="4" y="4" width="8" height="8" fill="seagreen"
                       filter="url(#over) url(#ok)"/>)svg",
-            /*expectedFilterLayers=*/0, /*expectedDraws=*/1,
-            testing::ElementsAre(
-                warningReason("Filter primitive limit exceeded in filter \"over\"")));
+      /*expectedFilterLayers=*/0, /*expectedDraws=*/1,
+      testing::ElementsAre(warningReason("Filter primitive limit exceeded in filter \"over\"")));
   checkCase("per_primitive_merge_limit_still_hides",
             "<defs><filter id=\"overMerge\"><feMerge>" + repeat("<feMergeNode/>", 17) +
                 R"svg(</feMerge></filter></defs>

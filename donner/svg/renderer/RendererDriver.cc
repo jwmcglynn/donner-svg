@@ -2879,9 +2879,8 @@ std::optional<ResolvedReference> resolveFilterReference(
     Registry& registry, const FilterEffect::ElementReference& effect) {
   auto reference = effect.reference.resolve(registry);
   if (!reference || !components::HasSvgNamespace(registry, *reference) ||
-      !reference->handle
-           .any_of<components::FilterComponent, components::ComputedFilterComponent,
-                   components::FilterPrimitiveLimitExceededComponent>()) {
+      !reference->handle.any_of<components::FilterComponent, components::ComputedFilterComponent,
+                                components::FilterPrimitiveLimitExceededComponent>()) {
     return std::nullopt;
   }
   return reference;
@@ -2963,20 +2962,19 @@ bool FilterResolvesAgainstObjectBounds(Registry& registry,
   if (collected.status != FilterStageStatus::Resolved) {
     return false;
   }
-  return std::any_of(
-      collected.stages.begin(), collected.stages.end(), [&](const auto& stage) {
-        const auto* reference = std::get_if<ResolvedReference>(&stage);
-        const auto* computed =
-            reference ? registry.try_get<components::ComputedFilterComponent>(*reference) : nullptr;
-        if (computed == nullptr) {
-          return false;
-        }
-        const components::FilterStandardInputUsage usage =
-            components::StandardInputUsage(computed->filterGraph);
-        return computed->filterUnits == FilterUnits::ObjectBoundingBox ||
-               computed->primitiveUnits == PrimitiveUnits::ObjectBoundingBox || usage.fillPaint ||
-               usage.strokePaint;
-      });
+  return std::any_of(collected.stages.begin(), collected.stages.end(), [&](const auto& stage) {
+    const auto* reference = std::get_if<ResolvedReference>(&stage);
+    const auto* computed =
+        reference ? registry.try_get<components::ComputedFilterComponent>(*reference) : nullptr;
+    if (computed == nullptr) {
+      return false;
+    }
+    const components::FilterStandardInputUsage usage =
+        components::StandardInputUsage(computed->filterGraph);
+    return computed->filterUnits == FilterUnits::ObjectBoundingBox ||
+           computed->primitiveUnits == PrimitiveUnits::ObjectBoundingBox || usage.fillPaint ||
+           usage.strokePaint;
+  });
 }
 
 /// Populate per-node font metrics for a resolved filter stage.
