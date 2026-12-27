@@ -55,6 +55,7 @@ donner_cc_library(
     hdrs = [
         "FontDataUtils.h",
         "OpenTypeBaseTable.h",
+        "VerticalOrientation.h",
     ],
     visibility = ["//donner/svg:__subpackages__"],
     deps = [

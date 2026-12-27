@@ -6432,6 +6432,190 @@ TEST(TextEngineTest, BaselineShiftTopGroupsPerWrappedLineBox) {
               DoubleNear(ascentOf(runs[3]) - ascentOf(runs[2]), 1e-4));
 }
 
+TEST(TextEngineTest, MixedVerticalOrientationFollowsUax50) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry);
+  components::ComputedTextComponent text;
+  // U+00A9 COPYRIGHT SIGN has UAX #50 Vertical_Orientation = U (upright, even though < U+2E80).
+  // U+FF71 HALFWIDTH KATAKANA LETTER A has UAX #50 Vertical_Orientation = R (rotated, even though
+  // >= U+2E80).
+  auto span = MakeSpan("\xC2\xA9\xEF\xBD\xB1");
+  span.textOrientation = TextOrientation::Mixed;
+  text.spans.push_back(span);
+  auto params = MakeTextParams(20);
+  params.writingMode = WritingMode::VerticalRl;
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  EXPECT_THAT(runs[0].glyphs[0], AllOf(Field(&TextGlyph::sideways, false),
+                                       Field(&TextGlyph::rotateDegrees, DoubleNear(0.0, 1e-5))));
+  EXPECT_THAT(runs[0].glyphs[1], AllOf(Field(&TextGlyph::sideways, true),
+                                       Field(&TextGlyph::rotateDegrees, DoubleNear(90.0, 1e-5))));
+}
+
+TEST(TextEngineTest, MixedVerticalOrientationHandlesTrWithAndWithoutVert) {
+  // Simple backend lacks OpenType `vert` substitution, so U+300C (`Tr`) rotates sideways.
+  {
+    Registry registry;
+    FontManager fonts(registry);
+    const FontHandle font = LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Simple Tr");
+    ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+    TextEngine engine(fonts, registry, std::make_unique<TextBackendSimple>(fonts, registry));
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("\xE3\x80\x8C");
+    span.textOrientation = TextOrientation::Mixed;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::VerticalRl;
+    params.fontFamilies = {RcString("Mplus Simple Tr")};
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1))));
+    EXPECT_THAT(runs[0].glyphs[0], AllOf(Field(&TextGlyph::sideways, true),
+                                         Field(&TextGlyph::rotateDegrees, DoubleNear(90.0, 1e-5))));
+  }
+
+  // Full backend shapes MPLUS1p-Regular.ttf with `vert`, keeping U+300C (`Tr`) upright.
+  {
+    DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+    Registry registry;
+    FontManager fonts(registry);
+    const FontHandle font = LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Full Tr");
+    ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+    TextBackendFull backend(fonts, registry);
+    EXPECT_FALSE(backend.hasVerticalAlternate(font, 'A'));
+    TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("\xE3\x80\x8C");
+    span.textOrientation = TextOrientation::Mixed;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::VerticalRl;
+    params.fontFamilies = {RcString("Mplus Full Tr")};
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1))));
+    EXPECT_THAT(runs[0].glyphs[0], AllOf(Field(&TextGlyph::sideways, false),
+                                         Field(&TextGlyph::rotateDegrees, DoubleNear(0.0, 1e-5))));
+  }
+}
+
+TEST(TextEngineTest, LetterSpacingDisablesOptionalLigatures) {
+  DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+  Registry registry;
+  FontManager fonts(registry);
+  const FontHandle font = LoadResvgFont(fonts, "Amiri-Regular.ttf", "Amiri Ligature");
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+
+  auto layoutFi = [&](double letterSpacingPx) {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("fi");
+    span.letterSpacingPx = letterSpacingPx;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.fontFamilies = {RcString("Amiri Ligature")};
+    return engine.layout(text, params);
+  };
+
+  const auto normalRuns = layoutFi(0.0);
+  ASSERT_THAT(normalRuns, ElementsAre(RunGlyphsAre(SizeIs(1))));
+
+  const auto spacedRuns = layoutFi(2.0);
+  ASSERT_THAT(spacedRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+}
+
+TEST(TextEngineTest, SidewaysRlAndSidewaysLrOrientationAndProgression) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry);
+
+  // sideways-rl: all glyphs rotated +90 deg CW (even with text-orientation: upright), advancing +Y.
+  {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("AB");
+    span.textOrientation = TextOrientation::Upright;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::SidewaysRl;
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(2))));
+    EXPECT_THAT(runs[0].glyphs[0], AllOf(Field(&TextGlyph::sideways, true),
+                                         Field(&TextGlyph::rotateDegrees, DoubleNear(90.0, 1e-5))));
+    EXPECT_THAT(runs[0].glyphs[1], AllOf(Field(&TextGlyph::sideways, true),
+                                         Field(&TextGlyph::rotateDegrees, DoubleNear(90.0, 1e-5))));
+    EXPECT_GT(runs[0].glyphs[1].yPosition, runs[0].glyphs[0].yPosition);
+  }
+
+  // sideways-lr: all glyphs rotated -90 deg CCW (even with text-orientation: upright), advancing
+  // -Y.
+  {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("AB");
+    span.textOrientation = TextOrientation::Upright;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::SidewaysLr;
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(2))));
+    EXPECT_THAT(runs[0].glyphs[0],
+                AllOf(Field(&TextGlyph::sideways, true),
+                      Field(&TextGlyph::rotateDegrees, DoubleNear(-90.0, 1e-5))));
+    EXPECT_THAT(runs[0].glyphs[1],
+                AllOf(Field(&TextGlyph::sideways, true),
+                      Field(&TextGlyph::rotateDegrees, DoubleNear(-90.0, 1e-5))));
+    EXPECT_LT(runs[0].glyphs[1].yPosition, runs[0].glyphs[0].yPosition);
+  }
+}
+
+TEST(TextEngineTest, SidewaysLrTextAnchorAndMultiLineBlockStacking) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry);
+
+  auto layoutAnchor = [&](TextAnchor anchor) {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("AB");
+    span.textAnchor = anchor;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::SidewaysLr;
+    return engine.layout(text, params);
+  };
+  // In sideways-lr, ResolveSpanPositioningStyle maps CSS start->End and end->Start.
+  const auto cssStartRuns = layoutAnchor(TextAnchor::End);
+  const auto cssMiddleRuns = layoutAnchor(TextAnchor::Middle);
+  const auto cssEndRuns = layoutAnchor(TextAnchor::Start);
+  ASSERT_THAT(cssStartRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  ASSERT_THAT(cssMiddleRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  ASSERT_THAT(cssEndRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  const double totalAdvance =
+      cssStartRuns[0].glyphs[0].yAdvance + cssStartRuns[0].glyphs[1].yAdvance;
+  EXPECT_THAT(cssStartRuns[0].glyphs[0].yPosition, DoubleNear(0.0, 1e-4));
+  EXPECT_THAT(cssMiddleRuns[0].glyphs[0].yPosition, DoubleNear(totalAdvance * 0.5, 1e-4));
+  EXPECT_THAT(cssEndRuns[0].glyphs[0].yPosition, DoubleNear(totalAdvance, 1e-4));
+
+  auto layoutTwoLines = [&](WritingMode mode) {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("A\nB");
+    span.whiteSpace = WhiteSpace::Pre;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = mode;
+    params.inlineSizePx = 200.0;
+    params.lineHeightPx = 30.0;
+    params.whiteSpace = WhiteSpace::Pre;
+    return engine.layout(text, params);
+  };
+  const auto rlLines = layoutTwoLines(WritingMode::SidewaysRl);
+  const auto lrLines = layoutTwoLines(WritingMode::SidewaysLr);
+  ASSERT_THAT(rlLines, ElementsAre(RunGlyphsAre(SizeIs(3))));
+  ASSERT_THAT(lrLines, ElementsAre(RunGlyphsAre(SizeIs(3))));
+  // Block flow: sideways-rl stacks lines right-to-left (-X); sideways-lr left-to-right (+X).
+  EXPECT_THAT(rlLines[0].glyphs[2].xPosition - rlLines[0].glyphs[0].xPosition,
+              DoubleNear(-30.0, 1e-4));
+  EXPECT_THAT(lrLines[0].glyphs[2].xPosition - lrLines[0].glyphs[0].xPosition,
+              DoubleNear(30.0, 1e-4));
+}
+
 }  // namespace
 
 }  // namespace donner::svg

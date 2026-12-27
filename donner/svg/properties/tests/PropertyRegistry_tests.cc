@@ -5084,4 +5084,20 @@ TEST(PropertyRegistry, BlinkAndLineRelativeBaselineShift) {
   }
 }
 
+TEST(PropertyRegistry, SidewaysWritingModes) {
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("writing-mode: sideways-rl");
+    EXPECT_TRUE(registry.writingMode.isSpecified());
+    EXPECT_THAT(registry.writingMode.get(), Optional(WritingMode::SidewaysRl));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("writing-mode: sideways-lr");
+    EXPECT_TRUE(registry.writingMode.isSpecified());
+    EXPECT_THAT(registry.writingMode.get(), Optional(WritingMode::SidewaysLr));
+  }
+}
+
 }  // namespace donner::svg

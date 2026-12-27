@@ -169,6 +169,14 @@ public:
   /// Returns whether the face has native small caps for a Latin probe in the default language.
   virtual bool hasSmallCapsFeature(FontHandle font) const = 0;
 
+  /// Returns true if the face provides an OpenType `vert` vertical alternate glyph for \p
+  /// codepoint. Used by UAX #50 `text-orientation: mixed` to decide whether `Tr` characters stay
+  /// upright (with `vert`) or fall back to sideways rotation.
+  virtual bool hasVerticalAlternate([[maybe_unused]] FontHandle font,
+                                    [[maybe_unused]] uint32_t codepoint) const {
+    return false;
+  }
+
   /// Returns true when the backend performs OpenType complex shaping (GSUB/GPOS) that can form
   /// ligatures, conjuncts, or contextual marks across adjacent `<tspan>` boundaries.
   virtual bool supportsComplexShaping() const { return false; }
@@ -261,14 +269,21 @@ public:
     double yOffset = 0;          ///< Vertical offset (GPOS mark positioning; 0 for simple).
     uint32_t cluster = 0;        ///< Byte offset into the shaped text range.
     float fontSizeScale = 1.0f;  ///< < 1.0 for synthesized small-caps glyphs.
+    /// In vertical mixed shaping, true when the shaped run resolved a UAX #50 `Tr` glyph sideways
+    /// (false when a vertical alternate kept it upright; unset when not decided during shaping).
+    std::optional<bool> verticalTrSideways;
 
     /// Prints every field, for debugging and test failure messages.
     friend std::ostream& operator<<(std::ostream& os, const ShapedGlyph& glyph) {
-      return os << "ShapedGlyph{glyphIndex=" << glyph.glyphIndex << ", xAdvance=" << glyph.xAdvance
-                << ", yAdvance=" << glyph.yAdvance << ", xKern=" << glyph.xKern
-                << ", yKern=" << glyph.yKern << ", xOffset=" << glyph.xOffset
-                << ", yOffset=" << glyph.yOffset << ", cluster=" << glyph.cluster
-                << ", fontSizeScale=" << glyph.fontSizeScale << "}";
+      os << "ShapedGlyph{glyphIndex=" << glyph.glyphIndex << ", xAdvance=" << glyph.xAdvance
+         << ", yAdvance=" << glyph.yAdvance << ", xKern=" << glyph.xKern
+         << ", yKern=" << glyph.yKern << ", xOffset=" << glyph.xOffset
+         << ", yOffset=" << glyph.yOffset << ", cluster=" << glyph.cluster
+         << ", fontSizeScale=" << glyph.fontSizeScale;
+      if (glyph.verticalTrSideways.has_value()) {
+        os << ", verticalTrSideways=" << (*glyph.verticalTrSideways ? "true" : "false");
+      }
+      return os << "}";
     }
   };
 
@@ -366,6 +381,9 @@ public:
 
     /// Analysis-only shaping suppresses optional substitutions to propose emergency boundaries.
     bool suppressOptionalSubstitutions = false;
+    /// CSS Text 3 `letter-spacing != 0` suppresses optional ligatures (`liga`, `clig`, `dlig`,
+    /// `hlig`) while preserving required ligatures (`rlig`) and cursive shaping.
+    bool suppressOptionalLigatures = false;
     /// Analysis-only rlig comparison for font-dependent lam-alef candidate groups.
     bool suppressRligForAnalysis = false;
 

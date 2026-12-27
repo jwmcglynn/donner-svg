@@ -1820,6 +1820,7 @@ TEST_F(TextBackendSimpleTest, SimpleBackendHasNoAdvancedCapabilities) {
   EXPECT_FALSE(backend_.isCursive('A'));
   EXPECT_FALSE(backend_.isCursive(0x0627));  // Arabic alef: cursive in the full backend only.
   EXPECT_FALSE(backend_.hasSmallCapsFeature(font));
+  EXPECT_FALSE(backend_.hasVerticalAlternate(font, 0x300C));
   EXPECT_FALSE(backend_.bitmapGlyph(font, 1, 1.0f).has_value());
 }
 

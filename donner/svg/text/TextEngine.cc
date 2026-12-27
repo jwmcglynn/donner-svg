@@ -54,6 +54,7 @@
 #include "donner/svg/text/BidiParagraph.h"
 #include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/OpenTypeVariations.h"
+#include "donner/svg/text/VerticalOrientation.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/text/ColrGlyph.h"
 #include "donner/svg/text/OpenTypeSvgGlyph.h"
@@ -1212,6 +1213,17 @@ std::optional<SpanBaselineKeyword> EffectiveLineRelativeBaselineShift(
   return std::nullopt;
 }
 
+bool IsMixedCodepointSideways(const TextBackend& backend, FontHandle face, uint32_t codepoint) {
+  const VerticalOrientation vo = LookupVerticalOrientation(codepoint);
+  if (vo == VerticalOrientation::R) {
+    return true;
+  }
+  if (vo == VerticalOrientation::Tr) {
+    return !backend.hasVerticalAlternate(face, codepoint);
+  }
+  return false;
+}
+
 bool IsTextRoot(Registry& registry, Entity entity, const TextStyleContext* styleContext) {
   return styleContext ? entity == styleContext->rootEntity
                       : registry.any_of<components::TextRootComponent>(entity);
@@ -1303,11 +1315,13 @@ void ResolveSpanPositioningStyle(Registry& registry,
                                  components::ComputedTextComponent::TextSpan& span,
                                  Entity styleEntity, const PropertyRegistry& properties,
                                  const TextStyleContext* styleContext) {
-  span.rightToLeftInline =
-      RightToLeftInline(properties.direction.get().value(), properties.writingMode.get().value(),
-                        span.pathSpline.has_value());
+  const WritingMode writingMode = properties.writingMode.get().value();
+  span.rightToLeftInline = RightToLeftInline(properties.direction.get().value(), writingMode,
+                                             span.pathSpline.has_value());
   ResolveBidiEmbeddings(registry, styleEntity, styleContext, span);
-  span.textAnchor = PhysicalTextAnchor(properties.textAnchor.get().value(), span.rightToLeftInline);
+  const bool reverseAnchor =
+      span.rightToLeftInline || (writingMode == WritingMode::SidewaysLr && !span.pathSpline);
+  span.textAnchor = PhysicalTextAnchor(properties.textAnchor.get().value(), reverseAnchor);
   span.textDecoration = properties.textDecoration.get().value();
   span.textOrientation = properties.textOrientation.get().value();
 }
@@ -3263,15 +3277,19 @@ bool AnchorTextRange(std::vector<TextRun>& runs, const TextAnchorRange& range, b
                      const AnchorExclusions& exclusions, double indent,
                      const std::optional<PenContinuation>& continuation = std::nullopt,
                      std::optional<PenContinuation>* next = nullptr,
-                     bool paragraphRightToLeft = false) {
+                     bool paragraphRightToLeft = false, bool reverseVertical = false) {
   TextAnchorBounds bounds;
   bool finite = true;
   ForEachAnchorGlyph(runs, range, [&](const TextGlyph& glyph, size_t runIndex) {
     finite &= HasFiniteFlatGlyphGeometry(glyph);
     if (!IsExcludedAnchorGlyph(exclusions, runIndex, glyph) &&
         ContributesToAnchorExtent(glyph, vertical)) {
-      bounds.include(InlinePenPosition(glyph, vertical),
-                     vertical ? glyph.yAdvance : glyph.xAdvance);
+      const double pos = InlinePenPosition(glyph, vertical);
+      const double adv = vertical ? glyph.yAdvance : glyph.xAdvance;
+      if (vertical && reverseVertical && !bounds.initialized) {
+        bounds.startAt(pos);
+      }
+      bounds.include(vertical && reverseVertical ? pos - adv : pos, adv);
     }
   });
   if (!bounds.initialized) {
@@ -3352,7 +3370,7 @@ double TakeFirstLineIndent(std::vector<TextRun>& runs, const TextAnchorRange& ra
 void applyTextAnchor(std::vector<TextRun>& runs, std::vector<ChunkBoundary>& chunkBoundaries,
                      const components::ComputedTextComponent& text, bool vertical,
                      const AnchorExclusions& exclusions, double firstLineIndent,
-                     bool paragraphRightToLeft) {
+                     bool paragraphRightToLeft, bool reverseVertical) {
   ResolveChunkStyles(runs, chunkBoundaries, text);
   std::vector<std::vector<bool>> rejected;
   double pendingIndent = firstLineIndent;
@@ -3367,7 +3385,8 @@ void applyTextAnchor(std::vector<TextRun>& runs, std::vector<ChunkBoundary>& chu
     const bool continues = !vertical && !range.begin.absoluteX;
     std::optional<PenContinuation> next;
     if (!AnchorTextRange(runs, range, vertical, exclusions, indent,
-                         continues ? continuation : std::nullopt, &next, paragraphRightToLeft)) {
+                         continues ? continuation : std::nullopt, &next, paragraphRightToLeft,
+                         reverseVertical)) {
       MarkRejectedAnchorRange(runs, range, rejected);
     }
     continuation = next;
@@ -3887,10 +3906,14 @@ void PlaceWrappedGlyph(TextGlyph& glyph, const WrappingGlyph& item, const TextLa
                        double shift, double lineHeightPx) {
   const double lineOffset = static_cast<double>(item.lineOffset) * lineHeightPx;
   if (isVertical(params.writingMode)) {
-    glyph.yPosition = item.origin + item.x + shift +
-                      glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
+    const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
+    if (params.writingMode == WritingMode::SidewaysLr) {
+      glyph.yPosition = item.origin - item.x + shift - inlineOffset;
+    } else {
+      glyph.yPosition = item.origin + item.x + shift + inlineOffset;
+    }
     glyph.xPosition =
-        item.originalY + (params.writingMode == WritingMode::VerticalRl ? -lineOffset : lineOffset);
+        item.originalY + (isBlockFlowRightToLeft(params.writingMode) ? -lineOffset : lineOffset);
     glyph.yAdvance = item.advance;
   } else {
     glyph.xPosition = item.origin + item.x + shift;
@@ -5534,7 +5557,12 @@ private:
                                                   size_t index) const {
     const auto& character = characters[index];
     const auto orientation = text.spans[character.span].textOrientation;
-    return {orientation, orientation == TextOrientation::Sideways || character.codepoint < 0x2E80};
+    // Keep `Tr` in `Mixed` so vertical shaping can apply `vert` before deciding sideways fallback.
+    const bool sideways =
+        orientation == TextOrientation::Sideways ||
+        (orientation == TextOrientation::Mixed &&
+         LookupVerticalOrientation(character.codepoint) == VerticalOrientation::R);
+    return {orientation, sideways};
   }
 
   std::pair<size_t, std::optional<TextOrientation>> orientationCluster(
@@ -5941,7 +5969,8 @@ public:
               const TextRun& run, std::string_view text, bool vertical, TextOrientation orientation,
               FontVariant variant, FontSynthesisSmallCaps synthesis, bool kerning,
               const ClusterFallback& fallback, NormalBidiPlan* bidi = nullptr,
-              size_t sourceSpan = 0, std::array<uint32_t, 3> languageTags = {})
+              size_t sourceSpan = 0, std::array<uint32_t, 3> languageTags = {},
+              bool suppressOptionalLigatures = false)
       : backend_(backend),
         variationWork_(variationWork),
         run_(run),
@@ -5955,6 +5984,7 @@ public:
         bidi_(bidi),
         sourceSpan_(sourceSpan),
         languageTags_(languageTags),
+        suppressOptionalLigatures_(suppressOptionalLigatures),
         composite_(fallback.fontManager.hasCompositeFamily(fallback.families) ||
                    hasEarlierRestrictedFamily(fallback, run.font)) {}
 
@@ -6144,13 +6174,19 @@ private:
   TextBackend::ShapedRun shapeWith(FontHandle font, const ChunkRange& chunk,
                                    const TextBackend::ShapingContext* context,
                                    TextOrientation orientation) const {
-    if (variant_ != FontVariant::SmallCaps || languageTags_.front() == 0) {
+    const bool needsLanguageTags = variant_ == FontVariant::SmallCaps && languageTags_.front() != 0;
+    if (!needsLanguageTags && !suppressOptionalLigatures_) {
       return shapeWithContext(font, chunk, context, orientation);
     }
     TextBackend::ShapingContext authored =
         context ? *context
                 : TextBackend::ShapingContext{chunk.byteStart, chunk.byteEnd - chunk.byteStart};
-    authored.openTypeLanguageTags = languageTags_;
+    if (needsLanguageTags) {
+      authored.openTypeLanguageTags = languageTags_;
+    }
+    if (suppressOptionalLigatures_) {
+      authored.suppressOptionalLigatures = true;
+    }
     auto result = shapeWithContext(font, chunk, &authored, orientation);
     if (context) {
       context->detected = authored.detected;
@@ -6326,6 +6362,7 @@ private:
   NormalBidiPlan* bidi_ = nullptr;
   size_t sourceSpan_ = 0;
   std::array<uint32_t, 3> languageTags_{};
+  bool suppressOptionalLigatures_ = false;
   bool composite_ = false;
   /// Resolved faces keyed by cluster text, which views the span text.
   mutable std::unordered_map<std::string_view, FontHandle> clusterFaces_;
@@ -6432,8 +6469,12 @@ double EmergencyInlineAdvance(const TextBackend::ShapedGlyph& glyph, std::string
   }
   size_t byte = glyph.cluster;
   const uint32_t codepoint = byte < text.size() ? decodeUtf8(text, byte) : 0;
+  const VerticalOrientation vo = LookupVerticalOrientation(codepoint);
+  const bool mixedSideways =
+      vo == VerticalOrientation::R ||
+      (vo == VerticalOrientation::Tr && glyph.verticalTrSideways.value_or(true));
   if (options.orientation == TextOrientation::Sideways ||
-      (options.orientation == TextOrientation::Mixed && codepoint < 0x2e80)) {
+      (options.orientation == TextOrientation::Mixed && mixedSideways)) {
     return glyph.xAdvance > 0 ? glyph.xAdvance : glyph.yAdvance;
   }
   return glyph.yAdvance > 0 ? glyph.yAdvance : (glyph.xAdvance == 0 ? 0.0 : options.fontSizePx);
@@ -7521,7 +7562,7 @@ bool IsEntityVerticalWritingMode(const Registry& registry, Entity target) {
     return false;
   }
   const WritingMode wm = props->writingMode.get().value();
-  return wm == WritingMode::VerticalRl || wm == WritingMode::VerticalLr;
+  return isVertical(wm);
 }
 
 double GetEntityFontSizePx(const Registry& registry, Entity target) {
@@ -8055,6 +8096,14 @@ private:
     }
     const FontVMetrics metrics = backend_.fontVMetrics(state.font);
     const DominantBaseline baseline = state.span->alignmentBaseline;
+    if (isSidewaysWritingMode(params_.writingMode)) {
+      // Sideways modes use horizontal typographic mode, so `auto` is `alphabetic` (zero shift).
+      const double alignmentShift = baseline == DominantBaseline::Auto
+                                        ? 0.0
+                                        : -computeBaselineShift(baseline, metrics, state.scale);
+      const double total = alignmentShift + baselineShift;
+      return params_.writingMode == WritingMode::SidewaysLr ? -total : total;
+    }
     const bool usesCentralOrigin =
         baseline == DominantBaseline::Auto || baseline == DominantBaseline::Central ||
         baseline == DominantBaseline::UseScript || baseline == DominantBaseline::ResetSize ||
@@ -8070,11 +8119,18 @@ private:
     return alignmentShift + baselineShift;
   }
 
+  TextOrientation resolveSpanOrientation(const TextSpan& span, bool vertical) const {
+    if (!vertical || span.pathSpline) {
+      return TextOrientation::Mixed;
+    }
+    return isSidewaysWritingMode(params_.writingMode) ? TextOrientation::Sideways
+                                                      : span.textOrientation;
+  }
+
   void prepareSpanPen(SpanState& state) {
     const TextSpan& span = *state.span;
     state.vertical = isVertical(params_.writingMode);
-    state.orientation =
-        !state.vertical || span.pathSpline ? TextOrientation::Mixed : span.textOrientation;
+    state.orientation = resolveSpanOrientation(span, state.vertical);
     state.penX = haveCurrentPosition_ ? currentPenX_ : 0.0;
     const double baselineShift =
         computeSpanBaselineShiftPx(backend_, span, state.font, state.scale, params_);
@@ -8129,6 +8185,14 @@ private:
     }
   }
 
+  double priorCrossShiftForState(const SpanState& state) const {
+    if (state.vertical && !state.span->pathSpline) {
+      return params_.writingMode == WritingMode::SidewaysLr ? -state.verticalBaselineOffset
+                                                            : state.verticalBaselineOffset;
+    }
+    return -state.defaultY;
+  }
+
   void commitUnshapedSpan(SpanState& state) {
     currentPenX_ = state.penX;
     currentPenY_ = state.penY;
@@ -8137,8 +8201,7 @@ private:
     UpdateUnshapedSpanPredecessor(state.text, state.run, state.fontKerning, previousSpanCodepoint_,
                                   previousSpanFont_, previousSpanFontSizePx_, previousSpanKerning_);
     runExtents_.push_back({state.penX, state.penY, state.penX, state.penY});
-    runPriorCrossShift_.push_back(
-        state.vertical && !state.span->pathSpline ? state.verticalBaselineOffset : -state.defaultY);
+    runPriorCrossShift_.push_back(priorCrossShiftForState(state));
     runs_.push_back(std::move(state.run));
   }
 
@@ -8333,7 +8396,7 @@ private:
                              state.orientation, span.fontVariant, span.fontSynthesisSmallCaps,
                              state.fontKerning, fallback,
                              normalBidi_.appliesToSpan(*state.span) ? &normalBidi_ : nullptr,
-                             spanIndex, span.openTypeLanguageTags);
+                             spanIndex, span.openTypeLanguageTags, span.letterSpacingPx != 0.0);
     state.shaping = shapeSpanChunks(state, spanIndex, shaper, fallback, std::move(cachedHead));
     state.run.shapedWithPreviousRun =
         !state.shaping.chunks.empty() && state.shaping.chunks.front().shapedWithPreviousSpan;
@@ -8573,18 +8636,31 @@ private:
 
   void orientVerticalGlyph(const SpanState& state, const TextBackend::ShapedGlyph& shapedGlyph,
                            uint32_t codepoint, unsigned int charIndex, TextGlyph& glyph) const {
+    const FontHandle face = glyph.font ? glyph.font : state.font;
+    const bool mixedSideways = shapedGlyph.verticalTrSideways.has_value()
+                                   ? *shapedGlyph.verticalTrSideways
+                                   : IsMixedCodepointSideways(backend_, face, codepoint);
     const bool sideways = state.orientation == TextOrientation::Sideways ||
-                          (state.orientation == TextOrientation::Mixed && codepoint < 0x2E80);
+                          (state.orientation == TextOrientation::Mixed && mixedSideways);
     if (sideways) {
       glyph.yAdvance = shapedGlyph.xAdvance > 0 ? shapedGlyph.xAdvance : shapedGlyph.yAdvance;
-      glyph.xPosition -= shapedGlyph.yOffset;
-      glyph.yPosition += shapedGlyph.xOffset;
-      // A fallback glyph centers on its own face's central baseline.
-      const FontHandle face = glyph.font ? glyph.font : state.font;
-      const float scale =
-          glyph.font ? UsedSpanEmScale(backend_, face, state.fontSizePx) : state.scale;
-      glyph.xPosition -= verticalCentralOriginOffset(backend_.fontVMetrics(face), scale);
-      glyph.rotateDegrees = rotationFor(*state.span, charIndex, 90.0);
+      const bool sidewaysLr = params_.writingMode == WritingMode::SidewaysLr;
+      if (sidewaysLr) {
+        glyph.xPosition += shapedGlyph.yOffset;
+        glyph.yPosition -= shapedGlyph.xOffset;
+        glyph.rotateDegrees = rotationFor(*state.span, charIndex, -90.0);
+      } else {
+        glyph.xPosition -= shapedGlyph.yOffset;
+        glyph.yPosition += shapedGlyph.xOffset;
+        if (!isSidewaysWritingMode(params_.writingMode)) {
+          // A fallback glyph centers on its own face's central baseline in vertical typographic
+          // mode.
+          const float scale =
+              glyph.font ? UsedSpanEmScale(backend_, face, state.fontSizePx) : state.scale;
+          glyph.xPosition -= verticalCentralOriginOffset(backend_.fontVMetrics(face), scale);
+        }
+        glyph.rotateDegrees = rotationFor(*state.span, charIndex, 90.0);
+      }
       glyph.sideways = true;
       return;
     }
@@ -8605,15 +8681,16 @@ private:
 
   void advanceVerticalPen(SpanState& state, const PreparedSpanChunk& prepared, size_t glyphIndex,
                           uint32_t codepoint, const TextGlyph& glyph) const {
-    state.penY += glyph.yAdvance;
+    const double sign = params_.writingMode == WritingMode::SidewaysLr ? -1.0 : 1.0;
+    state.penY += sign * glyph.yAdvance;
     if (suppressesEmergencySpacing(state, prepared.shaped.glyphs[glyphIndex].cluster)) {
       return;
     }
     if (!backend_.isCursive(codepoint)) {
-      state.penY += state.span->letterSpacingPx;
+      state.penY += sign * state.span->letterSpacingPx;
     }
     if (IsWordSpacingGroupEnd(prepared, glyphIndex, codepoint)) {
-      state.penY += state.span->wordSpacingPx;
+      state.penY += sign * state.span->wordSpacingPx;
     }
   }
 
@@ -8984,8 +9061,7 @@ private:
     }
     restoreSourceClusters(state);
     runExtents_.push_back({state.runPenStartX, state.runPenStartY, state.penX, state.penY});
-    runPriorCrossShift_.push_back(
-        state.vertical && !state.span->pathSpline ? state.verticalBaselineOffset : -state.defaultY);
+    runPriorCrossShift_.push_back(priorCrossShiftForState(state));
     runs_.push_back(std::move(state.run));
   }
 
@@ -9257,7 +9333,10 @@ private:
         glyphIndex < wrappedGlyphLines_[runIndex].size()) {
       return static_cast<int64_t>(wrappedGlyphLines_[runIndex][glyphIndex]);
     }
-    const double origin = vertical ? glyph.xPosition - priorShift : glyph.yPosition + priorShift;
+    const bool sidewaysLr = params_.writingMode == WritingMode::SidewaysLr;
+    const double origin =
+        vertical ? (sidewaysLr ? glyph.xPosition + priorShift : glyph.xPosition - priorShift)
+                 : glyph.yPosition + priorShift;
     return QuantizeLineBaselineKey(origin);
   }
 
@@ -9303,7 +9382,7 @@ private:
     if (!vertical) {
       glyph.yPosition -= shift;
     } else {
-      glyph.xPosition += shift;
+      glyph.xPosition += params_.writingMode == WritingMode::SidewaysLr ? -shift : shift;
     }
   }
 
@@ -9362,7 +9441,8 @@ private:
     applyLineRelativeBaselineShifts();
     placeDeferredTextPaths();
     applyTextAnchor(runs_, chunkBoundaries_, text_, vertical, anchorExclusions_,
-                    TextAreaIndent(params_), params_.direction == Direction::Rtl && !vertical);
+                    TextAreaIndent(params_), params_.direction == Direction::Rtl && !vertical,
+                    params_.writingMode == WritingMode::SidewaysLr);
   }
 
   struct BidiPlacement {

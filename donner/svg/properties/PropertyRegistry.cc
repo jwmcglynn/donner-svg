@@ -725,13 +725,15 @@ ParseResult<MixBlendMode> ParseMixBlendMode(std::span<const css::ComponentValue>
   return err;
 }
 
-/// Parse writing-mode: SVG1 values (lr-tb, lr, rl-tb, rl, tb-rl, tb, tb-lr) and
-/// CSS3 values (horizontal-tb, vertical-rl, vertical-lr).
+/// Parse writing-mode: CSS Writing Modes 3/4 values (horizontal-tb, vertical-rl, vertical-lr,
+/// sideways-rl, sideways-lr) and SVG 1.1 aliases (lr-tb, lr, rl-tb, rl, tb-rl, tb, tb-lr).
 constexpr std::pair<std::string_view, WritingMode> kWritingModeKeywords[] = {
     // CSS Writing Modes values followed by supported SVG 1.1 aliases.
     {"horizontal-tb", WritingMode::HorizontalTb},
     {"vertical-rl", WritingMode::VerticalRl},
     {"vertical-lr", WritingMode::VerticalLr},
+    {"sideways-rl", WritingMode::SidewaysRl},
+    {"sideways-lr", WritingMode::SidewaysLr},
     {"lr-tb", WritingMode::HorizontalTb},
     {"lr", WritingMode::HorizontalTb},
     {"rl-tb", WritingMode::HorizontalTb},

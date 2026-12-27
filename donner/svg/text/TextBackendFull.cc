@@ -29,6 +29,7 @@
 #include "donner/svg/text/OpenTypeBaseTable.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/SbixGlyph.h"
+#include "donner/svg/text/VerticalOrientation.h"
 
 namespace donner::svg {
 
@@ -345,6 +346,7 @@ struct TextBackendFull::HbFontEntry {
         coordinateChanges(other.coordinateChanges),
         fontData(std::move(other.fontData)),
         declaredRanges(other.declaredRanges),
+        vertAlternateCache(std::move(other.vertAlternateCache)),
         loadComplexities(std::move(other.loadComplexities)),
         loadComplexityCoordinates(std::move(other.loadComplexityCoordinates)),
         loadComplexityVariations(std::move(other.loadComplexityVariations)) {
@@ -369,6 +371,7 @@ struct TextBackendFull::HbFontEntry {
     coordinateChanges = other.coordinateChanges;
     fontData = std::move(other.fontData);
     declaredRanges = other.declaredRanges;
+    vertAlternateCache = std::move(other.vertAlternateCache);
     loadComplexities = std::move(other.loadComplexities);
     loadComplexityCoordinates = std::move(other.loadComplexityCoordinates);
     loadComplexityVariations = std::move(other.loadComplexityVariations);
@@ -393,6 +396,7 @@ struct TextBackendFull::HbFontEntry {
       FT_Done_Face(ftFace);
       ftFace = nullptr;
     }
+    vertAlternateCache.clear();
   }
 
   hb_font_t* font = nullptr;
@@ -412,6 +416,9 @@ struct TextBackendFull::HbFontEntry {
   std::vector<std::uint8_t> fontData;
   /// Ranges of the face's `@font-face` rule, which limit automatic coordinates.
   DeclaredAxisRanges declaredRanges;
+  /// Bounded per-codepoint cache for whether `GSUB` `vert` substitutes a distinct `Tr` glyph.
+  static constexpr std::size_t kMaxVertAlternateCacheEntries = 256;
+  std::unordered_map<uint32_t, bool> vertAlternateCache;
   /// Load complexities measured at \ref loadComplexityCoordinates, including rejected glyphs.
   std::unordered_map<int, std::optional<FontManager::GlyphOutlineComplexity>> loadComplexities;
   /// Normalized 16.16 coordinates of the face when it was measured.
@@ -1476,6 +1483,41 @@ bool TextBackendFull::hasSmallCapsFeature(FontHandle font) const {
   return HasRunSmallCaps(getOrCreateHbFont(font), HB_SCRIPT_LATIN, HB_LANGUAGE_INVALID);
 }
 
+bool TextBackendFull::hasVerticalAlternate(FontHandle font, uint32_t codepoint) const {
+  if (LookupVerticalOrientation(codepoint) != VerticalOrientation::Tr) {
+    return false;
+  }
+  HbFontEntry* entry = getOrCreateHbFontEntry(font);
+  if (!entry || !entry->font) {
+    return false;
+  }
+  if (const auto it = entry->vertAlternateCache.find(codepoint);
+      it != entry->vertAlternateCache.end()) {
+    return it->second;
+  }
+  hb_codepoint_t nominalGlyph = 0;
+  if (!hb_font_get_nominal_glyph(entry->font, codepoint, &nominalGlyph) || nominalGlyph == 0) {
+    if (entry->vertAlternateCache.size() < HbFontEntry::kMaxVertAlternateCacheEntries) {
+      entry->vertAlternateCache.emplace(codepoint, false);
+    }
+    return false;
+  }
+  hb_buffer_t* buffer = hb_buffer_create();
+  hb_buffer_add(buffer, codepoint, 0);
+  hb_buffer_set_direction(buffer, HB_DIRECTION_TTB);
+  hb_buffer_guess_segment_properties(buffer);
+  const hb_feature_t vertFeature{HB_TAG('v', 'e', 'r', 't'), 1, 0, UINT_MAX};
+  hb_shape(entry->font, buffer, &vertFeature, 1);
+  unsigned int glyphCount = 0;
+  const hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buffer, &glyphCount);
+  const bool substituted = glyphCount == 1 && infos[0].codepoint != nominalGlyph;
+  hb_buffer_destroy(buffer);
+  if (entry->vertAlternateCache.size() < HbFontEntry::kMaxVertAlternateCacheEntries) {
+    entry->vertAlternateCache.emplace(codepoint, substituted);
+  }
+  return substituted;
+}
+
 // ---------------------------------------------------------------------------
 // Shaping
 // ---------------------------------------------------------------------------
@@ -1567,7 +1609,7 @@ RunScriptProperties DetectRunScript(const char* chunkData, size_t byteLength, bo
   } else if (isVertical && textOrientation == TextOrientation::Mixed) {
     for (size_t i = 0; i < byteLength;) {
       const uint32_t cp = decodeCodepointAt(std::string_view(chunkData, byteLength), i);
-      if (cp >= 0x2E80) {
+      if (LookupVerticalOrientation(cp) != VerticalOrientation::R) {
         useVerticalShaping = true;
         break;
       }
@@ -1777,9 +1819,14 @@ struct ShapedGlyphInfo {
   bool isSynthSmallCap;
 };
 
+using NominalGlyphLookup = std::function<hb_codepoint_t(uint32_t)>;
+
 bool UsesSidewaysMetrics(TextOrientation orientation, uint32_t codepoint) {
-  return orientation == TextOrientation::Sideways ||
-         (orientation == TextOrientation::Mixed && codepoint > 0 && codepoint < 0x2E80);
+  if (orientation == TextOrientation::Sideways) {
+    return true;
+  }
+  return orientation == TextOrientation::Mixed && codepoint != 0 &&
+         LookupVerticalOrientation(codepoint) == VerticalOrientation::R;
 }
 
 /// Font-scaled horizontal advance of one glyph.
@@ -1787,10 +1834,18 @@ using HorizontalAdvance = std::function<hb_position_t(hb_codepoint_t)>;
 
 /// Converts sideways glyph metrics while retaining upright vertical shaping offsets.
 void AdjustVerticalGlyph(TextBackend::ShapedGlyph& glyph, const ShapedGlyphInfo& sg,
-                         const HorizontalAdvance& horizontalAdvance, double pixelScaleX,
+                         const HorizontalAdvance& horizontalAdvance,
+                         const NominalGlyphLookup& nominalGlyph, double pixelScaleX,
                          std::string_view spanText, TextOrientation textOrientation) {
   const uint32_t codepoint = decodeCodepointAt(spanText, glyph.cluster);
-  const bool sideways = UsesSidewaysMetrics(textOrientation, codepoint);
+  bool sideways = UsesSidewaysMetrics(textOrientation, codepoint);
+  if (textOrientation == TextOrientation::Mixed &&
+      LookupVerticalOrientation(codepoint) == VerticalOrientation::Tr) {
+    // Derive `vert` substitution from the shaped run itself so script/language match shaping.
+    const hb_codepoint_t nominal = nominalGlyph(codepoint);
+    sideways = (nominal == 0 || sg.info.codepoint == nominal);
+    glyph.verticalTrSideways = sideways;
+  }
   if (sideways) {
     glyph.xAdvance = static_cast<double>(horizontalAdvance(sg.info.codepoint)) * pixelScaleX;
     glyph.yAdvance = 0.0;
@@ -1802,9 +1857,9 @@ void AdjustVerticalGlyph(TextBackend::ShapedGlyph& glyph, const ShapedGlyphInfo&
 /// Converts font-scaled shaping output to document-pixel advances, offsets, and clusters.
 TextBackend::ShapedRun ConvertShapedRun(const std::vector<ShapedGlyphInfo>& allGlyphs,
                                         const HorizontalAdvance& horizontalAdvance,
-                                        double pixelScaleX, double pixelScaleY,
-                                        std::string_view spanText, size_t byteOffset,
-                                        bool isVertical, bool useVerticalShaping,
+                                        const NominalGlyphLookup& nominalGlyph, double pixelScaleX,
+                                        double pixelScaleY, std::string_view spanText,
+                                        size_t byteOffset, bool isVertical, bool useVerticalShaping,
                                         TextOrientation textOrientation, bool forceLogicalOrder) {
   // Convert shaped glyphs to ShapedRun output.
   TextBackend::ShapedRun result;
@@ -1823,7 +1878,8 @@ TextBackend::ShapedRun ConvertShapedRun(const std::vector<ShapedGlyphInfo>& allG
     glyph.fontSizeScale = sg.isSynthSmallCap ? kSmallCapScale : 1.0f;
 
     if (isVertical && useVerticalShaping) {
-      AdjustVerticalGlyph(glyph, sg, horizontalAdvance, pixelScaleX, spanText, textOrientation);
+      AdjustVerticalGlyph(glyph, sg, horizontalAdvance, nominalGlyph, pixelScaleX, spanText,
+                          textOrientation);
     }
 
     result.glyphs.push_back(glyph);
@@ -2292,6 +2348,12 @@ ShapingFeatures MakeShapingFeatures(bool smallCaps, bool kerning,
     for (hb_tag_t tag : tags) {
       result.values[result.count++] = {tag, 0, 0, UINT_MAX};
     }
+  } else if (context && context->suppressOptionalLigatures) {
+    constexpr hb_tag_t tags[] = {HB_TAG('l', 'i', 'g', 'a'), HB_TAG('c', 'l', 'i', 'g'),
+                                 HB_TAG('d', 'l', 'i', 'g'), HB_TAG('h', 'l', 'i', 'g')};
+    for (hb_tag_t tag : tags) {
+      result.values[result.count++] = {tag, 0, 0, UINT_MAX};
+    }
   }
   if (context && context->suppressRligForAnalysis) {
     result.values[result.count++] = {HB_TAG('r', 'l', 'i', 'g'), 0, 0, UINT_MAX};
@@ -2426,9 +2488,13 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
   const HorizontalAdvance horizontalAdvance = [&](hb_codepoint_t glyph) {
     return metricAdmission.horizontalAdvance(hbFont, glyph);
   };
-  auto result =
-      ConvertShapedRun(allGlyphs, horizontalAdvance, pixelScaleX, pixelScaleY, spanText, byteOffset,
-                       isVertical, useVerticalShaping, textOrientation, forceLogicalOrder);
+  const NominalGlyphLookup nominalGlyph = [&](uint32_t codepoint) -> hb_codepoint_t {
+    hb_codepoint_t glyphId = 0;
+    return hb_font_get_nominal_glyph(hbFont, codepoint, &glyphId) ? glyphId : 0;
+  };
+  auto result = ConvertShapedRun(allGlyphs, horizontalAdvance, nominalGlyph, pixelScaleX,
+                                 pixelScaleY, spanText, byteOffset, isVertical, useVerticalShaping,
+                                 textOrientation, forceLogicalOrder);
   if (metricAdmission.rejected()) {
     return {};
   }

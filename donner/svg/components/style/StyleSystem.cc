@@ -3234,7 +3234,7 @@ bool IsVerticalWritingMode(const PropertyRegistry* properties) {
     return false;
   }
   const WritingMode wm = properties->writingMode.get().value();
-  return wm == WritingMode::VerticalRl || wm == WritingMode::VerticalLr;
+  return isVertical(wm);
 }
 
 Entity WalkStyleAncestorHops(const Registry& registry, Entity start, uint16_t hops) {

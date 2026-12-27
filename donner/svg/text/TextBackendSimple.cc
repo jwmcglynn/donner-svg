@@ -19,6 +19,7 @@
 #include "donner/svg/text/OpenTypeBaseTable.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/SbixGlyph.h"
+#include "donner/svg/text/VerticalOrientation.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/text/GraphemeBreak.h"
 #endif
@@ -922,8 +923,15 @@ TextBackend::ShapedRun TextBackendSimple::shapeRunInContextWithVariations(
 namespace {
 
 bool UsesSidewaysMetrics(TextOrientation orientation, uint32_t codepoint) {
-  return orientation == TextOrientation::Sideways ||
-         (orientation == TextOrientation::Mixed && codepoint < 0x2E80);
+  if (orientation == TextOrientation::Sideways) {
+    return true;
+  }
+  if (orientation != TextOrientation::Mixed) {
+    return false;
+  }
+  const VerticalOrientation vo = LookupVerticalOrientation(codepoint);
+  // Simple backend has no OpenType `vert` substitution, so `Tr` falls back to rotated.
+  return vo == VerticalOrientation::R || vo == VerticalOrientation::Tr;
 }
 
 /// Charges the budget once for each distinct variable glyph before measuring it.

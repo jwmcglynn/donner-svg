@@ -2330,12 +2330,12 @@ text_font_properties	val:unicode-bidi/isolate	partial	low	S	yes
 text_font_properties	val:unicode-bidi/bidi-override	partial	low	S	yes
 text_font_properties	val:unicode-bidi/isolate-override	partial	low	S	yes
 text_font_properties	val:unicode-bidi/plaintext	partial	low	S	yes
-text_font_properties	prop:writing-mode	partial	medium	M	yes
+text_font_properties	prop:writing-mode	conformant	-	-	yes
 text_font_properties	val:writing-mode/horizontal-tb	conformant	medium	-	yes
 text_font_properties	val:writing-mode/vertical-rl	conformant	medium	-	yes
 text_font_properties	val:writing-mode/vertical-lr	conformant	medium	-	yes
-text_font_properties	val:writing-mode/sideways-rl	missing	low	M	no
-text_font_properties	val:writing-mode/sideways-lr	missing	low	M	no
+text_font_properties	val:writing-mode/sideways-rl	conformant	-	-	yes
+text_font_properties	val:writing-mode/sideways-lr	conformant	-	-	yes
 text_font_properties	val:writing-mode/lr	conformant	low	-	yes
 text_font_properties	val:writing-mode/lr-tb	conformant	low	-	yes
 text_font_properties	val:writing-mode/rl	conformant	low	-	yes
@@ -2343,8 +2343,8 @@ text_font_properties	val:writing-mode/rl-tb	conformant	low	-	yes
 text_font_properties	val:writing-mode/tb	conformant	low	-	yes
 text_font_properties	val:writing-mode/tb-rl	conformant	low	-	yes
 text_font_properties	val:writing-mode/tb-lr	legacy	low	-	no
-text_font_properties	prop:text-orientation	partial	medium	M	yes
-text_font_properties	val:text-orientation/mixed	divergent	medium	M	yes
+text_font_properties	prop:text-orientation	partial	low	S	yes
+text_font_properties	val:text-orientation/mixed	conformant	-	-	yes
 text_font_properties	val:text-orientation/upright	partial	low	S	yes
 text_font_properties	val:text-orientation/sideways	conformant	low	-	yes
 text_font_properties	val:text-orientation/sideways-right	missing	low	S	no

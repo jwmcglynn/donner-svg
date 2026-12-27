@@ -893,8 +893,7 @@ void ApplyRootFallbackFontMetrics(const Registry& registry, const SVGDocumentCon
     ApplyStyleFontAndLineHeight(registry, docCtx->rootEntity, *rootProps, viewBox, metrics,
                                 metrics.rootFontSize, metrics.rootLhPx);
     const WritingMode rootWm = rootProps->writingMode.get().value();
-    metrics.rootVerticalWritingMode =
-        (rootWm == WritingMode::VerticalRl || rootWm == WritingMode::VerticalLr);
+    metrics.rootVerticalWritingMode = isVertical(rootWm);
   }
 }
 
