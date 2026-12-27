@@ -38,6 +38,7 @@ exports_files([
     "lanes.py",
     "macos_remote_shadow.py",
     "remote_macos_xcode.bzl",
+    "sanitizer_timing_report.py",
     "test_with_exclusions.py",
 ])
 
@@ -476,6 +477,17 @@ py_test(
     ],
     imports = ["."],
     main = "collect_sanitizer_diagnostics_tests.py",
+)
+
+py_test(
+    name = "sanitizer_timing_report_tests",
+    size = "small",
+    srcs = [
+        "sanitizer_timing_report.py",
+        "sanitizer_timing_report_tests.py",
+    ],
+    imports = ["."],
+    main = "sanitizer_timing_report_tests.py",
 )
 
 # Renders the README badges and writes them to their gist in one update (badges.yaml).
