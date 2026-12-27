@@ -485,7 +485,12 @@ private:
       self.styleVisible = isVisibleOrInteractive(self);
       self.perceivable = self.perceivable || self.styleVisible ||
                          (IsShape(self.type) && hasPerceivableMarker(self));
-      bounds_[i] = measureElement(self);
+      // Other elements have the bounds of their children, which are added before their own turn. An
+      // element that is measured gets only the result, also when there is none, because the bounds
+      // of the parts of a text that could be measured are not the bounds of the text.
+      if (HasOwnBounds(self.type) || self.inText) {
+        bounds_[i] = measureElement(self);
+      }
       if (self.parent != kNoIndex) {
         occurrences_[self.parent].perceivable |= self.perceivable;
         addBounds(bounds_[self.parent], bounds_[i]);
@@ -493,8 +498,8 @@ private:
     }
   }
 
-  /// Get the bounds of an element that has its own, without a stroke. Text in a vertical writing
-  /// mode has none, because the text engine has only horizontal glyph cells.
+  /// Get the bounds of an element with geometry or of a part of a text, without a stroke. Text in a
+  /// vertical writing mode has none, because the text engine has only horizontal glyph cells.
   std::optional<Box2d> measureElement(const Occurrence& element) {
     if (element.verticalText || !(HasOwnBounds(element.type) || canMeasureTextPart(element))) {
       return std::nullopt;

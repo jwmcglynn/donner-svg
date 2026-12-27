@@ -1191,6 +1191,34 @@ TEST(AccessibilitySystemTests, BoundsOfManyDeepTextPartsAreBounded) {
   EXPECT_THAT(tree.nodes, SizeIs(2));
 }
 
+// The work limit is reached between the inner part, which is measured first, and the outer one.
+TEST(AccessibilitySystemTests, UnmeasuredTextPartDoesNotTakeTheBoundsOfAnInnerPart) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::size_t kDepth = 148;
+  std::string content = R"(<text>a <tspan aria-label="outer">b)";
+  for (std::size_t i = 0; i < kDepth; ++i) {
+    content += "<tspan>";
+  }
+  content += R"(<tspan aria-label="inner">c)";
+  for (std::size_t i = 0; i < 1700; ++i) {
+    content += "<tspan/>";
+  }
+  content += "</tspan>";
+  for (std::size_t i = 0; i < kDepth; ++i) {
+    content += "</tspan>";
+  }
+  content += "</tspan></text>";
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  std::vector<std::string> measured;
+  for (const AccessibilityNode& node : tree.nodes) {
+    if (node.role == AccessibilityRole::Group && node.worldBounds) {
+      measured.push_back(node.name);
+    }
+  }
+  EXPECT_THAT(measured, testing::ElementsAre("a outer", "inner")) << tree;
+}
+
 TEST(AccessibilitySystemTests, LongReusedTextIsNotMeasured) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const AccessibilityTree tree = ComputeAccessibilityTree(
