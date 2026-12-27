@@ -168,6 +168,9 @@ public:
   /// Source-pane text with every pending draft substituted into \ref sourceText.
   [[nodiscard]] std::string paneText() const;
 
+  /// Byte length of \ref paneText computed without allocating the pane string.
+  [[nodiscard]] std::size_t paneSize() const;
+
   /// Monotonic version raised on every accepted canvas or source edit.
   [[nodiscard]] std::uint64_t sourceVersion() const;
 

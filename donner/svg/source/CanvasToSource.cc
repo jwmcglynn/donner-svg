@@ -650,9 +650,31 @@ bool IsOpeningTagIntactInPane(const SourceViewImpl& impl, Entity entity) {
     return true;
   }
   const std::size_t paneStart = impl.drafts.documentToPaneOffset(docOpenStart);
-  const std::string pane = impl.drafts.buildPaneText(impl.sourceText);
-  const std::size_t scanLimit = std::min(pane.size(), paneStart + 1);
-  const std::string_view prefix(pane.data(), scanLimit);
+  const std::size_t needBytes = paneStart + 1;
+  std::string prefixBuf;
+  prefixBuf.reserve(needBytes);
+  std::size_t docCursor = 0;
+  for (const SourceDraft& draft : impl.drafts.entries()) {
+    if (prefixBuf.size() >= needBytes) {
+      break;
+    }
+    if (draft.start > docCursor && docCursor < impl.sourceText.size()) {
+      const std::size_t avail = std::min(draft.start, impl.sourceText.size()) - docCursor;
+      const std::size_t take = std::min(avail, needBytes - prefixBuf.size());
+      prefixBuf.append(impl.sourceText, docCursor, take);
+    }
+    if (prefixBuf.size() < needBytes && !draft.text.empty()) {
+      const std::size_t take = std::min(draft.text.size(), needBytes - prefixBuf.size());
+      prefixBuf.append(draft.text, 0, take);
+    }
+    docCursor = std::max(docCursor, draft.end);
+  }
+  if (prefixBuf.size() < needBytes && docCursor < impl.sourceText.size()) {
+    const std::size_t take =
+        std::min(impl.sourceText.size() - docCursor, needBytes - prefixBuf.size());
+    prefixBuf.append(impl.sourceText, docCursor, take);
+  }
+  const std::string_view prefix(prefixBuf);
   bool foundTagOpen = false;
   xml::detail::XMLTokenizerImpl tokenizer(prefix);
   tokenizer.run([&](const xml::XMLToken& token) {

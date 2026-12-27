@@ -398,6 +398,37 @@ TEST(SourceViewTests, MiddleAndEdgeEditScalingUnindentedAndIndented) {
                 << " (" << srcEndB << ") |\n";
     }
   }
+  for (const std::size_t count : {std::size_t{1000}, std::size_t{8000}}) {
+    std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="wide" opacity="0.5">)";
+    for (std::size_t i = 0; i < count; ++i) {
+      svg.append(R"(<rect width="1" height="1"/>)");
+    }
+    svg.append("</g></svg>");
+    SourceView view = OpenOrFail(svg);
+    const std::string needleA = R"(opacity="0.5")";
+    const std::string needleB = R"(opacity="0.7")";
+    const std::size_t pos = view.sourceText().find(needleA);
+    ASSERT_NE(pos, std::string_view::npos);
+    view.resetBytesReadForTesting();
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; ++i) {
+      const SourceEditResult res = view.applyEdit(SourceEdit{
+          .start = pos,
+          .end = pos + needleA.size(),
+          .replacement = std::string((i % 2 == 0) ? needleB : needleA),
+      });
+      EXPECT_TRUE(res.accepted);
+    }
+    const double usPerOp =
+        std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start)
+            .count() /
+        20.0;
+    const std::uint64_t bytesPerOp = view.bytesReadForTesting() / 20u;
+    EXPECT_LT(bytesPerOp, 4096u);
+    EXPECT_TRUE(view.verifyLengthSumsForTesting());
+    std::cout << "| wide-open-tag | " << count << " | " << usPerOp << " us/op (" << bytesPerOp
+              << " B) |\n";
+  }
 }
 
 }  // namespace

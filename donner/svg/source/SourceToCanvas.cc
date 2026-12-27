@@ -312,6 +312,44 @@ std::optional<Entity> FindContainingInteriorChild(const SourceViewImpl& impl, En
     return std::nullopt;
   }
   std::size_t cursor = *parentOpen->end.offset;
+  if (const auto* blockComp = reg.try_get<ChildByteBlocks>(parent);
+      blockComp != nullptr && !blockComp->blocks.empty()) {
+    for (const ChildByteBlock& block : blockComp->blocks) {
+      if (cursor + block.sumBytes <= docStart) {
+        cursor += block.sumBytes;
+        continue;
+      }
+      if (cursor > docEnd) {
+        return std::nullopt;
+      }
+      Entity child = block.head;
+      for (std::uint32_t seen = 0; seen < block.count && child != entt::null;
+           child = reg.get<TreeComponent>(child).nextSibling()) {
+        if (!IsXmlSourceEntity(reg, child)) {
+          continue;
+        }
+        ++seen;
+        const auto* lengths = reg.try_get<SourceNodeLengths>(child);
+        if (lengths == nullptr) {
+          return std::nullopt;
+        }
+        const std::size_t childStart = cursor;
+        const std::size_t childEnd = cursor + lengths->totalBytes;
+        cursor = childEnd;
+        if (lengths->openingTagBytes == 0 || lengths->closingTagBytes == 0) {
+          continue;
+        }
+        if (docStart >= childStart + lengths->openingTagBytes &&
+            docEnd <= childEnd - lengths->closingTagBytes) {
+          return child;
+        }
+      }
+      if (cursor > docEnd) {
+        return std::nullopt;
+      }
+    }
+    return std::nullopt;
+  }
   for (Entity child = reg.get<TreeComponent>(parent).firstChild(); child != entt::null;
        child = reg.get<TreeComponent>(child).nextSibling()) {
     if (!IsXmlSourceEntity(reg, child)) {
@@ -358,6 +396,60 @@ std::optional<SiblingRun> BuildRunForParent(const SourceViewImpl& impl, Entity p
   SiblingRun run;
   run.parent = parent;
   run.parentOpenEnd = *parentOpen->end.offset;
+  if (const auto* blockComp = reg.try_get<ChildByteBlocks>(parent);
+      blockComp != nullptr && !blockComp->blocks.empty() && impl.drafts.empty()) {
+    const auto& blocks = blockComp->blocks;
+    std::size_t firstBlock = blocks.size();
+    std::size_t lastBlock = 0;
+    std::size_t bCursor = run.parentOpenEnd;
+    for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
+      const std::size_t bEnd = bCursor + blocks[bi].sumBytes;
+      if (RangeOverlaps(docStart, docEnd, bCursor, bEnd) ||
+          (docStart == docEnd && docStart >= bCursor && docStart <= bEnd)) {
+        firstBlock = std::min(firstBlock, bi);
+        lastBlock = std::max(lastBlock, bi);
+      }
+      bCursor = bEnd;
+    }
+    if (firstBlock < blocks.size()) {
+      const std::size_t winStartBlock = firstBlock > 0 ? firstBlock - 1 : 0;
+      const std::size_t winEndBlock = std::min(lastBlock + 1, blocks.size() - 1);
+      std::size_t cursor = run.parentOpenEnd;
+      for (std::size_t bi = 0; bi < winStartBlock; ++bi) {
+        cursor += blocks[bi].sumBytes;
+      }
+      run.firstIndex = std::numeric_limits<std::size_t>::max();
+      run.lastIndex = 0;
+      for (std::size_t bi = winStartBlock; bi <= winEndBlock; ++bi) {
+        Entity child = blocks[bi].head;
+        for (std::uint32_t seen = 0; seen < blocks[bi].count && child != entt::null;
+             child = reg.get<TreeComponent>(child).nextSibling()) {
+          if (!IsXmlSourceEntity(reg, child)) {
+            continue;
+          }
+          ++seen;
+          const auto* lengths = reg.try_get<SourceNodeLengths>(child);
+          const std::size_t childStart = cursor;
+          const std::size_t childEnd = lengths != nullptr ? cursor + lengths->totalBytes : cursor;
+          const std::size_t idx = run.children.size();
+          run.children.push_back(child);
+          run.childStarts.push_back(childStart);
+          run.childEnds.push_back(childEnd);
+          cursor = childEnd;
+          if (lengths != nullptr && RangeOverlaps(docStart, docEnd, childStart, childEnd)) {
+            run.firstIndex = std::min(run.firstIndex, idx);
+            run.lastIndex = std::max(run.lastIndex, idx + 1);
+          }
+        }
+      }
+      if (run.firstIndex > run.lastIndex) {
+        run.firstIndex = 0;
+        run.lastIndex = run.children.size();
+      }
+      ExtendRunOverAdjacentTextAndDrafts(reg, impl.drafts, run);
+      return run;
+    }
+  }
   run.children = CollectChildren(reg, parent);
   run.childStarts.reserve(run.children.size());
   run.childEnds.reserve(run.children.size());
@@ -1419,6 +1511,14 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
   }
   xml::XMLDocument dstDoc =
       xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
+  Registry& reg = impl.registry();
+  std::optional<std::size_t> dirtyBlockMin;
+  std::optional<std::size_t> dirtyBlockMax;
+  if (reg.all_of<ChildByteBlocks>(run.parent) && run.firstIndex < run.lastIndex &&
+      run.lastIndex <= run.children.size()) {
+    dirtyBlockMin = FindChildBlockIndex(reg, run.parent, run.children[run.firstIndex]);
+    dirtyBlockMax = FindChildBlockIndex(reg, run.parent, run.children[run.lastIndex - 1]);
+  }
   PendingCommitState state;
   ClearModelHookDiagnostic(impl.registry());
   {
@@ -1440,13 +1540,20 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
     ++impl.domMutationCount;
   }
 
-  Registry& reg = impl.registry();
-  InvalidateChildByteBlocks(reg, run.parent);
   for (const auto& [entity, lengths] : state.lengthUpdates) {
     if (reg.valid(entity)) {
       InvalidateChildByteBlocks(reg, entity);
-      reg.emplace_or_replace<SourceNodeLengths>(entity, lengths);
+      SourceNodeLengths updated = lengths;
+      if (const auto* existing = reg.try_get<SourceNodeLengths>(entity)) {
+        updated.isBlockHead = existing->isBlockHead;
+      }
+      reg.emplace_or_replace<SourceNodeLengths>(entity, updated);
     }
+  }
+  if (dirtyBlockMin.has_value() && dirtyBlockMax.has_value()) {
+    RechunkDirtyChildBlocks(reg, run.parent, *dirtyBlockMin, *dirtyBlockMax);
+  } else {
+    InvalidateChildByteBlocks(reg, run.parent);
   }
   std::vector<std::size_t> keptNewStarts;
   const std::string acceptedBytes = ReconstructAcceptedRunBytes(impl, run, &keptNewStarts);
@@ -2016,7 +2123,6 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
     ++impl.domMutationCount;
   }
   Registry& mutReg = impl.registry();
-  InvalidateChildByteBlocks(mutReg, impl.rootEntity());
   for (const auto& [entity, lengths] : state.lengthUpdates) {
     if (mutReg.valid(entity)) {
       InvalidateChildByteBlocks(mutReg, entity);
@@ -2619,8 +2725,10 @@ void FinalizeAcceptedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
 }
 
 void ReconcilePaneMismatch(const SourceViewImpl& impl, const std::string& candidatePane) {
+#ifndef NDEBUG
   assert(impl.drafts.buildPaneText(impl.sourceText) == candidatePane &&
          "SourceView pane text diverged from candidate pane");
+#endif
   (void)impl;
   (void)candidatePane;
 }
@@ -2660,19 +2768,30 @@ SourceEditResult SourceView::applyEdit(const SourceEdit& edit) {
       }
     }
   } cancelGuard{batch, *impl_, prevDomMutationCount};
-  const std::string currentPane = impl_->drafts.buildPaneText(impl_->sourceText);
-  if (!ValidateEditPreconditions(*impl_, edit, currentPane.size(), result)) {
+  const std::size_t currentPaneSize =
+      impl_->drafts.empty() ? impl_->sourceText.size() : paneSize();
+  if (!ValidateEditPreconditions(*impl_, edit, currentPaneSize, result)) {
     return result;
   }
-  SourceDraftList::ResolvedPaneEdit resolved =
-      impl_->drafts.resolvePaneEdit(impl_->sourceText, edit.start, edit.end, edit.replacement);
-  std::string candidatePane = currentPane;
-  candidatePane.replace(edit.start, edit.end - edit.start, edit.replacement);
-  if (candidatePane == currentPane && impl_->drafts.empty()) {
+  if (impl_->drafts.empty() && edit.end - edit.start == edit.replacement.size() &&
+      std::string_view(impl_->sourceText).substr(edit.start, edit.replacement.size()) ==
+          edit.replacement) {
     result.accepted = true;
     return result;
   }
-  if (candidatePane.size() > impl_->options.maximumSourceSize) {
+  const std::size_t candidateSize = currentPaneSize - (edit.end - edit.start) + edit.replacement.size();
+  SourceDraftList::ResolvedPaneEdit resolved =
+      impl_->drafts.resolvePaneEdit(impl_->sourceText, edit.start, edit.end, edit.replacement);
+  std::string lazyCandidatePane;
+  auto ensureCandidatePane = [&]() -> const std::string& {
+    if (lazyCandidatePane.empty()) {
+      lazyCandidatePane = impl_->drafts.empty() ? impl_->sourceText
+                                                : impl_->drafts.buildPaneText(impl_->sourceText);
+      lazyCandidatePane.replace(edit.start, edit.end - edit.start, edit.replacement);
+    }
+    return lazyCandidatePane;
+  };
+  if (candidateSize > impl_->options.maximumSourceSize) {
     result.failureReason = SourceEditFailureReason::SourceSizeLimit;
     RecordDraft(*impl_, resolved.docStart, resolved.docEnd, resolved.replacement,
                 resolved.foldedDraftRanges,
@@ -2680,18 +2799,30 @@ SourceEditResult SourceView::applyEdit(const SourceEdit& edit) {
                                        SourceRange{FileOffset::Offset(resolved.docStart),
                                                    FileOffset::Offset(resolved.docEnd)}),
                 /*limitExceeded=*/true, result);
-    ReconcilePaneMismatch(*impl_, candidatePane);
+#ifndef NDEBUG
+    ReconcilePaneMismatch(*impl_, ensureCandidatePane());
+#endif
     return result;
   }
-  if (TryRestoreFoldedDraftToCleanSource(*impl_, resolved, candidatePane,
+  if (!resolved.foldedDraftRanges.empty() &&
+      TryRestoreFoldedDraftToCleanSource(*impl_, resolved, ensureCandidatePane(),
                                          edit.allowFullDocumentReparse, edit.deferDraftRetry,
                                          result)) {
-    ReconcilePaneMismatch(*impl_, candidatePane);
+#ifndef NDEBUG
+    ReconcilePaneMismatch(*impl_, ensureCandidatePane());
+#endif
     return result;
   }
-  if (ApplyOrFallbackCleanEdit(*impl_, edit, resolved, candidatePane, result)) {
-    FinalizeAcceptedPaneEdit(*impl_, edit, candidatePane);
-    ReconcilePaneMismatch(*impl_, candidatePane);
+  const std::string& candidatePaneForApply =
+      edit.allowFullDocumentReparse || !impl_->drafts.empty() ? ensureCandidatePane()
+                                                              : lazyCandidatePane;
+  if (ApplyOrFallbackCleanEdit(*impl_, edit, resolved, candidatePaneForApply, result)) {
+    if (!impl_->drafts.empty()) {
+      FinalizeAcceptedPaneEdit(*impl_, edit, ensureCandidatePane());
+    }
+#ifndef NDEBUG
+    ReconcilePaneMismatch(*impl_, ensureCandidatePane());
+#endif
     return result;
   }
   if (result.refused) {
@@ -2705,7 +2836,9 @@ SourceEditResult SourceView::applyEdit(const SourceEdit& edit) {
       SourceRange{FileOffset::Offset(resolved.docStart), FileOffset::Offset(resolved.docEnd)}));
   RecordDraft(*impl_, resolved.docStart, resolved.docEnd, resolved.replacement,
               resolved.foldedDraftRanges, diagnostic, result.limitExceeded, result);
-  ReconcilePaneMismatch(*impl_, candidatePane);
+#ifndef NDEBUG
+  ReconcilePaneMismatch(*impl_, ensureCandidatePane());
+#endif
   return result;
 }
 

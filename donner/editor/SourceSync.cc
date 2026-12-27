@@ -198,13 +198,18 @@ bool ContainsCompleteDoctype(std::string_view text) {
 
 bool PaneMatchesPreviousSource(const svg::source::SourceView& sourceView,
                                std::string_view previousSource) {
-  const std::string pane = sourceView.paneText();
-  if (pane == previousSource) {
-    return true;
+  auto matches = [previousSource](std::string_view pane) {
+    if (pane == previousSource) {
+      return true;
+    }
+    // Allow trailing-newline omission by the editor text buffer.
+    return pane.size() == previousSource.size() + 1 && pane.back() == '\n' &&
+           pane.substr(0, previousSource.size()) == previousSource;
+  };
+  if (!sourceView.hasDrafts()) {
+    return matches(sourceView.sourceText());
   }
-  // Allow trailing-newline omission by the editor text buffer.
-  return pane.size() == previousSource.size() + 1 && pane.back() == '\n' &&
-         std::string_view(pane).substr(0, previousSource.size()) == previousSource;
+  return matches(sourceView.paneText());
 }
 
 bool DoctypeInternalSubsetRequiresFullReparse(const svg::source::SourceView& view,

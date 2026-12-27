@@ -239,12 +239,40 @@ SourceDraftList::ResolvedPaneEdit SourceDraftList::resolvePaneEdit(
   }
   map.mapClean(paneCursor, docCursor,
                documentText.size() > docCursor ? documentText.size() - docCursor : 0);
-  const std::string fullPane = buildPaneText(documentText);
+  const std::size_t totalPaneSize = paneCursor +
+      (documentText.size() > docCursor ? documentText.size() - docCursor : 0);
   const std::size_t firstPane =
-      map.foundStart ? std::min(map.firstPane, fullPane.size()) : paneStart;
+      map.foundStart ? std::min(map.firstPane, totalPaneSize) : paneStart;
   const std::size_t lastPane =
-      map.foundEnd ? std::min(std::max(map.lastPane, firstPane), fullPane.size()) : paneEnd;
-  std::string merged = fullPane.substr(firstPane, lastPane - firstPane);
+      map.foundEnd ? std::min(std::max(map.lastPane, firstPane), totalPaneSize) : paneEnd;
+  std::string merged;
+  merged.reserve((lastPane - firstPane) + replacement.size());
+  std::size_t slicePane = 0;
+  std::size_t sliceDoc = 0;
+  auto appendSlice = [&](std::size_t segPaneStart, std::string_view bytes) {
+    const std::size_t segPaneEnd = segPaneStart + bytes.size();
+    const std::size_t lo = std::max(segPaneStart, firstPane);
+    const std::size_t hi = std::min(segPaneEnd, lastPane);
+    if (hi > lo) {
+      merged.append(bytes.substr(lo - segPaneStart, hi - lo));
+    }
+  };
+  for (const SourceDraft& draft : drafts_) {
+    const std::size_t cleanLen = draft.start > sliceDoc ? draft.start - sliceDoc : 0;
+    if (cleanLen > 0) {
+      appendSlice(slicePane, SafeSlice(documentText, sliceDoc, draft.start));
+    }
+    slicePane += cleanLen;
+    appendSlice(slicePane, draft.text);
+    slicePane += draft.text.size();
+    sliceDoc = draft.end;
+    if (slicePane >= lastPane) {
+      break;
+    }
+  }
+  if (slicePane < lastPane && sliceDoc < documentText.size()) {
+    appendSlice(slicePane, documentText.substr(sliceDoc));
+  }
   const std::size_t relStart = std::min(paneStart - firstPane, merged.size());
   const std::size_t relEnd = std::min(paneEnd - firstPane, merged.size());
   merged.replace(relStart, relEnd - relStart, replacement);

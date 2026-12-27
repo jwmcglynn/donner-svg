@@ -520,9 +520,12 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
   }
   const bool wasRefused = sourceTextRefused_;
   const std::string beforeText = previousSourceText_;
-  const std::string beforePaneText = (app.hasDocument() && app.document().hasSourceView())
-                                         ? CanonicalizeForTextEditor(app.document().paneText())
-                                         : beforeText;
+  const bool needPaneBefore =
+      wasRefused || (app.hasDocument() && app.document().hasSourceView() && app.document().hasDrafts());
+  const std::string beforePaneText =
+      (needPaneBefore && app.hasDocument() && app.document().hasSourceView())
+          ? CanonicalizeForTextEditor(app.document().paneText())
+          : beforeText;
   std::vector<SourceEditIntent> intents = std::exchange(pendingSourceEditIntents_, {});
   if (wasRefused) {
     intents.clear();

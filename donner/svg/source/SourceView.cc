@@ -985,6 +985,16 @@ std::string SourceView::paneText() const {
   return impl_->drafts.buildPaneText(impl_->sourceText);
 }
 
+std::size_t SourceView::paneSize() const {
+  std::ptrdiff_t delta = 0;
+  for (const SourceDraft& draft : impl_->drafts.entries()) {
+    delta += static_cast<std::ptrdiff_t>(draft.text.size()) -
+             static_cast<std::ptrdiff_t>(draft.end - draft.start);
+  }
+  const std::ptrdiff_t total = static_cast<std::ptrdiff_t>(impl_->sourceText.size()) + delta;
+  return total > 0 ? static_cast<std::size_t>(total) : 0;
+}
+
 std::uint64_t SourceView::sourceVersion() const {
   return impl_->sourceVersion;
 }
