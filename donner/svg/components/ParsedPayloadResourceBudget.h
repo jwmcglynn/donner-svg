@@ -133,6 +133,24 @@ public:
     return true;
   }
 
+  /// Current reserved bytes for one entity in \p category, or 0 if unreserved.
+  [[nodiscard]] std::size_t reservedBytes(Entity entity, Category category) const {
+    const std::size_t index = static_cast<std::size_t>(category);
+    if (index >= reservations_.size()) {
+      return 0;
+    }
+    return reservedBytes(reservations_[index], entity);
+  }
+
+  /// Ensure an entity's reservation in \p category covers at least \p minimumBytes.
+  /// Returns true if already covered or the increased reservation succeeds.
+  bool reserveAtLeast(Entity entity, std::size_t minimumBytes, Category category) {
+    if (minimumBytes <= reservedBytes(entity, category)) {
+      return true;
+    }
+    return reserve(entity, minimumBytes, category);
+  }
+
   /// Release every parsed-payload reservation owned by one entity.
   void release(Entity entity) {
     for (std::size_t index = 0; index < reservations_.size(); ++index) {

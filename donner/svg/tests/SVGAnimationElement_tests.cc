@@ -1190,10 +1190,12 @@ TEST(SVGAnimationElementTests, MaskToOnlyAnimationPreservesBaseMaskReference) {
       <animate attributeName="mask" to="url(#m2)" begin="0s" dur="2s"/>
     </rect>)svg");
 
+  const auto targetEl = document.querySelector("#target");
+  ASSERT_THAT(targetEl, Optional(testing::_));
   // Populate ComputedStyleComponent so AnimationBaseValue reads the cascaded CSS `mask` value.
-  std::ignore = document.querySelector("#target")->getComputedStyle();
+  std::ignore = targetEl->getComputedStyle();
 
-  const Entity target = document.querySelector("#target").value().entityHandle().entity();
+  const Entity target = targetEl->entityHandle().entity();
   const auto maskOverrideAt = [&](double time) -> std::optional<std::string> {
     components::AnimationSystem().advance(document.registry(), time);
     const auto* values = document.registry().try_get<components::AnimatedValuesComponent>(target);

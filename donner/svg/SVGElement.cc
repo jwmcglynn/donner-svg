@@ -88,6 +88,22 @@ void markStyleCascadeDirty(EntityHandle handle, uint16_t extraFlags = 0) {
   (void)components::InvalidateTextLayout(handle);
 }
 
+/// Ensures the document's parsed-payload budget covers expanded complex property storage (such as
+/// multi-layer `mask` shorthand vectors) beyond the initial authored-byte estimate.
+bool ReserveExpandedStylePayload(const ElementAnchor& handle,
+                                 const components::StyleComponent& candidate) {
+  const std::size_t complexBytes = candidate.complexPropertyBytes();
+  if (complexBytes == 0) {
+    return true;
+  }
+  auto* budget = handle.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
+  if (budget == nullptr) {
+    return true;
+  }
+  return budget->reserveAtLeast(handle.entity(), complexBytes,
+                                components::ParsedPayloadResourceBudget::Category::Attribute);
+}
+
 /// Attributes outside the presentation whitelist do not need a style registry.
 ParseResult<bool> TrySetCommonPresentationAttribute(const ElementAnchor& handle,
                                                     DocumentWriteAccess& access,
@@ -95,8 +111,21 @@ ParseResult<bool> TrySetCommonPresentationAttribute(const ElementAnchor& handle,
   if (!PropertyRegistry::isPresentationAttributeName(name)) {
     return false;
   }
-  return handle.get_or_emplace<components::StyleComponent>(access).trySetPresentationAttribute(
-      handle, name, value);
+  components::StyleComponent candidate;
+  if (const auto* existing = handle.try_get<components::StyleComponent>()) {
+    candidate = *existing;
+  }
+  auto result = candidate.trySetPresentationAttribute(handle, name, value);
+  if (result.hasError() || !result.result()) {
+    return result;
+  }
+  if (!ReserveExpandedStylePayload(handle, candidate)) {
+    return ParseDiagnostic::Error(
+        "Presentation attribute exceeds the document parsed-payload budget",
+        SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
+  }
+  handle.get_or_emplace<components::StyleComponent>(access) = std::move(candidate);
+  return result;
 }
 
 /// SMIL timing attributes share the `fill` name with the paint property; route them to XML
@@ -1159,7 +1188,18 @@ void SVGElement::setStyle(std::string_view style) {
 void SVGElement::setStyleWithRouter(std::string_view style, StyleEditRouter route) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::StyleComponent>(access).setStyle(style);
+  components::StyleComponent candidate;
+  if (const auto* existing = handle_.try_get<components::StyleComponent>()) {
+    candidate = *existing;
+  }
+  const bool parsed = candidate.setStyle(style);
+  if (parsed && !ReserveExpandedStylePayload(handle_, candidate)) {
+    if (auto* existing = handle_.try_get<components::StyleComponent>(access)) {
+      existing->styleParseRejected = true;
+    }
+    return;
+  }
+  handle_.get_or_emplace<components::StyleComponent>(access) = std::move(candidate);
 
   handle_.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
       *handle_.registry(), xml::XMLQualifiedName("style"), RcString(style));
@@ -1170,8 +1210,23 @@ void SVGElement::setStyleWithRouter(std::string_view style, StyleEditRouter rout
 
 void SVGElement::updateStyle(std::string_view style) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  if (components::StyleSystem().updateStyle(handle_, style, false) &&
-      !RouteStyleEdit(handle_, "style", {})) {
+  std::optional<components::StyleComponent> previous;
+  if (const auto* existing = handle_.try_get<components::StyleComponent>()) {
+    previous = *existing;
+  }
+  if (!components::StyleSystem().updateStyle(handle_, style, false)) {
+    return;
+  }
+  if (const auto* updated = handle_.try_get<components::StyleComponent>();
+      updated != nullptr && !ReserveExpandedStylePayload(handle_, *updated)) {
+    if (previous.has_value()) {
+      handle_.get_or_emplace<components::StyleComponent>(mutation.access()) = std::move(*previous);
+    } else {
+      handle_.remove<components::StyleComponent>(mutation.access());
+    }
+    return;
+  }
+  if (!RouteStyleEdit(handle_, "style", {})) {
     MarkFullClassOrStyleEdit(handle_);
   }
 }

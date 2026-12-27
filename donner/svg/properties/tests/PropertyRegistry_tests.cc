@@ -2439,20 +2439,17 @@ TEST(PropertyRegistry, MaskShorthandAndLonghandsParseAllLayers) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
     registry.parseStyle("mask: " + value);
-    ASSERT_TRUE(registry.maskImage.get().has_value());
-    ASSERT_THAT(*registry.maskImage.get(), testing::Not(testing::IsEmpty()));
-    EXPECT_THAT(registry.maskImage.get()->front().value,
-                testing::VariantWith<Reference>(Reference("#m")));
+    const auto maskImages = registry.maskImage.get();
+    ASSERT_THAT(maskImages, Optional(testing::Not(testing::IsEmpty())));
+    EXPECT_THAT(maskImages->front().value, testing::VariantWith<Reference>(Reference("#m")));
   }
   for (const std::string value : {"url(#n) url(#o)", "url(#n) alpha junk", "url(#n),", "url(#n), ,",
                                   "url(#n), url(#o) url(#p)", "url(#n) none"}) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
     registry.parseStyle("mask: url(#m); mask: " + value);
-    ASSERT_TRUE(registry.maskImage.get().has_value());
-    ASSERT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
-    EXPECT_THAT(registry.maskImage.get()->front().value,
-                testing::VariantWith<Reference>(Reference("#m")));
+    EXPECT_THAT(registry.maskImage.get(),
+                Optional(testing::ElementsAre(MaskImageSource(Reference("#m")))));
   }
 
   // Verify shorthand sets all eight longhands per layer.
@@ -2461,12 +2458,10 @@ TEST(PropertyRegistry, MaskShorthandAndLonghandsParseAllLayers) {
     registry.parseStyle(
         "mask: url(#a) alpha no-repeat left 10px top 20px / 50% 25% fill-box view-box intersect, "
         "linear-gradient(to right, white, transparent) luminance repeat-x no-clip exclude");
-    ASSERT_TRUE(registry.maskImage.get().has_value());
-    ASSERT_THAT(*registry.maskImage.get(), testing::SizeIs(2));
-    EXPECT_THAT((*registry.maskImage.get())[0].value,
-                testing::VariantWith<Reference>(Reference("#a")));
-    EXPECT_THAT((*registry.maskImage.get())[1].value,
-                testing::VariantWith<CssLinearGradient>(testing::_));
+    const auto maskImages = registry.maskImage.get();
+    ASSERT_THAT(maskImages, Optional(testing::SizeIs(2)));
+    EXPECT_THAT((*maskImages)[0].value, testing::VariantWith<Reference>(Reference("#a")));
+    EXPECT_THAT((*maskImages)[1].value, testing::VariantWith<CssLinearGradient>(testing::_));
     EXPECT_THAT(registry.maskMode.get(),
                 Optional(testing::ElementsAre(MaskMode::Alpha, MaskMode::Luminance)));
     EXPECT_THAT(registry.maskRepeat.get(),
@@ -2494,8 +2489,7 @@ TEST(PropertyRegistry, MaskShorthandAndLonghandsParseAllLayers) {
         "mask-origin: view-box, fill-box; "
         "mask-size: 32px 16px, cover; "
         "mask-composite: subtract, add");
-    ASSERT_TRUE(registry.maskImage.get().has_value());
-    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(2));
+    EXPECT_THAT(registry.maskImage.get(), Optional(testing::SizeIs(2)));
     EXPECT_THAT(registry.maskMode.get(),
                 Optional(testing::ElementsAre(MaskMode::Alpha, MaskMode::Luminance)));
     EXPECT_THAT(registry.maskComposite.get(),
@@ -2522,8 +2516,8 @@ TEST(PropertyRegistry, MaskLayersAndGradientStopsEnforceUpperLimits) {
         css::CSS::ParseStyleAttribute("mask-image: " + tooManyLayers).at(0);
     EXPECT_THAT(registry.parseProperty(overflowImage, Specificity::Override()),
                 testing::Ne(std::nullopt));
-    ASSERT_TRUE(registry.maskImage.get().has_value());
-    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+    EXPECT_THAT(registry.maskImage.get(),
+                Optional(testing::ElementsAre(MaskImageSource(Reference("#ok")))));
   }
   {
     PropertyRegistry registry;
@@ -2532,8 +2526,8 @@ TEST(PropertyRegistry, MaskLayersAndGradientStopsEnforceUpperLimits) {
         css::CSS::ParseStyleAttribute("mask: " + tooManyLayers).at(0);
     EXPECT_THAT(registry.parseProperty(overflowShorthand, Specificity::Override()),
                 testing::Ne(std::nullopt));
-    ASSERT_TRUE(registry.maskImage.get().has_value());
-    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+    EXPECT_THAT(registry.maskImage.get(),
+                Optional(testing::ElementsAre(MaskImageSource(Reference("#ok")))));
   }
 
   std::string tooManyStops;
@@ -2554,8 +2548,8 @@ TEST(PropertyRegistry, MaskLayersAndGradientStopsEnforceUpperLimits) {
         css::CSS::ParseStyleAttribute("mask-image: radial-gradient(" + tooManyStops + ")").at(0);
     EXPECT_THAT(registry.parseProperty(overflowRadial, Specificity::Override()),
                 testing::Ne(std::nullopt));
-    ASSERT_TRUE(registry.maskImage.get().has_value());
-    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+    EXPECT_THAT(registry.maskImage.get(),
+                Optional(testing::ElementsAre(MaskImageSource(Reference("#ok")))));
   }
 }
 
@@ -2596,8 +2590,7 @@ TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {
         "mask-image: radial-gradient(white, transparent), "
         "radial-gradient(at left, white, transparent)");
     const auto maskImages = registry.maskImage.get();
-    ASSERT_TRUE(maskImages.has_value());
-    ASSERT_THAT(*maskImages, testing::SizeIs(2));
+    ASSERT_THAT(maskImages, Optional(testing::SizeIs(2)));
     const auto* grad0 = std::get_if<CssRadialGradient>(&(*maskImages)[0].value);
     const auto* grad1 = std::get_if<CssRadialGradient>(&(*maskImages)[1].value);
     ASSERT_THAT(grad0, testing::NotNull());
@@ -2634,7 +2627,6 @@ TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {
                 Optional(testing::ElementsAre(MaskSize{MaskSize::Mode::Lengths,
                                                        Lengthd(32.0, Lengthd::Unit::Px),
                                                        Lengthd(16.0, Lengthd::Unit::Px)})));
-    ASSERT_TRUE(registry.maskImage.get().has_value());
     EXPECT_THAT(registry.maskImage.get(),
                 Optional(testing::ElementsAre(MaskImageSource(Reference("#ok")))));
 
@@ -2643,7 +2635,7 @@ TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {
         css::CSS::ParseStyleAttribute(
             "mask-image: radial-gradient(circle calc(10px + 5px), white, transparent)")
             .at(0);
-    EXPECT_EQ(registry.parseProperty(validCircleCalc, Specificity::Override()), std::nullopt);
+    EXPECT_THAT(registry.parseProperty(validCircleCalc, Specificity::Override()), Eq(std::nullopt));
   }
 
   // `no-clip` may appear either before or after the `<geometry-box>` in the `mask` shorthand,
@@ -4912,8 +4904,8 @@ TEST(PropertyRegistry, MaskPositionCenterInfersAxisFromExplicitEdge) {
   {
     PropertyRegistry registry;
     registry.parseStyle("mask: url(#m) center right 10px");
-    ASSERT_TRUE(registry.maskImage.get().has_value());
-    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+    EXPECT_THAT(registry.maskImage.get(),
+                Optional(testing::ElementsAre(MaskImageSource(Reference("#m")))));
     EXPECT_THAT(registry.maskPosition.get(), Optional(testing::ElementsAre(expectedRightCenter)));
   }
 

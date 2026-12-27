@@ -33,6 +33,7 @@
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/renderer/RendererUtils.h"
 
 using testing::AllOf;
@@ -289,6 +290,49 @@ TEST(SVGParser, CssImportDiagnosticsDoNotBypassStylesheetPayloadAdmission) {
               testing::Contains(testing::Field(&ParseDiagnostic::reason,
                                                testing::HasSubstr("parsed-payload budget"))));
   EXPECT_THAT(warnings.resourceLimitExceeded(), testing::IsFalse());
+}
+
+TEST(SVGParser, ExpandedMaskLayersAreChargedToParsedPayloadBudget) {
+  std::string compactLayers;
+  for (std::size_t i = 0; i < 64; ++i) {
+    if (i > 0) {
+      compactLayers += ",";
+    }
+    compactLayers += "0";
+  }
+
+  std::string source = "<svg xmlns='http://www.w3.org/2000/svg'>";
+  for (int i = 0; i < 6; ++i) {
+    source += "<rect id='r" + std::to_string(i) + "' mask='" + compactLayers + "'/>";
+  }
+  source += "</svg>";
+
+  // One 64-layer `mask="0,...,0"` attribute is estimated at ~8.5 KiB from authored text, but
+  // expands into 8 typed vectors retaining ~20 KiB. Under a 32 KiB parsed-payload budget, at most
+  // one expanded element fits and subsequent elements must be rejected without retaining vectors.
+  SVGParser::Options options;
+  options.maximumParsedPayloadSize = 32 * 1024;
+  ParseWarningSink warnings;
+  auto result = SVGParser::ParseSVG(source, warnings, options);
+  ASSERT_THAT(result, NoParseError());
+
+  Registry& registry = result.result().registry();
+  const auto* budget = registry.ctx().find<components::ParsedPayloadResourceBudget>();
+  ASSERT_THAT(budget, testing::NotNull());
+  EXPECT_THAT(budget->securityStats().rejected, testing::IsTrue());
+  EXPECT_LE(budget->securityStats().retainedBytes, options.maximumParsedPayloadSize);
+
+  std::size_t totalRetainedComplexBytes = 0;
+  std::size_t elementsWithMask = 0;
+  for (auto entity : registry.view<components::StyleComponent>()) {
+    const auto& style = registry.get<components::StyleComponent>(entity);
+    totalRetainedComplexBytes += style.complexPropertyBytes();
+    if (style.properties().maskImage.getStoredValue() != nullptr) {
+      ++elementsWithMask;
+    }
+  }
+  EXPECT_EQ(elementsWithMask, 1u);
+  EXPECT_LE(totalRetainedComplexBytes, options.maximumParsedPayloadSize);
 }
 
 TEST(SVGParser, StylesheetPointMappingDoesNotChangeExistingRangeEndSemantics) {
