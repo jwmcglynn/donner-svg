@@ -548,6 +548,11 @@ test.describe("composited output invariants", () => {
     // tail's own defect class (a resize committed once input goes quiet) is
     // covered by (a) and (c), which do include it.
     // A slower fixed-distance gesture falls below the probe's per-frame spatial resolution.
+    // With the Mac display off, Firefox delivers far fewer animation frames
+    // (~100-177 ms gaps), so one 700 ms leg can yield only 6-10 samples. Repeat
+    // alternating legs inside one continuous stream until the sample floor is
+    // met, keeping the same 420 px/s speed and [0, 294] px corridor; fast runs
+    // still finish after a single 700 ms leg.
     const panDurationMs = 700;
     const kPanDistanceCssPx = 294;
     const stream = await panStream(page, at, {
@@ -556,6 +561,7 @@ test.describe("composited output invariants", () => {
       durationMs: panDurationMs,
       hz: 90,
       momentumMs: 0,
+      minProbeSamples: kMinimumProbeSamples,
     });
     const result = await stopCompositedProbe(page, test.info(), stream);
 
@@ -567,7 +573,7 @@ test.describe("composited output invariants", () => {
       `composited-pan-motion engine=${browserName} samples=${result.samples.length}`
         + ` moved=${motion.movedSamples}/${motion.comparedSamples}`
         + ` fraction=${motion.fraction.toFixed(3)} wheels=${stream.activeWheelEvents}`
-        + ` totalDeltaY=${stream.totalDeltaY.toFixed(1)}`,
+        + ` totalDeltaY=${stream.totalDeltaY.toFixed(1)} legs=${stream.legs ?? 1}`,
     );
     // Chromium updates placement about as often as it services animation
     // frames, so a working pan moves in most sampled frames (measured ~0.59 on

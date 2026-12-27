@@ -21,6 +21,7 @@ import {
   orderingTrajectoryRegion,
   type StaleReadbackEvidence,
 } from "./drag-ordering";
+import { panStream } from "./gesture-streams";
 
 test("pinch endpoint pixels wait for the matching completed presentation", async (t) => {
   async function capture(
@@ -1050,4 +1051,159 @@ test("composited readback capture keeps exact slots and bounds retained memory",
       else Reflect.deleteProperty(globalThis, name);
     }
   }
+});
+
+describe("panStream alternating legs", () => {
+  async function runWithMockPage(
+    options: {
+      samplesPerLeg?: number;
+      hasProbe?: boolean;
+      momentumMs?: number;
+      minProbeSamples?: number;
+      maxLegs?: number;
+    },
+  ): Promise<{ result: Awaited<ReturnType<typeof panStream>>; wheelDeltas: number[] }> {
+    const wheelDeltas: number[] = [];
+    const probe = options.hasProbe === false ? undefined : { samples: [] as number[] };
+    let nowMs = 0;
+    let wheelCount = 0;
+    const activeCount = 6;
+    const target = {
+      dispatchEvent(event: { type: string; deltaY?: number }) {
+        if (event.type === "wheel") {
+          wheelDeltas.push(event.deltaY ?? 0);
+          wheelCount += 1;
+          if (
+            probe !== undefined
+            && options.samplesPerLeg !== undefined
+            && wheelCount % activeCount === 0
+          ) {
+            for (let index = 0; index < options.samplesPerLeg; ++index) {
+              probe.samples.push(wheelCount);
+            }
+          }
+        }
+      },
+    };
+    const globals = {
+      window: probe === undefined ? {} : { __donnerCompositedProbe: probe },
+      document: { getElementById: (id: string) => (id === "canvas" ? target : null) },
+      performance: { now: () => nowMs },
+      setTimeout: (callback: () => void, ms: number) => {
+        nowMs += Math.max(1, ms);
+        callback();
+        return 0;
+      },
+      PointerEvent: class {
+        type: string;
+        constructor(type: string) {
+          this.type = type;
+        }
+      },
+      WheelEvent: class {
+        static DOM_DELTA_PIXEL = 0;
+        type: string;
+        deltaY: number;
+        constructor(type: string, init: { deltaY?: number } = {}) {
+          this.type = type;
+          this.deltaY = init.deltaY ?? 0;
+        }
+      },
+    };
+    const previous = new Map(
+      Object.keys(globals).map((name) =>
+        [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+      ),
+    );
+    for (const [name, value] of Object.entries(globals)) {
+      Object.defineProperty(globalThis, name, { configurable: true, value });
+    }
+    try {
+      const fakePage = {
+        evaluate: async (callback: (argument: unknown) => unknown, argument: unknown) =>
+          callback(argument),
+      };
+      const result = await panStream(fakePage as unknown as Page, { x: 100, y: 100 }, {
+        dxPerSec: 0,
+        dyPerSec: 420,
+        durationMs: 100,
+        hz: 60,
+        momentumMs: options.momentumMs ?? 0,
+        minProbeSamples: options.minProbeSamples,
+        maxLegs: options.maxLegs,
+      });
+      return { result, wheelDeltas };
+    } finally {
+      for (const [name, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
+  }
+
+  test("stops after one leg when minProbeSamples is omitted", async () => {
+    const { result, wheelDeltas } = await runWithMockPage({ momentumMs: 50 });
+    expect(result.legs).toBe(1);
+    expect(result.activeWheelEvents).toBe(6);
+    expect(result.momentumWheelEvents).toBe(3);
+    expect(wheelDeltas.length).toBe(9);
+    expect(result.totalDeltaX).toBe(0);
+    expect(result.totalDeltaY).toBeGreaterThan(42);
+  });
+
+  test("stops after one leg when the probe already reaches minProbeSamples", async () => {
+    const { result, wheelDeltas } = await runWithMockPage({
+      samplesPerLeg: 12,
+      minProbeSamples: 12,
+    });
+    expect(result.legs).toBe(1);
+    expect(result.activeWheelEvents).toBe(6);
+    expect(wheelDeltas.every((delta) => delta === 7)).toBe(true);
+    expect(result.totalDeltaY).toBeCloseTo(42, 6);
+  });
+
+  test("alternates legs until minProbeSamples is met", async () => {
+    const { result, wheelDeltas } = await runWithMockPage({
+      samplesPerLeg: 5,
+      minProbeSamples: 12,
+    });
+    expect(result.legs).toBe(3);
+    expect(result.activeWheelEvents).toBe(18);
+    expect(wheelDeltas.slice(0, 6).every((delta) => delta === 7)).toBe(true);
+    expect(wheelDeltas.slice(6, 12).every((delta) => delta === -7)).toBe(true);
+    expect(wheelDeltas.slice(12, 18).every((delta) => delta === 7)).toBe(true);
+    expect(result.totalDeltaX).toBe(0);
+    expect(result.totalDeltaY).toBeCloseTo(42, 6);
+  });
+
+  test("keeps trailing momentum aligned with the final reversed leg", async () => {
+    const { result, wheelDeltas } = await runWithMockPage({
+      samplesPerLeg: 6,
+      minProbeSamples: 12,
+      momentumMs: 50,
+    });
+    expect(result.legs).toBe(2);
+    expect(result.activeWheelEvents).toBe(12);
+    expect(result.momentumWheelEvents).toBe(3);
+    expect(wheelDeltas.slice(0, 6).every((delta) => delta === 7)).toBe(true);
+    expect(wheelDeltas.slice(6, 12).every((delta) => delta === -7)).toBe(true);
+    expect(wheelDeltas.slice(12).every((delta) => delta < 0)).toBe(true);
+    expect(result.totalDeltaY).toBeLessThan(0);
+  });
+
+  test("stops at maxLegs if the probe stays short", async () => {
+    const { result } = await runWithMockPage({
+      samplesPerLeg: 2,
+      minProbeSamples: 12,
+      maxLegs: 3,
+    });
+    expect(result.legs).toBe(3);
+    expect(result.activeWheelEvents).toBe(18);
+  });
+
+  test("throws when minProbeSamples is requested without an installed probe", async () => {
+    await expect(
+      runWithMockPage({ hasProbe: false, minProbeSamples: 12 }),
+    ).rejects.toThrow(/composited probe not installed/);
+  });
 });
