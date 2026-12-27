@@ -1566,21 +1566,21 @@ void EditorShell::applyPendingHistoryActions() {
     }) || applied;
   }
   if (applied) {
-    if (app_.document().hasPendingMutations()) {
-      flushQueuedMutationAndRefreshOverlay();
-      documentSyncController_.applyPendingWritebacks(app_, selectTool_, textEditor_);
-    }
     requestRenderAtEndOfFrame_ = true;
   }
 }
 
 void EditorShell::applyMenuHistoryActions(const MenuBarActions& menuActions,
-                                          bool /*sourcePaneFocused*/) {
+                                          bool sourcePaneFocused) {
   if (menuActions.undo) {
     requestHistoryAction(HistoryAction::Undo);
   }
   if (menuActions.redo) {
     requestHistoryAction(HistoryAction::Redo);
+  }
+  if (sourcePaneFocused && app_.document().hasPendingMutations()) {
+    flushQueuedMutationAndRefreshOverlay();
+    documentSyncController_.applyPendingWritebacks(app_, selectTool_, textEditor_);
   }
 }
 

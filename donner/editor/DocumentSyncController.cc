@@ -438,6 +438,10 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
                                                 std::optional<std::size_t> cursorOffset) {
   const bool wasRefused = sourceTextRefused_;
   const std::string beforeText = previousSourceText_;
+  const std::string beforePaneText =
+      (app.hasDocument() && app.document().hasSourceView())
+          ? std::string(app.document().paneText())
+          : beforeText;
   std::vector<SourceEditIntent> intents = std::exchange(pendingSourceEditIntents_, {});
   if (wasRefused) {
     intents.clear();
@@ -456,9 +460,12 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
                       : DispatchSourceEditIntents(app, intents, newSource, &previousSourceText_,
                                                   &lastWritebackSourceText_);
   sourceTextRefused_ = result.refusedAtLimit;
-  if (!result.skippedSelfWriteback && previousSourceText_ != beforeText) {
+  const std::string_view undoBefore = result.refusedAtLimit ? beforePaneText : beforeText;
+  const std::string_view undoAfter =
+      result.refusedAtLimit ? newSource : std::string_view(previousSourceText_);
+  if (!result.skippedSelfWriteback && undoAfter != undoBefore) {
     if (const std::optional<UndoTextChange> change =
-            computeMinimalUndoTextChange(beforeText, previousSourceText_);
+            computeMinimalUndoTextChange(undoBefore, undoAfter);
         change.has_value()) {
       app.clearUnrecordedCanvasChanges();
       const std::size_t afterCursor =

@@ -1416,7 +1416,6 @@ TEST(EditorSyncTest, RefusedMarkupInTextDoesNotReadTheDocumentAgain) {
     EditorApp app;
     std::string source =
         "<svg xmlns='http://www.w3.org/2000/svg'><text id='t'>old</text><rect id='r'/></svg>";
-    const std::string initialSource = source;
     ASSERT_TRUE(app.loadFromString(source));
     if (test.maximumTreeDepth) {
       app.document().document().xmlDocument().setSourceEditTreeLimits(1000, *test.maximumTreeDepth);
@@ -1433,8 +1432,7 @@ TEST(EditorSyncTest, RefusedMarkupInTextDoesNotReadTheDocumentAgain) {
     EXPECT_FALSE(app.flushFrame());
     EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
     EXPECT_THAT(app.document().lastParseError(), testing::Ne(std::nullopt));
-    EXPECT_THAT(app.document().paneText(),
-                testing::Eq(test.maximumTreeDepth ? initialSource : source));
+    EXPECT_THAT(app.document().paneText(), testing::Eq(source));
     EXPECT_THAT(app.document().document().querySelector("tspan"), testing::Eq(std::nullopt));
     EXPECT_THAT(text.cast<svg::SVGTextElement>().textContent(), testing::Eq("old"));
     EXPECT_THAT(app.selectedElement(), testing::Optional(text));

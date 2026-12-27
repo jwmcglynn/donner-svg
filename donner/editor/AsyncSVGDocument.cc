@@ -615,7 +615,6 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
   result.diagnostic = editResult.diagnostic;
   result.sourceDeltas = ConvertByteDeltas(sourceView_->takePendingByteDeltas());
   if (editResult.limitExceeded) {
-    sourceView_->clearLimitDrafts();
     lastEditExceededLimit_ = true;
     publishParseDiagnostics({}, editResult.diagnostic);
   } else {

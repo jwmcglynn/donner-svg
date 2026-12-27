@@ -2178,19 +2178,20 @@ void EditorApp::consumePendingDocumentSourceUndo() {
     UndoStep step;
     step.origin = UndoOrigin::Canvas;
     if (!flushResult.replacedDocument && !unrecordedCanvasChanges_.empty()) {
-      std::string reverted(document_.sourceText());
+      std::string reverted(document_.paneText());
       bool reversible = true;
       for (auto it = unrecordedCanvasChanges_.rbegin(); it != unrecordedCanvasChanges_.rend();
            ++it) {
-        const std::size_t docOffset = document_.sourceView().paneToDocumentOffset(it->offset);
-        if (docOffset > reverted.size() || it->newBytes.size() > reverted.size() - docOffset ||
-            reverted.compare(docOffset, it->newBytes.size(), it->newBytes) != 0) {
+        if (it->offset > reverted.size() || it->newBytes.size() > reverted.size() - it->offset ||
+            reverted.compare(it->offset, it->newBytes.size(), it->newBytes) != 0) {
           reversible = false;
           break;
         }
-        reverted.replace(docOffset, it->newBytes.size(), it->oldBytes);
+        reverted.replace(it->offset, it->newBytes.size(), it->oldBytes);
       }
-      if (reversible && reverted == pendingDocumentSourceUndo_->beforeSource) {
+      const bool matchesBefore = document_.sourceView().hasDrafts() ||
+                                 reverted == pendingDocumentSourceUndo_->beforeSource;
+      if (reversible && matchesBefore) {
         step.changes = std::exchange(unrecordedCanvasChanges_, {});
       } else {
         unrecordedCanvasChanges_.clear();
@@ -2887,20 +2888,6 @@ bool IsLockGatedCommand(const EditorCommand& command) {
     default: return false;
   }
 }
-
-namespace {
-
-bool IsElementOrDescendantOf(const svg::SVGElement& candidate, const svg::SVGElement& ancestor) {
-  for (std::optional<svg::SVGElement> cur = candidate; cur.has_value();
-       cur = cur->parentElement()) {
-    if (*cur == ancestor) {
-      return true;
-    }
-  }
-  return false;
-}
-
-}  // namespace
 
 void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
   const auto entryIt =
