@@ -237,6 +237,39 @@ void ParseStylesheetWithWarnings(SVGParserContext& context,
   context.addRecoverableWarnings(std::move(warnings));
 }
 
+/**
+ * Measure direct text and CDATA children of a `<style>` element, warning and skipping unexpected
+ * child nodes without reading their descendants.
+ *
+ * @param context Parser context receiving warnings for skipped child nodes.
+ * @param node The `<style>` XML node whose direct children are inspected.
+ * @return Content size and chunk count, or an error if the total byte count overflows.
+ */
+ParseResult<ProjectedTextSize> MeasureStyleContents(SVGParserContext& context,
+                                                    const XMLNode& node) {
+  ProjectedTextSize size;
+  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+    const XMLNode::Type type = child->type();
+    if (type == XMLNode::Type::Data || type == XMLNode::Type::CData) {
+      ++size.chunkCount;
+      if (auto value = child->value(); value && !CheckedAdd(size.contentBytes, value->size())) {
+        return ParseDiagnostic::Error("Stylesheet content size overflow", FileOffset::Offset(0));
+      }
+      continue;
+    }
+    if (type == XMLNode::Type::Comment) {
+      continue;
+    }
+    if (context.warningsEnabled()) {
+      context.addWarning(ParseDiagnostic::Warning(
+          RcString("Unexpected <style> element contents, expected text or CDATA, found '" +
+                   std::string(XmlNodeTypeName(type)) + "'"),
+          child->sourceStartOffset().value_or(FileOffset::Offset(0))));
+    }
+  }
+  return size;
+}
+
 template <>
 std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserContext& context,
                                                                   SVGStyleElement element,
@@ -245,26 +278,12 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserConte
     // Concatenate all text/CDATA children into a single string before parsing.
     // Multiple Data/CData nodes can occur when whitespace text nodes are preserved
     // between or around CDATA sections.
-    std::size_t contentBytes = 0;
-    std::size_t chunkCount = 0;
-    for (auto child = node.firstChild(); child; child = child->nextSibling()) {
-      if (child->type() == XMLNode::Type::Data || child->type() == XMLNode::Type::CData) {
-        ++chunkCount;
-        if (auto value = child->value(); value && !CheckedAdd(contentBytes, value->size())) {
-          return ParseDiagnostic::Error("Stylesheet content size overflow", FileOffset::Offset(0));
-        }
-      } else if (child->type() == XMLNode::Type::Comment) {
-        continue;
-      } else {
-        ParseDiagnostic err;
-        err.reason = "Unexpected <style> element contents, expected text or CDATA, found '" +
-                     std::string(XmlNodeTypeName(child->type())) + "'";
-        if (auto sourceOffset = child->sourceStartOffset()) {
-          err.range.start = sourceOffset.value();
-        }
-        return err;
-      }
+    ParseResult<ProjectedTextSize> measured = MeasureStyleContents(context, node);
+    if (measured.hasError()) {
+      return std::move(measured.error());
     }
+    const std::size_t contentBytes = measured.result().contentBytes;
+    const std::size_t chunkCount = measured.result().chunkCount;
     std::size_t projectedSourceBytes = 0;
     if (!ReserveContentProjection(context, element.entityHandle(), contentBytes, chunkCount,
                                   components::ParsedPayloadResourceBudget::Category::Stylesheet,
