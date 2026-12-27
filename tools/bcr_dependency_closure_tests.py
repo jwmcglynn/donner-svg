@@ -63,6 +63,7 @@ CONSUMER_REPOSITORIES = {
     "entt": "//donner/base:base",
     "freetype": "//third_party:freetype",
     "libpng": "//third_party/licenses:notice_default",
+    "libwebp": "//donner/svg/resources:image_loader",
     "platforms": "//donner/base:base",
     "rules_cc": "//donner/base:base",
     "rules_license": "//third_party/licenses:notice_default",
