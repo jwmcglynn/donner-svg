@@ -2452,16 +2452,47 @@ TEST(SVGTextElementPublicApiTests,
               RendererTestUtils::renderToAsciiImage(std::move(fresh)).generated);
   }
 
-  // 6. A refused / over-limit edit leaves the existing text chunks and rendered order untouched.
+  // 6. A refused hierarchy cycle and an over-limit text edit leave the existing text chunks and
+  // rendered order untouched.
   {
     SVGDocument doc = instantiateSubtree(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan><![CDATA[B]]></text></svg>)");
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto tspan = doc.querySelector("#x").value();
-    // Inserting an ancestor into its descendant is refused with DomError and must not alter chunks.
+    // Inserting an ancestor into its descendant is refused with HierarchyRequestError and must not
+    // alter chunks.
     const auto err = tspan.insertBefore(text, std::nullopt);
-    EXPECT_FALSE(err.has_value());
+    ASSERT_FALSE(err.has_value());
+    EXPECT_EQ(err.error().type, DomErrorType::HierarchyRequestError);
+
+    // An over-limit source edit on the text element is refused and leaves existing chunks intact.
+    {
+      ParseWarningSink sink = ParseWarningSink::Disabled();
+      parser::SVGParser::Options opts;
+      opts.maximumInputSize = 512;
+      auto limited = parser::SVGParser::ParseSVG(
+          R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+          R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan><![CDATA[B]]></text></svg>)",
+          sink, opts);
+      ASSERT_FALSE(limited.hasError());
+      SVGDocument limitedDoc = std::move(limited.result());
+      const std::string huge(600, 'z');
+      const xml::ApplySourceEditResult overLimit = limitedDoc.xmlDocument().applySourceEdit(
+          xml::XMLEditIntent{.range = SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)},
+                             .replacement = huge});
+      EXPECT_FALSE(overLimit.applied);
+      EXPECT_TRUE(overLimit.limitExceeded);
+
+      auto freshAxbLimited = parser::SVGParser::ParseSVG(
+          R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+          R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)",
+          sink, opts);
+      ASSERT_FALSE(freshAxbLimited.hasError());
+      EXPECT_EQ(
+          RendererTestUtils::renderToAsciiImage(std::move(limitedDoc)).generated,
+          RendererTestUtils::renderToAsciiImage(std::move(freshAxbLimited.result())).generated);
+    }
 
     SVGDocument freshAxb = instantiateSubtree(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
@@ -2470,8 +2501,7 @@ TEST(SVGTextElementPublicApiTests,
               RendererTestUtils::renderToAsciiImage(std::move(freshAxb)).generated);
   }
 
-  // 7. Appending many <tspan> elements into one long <text> stays linear (O(1) per append) and
-  // preserves DOM order.
+  // 7. Appending 500 <tspan> elements into one long <text> preserves DOM order.
   {
     const std::string longPrefix(4096, 'a');
     SVGDocument doc = instantiateSubtree(
