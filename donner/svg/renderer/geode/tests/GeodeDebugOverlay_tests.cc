@@ -110,7 +110,7 @@ constexpr std::string_view kGradientClipOverlaySvg = R"SVG(
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 140">
   <defs>
     <linearGradient id="g"><stop stop-color="#2f6fed"/><stop offset="1" stop-color="#35a16b"/></linearGradient>
-    <clipPath id="c"><rect x="10" y="10" width="70" height="70"/></clipPath>
+    <clipPath id="c"><rect x="10" y="10" width="70" height="70" rx="4"/></clipPath>
   </defs>
   <rect x="30" y="30" width="70" height="70" fill="url(#g)" clip-path="url(#c)"/>
 </svg>

@@ -1374,6 +1374,19 @@ TEST_F(RendererGeodeTest, AnAbandonedFrameSubmitsNothingItRecorded) {
   EXPECT_THAT(renderer.takeSnapshot().empty(), testing::IsTrue());
 }
 
+/// The outline of \p box with an extra point on one side. As a clip path it covers the same pixels
+/// as a rectangle but is drawn into a mask. @param box Box to outline.
+Path MaskedBox(const Box2d& box) {
+  return PathBuilder()
+      .moveTo(box.topLeft)
+      .lineTo(Vector2d(box.bottomRight.x, box.topLeft.y))
+      .lineTo(box.bottomRight)
+      .lineTo(Vector2d((box.topLeft.x + box.bottomRight.x) / 2.0, box.bottomRight.y))
+      .lineTo(Vector2d(box.topLeft.x, box.bottomRight.y))
+      .closePath()
+      .build();
+}
+
 TEST_F(RendererGeodeTest, EarlyAbandonmentRetainsAnUnmatchedPathClipMask) {
   std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
   ASSERT_THAT(device, testing::NotNull());
@@ -1383,7 +1396,7 @@ TEST_F(RendererGeodeTest, EarlyAbandonmentRetainsAnUnmatchedPathClipMask) {
 
   ResolvedClip clip;
   ClipPathShape shape;
-  shape.path = PathBuilder().addRect(Box2d::FromXYWH(0.0, 0.0, 32.0, 32.0)).build();
+  shape.path = MaskedBox(Box2d::FromXYWH(0.0, 0.0, 32.0, 32.0));
   clip.clipPaths.push_back(std::move(shape));
   const uint64_t textureCreatesBefore = device->counters()->textureCreates;
   renderer.pushClip(clip);
@@ -4535,8 +4548,7 @@ TEST_F(RendererGeodeTest, ClipMaskViewsStayBoundedBetweenFrames) {
     renderer.setPaint(solidFill(css::RGBA(0, 0, 255, 255)));
     for (int index = 0; index < clipCount; ++index) {
       ResolvedClip clip;
-      clip.clipPaths.push_back(
-          {.path = PathBuilder().addRect(Box2d::FromXYWH(index, index, 16.0, 16.0)).build()});
+      clip.clipPaths.push_back({.path = MaskedBox(Box2d::FromXYWH(index, index, 16.0, 16.0))});
       renderer.pushClip(clip);
       renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize), StrokeParams{});
       renderer.popClip();
@@ -4884,8 +4896,7 @@ TEST_F(RendererGeodeTest, SurfaceBudgetCoversClipMaskBlendSnapshotMaskAndPattern
     renderer.setSurfaceBudgetForTesting(/*maximumSurfaces=*/2u, /*maximumBytes=*/4096u);
     renderer.beginFrame(viewport);
     ResolvedClip clip;
-    clip.clipPaths.push_back(
-        {.path = PathBuilder().addRect(Box2d({0.0, 0.0}, {4.0, 4.0})).build()});
+    clip.clipPaths.push_back({.path = MaskedBox(Box2d({0.0, 0.0}, {4.0, 4.0}))});
     renderer.pushClip(clip);
     EXPECT_EQ(renderer.resourceStats().surfaceCount, 2u);
     renderer.popClip();
@@ -5062,12 +5073,11 @@ TEST_F(RendererGeodeTest, NestedClipSurfaceRejectionSuppressesTheWholeInnerSubtr
   renderer.beginFrame(viewport);
 
   ResolvedClip outer;
-  outer.clipPaths.push_back(
-      {.path = PathBuilder().addRect(Box2d({0.0, 0.0}, {16.0, 16.0})).build(), .layer = 0});
+  outer.clipPaths.push_back({.path = MaskedBox(Box2d({0.0, 0.0}, {16.0, 16.0})), .layer = 0});
   renderer.pushClip(outer);
   ResolvedClip rejectedInner;
   rejectedInner.clipPaths.push_back(
-      {.path = PathBuilder().addRect(Box2d({4.0, 4.0}, {12.0, 12.0})).build(), .layer = 0});
+      {.path = MaskedBox(Box2d({4.0, 4.0}, {12.0, 12.0})), .layer = 0});
   renderer.pushClip(rejectedInner);
 
   renderer.setPaint(solidFill(css::RGBA(255, 0, 0, 255)));
@@ -6935,6 +6945,7 @@ TEST_F(RendererGeodeTest, BlendedLayerPopPreservesBackdropOutsideClip) {
 /// Repro: an arbitrary path clip should gate color draws to the mask.
 /// A full-viewport blue rect clipped by a left-half rect encoded as a PATH
 /// must render blue only on the left half.
+/// The extra point on the lower side keeps the clip in a mask.
 TEST_F(RendererGeodeTest, PathClipMaskClipsSolidFillToLeftHalf) {
   RendererGeode renderer = createRenderer();
   beginFrame(renderer);
@@ -6946,6 +6957,7 @@ TEST_F(RendererGeodeTest, PathClipMaskClipsSolidFillToLeftHalf) {
                        .moveTo(Vector2d(0.0, 0.0))
                        .lineTo(Vector2d(32.0, 0.0))
                        .lineTo(Vector2d(32.0, kViewportSize))
+                       .lineTo(Vector2d(16.0, kViewportSize))
                        .lineTo(Vector2d(0.0, kViewportSize))
                        .closePath()
                        .build();
@@ -6966,6 +6978,61 @@ TEST_F(RendererGeodeTest, PathClipMaskClipsSolidFillToLeftHalf) {
 
   auto outside = PixelAt(snap, 48, 32);
   EXPECT_THAT(outside, IsTransparent()) << "Outside clip should be transparent";
+}
+
+/// The number of clip masks a frame with \p clipPath as `<clipPath id="c">` needs.
+/// @param renderer Renderer to draw with. @param clipPath The `<clipPath>` and what it refers to.
+std::size_t ClipMasksFor(RendererGeode& renderer, std::string_view clipPath) {
+  std::optional<SVGDocument> document = ParseFilterDocument(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\">" +
+      std::string(clipPath) +
+      "<rect width=\"64\" height=\"64\" fill=\"blue\" clip-path=\"url(#c)\"/></svg>");
+  EXPECT_THAT(document, testing::Optional(testing::_));
+  if (!document) {
+    return 0;
+  }
+  renderer.draw(*document);
+  return renderer.clipMaskViewCountForTesting();
+}
+
+TEST_F(RendererGeodeTest, OneRectangleAlongThePixelGridClipsWithoutAMask) {
+  for (const std::string_view clipPath : {
+           R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="30" height="30"/></clipPath>)svg",
+           R"svg(<clipPath id="c"><path d="M10 40 V9.5 H40 V40"/></clipPath>)svg",
+           R"svg(<clipPath id="c"><path d="M10 9 H40 V40 H10 V9 Z"/></clipPath>)svg",
+           R"svg(<clipPath id="c" clipPathUnits="objectBoundingBox">
+                <rect x="0.2" y="0.2" width="0.5" height="0.5"/></clipPath>)svg",
+           R"svg(<clipPath id="c" transform="translate(50 5) rotate(90)">
+                <rect transform="scale(0.5 2)" width="30" height="10"/></clipPath>)svg",
+       }) {
+    SCOPED_TRACE(clipPath);
+    RendererGeode renderer = createRenderer();
+    EXPECT_THAT(ClipMasksFor(renderer, clipPath), testing::Eq(0u));
+  }
+}
+
+TEST_F(RendererGeodeTest, EveryOtherClipPathKeepsItsMask) {
+  for (const std::string_view clipPath : {
+           R"svg(<clipPath id="c"><rect width="20" height="20"/>
+                <rect x="30" width="20" height="20"/></clipPath>)svg",
+           R"svg(<clipPath id="d"><rect width="20" height="20"/></clipPath>
+              <clipPath id="c"><rect width="30" height="30" clip-path="url(#d)"/></clipPath>)svg",
+           R"svg(<clipPath id="d"><rect width="20" height="20"/></clipPath>
+              <clipPath id="c" clip-path="url(#d)"><rect width="30" height="30"/></clipPath>)svg",
+           R"svg(<clipPath id="c"><rect width="30" height="30" rx="4"/></clipPath>)svg",
+           R"svg(<clipPath id="c"><rect width="30" height="30" ry="4"/></clipPath>)svg",
+           R"svg(<clipPath id="c">
+                   <rect width="30" height="30" transform="rotate(1)"/></clipPath>)svg",
+           R"svg(<clipPath id="c" transform="skewX(5)">
+                   <rect width="30" height="30"/></clipPath>)svg",
+           R"svg(<clipPath id="c"><path d="M0 0 H30 V30 H15 V15 H0 Z"/></clipPath>)svg",
+           R"svg(<clipPath id="c"><path d="M0 0 H30 L25 30 H0 Z"/></clipPath>)svg",
+           R"svg(<clipPath id="c"><text y="40" font-size="40">S</text></clipPath>)svg",
+       }) {
+    SCOPED_TRACE(clipPath);
+    RendererGeode renderer = createRenderer();
+    EXPECT_THAT(ClipMasksFor(renderer, clipPath), testing::Gt(0u));
+  }
 }
 
 /// A simple clip whose transformed coverage is separated from the active target cannot affect a
@@ -7003,8 +7070,7 @@ TEST_F(RendererGeodeTest, OffTargetSimplePathClipSkipsMaskAndBalancesTheClipStac
   RendererGeode nearEdge = createRenderer();
   beginFrame(nearEdge);
   ResolvedClip nearClip;
-  nearClip.clipPaths.push_back(
-      {.path = PathBuilder().addRect(Box2d::FromXYWH(63.5, 8.0, 2.0, 8.0)).build()});
+  nearClip.clipPaths.push_back({.path = MaskedBox(Box2d::FromXYWH(63.5, 8.0, 2.0, 8.0))});
   nearEdge.pushClip(nearClip);
   nearEdge.setPaint(solidFill(css::RGBA(0, 255, 0, 255)));
   nearEdge.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});

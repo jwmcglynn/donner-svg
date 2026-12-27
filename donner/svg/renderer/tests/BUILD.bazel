@@ -3274,6 +3274,23 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "rect_clip_path_compositor_tests",
+    srcs = ["RectClipPathCompositor_tests.cc"],
+    opens_gpu_device = True,
+    variants = ["geode"],
+    deps = [
+        ":rgba_test_matchers",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/compositor",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/tests:parser_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "circle_clip_path_tests",
     srcs = ["CircleClipPath_tests.cc"],
     opens_gpu_device = True,
