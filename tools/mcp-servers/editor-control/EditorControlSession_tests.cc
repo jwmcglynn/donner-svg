@@ -3760,6 +3760,19 @@ json MutateObservableState(EditorControlSession& session) {
   };
 }
 
+/// Match a JSON object with the members of \p expected. A mismatch names each member that differs.
+MATCHER_P(HasState, expected, "") {
+  bool matches = arg.size() == expected.size();
+  for (const auto& [name, value] : expected.items()) {
+    const json actual = arg.value(name, json());
+    if (actual != value) {
+      *result_listener << "\n" << name << " is " << actual.dump() << ", expected " << value.dump();
+      matches = false;
+    }
+  }
+  return matches;
+}
+
 /// World bounds of the element with \p id as `[left, top, right, bottom]`.
 std::vector<double> WorldBounds(EditorControlSession& session, std::string_view id) {
   const ToolCallResult found = session.handleToolCall(
@@ -3937,7 +3950,7 @@ TEST(EditorControlAgentToolsTest, MutateTransformRejectsNonFiniteResult) {
             json::array({{{"op", "transform"}, {"selector", "#plate"}, {"scale_x", 1e200}},
                          {{"op", "transform"}, {"selector", "#plate"}, {"scale_x", 1e200}}})}});
   EXPECT_TRUE(rejected.isError) << rejected.body.dump(2);
-  EXPECT_EQ(MutateObservableState(session), before);
+  EXPECT_THAT(MutateObservableState(session), HasState(before));
 }
 
 struct RejectedBatchCase {
@@ -3983,7 +3996,7 @@ TEST_P(RejectedMutateBatchTest, LeavesTheSessionUnchanged) {
   const ToolCallResult rejected = session.handleToolCall("mutate", json{{"ops", ops}});
   EXPECT_TRUE(rejected.isError);
   EXPECT_THAT(rejected.body.dump(), testing::HasSubstr("selector matched no element: #missing"));
-  EXPECT_EQ(MutateObservableState(session), before);
+  EXPECT_THAT(MutateObservableState(session), HasState(before));
 
   ASSERT_FALSE(
       session.handleToolCall("document", json{{"op", "redo"}, {"render_after", false}}).isError);
@@ -4022,7 +4035,7 @@ TEST(EditorControlAgentToolsTest, MutateRefusesToJoinAnOpenUndoGesture) {
   const ToolCallResult rejected = session.handleToolCall(
       "mutate", json{{"ops", json::array({{{"op", "delete"}, {"selector", "#plate"}}})}});
   EXPECT_THAT(rejected.body.dump(), testing::HasSubstr("another edit is still in progress"));
-  EXPECT_EQ(MutateObservableState(session), before);
+  EXPECT_THAT(MutateObservableState(session), HasState(before));
   EXPECT_TRUE(app.undoGestureOpen()) << "the batch must not end a gesture it did not begin";
 }
 
@@ -4057,13 +4070,13 @@ TEST(EditorControlAgentToolsTest, UndoAndRejectedBatchKeepCanvasTimeAndCatalogFo
   const json missing = {{"op", "delete"}, {"selector", "#missing"}};
   EXPECT_TRUE(
       session.handleToolCall("mutate", json{{"ops", json::array({edit, missing})}}).isError);
-  EXPECT_EQ(observe(), before) << "after a rejected batch";
+  EXPECT_THAT(observe(), HasState(before)) << "after a rejected batch";
 
   ASSERT_FALSE(session.handleToolCall("mutate", json{{"ops", json::array({edit})}}).isError);
   for (const std::string_view op : {"undo", "redo"}) {
     ASSERT_FALSE(
         session.handleToolCall("document", json{{"op", op}, {"render_after", false}}).isError);
-    EXPECT_EQ(observe(), before) << "after " << op;
+    EXPECT_THAT(observe(), HasState(before)) << "after " << op;
   }
 }
 

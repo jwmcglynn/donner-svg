@@ -379,7 +379,6 @@ struct GestureState {
   std::size_t undoEntries = 0;
   bool canRedo = false;
 
-  bool operator==(const GestureState& other) const = default;
   friend std::ostream& operator<<(std::ostream& os, const GestureState& state) {
     return os << "undoEntries=" << state.undoEntries << " canRedo=" << state.canRedo
               << " selected=" << testing::PrintToString(state.selectedIds) << "\n"
@@ -395,6 +394,16 @@ GestureState CaptureGestureState(EditorApp& app) {
     state.selectedIds.emplace_back(element.id());
   }
   return state;
+}
+
+/// Match a state with the values of \p expected. A mismatch names the field that differs.
+testing::Matcher<const GestureState&> HasGestureState(const GestureState& expected) {
+  return testing::AllOf(
+      testing::Field("source", &GestureState::source, testing::Eq(expected.source)),
+      testing::Field("selectedIds", &GestureState::selectedIds,
+                     testing::ElementsAreArray(expected.selectedIds)),
+      testing::Field("undoEntries", &GestureState::undoEntries, testing::Eq(expected.undoEntries)),
+      testing::Field("canRedo", &GestureState::canRedo, testing::Eq(expected.canRedo)));
 }
 
 /// Loads a document with one undone edit, so cancelling a gesture has a redo step to preserve.
@@ -424,7 +433,7 @@ TEST(EditorAppTest, CancelUndoGestureRestoresFlushedEdits) {
   app.cancelUndoGesture();
   EXPECT_FALSE(app.undoGestureOpen());
   (void)app.flushFrame();
-  EXPECT_EQ(CaptureGestureState(app), before);
+  EXPECT_THAT(CaptureGestureState(app), HasGestureState(before));
 }
 
 TEST(EditorAppTest, CancelUndoGestureDropsQueuedEditsAndKeepsTheDocument) {
@@ -438,7 +447,7 @@ TEST(EditorAppTest, CancelUndoGestureDropsQueuedEditsAndKeepsTheDocument) {
   app.clearSelection();
   app.cancelUndoGesture();
   (void)app.flushFrame();
-  EXPECT_EQ(CaptureGestureState(app), before);
+  EXPECT_THAT(CaptureGestureState(app), HasGestureState(before));
   EXPECT_EQ(app.document().documentGeneration(), generation)
       << "nothing was applied, so elements keep their identity";
 }
