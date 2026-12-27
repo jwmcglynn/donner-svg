@@ -146,6 +146,8 @@ donner_cc_test(
         ":webp_animation",
         ":webp_test_file",
         "//donner/base:base_test_utils",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/renderer:renderer_interface",
         "@com_google_gtest//:gtest_main",
     ],
 )

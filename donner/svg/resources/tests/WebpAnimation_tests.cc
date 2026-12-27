@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -20,11 +21,15 @@
 #include <vector>
 
 #include "donner/base/tests/Runfiles.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/renderer/RendererImage.h"
 #include "donner/svg/resources/tests/WebpTestFile.h"
 
 namespace donner::svg {
 namespace {
 
+using editor::tests::CompareBitmapToBitmap;
+using editor::tests::PixelmatchIdentityParams;
 using testing::ElementsAre;
 using testing::Eq;
 using testing::Field;
@@ -65,23 +70,43 @@ testing::Matcher<const std::variant<WebpAnimation, UrlLoaderError>&> HasFrames(s
       testing::Property("frameCount", &WebpAnimation::frameCount, Eq(count)));
 }
 
-std::vector<Rgba> Pixels(const std::vector<std::uint8_t>& canvas) {
-  std::vector<Rgba> pixels;
-  for (std::size_t i = 0; i + 4 <= canvas.size(); i += 4) {
-    pixels.push_back(Rgba{canvas[i], canvas[i + 1], canvas[i + 2], canvas[i + 3]});
-  }
-  return pixels;
+RendererBitmap MakeBitmap(Vector2i size, std::vector<std::uint8_t> pixels) {
+  return RendererBitmap{
+      .dimensions = size,
+      .pixels = std::move(pixels),
+      .rowBytes = static_cast<std::size_t>(size.x) * 4u,
+      .alphaType = AlphaType::Unpremultiplied,
+  };
 }
 
-/// The canvas after each frame that decodes.
-std::vector<std::vector<Rgba>> DecodeAll(std::vector<std::uint8_t> bytes) {
-  std::vector<std::vector<Rgba>> canvases;
+RendererBitmap MakeBitmap(Vector2i size, std::initializer_list<Rgba> pixels) {
+  std::vector<std::uint8_t> bytes;
+  bytes.reserve(pixels.size() * 4u);
+  for (const Rgba& pixel : pixels) {
+    bytes.insert(bytes.end(), pixel.begin(), pixel.end());
+  }
+  return MakeBitmap(size, std::move(bytes));
+}
+
+RendererBitmap SolidBitmap(Vector2i size, Rgba color) {
+  std::vector<std::uint8_t> bytes;
+  const std::size_t count = static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y);
+  bytes.reserve(count * 4u);
+  for (std::size_t i = 0; i < count; ++i) {
+    bytes.insert(bytes.end(), color.begin(), color.end());
+  }
+  return MakeBitmap(size, std::move(bytes));
+}
+
+/// The canvas bitmap after each frame that decodes.
+std::vector<RendererBitmap> DecodeAll(std::vector<std::uint8_t> bytes) {
+  std::vector<RendererBitmap> canvases;
   const std::shared_ptr<const WebpAnimation> animation = ParseShared(std::move(bytes));
   if (animation != nullptr) {
     const std::unique_ptr<ImageFrameDecoder> decoder = animation->createDecoder({});
     EXPECT_THAT(decoder, NotNull());
     while (decoder != nullptr && decoder->advance()) {
-      canvases.push_back(Pixels(decoder->canvas()));
+      canvases.push_back(MakeBitmap(animation->size(), decoder->canvas()));
     }
   }
   return canvases;
@@ -143,11 +168,14 @@ TEST(WebpAnimationTest, StoredPlayCountBecomesRepetitions) {
 }
 
 TEST(WebpAnimationTest, FirstFrameLeavesTheRestOfTheCanvasTransparent) {
-  EXPECT_THAT(DecodeAll(MakeAnimatedWebp(
-                  4, 3, 0, {{.left = 2, .top = 2, .width = 2, .height = 1, .rgba = kRed}})),
-              ElementsAre(ElementsAre(kClear, kClear, kClear, kClear,  //
-                                      kClear, kClear, kClear, kClear,  //
-                                      kClear, kClear, kRed, kRed)));
+  const std::vector<RendererBitmap> canvases = DecodeAll(MakeAnimatedWebp(
+      4, 3, 0, {{.left = 2, .top = 2, .width = 2, .height = 1, .rgba = kRed}}));
+  ASSERT_THAT(canvases, SizeIs(1));
+  CompareBitmapToBitmap(canvases[0],
+                        MakeBitmap({4, 3}, {kClear, kClear, kClear, kClear,  //
+                                            kClear, kClear, kClear, kClear,  //
+                                            kClear, kClear, kRed, kRed}),
+                        "webp-first-frame-transparent", PixelmatchIdentityParams());
 }
 
 TEST(WebpAnimationTest, FrameStaysUnlessItIsClearedAfterwards) {
@@ -158,28 +186,50 @@ TEST(WebpAnimationTest, FrameStaysUnlessItIsClearedAfterwards) {
                           {.left = 2, .width = 1, .rgba = kGreen, .clearAfter = clearAfter},
                           {.left = 0, .width = 1, .rgba = kBlue}}));
   };
-  EXPECT_THAT(decode(false), ElementsAre(ElementsAre(kRed, kRed, kRed, kRed),
-                                         ElementsAre(kRed, kRed, kGreen, kRed),
-                                         ElementsAre(kBlue, kRed, kGreen, kRed)));
-  EXPECT_THAT(decode(true), ElementsAre(ElementsAre(kRed, kRed, kRed, kRed),
-                                        ElementsAre(kRed, kRed, kGreen, kRed),
-                                        ElementsAre(kBlue, kRed, kClear, kRed)));
+  const std::vector<RendererBitmap> kept = decode(false);
+  ASSERT_THAT(kept, SizeIs(3));
+  CompareBitmapToBitmap(kept[0], MakeBitmap({4, 1}, {kRed, kRed, kRed, kRed}), "webp-keep-0",
+                        PixelmatchIdentityParams());
+  CompareBitmapToBitmap(kept[1], MakeBitmap({4, 1}, {kRed, kRed, kGreen, kRed}), "webp-keep-1",
+                        PixelmatchIdentityParams());
+  CompareBitmapToBitmap(kept[2], MakeBitmap({4, 1}, {kBlue, kRed, kGreen, kRed}), "webp-keep-2",
+                        PixelmatchIdentityParams());
+
+  const std::vector<RendererBitmap> cleared = decode(true);
+  ASSERT_THAT(cleared, SizeIs(3));
+  CompareBitmapToBitmap(cleared[0], MakeBitmap({4, 1}, {kRed, kRed, kRed, kRed}), "webp-clear-0",
+                        PixelmatchIdentityParams());
+  CompareBitmapToBitmap(cleared[1], MakeBitmap({4, 1}, {kRed, kRed, kGreen, kRed}), "webp-clear-1",
+                        PixelmatchIdentityParams());
+  CompareBitmapToBitmap(cleared[2], MakeBitmap({4, 1}, {kBlue, kRed, kClear, kRed}), "webp-clear-2",
+                        PixelmatchIdentityParams());
 }
 
 TEST(WebpAnimationTest, BlendedFrameIsDrawnOverTheCanvasAndOthersReplaceIt) {
   constexpr Rgba kHalfGreen{0, 255, 0, 128};
-  const auto secondCanvas = [](Rgba first, Rgba second, bool blend) {
-    const std::vector<std::vector<Rgba>> canvases =
-        DecodeAll(MakeAnimatedWebp(1, 1, 0, {{.rgba = first}, {.rgba = second, .blend = blend}}));
-    return canvases.empty() ? std::vector<Rgba>() : canvases.back();
+  struct Case {
+    const char* label;
+    Rgba first;
+    Rgba second;
+    bool blend;
+    Rgba expected;
   };
-  EXPECT_THAT(secondCanvas(kRed, kHalfGreen, false), ElementsAre(kHalfGreen));
-  EXPECT_THAT(secondCanvas(kRed, kHalfGreen, true), ElementsAre(Rgba{127, 128, 0, 255}));
-  EXPECT_THAT(secondCanvas(kRed, kBlue, true), ElementsAre(kBlue));
-  EXPECT_THAT(secondCanvas(kRed, {9, 9, 9, 0}, true), ElementsAre(kRed));
-  // Alpha 128 over alpha 128 is 1 - (127/255)^2 of 255, or 192, and two thirds of it is the source.
-  EXPECT_THAT(secondCanvas({255, 0, 0, 128}, kHalfGreen, true), ElementsAre(Rgba{85, 170, 0, 192}));
-  EXPECT_THAT(secondCanvas({9, 9, 9, 0}, kHalfGreen, true), ElementsAre(kHalfGreen));
+  const Case cases[] = {
+      {"replace-half-green", kRed, kHalfGreen, false, kHalfGreen},
+      {"blend-half-green-over-red", kRed, kHalfGreen, true, {127, 128, 0, 255}},
+      {"blend-opaque-blue-over-red", kRed, kBlue, true, kBlue},
+      {"blend-transparent-over-red", kRed, {9, 9, 9, 0}, true, kRed},
+      // Alpha 128 over alpha 128 is 1 - (127/255)^2 of 255, or 192, and two thirds is the source.
+      {"blend-half-green-over-half-red", {255, 0, 0, 128}, kHalfGreen, true, {85, 170, 0, 192}},
+      {"blend-half-green-over-transparent", {9, 9, 9, 0}, kHalfGreen, true, kHalfGreen},
+  };
+  for (const Case& testCase : cases) {
+    const std::vector<RendererBitmap> canvases = DecodeAll(MakeAnimatedWebp(
+        1, 1, 0, {{.rgba = testCase.first}, {.rgba = testCase.second, .blend = testCase.blend}}));
+    ASSERT_THAT(canvases, SizeIs(2)) << testCase.label;
+    CompareBitmapToBitmap(canvases[1], MakeBitmap({1, 1}, {testCase.expected}), testCase.label,
+                          PixelmatchIdentityParams());
+  }
 }
 
 TEST(WebpAnimationTest, RestartDrawsTheSameFramesAgain) {
@@ -189,17 +239,20 @@ TEST(WebpAnimationTest, RestartDrawsTheSameFramesAgain) {
   const std::unique_ptr<ImageFrameDecoder> decoder = animation->createDecoder({});
   ASSERT_THAT(decoder, NotNull());
   const auto play = [&] {
-    std::vector<std::vector<Rgba>> canvases;
+    std::vector<RendererBitmap> canvases;
     while (decoder->advance()) {
-      canvases.push_back(Pixels(decoder->canvas()));
+      canvases.push_back(MakeBitmap(animation->size(), decoder->canvas()));
     }
     return canvases;
   };
-  const std::vector<std::vector<Rgba>> first = play();
-  EXPECT_THAT(first, SizeIs(2));
+  const std::vector<RendererBitmap> first = play();
+  ASSERT_THAT(first, SizeIs(2));
   EXPECT_THAT(decoder->advance(), IsFalse());
   decoder->restart();
-  EXPECT_THAT(play(), testing::ElementsAreArray(first));
+  const std::vector<RendererBitmap> second = play();
+  ASSERT_THAT(second, SizeIs(2));
+  CompareBitmapToBitmap(second[0], first[0], "webp-restart-0", PixelmatchIdentityParams());
+  CompareBitmapToBitmap(second[1], first[1], "webp-restart-1", PixelmatchIdentityParams());
 }
 
 TEST(WebpAnimationTest, RetainedBytesAreTheCanvasAndTheLargestLaterFrame) {
@@ -221,9 +274,11 @@ TEST(WebpAnimationTest, DamagedLaterFrameEndsTheAnimationBeforeIt) {
   // Keep the size of the image and end its data within the prefix codes.
   damaged[4] = 6;
   damaged.resize(8 + 6);
-  EXPECT_THAT(DecodeAll(MakeAnimatedWebp(
-                  1, 1, 0, {{.rgba = kRed}, {.imageChunks = damaged}, {.rgba = kBlue}})),
-              ElementsAre(ElementsAre(kRed)));
+  const std::vector<RendererBitmap> canvases = DecodeAll(
+      MakeAnimatedWebp(1, 1, 0, {{.rgba = kRed}, {.imageChunks = damaged}, {.rgba = kBlue}}));
+  ASSERT_THAT(canvases, SizeIs(1));
+  CompareBitmapToBitmap(canvases[0], MakeBitmap({1, 1}, {kRed}), "webp-damaged-later-frame",
+                        PixelmatchIdentityParams());
 }
 
 TEST(WebpAnimationTest, LaterFrameThatNeedsTooMuchMemoryEndsTheAnimationBeforeIt) {
@@ -231,7 +286,10 @@ TEST(WebpAnimationTest, LaterFrameThatNeedsTooMuchMemoryEndsTheAnimationBeforeIt
       MakeAnimatedWebp(32, 32, 0,
                        {{.width = 32, .height = 32, .rgba = kRed},
                         {.width = 32, .height = 32, .imageChunks = ImageThatNeedsTooMuchMemory()}});
-  EXPECT_THAT(DecodeAll(bytes), ElementsAre(testing::Each(kRed)));
+  const std::vector<RendererBitmap> canvases = DecodeAll(bytes);
+  ASSERT_THAT(canvases, SizeIs(1));
+  CompareBitmapToBitmap(canvases[0], SolidBitmap({32, 32}, kRed), "webp-later-frame-oom",
+                        PixelmatchIdentityParams());
 
   const std::shared_ptr<const WebpAnimation> animation = ParseShared(bytes);
   ASSERT_THAT(animation, NotNull());
@@ -308,14 +366,25 @@ TEST(WebpAnimationLimitsTest, IndexHoldsEveryFrameTheDefaultLimitsAdmit) {
 TEST(WebpAnimationLimitsTest, TooManyFramesForTheIndexLeaveTheFirst) {
   std::vector<WebpTestFrame> frames(ImageAnimationLimits().maxFrames * 2);
   frames[0].rgba = kRed;
-  EXPECT_THAT(DecodeAll(MakeAnimatedWebp(1, 1, 0, frames)), ElementsAre(ElementsAre(kRed)));
+  const std::vector<RendererBitmap> canvases = DecodeAll(MakeAnimatedWebp(1, 1, 0, frames));
+  ASSERT_THAT(canvases, SizeIs(1));
+  CompareBitmapToBitmap(canvases[0], MakeBitmap({1, 1}, {kRed}), "webp-too-many-frames",
+                        PixelmatchIdentityParams());
 }
 
 TEST(WebpAnimationLimitsTest, TooManyOtherChunksForTheIndexLeaveTheFirstFrame) {
   const std::vector<WebpTestFrame> frames = {{.rgba = kRed}, {.rgba = kBlue}};
-  EXPECT_THAT(DecodeAll(MakeAnimatedWebp(1, 1, 0, frames, 100)),
-              ElementsAre(ElementsAre(kRed), ElementsAre(kBlue)));
-  EXPECT_THAT(DecodeAll(MakeAnimatedWebp(1, 1, 0, frames, 20000)), ElementsAre(ElementsAre(kRed)));
+  const std::vector<RendererBitmap> accepted = DecodeAll(MakeAnimatedWebp(1, 1, 0, frames, 100));
+  ASSERT_THAT(accepted, SizeIs(2));
+  CompareBitmapToBitmap(accepted[0], MakeBitmap({1, 1}, {kRed}), "webp-other-chunks-ok-0",
+                        PixelmatchIdentityParams());
+  CompareBitmapToBitmap(accepted[1], MakeBitmap({1, 1}, {kBlue}), "webp-other-chunks-ok-1",
+                        PixelmatchIdentityParams());
+
+  const std::vector<RendererBitmap> limited = DecodeAll(MakeAnimatedWebp(1, 1, 0, frames, 20000));
+  ASSERT_THAT(limited, SizeIs(1));
+  CompareBitmapToBitmap(limited[0], MakeBitmap({1, 1}, {kRed}), "webp-other-chunks-limit",
+                        PixelmatchIdentityParams());
 }
 
 TEST(WebpAnimationMalformedTest, EveryTruncationIsCorrupt) {
