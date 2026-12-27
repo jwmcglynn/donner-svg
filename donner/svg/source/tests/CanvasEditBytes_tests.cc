@@ -7,8 +7,11 @@
 #include <cstdint>
 #include <optional>
 #include <ostream>
+#include <ranges>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <vector>
 
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
@@ -454,6 +457,113 @@ INSTANTIATE_TEST_SUITE_P(
                                   return Find(document, "g").setTextContent("text");
                                 }}),
     [](const testing::TestParamInfo<RefusedCase>& info) { return info.param.name; });
+
+/// A change of the text in front of the root element.
+struct PrologStep {
+  std::string name;
+  TextEdit change;  ///< Change of the bytes.
+  /// Makes the change on the canvas, or null to type it.
+  void (*applyToCanvas)(xml::XMLDocument& tree) = nullptr;
+
+  friend std::ostream& operator<<(std::ostream& os, const PrologStep& param) {
+    return os << param.name;
+  }
+};
+
+xml::XMLNode ChildOfType(xml::XMLDocument& tree, xml::XMLNode::Type type) {
+  std::optional<xml::XMLNode> child = tree.root().firstChild();
+  while (child->type() != type) {
+    child = child->nextSibling();
+  }
+  return *child;
+}
+
+using DoctypeParam = std::tuple<PrologStep, PrologStep>;
+
+/// The parameters are an edit in front of the DOCTYPE, and a change of the DOCTYPE after it.
+class DoctypeBehindAnEditTest : public testing::TestWithParam<DoctypeParam> {
+protected:
+  static void Apply(SourceView& view, const PrologStep& step) {
+    if (step.applyToCanvas == nullptr) {
+      EXPECT_THAT(ApplyToPane(view, step.change), IsAccepted());
+      return;
+    }
+    xml::XMLDocument tree = view.document().xmlDocument();
+    step.applyToCanvas(tree);
+  }
+};
+
+TEST_P(DoctypeBehindAnEditTest, IsChangedAndRestoredExactly) {
+  const auto& [front, change] = GetParam();
+  const std::string source =
+      "<?xml version=\"1.0\"?><!--note--><!DOCTYPE svg [<!ENTITY e \"v\">]>" + InSvg("<g/>");
+  const std::string edited = ApplyToText(source, front.change);
+  SourceView view = OpenView(source);
+  Apply(view, front);
+  EXPECT_THAT(view.sourceText(), Eq(edited));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+  (void)view.takePendingByteDeltas();
+
+  Apply(view, change);
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(edited, change.change)));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+
+  const std::vector<SourceByteDelta> deltas = view.takePendingByteDeltas();
+  for (const SourceByteDelta& delta : std::views::reverse(deltas)) {
+    EXPECT_THAT(view.applyEdit(SourceEdit{.start = delta.start,
+                                          .end = delta.start + delta.newText.size(),
+                                          .replacement = delta.oldText}),
+                IsAccepted());
+  }
+  EXPECT_THAT(view.sourceText(), Eq(edited));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+  EXPECT_THAT(DifferencesInNodes(view), IsEmpty());
+}
+
+constexpr std::string_view kDoctype = "<!DOCTYPE svg [<!ENTITY e \"v\">]>";
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, DoctypeBehindAnEditTest,
+    testing::Combine(
+        testing::Values(
+            PrologStep{"NoEdit", {"<!--note-->", "<!--note-->"}},
+            PrologStep{"TypedComment", {"<!--note-->", "<!--a longer note-->"}},
+            PrologStep{"LongerComment",
+                       {"<!--note-->", "<!--a longer note-->"},
+                       [](xml::XMLDocument& tree) {
+                         ChildOfType(tree, xml::XMLNode::Type::Comment).setValue("a longer note");
+                       }},
+            PrologStep{"ShorterComment",
+                       {"<!--note-->", "<!--n-->"},
+                       [](xml::XMLDocument& tree) {
+                         ChildOfType(tree, xml::XMLNode::Type::Comment).setValue("n");
+                       }},
+            PrologStep{"RemovedComment",
+                       {"<!--note-->", ""},
+                       [](xml::XMLDocument& tree) {
+                         ChildOfType(tree, xml::XMLNode::Type::Comment).remove();
+                       }},
+            PrologStep{"NewComment",
+                       {"<!--note-->", "<!--new--><!--note-->"},
+                       [](xml::XMLDocument& tree) {
+                         tree.root().insertBefore(xml::XMLNode::CreateCommentNode(tree, "new"),
+                                                  ChildOfType(tree, xml::XMLNode::Type::Comment));
+                       }},
+            PrologStep{"NewAttributeOfDeclaration",
+                       {"\"1.0\"", "\"1.0\" encoding=\"UTF-8\""},
+                       [](xml::XMLDocument& tree) {
+                         tree.root().firstChild()->setAttribute("encoding", "UTF-8");
+                       }}),
+        testing::Values(PrologStep{"RemovedOnCanvas",
+                                   {std::string(kDoctype), ""},
+                                   [](xml::XMLDocument& tree) {
+                                     ChildOfType(tree, xml::XMLNode::Type::DocType).remove();
+                                   }},
+                        PrologStep{"RemovedInText", {std::string(kDoctype), ""}},
+                        PrologStep{"ChangedInText", {"e \"v\"", "e \"value\""}})),
+    [](const testing::TestParamInfo<DoctypeParam>& info) {
+      return std::get<0>(info.param).name + "_" + std::get<1>(info.param).name;
+    });
 
 }  // namespace
 }  // namespace donner::svg::source
