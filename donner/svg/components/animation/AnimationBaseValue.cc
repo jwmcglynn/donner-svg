@@ -1180,6 +1180,7 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
   context.referenceValue = HasTrait(traits, AttributeTrait::Reference);
   context.preserveCalcPercentage = attribute == "stroke-width" || attribute == "stroke-dasharray" ||
                                    attribute == "stroke-dashoffset";
+  context.emitPxForMixedLengths = attribute == "mask-size" || attribute == "mask-position";
   context.numberPair = HasTrait(traits, AttributeTrait::NumberPair);
   context.integerValue = HasTrait(traits, AttributeTrait::Integer);
   if (traits.name == "order") {

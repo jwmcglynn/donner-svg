@@ -538,7 +538,8 @@ std::optional<std::string> CombineLengths(const std::vector<Lengthd>& first,
     }
     const Lengthd::Unit unit =
         sameUnit ? first[i].unit
-                 : (context.mappedLengths ? Lengthd::Unit::Px : Lengthd::Unit::None);
+                 : ((context.mappedLengths || context.emitPxForMixedLengths) ? Lengthd::Unit::Px
+                                                                             : Lengthd::Unit::None);
     output.append(std::string_view(Lengthd(value, unit).toRcString()));
   }
   return output;

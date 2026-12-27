@@ -1269,4 +1269,59 @@ TEST(SVGAnimationElementTests, MaskSizeToOnlyAnimationPreservesBaseMaskSize) {
                                             Lengthd(20.0, Lengthd::Unit::Px), std::nullopt})));
 }
 
+TEST(SVGAnimationElementTests, MaskSizeMixedUnitAnimationRetainsCssUnits) {
+  auto document = ParseContent(R"svg(
+    <style>#target { mask-size: 53; }</style>
+    <rect id="target" width="100" height="100">
+      <animate attributeName="mask-size" from="10px" to="1in" begin="0s" dur="2s"/>
+    </rect>)svg");
+
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+
+  const auto targetEl = document.querySelector("#target");
+  ASSERT_THAT(targetEl, Optional(testing::_));
+  const Entity target = targetEl->entityHandle().entity();
+
+  // Authored unitless nonzero CSS `mask-size` remains rejected.
+  PropertyRegistry authoredCheck;
+  EXPECT_FALSE(authoredCheck.parseAnimatedCssProperty("mask-size", "53"));
+
+  // At t=1s (midpoint of 10px..96px), the interpolated sample is serialized as `53px`.
+  components::AnimationSystem().advance(document.registry(), 1.0);
+  document.registry().remove<components::ComputedStyleComponent>(target);
+  EXPECT_THAT(targetEl->getComputedStyle().maskSize.get(),
+              Optional(ElementsAre(MaskSize{MaskSize::Mode::Lengths,
+                                            Lengthd(53.0, Lengthd::Unit::Px), std::nullopt})));
+}
+
+TEST(SVGAnimationElementTests, MaskPositionMixedUnitAnimationRetainsCssUnits) {
+  auto document = ParseContent(R"svg(
+    <rect id="target" width="100" height="100">
+      <animate attributeName="mask-position" from="10px 0px" to="1in 36pt" begin="0s" dur="2s"/>
+    </rect>)svg");
+
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+
+  const auto targetEl = document.querySelector("#target");
+  ASSERT_THAT(targetEl, Optional(testing::_));
+  const Entity target = targetEl->entityHandle().entity();
+
+  PropertyRegistry authoredCheck;
+  EXPECT_FALSE(authoredCheck.parseAnimatedCssProperty("mask-position", "53 24"));
+
+  // At t=1s: x = midpoint(10px, 96px) = 53px; y = midpoint(0px, 48px) = 24px.
+  components::AnimationSystem().advance(document.registry(), 1.0);
+  document.registry().remove<components::ComputedStyleComponent>(target);
+  EXPECT_THAT(
+      targetEl->getComputedStyle().maskPosition.get(),
+      Optional(ElementsAre(MaskPosition{
+          RadialClipPath::Position{Lengthd(53.0, Lengthd::Unit::Px), false},
+          RadialClipPath::Position{Lengthd(24.0, Lengthd::Unit::Px), false},
+      })));
+}
+
 }  // namespace donner::svg
