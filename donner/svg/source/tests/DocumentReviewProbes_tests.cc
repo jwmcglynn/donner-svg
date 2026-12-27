@@ -172,10 +172,18 @@ INSTANTIATE_TEST_SUITE_P(Edits, EditAtTheEdgeOfADraftTest,
                                          DraftEdgeCase{.name = "BrokenTextInFront",
                                                        .content = "<text>ab</text>",
                                                        .draft = {">a", "", "<"},
+                                                       .edit = {">a", "", "<"},
+                                                       .pane = "<text>a<<b</text>",
+                                                       .repair = {">a", "<<", ""},
+                                                       .result = "<text>ab</text>"},
+                                         // An ampersand that starts no reference is text.
+                                         DraftEdgeCase{.name = "AmpersandInFront",
+                                                       .content = "<text>ab</text>",
+                                                       .draft = {">a", "", "<"},
                                                        .edit = {">a", "", "&"},
                                                        .pane = "<text>a&<b</text>",
-                                                       .repair = {">a", "&<", ""},
-                                                       .result = "<text>ab</text>"},
+                                                       .repair = {"a&", "<", ""},
+                                                       .result = "<text>a&b</text>"},
                                          DraftEdgeCase{.name = "ElementInFrontInEmptyParent",
                                                        .content = "<g id=\"g\"></g>",
                                                        .draft = {"\"g\">", "", "<"},
@@ -414,6 +422,9 @@ TEST_P(CanvasEditOfALimitDraftTest, IsRefused) {
 
   EXPECT_THAT(StateOf(view), Eq(before));
   EXPECT_TRUE(view.hasLimitError());
+  if (HasFailure()) {
+    return;  // The rest needs the element and its long value.
+  }
 
   // Taking the long value back gives the opened text, and the same change works then.
   EXPECT_THAT(ApplyToPane(view, {"x=\"" + longValue + "\"", "x=\"1\""}), IsAccepted());
