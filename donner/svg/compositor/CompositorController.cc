@@ -25,6 +25,7 @@
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
+#include "donner/svg/components/NodeLifetimeCollector.h"
 #include "donner/svg/components/ReferenceInvalidation.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/StylesheetComponent.h"
@@ -1258,6 +1259,8 @@ bool CompositorController::assignInteractionLayer(Registry& registry, Entity ent
 CompositorController::PromoteResult CompositorController::promoteEntity(
     Entity entity, InteractionHint interactionKind) {
   Registry& registry = document().registry();
+  // A preparation below would do this after the entity was checked.
+  components::NodeLifetimeCollector::CollectPutOff(registry);
   noteActiveDragPromote(entity, interactionKind);
   endOwningTilesDragUnlessContinuedBy(entity, interactionKind);
   if (const auto refusal = validatePromotionTarget(registry, entity)) {
@@ -2026,6 +2029,10 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   ZoneScopedN("Compositor::renderFrame");
   const components::StyleResourceBudget::OwnerScope styleScope(*styleWork_);
   const ScopedFrameResourceBudget frameResourceBudget(renderer());
+  // The frame keeps entities across several preparations, so none is freed until it ends.
+  components::NodeLifetimeCollector::CollectPutOff(document().registry());
+  const DetachedNodeCollectionDeferral collectionDeferral =
+      document().handle()->deferDetachedNodeCollection();
   // Any foreground render supersedes the deferred cold-frame warmup. The normal frame path below
   // will populate whatever retained payloads are still missing, with the current viewport and DOM.
   firstFrameWarmupPending_ = false;

@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -1013,6 +1015,81 @@ TEST_F(CompositorControllerTest, M9PendingDemoteDoesNotMaskLiveDragTarget) {
     }
   }
   EXPECT_TRUE(sawLiveDragTarget);
+}
+
+/// Loader that finds nothing and calls a function.
+class CallbackResourceLoader : public ResourceLoaderInterface {
+public:
+  explicit CallbackResourceLoader(std::function<void()> callback)
+      : callback_(std::move(callback)) {}
+
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view /*url*/) override {
+    callback_();
+    return ResourceLoaderError::NotFound;
+  }
+
+private:
+  std::function<void()> callback_;
+};
+
+TEST_F(CompositorControllerTest, PromotedElementReleasedInTheLoaderIsFreedByTheNextFrame) {
+  std::optional<SVGElement> target;
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<CallbackResourceLoader>([&]() { target.reset(); });
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <rect id="target" width="10" height="10"/><rect id="other" width="5" height="5"/>
+        <image width="8" height="8" href="a.png"/></svg>)",
+      warnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_FALSE(parsed.hasError());
+  SVGDocument document = std::move(parsed).result();
+  target = document.querySelector("#target");
+  const Entity entity = target.value().unsafeEntityHandle().entity();
+
+  configureMockForCaching();
+  CompositorController compositor(document, renderer_);
+  ASSERT_TRUE(compositor.promoteEntity(entity));
+  target->remove();
+  RenderViewport viewport;
+  viewport.size = Vector2d(100, 100);
+  compositor.renderFrame(viewport);
+  EXPECT_THAT(target, Eq(std::nullopt));
+  EXPECT_TRUE(document.registry().valid(entity));
+
+  document.querySelector("#other").value().cast<SVGGraphicsElement>().setTransform(
+      Transform2d::Translate(5.0, 10.0));
+  compositor.renderFrame(viewport);
+  EXPECT_FALSE(document.registry().valid(entity));
+  EXPECT_THAT(compositor.layerCount(), Eq(0u));
+}
+
+TEST_F(CompositorControllerTest, PromotionFreesAnElementThatCouldNotBeFreedBefore) {
+  SVGDocument document =
+      makeDocument(R"(<rect id="target" width="10" height="10"/><rect width="5" height="5"/>)");
+  std::optional<SVGElement> target = document.querySelector("#target");
+  const Entity entity = target.value().unsafeEntityHandle().entity();
+  target->remove();
+  {
+    const DetachedNodeCollectionDeferral deferral =
+        document.handle()->deferDetachedNodeCollection();
+    target.reset();
+  }
+  ASSERT_TRUE(document.registry().valid(entity));
+
+  // In this mode, the first promotion prepares the styles of the document.
+  configureMockForCaching();
+  CompositorConfig config;
+  config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
+  CompositorController compositor(document, renderer_, config);
+  EXPECT_FALSE(compositor.promoteEntity(entity));
+  EXPECT_FALSE(document.registry().valid(entity));
+
+  RenderViewport viewport;
+  viewport.size = Vector2d(100, 100);
+  compositor.renderFrame(viewport);
+  EXPECT_THAT(compositor.layerCount(), Eq(0u));
 }
 
 TEST_F(CompositorControllerTest, M9FlushPendingDemotionsForTestingFiresImmediately) {
