@@ -1,7 +1,7 @@
 <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg"
      xmlns:xlink="http://www.w3.org/1999/xlink">
-    <!-- Regression repro for the feImage fragment re-draw idempotency bug
-         (docs/design_docs/0021 G2). `RendererDriver::preRenderFeImageFragments`
+    <!-- Regression repro for the feImage fragment re-draw idempotency bug.
+         `RendererDriver::preRenderFeImageFragments`
          instantiates the referenced fragment (#rect3) as an OffscreenFeImage
          shadow tree, which emplaces a RenderingInstanceComponent per shadow
          entity into the global pool. Those instances are offscreen-only, but the

@@ -123,7 +123,7 @@ donner_cc_test(
     srcs = [
         "CompositorHint_tests.cc",
     ],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
@@ -141,7 +141,7 @@ donner_cc_test(
     srcs = [
         "LayerResolver_tests.cc",
     ],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
@@ -159,7 +159,7 @@ donner_cc_test(
     srcs = [
         "MandatoryHintDetector_tests.cc",
     ],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
@@ -177,7 +177,7 @@ donner_cc_test(
     srcs = [
         "ComplexityBucketer_tests.cc",
     ],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
@@ -195,7 +195,7 @@ donner_cc_test(
     srcs = [
         "AnimationIsolation_tests.cc",
     ],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
@@ -276,7 +276,7 @@ donner_cc_test(
         "InteractionHintNoAllocation_tests.cc",
     ],
     opens_gpu_device = True,
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",

@@ -1,4 +1,4 @@
-# Editor SVG art style spec (W6)
+# Editor SVG art style spec
 
 One family of SVG art, rendered by Donner itself, covering the editor's OS
 cursors, toolbar tool icons and the paint type icons of the fill and stroke

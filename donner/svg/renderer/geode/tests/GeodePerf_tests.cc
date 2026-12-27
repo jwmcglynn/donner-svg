@@ -1253,7 +1253,7 @@ TEST_F(GeodePerfTest, Moderate_NoDirtyPath_ZeroTextures) {
   // `pushIsolatedLayer` / `popIsolatedLayer` round-trip per frame. The
   // layer allocates an RGBA8 target that the texture pool must reuse.
   EXPECT_EQ(c.textureCreates, 0u) << "Isolated-layer texture leak on unchanged second render. "
-                                     "Layer push/pop should draw from the M4.2 texture pool.";
+                                     "Layer push/pop should draw from the texture pool.";
 }
 
 TEST_F(GeodePerfTest, GaussianBlur_NoDirtyPath_ZeroTextures) {

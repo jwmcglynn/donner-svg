@@ -403,7 +403,7 @@ donner_cc_test(
 donner_cc_test(
     name = "font_catalog_tests",
     srcs = ["tests/FontCatalog_tests.cc"],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
@@ -461,7 +461,7 @@ donner_cc_test(
         "tests/UrlLoader_tests.cc",
         "tests/UrlReference_tests.cc",
     ],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
@@ -531,7 +531,7 @@ donner_cc_test(
         ":webp_enabled": {"DONNER_EXPECT_WEBP_BUILT_IN": "1"},
         "//conditions:default": {"DONNER_EXPECT_WEBP_BUILT_IN": "0"},
     }),
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
@@ -615,7 +615,7 @@ donner_cc_test(
         "DONNER_AUTOMATED_LANE",
         "GITHUB_ACTIONS",
     ],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
