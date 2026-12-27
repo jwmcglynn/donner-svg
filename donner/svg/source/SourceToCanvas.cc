@@ -1743,17 +1743,20 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
   const Registry& reg = impl.registry();
   SiblingRun run;
   run.parent = impl.rootEntity();
+  run.parentOpenEnd = openEnd;
   run.children = CollectChildren(reg, impl.rootEntity());
+  run.childStarts.reserve(run.children.size());
+  run.childEnds.reserve(run.children.size());
   run.firstIndex = 0;
   run.lastIndex = 0;
   std::size_t cursor = openEnd;
   for (std::size_t i = 0; i < run.children.size(); ++i) {
     const auto* lengths = reg.try_get<SourceNodeLengths>(run.children[i]);
-    if (lengths == nullptr) {
-      continue;
-    }
-    const std::size_t childEnd = cursor + lengths->totalBytes;
-    if (docEnd > cursor || impl.drafts.overlaps(cursor, childEnd)) {
+    const std::size_t childStart = cursor;
+    const std::size_t childEnd = lengths != nullptr ? cursor + lengths->totalBytes : cursor;
+    run.childStarts.push_back(childStart);
+    run.childEnds.push_back(childEnd);
+    if (lengths != nullptr && (docEnd > cursor || impl.drafts.overlaps(cursor, childEnd))) {
       if (docEnd > cursor) {
         run.lastIndex = i + 1;
       }
@@ -1761,7 +1764,7 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
     cursor = childEnd;
   }
   if (run.lastIndex > 0) {
-    ExtendRunOverAdjacentTextAndDrafts(reg, impl.drafts, impl.prologBytes, impl.rootEntity(), run);
+    ExtendRunOverAdjacentTextAndDrafts(reg, impl.drafts, run);
     run.firstIndex = 0;
   }
   run.docStart = openStart;

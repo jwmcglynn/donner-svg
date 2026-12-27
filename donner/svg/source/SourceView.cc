@@ -19,6 +19,7 @@
 #include "donner/svg/SVGWriter.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/source/SourceViewInternal.h"
 
 namespace donner::svg::source {
@@ -928,7 +929,10 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
                                RcString("Serialized SVG exceeds maximum configured source size")});
   }
   RetainedDocumentSettings retainedSettings;
-  retainedSettings.processingMode = document.processingMode();
+  if (const auto* resourceCtx =
+          document.handle()->registry().ctx().find<components::ResourceManagerContext>()) {
+    retainedSettings.processingMode = resourceCtx->processingMode();
+  }
   auto impl = std::make_unique<SourceViewImpl>(std::move(document), std::move(*written), 0, 0,
                                                options, std::move(retainedSettings));
   (void)impl->initializeLengthsFromSource();
