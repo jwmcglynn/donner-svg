@@ -645,8 +645,9 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
       xml::XMLParser::Options xmlOpts;
       xmlOpts.maximumInputSize = opts.maximumSourceSize;
       xmlOpts.maxElements = opts.parseOptions.maximumTreeNodes;
-      xmlOpts.maxNestingDepth = static_cast<int>(std::min<std::size_t>(
-          opts.parseOptions.maximumTreeDepth, static_cast<std::size_t>(std::numeric_limits<int>::max())));
+      xmlOpts.maxNestingDepth = static_cast<int>(
+          std::min<std::size_t>(opts.parseOptions.maximumTreeDepth,
+                                static_cast<std::size_t>(std::numeric_limits<int>::max())));
       xmlOpts.maxEntitySubstitutions = opts.maxEntitySubstitutions;
       xmlOpts.trackSourceOffsets = false;
       const ParseResult<xml::XMLDocument> probe = xml::XMLParser::Parse(candidatePane, xmlOpts);
@@ -803,7 +804,8 @@ void AsyncSVGDocument::applyReplaceDocument(const EditorCommand& command) {
       }
       std::size_t oldEnd = currentPane.size();
       std::size_t newEnd = targetPane.size();
-      while (oldEnd > prefix && newEnd > prefix && currentPane[oldEnd - 1] == targetPane[newEnd - 1]) {
+      while (oldEnd > prefix && newEnd > prefix &&
+             currentPane[oldEnd - 1] == targetPane[newEnd - 1]) {
         --oldEnd;
         --newEnd;
       }
