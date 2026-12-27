@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/Path.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
@@ -48,6 +49,7 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
+#include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/DoNotInheritFillOrStrokeTag.h"
 #include "donner/svg/components/style/DocumentLayerOrder.h"
@@ -6330,6 +6332,52 @@ TEST_F(StyleSystemTest, TextPseudoFirstLetterSkipsDegenerateBasicShapeTextPathRe
   ASSERT_THAT(pseudo2->firstLetter, NotNull());
   EXPECT_THAT(pseudo2->firstLetter->fontSize.get(),
               testing::Optional(Lengthd(80.0, Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterIgnoresStaleComputedPathAfterCssPathDSetToNone) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <defs>
+        <path id="p"/>
+      </defs>
+      <style id="st">
+        #p { d: 'M0 0 L200 0'; }
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="t" font-size="12"><textPath href="#p" font-size="40">X</textPath><tspan font-size="20">Hello</tspan></text>
+    </svg>
+  )svg");
+
+  const auto pathElem = document.querySelector("#p");
+  const auto styleElem = document.querySelector("#st");
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(pathElem, testing::Optional(testing::_));
+  ASSERT_THAT(styleElem, testing::Optional(testing::_));
+  ASSERT_THAT(text, testing::Optional(testing::_));
+
+  // Simulate a previous render frame leaving a cached ComputedPathComponent on #p.
+  Path cachedSpline = PathBuilder().moveTo(Vector2d(0, 0)).lineTo(Vector2d(200, 0)).build();
+  pathElem->entityHandle().emplace_or_replace<ComputedPathComponent>(
+      ComputedPathComponent{std::move(cachedSpline), std::nullopt});
+
+  const auto* initialPseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(initialPseudo, NotNull());
+  ASSERT_THAT(initialPseudo->firstLetter, NotNull());
+  EXPECT_THAT(initialPseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(80.0, Lengthd::Unit::Px)));
+
+  // Update the stylesheet to set #p { d: none; } while the stale ComputedPathComponent remains.
+  styleElem->cast<SVGStyleElement>().setContents(
+      "#p { d: none; } text::first-letter { font-size: 200%; }");
+  ParseWarningSink warnings;
+  StyleSystem().discardComputedStyles(document.registry());
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+
+  const auto* updatedPseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(updatedPseudo, NotNull());
+  ASSERT_THAT(updatedPseudo->firstLetter, NotNull());
+  EXPECT_THAT(updatedPseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(40.0, Lengthd::Unit::Px)));
 }
 
 }  // namespace donner::svg::components

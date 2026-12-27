@@ -5750,6 +5750,21 @@ void ApplyStyledPathDataForTextPath(EntityHandle handle, Property<RcString>& act
       &actualD);
 }
 
+bool HasUsablePathElementTextPath(EntityHandle handle, const PathComponent& pathComponent) {
+  const auto* animatedPath = handle.try_get<AnimatedPathComponent>();
+  if (pathComponent.splineOverride.has_value() && !animatedPath) {
+    return !pathComponent.splineOverride->empty();
+  }
+  Property<RcString> actualD = pathComponent.d;
+  if (animatedPath) {
+    actualD.substitute(animatedPath->d);
+    actualD.specificity = css::Specificity::Animation();
+  }
+  ApplyStyledPathDataForTextPath(handle, actualD);
+  const std::optional<RcString> dValue = actualD.get();
+  return dValue.has_value() && HasNonEmptyPathDataString(*dValue);
+}
+
 bool HasUsableReferencedTextPath(Registry& registry, const RcString& href) {
   if (href.empty()) {
     return false;
@@ -5758,25 +5773,17 @@ bool HasUsableReferencedTextPath(Registry& registry, const RcString& href) {
   if (!resolved || !resolved->handle) {
     return false;
   }
+  if (const auto* pathComponent = resolved->handle.try_get<PathComponent>()) {
+    return HasUsablePathElementTextPath(resolved->handle, *pathComponent);
+  }
+  if (resolved->handle.any_of<RectComponent, CircleComponent, EllipseComponent, LineComponent,
+                              PolyComponent>()) {
+    return HasUsableBasicShapeTextPath(resolved->handle);
+  }
   if (const auto* computedPath = resolved->handle.try_get<ComputedPathComponent>()) {
     return !computedPath->spline.empty();
   }
-  const auto* pathComponent = resolved->handle.try_get<PathComponent>();
-  if (!pathComponent) {
-    return HasUsableBasicShapeTextPath(resolved->handle);
-  }
-  const auto* animatedPath = resolved->handle.try_get<AnimatedPathComponent>();
-  if (pathComponent->splineOverride.has_value() && !animatedPath) {
-    return !pathComponent->splineOverride->empty();
-  }
-  Property<RcString> actualD = pathComponent->d;
-  if (animatedPath) {
-    actualD.substitute(animatedPath->d);
-    actualD.specificity = css::Specificity::Animation();
-  }
-  ApplyStyledPathDataForTextPath(resolved->handle, actualD);
-  const std::optional<RcString> dValue = actualD.get();
-  return dValue.has_value() && HasNonEmptyPathDataString(*dValue);
+  return false;
 }
 
 bool IsHiddenTextPathForFirstLetter(Registry& registry, Entity current) {
