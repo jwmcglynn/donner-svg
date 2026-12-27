@@ -125,20 +125,36 @@ std::optional<std::size_t> ProjectedContentBytes(std::size_t contentBytes, std::
                                                                                 chunkCount);
 }
 
+bool IsHrefDataUrl(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& name,
+                   std::string_view value) {
+  if (name.name != "href") {
+    return false;
+  }
+  if (!name.namespacePrefix.empty() &&
+      node.getNamespaceUri(name.namespacePrefix) != xml::components::kXLinkNamespaceUri) {
+    return false;
+  }
+  return components::ParsedPayloadResourceBudget::isDataUrlValue(value);
+}
+
 std::optional<std::size_t> AttributePayloadBytes(const xml::XMLNode& node) {
   std::size_t sourceBytes = 0;
+  std::size_t opaqueDataBytes = 0;
   std::size_t attributeCount = 0;
   for (const xml::XMLQualifiedNameRef& name : node.attributes()) {
     const std::optional<RcString> value = node.getAttribute(name);
     if (!value.has_value() || !CheckedAddProjectionSize(sourceBytes, name.namespacePrefix.size()) ||
-        !CheckedAddProjectionSize(sourceBytes, name.name.size()) ||
-        !CheckedAddProjectionSize(sourceBytes, value->size())) {
+        !CheckedAddProjectionSize(sourceBytes, name.name.size())) {
+      return std::nullopt;
+    }
+    std::size_t& target = IsHrefDataUrl(node, name, *value) ? opaqueDataBytes : sourceBytes;
+    if (!CheckedAddProjectionSize(target, value->size())) {
       return std::nullopt;
     }
     ++attributeCount;
   }
-  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(sourceBytes,
-                                                                         attributeCount);
+  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(
+      sourceBytes, opaqueDataBytes, attributeCount);
 }
 
 std::optional<ParseDiagnostic> CheckAttributePayloadBudget(
