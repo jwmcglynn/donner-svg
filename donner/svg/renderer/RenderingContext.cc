@@ -1335,15 +1335,18 @@ public:
                            std::numeric_limits<std::size_t>::max() - child.list->flattenedCount) {
       return false;
     }
+    const auto composed =
+        composeClipTransformBounds(child.transformBounds, mapping.parentFromNested);
+    if (!composed) {
+      return false;
+    }
+    collection.transformBounds = mergeClipTransformBounds(collection.transformBounds, *composed);
     if (!mapping.resetsToRootSpace) {
-      const auto composed =
-          composeClipTransformBounds(child.transformBounds, mapping.parentFromNested);
       const auto entityCheck =
           composeClipTransformBounds(ClipTransformBounds{}, mapping.parentFromEntity);
-      if (!composed || !entityCheck) {
+      if (!entityCheck) {
         return false;
       }
-      collection.transformBounds = mergeClipTransformBounds(collection.transformBounds, *composed);
       collection.transformBounds =
           mergeClipTransformBounds(collection.transformBounds, *entityCheck);
     }

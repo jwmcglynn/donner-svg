@@ -66,7 +66,7 @@ struct ComputedClipPathsComponent {
     std::shared_ptr<const ClipPathList> list;
 
     /// Transform from the nested `<clipPath>`'s reference space into the enclosing `<clipPath>`'s
-    /// reference space (or identity when \ref resetsToRootSpace is true).
+    /// reference space (or into root clip space directly when \ref resetsToRootSpace is true).
     Transform2d parentFromNested;
 
     /// Offset added to every record's relative layer within \ref list.
@@ -183,7 +183,7 @@ private:
       } else {
         const auto& nested = std::get<NestedClipPath>(entry);
         const Transform2d rootClipFromNested =
-            nested.resetsToRootSpace ? Transform2d()
+            nested.resetsToRootSpace ? nested.parentFromNested
                                      : (nested.parentFromNested * rootClipFromReference);
         if (!traverseClipList(*nested.list, rootClipFromNested, baseLayer + nested.layerOffset,
                               callback)) {
