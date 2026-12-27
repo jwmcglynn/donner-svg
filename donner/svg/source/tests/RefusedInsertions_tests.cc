@@ -68,7 +68,7 @@ void SetLimits(SVGDocument& document, const TreeLimits& limits) {
 const std::vector<TreeLimits>& LowLimits() {
   static const std::vector<TreeLimits> kLimits = {
       {.name = "NodeLimit", .nodes = 1},
-      {.name = "DepthLimit", .depth = 1},
+      {.name = "DepthLimit", .depth = 0},
       {.name = "AttributeLimit", .attributes = 1},
   };
   return kLimits;
