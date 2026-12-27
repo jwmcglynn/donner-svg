@@ -921,6 +921,28 @@ TEST_F(RendererRegressionTests, ClipPathObjectBoundingBoxChildTransformAppliesBe
                                          "nested_obb_clip_preserves_target_self_transform",
                                          editor::tests::PixelmatchIdentityParams());
   }
+  {
+    SCOPED_TRACE("nested_obb_clip_on_transformed_outer_clip_excludes_outer_transform");
+    SVGDocument actualDoc = instantiateSubtree(
+        R"svg(<defs>
+          <clipPath id="inner" clipPathUnits="objectBoundingBox" transform="translate(24, 0)">
+            <rect x="0" y="0" width="24" height="64"/>
+          </clipPath>
+          <clipPath id="outer" transform="translate(8, 0)" clip-path="url(#inner)">
+            <rect x="0" y="0" width="64" height="64"/>
+          </clipPath>
+        </defs>
+        <rect x="0" y="0" width="64" height="64" fill="#008000" clip-path="url(#outer)"/>)svg",
+        {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
+    SVGDocument expectedDoc =
+        instantiateSubtree(R"svg(<rect x="24" y="0" width="24" height="64" fill="#008000"/>)svg",
+                           {}, Vector2i(64, 64));
+    const auto expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(
+        actual, expected, "nested_obb_clip_on_transformed_outer_clip_excludes_outer_transform",
+        editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 TEST_F(RendererRegressionTests, MaskElementIgnoresDisplayOpacityAndFilter) {

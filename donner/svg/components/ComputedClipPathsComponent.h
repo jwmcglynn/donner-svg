@@ -55,6 +55,9 @@ struct ComputedClipPathsComponent {
     /// Nonzero for a group marker: number of immediately preceding flattened records forming its
     /// geometry.
     std::size_t groupPathCount = 0;
+    /// True when emitted beneath a nested clip whose \ref NestedClipPath::resetsToRootSpace is
+    /// true.
+    bool inRootSpace = false;
   };
 
   struct ClipPathList;
@@ -88,6 +91,8 @@ struct ComputedClipPathsComponent {
     std::vector<ClipEntry> entries;
     /// Total number of flattened \ref ClipPath shapes produced when expanding \ref entries.
     std::size_t flattenedCount = 0;
+    /// True when any descendant entry resets to root clip space.
+    bool hasRootSpaceReset = false;
   };
 
   /// Direct CSS basic-shape clip on the element itself, when set.
@@ -100,6 +105,12 @@ struct ComputedClipPathsComponent {
   uint64_t fontResourceRevision = 0;
   /// \ref FontManager::hostFontKey when this was prepared; a different key makes it stale.
   uint64_t hostFontKey = 0;
+
+  /// Returns true when any clip entry resets to root clip space (excluding the outer
+  /// `<clipPath>`'s own transform).
+  [[nodiscard]] bool hasRootSpaceReset() const {
+    return sharedList && sharedList->hasRootSpaceReset;
+  }
 
   /// Returns true when this component expands to zero clip shapes.
   [[nodiscard]] bool empty() const { return flattenedCount() == 0; }
@@ -127,7 +138,8 @@ struct ComputedClipPathsComponent {
     if (!sharedList) {
       return true;
     }
-    return traverseClipList(*sharedList, Transform2d(), /*baseLayer=*/0, callback);
+    return traverseClipList(*sharedList, Transform2d(), /*baseLayer=*/0, /*inRootSpace=*/false,
+                            callback);
   }
 
   /// If this component expands to a single layer-0 shape without group markers, returns it.
@@ -169,7 +181,7 @@ private:
 
   template <typename Callback>
   static bool traverseClipList(const ClipPathList& list, const Transform2d& rootClipFromReference,
-                               int baseLayer, Callback& callback) {
+                               int baseLayer, bool inRootSpace, Callback& callback) {
     for (const ClipEntry& entry : list.entries) {
       if (const auto* shape = std::get_if<ClipPath>(&entry)) {
         ClipPath resolved = *shape;
@@ -177,6 +189,7 @@ private:
           resolved.parentFromEntity = shape->parentFromEntity * rootClipFromReference;
         }
         resolved.layer = baseLayer + shape->layer;
+        resolved.inRootSpace = shape->inRootSpace || inRootSpace;
         if (!invokeClipCallback(callback, resolved)) {
           return false;
         }
@@ -186,7 +199,7 @@ private:
             nested.resetsToRootSpace ? nested.parentFromNested
                                      : (nested.parentFromNested * rootClipFromReference);
         if (!traverseClipList(*nested.list, rootClipFromNested, baseLayer + nested.layerOffset,
-                              callback)) {
+                              inRootSpace || nested.resetsToRootSpace, callback)) {
           return false;
         }
       }

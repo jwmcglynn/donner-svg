@@ -1594,6 +1594,45 @@ PaintParams toPaintParams(Registry& registry,
       });
 }
 
+/// Outer `<clipPath>` transforms split so root-space-reset nested clips exclude the outer
+/// `<clipPath>`'s own transform.
+struct OuterClipTransforms {
+  Transform2d userFromObjectBox;
+  Transform2d userFromClipPath;
+  bool foldOuterClipTransform = false;
+};
+
+OuterClipTransforms ResolveOuterClipTransforms(
+    const components::ComputedClipPathsComponent& clipPaths,
+    const std::optional<components::ResolvedClipPath>& resolvedClip,
+    const std::optional<Box2d>& objectBounds) {
+  OuterClipTransforms result;
+  if (resolvedClip && resolvedClip->valid()) {
+    result.userFromClipPath = components::LayoutSystem()
+                                  .getAbsoluteTransformComponent(resolvedClip->reference.handle)
+                                  .worldFromEntity;
+    if (resolvedClip->units == ClipPathUnits::ObjectBoundingBox && objectBounds.has_value()) {
+      result.userFromObjectBox =
+          Transform2d::Scale(objectBounds->size()) * Transform2d::Translate(objectBounds->topLeft);
+    }
+  }
+  result.foldOuterClipTransform =
+      clipPaths.hasRootSpaceReset() && !result.userFromClipPath.isIdentity();
+  return result;
+}
+
+Transform2d FoldOuterClipShapeTransform(
+    const components::ComputedClipPathsComponent::ClipPath& path,
+    const OuterClipTransforms& outerTransforms) {
+  if (!outerTransforms.foldOuterClipTransform || path.groupPathCount != 0) {
+    return path.parentFromEntity;
+  }
+  const Transform2d userFromEntryBase =
+      path.inRootSpace ? outerTransforms.userFromObjectBox
+                       : (outerTransforms.userFromObjectBox * outerTransforms.userFromClipPath);
+  return path.parentFromEntity * userFromEntryBase;
+}
+
 ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instance,
                             const components::ComputedStyleComponent& style, Registry& registry,
                             RendererTextMaterializationBudget& copyBudget,
@@ -1604,25 +1643,19 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
 
   if (const auto* clipPaths =
           instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>()) {
-    // Compute objectBoundingBox and clipPath-self transform if needed.
-    if (instance.clipPath && instance.clipPath->valid()) {
-      const Transform2d userFromClipPath =
-          components::LayoutSystem()
-              .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
-              .worldFromEntity;
-      if (instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
-        if (auto maybeBounds =
-                RenderingObjectBoundingBox(registry, instance.styleHandle(registry))) {
-          const Box2d bounds = maybeBounds.value();
-          clip.clipPathUnitsTransform = Transform2d::Scale(bounds.size()) *
-                                        Transform2d::Translate(bounds.topLeft) * userFromClipPath;
-        } else {
-          clip.clipPathUnitsTransform = userFromClipPath;
-        }
-      } else {
-        clip.clipPathUnitsTransform = userFromClipPath;
-      }
-    }
+    // Compute objectBoundingBox and clipPath-self transform if needed. Keep the outer
+    // `<clipPath>`'s own transform off root-space-reset nested clips so they stay in referencing
+    // space, matching BoundingBoxQuery::ownClipRegion().
+    const bool needsObjectBounds =
+        instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox;
+    const OuterClipTransforms outerTransforms = ResolveOuterClipTransforms(
+        *clipPaths, instance.clipPath,
+        needsObjectBounds ? RenderingObjectBoundingBox(registry, instance.styleHandle(registry))
+                          : std::nullopt);
+    clip.clipPathUnitsTransform =
+        outerTransforms.foldOuterClipTransform
+            ? Transform2d()
+            : (outerTransforms.userFromObjectBox * outerTransforms.userFromClipPath);
 
     RendererTextMaterializationBudget candidateBudget = copyBudget;
     if (!ReserveClipGeometry(*clipPaths, candidateBudget, securityStats)) {
@@ -1644,7 +1677,7 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
       // `<clipPath>` (and CSS basic shapes carry their own rule); the referencing element's
       // `clip-rule` never overrides the clip path's winding rule.
       shape.fillRule = path.clipRule == ClipRule::EvenOdd ? FillRule::EvenOdd : FillRule::NonZero;
-      shape.parentFromEntity = path.parentFromEntity;
+      shape.parentFromEntity = FoldOuterClipShapeTransform(path, outerTransforms);
       shape.layer = path.layer;
       shape.groupPathCount = path.groupPathCount;
       clip.clipPaths.push_back(std::move(shape));
@@ -4926,25 +4959,25 @@ private:
     if (!budget_.reserveClip(*computed)) {
       return {.bounds = std::nullopt, .unknown = true};
     }
-    Transform2d entityFromClipPath;
-    if (instance.clipPath && instance.clipPath->valid()) {
-      const Transform2d userFromClipPath =
-          components::LayoutSystem()
-              .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
-              .worldFromEntity;
-      if (instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
-        const std::optional<Box2d> clippedBox = objectBounds(instance);
-        if (!clippedBox.has_value() || clippedBox->isEmpty()) {
-          return {.bounds = std::nullopt, .unknown = budget_.rejected()};
-        }
-        entityFromClipPath = Transform2d::Scale(clippedBox->size()) *
-                             Transform2d::Translate(clippedBox->topLeft) * userFromClipPath;
-      } else {
-        entityFromClipPath = userFromClipPath;
+    std::optional<Box2d> clippedBox;
+    if (instance.clipPath && instance.clipPath->valid() &&
+        instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
+      clippedBox = objectBounds(instance);
+      if (!clippedBox.has_value() || clippedBox->isEmpty()) {
+        return {.bounds = std::nullopt, .unknown = budget_.rejected()};
       }
     }
-    const std::vector<components::ComputedClipPathsComponent::ClipPath> flattenedClipPaths =
+    const OuterClipTransforms outerTransforms =
+        ResolveOuterClipTransforms(*computed, instance.clipPath, clippedBox);
+    const Transform2d entityFromClipPath =
+        outerTransforms.foldOuterClipTransform
+            ? Transform2d()
+            : (outerTransforms.userFromObjectBox * outerTransforms.userFromClipPath);
+    std::vector<components::ComputedClipPathsComponent::ClipPath> flattenedClipPaths =
         computed->flattenedClipPaths();
+    for (auto& shape : flattenedClipPaths) {
+      shape.parentFromEntity = FoldOuterClipShapeTransform(shape, outerTransforms);
+    }
     return {
         .bounds = ClipPathBoundsEvaluator(flattenedClipPaths, entityFromClipPath, surfaceFromEntity)
                       .evaluate(),
@@ -8064,12 +8097,26 @@ void RendererDriver::applyExternalUseClipBounds(
     return;
   }
   if (const auto bounds = objectBoundingBox(registry, instance.styleHandle(registry).entity())) {
-    const Transform2d userFromClipPath =
-        components::LayoutSystem()
-            .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
-            .worldFromEntity;
-    clip.clipPathUnitsTransform = Transform2d::Scale(bounds->size()) *
-                                  Transform2d::Translate(bounds->topLeft) * userFromClipPath;
+    const auto* clipPaths =
+        instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>();
+    if (!clipPaths) {
+      return;
+    }
+    const OuterClipTransforms outerTransforms =
+        ResolveOuterClipTransforms(*clipPaths, instance.clipPath, bounds);
+    if (!outerTransforms.foldOuterClipTransform) {
+      clip.clipPathUnitsTransform =
+          outerTransforms.userFromObjectBox * outerTransforms.userFromClipPath;
+      return;
+    }
+    clip.clipPathUnitsTransform = Transform2d();
+    std::size_t index = 0;
+    clipPaths->forEachClipPath([&](const components::ComputedClipPathsComponent::ClipPath& path) {
+      if (index < clip.clipPaths.size()) {
+        clip.clipPaths[index].parentFromEntity = FoldOuterClipShapeTransform(path, outerTransforms);
+      }
+      ++index;
+    });
   }
 }
 

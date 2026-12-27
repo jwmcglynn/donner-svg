@@ -1147,6 +1147,8 @@ public:
     int depth = 0;
     int maxRelativeDepth = 0;
     bool useSharedLists = true;
+    bool inRootSpace = false;
+    bool hasRootSpaceReset = false;
     bool cycleDetected = false;
     bool hasAnyChildren = false;
     bool valid = true;
@@ -1322,8 +1324,10 @@ public:
       collection.valid = false;
       return;
     }
-    collection.entries.emplace_back(ComputedClipPathsComponent::ClipPath{
-        std::move(path), rootClipFromEntity, clipRule, hasOwnClipRule, layer});
+    collection.entries.emplace_back(
+        ComputedClipPathsComponent::ClipPath{std::move(path), rootClipFromEntity, clipRule,
+                                             hasOwnClipRule, layer, 0, collection.inRootSpace});
+    collection.hasRootSpaceReset = collection.hasRootSpaceReset || collection.inRootSpace;
     ++collection.flattenedCount;
     collection.transformBounds = mergeClipTransformBounds(
         collection.transformBounds, measureClipTransformBounds(rootClipFromEntity));
@@ -1351,6 +1355,8 @@ public:
           mergeClipTransformBounds(collection.transformBounds, *entityCheck);
     }
     collection.flattenedCount += child.list->flattenedCount;
+    collection.hasRootSpaceReset =
+        collection.hasRootSpaceReset || mapping.resetsToRootSpace || child.list->hasRootSpaceReset;
     collection.entries.emplace_back(ComputedClipPathsComponent::NestedClipPath{
         .list = child.list,
         .parentFromNested = mapping.parentFromNested,
@@ -1361,7 +1367,8 @@ public:
   }
 
   bool collectUnsharedClipPath(EntityHandle clipPathHandle, const Transform2d& rootClipFromNested,
-                               int nestedLayer, int nestedDepth, ClipPathCollection& parent) {
+                               int nestedLayer, int nestedDepth, bool nestedInRootSpace,
+                               ClipPathCollection& parent) {
     if (nestedDepth >= kMaxClipPathDepth || parent.state.visitedReferences >= kMaxClipPathVisits) {
       parent.state.budgetExceeded = true;
       return false;
@@ -1373,12 +1380,14 @@ public:
     unshared.layer = nestedLayer;
     unshared.depth = nestedDepth;
     unshared.useSharedLists = false;
+    unshared.inRootSpace = parent.inRootSpace || nestedInRootSpace;
     const bool valid = populateClipPathCollection(clipPathHandle, nestedLayer, unshared);
     parent.cycleDetected = parent.cycleDetected || unshared.cycleDetected;
     parent.maxRelativeDepth = std::max(parent.maxRelativeDepth, 1 + unshared.maxRelativeDepth);
     if (valid) {
       parent.flattenedCount = unshared.flattenedCount;
       parent.transformBounds = unshared.transformBounds;
+      parent.hasRootSpaceReset = parent.hasRootSpaceReset || unshared.hasRootSpaceReset;
     }
     return valid;
   }
@@ -1389,7 +1398,7 @@ public:
     const auto guardEntry = collection.state.guard.scoped(targetClipPath);
     if (!collection.useSharedLists) {
       return collectUnsharedClipPath(targetClipPath, mapping.parentFromNested, collection.layer + 1,
-                                     collection.depth + 1, collection);
+                                     collection.depth + 1, mapping.resetsToRootSpace, collection);
     }
     const std::size_t savedVisits = collection.state.visitedReferences;
     const BuiltClipPath child =
@@ -1404,7 +1413,7 @@ public:
     }
     collection.state.visitedReferences = savedVisits;
     return collectUnsharedClipPath(targetClipPath, mapping.parentFromNested, collection.layer + 1,
-                                   collection.depth + 1, collection);
+                                   collection.depth + 1, mapping.resetsToRootSpace, collection);
   }
 
   std::optional<NestedReferenceMapping> resolveTargetNestedMapping(
@@ -1769,6 +1778,7 @@ public:
       auto list = std::make_shared<ComputedClipPathsComponent::ClipPathList>();
       list->entries = std::move(entries);
       list->flattenedCount = collection.flattenedCount;
+      list->hasRootSpaceReset = collection.hasRootSpaceReset;
       builtList = std::move(list);
     }
 
