@@ -5,6 +5,7 @@
 #include <array>
 #include <cstring>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -1115,23 +1116,55 @@ private:
            prop.state != PropertyState::ExplicitUnset;
   }
 
-  template <typename Prop, typename Getter>
-  bool DescendantSpecifiedProperty(Entity spanEntity, Getter&& getProp) const {
-    Entity current = spanEntity;
-    while (current != entt::null && current != rootHandle_.entity()) {
-      if (const auto* style = registry_.try_get<ComputedStyleComponent>(current);
-          style && style->properties()) {
-        if (IsConcretePropertyOverride(getProp(*style->properties()))) {
-          return true;
-        }
-      } else if (const auto* authored = registry_.try_get<StyleComponent>(current);
-                 authored && IsConcretePropertyOverride(getProp(authored->properties()))) {
-        return true;
-      }
-      const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
-      current = tree ? tree->parent() : entt::null;
+  ComputedTextComponent::TextSpan::PseudoPropertyMask localConcreteOverrideMask(
+      Entity entity) const {
+    ComputedTextComponent::TextSpan::PseudoPropertyMask mask;
+    const PropertyRegistry* props = nullptr;
+    if (const auto* style = registry_.try_get<ComputedStyleComponent>(entity);
+        style && style->properties()) {
+      props = style->properties();
+    } else if (const auto* authored = registry_.try_get<StyleComponent>(entity)) {
+      props = &authored->properties();
     }
-    return false;
+    if (!props) {
+      return mask;
+    }
+    const auto tuple = props->allProperties();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+      if (IsConcretePropertyOverride(std::get<index.value>(tuple))) {
+        mask.set(index.value);
+      }
+    });
+    return mask;
+  }
+
+  const ComputedTextComponent::TextSpan::PseudoPropertyMask& descendantOverrideMask(
+      Entity spanEntity) const {
+    static const ComputedTextComponent::TextSpan::PseudoPropertyMask kEmptyMask;
+    if (spanEntity == entt::null || spanEntity == rootHandle_.entity()) {
+      return kEmptyMask;
+    }
+    if (const auto it = descendantOverrideMasks_.find(spanEntity);
+        it != descendantOverrideMasks_.end()) {
+      return it->second;
+    }
+    std::vector<Entity> pending;
+    ComputedTextComponent::TextSpan::PseudoPropertyMask inheritedMask;
+    for (Entity cur = spanEntity; cur != entt::null && cur != rootHandle_.entity();) {
+      if (const auto it = descendantOverrideMasks_.find(cur);
+          it != descendantOverrideMasks_.end()) {
+        inheritedMask = it->second;
+        break;
+      }
+      pending.push_back(cur);
+      const auto* tree = registry_.try_get<donner::components::TreeComponent>(cur);
+      cur = tree ? tree->parent() : entt::null;
+    }
+    for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
+      inheritedMask |= localConcreteOverrideMask(*it);
+      descendantOverrideMasks_.emplace(*it, inheritedMask);
+    }
+    return descendantOverrideMasks_.at(spanEntity);
   }
 
   const PropertyRegistry* resolveBasePropertiesForSpan(
@@ -1212,6 +1245,14 @@ private:
     return nullptr;
   }
 
+  const ComputedTextComponent::TextSpan::PseudoPropertyMask* firstLineDescendantMask(
+      Entity spanEntity, bool isFirstLine) const {
+    if (!isFirstLine || spanEntity == entt::null || spanEntity == rootHandle_.entity()) {
+      return nullptr;
+    }
+    return &descendantOverrideMask(spanEntity);
+  }
+
   std::shared_ptr<const PropertyRegistry> mergeSpanPseudoStyle(
       ComputedTextComponent::TextSpan& span, const PropertyRegistry& pseudoProps,
       bool isFirstLine) const {
@@ -1224,25 +1265,19 @@ private:
     bool overridesFill = false;
     bool overridesStroke = false;
     const auto srcTuple = pseudoProps.allProperties();
-    const bool isDescendant = span.sourceEntity != rootHandle_.entity();
+    const ComputedTextComponent::TextSpan::PseudoPropertyMask* descendantMask =
+        firstLineDescendantMask(span.sourceEntity, isFirstLine);
     PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
       const auto& src = std::get<index.value>(srcTuple);
       if (!src.isSpecified()) {
         return;
       }
       using PropType = std::decay_t<decltype(src)>;
-      if (isFirstLine && isDescendant) {
+      if (descendantMask != nullptr) {
         if constexpr (PropType::kCascadeMode == PropertyCascade::None) {
           return;
-        } else {
-          constexpr std::size_t kPropIndex = decltype(index)::value;
-          const bool overriddenByDescendant = DescendantSpecifiedProperty<PropType>(
-              span.sourceEntity, [](const PropertyRegistry& props) -> const PropType& {
-                return std::get<kPropIndex>(props.allProperties());
-              });
-          if (overriddenByDescendant) {
-            return;
-          }
+        } else if (descendantMask->test(index.value)) {
+          return;
         }
       }
       RecordPseudoPaintOverride(overridesFill, overridesStroke, pseudoProps, src);
@@ -1529,6 +1564,8 @@ private:
   std::vector<RcString> userLanguages_;
   std::vector<RcString> supportedExtensions_;
   std::shared_ptr<RetainedStyleBytes> retainedStyleBytes_;
+  mutable std::unordered_map<Entity, ComputedTextComponent::TextSpan::PseudoPropertyMask>
+      descendantOverrideMasks_;
   mutable std::vector<MergedPseudoCacheEntry> pseudoStyleCache_;
 };
 

@@ -6777,6 +6777,63 @@ TEST(TextEngineTest, FirstLinePseudoStyleTrimsWithCalcInlineSize) {
   EXPECT_THAT(text.spans[1].pseudoStyle, testing::IsNull());
 }
 
+TEST(TextEngineTest, FirstLetterPseudoBaselineShiftUsesPseudoFontMetrics) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <style>
+          text { font-family: BaseFace; font-size: 20px; }
+          text::first-letter { font-family: OtherFace; baseline-shift: 1ex; }
+        </style>
+        <text id="t" x="10" y="50">Hello</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_THAT(textElement, testing::Optional(testing::_));
+  const EntityHandle rootHandle = textElement->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(rootHandle, warnings);
+
+  auto resolveForProps = [](const Registry&, Entity, const PropertyRegistry& props, const Box2d&) {
+    FontMetrics fm = FontMetrics::DefaultsWithFontSize(20.0);
+    const auto families = props.fontFamily.get().value();
+    const bool isOtherFace = !families.empty() && std::string_view(families.front()) == "OtherFace";
+    fm.exUnitInEm = isOtherFace ? 0.8 : 0.4;
+    return fm;
+  };
+  auto resolveEntity = [](const Registry&, Entity, const Box2d&) {
+    FontMetrics fm = FontMetrics::DefaultsWithFontSize(20.0);
+    fm.exUnitInEm = 0.4;
+    return fm;
+  };
+  registry.ctx().erase<FontMetricsProvider>();
+  registry.ctx().emplace<FontMetricsProvider>(
+      FontMetricsProvider{resolveEntity, resolveEntity, resolveForProps});
+
+  auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+  engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+  ASSERT_THAT(text.spans, SizeIs(2));
+  ASSERT_THAT(text.spans[0].fontMetrics, testing::NotNull());
+  EXPECT_DOUBLE_EQ(text.spans[0].fontMetrics->exUnitInEm, 0.8);
+
+  TextLayoutParams params = MakeTextParams(20.0);
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, SizeIs(2));
+  ASSERT_THAT(runs[0].glyphs, Not(IsEmpty()));
+  ASSERT_THAT(runs[1].glyphs, Not(IsEmpty()));
+  // 1ex at 20px with OtherFace (exUnitInEm=0.8) shifts upward by 16px, not BaseFace's 8px.
+  EXPECT_NEAR(runs[1].glyphs.front().yPosition - runs[0].glyphs.front().yPosition, 16.0, 1e-4);
+}
+
 }  // namespace
 
 }  // namespace donner::svg

@@ -1131,6 +1131,22 @@ public:
     return found->second;
   }
 
+  FontMetrics resolveForProperties(Entity entity, const PropertyRegistry& properties,
+                                   bool measured) {
+    if (measured) {
+      if (const auto* provider = registry_.ctx().find<FontMetricsProvider>();
+          provider && provider->resolveForPropertiesReadOnly) {
+        FontMetrics resolved =
+            provider->resolveForPropertiesReadOnly(registry_, entity, properties, viewBox_);
+        if (!resolved.viewportSize.has_value()) {
+          resolved.viewportSize = fallback_.viewportSize;
+        }
+        return resolved;
+      }
+    }
+    return *get(entity, measured);
+  }
+
 private:
   Registry& registry_;
   const Box2d& viewBox_;
@@ -1284,7 +1300,8 @@ void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent
   span.hasResolvedFontSize = true;
   ResolveSpanTextLength(registry, span);
   if (span.pseudoStyle) {
-    FontMetrics fm = *metrics.get(styleEntity, SpanNeedsMeasuredFont(span, properties));
+    const bool needsMeasured = SpanNeedsMeasuredFont(span, properties);
+    FontMetrics fm = metrics.resolveForProperties(styleEntity, properties, needsMeasured);
     fm.fontSize = span.fontSize.toPixels(viewBox, fm, Lengthd::Extent::Mixed);
     span.fontSize = Lengthd(fm.fontSize, Lengthd::Unit::Px);
     ResolvePseudoSpanLineHeight(properties, viewBox, fm, span);

@@ -4464,5 +4464,40 @@ TEST_F(RendererDriverTest, DescendantExplicitInheritAndUnsetResolveThroughFirstL
   EXPECT_THAT(stayFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kGreen)));
 }
 
+TEST_F(RendererDriverTest, MultipleUseOccurrencesWithPseudoStylePreserveRelativePositionLists) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-letter { fill: red; }
+    </style>
+    <defs>
+      <text id="t" x="1em" y="50" font-family="sans-serif">Ab</text>
+    </defs>
+    <use href="#t" font-size="20"/>
+    <use href="#t" font-size="40"/>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::vector<double> firstLetterX;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* a = FindSpanWithText(text, "A")) {
+              if (!a->xList.empty() && a->xList[0].has_value()) {
+                firstLetterX.push_back(a->xList[0]->value);
+              }
+            }
+          });
+
+  driver.draw(document);
+
+  EXPECT_THAT(firstLetterX, testing::ElementsAre(testing::DoubleNear(20.0, 1e-6),
+                                                 testing::DoubleNear(40.0, 1e-6)));
+}
+
 }  // namespace
 }  // namespace donner::svg

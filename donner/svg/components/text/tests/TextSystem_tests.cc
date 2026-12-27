@@ -2171,4 +2171,54 @@ TEST_F(TextSystemTest, FirstLinePseudoSpansShareSnapshotsAndRespectRetainedStyle
   }
 }
 
+TEST_F(TextSystemTest, FirstLinePseudoStyleDeepTspanTreePreservesOverridesAndSharesSnapshots) {
+  std::string svg = R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-line { fill: red; stroke: yellow; letter-spacing: 2px; }
+      </style>
+      <text id="t">)";
+  svg += R"(<tspan fill="blue">)";
+  for (int i = 0; i < 60; ++i) {
+    svg += "<tspan>";
+  }
+  svg += R"(<tspan stroke="green">)";
+  for (int i = 0; i < 32; ++i) {
+    svg += "<tspan>x</tspan>";
+  }
+  svg += "</tspan>";
+  for (int i = 0; i < 60; ++i) {
+    svg += "</tspan>";
+  }
+  svg += "</tspan></text></svg>";
+
+  auto document = ParseAndCompute(svg);
+  Registry& registry = document.registry();
+  const Entity textEntity = document.querySelector("#t")->unsafeEntityHandle().entity();
+  const auto& computed = registry.get<ComputedTextComponent>(textEntity);
+
+  const PaintServer::Solid kBlue(css::Color(css::RGBA(0, 0, 255, 255)));
+  const PaintServer::Solid kGreen(css::Color(css::RGBA(0, 128, 0, 255)));
+  const PropertyRegistry* sharedSnapshot = nullptr;
+  int leafCount = 0;
+  for (const auto& span : computed.spans) {
+    if (span.text == "x") {
+      ASSERT_NE(span.pseudoStyle, nullptr);
+      if (sharedSnapshot == nullptr) {
+        sharedSnapshot = span.pseudoStyle.get();
+      } else {
+        EXPECT_EQ(span.pseudoStyle.get(), sharedSnapshot);
+      }
+      EXPECT_THAT(span.pseudoStyle->fill.get(), testing::Optional(PaintServer(kBlue)));
+      EXPECT_THAT(span.pseudoStyle->stroke.get(), testing::Optional(PaintServer(kGreen)));
+      EXPECT_THAT(span.pseudoStyle->letterSpacing.get(),
+                  testing::Optional(Lengthd(2.0, Lengthd::Unit::Px)));
+      EXPECT_FALSE(span.pseudoOverridesFill);
+      EXPECT_FALSE(span.pseudoOverridesStroke);
+      ++leafCount;
+    }
+  }
+  EXPECT_EQ(leafCount, 32);
+}
+
 }  // namespace donner::svg::components

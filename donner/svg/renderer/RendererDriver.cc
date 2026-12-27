@@ -3491,6 +3491,11 @@ bool DrawPreparedInstanceText(RendererInterface& renderer, Registry& registry,
 }
 #endif
 
+bool NeedsLocalTextCopy(const components::ComputedTextComponent& text,
+                        const TextStyleContext* styleContext) {
+  return text.needsWrappedFirstLineTrim || styleContext != nullptr;
+}
+
 /**
  * @brief Draw the spans of \p textRootEntity that \p instance is responsible for.
  *
@@ -3568,7 +3573,7 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
   }
   std::optional<components::ComputedTextComponent> localTextCopy;
   components::ComputedTextComponent* workingText = text;
-  if (text->needsWrappedFirstLineTrim) {
+  if (NeedsLocalTextCopy(*text, styleContext)) {
     localTextCopy.emplace(*text);
     workingText = &*localTextCopy;
   }

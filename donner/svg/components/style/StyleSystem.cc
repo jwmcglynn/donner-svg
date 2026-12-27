@@ -5538,24 +5538,30 @@ bool IsConcretePropertyOverride(const Prop& prop) {
          prop.state != PropertyState::ExplicitUnset;
 }
 
-template <typename Prop, typename Getter>
-bool DescendantSpecifiedPseudoProperty(const Registry& registry, Entity rootEntity,
-                                       Entity spanEntity, Getter&& getProp) {
+std::bitset<PropertyRegistry::numProperties()> ComputeDescendantPseudoOverrideMask(
+    const Registry& registry, Entity rootEntity, Entity spanEntity) {
+  std::bitset<PropertyRegistry::numProperties()> mask;
   Entity current = spanEntity;
   while (current != entt::null && current != rootEntity) {
+    const PropertyRegistry* props = nullptr;
     if (const auto* style = registry.try_get<ComputedStyleComponent>(current);
         style && style->properties()) {
-      if (IsConcretePropertyOverride(getProp(*style->properties()))) {
-        return true;
-      }
-    } else if (const auto* authored = registry.try_get<StyleComponent>(current);
-               authored && IsConcretePropertyOverride(getProp(authored->properties()))) {
-      return true;
+      props = style->properties();
+    } else if (const auto* authored = registry.try_get<StyleComponent>(current)) {
+      props = &authored->properties();
+    }
+    if (props != nullptr) {
+      const auto tuple = props->allProperties();
+      PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+        if (IsConcretePropertyOverride(std::get<index.value>(tuple))) {
+          mask.set(index.value);
+        }
+      });
     }
     const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
     current = tree ? tree->parent() : entt::null;
   }
-  return false;
+  return mask;
 }
 
 PropertyRegistry BuildPseudoInheritanceBase(const Registry& registry, Entity rootEntity,
@@ -5565,6 +5571,10 @@ PropertyRegistry BuildPseudoInheritanceBase(const Registry& registry, Entity roo
   const auto overlayTuple = overlay.allProperties();
   auto mergedTuple = merged.allPropertiesMutable();
   const bool isDescendant = containerEntity != rootEntity;
+  std::bitset<PropertyRegistry::numProperties()> descendantMask;
+  if (isDescendant) {
+    descendantMask = ComputeDescendantPseudoOverrideMask(registry, rootEntity, containerEntity);
+  }
   [&]<std::size_t... index>(std::index_sequence<index...>) {
     (
         [&]() {
@@ -5576,11 +5586,7 @@ PropertyRegistry BuildPseudoInheritanceBase(const Registry& registry, Entity roo
           if (isDescendant) {
             if constexpr (PropType::kCascadeMode == PropertyCascade::None) {
               return;
-            } else if (DescendantSpecifiedPseudoProperty<PropType>(
-                           registry, rootEntity, containerEntity,
-                           [](const PropertyRegistry& props) -> const PropType& {
-                             return std::get<index>(props.allProperties());
-                           })) {
+            } else if (descendantMask.test(index)) {
               return;
             }
           }
@@ -5920,20 +5926,15 @@ bool ResolveOccurrencePseudoVariables(
 }
 
 template <typename PropType, std::size_t Index>
-bool CanAdmitUnmaskedPseudoVar(const Registry& registry, Entity textRootEntity,
-                               Entity spanSourceEntity, bool allowAllResolvedVars,
-                               bool allowInheritedResolvedVars) {
+bool CanAdmitUnmaskedPseudoVar(const std::bitset<PropertyRegistry::numProperties()>& descendantMask,
+                               bool allowAllResolvedVars, bool allowInheritedResolvedVars) {
   if (allowAllResolvedVars) {
     return true;
   }
   if (!allowInheritedResolvedVars || PropType::kCascadeMode == PropertyCascade::None) {
     return false;
   }
-  return !DescendantSpecifiedPseudoProperty<PropType>(
-      registry, textRootEntity, spanSourceEntity,
-      [](const PropertyRegistry& props) -> const PropType& {
-        return std::get<Index>(props.allProperties());
-      });
+  return !descendantMask.test(Index);
 }
 
 void AccumulateOccurrencePseudoOpacity(const PropertyRegistry& activeLayer,
@@ -5995,6 +5996,11 @@ void ProjectResolvedPseudoLayerToMerged(const Registry& registry, Entity textRoo
                                         bool resolvedVars, bool allowAllResolvedVars,
                                         bool allowInheritedResolvedVars, PropertyRegistry& merged,
                                         StyleSystem::OccurrencePseudoMetadata* outMeta) {
+  std::bitset<PropertyRegistry::numProperties()> descendantMask;
+  if (resolvedVars && !allowAllResolvedVars && allowInheritedResolvedVars) {
+    descendantMask =
+        ComputeDescendantPseudoOverrideMask(registry, textRootEntity, spanSourceEntity);
+  }
   const auto resolvedTuple = resolvedLayer.allProperties();
   auto mergedTuple = merged.allPropertiesMutable();
   PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
@@ -6003,10 +6009,10 @@ void ProjectResolvedPseudoLayerToMerged(const Registry& registry, Entity textRoo
       return;
     }
     using PropType = std::decay_t<decltype(resolvedProp)>;
-    const bool admit = mask.test(index.value) ||
-                       (resolvedVars && CanAdmitUnmaskedPseudoVar<PropType, index.value>(
-                                            registry, textRootEntity, spanSourceEntity,
-                                            allowAllResolvedVars, allowInheritedResolvedVars));
+    const bool admit =
+        mask.test(index.value) ||
+        (resolvedVars && CanAdmitUnmaskedPseudoVar<PropType, index.value>(
+                             descendantMask, allowAllResolvedVars, allowInheritedResolvedVars));
     if (!admit) {
       return;
     }
