@@ -83,6 +83,8 @@ export interface GestureStreamResult {
    * compare it against the presented content scale to measure gain.
    */
   encodedScale: number;
+  /** Number of active legs dispatched. */
+  legs?: number;
 }
 
 /** Which engine's wheel encoding to emulate. */
@@ -147,6 +149,14 @@ export interface PanStreamOptions {
   momentumMs?: number;
   /** Sub-pixel `pointermove` jitter amplitude. */
   jitterPx?: number;
+  /**
+   * Repeat active legs with alternating sign, without pausing between legs,
+   * until `window.__donnerCompositedProbe.samples.length` reaches this count or
+   * `maxLegs` legs finish.
+   */
+  minProbeSamples?: number;
+  /** Upper bound on active legs when `minProbeSamples` is set. Defaults to 8. */
+  maxLegs?: number;
 }
 
 export interface DragStreamOptions {
@@ -215,9 +225,12 @@ interface StreamPlanEvent {
 
 interface StreamPlan {
   events: StreamPlanEvent[];
+  momentumEvents?: StreamPlanEvent[];
   intervalMs: number;
   x: number;
   y: number;
+  minProbeSamples?: number;
+  maxLegs?: number;
 }
 
 /**
@@ -236,6 +249,14 @@ async function runStreamPlan(page: Page, plan: StreamPlan): Promise<GestureStrea
       throw new Error("gesture stream: canvas#canvas not found");
     }
 
+    const probe = (): { samples?: unknown[] } | undefined =>
+      (window as unknown as {
+        __donnerCompositedProbe?: { samples?: unknown[] };
+      }).__donnerCompositedProbe;
+    if (plan.minProbeSamples !== undefined && plan.minProbeSamples > 0 && probe() === undefined) {
+      throw new Error("gesture stream: composited probe not installed");
+    }
+
     let activeWheelEvents = 0;
     let momentumWheelEvents = 0;
     let pointerEvents = 0;
@@ -246,9 +267,11 @@ async function runStreamPlan(page: Page, plan: StreamPlan): Promise<GestureStrea
 
     const start = performance.now();
     let previous = start;
-    for (const event of plan.events) {
+    const dispatch = async (event: StreamPlanEvent, direction: number): Promise<void> => {
       const clientX = plan.x + event.jitterX;
       const clientY = plan.y + event.jitterY;
+      const deltaX = event.deltaX === 0 ? 0 : event.deltaX * direction;
+      const deltaY = event.deltaY === 0 ? 0 : event.deltaY * direction;
       if (event.pointerMove) {
         target.dispatchEvent(
           new PointerEvent("pointermove", {
@@ -271,8 +294,8 @@ async function runStreamPlan(page: Page, plan: StreamPlan): Promise<GestureStrea
           clientY,
           ctrlKey: event.ctrlKey,
           deltaMode: WheelEvent.DOM_DELTA_PIXEL,
-          deltaX: event.deltaX,
-          deltaY: event.deltaY,
+          deltaX,
+          deltaY,
         }),
       );
       if (event.momentum) {
@@ -280,10 +303,10 @@ async function runStreamPlan(page: Page, plan: StreamPlan): Promise<GestureStrea
       } else {
         activeWheelEvents += 1;
       }
-      totalDeltaX += event.deltaX;
-      totalDeltaY += event.deltaY;
+      totalDeltaX += deltaX;
+      totalDeltaY += deltaY;
       if (event.ctrlKey) {
-        encodedScale *= Math.exp(-event.deltaY / 100);
+        encodedScale *= Math.exp(-deltaY / 100);
       }
 
       // Pace against the stream's own start rather than accumulating a fresh
@@ -308,6 +331,26 @@ async function runStreamPlan(page: Page, plan: StreamPlan): Promise<GestureStrea
       const nextAt = start + intervals.length * plan.intervalMs;
       const waitMs = Math.max(0, nextAt - now);
       await new Promise((resolve) => setTimeout(resolve, waitMs));
+    };
+
+    const maxLegs = plan.minProbeSamples === undefined ? 1 : Math.max(1, plan.maxLegs ?? 8);
+    let legs = 0;
+    let lastDirection = 1;
+    for (let leg = 0; leg < maxLegs; ++leg) {
+      legs += 1;
+      lastDirection = leg % 2 === 0 ? 1 : -1;
+      for (const event of plan.events) {
+        await dispatch(event, lastDirection);
+      }
+      if (
+        plan.minProbeSamples === undefined
+        || (probe()?.samples?.length ?? 0) >= plan.minProbeSamples
+      ) {
+        break;
+      }
+    }
+    for (const event of plan.momentumEvents ?? []) {
+      await dispatch(event, lastDirection);
     }
     const elapsedMs = performance.now() - start;
 
@@ -324,6 +367,7 @@ async function runStreamPlan(page: Page, plan: StreamPlan): Promise<GestureStrea
       totalDeltaX,
       totalDeltaY,
       encodedScale,
+      legs,
     };
   }, plan);
 }
@@ -462,9 +506,9 @@ export async function panStream(
   const perEventDeltaX = options.dxPerSec / hz;
   const perEventDeltaY = options.dyPerSec / hz;
 
-  const events: StreamPlanEvent[] = [];
+  const activeEvents: StreamPlanEvent[] = [];
   for (let index = 0; index < activeCount; ++index) {
-    events.push({
+    activeEvents.push({
       ctrlKey: false,
       deltaX: perEventDeltaX,
       deltaY: perEventDeltaY,
@@ -474,10 +518,11 @@ export async function panStream(
     });
   }
 
+  const momentumEvents: StreamPlanEvent[] = [];
   const momentumCount = Math.max(0, Math.round((momentumMs * hz) / 1000));
   for (let index = 0; index < momentumCount; ++index) {
     const decay = Math.exp((-3 * index) / Math.max(1, momentumCount - 1));
-    events.push({
+    momentumEvents.push({
       ctrlKey: false,
       deltaX: perEventDeltaX * decay,
       deltaY: perEventDeltaY * decay,
@@ -487,7 +532,23 @@ export async function panStream(
     });
   }
 
-  return runStreamPlan(page, { events, intervalMs, x: at.x, y: at.y });
+  if (options.minProbeSamples !== undefined) {
+    return runStreamPlan(page, {
+      events: activeEvents,
+      momentumEvents,
+      intervalMs,
+      x: at.x,
+      y: at.y,
+      minProbeSamples: options.minProbeSamples,
+      maxLegs: options.maxLegs,
+    });
+  }
+  return runStreamPlan(page, {
+    events: [...activeEvents, ...momentumEvents],
+    intervalMs,
+    x: at.x,
+    y: at.y,
+  });
 }
 
 /**

@@ -627,6 +627,7 @@ js_run_binary(
         "composited-probe-evidence.mjs",
         "composited-probe.ts",
         "drag-ordering.ts",
+        "gesture-streams.ts",
     ],
     outs = ["composited-drag-controls.cjs"],
     args = [
