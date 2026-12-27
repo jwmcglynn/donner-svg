@@ -103,7 +103,10 @@ SANITIZER_VARIANT_PACKAGES = {
     ),
     "donner/svg/tests": struct(
         sanitizers = ("tsan",),
-        test_names = ("svg_document_concurrency_tests",),
+        test_names = (
+            "svg_document_concurrency_tests",
+            "svg_element_lifetime_tests",
+        ),
         shard_count = None,
     ),
     "donner/svg/tool": struct(

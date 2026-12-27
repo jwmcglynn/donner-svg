@@ -27,6 +27,7 @@
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/FontMetricDependenciesComponent.h"
 #include "donner/svg/components/FontPaintDependenciesComponent.h"
+#include "donner/svg/components/NodeLifetimeCollector.h"
 #include "donner/svg/components/ReferenceInvalidation.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
@@ -2619,6 +2620,14 @@ bool IsPreparationCancelled(const std::function<bool()>& shouldCancel) {
   return shouldCancel && shouldCancel();
 }
 
+/// Keep detached nodes alive while the document is prepared. A callback of the application can
+/// release the last handle to one.
+std::optional<DetachedNodeCollectionDeferral> DeferDetachedNodeCollection(Registry& registry) {
+  const auto* context = registry.ctx().find<SVGDocumentContext>();
+  return context != nullptr ? std::make_optional(context->deferDetachedNodeCollection())
+                            : std::nullopt;
+}
+
 }  // namespace
 
 void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& warningSink,
@@ -2630,6 +2639,9 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
                                                           ParseWarningSink& warningSink,
                                                           const std::function<bool()>& shouldCancel,
                                                           StylePassScheduler scheduler) {
+  // A callback of the last frame can have released elements.
+  NodeLifetimeCollector::CollectPutOff(registry_);
+  const auto deferral = DeferDetachedNodeCollection(registry_);
   if (IsPreparationCancelled(shouldCancel)) {
     return false;
   }
@@ -2698,6 +2710,7 @@ void RenderingContext::ensureComputedComponents(ParseWarningSink& warningSink,
 bool RenderingContext::ensureComputedComponentsInterruptibly(
     ParseWarningSink& warningSink, StylePassScheduler scheduler,
     const std::function<bool()>& shouldCancel) {
+  const auto deferral = DeferDetachedNodeCollection(registry_);
   if (shouldCancel && shouldCancel()) {
     return false;
   }

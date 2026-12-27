@@ -643,7 +643,8 @@ ElementAnchor::ElementAnchor(EntityHandle handle) : entity_(handle ? handle.enti
       lifetime = &handle.get_or_emplace<components::NodeLifetimeComponent>();
     }
     generation_ = lifetime->generation;
-    externalRefs_ = lifetime->externalRefs;
+    externalRefs_ = lifetime->externalRefs.get();
+    acquire();
   }
 }
 
@@ -651,11 +652,13 @@ ElementAnchor::ElementAnchor(const ElementAnchor& other)
     : documentHandle_(other.documentHandle_),
       externalRefs_(other.externalRefs_),
       entity_(other.entity_),
-      generation_(other.generation_) {}
+      generation_(other.generation_) {
+  acquire();
+}
 
 ElementAnchor::ElementAnchor(ElementAnchor&& other) noexcept
     : documentHandle_(std::move(other.documentHandle_)),
-      externalRefs_(std::move(other.externalRefs_)),
+      externalRefs_(std::exchange(other.externalRefs_, nullptr)),
       entity_(other.entity_),
       generation_(other.generation_) {
   other.entity_ = entt::null;
@@ -674,6 +677,7 @@ ElementAnchor& ElementAnchor::operator=(const ElementAnchor& other) {
   release();
   documentHandle_ = other.documentHandle_;
   externalRefs_ = other.externalRefs_;
+  acquire();
   entity_ = other.entity_;
   generation_ = other.generation_;
   return *this;
@@ -686,7 +690,7 @@ ElementAnchor& ElementAnchor::operator=(ElementAnchor&& other) noexcept {
 
   release();
   documentHandle_ = std::move(other.documentHandle_);
-  externalRefs_ = std::move(other.externalRefs_);
+  externalRefs_ = std::exchange(other.externalRefs_, nullptr);
   entity_ = other.entity_;
   generation_ = other.generation_;
   other.entity_ = entt::null;
@@ -732,15 +736,22 @@ void ElementAnchor::assertScopedEntityHandleAccessAllowed() const {
       "use unsafeEntityHandle() for intentionally unguarded ECS access");
 }
 
+void ElementAnchor::acquire() noexcept {
+  if (externalRefs_ != nullptr) {
+    components::NodeExternalRefState::Acquire(externalRefs_);
+  }
+}
+
 void ElementAnchor::release() noexcept {
-  if (!externalRefs_) {
+  using State = components::NodeExternalRefState;
+  if (externalRefs_ == nullptr) {
     return;
   }
 
-  const bool lastPublicHandle = externalRefs_.use_count() == 2;
-  const bool potentiallyDetached = externalRefs_->isDetached.load(std::memory_order_acquire);
-  externalRefs_.reset();
-  if (!lastPublicHandle || !potentiallyDetached || !documentHandle_ || entity_ == entt::null) {
+  // Collect only if this was the last wrapper of a detached node that still has its component.
+  const std::uint32_t before = State::Release(std::exchange(externalRefs_, nullptr));
+  if (before != (2 * State::kReference | State::kDetached) || !documentHandle_ ||
+      entity_ == entt::null) {
     return;
   }
 
@@ -753,7 +764,7 @@ void ElementAnchor::release() noexcept {
     if (auto* lifetime = handle.try_get<components::NodeLifetimeComponent>()) {
       if (lifetime->generation == generation_ && !lifetime->isAttached() &&
           lifetime->externalRefCount() == 0) {
-        components::NodeLifetimeCollector::Collect(registry);
+        components::NodeLifetimeCollector::CollectReleased(handle);
       }
     }
   };
@@ -764,6 +775,8 @@ void ElementAnchor::release() noexcept {
     auto writeAccess = readAccess.tryUpgrade();
     if (writeAccess) {
       collectIfUnreferenced(writeAccess->registry());
+    } else {
+      documentHandle_->requestCreatedNodeSearch();
     }
     return;
   }
@@ -1799,9 +1812,6 @@ SVGElement SVGElement::cloneNode(bool deep) const {
   if (const SVGDocument document = result.ownerDocument(); deep && document.hasSourceStore()) {
     details::CopyTextNodes(document.xmlDocument(), clones);
   }
-  // Destroy the copy if its last handle goes away before it is inserted.
-  components::NodeLifetimeCollector::EnqueueDetachedRoot(*result.handle_.registry(),
-                                                         clones.front().second.entity());
   return result;
 }
 
@@ -2146,12 +2156,14 @@ EntityHandle SVGElement::CreateEmptyEntity(SVGDocument& document) {
 EntityHandle SVGElement::CreateEmptyEntity(DocumentWriteAccess& access) {
   Registry& registry = access.registry();
   Entity entity = registry.create();
+  registry.emplace<components::CreatedRootComponent>(entity);
 
   return EntityHandle(registry, entity);
 }
 
 void SVGElement::CreateEntityOn(EntityHandle handle, const xml::XMLQualifiedNameRef& tagName,
                                 ElementType type) {
+  // An element of an XML node already has a tree component.
   if (!handle.all_of<donner::components::TreeComponent>()) {
     handle.emplace<donner::components::TreeComponent>(tagName);
   }

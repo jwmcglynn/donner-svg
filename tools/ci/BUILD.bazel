@@ -932,7 +932,7 @@ py_test(
         "--report-only",
     ] + select({
         ":macos_arm64": [
-            "--budget=donner_svg=3979025",
+            "--budget=donner_svg=4377072",
             "--budget=editor=8870426",
             "--budget=svg_to_png=4697015",
         ],

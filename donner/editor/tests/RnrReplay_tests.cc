@@ -368,8 +368,8 @@ protected:
 
     SelectTool selectTool;
 
-    RenderWorker renderWorker({.mode = renderThreadMode_});
     svg::Renderer renderer;
+    RenderWorker renderWorker({.mode = renderThreadMode_});
     out->usesTexturePresentation = renderer.requiresTextureSnapshotPresentation();
 
     SyncCanvasSize(app, viewport);
@@ -586,8 +586,8 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
   viewport.resetTo100Percent();
 
   SelectTool selectTool;
-  RenderWorker renderWorker;
   svg::Renderer renderer;
+  RenderWorker renderWorker;
   SyncCanvasSize(app, viewport);
 
   // Initial render so the compositor is warm.
@@ -702,8 +702,8 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
   // anything in the carry-over pipeline is producing wrong pixels,
   // this comparison surfaces it.
   EditorApp groundTruthApp;
-  RenderWorker groundTruthAsync;
   svg::Renderer groundTruthRenderer;
+  RenderWorker groundTruthAsync;
   ASSERT_TRUE(groundTruthApp.loadFromString(liveSource_));
   SyncCanvasSize(groundTruthApp, viewport);
   SelectTool groundTruthSelectTool;
@@ -752,8 +752,8 @@ TEST_F(RnrReplayTest, FilterPostDragJumpReplayMatchesGroundTruth) {
   ASSERT_FALSE(snapshot.bitmap.empty());
 
   EditorApp groundTruthApp;
-  RenderWorker groundTruthAsync;
   svg::Renderer groundTruthRenderer;
+  RenderWorker groundTruthAsync;
   ASSERT_TRUE(groundTruthApp.loadFromString(liveSource_));
   groundTruthApp.document().document().setCanvasSize(snapshot.bitmap.dimensions.x,
                                                      snapshot.bitmap.dimensions.y);
