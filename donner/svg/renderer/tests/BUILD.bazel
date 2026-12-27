@@ -2523,6 +2523,29 @@ donner_cc_test(
     ],
 )
 
+# Every SVG of the same corpora: where the font collection answers a target without building the
+# font dependency graph, the graph gives the same answer. Nothing is drawn to pixels and the
+# shortcut reads no text tier or backend state, so the default configuration alone covers it.
+donner_cc_test(
+    name = "font_independence_corpus_tests",
+    srcs = ["FontIndependenceCorpus_tests.cc"],
+    shard_count = 8,
+    deps = [
+        ":mock_renderer_interface",
+        ":svg_corpus",
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/components:components_core",
+        "//donner/svg/components:element_type_component",
+        "//donner/svg/components:font_resource_graph",
+        "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/resources:font_catalog_types",
+        "//donner/svg/resources:font_manager",
+        "//donner/svg/resources:sandboxed_file_resource_loader",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 # The rule index only skips rules that cannot match: over the same corpora, the indexed cascade
 # computes every style and reports every matched rule exactly as the cascade that tests every rule.
 donner_cc_test(
