@@ -1203,3 +1203,34 @@ TEST(PainterTest, WideStrokeOfSmallCircleAndEllipseHasNoHole) {
     EXPECT_EQ(ring->alpha(), 255u);
   }
 }
+
+TEST(PainterTest, LargeCoordinateReflexPolygonKeepsStrokeBoundary) {
+  constexpr float kOffset = 10000000.0f;
+  PathBuilder pb;
+  pb.moveTo(44.0f + kOffset, 56.0f + kOffset);
+  pb.lineTo(44.0f + kOffset, 49.0f + kOffset);
+  pb.lineTo(82.0f + kOffset, 45.0f + kOffset);
+  pb.lineTo(82.0f + kOffset, 42.0f + kOffset);
+  pb.lineTo(76.0f + kOffset, 41.0f + kOffset);
+  pb.close();
+  const auto path = pb.finish();
+  ASSERT_THAT(path, ::testing::Optional(::testing::_));
+
+  Paint paint;
+  paint.setColorRgba8(0, 0, 0, 255);
+  paint.antiAlias = true;
+
+  Stroke stroke;
+  stroke.width = 20.0f;
+  stroke.lineJoin = LineJoin::Round;
+
+  auto pixmap = Pixmap::fromSize(100, 100);
+  ASSERT_THAT(pixmap, ::testing::Optional(::testing::_));
+  auto view = pixmap->mutableView();
+  tiny_skia::Painter::strokePath(view, *path, paint, stroke,
+                                 Transform::fromTranslate(-kOffset, -kOffset));
+
+  const auto pixel = pixmap->pixel(73, 34);
+  ASSERT_THAT(pixel, ::testing::Optional(::testing::_));
+  EXPECT_EQ(pixel->alpha(), 255u);
+}

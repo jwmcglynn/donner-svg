@@ -632,6 +632,7 @@ void ContourTracker::reset(Point start) {
   turnSign_ = 0;
   hasFirstVec_ = false;
   hasPrevVec_ = false;
+  hasCurve_ = false;
   convex_ = start.isFinite();
 }
 
@@ -643,13 +644,18 @@ void ContourTracker::recordTurn(double ax, double ay, double bx, double by) {
     convex_ = false;
     return;
   }
-  // Conic-to-quad subdivision introduces a few float32 ULPs of noise scaled by coordinate
-  // magnitude, which can slightly invert collinear control edges on small circles away from 0.
-  const double maxCoord =
-      std::max({std::abs(static_cast<double>(min_.x)), std::abs(static_cast<double>(min_.y)),
-                std::abs(static_cast<double>(max_.x)), std::abs(static_cast<double>(max_.y))});
-  constexpr double kFloatEps = std::numeric_limits<float>::epsilon();
-  const double crossTol = std::max(1e-6 * scale, 4.0 * kFloatEps * maxCoord * (lenA + lenB));
+  // Line-only contours keep a strict collinearity tolerance so large coordinates never swallow
+  // reflex turns. Curved contours allow a few float32 ULPs of conic-to-quad seam noise, capped
+  // at 1e-3 rad so real turns still fail closed.
+  double crossTol = 1e-6 * scale;
+  if (hasCurve_) {
+    const double maxCoord =
+        std::max({std::abs(static_cast<double>(min_.x)), std::abs(static_cast<double>(min_.y)),
+                  std::abs(static_cast<double>(max_.x)), std::abs(static_cast<double>(max_.y))});
+    constexpr double kFloatEps = std::numeric_limits<float>::epsilon();
+    const double ulpTol = 4.0 * kFloatEps * maxCoord * (lenA + lenB);
+    crossTol = std::max(crossTol, std::min(ulpTol, 1e-3 * scale));
+  }
   const double cross = ax * by - ay * bx;
   const double dot = ax * bx + ay * by;
   // Ignore near-collinear forward jitter; reject 180-degree reversals.
@@ -716,7 +722,7 @@ bool ContourTracker::isFilledByWideStroke(float strokeWidth) const {
     return false;
   }
   constexpr double kTwoPi = 6.28318530717958647692;
-  if (totalTurn_ > kTwoPi + 0.1) {
+  if (std::abs(totalTurn_ - kTwoPi) > 1e-2) {
     return false;
   }
   const double width = static_cast<double>(max_.x) - min_.x;
@@ -893,11 +899,13 @@ std::optional<Path> PathStroker::strokeInner(const Path& path, float width, floa
         lineTo(segment->pts[0], &iter);
         break;
       case PathSegment::Kind::QuadTo:
+        contourTracker_.markCurve();
         contourTracker_.addPoint(segment->pts[0]);
         contourTracker_.addPoint(segment->pts[1]);
         quadTo(segment->pts[0], segment->pts[1]);
         break;
       case PathSegment::Kind::CubicTo:
+        contourTracker_.markCurve();
         contourTracker_.addPoint(segment->pts[0]);
         contourTracker_.addPoint(segment->pts[1]);
         contourTracker_.addPoint(segment->pts[2]);

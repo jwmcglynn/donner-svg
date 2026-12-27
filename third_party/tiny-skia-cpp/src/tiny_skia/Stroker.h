@@ -79,6 +79,8 @@ class ContourTracker {
   void reset(Point start);
   /// Appends a control or endpoint of the current contour.
   void addPoint(Point p);
+  /// Marks the current contour as containing a curve segment (quad or cubic).
+  void markCurve() { hasCurve_ = true; }
   /// Closes the polygon back to its starting point and records the wrap-around turn.
   void close();
   /// Returns true when the closed contour is simple and convex with minor extent <= \p strokeWidth.
@@ -101,6 +103,7 @@ class ContourTracker {
   int turnSign_ = 0;
   bool hasFirstVec_ = false;
   bool hasPrevVec_ = false;
+  bool hasCurve_ = false;
   bool convex_ = false;
 };
 
