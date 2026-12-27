@@ -1569,6 +1569,164 @@ TEST(GeodeAdoptedRuntimeDeviceSource, QueueIdleStallBoundAndReadbackBudgetForTes
   EXPECT_EQ(context->snapshotReadbackBudgetForTesting(), std::chrono::hours(1));
 }
 
+class ManualSerialDevice final : public gpu::Device {
+public:
+  uint64_t completedSerial() const override {
+    return completedSerial_.load(std::memory_order_acquire);
+  }
+
+  void setCompletedSerial(uint64_t serial) {
+    completedSerial_.store(serial, std::memory_order_release);
+  }
+
+  void setWaitEnd(gpu::SerialWaitEnd end) { waitEnd_ = end; }
+
+  const std::vector<uint64_t>& waitedSerials() const { return waitedSerials_; }
+
+protected:
+  gpu::SerialWaitResult onWaitForSerialUnlessStalled(uint64_t serial,
+                                                     std::chrono::milliseconds) override {
+    waitedSerials_.push_back(serial);
+    if (waitEnd_ == gpu::SerialWaitEnd::Completed) {
+      completedSerial_.store(serial, std::memory_order_release);
+    }
+    return gpu::SerialWaitResult{.end = waitEnd_, .waited = std::chrono::milliseconds{0}};
+  }
+
+  gpu::Status onCreateShaderModule(uint32_t, const gpu::ShaderModuleDescriptor&) override {
+    return gpu::OkStatus();
+  }
+  gpu::Status onCreateBuffer(uint32_t, const gpu::BufferDescriptor&) override {
+    return gpu::OkStatus();
+  }
+  gpu::Status onCreateTexture(uint32_t, const gpu::TextureDescriptor&) override {
+    return gpu::OkStatus();
+  }
+  gpu::Status onCreateTextureView(uint32_t, uint32_t, const gpu::TextureViewDescriptor&) override {
+    return gpu::OkStatus();
+  }
+  gpu::Status onCreateSampler(uint32_t, const gpu::SamplerDescriptor&) override {
+    return gpu::OkStatus();
+  }
+  gpu::Status onCreateBindGroupLayout(uint32_t, const gpu::BindGroupLayoutDescriptor&) override {
+    return gpu::OkStatus();
+  }
+  gpu::Status onCreateBindGroup(uint32_t, const gpu::BindGroupDescriptor&) override {
+    return gpu::OkStatus();
+  }
+  gpu::Status onCreatePipelineLayout(uint32_t, const gpu::PipelineLayoutDescriptor&) override {
+    return gpu::OkStatus();
+  }
+  gpu::Status onCreateRenderPipeline(uint32_t, const gpu::RenderPipelineDescriptor&) override {
+    return gpu::OkStatus();
+  }
+  gpu::Status onCreateComputePipeline(uint32_t, const gpu::ComputePipelineDescriptor&) override {
+    return gpu::OkStatus();
+  }
+  void onDestroyResource(std::string_view, uint32_t) override {}
+  gpu::Status onWriteBuffer(uint32_t, uint64_t, std::span<const uint8_t>) override {
+    return gpu::OkStatus();
+  }
+  gpu::Status onWriteTexture(uint32_t, std::span<const uint8_t>, const gpu::TexelCopyBufferLayout&,
+                             const gpu::Extent2d&, const gpu::Origin2d&) override {
+    return gpu::OkStatus();
+  }
+  gpu::Status onSubmit(uint64_t, std::span<const gpu::SubmittedCommandBuffer>) override {
+    return gpu::OkStatus();
+  }
+
+private:
+  std::atomic<uint64_t> completedSerial_{0};
+  gpu::SerialWaitEnd waitEnd_ = gpu::SerialWaitEnd::Completed;
+  std::vector<uint64_t> waitedSerials_;
+};
+
+class ManualSerialDeviceSource final : public GeodeRuntimeDeviceSource {
+public:
+  std::unique_ptr<gpu::Device> openRuntimeDevice() override {
+    auto device = std::make_unique<ManualSerialDevice>();
+    lastOpened = device.get();
+    return device;
+  }
+
+  ManualSerialDevice* lastOpened = nullptr;
+};
+
+TEST(GeodeSplitSubmissionPacingTest, WaitsForPreviousSplitWhenEnabled) {
+  auto source = std::make_shared<ManualSerialDeviceSource>();
+  auto lostState = std::make_shared<gpu::DeviceLostState>();
+  GeodeGpuRootCapabilities capabilities;
+  capabilities.backendHint = GpuBackendHint::NonVulkan;
+  std::shared_ptr<GeodeGpuRoot> root = AdoptRuntimeDeviceSource(source, capabilities, lostState);
+  ASSERT_THAT(root, NotNull());
+  std::unique_ptr<GeodeDevice> device =
+      GeodeDevice::CreateOverSelectedRoot(std::move(root), gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(device, NotNull());
+  ASSERT_THAT(source->lastOpened, NotNull());
+
+  EXPECT_THAT(device->pacesSplitFrameSubmissions(), IsFalse());
+  device->setPacesSplitSubmissionsForTesting(true);
+  EXPECT_THAT(device->pacesSplitFrameSubmissions(), IsTrue());
+
+  EXPECT_THAT(device->waitForSplitSubmissionRoom(), IsTrue());
+  EXPECT_THAT(source->lastOpened->waitedSerials(), testing::IsEmpty());
+
+  device->recordSplitSubmission(1);
+  EXPECT_THAT(device->waitForSplitSubmissionRoom(), IsTrue());
+  EXPECT_THAT(source->lastOpened->waitedSerials(), testing::ElementsAre(1u));
+
+  device->recordSplitSubmission(2);
+  // Older serials must not lower the pending split watermark.
+  device->recordSplitSubmission(1);
+  EXPECT_THAT(device->waitForSplitSubmissionRoom(), IsTrue());
+  EXPECT_THAT(source->lastOpened->waitedSerials(), testing::ElementsAre(1u, 2u));
+
+  source->lastOpened->setCompletedSerial(2);
+  EXPECT_THAT(device->waitForSplitSubmissionRoom(), IsTrue());
+  EXPECT_THAT(source->lastOpened->waitedSerials(), testing::ElementsAre(1u, 2u));
+}
+
+TEST(GeodeSplitSubmissionPacingTest, SkipsUnpacedBackends) {
+  for (const GpuBackendHint hint : {GpuBackendHint::NonVulkan, GpuBackendHint::Vulkan}) {
+    auto source = std::make_shared<ManualSerialDeviceSource>();
+    auto lostState = std::make_shared<gpu::DeviceLostState>();
+    GeodeGpuRootCapabilities capabilities;
+    capabilities.backendHint = hint;
+    std::shared_ptr<GeodeGpuRoot> root = AdoptRuntimeDeviceSource(source, capabilities, lostState);
+    ASSERT_THAT(root, NotNull());
+    std::unique_ptr<GeodeDevice> device =
+        GeodeDevice::CreateOverSelectedRoot(std::move(root), gpu::TextureFormat::RGBA8Unorm);
+    ASSERT_THAT(device, NotNull());
+    ASSERT_THAT(source->lastOpened, NotNull());
+
+    EXPECT_THAT(device->pacesSplitFrameSubmissions(), IsFalse());
+    device->recordSplitSubmission(1);
+    EXPECT_THAT(device->waitForSplitSubmissionRoom(), IsTrue());
+    EXPECT_THAT(source->lastOpened->waitedSerials(), testing::IsEmpty());
+  }
+}
+
+TEST(GeodeSplitSubmissionPacingTest, DeclaresLossOnStalledSplitWait) {
+  auto source = std::make_shared<ManualSerialDeviceSource>();
+  auto lostState = std::make_shared<gpu::DeviceLostState>();
+  GeodeGpuRootCapabilities capabilities;
+  capabilities.backendHint = GpuBackendHint::NonVulkan;
+  std::shared_ptr<GeodeGpuRoot> root = AdoptRuntimeDeviceSource(source, capabilities, lostState);
+  ASSERT_THAT(root, NotNull());
+  std::unique_ptr<GeodeDevice> device =
+      GeodeDevice::CreateOverSelectedRoot(std::move(root), gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(device, NotNull());
+  ASSERT_THAT(source->lastOpened, NotNull());
+
+  device->setPacesSplitSubmissionsForTesting(true);
+  source->lastOpened->setWaitEnd(gpu::SerialWaitEnd::Stalled);
+  device->recordSplitSubmission(1);
+
+  EXPECT_THAT(device->waitForSplitSubmissionRoom(), IsFalse());
+  EXPECT_THAT(source->lastOpened->waitedSerials(), testing::ElementsAre(1u));
+  EXPECT_THAT(device->isDeviceLost(), IsTrue());
+}
+
 TEST(GeodeDevice, NativeBackendFilterSyncMatchesBackendIdentity) {
   std::shared_ptr<GeodeDevice> device = AcquireSharedGeodeTestDevice();
   if (!device) {
@@ -1577,8 +1735,10 @@ TEST(GeodeDevice, NativeBackendFilterSyncMatchesBackendIdentity) {
   const GpuBackendKind backend = device->physicalDeviceOwner()->root().capabilities().backend;
   if (backend == GpuBackendKind::NativeMetal) {
     EXPECT_THAT(device->requiresChunkBoundaryFilterSync(), IsFalse());
+    EXPECT_THAT(device->pacesSplitFrameSubmissions(), IsTrue());
   } else if (backend == GpuBackendKind::NativeVulkan) {
     EXPECT_THAT(device->requiresChunkBoundaryFilterSync(), IsTrue());
+    EXPECT_THAT(device->pacesSplitFrameSubmissions(), IsFalse());
   }
 }
 
