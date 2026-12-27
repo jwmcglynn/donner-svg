@@ -72,6 +72,18 @@ std::vector<std::string_view> RolesWhere(const Predicate& predicate) {
   return result;
 }
 
+/// Get the names of all nodes with \p role in a document with \p content, in document order.
+std::vector<std::string> NamesOf(AccessibilityRole role, std::string_view content) {
+  std::vector<std::string> result;
+  for (const AccessibilityNode& node :
+       ComputeAccessibilityTree(instantiateSubtree(content)).nodes) {
+    if (node.role == role) {
+      result.push_back(node.name);
+    }
+  }
+  return result;
+}
+
 std::size_t TotalTextSize(const AccessibilityTree& tree) {
   std::size_t size = 0;
   for (const AccessibilityNode& node : tree.nodes) {
@@ -754,6 +766,123 @@ graphics-document ""
 )"));
 }
 
+// https://www.w3.org/TR/accname-1.2/#comp_embedded_control_textbox
+TEST(AccessibilitySystemTests, TextBoxValuesInNames) {
+  EXPECT_THAT(NamesOf(AccessibilityRole::Button, R"(
+      <g id="box" role="textbox" aria-label="Times"><text>5</text></g>
+      <g role="button" aria-labelledby="box"/>
+      <g id="search" role="searchbox" aria-label="Search"><text>star</text></g>
+      <g role="button" aria-labelledby="search"/>
+      <g id="empty" role="textbox" aria-label="Notes"/>
+      <g role="button" aria-labelledby="empty"/>
+      <text role="button">Flash
+        <tspan role="textbox" aria-label="number of times">3</tspan> times</text>)"),
+              ElementsAre("5", "star", "Notes", "Flash 3 times"));
+  EXPECT_THAT(NamesOf(AccessibilityRole::Textbox, R"(
+      <g id="itself" role="textbox" aria-label="Times" aria-labelledby="itself">
+        <text>5</text>
+      </g>)"),
+              ElementsAre("Times"));
+}
+
+// https://www.w3.org/TR/accname-1.2/#comp_embedded_control_combobox_or_listbox
+TEST(AccessibilitySystemTests, ChosenOptionsOfListBoxesInNames) {
+  EXPECT_THAT(NamesOf(AccessibilityRole::Button, R"(
+      <g id="size" role="listbox" aria-label="Size">
+        <g role="option"><text>Small</text></g>
+        <g role="option" aria-selected="true"><text>Large</text></g>
+      </g>
+      <g role="button" aria-labelledby="size"/>
+      <g id="colors" role="listbox" aria-multiselectable="true">
+        <g role="group" aria-label="Warm">
+          <g role="option" aria-selected="true" aria-label="Red"/>
+          <g role="option" aria-selected="false" aria-label="Orange"/>
+        </g>
+        <g role="option" aria-selected="true"><title>Blue</title></g>
+      </g>
+      <g role="button" aria-labelledby="colors"/>
+      <g id="owner" role="listbox" aria-label="Owner" aria-owns="owned"/>
+      <g id="owned" role="option" aria-selected="true" aria-label="Owned"/>
+      <g role="button" aria-labelledby="owner"/>
+      <g role="button">
+        <text>Show</text>
+        <g role="listbox" aria-label="Count">
+          <g role="option" aria-selected="true"><text>3</text></g>
+          <g role="option"><text>4</text></g>
+        </g>
+        <text>rows</text>
+      </g>)"),
+              ElementsAre("Large", "Red Blue", "Owned", "Show 3 rows"));
+}
+
+// The active option has the focus, which the query does not know, but it is not selected.
+TEST(AccessibilitySystemTests, ListBoxesWithoutAChosenOptionInNames) {
+  EXPECT_THAT(NamesOf(AccessibilityRole::Button, R"(
+      <g id="labelled" role="listbox" aria-label="Shape" aria-activedescendant="active">
+        <g id="active" role="option" aria-label="Star"/>
+        <g role="option" aria-label="Circle" aria-selected="false"/>
+      </g>
+      <g role="button" aria-labelledby="labelled"/>
+      <g id="unlabelled" role="listbox"><g role="option" aria-label="Star"/></g>
+      <g role="button" aria-labelledby="unlabelled" aria-label="Fallback"/>
+      <g id="hidden-option" role="listbox" aria-label="Fruit">
+        <g role="option" aria-selected="true" aria-label="Pear" display="none"/>
+      </g>
+      <g role="button" aria-labelledby="hidden-option"/>
+      <g id="hidden-list" role="listbox" aria-label="Fruit" display="none">
+        <g role="option" aria-selected="true" aria-label="Pear"/>
+      </g>
+      <g role="button" aria-labelledby="hidden-list"/>)"),
+              ElementsAre("Shape", "Fallback", "Fruit", "Pear"));
+}
+
+// https://www.w3.org/TR/wai-aria-1.2/#combobox: without a chosen option, the value is the content.
+TEST(AccessibilitySystemTests, ComboBoxValuesInNames) {
+  EXPECT_THAT(NamesOf(AccessibilityRole::Button, R"(
+      <g id="content" role="combobox" aria-label="Times"><text>3</text></g>
+      <g role="button" aria-labelledby="content"/>
+      <g id="inside" role="combobox" aria-label="Times">
+        <g role="textbox"/>
+        <g role="listbox">
+          <g role="option" aria-selected="true"><text>1</text></g>
+          <g role="option"><text>2</text></g>
+        </g>
+      </g>
+      <g role="button" aria-labelledby="inside"/>
+      <g id="units" role="listbox" aria-label="Units">
+        <g role="option" aria-selected="true" aria-label="cm"/>
+      </g>
+      <g id="controls" role="combobox" aria-label="Unit" aria-controls="units"/>
+      <g role="button" aria-labelledby="controls"/>
+      <g id="owns" role="combobox" aria-label="Unit" aria-owns="units"/>
+      <g role="button" aria-labelledby="owns"/>
+      <g id="typed" role="combobox" aria-label="Unit" aria-controls="units"><text>mm</text></g>
+      <g role="button" aria-labelledby="typed"/>
+      <g id="empty" role="combobox" aria-label="Font"/>
+      <g role="button" aria-labelledby="empty"/>)"),
+              ElementsAre("3", "1", "cm", "cm", "mm", "Font"));
+}
+
+TEST(AccessibilitySystemTests, ChosenOptionsContributeOnce) {
+  EXPECT_THAT(NamesOf(AccessibilityRole::Button, R"(
+      <g id="size" role="listbox" aria-label="Size">
+        <g id="large" role="option" aria-selected="true" aria-label="Large"/>
+      </g>
+      <g role="button" aria-labelledby="large size"/>
+      <g role="button">
+        <g id="list" role="listbox" aria-label="List">
+          <g role="option" aria-selected="true" aria-labelledby="list" aria-label="Option"/>
+        </g>
+      </g>
+      <g id="outer" role="listbox" aria-label="Outer" aria-owns="cycle"/>
+      <g id="cycle" role="option" aria-selected="true">
+        <text>Cycle</text>
+        <g role="listbox" aria-label="Inner" aria-owns="cycle"/>
+      </g>
+      <g role="button" aria-labelledby="outer"/>)"),
+              ElementsAre("Large", "Option", "Cycle"));
+}
+
 // https://www.w3.org/TR/SVG2/struct.html#DescriptionAndTitleElements
 TEST(AccessibilitySystemTests, TitleAndDescInTheLanguageOfTheUser) {
   constexpr std::string_view kStar = R"(
@@ -1170,6 +1299,25 @@ TEST(AccessibilitySystemTests, ReferencesToATitleWithManyEmptyElementsAreBounded
   EXPECT_FALSE(tree.complete);
   ASSERT_THAT(tree.nodes, SizeIs(kCount + 1));
   EXPECT_THAT(tree.nodes[1].name, Eq("x"));
+}
+
+// Every reference searches the whole list again.
+TEST(AccessibilitySystemTests, ReferencesToALargeListBoxAreBounded) {
+  constexpr std::size_t kOptions = 2000;
+  constexpr std::size_t kReferences = 500;
+  std::string content = R"(<g id="list" role="listbox">)";
+  for (std::size_t i = 0; i < kOptions; ++i) {
+    content += R"(<g role="option"/>)";
+  }
+  content += R"(<g role="option" aria-selected="true" aria-label="last"/></g>)";
+  for (std::size_t i = 0; i < kReferences; ++i) {
+    content += R"(<g role="img" aria-labelledby="list"/>)";
+  }
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  ASSERT_THAT(tree.nodes, SizeIs(kOptions + kReferences + 3));
+  EXPECT_THAT(tree.nodes[kOptions + 3].name, Eq("last"));
+  EXPECT_THAT(tree.nodes.back().name, Eq(""));
 }
 
 // The space collapses, so that only the limit for text nodes is reached.
