@@ -1414,13 +1414,17 @@ private:
     }
   }
 
+  static bool isSpanRendered(const ComputedTextComponent::TextSpan& span) {
+    return !span.hidden && !span.textPathFailed;
+  }
+
   void applyFirstLinePseudoStyle(const PropertyRegistry& firstLineProps) {
     const auto firstLineDecoration = buildFirstLineDecorationStyle(firstLineProps);
     for (std::size_t i = 0; i < computed_.spans.size(); ++i) {
       if (pseudoStyleBudgetRejected_) {
         return;
       }
-      if (computed_.spans[i].hidden) {
+      if (!isSpanRendered(computed_.spans[i])) {
         continue;
       }
       const std::string_view text(computed_.spans[i].text);
@@ -1452,7 +1456,6 @@ private:
 
     bool foundStart = false;
     bool foundLetter = false;
-    bool inLetterGrapheme = false;
     CharPos startPos{};
     CharPos endPos{};
     GraphemeBreaker graphemeBreaker;
@@ -1470,7 +1473,6 @@ private:
         return StepResult::Continue;
       }
       foundLetter = true;
-      inLetterGrapheme = true;
       (void)graphemeBreaker.breakBefore(cp);
       endPos = {spanIndex, offset + step};
       return StepResult::Continue;
@@ -1478,12 +1480,9 @@ private:
 
     StepResult stepAfterLetter(char32_t cp, std::size_t spanIndex, std::size_t offset,
                                std::size_t step) {
-      if (inLetterGrapheme) {
-        if (!graphemeBreaker.breakBefore(cp)) {
-          endPos = {spanIndex, offset + step};
-          return StepResult::Continue;
-        }
-        inLetterGrapheme = false;
+      if (!graphemeBreaker.breakBefore(cp)) {
+        endPos = {spanIndex, offset + step};
+        return StepResult::Continue;
       }
       if (IsFirstLetterPunctuation(cp)) {
         endPos = {spanIndex, offset + step};
@@ -1504,25 +1503,33 @@ private:
     }
   };
 
+  FirstLetterScanState::StepResult scanSpanForFirstLetter(std::size_t spanIndex,
+                                                          FirstLetterScanState& scan) const {
+    const std::string_view text(computed_.spans[spanIndex].text);
+    for (std::size_t offset = 0; offset < text.size();) {
+      const auto [cp, len] = Utf8::NextCodepoint(text.substr(offset));
+      const std::size_t step = static_cast<std::size_t>(len);
+      const auto status = scan.step(cp, spanIndex, offset, step);
+      if (status != FirstLetterScanState::StepResult::Continue) {
+        return status;
+      }
+      offset += step;
+    }
+    return FirstLetterScanState::StepResult::Continue;
+  }
+
   void applyFirstLetterPseudoStyle(const PropertyRegistry& firstLetterProps) {
     FirstLetterScanState scan;
     for (std::size_t i = 0; i < computed_.spans.size(); ++i) {
-      if (computed_.spans[i].hidden) {
+      if (!isSpanRendered(computed_.spans[i])) {
         continue;
       }
-      const std::string_view text(computed_.spans[i].text);
-      for (std::size_t offset = 0; offset < text.size();) {
-        const auto [cp, len] = Utf8::NextCodepoint(text.substr(offset));
-        const std::size_t step = static_cast<std::size_t>(len);
-        const auto status = scan.step(cp, i, offset, step);
-        if (status == FirstLetterScanState::StepResult::Abort) {
-          return;
-        }
-        if (status == FirstLetterScanState::StepResult::Done) {
-          i = computed_.spans.size();
-          break;
-        }
-        offset += step;
+      const auto status = scanSpanForFirstLetter(i, scan);
+      if (status == FirstLetterScanState::StepResult::Abort) {
+        return;
+      }
+      if (status == FirstLetterScanState::StepResult::Done) {
+        break;
       }
     }
 
@@ -1543,7 +1550,7 @@ private:
     }
 
     for (std::size_t i = firstSpan; i <= lastSpan; ++i) {
-      if (!computed_.spans[i].hidden) {
+      if (isSpanRendered(computed_.spans[i])) {
         applyPseudoStyleToSpan(computed_.spans[i], firstLetterProps, /*isFirstLine=*/false);
       }
     }

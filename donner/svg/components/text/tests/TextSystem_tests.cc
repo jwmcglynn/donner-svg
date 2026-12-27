@@ -2272,4 +2272,62 @@ TEST_F(TextSystemTest, FirstLinePseudoStyleDeepTspanTreePreservesOverridesAndSha
   EXPECT_EQ(leafCount, 32);
 }
 
+TEST_F(TextSystemTest, FailedTextPathDoesNotConsumeFirstLetterOrTerminateFirstLine) {
+  auto document = ParseAndCompute(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-line { stroke: blue; }
+        text::first-letter { fill: red; }
+      </style>
+      <text id="t"><textPath>Ignored&#10;Line</textPath>Hello</text>
+    </svg>
+  )");
+
+  Registry& registry = document.registry();
+  const Entity textEntity = document.querySelector("#t")->unsafeEntityHandle().entity();
+  const auto& computed = registry.get<ComputedTextComponent>(textEntity);
+
+  const ComputedTextComponent::TextSpan* spanH = nullptr;
+  const ComputedTextComponent::TextSpan* spanEllo = nullptr;
+  for (const auto& span : computed.spans) {
+    if (span.text == "H") {
+      spanH = &span;
+    } else if (span.text == "ello") {
+      spanEllo = &span;
+    } else if (span.textPathFailed) {
+      EXPECT_FALSE(span.hasFirstLetterPseudoStyle);
+      EXPECT_FALSE(span.hasFirstLinePseudoStyle);
+    }
+  }
+  ASSERT_NE(spanH, nullptr);
+  ASSERT_NE(spanEllo, nullptr);
+  EXPECT_TRUE(spanH->hasFirstLetterPseudoStyle);
+  EXPECT_TRUE(spanH->hasFirstLinePseudoStyle);
+  EXPECT_FALSE(spanEllo->hasFirstLetterPseudoStyle);
+  EXPECT_TRUE(spanEllo->hasFirstLinePseudoStyle);
+}
+
+TEST_F(TextSystemTest, FirstLetterTrailingPunctuationIncludesVariationSelectorCluster) {
+  auto document = ParseAndCompute(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-letter { fill: red; }
+      </style>
+      <text id="t">A&#x203C;&#xFE0F;B</text>
+    </svg>
+  )");
+
+  Registry& registry = document.registry();
+  const Entity textEntity = document.querySelector("#t")->unsafeEntityHandle().entity();
+  const auto& computed = registry.get<ComputedTextComponent>(textEntity);
+
+  ASSERT_THAT(computed.spans, testing::SizeIs(2));
+  // "A" (1 byte) + U+203C (3 bytes) + U+FE0F (3 bytes) = 7 bytes.
+  EXPECT_EQ(computed.spans[0].text.size(), 7u);
+  EXPECT_EQ(computed.spans[0].text, RcString("A\xE2\x80\xBC\xEF\xB8\x8F"));
+  EXPECT_TRUE(computed.spans[0].hasFirstLetterPseudoStyle);
+  EXPECT_EQ(computed.spans[1].text, RcString("B"));
+  EXPECT_FALSE(computed.spans[1].hasFirstLetterPseudoStyle);
+}
+
 }  // namespace donner::svg::components
