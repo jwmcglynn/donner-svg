@@ -2020,6 +2020,7 @@ TEST(RenderWorkerSampleThumbnailTest, CancelledThumbnailRecordsCancelLatencyAndS
       .WillOnce(::testing::Return(
           ::testing::ByMove(std::unique_ptr<svg::RendererInterface>(std::move(offscreen)))));
 
+  svg::Renderer realThumbnailRoot;
   RenderWorker worker;
   worker.setSampleThumbnailRenderDelayForTesting(std::chrono::milliseconds(500));
   ASSERT_TRUE(worker.requestSampleThumbnail(WallclockThumbnailRequest(102u, thumbnailRoot)));
@@ -2040,7 +2041,6 @@ TEST(RenderWorkerSampleThumbnailTest, CancelledThumbnailRecordsCancelLatencyAndS
   EXPECT_DOUBLE_EQ(cancelledStats.lastStageTimings.snapshotMs, 0.0);
 
   // A follow-up uncancelled thumbnail must reset cancel latency back to 0.0.
-  svg::Renderer realThumbnailRoot;
   worker.setSampleThumbnailRenderDelayForTesting(std::chrono::milliseconds(0));
   ASSERT_TRUE(worker.requestSampleThumbnail(WallclockThumbnailRequest(103u, realThumbnailRoot)));
 
