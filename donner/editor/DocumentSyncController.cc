@@ -362,6 +362,7 @@ void DocumentSyncController::resetForLoadedDocument(const std::string& source) {
   textDispatchThrottled_ = false;
   stylesheetEditBurst_ = false;
   textChangeIdleTimer_ = 0.0f;
+  activeTypingUndoRevision_.reset();
 }
 
 void DocumentSyncController::syncParseErrorMarkers(EditorApp& app, TextEditor& textEditor) {
@@ -412,9 +413,9 @@ bool DocumentSyncController::mirrorWholeSource(EditorApp& app, TextEditor& textE
 
 void DocumentSyncController::forgetRefusedTextIfReplaced(EditorApp& app,
                                                          const TextEditor& textEditor) {
-  if (sourceTextRefused_ && textEditor.getText() == previousSourceText_) {
+  if (sourceTextRefused_ && textEditor.getText() == previousSourceText_ &&
+      (!app.hasDocument() || !app.document().hasLimitError())) {
     sourceTextRefused_ = false;
-    app.document().discardRefusedEditDiagnostic();
   }
 }
 
@@ -423,16 +424,8 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
   const bool wasRefused = sourceTextRefused_;
   const std::string beforeText = previousSourceText_;
   std::vector<SourceEditIntent> intents = std::exchange(pendingSourceEditIntents_, {});
-  if (wasRefused) {
-    // The pane also holds edits that the document refused, so discard the limit draft and
-    // re-compare against the accepted source text.
-    app.document().discardRefusedEditDiagnostic();
+  if (wasRefused && app.hasDocument() && !app.document().hasLimitError()) {
     intents.clear();
-    if (const auto edit = BuildSingleSourceMirrorEdit(previousSourceText_, newSource)) {
-      intents.push_back(SourceEditIntent{.offset = edit->offset,
-                                         .removedLength = edit->removedLength,
-                                         .replacement = std::string(edit->replacement)});
-    }
   }
 
   const DispatchSourceTextChangeResult result =
@@ -441,19 +434,26 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
                       : DispatchSourceEditIntents(app, intents, newSource, &previousSourceText_,
                                                   &lastWritebackSourceText_);
   sourceTextRefused_ = result.refusedAtLimit;
-  if (wasRefused && !result.refusedAtLimit && !result.dispatchedMutation) {
-    app.document().discardRefusedEditDiagnostic();
-  }
-  if (!result.refusedAtLimit && !result.skippedSelfWriteback && previousSourceText_ != beforeText) {
+  if (!result.skippedSelfWriteback && previousSourceText_ != beforeText) {
     if (const std::optional<UndoTextChange> change =
             computeMinimalUndoTextChange(beforeText, previousSourceText_);
         change.has_value()) {
-      UndoStep step;
-      step.origin = UndoOrigin::Source;
-      step.cursorBefore = change->offset + change->oldBytes.size();
-      step.cursorAfter = cursorOffset.value_or(change->offset + change->newBytes.size());
-      step.changes.push_back(*change);
-      app.undoTimeline().record("Edit source", std::move(step));
+      app.clearUnrecordedCanvasChanges();
+      const std::size_t afterCursor =
+          cursorOffset.value_or(change->offset + change->newBytes.size());
+      if (activeTypingUndoRevision_.has_value() &&
+          app.undoTimeline().revision() == *activeTypingUndoRevision_ &&
+          app.undoTimeline().appendToLatestSourceEntry(*change, afterCursor)) {
+        activeTypingUndoRevision_ = app.undoTimeline().revision();
+      } else {
+        UndoStep step;
+        step.origin = UndoOrigin::Source;
+        step.cursorBefore = change->offset + change->oldBytes.size();
+        step.cursorAfter = afterCursor;
+        step.changes.push_back(*change);
+        app.undoTimeline().record("Edit source", std::move(step));
+        activeTypingUndoRevision_ = app.undoTimeline().revision();
+      }
     }
   }
 }
@@ -481,6 +481,7 @@ void DocumentSyncController::flushPendingTextEdits(EditorApp& app, TextEditor& t
   textDispatchThrottled_ = false;
   stylesheetEditBurst_ = false;
   textChangeIdleTimer_ = 0.0f;
+  activeTypingUndoRevision_.reset();
 }
 
 void DocumentSyncController::handleTextEdits(EditorApp& app, TextEditor& textEditor,

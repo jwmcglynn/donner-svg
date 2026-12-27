@@ -121,6 +121,9 @@ private:
   /// intermediate CSS value is incomplete and cannot currently resolve to a style rule.
   bool stylesheetEditBurst_ = false;
   float textChangeIdleTimer_ = 0.0f;
+  /// Undo timeline revision of the active source typing burst, for coalescing keystrokes within
+  /// one debounce window into a single undo entry.
+  std::optional<std::uint64_t> activeTypingUndoRevision_;
 };
 
 }  // namespace donner::editor

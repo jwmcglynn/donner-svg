@@ -826,7 +826,7 @@ TEST(StyleSourceAnnotations, BoundsAggregateFanoutForPathologicalStylesheet) {
   ASSERT_TRUE(detached.valid);
   EXPECT_TRUE(detached.truncated);
   EXPECT_THAT(detached.contributions, testing::IsEmpty());
-  EXPECT_THAT(detached.elementTargets, testing::IsEmpty());
+  EXPECT_THAT(detached.elementOpeningOffsets, testing::IsEmpty());
 }
 
 TEST(StyleSourceAnnotations, BoundsAggregateFanoutForEmptyStylesheetRules) {

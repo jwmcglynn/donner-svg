@@ -1991,6 +1991,7 @@ bool EditorApp::loadFromString(std::string_view svgBytes) {
   undoTimeline_.clear();
   pendingDocumentSourceUndo_.reset();
   undoGesture_.reset();
+  unrecordedCanvasChanges_.clear();
   pendingSelectionAfterFlush_.reset();
   pendingReplacementSelectionAfterFlush_.reset();
   pendingSelectionRestoreOffsets_.reset();
@@ -2035,6 +2036,15 @@ bool EditorApp::flushFrame() {
 
   const bool appliedCommands = document_.flushFrame();
   const auto& documentFlush = document_.lastFlushResult();
+  if (documentFlush.undoStepFailed) {
+    undoTimeline_.revertFailedHistoryStep();
+  } else if (documentFlush.appliedUndoStep) {
+    unrecordedCanvasChanges_.clear();
+  } else if (!documentFlush.undoChanges.empty()) {
+    unrecordedCanvasChanges_.insert(unrecordedCanvasChanges_.end(),
+                                    documentFlush.undoChanges.begin(),
+                                    documentFlush.undoChanges.end());
+  }
   if (!documentFlush.pasteError.empty() || !documentFlush.pastedElements.empty()) {
     pasteError_ = documentFlush.pasteError;
   }
@@ -2096,6 +2106,7 @@ bool EditorApp::reconcileDocumentReplacement(
   if (!documentFlush.appliedUndoStep &&
       !(documentFlush.replacedDocument && documentFlush.preserveUndoOnReparse)) {
     undoTimeline_.clear();
+    unrecordedCanvasChanges_.clear();
   }
   return true;
 }
@@ -2143,18 +2154,21 @@ void EditorApp::consumePendingDocumentSourceUndo() {
     const auto& flushResult = document_.lastFlushResult();
     UndoStep step;
     step.origin = UndoOrigin::Canvas;
-    if (!flushResult.replacedDocument && !flushResult.undoChanges.empty()) {
-      step.changes = flushResult.undoChanges;
+    if (!flushResult.replacedDocument && !unrecordedCanvasChanges_.empty()) {
+      step.changes = std::exchange(unrecordedCanvasChanges_, {});
     } else if (const std::optional<UndoTextChange> change = computeMinimalUndoTextChange(
                    pendingDocumentSourceUndo_->beforeSource, document_.sourceText());
                change.has_value()) {
+      unrecordedCanvasChanges_.clear();
       UndoTextChange paneChange = *change;
       paneChange.offset = document_.sourceView().documentToPaneOffset(paneChange.offset);
       step.changes.push_back(std::move(paneChange));
     }
     if (!step.changes.empty()) {
       step.selectionBefore = std::move(pendingDocumentSourceUndo_->selectionBefore);
-      step.selectionAfter = CaptureSelectionOffsets(document_, selection_);
+      if (pendingDocumentSourceUndo_->preserveSelection) {
+        step.selectionAfter = CaptureSelectionOffsets(document_, selection_);
+      }
       undoTimeline_.record(pendingDocumentSourceUndo_->label, std::move(step));
     }
   }
@@ -2854,38 +2868,6 @@ void ShiftSelectionOffsetsAfterByteDelta(std::vector<std::size_t>& offsets, std:
 
 }  // namespace
 
-void EditorApp::recordAttributeToggleUndo(std::string_view label, const svg::SVGElement& element,
-                                          std::string_view attributeName,
-                                          std::optional<std::string> valueAfter) {
-  if (!document_.hasSourceView()) {
-    return;
-  }
-  const svg::source::SourceView& view = document_.sourceView();
-  const std::optional<svg::source::SourceByteDelta> delta = view.planAttributeChange(
-      element, xml::XMLQualifiedNameRef(attributeName),
-      valueAfter.has_value() ? std::optional<std::string_view>(*valueAfter) : std::nullopt);
-  if (!delta.has_value() || delta->oldText == delta->newText) {
-    return;
-  }
-  UndoStep step;
-  step.origin = UndoOrigin::Canvas;
-  const std::size_t paneOffset = view.documentToPaneOffset(delta->start);
-  step.changes.push_back(UndoTextChange{
-      .offset = paneOffset,
-      .oldBytes = delta->oldText,
-      .newBytes = delta->newText,
-  });
-  step.selectionBefore = CaptureSelectionOffsets(document_, selection_);
-  const bool locking = attributeName == kLockedAttributeName && valueAfter.has_value();
-  step.selectionAfter = locking ? CaptureSelectionOffsets(
-                                      document_, FilterElementsOutsideSubtree(selection_, element))
-                                : step.selectionBefore;
-  const std::ptrdiff_t shift = static_cast<std::ptrdiff_t>(delta->newText.size()) -
-                               static_cast<std::ptrdiff_t>(delta->oldText.size());
-  ShiftSelectionOffsetsAfterByteDelta(step.selectionAfter, paneOffset, shift);
-  undoTimeline_.record(label, std::move(step));
-}
-
 void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
   const auto entryIt =
       std::find_if(hiddenElementAuthorDisplay_.begin(), hiddenElementAuthorDisplay_.end(),
@@ -2905,7 +2887,11 @@ void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
     } else {
       hiddenElementAuthorDisplay_.emplace_back(element, std::move(capturedValue));
     }
-    recordAttributeToggleUndo("Hide layer", element, "display", "none");
+    if (document_.hasSourceView()) {
+      recordDocumentSourceUndoOnNextFlush("Hide layer", element,
+                                          std::string(document_.sourceText()),
+                                          /*preserveSelection=*/true);
+    }
     applyMutation(EditorCommand::SetAttributeCommand(element, "display", "none"));
     return;
   }
@@ -2921,13 +2907,20 @@ void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
   if (entryIt != hiddenElementAuthorDisplay_.end()) {
     const std::optional<std::string> authorDisplay = entryIt->second;
     if (authorDisplay.has_value() && *authorDisplay != "none") {
-      recordAttributeToggleUndo("Show layer", element, "display", *authorDisplay);
+      if (document_.hasSourceView()) {
+        recordDocumentSourceUndoOnNextFlush("Show layer", element,
+                                            std::string(document_.sourceText()),
+                                            /*preserveSelection=*/true);
+      }
       applyMutation(EditorCommand::SetAttributeCommand(element, "display", *authorDisplay));
       return;
     }
   }
 
-  recordAttributeToggleUndo("Show layer", element, "display", "inline");
+  if (document_.hasSourceView()) {
+    recordDocumentSourceUndoOnNextFlush("Show layer", element, std::string(document_.sourceText()),
+                                        /*preserveSelection=*/true);
+  }
   applyMutation(EditorCommand::SetAttributeCommand(element, "display", "inline"));
 }
 
@@ -2951,13 +2944,19 @@ void EditorApp::setElementLocked(const svg::SVGElement& element, bool locked) {
   // Copy first: `element` may alias the selection storage that the erase below mutates.
   const svg::SVGElement target = element;
   if (locked) {
+    if (document_.hasSourceView()) {
+      recordDocumentSourceUndoOnNextFlush("Lock layer", target, std::string(document_.sourceText()),
+                                          /*preserveSelection=*/true);
+    }
     deselectElementAndDescendants(target);
-    recordAttributeToggleUndo("Lock layer", target, kLockedAttributeName,
-                              std::string(kLockedAttributeValue));
     applyMutation(EditorCommand::SetAttributeCommand(target, std::string(kLockedAttributeName),
                                                      std::string(kLockedAttributeValue)));
   } else {
-    recordAttributeToggleUndo("Unlock layer", target, kLockedAttributeName, std::nullopt);
+    if (document_.hasSourceView()) {
+      recordDocumentSourceUndoOnNextFlush("Unlock layer", target,
+                                          std::string(document_.sourceText()),
+                                          /*preserveSelection=*/true);
+    }
     applyMutation(EditorCommand::RemoveAttributeCommand(target, std::string(kLockedAttributeName)));
   }
 }
@@ -3354,6 +3353,7 @@ void EditorApp::recordDocumentSourceUndoOnNextFlush(std::string label,
       .beforeSource = std::move(beforeSource),
       .selectionBefore = preserveSelection ? CaptureSelectionOffsets(document_, selection_)
                                            : std::vector<std::size_t>{},
+      .preserveSelection = preserveSelection,
   };
 }
 

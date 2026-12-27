@@ -72,6 +72,8 @@ public:
     bool forceWholeSourceMirror = false;
     /// True when an `ApplyUndoStep` command ran during this flush.
     bool appliedUndoStep = false;
+    /// True when an `ApplyUndoStep` command failed `oldBytes` verification or was refused.
+    bool undoStepFailed = false;
   };
 
   AsyncSVGDocument();

@@ -791,6 +791,10 @@ public:
     return undoGesture_.has_value() ? undoGestureId_ : 0u;
   }
 
+  /// Discard accumulated unrecorded canvas byte changes (e.g. when a source-pane edit records
+  /// its own step or a cancelled empty tool session reverts its temporary element).
+  void clearUnrecordedCanvasChanges() { unrecordedCanvasChanges_.clear(); }
+
   /// Whether there is an entry to undo.
   [[nodiscard]] bool canUndo() const { return undoTimeline_.canUndo(); }
 
@@ -874,19 +878,6 @@ private:
   /// instead of leaving it open over the restored document.
   void recordOpenUndoGesture();
 
-  /**
-   * Record one undo entry for a Layers-panel attribute toggle, restoring the attribute's current
-   * value on undo and \p valueAfter on redo. Records nothing when the value would not change.
-   *
-   * @param label Undo label, such as "Hide layer".
-   * @param element Element whose attribute the toggle writes.
-   * @param attributeName Attribute the toggle writes.
-   * @param valueAfter Value the toggle writes, or `std::nullopt` when it removes the attribute.
-   */
-  void recordAttributeToggleUndo(std::string_view label, const svg::SVGElement& element,
-                                 std::string_view attributeName,
-                                 std::optional<std::string> valueAfter);
-
   /// Drop cached hidden-element display entries whose element is no longer
   /// attached to the live document: deleted (with or without an ancestor) via
   /// the command queue or a structured source edit, or left behind by a
@@ -906,6 +897,7 @@ private:
     std::string label;
     std::string beforeSource;
     std::vector<std::size_t> selectionBefore;
+    bool preserveSelection = true;
   };
 
   AsyncSVGDocument document_;
@@ -944,6 +936,8 @@ private:
   std::optional<PendingDocumentSourceUndo> pendingDocumentSourceUndo_;
   /// Entry of the open undo gesture, which absorbs every entry recorded until it ends.
   std::optional<PendingDocumentSourceUndo> undoGesture_;
+  /// Forward pane-space byte changes accumulated across flushes since the last undo entry.
+  std::vector<UndoTextChange> unrecordedCanvasChanges_;
   /// Identity of the last gesture opened; see \ref undoGestureId.
   std::uint64_t undoGestureId_ = 0;
   std::optional<std::vector<svg::SVGElement>> pendingSelectionAfterFlush_;

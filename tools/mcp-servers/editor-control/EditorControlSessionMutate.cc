@@ -557,9 +557,14 @@ const json* ValidateMutateOps(const json& arguments, std::string* error) {
 void FinalizeMutateUndo(EditorApp& app, const std::string& label, const std::string& beforeSource,
                         const std::string& afterSource, std::size_t beforeUndoCount) {
   if (afterSource != beforeSource && app.undoTimeline().entryCount() == beforeUndoCount) {
-    const svg::SVGElement root = app.document().document().svgElement();
-    app.undoTimeline().record(label, captureDocumentSourceSnapshot(root, beforeSource),
-                              captureDocumentSourceSnapshot(root, afterSource));
+    if (const std::optional<UndoTextChange> change =
+            computeMinimalUndoTextChange(beforeSource, afterSource);
+        change.has_value()) {
+      UndoStep step;
+      step.origin = UndoOrigin::Canvas;
+      step.changes.push_back(*change);
+      app.undoTimeline().record(label, std::move(step));
+    }
   }
 }
 

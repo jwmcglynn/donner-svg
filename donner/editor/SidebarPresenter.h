@@ -475,7 +475,6 @@ private:
     std::uint64_t frameVersion;
     bool restored;
   };
-  static std::optional<UndoTextChange> planTransformUndoChange(const TransformEditState& state);
   std::optional<CompletedTransformBaseline> takeCompletedTransformBaseline(
       EditorApp& app, const svg::SVGElement& element);
   TransformEditState captureTransformBaseline(EditorApp& app, const svg::SVGElement& element,

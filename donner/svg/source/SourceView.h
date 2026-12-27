@@ -69,6 +69,8 @@ struct SourceEditResult {
 struct SourceByteDelta {
   /// Inclusive start offset in document bytes before the replacement.
   std::size_t start = 0;
+  /// Inclusive start offset in pane bytes before the replacement.
+  std::size_t paneStart = 0;
   /// Number of bytes replaced starting at \ref start.
   std::size_t oldLength = 0;
   /// New bytes inserted at \ref start.

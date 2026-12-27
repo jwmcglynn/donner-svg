@@ -89,6 +89,9 @@ void ClearAllChildByteBlocks(Registry& registry);
 /// Remove \ref ChildByteBlocks from \p parent and clear `isBlockHead` on its heads.
 void InvalidateChildByteBlocks(Registry& registry, Entity parent);
 
+/// Build \ref ChildByteBlocks on \p parent if it has enough direct children and no index yet.
+void EnsureChildByteBlocksForWideParent(Registry& registry, Entity parent);
+
 /// Return the block index in \p parent's \ref ChildByteBlocks containing \p childInParent, if any.
 [[nodiscard]] std::optional<std::size_t> FindChildBlockIndex(const Registry& registry,
                                                              Entity parent, Entity childInParent);

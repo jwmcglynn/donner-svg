@@ -183,6 +183,7 @@ struct EditorCommand {
     bool writesImportantInlineStyle = false;
     std::optional<RcString> sourceStyleAttributeValue;
     bool restoreSourceStyleAttributeValue = false;
+    bool fullPrecision = false;
   };
   SettleTransformPayload settleTransform;
 

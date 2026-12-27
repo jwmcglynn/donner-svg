@@ -84,20 +84,98 @@ void UndoTimeline::abortTransaction() {
   pendingTransaction_.reset();
 }
 
+namespace {
+
+std::size_t EntryByteSize(const UndoEntry& entry) {
+  std::size_t bytes = entry.label.size();
+  for (const UndoTextChange& change : entry.step.changes) {
+    bytes += change.oldBytes.size() + change.newBytes.size();
+  }
+  bytes += (entry.step.selectionBefore.size() + entry.step.selectionAfter.size()) *
+           sizeof(std::size_t);
+  return bytes;
+}
+
+}  // namespace
+
+void UndoTimeline::setMaxHistoryBytes(std::size_t maxBytes) {
+  maxHistoryBytes_ = maxBytes;
+  enforceHistoryByteLimit();
+}
+
+void UndoTimeline::enforceHistoryByteLimit() {
+  std::size_t dropCount = 0;
+  while (entries_.size() - dropCount > 1u && retainedBytes_ > maxHistoryBytes_) {
+    retainedBytes_ -= EntryByteSize(entries_[dropCount]);
+    ++dropCount;
+  }
+  if (dropCount == 0u) {
+    return;
+  }
+  entries_.erase(entries_.begin(), entries_.begin() + static_cast<std::ptrdiff_t>(dropCount));
+  for (UndoEntry& entry : entries_) {
+    if (entry.undoOf.has_value()) {
+      if (*entry.undoOf >= dropCount) {
+        *entry.undoOf -= dropCount;
+      } else {
+        entry.undoOf.reset();
+      }
+    }
+  }
+  if (inUndoChain_) {
+    chainStart_ = chainStart_ > dropCount ? chainStart_ - dropCount : 0u;
+    if (undoCursor_ != kCursorExhausted) {
+      undoCursor_ = undoCursor_ >= dropCount ? undoCursor_ - dropCount : kCursorExhausted;
+    }
+  }
+  std::erase_if(redoStack_, [dropCount](std::size_t idx) { return idx < dropCount; });
+  for (std::size_t& idx : redoStack_) {
+    idx -= dropCount;
+  }
+  lastTransitionBackup_.reset();
+}
+
 void UndoTimeline::record(std::string_view label, UndoStep step) {
   breakUndoChain();
-  entries_.push_back(UndoEntry{
+  lastTransitionBackup_.reset();
+  UndoEntry entry{
       .label = std::string(label),
       .step = std::move(step),
-  });
+  };
+  retainedBytes_ += EntryByteSize(entry);
+  entries_.push_back(std::move(entry));
   redoStack_.clear();
+  enforceHistoryByteLimit();
   ++revision_;
+}
+
+bool UndoTimeline::appendToLatestSourceEntry(UndoTextChange change,
+                                             std::optional<std::size_t> cursorAfter) {
+  if (inUndoChain_ || entries_.empty() || entries_.back().step.origin != UndoOrigin::Source ||
+      entries_.back().undoOf.has_value()) {
+    return false;
+  }
+  retainedBytes_ += change.oldBytes.size() + change.newBytes.size();
+  entries_.back().step.changes.push_back(std::move(change));
+  if (cursorAfter.has_value()) {
+    entries_.back().step.cursorAfter = cursorAfter;
+  }
+  lastTransitionBackup_.reset();
+  enforceHistoryByteLimit();
+  ++revision_;
+  return true;
 }
 
 std::optional<UndoStep> UndoTimeline::undo() {
   if (!canUndo()) {
     return std::nullopt;
   }
+  lastTransitionBackup_ = HistoryTransitionBackup{
+      .inUndoChain = inUndoChain_,
+      .undoCursor = undoCursor_,
+      .chainStart = chainStart_,
+      .redoStack = redoStack_,
+  };
   ++revision_;
 
   if (!inUndoChain_) {
@@ -111,11 +189,13 @@ std::optional<UndoStep> UndoTimeline::undo() {
   const UndoEntry targetCopy = entries_[cursorAtEntry];
   UndoStep reversedStep = targetCopy.step.reversed();
 
-  entries_.push_back(UndoEntry{
+  UndoEntry undoEntry{
       .label = "Undo: " + targetCopy.label,
       .step = reversedStep,
       .undoOf = cursorAtEntry,
-  });
+  };
+  retainedBytes_ += EntryByteSize(undoEntry);
+  entries_.push_back(std::move(undoEntry));
   redoStack_.push_back(entries_.size() - 1u);
 
   if (undoCursor_ == 0u) {
@@ -123,6 +203,7 @@ std::optional<UndoStep> UndoTimeline::undo() {
   } else {
     --undoCursor_;
   }
+  enforceHistoryByteLimit();
 
   return reversedStep;
 }
@@ -131,24 +212,48 @@ std::optional<UndoStep> UndoTimeline::redo() {
   if (!canRedo()) {
     return std::nullopt;
   }
+  lastTransitionBackup_ = HistoryTransitionBackup{
+      .inUndoChain = inUndoChain_,
+      .undoCursor = undoCursor_,
+      .chainStart = chainStart_,
+      .redoStack = redoStack_,
+  };
   ++revision_;
 
   const std::size_t redoEntryIndex = redoStack_.back();
   redoStack_.pop_back();
   if (redoEntryIndex >= entries_.size()) {
+    lastTransitionBackup_.reset();
     return std::nullopt;
   }
 
   const UndoEntry targetCopy = entries_[redoEntryIndex];
   UndoStep reappliedStep = targetCopy.step.reversed();
-  entries_.push_back(UndoEntry{
+  UndoEntry redoEntry{
       .label = "Redo: " + targetCopy.label,
       .step = reappliedStep,
       .undoOf = redoEntryIndex,
-  });
+  };
+  retainedBytes_ += EntryByteSize(redoEntry);
+  entries_.push_back(std::move(redoEntry));
 
   inUndoChain_ = false;
+  enforceHistoryByteLimit();
   return reappliedStep;
+}
+
+void UndoTimeline::revertFailedHistoryStep() {
+  if (!lastTransitionBackup_.has_value() || entries_.empty()) {
+    return;
+  }
+  retainedBytes_ -= EntryByteSize(entries_.back());
+  entries_.pop_back();
+  inUndoChain_ = lastTransitionBackup_->inUndoChain;
+  undoCursor_ = lastTransitionBackup_->undoCursor;
+  chainStart_ = lastTransitionBackup_->chainStart;
+  redoStack_ = std::move(lastTransitionBackup_->redoStack);
+  lastTransitionBackup_.reset();
+  ++revision_;
 }
 
 bool UndoTimeline::canUndo() const {
@@ -180,6 +285,8 @@ void UndoTimeline::clear() {
   undoCursor_ = 0;
   chainStart_ = 0;
   redoStack_.clear();
+  retainedBytes_ = 0;
+  lastTransitionBackup_.reset();
 }
 
 void UndoTimeline::breakUndoChain() {

@@ -3270,17 +3270,10 @@ void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
     return;
   }
 
-  // One byte-delta undo step per completed edit, mirroring SelectTool's end-of-drag recording.
-  std::optional<UndoTextChange> change = planTransformUndoChange(state);
-  if (change.has_value()) {
-    UndoStep step;
-    step.origin = UndoOrigin::Canvas;
-    step.changes.push_back(*change);
-    if (state.paneOpeningOffset.has_value()) {
-      step.selectionBefore = {*state.paneOpeningOffset};
-      step.selectionAfter = {*state.paneOpeningOffset};
-    }
-    liveApp.undoTimeline().record(state.undoLabel, std::move(step));
+  if (liveApp.document().hasSourceView()) {
+    liveApp.recordDocumentSourceUndoOnNextFlush(state.undoLabel, state.element,
+                                                std::string(liveApp.document().sourceText()),
+                                                /*preserveSelection=*/true);
   }
 
   EditorCommand::SettleTransformPayload payload{
@@ -3289,43 +3282,12 @@ void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
       .writesToInlineStyle = state.writesToInlineStyle,
       .writesImportantInlineStyle = state.writesImportantInlineStyle,
       .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
+      .fullPrecision = true,
   };
   liveApp.applyMutation(EditorCommand::SettleTransformCommand(
-      state.element, std::move(payload), /*suppressUndoDeltaRecording=*/change.has_value()));
+      state.element, std::move(payload), /*suppressUndoDeltaRecording=*/false));
   completedTransformBaseline_ =
       CompletedTransformBaseline{std::move(state), liveApp.document().currentFrameVersion(), false};
-}
-
-std::optional<UndoTextChange> SidebarPresenter::planTransformUndoChange(
-    const TransformEditState& state) {
-  if (!state.paneOpeningOffset.has_value() || state.openingTagBytes.empty()) {
-    return std::nullopt;
-  }
-  std::string_view attrName = "transform";
-  std::optional<std::string> newAttrValue;
-  if (state.writesToInlineStyle) {
-    attrName = "style";
-    newAttrValue = MergeTransformIntoStyleAttribute(
-        state.currentTransform, state.writesImportantInlineStyle, state.sourceStyleAttributeValue);
-  } else {
-    const RcString serialized =
-        serializeTransformForWriteback(state.sourceTransformAttributeValue, state.currentTransform);
-    if (!std::string_view(serialized).empty()) {
-      newAttrValue = std::string(serialized);
-    }
-  }
-  const std::optional<svg::source::SourceByteDelta> delta =
-      svg::source::SourceView::PlanOpeningTagAttributeChange(
-          state.openingTagBytes, *state.paneOpeningOffset, xml::XMLQualifiedNameRef(attrName),
-          newAttrValue.has_value() ? std::optional<std::string_view>(*newAttrValue) : std::nullopt);
-  if (!delta.has_value() || delta->oldText == delta->newText) {
-    return std::nullopt;
-  }
-  return UndoTextChange{
-      .offset = delta->start,
-      .oldBytes = delta->oldText,
-      .newBytes = delta->newText,
-  };
 }
 
 }  // namespace donner::editor

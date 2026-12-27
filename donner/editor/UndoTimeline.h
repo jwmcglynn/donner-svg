@@ -118,6 +118,10 @@ public:
   /// Record a complete single-step action (breaks any active undo chain).
   void record(std::string_view label, UndoStep step);
 
+  /// Coalesce a follow-up source-pane byte change into the latest \ref UndoOrigin::Source entry
+  /// (used to keep a single typed word burst as one undo step).
+  bool appendToLatestSourceEntry(UndoTextChange change, std::optional<std::size_t> cursorAfter);
+
   /// Undo the next entry in the current undo chain. Returns the reversed \ref UndoStep the caller
   /// should apply, or `std::nullopt` if there is nothing to undo.
   std::optional<UndoStep> undo();
@@ -125,6 +129,19 @@ public:
   /// Redo the most recently undone entry. Returns the \ref UndoStep the caller should apply, or
   /// `std::nullopt` if there is nothing to redo.
   std::optional<UndoStep> redo();
+
+  /// Revert the most recent \ref undo or \ref redo transition when applying the returned step
+  /// failed (for example on a byte mismatch or refusal), leaving history where it was.
+  void revertFailedHistoryStep();
+
+  /// Default retained byte budget across all entries in the timeline (64 MiB).
+  static constexpr std::size_t kDefaultMaxHistoryBytes = 64u * 1024u * 1024u;
+
+  /// Configure the maximum retained bytes across all entries in the timeline.
+  void setMaxHistoryBytes(std::size_t maxBytes);
+
+  /// Current retained byte footprint of all entries in the timeline.
+  [[nodiscard]] std::size_t retainedBytes() const { return retainedBytes_; }
 
   /// Whether there is an entry to undo (either in the current chain or by starting a new one).
   [[nodiscard]] bool canUndo() const;
@@ -159,11 +176,23 @@ private:
   };
   std::optional<PendingTransaction> pendingTransaction_;
 
+  struct HistoryTransitionBackup {
+    bool inUndoChain = false;
+    std::size_t undoCursor = 0;
+    std::size_t chainStart = 0;
+    std::vector<std::size_t> redoStack;
+  };
+
+  void enforceHistoryByteLimit();
+
   bool inUndoChain_ = false;
   std::size_t undoCursor_ = 0;  ///< Entry index being reversed during the chain.
   std::size_t chainStart_ = 0;  ///< `entries_.size()` when the chain started.
   std::vector<std::size_t> redoStack_;
   std::uint64_t revision_ = 0;
+  std::size_t maxHistoryBytes_ = kDefaultMaxHistoryBytes;
+  std::size_t retainedBytes_ = 0;
+  std::optional<HistoryTransitionBackup> lastTransitionBackup_;
 };
 
 }  // namespace donner::editor

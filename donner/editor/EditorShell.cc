@@ -1501,6 +1501,7 @@ void EditorShell::applyReplayHitSelection(const EditorShellDocumentReplayInput& 
 }
 
 void EditorShell::applyReplayPointerPress(const EditorShellDocumentReplayInput& input) {
+  documentSyncController_.flushPendingTextEdits(app_, textEditor_);
   lastPostedScreenPoint_.reset();
   if (Tool* tool = genericPointerTool()) {
     lastToolDragInput_.reset();

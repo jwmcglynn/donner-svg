@@ -1214,8 +1214,11 @@ bool TryFullDocumentReparse(SourceViewImpl& impl, const std::string& candidatePa
   impl.drafts.clear();
   impl.attachObserver();
   (void)impl.initializeLengthsFromSource();
-  impl.appendPendingByteDelta(SourceByteDelta{
-      .start = 0, .oldLength = oldLen, .newText = impl.sourceText, .oldText = oldSource});
+  impl.appendPendingByteDelta(SourceByteDelta{.start = 0,
+                                              .paneStart = 0,
+                                              .oldLength = oldLen,
+                                              .newText = impl.sourceText,
+                                              .oldText = oldSource});
   ++impl.sourceVersion;
   outResult.accepted = true;
   outResult.sourceVersion = impl.sourceVersion;
@@ -1369,7 +1372,9 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
       static_cast<std::ptrdiff_t>(acceptedBytes.size()) - static_cast<std::ptrdiff_t>(oldLen);
   AddTotalBytesDelta(reg, impl.rootEntity(), run.parent, delta);
   impl.sourceText.replace(run.docStart, oldLen, acceptedBytes);
+  const std::size_t runPaneStart = impl.drafts.documentToPaneOffset(run.docStart);
   impl.appendPendingByteDelta(SourceByteDelta{.start = run.docStart,
+                                              .paneStart = runPaneStart,
                                               .oldLength = oldLen,
                                               .newText = acceptedBytes,
                                               .oldText = std::move(oldText)});
@@ -1511,7 +1516,9 @@ void CommitSimpleSourceSlice(SourceViewImpl& impl, std::size_t sliceStart, std::
   const std::size_t oldLen = sliceEnd - sliceStart;
   std::string oldText = impl.sourceText.substr(sliceStart, oldLen);
   impl.sourceText.replace(sliceStart, oldLen, replacement);
+  const std::size_t slicePaneStart = impl.drafts.documentToPaneOffset(sliceStart);
   impl.appendPendingByteDelta(SourceByteDelta{.start = sliceStart,
+                                              .paneStart = slicePaneStart,
                                               .oldLength = oldLen,
                                               .newText = replacement,
                                               .oldText = std::move(oldText)});
@@ -1826,7 +1833,9 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
   rootLengths.totalBytes =
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(rootLengths.totalBytes) + delta);
   impl.sourceText.replace(run.docStart, oldLen, acceptedSlice);
+  const std::size_t runPaneStart = impl.drafts.documentToPaneOffset(run.docStart);
   impl.appendPendingByteDelta(SourceByteDelta{.start = run.docStart,
+                                              .paneStart = runPaneStart,
                                               .oldLength = oldLen,
                                               .newText = acceptedSlice,
                                               .oldText = std::move(oldText)});
@@ -2037,6 +2046,7 @@ bool CheckWholeDocumentEntityBudget(SourceViewImpl& impl, std::size_t docStart, 
   if (!ContainsEntityReference(acceptedCandidate)) {
     return true;
   }
+  impl.bytesRead += acceptedCandidate.size();
   auto parsed = xml::XMLParser::Parse(acceptedCandidate, BuildFragmentXmlOptions(impl.options));
   if (parsed.hasError() && IsLimitDiagnostic(parsed.error())) {
     outResult.diagnostic = parsed.error();
@@ -2487,9 +2497,11 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
   const bool applied = ApplyResolvedEdit(*impl_, docStart, docEnd, replacement, candidateDoc,
                                          /*allowFullDocumentReparse=*/true, result);
   if (applied) {
+    const std::size_t paneStart = savedDrafts.documentToPaneOffset(docStart);
     savedDrafts.shiftAfterDocumentEdit(docStart, docEnd - docStart, replacement.size());
     impl_->pendingByteDeltas.resize(prevDeltasSize);
     impl_->appendPendingByteDelta(SourceByteDelta{.start = docStart,
+                                                  .paneStart = paneStart,
                                                   .oldLength = docEnd - docStart,
                                                   .newText = std::string(replacement),
                                                   .oldText = std::move(oldSlice)});

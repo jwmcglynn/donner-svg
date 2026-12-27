@@ -1467,6 +1467,7 @@ bool TextTool::commit(EditorApp& editor) {
       editor.setSelection(previousSelection_);
     }
     editor.flushFrame();
+    editor.clearUnrecordedCanvasChanges();
   } else if (empty && sessionText_.has_value()) {
     // Emptying an existing element deletes it - as a real undoable edit,
     // since the pre-session document had content here.

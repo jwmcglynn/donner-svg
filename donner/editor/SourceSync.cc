@@ -235,6 +235,11 @@ StructuredApplyResult TryApplyStructuredSourceEdit(EditorApp& app, std::string_v
     return StructuredApplyResult{.keptAsDraft = true, .refusedAtLimit = true};
   }
 
+  if (!result.applied && result.diagnostic.has_value() &&
+      result.diagnostic->reason == "Edit requires full document reparse") {
+    return StructuredApplyResult{.applied = false, .keptAsDraft = false};
+  }
+
   if (result.applied && !result.diagnostic.has_value()) {
     RemapSelectionAfterStructuredSourceEdit(app, selectionTargets);
   }
@@ -293,6 +298,7 @@ DispatchSourceTextChangeResult DispatchSourceTextChange(
   const StructuredApplyResult result =
       TryApplyStructuredSourceChange(app, *previousSourceText, newSource);
   if (result.refusedAtLimit) {
+    *previousSourceText = std::string(newSource);
     return DispatchSourceTextChangeResult{.refusedAtLimit = true};
   }
 
@@ -393,7 +399,7 @@ DispatchSourceTextChangeResult DispatchSourceEditIntents(
   lastWritebackSourceText->reset();
   if (!ApplySourceIntentBatch(app, intents, newSource, &workingSource)) {
     const bool appliedEarlierIntents = workingSource != *previousSourceText;
-    *previousSourceText = std::move(workingSource);
+    *previousSourceText = std::string(newSource);
     return DispatchSourceTextChangeResult{
         .dispatchedMutation = appliedEarlierIntents,
         .refusedAtLimit = true,

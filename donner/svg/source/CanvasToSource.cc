@@ -1235,6 +1235,12 @@ void FlushWorkingLengths(xml::XMLDocument xmlDoc, Registry& reg, Pending& pendin
       RechunkDirtyChildBlocks(reg, parent, range.first, range.second);
     }
   }
+  for (const auto& [entity, lengths] : pending.workingLengths) {
+    if (reg.valid(entity) && !pending.dirtyParentBlocks.contains(entity) &&
+        lengths.openingTagBytes > 0 && !lengths.isSelfClosing()) {
+      EnsureChildByteBlocksForWideParent(reg, entity);
+    }
+  }
 }
 
 bool CanUseFastInsertRemoveGroup(const Registry& registry, const std::vector<TreeChange>& group) {
@@ -1346,7 +1352,8 @@ void SourceViewImpl::commitChanges() {
   ApplyPendingDropsAndCaches(reg, pending);
   FlushWorkingLengths(document.xmlDocument(), reg, pending);
   const std::size_t commitDeltasStart = pendingByteDeltas.size();
-  for (const SourceByteDelta& delta : pending.byteDeltas) {
+  for (SourceByteDelta& delta : pending.byteDeltas) {
+    delta.paneStart = drafts.documentToPaneOffset(delta.start);
     if (pending.useInPlaceDeltas) {
       sourceText.replace(delta.start, delta.oldLength, delta.newText);
     }

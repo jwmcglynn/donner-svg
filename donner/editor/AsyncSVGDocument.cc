@@ -74,12 +74,10 @@ bool ExceedsReplacementBatchNodeLimit(svg::SVGDocument& document, const EditorCo
     while (!pending.empty()) {
       svg::SVGElement element = pending.back();
       pending.pop_back();
-      if (!xml::XMLNode::TryCast(element.entityHandle()).has_value()) {
-        if (needed == remaining) {
-          return true;
-        }
-        ++needed;
+      if (needed == remaining) {
+        return true;
       }
+      ++needed;
       for (std::optional<svg::SVGElement> child = element.firstChild(); child.has_value();
            child = child->nextSibling()) {
         pending.push_back(*child);
@@ -282,7 +280,7 @@ void AsyncSVGDocument::drainSourceViewDeltas(bool recordUndoChanges) {
   if (recordUndoChanges) {
     for (const svg::source::SourceByteDelta& delta : raw) {
       lastFlushResult_.undoChanges.push_back(UndoTextChange{
-          .offset = sourceView_->documentToPaneOffset(delta.start),
+          .offset = delta.paneStart,
           .oldBytes = delta.oldText,
           .newBytes = delta.newText,
       });
@@ -855,11 +853,31 @@ void SettleTransformAttribute(svg::SVGElement& element,
     return;
   }
   const RcString serialized =
-      serializeTransformForWriteback(settle.sourceTransformAttributeValue, settle.transform);
+      (settle.fullPrecision && !settle.sourceTransformAttributeValue.has_value())
+          ? (settle.transform.isIdentity() ? RcString() : toSVGTransformString(settle.transform))
+          : serializeTransformForWriteback(settle.sourceTransformAttributeValue, settle.transform);
   if (std::string_view(serialized).empty()) {
     element.removeAttribute("transform");
   } else {
     (void)element.setAttribute("transform", serialized);
+  }
+}
+
+bool PaneMatchesOldBytes(std::string_view pane, const UndoTextChange& change) {
+  return change.offset <= pane.size() && change.oldBytes.size() <= pane.size() - change.offset &&
+         pane.substr(change.offset, change.oldBytes.size()) == change.oldBytes;
+}
+
+void RollbackAppliedUndoPrefix(svg::source::SourceView& view, const std::vector<UndoTextChange>& changes,
+                               std::size_t appliedCount) {
+  for (std::size_t i = appliedCount; i > 0; --i) {
+    const UndoTextChange& change = changes[i - 1u];
+    (void)view.applyEdit(svg::source::SourceEdit{
+        .start = change.offset,
+        .end = change.offset + change.newBytes.size(),
+        .replacement = change.oldBytes,
+        .allowFullDocumentReparse = true,
+    });
   }
 }
 
@@ -885,24 +903,37 @@ void AsyncSVGDocument::applyUndoStep(const EditorCommand& command) {
     return;
   }
   const UndoStep& step = *command.undoStep;
+  std::size_t appliedCount = 0;
   for (const UndoTextChange& change : step.changes) {
-    if (step.origin == UndoOrigin::Source) {
-      (void)sourceView_->applyEdit(svg::source::SourceEdit{
-          .start = change.offset,
-          .end = change.offset + change.oldBytes.size(),
-          .replacement = change.newBytes,
-      });
-    } else {
-      const std::size_t docStart = sourceView_->paneToDocumentOffset(change.offset);
-      const std::size_t docEnd = docStart + change.oldBytes.size();
-      (void)sourceView_->applyAcceptedDocumentEdit(docStart, docEnd, change.newBytes);
+    const std::string currentPane = sourceView_->paneText();
+    if (!PaneMatchesOldBytes(currentPane, change)) {
+      RollbackAppliedUndoPrefix(*sourceView_, step.changes, appliedCount);
+      drainSourceViewDeltas(/*recordUndoChanges=*/false);
+      lastFlushResult_.undoStepFailed = true;
+      publishParseDiagnostics({}, ParseDiagnostic::Warning("Undo step did not match current source",
+                                                           FileOffset::Offset(change.offset)));
+      return;
     }
+    const svg::source::SourceEditResult editResult = sourceView_->applyEdit(svg::source::SourceEdit{
+        .start = change.offset,
+        .end = change.offset + change.oldBytes.size(),
+        .replacement = change.newBytes,
+        .allowFullDocumentReparse = true,
+    });
+    if (editResult.refused) {
+      RollbackAppliedUndoPrefix(*sourceView_, step.changes, appliedCount);
+      drainSourceViewDeltas(/*recordUndoChanges=*/false);
+      lastFlushResult_.undoStepFailed = true;
+      publishParseDiagnostics({}, editResult.diagnostic);
+      return;
+    }
+    ++appliedCount;
   }
   drainSourceViewDeltas(/*recordUndoChanges=*/false);
   publishParseDiagnostics({}, sourceView_->latestDiagnostic());
   lastFlushResult_.forceWholeSourceMirror = true;
   lastFlushResult_.appliedUndoStep = true;
-  if (!step.selectionAfter.empty() || step.origin == UndoOrigin::Canvas) {
+  if (!step.selectionAfter.empty()) {
     lastFlushResult_.undoSelectionAfter = step.selectionAfter;
   }
   lastFlushResult_.undoCursorAfter = step.cursorAfter;
