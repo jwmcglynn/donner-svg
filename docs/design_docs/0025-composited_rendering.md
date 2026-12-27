@@ -512,7 +512,13 @@ instead of re-rendering the group:
 
 The mask is applied once over the recomposed pieces, so a soft mask over
 overlapping content composites as it does in a single render, within the
-rounding of the 8-bit pieces. The split applies only when the renderer
+rounding of the 8-bit pieces. This pixel-equivalence invariant is enforced
+by `//donner/svg/compositor:compositor_geode_splash_tests`
+(`SoftMaskOverlapHeldDragMatchesFullOwner` and
+`SoftMaskOverlapHeldDragByAFractionInYMatchesFullOwner`, using
+`kRecomposedOwnerParams`: threshold `0.02`, zero non-AA mismatched pixels),
+run via `//tools/ci:editor_geode` and `//tools/ci:unified_editor_geode`.
+The split applies only when the renderer
 composites tiles as texture snapshots (the Geode backend), the group paints
 nothing itself and its mask is its only compositing context, every group
 between it and the dragged shape is plain, the dragged shape is neither a
