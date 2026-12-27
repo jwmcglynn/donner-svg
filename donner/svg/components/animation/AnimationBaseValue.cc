@@ -1083,16 +1083,100 @@ template <typename PropertyType>
   }
 }
 
+template <typename T>
+std::string SerializeMaskToken(const T& item) {
+  return StreamValueToString(
+      [](std::ostream& out, const void* ptr) { out << *static_cast<const T*>(ptr); }, &item);
+}
+
+template <typename T>
+const T& MaskLayerOrDefault(const std::optional<std::vector<T>>& list, std::size_t index,
+                            const T& fallback) {
+  return (list.has_value() && !list->empty()) ? (*list)[index % list->size()] : fallback;
+}
+
+std::optional<std::string> SerializeMaskShorthandLayer(
+    const MaskImageSource& image, MaskMode mode, const MaskRepeat& repeat,
+    const MaskPosition& position, MaskGeometryBox origin, MaskGeometryBox clip,
+    const MaskSize& size, MaskComposite composite, const AnimationValueContext& context,
+    AnimationResourceBudget* budget) {
+  const std::optional<std::string> serializedImage =
+      SerializeMaskImageSource(image, context, budget);
+  if (!serializedImage) {
+    return std::nullopt;
+  }
+  std::string out = *serializedImage;
+  out += " ";
+  out += SerializeMaskPosition(position);
+  out += " / ";
+  out += SerializeMaskSize(size);
+  out += " ";
+  out += SerializeMaskToken(repeat);
+  out += " ";
+  out += SerializeMaskToken(origin);
+  if (clip != origin) {
+    out += " ";
+    out += SerializeMaskToken(clip);
+  }
+  out += " ";
+  out += SerializeMaskToken(composite);
+  out += " ";
+  out += SerializeMaskToken(mode);
+  return out;
+}
+
+/// Serialize all mask shorthand layers and their eight longhands so discrete/to-only `mask`
+/// animations preserve `mask-mode`, `mask-position`, `mask-size`, and additional layers.
+std::optional<std::string> SerializeMaskShorthand(const PropertyRegistry& properties,
+                                                  const AnimationValueContext& context,
+                                                  AnimationResourceBudget* budget) {
+  const auto images = properties.maskImage.get();
+  const std::size_t layerCount = (images.has_value() && !images->empty()) ? images->size() : 1u;
+  if (!budget || layerCount > kMaxMaskLayers || !budget->reserveSourceBytes(layerCount * 128)) {
+    return std::nullopt;
+  }
+  const auto modes = properties.maskMode.get();
+  const auto repeats = properties.maskRepeat.get();
+  const auto positions = properties.maskPosition.get();
+  const auto origins = properties.maskOrigin.get();
+  const auto clips = properties.maskClip.get();
+  const auto sizes = properties.maskSize.get();
+  const auto composites = properties.maskComposite.get();
+  const MaskImageSource defaultImage{};
+  const MaskMode defaultMode = MaskMode::MatchSource;
+  const MaskRepeat defaultRepeat{};
+  const MaskPosition defaultPosition{};
+  const MaskGeometryBox defaultBox = MaskGeometryBox::BorderBox;
+  const MaskSize defaultSize{};
+  const MaskComposite defaultComposite = MaskComposite::Add;
+
+  std::string out;
+  for (std::size_t i = 0; i < layerCount; ++i) {
+    if (i > 0) {
+      out += ", ";
+    }
+    const std::optional<std::string> layer = SerializeMaskShorthandLayer(
+        MaskLayerOrDefault(images, i, defaultImage), MaskLayerOrDefault(modes, i, defaultMode),
+        MaskLayerOrDefault(repeats, i, defaultRepeat),
+        MaskLayerOrDefault(positions, i, defaultPosition),
+        MaskLayerOrDefault(origins, i, defaultBox), MaskLayerOrDefault(clips, i, defaultBox),
+        MaskLayerOrDefault(sizes, i, defaultSize),
+        MaskLayerOrDefault(composites, i, defaultComposite), context, budget);
+    if (!layer) {
+      return std::nullopt;
+    }
+    out += *layer;
+  }
+  return out;
+}
+
 // Keep registry expansion out of the caller to bound browser function-body complexity.
 [[gnu::noinline]] std::optional<std::string> StyleValue(const PropertyRegistry& properties,
                                                         std::string_view attribute,
                                                         const AnimationValueContext& context,
                                                         AnimationResourceBudget& budget) {
   if (attribute == "mask") {
-    if (const auto ref = properties.firstMaskUrlReference()) {
-      return SerializeValue(*ref, context, &budget);
-    }
-    return std::string("none");
+    return SerializeMaskShorthand(properties, context, &budget);
   }
   std::optional<std::string> result;
   const auto all = properties.allProperties();

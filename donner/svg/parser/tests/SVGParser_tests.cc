@@ -524,6 +524,49 @@ TEST(SVGParser, ReplacingExpandedMaskWithLongerOrdinaryStyleSucceedsNearBudget) 
   EXPECT_THAT(rect->specifiedStyle()->opacity.get(), testing::Optional(testing::DoubleEq(0.5)));
 }
 
+TEST(SVGParser, UpdateStyleAdmitsNetShrinkingMaskReplacementNearPayloadBudget) {
+  // Start with a long authored `style` attribute whose Attribute charge is large (~12 KiB) and
+  // whose expanded StylePayload is small (1 mask layer), then replace it via `updateStyle` with a
+  // compact multi-layer mask that grows StylePayload while shrinking total combined bytes.
+  std::string longMask = "mask: url(#";
+  longMask.append(10 * 1024, 'a');
+  longMask += ");";
+  const std::string source =
+      "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' style='" + longMask + "'/></svg>";
+
+  SVGParser::Options options;
+  options.maximumParsedPayloadSize = 18 * 1024;
+  ParseWarningSink warnings;
+  auto parsed = SVGParser::ParseSVG(source, warnings, options);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+
+  auto rect = document.querySelector("#r");
+  ASSERT_THAT(rect, testing::Optional(testing::_));
+  const auto* budget = document.registry().ctx().find<components::ParsedPayloadResourceBudget>();
+  ASSERT_THAT(budget, testing::NotNull());
+  constexpr auto kStylePayload = components::ParsedPayloadResourceBudget::Category::StylePayload;
+  const std::size_t retainedBefore = budget->securityStats().retainedBytes;
+  const std::size_t styleBefore =
+      budget->reservedBytes(rect->entityHandle().entity(), kStylePayload);
+
+  // Build a compact 32-layer mask (~260 bytes authored) whose expanded StylePayload exceeds the
+  // small remaining headroom on its own, yet reduces total Attribute + StylePayload bytes.
+  std::string compactMultiLayerMask = "mask: ";
+  for (int i = 0; i < 32; ++i) {
+    if (i > 0) {
+      compactMultiLayerMask += ",";
+    }
+    compactMultiLayerMask += "url(#m)";
+  }
+  rect->updateStyle(compactMultiLayerMask);
+
+  ASSERT_THAT(rect->specifiedStyle(), testing::NotNull());
+  EXPECT_THAT(rect->specifiedStyle()->maskImage.get(), testing::Optional(testing::SizeIs(32)));
+  EXPECT_GT(budget->reservedBytes(rect->entityHandle().entity(), kStylePayload), styleBefore);
+  EXPECT_LT(budget->securityStats().retainedBytes, retainedBefore);
+}
+
 TEST(SVGParser, RejectedSetTransformAttributeDoesNotMutateLiveTransform) {
   SVGParser::Options options;
   options.maximumParsedPayloadSize = 4096;

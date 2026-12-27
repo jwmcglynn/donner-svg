@@ -1323,4 +1323,69 @@ TEST(SVGAnimationElementTests, MaskPositionMixedUnitAnimationRetainsCssUnits) {
               })));
 }
 
+TEST(SVGAnimationElementTests, MaskShorthandToOnlyAnimationPreservesFullBaseLayers) {
+  auto document = ParseContent(R"svg(
+    <style>
+      #target {
+        mask: url(#m1) alpha left 10px top 20px / 30px 40px no-repeat content-box padding-box subtract,
+              url(#m2) luminance;
+      }
+    </style>
+    <rect id="target" width="100" height="100">
+      <animate attributeName="mask" to="url(#m3)" begin="0s" dur="2s"/>
+    </rect>)svg");
+
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+
+  const auto targetEl = document.querySelector("#target");
+  ASSERT_THAT(targetEl, Optional(testing::_));
+  const Entity target = targetEl->entityHandle().entity();
+  // Populate ComputedStyleComponent so AnimationBaseValue reads the cascaded `mask` shorthand.
+  std::ignore = targetEl->getComputedStyle();
+
+  // During the underlying interval (t=0.25s), all layers and longhands must be preserved.
+  components::AnimationSystem().advance(document.registry(), 0.25);
+  document.registry().remove<components::ComputedStyleComponent>(target);
+  const PropertyRegistry& baseComputed = targetEl->getComputedStyle();
+  ASSERT_THAT(baseComputed.maskImage.get(), Optional(testing::SizeIs(2)));
+  EXPECT_THAT((*baseComputed.maskImage.get())[0].value,
+              testing::VariantWith<Reference>(Reference("#m1")));
+  EXPECT_THAT((*baseComputed.maskImage.get())[1].value,
+              testing::VariantWith<Reference>(Reference("#m2")));
+  EXPECT_THAT(baseComputed.maskMode.get(),
+              Optional(ElementsAre(MaskMode::Alpha, MaskMode::Luminance)));
+  EXPECT_THAT(
+      baseComputed.maskPosition.get(),
+      Optional(ElementsAre(
+          MaskPosition{RadialClipPath::Position{Lengthd(10.0, Lengthd::Unit::Px), false},
+                       RadialClipPath::Position{Lengthd(20.0, Lengthd::Unit::Px), false}},
+          MaskPosition{})));
+  EXPECT_THAT(
+      baseComputed.maskSize.get(),
+      Optional(ElementsAre(MaskSize{MaskSize::Mode::Lengths, Lengthd(30.0, Lengthd::Unit::Px),
+                                    Lengthd(40.0, Lengthd::Unit::Px)},
+                           MaskSize{})));
+  EXPECT_THAT(
+      baseComputed.maskRepeat.get(),
+      Optional(ElementsAre(MaskRepeat{MaskRepeatKeyword::NoRepeat, MaskRepeatKeyword::NoRepeat},
+                           MaskRepeat{})));
+  EXPECT_THAT(baseComputed.maskOrigin.get(),
+              Optional(ElementsAre(MaskGeometryBox::ContentBox, MaskGeometryBox::BorderBox)));
+  EXPECT_THAT(baseComputed.maskClip.get(),
+              Optional(ElementsAre(MaskGeometryBox::PaddingBox, MaskGeometryBox::BorderBox)));
+  EXPECT_THAT(baseComputed.maskComposite.get(),
+              Optional(ElementsAre(MaskComposite::Subtract, MaskComposite::Add)));
+
+  // After the discrete midpoint (t=1.5s), the animated `to="url(#m3)"` takes effect.
+  components::AnimationSystem().advance(document.registry(), 1.5);
+  document.registry().remove<components::ComputedStyleComponent>(target);
+  const PropertyRegistry& toComputed = targetEl->getComputedStyle();
+  ASSERT_THAT(toComputed.maskImage.get(), Optional(testing::SizeIs(1)));
+  EXPECT_THAT((*toComputed.maskImage.get())[0].value,
+              testing::VariantWith<Reference>(Reference("#m3")));
+  EXPECT_THAT(toComputed.maskMode.get(), Optional(ElementsAre(MaskMode::MatchSource)));
+}
+
 }  // namespace donner::svg
