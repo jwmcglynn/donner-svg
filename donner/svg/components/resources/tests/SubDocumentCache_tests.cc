@@ -1006,6 +1006,9 @@ TEST(ResourceManagerContextAggregateBudgetTest,
   EXPECT_TRUE(warnings.hasWarnings());
 }
 TEST_F(ResourceManagerContextTest, UserCallbacksRunOutsideDocumentWriteAccess) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   auto& resourceManager = document.unsafeRegistry().ctx().get<ResourceManagerContext>();
@@ -1035,6 +1038,9 @@ TEST_F(ResourceManagerContextTest, UserCallbacksRunOutsideDocumentWriteAccess) {
 }
 
 TEST_F(ResourceManagerContextTest, ResourceLoaderRejectedDuringDocumentWriteAccess) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   auto& resourceManager = document.unsafeRegistry().ctx().get<ResourceManagerContext>();
