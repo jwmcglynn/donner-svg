@@ -2497,6 +2497,41 @@ TEST(PropertyRegistry, MaskShorthandAndLonghandsParseAllLayers) {
                 Optional(testing::ElementsAre(MaskGeometryBox::MarginBox)));
   }
 
+  // Verify gradient transition hints are accepted in `mask` shorthand and gradient stop lists,
+  // while leading, trailing, and consecutive transition hints are rejected.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask: url(#m), linear-gradient(white, 50%, black)");
+    const auto maskImages = registry.maskImage.get();
+    ASSERT_THAT(maskImages, Optional(testing::SizeIs(2)));
+    EXPECT_THAT((*maskImages)[0].value, testing::VariantWith<Reference>(Reference("#m")));
+    const auto* lin = std::get_if<CssLinearGradient>(&(*maskImages)[1].value);
+    ASSERT_THAT(lin, testing::NotNull());
+    ASSERT_EQ(lin->stops.size(), 2u);
+    EXPECT_THAT(lin->stops[0].transitionHint, testing::Eq(std::nullopt));
+    EXPECT_THAT(lin->stops[1].transitionHint, Optional(LengthIs(50.0, Lengthd::Unit::Percent)));
+
+    PropertyRegistry radial;
+    radial.parseStyle("mask-image: radial-gradient(white, 25%, gray, 75%, black)");
+    const auto radialImages = radial.maskImage.get();
+    ASSERT_THAT(radialImages, Optional(testing::SizeIs(1)));
+    const auto* rad = std::get_if<CssRadialGradient>(&(*radialImages)[0].value);
+    ASSERT_THAT(rad, testing::NotNull());
+    ASSERT_EQ(rad->stops.size(), 3u);
+    EXPECT_THAT(rad->stops[1].transitionHint, Optional(LengthIs(25.0, Lengthd::Unit::Percent)));
+    EXPECT_THAT(rad->stops[2].transitionHint, Optional(LengthIs(75.0, Lengthd::Unit::Percent)));
+
+    for (const std::string_view invalid : {
+             "mask-image: linear-gradient(50%, white, black)",
+             "mask-image: linear-gradient(white, black, 50%)",
+             "mask-image: linear-gradient(white, 25%, 75%, black)",
+         }) {
+      PropertyRegistry bad;
+      bad.parseStyle(invalid);
+      EXPECT_THAT(bad.maskImage.get(), testing::Eq(std::nullopt)) << invalid;
+    }
+  }
+
   // Verify longhands parse independently and `mask-origin` rejects `no-clip`.
   {
     PropertyRegistry registry;

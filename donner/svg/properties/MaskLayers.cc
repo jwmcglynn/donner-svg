@@ -501,16 +501,29 @@ bool ParseGradientStops(const std::vector<std::vector<const Component*>>& groups
   if (groups.size() - stopStart < 2) {
     return false;
   }
+  std::optional<Lengthd> pendingHint;
   for (std::size_t i = stopStart; i < groups.size(); ++i) {
-    if (!ParseGradientStop(groups[i], outStops)) {
+    const auto& tokens = groups[i];
+    if (!outStops.empty() && !pendingHint.has_value() && tokens.size() == 1) {
+      if (const auto hint = ParseFiniteLength(*tokens[0])) {
+        pendingHint = *hint;
+        continue;
+      }
+    }
+    const std::size_t beforeCount = outStops.size();
+    if (!ParseGradientStop(tokens, outStops)) {
       return false;
     }
+    if (pendingHint.has_value()) {
+      outStops[beforeCount].transitionHint = *pendingHint;
+      pendingHint.reset();
+    }
   }
-  return outStops.size() >= 2;
+  return !pendingHint.has_value() && outStops.size() >= 2;
 }
 
 std::optional<CssLinearGradient> ParseLinearGradient(const css::Function& fn, bool repeating) {
-  const auto groups = SplitCommaGroups(fn.values, kMaxCssGradientStops + 1);
+  const auto groups = SplitCommaGroups(fn.values, kMaxCssGradientStops * 2);
   if (!groups || groups->size() < 2) {
     return std::nullopt;
   }
@@ -643,7 +656,7 @@ bool ParseRadialPrelude(std::span<const Component* const> tokens, CssRadialGradi
 }
 
 std::optional<CssRadialGradient> ParseRadialGradient(const css::Function& fn, bool repeating) {
-  const auto groups = SplitCommaGroups(fn.values, kMaxCssGradientStops + 1);
+  const auto groups = SplitCommaGroups(fn.values, kMaxCssGradientStops * 2);
   if (!groups || groups->size() < 2) {
     return std::nullopt;
   }

@@ -479,6 +479,50 @@ TEST(SVGParser, RejectedSetStyleAttributePreservesSourceAttributeAndComputedStyl
   EXPECT_THAT(rect->specifiedStyle()->maskImage.get(), testing::Eq(std::nullopt));
 }
 
+TEST(SVGParser, ReplacingExpandedMaskWithLongerOrdinaryStyleSucceedsNearBudget) {
+  std::string compactLayers;
+  for (std::size_t i = 0; i < 64; ++i) {
+    if (i > 0) {
+      compactLayers += ",";
+    }
+    compactLayers += "0";
+  }
+
+  const std::string source =
+      "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' style='mask:" + compactLayers +
+      "'/></svg>";
+  SVGParser::Options options;
+  options.maximumParsedPayloadSize = 36 * 1024;
+  ParseWarningSink warnings;
+  auto parsed = SVGParser::ParseSVG(source, warnings, options);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+
+  auto rect = document.querySelector("#r");
+  ASSERT_THAT(rect, testing::Optional(testing::_));
+  const auto* budget = document.registry().ctx().find<components::ParsedPayloadResourceBudget>();
+  ASSERT_THAT(budget, testing::NotNull());
+  constexpr auto kStylePayload = components::ParsedPayloadResourceBudget::Category::StylePayload;
+  ASSERT_GT(budget->reservedBytes(rect->entityHandle().entity(), kStylePayload), 0u);
+  const std::size_t retainedBefore = budget->securityStats().retainedBytes;
+
+  // Build an ordinary style slightly longer than `mask:0,...,0` (so Category::Attribute grows by
+  // ~8 KiB, which alone would exceed the 36 KiB ceiling while the old ~20 KiB StylePayload is
+  // still reserved), yet frees ~12 KiB net once the expanded mask vectors are released.
+  std::string longerOrdinaryStyle = "fill: green;";
+  longerOrdinaryStyle.append(120, ' ');
+  longerOrdinaryStyle += "opacity: 0.5;";
+  const xml::ApplySourceEditResult replaceEdit =
+      document.setElementAttribute(*rect, xml::XMLQualifiedNameRef("style"), longerOrdinaryStyle);
+  EXPECT_TRUE(replaceEdit.applied);
+  EXPECT_THAT(replaceEdit.diagnostic, testing::Eq(std::nullopt));
+  EXPECT_EQ(budget->reservedBytes(rect->entityHandle().entity(), kStylePayload), 0u);
+  EXPECT_LT(budget->securityStats().retainedBytes, retainedBefore);
+  ASSERT_THAT(rect->specifiedStyle(), testing::NotNull());
+  EXPECT_THAT(rect->specifiedStyle()->maskImage.get(), testing::Eq(std::nullopt));
+  EXPECT_THAT(rect->specifiedStyle()->opacity.get(), testing::Optional(testing::DoubleEq(0.5)));
+}
+
 TEST(SVGParser, StylesheetPointMappingDoesNotChangeExistingRangeEndSemantics) {
   components::StylesheetSourceMap map;
   map.addSegment(0, 3, FileOffset::Offset(100));

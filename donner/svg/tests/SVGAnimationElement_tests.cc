@@ -24,6 +24,7 @@
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 
 using testing::ElementsAre;
 using testing::ElementsAreArray;
@@ -1207,6 +1208,32 @@ TEST(SVGAnimationElementTests, MaskToOnlyAnimationPreservesBaseMaskReference) {
 
   EXPECT_THAT(maskOverrideAt(0.25), Optional(StrEq(R"(url("#m1"))")));
   EXPECT_THAT(maskOverrideAt(1.5), Optional(StrEq("url(#m2)")));
+}
+
+TEST(SVGAnimationElementTests, MaskLonghandSetAnimationAppliesToComputedStyle) {
+  auto document = ParseContent(R"svg(
+    <defs>
+      <mask id="m"><rect width="10" height="10" fill="white"/></mask>
+    </defs>
+    <rect id="target" width="10" height="10">
+      <set attributeName="mask-image" to="url(#m)" begin="0s"/>
+    </rect>)svg");
+
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+  components::AnimationSystem().advance(document.registry(), 0.5);
+
+  const auto targetEl = document.querySelector("#target");
+  ASSERT_THAT(targetEl, Optional(testing::_));
+  const PropertyRegistry& computed = targetEl->getComputedStyle();
+  const auto maskImages = computed.maskImage.get();
+  ASSERT_THAT(maskImages, Optional(testing::SizeIs(1)));
+  EXPECT_THAT((*maskImages)[0].value, testing::VariantWith<Reference>(Reference("#m")));
+
+  // Raw XML presentation-attribute parsing must still reject CSS-only mask longhands.
+  PropertyRegistry rawAttr;
+  EXPECT_THAT(rawAttr.parsePresentationAttribute("mask-image", "url(#m)"), ParseResultIs(false));
 }
 
 }  // namespace donner::svg

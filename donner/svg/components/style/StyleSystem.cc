@@ -646,8 +646,11 @@ void ApplyAnimatedStyle(const Registry& registry, Entity dataEntity, PropertyReg
       animationStyle && animationStyle->enabled) {
     if (const auto* animated = registry.try_get<AnimatedValuesComponent>(dataEntity)) {
       for (const auto& [name, value] : animated->overrides) {
-        std::ignore = properties.parsePresentationAttribute(name, value, EntityHandle(),
+        auto parsed = properties.parsePresentationAttribute(name, value, EntityHandle(),
                                                             css::Specificity::Animation());
+        if (parsed.hasResult() && !parsed.result()) {
+          std::ignore = properties.parseAnimatedCssProperty(name, value);
+        }
       }
     }
   }
@@ -3429,7 +3432,8 @@ std::optional<FontMetrics> TryResolveFontMetricParentContext(const Registry& reg
 
 bool HasFontMetricStops(const std::vector<CssGradientStop>& stops) {
   return std::any_of(stops.begin(), stops.end(), [](const CssGradientStop& stop) {
-    return stop.position && stop.position->usesFontMetricUnit();
+    return (stop.position && stop.position->usesFontMetricUnit()) ||
+           (stop.transitionHint && stop.transitionHint->usesFontMetricUnit());
   });
 }
 
@@ -3517,6 +3521,9 @@ void ResolveFontMetricStops(std::vector<CssGradientStop>& stops, const FontMetri
   for (CssGradientStop& stop : stops) {
     if (stop.position.has_value()) {
       stop.position = ResolveFontMetricLength(*stop.position, metrics);
+    }
+    if (stop.transitionHint.has_value()) {
+      stop.transitionHint = ResolveFontMetricLength(*stop.transitionHint, metrics);
     }
   }
 }

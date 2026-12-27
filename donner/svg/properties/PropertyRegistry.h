@@ -992,6 +992,16 @@ public:
                                                css::Specificity specificity = {});
 
   /**
+   * Parse a CSS property value for an animation override at animation specificity, including
+   * CSS-only properties that are not SVG presentation attributes (such as `mask-image`).
+   *
+   * @param name CSS property name.
+   * @param value Property value string.
+   * @return true if \p name is a known CSS property and \p value parsed cleanly.
+   */
+  bool parseAnimatedCssProperty(std::string_view name, std::string_view value);
+
+  /**
    * Returns all CSS property names understood by this registry.
    *
    * The names preserve registry insertion order and are suitable for editor tooling such as

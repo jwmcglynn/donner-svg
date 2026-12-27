@@ -3967,6 +3967,9 @@ void AddGradientStopsBytes(std::size_t& result, const std::vector<CssGradientSto
     if (stop.position.has_value()) {
       AddLengthMathBytes(result, *stop.position);
     }
+    if (stop.transitionHint.has_value()) {
+      AddLengthMathBytes(result, *stop.transitionHint);
+    }
   }
 }
 
@@ -4949,6 +4952,17 @@ ParseResult<bool> PropertyRegistry::parsePresentationAttribute(std::string_view 
   return false;
 }
 
+bool PropertyRegistry::parseAnimatedCssProperty(std::string_view name, std::string_view value) {
+  const PropertyParseFn* parseFn = kProperties.find(name);
+  if (parseFn == nullptr) {
+    return false;
+  }
+  parser::PropertyParseFnParams params = parser::PropertyParseFnParams::CreateForAttribute(value);
+  params.specificity = css::Specificity::Animation();
+  params.parseBehavior = parser::PropertyParseBehavior::Default;
+  return !(*parseFn)(*this, params).has_value();
+}
+
 void PropertyRegistry::resolveElementColors(ParseWarningSink& warningSink) {
   for (std::size_t index = 0; index < inlineResourceColors_.size(); ++index) {
     reconcileResourceColorMutation(index);
@@ -5195,6 +5209,10 @@ void ResolveCssGradientStopsForFontSize(std::vector<CssGradientStop>& stops, dou
   for (CssGradientStop& stop : stops) {
     if (stop.position.has_value()) {
       stop.position = ResolveFontSizeRelativeLength(*stop.position, resolvedPx, rootFontSizePx);
+    }
+    if (stop.transitionHint.has_value()) {
+      stop.transitionHint =
+          ResolveFontSizeRelativeLength(*stop.transitionHint, resolvedPx, rootFontSizePx);
     }
   }
 }

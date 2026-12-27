@@ -98,10 +98,11 @@ struct MaskSize {
   bool operator==(const MaskSize&) const = default;
 };
 
-/// A single CSS gradient color stop.
+/// A single CSS gradient color stop, with an optional preceding transition hint.
 struct CssGradientStop {
   css::Color color = css::Color(css::RGBA(0, 0, 0, 0));  //!< Stop color.
   std::optional<Lengthd> position;                       //!< Optional stop position.
+  std::optional<Lengthd> transitionHint;                 //!< Optional midpoint hint before stop.
   bool operator==(const CssGradientStop&) const = default;
 };
 

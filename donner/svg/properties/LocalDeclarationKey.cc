@@ -171,7 +171,7 @@ private:
   void append(const MaskRepeat& value) { appendMembers<2>(value); }
   void append(const MaskPosition& value) { appendMembers<2>(value); }
   void append(const MaskSize& value) { appendMembers<3>(value); }
-  void append(const CssGradientStop& value) { appendMembers<2>(value); }
+  void append(const CssGradientStop& value) { appendMembers<3>(value); }
   void append(const CssLinearGradient& value) { appendMembers<6>(value); }
   void append(const CssRadialGradient& value) {
     fields(value.repeating, value.shape, value.extent, value.radiusX, value.radiusY, value.center,
