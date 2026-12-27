@@ -74,7 +74,7 @@ constexpr std::size_t kSpanLayoutWork = 32;
 constexpr std::size_t kMaximumInstanceTextChildren = std::size_t{1} << 18;
 
 /// Deepest nesting of elements that names and descriptions are collected from.
-constexpr std::size_t kMaximumNameDepth = 512;
+constexpr std::size_t kMaximumNameDepth = 256;
 
 /// How the SVG Accessibility API Mappings treat an element without a `role` attribute.
 enum class Mapping : std::uint8_t {
