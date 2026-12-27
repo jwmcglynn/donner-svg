@@ -1326,6 +1326,33 @@ TEST(SVGAnimationElementTests, MaskPositionMixedUnitAnimationRetainsCssUnits) {
               })));
 }
 
+TEST(SVGAnimationElementTests, MaskPositionToOnlyAnimationInterpolatesFromNumericBase) {
+  auto document = ParseContent(R"svg(
+    <rect id="target" width="100" height="100" style="mask-position: 10px 20px">
+      <animate attributeName="mask-position" to="30px 40px" begin="0s" dur="2s"/>
+    </rect>)svg");
+
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+
+  const auto targetEl = document.querySelector("#target");
+  ASSERT_THAT(targetEl, Optional(testing::_));
+  const Entity target = targetEl->entityHandle().entity();
+  // Populate ComputedStyleComponent so AnimationBaseValue reads the cascaded `mask-position`.
+  std::ignore = targetEl->getComputedStyle();
+
+  // At t=1s: linear midpoint between underlying 10px 20px and to="30px 40px" is 20px 30px
+  // (discrete fallback would jump to 30px 40px).
+  components::AnimationSystem().advance(document.registry(), 1.0);
+  document.registry().remove<components::ComputedStyleComponent>(target);
+  EXPECT_THAT(targetEl->getComputedStyle().maskPosition.get(),
+              Optional(ElementsAre(MaskPosition{
+                  RadialClipPath::Position{Lengthd(20.0, Lengthd::Unit::Px), false},
+                  RadialClipPath::Position{Lengthd(30.0, Lengthd::Unit::Px), false},
+              })));
+}
+
 TEST(SVGAnimationElementTests, MaskShorthandToOnlyAnimationPreservesFullBaseLayers) {
   auto document = ParseContent(R"svg(
     <style>

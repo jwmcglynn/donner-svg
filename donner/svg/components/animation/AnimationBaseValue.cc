@@ -267,6 +267,21 @@ std::optional<std::string> SerializeMaskVector(const std::vector<Elem>& values,
   return out;
 }
 
+/// Serialize a `mask-position` list, omitting default `left`/`top` edge keywords for a single
+/// layer so numeric base values remain interpolatable by `ParseAnimationOperandLengths()`.
+std::optional<std::string> SerializeMaskPositionList(const std::vector<MaskPosition>& value,
+                                                     AnimationResourceBudget* budget) {
+  return SerializeMaskVector(value, budget, [single = value.size() == 1](const MaskPosition& item) {
+    if (single && !item.x.fromFarEdge && !item.y.fromFarEdge) {
+      std::string out(std::string_view(item.x.offset.toRcString()));
+      out += " ";
+      out.append(std::string_view(item.y.offset.toRcString()));
+      return std::optional<std::string>(std::move(out));
+    }
+    return std::optional<std::string>(SerializeMaskPosition(item));
+  });
+}
+
 template <typename T>
 std::optional<std::string> SerializeValue(const T& value, const AnimationValueContext& context,
                                           AnimationResourceBudget* budget = nullptr) {
@@ -322,9 +337,7 @@ std::optional<std::string> SerializeValue(const T& value, const AnimationValueCo
           [](std::ostream& out, const void* ptr) { out << *static_cast<const Elem*>(ptr); }, &item);
     });
   } else if constexpr (std::is_same_v<T, std::vector<MaskPosition>>) {
-    return SerializeMaskVector(value, budget, [](const MaskPosition& item) {
-      return std::optional<std::string>(SerializeMaskPosition(item));
-    });
+    return SerializeMaskPositionList(value, budget);
   } else if constexpr (std::is_same_v<T, std::vector<MaskSize>>) {
     return SerializeMaskVector(value, budget, [](const MaskSize& item) {
       return std::optional<std::string>(SerializeMaskSize(item));
