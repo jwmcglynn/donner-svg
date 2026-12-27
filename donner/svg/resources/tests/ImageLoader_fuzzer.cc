@@ -17,8 +17,8 @@ namespace donner::svg {
 namespace {
 
 /// Resource loader that returns the fuzz input verbatim for any URL. This is used to feed raw
-/// bytes directly into the raster image decoder (stb_image), which is the highest-risk untrusted
-/// input surface in this directory.
+/// bytes directly into the raster image decoders (stb_image and libwebp), which are the
+/// highest-risk untrusted input surfaces in this directory.
 class FuzzResourceLoader : public ResourceLoaderInterface {
 public:
   explicit FuzzResourceLoader(std::vector<uint8_t> data) : data_(std::move(data)) {}
@@ -90,8 +90,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   ImageLoader imageLoader(loader, UrlLoader::kDefaultMaximumResourceSize, &remainingResourceBytes,
                           maximumDecodedImageSize);
 
-  // Use a fixed URL with a raster image extension. The parser gates supported magic bytes before
-  // stb_image, so this exercises the PNG, JPEG, and GIF decoders on arbitrary fuzz bytes.
+  // Use a fixed URL with a raster image extension. The leading bytes, not the extension, select the
+  // decoder, so this exercises PNG, JPEG, GIF, and WebP on arbitrary fuzz bytes.
   auto result = imageLoader.fromUri("fuzz-input.png");
   if (std::holds_alternative<ImageResource>(result)) {
     const ImageResource& image = std::get<ImageResource>(result);

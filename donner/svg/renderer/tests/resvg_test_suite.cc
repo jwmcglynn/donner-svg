@@ -1256,6 +1256,10 @@ INSTANTIATE_TEST_SUITE_P(
                      Params::WithGoldenOverride(
                          "donner/svg/renderer/testdata/golden/donner-embedded-svg-with-text.png")
                          .withReason("Harness mismatch: SVG images get the suite's test fonts")},
+                    {"embedded-webp.svg",
+                     Params().requireFeature(RendererBackendFeature::WebpImages, "WebP decoding")},
+                    {"external-webp.svg",
+                     Params().requireFeature(RendererBackendFeature::WebpImages, "WebP decoding")},
                 })),
             ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);

@@ -699,6 +699,47 @@ def donner_threading_disabled_binary(name, dep, **kwargs):
         **kwargs
     )
 
+def _webp_disabled_transition_impl(_settings, _attr):
+    return {"//donner/svg/resources:webp": False}
+
+_webp_disabled_transition = variant_transition(
+    implementation = _webp_disabled_transition_impl,
+    inputs = [],
+    outputs = ["//donner/svg/resources:webp"],
+)
+
+_donner_webp_disabled_test = rule(
+    implementation = _donner_transitioned_executable_impl,
+    test = True,
+    attrs = {
+        "dep": attr.label(
+            mandatory = True,
+            executable = True,
+            cfg = _webp_disabled_transition,
+        ),
+        "fixed_test_env": attr.string_dict(),
+    } | _TRANSITIONED_TEST_COVERAGE_ATTRS,
+)
+
+def donner_webp_disabled_test(name, dep, **kwargs):
+    """Runs one test built with `//donner/svg/resources:webp=false`, on Linux only.
+
+    Args:
+      name: Test name.
+      dep: The `donner_cc_test` to rebuild. It must pass in both configurations.
+      **kwargs: Standard test attributes.
+    """
+    _donner_webp_disabled_test(
+        name = name,
+        dep = dep,
+        # Lets the test check that the transition did compile the decoder out.
+        fixed_test_env = {"DONNER_EXPECT_WEBP_BUILT_IN": "0"},
+        tags = [LINUX_ONLY_TAG],
+        target_compatible_with = ["@platforms//os:linux"],
+        testonly = True,
+        **kwargs
+    )
+
 def _declare_threading_disabled_variants(test_names):
     """Adds a `ci_no_threads_{name}` variant of each named test, built with threading compiled out.
 

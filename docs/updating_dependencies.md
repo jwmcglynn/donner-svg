@@ -3,11 +3,10 @@
 Pin third-party dependencies to an upstream release tag or version rather than a bare commit.
 Renovate follows releases, and for a dependency it tracks, a bare commit pin makes it propose every
 upstream commit instead. Bazel modules take `bazel_dep` versions from the Bazel Central Registry.
-A dependency fetched outside the registry, in `third_party/bazel/non_bcr_deps.bzl`, names its
-release tag or release asset; `renovate.json` ignores `third_party/`, so those fetches are bumped
-by hand under the same rule. When one also needs a content pin, fetch the release's published
-asset, or its tag source archive if it publishes none, with its `sha256` rather than replacing the
-tag with a commit.
+A dependency fetched outside the registry, in `third_party/bazel/non_bcr_deps.bzl` or, for libwebp,
+in `MODULE.bazel`, names its release tag or release asset, and is bumped by hand under the same
+rule. When one also needs a content pin, fetch the release's published asset, or its tag source
+archive if it publishes none, with its `sha256` rather than replacing the tag with a commit.
 
 GitHub Actions `uses:` references in `.github/` follow Renovate's digest-plus-SemVer pattern: pin
 each external action to the immutable 40-character commit SHA of its release tag with an inline
@@ -47,6 +46,23 @@ update `_EMSCRIPTEN_VERSION` in `third_party/licenses/BUILD.bazel`:
 `//donner/editor/wasm:editor_wasm_notice_tests` and
 `//donner/svg/renderer/wasm:renderer_wasm_notice_tests` fail if a WebAssembly NOTICE loses one of
 the components. Check the release for runtime libraries that this list does not cover yet.
+
+## libwebp
+
+Donner builds the decoder half of libwebp from the upstream release archive with
+`third_party/BUILD.libwebp`, so that every module that depends on Donner compiles it with the same
+settings. `tools/cmake/gen_cmakelists.py` reads the archive from `MODULE.bazel` and the source lists
+from that BUILD file. To move to another release:
+
+1. Update the archive in `MODULE.bazel`, and the source lists from upstream's `src/*/Makefile.am`.
+   Upstream's source must still allocate only through `src/utils/utils.c`.
+2. Regenerate the names in `donner/svg/resources/WebpLibrarySymbols.h`: compile the listed sources
+   with the options that `WebpLibraryConfig.h` defines but without the renames, once for arm64 and
+   once for x86-64, and list their external symbols with `llvm-nm --defined-only -g -j`, sorted and
+   without duplicates. With the header, every external symbol must start with `donner_libwebp_`; the
+   two that are macros in upstream's own headers are renamed in `WebpLibraryConfig.h`.
+3. Check the sizes in `WebpWorkingMemory::LimitForDimensions` against the decoder's allocations.
+4. Update the version in `third_party/licenses/BUILD.bazel`.
 
 ## clang-format
 

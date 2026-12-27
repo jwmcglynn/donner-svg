@@ -350,6 +350,29 @@ configured_dependency_audit_test(
     target = ":dep_audit_external_subpackage_fixture",
 )
 
+# libwebp is in the renderer's configured graph by default and out of it with
+# --//donner/svg/resources:webp=false.
+configured_dependency_audit_test(
+    name = "renderer_webp_dependency_test",
+    required = [
+        "//donner/svg/resources:image_loader",
+        "@libwebp//:libwebp",
+    ],
+    target = "//donner/svg/renderer",
+    target_compatible_with = select({
+        "//donner/svg/resources:webp_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)
+
+configured_dependency_audit_test(
+    name = "renderer_no_webp_dependency_test",
+    disable_webp = True,
+    forbidden_packages = ["@libwebp//"],
+    required = ["//donner/svg/resources:image_loader"],
+    target = "//donner/svg/renderer",
+)
+
 sh_test(
     name = "configured_link_input_audit_negative_tests",
     size = "small",

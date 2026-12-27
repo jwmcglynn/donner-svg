@@ -123,7 +123,11 @@ Raster input is limited by encoded bytes, supported magic, dimensions, checked R
 decode-amplification ratio, and aggregate document bytes. Animated GIFs additionally bound frame
 count, post-clamp duration, per-pass and per-draw decode work, LZW expansion, and retained index
 and canvas bytes under the document's decoded-image budget, and show only frame 0 in secure static
-mode. Nested SVG follows the secure subdocument path.
+mode. WebP decodes through libwebp, for still images only: an animated file, or one whose canvas
+and frame sizes disagree, is refused before pixels are allocated. A file that ends after its canvas
+size, before any frame, is admitted by that size and then fails to decode. The memory that libwebp
+holds while it decodes is limited by the image's dimensions, and to 128 MiB, separately from the
+decoded-image budget, which counts pixels. Nested SVG follows the secure subdocument path.
 
 Document fonts are untrusted. WOFF, WOFF2, sfnt, TrueType, and CFF processing uses input, output,
 table, transform, glyph-complexity, and aggregate validation-work limits. The compact text backend

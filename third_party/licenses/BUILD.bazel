@@ -68,6 +68,15 @@ license(
 )
 
 license(
+    name = "libwebp",
+    package_name = "libwebp",
+    license_kinds = ["@rules_license//licenses/spdx:BSD-3-Clause"],
+    license_text = "libwebp.LICENSE.txt",
+    package_url = "https://chromium.googlesource.com/webm/libwebp",
+    package_version = "1.6.0",
+)
+
+license(
     name = "zlib",
     package_name = "zlib",
     license_kinds = ["@rules_license//licenses/spdx:Zlib"],
@@ -396,6 +405,7 @@ DEFAULT_LICENSES = [
     ":stb",
     ":tiny-skia-cpp",
     ":libpng",
+    ":libwebp",
     ":zlib",
 ]
 
@@ -432,6 +442,7 @@ ALL_KNOWN_LICENSES = [
     ":vulkan_headers",
     ":metal-cpp",
     ":libpng",
+    ":libwebp",
     ":zlib",
     ":dav1d",
 ]

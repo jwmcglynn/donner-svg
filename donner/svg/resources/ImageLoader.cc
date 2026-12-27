@@ -11,6 +11,13 @@
 
 #include "donner/svg/resources/GifAnimation.h"
 #include "donner/svg/resources/RasterImageDecoder.h"
+#ifdef DONNER_WEBP_ENABLED
+#include "donner/svg/resources/WebpWorkingMemory.h"
+// clang-format off: the new names have to be defined before the library's header.
+#include "donner/svg/resources/WebpLibrarySymbols.h"
+#include <webp/decode.h>
+// clang-format on
+#endif
 
 namespace donner::svg {
 
@@ -90,13 +97,19 @@ bool IsGif(std::span<const uint8_t> data) {
          (data[4] == '7' || data[4] == '9') && data[5] == 'a';
 }
 
+/// Returns true if \p data is a RIFF container of the WebP form.
+bool IsWebp(std::span<const uint8_t> data) {
+  return data.size() >= 12 && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' &&
+         data[3] == 'F' && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P';
+}
+
 /// Returns true if \p data begins with the magic bytes of a raster format we
-/// intend to decode (PNG, JPEG, or GIF). stb_image also auto-detects magic-less
+/// intend to decode through stb_image (PNG, JPEG, or GIF). stb_image also auto-detects magic-less
 /// formats such as TGA whose decoders iterate the full declared width*height
 /// regardless of how many input bytes are present, so a tiny input declaring
 /// huge dimensions triggers a large decode loop (CPU-exhaustion DoS, hit
-/// synchronously during document render). We only ever intend to accept the
-/// three formats in the supported MIME list, so gate stb on their magic bytes.
+/// synchronously during document render). Gate stb on the magic bytes of the three
+/// formats it decodes here.
 bool HasSupportedRasterMagic(std::span<const uint8_t> data) {
   if (IsPng(data) || IsGif(data)) {
     return true;
@@ -137,6 +150,53 @@ size_t AmplificationBudget(size_t inputBytes, size_t maximumDecodedImageSize) {
   return std::min(maximumDecodedImageSize,
                   std::max(ImageLoader::kMinimumDecodedImageAllowance, ratioBudget));
 }
+
+#ifdef DONNER_WEBP_ENABLED
+std::variant<ImageResource, UrlLoaderError> LoadWebpImage(
+    std::span<const uint8_t> fileContents, size_t maximumDecodedImageSize,
+    const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
+    bool& decodedImageAdmissionRefused) {
+  // Reads only the headers. If the file has a frame header, its dimensions agree with the canvas.
+  WebPBitstreamFeatures features{};
+  if (WebPGetFeatures(fileContents.data(), fileContents.size(), &features) != VP8_STATUS_OK) {
+    return UrlLoaderError::DataCorrupt;
+  }
+  if (features.has_animation) {
+    return UrlLoaderError::UnsupportedFormat;
+  }
+  const std::optional<size_t> dataSize = RgbaByteSize(features.width, features.height);
+  if (!dataSize.has_value()) {
+    return UrlLoaderError::DataCorrupt;
+  }
+  const size_t decodedLimit = AmplificationBudget(fileContents.size(), maximumDecodedImageSize);
+  if (*dataSize > decodedLimit) {
+    return UrlLoaderError::ResourceTooLarge;
+  }
+  if (decodedImageAdmission && !decodedImageAdmission(*dataSize)) {
+    decodedImageAdmissionRefused = true;
+    return UrlLoaderError::ResourceTooLarge;
+  }
+
+  ImageResource result;
+  result.data.resize(*dataSize);
+  result.width = features.width;
+  result.height = features.height;
+  const int stride = features.width * 4;
+  WebpWorkingMemory workingMemory(
+      WebpWorkingMemory::LimitForDimensions(features.width, features.height));
+  if (WebPDecodeRGBAInto(fileContents.data(), fileContents.size(), result.data.data(),
+                         result.data.size(), stride) == nullptr) {
+    return workingMemory.refused() ? UrlLoaderError::ResourceTooLarge : UrlLoaderError::DataCorrupt;
+  }
+  return result;
+}
+#else
+std::variant<ImageResource, UrlLoaderError> LoadWebpImage(std::span<const uint8_t>, size_t,
+                                                          const ImageLoader::DecodedImageAdmission&,
+                                                          bool&) {
+  return UrlLoaderError::WebpNotBuiltIn;
+}
+#endif  // DONNER_WEBP_ENABLED
 
 struct ParsedGifResult {
   std::optional<GifAnimation> animation;
@@ -310,18 +370,28 @@ std::variant<ImageResource, UrlLoaderError> LoadRasterWithStbi(
   return result;
 }
 
+/// Returns true if \p mimeType names a raster format the loader accepts. An empty type is unknown.
+bool IsAcceptedRasterType(std::string_view mimeType) {
+  return mimeType.empty() || mimeType == "image/png" || mimeType == "image/jpeg" ||
+         mimeType == "image/jpg" || mimeType == "image/gif" || mimeType == "image/webp";
+}
+
 std::variant<ImageResource, UrlLoaderError> LoadImage(
     std::string_view mimeType, std::vector<uint8_t>&& fileContents, size_t maximumDecodedImageSize,
     const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
     const ImageLoader::DecodedImageAdmission& animationAdmission,
     bool& decodedImageAdmissionRefused) {
-  // Allow known formats and an empty mime type (the decoder sniffs by magic bytes).
-  if (mimeType != "" && mimeType != "image/png" && mimeType != "image/jpeg" &&
-      mimeType != "image/jpg" && mimeType != "image/gif") {
+  if (!IsAcceptedRasterType(mimeType)) {
     return UrlLoaderError::UnsupportedFormat;
   }
 
-  // Only decode inputs that begin with a supported format's magic bytes. This
+  // The contents select the decoder, whichever accepted type was declared.
+  if (IsWebp(fileContents)) {
+    return LoadWebpImage(fileContents, maximumDecodedImageSize, decodedImageAdmission,
+                         decodedImageAdmissionRefused);
+  }
+
+  // Only send remaining inputs to stb when they begin with one of its supported magic bytes. This
   // rejects magic-less formats (e.g. TGA) whose decoders would otherwise run a
   // full width*height loop on a tiny declared-huge input (decode-bomb DoS). This
   // is a raster-path decode failure, not an unsupported MIME type, so it returns
@@ -375,6 +445,14 @@ std::optional<ImageResource> DecodeRasterImage(std::span<const std::uint8_t> enc
 }
 
 }  // namespace details
+
+bool ImageLoader::IsWebpBuiltIn() {
+#ifdef DONNER_WEBP_ENABLED
+  return true;
+#else
+  return false;
+#endif
+}
 
 ImageLoader::Result ImageLoader::fromUri(std::string_view uri) {
   decodedImageAdmissionRefused_ = false;

@@ -307,6 +307,7 @@ class LicenseEntry:
 # derived by `_fallback_package_name` in `build_defs/licenses.bzl`).
 _PACKAGE_URL_FALLBACKS: dict[str, str] = {
     "libpng": "http://www.libpng.org/pub/png/libpng.html",
+    "libwebp": "https://chromium.googlesource.com/webm/libwebp",
     "zlib": "https://zlib.net/",
 }
 

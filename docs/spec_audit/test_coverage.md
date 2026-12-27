@@ -12,7 +12,7 @@ test-coverage audit, not an implementation audit; implementation remarks are lim
 needed to classify a row and are marked "unverified" unless the consuming code was read.
 
 Checkout revision: `f75686728` (main). All paths are checkout-relative. The resvg corpus is
-`third_party/resvg-test-suite/tests/` (1,741 SVG files in 7 chapter directories and 108 feature
+`third_party/resvg-test-suite/tests/` (1,743 SVG files in 7 chapter directories and 108 feature
 directories). The Donner extension corpus is `donner/svg/renderer/tests/donner_svg2_corpus/tests/`
 (24 SVG/PNG pairs: geometry 11, painting 4, shapes 5, structure 2, styling 2, plus READMEs). Donner
 native animation/interaction scenarios live in `donner/editor/tests/svg_suite_animation/` (driven by

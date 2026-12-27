@@ -1,5 +1,25 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("@donner_config//:config.bzl", "DONNER_CONFIG")
+load("@rules_python//python:defs.bzl", "py_test")
 load("//build_defs:packaged_resources.bzl", "packaged_resources")
-load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test", "donner_multi_transitioned_test")
+load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test", "donner_multi_transitioned_test", "donner_webp_disabled_test")
+
+# Decodes still WebP images through libwebp. Off, the library is not linked and a WebP image fails
+# to load with a warning. See "WebP images" in docs/building.md.
+bool_flag(
+    name = "webp",
+    build_setting_default = DONNER_CONFIG.get("webp", True),
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "webp_enabled",
+    flag_values = {":webp": "true"},
+    visibility = [
+        "//build_defs:__pkg__",
+        "//donner/svg/renderer/wasm:__pkg__",
+    ],
+)
 
 donner_cc_library(
     name = "sandboxed_file_resource_loader",
@@ -66,6 +86,17 @@ donner_cc_library(
         "ImageLoader.h",
         "RasterImageDecoder.h",
     ],
+    implementation_deps = select({
+        ":webp_enabled": [
+            ":webp_working_memory",
+            "@libwebp//:libwebp",
+        ],
+        "//conditions:default": [],
+    }),
+    local_defines = select({
+        ":webp_enabled": ["DONNER_WEBP_ENABLED"],
+        "//conditions:default": [],
+    }),
     visibility = ["//donner/svg:__subpackages__"],
     deps = [
         ":gif_animation",
@@ -74,6 +105,51 @@ donner_cc_library(
         "//donner/base",
         "//donner/base/parser",
         "@stb//:image",
+    ],
+    # Compiles with DONNER_WEBP_ENABLED, which the variant-neutral configuration would reset.
+    variant_neutral = False,
+)
+
+# Compiled into @libwebp (third_party/BUILD.libwebp), which allocates through it.
+donner_cc_library(
+    name = "webp_working_memory",
+    srcs = ["WebpWorkingMemory.cc"],
+    hdrs = [
+        "WebpLibraryConfig.h",
+        "WebpLibrarySymbols.h",
+        "WebpWorkingMemory.h",
+    ],
+    visibility = ["@libwebp//:__pkg__"],
+)
+
+donner_cc_test(
+    name = "webp_working_memory_tests",
+    srcs = [
+        "tests/OtherLibwebp.cc",
+        "tests/WebpWorkingMemory_tests.cc",
+    ],
+    data = [
+        "tests/image_loader_corpus/exceeds-working-memory-32x32.webp",
+        "tests/image_loader_corpus/malformed-truncated-lossless.webp",
+        "tests/image_loader_corpus/valid-1x1-lossless-alpha.webp",
+        "tests/image_loader_corpus/valid-4x4-lossy-alpha.webp",
+    ],
+    deps = [
+        ":webp_working_memory",
+        "//donner/base:base_test_utils",
+        "@com_google_gtest//:gtest_main",
+        "@libwebp",
+    ],
+)
+
+# Also runs under ThreadSanitizer, as ci_tsan_webp_first_decode_tests.
+donner_cc_test(
+    name = "webp_first_decode_tests",
+    srcs = ["tests/WebpFirstDecode_tests.cc"],
+    deps = [
+        ":image_loader",
+        ":resource_loader_interface",
+        "@com_google_gtest//:gtest_main",
     ],
 )
 
@@ -380,9 +456,26 @@ donner_cc_test(
         "tests/ImageLoader_tests.cc",
     ],
     data = [
+        "tests/image_loader_corpus/huge-dimensions-lossless.webp",
+        "tests/image_loader_corpus/malformed-animated-header-only-max-canvas.webp",
+        "tests/image_loader_corpus/malformed-canvas-frame-mismatch.webp",
+        "tests/image_loader_corpus/malformed-truncated-lossless.webp",
         "tests/image_loader_corpus/regression-gif-declared-canvas.gif",
+        "tests/image_loader_corpus/unsupported-animated-two-frames.webp",
+        "tests/image_loader_corpus/exceeds-working-memory-32x32.webp",
+        "tests/image_loader_corpus/malformed-canvas-header-only.webp",
+        "tests/image_loader_corpus/valid-1x1-lossless-alpha.webp",
+        "tests/image_loader_corpus/valid-4x4-lossy-alpha.webp",
+        "tests/image_loader_corpus/valid-4x4-lossy-icc-exif.webp",
+        "tests/image_loader_corpus/valid-4x4-lossy.webp",
         "tests/image_loader_production_corpus/valid-2048x2048-uniform.png",
+        "//third_party/resvg-test-suite:resources",
     ],
+    # The build the test expects; image_loader_no_webp_tests overrides it.
+    env = select({
+        ":webp_enabled": {"DONNER_EXPECT_WEBP_BUILT_IN": "1"},
+        "//conditions:default": {"DONNER_EXPECT_WEBP_BUILT_IN": "0"},
+    }),
     # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
@@ -395,11 +488,37 @@ donner_cc_test(
         ":image_loader",
         ":resource_loader_interface",
         "//donner/base:base_test_utils",
+        "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer:renderer_interface",
         "@com_google_gtest//:gtest_main",
     ],
+)
+
+donner_webp_disabled_test(
+    name = "image_loader_no_webp_tests",
+    dep = ":image_loader_tests",
+)
+
+# Fails when the shipped default of :webp changes without this test changing with it.
+py_test(
+    name = "webp_default_test",
+    size = "small",
+    srcs = ["tests/webp_default_test.py"],
+    args = [
+        "$(rlocationpath //config:extensions.bzl)",
+        "$(rlocationpath @donner_config//:config.bzl)",
+        "$(rlocationpath :BUILD.bazel)",
+        "$(rlocationpath //tools/cmake:gen_cmakelists.py)",
+    ],
+    data = [
+        ":BUILD.bazel",
+        "//config:extensions.bzl",
+        "//tools/cmake:gen_cmakelists.py",
+        "@donner_config//:config.bzl",
+    ],
+    deps = ["@rules_python//python/runfiles"],
 )
 
 donner_cc_test(

@@ -33,6 +33,11 @@ Threading:
   - threading=False: Threading is compiled out: every task runs inline on its calling thread and
                      no thread is started. Same as --@donner//donner/base:threading=false.
                      Incompatible with renderer="geode" (Geode always builds with threads).
+
+Images:
+  - webp=True:  Still WebP images decode, through libwebp (default).
+  - webp=False: libwebp is not linked and a WebP image fails to load with a warning. Same as
+                --@donner//donner/svg/resources:webp=false.
 """
 
 _DEFAULTS = dict(
@@ -41,6 +46,7 @@ _DEFAULTS = dict(
     text = True,
     text_full = False,
     threading = True,
+    webp = True,
 )
 
 _configure = tag_class(attrs = {
@@ -52,6 +58,7 @@ _configure = tag_class(attrs = {
     "text": attr.bool(default = _DEFAULTS["text"]),
     "text_full": attr.bool(default = _DEFAULTS["text_full"]),
     "threading": attr.bool(default = _DEFAULTS["threading"]),
+    "webp": attr.bool(default = _DEFAULTS["webp"]),
 })
 
 def _donner_config_repo_impl(rctx):
@@ -63,6 +70,7 @@ DONNER_CONFIG = {{
     "text": {text},
     "text_full": {text_full},
     "threading": {threading},
+    "webp": {webp},
 }}
 """.format(
         renderer = repr(rctx.attr.renderer),
@@ -70,6 +78,7 @@ DONNER_CONFIG = {{
         text = repr(rctx.attr.text),
         text_full = repr(rctx.attr.text_full),
         threading = repr(rctx.attr.threading),
+        webp = repr(rctx.attr.webp),
     ))
 
 _donner_config_repo = repository_rule(
@@ -80,6 +89,7 @@ _donner_config_repo = repository_rule(
         "text": attr.bool(default = _DEFAULTS["text"]),
         "text_full": attr.bool(default = _DEFAULTS["text_full"]),
         "threading": attr.bool(default = _DEFAULTS["threading"]),
+        "webp": attr.bool(default = _DEFAULTS["webp"]),
     },
 )
 
@@ -95,6 +105,7 @@ def _donner_impl(module_ctx):
                     text = tag.text,
                     text_full = tag.text_full,
                     threading = tag.threading,
+                    webp = tag.webp,
                 )
 
     if cfg["renderer"] == "geode" and not cfg["threading"]:
