@@ -446,7 +446,13 @@ bool DocumentSyncController::mirrorWholeSource(EditorApp& app, TextEditor& textE
   const bool mirrored = MirrorDocumentSourceIntoTextEditor(app, textEditor, &previousSourceText_,
                                                            &lastWritebackSourceText_);
   if (mirrored) {
-    forgetRefusedTextIfReplaced(app, textEditor);
+    if (sourceTextRefused_ && app.hasDocument() && app.document().hasSourceView() &&
+        app.document().sourceView().hasLimitError()) {
+      previousSourceText_ = CanonicalizeForTextEditor(app.document().sourceText());
+      lastWritebackSourceText_.reset();
+    } else {
+      forgetRefusedTextIfReplaced(app, textEditor);
+    }
   }
   return mirrored;
 }

@@ -377,6 +377,7 @@ private:
   void drainSourceViewDeltas(bool recordUndoChanges = true);
   void applySettleTransform(const EditorCommand& command);
   void applyUndoStep(const EditorCommand& command);
+  void materializePendingLockedLimitDraft();
 
   std::optional<svg::source::SourceView> sourceView_;
   CommandQueue queue_;
@@ -404,6 +405,8 @@ private:
   bool unmirroredSourceDeltasOverflowed_ = false;
   /// True after a refused edit hit a limit until cleared or replaced.
   bool lastEditExceededLimit_ = false;
+  /// Limit-exceeding source edit deferred while the document was locked for rendering.
+  std::optional<svg::source::SourceEdit> pendingLockedLimitDraft_;
 };
 
 }  // namespace donner::editor

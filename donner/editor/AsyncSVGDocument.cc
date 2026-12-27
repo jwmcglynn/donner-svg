@@ -307,6 +307,7 @@ void AsyncSVGDocument::setDocument(svg::source::SourceView sourceView) {
   unmirroredSourceDeltas_.clear();
   unmirroredSourceDeltasOverflowed_ = false;
   lastEditExceededLimit_ = false;
+  pendingLockedLimitDraft_.reset();
   publishParseDiagnostics({}, std::nullopt);
   pendingStructuralRemap_.clear();
   frameVersion_.fetch_add(1, std::memory_order_release);
@@ -338,6 +339,7 @@ AsyncSVGDocument::ReplaceKind AsyncSVGDocument::setDocumentMaybeStructural(
   unmirroredSourceDeltas_.clear();
   unmirroredSourceDeltasOverflowed_ = false;
   lastEditExceededLimit_ = false;
+  pendingLockedLimitDraft_.reset();
   publishParseDiagnostics({}, std::nullopt);
   frameVersion_.fetch_add(1, std::memory_order_release);
   documentGeneration_.fetch_add(1, std::memory_order_release);
@@ -375,6 +377,7 @@ void AsyncSVGDocument::appendUnmirroredSourceDeltas(
 
 bool AsyncSVGDocument::flushFrame() {
   lastFlushResult_ = {};
+  materializePendingLockedLimitDraft();
   if (queue_.empty()) {
     return false;
   }
@@ -639,6 +642,7 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
         result.limitExceeded = true;
         result.diagnostic = limitDiag;
         lastEditExceededLimit_ = true;
+        pendingLockedLimitDraft_ = edit;
         publishParseDiagnostics({}, limitDiag);
         return result;
       }
@@ -657,11 +661,15 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
         result.diagnostic = probe.error();
         if (isLimit) {
           lastEditExceededLimit_ = true;
+          pendingLockedLimitDraft_ = edit;
         }
         publishParseDiagnostics({}, probe.error());
       }
       return result;
     }
+  }
+  if (!editResult.refused) {
+    pendingLockedLimitDraft_.reset();
   }
   if (editResult.limitExceeded) {
     lastEditExceededLimit_ = true;
@@ -682,8 +690,26 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
   return result;
 }
 
+void AsyncSVGDocument::materializePendingLockedLimitDraft() {
+  if (!pendingLockedLimitDraft_.has_value() || !sourceView_.has_value()) {
+    return;
+  }
+  svg::source::SourceEdit draftEdit = *pendingLockedLimitDraft_;
+  draftEdit.expectedVersion.reset();
+  draftEdit.allowFullDocumentReparse = false;
+  const svg::source::SourceEditResult applied = sourceView_->applyEdit(draftEdit);
+  if (!applied.refused || !applied.diagnostic.has_value() ||
+      applied.diagnostic->reason != "Document is currently locked for shared reading") {
+    pendingLockedLimitDraft_.reset();
+    lastEditExceededLimit_ = applied.limitExceeded || sourceView_->hasLimitError();
+    publishParseDiagnostics(
+        {}, sourceView_->hasDrafts() ? sourceView_->latestDiagnostic() : applied.diagnostic);
+  }
+}
+
 void AsyncSVGDocument::discardRefusedEditDiagnostic() {
   lastEditExceededLimit_ = false;
+  pendingLockedLimitDraft_.reset();
   if (sourceView_.has_value()) {
     sourceView_->clearLimitDrafts();
     publishParseDiagnostics({}, sourceView_->latestDiagnostic());
@@ -1000,6 +1026,7 @@ void AsyncSVGDocument::applyUndoStep(const EditorCommand& command) {
   if (!command.undoStep.has_value() || !sourceView_.has_value()) {
     return;
   }
+  materializePendingLockedLimitDraft();
   const UndoStep& step = *command.undoStep;
   std::size_t appliedCount = 0;
   for (const UndoTextChange& change : step.changes) {
