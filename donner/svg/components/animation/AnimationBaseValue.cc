@@ -1286,9 +1286,11 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
   context.angleValue =
       HasTrait(traits, AttributeTrait::MarkerAngle) && registry.all_of<MarkerComponent>(target);
   context.referenceValue = HasTrait(traits, AttributeTrait::Reference);
+  const bool isMaskLengthList = attribute == "mask-size" || attribute == "mask-position";
   context.preserveCalcPercentage = attribute == "stroke-width" || attribute == "stroke-dasharray" ||
-                                   attribute == "stroke-dashoffset";
-  context.emitPxForMixedLengths = attribute == "mask-size" || attribute == "mask-position";
+                                   attribute == "stroke-dashoffset" || isMaskLengthList;
+  context.emitPxForMixedLengths = isMaskLengthList;
+  context.preserveCommaLayers = isMaskLengthList;
   context.numberPair = HasTrait(traits, AttributeTrait::NumberPair);
   context.integerValue = HasTrait(traits, AttributeTrait::Integer);
   if (traits.name == "order") {
