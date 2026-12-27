@@ -4,11 +4,13 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <ostream>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <vector>
 
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/svg/SVGDocument.h"
@@ -145,6 +147,93 @@ TEST(SourceRevision, SameSourceKeepsAppendedText) {
   EXPECT_THAT(view.document().handle()->revision(), Eq(revision));
   EXPECT_THAT(Find(view.document(), "#e").textContent(), Eq("old!"));
 }
+
+/// The parameter tells whether there is a draft elsewhere.
+class ReplacedElementsTest : public testing::TestWithParam<bool> {};
+
+/// All replacements of a call are one change.
+TEST_P(ReplacedElementsTest, GrowsTheRevisionOnce) {
+  SourceView view =
+      OpenView(InSvg("<text>ab</text><g id=\"g\"><rect id=\"r\"/><path id=\"p\"/></g>"));
+  if (GetParam()) {
+    EXPECT_THAT(ApplyToPane(view, {"ab", "a<b"}), IsSyntaxDraft());
+  }
+  SVGDocument& document = view.document();
+  const SVGElement group = Find(document, "#g");
+  SVGElement circle = SVGElement::CreateElement(document, "circle").value();
+  EXPECT_THAT(circle.setAttribute("r", "5"), Succeeds());
+  SVGElement text = SVGElement::CreateElement(document, "text").value();
+  EXPECT_THAT(text.setTextContent("new"), Succeeds());
+  const std::vector<SourceView::ElementReplacement> replacements{
+      {.parent = group, .original = Find(document, "#r"), .replacement = circle},
+      {.parent = group, .original = Find(document, "#p"), .replacement = text}};
+  const std::uint64_t before = document.handle()->revision();
+  const std::uint64_t version = view.sourceVersion();
+
+  EXPECT_THAT(view.replaceElements(replacements), Succeeds());
+
+  EXPECT_THAT(document.handle()->revision() - before, Eq(1u));
+  EXPECT_THAT(view.sourceVersion() - version, Eq(1u));
+  EXPECT_THAT(view.sourceText(),
+              Eq(InSvg("<text>ab</text><g id=\"g\"><circle r=\"5\"/><text>new</text></g>")));
+}
+
+INSTANTIATE_TEST_SUITE_P(Drafts, ReplacedElementsTest, testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "WithDraft" : "WithoutDraft";
+                         });
+
+/// An edit after which the whole text is read again, while there was a draft elsewhere.
+struct FullReadCase {
+  std::string name;
+  void (*prepare)(SourceView& view);
+  TextEdit edit;
+
+  friend std::ostream& operator<<(std::ostream& os, const FullReadCase& param) {
+    return os << param.name;
+  }
+};
+
+class FullReadNextToADraftTest : public testing::TestWithParam<FullReadCase> {};
+
+/// The new document continues the revisions of the old one, and is one change.
+TEST_P(FullReadNextToADraftTest, GrowsTheRevisionOnce) {
+  SourceView view = OpenView(InSvg("<g>one<rect/>two</g><text>ab</text>"));
+  Accept(view, {"ab", "cd"});
+  Accept(view, {"cd", "ef"});
+  GetParam().prepare(view);
+  ASSERT_TRUE(view.hasDrafts());
+  const std::uint64_t before = view.document().handle()->revision();
+
+  Accept(view, GetParam().edit);
+
+  EXPECT_THAT(view.sourceText(), testing::StartsWith("<!DOCTYPE svg>"));
+  EXPECT_THAT(view.document().handle()->revision() - before, Eq(1u));
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, before), testing::IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Drafts, FullReadNextToADraftTest,
+    testing::Values(FullReadCase{"DraftThatParsesByNow",
+                                 [](SourceView& view) {
+                                   EXPECT_THAT(ApplyToPane(view, {"one", "one<!--"}),
+                                               IsSyntaxDraft());
+                                   const std::size_t end = view.paneText().find("two") + 3;
+                                   EXPECT_THAT(view.applyEdit(SourceEdit{.start = end,
+                                                                         .end = end,
+                                                                         .replacement = "-->",
+                                                                         .deferDraftRetry = true}),
+                                               IsAccepted());
+                                 },
+                                 {"<svg ", "<!DOCTYPE svg><svg "}},
+                    FullReadCase{"DoctypeWaitsForTheRepair",
+                                 [](SourceView& view) {
+                                   EXPECT_THAT(ApplyToPane(view, {"two", "t<wo"}), IsSyntaxDraft());
+                                   EXPECT_THAT(ApplyToPane(view, {"<svg ", "<!DOCTYPE svg><svg "}),
+                                               IsSyntaxDraft());
+                                 },
+                                 {"t<wo", "two"}}),
+    [](const testing::TestParamInfo<FullReadCase>& info) { return info.param.name; });
 
 }  // namespace
 }  // namespace donner::svg::source
