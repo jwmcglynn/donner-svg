@@ -545,9 +545,11 @@ TEST(UndoParityTests, UndoRemovesPastedTextOverALimitAndRedoBringsItBack) {
 }
 
 TEST(UndoParityTests, StepsBetweenBrokenTextsUndoAndRedoToEachEarlierText) {
+  // The group keeps an element when "#r" is deleted. The editor also deletes a group without
+  // elements, which it must refuse here because the group contains broken text.
   constexpr std::string_view kSvg =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg"><path id="p1"/>)svg"
-      R"svg(<g>ab<rect id="r" x="1"/>cd</g><path id="p2"/></svg>)svg";
+      R"svg(<g><circle/>ab<rect id="r" x="1"/>cd</g><path id="p2"/></svg>)svg";
   UndoParityHarness h(kSvg);
   std::vector<std::string> texts{h.textEditor_.getText()};
   const auto type = [&](std::string_view needle, std::string_view replacement) {
@@ -836,8 +838,10 @@ TEST(UndoParityTests, EditOnAThreadThatReadsTheDocumentIsRefused) {
       const svg::source::SourceEditResult result = h.app_.document().sourceView().applyEdit(edit);
       EXPECT_TRUE(result.refused);
       EXPECT_FALSE(result.accepted);
-      ASSERT_THAT(result.diagnostic, Ne(std::nullopt));
-      EXPECT_THAT(std::string_view(result.diagnostic->reason), Ne(""));
+      EXPECT_THAT(result.diagnostic, Ne(std::nullopt));
+      if (result.diagnostic.has_value()) {
+        EXPECT_THAT(std::string_view(result.diagnostic->reason), Ne(""));
+      }
       EXPECT_THAT(h.app_.document().sourceText(), Eq(kParitySvg));
       h.expectPane(kParitySvg);
       EXPECT_FALSE(h.app_.document().hasDrafts());
