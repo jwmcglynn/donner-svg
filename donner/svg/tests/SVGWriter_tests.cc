@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -194,6 +196,283 @@ TEST(SVGWriterTests, PreservesAttachedPrologXmlStylesheetInstructionsInOrder) {
 
   const SVGDocument reparsed = ParseOrFail(twoWritten.value());
   EXPECT_EQ(AttachedPrologXmlStylesheets(reparsed), AttachedPrologXmlStylesheets(twoDoc));
+}
+
+/// Describe \p node and its subtree by resolved namespaces, leaving out the declarations.
+std::string DescribeResolved(const xml::XMLNode& node) {
+  const auto resolve = [&node](const xml::XMLQualifiedNameRef& name) {
+    const std::optional<RcString> uri = node.getNamespaceUri(RcString(name.namespacePrefix));
+    return "{" + uri.value_or(RcString()).str() + "}" + name.toString();
+  };
+  if (node.type() != xml::XMLNode::Type::Element) {
+    return "[" + node.value().value_or(RcString()).str() + "]";
+  }
+  std::string result = "<" + resolve(node.tagName());
+  for (const xml::XMLQualifiedNameRef& name : node.attributes()) {
+    if (name == xml::XMLQualifiedNameRef("xmlns") || name.namespacePrefix == "xmlns") {
+      continue;
+    }
+    result += " " + (name.namespacePrefix.empty() ? name.toString() : resolve(name)) + "=" +
+              node.getAttribute(name).value_or(RcString()).str();
+  }
+  result += ">";
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    result += DescribeResolved(*child);
+  }
+  return result + "</>";
+}
+
+std::string DescribeElementE(SVGDocument& document) {
+  const std::optional<SVGElement> element = document.querySelector("#e");
+  if (!element.has_value()) {
+    return "no element #e";
+  }
+  return DescribeResolved(xml::XMLNode::TryCast(element->entityHandle()).value());
+}
+
+struct WriteElementCase {
+  std::string_view name;
+  std::string_view before;    ///< Document text in front of the element.
+  std::string_view element;   ///< Text of the element with the id `e`.
+  std::string_view after;     ///< Document text behind the element.
+  std::string_view expected;  ///< Text that the writer returns for the element.
+
+  friend std::ostream& operator<<(std::ostream& os, const WriteElementCase& value) {
+    return os << value.name;
+  }
+};
+
+constexpr std::string_view kSvg = R"(<svg xmlns="http://www.w3.org/2000/svg">)";
+constexpr std::string_view kSvgXLink =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">)";
+
+constexpr WriteElementCase kWriteElementCases[] = {
+    {"DefaultNamespace", kSvg, R"(<g id="e"><rect height="4" width="3"/></g>)", "<rect/></svg>",
+     R"(<g xmlns="http://www.w3.org/2000/svg" id="e"><rect height="4" width="3"/></g>)"},
+    {"PrefixOnTheElement", kSvgXLink, R"(<use xlink:href="#a" id="e"/>)", R"(<g id="a"/></svg>)",
+     R"(<use xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink")"
+     R"( xlink:href="#a" id="e"/>)"},
+    {"PrefixOnADescendant", kSvgXLink, R"(<g id="e"><g><use xlink:href="#a"/></g></g>)",
+     R"(<g id="a"/></svg>)",
+     R"(<g xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink")"
+     R"( id="e"><g><use xlink:href="#a"/></g></g>)"},
+    {"UnusedPrefix", kSvgXLink, R"(<g id="e"/>)", "</svg>",
+     R"(<g xmlns="http://www.w3.org/2000/svg" id="e"/>)"},
+    {"NearestDeclaration",
+     R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:a="urn:far"><g xmlns:a="urn:near">)",
+     R"(<g id="e" a:x="1"/>)", "</g></svg>",
+     R"(<g xmlns="http://www.w3.org/2000/svg" xmlns:a="urn:near" id="e" a:x="1"/>)"},
+    {"OwnDeclarations", R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:a="urn:far">)",
+     R"(<g xmlns:a="urn:own" id="e" xmlns="http://www.w3.org/2000/svg" a:x="1"/>)", "</svg>",
+     R"(<g xmlns:a="urn:own" id="e" a:x="1" xmlns="http://www.w3.org/2000/svg"/>)"},
+    {"DeclarationOnADescendant", kSvg, R"(<g id="e"><g xmlns:a="urn:own" a:x="1"/></g>)", "</svg>",
+     R"(<g xmlns="http://www.w3.org/2000/svg" id="e"><g xmlns:a="urn:own" a:x="1"/></g>)"},
+    {"PrefixedSvgElements", R"(<s:svg xmlns:s="http://www.w3.org/2000/svg">)",
+     R"(<s:g id="e"><s:rect/></s:g>)", "</s:svg>",
+     R"(<s:g xmlns:s="http://www.w3.org/2000/svg" id="e"><s:rect/></s:g>)"},
+    {"ForeignDefaultNamespace", R"(<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns="urn:d">)",
+     R"(<s:g id="e"><data/></s:g>)", "</s:svg>",
+     R"(<s:g xmlns="urn:d" xmlns:s="http://www.w3.org/2000/svg" id="e"><data/></s:g>)"},
+    {"NoDefaultNamespace", R"(<s:svg xmlns:s="http://www.w3.org/2000/svg">)",
+     R"(<s:g id="e"><data/></s:g>)", "</s:svg>",
+     R"(<s:g xmlns="" xmlns:s="http://www.w3.org/2000/svg" id="e"><data/></s:g>)"},
+    {"ForeignElement", R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:d="urn:d"><metadata>)",
+     R"(<d:work id="e"><d:title>T</d:title></d:work>)", "</metadata></svg>",
+     R"(<d:work xmlns:d="urn:d" id="e"><d:title>T</d:title></d:work>)"},
+    {"XmlPrefixIsNeverDeclared", kSvg, R"(<text id="e" xml:space="preserve"> a  b </text>)",
+     "</svg>",
+     R"(<text xmlns="http://www.w3.org/2000/svg" id="e" xml:space="preserve"> a  b </text>)"},
+    {"UriNeedsEscapes",
+     R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:a="urn:a&amp;&quot;b&quot;">)",
+     R"(<g id="e" a:x="1"/>)", "</svg>",
+     R"(<g xmlns="http://www.w3.org/2000/svg" xmlns:a="urn:a&amp;&quot;b&quot;" id="e" a:x="1"/>)"},
+    {"PrefixWithoutDeclaration", kSvg, R"(<g id="e" u:x="1"/>)", "</svg>",
+     R"(<g xmlns="http://www.w3.org/2000/svg" id="e" u:x="1"/>)"},
+    {"TextCommentsAndCData", kSvg,
+     R"(<text id="e">a &amp; <!--c--><tspan>b</tspan> <![CDATA[<&]]></text>)", "</svg>",
+     R"(<text xmlns="http://www.w3.org/2000/svg" id="e">a &amp; <!--c--><tspan>b</tspan>)"
+     R"( <![CDATA[<&]]></text>)"},
+};
+
+class SVGWriterElementTests : public testing::TestWithParam<WriteElementCase> {};
+
+TEST_P(SVGWriterElementTests, WritesTextThatGivesTheSameElement) {
+  const WriteElementCase& param = GetParam();
+  const std::string before(param.before);
+  const std::string after(param.after);
+  SVGDocument original = ParseOrFail(before + std::string(param.element) + after);
+  ASSERT_THAT(original.querySelector("#e"), testing::Ne(std::nullopt));
+
+  const auto written = WriteSvg(original.querySelector("#e").value());
+  ASSERT_THAT(written, HoldsValue(testing::Eq(param.expected)));
+
+  // A parent that gives the same prefixes another meaning shows that the text needs no context.
+  const std::string aloneSource =
+      R"(<w:svg xmlns:w="http://www.w3.org/2000/svg" xmlns="urn:w" xmlns:a="urn:w" )"
+      R"(xmlns:d="urn:w" xmlns:s="urn:w" xmlns:xlink="urn:w">)" +
+      written.value() + "</w:svg>";
+  SVGDocument alone = ParseOrFail(aloneSource);
+  EXPECT_THAT(DescribeElementE(alone), testing::Eq(DescribeElementE(original)));
+
+  SVGDocument insertedAgain = ParseOrFail(before + written.value() + after);
+  original.setCanvasSize(64, 64);
+  insertedAgain.setCanvasSize(64, 64);
+  tests::DocumentParityOptions options;
+  options.checkTree = false;  // The written element has declarations that the original inherits.
+  options.checkNodePositions = false;
+  options.checkRevision = false;
+  options.checkPreparedRenderState = false;
+  EXPECT_THAT(tests::CompareDocumentsParity(original, insertedAgain, 0, options).mismatches,
+              testing::IsEmpty());
+  EXPECT_THAT(DescribeElementE(insertedAgain), testing::Eq(DescribeElementE(original)));
+}
+
+INSTANTIATE_TEST_SUITE_P(Elements, SVGWriterElementTests, testing::ValuesIn(kWriteElementCases),
+                         [](const testing::TestParamInfo<WriteElementCase>& info) {
+                           return std::string(info.param.name);
+                         });
+
+TEST(SVGWriterTests, WritesDocumentElementWithoutStylesheetInstructions) {
+  constexpr std::string_view kElement = R"(<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>)";
+  const SVGDocument document =
+      ParseOrFail(R"(<?xml-stylesheet type="text/css" href="a.css"?>)" + std::string(kElement));
+  EXPECT_THAT(WriteSvg(document.svgElement()), HoldsValue(testing::Eq(kElement)));
+}
+
+TEST(SVGWriterTests, DocumentDeclaresTheNamespaceOfAPrefixedRoot) {
+  constexpr std::string_view kSource =
+      R"(<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:g/></s:svg>)";
+  SVGDocument document = ParseOrFail(kSource);
+  document.svgElement().removeAttribute(xml::XMLQualifiedNameRef("xmlns", "s"));
+  ASSERT_THAT(document.svgElement().hasAttribute(xml::XMLQualifiedNameRef("xmlns", "s")),
+              testing::IsFalse());
+
+  const auto written = WriteSvg(document);
+  ASSERT_THAT(written, HoldsValue(testing::Eq(kSource)));
+  EXPECT_THAT(ParseOrFail(written.value()).querySelector("g"), testing::Ne(std::nullopt));
+  EXPECT_THAT(WriteSvg(document.svgElement()), HoldsValue(testing::Eq("<s:svg><s:g/></s:svg>")));
+}
+
+TEST(SVGWriterTests, RemovedElementStaysOutsideOfTheSvgNamespace) {
+  struct TestCase {
+    std::string_view content;
+    std::string_view expected;
+  };
+  constexpr TestCase kCases[] = {
+      {R"(<q xmlns=""><z id="e"/></q>)", R"(<z xmlns="" id="e"/>)"},
+      {R"(<q xmlns=""><rect id="e"/></q>)", R"(<rect xmlns="" id="e"/>)"},
+      {R"(<q xmlns=""><z id="e"><rect/></z></q>)", R"(<z xmlns="" id="e"><rect/></z>)"},
+      {R"(<q xmlns=""><s:g id="e"><rect/><s:g><rect><z/></rect></s:g></s:g></q>)",
+       R"(<s:g xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" id="e">)"
+       R"(<rect xmlns=""/><s:g><rect xmlns=""><z/></rect></s:g></s:g>)"},
+      {R"(<g id="e"><z xmlns="urn:z"><rect/></z><rect/></g>)",
+       R"(<g xmlns="http://www.w3.org/2000/svg" id="e"><z xmlns="urn:z"><rect/></z><rect/></g>)"},
+      {R"(<g id="e"><s:g xmlns="urn:z"><z/></s:g></g>)",
+       R"(<g xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" id="e">)"
+       R"(<s:g xmlns="urn:z"><z/></s:g></g>)"},
+  };
+
+  for (const TestCase& testCase : kCases) {
+    SCOPED_TRACE(testCase.content);
+    SVGDocument document = ParseOrFail(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg">)"
+        R"(<metadata>)" +
+        std::string(testCase.content) + "</metadata></svg>");
+    const std::string before = DescribeElementE(document);
+    SVGElement element = document.querySelector("#e").value();
+    element.remove();
+
+    const auto written = WriteSvg(element);
+    ASSERT_THAT(written, HoldsValue(testing::Eq(testCase.expected)));
+    SVGDocument again = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><metadata>)" +
+                                    written.value() + "</metadata></svg>");
+    EXPECT_THAT(DescribeElementE(again), testing::Eq(before));
+  }
+}
+
+TEST(SVGWriterTests, CreatedElementInARemovedParentStaysInTheSvgNamespace) {
+  SVGDocument document =
+      ParseOrFail(R"(<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:g id="e"/></s:svg>)");
+  SVGElement parent = document.querySelector("#e").value();
+  parent.remove();
+  ASSERT_THAT(parent.appendChild(SVGRectElement::Create(document)), Succeeds());
+  EXPECT_THAT(WriteSvg(parent),
+              HoldsValue(testing::Eq(R"(<s:g xmlns="" xmlns:s="http://www.w3.org/2000/svg" id="e">)"
+                                     R"(<rect xmlns="http://www.w3.org/2000/svg"/></s:g>)")));
+}
+
+TEST(SVGWriterTests, WritesRemovedElementWithTheNamespacesOfItsDocument) {
+  struct TestCase {
+    std::string_view source;
+    std::string_view expected;
+  };
+  constexpr TestCase kCases[] = {
+      {R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">)"
+       R"(<use id="e" xlink:href="#a"/></svg>)",
+       R"(<use xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink")"
+       R"( xlink:href="#a" id="e"/>)"},
+      {R"(<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:g id="e"><s:rect/></s:g></s:svg>)",
+       R"(<s:g xmlns:s="http://www.w3.org/2000/svg" id="e"><s:rect/></s:g>)"},
+      {R"(<svg xmlns="http://www.w3.org/2000/svg"><g xmlns:s="http://www.w3.org/2000/svg">)"
+       R"(<s:rect id="e"/></g></svg>)",
+       R"(<s:rect xmlns:s="http://www.w3.org/2000/svg" id="e"/>)"},
+  };
+
+  for (const TestCase& testCase : kCases) {
+    SCOPED_TRACE(testCase.source);
+    SVGDocument document = ParseOrFail(testCase.source);
+    SVGElement element = document.querySelector("#e").value();
+    element.remove();
+    EXPECT_THAT(WriteSvg(element), HoldsValue(testing::Eq(testCase.expected)));
+  }
+}
+
+TEST(SVGWriterTests, WritesCreatedElementOutsideOfTheTree) {
+  for (const std::string_view source :
+       {R"(<svg xmlns="http://www.w3.org/2000/svg"/>)",
+        R"(<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns="urn:d"/>)"}) {
+    SCOPED_TRACE(source);
+    SVGDocument document = ParseOrFail(source);
+    SVGGElement group = SVGGElement::Create(document);
+    SVGTextElement text = SVGTextElement::Create(document);
+    ASSERT_THAT(text.setTextContent("a < b"), Succeeds());
+    ASSERT_THAT(group.appendChild(text), Succeeds());
+
+    EXPECT_THAT(WriteSvg(group),
+                HoldsValue(testing::Eq(
+                    R"(<g xmlns="http://www.w3.org/2000/svg"><text>a &lt; b</text></g>)")));
+  }
+}
+
+TEST(SVGWriterTests, WrittenElementHasNoGeneratedInstances) {
+  SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                                     R"(<rect id="tile" width="10" height="10"/>)"
+                                     R"(<g id="e"><use id="u" href="#tile"/></g></svg>)");
+  document.setCanvasSize(32, 32);
+  ASSERT_THAT(document.querySelector("#u")->cast<SVGGraphicsElement>().getBBox(),
+              testing::Eq(Box2d({0, 0}, {10, 10})));
+
+  EXPECT_THAT(WriteSvg(document.querySelector("#e").value()),
+              HoldsValue(testing::Eq(R"(<g xmlns="http://www.w3.org/2000/svg" id="e">)"
+                                     R"(<use href="#tile" id="u"/></g>)")));
+}
+
+TEST(SVGWriterTests, RefusesElementThatXmlCannotRepresent) {
+  SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
+  SVGTextElement text = SVGTextElement::Create(document);
+  ASSERT_THAT(text.setTextContent("bad\x01text"), Succeeds());
+  SVGGElement parent = SVGGElement::Create(document);
+  ASSERT_THAT(parent.setAttribute(xml::XMLQualifiedNameRef("xmlns", "a"), "u\x01"), Succeeds());
+  SVGGElement badNamespace = SVGGElement::Create(document);
+  ASSERT_THAT(badNamespace.setAttribute(xml::XMLQualifiedNameRef("a", "x"), "1"), Succeeds());
+  ASSERT_THAT(parent.appendChild(badNamespace), Succeeds());
+
+  for (const SVGElement& element : {SVGElement(text), SVGElement(badNamespace)}) {
+    const auto written = WriteSvg(element);
+    ASSERT_THAT(written, Not(HoldsValue(testing::_)));
+    EXPECT_THAT(written.error().type, testing::Eq(xml::WriteErrorType::InvalidCharacter));
+  }
 }
 
 }  // namespace

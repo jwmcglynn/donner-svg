@@ -1476,5 +1476,125 @@ TEST(SVGInsertedXmlElement, RemovesTreeOnlyChildFromDetachedParentInParsedDocume
   EXPECT_THAT(inSourceChild.parentElement(), testing::Eq(std::nullopt));
 }
 
+TEST(SVGInsertedXmlElement, TextMovedToAnotherElementLeavesTheOldOne) {
+  constexpr std::string_view kTo = R"(<text id="to-text" x="2" y="50" font-size="20">)";
+  struct Case {
+    std::string_view name;
+    void (*move)(xml::XMLNode to, xml::XMLNode text);
+    std::string_view expected;  ///< Text of the new parent.
+  };
+  constexpr Case kCases[] = {
+      {"insert_before",
+       [](xml::XMLNode to, xml::XMLNode text) { to.insertBefore(text, to.firstChild()); }, "ABC"},
+      {"replace_child",
+       [](xml::XMLNode to, xml::XMLNode text) { to.replaceChild(text, to.firstChild().value()); },
+       "AB"},
+  };
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document =
+        ParseSVG(Source(R"(<text id="from-text" x="2" y="20" font-size="20">AB</text>)" +
+                        std::string(kTo) + "C</text>"));
+    const auto from = document.querySelector("#from-text")->cast<SVGTextElement>();
+    const auto to = document.querySelector("#to-text")->cast<SVGTextElement>();
+    (void)Render(document);
+
+    testCase.move(XmlNode(to), XmlNode(from).firstChild().value());
+
+    EXPECT_THAT(from.textContent(), Eq(""));
+    EXPECT_THAT(from.getNumberOfChars(), Eq(0));
+    EXPECT_THAT(to.textContent(), Eq(testCase.expected));
+    SVGDocument parsed =
+        ParseSVG(Source(std::string(kTo) + std::string(testCase.expected) + "</text>"));
+    CompareBitmapToBitmap(Render(document), Render(parsed),
+                          "moved_text_" + std::string(testCase.name), PixelmatchIdentityParams());
+  }
+}
+
+/// An edit that makes the text of an element longer than the document allows.
+struct OverLimitEdit {
+  std::string_view name;
+  void (*apply)(SVGDocument& document, xml::XMLNode element, std::string_view text);
+};
+
+constexpr OverLimitEdit kOverLimitEdits[] = {
+    {"set_value", [](SVGDocument&, xml::XMLNode element,
+                     std::string_view text) { element.firstChild()->setValue(text); }},
+    {"append_child",
+     [](SVGDocument& document, xml::XMLNode element, std::string_view text) {
+       xml::XMLDocument xmlDocument = document.xmlDocument();
+       element.appendChild(xml::XMLNode::CreateDataNode(xmlDocument, text));
+     }},
+};
+
+TEST(SVGInsertedXmlElement, StyleTextOverTheLimitIsRefused) {
+  const std::string other = "<style>#to { opacity: 0.5 }</style>";
+  SVGDocument withoutStyle = ParseSVG(Source(other));
+  const std::size_t otherBytes = StylesheetBytes(withoutStyle);
+  ASSERT_THAT(otherBytes, testing::Gt(0u));
+  std::string tooLong;
+  for (int i = 0; i < 10; ++i) {
+    tooLong += "#last { fill: red }";
+  }
+  parser::SVGParser::Options options;
+  options.maximumParsedPayloadSize = 64 * 1024;
+
+  for (const OverLimitEdit& edit : kOverLimitEdits) {
+    SCOPED_TRACE(edit.name);
+    ParseWarningSink sink = ParseWarningSink::Disabled();
+    SVGDocument document =
+        parser::SVGParser::ParseSVG(
+            Source(R"(<style id="s">)" + std::string(kGreenRule) + "</style>" + other), sink,
+            options)
+            .result();
+    const SVGElement style = document.querySelector("#s").value();
+    ASSERT_THAT(FillOfLast(document), IsColor(css::RGBA(0, 128, 0, 255)));
+
+    edit.apply(document, XmlNode(style), tooLong);
+    EXPECT_THAT(RuleCount(style), Eq(0u));
+    EXPECT_THAT(StylesheetBytes(document), Eq(otherBytes));
+    EXPECT_THAT(FillOfLast(document), IsColor(css::RGBA(0, 0, 0, 255)));
+
+    // A second refused edit has nothing more to give back.
+    edit.apply(document, XmlNode(style), tooLong + tooLong);
+    EXPECT_THAT(StylesheetBytes(document), Eq(otherBytes));
+  }
+}
+
+TEST(SVGInsertedXmlElement, TextOverTheLimitIsNotDrawn) {
+  const auto textBytes = [](SVGDocument& document) {
+    return document.registry()
+        .ctx()
+        .get<components::ParsedPayloadResourceBudget>()
+        .securityStats()
+        .projectedTextBytes;
+  };
+  parser::SVGParser::Options options;
+  options.maximumParsedPayloadSize = 16 * 1024;
+  const std::string tooLong(32 * 1024, 'z');
+
+  for (const OverLimitEdit& edit : kOverLimitEdits) {
+    SCOPED_TRACE(edit.name);
+    ParseWarningSink sink = ParseWarningSink::Disabled();
+    SVGDocument document =
+        parser::SVGParser::ParseSVG(
+            Source(R"(<text id="t" x="2" y="20" font-size="20">One</text>)"), sink, options)
+            .result();
+    const auto text = document.querySelector("#t")->cast<SVGTextElement>();
+    ASSERT_THAT(textBytes(document), testing::Gt(0u));
+    (void)Render(document);
+
+    edit.apply(document, XmlNode(text), tooLong);
+
+    EXPECT_THAT(text.getNumberOfChars(), Eq(0));
+    EXPECT_THAT(textBytes(document), Eq(0u));
+    SVGDocument withoutText = ParseSVG(Source(""));
+    CompareBitmapToBitmap(Render(document), Render(withoutText),
+                          "text_over_the_limit_" + std::string(edit.name),
+                          PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

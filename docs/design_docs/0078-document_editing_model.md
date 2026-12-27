@@ -283,6 +283,10 @@ auto source = SourceView::Attach(std::move(document));  // From an embedded docu
 drawn. If a value cannot be written as XML, it returns an error; it never leaves the value out. The
 result loads to an equal document. Entity references are written as the text they stand for.
 
+`WriteSvg(element)` writes one element with its subtree, like `outerHTML`. The written element also
+declares the namespaces that it uses and only inherits, so the text can be parsed without the
+document.
+
 Attributes that the load options remove, such as those covered by `disableUserAttributes`, are not in
 the tree and so not in the export.
 

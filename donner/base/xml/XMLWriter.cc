@@ -1,15 +1,20 @@
 #include <array>
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
+#include "donner/base/Utils.h"
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
 #include "donner/base/xml/internal/XMLWriterEntity.h"
 
@@ -147,23 +152,34 @@ bool IsReservedXmlPiTarget(std::string_view target) {
   return lower(target[0]) == 'x' && lower(target[1]) == 'm' && lower(target[2]) == 'l';
 }
 
+/// A name split at its colon. The colon can also be inside of the stored local name.
+struct NameParts {
+  std::optional<std::string_view> prefix;  ///< Namespace prefix, or `std::nullopt` without one.
+  std::string_view localName;              ///< Name without the prefix.
+};
+
+/// Split \p name. The result refers to the strings of \p name.
+NameParts SplitName(const XMLQualifiedNameRef& name UTILS_LIFETIME_BOUND) {
+  const std::string_view local = name.name;
+  if (!name.namespacePrefix.empty()) {
+    return {.prefix = std::string_view(name.namespacePrefix), .localName = local};
+  }
+  const std::size_t colon = local.find(':');
+  if (colon == std::string_view::npos) {
+    return {.prefix = std::nullopt, .localName = local};
+  }
+  return {.prefix = local.substr(0, colon), .localName = local.substr(colon + 1)};
+}
+
 std::optional<WriteError> ValidateQualifiedName(const XMLQualifiedNameRef& name,
                                                 std::string_view label) {
-  std::string_view prefix = name.namespacePrefix;
-  std::string_view local = name.name;
-  const bool hasExplicitPrefix = !prefix.empty();
-  const std::size_t colon = hasExplicitPrefix ? std::string_view::npos : local.find(':');
-  if (colon != std::string_view::npos) {
-    prefix = local.substr(0, colon);
-    local = local.substr(colon + 1);
-  }
-  if ((hasExplicitPrefix || colon != std::string_view::npos) &&
-      !internal::IsValidXmlNCName(prefix)) {
+  const NameParts parts = SplitName(name);
+  if (parts.prefix.has_value() && !internal::IsValidXmlNCName(*parts.prefix)) {
     return WriteError{
         WriteErrorType::InvalidName,
         RcString(std::string("Invalid XML namespace prefix on ") + std::string(label))};
   }
-  if (!internal::IsValidXmlNCName(local)) {
+  if (!internal::IsValidXmlNCName(parts.localName)) {
     return WriteError{WriteErrorType::InvalidName,
                       RcString(std::string("Invalid XML name on ") + std::string(label))};
   }
@@ -349,20 +365,161 @@ bool HasWritableChild(const Registry& registry, const TreeComponent& tree,
   return false;
 }
 
+/// Add the prefix of every element and attribute name in the subtree of \p entity to \p prefixes.
+/// An element without a prefix adds the empty one, which stands for the default namespace.
+void CollectNamespacePrefixes(const Registry& registry, Entity entity,
+                              const internal::XmlEntityWriteOptions& options, std::size_t depth,
+                              std::set<RcString>& prefixes) {
+  if (depth > kMaxXmlWriteDepth || EntityNodeType(registry, entity) != XMLNodeType::Element) {
+    return;
+  }
+  const TreeComponent& tree = registry.get<TreeComponent>(entity);
+  const XMLQualifiedNameRef tag = tree.tagName();
+  prefixes.insert(RcString(SplitName(tag).prefix.value_or("")));
+  if (const auto* attrs = registry.try_get<AttributesComponent>(entity)) {
+    attrs->forEachAttributeName([&prefixes](const XMLQualifiedNameRef& name) {
+      if (const std::optional<std::string_view> prefix = SplitName(name).prefix) {
+        prefixes.insert(RcString(*prefix));
+      }
+    });
+  }
+  for (Entity child = tree.firstChild(); child != entt::null;
+       child = registry.get<TreeComponent>(child).nextSibling()) {
+    if (IsWritableChild(registry, child, options)) {
+      CollectNamespacePrefixes(registry, child, options, depth + 1, prefixes);
+    }
+  }
+}
+
+/// Whether \p prefix is bound by the XML Namespaces specification and never declared.
+bool IsReservedPrefix(std::string_view prefix) {
+  return prefix == "xml" || prefix == "xmlns";
+}
+
+/// Whether \p entity itself has a namespace declaration for \p prefix.
+bool DeclaresPrefix(const Registry& registry, Entity entity, const RcString& prefix) {
+  const auto* attrs = registry.try_get<AttributesComponent>(entity);
+  if (attrs == nullptr) {
+    return false;
+  }
+  if (prefix.empty()) {
+    return attrs->hasAttribute("xmlns");
+  }
+  const std::string lexicalName = "xmlns:" + prefix.str();
+  return attrs->hasAttribute(XMLQualifiedNameRef("xmlns", prefix)) ||
+         attrs->hasAttribute(XMLQualifiedNameRef(std::string_view(lexicalName)));
+}
+
+/// Look up \p prefix from \p root upwards, then from the scope in \p options.
+std::optional<RcString> InheritedNamespaceUri(const Registry& registry, Entity root,
+                                              const internal::XmlEntityWriteOptions& options,
+                                              const RcString& prefix) {
+  const auto* namespaces = registry.ctx().find<components::XMLNamespaceContext>();
+  if (namespaces == nullptr) {
+    return std::nullopt;
+  }
+  if (std::optional<RcString> uri = namespaces->getNamespaceUri(registry, root, prefix)) {
+    return uri;
+  }
+  return namespaces->getNamespaceUri(registry, options.inheritedNamespaceScope, prefix);
+}
+
+/// Append the declaration of \p prefix, or of the default namespace if it is empty.
+std::optional<WriteError> AppendNamespaceDeclaration(const RcString& prefix, std::string_view uri,
+                                                     std::string& out) {
+  const std::optional<RcString> escaped = EscapeAttributeValue(uri, '"');
+  if (!escaped.has_value()) {
+    return WriteError{WriteErrorType::InvalidCharacter,
+                      RcString("Namespace URI contains characters forbidden in XML")};
+  }
+  out.append(prefix.empty() ? " xmlns" : " xmlns:");
+  out.append(prefix);
+  out.append("=\"");
+  out.append(*escaped);
+  out.push_back('"');
+  return std::nullopt;
+}
+
+/// Whether \p root belongs to the root namespace of \p options.
+bool IsRootInNamespace(const Registry& registry, Entity root,
+                       const internal::XmlEntityWriteOptions& options) {
+  return !options.rootNamespaceUri.empty() &&
+         (options.isInRootNamespace == nullptr ||
+          options.isInRootNamespace(registry, root).value_or(true));
+}
+
+/// Default namespace that the text of \p entity needs, where \p inherited is in scope.
+RcString DefaultNamespaceUri(const Registry& registry, Entity entity,
+                             const internal::XmlEntityWriteOptions& options,
+                             const RcString& inherited) {
+  const auto* attrs = registry.try_get<AttributesComponent>(entity);
+  if (attrs != nullptr && attrs->hasAttribute("xmlns")) {
+    return attrs->getAttribute("xmlns").value();
+  }
+  const XMLQualifiedNameRef tag = registry.get<TreeComponent>(entity).tagName();
+  if (options.isInRootNamespace == nullptr || SplitName(tag).prefix.has_value()) {
+    return inherited;
+  }
+  const bool inherits = inherited == options.rootNamespaceUri;
+  const bool belongs = options.isInRootNamespace(registry, entity).value_or(inherits);
+  if (belongs == inherits) {
+    return inherited;
+  }
+  return belongs ? RcString(options.rootNamespaceUri) : RcString();
+}
+
+/// Append the namespace declarations that \p options ask for and that \p root does not have.
+/// \p defaultUri receives the default namespace, if a name in the subtree uses it.
+std::optional<WriteError> AppendMissingNamespaces(const Registry& registry, Entity root,
+                                                  const internal::XmlEntityWriteOptions& options,
+                                                  RcString& defaultUri, std::string& out) {
+  std::map<RcString, RcString> declarations;
+  if (options.inheritedNamespaceScope != entt::null) {
+    std::set<RcString> prefixes;
+    CollectNamespacePrefixes(registry, root, options, 0, prefixes);
+    for (const RcString& prefix : prefixes) {
+      declarations.emplace(
+          prefix, InheritedNamespaceUri(registry, root, options, prefix).value_or(RcString()));
+    }
+  }
+  if (IsRootInNamespace(registry, root, options)) {
+    const XMLQualifiedNameRef tag = registry.get<TreeComponent>(root).tagName();
+    declarations.insert_or_assign(RcString(SplitName(tag).prefix.value_or("")),
+                                  RcString(options.rootNamespaceUri));
+  }
+  if (const auto it = declarations.find(RcString()); it != declarations.end()) {
+    it->second = defaultUri = DefaultNamespaceUri(registry, root, options, it->second);
+  }
+
+  for (const auto& [prefix, uri] : declarations) {
+    // Only the default namespace can be declared as empty.
+    const bool canDeclare = !uri.empty() || prefix.empty();
+    if (!canDeclare || IsReservedPrefix(prefix) || DeclaresPrefix(registry, root, prefix)) {
+      continue;
+    }
+    if (std::optional<WriteError> err = AppendNamespaceDeclaration(prefix, uri, out)) {
+      return err;
+    }
+  }
+  return std::nullopt;
+}
+
 std::optional<WriteError> WriteEntityRecursive(const Registry& registry, Entity entity,
                                                const internal::XmlEntityWriteOptions& options,
-                                               bool isRoot, std::size_t depth, std::string& out);
+                                               const RcString* parentDefaultUri, std::size_t depth,
+                                               std::string& out);
 
 std::optional<WriteError> WriteChildren(const Registry& registry, const TreeComponent& tree,
                                         const internal::XmlEntityWriteOptions& options,
-                                        std::size_t depth, std::string& out) {
+                                        const RcString& defaultUri, std::size_t depth,
+                                        std::string& out) {
   for (Entity child = tree.firstChild(); child != entt::null;
        child = registry.get<TreeComponent>(child).nextSibling()) {
     if (!IsWritableChild(registry, child, options)) {
       continue;
     }
     if (std::optional<WriteError> err =
-            WriteEntityRecursive(registry, child, options, false, depth + 1, out)) {
+            WriteEntityRecursive(registry, child, options, &defaultUri, depth + 1, out)) {
       return err;
     }
   }
@@ -371,7 +528,8 @@ std::optional<WriteError> WriteChildren(const Registry& registry, const TreeComp
 
 std::optional<WriteError> WriteElementEntity(const Registry& registry, Entity entity,
                                              const internal::XmlEntityWriteOptions& options,
-                                             bool isRoot, std::size_t depth, std::string& out) {
+                                             const RcString* parentDefaultUri, std::size_t depth,
+                                             std::string& out) {
   const TreeComponent& tree = registry.get<TreeComponent>(entity);
   const XMLQualifiedName& tag = tree.tagName();
   if (std::optional<WriteError> err = ValidateQualifiedName(tag, "element")) {
@@ -379,10 +537,17 @@ std::optional<WriteError> WriteElementEntity(const Registry& registry, Entity en
   }
   out.push_back('<');
   AppendQualifiedName(out, tag);
-  if (isRoot && options.addSvgXmlnsIfMissing && tag.namespacePrefix.empty() && tag.name == "svg") {
-    const auto* attrs = registry.try_get<AttributesComponent>(entity);
-    if (attrs == nullptr || !attrs->hasAttribute(XMLQualifiedNameRef("xmlns"))) {
-      out.append(R"( xmlns="http://www.w3.org/2000/svg")");
+  RcString defaultUri;
+  if (parentDefaultUri == nullptr) {
+    if (std::optional<WriteError> err =
+            AppendMissingNamespaces(registry, entity, options, defaultUri, out)) {
+      return err;
+    }
+  } else {
+    defaultUri = DefaultNamespaceUri(registry, entity, options, *parentDefaultUri);
+    if (defaultUri != *parentDefaultUri && !DeclaresPrefix(registry, entity, RcString())) {
+      // The URI is empty or the one in the options, so it can always be written.
+      std::ignore = AppendNamespaceDeclaration(RcString(), defaultUri, out);
     }
   }
   if (std::optional<WriteError> err = AppendAttributes(registry, entity, out)) {
@@ -394,7 +559,8 @@ std::optional<WriteError> WriteElementEntity(const Registry& registry, Entity en
     return std::nullopt;
   }
   out.push_back('>');
-  if (std::optional<WriteError> err = WriteChildren(registry, tree, options, depth, out)) {
+  if (std::optional<WriteError> err =
+          WriteChildren(registry, tree, options, defaultUri, depth, out)) {
     return err;
   }
   out.append("</");
@@ -405,17 +571,19 @@ std::optional<WriteError> WriteElementEntity(const Registry& registry, Entity en
 
 std::optional<WriteError> WriteEntityRecursive(const Registry& registry, Entity entity,
                                                const internal::XmlEntityWriteOptions& options,
-                                               bool isRoot, std::size_t depth, std::string& out) {
+                                               const RcString* parentDefaultUri, std::size_t depth,
+                                               std::string& out) {
   if (depth > kMaxXmlWriteDepth) {
     return WriteError{WriteErrorType::NestingLimitExceeded,
                       RcString("XML nesting depth exceeds writer limit")};
   }
   const XMLNodeType type = EntityNodeType(registry, entity);
   if (type == XMLNodeType::Document) {
-    return WriteChildren(registry, registry.get<TreeComponent>(entity), options, depth, out);
+    return WriteChildren(registry, registry.get<TreeComponent>(entity), options, RcString(), depth,
+                         out);
   }
   if (type == XMLNodeType::Element) {
-    return WriteElementEntity(registry, entity, options, isRoot, depth, out);
+    return WriteElementEntity(registry, entity, options, parentDefaultUri, depth, out);
   }
   return WriteNonElementNode(registry, entity, type, out);
 }
@@ -448,7 +616,7 @@ Expected<std::string, WriteError> WriteXmlEntity(EntityHandle root, XmlEntityWri
   }
   std::string out;
   if (std::optional<WriteError> err =
-          WriteEntityRecursive(*root.registry(), root.entity(), options, true, 0, out)) {
+          WriteEntityRecursive(*root.registry(), root.entity(), options, nullptr, 0, out)) {
     return Unexpected(std::move(*err));
   }
   return out;
