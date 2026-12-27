@@ -15,6 +15,13 @@ TEST_SIZE_TIMEOUT_SECONDS = {
     "ENORMOUS": 3600,
 }
 
+TEST_TIMEOUT_SECONDS = {
+    "SHORT": 60,
+    "MODERATE": 300,
+    "LONG": 900,
+    "ETERNAL": 3600,
+}
+
 _DURATION_SECONDS_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)s$")
 
 
@@ -30,7 +37,7 @@ class TestTiming:
     cached: bool
     duration_ms: int
     test_size: str
-    timeout_s: int | None
+    timeout_s: int | float | None
 
     @property
     def fraction(self):
@@ -83,6 +90,40 @@ def parse_duration_ms(body):
     return millis
 
 
+def _parse_timeout_text(text):
+    named = TEST_TIMEOUT_SECONDS.get(text.upper())
+    if named is not None:
+        return named
+    if text.isdigit():
+        value = int(text)
+        return value if value > 0 else None
+    duration_ms = _parse_proto_duration_ms(text)
+    if duration_ms is None or duration_ms <= 0:
+        return None
+    if duration_ms % 1000 == 0:
+        return duration_ms // 1000
+    return duration_ms / 1000.0
+
+
+def _parse_timeout_seconds_value(raw):
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    if isinstance(raw, str):
+        return _parse_timeout_text(raw.strip())
+    return None
+
+
+def parse_timeout_seconds(completed):
+    """Return effective test timeout in seconds from a BEP TargetComplete dict, or None."""
+    for key in ("testTimeout", "testTimeoutSeconds"):
+        timeout_s = _parse_timeout_seconds_value(completed.get(key))
+        if timeout_s is not None:
+            return timeout_s
+    return None
+
+
 def _is_cached(body):
     execution = body.get("executionInfo", {})
     return bool(body.get("cachedLocally") or execution.get("cachedRemotely"))
@@ -116,7 +157,21 @@ def _collect_test_sizes(events):
     return sizes
 
 
-def _record_test_result(event, phase_timing, test_sizes):
+def _collect_test_timeouts(events):
+    timeouts = {}
+    for event in events:
+        target = event.get("id", {}).get("targetCompleted")
+        completed = event.get("completed")
+        if not target or not isinstance(completed, dict):
+            continue
+        label = target.get("label", "")
+        timeout_s = parse_timeout_seconds(completed)
+        if label and timeout_s is not None:
+            timeouts[label] = timeout_s
+    return timeouts
+
+
+def _record_test_result(event, phase_timing, test_sizes, test_timeouts):
     result_id = event.get("id", {}).get("testResult")
     body = event.get("testResult")
     if not result_id or not isinstance(body, dict):
@@ -131,7 +186,9 @@ def _record_test_result(event, phase_timing, test_sizes):
         return
     label = result_id.get("label", "<unknown>")
     test_size = test_sizes.get(label, "")
-    timeout_s = TEST_SIZE_TIMEOUT_SECONDS.get(test_size)
+    timeout_s = test_timeouts.get(label)
+    if timeout_s is None:
+        timeout_s = TEST_SIZE_TIMEOUT_SECONDS.get(test_size)
     if timeout_s is None:
         phase_timing.unknown_timeout_count += 1
     phase_timing.timings.append(
@@ -158,8 +215,9 @@ def parse_phase_timings(phase, phase_dir):
     result.has_bep = True
     events = _read_bep_events(bep_path, result)
     test_sizes = _collect_test_sizes(events)
+    test_timeouts = _collect_test_timeouts(events)
     for event in events:
-        _record_test_result(event, result, test_sizes)
+        _record_test_result(event, result, test_sizes, test_timeouts)
     return result
 
 
@@ -232,8 +290,8 @@ def render_report(phases, threshold, top_n):
     lines = [
         "## Sanitizer Test Timing Report",
         "",
-        f"Threshold: {pct:.0f}% of Bazel test timeout "
-        "(SMALL=60s, MEDIUM=300s, LARGE=900s, ENORMOUS=3600s).",
+        f"Threshold: {pct:.0f}% of effective Bazel test timeout "
+        "(fallback: SMALL=60s, MEDIUM=300s, LARGE=900s, ENORMOUS=3600s).",
         "",
     ]
     if not phases:

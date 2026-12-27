@@ -19,6 +19,14 @@ def _configured_event(label, test_size):
     }
 
 
+def _completed_event(label, **completed_fields):
+    body = {"success": True, **completed_fields}
+    return {
+        "id": {"targetCompleted": {"label": label}},
+        "completed": body,
+    }
+
+
 def _result_event(
     label,
     *,
@@ -61,6 +69,70 @@ class SanitizerTimingReportTest(unittest.TestCase):
         self.assertIsNone(timing.parse_duration_ms({"testAttemptDurationMillis": True}))
         self.assertIsNone(timing.parse_duration_ms({"testAttemptDurationMillis": -5}))
         self.assertIsNone(timing.parse_duration_ms({"testAttemptDuration": "bad"}))
+
+    def test_parse_timeout_seconds_supports_duration_enum_and_numeric_values(self):
+        self.assertEqual(timing.parse_timeout_seconds({"testTimeout": "300s"}), 300)
+        self.assertEqual(timing.parse_timeout_seconds({"testTimeout": "90.5s"}), 90.5)
+        self.assertEqual(timing.parse_timeout_seconds({"testTimeout": "moderate"}), 300)
+        self.assertEqual(timing.parse_timeout_seconds({"testTimeout": "LONG"}), 900)
+        self.assertEqual(timing.parse_timeout_seconds({"testTimeout": "60"}), 60)
+        self.assertEqual(timing.parse_timeout_seconds({"testTimeout": 300}), 300)
+        self.assertEqual(timing.parse_timeout_seconds({"testTimeoutSeconds": 900}), 900)
+        self.assertEqual(
+            timing.parse_timeout_seconds({"testTimeout": "0s", "testTimeoutSeconds": 300}),
+            300,
+        )
+        self.assertIsNone(timing.parse_timeout_seconds({}))
+        self.assertIsNone(timing.parse_timeout_seconds({"testTimeout": True}))
+        self.assertIsNone(timing.parse_timeout_seconds({"testTimeout": -10}))
+        self.assertIsNone(timing.parse_timeout_seconds({"testTimeout": "0s"}))
+        self.assertIsNone(timing.parse_timeout_seconds({"testTimeout": "bogus"}))
+
+    def test_uses_effective_completed_test_timeout_over_size_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            diag_dir = Path(tmp) / "diag"
+            phase_dir = diag_dir / "asan-main"
+            phase_dir.mkdir(parents=True)
+            (phase_dir / "bep.json").write_text(
+                _bep_line(
+                    _configured_event("//donner/svg:open_type_svg_glyph_cache_tests", "SMALL")
+                )
+                + _bep_line(
+                    _completed_event(
+                        "//donner/svg:open_type_svg_glyph_cache_tests",
+                        testTimeout="moderate",
+                    )
+                )
+                + _bep_line(
+                    _completed_event("//donner/svg:size_missing_timeout", testTimeout="300s")
+                )
+                + _bep_line(
+                    _result_event(
+                        "//donner/svg:open_type_svg_glyph_cache_tests",
+                        duration_ms="45000",
+                    )
+                )
+                + _bep_line(
+                    _result_event("//donner/svg:size_missing_timeout", duration_ms="45000")
+                ),
+                encoding="utf-8",
+            )
+
+            phases = timing.collect_timings(diag_dir)
+            report, flagged = timing.render_report(phases, threshold=0.5, top_n=10)
+
+            self.assertEqual(flagged, [])
+            self.assertEqual(phases[0].unknown_timeout_count, 0)
+            self.assertIn(
+                "| asan-main | //donner/svg:open_type_svg_glyph_cache_tests "
+                "| 1 | 1 | SMALL | 45.0s | 300s | 15.0% | PASSED | no |",
+                report,
+            )
+            self.assertIn(
+                "| asan-main | //donner/svg:size_missing_timeout "
+                "| 1 | 1 | UNKNOWN | 45.0s | 300s | 15.0% | PASSED | no |",
+                report,
+            )
 
     def test_flags_targets_and_shards_at_or_above_threshold_and_counts_cached_gaps(self):
         with tempfile.TemporaryDirectory() as tmp:
