@@ -339,7 +339,7 @@ TEST(CanvasEditBytes, TextNodeGetsNoAttribute) {
   SourceView view = OpenView(InSvg("<text>hello</text>"));
   XmlNode(Find(view.document(), "text")).firstChild()->setAttribute("fill", "blue");
   EXPECT_THAT(view.sourceText(), Eq(InSvg("<text>hello</text>")));
-  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
 }
 
 /// A change of a node that is not in the root element, and the whole source before and after it.
