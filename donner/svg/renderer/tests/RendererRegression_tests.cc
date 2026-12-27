@@ -7104,8 +7104,9 @@ TEST_F(RendererRegressionTests, TextSpanOwnPatternContentIsSkippedWithTheText) {
   const std::string defs =
       SpanPatternDefinitions() +
       R"svg(<defs><pattern id="empty" patternUnits="userSpaceOnUse" width="0" height="6">)svg"
-      R"svg(<rect width="60" height="60" fill="red"/></pattern>)svg" +
-      PrimitiveLimitFilter("refused", 33) + "</defs>";
+      R"svg(<rect width="60" height="60" fill="red"/></pattern>)svg"
+      R"svg(<filter id="refused"><feMerge>)svg" +
+      RepeatJoined(R"svg(<feMergeNode/>)svg", 17, "") + "</feMerge></filter></defs>";
   constexpr std::string_view kAfter =
       R"svg(<rect x="140" y="140" width="40" height="40" fill="url(#own)"/>)svg";
   const RendererBitmap withoutText = RenderSpanPatternDocument(defs + std::string(kAfter));
