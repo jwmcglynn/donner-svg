@@ -242,6 +242,14 @@ private:
     bool inReference = false;    ///< An ID list names the element or an ancestor.
     bool includeHidden = false;  ///< The element that the ID list names is hidden.
     std::size_t depth = 0;
+
+    /// The traversal of the content of an element that was reached with this one.
+    Traversal inside() const {
+      return Traversal{.root = root,
+                       .inReference = inReference,
+                       .includeHidden = includeHidden,
+                       .depth = depth + 1};
+    }
   };
 
   enum class NameSource : std::uint8_t { None, Attribute, Title, LinkTitle, Content };
@@ -992,10 +1000,23 @@ private:
         self.type == ElementType::Metadata) {
       AppendCollapsed(out,
                       ReadTextContent(EntityHandle(registry_, self.source), &remainingTextWork_));
-    } else if (!appendReferencedText(index, traversal, out) &&
-               !appendAuthoredText(index, traversal, out)) {
+    } else if (!appendInsteadOfContent(index, traversal, out)) {
       appendContent(index, traversal, out);
     }
+  }
+
+  /// Appends what an element contributes instead of its content.
+  /// @return Whether its content does not contribute. That of a list box in the label of another
+  ///   element never does, because it has all options and not only the chosen ones.
+  bool appendInsteadOfContent(Index index, const Traversal& traversal, std::string& out) {
+    if (appendReferencedText(index, traversal, out)) {
+      return true;
+    }
+    const Occurrence& self = occurrences_[index];
+    const bool isEmbedded = index != traversal.root;
+    return (isEmbedded && appendControlValue(index, traversal, out)) ||
+           appendLabel(semanticsOf(self), out) ||
+           (isEmbedded && hasRole(self, AccessibilityRole::Listbox));
   }
 
   /// Appends the text of the elements in `aria-labelledby`, unless a reference led here.
@@ -1019,13 +1040,9 @@ private:
     return out.find_first_not_of(' ', lengthBefore) != std::string::npos;
   }
 
-  /// Appends the value, label or title that an element has instead of its content.
+  /// Appends the label or title that an element has instead of its content.
   /// @return Whether there was any.
-  bool appendAuthoredText(Index index, const Traversal& traversal, std::string& out) {
-    const ElementSemantics& semantics = semanticsOf(occurrences_[index]);
-    if (index != traversal.root && appendRangeValue(semantics, out)) {
-      return true;
-    }
+  bool appendLabel(const ElementSemantics& semantics, std::string& out) {
     if (const RcString* label = semantics.find(AriaAttribute::Label)) {
       appendText(*label, out);
       return true;
@@ -1038,8 +1055,88 @@ private:
     return !title.empty();
   }
 
-  /// Appends the value of a control in the label of another element, if it has a range role, see
-  /// https://www.w3.org/TR/accname-1.2/#comp_embedded_control
+  /**
+   * Append the value of a control in the label of another element, see
+   * https://www.w3.org/TR/accname-1.2/#comp_embedded_control
+   *
+   * The value of a text box is its content, and that of a list box its chosen options. A combo box
+   * has the chosen option inside of it, or else its content, or else the chosen option of a list
+   * box that it owns or controls.
+   *
+   * @return Whether the element is a control with a value. Without one, its label contributes.
+   */
+  bool appendControlValue(Index index, const Traversal& traversal, std::string& out) {
+    const ElementSemantics& semantics = semanticsOf(occurrences_[index]);
+    switch (semantics.role.value_or(AccessibilityRole::Generic)) {
+      case AccessibilityRole::Textbox:
+      case AccessibilityRole::Searchbox: return appendContentValue(index, traversal, out);
+      case AccessibilityRole::Listbox: {
+        const bool found = appendChosenOptions(index, traversal, out);
+        return appendChosenOptionsOf(index, AriaAttribute::Owns, traversal, out) || found;
+      }
+      case AccessibilityRole::Combobox:
+        return appendChosenOptions(index, traversal, out) ||
+               appendContentValue(index, traversal, out) ||
+               appendChosenOptionsOf(index, AriaAttribute::Owns, traversal, out) ||
+               appendChosenOptionsOf(index, AriaAttribute::Controls, traversal, out);
+      default: return appendRangeValue(semantics, out);
+    }
+  }
+
+  /// Appends the content of an element.
+  /// @return Whether it has any text.
+  bool appendContentValue(Index index, const Traversal& traversal, std::string& out) {
+    const std::size_t lengthBefore = out.size();
+    appendContent(index, traversal, out);
+    return out.find_first_not_of(' ', lengthBefore) != std::string::npos;
+  }
+
+  /// Appends the text alternatives of the options with `aria-selected="true"` among an element and
+  /// its descendants, separated by spaces.
+  /// @return Whether there is such an option, even if it has no text or contributed before.
+  bool appendChosenOptions(Index index, const Traversal& traversal, std::string& out) {
+    bool found = false;
+    const Index end = occurrences_[index].end;
+    Index i = index;
+    while (i < end && Spend(remainingTextWork_, kVisitWork, tree_.complete)) {
+      const Occurrence& element = occurrences_[i];
+      if (!hasRole(element, AccessibilityRole::Option)) {
+        ++i;
+        continue;
+      }
+      const RcString* selected = semanticsOf(element).find(AriaAttribute::Selected);
+      if (selected != nullptr && *selected == "true" &&
+          (traversal.includeHidden || !isHidden(element))) {
+        AppendCollapsed(out, found ? " " : "");
+        appendAlternative(i, traversal.inside(), out);
+        found = true;
+      }
+      i = element.end;
+    }
+    return found;
+  }
+
+  /// Appends the chosen options among the elements that an ID list of a control names.
+  /// @return Whether there are any.
+  bool appendChosenOptionsOf(Index control, AriaAttribute idListAttribute,
+                             const Traversal& traversal, std::string& out) {
+    bool found = false;
+    if (const RcString* idList = semanticsOf(occurrences_[control]).find(idListAttribute)) {
+      forEachReference(control, *idList, [&](Index target) {
+        AppendCollapsed(out, " ");
+        found |= appendChosenOptions(target, traversal, out);
+        return remainingTextWork_ > 0;
+      });
+    }
+    return found;
+  }
+
+  bool hasRole(const Occurrence& element, AccessibilityRole role) const {
+    return !element.isText && semanticsOf(element).role == role;
+  }
+
+  /// Appends the value of a control with a range role.
+  /// @return Whether it has any.
   bool appendRangeValue(const ElementSemantics& semantics, std::string& out) {
     if (!semantics.role || !IsRange(*semantics.role)) {
       return false;
@@ -1057,10 +1154,7 @@ private:
 
   /// Appends the text and the text alternatives of the child elements of an element.
   void appendContent(Index index, const Traversal& traversal, std::string& out) {
-    const Traversal childTraversal{.root = traversal.root,
-                                   .inReference = traversal.inReference,
-                                   .includeHidden = traversal.includeHidden,
-                                   .depth = traversal.depth + 1};
+    const Traversal childTraversal = traversal.inside();
     const Index end = occurrences_[index].end;
     for (Index child = index + 1; child < end; child = occurrences_[child].end) {
       if (!Spend(remainingTextWork_, kVisitWork, tree_.complete)) {

@@ -445,9 +445,8 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         `feat:svg2/access-title-*`, `feat:svg2/access-role-*` and
         `feat:svg-aam-1.0/inclusion-and-exclusion` in
         [interactivity_accessibility](../spec_audit/interactivity_accessibility.md).
-  - [ ] Accessibility tree gaps: animated `aria-*` attributes, checks and default values for them,
-        and the values of text boxes, combo boxes and list boxes in names. No estimate yet.
-        `attr:aria-*`, `feat:svg2/access-aria-attribute-processing` and
+  - [ ] Accessibility tree gaps: animated `aria-*` attributes, and checks and default values for
+        them. No estimate yet. `attr:aria-*`, `feat:svg2/access-aria-attribute-processing` and
         `feat:svg-aam-1.0/name-and-description` in
         [interactivity_accessibility](../spec_audit/interactivity_accessibility.md).
 - [ ] **Milestone 10: XML and data formats (10 to 18 days)**
