@@ -6,10 +6,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <future>
+#include <iostream>
 #include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "donner/base/tests/DomErrorTestUtils.h"
@@ -356,6 +360,71 @@ TEST(SourceEditNodes, ReplacementInsideAReadAccessFreesTheNode) {
   EXPECT_THAT(view.sourceText(), Eq(InSvg("<g><line/></g>")));
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
+
+struct SharedReadCase {
+  std::string name;
+  void (*change)(SourceView& view);
+
+  friend std::ostream& operator<<(std::ostream& os, const SharedReadCase& param) {
+    return os << param.name;
+  }
+};
+
+/// Run \p change inside a read access of this thread, while another thread also reads.
+void ChangeBesideAnotherReader(SourceView& view, void (*change)(SourceView& view)) {
+  std::promise<void> otherReads;
+  std::promise<void> done;
+  std::thread otherReader([&] {
+    view.document().withReadAccess([&](DocumentReadAccess&) {
+      otherReads.set_value();
+      done.get_future().wait();
+    });
+  });
+  otherReads.get_future().wait();
+  view.document().withReadAccess([&](DocumentReadAccess&) { change(view); });
+  done.set_value();
+  otherReader.join();
+}
+
+/// Run \p change as above, then exit with 0 if text and document still agree and can be edited.
+[[noreturn]] void ExitAfterChangeBesideAnotherReader(void (*change)(SourceView& view)) {
+  SourceView view = OpenView(InSvg("<rect id=\"a\"/><rect id=\"b\"/>"));
+  view.document().setThreadingMode(ThreadingMode::ConcurrentDom);
+  ChangeBesideAnotherReader(view, change);
+  std::vector<std::string> differences = DifferencesInContent(view);
+  if (!ApplyToPane(view, {"<rect id=\"a\"/>", ""}).accepted) {
+    differences.emplace_back("a later edit is not accepted");
+  }
+  for (const std::string& difference : differences) {
+    std::cerr << difference << '\n';
+  }
+  std::_Exit(differences.empty() ? 0 : 1);
+}
+
+class ChangeBesideAnotherReaderDeathTest : public testing::TestWithParam<SharedReadCase> {};
+
+/// The change is made or refused, but it does not stop the program.
+TEST_P(ChangeBesideAnotherReaderDeathTest, DoesNotStopTheProgram) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(ExitAfterChangeBesideAnotherReader(GetParam().change), testing::ExitedWithCode(0),
+              "");
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Changes, ChangeBesideAnotherReaderDeathTest,
+    testing::Values(SharedReadCase{"SourceEdit",
+                                   [](SourceView& view) {
+                                     (void)ApplyToPane(view, {"\"b\"", "\"c\""});
+                                   }},
+                    SharedReadCase{"SetAttributeOfANode",
+                                   [](SourceView& view) {
+                                     XmlNode(Find(view.document(), "#b")).setAttribute("id", "c");
+                                   }},
+                    SharedReadCase{"RemoveAttributeOfANode",
+                                   [](SourceView& view) {
+                                     XmlNode(Find(view.document(), "#b")).removeAttribute("id");
+                                   }}),
+    CaseName<testing::TestParamInfo<SharedReadCase>>);
 
 /// A caller can put off freeing nodes. Moves in between must not free them, nor lose anything.
 TEST(SourceEditNodes, MoveLeavesFreeingToTheCaller) {
