@@ -472,6 +472,8 @@ bool ParseDecorationIdent(const RcString& value, ParsedDecoration& parsed) {
     line = TextDecoration::Overline;
   } else if (value.equalsLowercase("line-through")) {
     line = TextDecoration::LineThrough;
+  } else if (value.equalsLowercase("blink")) {
+    line = TextDecoration::Blink;
   } else if (value.equalsLowercase("none")) {
     if (parsed.lineSpecified) {
       return false;
@@ -804,32 +806,43 @@ ParseResult<TextOrientation> ParseGlyphOrientationVertical(
   return err;
 }
 
-/// Parse "baseline | sub | super | <length> | <percentage>" for baseline-shift.
-/// "sub" and "super" are converted to em-relative values matching typical browser rendering.
+/// Parse `baseline | sub | super | top | center | bottom | <length> | <percentage>` for
+/// `baseline-shift`.
 /// Percentages are relative to font-size per SVG spec, converted to em units.
 /// Positive values shift the baseline up (per CSS convention).
-ParseResult<Lengthd> ParseBaselineShift(std::span<const css::ComponentValue> components,
-                                        bool allowUserUnits) {
+ParseResult<BaselineShift> ParseBaselineShift(std::span<const css::ComponentValue> components,
+                                              bool allowUserUnits) {
   if (components.size() == 1) {
     if (const auto* ident = components.front().tryGetToken<css::Token::Ident>()) {
       if (ident->value.equalsLowercase("baseline")) {
-        return Lengthd(0, Lengthd::Unit::None);
+        return BaselineShift(Lengthd(0, Lengthd::Unit::None));
       }
       if (ident->value.equalsLowercase("sub")) {
-        // Subscript: shift down (~33% of font-size). Negative = down per CSS convention.
-        return Lengthd(-0.33, Lengthd::Unit::Em);
+        return BaselineShift::Sub();
       }
       if (ident->value.equalsLowercase("super")) {
-        // Superscript: shift up (~40% of font-size). Positive = up per CSS convention.
-        return Lengthd(0.4, Lengthd::Unit::Em);
+        return BaselineShift::Super();
+      }
+      if (ident->value.equalsLowercase("top")) {
+        return BaselineShift::Top();
+      }
+      if (ident->value.equalsLowercase("center")) {
+        return BaselineShift::Center();
+      }
+      if (ident->value.equalsLowercase("bottom")) {
+        return BaselineShift::Bottom();
       }
     }
     // Check for percentage: convert to em (percentage of font-size per SVG spec).
     if (const auto* pct = components.front().tryGetToken<css::Token::Percentage>()) {
-      return Lengthd(pct->value / 100.0, Lengthd::Unit::Em);
+      return BaselineShift(Lengthd(pct->value / 100.0, Lengthd::Unit::Em));
     }
   }
-  return parser::ParseLengthPercentage(components, allowUserUnits);
+  auto parsed = parser::ParseLengthPercentage(components, allowUserUnits);
+  if (parsed.hasError()) {
+    return std::move(parsed.error());
+  }
+  return BaselineShift(parsed.result());
 }
 
 /// Parse "normal | <length>" for letter-spacing and word-spacing.

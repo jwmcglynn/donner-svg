@@ -160,6 +160,7 @@ private:
   void append(const FilterEffect::Saturate& value) { appendMembers<1>(value); }
   void append(const FilterEffect::Sepia& value) { appendMembers<1>(value); }
   void append(const FilterEffect::DropShadow& value) { appendMembers<4>(value); }
+  void append(const BaselineShift& value) { fields(value.keyword, value.length); }
   void append(const ClipPath& value) { appendMembers<1>(value); }
   void append(const RadialClipPath::Position& value) { appendMembers<2>(value); }
 

@@ -26,6 +26,7 @@
 #include "donner/base/Utf8.h"
 #include "donner/svg/text/BitmapGlyphUtils.h"
 #include "donner/svg/text/CbdtGlyph.h"
+#include "donner/svg/text/OpenTypeBaseTable.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/SbixGlyph.h"
 
@@ -826,6 +827,7 @@ FontVMetrics TextBackendFull::fontVMetrics(FontHandle font) const {
     if (metrics.xHeight <= 0 || metrics.capHeight <= 0) {
       FillMissingXAndCapHeights(admit, getOrCreateHbFont(font), metrics);
     }
+    PopulateFontBaselines(fontManager_, font, metrics);
     return metrics;
   }
 
@@ -841,6 +843,7 @@ FontVMetrics TextBackendFull::fontVMetrics(FontHandle font) const {
   metrics.lineGap = ftFace->height - (ftFace->ascender - ftFace->descender);
   metrics.unitsPerEm = ftFace->units_per_EM;
   FillMissingXAndCapHeights(admit, hbFont, metrics);
+  PopulateFontBaselines(fontManager_, font, metrics);
   return metrics;
 }
 

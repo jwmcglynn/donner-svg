@@ -1228,7 +1228,8 @@ TEST(PropertyRegistry, NegativeSpacingAndBaselineShiftRemainValid) {
   registry.parseStyle("letter-spacing:-2px; word-spacing:-3px; baseline-shift:-4px");
   EXPECT_THAT(registry.letterSpacing.get(), Optional(Lengthd(-2, Lengthd::Unit::Px)));
   EXPECT_THAT(registry.wordSpacing.get(), Optional(Lengthd(-3, Lengthd::Unit::Px)));
-  EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(-4, Lengthd::Unit::Px)));
+  EXPECT_THAT(registry.baselineShift.get(),
+              Optional(BaselineShift(Lengthd(-4, Lengthd::Unit::Px))));
 }
 
 TEST(PropertyRegistry, NumericFontWeightCanPrecedeEveryOptionalPrefix) {
@@ -2198,7 +2199,8 @@ TEST(PropertyRegistry, DisplayAnchorVisibilityOverflowAndPointerEventsErrors) {
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: 2px");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(2, Lengthd::Unit::Px)));
+    EXPECT_THAT(registry.baselineShift.get(),
+                Optional(BaselineShift(Lengthd(2, Lengthd::Unit::Px))));
   }
 }
 
@@ -3403,25 +3405,27 @@ TEST(PropertyRegistry, BaselineShiftSpacingAndDasharray) {
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: baseline");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(0, Lengthd::Unit::None)));
+    EXPECT_THAT(registry.baselineShift.get(),
+                Optional(BaselineShift(Lengthd(0, Lengthd::Unit::None))));
   }
 
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: sub");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(-0.33, Lengthd::Unit::Em)));
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Sub()));
   }
 
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: super");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(0.4, Lengthd::Unit::Em)));
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Super()));
   }
 
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: 50%");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(0.5, Lengthd::Unit::Em)));
+    EXPECT_THAT(registry.baselineShift.get(),
+                Optional(BaselineShift(Lengthd(0.5, Lengthd::Unit::Em))));
   }
 
   {
@@ -4170,9 +4174,11 @@ TEST(PropertyRegistry, DecorationLineLonghandGrammar) {
               Optional(TextDecoration::Overline | TextDecoration::LineThrough));
   properties.parseStyle("text-decoration-line:none");
   EXPECT_THAT(properties.textDecoration.get(), Optional(TextDecoration::None));
+  properties.parseStyle("text-decoration-line:blink");
+  EXPECT_THAT(properties.textDecoration.get(), Optional(TextDecoration::Blink));
   properties.parseStyle("text-decoration-line:underline");
-  for (const auto value : {"underline underline", "none underline", "blink", "dotted", "red", "1px",
-                           "underline, overline"}) {
+  for (const auto value : {"underline underline", "none underline", "blink blink", "none blink",
+                           "dotted", "red", "1px", "underline, overline"}) {
     SCOPED_TRACE(value);
     properties.parseStyle("text-decoration-line:" + std::string(value));
     EXPECT_THAT(properties.textDecoration.get(), Optional(TextDecoration::Underline));
@@ -5012,6 +5018,69 @@ TEST(PropertyRegistry, ClipPathAcceptsGeometryBoxAloneAndRejectsDuplicateBoxes) 
                 Optional(testing::Field(&ClipPath::value,
                                         testing::VariantWith<GeometryBoxClipPath>(
                                             GeometryBoxClipPath{RadialClipPath::Box::Fill}))));
+  }
+}
+
+TEST(PropertyRegistry, BlinkAndLineRelativeBaselineShift) {
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("text-decoration: underline blink");
+    EXPECT_TRUE(registry.textDecoration.isSpecified());
+    EXPECT_THAT(registry.textDecoration.get(),
+                Optional(TextDecoration::Underline | TextDecoration::Blink));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("text-decoration-line: blink");
+    EXPECT_TRUE(registry.textDecoration.isSpecified());
+    EXPECT_THAT(registry.textDecoration.get(), Optional(TextDecoration::Blink));
+  }
+
+  for (const std::string_view invalid :
+       {"text-decoration: none blink", "text-decoration: blink blink",
+        "text-decoration-line: blink none"}) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    registry.parseStyle(invalid);
+    EXPECT_FALSE(registry.textDecoration.isSpecified());
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: top");
+    EXPECT_TRUE(registry.baselineShift.isSpecified());
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Top()));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: center");
+    EXPECT_TRUE(registry.baselineShift.isSpecified());
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Center()));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: bottom");
+    EXPECT_TRUE(registry.baselineShift.isSpecified());
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Bottom()));
+  }
+
+  // Authored -0.33em / 0.4em lengths stay Length rather than colliding with sub / super keywords.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: -0.33em");
+    EXPECT_THAT(
+        registry.baselineShift.get(),
+        Optional(BaselineShift(BaselineShiftKeyword::Length, Lengthd(-0.33, Lengthd::Unit::Em))));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: 0.4em");
+    EXPECT_THAT(
+        registry.baselineShift.get(),
+        Optional(BaselineShift(BaselineShiftKeyword::Length, Lengthd(0.4, Lengthd::Unit::Em))));
   }
 }
 

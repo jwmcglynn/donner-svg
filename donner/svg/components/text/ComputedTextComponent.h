@@ -20,6 +20,7 @@
 #include "donner/css/Color.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/text/TextPathComponent.h"
+#include "donner/svg/core/BaselineShift.h"
 #include "donner/svg/core/DominantBaseline.h"
 #include "donner/svg/core/FontKerning.h"
 #include "donner/svg/core/FontStretch.h"
@@ -379,9 +380,9 @@ struct ComputedTextComponent {
       fontFamilies = std::make_shared<const SmallVector<RcString, 1>>(std::move(families));
     }
 
-    /// Indicates whether baseline-shift was set via the `sub` or `super` keywords,
-    /// which should be resolved from font OS/2 metrics at layout time.
-    enum class BaselineShiftKeyword : uint8_t { Length, Sub, Super };
+    /// Indicates whether baseline-shift was set via a keyword (`sub`, `super`, `top`, `center`,
+    /// `bottom`) or an explicit length/percentage.
+    using BaselineShiftKeyword = donner::svg::BaselineShiftKeyword;
 
     /// CSS `baseline-shift` value for this span. For `Length` keyword, this is the explicit
     /// shift value. For `Sub`/`Super`, this is a fallback em-based value; layout engines

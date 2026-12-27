@@ -2987,12 +2987,13 @@ TEST(TextEngineScriptedTest, ResolvePerSpanLayoutStylesResolvesKeywordsAncestors
   TextEngine engine = MakeScriptedEngine(registry, fontManager);
 
   const Entity root = MakeTextRootWithSpan(registry, "ABX", MakeSpan("X"));
-  EditStyle(
-      registry.get<components::ComputedStyleComponent>(root), [](PropertyRegistry& properties) {
-        properties.baselineShift.set(Lengthd(5.0, Lengthd::Unit::Px), css::Specificity::Override());
-      });
+  EditStyle(registry.get<components::ComputedStyleComponent>(root),
+            [](PropertyRegistry& properties) {
+              properties.baselineShift.set(BaselineShift(Lengthd(5.0, Lengthd::Unit::Px)),
+                                           css::Specificity::Override());
+            });
 
-  auto makeChild = [&](Entity parent, std::optional<Lengthd> baselineShift) {
+  auto makeChild = [&](Entity parent, std::optional<BaselineShift> baselineShift) {
     const Entity entity = registry.create();
     registry.emplace<donner::components::TreeComponent>(entity, xml::XMLQualifiedNameRef("tspan"));
     registry.get<donner::components::TreeComponent>(parent).appendChild(registry, entity);
@@ -3006,12 +3007,13 @@ TEST(TextEngineScriptedTest, ResolvePerSpanLayoutStylesResolvesKeywordsAncestors
     return entity;
   };
 
-  // Chain: root -> super(0.4em) -> sub(-0.33em) -> unstyled -> length(3) -> leaf(-0.33em).
-  const Entity superAncestor = makeChild(root, Lengthd(0.4, Lengthd::Unit::Em));
-  const Entity subAncestor = makeChild(superAncestor, Lengthd(-0.33, Lengthd::Unit::Em));
+  // Chain: root -> super -> sub -> unstyled -> length(3) -> leaf(sub).
+  const Entity superAncestor = makeChild(root, BaselineShift::Super());
+  const Entity subAncestor = makeChild(superAncestor, BaselineShift::Sub());
   const Entity unstyledAncestor = makeChild(subAncestor, std::nullopt);
-  const Entity lengthAncestor = makeChild(unstyledAncestor, Lengthd(3.0, Lengthd::Unit::None));
-  const Entity leaf = makeChild(lengthAncestor, Lengthd(-0.33, Lengthd::Unit::Em));
+  const Entity lengthAncestor =
+      makeChild(unstyledAncestor, BaselineShift(Lengthd(3.0, Lengthd::Unit::None)));
+  const Entity leaf = makeChild(lengthAncestor, BaselineShift::Sub());
 
   // dominant-baseline: no-change on the leaf resolves to the parent's value.
   EditStyle(
@@ -3031,7 +3033,7 @@ TEST(TextEngineScriptedTest, ResolvePerSpanLayoutStylesResolvesKeywordsAncestors
   leafText.lengthAdjust = LengthAdjust::SpacingAndGlyphs;
   registry.emplace<components::TextComponent>(leaf, leafText);
 
-  const Entity superLeaf = makeChild(root, Lengthd(0.4, Lengthd::Unit::Em));
+  const Entity superLeaf = makeChild(root, BaselineShift::Super());
 
   components::ComputedTextComponent text;
   auto leafSpan = MakeSpan("A");

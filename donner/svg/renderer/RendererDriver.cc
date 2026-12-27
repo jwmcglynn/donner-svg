@@ -861,7 +861,7 @@ void ResolveSpanDecorations(Registry& registry, Entity styleEntity,
     }
     const auto* walkStyle = registry.try_get<components::ComputedStyleComponent>(walkEntity);
     if (walkStyle && walkStyle->properties() &&
-        walkStyle->properties()->textDecoration.get().value() != TextDecoration::None) {
+        hasDrawableDecoration(walkStyle->properties()->textDecoration.get().value())) {
       if (count == origins.size()) {
         return;
       }

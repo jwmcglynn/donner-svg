@@ -16,6 +16,7 @@
 #include "donner/base/Utf8.h"
 #include "donner/svg/text/BidiParagraph.h"
 #include "donner/svg/text/CbdtGlyph.h"
+#include "donner/svg/text/OpenTypeBaseTable.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/SbixGlyph.h"
 #ifdef DONNER_TEXT_ENABLED
@@ -646,6 +647,7 @@ FontVMetrics TextBackendSimple::fontVMetrics(FontHandle font) const {
   if (metrics.capHeight <= 0 && metrics.ascent > 0) {
     metrics.capHeight = metrics.ascent;
   }
+  PopulateFontBaselines(fontManager_, font, metrics);
   return metrics;
 }
 

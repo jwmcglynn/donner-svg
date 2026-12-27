@@ -52,7 +52,10 @@ donner_cc_library(
 
 donner_cc_library(
     name = "text_backend",
-    hdrs = ["FontDataUtils.h"],
+    hdrs = [
+        "FontDataUtils.h",
+        "OpenTypeBaseTable.h",
+    ],
     visibility = ["//donner/svg:__subpackages__"],
     deps = [
         ":text_types",

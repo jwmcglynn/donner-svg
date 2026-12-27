@@ -4093,7 +4093,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     const TextDecoration spanDecoration =
         hasSpan ? text.spans[runIndex].textDecoration : TextDecoration::None;
     const auto drawDecorations = [&](TextDecoration emittedLines) {
-      if (spanDecoration == TextDecoration::None || run.glyphs.empty() || !run.font) {
+      if (!hasDrawableDecoration(spanDecoration) || run.glyphs.empty() || !run.font) {
         return;
       }
       const auto& span = text.spans[runIndex];

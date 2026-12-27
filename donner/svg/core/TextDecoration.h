@@ -29,6 +29,7 @@ enum class TextDecoration : uint8_t {
   Underline = 1 << 0,    ///< Draw a line below the text.
   Overline = 1 << 1,     ///< Draw a line above the text.
   LineThrough = 1 << 2,  ///< Draw a line through the middle of the text.
+  Blink = 1 << 3,        ///< Valid CSS keyword; user agent does not blink the text.
 };
 
 /**
@@ -128,6 +129,15 @@ constexpr bool hasFlag(TextDecoration value, TextDecoration flags) {
   return (static_cast<uint8_t>(value) & static_cast<uint8_t>(flags)) != 0;
 }
 
+/// Bitmask of decoration line flags that produce visible geometry.
+inline constexpr TextDecoration kDrawableTextDecorationLines =
+    TextDecoration::Underline | TextDecoration::Overline | TextDecoration::LineThrough;
+
+/// Returns true if \p value includes at least one drawable decoration line.
+constexpr bool hasDrawableDecoration(TextDecoration value) {
+  return hasFlag(value, kDrawableTextDecorationLines);
+}
+
 /**
  * Ostream output operator for \ref TextDecoration bitmask, outputs CSS values.
  */
@@ -148,6 +158,7 @@ inline std::ostream& operator<<(std::ostream& os, TextDecoration value) {
   emit(TextDecoration::Underline, "underline");
   emit(TextDecoration::Overline, "overline");
   emit(TextDecoration::LineThrough, "line-through");
+  emit(TextDecoration::Blink, "blink");
   return os;
 }
 

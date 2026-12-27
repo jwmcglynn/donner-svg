@@ -6314,6 +6314,124 @@ TEST(TextEngineTest, RtlPreservedNewlineKeepsArabicFallbackLinesInSourceOrder) {
   EXPECT_THAT(runs[0].glyphs[3].yPosition - runs[0].glyphs[0].yPosition, DoubleNear(27.24, 1e-5));
 }
 
+TEST(TextEngineTest, BaselineShiftTopCenterBottomAlignWithinTwoSizeLine) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry);
+
+  auto layoutWithKeyword = [&](BaselineShiftKeyword keyword) {
+    components::ComputedTextComponent text;
+    auto bigSpan = MakeSpan("A");
+    bigSpan.fontSize = Lengthd(40.0, Lengthd::Unit::Px);
+    bigSpan.hasResolvedFontSize = true;
+    auto smallSpan = MakeSpan("b");
+    smallSpan.fontSize = Lengthd(16.0, Lengthd::Unit::Px);
+    smallSpan.hasResolvedFontSize = true;
+    smallSpan.baselineShiftKeyword = keyword;
+    text.spans.push_back(bigSpan);
+    text.spans.push_back(smallSpan);
+    auto params = MakeTextParams(40.0);
+    return engine.layout(text, params);
+  };
+
+  const auto topRuns = layoutWithKeyword(BaselineShiftKeyword::Top);
+  const auto centerRuns = layoutWithKeyword(BaselineShiftKeyword::Center);
+  const auto bottomRuns = layoutWithKeyword(BaselineShiftKeyword::Bottom);
+  ASSERT_THAT(topRuns, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  ASSERT_THAT(centerRuns, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  ASSERT_THAT(bottomRuns, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+
+  const double topY = topRuns[1].glyphs[0].yPosition;
+  const double centerY = centerRuns[1].glyphs[0].yPosition;
+  const double bottomY = bottomRuns[1].glyphs[0].yPosition;
+  // In SVG Y-down coordinates: top is highest (most negative Y), bottom is lowest (most positive
+  // Y), and center sits strictly between top and bottom.
+  EXPECT_LT(topY, centerY);
+  EXPECT_LT(centerY, bottomY);
+  EXPECT_LT(topY, topRuns[0].glyphs[0].yPosition);
+  EXPECT_GT(bottomY, bottomRuns[0].glyphs[0].yPosition);
+}
+
+TEST(TextEngineTest, ComputeBaselineShiftUsesFontBaseTableWhenPresent) {
+  FontVMetrics vm;
+  vm.ascent = 800;
+  vm.descent = -200;
+  vm.hangingBaseline = 600;
+  vm.mathematicalBaseline = 350;
+  vm.ideographicBaseline = -120;
+  vm.centralBaseline = 380;
+
+  constexpr float kScale = 0.05f;
+  EXPECT_THAT(text_engine_detail::computeBaselineShift(DominantBaseline::Hanging, vm, kScale),
+              DoubleNear(600.0 * kScale, 1e-5));
+  EXPECT_THAT(text_engine_detail::computeBaselineShift(DominantBaseline::Mathematical, vm, kScale),
+              DoubleNear(350.0 * kScale, 1e-5));
+  EXPECT_THAT(text_engine_detail::computeBaselineShift(DominantBaseline::Ideographic, vm, kScale),
+              DoubleNear(-120.0 * kScale, 1e-5));
+  EXPECT_THAT(text_engine_detail::computeBaselineShift(DominantBaseline::Central, vm, kScale),
+              DoubleNear(380.0 * kScale, 1e-5));
+}
+
+TEST(TextEngineTest, BaselineShiftTopGroupsPerWrappedLineBox) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendSimple>(fonts, registry));
+  const TextBackendSimple metricsBackend(fonts, registry);
+
+  components::ComputedTextComponent text;
+  auto line1Big = MakeSpan("A");
+  line1Big.fontSize = Lengthd(40.0, Lengthd::Unit::Px);
+  line1Big.hasResolvedFontSize = true;
+  line1Big.whiteSpace = WhiteSpace::Pre;
+
+  auto line1Small = MakeSpan("b\n");
+  line1Small.fontSize = Lengthd(16.0, Lengthd::Unit::Px);
+  line1Small.hasResolvedFontSize = true;
+  line1Small.baselineShiftKeyword = BaselineShiftKeyword::Top;
+  line1Small.whiteSpace = WhiteSpace::Pre;
+
+  auto line2Mid = MakeSpan("C");
+  line2Mid.fontSize = Lengthd(24.0, Lengthd::Unit::Px);
+  line2Mid.hasResolvedFontSize = true;
+  line2Mid.whiteSpace = WhiteSpace::Pre;
+
+  auto line2Small = MakeSpan("d");
+  line2Small.fontSize = Lengthd(12.0, Lengthd::Unit::Px);
+  line2Small.hasResolvedFontSize = true;
+  line2Small.baselineShiftKeyword = BaselineShiftKeyword::Top;
+  line2Small.whiteSpace = WhiteSpace::Pre;
+
+  text.spans = {line1Big, line1Small, line2Mid, line2Small};
+  auto params = MakeTextParams(40.0);
+  params.inlineSizePx = 200.0;
+  params.lineHeightPx = 50.0;
+  params.whiteSpace = WhiteSpace::Pre;
+
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, SizeIs(4));
+  ASSERT_THAT(runs[0].glyphs, SizeIs(1));
+  ASSERT_THAT(runs[1].glyphs, testing::Not(testing::IsEmpty()));
+  ASSERT_THAT(runs[2].glyphs, SizeIs(1));
+  ASSERT_THAT(runs[3].glyphs, SizeIs(1));
+
+  // Verify each line-relative top shift aligns strictly to its own wrapped line's ascent.
+  const FontVMetrics vm = metricsBackend.fontVMetrics(runs[0].font);
+  const auto ascentOf = [&](const TextRun& run) {
+    return static_cast<double>(vm.ascent) *
+           metricsBackend.scaleForEmToPixels(run.font, run.usedFontSizePx);
+  };
+  const double line1BigTop = runs[0].glyphs[0].yPosition - ascentOf(runs[0]);
+  const double line1SmallTop = runs[1].glyphs[0].yPosition - ascentOf(runs[1]);
+  const double line2MidTop = runs[2].glyphs[0].yPosition - ascentOf(runs[2]);
+  const double line2SmallTop = runs[3].glyphs[0].yPosition - ascentOf(runs[3]);
+  EXPECT_THAT(line1SmallTop, DoubleNear(line1BigTop, 1e-4));
+  EXPECT_THAT(line2SmallTop, DoubleNear(line2MidTop, 1e-4));
+  EXPECT_THAT(line2SmallTop - line1SmallTop, DoubleNear(line2MidTop - line1BigTop, 1e-4));
+  // Line 2's shift must NOT pull glyph 'd' up to match line 1's 40px ascent.
+  EXPECT_THAT(runs[3].glyphs[0].yPosition - runs[2].glyphs[0].yPosition,
+              DoubleNear(ascentOf(runs[3]) - ascentOf(runs[2]), 1e-4));
+}
+
 }  // namespace
 
 }  // namespace donner::svg

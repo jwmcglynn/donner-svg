@@ -159,6 +159,7 @@ void applyTextAnchor(std::vector<TextRun>& runs, std::vector<ChunkBoundary>& chu
 /// @param chunks Authored text chunk boundaries, retained across line breaks.
 /// @param displacements Per-group authored inline shifts, applied after CSS line layout.
 /// @param exclusions Receives source-cluster hanging decisions for final single-line anchoring.
+/// @param glyphLines Optional per-run, per-retained-glyph visual line index output when wrapped.
 /// @return true if multiple lines were laid out. Tab-only changes return false.
 bool applyInlineSizeWrap(std::vector<TextRun>& runs, const components::ComputedTextComponent& text,
                          const TextLayoutParams& params, double measurePx, double lineHeightPx,
@@ -166,7 +167,8 @@ bool applyInlineSizeWrap(std::vector<TextRun>& runs, const components::ComputedT
                          const TextBackend* backend = nullptr,
                          std::span<const ChunkBoundary> chunks = {},
                          std::span<const InlineDisplacement> displacements = {},
-                         AnchorExclusions* exclusions = nullptr);
+                         AnchorExclusions* exclusions = nullptr,
+                         std::vector<std::vector<size_t>>* glyphLines = nullptr);
 
 /// Compute per-span baseline-shift in pixels, including OS/2 sub/super metrics
 /// and ancestor baseline-shift accumulation.

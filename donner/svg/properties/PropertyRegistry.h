@@ -19,6 +19,7 @@
 #include "donner/css/Color.h"
 #include "donner/css/Declaration.h"
 #include "donner/svg/components/filter/FilterEffect.h"
+#include "donner/svg/core/BaselineShift.h"
 #include "donner/svg/core/ClipRule.h"
 #include "donner/svg/core/ColorInterpolation.h"
 #include "donner/svg/core/ColorInterpolationFilters.h"
@@ -616,10 +617,10 @@ public:
       "word-spacing", []() -> std::optional<Lengthd> { return Lengthd(0, Lengthd::Unit::None); }};
 
   /// `baseline-shift` property. Shifts the dominant baseline of the element.
-  /// Not inherited. "baseline" = 0, "sub"/"super" map to em-relative offsets.
-  /// Positive = shift up (per CSS). Stored as Lengthd.
-  Property<Lengthd> baselineShift{
-      "baseline-shift", []() -> std::optional<Lengthd> { return Lengthd(0, Lengthd::Unit::None); }};
+  /// Not inherited. Supports `baseline`, `sub`, `super`, `top`, `center`, `bottom`, lengths, and
+  /// percentages. Positive = shift up (per CSS).
+  Property<BaselineShift> baselineShift{
+      "baseline-shift", []() -> std::optional<BaselineShift> { return BaselineShift(); }};
 
   /// `alignment-baseline` property. Specifies how an inline element aligns with its parent's
   /// baseline. Uses the same enum as dominant-baseline (`baseline` parses to
