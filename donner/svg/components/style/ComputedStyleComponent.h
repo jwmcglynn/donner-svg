@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -118,6 +119,47 @@ struct ComputedResourceOpacities {
   bool operator==(const ComputedResourceOpacities&) const = default;
 };
 
+/// Pre-resolution local stroke and spacing lengths preserved so an animated declaring element
+/// still samples its own font-relative base while descendants inherit resolved pixel lengths.
+struct UnresolvedStrokeAndSpacing {
+  std::optional<Lengthd> strokeWidth;              ///< Local font-relative `stroke-width`.
+  std::optional<Lengthd> strokeDashoffset;         ///< Local font-relative `stroke-dashoffset`.
+  std::optional<StrokeDasharray> strokeDasharray;  ///< Local `stroke-dasharray` with font units.
+  std::optional<Lengthd> letterSpacing;            ///< Local font-relative `letter-spacing`.
+  std::optional<Lengthd> wordSpacing;              ///< Local font-relative `word-spacing`.
+
+  /// Exact retained byte charge for this struct, its dasharray vector, and any math trees.
+  [[nodiscard]] std::size_t retainedBytes() const {
+    const auto add = [](std::size_t& total, std::size_t bytes) {
+      total = bytes > std::numeric_limits<std::size_t>::max() - total
+                  ? std::numeric_limits<std::size_t>::max()
+                  : total + bytes;
+    };
+    const auto addLength = [&](std::size_t& total, const std::optional<Lengthd>& length) {
+      if (length && length->mathExpr) {
+        add(total, length->mathExpr->allocatedBytes());
+      }
+    };
+    std::size_t total = sizeof(UnresolvedStrokeAndSpacing);
+    addLength(total, strokeWidth);
+    addLength(total, strokeDashoffset);
+    addLength(total, letterSpacing);
+    addLength(total, wordSpacing);
+    if (strokeDasharray) {
+      const std::size_t cap = strokeDasharray->capacity();
+      add(total, cap > std::numeric_limits<std::size_t>::max() / sizeof(Lengthd)
+                     ? std::numeric_limits<std::size_t>::max()
+                     : cap * sizeof(Lengthd));
+      for (const Lengthd& dash : *strokeDasharray) {
+        if (dash.mathExpr) {
+          add(total, dash.mathExpr->allocatedBytes());
+        }
+      }
+    }
+    return total;
+  }
+};
+
 /**
  * An element's computed style: the result of the `style=""` attribute, presentation attributes,
  * the CSS stylesheets and inheritance from the parent. A record is built once and never changes
@@ -143,7 +185,8 @@ struct ComputedStyle {
   ComputedStyle(const ComputedStyle& other)
       : properties(other.properties),
         resourceOpacities(other.resourceOpacities),
-        customProperties(other.customProperties) {}
+        customProperties(other.customProperties),
+        unresolvedAnimationBases(other.unresolvedAnimationBases) {}
   ComputedStyle& operator=(const ComputedStyle&) = delete;
   ComputedStyle(ComputedStyle&&) = delete;
   ComputedStyle& operator=(ComputedStyle&&) = delete;
@@ -157,6 +200,8 @@ struct ComputedStyle {
   std::optional<ComputedResourceOpacities> resourceOpacities;
   /// Null when no computed custom values are present. Shared maps own their own charges.
   std::shared_ptr<const CustomPropertyMap> customProperties;
+  /// Null unless this record declared local font-relative stroke or spacing lengths.
+  std::shared_ptr<const UnresolvedStrokeAndSpacing> unresolvedAnimationBases;
 
 private:
   friend class StyleResourceBudget;

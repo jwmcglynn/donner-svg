@@ -3621,6 +3621,47 @@ TEST_F(StyleSystemTest, DeclarationRefusalPreservesUnchargedLocalScalarStyle) {
   EXPECT_EQ(budget.complexPropertyBytes(), 0u);
 }
 
+TEST_F(StyleSystemTest, UnresolvedAnimationBasesChargedToStyleBudgetAndClearedOnRefusal) {
+  std::string dashes;
+  for (int i = 0; i < 64; ++i) {
+    if (i != 0) {
+      dashes += " ";
+    }
+    dashes += "1em";
+  }
+  const std::string svg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="target" style="stroke-dasharray: )" +
+      dashes + R"("/></svg>)";
+
+  auto document = ParseSVG(svg);
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  StyleResourceBudget::Limits generousLimits;
+  auto& budget = document.registry().ctx().emplace<StyleResourceBudget>(generousLimits);
+  ParseWarningSink warnings;
+  const ComputedStyleComponent& computed =
+      styleSystem.computeStyle(target->entityHandle(), warnings);
+  ASSERT_THAT(computed.style, NotNull());
+  ASSERT_THAT(computed.style->unresolvedAnimationBases, NotNull());
+  const std::size_t propsBytes = computed.style->properties.complexPropertyBytes();
+  const std::size_t baseBytes = computed.style->unresolvedAnimationBases->retainedBytes();
+  EXPECT_GT(baseBytes, 0u);
+  EXPECT_EQ(budget.complexPropertyBytes(), propsBytes + baseBytes);
+
+  auto refusedDoc = ParseSVG(svg);
+  const auto refusedTarget = refusedDoc.querySelector("#target");
+  ASSERT_THAT(refusedTarget, testing::Optional(testing::_));
+  StyleResourceBudget::Limits tightLimits;
+  tightLimits.complexPropertyBytes = propsBytes;
+  auto& refusedBudget = refusedDoc.registry().ctx().emplace<StyleResourceBudget>(tightLimits);
+  const ComputedStyleComponent& refused =
+      styleSystem.computeStyle(refusedTarget->entityHandle(), warnings);
+  ASSERT_THAT(refused.style, NotNull());
+  EXPECT_TRUE(refusedBudget.rejected());
+  EXPECT_EQ(refusedBudget.complexPropertyBytes(), 0u);
+  EXPECT_EQ(refused.style->unresolvedAnimationBases, nullptr);
+}
+
 namespace {
 
 /// A document holding one `<style>` of \p css.

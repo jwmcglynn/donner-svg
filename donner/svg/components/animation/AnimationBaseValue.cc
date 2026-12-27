@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
@@ -17,7 +18,6 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/components/ElementTypeComponent.h"
-#include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationNumericAttributes.h"
@@ -593,10 +593,6 @@ std::optional<std::string> TextPositionBaseValue(Registry& registry, Entity targ
 std::optional<std::string> TypedPresentationBaseValue(Registry& registry, Entity target,
                                                       std::string_view name,
                                                       const AnimationValueContext& context) {
-  if (const auto* length = registry.try_get<PathLengthComponent>(target);
-      length && name == "pathLength") {
-    return SerializeValue(length->value, context);
-  }
   if (const auto* box = registry.try_get<ViewBoxComponent>(target);
       box && box->viewBox && name == "viewBox") {
     return donner::detail::FormatNumberForSVG(box->viewBox->topLeft.x) + " " +
@@ -808,12 +804,11 @@ enum class AttributeTrait : uint16_t {
   Reference = 1 << 0,
   NumberPair = 1 << 1,
   Integer = 1 << 2,
-  Scalar = 1 << 3,
-  MarkerAngle = 1 << 4,
-  StopPercentage = 1 << 5,
-  ColorMatrixList = 1 << 6,
-  ConvolveList = 1 << 7,
-  FunctionList = 1 << 8,
+  MarkerAngle = 1 << 3,
+  StopPercentage = 1 << 4,
+  ColorMatrixList = 1 << 5,
+  ConvolveList = 1 << 6,
+  FunctionList = 1 << 7,
 };
 
 constexpr AttributeTrait operator|(AttributeTrait lhs, AttributeTrait rhs) {
@@ -865,7 +860,6 @@ const AnimationAttributeTraits& LookupAnimationAttributeTraits(std::string_view 
       AnimationAttributeTraits{"numOctaves", Lengthd::Extent::Mixed, AttributeTrait::Integer},
       AnimationAttributeTraits{"targetX", Lengthd::Extent::Mixed, AttributeTrait::Integer},
       AnimationAttributeTraits{"targetY", Lengthd::Extent::Mixed, AttributeTrait::Integer},
-      AnimationAttributeTraits{"pathLength", Lengthd::Extent::Mixed, AttributeTrait::Scalar},
       AnimationAttributeTraits{"orient", Lengthd::Extent::Mixed, AttributeTrait::MarkerAngle},
       AnimationAttributeTraits{"offset", Lengthd::Extent::Mixed, AttributeTrait::StopPercentage},
       AnimationAttributeTraits{"values", Lengthd::Extent::Mixed, AttributeTrait::ColorMatrixList},
@@ -885,8 +879,7 @@ void ConfigureNumericContext(Registry& registry, Entity target, std::string_view
   context.percentageNumbers =
       HasTrait(traits, AttributeTrait::StopPercentage) && registry.all_of<StopComponent>(target);
   const bool scalar =
-      context.percentageNumbers || HasTrait(traits, AttributeTrait::Scalar) ||
-      context.integerValue ||
+      context.percentageNumbers || context.integerValue ||
       VisitAnimationNumberAttribute(registry, target, name, [](const auto&, auto, auto) {});
   if (scalar || context.numberPair) {
     context.maximumNumbers = context.numberPair ? 2 : 1;
@@ -1019,6 +1012,17 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
   }
 }
 
+/// Whether the animated value of \p attribute is read by a parser that takes `calc()`, so that its
+/// font-relative units can be converted there.
+bool ReadsAnimatedMath(Registry& registry, Entity target, std::string_view attribute) {
+  static constexpr std::array<std::string_view, 5> kStyle = {
+      "stroke-width", "stroke-dasharray", "stroke-dashoffset", "letter-spacing", "word-spacing"};
+  static constexpr std::array<std::string_view, 4> kSize = {"x", "y", "width", "height"};
+  return std::find(kStyle.begin(), kStyle.end(), attribute) != kStyle.end() ||
+         (std::find(kSize.begin(), kSize.end(), attribute) != kSize.end() &&
+          registry.all_of<SizedElementComponent>(target));
+}
+
 AnimationValueContext AnimationContextFor(Registry& registry, Entity target,
                                           std::string_view attribute,
                                           AnimationResourceBudget& budget) {
@@ -1037,6 +1041,7 @@ AnimationValueContext AnimationContextFor(Registry& registry, Entity target,
     result.viewBox = Box2d{{0, 0}, {1, 1}};
   }
   result.extent = traits.extent;
+  result.keepFontUnits = ReadsAnimatedMath(registry, target, attribute);
   const auto& document = registry.ctx().get<SVGDocumentContext>();
   if (document.canvasSize) {
     result.fontMetrics.viewportSize = Vector2d(*document.canvasSize);
@@ -1090,6 +1095,60 @@ std::optional<RcString> CascadedAnimationPathData(Registry& registry, Entity tar
   return AnimationPathData(registry, target, budget, true);
 }
 
+Lengthd ResolvePreservedBaseLength(const Lengthd& base, std::string_view attribute,
+                                   const AnimationValueContext& context) {
+  const bool nonNegative = AnimationValueIsNonNegative(attribute);
+  if (!base.hasMathExpr()) {
+    return (nonNegative && base.value < 0.0) ? Lengthd(0.0, Lengthd::Unit::Px) : base;
+  }
+  const double evaluated =
+      base.mathExpr->evaluate(context.viewBox, context.fontMetrics, context.extent);
+  // Treat 0.0 as clamped too: mathExpr may already have minClamp_ = 0.0 from property parsing.
+  if (nonNegative && !(evaluated > 0.0)) {
+    return Lengthd(0.0, Lengthd::Unit::Px);
+  }
+  if (!CanParseAnimationLengthSum(base.toRcString())) {
+    return std::isfinite(evaluated) ? Lengthd(evaluated, Lengthd::Unit::Px) : base;
+  }
+  return base;
+}
+
+std::optional<std::string> UnresolvedAnimationBaseValue(const UnresolvedStrokeAndSpacing& bases,
+                                                        std::string_view attribute,
+                                                        const AnimationValueContext& context,
+                                                        AnimationResourceBudget& budget) {
+  const auto serializeLength = [&](const std::optional<Lengthd>& base) {
+    if (!base) {
+      return std::optional<std::string>{};
+    }
+    return SerializeValue(ResolvePreservedBaseLength(*base, attribute, context), context, &budget);
+  };
+  if (attribute == "stroke-width") {
+    return serializeLength(bases.strokeWidth);
+  }
+  if (attribute == "stroke-dashoffset") {
+    return serializeLength(bases.strokeDashoffset);
+  }
+  if (attribute == "stroke-dasharray") {
+    if (!bases.strokeDasharray) {
+      return std::nullopt;
+    }
+    StrokeDasharray resolved;
+    resolved.reserve(bases.strokeDasharray->size());
+    for (const Lengthd& dash : *bases.strokeDasharray) {
+      resolved.push_back(ResolvePreservedBaseLength(dash, attribute, context));
+    }
+    return SerializeValue(resolved, context, &budget);
+  }
+  if (attribute == "letter-spacing") {
+    return serializeLength(bases.letterSpacing);
+  }
+  if (attribute == "word-spacing") {
+    return serializeLength(bases.wordSpacing);
+  }
+  return std::nullopt;
+}
+
 static std::optional<std::string> CascadedStyleBaseValue(Registry& registry, Entity target,
                                                          std::string_view attribute,
                                                          const AnimationValueContext& context,
@@ -1097,6 +1156,12 @@ static std::optional<std::string> CascadedStyleBaseValue(Registry& registry, Ent
   const auto* style = registry.try_get<ComputedStyleComponent>(target);
   if (!style || !style->properties()) {
     return std::nullopt;
+  }
+  if (style->style->unresolvedAnimationBases) {
+    if (const auto value = UnresolvedAnimationBaseValue(*style->style->unresolvedAnimationBases,
+                                                        attribute, context, budget)) {
+      return value;
+    }
   }
   if (const auto value = StyleValue(*style->properties(), attribute, context, budget)) {
     return value;
