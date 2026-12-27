@@ -1604,12 +1604,23 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
 
   if (const auto* clipPaths =
           instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>()) {
-    // Compute objectBoundingBox transform if needed.
-    if (instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
-      if (auto maybeBounds = RenderingObjectBoundingBox(registry, instance.styleHandle(registry))) {
-        const Box2d bounds = maybeBounds.value();
-        clip.clipPathUnitsTransform =
-            Transform2d::Scale(bounds.size()) * Transform2d::Translate(bounds.topLeft);
+    // Compute objectBoundingBox and clipPath-self transform if needed.
+    if (instance.clipPath && instance.clipPath->valid()) {
+      const Transform2d userFromClipPath =
+          components::LayoutSystem()
+              .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
+              .worldFromEntity;
+      if (instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
+        if (auto maybeBounds =
+                RenderingObjectBoundingBox(registry, instance.styleHandle(registry))) {
+          const Box2d bounds = maybeBounds.value();
+          clip.clipPathUnitsTransform = Transform2d::Scale(bounds.size()) *
+                                        Transform2d::Translate(bounds.topLeft) * userFromClipPath;
+        } else {
+          clip.clipPathUnitsTransform = userFromClipPath;
+        }
+      } else {
+        clip.clipPathUnitsTransform = userFromClipPath;
       }
     }
 
@@ -1629,12 +1640,10 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
     clipPaths->forEachClipPath([&](const components::ComputedClipPathsComponent::ClipPath& path) {
       ClipPathShape shape;
       shape.path = *path.path;
-      // CSS basic shapes carry their own winding rule. Only SVG clip geometry can inherit
-      // the referencing element's clip-rule property.
-      const bool usesEvenOdd =
-          path.clipRule == ClipRule::EvenOdd ||
-          (!path.hasOwnClipRule && style.properties()->clipRule.get().value() == ClipRule::EvenOdd);
-      shape.fillRule = usesEvenOdd ? FillRule::EvenOdd : FillRule::NonZero;
+      // Per CSS Masking 1 section 6.2, `clip-rule` applies only to graphics elements inside
+      // `<clipPath>` (and CSS basic shapes carry their own rule); the referencing element's
+      // `clip-rule` never overrides the clip path's winding rule.
+      shape.fillRule = path.clipRule == ClipRule::EvenOdd ? FillRule::EvenOdd : FillRule::NonZero;
       shape.parentFromEntity = path.parentFromEntity;
       shape.layer = path.layer;
       shape.groupPathCount = path.groupPathCount;
@@ -4715,10 +4724,10 @@ std::optional<Box2d> IntersectRangeBoxes(const std::optional<Box2d>& lhs,
 class ClipPathBoundsEvaluator {
 public:
   ClipPathBoundsEvaluator(std::span<const components::ComputedClipPathsComponent::ClipPath> paths,
-                          const Transform2d& clipUnitsFromShape,
+                          const Transform2d& entityFromClipPath,
                           const Transform2d& surfaceFromEntity)
       : paths_(paths),
-        clipUnitsFromShape_(clipUnitsFromShape),
+        entityFromClipPath_(entityFromClipPath),
         surfaceFromEntity_(surfaceFromEntity),
         index_(static_cast<std::ptrdiff_t>(paths.size()) - 1) {}
 
@@ -4740,7 +4749,7 @@ private:
       return std::nullopt;
     }
     const Transform2d surfaceFromClipShape =
-        clipUnitsFromShape_ * shape.parentFromEntity * surfaceFromEntity_;
+        shape.parentFromEntity * entityFromClipPath_ * surfaceFromEntity_;
     return TransformPositiveBox(surfaceFromClipShape, shape.path->bounds());
   }
 
@@ -4788,7 +4797,7 @@ private:
   }
 
   std::span<const components::ComputedClipPathsComponent::ClipPath> paths_;
-  Transform2d clipUnitsFromShape_;
+  Transform2d entityFromClipPath_;
   Transform2d surfaceFromEntity_;
   std::ptrdiff_t index_ = -1;
   std::size_t depth_ = 0;
@@ -4917,19 +4926,27 @@ private:
     if (!budget_.reserveClip(*computed)) {
       return {.bounds = std::nullopt, .unknown = true};
     }
-    Transform2d clipUnitsFromShape;
-    if (instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
-      const std::optional<Box2d> clippedBox = objectBounds(instance);
-      if (!clippedBox.has_value() || clippedBox->isEmpty()) {
-        return {.bounds = std::nullopt, .unknown = budget_.rejected()};
+    Transform2d entityFromClipPath;
+    if (instance.clipPath && instance.clipPath->valid()) {
+      const Transform2d userFromClipPath =
+          components::LayoutSystem()
+              .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
+              .worldFromEntity;
+      if (instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
+        const std::optional<Box2d> clippedBox = objectBounds(instance);
+        if (!clippedBox.has_value() || clippedBox->isEmpty()) {
+          return {.bounds = std::nullopt, .unknown = budget_.rejected()};
+        }
+        entityFromClipPath = Transform2d::Scale(clippedBox->size()) *
+                             Transform2d::Translate(clippedBox->topLeft) * userFromClipPath;
+      } else {
+        entityFromClipPath = userFromClipPath;
       }
-      clipUnitsFromShape =
-          Transform2d::Scale(clippedBox->size()) * Transform2d::Translate(clippedBox->topLeft);
     }
     const std::vector<components::ComputedClipPathsComponent::ClipPath> flattenedClipPaths =
         computed->flattenedClipPaths();
     return {
-        .bounds = ClipPathBoundsEvaluator(flattenedClipPaths, clipUnitsFromShape, surfaceFromEntity)
+        .bounds = ClipPathBoundsEvaluator(flattenedClipPaths, entityFromClipPath, surfaceFromEntity)
                       .evaluate(),
         .unknown = false};
   }
@@ -5734,6 +5751,17 @@ void MarkViewportAlignedFilterCaptures(
   }
 }
 
+double EffectiveEntityOpacity(Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              const components::ComputedStyleComponent& style,
+                              bool filterHidesElement) {
+  if (instance.dataHandle(registry).get<components::ElementTypeComponent>().type() ==
+      ElementType::Mask) {
+    return 1.0;
+  }
+  return filterHidesElement ? 0.0 : style.properties()->opacity.get().value();
+}
+
 }  // namespace
 
 void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Entity> entities) {
@@ -5801,7 +5829,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     const std::size_t filterLayerCount = filterStages ? filterStages->size() : 0;
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
-    const double opacity = filterHidesElement ? 0.0 : style.properties()->opacity.get().value();
+    const double opacity = EffectiveEntityOpacity(registry, instance, style, filterHidesElement);
     const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
     const Isolation isolation = style.properties()->isolation.get().value();
     const bool hasIsolatedLayer =
@@ -5965,7 +5993,7 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
     const std::size_t filterLayerCount = filterStages ? filterStages->size() : 0;
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
-    const double opacity = filterHidesElement ? 0.0 : style.properties()->opacity.get().value();
+    const double opacity = EffectiveEntityOpacity(registry, instance, style, filterHidesElement);
     const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
     const Isolation isolation = style.properties()->isolation.get().value();
     const bool hasIsolatedLayer =
@@ -8036,8 +8064,12 @@ void RendererDriver::applyExternalUseClipBounds(
     return;
   }
   if (const auto bounds = objectBoundingBox(registry, instance.styleHandle(registry).entity())) {
-    clip.clipPathUnitsTransform =
-        Transform2d::Scale(bounds->size()) * Transform2d::Translate(bounds->topLeft);
+    const Transform2d userFromClipPath =
+        components::LayoutSystem()
+            .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
+            .worldFromEntity;
+    clip.clipPathUnitsTransform = Transform2d::Scale(bounds->size()) *
+                                  Transform2d::Translate(bounds->topLeft) * userFromClipPath;
   }
 }
 

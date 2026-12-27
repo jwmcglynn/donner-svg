@@ -436,10 +436,15 @@ public:
   }
 
   /// Returns true if `display: none` keeps \p treeEntity and its content from being rendered. It
-  /// does not for the content of a referenced pattern or marker.
-  bool isHiddenByDisplay(Entity treeEntity, const PropertyRegistry& properties) const {
-    return properties.display.get().value() == Display::None &&
-           !isReferencedPatternOrMarker(treeEntity);
+  /// does not for the content of a referenced pattern, marker, or `<mask>` instance root.
+  bool isHiddenByDisplay(EntityHandle dataHandle, Entity treeEntity,
+                         const PropertyRegistry& properties) const {
+    if (properties.display.get().value() != Display::None) {
+      return false;
+    }
+    const bool isMaskRoot = dataHandle.get<ElementTypeComponent>().type() == ElementType::Mask &&
+                            IsInstanceRoot(registry_, treeEntity);
+    return !isMaskRoot && !isReferencedPatternOrMarker(treeEntity);
   }
 
   /// Returns true if \p treeEntity is the instance of a resource element whose content another
@@ -468,6 +473,15 @@ public:
   /// DFS bounds native/WASM call-frame usage on browsers with small stacks.
   // TODO(jwmcglynn): Since 'stroke' and 'fill' may reference the same tree, we need to create two
   // instances of it in the render tree.
+  std::optional<ResolvedFilterEffect> resolveElementFilter(
+      EntityHandle dataHandle, bool hasFilterEffect,
+      const std::vector<FilterEffect>& filterEffects) {
+    if (!hasFilterEffect || dataHandle.get<ElementTypeComponent>().type() == ElementType::Mask) {
+      return std::nullopt;
+    }
+    return resolveFilter(dataHandle, filterEffects);
+  }
+
   std::optional<PreparedTraversalNode> prepareTraversalNode(Entity treeEntity) {
     // Consumed by this entity alone. Offscreen subtrees (mask, pattern, and marker content) are
     // instantiated from inside this function through their own `traverseTree` call, and they are
@@ -519,7 +533,7 @@ public:
     const auto& styleComponent = registry_.get<ComputedStyleComponent>(styleEntity);
     const auto& properties = *styleComponent.properties();
 
-    if (isHiddenByDisplay(treeEntity, properties)) {
+    if (isHiddenByDisplay(dataHandle, treeEntity, properties)) {
       return std::nullopt;
     }
 
@@ -580,9 +594,7 @@ public:
       instance.visible = hiddenInstancePaintsVisibleSpans(textSpanRoot, styleEntity, dataHandle);
     }
 
-    if (hasFilterEffect) {
-      instance.resolvedFilter = resolveFilter(dataHandle, filterEffects);
-    }
+    instance.resolvedFilter = resolveElementFilter(dataHandle, hasFilterEffect, filterEffects);
 
     if (!isShadowOnlyInLightTree) {
       if (const ClipPath* clip = properties.clipPath.getStoredValue()) {
@@ -1128,6 +1140,7 @@ public:
     std::vector<ComputedClipPathsComponent::ClipEntry>& entries;
     ClipPathTraversalState& state;
     Transform2d rootClipFromReference;
+    Entity clipPathRoot = entt::null;
     ClipTransformBounds transformBounds;
     std::size_t flattenedCount = 0;
     int layer = 0;
@@ -1138,6 +1151,28 @@ public:
     bool hasAnyChildren = false;
     bool valid = true;
   };
+
+  Transform2d clipPathFromEntityTransform(EntityHandle entity, Entity clipPathRoot) const {
+    if (entity.entity() == clipPathRoot) {
+      return Transform2d();
+    }
+    Transform2d clipPathFromEntity;
+    Entity current = entity.entity();
+    LayoutSystem layout;
+    while (current != entt::null && current != clipPathRoot) {
+      const EntityHandle handle(registry_, current);
+      const Transform2d parentFromCurrent =
+          current == entity.entity() ? layout.getEntityFromParentTransform(handle)
+                                     : layout.getEntityContentFromParentTransform(handle);
+      clipPathFromEntity = clipPathFromEntity * parentFromCurrent;
+      const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
+      if (!tree) {
+        break;
+      }
+      current = tree->parent();
+    }
+    return clipPathFromEntity;
+  }
 
   static bool isFiniteClipTransform(const Transform2d& clipFromEntity) {
     for (double value : clipFromEntity.data) {
@@ -1213,14 +1248,16 @@ public:
 
   static std::optional<NestedReferenceMapping> resolveNestedReferenceMapping(
       ClipPathUnits units, const ComputedPathComponent* clipPathData,
-      const Transform2d& referenceFromEntity, const Transform2d& rootClipFromReference) {
+      const Transform2d& referenceFromEntity, const Transform2d& rootClipFromReference,
+      const Transform2d& userFromTargetClipPath) {
     const Transform2d rootClipFromEntity = referenceFromEntity * rootClipFromReference;
     if (units == ClipPathUnits::UserSpaceOnUse) {
-      if (!isFiniteClipTransform(rootClipFromEntity)) {
+      const Transform2d parentFromNested = userFromTargetClipPath * rootClipFromEntity;
+      if (!isFiniteClipTransform(rootClipFromEntity) || !isFiniteClipTransform(parentFromNested)) {
         return std::nullopt;
       }
       return NestedReferenceMapping{
-          .parentFromNested = rootClipFromEntity,
+          .parentFromNested = parentFromNested,
           .parentFromEntity = rootClipFromEntity,
           .resetsToRootSpace = false,
       };
@@ -1228,8 +1265,11 @@ public:
 
     // Container boxes are unmodeled here; retain their existing definition-space geometry.
     if (!clipPathData) {
+      if (!isFiniteClipTransform(userFromTargetClipPath)) {
+        return std::nullopt;
+      }
       return NestedReferenceMapping{
-          .parentFromNested = Transform2d(),
+          .parentFromNested = userFromTargetClipPath,
           .parentFromEntity = Transform2d(),
           .resetsToRootSpace = true,
       };
@@ -1243,7 +1283,8 @@ public:
     }
     const Transform2d entityFromNormalized =
         Transform2d::Scale(box.size()) * Transform2d::Translate(box.topLeft);
-    const Transform2d rootClipFromNormalized = entityFromNormalized * rootClipFromEntity;
+    const Transform2d rootClipFromNormalized =
+        entityFromNormalized * userFromTargetClipPath * rootClipFromEntity;
     if (!isFiniteClipTransform(rootClipFromNormalized)) {
       return std::nullopt;
     }
@@ -1266,6 +1307,9 @@ public:
     }
     if (const auto* path = std::get_if<PathClipPath>(&clip.value)) {
       return ShapeSystem().pathClipPath(entity, *path, circleClipBudget_);
+    }
+    if (const auto* geometryBox = std::get_if<GeometryBoxClipPath>(&clip.value)) {
+      return ShapeSystem().geometryBoxClipPath(entity, *geometryBox, circleClipBudget_);
     }
     return ShapeSystem().ellipseClipPath(entity, std::get<EllipseClipPath>(clip.value),
                                          circleClipBudget_);
@@ -1360,6 +1404,19 @@ public:
                                    collection.depth + 1, collection);
   }
 
+  std::optional<NestedReferenceMapping> resolveTargetNestedMapping(
+      const ResolvedClipPath& resolved, const ComputedPathComponent* clipPathData,
+      const Transform2d& referenceFromEntity, const Transform2d& rootClipFromReference) {
+    const auto& targetClipAbsTransform =
+        LayoutSystem().getAbsoluteTransformComponent(resolved.reference.handle);
+    if (!targetClipAbsTransform.valid) {
+      return std::nullopt;
+    }
+    return resolveNestedReferenceMapping(resolved.units, clipPathData, referenceFromEntity,
+                                         rootClipFromReference,
+                                         targetClipAbsTransform.worldFromEntity);
+  }
+
   bool collectNestedClipForEntity(EntityHandle entity, const ComputedPathComponent* clipPathData,
                                   ClipPathCollection& collection) {
     const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(entity);
@@ -1372,9 +1429,10 @@ public:
     if (!clip) {
       return true;
     }
+    const Transform2d referenceFromEntity =
+        clipPathFromEntityTransform(entity, collection.clipPathRoot);
     if (!std::holds_alternative<Reference>(clip->value)) {
-      const Transform2d rootClipFromEntity =
-          absoluteTransform.worldFromEntity * collection.rootClipFromReference;
+      const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
       if (!isFiniteClipTransform(rootClipFromEntity)) {
         return false;
       }
@@ -1398,9 +1456,8 @@ public:
       return false;
     }
 
-    const auto mapping = resolveNestedReferenceMapping(resolved.units, clipPathData,
-                                                       absoluteTransform.worldFromEntity,
-                                                       collection.rootClipFromReference);
+    const auto mapping = resolveTargetNestedMapping(resolved, clipPathData, referenceFromEntity,
+                                                    collection.rootClipFromReference);
     if (!mapping) {
       return false;
     }
@@ -1519,7 +1576,8 @@ public:
       return;
     }
     collection.hasAnyChildren = true;
-    const Transform2d& referenceFromEntity = absoluteTransform.worldFromEntity;
+    const Transform2d referenceFromEntity =
+        clipPathFromEntityTransform(entity, collection.clipPathRoot);
     const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
     appendClipGeometry(clipPathData, dataEntity, textEntity, entity, rootClipFromEntity,
                        style.clipRule.get().value_or(ClipRule::NonZero), collection);
@@ -1571,6 +1629,8 @@ public:
                                   ClipPathCollection& collection) {
     const std::size_t entryBegin = collection.entries.size();
     const std::size_t flattenedBegin = collection.flattenedCount;
+    const Entity savedClipPathRoot = collection.clipPathRoot;
+    collection.clipPathRoot = clipPathHandle.entity();
     collection.layer = baseLayer;
     collection.valid = collectNestedClipForEntity(clipPathHandle, nullptr, collection);
     const std::size_t childFlattenedBegin = collection.flattenedCount;
@@ -1580,6 +1640,7 @@ public:
     }
     donner::components::ForAllChildren(
         clipPathHandle, [&](EntityHandle child) { appendClipChildAndUse(child, collection); });
+    collection.clipPathRoot = savedClipPathRoot;
     const bool valid =
         collection.valid && !collection.state.budgetExceeded && collection.hasAnyChildren;
     if (!valid) {

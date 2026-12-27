@@ -4605,4 +4605,45 @@ TEST(PropertyRegistry, StrokeDasharrayRejectsNegativeEntries) {
   }
 }
 
+TEST(PropertyRegistry, BackdropFilterIsRejectedAsUnknownProperty) {
+  PropertyRegistry registry;
+  const css::Declaration declaration =
+      css::CSS::ParseStyleAttribute("backdrop-filter: blur(4px)").at(0);
+  const auto error = registry.parseProperty(declaration, Specificity());
+  EXPECT_THAT(error, testing::Optional(testing::Field(&ParseDiagnostic::reason,
+                                                      testing::HasSubstr("backdrop-filter"))));
+}
+
+TEST(PropertyRegistry, ClipPathAcceptsGeometryBoxAloneAndRejectsDuplicateBoxes) {
+  for (const auto& [keyword, expectedBox] :
+       std::vector<std::pair<std::string_view, RadialClipPath::Box>>{
+           {"fill-box", RadialClipPath::Box::Fill},
+           {"padding-box", RadialClipPath::Box::Fill},
+           {"content-box", RadialClipPath::Box::Fill},
+           {"stroke-box", RadialClipPath::Box::Stroke},
+           {"border-box", RadialClipPath::Box::Stroke},
+           {"margin-box", RadialClipPath::Box::Stroke},
+           {"view-box", RadialClipPath::Box::View},
+       }) {
+    SCOPED_TRACE(keyword);
+    PropertyRegistry registry;
+    registry.parseStyle(std::string("clip-path: ") + std::string(keyword));
+    EXPECT_THAT(registry.clipPath.get(),
+                Optional(testing::Field(&ClipPath::value, testing::VariantWith<GeometryBoxClipPath>(
+                                                              GeometryBoxClipPath{expectedBox}))));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("clip-path: fill-box");
+    const css::Declaration dup =
+        css::CSS::ParseStyleAttribute("clip-path: fill-box stroke-box").at(0);
+    EXPECT_TRUE(registry.parseProperty(dup, Specificity::Override()).has_value());
+    EXPECT_THAT(registry.clipPath.get(),
+                Optional(testing::Field(&ClipPath::value,
+                                        testing::VariantWith<GeometryBoxClipPath>(
+                                            GeometryBoxClipPath{RadialClipPath::Box::Fill}))));
+  }
+}
+
 }  // namespace donner::svg
