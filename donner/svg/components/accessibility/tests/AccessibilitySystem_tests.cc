@@ -141,15 +141,28 @@ graphics-document ""
 )"));
 }
 
+// https://www.w3.org/TR/wai-aria-1.2/#tree_inclusion
 TEST(AccessibilitySystemTests, ReferenceFromAnotherElementIncludesAnElement) {
   EXPECT_THAT(TreeOf(R"(
       <rect id="a" width="5" height="5"/>
       <rect id="b" width="5" height="5"/>
-      <g role="button" aria-label="Open" aria-controls="a missing" aria-details="b"/>)"),
+      <rect id="c" width="5" height="5"/>
+      <rect id="d" width="5" height="5"/>
+      <rect id="hidden" width="5" height="5" visibility="hidden"/>
+      <g role="button" aria-label="Open" aria-controls="a missing" aria-details="b"/>
+      <g role="textbox" aria-label="Name" aria-errormessage="c"/>
+      <g role="listbox" aria-label="List" aria-activedescendant="d"/>
+      <g role="note" aria-label="Note" aria-details="hidden"/>)"),
               Eq(R"(
 graphics-document ""
   graphics-symbol "" #a
-  button "Open" aria-controls="a missing"->1 aria-details="b"
+  graphics-symbol "" #b
+  graphics-symbol "" #c
+  graphics-symbol "" #d
+  button "Open" aria-controls="a missing"->1 aria-details="b"->2
+  textbox "Name" aria-errormessage="c"->3
+  listbox "List" aria-activedescendant="d"->4
+  note "Note" aria-details="hidden"
 )"));
 }
 
@@ -906,6 +919,35 @@ TEST(AccessibilitySystemTests, TextBounds) {
   EXPECT_THAT(reused.worldBounds->topLeft.x, testing::DoubleNear(0.0, 0.01));
 }
 
+// Text in a vertical writing mode cannot be measured when it is reused. That is not a limit.
+TEST(AccessibilitySystemTests, ReusedVerticalTextHasNoBounds) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const AccessibilityTree tree =
+      ComputeAccessibilityTree(instantiateSubtree(R"(
+      <text id="t" x="50" y="10" writing-mode="vertical-rl">ab</text>
+      <g aria-label="group"><rect width="5" height="6"/><use href="#t"/></g>)",
+                                                  {}, Vector2i(100, 100)));
+  EXPECT_TRUE(tree.complete);
+  ASSERT_THAT(tree.nodes, SizeIs(4)) << tree;
+  EXPECT_TRUE(tree.nodes[1].worldBounds.has_value());
+  EXPECT_THAT(tree.nodes[2].worldBounds, Optional(BoxEq(Vector2d(0, 0), Vector2d(5, 6))));
+  EXPECT_THAT(tree.nodes[3].worldBounds, Eq(std::nullopt));
+}
+
+TEST(AccessibilitySystemTests, ManyReusedLabelsHaveBounds) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::size_t kInstances = 1000;
+  std::string content = R"(<defs><text id="t">A label with some words</text></defs>)";
+  for (std::size_t i = 0; i < kInstances; ++i) {
+    content += R"(<use href="#t"/>)";
+  }
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_TRUE(tree.complete);
+  ASSERT_THAT(tree.nodes, SizeIs(kInstances + 1));
+  EXPECT_THAT(tree.nodes[1].worldBounds, Optional(testing::_));
+  EXPECT_THAT(tree.nodes.back().worldBounds, Optional(testing::_));
+}
+
 // The result is a snapshot
 
 TEST(AccessibilitySystemTests, TreeReflectsTheDocumentWhenComputed) {
@@ -1114,6 +1156,39 @@ TEST(AccessibilitySystemTests, BoundsOfManyDeepTextPartsAreBounded) {
   const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
   EXPECT_FALSE(tree.complete);
   EXPECT_THAT(tree.nodes, SizeIs(2));
+}
+
+TEST(AccessibilitySystemTests, LongReusedTextIsNotMeasured) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const AccessibilityTree tree = ComputeAccessibilityTree(
+      instantiateSubtree(R"(<defs><text id="t">)" + std::string(1100000, 'x') +
+                         R"(</text></defs>
+      <g aria-label="group"><rect width="5" height="6"/><use href="#t"/></g>)"));
+  EXPECT_FALSE(tree.complete);
+  ASSERT_THAT(tree.nodes, SizeIs(3));
+  EXPECT_THAT(tree.nodes[1].worldBounds, Optional(BoxEq(Vector2d(0, 0), Vector2d(5, 6))));
+  EXPECT_THAT(tree.nodes[2].worldBounds, Eq(std::nullopt));
+}
+
+TEST(AccessibilitySystemTests, BoundsOfInstancesShareOneWorkLimit) {
+  constexpr std::size_t kPoints = 50000;
+  constexpr std::size_t kInstances = 60;
+  std::string content = R"(<defs><path id="p" d="M0 0)";
+  for (std::size_t i = 0; i < kPoints; ++i) {
+    content += "L5 6";
+  }
+  content += R"("/></defs>)";
+  for (std::size_t i = 0; i < kInstances; ++i) {
+    content += R"(<use href="#p" aria-label="use"/>)";
+  }
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  ASSERT_THAT(tree.nodes, SizeIs(kInstances + 1));
+  const auto measured = std::ranges::count_if(tree.nodes, [](const AccessibilityNode& node) {
+    return node.role == AccessibilityRole::GraphicsObject && node.worldBounds.has_value();
+  });
+  EXPECT_THAT(measured,
+              testing::AllOf(testing::Gt(0), testing::Lt(static_cast<std::ptrdiff_t>(kInstances))));
 }
 
 TEST(AccessibilitySystemTests, TextOnPathsSharesOneWorkLimit) {
