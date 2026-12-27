@@ -65,6 +65,8 @@ donner_cc_test(
     srcs = [
         "tests/AccessibilitySystem_tests.cc",
     ],
+    # The tests of large documents take close to the time limit together in sanitizer builds.
+    shard_count = 4,
     variants = [
         "tiny",
         "text_full",
