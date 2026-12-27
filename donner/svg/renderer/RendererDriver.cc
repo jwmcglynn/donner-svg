@@ -2879,22 +2879,54 @@ std::optional<ResolvedReference> resolveFilterReference(
     Registry& registry, const FilterEffect::ElementReference& effect) {
   auto reference = effect.reference.resolve(registry);
   if (!reference || !components::HasSvgNamespace(registry, *reference) ||
-      !reference->handle
-           .any_of<components::FilterComponent, components::ComputedFilterComponent>()) {
+      !reference->handle.any_of<components::FilterComponent, components::ComputedFilterComponent,
+                                components::FilterPrimitiveLimitExceededComponent>()) {
     return std::nullopt;
   }
   return reference;
 }
 
+/// Outcome of collecting or resolving an element's filter stages.
+enum class FilterStageStatus {
+  /// Stages resolved normally (empty when the filter has no active stages).
+  Resolved,
+  /// A filter primitive count limit was exceeded; render the element unfiltered.
+  PrimitiveLimitExceeded,
+  /// Filter preparation failed closed (for example, a per-primitive limit or invalid state).
+  Rejected,
+};
+
+struct CollectedFilterStages {
+  FilterStageStatus status = FilterStageStatus::Resolved;
+  std::vector<components::ResolvedFilterEffect> stages;
+  /// True when the renderer still needs to emit the primitive-limit warning.
+  bool needsWarning = false;
+};
+
+struct FilterStageResult {
+  FilterStageStatus status = FilterStageStatus::Rejected;
+  std::vector<components::FilterGraph> stages;
+  /// True when the renderer still needs to emit the primitive-limit warning.
+  bool needsWarning = false;
+};
+
+/// Returns true when @p stage references a filter already marked over the primitive count limit.
+bool IsFilterOverPrimitiveLimit(const Registry& registry,
+                                const components::ResolvedFilterEffect& stage) {
+  const auto* reference = std::get_if<ResolvedReference>(&stage);
+  return reference != nullptr &&
+         registry.all_of<components::FilterPrimitiveLimitExceededComponent>(*reference);
+}
+
 /// Group adjacent CSS functions while retaining one stage per referenced filter.
-std::optional<std::vector<components::ResolvedFilterEffect>> collectFilterStages(
-    Registry& registry, const components::ResolvedFilterEffect& filter) {
+CollectedFilterStages collectFilterStages(Registry& registry,
+                                          const components::ResolvedFilterEffect& filter) {
   const auto* effects = std::get_if<std::vector<FilterEffect>>(&filter);
   if (!effects) {
-    return std::vector<components::ResolvedFilterEffect>{filter};
+    return {.status = FilterStageStatus::Resolved, .stages = {filter}};
   }
   if (effects->size() > components::kMaximumFilterGraphNodes) {
-    return std::nullopt;
+    return {.status = FilterStageStatus::PrimitiveLimitExceeded, .needsWarning = true};
   }
   std::vector<components::ResolvedFilterEffect> stages;
   std::vector<FilterEffect> functions;
@@ -2904,7 +2936,7 @@ std::optional<std::vector<components::ResolvedFilterEffect>> collectFilterStages
           resolveFilterReference(registry, effect.get<FilterEffect::ElementReference>());
       if (!reference) {
         // One invalid URL invalidates the entire CSS filter chain.
-        return std::vector<components::ResolvedFilterEffect>();
+        return {.status = FilterStageStatus::Resolved};
       }
       if (!functions.empty()) {
         stages.emplace_back(std::move(functions));
@@ -2918,7 +2950,7 @@ std::optional<std::vector<components::ResolvedFilterEffect>> collectFilterStages
   if (!functions.empty()) {
     stages.emplace_back(std::move(functions));
   }
-  return stages;
+  return {.status = FilterStageStatus::Resolved, .stages = std::move(stages)};
 }
 
 /// Whether any referenced filter of @p filter needs the element's object bounding box:
@@ -2926,40 +2958,59 @@ std::optional<std::vector<components::ResolvedFilterEffect>> collectFilterStages
 /// `objectBoundingBox` gradient resolution.
 bool FilterResolvesAgainstObjectBounds(Registry& registry,
                                        const components::ResolvedFilterEffect& filter) {
-  const auto stages = collectFilterStages(registry, filter);
-  return stages.has_value() && std::any_of(stages->begin(), stages->end(), [&](const auto& stage) {
-           const auto* reference = std::get_if<ResolvedReference>(&stage);
-           const auto* computed =
-               reference ? registry.try_get<components::ComputedFilterComponent>(*reference)
-                         : nullptr;
-           if (computed == nullptr) {
-             return false;
-           }
-           const components::FilterStandardInputUsage usage =
-               components::StandardInputUsage(computed->filterGraph);
-           return computed->filterUnits == FilterUnits::ObjectBoundingBox ||
-                  computed->primitiveUnits == PrimitiveUnits::ObjectBoundingBox ||
-                  usage.fillPaint || usage.strokePaint;
-         });
+  const CollectedFilterStages collected = collectFilterStages(registry, filter);
+  if (collected.status != FilterStageStatus::Resolved) {
+    return false;
+  }
+  return std::any_of(collected.stages.begin(), collected.stages.end(), [&](const auto& stage) {
+    const auto* reference = std::get_if<ResolvedReference>(&stage);
+    const auto* computed =
+        reference ? registry.try_get<components::ComputedFilterComponent>(*reference) : nullptr;
+    if (computed == nullptr) {
+      return false;
+    }
+    const components::FilterStandardInputUsage usage =
+        components::StandardInputUsage(computed->filterGraph);
+    return computed->filterUnits == FilterUnits::ObjectBoundingBox ||
+           computed->primitiveUnits == PrimitiveUnits::ObjectBoundingBox || usage.fillPaint ||
+           usage.strokePaint;
+  });
+}
+
+/// Populate per-node font metrics for a resolved filter stage.
+void AssignStageFontMetrics(Registry& registry, components::FilterGraph& graph,
+                            const Box2d& viewBox, const FontMetrics& fontMetrics) {
+  for (components::FilterNode& node : graph.nodes) {
+    if (node.primitiveEntity != entt::null && registry.valid(node.primitiveEntity)) {
+      node.fontMetrics =
+          components::LayoutSystem::resolveFontMetrics(registry, node.primitiveEntity, viewBox);
+    } else {
+      node.fontMetrics = fontMetrics;
+    }
+  }
 }
 
 /// Resolve each referenced filter in its own input, result-name, region and units scope.
-std::optional<std::vector<components::FilterGraph>> resolveFilterStages(
-    Registry& registry, const components::ResolvedFilterEffect& filter,
-    const components::RenderingInstanceComponent& instance, css::RGBA currentColor,
-    const Box2d& viewBox, const FontMetrics& fontMetrics,
-    const std::optional<Box2d>& objectBounds) {
-  const auto resolved = collectFilterStages(registry, filter);
-  if (!resolved) {
-    return std::nullopt;
+FilterStageResult resolveFilterStages(Registry& registry,
+                                      const components::ResolvedFilterEffect& filter,
+                                      const components::RenderingInstanceComponent& instance,
+                                      css::RGBA currentColor, const Box2d& viewBox,
+                                      const FontMetrics& fontMetrics,
+                                      const std::optional<Box2d>& objectBounds) {
+  const CollectedFilterStages resolved = collectFilterStages(registry, filter);
+  if (resolved.status != FilterStageStatus::Resolved) {
+    return {.status = resolved.status, .needsWarning = resolved.needsWarning};
   }
   std::vector<components::FilterGraph> stages;
   std::size_t nodeCount = 0;
-  for (const components::ResolvedFilterEffect& stage : *resolved) {
+  for (const components::ResolvedFilterEffect& stage : resolved.stages) {
+    if (IsFilterOverPrimitiveLimit(registry, stage)) {
+      return {.status = FilterStageStatus::PrimitiveLimitExceeded};
+    }
     std::optional<components::FilterGraph> graph =
         resolveFilterGraph(registry, stage, currentColor, viewBox, fontMetrics);
     if (!graph) {
-      return std::nullopt;
+      return {.status = FilterStageStatus::Rejected};
     }
     if (graph->empty()) {
       components::FilterNode transparent;
@@ -2967,21 +3018,14 @@ std::optional<std::vector<components::FilterGraph>> resolveFilterStages(
       graph->nodes.push_back(std::move(transparent));
     }
     if (graph->nodes.size() > components::kMaximumFilterGraphNodes - nodeCount) {
-      return std::nullopt;
+      return {.status = FilterStageStatus::PrimitiveLimitExceeded, .needsWarning = true};
     }
-    for (components::FilterNode& node : graph->nodes) {
-      if (node.primitiveEntity != entt::null && registry.valid(node.primitiveEntity)) {
-        node.fontMetrics =
-            components::LayoutSystem::resolveFontMetrics(registry, node.primitiveEntity, viewBox);
-      } else {
-        node.fontMetrics = fontMetrics;
-      }
-    }
+    AssignStageFontMetrics(registry, *graph, viewBox, fontMetrics);
     nodeCount += graph->nodes.size();
     graph->filterRegion = computeFilterRegion(registry, stage, instance, objectBounds);
     stages.push_back(std::move(*graph));
   }
-  return stages;
+  return {.status = FilterStageStatus::Resolved, .stages = std::move(stages)};
 }
 
 css::Color resolveFillColor(const components::RenderingInstanceComponent& instance,
@@ -4537,6 +4581,10 @@ RangeBoundContribution BoundFilteredEntity(Registry& registry, Entity entity,
                                            const RangeBoundsContext& context) {
   if (const auto* reference = std::get_if<ResolvedReference>(&*instance.resolvedFilter);
       reference != nullptr && !registry.all_of<components::ComputedFilterComponent>(*reference)) {
+    if (registry.all_of<components::FilterPrimitiveLimitExceededComponent>(*reference)) {
+      TraceBoundReason(entity, "filter (primitive limit exceeded)");
+      return {.unknown = true};
+    }
     RangeBoundContribution hidden;
     if (instance.subtreeInfo && entity != instance.subtreeInfo->lastRenderedEntity) {
       hidden.consumedSubtreeEnd = instance.subtreeInfo->lastRenderedEntity;
@@ -5829,15 +5877,24 @@ void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Ent
         registry, instance->styleHandle(registry).entity(), filterViewBox);
 
     const std::optional<Box2d> elementBounds = filterObjectBounds(registry, entity, *instance);
-    std::optional<std::vector<components::FilterGraph>> stages = resolveFilterStages(
+    FilterStageResult result = resolveFilterStages(
         registry, instance->resolvedFilter.value(), *instance,
         ResolvedCurrentColor(*style.properties()), filterViewBox, filterFontMetrics, elementBounds);
-    if (!stages) {
+    if (result.status == FilterStageStatus::PrimitiveLimitExceeded) {
+      if (result.needsWarning) {
+        ReportRenderWarning(
+            warningSink_, verbose_,
+            ParseDiagnostic::Warning("Filter primitive limit exceeded", FileOffset::Offset(0)));
+      }
+      preparedFilterGraphs_[entity] = {};
       continue;
     }
-    if (configureFilterStages(*stages, filterViewBox, elementBounds) &&
-        materializeFilterStages(*stages, registry, entity)) {
-      preparedFilterGraphs_[entity] = std::move(*stages);
+    if (result.status != FilterStageStatus::Resolved) {
+      continue;
+    }
+    if (configureFilterStages(result.stages, filterViewBox, elementBounds) &&
+        materializeFilterStages(result.stages, registry, entity)) {
+      preparedFilterGraphs_[entity] = std::move(result.stages);
     }
   }
   MarkViewportAlignedFilterCaptures(registry, preparedFilterGraphs_);

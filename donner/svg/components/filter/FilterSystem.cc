@@ -137,6 +137,7 @@ std::optional<std::size_t> ComputedFilterRetainedBytes(
 void RemoveComputedFilter(EntityHandle handle) {
   GetComputedFilterResourceBudget(*handle.registry());
   handle.remove<ComputedFilterComponent>();
+  handle.remove<FilterPrimitiveLimitExceededComponent>();
 }
 
 /// Parse the `in` attribute from a FilterPrimitiveComponent into a FilterInput.
@@ -523,16 +524,20 @@ bool PrimitiveAddsNode(const Registry& registry, Entity entity) {
              order, PresentedField(authored->kernelMatrix, animated, &Animated::kernelMatrix));
 }
 
-/// Fails a filter over a resource limit closed instead of truncating or partially applying it, so
-/// the element referencing it is not rendered.
+/// Rejects a filter over a resource limit without truncating or partially applying it.
+/// When \p renderUnfiltered is true, marks the entity so referencing elements render unfiltered
+/// instead of being hidden.
 void RejectFilterOverLimit(EntityHandle handle, std::string_view reason,
-                           ParseWarningSink& warningSink) {
+                           ParseWarningSink& warningSink, bool renderUnfiltered = false) {
   std::string message(reason);
   if (const auto* id = handle.try_get<IdComponent>()) {
     message += " in filter \"" + std::string(id->id().str()) + "\"";
   }
   warningSink.add(ParseDiagnostic::Warning(RcString(message), FileOffset::Offset(0)));
   RemoveComputedFilter(handle);
+  if (renderUnfiltered) {
+    handle.emplace<FilterPrimitiveLimitExceededComponent>();
+  }
 }
 
 void AttachAnimatedRegion(Registry& registry, Entity primitive, FilterGraph& graph,
@@ -564,6 +569,7 @@ void StoreComputedFilter(EntityHandle handle, ComputedFilterResourceBudget& budg
     RemoveComputedFilter(handle);
     return;
   }
+  handle.remove<FilterPrimitiveLimitExceededComponent>();
   ComputedFilterComponent& computed = handle.emplace_or_replace<ComputedFilterComponent>();
   computed.effectChain = std::move(effects);
   computed.filterGraph = std::move(graph);
@@ -983,7 +989,8 @@ void FilterSystem::createComputedFilter(EntityHandle handle, const FilterCompone
 
     // Checked before building, so an extra feImage never copies its pixels.
     if (filterGraph.nodes.size() >= kMaximumFilterGraphNodes && PrimitiveAddsNode(registry, cur)) {
-      RejectFilterOverLimit(handle, "Filter primitive limit exceeded", warningSink);
+      RejectFilterOverLimit(handle, "Filter primitive limit exceeded", warningSink,
+                            /*renderUnfiltered=*/true);
       return;
     }
 
