@@ -49,6 +49,6 @@ bazel-bin/tools/mcp-servers/editor-control/editor_control_mcp_server --profile=a
 
 1. Load or create an SVG with semantic `<g id="...">` groups and a `<style>` block (`document`).
 2. Construct geometry with primitives and `mutate` Pathfinder booleans—never embed base64 rasters (`<image href="data:image/...">`).
-3. If refining against a reference image, call `render` with `reference_png_path`, inspect `worst_tiles[0].contributors`, and patch only those selectors until `diff_pixel_percent < 1.0`.
+3. If refining against a reference image, call `render` with `reference_png_path`, inspect `worst_tiles[0].contributors` (the elements whose bounds overlap the tile, normally including the root `svg`), work out which of them differs from the reference, and patch only that element. Repeat until `diff_pixel_percent < 1.0`.
 4. For animation, call `animate` (`rig_bone` -> `pose_ik` / `set_keyframe`), then verify motion with `render` (`times_seconds: [0.0, 0.5, 1.0, 2.0]`).
 5. Run `inspect` (`op: "cleanliness"`) and `document` (`op: "save"`).
