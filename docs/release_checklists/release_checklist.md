@@ -144,10 +144,11 @@ concern; the tag never moves retroactively.
       binaries with their checksums, the native editor ZIP with its checksum, and
       `donner-X.Y.Z.tar.gz` with its checksum are the only eight attached assets; uploaded digests
       match the record's, and the release body renders correctly.
-- [ ] **Docs deployed** if approved. Dispatch `Build and manually deploy documentation` with
-      `selection: record`, the assembly run/attempt and the record digest, per the
-      [documentation procedure](docs_artifact_promotion.md). It promotes exactly the record's docs
-      build; it never rebuilds.
+- [ ] **Docs deployed**. The release approval covers this step. Dispatch
+      `Deploy versioned documentation` with `selection: compose`, the assembly run/attempt and the
+      record digest, check the composed site, then dispatch `selection: publish` with that
+      composition, per the [documentation procedure](docs_artifact_promotion.md). The release's
+      pages come from exactly the record's docs build; nothing is rebuilt.
 - [ ] **BCR submission checked**. For a stable release, manually dispatch `Prepare BCR submission`
       with the reviewed Release run and the record digest from its `Release-Candidate-Record:`
       line to prepare the owned fork branch after the protected token environment is verified.

@@ -2159,6 +2159,15 @@ def _docs_automatic_commands(assemble, deploy):
     return failures
 
 
+def _docs_owner_only(guard, seed, deploy):
+    """The complete conditions, so that nothing after the owner check can widen them."""
+    owner = "    " + guard + " && github.triggering_actor == github.repository_owner && "
+    condition = r"(?m)^    if: .*\n(?:(?:     .*)?\n)*"
+    return (re.findall(condition, seed) == [owner + "inputs.selection == 'seed'\n"]
+            and re.findall(condition, deploy)
+            == [owner + "(inputs.selection == 'publish' || inputs.selection == 'rollback')\n"])
+
+
 def _docs_deploy_violations(workflow):
     jobs = _jobs(workflow)
     deploy, assemble, seed = (jobs.get(key, "") for key in ("deploy", "assemble", "seed"))
@@ -2167,6 +2176,8 @@ def _docs_deploy_violations(workflow):
     guard = "if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
     failures = _failed([
         (all(guard in job for job in (deploy, assemble, seed)), "manual dispatch on main required"),
+        (_docs_owner_only(guard, seed, deploy),
+         "only the owner may publish, roll back or seed"),
         ("timeout-minutes: 60" in deploy and "timeout-minutes: 60" in jobs.get("auto-deploy", ""),
          "deploy must reserve preparation and recovery time"),
         ("tools/build_docs.sh" not in deploy and "upload-pages-artifact@" not in deploy,
@@ -3463,6 +3474,22 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "push deploy": (path, workflow.replace(
                 "if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'",
                 "if: github.ref == 'refs/heads/main'"), "manual dispatch on main"),
+            **{"token dispatch of " + selection: (path, workflow.replace(
+                "github.triggering_actor == github.repository_owner && " + condition, condition, 1),
+                "only the owner may publish")
+               for selection, condition in (("seed", "inputs.selection == 'seed'"),
+                                            ("publish", "(inputs.selection == 'publish'"))},
+            "rollback outside the owner condition": (path, workflow.replace(
+                "(inputs.selection == 'publish' || inputs.selection == 'rollback')",
+                "inputs.selection == 'publish' || inputs.selection == 'rollback'", 1),
+                "only the owner may publish"),
+            "condition continued on the next line": (path, workflow.replace(
+                "inputs.selection == 'rollback')\n",
+                "inputs.selection == 'rollback')\n      || inputs.selection == 'rollback'\n", 1),
+                "only the owner may publish"),
+            "widened seed": (path, workflow.replace(
+                "&& inputs.selection == 'seed'\n", "&& inputs.selection == 'seed' || inputs.request != ''\n", 1),
+                "only the owner may publish"),
         })
 
     def test_workflow_run_sources_are_distinct_workflows(self):

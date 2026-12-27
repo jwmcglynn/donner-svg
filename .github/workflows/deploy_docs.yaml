@@ -81,7 +81,7 @@ jobs:
           compression-level: 0
 
   seed:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.selection == 'seed'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.triggering_actor == github.repository_owner && inputs.selection == 'seed'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     environment: github-pages
@@ -111,7 +111,7 @@ jobs:
           retention-days: 90
 
   deploy:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.selection == 'publish' || inputs.selection == 'rollback')
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.triggering_actor == github.repository_owner && (inputs.selection == 'publish' || inputs.selection == 'rollback')
     concurrency:
       group: pages-publish
       cancel-in-progress: false
