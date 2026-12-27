@@ -1986,17 +1986,96 @@ TEST_F(StyleSystemTest, MaskImageComputesFontMetricLengthsBeforeInheritance) {
   ASSERT_TRUE(maskImages.has_value());
   ASSERT_EQ(maskImages->size(), 1u);
 
-  const auto& childGrad = std::get<CssRadialGradient>((*maskImages)[0].value);
-  ASSERT_TRUE(childGrad.radiusX.has_value());
-  EXPECT_THAT(*childGrad.radiusX, LengthIs(testing::DoubleNear(20.0, 1e-6), Lengthd::Unit::Px));
-  EXPECT_THAT(childGrad.center.x.offset,
+  const auto* childGrad = std::get_if<CssRadialGradient>(&(*maskImages)[0].value);
+  ASSERT_THAT(childGrad, NotNull());
+  ASSERT_TRUE(childGrad->radiusX.has_value());
+  EXPECT_THAT(*childGrad->radiusX, LengthIs(testing::DoubleNear(20.0, 1e-6), Lengthd::Unit::Px));
+  EXPECT_THAT(childGrad->center.x.offset,
               LengthIs(testing::DoubleNear(10.0, 1e-6), Lengthd::Unit::Px));
-  EXPECT_THAT(childGrad.center.y.offset,
+  EXPECT_THAT(childGrad->center.y.offset,
               LengthIs(testing::DoubleNear(20.0, 1e-6), Lengthd::Unit::Px));
-  ASSERT_GE(childGrad.stops.size(), 1u);
-  ASSERT_TRUE(childGrad.stops[0].position.has_value());
-  EXPECT_THAT(*childGrad.stops[0].position,
+  ASSERT_GE(childGrad->stops.size(), 1u);
+  ASSERT_TRUE(childGrad->stops[0].position.has_value());
+  EXPECT_THAT(*childGrad->stops[0].position,
               LengthIs(testing::DoubleNear(10.0, 1e-6), Lengthd::Unit::Px));
+}
+
+TEST_F(StyleSystemTest, MaskCalcFreezesFontMetricUnitsBeforeInheritance) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <g id="parent"
+         style="mask-size: calc(1ex + 10%) auto;
+                mask-position: calc(1ch + 20%) 0px;
+                mask-image: linear-gradient(white calc(1ex + 10%), black)">
+        <rect id="child" width="50" height="50"
+              style="mask-size: inherit; mask-position: inherit; mask-image: inherit"/>
+      </g>
+    </svg>
+  )svg");
+
+  const Entity parentEntity = document.querySelector("#parent")->entityHandle().entity();
+  const auto resolve = [parentEntity](const Registry&, Entity entity, const Box2d&) {
+    FontMetrics metrics;
+    if (entity == parentEntity) {
+      metrics.exUnitInEm = 0.5;
+      metrics.chUnitInEm = 0.75;
+      metrics.fontSize = 20.0;  // 1ex = 10px, 1ch = 15px
+    } else {
+      metrics.exUnitInEm = 1.0;
+      metrics.chUnitInEm = 1.5;
+      metrics.fontSize = 40.0;  // 1ex = 40px, 1ch = 60px (must not leak into inherited calc)
+    }
+    return metrics;
+  };
+  FontMetricsProvider provider{
+      [resolve](const Registry& registry, Entity entity, const Box2d& viewBox) {
+        return resolve(registry, entity, viewBox);
+      },
+      [resolve](const Registry& registry, Entity entity, const Box2d& viewBox) {
+        return resolve(registry, entity, viewBox);
+      }};
+  document.registry().ctx().insert_or_assign<FontMetricsProvider>(std::move(provider));
+  ParseWarningSink warningSink;
+  StyleSystem().computeAllStyles(document.registry(), warningSink);
+
+  const auto childEl = document.querySelector("#child");
+  ASSERT_THAT(childEl, testing::Optional(testing::_));
+  const auto& childProps = document.registry()
+                               .get<ComputedStyleComponent>(childEl->entityHandle().entity())
+                               .properties();
+  ASSERT_THAT(childProps, NotNull());
+
+  const Box2d basis(Vector2d::Zero(), Vector2d(100.0, 100.0));
+  const FontMetrics childMetrics =
+      resolve(document.registry(), childEl->entityHandle().entity(), basis);
+
+  const auto maskSizes = childProps->maskSize.get();
+  ASSERT_TRUE(maskSizes.has_value());
+  ASSERT_EQ(maskSizes->size(), 1u);
+  ASSERT_TRUE((*maskSizes)[0].width.has_value());
+  EXPECT_FALSE((*maskSizes)[0].width->usesFontMetricUnit());
+  EXPECT_TRUE((*maskSizes)[0].width->usesPercentage());
+  EXPECT_NEAR((*maskSizes)[0].width->toPixels(basis, childMetrics, Lengthd::Extent::X), 20.0, 1e-6);
+
+  const auto maskPositions = childProps->maskPosition.get();
+  ASSERT_TRUE(maskPositions.has_value());
+  ASSERT_EQ(maskPositions->size(), 1u);
+  EXPECT_FALSE((*maskPositions)[0].x.offset.usesFontMetricUnit());
+  EXPECT_TRUE((*maskPositions)[0].x.offset.usesPercentage());
+  EXPECT_NEAR((*maskPositions)[0].x.offset.toPixels(basis, childMetrics, Lengthd::Extent::X), 35.0,
+              1e-6);
+
+  const auto maskImages = childProps->maskImage.get();
+  ASSERT_TRUE(maskImages.has_value());
+  ASSERT_EQ(maskImages->size(), 1u);
+  const auto* childGrad = std::get_if<CssLinearGradient>(&(*maskImages)[0].value);
+  ASSERT_THAT(childGrad, NotNull());
+  ASSERT_GE(childGrad->stops.size(), 1u);
+  ASSERT_TRUE(childGrad->stops[0].position.has_value());
+  EXPECT_FALSE(childGrad->stops[0].position->usesFontMetricUnit());
+  EXPECT_TRUE(childGrad->stops[0].position->usesPercentage());
+  EXPECT_NEAR(childGrad->stops[0].position->toPixels(basis, childMetrics, Lengthd::Extent::X), 20.0,
+              1e-6);
 }
 
 TEST(StyleResourceBudgetTest, SharesRetainedBytesAcrossDocumentFamily) {

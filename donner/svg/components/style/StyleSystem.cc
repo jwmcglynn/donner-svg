@@ -3499,10 +3499,11 @@ Lengthd ResolveFontMetricLength(const Lengthd& length, const FontMetrics& metric
     return length;
   }
   if (length.hasMathExpr()) {
-    if (!length.mathExpr->usesPercentage() && !length.mathExpr->usesViewportUnit()) {
-      return Lengthd(length.mathExpr->evaluate(Box2d(), metrics), Lengthd::Unit::Px);
+    const CssMathExprPtr bound = length.mathExpr->bindFontMetrics(metrics);
+    if (!bound->usesPercentage() && !bound->usesViewportUnit()) {
+      return Lengthd(bound->evaluate(Box2d(), metrics), Lengthd::Unit::Px);
     }
-    return length;
+    return Lengthd::FromMathExpr(bound);
   }
   return Lengthd(length.toPixels(Box2d(), metrics, Lengthd::Extent::Mixed), Lengthd::Unit::Px);
 }

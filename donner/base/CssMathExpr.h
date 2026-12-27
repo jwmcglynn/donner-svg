@@ -214,6 +214,15 @@ public:
   CssMathExprPtr bindDeclaringLengths(double, bool, std::optional<double> = std::nullopt,
                                       std::optional<double> = std::nullopt) const = delete;
 
+  /**
+   * Freeze declaring-element font-metric units (`ex`, `cap`, `ch`, `ic`, `lh`, `r*`) into literal
+   * px constants while leaving percentages and viewport units unresolved.
+   *
+   * @param fontMetrics Declaring element's resolved font metrics.
+   * @return A newly bound expression with all font-metric terms resolved.
+   */
+  CssMathExprPtr bindFontMetrics(const FontMetrics& fontMetrics) const;
+
   /// True if evaluation depends on no percentages or relative length units.
   bool isConstant() const { return !usesPercentage_ && !usesRelativeLength_; }
   /// True if any instruction references a `%` length.
