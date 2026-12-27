@@ -133,6 +133,7 @@ cc_library(
         "//donner/svg/graph",
         "//donner/svg/parser:parser_core",
         "//donner/svg/text:bidi_control",
+        "//donner/svg/text:grapheme_break",
         "//third_party/harfbuzz-language-data",
     ],
 )
