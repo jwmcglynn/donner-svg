@@ -1316,12 +1316,11 @@ TEST(SVGAnimationElementTests, MaskPositionMixedUnitAnimationRetainsCssUnits) {
   // At t=1s: x = midpoint(10px, 96px) = 53px; y = midpoint(0px, 48px) = 24px.
   components::AnimationSystem().advance(document.registry(), 1.0);
   document.registry().remove<components::ComputedStyleComponent>(target);
-  EXPECT_THAT(
-      targetEl->getComputedStyle().maskPosition.get(),
-      Optional(ElementsAre(MaskPosition{
-          RadialClipPath::Position{Lengthd(53.0, Lengthd::Unit::Px), false},
-          RadialClipPath::Position{Lengthd(24.0, Lengthd::Unit::Px), false},
-      })));
+  EXPECT_THAT(targetEl->getComputedStyle().maskPosition.get(),
+              Optional(ElementsAre(MaskPosition{
+                  RadialClipPath::Position{Lengthd(53.0, Lengthd::Unit::Px), false},
+                  RadialClipPath::Position{Lengthd(24.0, Lengthd::Unit::Px), false},
+              })));
 }
 
 }  // namespace donner::svg
