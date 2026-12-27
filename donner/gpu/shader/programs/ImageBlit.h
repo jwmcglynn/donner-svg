@@ -32,10 +32,10 @@ struct alignas(16) ImageBlitParams {
   float texelFromTargetY[4];
   int32_t anchorX;              //!< Anchored sampling: the anchor pixel's x.
   int32_t anchorY;              //!< Anchored sampling: the anchor pixel's y.
-  uint32_t hasClipPolygon;      //!< Nonzero enables the four convex clip half-planes.
+  uint32_t hasClipPolygon;      //!< One scales by area inside the planes, two tests pixel centers.
   uint32_t dilateQuad;          //!< Nonzero expands the rasterized quad by half a pixel.
   float clipRect[4];            //!< Exact edges of a clip between pixels, in target pixels.
-  float clipPolygonPlanes[16];  //!< Four inward-facing clip half-planes in target pixels.
+  float clipPolygonPlanes[16];  //!< Four inward pixel-space half-planes.
 };
 static_assert(sizeof(ImageBlitParams) == 304);
 /// Returns authored WGSL and reflected image-blit interfaces.

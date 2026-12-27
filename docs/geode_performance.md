@@ -458,7 +458,7 @@ for the textures and uniform it draws with.
   layout and device it was built from, textures matched by runtime identity (slot and generation),
   so it never binds a destroyed texture or one whose slot now holds another
   (`RetainedQuadBindingRebuildsWhenAnyBoundInputChanges`). The uniform is written only when its
-  224 bytes change. Edits match a fresh renderer (`CompositeEditsMatchAFreshRenderer`,
+  304 bytes change. Edits match a fresh renderer (`CompositeEditsMatchAFreshRenderer`,
   `MaskCompositeEditsMatchAFreshRenderer`).
 - **Lifetime.** Entries a frame did not reach are dropped after it submits; each keeps its uniform
   buffer, with no view or bind group, as a spare binding for the next entry a frame claims
@@ -743,13 +743,13 @@ group every frame:
 - **Retained composite sequences are uncharged.** Each of the four sequences of a renderer keeps
   at most `kMaxEntries` (256, `RendererSurfaceBudget::kMaximumSurfaces`) entries claimed per frame,
   and its entries and spare bindings together never exceed 256. On the GPU that is at most 256
-  uniform buffers of 224 bytes per sequence (56 KiB), 224 KiB for a renderer, plus the runtime
+  uniform buffers of 304 bytes per sequence (76 KiB), 304 KiB for a renderer, plus the runtime
   objects behind at most 256 bind groups and three texture views per entry (source, `<mask>` and
   blend backdrop). On the host, the
-  entry vector and the spare vector each hold up to 256 elements of at most 512 bytes
+  entry vector and the spare vector each hold up to 256 elements of at most 576 bytes
   (`kMaxEntryHostBytes`, a `static_assert` on `Entry`; a spare binding is part of an entry), so
-  with the standard libraries' doubling growth a sequence can keep up to 256 KiB of vector
-  capacity, and a renderer 1 MiB, about twice the bound of the entries alone. The vectors keep
+  with the standard libraries' doubling growth a sequence can keep up to 288 KiB of vector
+  capacity, and a renderer 1.125 MiB, about twice the bound of the entries alone. The vectors keep
   their capacity when a trim clears them. None of this is charged to a budget. Composites past the
   cap in one frame allocate their uniform and bind group for that frame only
   (`LayerCompositeRetainedStateIsCappedAcrossFrameSplits`,
