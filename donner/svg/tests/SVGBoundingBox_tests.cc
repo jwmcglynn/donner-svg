@@ -1445,5 +1445,22 @@ TEST(SVGBoundingBoxTests, GroupBBoxExcludesConditionallyHiddenChildren) {
   }
 }
 
+TEST(SVGBoundingBoxTests, ClippedBBoxAppliesObjectBoundingBoxBeforeClipPathSelfTransform) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <defs>
+        <clipPath id="c" clipPathUnits="objectBoundingBox" transform="translate(8, 0)">
+          <rect x="0" y="0" width="0.5" height="1" transform="translate(0.25, 0)"/>
+        </clipPath>
+      </defs>
+      <rect id="target" x="0" y="0" width="64" height="64" fill="#008000" clip-path="url(#c)"/>
+    </svg>
+  )svg");
+
+  // Child [0, 0.5] + translate(0.25) -> [0.25, 0.75] -> OBB * 64 -> [16, 48] -> translate(8) ->
+  // [24, 56], width 32.
+  EXPECT_THAT(Graphics(document, "#target").getBBox({.clipped = true}), IsBox(24, 0, 32, 64));
+}
+
 }  // namespace
 }  // namespace donner::svg
