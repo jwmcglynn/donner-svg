@@ -380,6 +380,73 @@ struct ColrV1Context {
     return evaluatePaint(paintOffset + *rel, glyphFromChild, pendingGlyph, depth + 1u);
   }
 
+  std::optional<Transform2d> aroundCenter(const Transform2d& linear,
+                                          std::size_t centerOffset) const {
+    const auto cx = colr.i16(centerOffset);
+    const auto cy = colr.i16(centerOffset + 2u);
+    if (!cx || !cy) {
+      return std::nullopt;
+    }
+    const double centerX = static_cast<double>(*cx);
+    const double centerY = static_cast<double>(*cy);
+    return Transform2d::Translate(Vector2d(-centerX, -centerY)) * linear *
+           Transform2d::Translate(Vector2d(centerX, centerY));
+  }
+
+  std::optional<double> readSkewTangent(std::size_t offset) const {
+    const auto raw = colr.i16(offset);
+    // Reject exact odd multiples of 90 degrees (0.5 half-turns in F2DOT14), where tan is
+    // undefined.
+    if (!raw || (static_cast<std::uint16_t>(*raw) & 0x3FFFu) == 0x2000u) {
+      return std::nullopt;
+    }
+    const double halfTurns = static_cast<double>(*raw) / 16384.0;
+    const double tangent = std::tan(halfTurns * MathConstants<double>::kPi);
+    return std::isfinite(tangent) ? std::optional(tangent) : std::nullopt;
+  }
+
+  std::optional<Transform2d> readScaleTransform(std::uint8_t format,
+                                                std::size_t paintOffset) const {
+    if (format == 20u || format == 22u) {
+      const auto scale = colr.f2dot14(paintOffset + 4u);
+      if (!scale) {
+        return std::nullopt;
+      }
+      const Transform2d linear = Transform2d::Scale(*scale);
+      return format == 22u ? aroundCenter(linear, paintOffset + 6u) : std::optional(linear);
+    }
+    const auto sx = colr.f2dot14(paintOffset + 4u);
+    const auto sy = colr.f2dot14(paintOffset + 6u);
+    if (!sx || !sy) {
+      return std::nullopt;
+    }
+    const Transform2d linear = Transform2d::Scale(Vector2d(*sx, *sy));
+    return format == 18u ? aroundCenter(linear, paintOffset + 8u) : std::optional(linear);
+  }
+
+  std::optional<Transform2d> readRotateTransform(std::uint8_t format,
+                                                 std::size_t paintOffset) const {
+    const auto halfTurns = colr.f2dot14(paintOffset + 4u);
+    if (!halfTurns) {
+      return std::nullopt;
+    }
+    const Transform2d linear = Transform2d::Rotate(*halfTurns * MathConstants<double>::kPi);
+    return format == 26u ? aroundCenter(linear, paintOffset + 6u) : std::optional(linear);
+  }
+
+  std::optional<Transform2d> readSkewTransform(std::uint8_t format, std::size_t paintOffset) const {
+    const auto tanX = readSkewTangent(paintOffset + 4u);
+    const auto tanY = readSkewTangent(paintOffset + 6u);
+    if (!tanX || !tanY) {
+      return std::nullopt;
+    }
+    // OpenType COLR v1 PaintSkew maps x' = x - tan(xSkew) * y, y' = tan(ySkew) * x + y.
+    Transform2d linear;
+    linear.data[1] = *tanY;
+    linear.data[2] = -*tanX;
+    return format == 30u ? aroundCenter(linear, paintOffset + 8u) : std::optional(linear);
+  }
+
   std::optional<Transform2d> readSimpleTransform(std::uint8_t format,
                                                  std::size_t paintOffset) const {
     if (format == 14u) {
@@ -387,14 +454,11 @@ struct ColrV1Context {
       const auto dy = colr.i16(paintOffset + 6u);
       return dx && dy ? std::optional(Transform2d::Translate(Vector2d(*dx, *dy))) : std::nullopt;
     }
-    if (format == 16u) {
-      const auto sx = colr.f2dot14(paintOffset + 4u);
-      const auto sy = colr.f2dot14(paintOffset + 6u);
-      return sx && sy ? std::optional(Transform2d::Scale(Vector2d(*sx, *sy))) : std::nullopt;
+    if (format <= 22u) {
+      return readScaleTransform(format, paintOffset);
     }
-    const auto halfTurns = colr.f2dot14(paintOffset + 4u);
-    return halfTurns ? std::optional(Transform2d::Rotate(*halfTurns * MathConstants<double>::kPi))
-                     : std::nullopt;
+    return format <= 26u ? readRotateTransform(format, paintOffset)
+                         : readSkewTransform(format, paintOffset);
   }
 
   bool evalSimpleTransform(std::uint8_t format, std::size_t paintOffset,
@@ -434,7 +498,7 @@ struct ColrV1Context {
     if (format == 12u) {
       return evalTransform(paintOffset, glyphFromPaint, std::nullopt, depth);
     }
-    if (format == 14u || format == 16u || format == 24u) {
+    if (format >= 14u && format <= 30u && (format % 2u) == 0u) {
       return evalSimpleTransform(format, paintOffset, glyphFromPaint, std::nullopt, depth);
     }
     return false;
