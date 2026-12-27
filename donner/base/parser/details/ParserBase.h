@@ -24,7 +24,7 @@ protected:
   /**
    * Removes and returns @a count characters from the remaining string.
    *
-   * @param count Number of characters to return, this must be less than @p remaining_.size()
+   * @param count Number of characters to return, at most @p remaining_.size()
    * @return std::string_view Returned string.
    */
   std::string_view take(size_t count);
