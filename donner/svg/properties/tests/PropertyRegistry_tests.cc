@@ -2598,11 +2598,13 @@ TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {
     const auto maskImages = registry.maskImage.get();
     ASSERT_TRUE(maskImages.has_value());
     ASSERT_THAT(*maskImages, testing::SizeIs(2));
-    const auto& grad0 = std::get<CssRadialGradient>((*maskImages)[0].value);
-    const auto& grad1 = std::get<CssRadialGradient>((*maskImages)[1].value);
-    EXPECT_EQ(grad0.center, centered);
+    const auto* grad0 = std::get_if<CssRadialGradient>(&(*maskImages)[0].value);
+    const auto* grad1 = std::get_if<CssRadialGradient>(&(*maskImages)[1].value);
+    ASSERT_THAT(grad0, testing::NotNull());
+    ASSERT_THAT(grad1, testing::NotNull());
+    EXPECT_EQ(grad0->center, centered);
     EXPECT_EQ(
-        grad1.center,
+        grad1->center,
         (MaskPosition{RadialClipPath::Position{Lengthd(0.0, Lengthd::Unit::Percent), false},
                       RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false}}));
   }
