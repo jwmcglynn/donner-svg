@@ -4128,5 +4128,54 @@ TEST(EditorControlAgentToolsTest, MutateEndsAnOpenPenDraftAsItsOwnUndoStep) {
               testing::AllOf(testing::HasSubstr("<path"), testing::HasSubstr("#2563eb")));
 }
 
+/// Loads \p source at a canvas of \p canvasSize without rendering it.
+void LoadComparisonScene(EditorControlSession& session, std::string_view source,
+                         const Vector2i& canvasSize) {
+  const ToolCallResult loaded =
+      session.handleToolCall("document", json{{"op", "load_svg"},
+                                              {"svg_source", source},
+                                              {"canvas_width", canvasSize.x},
+                                              {"canvas_height", canvasSize.y},
+                                              {"render_after_load", false}});
+  ASSERT_THAT(loaded.isError, testing::IsFalse()) << loaded.body.dump(2);
+}
+
+/// Renders \p source at \p canvasSize in its own session and returns the path of the saved PNG.
+std::string WriteReferencePng(std::string_view source, const Vector2i& canvasSize,
+                              std::string_view name) {
+  EditorControlSession session;
+  LoadComparisonScene(session, source, canvasSize);
+  const std::string path = (TestTempDir() / name).string();
+  const ToolCallResult rendered = session.handleToolCall("render", json{{"output_png_path", path}});
+  EXPECT_THAT(rendered.isError, testing::IsFalse()) << rendered.body.dump(2);
+  return path;
+}
+
+/// The viewBox is centered in a wider canvas, so document x = 0 is raster x = 50.
+TEST(EditorControlAgentToolsTest, RenderComparisonAttributesTilesInLetterboxedCanvas) {
+  constexpr std::string_view kReference =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 100 100">
+        <rect id="target" width="20" height="20" fill="#16a34a"/>
+        <rect id="decoy" x="26" width="6" height="20" fill="#2563eb"/></svg>)svg";
+  constexpr std::string_view kEdited =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 100 100">
+        <rect id="target" width="20" height="20" fill="#dc2626"/>
+        <rect id="decoy" x="26" width="6" height="20" fill="#2563eb"/></svg>)svg";
+  const Vector2i canvasSize(200, 100);
+  const std::string referencePath = WriteReferencePng(kReference, canvasSize, "letterbox.png");
+
+  EditorControlSession session;
+  LoadComparisonScene(session, kEdited, canvasSize);
+  const ToolCallResult result = session.handleToolCall(
+      "render", json{{"reference_png_path", referencePath}, {"tile_size", 16}, {"top_tiles", 1}});
+  ASSERT_THAT(result.isError, testing::IsFalse()) << result.body.dump(2);
+
+  const json& worstTiles = result.body.at("frames").at(0).at("comparison").at("worst_tiles");
+  ASSERT_THAT(worstTiles, testing::SizeIs(1));
+  EXPECT_THAT(worstTiles.at(0).at("x").get<int>(), testing::Eq(48));
+  EXPECT_THAT(worstTiles.at(0).at("contributors").get<std::vector<std::string>>(),
+              testing::ElementsAre("#target", "svg"));
+}
+
 }  // namespace
 }  // namespace donner::editor::mcp
