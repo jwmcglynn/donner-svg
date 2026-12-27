@@ -3,16 +3,26 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <optional>
+#include <string>
+#include <string_view>
+
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/DonnerController.h"
+#include "donner/svg/SVGAElement.h"
 #include "donner/svg/SVGCircleElement.h"
+#include "donner/svg/SVGFilterElement.h"
+#include "donner/svg/SVGLinearGradientElement.h"
 #include "donner/svg/SVGPathElement.h"
+#include "donner/svg/SVGPatternElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGSymbolElement.h"
+#include "donner/svg/SVGTextPathElement.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -1048,6 +1058,74 @@ TEST(SVGUseElementTests, InstanceGoesAwayAfterTheLastHandle) {
   editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRenderer.takeSnapshot(),
                                        "use_freed_after_drawing",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(SVGUseElementTests, FollowsHrefWithAnotherXLinkPrefix) {
+  constexpr std::string_view kShapes =
+      R"(<defs><rect id="a" width="4" height="4" fill="red"/>)"
+      R"(<rect id="b" x="6" width="8" height="8" fill="blue"/></defs>)";
+  const auto draw = [](SVGDocument& document) {
+    Renderer renderer;
+    renderer.draw(document);
+    return renderer.takeSnapshot();
+  };
+  SVGDocument document = instantiateSubtree(
+      std::string(kShapes) + R"(<g xmlns:l="http://www.w3.org/1999/xlink"><use id="use"/></g>)");
+  SVGUseElement use = document.querySelector("#use")->cast<SVGUseElement>();
+  const xml::XMLQualifiedNameRef name("l", "href");
+
+  struct Step {
+    std::string_view target;  ///< New value, or empty to remove the attribute.
+    std::string_view expected;
+  };
+  constexpr Step kSteps[] = {
+      {"#a", R"(<use href="#a"/>)"}, {"#b", R"(<use href="#b"/>)"}, {"", ""}};
+  for (const Step& step : kSteps) {
+    SCOPED_TRACE(step.target);
+    if (step.target.empty()) {
+      use.removeAttribute(name);
+    } else {
+      ASSERT_THAT(use.setAttribute(name, step.target), Succeeds());
+    }
+    EXPECT_THAT(use.href(), Eq(RcString(step.target)));
+
+    SVGDocument expected = instantiateSubtree(std::string(kShapes) + std::string(step.expected));
+    editor::tests::CompareBitmapToBitmap(draw(document), draw(expected), "use_other_xlink_prefix",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(SVGUseElementTests, OtherElementsFollowHrefWithAnotherXLinkPrefix) {
+  struct Case {
+    std::string_view markup;
+    std::optional<RcString> (*href)(const SVGElement&);
+  };
+  constexpr Case kCases[] = {
+      {R"(<a id="e"/>)", [](const SVGElement& e) { return e.cast<SVGAElement>().href(); }},
+      {R"(<filter id="e"/>)",
+       [](const SVGElement& e) { return e.cast<SVGFilterElement>().href(); }},
+      {R"(<linearGradient id="e"/>)",
+       [](const SVGElement& e) { return e.cast<SVGLinearGradientElement>().href(); }},
+      {R"(<pattern id="e"/>)",
+       [](const SVGElement& e) { return e.cast<SVGPatternElement>().href(); }},
+      {R"(<text><textPath id="e"/></text>)",
+       [](const SVGElement& e) { return e.cast<SVGTextPathElement>().href(); }},
+  };
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.markup);
+    SVGDocument document = instantiateSubtree(R"(<g xmlns:l="http://www.w3.org/1999/xlink">)" +
+                                              std::string(testCase.markup) + "</g>");
+    SVGElement element = document.querySelector("#e").value();
+    const xml::XMLQualifiedNameRef name("l", "href");
+
+    for (const std::string_view target : {"#a", "#b"}) {
+      ASSERT_THAT(element.setAttribute(name, target), Succeeds());
+      EXPECT_THAT(testCase.href(element), Optional(Eq(RcString(target))));
+    }
+    element.removeAttribute(name);
+    EXPECT_THAT(testCase.href(element), Eq(std::nullopt));
+  }
 }
 
 }  // namespace donner::svg
