@@ -616,6 +616,107 @@ JoinProc joinFactory(LineJoin join) {
 }
 
 // ---------------------------------------------------------------------------
+// ContourTracker
+// ---------------------------------------------------------------------------
+
+void ContourTracker::reset(Point start) {
+  firstPt_ = start;
+  lastPt_ = start;
+  min_ = start;
+  max_ = start;
+  firstDx_ = 0.0;
+  firstDy_ = 0.0;
+  prevDx_ = 0.0;
+  prevDy_ = 0.0;
+  totalTurn_ = 0.0;
+  turnSign_ = 0;
+  hasFirstVec_ = false;
+  hasPrevVec_ = false;
+  convex_ = start.isFinite();
+}
+
+void ContourTracker::recordTurn(double ax, double ay, double bx, double by) {
+  const double scale = std::hypot(ax, ay) * std::hypot(bx, by);
+  if (!(scale > 0.0) || !std::isfinite(scale)) {
+    convex_ = false;
+    return;
+  }
+  const double cross = ax * by - ay * bx;
+  const double dot = ax * bx + ay * by;
+  // Ignore near-collinear forward jitter; reject 180-degree reversals.
+  if (std::abs(cross) <= 1e-6 * scale) {
+    if (dot < 0.0) {
+      convex_ = false;
+    }
+    return;
+  }
+  const int sign = cross > 0.0 ? 1 : -1;
+  if (turnSign_ == 0) {
+    turnSign_ = sign;
+  } else if (turnSign_ != sign) {
+    convex_ = false;
+    return;
+  }
+  totalTurn_ += std::abs(std::atan2(cross, dot));
+}
+
+void ContourTracker::addPoint(Point p) {
+  if (!convex_) {
+    return;
+  }
+  if (!p.isFinite()) {
+    convex_ = false;
+    return;
+  }
+  min_.x = std::min(min_.x, p.x);
+  min_.y = std::min(min_.y, p.y);
+  max_.x = std::max(max_.x, p.x);
+  max_.y = std::max(max_.y, p.y);
+
+  const double dx = static_cast<double>(p.x) - lastPt_.x;
+  const double dy = static_cast<double>(p.y) - lastPt_.y;
+  lastPt_ = p;
+  if (dx == 0.0 && dy == 0.0) {
+    return;
+  }
+  if (!hasFirstVec_) {
+    firstDx_ = dx;
+    firstDy_ = dy;
+    hasFirstVec_ = true;
+  }
+  if (hasPrevVec_) {
+    recordTurn(prevDx_, prevDy_, dx, dy);
+  }
+  prevDx_ = dx;
+  prevDy_ = dy;
+  hasPrevVec_ = true;
+}
+
+void ContourTracker::close() {
+  if (!convex_) {
+    return;
+  }
+  addPoint(firstPt_);
+  if (convex_ && hasPrevVec_ && hasFirstVec_) {
+    recordTurn(prevDx_, prevDy_, firstDx_, firstDy_);
+  }
+}
+
+bool ContourTracker::isFilledByWideStroke(float strokeWidth) const {
+  if (!convex_ || turnSign_ == 0 || !hasFirstVec_) {
+    return false;
+  }
+  constexpr double kTwoPi = 6.28318530717958647692;
+  if (totalTurn_ > kTwoPi + 1e-3) {
+    return false;
+  }
+  const double width = static_cast<double>(max_.x) - min_.x;
+  const double height = static_cast<double>(max_.y) - min_.y;
+  return std::isfinite(width) && std::isfinite(height) &&
+         std::min(width, height) <= static_cast<double>(strokeWidth);
+}
+
+// ---------------------------------------------------------------------------
 // PathStroker
 // ---------------------------------------------------------------------------
 
@@ -632,7 +733,9 @@ PathStroker::PathStroker()
       firstPt_(Point::zero()),
       prevPt_(Point::zero()),
       firstOuterPt_(Point::zero()),
+      firstOuterVerbIndexInContour_(0),
       firstOuterPtIndexInContour_(0),
+      contourTracker_(),
       segmentCount_(-1),
       firstIsLine_(false),
       prevIsLine_(false),
@@ -722,7 +825,9 @@ std::optional<Path> PathStroker::strokeInner(const Path& path, float width, floa
   prevPt_ = Point::zero();
 
   firstOuterPt_ = Point::zero();
+  firstOuterVerbIndexInContour_ = 0;
   firstOuterPtIndexInContour_ = 0;
+  contourTracker_.reset(Point::zero());
   segmentCount_ = -1;
   firstIsLine_ = false;
   prevIsLine_ = false;
@@ -771,15 +876,22 @@ std::optional<Path> PathStroker::strokeInner(const Path& path, float width, floa
     }
     switch (segment->kind) {
       case PathSegment::Kind::MoveTo:
+        contourTracker_.reset(segment->pts[0]);
         moveTo(segment->pts[0]);
         break;
       case PathSegment::Kind::LineTo:
+        contourTracker_.addPoint(segment->pts[0]);
         lineTo(segment->pts[0], &iter);
         break;
       case PathSegment::Kind::QuadTo:
+        contourTracker_.addPoint(segment->pts[0]);
+        contourTracker_.addPoint(segment->pts[1]);
         quadTo(segment->pts[0], segment->pts[1]);
         break;
       case PathSegment::Kind::CubicTo:
+        contourTracker_.addPoint(segment->pts[0]);
+        contourTracker_.addPoint(segment->pts[1]);
+        contourTracker_.addPoint(segment->pts[2]);
         cubicTo(segment->pts[0], segment->pts[1], segment->pts[2]);
         break;
       case PathSegment::Kind::Close:
@@ -1279,18 +1391,36 @@ void PathStroker::cubicQuadEnds(const Point cubic[4], QuadConstruct& quadPoints)
 
 void PathStroker::closeContour() { finishContour(true); }
 
+void PathStroker::closeInnerContour() {
+  if (!contourTracker_.isFilledByWideStroke(radius_ * 2.0f)) {
+    outer_.close();
+    const Point pt = inner_.lastPoint().value_or(Point::zero());
+    outer_.moveTo(pt.x, pt.y);
+    outer_.reversePathTo(inner_);
+    outer_.close();
+    return;
+  }
+  // When the stroke width covers a closed convex contour's minor extent, the inner offset turns
+  // inside-out and would cancel the outer contour under nonzero winding. Keep only the true outer
+  // boundary (reversed to clockwise winding for CCW input).
+  if (contourTracker_.isClockwise()) {
+    outer_.close();
+    return;
+  }
+  outer_.truncate(firstOuterVerbIndexInContour_, firstOuterPtIndexInContour_);
+  const Point pt = inner_.lastPoint().value_or(Point::zero());
+  outer_.moveTo(pt.x, pt.y);
+  outer_.reversePathTo(inner_);
+  outer_.close();
+}
+
 void PathStroker::finishContour(bool close) {
   if (segmentCount_ > 0) {
     if (close) {
+      contourTracker_.close();
       (joiner_)(prevUnitNormal_, prevPt_, firstUnitNormal_, radius_, invMiterLimit_, prevIsLine_,
                 firstIsLine_, builders());
-      outer_.close();
-
-      // now add inner as its own contour
-      auto pt = inner_.lastPoint().value_or(Point::zero());
-      outer_.moveTo(pt.x, pt.y);
-      outer_.reversePathTo(inner_);
-      outer_.close();
+      closeInnerContour();
     } else {
       // add caps to start and end
 
@@ -1316,6 +1446,7 @@ void PathStroker::finishContour(bool close) {
   // reallocating its internal storage.
   inner_.clear();
   segmentCount_ = -1;
+  firstOuterVerbIndexInContour_ = outer_.verbs().size();
   firstOuterPtIndexInContour_ = outer_.points().size();
 }
 

@@ -114,6 +114,13 @@ void PathBuilder::setLastPoint(Point pt) {
   }
 }
 
+void PathBuilder::truncate(std::size_t verbCount, std::size_t pointCount) {
+  verbs_.resize(std::min(verbCount, verbs_.size()));
+  points_.resize(std::min(pointCount, points_.size()));
+  lastMoveToIndex_ = points_.size();
+  moveToRequired_ = true;
+}
+
 bool PathBuilder::isZeroLengthSincePoint(std::size_t startPtIndex) const {
   auto count = points_.size() - startPtIndex;
   if (count < 2) {

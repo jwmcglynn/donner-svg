@@ -63,6 +63,9 @@ class PathBuilder {
 
   /// @internal
   [[nodiscard]] bool isZeroLengthSincePoint(std::size_t startPtIndex) const;
+  /// @internal
+  /// Discards verbs and points appended after the given counts and starts a fresh subpath next.
+  void truncate(std::size_t verbCount, std::size_t pointCount);
 
   /// Creates a Path from a circle. Returns nullopt for non-positive radius.
   [[nodiscard]] static std::optional<Path> fromCircle(float cx, float cy, float radius) {
