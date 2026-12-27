@@ -5977,8 +5977,7 @@ FirstLetterVisitResult EnterFirstLetterFrame(
 }
 
 Entity FindFirstLetterContainingEntityIterative(
-    Registry& registry, Entity rootEntity,
-    const ConditionalProcessingContext& conditionalContext) {
+    Registry& registry, Entity rootEntity, const ConditionalProcessingContext& conditionalContext) {
   std::vector<FirstLetterFrame> stack;
   stack.push_back(FirstLetterFrame{.entity = rootEntity, .depth = 0});
   bool initialized = false;

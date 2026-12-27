@@ -15,6 +15,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererImageIO.h"
@@ -345,9 +346,25 @@ TEST(RendererErrorPathsTest, FillNone) {
   EXPECT_FALSE(snapshot.empty());
 }
 
+xml::XMLNode BuildDeeplyNestedAnchorChain(xml::XMLDocument& xmlDocument, int nestingDepth) {
+  // Build bottom-up so each appendChild attaches to a new root instead of walking a growing
+  // ancestor chain.
+  xml::XMLNode current = xml::XMLNode::CreateElementNode(xmlDocument, "rect");
+  current.setAttribute("width", "4");
+  current.setAttribute("height", "4");
+  for (int i = 0; i < nestingDepth; ++i) {
+    xml::XMLNode parent = xml::XMLNode::CreateElementNode(xmlDocument, "a");
+    parent.appendChild(current);
+    current = parent;
+  }
+  current.setAttribute("fill", "#00ff00");
+  return current;
+}
+
 TEST(RendererErrorPathsTest, DeeplyNestedDomElementsDrawWithoutCrash) {
-  // Regression test for issue #3493: drawing a 5,000-level nested DOM chain must not overflow
-  // the call stack during style cascade or render-tree traversal.
+  // Regression test for issue #3493: inserting a 5,000-level nested DOM chain under the default
+  // 256-level source-edit depth limit must draw without crashing, omitting the leaf beyond the
+  // projection limit.
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
       <g id="host"/>
@@ -357,25 +374,41 @@ TEST(RendererErrorPathsTest, DeeplyNestedDomElementsDrawWithoutCrash) {
   const std::optional<SVGElement> host = document.querySelector("#host");
   ASSERT_TRUE(host.has_value());
   xml::XMLDocument xmlDocument = document.xmlDocument();
-  const std::optional<xml::XMLNode> hostNode = xml::XMLNode::TryCast(host->unsafeEntityHandle());
+  std::optional<xml::XMLNode> hostNode = xml::XMLNode::TryCast(host->unsafeEntityHandle());
   ASSERT_TRUE(hostNode.has_value());
 
   constexpr int kNestingDepth = 5000;
-  xml::XMLNode outermost = xml::XMLNode::CreateElementNode(xmlDocument, "a");
-  outermost.setAttribute("fill", "#00ff00");
-  xml::XMLNode current = outermost;
-  for (int i = 1; i < kNestingDepth; ++i) {
-    xml::XMLNode next = xml::XMLNode::CreateElementNode(xmlDocument, "a");
-    current.appendChild(next);
-    current = next;
-  }
+  hostNode->appendChild(BuildDeeplyNestedAnchorChain(xmlDocument, kNestingDepth));
 
-  xml::XMLNode leafRect = xml::XMLNode::CreateElementNode(xmlDocument, "rect");
-  leafRect.setAttribute("width", "4");
-  leafRect.setAttribute("height", "4");
-  current.appendChild(leafRect);
+  Renderer renderer;
+  renderer.draw(document);
 
-  hostNode->appendChild(outermost);
+  const RendererBitmap snapshot = renderer.takeSnapshot();
+  ASSERT_TRUE(test::ExpectSnapshotHasPixels(snapshot));
+  EXPECT_THAT(test::PixelAt(snapshot, 2, 2), test::IsTransparent());
+}
+
+TEST(RendererErrorPathsTest, DeeplyNestedTypedDomElementsDrawWithoutCrash) {
+  // Regression test for issue #3493: when the source-edit depth limit admits all 5,000 nested
+  // <a> elements and the leaf <rect>, iterative style cascade and render-tree traversal must draw
+  // the inherited fill without overflowing the call stack.
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+      <g id="host"/>
+    </svg>
+  )svg");
+
+  constexpr int kNestingDepth = 5000;
+  document.registry().ctx().get<xml::components::XMLDocumentContext>().maximumSourceEditTreeDepth =
+      kNestingDepth + 10;
+
+  const std::optional<SVGElement> host = document.querySelector("#host");
+  ASSERT_TRUE(host.has_value());
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  std::optional<xml::XMLNode> hostNode = xml::XMLNode::TryCast(host->unsafeEntityHandle());
+  ASSERT_TRUE(hostNode.has_value());
+
+  hostNode->appendChild(BuildDeeplyNestedAnchorChain(xmlDocument, kNestingDepth));
 
   Renderer renderer;
   renderer.draw(document);
