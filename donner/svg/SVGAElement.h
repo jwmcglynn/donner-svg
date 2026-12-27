@@ -113,8 +113,7 @@ public:
   std::optional<RcString> href() const;
 
   /**
-   * Set where the link should open, the `target` attribute. This does not edit the document's
-   * source text.
+   * Set where the link should open, the `target` attribute.
    *
    * @param value `_self`, `_parent`, `_top`, `_blank` or the name of a browsing context, or \c
    *   std::nullopt to remove the attribute.

@@ -137,8 +137,7 @@ public:
   FilterEdgeMode edgeMode() const;
 
   /**
-   * Set how the blur extends its input past the edges. This writes the `edgeMode` attribute, and
-   * does not edit the document's source text.
+   * Set how the blur extends its input past the edges. This writes the `edgeMode` attribute.
    *
    * @param value Edge mode.
    */

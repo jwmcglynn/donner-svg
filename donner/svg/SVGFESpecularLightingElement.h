@@ -306,8 +306,7 @@ public:
 
   /**
    * Set the height of the surface where the input is opaque. This writes the `surfaceScale`
-   * attribute, and does not edit the document's source text. A NaN or infinite value is ignored,
-   * since an attribute cannot represent it.
+   * attribute. A NaN or infinite value is ignored, since an attribute cannot represent it.
    *
    * @param value New value, which must be finite.
    */
@@ -321,9 +320,8 @@ public:
   double specularConstant() const;
 
   /**
-   * Set the specular reflection constant. This writes the `specularConstant` attribute, and does
-   * not edit the document's source text. A NaN or infinite value is ignored, since an attribute
-   * cannot represent it.
+   * Set the specular reflection constant. This writes the `specularConstant` attribute. A NaN or
+   * infinite value is ignored, since an attribute cannot represent it.
    *
    * @param value New value, which must be finite.
    */
@@ -338,8 +336,8 @@ public:
 
   /**
    * Set the specular exponent, where a larger value is more shiny. This writes the
-   * `specularExponent` attribute, and does not edit the document's source text. A NaN or infinite
-   * value is ignored, since an attribute cannot represent it.
+   * `specularExponent` attribute. A NaN or infinite value is ignored, since an attribute cannot
+   * represent it.
    *
    * @param value New value, which must be finite.
    */

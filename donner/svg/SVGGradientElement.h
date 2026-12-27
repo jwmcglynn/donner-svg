@@ -183,8 +183,6 @@ public:
    * To override the template with the identity, set a function such as `translate(0)`. A CSS
    * `transform` declaration still overrides the attribute.
    *
-   * Like the other typed setters, this does not edit \ref SVGDocument::source.
-   *
    * @param functions Functions in authored order, so the last one applies to the content first.
    * @return False, leaving the element unchanged, if an argument or the combined matrix is not
    *   finite.

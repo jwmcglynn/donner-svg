@@ -25,6 +25,7 @@
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLWriter.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
@@ -686,7 +687,7 @@ std::vector<std::string> GroupChildren(const SVGDocument& document) {
   const xml::XMLNode group = document.xmlDocument().root().firstChild()->firstChild().value();
   for (std::optional<xml::XMLNode> child = group.firstChild(); child;
        child = child->nextSibling()) {
-    result.emplace_back(std::string_view(child->serializeToString(0, false)));
+    result.emplace_back(xml::WriteXmlNode(*child).value());
   }
   return result;
 }
@@ -1922,6 +1923,7 @@ TEST_P(SVGElementUnwrapTests, NodeCountStaysTheSame) {
   const auto countNodes = [&]() {
     return document.registry().view<donner::components::TreeComponent>().size();
   };
+  (void)document.xmlDocument();
   const std::size_t nodesBefore = countNodes();
 
   for (int round = 0; round < 10; ++round) {

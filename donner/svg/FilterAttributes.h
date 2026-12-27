@@ -101,8 +101,7 @@ using FilterAttributeApplier = void (*)(const ElementAnchor& handle, DocumentWri
                                         std::string_view name, std::string_view value);
 
 /**
- * Write an attribute of a filter element without editing the document's source text, and update the
- * element's component and the render tree.
+ * Write an attribute of a filter element, and update the element's component and the render tree.
  *
  * @param element Element to change.
  * @param name Name of the attribute.
@@ -144,8 +143,7 @@ void WriteFilterNumberPair(const SVGElement& element, std::string_view name, dou
                            FilterAttributeApplier apply);
 
 /**
- * Remove an attribute of a filter element without editing the document's source text, and update
- * the element's component and the render tree.
+ * Remove an attribute of a filter element, and update the element's component and the render tree.
  *
  * @param element Element to change.
  * @param name Name of the attribute.

@@ -60,16 +60,20 @@ void PlaceTextBeforeChildren(EntityHandle element);
  * children.
  *
  * @param child Inserted node.
+ * @return true if the chunk position was updated in place, or false when \p child was inserted
+ *   between direct text/CDATA siblings in the same chunk and the caller must re-project the parent.
  */
-void SplitDirectTextAtInsertedChild(EntityHandle child);
+bool SplitDirectTextAtInsertedChild(EntityHandle child);
 
 /**
  * Let \p newChild split the text of its parent where \p oldChild did.
  *
  * @param newChild Node that has just replaced \p oldChild.
  * @param oldChild Replaced node.
+ * @return true if the chunk position was updated in place, or false when the caller must
+ *   re-project the parent.
  */
-void SplitDirectTextAtReplacedChild(EntityHandle newChild, EntityHandle oldChild);
+bool SplitDirectTextAtReplacedChild(EntityHandle newChild, EntityHandle oldChild);
 
 /**
  * Get the direct text of an element between two child elements.

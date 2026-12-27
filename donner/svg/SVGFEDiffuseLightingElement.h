@@ -320,8 +320,7 @@ public:
 
   /**
    * Set the height of the surface where the input is opaque. This writes the `surfaceScale`
-   * attribute, and does not edit the document's source text. A NaN or infinite value is ignored,
-   * since an attribute cannot represent it.
+   * attribute. A NaN or infinite value is ignored, since an attribute cannot represent it.
    *
    * @param value New value, which must be finite.
    */

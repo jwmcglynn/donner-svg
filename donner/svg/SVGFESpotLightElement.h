@@ -210,8 +210,8 @@ public:
 
   /**
    * Set the X position of the light, in the coordinate system of the filter's `primitiveUnits`.
-   * This writes the `x` attribute, and does not edit the document's source text. A NaN or infinite
-   * value is ignored, since an attribute cannot represent it.
+   * This writes the `x` attribute. A NaN or infinite value is ignored, since an attribute cannot
+   * represent it.
    *
    * @param value New value, which must be finite.
    */
@@ -226,8 +226,8 @@ public:
 
   /**
    * Set the Y position of the light, in the coordinate system of the filter's `primitiveUnits`.
-   * This writes the `y` attribute, and does not edit the document's source text. A NaN or infinite
-   * value is ignored, since an attribute cannot represent it.
+   * This writes the `y` attribute. A NaN or infinite value is ignored, since an attribute cannot
+   * represent it.
    *
    * @param value New value, which must be finite.
    */
@@ -242,8 +242,8 @@ public:
 
   /**
    * Set the Z position of the light, in the coordinate system of the filter's `primitiveUnits`.
-   * This writes the `z` attribute, and does not edit the document's source text. A NaN or infinite
-   * value is ignored, since an attribute cannot represent it.
+   * This writes the `z` attribute. A NaN or infinite value is ignored, since an attribute cannot
+   * represent it.
    *
    * @param value New value, which must be finite.
    */
@@ -258,8 +258,8 @@ public:
 
   /**
    * Set the X position of the point the light points at, in the coordinate system of the filter's
-   * `primitiveUnits`. This writes the `pointsAtX` attribute, and does not edit the document's
-   * source text. A NaN or infinite value is ignored, since an attribute cannot represent it.
+   * `primitiveUnits`. This writes the `pointsAtX` attribute. A NaN or infinite value is ignored,
+   * since an attribute cannot represent it.
    *
    * @param value New value, which must be finite.
    */
@@ -274,8 +274,8 @@ public:
 
   /**
    * Set the Y position of the point the light points at, in the coordinate system of the filter's
-   * `primitiveUnits`. This writes the `pointsAtY` attribute, and does not edit the document's
-   * source text. A NaN or infinite value is ignored, since an attribute cannot represent it.
+   * `primitiveUnits`. This writes the `pointsAtY` attribute. A NaN or infinite value is ignored,
+   * since an attribute cannot represent it.
    *
    * @param value New value, which must be finite.
    */
@@ -290,8 +290,8 @@ public:
 
   /**
    * Set the Z position of the point the light points at, in the coordinate system of the filter's
-   * `primitiveUnits`. This writes the `pointsAtZ` attribute, and does not edit the document's
-   * source text. A NaN or infinite value is ignored, since an attribute cannot represent it.
+   * `primitiveUnits`. This writes the `pointsAtZ` attribute. A NaN or infinite value is ignored,
+   * since an attribute cannot represent it.
    *
    * @param value New value, which must be finite.
    */
@@ -306,8 +306,8 @@ public:
 
   /**
    * Set the exponent that controls the focus of the light, where a larger value is more focused.
-   * This writes the `specularExponent` attribute, and does not edit the document's source text. A
-   * NaN or infinite value is ignored, since an attribute cannot represent it.
+   * This writes the `specularExponent` attribute. A NaN or infinite value is ignored, since an
+   * attribute cannot represent it.
    *
    * @param value New value, which must be finite.
    */
@@ -322,8 +322,8 @@ public:
 
   /**
    * Set the angle between the axis of the light and the edge of its cone. This writes the
-   * `limitingConeAngle` attribute, and does not edit the document's source text. A NaN or infinite
-   * value is ignored, since an attribute cannot represent it.
+   * `limitingConeAngle` attribute. A NaN or infinite value is ignored, since an attribute cannot
+   * represent it.
    *
    * @param value Angle in degrees, which must be finite. Pass \c std::nullopt to remove the
    * attribute.

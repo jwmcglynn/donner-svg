@@ -8,17 +8,23 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
+#include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
 #include "donner/svg/components/CurrentView.h"
+#include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/NodeLifetimeCollector.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/MatchedPropertiesCache.h"
+#include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
 
 namespace donner::svg::components {
@@ -106,7 +112,11 @@ void ForSubtreeInclusive(EntityHandle root, const Func& func) {
 }
 
 void MarkDirtySubtree(EntityHandle root, uint16_t flags) {
-  ForSubtreeInclusive(root, [flags](EntityHandle node) { MarkDirty(node, flags); });
+  ForSubtreeInclusive(root, [flags](EntityHandle node) {
+    if (node.any_of<ElementTypeComponent, ShadowEntityComponent>()) {
+      MarkDirty(node, flags);
+    }
+  });
 }
 
 DetachedNodeState* FindDetachedNodeState(Registry& registry) {
@@ -214,6 +224,296 @@ bool HasNonWhitespaceValue(EntityHandle node) {
              std::string_view::npos;
 }
 
+bool IsTextDataNode(EntityHandle node) {
+  const auto xmlNode = xml::XMLNode::TryCast(node);
+  return xmlNode && (xmlNode->type() == xml::XMLNode::Type::Data ||
+                     xmlNode->type() == xml::XMLNode::Type::CData);
+}
+
+struct DirectTextStats {
+  std::size_t bytes = 0;
+  std::size_t chunks = 0;
+};
+
+DirectTextStats MeasureDirectText(const xml::XMLNode& parentNode) {
+  DirectTextStats stats;
+  for (std::optional<xml::XMLNode> child = parentNode.firstChild(); child;
+       child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
+      ++stats.chunks;
+      if (const std::optional<RcString> value = child->value()) {
+        stats.bytes += value->size();
+      }
+    }
+  }
+  return stats;
+}
+
+std::string CollectDirectText(const xml::XMLNode& parentNode, std::size_t reserveBytes) {
+  std::string result;
+  result.reserve(reserveBytes);
+  for (std::optional<xml::XMLNode> child = parentNode.firstChild(); child;
+       child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
+      if (const std::optional<RcString> value = child->value()) {
+        result.append(value->data(), value->size());
+      }
+    }
+  }
+  return result;
+}
+
+void InvalidateTextLayoutIfPresent(EntityHandle handle) {
+  if (const auto* context = handle.registry()->ctx().find<components::SVGDocumentContext>();
+      context != nullptr && context->invalidateTextLayout != nullptr) {
+    context->invalidateTextLayout(handle);
+  }
+}
+
+bool TryReserveProjectedBytes(EntityHandle handle, const DirectTextStats& stats,
+                              ParsedPayloadResourceBudget::Category category) {
+  auto* budget = handle.registry()->ctx().find<ParsedPayloadResourceBudget>();
+  if (budget == nullptr) {
+    return true;
+  }
+  const std::optional<std::size_t> estimated =
+      ParsedPayloadResourceBudget::estimateProjectedContentBytes(stats.bytes, stats.chunks);
+  if (!estimated.has_value()) {
+    budget->recordRejection();
+    return false;
+  }
+  return budget->reserve(handle.entity(), *estimated, category);
+}
+
+void ResetOverLimitTextInTree(EntityHandle parent, const xml::XMLNode& parentNode) {
+  auto& text = parent.get<components::TextComponent>();
+  text.text = RcString();
+  text.textChunks.clear();
+  text.textChunks.emplace_back();
+  for (std::optional<xml::XMLNode> child = parentNode.firstChild(); child;
+       child = child->nextSibling()) {
+    child->entityHandle().remove<components::TextChunkPositionComponent>();
+  }
+  if (auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
+      budget != nullptr) {
+    (void)budget->reserve(parent.entity(), 0, ParsedPayloadResourceBudget::Category::ProjectedText);
+  }
+  InvalidateTextLayoutIfPresent(parent);
+  MarkDirty(parent, components::DirtyFlagsComponent::All);
+}
+
+void ResetOverLimitStylesheet(EntityHandle parent, StylesheetComponent& stylesheet, bool isCss) {
+  stylesheet = stylesheet.withoutContents();
+  stylesheet.text = RcString();
+  if (isCss) {
+    stylesheet.parseStylesheet("");
+    stylesheet.disabled = false;
+    MarkNeedsFullRebuild(parent);
+  }
+  if (auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
+      budget != nullptr) {
+    (void)budget->reserve(parent.entity(), 0, ParsedPayloadResourceBudget::Category::Stylesheet);
+  }
+}
+
+void RefreshParentTextComponent(EntityHandle parent, const xml::XMLNode& parentNode,
+                                const DirectTextStats& stats) {
+  if (!TryReserveProjectedBytes(parent, stats,
+                                ParsedPayloadResourceBudget::Category::ProjectedText)) {
+    ResetOverLimitTextInTree(parent, parentNode);
+    return;
+  }
+  auto& text = parent.get<components::TextComponent>();
+  ProjectDirectText(text, parentNode, stats.bytes);
+  InvalidateTextLayoutIfPresent(parent);
+  MarkDirty(parent, components::DirtyFlagsComponent::All);
+}
+
+bool PreflightCssStylesheetBudget(ParsedPayloadResourceBudget& budget, Entity entity,
+                                  std::size_t sourceBytes,
+                                  std::optional<std::size_t> projectedSourceBytes) {
+  const std::optional<std::size_t> preflightBytes =
+      projectedSourceBytes.has_value()
+          ? ParsedPayloadResourceBudget::estimateStylesheetPreflightBytes(sourceBytes,
+                                                                          *projectedSourceBytes)
+          : std::nullopt;
+  if (!preflightBytes.has_value() ||
+      !budget.canReserve(entity, *preflightBytes,
+                         ParsedPayloadResourceBudget::Category::Stylesheet)) {
+    budget.recordRejection();
+    return false;
+  }
+  return true;
+}
+
+bool ReserveCssStylesheetBudget(ParsedPayloadResourceBudget& budget, Entity entity,
+                                std::optional<std::size_t> projectedSourceBytes,
+                                const StylesheetComponent& projected) {
+  const auto& cssStats = projected.stylesheet.securityStats();
+  const std::optional<std::size_t> retainedBytes =
+      projectedSourceBytes.has_value()
+          ? ParsedPayloadResourceBudget::estimateStylesheetBytes(
+                *projectedSourceBytes, cssStats.componentValues, cssStats.declarations,
+                cssStats.rules, projected.selectorCacheBytes())
+          : std::nullopt;
+  if (!retainedBytes.has_value()) {
+    budget.recordRejection();
+    return false;
+  }
+  return budget.reserve(entity, *retainedBytes, ParsedPayloadResourceBudget::Category::Stylesheet);
+}
+
+void RefreshCssStylesheetComponent(EntityHandle parent, const xml::XMLNode& parentNode,
+                                   const DirectTextStats& stats) {
+  auto& stylesheet = parent.get<components::StylesheetComponent>();
+  auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
+  if (stats.bytes == 0) {
+    stylesheet = stylesheet.withoutContents();
+    stylesheet.parseStylesheet("");
+    stylesheet.disabled = false;
+    if (budget != nullptr) {
+      (void)budget->reserve(parent.entity(), 0, ParsedPayloadResourceBudget::Category::Stylesheet);
+    }
+    MarkNeedsFullRebuild(parent);
+    return;
+  }
+
+  const std::optional<std::size_t> projectedSourceBytes =
+      ParsedPayloadResourceBudget::estimateProjectedContentBytes(stats.bytes, stats.chunks);
+  if (budget != nullptr &&
+      !PreflightCssStylesheetBudget(*budget, parent.entity(), stats.bytes, projectedSourceBytes)) {
+    ResetOverLimitStylesheet(parent, stylesheet, /*isCss=*/true);
+    return;
+  }
+
+  const std::string rawText = CollectDirectText(parentNode, stats.bytes);
+  StylesheetComponent projected = stylesheet.withoutContents();
+  projected.parseStylesheet(std::string_view(rawText));
+  if (budget != nullptr &&
+      !ReserveCssStylesheetBudget(*budget, parent.entity(), projectedSourceBytes, projected)) {
+    ResetOverLimitStylesheet(parent, stylesheet, /*isCss=*/true);
+    return;
+  }
+  stylesheet = std::move(projected);
+  MarkNeedsFullRebuild(parent);
+}
+
+void RefreshParentStylesheetComponent(EntityHandle parent, const xml::XMLNode& parentNode,
+                                      const DirectTextStats& stats) {
+  auto& stylesheet = parent.get<components::StylesheetComponent>();
+  if (stylesheet.isCssType()) {
+    RefreshCssStylesheetComponent(parent, parentNode, stats);
+    return;
+  }
+  if (stats.bytes == 0) {
+    ResetOverLimitStylesheet(parent, stylesheet, /*isCss=*/false);
+    return;
+  }
+  if (!TryReserveProjectedBytes(parent, stats, ParsedPayloadResourceBudget::Category::Stylesheet)) {
+    ResetOverLimitStylesheet(parent, stylesheet, /*isCss=*/false);
+    return;
+  }
+  stylesheet = stylesheet.withoutContents();
+  stylesheet.text = RcString(CollectDirectText(parentNode, stats.bytes));
+}
+
+bool IsProjectedContentRefreshSuppressed(const Registry& registry) {
+  const auto* context = registry.ctx().find<const SVGDocumentContext>();
+  return context != nullptr && context->suppressProjectedContentRefreshDepth > 0;
+}
+
+bool IsDescriptiveElement(EntityHandle parent) {
+  if (parent.all_of<components::DescriptiveTextComponent>()) {
+    return true;
+  }
+  const auto* elementType = parent.try_get<components::ElementTypeComponent>();
+  if (elementType == nullptr) {
+    return false;
+  }
+  const ElementType type = elementType->type();
+  return type == ElementType::Title || type == ElementType::Desc || type == ElementType::Metadata;
+}
+
+bool StyleTracksDirectXmlText(EntityHandle parent, const xml::XMLNode& parentNode) {
+  const auto* elementType = parent.try_get<components::ElementTypeComponent>();
+  if (elementType == nullptr || elementType->type() != ElementType::Style) {
+    return false;
+  }
+  const auto* xmlContext =
+      parent.registry()->ctx().find<const xml::components::XMLDocumentContext>();
+  const bool hasSourceStore = xmlContext != nullptr && xmlContext->sourceStoreHolder != nullptr &&
+                              xmlContext->sourceStoreHolder->store != nullptr;
+  return !hasSourceStore || parentNode.getNodeLocation().has_value();
+}
+
+void ResetOverLimitDescriptiveText(EntityHandle parent) {
+  if (auto* desc = parent.try_get<components::DescriptiveTextComponent>()) {
+    desc->text = RcString();
+  }
+  if (auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>()) {
+    (void)budget->reserve(parent.entity(), 0, ParsedPayloadResourceBudget::Category::ProjectedText);
+  }
+}
+
+void RefreshParentDescriptiveTextComponent(EntityHandle parent, const xml::XMLNode& parentNode,
+                                           const DirectTextStats& stats) {
+  if (stats.bytes == 0) {
+    ResetOverLimitDescriptiveText(parent);
+    return;
+  }
+  if (!TryReserveProjectedBytes(parent, stats,
+                                ParsedPayloadResourceBudget::Category::ProjectedText)) {
+    ResetOverLimitDescriptiveText(parent);
+    return;
+  }
+  parent.get_or_emplace<components::DescriptiveTextComponent>().text =
+      RcString(CollectDirectText(parentNode, stats.bytes));
+}
+
+void RefreshParentStylesheetIfTracked(EntityHandle parent, const xml::XMLNode& parentNode,
+                                      const DirectTextStats& stats) {
+  if (stats.bytes > 0 || parent.all_of<components::StylesheetComponent>()) {
+    (void)components::GetOrCreateStylesheet(parent);
+    RefreshParentStylesheetComponent(parent, parentNode, stats);
+  }
+}
+
+void RefreshParentProjectedContent(EntityHandle parent) {
+  if (!parent.valid() || IsProjectedContentRefreshSuppressed(*parent.registry())) {
+    return;
+  }
+  const auto parentNode = xml::XMLNode::TryCast(parent);
+  if (!parentNode.has_value()) {
+    return;
+  }
+  const bool isText = parent.all_of<components::TextComponent>();
+  const bool isDescriptive = IsDescriptiveElement(parent);
+  const bool isStyle = StyleTracksDirectXmlText(parent, *parentNode);
+  if (!(isText || isDescriptive || isStyle)) {
+    return;
+  }
+  const DirectTextStats stats = MeasureDirectText(*parentNode);
+  if (isText) {
+    RefreshParentTextComponent(parent, *parentNode, stats);
+  }
+  if (isDescriptive) {
+    RefreshParentDescriptiveTextComponent(parent, *parentNode, stats);
+  }
+  if (isStyle) {
+    RefreshParentStylesheetIfTracked(parent, *parentNode, stats);
+  }
+}
+
+void RefreshParentTextIfNeeded(EntityHandle parent) {
+  if (!parent.valid() || !parent.all_of<components::TextComponent>() ||
+      IsProjectedContentRefreshSuppressed(*parent.registry())) {
+    return;
+  }
+  if (const auto parentNode = xml::XMLNode::TryCast(parent)) {
+    RefreshParentTextComponent(parent, *parentNode, MeasureDirectText(*parentNode));
+  }
+}
+
 /// Invalidate \p parent after \p removed leaves it. Only element children feed structural
 /// selectors and the render tree; a removed text or CDATA node changes at most the parent's text
 /// content, and a comment or other non-element node changes neither.
@@ -221,19 +521,40 @@ void MarkChildRemoved(EntityHandle parent, EntityHandle removed) {
   const auto xmlNode = xml::XMLNode::TryCast(removed);
   if (!xmlNode || xmlNode->type() == xml::XMLNode::Type::Element) {
     MarkNeedsFullRebuild(parent);
-  } else if ((xmlNode->type() == xml::XMLNode::Type::Data ||
-              xmlNode->type() == xml::XMLNode::Type::CData) &&
-             HasNonWhitespaceValue(removed)) {
-    TreeMutation::InvalidateTextContentStyles(parent);
+    MarkDirty(parent, components::DirtyFlagsComponent::All);
+    return;
   }
-  MarkDirty(parent, components::DirtyFlagsComponent::All);
+  if ((xmlNode->type() == xml::XMLNode::Type::Data ||
+       xmlNode->type() == xml::XMLNode::Type::CData)) {
+    RefreshParentProjectedContent(parent);
+    if (HasNonWhitespaceValue(removed)) {
+      TreeMutation::InvalidateTextContentStyles(parent);
+    }
+  }
+  if (parent.all_of<components::TextComponent>()) {
+    MarkDirty(parent, components::DirtyFlagsComponent::All);
+  }
 }
 
 /// Invalidate \p parent and \p child after \p child was inserted, and update the lifetime state.
 void UpdateAfterInsertion(EntityHandle parent, EntityHandle child) {
-  MarkNeedsFullRebuild(parent);
-  MarkDirty(parent, components::DirtyFlagsComponent::All);
-  MarkDirtySubtree(child, components::DirtyFlagsComponent::All);
+  const auto xmlNode = xml::XMLNode::TryCast(child);
+  if (!xmlNode || xmlNode->type() == xml::XMLNode::Type::Element) {
+    MarkNeedsFullRebuild(parent);
+    MarkDirty(parent, components::DirtyFlagsComponent::All);
+    MarkDirtySubtree(child, components::DirtyFlagsComponent::All);
+  } else {
+    if (xmlNode->type() == xml::XMLNode::Type::Data ||
+        xmlNode->type() == xml::XMLNode::Type::CData) {
+      RefreshParentProjectedContent(parent);
+      if (HasNonWhitespaceValue(child)) {
+        TreeMutation::InvalidateTextContentStyles(parent);
+      }
+    }
+    if (parent.all_of<components::TextComponent>()) {
+      MarkDirty(parent, components::DirtyFlagsComponent::All);
+    }
+  }
   AdoptParentLifetime(parent, child);
   BumpMutationRevision(parent);
 }
@@ -261,6 +582,7 @@ void TreeMutation::SetValue(EntityHandle node, const RcStringOrRef& value) {
   const bool hadText = HasNonWhitespaceValue(node);
   donner::components::TreeMutationContext::DefaultSetValue(node, value);
   if (parent) {
+    RefreshParentProjectedContent(*parent);
     BumpMutationRevision(*parent);
     if (hadText != HasNonWhitespaceValue(node)) {
       InvalidateTextContentStyles(*parent);
@@ -287,12 +609,19 @@ void TreeMutation::InsertBefore(EntityHandle parent, EntityHandle newNode,
   CheckReferenceChild(parent, referenceNode);
   [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);
 
+  const Entity oldParent = ParentOf(newNode);
+  const bool movingTextNode = IsTextDataNode(newNode);
   const auto left = NodeLifetimeCollector::NeighborInDetachedTree(newNode);
   MarkOldParentDirty(newNode);
 
   parent.get<donner::components::TreeComponent>().insertBefore(
       *parent.registry(), newNode.entity(), referenceNode ? referenceNode.entity() : entt::null);
-  SplitDirectTextAtInsertedChild(newNode);
+  if (movingTextNode && oldParent != entt::null && oldParent != parent.entity()) {
+    RefreshParentProjectedContent(EntityHandle(*parent.registry(), oldParent));
+  }
+  if (!SplitDirectTextAtInsertedChild(newNode)) {
+    RefreshParentTextIfNeeded(parent);
+  }
   UpdateAfterInsertion(parent, newNode);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
 }
@@ -305,6 +634,9 @@ void TreeMutation::UndoRemove(EntityHandle parent, EntityHandle node, EntityHand
 
   parent.get<donner::components::TreeComponent>().insertBefore(
       *parent.registry(), node.entity(), nextSibling ? nextSibling.entity() : entt::null);
+  if (!SplitDirectTextAtInsertedChild(node)) {
+    RefreshParentTextIfNeeded(parent);
+  }
   UpdateAfterInsertion(parent, node);
 }
 
@@ -312,11 +644,18 @@ void TreeMutation::AppendChild(EntityHandle parent, EntityHandle child) {
   CheckCanInsert(parent, child);
   [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);
 
+  const Entity oldParent = ParentOf(child);
+  const bool movingTextNode = IsTextDataNode(child);
   const auto left = NodeLifetimeCollector::NeighborInDetachedTree(child);
   MarkOldParentDirty(child);
 
   parent.get<donner::components::TreeComponent>().appendChild(*parent.registry(), child.entity());
-  SplitDirectTextAtInsertedChild(child);
+  if (movingTextNode && oldParent != entt::null && oldParent != parent.entity()) {
+    RefreshParentProjectedContent(EntityHandle(*parent.registry(), oldParent));
+  }
+  if (!SplitDirectTextAtInsertedChild(child)) {
+    RefreshParentTextIfNeeded(parent);
+  }
   UpdateAfterInsertion(parent, child);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
 }
@@ -329,13 +668,24 @@ void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, Enti
                            "oldChild must be a child of parent");
   [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);
 
+  const Entity oldParent = ParentOf(newChild);
+  const bool movingTextNode = IsTextDataNode(newChild);
+  const bool replacingTextNode = movingTextNode || IsTextDataNode(oldChild);
   const auto left = NodeLifetimeCollector::NeighborInDetachedTree(newChild);
   const auto leftByOldChild = NodeLifetimeCollector::NeighborInDetachedTree(oldChild);
   MarkOldParentDirty(newChild);
 
   parent.get<donner::components::TreeComponent>().replaceChild(
       *parent.registry(), newChild.entity(), oldChild.entity());
-  SplitDirectTextAtReplacedChild(newChild, oldChild);
+  if (movingTextNode && oldParent != entt::null && oldParent != parent.entity()) {
+    RefreshParentProjectedContent(EntityHandle(*parent.registry(), oldParent));
+  }
+  if (replacingTextNode) {
+    RefreshParentProjectedContent(parent);
+  }
+  if (!SplitDirectTextAtReplacedChild(newChild, oldChild) && !replacingTextNode) {
+    RefreshParentTextIfNeeded(parent);
+  }
 
   MarkNeedsFullRebuild(parent);
   MarkDirty(parent, components::DirtyFlagsComponent::All);

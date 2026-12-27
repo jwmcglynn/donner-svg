@@ -197,8 +197,7 @@ public:
   MixBlendMode mode() const;
 
   /**
-   * Set the blend mode. This writes the `mode` attribute, and does not edit the document's source
-   * text.
+   * Set the blend mode. This writes the `mode` attribute.
    *
    * @param value Blend mode.
    */
