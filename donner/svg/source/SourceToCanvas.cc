@@ -39,6 +39,23 @@ using donner::components::TreeComponent;
 constexpr std::string_view kRunTag = "__donner_run__";
 constexpr std::string_view kKeepTag = "__donner_keep__";
 
+std::string ChooseAbsentTag(std::string_view base, std::string_view haystackA,
+                            std::string_view haystackB = {}) {
+  auto absent = [&](std::string_view tag) {
+    return haystackA.find(tag) == std::string_view::npos &&
+           haystackB.find(tag) == std::string_view::npos;
+  };
+  if (absent(base)) {
+    return std::string(base);
+  }
+  for (std::size_t suffix = 0;; ++suffix) {
+    std::string candidate = std::string(base) + "_" + std::to_string(suffix);
+    if (absent(candidate)) {
+      return candidate;
+    }
+  }
+}
+
 struct SuppressObserverGuard {
   SourceViewImpl& impl;
   bool previous;
@@ -91,23 +108,6 @@ std::vector<Entity> CollectChildren(const Registry& registry, Entity parent) {
   return children;
 }
 
-std::optional<std::size_t> ParseKeepIndex(const xml::XMLNode& node) {
-  if (node.type() != xml::XMLNode::Type::Element || node.tagName().name != kKeepTag) {
-    return std::nullopt;
-  }
-  const std::optional<RcString> value = node.getAttribute("k");
-  if (!value.has_value()) {
-    return std::nullopt;
-  }
-  std::size_t index = 0;
-  const std::string_view text(*value);
-  const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), index);
-  if (ec != std::errc{} || ptr != text.data() + text.size()) {
-    return std::nullopt;
-  }
-  return index;
-}
-
 struct KeptPlaceholder {
   std::vector<Entity> entities;
   std::size_t docStart = 0;
@@ -124,6 +124,8 @@ struct SiblingRun {
   std::size_t docEnd = 0;
   std::vector<Entity> children;
   std::vector<KeptPlaceholder> kept;
+  std::string runTag{kRunTag};
+  std::string keepTag{kKeepTag};
   std::string wrappedPrefix;
   std::string runText;
   std::string wrappedText;
@@ -131,10 +133,36 @@ struct SiblingRun {
   Entity wrappedElement = entt::null;
 };
 
-std::string BuildNamespaceWrapperOpen(const Registry& registry, Entity parent) {
+std::optional<std::size_t> ParseKeepIndex(const xml::XMLNode& node, const SiblingRun& run) {
+  if (node.type() != xml::XMLNode::Type::Element || node.tagName().name != run.keepTag) {
+    return std::nullopt;
+  }
+  const std::optional<RcString> value = node.getAttribute("k");
+  if (!value.has_value()) {
+    return std::nullopt;
+  }
+  std::size_t index = 0;
+  const std::string_view text(*value);
+  const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), index);
+  if (ec != std::errc{} || ptr != text.data() + text.size() || index >= run.kept.size()) {
+    return std::nullopt;
+  }
+  const std::optional<SourceRange> loc = node.getNodeLocation();
+  if (!loc.has_value() || !loc->start.offset.has_value() || !loc->end.offset.has_value()) {
+    return std::nullopt;
+  }
+  if (*loc->start.offset != run.kept[index].wrappedStart ||
+      *loc->end.offset != run.kept[index].wrappedEnd) {
+    return std::nullopt;
+  }
+  return index;
+}
+
+std::string BuildNamespaceWrapperOpen(const Registry& registry, Entity parent,
+                                      std::string_view runTag) {
   const auto bindings = CollectNamespaceBindings(registry, parent);
   std::string tag = "<";
-  tag.append(kRunTag);
+  tag.append(runTag);
   for (const auto& [prefix, uri] : bindings) {
     const std::optional<RcString> escaped = xml::EscapeAttributeValue(uri, '"');
     if (!escaped.has_value()) {
@@ -392,7 +420,7 @@ void AppendKeptRangePlaceholder(SiblingRun& run, std::vector<Entity> entities, s
   const std::size_t k = run.kept.size();
   const std::size_t wStart = run.wrappedPrefix.size() + run.runText.size();
   run.runText.push_back('<');
-  run.runText.append(kKeepTag);
+  run.runText.append(run.keepTag);
   run.runText.append(" k=\"");
   run.runText.append(std::to_string(k));
   run.runText.append("\"/>");
@@ -498,8 +526,14 @@ void FlushKeptBatch(SiblingRun& run, std::vector<Entity>& pendingKept, std::size
 
 void AssembleRunText(const SourceViewImpl& impl, SiblingRun& run, std::size_t editStart,
                      std::size_t editEnd, std::string_view replacement) {
+  const std::string_view origRunSlice =
+      run.docStart <= run.docEnd && run.docEnd <= impl.sourceText.size()
+          ? std::string_view(impl.sourceText).substr(run.docStart, run.docEnd - run.docStart)
+          : std::string_view();
+  run.runTag = ChooseAbsentTag(kRunTag, origRunSlice, replacement);
+  run.keepTag = ChooseAbsentTag(kKeepTag, origRunSlice, replacement);
   run.wrappedPrefix =
-      impl.doctypeDeclaration + BuildNamespaceWrapperOpen(impl.registry(), run.parent);
+      impl.doctypeDeclaration + BuildNamespaceWrapperOpen(impl.registry(), run.parent, run.runTag);
   run.runText.clear();
   run.kept.clear();
   if (!TryOpeningTagOnlyOptimization(impl, run, editStart, editEnd, replacement)) {
@@ -552,7 +586,7 @@ void AssembleRunText(const SourceViewImpl& impl, SiblingRun& run, std::size_t ed
       FlushKeptBatch(run, pendingKept, keptStart, keptEnd);
     }
   }
-  run.wrappedText = run.wrappedPrefix + run.runText + "</" + std::string(kRunTag) + ">";
+  run.wrappedText = run.wrappedPrefix + run.runText + "</" + run.runTag + ">";
 }
 
 std::string ReconstructAcceptedRunBytes(const SourceViewImpl& impl, const SiblingRun& run,
@@ -698,7 +732,7 @@ Entity CloneParsedSubtree(xml::XMLDocument& dstDoc, const xml::XMLNode& parsed,
 void AppendClonedChild(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedChild,
                        const xml::XMLNode& newParent, const SiblingRun& run,
                        PendingCommitState& state) {
-  if (const std::optional<std::size_t> keepIndex = ParseKeepIndex(parsedChild);
+  if (const std::optional<std::size_t> keepIndex = ParseKeepIndex(parsedChild, run);
       keepIndex.has_value() && *keepIndex < run.kept.size()) {
     for (const Entity keptEntity : run.kept[*keepIndex].entities) {
       state.matchedOld.insert(keptEntity);
@@ -806,7 +840,7 @@ bool MarkKeptEntitiesMatched(const xml::XMLNode& node, const SiblingRun& run,
                              PendingCommitState& state,
                              const std::vector<Entity>* oldChildren = nullptr,
                              std::size_t* oldIdx = nullptr) {
-  const std::optional<std::size_t> keepIdx = ParseKeepIndex(node);
+  const std::optional<std::size_t> keepIdx = ParseKeepIndex(node, run);
   if (!keepIdx.has_value() || *keepIdx >= run.kept.size()) {
     return false;
   }
@@ -865,13 +899,13 @@ bool ExactNodeMatch(Registry& reg, Entity oldEntity, const xml::XMLNode& parsed)
 }
 
 void MatchPrefixAndSuffix(Registry& reg, std::span<const Entity> oldSlice,
-                          std::span<const xml::XMLNode> newNodes,
+                          std::span<const xml::XMLNode> newNodes, const SiblingRun& run,
                           std::vector<std::optional<std::size_t>>& matchOfNew,
                           std::vector<bool>& matchedOld) {
   std::size_t oldFront = 0;
   std::size_t newFront = 0;
   while (oldFront < oldSlice.size() && newFront < newNodes.size() &&
-         !ParseKeepIndex(newNodes[newFront]).has_value() &&
+         !ParseKeepIndex(newNodes[newFront], run).has_value() &&
          ExactNodeMatch(reg, oldSlice[oldFront], newNodes[newFront])) {
     matchOfNew[newFront] = oldFront;
     matchedOld[oldFront] = true;
@@ -881,7 +915,7 @@ void MatchPrefixAndSuffix(Registry& reg, std::span<const Entity> oldSlice,
   std::size_t oldBack = oldSlice.size();
   std::size_t newBack = newNodes.size();
   while (oldBack > oldFront && newBack > newFront &&
-         !ParseKeepIndex(newNodes[newBack - 1]).has_value() &&
+         !ParseKeepIndex(newNodes[newBack - 1], run).has_value() &&
          ExactNodeMatch(reg, oldSlice[oldBack - 1], newNodes[newBack - 1])) {
     --oldBack;
     --newBack;
@@ -893,7 +927,7 @@ void MatchPrefixAndSuffix(Registry& reg, std::span<const Entity> oldSlice,
 void MarkKeptInPlan(std::span<const Entity> oldSlice, std::span<const xml::XMLNode> newNodes,
                     const SiblingRun& run, std::vector<bool>& matchedOld) {
   for (const xml::XMLNode& newNode : newNodes) {
-    const std::optional<std::size_t> keepIdx = ParseKeepIndex(newNode);
+    const std::optional<std::size_t> keepIdx = ParseKeepIndex(newNode, run);
     if (!keepIdx.has_value() || *keepIdx >= run.kept.size()) {
       continue;
     }
@@ -933,11 +967,11 @@ std::optional<std::size_t> FindIdMatchInOld(Registry& reg, std::span<const Entit
 }
 
 void MatchByIdInOrder(Registry& reg, std::span<const Entity> oldSlice,
-                      std::span<const xml::XMLNode> newNodes, bool requireSameTag,
-                      std::vector<std::optional<std::size_t>>& matchOfNew,
+                      std::span<const xml::XMLNode> newNodes, const SiblingRun& run,
+                      bool requireSameTag, std::vector<std::optional<std::size_t>>& matchOfNew,
                       std::vector<bool>& matchedOld) {
   for (std::size_t ni = 0; ni < newNodes.size(); ++ni) {
-    if (matchOfNew[ni].has_value() || ParseKeepIndex(newNodes[ni]).has_value() ||
+    if (matchOfNew[ni].has_value() || ParseKeepIndex(newNodes[ni], run).has_value() ||
         newNodes[ni].type() != xml::XMLNode::Type::Element) {
       continue;
     }
@@ -949,14 +983,14 @@ void MatchByIdInOrder(Registry& reg, std::span<const Entity> oldSlice,
 }
 
 void MatchRemainingNodes(Registry& reg, std::span<const Entity> oldSlice,
-                         std::span<const xml::XMLNode> newNodes,
+                         std::span<const xml::XMLNode> newNodes, const SiblingRun& run,
                          std::vector<std::optional<std::size_t>>& matchOfNew,
                          std::vector<bool>& matchedOld) {
-  MatchByIdInOrder(reg, oldSlice, newNodes, true, matchOfNew, matchedOld);
-  MatchByIdInOrder(reg, oldSlice, newNodes, false, matchOfNew, matchedOld);
+  MatchByIdInOrder(reg, oldSlice, newNodes, run, true, matchOfNew, matchedOld);
+  MatchByIdInOrder(reg, oldSlice, newNodes, run, false, matchOfNew, matchedOld);
   std::size_t oldScan = 0;
   for (std::size_t ni = 0; ni < newNodes.size(); ++ni) {
-    if (matchOfNew[ni].has_value() || ParseKeepIndex(newNodes[ni]).has_value()) {
+    if (matchOfNew[ni].has_value() || ParseKeepIndex(newNodes[ni], run).has_value()) {
       continue;
     }
     while (oldScan < oldSlice.size() && matchedOld[oldScan]) {
@@ -972,7 +1006,7 @@ void MatchRemainingNodes(Registry& reg, std::span<const Entity> oldSlice,
 
 void AdvanceOldCursorPastKept(const xml::XMLNode& newNode, const SiblingRun& run,
                               std::span<const Entity> oldSlice, std::size_t& oldCursor) {
-  const std::size_t keepIdx = *ParseKeepIndex(newNode);
+  const std::size_t keepIdx = *ParseKeepIndex(newNode, run);
   if (run.kept[keepIdx].entities.empty()) {
     return;
   }
@@ -1005,8 +1039,8 @@ void DiffSiblingSlice(xml::XMLDocument& dstDoc, Entity targetParent,
   std::vector<std::optional<std::size_t>> matchOfNew(newNodes.size());
   std::vector<bool> matchedOld(oldSlice.size(), false);
   MarkKeptInPlan(oldSlice, newNodes, run, matchedOld);
-  MatchPrefixAndSuffix(reg, oldSlice, newNodes, matchOfNew, matchedOld);
-  MatchRemainingNodes(reg, oldSlice, newNodes, matchOfNew, matchedOld);
+  MatchPrefixAndSuffix(reg, oldSlice, newNodes, run, matchOfNew, matchedOld);
+  MatchRemainingNodes(reg, oldSlice, newNodes, run, matchOfNew, matchedOld);
 
   std::size_t oldCursor = 0;
   bool insertedAny = false;
@@ -1057,7 +1091,7 @@ bool HasKeptChildOf(const Registry& reg, const xml::XMLNode& newEl, Entity oldEl
                     const SiblingRun& run) {
   for (std::optional<xml::XMLNode> child = newEl.firstChild(); child.has_value();
        child = child->nextSibling()) {
-    const std::optional<std::size_t> keepIdx = ParseKeepIndex(*child);
+    const std::optional<std::size_t> keepIdx = ParseKeepIndex(*child, run);
     if (!keepIdx.has_value() || *keepIdx >= run.kept.size()) {
       continue;
     }
@@ -1192,15 +1226,15 @@ bool TryFullDocumentReparse(SourceViewImpl& impl, const std::string& candidatePa
   return true;
 }
 
-bool HasInvalidStyleElementChild(const xml::XMLNode& node) {
+bool HasInvalidStyleElementChild(const xml::XMLNode& node, const SiblingRun& run) {
   const bool isStyle = node.type() == xml::XMLNode::Type::Element && node.tagName().name == "style";
   for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
        child = child->nextSibling()) {
     if (child->type() == xml::XMLNode::Type::Element) {
-      if (ParseKeepIndex(*child).has_value()) {
+      if (ParseKeepIndex(*child, run).has_value()) {
         continue;
       }
-      if (isStyle || HasInvalidStyleElementChild(*child)) {
+      if (isStyle || HasInvalidStyleElementChild(*child, run)) {
         return true;
       }
     }
@@ -1287,7 +1321,7 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
                         const xml::XMLNode& parsedRunRoot, std::size_t editDocStart,
                         std::size_t editDocEnd, std::size_t replacementSize,
                         SourceEditResult& outResult) {
-  if (HasInvalidStyleElementChild(parsedRunRoot)) {
+  if (HasInvalidStyleElementChild(parsedRunRoot, run)) {
     outResult.diagnostic = ParseDiagnostic::Error(
         "Unexpected <style> element contents",
         SourceRange{FileOffset::Offset(run.docStart), FileOffset::Offset(run.docEnd)});
@@ -1368,14 +1402,27 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
   return true;
 }
 
-std::optional<xml::XMLNode> FirstElementChild(const xml::XMLNode& root) {
+std::optional<xml::XMLNode> UniqueWrapperElement(const xml::XMLNode& root,
+                                                 std::string_view expectedTag) {
+  std::optional<xml::XMLNode> found;
   for (std::optional<xml::XMLNode> child = root.firstChild(); child.has_value();
        child = child->nextSibling()) {
-    if (child->type() == xml::XMLNode::Type::Element) {
-      return child;
+    if (child->type() != xml::XMLNode::Type::Element) {
+      continue;
     }
+    if (found.has_value() || child->tagName().toString() != expectedTag) {
+      return std::nullopt;
+    }
+    found = child;
   }
-  return std::nullopt;
+  return found;
+}
+
+bool ValidateWrapperBounds(const xml::XMLNode& wrapper, std::size_t expectedStart,
+                           std::size_t expectedEnd) {
+  const std::optional<SourceRange> loc = wrapper.getNodeLocation();
+  return loc.has_value() && loc->start.offset.has_value() && loc->end.offset.has_value() &&
+         *loc->start.offset == expectedStart && *loc->end.offset == expectedEnd;
 }
 
 std::size_t MapWrappedOffsetToPane(const SourceViewImpl& impl, const SiblingRun& run,
@@ -1440,8 +1487,13 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
     outResult.limitExceeded = IsLimitDiagnostic(*outResult.diagnostic);
     return false;
   }
-  const std::optional<xml::XMLNode> parsedRoot = FirstElementChild(xmlParsed.result().root());
-  if (!parsedRoot.has_value()) {
+  const std::optional<xml::XMLNode> parsedRoot =
+      UniqueWrapperElement(xmlParsed.result().root(), run->runTag);
+  if (!parsedRoot.has_value() ||
+      !ValidateWrapperBounds(*parsedRoot, impl.doctypeDeclaration.size(), run->wrappedText.size())) {
+    outResult.diagnostic = ParseDiagnostic::Error(
+        "Unexpected wrapper structure in fragment edit",
+        SourceRange{FileOffset::Offset(run->docStart), FileOffset::Offset(run->docEnd)});
     return false;
   }
   return TryCommitParsedRun(impl, *run, *parsedRoot, editDocStart, editDocEnd, replacement.size(),
@@ -1508,6 +1560,30 @@ void SyncParsedPrologNodes(SourceViewImpl& impl, const xml::XMLDocument& parsedP
   internal::SyncPrologXmlStylesheets(impl.document);
 }
 
+bool HasOnlyValidPrologNodes(const xml::XMLNode& docRoot, std::string_view probeTag) {
+  bool sawProbe = false;
+  for (std::optional<xml::XMLNode> child = docRoot.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (sawProbe) {
+      return false;
+    }
+    const xml::XMLNode::Type type = child->type();
+    if (type == xml::XMLNode::Type::Element) {
+      if (child->tagName().toString() != probeTag || child->firstChild().has_value()) {
+        return false;
+      }
+      sawProbe = true;
+    } else if (type == xml::XMLNode::Type::Data) {
+      const std::optional<RcString> value = child->value();
+      if (value.has_value() &&
+          std::string_view(*value).find_first_not_of(" \t\r\n") != std::string_view::npos) {
+        return false;
+      }
+    }
+  }
+  return sawProbe;
+}
+
 bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                         std::string_view replacement, bool& needsFullReparse,
                         SourceEditResult& outResult) {
@@ -1517,12 +1593,19 @@ bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
   bool editApplied = false;
   const std::string candidateProlog = SpliceSliceWithDraftsAndEdit(
       impl, 0, impl.prologBytes, docStart, docEnd, replacement, editApplied);
-  const std::string probe = candidateProlog + "<" + std::string(kRunTag) + "/>";
+  const std::string probeTag = ChooseAbsentTag(kRunTag, candidateProlog);
+  const std::string probe = candidateProlog + "<" + probeTag + "/>";
   impl.bytesRead += probe.size();
   auto xmlParsed = xml::XMLParser::Parse(probe, BuildFragmentXmlOptions(impl.options));
   if (xmlParsed.hasError()) {
     outResult.diagnostic = xmlParsed.error();
     outResult.limitExceeded = IsLimitDiagnostic(xmlParsed.error());
+    return false;
+  }
+  if (!HasOnlyValidPrologNodes(xmlParsed.result().root(), probeTag)) {
+    outResult.diagnostic = ParseDiagnostic::Error(
+        "Unexpected content before root element",
+        SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
     return false;
   }
   if (ExtractDoctypeDeclaration(candidateProlog) != impl.doctypeDeclaration) {
@@ -1533,29 +1616,6 @@ bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
   const std::size_t oldProlog = impl.prologBytes;
   impl.prologBytes = candidateProlog.size();
   CommitSimpleSourceSlice(impl, 0, oldProlog, candidateProlog, outResult);
-  return true;
-}
-
-bool TryApplyEpilogEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                        std::string_view replacement, SourceEditResult& outResult) {
-  const std::size_t rootEnd = impl.sourceText.size() - impl.epilogBytes;
-  if (docStart < rootEnd || DraftCrossesOffset(impl.drafts, rootEnd)) {
-    return false;
-  }
-  bool editApplied = false;
-  const std::string candidateEpilog = SpliceSliceWithDraftsAndEdit(
-      impl, rootEnd, impl.sourceText.size(), docStart, docEnd, replacement, editApplied);
-  const std::string probe = "<" + std::string(kRunTag) + "/>" + candidateEpilog;
-  impl.bytesRead += probe.size();
-  auto xmlParsed = xml::XMLParser::Parse(probe, BuildFragmentXmlOptions(impl.options));
-  if (xmlParsed.hasError()) {
-    outResult.diagnostic = xmlParsed.error();
-    outResult.limitExceeded = IsLimitDiagnostic(xmlParsed.error());
-    return false;
-  }
-  const std::size_t oldEnd = impl.sourceText.size();
-  impl.epilogBytes = candidateEpilog.size();
-  CommitSimpleSourceSlice(impl, rootEnd, oldEnd, candidateEpilog, outResult);
   return true;
 }
 
@@ -1578,11 +1638,44 @@ bool HasOnlyValidEpilogSiblings(const xml::XMLNode& parsedRoot) {
   return true;
 }
 
+bool TryApplyEpilogEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
+                        std::string_view replacement, SourceEditResult& outResult) {
+  const std::size_t rootEnd = impl.sourceText.size() - impl.epilogBytes;
+  if (docStart < rootEnd || DraftCrossesOffset(impl.drafts, rootEnd)) {
+    return false;
+  }
+  bool editApplied = false;
+  const std::string candidateEpilog = SpliceSliceWithDraftsAndEdit(
+      impl, rootEnd, impl.sourceText.size(), docStart, docEnd, replacement, editApplied);
+  const std::string probeTag = ChooseAbsentTag(kRunTag, candidateEpilog);
+  const std::string probe = "<" + probeTag + "/>" + candidateEpilog;
+  impl.bytesRead += probe.size();
+  auto xmlParsed = xml::XMLParser::Parse(probe, BuildFragmentXmlOptions(impl.options));
+  if (xmlParsed.hasError()) {
+    outResult.diagnostic = xmlParsed.error();
+    outResult.limitExceeded = IsLimitDiagnostic(xmlParsed.error());
+    return false;
+  }
+  const std::optional<xml::XMLNode> parsedProbe = xmlParsed.result().root().firstChild();
+  if (!parsedProbe.has_value() || parsedProbe->type() != xml::XMLNode::Type::Element ||
+      parsedProbe->tagName().toString() != probeTag || parsedProbe->firstChild().has_value() ||
+      !HasOnlyValidEpilogSiblings(*parsedProbe)) {
+    outResult.diagnostic = ParseDiagnostic::Error(
+        "Unexpected content after root element",
+        SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
+    return false;
+  }
+  const std::size_t oldEnd = impl.sourceText.size();
+  impl.epilogBytes = candidateEpilog.size();
+  CommitSimpleSourceSlice(impl, rootEnd, oldEnd, candidateEpilog, outResult);
+  return true;
+}
+
 std::optional<std::size_t> ValidateClosingTagProbe(const xml::XMLDocument& doc,
                                                    std::string_view rootTag, std::size_t maxBytes) {
-  const std::optional<xml::XMLNode> parsedRoot = FirstElementChild(doc.root());
+  const std::optional<xml::XMLNode> parsedRoot = UniqueWrapperElement(doc.root(), rootTag);
   if (!parsedRoot.has_value() || parsedRoot->firstChild().has_value() ||
-      !HasOnlyValidEpilogSiblings(*parsedRoot) || parsedRoot->tagName().toString() != rootTag) {
+      !HasOnlyValidEpilogSiblings(*parsedRoot)) {
     return std::nullopt;
   }
   const std::size_t newCloseBytes = RangeByteLength(parsedRoot->getClosingTagLocation());
@@ -1788,13 +1881,13 @@ bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::si
     outResult.limitExceeded = IsLimitDiagnostic(xmlParsed.error());
     return false;
   }
-  const std::optional<xml::XMLNode> parsedRoot = FirstElementChild(xmlParsed.result().root());
   const std::string rootTag =
       impl.registry().get<TreeComponent>(impl.rootEntity()).tagName().toString();
+  const std::optional<xml::XMLNode> parsedRoot =
+      UniqueWrapperElement(xmlParsed.result().root(), rootTag);
   const std::size_t newOpenBytes =
       parsedRoot.has_value() ? RangeByteLength(parsedRoot->getOpeningTagLocation()) : 0;
-  if (!parsedRoot.has_value() || parsedRoot->nextSibling().has_value() ||
-      parsedRoot->tagName().toString() != rootTag || newOpenBytes == 0) {
+  if (!parsedRoot.has_value() || !HasOnlyValidEpilogSiblings(*parsedRoot) || newOpenBytes == 0) {
     needsFullReparse = true;
     return false;
   }
@@ -1948,6 +2041,10 @@ bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size
     return false;
   }
   ParseWarningSink warnings = ParseWarningSink::Disabled();
+  if (!impl.lengthsValid) {
+    return allowFullDocumentReparse &&
+           TryFullDocumentReparse(impl, candidatePane, outResult, warnings);
+  }
   if (TouchesRootTagOrOutside(impl, docStart, docEnd, replacement)) {
     return TryApplyRootOrOutsideWithFallback(impl, docStart, docEnd, replacement, candidatePane,
                                              allowFullDocumentReparse, outResult, warnings);

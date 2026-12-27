@@ -295,7 +295,7 @@ bool ApplyXMLSourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
                                         const std::vector<xml::XMLSourceDelta>& sourceDeltas,
                                         bool sourceTextRefused, std::string* previousSourceText,
                                         std::optional<std::string>* lastWritebackSourceText) {
-  if (!app.hasDocument() || !app.document().hasSourceView() || sourceDeltas.empty()) {
+  if (!app.hasDocument() || sourceDeltas.empty()) {
     return false;
   }
 

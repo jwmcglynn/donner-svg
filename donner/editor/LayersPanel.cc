@@ -818,9 +818,6 @@ LayersPanel::ActionAvailability LayersPanel::addLayerAvailability(const EditorAp
   if (!app.hasDocument()) {
     return {.canApply = false, .reason = "Open a document to add layers."};
   }
-  if (!app.document().hasSourceView()) {
-    return {.canApply = false, .reason = "This document has no editable source."};
-  }
   return {.canApply = true};
 }
 

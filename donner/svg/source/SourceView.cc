@@ -53,6 +53,7 @@ struct LengthAssigner {
   Entity cursorParent = entt::null;
   Entity cursorNext = entt::null;
   bool inOpeningTag = false;
+  bool checkOpeningTagName = false;
   bool inClosingTag = false;
   bool inDataNode = false;
   std::size_t tagStart = 0;
@@ -175,16 +176,30 @@ struct LengthAssigner {
       return;
     }
     inOpeningTag = true;
+    checkOpeningTagName = true;
     tagStart = start;
     stack.push_back(cursorNext);
     startOffsets.push_back(start);
   }
 
-  void onOpeningTagToken(XMLTokenType type, std::size_t end) {
+  void onOpeningTagToken(XMLTokenType type, std::size_t start, std::size_t end) {
+    if (checkOpeningTagName && type == XMLTokenType::TagName) {
+      checkOpeningTagName = false;
+      const Entity el = stack.back();
+      const std::string expectedTag = registry.get<TreeComponent>(el).tagName().toString();
+      if (source.substr(start, end - start) != expectedTag) {
+        ok = false;
+      }
+      return;
+    }
     if (type == XMLTokenType::TagSelfClose) {
       const Entity el = stack.back();
       stack.pop_back();
       startOffsets.pop_back();
+      if (firstXmlChild(el) != entt::null) {
+        ok = false;
+        return;
+      }
       const std::size_t len = end - tagStart;
       registry.emplace_or_replace<SourceNodeLengths>(
           el, SourceNodeLengths{.totalBytes = len, .openingTagBytes = len, .closingTagBytes = 0});
@@ -208,6 +223,11 @@ struct LengthAssigner {
     }
     inClosingTag = false;
     if (stack.empty()) {
+      ok = false;
+      return;
+    }
+    flushDataNode();
+    if (cursorNext != entt::null) {
       ok = false;
       return;
     }
@@ -254,7 +274,7 @@ struct LengthAssigner {
     if (token.type == XMLTokenType::TagOpen) {
       onTagOpen(start, token.text(source));
     } else if (inOpeningTag) {
-      onOpeningTagToken(token.type, end);
+      onOpeningTagToken(token.type, start, end);
     } else if (inClosingTag) {
       onClosingTagToken(token.type, end);
     } else if (IsContentToken(token.type)) {
@@ -588,12 +608,13 @@ bool SourceViewImpl::initializeLengthsFromSource() {
   ClearAllChildByteBlocks(registry());
   const bool ok =
       AssignLengthsFromTokens(registry(), rootEntity(), sourceText, prologBytes, epilogBytes);
+  lengthsValid = ok && VerifyNodeLengthSums(registry(), rootEntity());
   if (ok) {
     doctypeDeclaration =
         ExtractDoctypeDeclaration(std::string_view(sourceText).substr(0, prologBytes));
     hasDoctypeOrEntities = !doctypeDeclaration.empty();
   }
-  return ok;
+  return lengthsValid;
 }
 
 std::optional<SourceRange> FindNthTokenRange(std::string_view slice, std::size_t baseOffset,
@@ -625,6 +646,7 @@ std::optional<SourceRange> FindNthTokenRange(std::string_view slice, std::size_t
 
 std::optional<XMLTokenType> TokenTypeForOutsideRootNode(xml::XMLNode::Type type) {
   switch (type) {
+    case xml::XMLNode::Type::XMLDeclaration: return XMLTokenType::XmlDeclaration;
     case xml::XMLNode::Type::DocType: return XMLTokenType::Doctype;
     case xml::XMLNode::Type::Comment: return XMLTokenType::Comment;
     case xml::XMLNode::Type::ProcessingInstruction: return XMLTokenType::ProcessingInstruction;
@@ -684,6 +706,9 @@ std::optional<SourceRange> ComputeOutsideRootNodeRange(const SourceViewImpl& imp
 }
 
 std::optional<SourceRange> SourceViewImpl::nodeRange(Entity entity) const {
+  if (!lengthsValid) {
+    return std::nullopt;
+  }
   if (const auto range = ComputeNodeRange(registry(), rootEntity(), entity, prologBytes)) {
     return range;
   }
@@ -691,10 +716,16 @@ std::optional<SourceRange> SourceViewImpl::nodeRange(Entity entity) const {
 }
 
 std::optional<SourceRange> SourceViewImpl::openingTagRange(Entity entity) const {
+  if (!lengthsValid) {
+    return std::nullopt;
+  }
   return ComputeOpeningTagRange(registry(), rootEntity(), entity, prologBytes);
 }
 
 std::optional<SourceRange> SourceViewImpl::closingTagRange(Entity entity) const {
+  if (!lengthsValid) {
+    return std::nullopt;
+  }
   return ComputeClosingTagRange(registry(), rootEntity(), entity, prologBytes);
 }
 

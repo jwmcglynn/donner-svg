@@ -12,6 +12,7 @@
 #include "donner/base/xml/XMLTokenizer.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/base/xml/internal/XMLWriterEntity.h"
@@ -36,6 +37,26 @@ const std::string& CurrentSourceText(const SourceViewImpl& impl, const Pending& 
   return pending.useInPlaceDeltas ? impl.sourceText : pending.nextSourceText;
 }
 
+std::size_t MapWorkingOffsetToOriginal(const Pending& pending, std::size_t workingOffset) {
+  std::size_t origOffset = workingOffset;
+  for (auto it = pending.byteDeltas.rbegin(); it != pending.byteDeltas.rend(); ++it) {
+    if (origOffset >= it->start + it->newText.size()) {
+      origOffset = origOffset - it->newText.size() + it->oldLength;
+    }
+  }
+  return origOffset;
+}
+
+bool WorkingRangeOverlapsDraft(const SourceViewImpl& impl, const Pending& pending,
+                               std::size_t workingStart, std::size_t workingEnd) {
+  if (impl.drafts.empty()) {
+    return false;
+  }
+  const std::size_t origStart = MapWorkingOffsetToOriginal(pending, workingStart);
+  const std::size_t origEnd = MapWorkingOffsetToOriginal(pending, workingEnd);
+  return impl.drafts.overlaps(origStart, origEnd);
+}
+
 std::string SliceSourceAtWorkingRange(const SourceViewImpl& impl, const Pending& pending,
                                       std::size_t start, std::size_t len) {
   if (len == 0) {
@@ -44,13 +65,7 @@ std::string SliceSourceAtWorkingRange(const SourceViewImpl& impl, const Pending&
   if (!pending.useInPlaceDeltas) {
     return pending.nextSourceText.substr(start, len);
   }
-  std::size_t origStart = start;
-  for (auto it = pending.byteDeltas.rbegin(); it != pending.byteDeltas.rend(); ++it) {
-    if (origStart >= it->start + it->newText.size()) {
-      origStart = origStart - it->newText.size() + it->oldLength;
-    }
-  }
-  return impl.sourceText.substr(origStart, len);
+  return impl.sourceText.substr(MapWorkingOffsetToOriginal(pending, start), len);
 }
 
 void ApplyTextDelta(const SourceViewImpl& impl, Pending& pending, std::size_t start,
@@ -546,7 +561,7 @@ Expected<void, DomError> ReplaceExistingAttribute(SourceViewImpl& impl, Pending&
                                                   std::string_view newValue) {
   const std::size_t vStart = *existing.valueRange.start.offset;
   const std::size_t vEnd = *existing.valueRange.end.offset;
-  if (impl.drafts.overlaps(vStart, vEnd) ||
+  if (WorkingRangeOverlapsDraft(impl, pending, vStart, vEnd) ||
       ContainsEntityReference(
           std::string_view(CurrentSourceText(impl, pending)).substr(vStart, vEnd - vStart))) {
     return Refuse("Attribute value overlaps an unaccepted draft or entity reference");
@@ -585,7 +600,7 @@ Expected<void, DomError> InsertNewAttribute(SourceViewImpl& impl, Pending& pendi
     --trimPos;
   }
   const std::size_t trimmedBytes = *insertPos - trimPos;
-  if (impl.drafts.overlaps(trimPos, *insertPos)) {
+  if (WorkingRangeOverlapsDraft(impl, pending, trimPos, *insertPos)) {
     return Refuse("Attribute insertion overlaps an unaccepted draft");
   }
   std::string addition = " ";
@@ -634,9 +649,107 @@ bool IsOpeningTagIntactInPane(const SourceViewImpl& impl, Entity entity) {
   return foundTagOpen;
 }
 
+bool IsXmlDocRoot(const Registry& registry, Entity entity) {
+  const auto* xmlCtx = registry.ctx().find<xml::components::XMLDocumentContext>();
+  return xmlCtx != nullptr && entity != entt::null && entity == xmlCtx->rootEntity;
+}
+
+bool IsOutsideRootChild(const SourceViewImpl& impl, Entity entity) {
+  if (entity == entt::null || entity == impl.rootEntity() || !impl.registry().valid(entity)) {
+    return false;
+  }
+  const auto* tree = impl.registry().try_get<TreeComponent>(entity);
+  return tree != nullptr && IsXmlDocRoot(impl.registry(), tree->parent());
+}
+
+void RecordOutsideRootDelta(const SourceViewImpl& impl, Pending& pending, std::size_t origStart,
+                            std::ptrdiff_t delta) {
+  if (origStart < impl.prologBytes) {
+    pending.prologBytesDelta += delta;
+  } else {
+    pending.epilogBytesDelta += delta;
+  }
+}
+
+std::string MakeXmlDeclTagProbe(std::string_view declSlice) {
+  std::string probe(declSlice);
+  if (probe.size() >= 4 && probe[0] == '<' && probe[1] == '?' && probe[probe.size() - 2] == '?' &&
+      probe[probe.size() - 1] == '>') {
+    probe[1] = 'x';
+    probe[probe.size() - 2] = '/';
+  }
+  return probe;
+}
+
+Expected<void, DomError> CheckOutsideRootSetAttribute(SourceViewImpl& impl, Pending& pending,
+                                                      Entity entity, const TreeChange& change) {
+  const auto range = impl.nodeRange(entity);
+  if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
+    return Refuse("XML declaration has no source range");
+  }
+  const std::size_t start = *range->start.offset;
+  const std::size_t end = *range->end.offset;
+  if (WorkingRangeOverlapsDraft(impl, pending, start, end)) {
+    return Refuse("XML declaration overlaps an unaccepted draft");
+  }
+  const std::string probe = MakeXmlDeclTagProbe(
+      std::string_view(CurrentSourceText(impl, pending)).substr(start, end - start));
+  if (const auto existing = FindAttributeInOpeningTag(probe, 0, probe.size(), change.attributeName);
+      existing.has_value()) {
+    const std::optional<RcString> escaped =
+        xml::EscapeAttributeValue(change.value, existing->quote);
+    if (!escaped.has_value()) {
+      return Refuse("Attribute value contains characters forbidden in XML");
+    }
+    const std::size_t vStart = start + *existing->valueRange.start.offset;
+    const std::size_t vLen = *existing->valueRange.end.offset - *existing->valueRange.start.offset;
+    ApplyTextDelta(impl, pending, vStart, vLen, *escaped);
+    RecordOutsideRootDelta(impl, pending, start,
+                           static_cast<std::ptrdiff_t>(escaped->size()) -
+                               static_cast<std::ptrdiff_t>(vLen));
+    return {};
+  }
+  const std::optional<RcString> escaped = xml::EscapeAttributeValue(change.value, '"');
+  const std::optional<std::size_t> relInsert = FindOpeningTagInsertOffset(probe, 0, probe.size());
+  if (!escaped.has_value() || !relInsert.has_value()) {
+    return Refuse("Cannot insert attribute into XML declaration");
+  }
+  std::string addition = " " + change.attributeName.toString() + "=\"" + escaped->str() + "\"";
+  ApplyTextDelta(impl, pending, start + *relInsert, 0, addition);
+  RecordOutsideRootDelta(impl, pending, start, static_cast<std::ptrdiff_t>(addition.size()));
+  return {};
+}
+
+Expected<void, DomError> CheckOutsideRootRemoveAttribute(SourceViewImpl& impl, Pending& pending,
+                                                         Entity entity, const TreeChange& change) {
+  const auto range = impl.nodeRange(entity);
+  if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
+    return {};
+  }
+  const std::size_t start = *range->start.offset;
+  const std::size_t end = *range->end.offset;
+  const std::string probe = MakeXmlDeclTagProbe(
+      std::string_view(CurrentSourceText(impl, pending)).substr(start, end - start));
+  const auto existing = FindAttributeInOpeningTag(probe, 0, probe.size(), change.attributeName);
+  if (!existing.has_value()) {
+    return {};
+  }
+  const std::size_t rmStart = start + existing->leadingWhitespaceStart;
+  const std::size_t rmLen = *existing->fullRange.end.offset - existing->leadingWhitespaceStart;
+  if (WorkingRangeOverlapsDraft(impl, pending, rmStart, rmStart + rmLen)) {
+    return Refuse("XML declaration overlaps an unaccepted draft");
+  }
+  ApplyTextDelta(impl, pending, rmStart, rmLen, "");
+  RecordOutsideRootDelta(impl, pending, start, -static_cast<std::ptrdiff_t>(rmLen));
+  return {};
+}
+
 Expected<void, DomError> CheckSetAttribute(SourceViewImpl& impl, Pending& pending,
                                            const TreeChange& change) {
   const Entity entity = change.node.entity();
+  if (IsOutsideRootChild(impl, entity)) {
+    return CheckOutsideRootSetAttribute(impl, pending, entity, change);
+  }
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), entity)) {
     QueueDetachedCacheDrop(impl.registry(), pending, entity);
     return {};
@@ -662,6 +775,9 @@ Expected<void, DomError> CheckSetAttribute(SourceViewImpl& impl, Pending& pendin
 Expected<void, DomError> CheckRemoveAttribute(SourceViewImpl& impl, Pending& pending,
                                               const TreeChange& change) {
   const Entity entity = change.node.entity();
+  if (IsOutsideRootChild(impl, entity)) {
+    return CheckOutsideRootRemoveAttribute(impl, pending, entity, change);
+  }
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), entity)) {
     QueueDetachedCacheDrop(impl.registry(), pending, entity);
     return {};
@@ -682,7 +798,7 @@ Expected<void, DomError> CheckRemoveAttribute(SourceViewImpl& impl, Pending& pen
   }
   const std::size_t rmStart = existing->leadingWhitespaceStart;
   const std::size_t rmEnd = *existing->fullRange.end.offset;
-  if (impl.drafts.overlaps(rmStart, rmEnd)) {
+  if (WorkingRangeOverlapsDraft(impl, pending, rmStart, rmEnd)) {
     return Refuse("Attribute removal overlaps an unaccepted draft");
   }
   const std::size_t removedLen = rmEnd - rmStart;
@@ -733,9 +849,36 @@ Expected<std::string, DomError> FormatReplacedTextNode(const xml::XMLNode& node,
   }
 }
 
+Expected<void, DomError> CheckOutsideRootReplaceText(SourceViewImpl& impl, Pending& pending,
+                                                     Entity entity, const TreeChange& change) {
+  const auto range = impl.nodeRange(entity);
+  const auto xmlNode = xml::XMLNode::TryCast(change.node);
+  if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value() ||
+      !xmlNode.has_value()) {
+    return Refuse("Outside-root node has no source range");
+  }
+  const std::size_t start = *range->start.offset;
+  const std::size_t end = *range->end.offset;
+  if (WorkingRangeOverlapsDraft(impl, pending, start, end)) {
+    return Refuse("Outside-root text edit overlaps an unaccepted draft");
+  }
+  const Expected<std::string, DomError> formatted = FormatReplacedTextNode(*xmlNode, change.value);
+  if (!formatted.has_value()) {
+    return Unexpected(formatted.error());
+  }
+  ApplyTextDelta(impl, pending, start, end - start, *formatted);
+  RecordOutsideRootDelta(
+      impl, pending, start,
+      static_cast<std::ptrdiff_t>(formatted->size()) - static_cast<std::ptrdiff_t>(end - start));
+  return {};
+}
+
 Expected<void, DomError> CheckReplaceText(SourceViewImpl& impl, Pending& pending,
                                           const TreeChange& change) {
   const Entity entity = change.node.entity();
+  if (IsOutsideRootChild(impl, entity)) {
+    return CheckOutsideRootReplaceText(impl, pending, entity, change);
+  }
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), entity)) {
     QueueDetachedCacheDrop(impl.registry(), pending, entity);
     return {};
@@ -747,7 +890,7 @@ Expected<void, DomError> CheckReplaceText(SourceViewImpl& impl, Pending& pending
   }
   const std::size_t start = *range->start.offset;
   const std::size_t end = *range->end.offset;
-  if (impl.drafts.overlaps(start, end) ||
+  if (WorkingRangeOverlapsDraft(impl, pending, start, end) ||
       ContainsEntityReference(
           std::string_view(CurrentSourceText(impl, pending)).substr(start, end - start))) {
     return Refuse("Text edit overlaps an unaccepted draft or entity reference");
@@ -801,12 +944,31 @@ void RecordFastChildShift(const Registry& registry, Pending& pending, Entity par
       .origOffset = origOffset, .delta = delta, .isInsertion = isInsertion});
 }
 
+Expected<void, DomError> CheckOutsideRootRemoveNode(SourceViewImpl& impl, Pending& pending,
+                                                    Entity child) {
+  const auto range = impl.nodeRange(child);
+  if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
+    return {};
+  }
+  const std::size_t start = *range->start.offset;
+  const std::size_t end = *range->end.offset;
+  if (WorkingRangeOverlapsDraft(impl, pending, start, end)) {
+    return Refuse("Removal overlaps an unaccepted draft");
+  }
+  ApplyTextDelta(impl, pending, start, end - start, "");
+  RecordOutsideRootDelta(impl, pending, start, -static_cast<std::ptrdiff_t>(end - start));
+  return {};
+}
+
 Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
                                          const TreeChange& change) {
   const Entity parent = change.node.entity();
   const Entity child = change.child.entity();
   if (child == impl.rootEntity()) {
     return Refuse("Cannot remove root element while SourceView is open");
+  }
+  if (IsXmlDocRoot(impl.registry(), parent)) {
+    return CheckOutsideRootRemoveNode(impl, pending, child);
   }
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), parent) ||
       !WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), child)) {
@@ -823,7 +985,7 @@ Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
   }
   const std::size_t start = *range->start.offset;
   const std::size_t end = *range->end.offset;
-  if (impl.drafts.overlaps(start, end)) {
+  if (WorkingRangeOverlapsDraft(impl, pending, start, end)) {
     return Refuse("Removal overlaps an unaccepted draft");
   }
   const std::ptrdiff_t delta = -static_cast<std::ptrdiff_t>(end - start);
@@ -901,20 +1063,51 @@ void RecordInsertedChild(const Registry& registry, Pending& pending, Entity root
                   static_cast<std::ptrdiff_t>(serialized.size()));
 }
 
+Expected<void, DomError> CheckOutsideRootInsertNode(SourceViewImpl& impl, Pending& pending,
+                                                    const TreeChange& change) {
+  const auto childXml = xml::XMLNode::TryCast(change.child);
+  if (!childXml.has_value() || childXml->type() == xml::XMLNode::Type::Element ||
+      impl.registry().all_of<components::ElementTypeComponent>(change.child.entity())) {
+    return Refuse("Cannot insert element outside root element");
+  }
+  Expected<std::string, DomError> serialized =
+      SerializeNodeForInsert(impl.registry(), pending, change.node.entity(), change.child.entity());
+  if (!serialized.has_value()) {
+    return Unexpected(serialized.error());
+  }
+  std::size_t insertPos = CurrentSourceText(impl, pending).size();
+  bool inProlog = false;
+  if (change.reference.valid()) {
+    if (change.reference.entity() == impl.rootEntity()) {
+      insertPos = impl.prologBytes;
+      inProlog = true;
+    } else if (const auto refRange = impl.nodeRange(change.reference.entity());
+               refRange.has_value() && refRange->start.offset.has_value()) {
+      insertPos = *refRange->start.offset;
+      inProlog = insertPos <= impl.prologBytes;
+    }
+  }
+  if (WorkingRangeOverlapsDraft(impl, pending, insertPos, insertPos)) {
+    return Refuse("Insertion overlaps an unaccepted draft");
+  }
+  ApplyTextDelta(impl, pending, insertPos, 0, *serialized);
+  if (inProlog) {
+    pending.prologBytesDelta += static_cast<std::ptrdiff_t>(serialized->size());
+  } else {
+    pending.epilogBytesDelta += static_cast<std::ptrdiff_t>(serialized->size());
+  }
+  return {};
+}
+
 Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
                                          const TreeChange& change) {
   const Entity parent = change.node.entity();
+  if (IsXmlDocRoot(impl.registry(), parent)) {
+    return CheckOutsideRootInsertNode(impl, pending, change);
+  }
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), parent)) {
     QueueDetachedCacheDrop(impl.registry(), pending, parent);
     return {};
-  }
-  const auto* parentType = impl.registry().try_get<components::ElementTypeComponent>(parent);
-  if (parentType != nullptr && parentType->type() == ElementType::Style) {
-    const auto childXml = xml::XMLNode::TryCast(change.child);
-    if (impl.registry().all_of<components::ElementTypeComponent>(change.child.entity()) ||
-        (childXml.has_value() && childXml->type() == xml::XMLNode::Type::Element)) {
-      return Refuse("Cannot insert element child into <style>");
-    }
   }
   if (!IsOpeningTagIntactInPane(impl, parent)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
@@ -932,7 +1125,7 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
   SourceNodeLengths parentLengths = *WorkingLengths(impl.registry(), pending, parent);
   const std::size_t insertPos =
       ComputeInsertOffset(impl, pending, parent, *parentRange, parentLengths, change.reference);
-  if (impl.drafts.overlaps(insertPos, insertPos)) {
+  if (WorkingRangeOverlapsDraft(impl, pending, insertPos, insertPos)) {
     return Refuse("Insertion overlaps an unaccepted draft");
   }
   ApplyTextDelta(impl, pending, insertPos, 0, *serialized);
@@ -1078,6 +1271,9 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   if (suppressObserver) {
     return {};
   }
+  if (!lengthsValid) {
+    return Refuse("Direct tree edits are unavailable when entity declarations expand to markup");
+  }
   ExpandWhitespaceMoves(*this, group);
   const bool fastInsertRemove = CanUseFastInsertRemoveGroup(registry(), group);
   Pending pending;
@@ -1140,6 +1336,10 @@ void SourceViewImpl::commitChanges() {
   if (!pending.useInPlaceDeltas) {
     sourceText = std::move(pending.nextSourceText);
   }
+  prologBytes = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(prologBytes) +
+                                         pending.prologBytesDelta);
+  epilogBytes = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(epilogBytes) +
+                                         pending.epilogBytesDelta);
   ++sourceVersion;
   if (!drafts.empty() && !retryingDrafts) {
     (void)retryDraftsImpl(/*allowFullDocumentReparse=*/false);

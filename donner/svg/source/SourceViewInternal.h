@@ -103,6 +103,8 @@ struct SourceViewImpl {
     std::vector<Entity> erasedLengths;
     std::unordered_map<Entity, std::optional<std::string>> initSubtreeBytes;
     std::size_t projectedSourceSize = 0;
+    std::ptrdiff_t prologBytesDelta = 0;
+    std::ptrdiff_t epilogBytesDelta = 0;
     bool trackWorkingChildren = false;
     bool useInPlaceDeltas = false;
     bool useFastChildShifts = false;
@@ -178,6 +180,7 @@ struct SourceViewImpl {
   std::string doctypeDeclaration;
   bool suppressObserver = false;
   bool retryingDrafts = false;
+  bool lengthsValid = false;
   SourceDraftList drafts;
   std::vector<SourceByteDelta> pendingByteDeltas;
   std::optional<PendingCommit> pendingCommit;

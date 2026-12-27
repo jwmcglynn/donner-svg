@@ -1874,6 +1874,9 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualif
 
 void SVGElement::removeAttribute(const xml::XMLQualifiedNameRef& name) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  if (!hasAttribute(name)) {
+    return;
+  }
   SVGDocument document = ownerDocument();
   if (HasTreeObserver(*document.handle()->sharedRegistry())) {
     std::vector<donner::components::TreeChange> group{
@@ -1907,6 +1910,9 @@ void FinishElementSpecificAttributeRemoval(EntityHandle handle, ElementType elem
 
 template <bool kLiveStyle>
 void SVGElement::removeAttributeImpl(const xml::XMLQualifiedNameRef& name) {
+  if (!hasAttribute(name)) {
+    return;
+  }
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   // TODO: Namespace support for these attributes

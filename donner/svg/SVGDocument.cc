@@ -3175,7 +3175,7 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtreeContents(
   const ProjectedElement projected = EnsureProjectedElementComponents(handle, node);
   std::optional<ParseDiagnostic> attributeDiagnostic;
   std::optional<ParseDiagnostic> contentDiagnostic;
-  const bool updateAttributes = isNewElement || !contentsReparsed;
+  const bool updateAttributes = isNewElement || projected.builtTypedElement || !contentsReparsed;
   if (updateAttributes) {
     contentDiagnostic = ReserveProjectedAttributes(handle, node);
   }
