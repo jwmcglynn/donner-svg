@@ -2,6 +2,8 @@
 /// @file
 
 #include <cstddef>
+#include <optional>
+#include <string>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/xml/XMLNode.h"
@@ -42,6 +44,20 @@ void ForAllChildrenSplittingText(EntityHandle element, const Func& func) {
     }
   });
 }
+
+/**
+ * Get the value of \p node if it is a text or CDATA node.
+ *
+ * @param node Child of an element.
+ */
+std::optional<RcString> TextNodeValue(EntityHandle node);
+
+/**
+ * Get the text of an element and its descendants in document order.
+ *
+ * @param element Element to read.
+ */
+std::string ReadTextContent(EntityHandle element);
 
 /**
  * Put all direct text of \p element before its child elements, so that text added next follows

@@ -56,6 +56,7 @@
 #include "donner/svg/components/style/SelectorDependencySummary.h"
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/core/CssTransform.h"
@@ -2417,7 +2418,7 @@ bool TreeContentIsText(EntityHandle element, const RcString& text) {
 
 RcString SVGElement::textContent() const {
   [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
-  return RcString(details::ReadTextContent(handle_.resolve()));
+  return RcString(components::ReadTextContent(handle_.resolve()));
 }
 
 Expected<void, DomError> SVGElement::setTextContent(std::string_view text) {
