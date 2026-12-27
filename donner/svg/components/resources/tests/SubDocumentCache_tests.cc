@@ -29,6 +29,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/resources/NullResourceLoader.h"
 #include "donner/svg/resources/UrlLoader.h"
+#include "donner/svg/text/TextTier.h"
 
 namespace donner::svg::components {
 
@@ -1506,10 +1507,165 @@ TEST_F(FontSourceLoadingTest, DataThatIsNoFontMovesOn) {
   EXPECT_EQ(loadedBytes(), "F");
 }
 
-TEST_F(FontSourceLoadingTest, UnknownHintWithoutAFontMovesOn) {
+TEST_F(FontSourceLoadingTest, UnknownHintSkipsWithoutFetching) {
   load({"url(text1) format(\"unknown\"), url(text2) tech(unknown), url(font3), url(font4)"});
-  EXPECT_THAT(requests_, testing::ElementsAre("text1", "text2", "font3"));
+  EXPECT_THAT(requests_, testing::ElementsAre("font3"));
   EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, FormatHintsSkipUnsupportedWithoutFetching) {
+  load(
+      {"url(a.ttc) format(collection), "
+       "url(b.eot) format(embedded-opentype), "
+       "url(c.svg) format(svg), "
+       "url(d.foo) format(\"unknown\"), "
+       "url(font1) format(\"WOFF\"), "
+       "url(font2) format(truetype)"});
+  EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, FormatHintsGateWoff2OnBuildTier) {
+  load({"url(font1) format(woff2), url(font2) format(opentype)"});
+  if (IsWoff2BuiltIn()) {
+    EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  } else {
+    EXPECT_THAT(requests_, testing::ElementsAre("font2"));
+  }
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, TechHintsSkipUnsupportedWithoutFetching) {
+  load(
+      {"url(a) tech(features-aat), "
+       "url(b) tech(features-graphite), "
+       "url(c) tech(color-COLRv1), "
+       "url(d) tech(color-SVG), "
+       "url(e) tech(color-sbix), "
+       "url(f) tech(palettes), "
+       "url(g) tech(incremental), "
+       "url(h) tech(color-COLRv0, features-graphite), "
+       "url(font1) tech(color-COLRv0, color-CBDT), "
+       "url(font2)"});
+  EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, TechHintsGateFullTextCapabilitiesOnBuildTier) {
+  load({"url(font1) tech(features-opentype), url(font2) tech(variations), url(font3)"});
+  if (IsFullTextBuiltIn()) {
+    EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  } else {
+    EXPECT_THAT(requests_, testing::ElementsAre("font3"));
+  }
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, DataSourceSkipsExplicitUnsupportedHints) {
+  load(
+      {"url(data:,F) format(\"svg\"), "
+       "url(data:font/woff;base64,Rg==) format(\"application/x-unknown\"), "
+       "url(bad.woff) format(\"font/woff\"), "
+       "url(data:,F) tech(features-graphite), "
+       "url(font2)"});
+  EXPECT_THAT(requests_, testing::ElementsAre("font2"));
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, DataSourceAllowsMimeTypeInFormatHint) {
+  load({"url(data:font/woff;base64,Rg==), url(font3)"});
+  EXPECT_THAT(requests_, testing::IsEmpty());
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, SecondSrcDescriptorReplacesFirstWhenLoading) {
+  resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const css::Stylesheet sheet = css::CSS::ParseStylesheet(
+      "@font-face { font-family: A; src: url(old); src: url(font1); }", disabled);
+  declared_.assign(sheet.fontFaces().begin(), sheet.fontFaces().end());
+  reload();
+  EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, SecondSrcWithNoSupportedCandidatesPreservesEarlierSrc) {
+  resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const css::Stylesheet sheet = css::CSS::ParseStylesheet(
+      "@font-face { font-family: A; "
+      "src: url(font1) format(woff); "
+      "src: url(incremental.otf) format(opentype) tech(incremental); }",
+      disabled);
+  declared_.assign(sheet.fontFaces().begin(), sheet.fontFaces().end());
+  reload();
+  EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, SecondSrcWithSupportedCandidateDoesNotFallBackToEarlierSrc) {
+  resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const css::Stylesheet sheet = css::CSS::ParseStylesheet(
+      "@font-face { font-family: A; "
+      "src: url(font1) format(woff); "
+      "src: url(missing.woff) format(woff); }",
+      disabled);
+  declared_.assign(sheet.fontFaces().begin(), sheet.fontFaces().end());
+  reload();
+  EXPECT_THAT(requests_, testing::ElementsAre("missing.woff"));
+  EXPECT_EQ(loadedBytes(), "");
+}
+
+TEST_F(FontSourceLoadingTest, DuplicateSrcSelectsMostRecentTierSupportedList) {
+  resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const css::Stylesheet sheet = css::CSS::ParseStylesheet(
+      "@font-face { font-family: A; "
+      "src: url(font1) format(woff); "
+      "src: url(font2) format(woff2) tech(variations); }",
+      disabled);
+  declared_.assign(sheet.fontFaces().begin(), sheet.fontFaces().end());
+  reload();
+  if (IsWoff2BuiltIn() && IsFullTextBuiltIn()) {
+    EXPECT_THAT(requests_, testing::ElementsAre("font2"));
+  } else {
+    EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  }
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, LegacyVariationFormatStringsGateOnTierAndWoff2) {
+  load(
+      {"url(font1) format(\"woff2-variations\"), "
+       "url(font2) format(\"woff-variations\"), "
+       "url(font3) format(\"truetype-variations\"), "
+       "url(font4) format(\"opentype-variations\"), "
+       "url(font5) format(\"woff\")"});
+  if (IsWoff2BuiltIn() && IsFullTextBuiltIn()) {
+    EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  } else if (IsFullTextBuiltIn()) {
+    EXPECT_THAT(requests_, testing::ElementsAre("font2"));
+  } else {
+    EXPECT_THAT(requests_, testing::ElementsAre("font5"));
+  }
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, CollectPendingExternalFetchesSkipsUnsupportedHints) {
+  resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const css::Stylesheet sheet = css::CSS::ParseStylesheet(
+      "@font-face { font-family: A; "
+      "src: local(Missing), url(a.ttc) format(collection), url(b.svg) format(svg), "
+      "url(c) tech(color-COLRv1), url(d.woff) format(woff), url(e.ttf); }",
+      disabled);
+  resourceManager_.addFontFaces(sheet.fontFaces());
+  const auto pending = resourceManager_.collectPendingExternalFetches(
+      /*includeImages=*/false, /*includeStylesheetImports=*/false, /*includeFonts=*/true);
+  EXPECT_THAT(pending.urls,
+              testing::ElementsAre(testing::Field(
+                  "url", &ResourceManagerContext::PendingExternalUrl::url, testing::Eq("d.woff"))));
 }
 
 TEST_F(FontSourceLoadingTest, LocalFontMovesOn) {

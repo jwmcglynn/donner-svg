@@ -45,6 +45,130 @@ inline std::ostream& operator<<(std::ostream& os, FontSourceVerdict verdict) {
   return os << "FontSourceVerdict(" << static_cast<int>(verdict) << ")";
 }
 
+/// Build-time capabilities used to filter CSS Fonts 4 `@font-face` `src` `format()` and `tech()`
+/// hints before fetching or decoding font resources.
+struct FontSourceCapabilities {
+  bool woff2 = false;     ///< Whether WOFF 2.0 decoding is built in.
+  bool fullText = false;  ///< Whether the full text tier (FreeType/HarfBuzz) is built in.
+};
+
+namespace font_source_detail {
+
+/// Locale-independent ASCII lowercase conversion for a single byte.
+inline unsigned char ToLowerAsciiChar(unsigned char ch) {
+  return (ch >= 'A' && ch <= 'Z') ? static_cast<unsigned char>(ch + 32) : ch;
+}
+
+/// Locale-independent ASCII case-insensitive equality for CSS font hint keywords.
+inline bool EqualsAsciiIgnoreCase(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (ToLowerAsciiChar(static_cast<unsigned char>(a[i])) !=
+        ToLowerAsciiChar(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace font_source_detail
+
+/**
+ * Check whether an `@font-face` `src` `format()` hint is supported by this build per CSS Fonts 4.
+ *
+ * Empty hints and inferred MIME types from unhinted `data:` URLs are accepted. Explicit CSS
+ * `format()` hints must match a supported CSS `<font-format>` keyword (`truetype`, `opentype`,
+ * `woff`, or `woff2` when built in) or legacy `*-variations` format string (equivalent to the
+ * matching container format plus `tech(variations)`); MIME-shaped explicit hints such as
+ * `format("font/woff")` or `format("image/svg+xml")` are rejected.
+ *
+ * @param formatHint Format keyword (or inferred MIME type when @p formatHintFromMime is true).
+ * @param formatHintFromMime True only when @p formatHint was inferred from a `data:` URL MIME type.
+ * @param capabilities Active build capabilities.
+ * @return True if the source should be kept as a candidate; false to skip without fetching.
+ */
+inline bool IsFontSourceFormatHintSupported(std::string_view formatHint, bool formatHintFromMime,
+                                            FontSourceCapabilities capabilities) {
+  if (formatHint.empty() || formatHintFromMime) {
+    return true;
+  }
+  struct FormatCapabilityRule {
+    std::string_view keyword;
+    bool requiresWoff2;
+    bool requiresFullText;
+  };
+  static constexpr FormatCapabilityRule kSupportedFormats[] = {
+      {"truetype", false, false},
+      {"opentype", false, false},
+      {"woff", false, false},
+      {"woff2", true, false},
+      {"truetype-variations", false, true},
+      {"opentype-variations", false, true},
+      {"woff-variations", false, true},
+      {"woff2-variations", true, true},
+  };
+  for (const FormatCapabilityRule& rule : kSupportedFormats) {
+    if (font_source_detail::EqualsAsciiIgnoreCase(formatHint, rule.keyword)) {
+      return (!rule.requiresWoff2 || capabilities.woff2) &&
+             (!rule.requiresFullText || capabilities.fullText);
+    }
+  }
+  return false;
+}
+
+/**
+ * Check whether a single `@font-face` `src` `tech()` hint is supported for document font sources
+ * in this build per CSS Fonts 4.
+ *
+ * Document `@font-face` sources are untrusted, so technologies available only for trusted faces
+ * (`color-SVG`, `color-sbix`) or only partially supported (`color-COLRv1`, `features-opentype` and
+ * `variations` on the basic text tier) are reported unsupported to allow fallback to the next
+ * `src` entry.
+ *
+ * @param techHint Technology keyword from `tech(...)`.
+ * @param capabilities Active build capabilities.
+ * @return True if the technology is supported for document fonts in this build.
+ */
+inline bool IsFontSourceTechHintSupported(std::string_view techHint,
+                                          FontSourceCapabilities capabilities) {
+  if (font_source_detail::EqualsAsciiIgnoreCase(techHint, "color-COLRv0") ||
+      font_source_detail::EqualsAsciiIgnoreCase(techHint, "color-CBDT")) {
+    return true;
+  }
+  if (font_source_detail::EqualsAsciiIgnoreCase(techHint, "features-opentype") ||
+      font_source_detail::EqualsAsciiIgnoreCase(techHint, "variations")) {
+    return capabilities.fullText;
+  }
+  return false;
+}
+
+/**
+ * Check whether a font source satisfies both its `format()` hint and every listed `tech()` hint.
+ *
+ * @tparam TechRange Range whose elements are convertible to `std::string_view`.
+ * @param formatHint Format keyword (or inferred MIME type when @p formatHintFromMime is true).
+ * @param formatHintFromMime True only when @p formatHint was inferred from a `data:` URL MIME type.
+ * @param techHints Technology hints listed in `tech(...)`.
+ * @param capabilities Active build capabilities.
+ * @return True if the source should be kept as a candidate; false to skip without fetching.
+ */
+template <typename TechRange>
+inline bool AreFontSourceHintsSupported(std::string_view formatHint, bool formatHintFromMime,
+                                        const TechRange& techHints,
+                                        FontSourceCapabilities capabilities) {
+  if (!IsFontSourceFormatHintSupported(formatHint, formatHintFromMime, capabilities)) {
+    return false;
+  }
+  for (const std::string_view tech : techHints) {
+    if (!IsFontSourceTechHintSupported(tech, capabilities)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Coarse style bucket for a font family, used to give the picker variety and (later) to inform
  * generic-family fallback. Best-effort: `Unknown` is used when a provider cannot classify a

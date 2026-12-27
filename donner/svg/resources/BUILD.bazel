@@ -262,7 +262,9 @@ donner_cc_library(
 donner_cc_library(
     name = "font_manager",
     srcs = ["FontManager.cc"],
-    implementation_deps = select({
+    implementation_deps = [
+        "//donner/svg/text:text_tier",
+    ] + select({
         "//donner/svg/renderer:text_full_enabled": ["//donner/base/fonts:woff2_parser"],
         "//conditions:default": [],
     }),

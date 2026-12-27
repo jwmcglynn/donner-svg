@@ -1998,6 +1998,91 @@ TEST(FontManagerTest, CheckAcceptsWoff2OnlyIfBuiltIn) {
             IsWoff2BuiltIn() ? FontSourceVerdict::Font : FontSourceVerdict::NotAFont);
 }
 
+TEST(FontManagerTest, CheckRespectsFormatAndTechHints) {
+  Registry registry;
+  FontManager manager(registry);
+  const css::FontFace base = MakeEmbeddedFace("Hinted");
+
+  auto withFormat = [&](std::string_view formatHint, bool fromMime = false) {
+    css::FontFaceSource source = base.sources[0];
+    source.formatHint = RcString(formatHint);
+    source.formatHintFromMime = fromMime;
+    return source;
+  };
+  auto withTech = [&](std::initializer_list<std::string_view> techHints) {
+    css::FontFaceSource source = base.sources[0];
+    for (const std::string_view tech : techHints) {
+      source.techHints.emplace_back(tech);
+    }
+    return source;
+  };
+
+  for (const std::string_view format : {"woff", "truetype", "OPENTYPE"}) {
+    SCOPED_TRACE(format);
+    EXPECT_EQ(manager.checkSource(withFormat(format)), FontSourceVerdict::Font);
+  }
+  EXPECT_EQ(manager.checkSource(withFormat("font/woff", /*fromMime=*/true)),
+            FontSourceVerdict::Font);
+  for (const std::string_view format : {"collection", "embedded-opentype", "svg", "unknown",
+                                        "font/woff", "image/svg+xml", "application/x-unknown"}) {
+    SCOPED_TRACE(format);
+    EXPECT_EQ(manager.checkSource(withFormat(format)), FontSourceVerdict::NotAFont);
+  }
+  const FontSourceCapabilities capabilities{
+      .woff2 = IsWoff2BuiltIn(),
+      .fullText = IsFullTextBuiltIn(),
+  };
+  css::FontFaceSource urlWithMimeFormat;
+  urlWithMimeFormat.kind = css::FontFaceSource::Kind::Url;
+  urlWithMimeFormat.payload = RcString("font.woff");
+  urlWithMimeFormat.formatHint = RcString("font/woff");
+  EXPECT_FALSE(AreFontSourceHintsSupported(urlWithMimeFormat.formatHint,
+                                           urlWithMimeFormat.formatHintFromMime,
+                                           urlWithMimeFormat.techHints, capabilities));
+  EXPECT_EQ(manager.checkSource(urlWithMimeFormat), FontSourceVerdict::NotAFont);
+  EXPECT_EQ(manager.checkSource(withFormat("woff2")),
+            IsWoff2BuiltIn() ? FontSourceVerdict::Font : FontSourceVerdict::NotAFont);
+
+  EXPECT_EQ(manager.checkSource(withTech({"color-COLRv0", "color-CBDT"})), FontSourceVerdict::Font);
+  EXPECT_EQ(manager.checkSource(withTech({"features-opentype", "variations"})),
+            IsFullTextBuiltIn() ? FontSourceVerdict::Font : FontSourceVerdict::NotAFont);
+  for (const std::string_view tech : {"features-aat", "features-graphite", "color-COLRv1",
+                                      "color-SVG", "color-sbix", "palettes", "incremental"}) {
+    SCOPED_TRACE(tech);
+    EXPECT_EQ(manager.checkSource(withTech({tech})), FontSourceVerdict::NotAFont);
+  }
+  EXPECT_EQ(manager.checkSource(withTech({"color-COLRv0", "features-graphite"})),
+            FontSourceVerdict::NotAFont);
+
+  for (const std::string_view format :
+       {"woff-variations", "truetype-variations", "opentype-variations"}) {
+    SCOPED_TRACE(format);
+    EXPECT_THAT(manager.checkSource(withFormat(format)),
+                Eq(IsFullTextBuiltIn() ? FontSourceVerdict::Font : FontSourceVerdict::NotAFont));
+  }
+  EXPECT_THAT(manager.checkSource(withFormat("woff2-variations")),
+              Eq((IsWoff2BuiltIn() && IsFullTextBuiltIn()) ? FontSourceVerdict::Font
+                                                           : FontSourceVerdict::NotAFont));
+  EXPECT_FALSE(IsFontSourceFormatHintSupported("WOFF2-VARIATIONS", /*formatHintFromMime=*/false,
+                                               {.woff2 = true, .fullText = false}));
+  EXPECT_FALSE(IsFontSourceFormatHintSupported("woff2-variations", /*formatHintFromMime=*/false,
+                                               {.woff2 = false, .fullText = true}));
+  EXPECT_TRUE(IsFontSourceFormatHintSupported("woff2-variations", /*formatHintFromMime=*/false,
+                                              {.woff2 = true, .fullText = true}));
+  EXPECT_FALSE(IsFontSourceFormatHintSupported("woff-variations", /*formatHintFromMime=*/false,
+                                               {.woff2 = true, .fullText = false}));
+  EXPECT_TRUE(IsFontSourceFormatHintSupported("woff-variations", /*formatHintFromMime=*/false,
+                                              {.woff2 = false, .fullText = true}));
+  EXPECT_TRUE(IsFontSourceFormatHintSupported("truetype-variations", /*formatHintFromMime=*/false,
+                                              {.woff2 = false, .fullText = true}));
+  EXPECT_TRUE(IsFontSourceFormatHintSupported("opentype-variations", /*formatHintFromMime=*/false,
+                                              {.woff2 = false, .fullText = true}));
+  css::FontFaceSource woff2VariationsWithUnsupportedTech = withFormat("woff2-variations");
+  woff2VariationsWithUnsupportedTech.techHints.emplace_back("features-graphite");
+  EXPECT_THAT(manager.checkSource(woff2VariationsWithUnsupportedTech),
+              Eq(FontSourceVerdict::NotAFont));
+}
+
 TEST(FontManagerTest, CheckedFontsYieldTheBudgetToUsedFaces) {
   Registry registry;
   FontManager manager(registry, FontManager::kDefaultMaximumLoadedFontBytes, 2);

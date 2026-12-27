@@ -36,20 +36,30 @@ constexpr std::string_view kUtf8Bom = "\xEF\xBB\xBF";
  * URL, as CSS specifies. Sources that cannot be resolved are dropped rather than being resolved
  * against the document by mistake.
  */
+void RebaseFontFaceSourceList(std::vector<css::FontFaceSource>& sources,
+                              std::string_view sheetUrl) {
+  std::erase_if(sources, [&](css::FontFaceSource& source) {
+    if (source.kind != css::FontFaceSource::Kind::Url) {
+      return false;
+    }
+    std::optional<std::string> resolved =
+        ResolveUrlReference(sheetUrl, std::get<RcString>(source.payload));
+    if (!resolved.has_value() || resolved->empty()) {
+      return true;
+    }
+    source.payload = RcString(*resolved);
+    return false;
+  });
+}
+
 void RebaseFontFaceSources(css::Stylesheet& sheet, std::string_view sheetUrl) {
   sheet.editFontFaces([&](css::FontFace& fontFace) {
-    std::erase_if(fontFace.sources, [&](css::FontFaceSource& source) {
-      if (source.kind != css::FontFaceSource::Kind::Url) {
-        return false;
-      }
-      std::optional<std::string> resolved =
-          ResolveUrlReference(sheetUrl, std::get<RcString>(source.payload));
-      if (!resolved.has_value() || resolved->empty()) {
-        return true;
-      }
-      source.payload = RcString(*resolved);
-      return false;
-    });
+    RebaseFontFaceSourceList(fontFace.sources, sheetUrl);
+    for (std::vector<css::FontFaceSource>& list : fontFace.fallbackSourceLists) {
+      RebaseFontFaceSourceList(list, sheetUrl);
+    }
+    std::erase_if(fontFace.fallbackSourceLists,
+                  [](const std::vector<css::FontFaceSource>& list) { return list.empty(); });
   });
 }
 
