@@ -67,13 +67,19 @@ result permits this difference in the underlying clip coverage.
 References from the resvg release: these tests live in the resvg repository
 (https://github.com/linebender/resvg, crates/resvg/tests/tests/). resvg is licensed
 Apache-2.0 OR MIT; these files are used under MIT, with its notice in LICENSE-resvg-MIT.
-The 291 files listed in resvg-v0.50.0.sha256 (201 PNGs, each 300x300, and 90 SVGs) are
+The 295 files listed in resvg-v0.50.0.sha256 (203 PNGs, each 300x300, and 92 SVGs) are
 byte-identical to crates/resvg/tests/<path> at the resvg v0.50.0 release tag, revision
 5bdbae64eefadc4bf0caa56dcf91702037929086, where <path> is the tests/... path the list gives.
 The tag's source archive holds them under resvg-0.50.0/crates/resvg/tests/:
 
   https://github.com/linebender/resvg/archive/refs/tags/v0.50.0.tar.gz
   SHA256: ea6629ecaf8ae523aaa42b23217db7fdbed5d4bb070a2574af0d01040195beb1
+
+The external WebP case loads resources/image.webp, byte-identical to
+crates/resvg/tests/resources/image.webp in the same archive:
+
+  resources/image.webp
+  SHA256: d24a4e671b43ef3e05924abcff939b9d27d97ffdcbefe30a2022f14da15925fb
 
 resvg-v0.50.0.sha256 records each file's SHA-256 in `shasum -a 256 -c` format, relative to
 this directory and to the archive's crates/resvg/tests/ directory alike.
@@ -85,7 +91,7 @@ SVG and PNG of the 19 tests listed below, which upstream added after v0.49.0. Th
 takes each case's canvas from its reference image, so these cases render on the 300x300
 canvas of their references.
 
-76 of the listed tests, both SVG and PNG, are tests the snapshot does not have, named in
+78 of the listed tests, both SVG and PNG, are tests the snapshot does not have, named in
 resvg-v0.50.0-additions.txt. They have no results.csv row; the head-to-head report leaves them
 unscored, and fails for any other case without a row. These 19 of them are newer than resvg
 v0.49.0:

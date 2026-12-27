@@ -29,6 +29,7 @@ enum class RendererBackendFeature : uint32_t {
   TextFull = 1,
   FilterEffects = 2,
   AsciiSnapshot = 3,
+  WebpImages = 4,
 };
 
 /**
@@ -68,6 +69,7 @@ inline std::string_view RendererBackendFeatureName(RendererBackendFeature featur
     case RendererBackendFeature::TextFull: return "full text rendering";
     case RendererBackendFeature::FilterEffects: return "filter effects";
     case RendererBackendFeature::AsciiSnapshot: return "ASCII snapshot";
+    case RendererBackendFeature::WebpImages: return "WebP image decoding";
   }
 
   return "unknown feature";

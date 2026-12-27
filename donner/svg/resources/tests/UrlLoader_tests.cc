@@ -66,6 +66,8 @@ TEST(UrlLoader, UrlLoaderErrorToString) {
   EXPECT_EQ(ToString(UrlLoaderError::InvalidDataUrl), "Invalid data URL");
   EXPECT_EQ(ToString(UrlLoaderError::DataCorrupt), "Data corrupted");
   EXPECT_EQ(ToString(UrlLoaderError::ResourceTooLarge), "Resource too large");
+  EXPECT_EQ(ToString(UrlLoaderError::WebpNotBuiltIn),
+            "Unsupported format: this build has no WebP decoder");
 }
 
 /// @test that a valid file URI is correctly fetched.
@@ -268,6 +270,16 @@ TEST(UrlLoader, DetectsJpegMimeType) {
 
   EXPECT_THAT(result, VariantWith<UrlLoader::Result>(
                           Field(&UrlLoader::Result::mimeType, Eq("image/jpeg"))));
+}
+
+TEST(UrlLoader, DetectsWebpMimeType) {
+  InProcResourceLoader loader;
+  loader.addKnownUrl("image.WeBp");
+  UrlLoader urlLoader(loader);
+  const auto result = urlLoader.fromUri("image.WeBp");
+
+  EXPECT_THAT(result, VariantWith<UrlLoader::Result>(
+                          Field(&UrlLoader::Result::mimeType, Eq("image/webp"))));
 }
 
 /// @test that MIME type detection is case-insensitive.

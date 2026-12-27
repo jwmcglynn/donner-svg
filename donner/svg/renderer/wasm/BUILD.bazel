@@ -194,7 +194,10 @@ py_test(
         ":donner_wasm",
         "@rules_nodejs//nodejs:current_node_runtime",
     ],
-    env = {"DONNER_NODE_PATH": "$(NODE_PATH)"},
+    env = {"DONNER_NODE_PATH": "$(NODE_PATH)"} | select({
+        "//donner/svg/resources:webp_enabled": {"DONNER_EXPECT_WEBP_BUILT_IN": "1"},
+        "//conditions:default": {},
+    }),
     tags = ["manual"],
     target_compatible_with = _WASM_TINY_SKIA_COMPATIBLE_WITH,
     toolchains = ["@rules_nodejs//nodejs:current_node_runtime"],
@@ -549,6 +552,11 @@ py_test(
         ":_notice_software_no_text",
         ":_notice_software_text",
     ],
+    # The module links libwebp only when the build decodes WebP.
+    env = select({
+        "//donner/svg/resources:webp_enabled": {"DONNER_EXPECT_WEBP_BUILT_IN": "1"},
+        "//conditions:default": {"DONNER_EXPECT_WEBP_BUILT_IN": "0"},
+    }),
 )
 
 wasm_ci_test(

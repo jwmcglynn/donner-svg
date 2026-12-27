@@ -1,10 +1,14 @@
 load("//build_defs:rules.bzl", "ci_darwin_targets")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
-# //donner/base:threading_default_test reads the DONNER_THREADING default from the generator.
+# //donner/base:threading_default_test reads the DONNER_THREADING default from the generator, and
+# //donner/svg/resources:webp_default_test the DONNER_WEBP default.
 exports_files(
     ["gen_cmakelists.py"],
-    visibility = ["//donner/base:__pkg__"],
+    visibility = [
+        "//donner/base:__pkg__",
+        "//donner/svg/resources:__pkg__",
+    ],
 )
 
 py_library(
@@ -15,6 +19,7 @@ py_library(
         "//:MODULE.bazel",
         # Read at runtime to discover git_repository versions that are
         # hidden behind the dev-only non_bcr_deps module extension.
+        "//third_party:BUILD.libwebp",
         "//third_party:bazel/non_bcr_deps.bzl",
     ],
     visibility = ["//visibility:private"],
@@ -28,6 +33,7 @@ py_test(
     data = [
         "external_deps.json",
         "//:MODULE.bazel",
+        "//third_party:BUILD.libwebp",
         "//third_party:bazel/non_bcr_deps.bzl",
     ],
     # Needs the workspace root for MODULE.bazel discovery

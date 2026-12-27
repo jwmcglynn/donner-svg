@@ -7,6 +7,8 @@ exports_files(
         "BUILD.bidi_unicode_data",
         "BUILD.cmark-gfm",
         "BUILD.css-parsing-tests",
+        # tools/cmake/gen_cmakelists.py reads its source lists.
+        "BUILD.libwebp",
         "BUILD.stb",
         # //tools:supply_chain_policy_tests reads every repository rule file
         # that MODULE.bazel declares.

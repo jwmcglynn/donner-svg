@@ -33,6 +33,8 @@ tests/painting/marker/with-viewBox-and-preserveAspectRatio=slice.svg
 tests/painting/mix-blend-mode/plus-lighter.svg
 tests/structure/image/embedded-jpeg-luma.svg
 tests/structure/image/embedded-png-luma.svg
+tests/structure/image/embedded-webp.svg
+tests/structure/image/external-webp.svg
 tests/structure/image/nested-embedded-png.svg
 tests/structure/image/nested-external-png.svg
 tests/structure/image/objectBoundingBox-clip-on-sliced-image.svg

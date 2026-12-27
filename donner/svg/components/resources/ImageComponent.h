@@ -131,7 +131,7 @@ struct GifPlaybackState {
 
 /**
  * Loaded raster image resource, created from a \ref ImageComponent when the href references a
- * raster image (PNG, JPEG, GIF).
+ * raster image (PNG, JPEG, GIF, or still WebP).
  */
 struct LoadedImageComponent {
   LoadedImageComponent();

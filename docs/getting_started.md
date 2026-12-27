@@ -267,8 +267,8 @@ the attribution the example carries for it.
 
 ## Third-Party License Attribution
 
-Donner bundles several third-party libraries (EnTT, stb, tiny-skia-cpp, zlib, libpng, FreeType,
-HarfBuzz, woff2, brotli). Most are under permissive licenses that require you to reproduce
+Donner bundles several third-party libraries (EnTT, stb, tiny-skia-cpp, zlib, libpng, libwebp,
+FreeType, HarfBuzz, woff2, brotli). Most are under permissive licenses that require you to reproduce
 their copyright notice and license text when redistributing binaries built from Donner. Donner
 ships a `donner_notice_file` rule that aggregates every required license into a single
 `NOTICE.txt` that you can embed in your application.

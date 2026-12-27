@@ -344,6 +344,77 @@ def woff2_fetchcontent_commit(non_bcr_deps: str) -> str:
     return _WOFF2_RELEASE[1]
 
 
+_LIBWEBP_ARCHIVE = re.compile(
+    r'http_archive\(\s*name\s*=\s*"libwebp",[^)]*?sha256\s*=\s*"([0-9a-f]{64})"[^)]*?'
+    r'urls\s*=\s*\["(https://[^"]+)"\]',
+    re.DOTALL,
+)
+
+
+def libwebp_build_file() -> str:
+    """Return the text of the BUILD file that Bazel builds libwebp with."""
+    return (_find_module_bazel().parent / "third_party" / "BUILD.libwebp").read_text()
+
+
+def _write_libwebp(f, module_bazel: str, build_file: str) -> None:
+    """Write the decoder as third_party/BUILD.libwebp builds it, from the archive Bazel fetches.
+
+    Upstream's own CMake project is not used, so that CMake compiles the decoder with the same
+    settings as Bazel.
+    """
+    archive = _LIBWEBP_ARCHIVE.search(module_bazel)
+    if archive is None:
+        raise RuntimeError("MODULE.bazel has no http_archive for libwebp")
+    lists = {
+        node.targets[0].id: ast.literal_eval(node.value)
+        for node in ast.parse(build_file).body
+        if isinstance(node, ast.Assign)
+    }
+    sources, sse41 = (
+        [f"${{libwebp_SOURCE_DIR}}/{path}" for path in lists[name]]
+        for name in ("SOURCES", "SSE41_SOURCES")
+    )
+    f.write(
+        "if(DONNER_WEBP)\n"
+        "FetchContent_Declare(libwebp\n"
+        f"  URL {archive.group(2)}\n"
+        f"  URL_HASH SHA256={archive.group(1)}\n"
+        # Without a CMakeLists.txt there, FetchContent only downloads.
+        "  SOURCE_SUBDIR not-built-by-its-own-project\n"
+        ")\n"
+        "FetchContent_MakeAvailable(libwebp)\n"
+        "find_package(Threads REQUIRED)\n"
+        "add_library(donner_libwebp STATIC\n"
+    )
+    for path in sources + sse41:
+        f.write(f"  {path}\n")
+    f.write(
+        ")\n"
+        "target_include_directories(donner_libwebp PRIVATE ${PROJECT_SOURCE_DIR} "
+        "${libwebp_SOURCE_DIR})\n"
+        "target_include_directories(donner_libwebp SYSTEM INTERFACE "
+        "${libwebp_SOURCE_DIR}/src)\n"
+        "target_compile_options(donner_libwebp PRIVATE "
+        '"SHELL:-include donner/svg/resources/WebpLibraryConfig.h")\n'
+        "target_link_libraries(donner_libwebp PUBLIC "
+        "donner_svg_resources_webp_working_memory)\n"
+        "target_link_libraries(donner_libwebp PRIVATE Threads::Threads)\n"
+        "set_target_properties(donner_libwebp PROPERTIES POSITION_INDEPENDENT_CODE YES)\n"
+        # A universal macOS build compiles each file for both architectures at once.
+        'if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT CMAKE_OSX_ARCHITECTURES)\n'
+        "  set_source_files_properties(\n"
+    )
+    for path in sse41:
+        f.write(f"    {path}\n")
+    f.write(
+        "    PROPERTIES COMPILE_OPTIONS -msse4.1)\n"
+        "else()\n"
+        "  target_compile_definitions(donner_libwebp PRIVATE DONNER_WEBP_NO_SSE41)\n"
+        "endif()\n"
+        "endif() # DONNER_WEBP\n\n"
+    )
+
+
 def _normalize_version(version: str, use_v_prefix: bool) -> str:
     """Normalize a MODULE.bazel version to a git tag.
 
@@ -946,6 +1017,10 @@ def _condition_for_item(
     """Return a CMake guard for a source, define, or dep on ``target``."""
     if item == "DONNER_TEXT_WOFF2_ENABLED" or item in _WOFF2_CMAKE_TARGETS:
         return "DONNER_TEXT_WOFF2"
+    # The sampled Bazel configurations all decode WebP; the option guards what they add for it.
+    if item in ("DONNER_WEBP_ENABLED", "donner_libwebp",
+                "donner_svg_resources_webp_working_memory"):
+        return "DONNER_WEBP"
     if item_configs == target.configs:
         return None
     return _condition_for_config_names(item_configs)
@@ -1124,7 +1199,8 @@ def generate_root(output_dir: Path = Path(".")) -> None:
         f.write("option(DONNER_TEXT_WOFF2 \"Enable WOFF2 font support (requires DONNER_TEXT)\" ON)\n")
         f.write("option(DONNER_FILTERS \"Enable SVG filter effects\" ON)\n")
         f.write("option(DONNER_THREADING \"Run the task scheduler on worker threads; OFF compiles "
-                "threading out\" ON)\n\n")
+                "threading out\" ON)\n")
+        f.write("option(DONNER_WEBP \"Decode still WebP images through libwebp\" ON)\n\n")
 
         # Validation
         f.write("# Validate options\n")
@@ -1205,6 +1281,8 @@ def generate_root(output_dir: Path = Path(".")) -> None:
             "target_compile_options(stb_image_write PRIVATE "
             "$<$<NOT:$<CONFIG:Debug>>:-O2>)\n"
         )
+
+        _write_libwebp(f, _find_module_bazel().read_text(), libwebp_build_file())
 
         # ── stb_truetype (locally vendored) ────────────────────────────
         f.write(
@@ -1939,6 +2017,7 @@ _KNOWN_EXTERNAL_TARGETS: Set[str] = {
     "skia", "tiny_skia",
     # STB hand-written targets
     "stb_image", "stb_image_write", "stb_truetype",
+    "donner_libwebp",
     # Brotli / WOFF2
     "brotlidec", "brotlienc", "woff2dec",
     # System libraries
@@ -2385,6 +2464,7 @@ def _generate_unchecked(output_dir):
     print("  -DDONNER_TEXT_WOFF2=OFF               Disable WOFF2 support")
     print("  -DDONNER_FILTERS=OFF                  Disable filter effects")
     print("  -DDONNER_THREADING=OFF                Compile threading out of the task scheduler")
+    print("  -DDONNER_WEBP=OFF                     Leave out WebP decoding and libwebp")
 
 
 
