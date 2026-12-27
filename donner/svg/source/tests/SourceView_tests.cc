@@ -381,12 +381,13 @@ TEST(SourceViewTests, MiddleAndEdgeEditScalingUnindentedAndIndented) {
           EXPECT_TRUE(res.accepted);
         }
         const auto elapsed = std::chrono::steady_clock::now() - start;
-        const std::uint64_t bytesPerOp = view.bytesReadForTesting() / static_cast<std::uint64_t>(kOps);
+        const std::uint64_t bytesPerOp =
+            view.bytesReadForTesting() / static_cast<std::uint64_t>(kOps);
         EXPECT_LT(bytesPerOp, 4096u);
         EXPECT_TRUE(view.verifyLengthSumsForTesting());
-        return {std::chrono::duration<double, std::micro>(elapsed).count() /
-                    static_cast<double>(kOps),
-                bytesPerOp};
+        return {
+            std::chrono::duration<double, std::micro>(elapsed).count() / static_cast<double>(kOps),
+            bytesPerOp};
       };
       const auto [srcStartUs, srcStartB] = measureSrc(0);
       const auto [srcMidUs, srcMidB] = measureSrc(count / 2);
