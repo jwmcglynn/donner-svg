@@ -504,6 +504,16 @@ void RefreshParentProjectedContent(EntityHandle parent) {
   }
 }
 
+void RefreshParentTextIfNeeded(EntityHandle parent) {
+  if (!parent.valid() || !parent.all_of<components::TextComponent>() ||
+      IsProjectedContentRefreshSuppressed(*parent.registry())) {
+    return;
+  }
+  if (const auto parentNode = xml::XMLNode::TryCast(parent)) {
+    RefreshParentTextComponent(parent, *parentNode, MeasureDirectText(*parentNode));
+  }
+}
+
 /// Invalidate \p parent after \p removed leaves it. Only element children feed structural
 /// selectors and the render tree; a removed text or CDATA node changes at most the parent's text
 /// content, and a comment or other non-element node changes neither.
@@ -609,7 +619,9 @@ void TreeMutation::InsertBefore(EntityHandle parent, EntityHandle newNode,
   if (movingTextNode && oldParent != entt::null && oldParent != parent.entity()) {
     RefreshParentProjectedContent(EntityHandle(*parent.registry(), oldParent));
   }
-  SplitDirectTextAtInsertedChild(newNode);
+  if (!SplitDirectTextAtInsertedChild(newNode)) {
+    RefreshParentTextIfNeeded(parent);
+  }
   UpdateAfterInsertion(parent, newNode);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
 }
@@ -622,6 +634,9 @@ void TreeMutation::UndoRemove(EntityHandle parent, EntityHandle node, EntityHand
 
   parent.get<donner::components::TreeComponent>().insertBefore(
       *parent.registry(), node.entity(), nextSibling ? nextSibling.entity() : entt::null);
+  if (!SplitDirectTextAtInsertedChild(node)) {
+    RefreshParentTextIfNeeded(parent);
+  }
   UpdateAfterInsertion(parent, node);
 }
 
@@ -638,7 +653,9 @@ void TreeMutation::AppendChild(EntityHandle parent, EntityHandle child) {
   if (movingTextNode && oldParent != entt::null && oldParent != parent.entity()) {
     RefreshParentProjectedContent(EntityHandle(*parent.registry(), oldParent));
   }
-  SplitDirectTextAtInsertedChild(child);
+  if (!SplitDirectTextAtInsertedChild(child)) {
+    RefreshParentTextIfNeeded(parent);
+  }
   UpdateAfterInsertion(parent, child);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
 }
@@ -666,7 +683,9 @@ void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, Enti
   if (replacingTextNode) {
     RefreshParentProjectedContent(parent);
   }
-  SplitDirectTextAtReplacedChild(newChild, oldChild);
+  if (!SplitDirectTextAtReplacedChild(newChild, oldChild) && !replacingTextNode) {
+    RefreshParentTextIfNeeded(parent);
+  }
 
   MarkNeedsFullRebuild(parent);
   MarkDirty(parent, components::DirtyFlagsComponent::All);

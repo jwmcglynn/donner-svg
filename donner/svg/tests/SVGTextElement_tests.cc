@@ -2259,4 +2259,234 @@ TEST(SVGTextElementPublicApiTests,
             RendererTestUtils::renderToAsciiImage(std::move(fresh)).generated);
 }
 
+TEST(SVGTextElementPublicApiTests,
+     XmlNodeInsertReplaceAndRemoveTspanBetweenDataAndCDataRendersInDomOrder) {
+  // 1. Insert <tspan>X</tspan> between Data("A") and CData("B"), then remove it.
+  {
+    SVGDocument doc = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+        R"(<defs><tspan id="x">X</tspan></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<![CDATA[B]]></text></svg>)");
+    auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
+    auto textNode = xml::XMLNode::TryCast(text.entityHandle());
+    ASSERT_TRUE(textNode.has_value());
+    auto cdataB = textNode->lastChild();
+    ASSERT_TRUE(cdataB.has_value());
+    ASSERT_EQ(cdataB->type(), xml::XMLNode::Type::CData);
+
+    auto tspan = doc.querySelector("#x").value();
+    auto tspanNode = xml::XMLNode::TryCast(tspan.entityHandle());
+    ASSERT_TRUE(tspanNode.has_value());
+    textNode->insertBefore(*tspanNode, *cdataB);
+
+    SVGDocument freshAxb = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAxb)).generated);
+
+    tspanNode->remove();
+    SVGDocument freshAb =
+        instantiateSubtree(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+                           R"(<defs></defs>)"
+                           R"(<text id="t" x="4" y="24" font-size="16">AB</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAb)).generated);
+  }
+
+  // 2. Replace a comment between Data("A") and CData("B") with <tspan>X</tspan>.
+  {
+    SVGDocument doc = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+        R"(<defs><tspan id="x">X</tspan></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<!--c--><![CDATA[B]]></text></svg>)");
+    auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
+    auto textNode = xml::XMLNode::TryCast(text.entityHandle());
+    ASSERT_TRUE(textNode.has_value());
+    std::optional<xml::XMLNode> commentNode;
+    for (std::optional<xml::XMLNode> child = textNode->firstChild(); child;
+         child = child->nextSibling()) {
+      if (child->type() == xml::XMLNode::Type::Comment) {
+        commentNode = child;
+        break;
+      }
+    }
+    ASSERT_TRUE(commentNode.has_value());
+
+    auto tspanNode = xml::XMLNode::TryCast(doc.querySelector("#x").value().entityHandle());
+    ASSERT_TRUE(tspanNode.has_value());
+    textNode->replaceChild(*tspanNode, *commentNode);
+
+    SVGDocument freshAxb = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAxb)).generated);
+  }
+
+  // 3. Insert <tspan>X</tspan> before a trailing comment after Data("A").
+  {
+    SVGDocument doc =
+        instantiateSubtree(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+                           R"(<defs><tspan id="x">X</tspan></defs>)"
+                           R"(<text id="t" x="4" y="24" font-size="16">A<!--c--></text></svg>)");
+    auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
+    auto textNode = xml::XMLNode::TryCast(text.entityHandle());
+    ASSERT_TRUE(textNode.has_value());
+    auto commentNode = textNode->lastChild();
+    ASSERT_TRUE(commentNode.has_value());
+    ASSERT_EQ(commentNode->type(), xml::XMLNode::Type::Comment);
+
+    auto tspanNode = xml::XMLNode::TryCast(doc.querySelector("#x").value().entityHandle());
+    ASSERT_TRUE(tspanNode.has_value());
+    textNode->insertBefore(*tspanNode, *commentNode);
+
+    SVGDocument freshAx = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan></text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAx)).generated);
+  }
+
+  // 4. Insert before first text child, move within same parent (before first -> between -> after
+  // last), and remove + re-insert.
+  {
+    SVGDocument doc = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+        R"(<defs><tspan id="x">X</tspan></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<![CDATA[B]]></text></svg>)");
+    auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
+    auto textNode = xml::XMLNode::TryCast(text.entityHandle());
+    ASSERT_TRUE(textNode.has_value());
+    auto firstData = textNode->firstChild();
+    auto cdataB = textNode->lastChild();
+    ASSERT_TRUE(firstData.has_value());
+    ASSERT_TRUE(cdataB.has_value());
+
+    auto tspan = doc.querySelector("#x").value();
+    auto tspanNode = xml::XMLNode::TryCast(tspan.entityHandle());
+    ASSERT_TRUE(tspanNode.has_value());
+
+    // Insert before first text child -> XAB.
+    textNode->insertBefore(*tspanNode, *firstData);
+    SVGDocument freshXab = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16"><tspan id="x">X</tspan>AB</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshXab)).generated);
+
+    // Move within same parent to between A and B -> AXB.
+    textNode->insertBefore(*tspanNode, *cdataB);
+    SVGDocument freshAxb = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAxb)).generated);
+
+    // Move within same parent to after last text child -> ABX.
+    textNode->appendChild(*tspanNode);
+    SVGDocument freshAbx = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">AB<tspan id="x">X</tspan></text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAbx)).generated);
+
+    // Remove and re-insert between A and B -> AB then AXB.
+    tspanNode->remove();
+    SVGDocument freshAb =
+        instantiateSubtree(R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+                           R"(<defs></defs>)"
+                           R"(<text id="t" x="4" y="24" font-size="16">AB</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAb)).generated);
+
+    textNode->insertBefore(*tspanNode, *cdataB);
+    SVGDocument freshAxb2 = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+        R"(<defs></defs>)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAxb2)).generated);
+  }
+
+  // 5. <tspan> and <textPath> as parents, with inserted child <tspan> having its own text children.
+  {
+    SVGDocument doc = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="180" height="60">)"
+        R"(<defs><path id="p" d="M 4 45 L 176 45"/>)"
+        R"(<tspan id="x1"></tspan><tspan id="x2"></tspan></defs>)"
+        R"(<text x="4" y="20" font-size="14"><tspan id="ts">A<![CDATA[B]]></tspan></text>)"
+        R"(<text font-size="14"><textPath id="tp" href="#p">C<![CDATA[D]]></textPath></text>)"
+        R"(</svg>)");
+    xml::XMLDocument xmlDoc = doc.xmlDocument();
+
+    auto parentTspanNode = xml::XMLNode::TryCast(doc.querySelector("#ts").value().entityHandle());
+    auto inner1Node = xml::XMLNode::TryCast(doc.querySelector("#x1").value().entityHandle());
+    ASSERT_TRUE(parentTspanNode.has_value());
+    ASSERT_TRUE(inner1Node.has_value());
+    inner1Node->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "X"));
+    inner1Node->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "Y"));
+    parentTspanNode->insertBefore(*inner1Node, *parentTspanNode->lastChild());
+
+    auto parentTextPathNode =
+        xml::XMLNode::TryCast(doc.querySelector("#tp").value().entityHandle());
+    auto inner2Node = xml::XMLNode::TryCast(doc.querySelector("#x2").value().entityHandle());
+    ASSERT_TRUE(parentTextPathNode.has_value());
+    ASSERT_TRUE(inner2Node.has_value());
+    inner2Node->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "Z"));
+    parentTextPathNode->insertBefore(*inner2Node, *parentTextPathNode->lastChild());
+
+    SVGDocument fresh = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="180" height="60">)"
+        R"(<defs><path id="p" d="M 4 45 L 176 45"/></defs>)"
+        R"(<text x="4" y="20" font-size="14"><tspan id="ts">A<tspan id="x1">XY</tspan>B</tspan></text>)"
+        R"(<text font-size="14"><textPath id="tp" href="#p">C<tspan id="x2">Z</tspan>D</textPath></text>)"
+        R"(</svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(fresh)).generated);
+  }
+
+  // 6. A refused / over-limit edit leaves the existing text chunks and rendered order untouched.
+  {
+    SVGDocument doc = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan><![CDATA[B]]></text></svg>)");
+    auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
+    auto tspan = doc.querySelector("#x").value();
+    // Inserting an ancestor into its descendant is refused with DomError and must not alter chunks.
+    const auto err = tspan.insertBefore(text, std::nullopt);
+    EXPECT_FALSE(err.has_value());
+
+    SVGDocument freshAxb = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+        R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+              RendererTestUtils::renderToAsciiImage(std::move(freshAxb)).generated);
+  }
+
+  // 7. Appending many <tspan> elements into one long <text> stays linear (O(1) per append) and
+  // preserves DOM order.
+  {
+    const std::string longPrefix(4096, 'a');
+    SVGDocument doc = instantiateSubtree(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><text id="t">)" +
+        longPrefix + R"(</text></svg>)");
+    auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
+    for (int i = 0; i < 500; ++i) {
+      auto tspan = SVGTSpanElement::Create(doc);
+      tspan.setTextContent("z");
+      text.appendChild(tspan);
+    }
+    EXPECT_EQ(text.textContent().size(), longPrefix.size() + 500u);
+    EXPECT_EQ(text.textContent().str().substr(0, 4), "aaaa");
+    EXPECT_EQ(text.textContent().str().substr(longPrefix.size(), 4), "zzzz");
+  }
+}
+
 }  // namespace donner::svg

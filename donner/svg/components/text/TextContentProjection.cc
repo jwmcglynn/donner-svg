@@ -53,14 +53,44 @@ std::size_t StartEmptyChunk(EntityHandle element) {
   return text.textChunks.size() - 1;
 }
 
+bool IsDirectTextNode(EntityHandle node) {
+  const auto* type = node.try_get<xml::components::XMLNodeTypeComponent>();
+  return type != nullptr &&
+         (type->type() == xml::XMLNode::Type::Data || type->type() == xml::XMLNode::Type::CData);
+}
+
+/// The closest sibling after \p child that splits the text, or an invalid handle.
+EntityHandle FindNextSplittingSibling(EntityHandle child, bool* hasDirectTextAfter) {
+  Registry& registry = *child.registry();
+  Entity sibling = child.get<donner::components::TreeComponent>().nextSibling();
+  while (sibling != entt::null) {
+    const EntityHandle handle(registry, sibling);
+    if (SplitsDirectText(handle)) {
+      return handle;
+    }
+    if (IsDirectTextNode(handle)) {
+      *hasDirectTextAfter = true;
+    }
+    sibling = registry.get<donner::components::TreeComponent>(sibling).nextSibling();
+  }
+  return EntityHandle();
+}
+
 /// The closest sibling before \p child that splits the text, or an invalid handle.
-EntityHandle SplittingSiblingBefore(EntityHandle child) {
+EntityHandle FindPrevSplittingSibling(EntityHandle child, bool* hasDirectTextBefore) {
   Registry& registry = *child.registry();
   Entity sibling = child.get<donner::components::TreeComponent>().previousSibling();
-  while (sibling != entt::null && !SplitsDirectText(EntityHandle(registry, sibling))) {
+  while (sibling != entt::null) {
+    const EntityHandle handle(registry, sibling);
+    if (SplitsDirectText(handle)) {
+      return handle;
+    }
+    if (IsDirectTextNode(handle)) {
+      *hasDirectTextBefore = true;
+    }
     sibling = registry.get<donner::components::TreeComponent>(sibling).previousSibling();
   }
-  return sibling == entt::null ? EntityHandle() : EntityHandle(registry, sibling);
+  return EntityHandle();
 }
 
 }  // namespace
@@ -109,32 +139,44 @@ void PlaceTextBeforeChildren(EntityHandle element) {
   });
 }
 
-void SplitDirectTextAtInsertedChild(EntityHandle child) {
+bool SplitDirectTextAtInsertedChild(EntityHandle child) {
   Registry& registry = *child.registry();
   const auto& tree = child.get<donner::components::TreeComponent>();
   if (!registry.all_of<TextComponent>(tree.parent()) || !SplitsDirectText(child)) {
-    return;
+    return true;
   }
 
-  if (tree.nextSibling() == entt::null) {
-    child.emplace_or_replace<TextChunkPositionComponent>(
-        StartEmptyChunk(EntityHandle(registry, tree.parent())));
-  } else if (const EntityHandle next(registry, tree.nextSibling()); SplitsDirectText(next)) {
-    // Text before the next element stays in front of the inserted child.
-    CopyChunkPosition(child, next);
-  } else if (const EntityHandle previous = SplittingSiblingBefore(child)) {
-    CopyChunkPosition(child, previous);
+  bool hasDirectTextAfter = false;
+  if (const EntityHandle nextSplit = FindNextSplittingSibling(child, &hasDirectTextAfter);
+      !hasDirectTextAfter) {
+    if (nextSplit) {
+      CopyChunkPosition(child, nextSplit);
+    } else {
+      child.emplace_or_replace<TextChunkPositionComponent>(
+          StartEmptyChunk(EntityHandle(registry, tree.parent())));
+    }
+    return true;
+  }
+
+  bool hasDirectTextBefore = false;
+  const EntityHandle prevSplit = FindPrevSplittingSibling(child, &hasDirectTextBefore);
+  if (hasDirectTextBefore) {
+    return false;
+  }
+  if (prevSplit) {
+    CopyChunkPosition(child, prevSplit);
   } else {
     child.emplace_or_replace<TextChunkPositionComponent>(std::size_t(0));
   }
+  return true;
 }
 
-void SplitDirectTextAtReplacedChild(EntityHandle newChild, EntityHandle oldChild) {
+bool SplitDirectTextAtReplacedChild(EntityHandle newChild, EntityHandle oldChild) {
   if (SplitsDirectText(newChild) && SplitsDirectText(oldChild)) {
     CopyChunkPosition(newChild, oldChild);
-  } else {
-    SplitDirectTextAtInsertedChild(newChild);
+    return true;
   }
+  return SplitDirectTextAtInsertedChild(newChild);
 }
 
 RcString JoinTextChunks(const TextComponent& text, std::size_t begin, std::size_t end) {
