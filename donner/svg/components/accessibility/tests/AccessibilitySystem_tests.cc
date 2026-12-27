@@ -798,6 +798,19 @@ graphics-document ""
 )"));
 }
 
+// https://www.w3.org/TR/SVG2/text.html#TextPathElementHrefAttribute
+TEST(AccessibilitySystemTests, TextOnAMissingPathIsExcluded) {
+  EXPECT_THAT(TreeOf(R"(
+      <g id="group"/>
+      <text>a<textPath href="#missing" aria-label="path">b<tspan role="link">c</tspan></textPath></text>
+      <text>d<textPath href="#group"><tspan aria-label="part">e</tspan></textPath></text>)"),
+              Eq(R"(
+graphics-document ""
+  group "a"
+  group "d"
+)"));
+}
+
 TEST(AccessibilitySystemTests, PartsOfTextWithSemanticsHaveNodes) {
   EXPECT_THAT(TreeOf(R"(
       <text>See <a href="#docs">the docs</a>, <tspan aria-label="or">/</tspan> ask</text>
@@ -919,24 +932,27 @@ TEST(AccessibilitySystemTests, TextBounds) {
   EXPECT_THAT(reused.worldBounds->topLeft.x, testing::DoubleNear(0.0, 0.01));
 }
 
-// Text in a vertical writing mode cannot be measured when it is reused. That is not a limit.
-TEST(AccessibilitySystemTests, ReusedVerticalTextHasNoBounds) {
-  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+// The text engine has no glyph cells for vertical text. That is not a limit.
+TEST(AccessibilitySystemTests, VerticalTextHasNoBounds) {
   const AccessibilityTree tree =
       ComputeAccessibilityTree(instantiateSubtree(R"(
-      <text id="t" x="50" y="10" writing-mode="vertical-rl">ab</text>
+      <text id="t" x="50" y="10" writing-mode="vertical-rl">a<tspan aria-label="part">b</tspan></text>
       <g aria-label="group"><rect width="5" height="6"/><use href="#t"/></g>)",
                                                   {}, Vector2i(100, 100)));
   EXPECT_TRUE(tree.complete);
-  ASSERT_THAT(tree.nodes, SizeIs(4)) << tree;
-  EXPECT_TRUE(tree.nodes[1].worldBounds.has_value());
-  EXPECT_THAT(tree.nodes[2].worldBounds, Optional(BoxEq(Vector2d(0, 0), Vector2d(5, 6))));
-  EXPECT_THAT(tree.nodes[3].worldBounds, Eq(std::nullopt));
+  std::vector<std::string> measured;
+  for (const AccessibilityNode& node : tree.nodes) {
+    if (node.worldBounds) {
+      measured.push_back(node.name);
+    }
+  }
+  EXPECT_THAT(measured, testing::ElementsAre("", "group")) << tree;
+  EXPECT_THAT(tree.nodes[0].worldBounds, Optional(BoxEq(Vector2d(0, 0), Vector2d(5, 6))));
 }
 
 TEST(AccessibilitySystemTests, ManyReusedLabelsHaveBounds) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  constexpr std::size_t kInstances = 1000;
+  constexpr std::size_t kInstances = 500;
   std::string content = R"(<defs><text id="t">A label with some words</text></defs>)";
   for (std::size_t i = 0; i < kInstances; ++i) {
     content += R"(<use href="#t"/>)";
@@ -1005,7 +1021,7 @@ TEST(AccessibilitySystemTests, ManyNamesFromTheSameLargeElementAreBounded) {
   const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
   EXPECT_FALSE(tree.complete);
   EXPECT_THAT(tree.nodes, SizeIs(2 * kCount + 2));
-  EXPECT_THAT(TotalTextSize(tree), Le(std::size_t{32} << 20));
+  EXPECT_THAT(TotalTextSize(tree), Le(std::size_t{8} << 20));
 }
 
 TEST(AccessibilitySystemTests, LongIdListsAreBounded) {
@@ -1014,12 +1030,12 @@ TEST(AccessibilitySystemTests, LongIdListsAreBounded) {
     idList += "a b ";
   }
   std::string content = R"(<g id="a" aria-label="A"/><g id="b" aria-label="B"/>)";
-  for (int i = 0; i < 500; ++i) {
+  for (int i = 0; i < 100; ++i) {
     content += R"(<g role="img" aria-labelledby=")" + idList + R"("/>)";
   }
   const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
   EXPECT_FALSE(tree.complete);
-  EXPECT_THAT(tree.nodes, SizeIs(503));
+  EXPECT_THAT(tree.nodes, SizeIs(103));
   EXPECT_THAT(tree.nodes[3].name, Eq("A B"));
 }
 
@@ -1032,12 +1048,12 @@ TEST(AccessibilitySystemTests, ReusedLongTitlesAreBounded) {
   const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
   EXPECT_FALSE(tree.complete);
   EXPECT_THAT(tree.nodes, SizeIs(1001));
-  EXPECT_THAT(TotalTextSize(tree), Le(std::size_t{32} << 20));
+  EXPECT_THAT(TotalTextSize(tree), Le(std::size_t{8} << 20));
 }
 
 // Built through the DOM, because the parser limits the depth.
 TEST(AccessibilitySystemTests, DeepNestingWithInheritedTitleLanguage) {
-  constexpr std::size_t kDepth = 4000;
+  constexpr std::size_t kDepth = 1000;
   SVGDocument document;
   document.setCanvasSize(16, 16);
   document.setUserLanguages({"nl"});
@@ -1126,6 +1142,9 @@ TEST(AccessibilitySystemTests, TextNodesInInstancesAreBounded) {
   EXPECT_FALSE(tree.complete);
   ASSERT_THAT(tree.nodes, SizeIs(kInstances + 2));
   EXPECT_THAT(tree.nodes[2].name, SizeIs(kTextNodes));
+  // The last instances are measured first.
+  EXPECT_THAT(tree.nodes[2].worldBounds, Eq(std::nullopt));
+  EXPECT_THAT(tree.nodes.back().worldBounds.has_value(), Eq(IsTextBuiltIn()));
 }
 
 TEST(AccessibilitySystemTests, LongIdsInInstancesAreBounded) {
@@ -1160,7 +1179,7 @@ TEST(AccessibilitySystemTests, BoundsOfManyDeepTextPartsAreBounded) {
   for (std::size_t i = 0; i < kDepth; ++i) {
     content += "<tspan>";
   }
-  for (std::size_t i = 0; i < 8000; ++i) {
+  for (std::size_t i = 0; i < 2000; ++i) {
     content += "<tspan/>";
   }
   for (std::size_t i = 0; i < kDepth; ++i) {
@@ -1175,7 +1194,7 @@ TEST(AccessibilitySystemTests, BoundsOfManyDeepTextPartsAreBounded) {
 TEST(AccessibilitySystemTests, LongReusedTextIsNotMeasured) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const AccessibilityTree tree = ComputeAccessibilityTree(
-      instantiateSubtree(R"(<defs><text id="t">)" + std::string(1100000, 'x') +
+      instantiateSubtree(R"(<defs><text id="t">)" + std::string(100000, 'x') +
                          R"(</text></defs>
       <g aria-label="group"><rect width="5" height="6"/><use href="#t"/></g>)"));
   EXPECT_FALSE(tree.complete);

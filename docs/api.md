@@ -449,7 +449,8 @@ The tree follows the [SVG Accessibility API Mappings](https://www.w3.org/TR/svg-
 - With several `<title>` or `<desc>` children, the languages from
   \ref donner::svg::SVGDocument::setUserLanguages "SVGDocument::setUserLanguages()" decide.
 - Bounds are in document coordinates, like
-  \ref donner::svg::SVGGeometryElement::worldBounds "SVGGeometryElement::worldBounds()".
+  \ref donner::svg::SVGGeometryElement::worldBounds "SVGGeometryElement::worldBounds()". Text in a
+  vertical writing mode has none.
 
 The work for names, references, and the bounds of reused content and of the parts of texts is
 limited, so that a hostile document cannot make it grow with the square of its size.

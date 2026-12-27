@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -27,7 +28,9 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
+#include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/components/text/TextSystem.h"
 #include "donner/svg/core/WritingMode.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -45,20 +48,25 @@ constexpr Index kNoIndex = std::numeric_limits<Index>::max();
 
 /// Most work spent on assembling names and descriptions, in bytes of text. Visiting an element
 /// counts as \ref kVisitWork bytes.
-constexpr std::size_t kMaximumTextWork = std::size_t{16} << 20;
+constexpr std::size_t kMaximumTextWork = std::size_t{4} << 20;
 constexpr std::size_t kVisitWork = 16;
 
 /// Most work spent on resolving references: the bytes of each ID list whenever it is read, and
-/// those of each ID for each tree in which it is looked up.
+/// \ref kVisitWork and the bytes of the ID for each tree in which an ID is looked up.
 constexpr std::size_t kMaximumReferenceWork = std::size_t{8} << 20;
 
 /// Most work spent on the bounds of the parts of `text` elements: one for each ancestor of a part
 /// in the same `text`.
-constexpr std::size_t kMaximumTextBoundsWork = std::size_t{1} << 20;
+constexpr std::size_t kMaximumTextBoundsWork = std::size_t{1} << 18;
 
-/// Most work spent on the bounds of instances, in units of \ref CircleClipGeometryBudget. Text is
-/// laid out again for each instance.
+/// Most work spent on the bounds of instances, in units of \ref CircleClipGeometryBudget.
 constexpr std::size_t kMaximumInstanceBoundsWork = 4 * CircleClipGeometryBudget::kMaximumWork;
+
+/// Most work spent on laying out text again for each of its instances: \ref kLayoutWork for each
+/// instance, and one for each span and each byte of text. Such a unit takes far longer than one of
+/// \ref CircleClipGeometryBudget.
+constexpr std::size_t kMaximumInstanceLayoutWork = std::size_t{1} << 16;
+constexpr std::size_t kLayoutWork = 32;
 
 /// Most child nodes that instances of `text` elements read from their sources. The limits of the
 /// shadow trees do not cover them, because an instance has no text nodes of its own.
@@ -165,6 +173,7 @@ struct Occurrence {
   ElementType type = ElementType::Unknown;  ///< Element type; that of the parent for text.
   bool isText = false;                      ///< Whether this is a text node.
   bool inText = false;        ///< Whether this is a `text` element or part of its content.
+  bool verticalText = false;  ///< Whether this is in a `text` with a vertical writing mode.
   bool rendered = false;      ///< Whether this is part of the rendering tree.
   bool ariaHidden = false;    ///< Whether this or an ancestor has `aria-hidden="true"`.
   bool styleVisible = false;  ///< Whether this is visible or interactive by itself.
@@ -208,6 +217,7 @@ public:
         semanticsReader_(documentContext_.userLanguages) {}
 
   AccessibilityTree build() {
+    collectFailedTextPaths();
     collectOccurrences();
     measure();
     markReferencedElements();
@@ -248,6 +258,20 @@ private:
 
   // Occurrences
 
+  /// Finds the content of each `textPath` in error, which is not rendered, see
+  /// https://www.w3.org/TR/SVG2/text.html#TextPathElementHrefAttribute
+  void collectFailedTextPaths() {
+    for (const Entity text : registry_.view<ComputedTextComponent>()) {
+      for (const auto& span : registry_.get<ComputedTextComponent>(text).spans) {
+        Entity element = span.textPathFailed ? span.sourceEntity : Entity(entt::null);
+        while (element != entt::null && failedTextPathContent_.insert(element).second &&
+               !registry_.all_of<TextPathComponent>(element)) {
+          element = registry_.get<TreeComponent>(element).parent();
+        }
+      }
+    }
+  }
+
   void collectOccurrences() {
     scopes_.emplace_back();
     std::vector<Occurrence> stack;
@@ -285,6 +309,7 @@ private:
     const bool isTextChild = isTextContentChild(self);
     self.inText = self.type == ElementType::Text || isTextChild;
     self.textDepth = isTextChild ? occurrences_[self.parent].textDepth + 1 : 0;
+    self.verticalText = isTextChild ? occurrences_[self.parent].verticalText : isVerticalText(self);
     self.rendered = isTextChild ? occurrences_[self.parent].rendered && !isTextContentHidden(self)
                                 : isRendered(self);
     const RcString* hidden = semanticsOf(self).find(AriaAttribute::Hidden);
@@ -320,6 +345,7 @@ private:
     if (inserted) {
       semantics_.push_back(semanticsReader_.read(source));
       hiddenInText_.push_back(
+          failedTextPathContent_.contains(source.entity()) ||
           IsTextHidden(source, /*parentHidden=*/false,
                        ConditionalProcessingContext{
                            .userLanguages = documentContext_.userLanguages,
@@ -343,6 +369,12 @@ private:
       return false;
     }
     return registry_.all_of<RenderingInstanceComponent>(element.entity);
+  }
+
+  bool isVerticalText(const Occurrence& element) const {
+    const PropertyRegistry* style = styleOf(element);
+    return element.type == ElementType::Text && style != nullptr &&
+           isVertical(style->writingMode.get().value());
   }
 
   bool isTextContentHidden(const Occurrence& element) const {
@@ -453,16 +485,24 @@ private:
       self.styleVisible = isVisibleOrInteractive(self);
       self.perceivable = self.perceivable || self.styleVisible ||
                          (IsShape(self.type) && hasPerceivableMarker(self));
-      if (HasOwnBounds(self.type) || canMeasureTextPart(self)) {
-        bounds_[i] = self.entity == self.source
-                         ? ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, self.entity))
-                         : measureInstance(self);
-      }
+      bounds_[i] = measureElement(self);
       if (self.parent != kNoIndex) {
         occurrences_[self.parent].perceivable |= self.perceivable;
         addBounds(bounds_[self.parent], bounds_[i]);
       }
     }
+  }
+
+  /// Get the bounds of an element that has its own, without a stroke. Text in a vertical writing
+  /// mode has none, because the text engine has only horizontal glyph cells.
+  std::optional<Box2d> measureElement(const Occurrence& element) {
+    if (element.verticalText || !(HasOwnBounds(element.type) || canMeasureTextPart(element))) {
+      return std::nullopt;
+    }
+    if (element.entity != element.source) {
+      return measureInstance(element);
+    }
+    return ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, element.entity));
   }
 
   /**
@@ -471,9 +511,7 @@ private:
    * budget does not tell how much was.
    */
   std::optional<Box2d> measureInstance(const Occurrence& instance) {
-    const PropertyRegistry* style = styleOf(instance);
-    if (instance.type == ElementType::Text && style != nullptr &&
-        isVertical(style->writingMode.get().value())) {
+    if (instance.type == ElementType::Text && !canLayOutAgain(instance.source)) {
       return std::nullopt;
     }
     const std::size_t share =
@@ -484,6 +522,20 @@ private:
     remainingInstanceBoundsWork_ -= budget.rejected ? share : share - budget.remainingWork;
     tree_.complete = tree_.complete && !budget.rejected;
     return bounds;
+  }
+
+  /// Takes the work to lay out a text once more from the budget.
+  bool canLayOutAgain(Entity text) {
+    std::size_t work = kLayoutWork;
+    if (const auto* computed = registry_.try_get<ComputedTextComponent>(text)) {
+      for (const auto& span : computed->spans) {
+        work += 1 + span.text.size();
+        if (work > remainingInstanceLayoutWork_) {
+          break;
+        }
+      }
+    }
+    return Spend(remainingInstanceLayoutWork_, work, tree_.complete);
   }
 
   static void addBounds(std::optional<Box2d>& total, const std::optional<Box2d>& bounds) {
@@ -584,7 +636,7 @@ private:
   }
 
   Index resolveId(std::uint32_t scope, const RcString& id) {
-    while (Spend(remainingReferenceWork_, id.size(), tree_.complete)) {
+    while (Spend(remainingReferenceWork_, kVisitWork + id.size(), tree_.complete)) {
       const auto& ids = scopes_[scope].ids;
       if (const auto it = ids.find(id); it != ids.end()) {
         return it->second;
@@ -1031,6 +1083,7 @@ private:
   std::vector<Scope> scopes_;
   ElementSemanticsReader semanticsReader_;
   std::vector<ElementSemantics> semantics_;
+  std::unordered_set<Entity> failedTextPathContent_;  ///< Sources up to the `textPath` in error.
   std::vector<bool> hiddenInText_;  ///< Whether each source is hidden as a part of a `text`.
   std::unordered_map<Entity, std::uint32_t> semanticsIndex_;
   std::vector<std::optional<Box2d>> bounds_;
@@ -1044,6 +1097,7 @@ private:
   std::size_t remainingReferenceWork_ = kMaximumReferenceWork;
   std::size_t remainingTextBoundsWork_ = kMaximumTextBoundsWork;
   std::size_t remainingInstanceBoundsWork_ = kMaximumInstanceBoundsWork;
+  std::size_t remainingInstanceLayoutWork_ = kMaximumInstanceLayoutWork;
   std::size_t remainingInstanceTextChildren_ = kMaximumInstanceTextChildren;
   AccessibilityTree tree_;
 };

@@ -22,7 +22,7 @@ using donner::components::TreeComponent;
 
 /// Most work spent on reading `title` and `desc` elements, see \ref ReadTextContent. Text inside of
 /// several of them is read once for each.
-constexpr std::size_t kMaximumDescriptiveTextWork = std::size_t{32} << 20;
+constexpr std::size_t kMaximumDescriptiveTextWork = std::size_t{8} << 20;
 
 bool IsLanguagePrefix(std::string_view prefix, std::string_view tag) {
   return tag.size() > prefix.size() && tag[prefix.size()] == '-' && tag.starts_with(prefix);

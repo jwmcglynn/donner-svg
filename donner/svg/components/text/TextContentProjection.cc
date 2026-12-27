@@ -192,6 +192,7 @@ std::optional<RcString> TextNodeValue(EntityHandle node) {
 std::string ReadTextContent(EntityHandle element, std::size_t* remainingWork) {
   using donner::components::TreeComponent;
 
+  constexpr std::size_t kReadNodeWork = 16;
   Registry& registry = *element.registry();
   std::string result;
   std::vector<Entity> stack{element.get<TreeComponent>().firstChild()};
@@ -208,7 +209,7 @@ std::string ReadTextContent(EntityHandle element, std::size_t* remainingWork) {
     }
     const std::optional<RcString> value = TextNodeValue(handle);
     if (remainingWork != nullptr) {
-      const std::size_t work = 1 + (value ? value->size() : 0);
+      const std::size_t work = kReadNodeWork + (value ? value->size() : 0);
       if (work > *remainingWork) {
         *remainingWork = 0;
         break;
