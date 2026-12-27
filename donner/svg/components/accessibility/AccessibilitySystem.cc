@@ -257,8 +257,6 @@ private:
     Name name;
   };
 
-  // Occurrences
-
   /// Finds the content of each `textPath` in error, which is not rendered, see
   /// https://www.w3.org/TR/SVG2/text.html#TextPathElementHrefAttribute
   void collectFailedTextPaths() {
@@ -328,7 +326,8 @@ private:
     if (id == nullptr || id->id().empty()) {
       return;
     }
-    // The size of the document does not limit how often instances repeat an ID.
+    // INVARIANT: Charge the IDs of instances. `use` can repeat an ID more often than the size of
+    // the document suggests.
     if (self.scope == 0 || Spend(remainingReferenceWork_, id->id().size(), tree_.complete)) {
       scopes_[self.scope].ids.emplace(id->id(), index);
     }
@@ -466,8 +465,6 @@ private:
     return registry_.get<ShadowEntityComponent>(instance).lightEntity;
   }
 
-  // Visibility and bounds
-
   void measure() {
     const ScopedTextPathWorkEpoch textPathWorkEpoch(registry_);
     computeVisibilityAndBounds();
@@ -486,9 +483,8 @@ private:
       self.styleVisible = isVisibleOrInteractive(self);
       self.perceivable = self.perceivable || self.styleVisible ||
                          (IsShape(self.type) && hasPerceivableMarker(self));
-      // Other elements have the bounds of their children, which are added before their own turn. An
-      // element that is measured gets only the result, also when there is none, because the bounds
-      // of the parts of a text that could be measured are not the bounds of the text.
+      // INVARIANT: A measured element keeps only its own result, even if that is empty. The
+      // bounds that its children added cover only the parts of a text that could be measured.
       if (HasOwnBounds(self.type) || self.inText) {
         bounds_[i] = measureElement(self);
       }
@@ -619,8 +615,6 @@ private:
     return !element.perceivable && !(hidden != nullptr && *hidden == "false");
   }
 
-  // References
-
   static bool Spend(std::size_t& budget, std::size_t work, bool& complete) {
     if (work > budget) {
       budget = 0;
@@ -694,8 +688,6 @@ private:
       }
     }
   }
-
-  // Nodes
 
   void createNodes() {
     contexts_.resize(occurrences_.size());
@@ -862,8 +854,6 @@ private:
       }
     }
   }
-
-  // Names and descriptions
 
   /// See https://www.w3.org/TR/svg-aam-1.0/#mapping_additional_nd
   Name computeName(Index index, AccessibilityRole role, bool isDefaultRole) {
