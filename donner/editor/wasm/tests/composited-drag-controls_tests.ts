@@ -10,6 +10,7 @@ import {
   type DrawnDragPosition,
   installCompositedPixelClassifier,
   installCompositedProbe,
+  panMotionStats,
   type SecondRead,
   startCompositedProbe,
 } from "./composited-probe";
@@ -1206,4 +1207,271 @@ describe("panStream alternating legs", () => {
       runWithMockPage({ hasProbe: false, minProbeSamples: 12 }),
     ).rejects.toThrow(/composited probe not installed/);
   });
+});
+
+describe("panMotionStats wheel-event metric", () => {
+  function sample(
+    wheelEvents: number | undefined,
+    centroidY: number,
+    options: { drawOk?: boolean; centroidX?: number } = {},
+  ): CompositedSample {
+    return {
+      drawOk: options.drawOk ?? true,
+      coloredCentroidX: options.centroidX ?? 48,
+      coloredCentroidY: centroidY,
+      wheelEvents,
+    } as unknown as CompositedSample;
+  }
+
+  test("ignores whole-page stalls where no wheel events arrive", () => {
+    const samples = [
+      sample(0, 20),
+      sample(2, 20),
+      sample(2, 20),
+      sample(2, 20),
+      sample(2, 20),
+      sample(3, 24),
+      sample(5, 24),
+      sample(6, 28),
+    ];
+    const stats = panMotionStats(samples);
+    expect(stats).toEqual({
+      usableSamples: 8,
+      wheelCountSamples: 8,
+      totalWheelEvents: 6,
+      maxUnmovedWheelEvents: 2,
+      maxWheelEventsBetweenMoves: 3,
+      skippedReversalIntervals: 0,
+    });
+  });
+
+  test("keeps sparse healthy frames below both limits", () => {
+    const samples = [
+      sample(0, 10),
+      sample(14, 32),
+      sample(27, 54),
+      sample(41, 76),
+    ];
+    const stats = panMotionStats(samples);
+    expect(stats.maxUnmovedWheelEvents).toBe(0);
+    expect(stats.maxWheelEventsBetweenMoves).toBe(14);
+    expect(stats.totalWheelEvents).toBe(41);
+  });
+
+  test("catches an epoch-pinned pan across all wheel events", () => {
+    const samples = [
+      sample(0, 48),
+      sample(15, 48),
+      sample(30, 48),
+      sample(45, 48),
+      sample(63, 48),
+    ];
+    const stats = panMotionStats(samples);
+    expect(stats.maxUnmovedWheelEvents).toBe(63);
+    expect(stats.maxWheelEventsBetweenMoves).toBe(63);
+  });
+
+  test("catches a 350 ms jumping pan on both normal and sparse frames", () => {
+    const normalFrames = [
+      sample(0, 10),
+      sample(10, 10),
+      sample(20, 10),
+      sample(30, 10),
+      sample(32, 60),
+      sample(42, 60),
+      sample(52, 60),
+      sample(63, 110),
+    ];
+    const normalStats = panMotionStats(normalFrames);
+    expect(normalStats.maxUnmovedWheelEvents).toBe(30);
+    expect(normalStats.maxWheelEventsBetweenMoves).toBe(32);
+
+    const sparseFrames = [
+      sample(0, 10),
+      sample(16, 10),
+      sample(32, 60),
+      sample(48, 60),
+      sample(64, 110),
+    ];
+    const sparseStats = panMotionStats(sparseFrames);
+    expect(sparseStats.maxUnmovedWheelEvents).toBe(16);
+    expect(sparseStats.maxWheelEventsBetweenMoves).toBe(32);
+  });
+
+  test("flags a slow editor that stalls for ~11 wheel events", () => {
+    const samples = [
+      sample(0, 10),
+      sample(4, 10),
+      sample(8, 10),
+      sample(11, 10),
+      sample(12, 28),
+    ];
+    const stats = panMotionStats(samples);
+    expect(stats.maxUnmovedWheelEvents).toBe(11);
+    expect(stats.maxWheelEventsBetweenMoves).toBe(12);
+  });
+
+  test("detects cumulative slow creep relative to the last moved position", () => {
+    const samples = [
+      sample(0, 10.0),
+      sample(1, 10.15),
+      sample(2, 10.30),
+      sample(3, 10.45),
+      sample(4, 10.60),
+    ];
+    const stats = panMotionStats(samples);
+    expect(stats.maxUnmovedWheelEvents).toBe(1);
+    expect(stats.maxWheelEventsBetweenMoves).toBe(2);
+  });
+
+  test("skips a single unmoved interval crossing an alternating-leg reversal", () => {
+    const samples = [
+      sample(40, 20),
+      sample(56, 20),
+      sample(70, 20),
+      sample(84, 5),
+    ];
+    const stats = panMotionStats(samples, { legWheelEvents: 63 });
+    expect(stats.skippedReversalIntervals).toBe(1);
+    expect(stats.maxUnmovedWheelEvents).toBe(16);
+    expect(stats.maxWheelEventsBetweenMoves).toBe(16);
+  });
+
+  test("does not skip an interval that missed an entire leg", () => {
+    const samples = [
+      sample(0, 48),
+      sample(64, 48),
+    ];
+    const stats = panMotionStats(samples, { legWheelEvents: 63 });
+    expect(stats.skippedReversalIntervals).toBe(0);
+    expect(stats.maxUnmovedWheelEvents).toBe(64);
+    expect(stats.maxWheelEventsBetweenMoves).toBe(64);
+  });
+
+  test("reports missing wheel counts and ignores unusable samples", () => {
+    const samples = [
+      sample(0, 10),
+      sample(5, 10, { drawOk: false }),
+      sample(undefined, 10),
+      sample(8, 10, { centroidX: -1 }),
+      sample(12, 20),
+    ];
+    const stats = panMotionStats(samples);
+    expect(stats.usableSamples).toBe(3);
+    expect(stats.wheelCountSamples).toBe(2);
+    expect(stats.totalWheelEvents).toBe(12);
+    expect(stats.maxWheelEventsBetweenMoves).toBe(12);
+  });
+});
+
+test("installCompositedProbe counts plain canvas wheel events while running", async () => {
+  const pending: Array<() => void> = [];
+  const listeners = new Map<string, Array<(event: unknown) => void>>();
+  const pixels = new Uint8ClampedArray([255, 0, 0, 255]);
+  const surface = {
+    width: 1,
+    height: 1,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1, height: 1 }),
+  };
+  const otherTarget = {};
+  const context = {
+    clearRect() {},
+    drawImage() {},
+    getImageData: () => ({ data: pixels }),
+  };
+  const readback = { width: 1, height: 1, getContext: () => context };
+  const globals = {
+    window: {} as Record<string, unknown>,
+    document: {
+      createElement: () => readback,
+      querySelector: () => surface,
+      addEventListener(type: string, listener: (event: unknown) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(listener);
+        listeners.set(type, list);
+      },
+      removeEventListener(type: string, listener: (event: unknown) => void) {
+        const list = listeners.get(type) ?? [];
+        listeners.set(type, list.filter((item) => item !== listener));
+      },
+    },
+    requestAnimationFrame: (callback: () => void) => pending.push(callback),
+  };
+  const dispatchWheel = (event: {
+    target?: unknown;
+    ctrlKey?: boolean;
+    deltaX?: number;
+    deltaY?: number;
+  }) => {
+    for (const listener of [...(listeners.get("wheel") ?? [])]) {
+      listener({
+        target: surface,
+        ctrlKey: false,
+        deltaX: 0,
+        deltaY: 4.6,
+        ...event,
+      });
+    }
+  };
+  const flushFrame = () => {
+    for (const callback of pending.splice(0)) {
+      callback();
+    }
+  };
+  const previous = new Map(
+    Object.keys(globals).map((name) =>
+      [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+    ),
+  );
+  for (const [name, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+  }
+  try {
+    const fakePage = {
+      evaluate: async (callback: (argument: unknown) => unknown, argument: unknown) =>
+        callback(argument),
+    };
+    await installCompositedProbe(fakePage as unknown as Page, {
+      sampleWidth: 1,
+      sampleHeight: 1,
+    });
+    dispatchWheel({});
+    await startCompositedProbe(fakePage as unknown as Page);
+    const firstProbe = globals.window.__donnerCompositedProbe as {
+      samples: CompositedSample[];
+      stop(): void;
+    };
+    expect(listeners.get("wheel")?.length).toBe(1);
+    dispatchWheel({});
+    dispatchWheel({ ctrlKey: true });
+    dispatchWheel({ deltaX: 0, deltaY: 0 });
+    dispatchWheel({ target: otherTarget });
+    flushFrame();
+    dispatchWheel({ deltaX: 3.2, deltaY: 0 });
+    dispatchWheel({});
+    flushFrame();
+    expect(firstProbe.samples.map((item) => item.wheelEvents)).toEqual([1, 3]);
+    await installCompositedProbe(fakePage as unknown as Page, {
+      sampleWidth: 1,
+      sampleHeight: 1,
+    });
+    expect(listeners.get("wheel")?.length ?? 0).toBe(0);
+    await startCompositedProbe(fakePage as unknown as Page);
+    const secondProbe = globals.window.__donnerCompositedProbe as {
+      samples: CompositedSample[];
+      stop(): void;
+    };
+    expect(listeners.get("wheel")?.length).toBe(1);
+    dispatchWheel({});
+    flushFrame();
+    expect(firstProbe.samples.length).toBe(2);
+    expect(secondProbe.samples.map((item) => item.wheelEvents)).toEqual([1]);
+    secondProbe.stop();
+    expect(listeners.get("wheel")?.length ?? 0).toBe(0);
+  } finally {
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  }
 });
