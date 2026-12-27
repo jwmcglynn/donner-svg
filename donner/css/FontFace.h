@@ -83,15 +83,15 @@ struct FontFaceSource {
   /// unhinted `data:` URL when \ref formatHintFromMime is true.
   RcString formatHint;
 
-  /// True only when \ref formatHint holds the inferred MIME type of an unhinted `data:` URL
-  /// rather than an explicit CSS `format()` hint.
-  bool formatHintFromMime = false;
-
   /// Technology hints, if provided, e.g. {"variations","color-COLRv1"}.
   std::vector<RcString> techHints;
 
   /// True only for application-controlled font bytes, never parsed document sources.
   bool trusted = false;
+
+  /// True only when \ref formatHint holds the inferred MIME type of an unhinted `data:` URL
+  /// rather than an explicit CSS `format()` hint.
+  bool formatHintFromMime = false;
 };
 
 /**
@@ -103,7 +103,11 @@ struct FontFaceSource {
  */
 struct FontFace {
   RcString familyName;                  ///< font-family descriptor
-  std::vector<FontFaceSource> sources;  ///< ordered src list
+  std::vector<FontFaceSource> sources;  ///< latest valid ordered src list
+  /// Earlier valid, non-`!important` `src` declarations, in declaration order. Kept so higher
+  /// layers can fall back to the most recent declaration with a supported candidate when
+  /// \ref sources contains only unsupported `format()`/`tech()` entries.
+  std::vector<std::vector<FontFaceSource>> fallbackSourceLists;
   int fontWeight = 400;  ///< First weight endpoint (integer 1-1000, 400=normal, 700=bold)
   int fontStyle = 0;     ///< font-style descriptor (0=normal, 1=italic, 2=oblique)
   int fontStretch = 5;   ///< font-stretch descriptor (1-9, 5=normal, matching FontStretch enum)

@@ -1583,6 +1583,69 @@ TEST_F(FontSourceLoadingTest, SecondSrcDescriptorReplacesFirstWhenLoading) {
   EXPECT_EQ(loadedBytes(), "F");
 }
 
+TEST_F(FontSourceLoadingTest, SecondSrcWithNoSupportedCandidatesPreservesEarlierSrc) {
+  resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const css::Stylesheet sheet = css::CSS::ParseStylesheet(
+      "@font-face { font-family: A; "
+      "src: url(font1) format(woff); "
+      "src: url(incremental.otf) format(opentype) tech(incremental); }",
+      disabled);
+  declared_.assign(sheet.fontFaces().begin(), sheet.fontFaces().end());
+  reload();
+  EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, SecondSrcWithSupportedCandidateDoesNotFallBackToEarlierSrc) {
+  resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const css::Stylesheet sheet = css::CSS::ParseStylesheet(
+      "@font-face { font-family: A; "
+      "src: url(font1) format(woff); "
+      "src: url(missing.woff) format(woff); }",
+      disabled);
+  declared_.assign(sheet.fontFaces().begin(), sheet.fontFaces().end());
+  reload();
+  EXPECT_THAT(requests_, testing::ElementsAre("missing.woff"));
+  EXPECT_EQ(loadedBytes(), "");
+}
+
+TEST_F(FontSourceLoadingTest, DuplicateSrcSelectsMostRecentTierSupportedList) {
+  resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const css::Stylesheet sheet = css::CSS::ParseStylesheet(
+      "@font-face { font-family: A; "
+      "src: url(font1) format(woff); "
+      "src: url(font2) format(woff2) tech(variations); }",
+      disabled);
+  declared_.assign(sheet.fontFaces().begin(), sheet.fontFaces().end());
+  reload();
+  if (IsWoff2BuiltIn() && IsFullTextBuiltIn()) {
+    EXPECT_THAT(requests_, testing::ElementsAre("font2"));
+  } else {
+    EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  }
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, LegacyVariationFormatStringsGateOnTierAndWoff2) {
+  load(
+      {"url(font1) format(\"woff2-variations\"), "
+       "url(font2) format(\"woff-variations\"), "
+       "url(font3) format(\"truetype-variations\"), "
+       "url(font4) format(\"opentype-variations\"), "
+       "url(font5) format(\"woff\")"});
+  if (IsWoff2BuiltIn() && IsFullTextBuiltIn()) {
+    EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  } else if (IsFullTextBuiltIn()) {
+    EXPECT_THAT(requests_, testing::ElementsAre("font2"));
+  } else {
+    EXPECT_THAT(requests_, testing::ElementsAre("font5"));
+  }
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
 TEST_F(FontSourceLoadingTest, CollectPendingExternalFetchesSkipsUnsupportedHints) {
   resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
   ParseWarningSink disabled = ParseWarningSink::Disabled();

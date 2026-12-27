@@ -1308,6 +1308,10 @@ TEST(StylesheetParser, FontFaceSecondSrcDescriptorReplacesFirst) {
   EXPECT_THAT(sheet.fontFaces(),
               ElementsAre(FontFaceIs(
                   "Replaced", ElementsAre(UrlFontSourceIs("second.woff", "woff", IsEmpty())))));
+  ASSERT_THAT(sheet.fontFaces(), testing::SizeIs(1));
+  EXPECT_THAT(sheet.fontFaces()[0].fallbackSourceLists,
+              ElementsAre(ElementsAre(UrlFontSourceIs("first.woff2", "woff2", IsEmpty()),
+                                      LocalFontSourceIs("FirstLocal"))));
 }
 
 TEST(StylesheetParser, FontFaceInvalidOrImportantSrcDescriptorPreservesFirst) {

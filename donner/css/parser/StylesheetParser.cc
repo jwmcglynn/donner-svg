@@ -359,9 +359,12 @@ void ApplyFontFaceSources(std::span<const ComponentValue> values, FontFace& font
     }
     itemStart = i + 1;
   }
-  // A later valid `src` descriptor replaces an earlier one per CSS Fonts 4; an empty or wholly
-  // invalid `src` declaration is ignored so it does not wipe out a prior valid descriptor.
+  // SPEC: CSS Fonts 4 section 4.3: retain earlier valid src declarations so capability-aware
+  // layers fall back when a later src has only unsupported hints; ignore empty declarations.
   if (!sources.empty()) {
+    if (!fontFace.sources.empty()) {
+      fontFace.fallbackSourceLists.push_back(std::move(fontFace.sources));
+    }
     fontFace.sources = std::move(sources);
   }
 }

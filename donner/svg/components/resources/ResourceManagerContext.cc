@@ -641,6 +641,34 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
   }
 }
 
+bool HasSupportedFontSource(std::span<const css::FontFaceSource> sources,
+                            FontSourceCapabilities capabilities) {
+  for (const css::FontFaceSource& source : sources) {
+    if (AreFontSourceHintsSupported(source.formatHint, source.formatHintFromMime, source.techHints,
+                                    capabilities)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Select the most recent `src` declaration with at least one hint-supported candidate.
+void ResolveEffectiveFontFaceSources(css::FontFace& face) {
+  const FontSourceCapabilities capabilities{
+      .woff2 = IsWoff2BuiltIn(),
+      .fullText = IsFullTextBuiltIn(),
+  };
+  if (!HasSupportedFontSource(face.sources, capabilities)) {
+    for (std::size_t i = face.fallbackSourceLists.size(); i-- > 0;) {
+      if (HasSupportedFontSource(face.fallbackSourceLists[i], capabilities)) {
+        face.sources = std::move(face.fallbackSourceLists[i]);
+        break;
+      }
+    }
+  }
+  face.fallbackSourceLists.clear();
+}
+
 /**
  * The next entry of the `src` list of \p face that can be tried. This is the only place that
  * decides whether to try an entry, applying CSS Fonts 4 `format()` and `tech()` hint filtering
@@ -1578,7 +1606,9 @@ void ResourceManagerContext::addFontFaces(std::span<const css::FontFace> fontFac
     queueFontFace(fontFaces_.size());
     programmaticFontFaces_.push_back(fontFaces_.size());
     layeredFontOrderRevision_.reset();
-    fontFaces_.push_back(fontFace);
+    css::FontFace resolvedFace = fontFace;
+    ResolveEffectiveFontFaceSources(resolvedFace);
+    fontFaces_.push_back(std::move(resolvedFace));
   }
 }
 
@@ -1597,7 +1627,9 @@ std::optional<std::size_t> ResourceManagerContext::registerStylesheetFontFace(
   const std::size_t index = fontFaces_.size();
   fontFaceIndexByIdentity_.tryEmplace(std::move(identity), index);
   queueFontFace(index);
-  fontFaces_.push_back(face);
+  css::FontFace resolvedFace = face;
+  ResolveEffectiveFontFaceSources(resolvedFace);
+  fontFaces_.push_back(std::move(resolvedFace));
   ++stylesheetFontFaceCount_;
   return index;
 }

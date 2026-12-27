@@ -2053,6 +2053,34 @@ TEST(FontManagerTest, CheckRespectsFormatAndTechHints) {
   }
   EXPECT_EQ(manager.checkSource(withTech({"color-COLRv0", "features-graphite"})),
             FontSourceVerdict::NotAFont);
+
+  for (const std::string_view format :
+       {"woff-variations", "truetype-variations", "opentype-variations"}) {
+    SCOPED_TRACE(format);
+    EXPECT_THAT(manager.checkSource(withFormat(format)),
+                Eq(IsFullTextBuiltIn() ? FontSourceVerdict::Font : FontSourceVerdict::NotAFont));
+  }
+  EXPECT_THAT(manager.checkSource(withFormat("woff2-variations")),
+              Eq((IsWoff2BuiltIn() && IsFullTextBuiltIn()) ? FontSourceVerdict::Font
+                                                           : FontSourceVerdict::NotAFont));
+  EXPECT_FALSE(IsFontSourceFormatHintSupported("WOFF2-VARIATIONS", /*formatHintFromMime=*/false,
+                                               {.woff2 = true, .fullText = false}));
+  EXPECT_FALSE(IsFontSourceFormatHintSupported("woff2-variations", /*formatHintFromMime=*/false,
+                                               {.woff2 = false, .fullText = true}));
+  EXPECT_TRUE(IsFontSourceFormatHintSupported("woff2-variations", /*formatHintFromMime=*/false,
+                                              {.woff2 = true, .fullText = true}));
+  EXPECT_FALSE(IsFontSourceFormatHintSupported("woff-variations", /*formatHintFromMime=*/false,
+                                               {.woff2 = true, .fullText = false}));
+  EXPECT_TRUE(IsFontSourceFormatHintSupported("woff-variations", /*formatHintFromMime=*/false,
+                                              {.woff2 = false, .fullText = true}));
+  EXPECT_TRUE(IsFontSourceFormatHintSupported("truetype-variations", /*formatHintFromMime=*/false,
+                                              {.woff2 = false, .fullText = true}));
+  EXPECT_TRUE(IsFontSourceFormatHintSupported("opentype-variations", /*formatHintFromMime=*/false,
+                                              {.woff2 = false, .fullText = true}));
+  css::FontFaceSource woff2VariationsWithUnsupportedTech = withFormat("woff2-variations");
+  woff2VariationsWithUnsupportedTech.techHints.emplace_back("features-graphite");
+  EXPECT_THAT(manager.checkSource(woff2VariationsWithUnsupportedTech),
+              Eq(FontSourceVerdict::NotAFont));
 }
 
 TEST(FontManagerTest, CheckedFontsYieldTheBudgetToUsedFaces) {

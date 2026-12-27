@@ -80,8 +80,9 @@ inline bool EqualsAsciiIgnoreCase(std::string_view a, std::string_view b) {
  *
  * Empty hints and inferred MIME types from unhinted `data:` URLs are accepted. Explicit CSS
  * `format()` hints must match a supported CSS `<font-format>` keyword (`truetype`, `opentype`,
- * `woff`, or `woff2` when built in); MIME-shaped explicit hints such as `format("font/woff")` or
- * `format("image/svg+xml")` are rejected.
+ * `woff`, or `woff2` when built in) or legacy `*-variations` format string (equivalent to the
+ * matching container format plus `tech(variations)`); MIME-shaped explicit hints such as
+ * `format("font/woff")` or `format("image/svg+xml")` are rejected.
  *
  * @param formatHint Format keyword (or inferred MIME type when @p formatHintFromMime is true).
  * @param formatHintFromMime True only when @p formatHint was inferred from a `data:` URL MIME type.
@@ -93,15 +94,27 @@ inline bool IsFontSourceFormatHintSupported(std::string_view formatHint, bool fo
   if (formatHint.empty() || formatHintFromMime) {
     return true;
   }
-  if (font_source_detail::EqualsAsciiIgnoreCase(formatHint, "truetype") ||
-      font_source_detail::EqualsAsciiIgnoreCase(formatHint, "opentype") ||
-      font_source_detail::EqualsAsciiIgnoreCase(formatHint, "woff")) {
-    return true;
+  struct FormatCapabilityRule {
+    std::string_view keyword;
+    bool requiresWoff2;
+    bool requiresFullText;
+  };
+  static constexpr FormatCapabilityRule kSupportedFormats[] = {
+      {"truetype", false, false},
+      {"opentype", false, false},
+      {"woff", false, false},
+      {"woff2", true, false},
+      {"truetype-variations", false, true},
+      {"opentype-variations", false, true},
+      {"woff-variations", false, true},
+      {"woff2-variations", true, true},
+  };
+  for (const FormatCapabilityRule& rule : kSupportedFormats) {
+    if (font_source_detail::EqualsAsciiIgnoreCase(formatHint, rule.keyword)) {
+      return (!rule.requiresWoff2 || capabilities.woff2) &&
+             (!rule.requiresFullText || capabilities.fullText);
+    }
   }
-  if (font_source_detail::EqualsAsciiIgnoreCase(formatHint, "woff2")) {
-    return capabilities.woff2;
-  }
-  // `collection`, `embedded-opentype`, `svg`, and unknown keywords are unsupported.
   return false;
 }
 
@@ -128,8 +141,6 @@ inline bool IsFontSourceTechHintSupported(std::string_view techHint,
       font_source_detail::EqualsAsciiIgnoreCase(techHint, "variations")) {
     return capabilities.fullText;
   }
-  // `features-aat`, `features-graphite`, `color-COLRv1`, `color-SVG`, `color-sbix`, `palettes`,
-  // `incremental`, and unknown keywords are unsupported for document `@font-face` sources.
   return false;
 }
 

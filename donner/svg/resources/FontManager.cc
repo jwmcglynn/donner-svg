@@ -748,6 +748,11 @@ std::optional<css::FontFace> LendableFace(const css::FontFace& face) {
   }
   css::FontFace lent = face;
   std::erase_if(lent.sources, [&](const css::FontFaceSource& source) { return !isData(source); });
+  for (std::vector<css::FontFaceSource>& list : lent.fallbackSourceLists) {
+    std::erase_if(list, [&](const css::FontFaceSource& source) { return !isData(source); });
+  }
+  std::erase_if(lent.fallbackSourceLists,
+                [](const std::vector<css::FontFaceSource>& list) { return list.empty(); });
   return lent;
 }
 
@@ -930,15 +935,42 @@ bool FontManager::admitReleasingIdleFonts(Admit&& admit, bool* retainedBudgetExc
   return admitted;
 }
 
+namespace {
+
+bool HasSupportedFontSource(const std::vector<css::FontFaceSource>& sources,
+                            FontSourceCapabilities capabilities) {
+  return std::ranges::any_of(sources, [capabilities](const css::FontFaceSource& source) {
+    return AreFontSourceHintsSupported(source.formatHint, source.formatHintFromMime,
+                                       source.techHints, capabilities);
+  });
+}
+
+const std::vector<css::FontFaceSource>& EffectiveFontFaceSources(
+    const css::FontFace& face, FontSourceCapabilities capabilities) {
+  if (HasSupportedFontSource(face.sources, capabilities)) {
+    return face.sources;
+  }
+  for (std::size_t i = face.fallbackSourceLists.size(); i-- > 0;) {
+    if (HasSupportedFontSource(face.fallbackSourceLists[i], capabilities)) {
+      return face.fallbackSourceLists[i];
+    }
+  }
+  return face.sources;
+}
+
+}  // namespace
+
 bool FontManager::loadFaceData(Entity entity, const css::FontFace& face, bool lent) {
   const FontSourceCapabilities capabilities{
       .woff2 = IsWoff2BuiltIn(),
       .fullText = IsFullTextBuiltIn(),
   };
+  const std::vector<css::FontFaceSource>& sources = EffectiveFontFaceSources(face, capabilities);
   const auto loadSources = [&](bool* budgetRefused) {
-    for (const auto& source : face.sources) {
-      // `local()` is skipped because FontFamilyProvider indexes CSS families rather than full or
-      // PostScript face names; callers fall through to the next source, provider, or fallback.
+    for (const auto& source : sources) {
+      // INVARIANT: local() is skipped because FontFamilyProvider indexes CSS families rather
+      // than full or PostScript face names; callers fall through to the next source or
+      // fallback.
       if (source.kind != css::FontFaceSource::Kind::Data ||
           !AreFontSourceHintsSupported(source.formatHint, source.formatHintFromMime,
                                        source.techHints, capabilities)) {
