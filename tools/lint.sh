@@ -15,8 +15,11 @@
 # the repository's pinned clang-format (tools/format/clang_format.sh) including required braces,
 # no `long long`, no `std::aligned_storage`,
 # no user-defined literal operators, no hidden Unicode whitespace or typographic
-# punctuation, no new hand-rolled XML markup scanning in non-test C++, and no new or worsened
-# supported out-of-line method definition above the local decision-point complexity limit.
+# punctuation, no new hand-rolled XML markup scanning in non-test C++, no new or worsened
+# supported out-of-line method definition above the local decision-point complexity limit, and the
+# C++ comment policy (AGENTS.md "Coding Style"): well-formed SPEC:/INVARIANT:/WORKAROUND:/ADR:
+# comments, no unlinked TODO/FIXME/HACK, and no new or edited comment without a prefix
+# outside test files.
 #
 # Usage:
 #   tools/lint.sh                 # lint donner/, examples/, tools/, benchmarks/, build_defs/
@@ -139,7 +142,8 @@ if [[ ${#format_sources[@]} -gt 0 ]]; then
 fi
 
 # CodeFactor evaluates complexity only on changed methods. Mirror that locally without making
-# existing repository debt block every lint run. The target branch can be overridden for stacked
+# existing repository debt block every lint run. The comment policy treats existing unprefixed
+# comments the same way, against the same baseline. The target branch can be overridden for stacked
 # work with DONNER_LINT_BASE_REF; GitHub pull-request jobs supply GITHUB_BASE_REF; ordinary local
 # branches compare to origin/main. Never use the feature branch's upstream, because an already
 # pushed regression would then disappear from the next lint run.
@@ -191,6 +195,7 @@ if [[ ${#complexity_sources[@]} -gt 0 ]]; then
   python3 "${kChecker}" \
     --check-method-complexity \
     --complexity-baseline-ref "${complexity_base_ref}" \
+    --comment-baseline-ref "${complexity_base_ref}" \
     -- "${complexity_sources[@]}"
 fi
 
