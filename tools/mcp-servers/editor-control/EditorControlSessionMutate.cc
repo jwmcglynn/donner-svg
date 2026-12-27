@@ -355,7 +355,9 @@ bool OpInsert(MutateContext& ctx, const json& opObj, std::string* error) {
   if (!parent) {
     return false;
   }
-  // Creating the element adds it to the document's registry, so reject bad arguments first.
+  // INVARIANT: `before_selector` and the attribute values are checked before the element is
+  // created, because creating it adds it to the document's registry. Later failures cancel the
+  // batch.
   std::optional<svg::SVGElement> beforeElem;
   if (!ResolveOptionalBeforeSibling(ctx, opObj, &beforeElem, error) ||
       (opObj.contains("attrs") && !ValidateAttributes(opObj["attrs"], error))) {
@@ -635,7 +637,8 @@ ToolCallResult EditorControlSession::mutateTool(const json& arguments) {
       cancelMutateBatch(wasDirty);
       return MakeErrorResult(error);
     }
-    // Structural ops refuse to run while edits are queued, and selectors must see earlier ops.
+    // INVARIANT: No edits are queued when an op starts. Structural ops refuse to run otherwise, and
+    // selectors must see earlier ops.
     (void)app_.flushFrame();
   }
   app_.endUndoGesture();
