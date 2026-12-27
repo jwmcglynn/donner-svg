@@ -147,10 +147,11 @@ struct AnimatedLengthOrAuto {
  * @param underlying Authored or typed base value in this instance.
  * @param autoLength The length that `auto` stands for, which higher layers can add to.
  * @param context Actual percentage and font context.
+ * @param underlyingIsAuto Whether the authored base value is `auto`.
  * @return Final value, or nullopt when no layer contributes.
  */
 std::optional<AnimatedLengthOrAuto> SampleContextualLengthOrAutoRecipe(
     const ContextualLengthRecipe& recipe, Lengthd underlying, Lengthd autoLength,
-    const AnimationValueContext& context);
+    const AnimationValueContext& context, bool underlyingIsAuto = false);
 
 }  // namespace donner::svg::components

@@ -2398,6 +2398,50 @@ TEST(RendererAnimatedAutoToOnly, ToOnlyAboveAutoIsDiscrete) {
       "additive_above_auto_uses_numeric_fallback", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererAnimatedAutoToOnly, AuthoredAutoBasePreservedForToOnly) {
+  auto document = parseAnimated(
+      "<rect width='auto' height='9'><animate attributeName='width' to='8' dur='4s'/></rect>");
+  auto empty = parseAnimated("");
+  auto widthEight = parseAnimated("<rect width='8' height='9'/>");
+  document.setTime(1.0);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(empty),
+      "authored_auto_base_to_only_first_half", editor::tests::PixelmatchIdentityParams());
+  document.setTime(2.0);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(widthEight),
+      "authored_auto_base_to_only_midpoint", editor::tests::PixelmatchIdentityParams());
+
+  auto additive = parseAnimated(
+      "<rect width='auto' height='9'><animate attributeName='width' by='4' dur='2s'/></rect>");
+  auto widthTwo = parseAnimated("<rect width='2' height='9'/>");
+  additive.setTime(1.0);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(additive), RenderDocumentWithActiveBackend(widthTwo),
+      "authored_auto_base_additive_numeric_fallback", editor::tests::PixelmatchIdentityParams());
+
+  auto explicitZero = parseAnimated(
+      "<rect width='0' height='9'><animate attributeName='width' to='8' dur='4s'/></rect>");
+  explicitZero.setTime(1.0);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(explicitZero), RenderDocumentWithActiveBackend(widthTwo),
+      "authored_zero_base_to_only_interpolates", editor::tests::PixelmatchIdentityParams());
+
+  auto rxAuto = parseAnimated(
+      "<rect width='16' height='16' rx='auto' ry='2'>"
+      "<animate attributeName='rx' to='8' dur='4s'/></rect>");
+  auto rxTwo = parseAnimated("<rect width='16' height='16' rx='2' ry='2'/>");
+  auto rxEight = parseAnimated("<rect width='16' height='16' rx='8' ry='2'/>");
+  rxAuto.setTime(1.0);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(rxAuto), RenderDocumentWithActiveBackend(rxTwo),
+      "authored_auto_rx_to_only_first_half", editor::tests::PixelmatchIdentityParams());
+  rxAuto.setTime(2.0);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(rxAuto), RenderDocumentWithActiveBackend(rxEight),
+      "authored_auto_rx_to_only_midpoint", editor::tests::PixelmatchIdentityParams());
+}
+
 INSTANTIATE_TEST_SUITE_P(
     Set, RendererAnimatedAuto,
     testing::Values(

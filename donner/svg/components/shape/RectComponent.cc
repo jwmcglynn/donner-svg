@@ -14,10 +14,15 @@ namespace {
 using RectPresentationAttributeParseFn = std::optional<ParseDiagnostic> (*)(
     RectProperties& properties, const parser::PropertyParseFnParams& params);
 
-/// Parses `width` or `height` of a rect, where `auto` is zero.
-ParseResult<Lengthd> ParseRectDimension(const parser::PropertyParseFnParams& params) {
-  return parser::ParseNonNegativeLengthOrAuto(params).map<Lengthd>(
-      [](std::optional<Lengthd> value) { return value.value_or(Lengthd()); });
+/// Parses `width` or `height` of a rect, storing `auto` as `ExplicitInitial` (zero used length) so
+/// animation sampling can distinguish `auto` from an explicit `0`.
+std::optional<ParseDiagnostic> ParseRectDimension(Property<Lengthd>* destination,
+                                                  const parser::PropertyParseFnParams& params) {
+  auto error = Parse(params, parser::ParseNonNegativeLengthOrAuto, destination);
+  if (!error && destination->state == PropertyState::Set && !destination->value.has_value()) {
+    destination->set(PropertyState::ExplicitInitial, destination->specificity);
+  }
+  return error;
 }
 
 constexpr std::array<std::pair<std::string_view, RectPresentationAttributeParseFn>, 6>
@@ -42,11 +47,11 @@ constexpr std::array<std::pair<std::string_view, RectPresentationAttributeParseF
          }},
         {"width",
          [](RectProperties& properties, const parser::PropertyParseFnParams& params) {
-           return Parse(params, ParseRectDimension, &properties.width);
+           return ParseRectDimension(&properties.width, params);
          }},
         {"height",
          [](RectProperties& properties, const parser::PropertyParseFnParams& params) {
-           return Parse(params, ParseRectDimension, &properties.height);
+           return ParseRectDimension(&properties.height, params);
          }},
         {"rx",
          [](RectProperties& properties, const parser::PropertyParseFnParams& params) {

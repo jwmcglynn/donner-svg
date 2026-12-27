@@ -608,9 +608,9 @@ std::optional<Lengthd> SampleContextualLengthRecipe(const ContextualLengthRecipe
 
 std::optional<AnimatedLengthOrAuto> SampleContextualLengthOrAutoRecipe(
     const ContextualLengthRecipe& recipe, Lengthd underlying, Lengthd autoLength,
-    const AnimationValueContext& context) {
+    const AnimationValueContext& context, bool underlyingIsAuto) {
   return SampleContextualAnimationRecipe(
-      recipe, AnimatedLengthOrAuto{underlying},
+      recipe, AnimatedLengthOrAuto{underlying, underlyingIsAuto},
       [&](const ContextualLengthSample& sample,
           const AnimatedLengthOrAuto& lower) -> std::optional<AnimatedLengthOrAuto> {
         const auto* animate = std::get_if<AnimateValueComponent>(&sample.declaration);

@@ -411,8 +411,9 @@ bool SampleShapeProperty(EntityHandle handle, const Properties& bases,
   std::optional<Lengthd> value;
   if (ShapePropertyTakesAuto(destination.name)) {
     const Lengthd autoLength = ShapeAutoLength(bases, destination.name, context);
-    const auto sampled =
-        SampleContextualLengthOrAutoRecipe(*recipe, base.getOr(autoLength), autoLength, context);
+    const bool baseIsAuto = base.getStoredValue() == nullptr;
+    const auto sampled = SampleContextualLengthOrAutoRecipe(*recipe, base.getOr(autoLength),
+                                                            autoLength, context, baseIsAuto);
     if (!sampled) {
       return false;
     }
