@@ -64,6 +64,7 @@ donner_cc_library(
         "//donner/editor:__pkg__",
         "//donner/editor/tests:__pkg__",
         "//donner/svg/compositor:__pkg__",
+        "//tools/mcp-servers/editor-control:__pkg__",
     ],
     deps = [
         "//donner/base",

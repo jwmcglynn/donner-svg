@@ -124,6 +124,15 @@ void EditorControlSession::installFontCatalogOnDocument() {
   });
 }
 
+void EditorControlSession::restoreSessionStateAfterReplacement() {
+  if (!app_.document().lastFlushResult().replacedDocument) {
+    return;
+  }
+  installFontCatalogOnDocument();
+  app_.document().document().setCanvasSize(canvasWidth_, canvasHeight_);
+  (void)app_.document().setAnimationTime(currentTimeSeconds_);
+}
+
 ToolCallResult EditorControlSession::loadDocument(const json& arguments) {
   if (!options_.allowFilesystemIo) {
     return MakeErrorResult("filesystem I/O is disabled in this session");
@@ -176,8 +185,7 @@ json EditorControlSession::sourceStateJson() const {
 }
 
 bool EditorControlSession::loadCurrentSourceText(const LoadOptions& options,
-                                                 std::string_view sourcePath,
-                                                 bool resetRenderVersion, json* loadInfo,
+                                                 std::string_view sourcePath, json* loadInfo,
                                                  std::string* error) {
   if (!waitUntilIdle(error)) {
     return false;
@@ -216,9 +224,7 @@ bool EditorControlSession::loadCurrentSourceText(const LoadOptions& options,
   devicePixelRatio_ = options.devicePixelRatio > 0.0 ? options.devicePixelRatio : 1.0;
   app_.document().document().setCanvasSize(canvasWidth_, canvasHeight_);
 
-  if (resetRenderVersion) {
-    nextRenderVersion_ = 1;
-  }
+  nextRenderVersion_ = 1;
   loadedSourceRevision_ = sourceRevision_;
   lastParseError_.reset();
 
@@ -249,7 +255,7 @@ ToolCallResult EditorControlSession::loadSvgSource(std::string_view source,
 
   ToolCallResult out;
   std::string error;
-  if (!loadCurrentSourceText(options, sourcePath, /*resetRenderVersion=*/true, &out.body, &error)) {
+  if (!loadCurrentSourceText(options, sourcePath, &out.body, &error)) {
     currentSourcePath_ = previousSourcePath;
     currentSourceText_ = previousSourceText;
     sourceRevision_ = previousSourceRevision;
@@ -502,7 +508,7 @@ ToolCallResult EditorControlSession::editSvgSource(const json& arguments) {
 
   ToolCallResult out;
   json loadInfo;
-  if (!loadCurrentSourceText(options, sourcePath, /*resetRenderVersion=*/true, &loadInfo, &error)) {
+  if (!loadCurrentSourceText(options, sourcePath, &loadInfo, &error)) {
     lastParseError_ = error;
     if (!allowParseFailure) {
       currentSourcePath_ = previousSourcePath;
