@@ -10,11 +10,16 @@
 
 #include <array>
 #include <filesystem>
+#include <optional>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererImageIO.h"
+#include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 namespace donner::svg {
 namespace {
@@ -339,6 +344,82 @@ TEST(RendererErrorPathsTest, FillNone) {
 
   const RendererBitmap snapshot = renderer.takeSnapshot();
   EXPECT_FALSE(snapshot.empty());
+}
+
+xml::XMLNode BuildDeeplyNestedAnchorChain(xml::XMLDocument& xmlDocument, int nestingDepth) {
+  // Build top-down so each appendChild attaches a single leaf node instead of walking a growing
+  // detached subtree in MarkDirtySubtree and AdoptParentLifetime.
+  xml::XMLNode outermost = xml::XMLNode::CreateElementNode(xmlDocument, "a");
+  outermost.setAttribute("fill", "#00ff00");
+  xml::XMLNode current = outermost;
+  for (int i = 1; i < nestingDepth; ++i) {
+    xml::XMLNode next = xml::XMLNode::CreateElementNode(xmlDocument, "a");
+    current.appendChild(next);
+    current = next;
+  }
+
+  xml::XMLNode leafRect = xml::XMLNode::CreateElementNode(xmlDocument, "rect");
+  leafRect.setAttribute("width", "4");
+  leafRect.setAttribute("height", "4");
+  current.appendChild(leafRect);
+  return outermost;
+}
+
+TEST(RendererErrorPathsTest, DeeplyNestedDomElementsDrawWithoutCrash) {
+  // Regression test for issue #3493: inserting a DOM chain deeper than the default 256-level
+  // source-edit depth limit must draw without crashing, omitting the leaf beyond the projection
+  // limit.
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+      <g id="host"/>
+    </svg>
+  )svg");
+
+  const std::optional<SVGElement> host = document.querySelector("#host");
+  ASSERT_TRUE(host.has_value());
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  std::optional<xml::XMLNode> hostNode = xml::XMLNode::TryCast(host->unsafeEntityHandle());
+  ASSERT_TRUE(hostNode.has_value());
+
+  constexpr int kNestingDepth = 270;
+  hostNode->appendChild(BuildDeeplyNestedAnchorChain(xmlDocument, kNestingDepth));
+
+  Renderer renderer;
+  renderer.draw(document);
+
+  const RendererBitmap snapshot = renderer.takeSnapshot();
+  ASSERT_TRUE(test::ExpectSnapshotHasPixels(snapshot));
+  EXPECT_THAT(test::PixelAt(snapshot, 2, 2), test::IsTransparent());
+}
+
+TEST(RendererErrorPathsTest, DeeplyNestedTypedDomElementsDrawWithoutCrash) {
+  // Regression test for issue #3493: when the source-edit depth limit admits all 5,000 nested
+  // <a> elements and the leaf <rect>, iterative style cascade and render-tree traversal must draw
+  // the inherited fill without overflowing the call stack.
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+      <g id="host"/>
+    </svg>
+  )svg");
+
+  constexpr int kNestingDepth = 5000;
+  document.registry().ctx().get<xml::components::XMLDocumentContext>().maximumSourceEditTreeDepth =
+      kNestingDepth + 10;
+
+  const std::optional<SVGElement> host = document.querySelector("#host");
+  ASSERT_TRUE(host.has_value());
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  std::optional<xml::XMLNode> hostNode = xml::XMLNode::TryCast(host->unsafeEntityHandle());
+  ASSERT_TRUE(hostNode.has_value());
+
+  hostNode->appendChild(BuildDeeplyNestedAnchorChain(xmlDocument, kNestingDepth));
+
+  Renderer renderer;
+  renderer.draw(document);
+
+  const RendererBitmap snapshot = renderer.takeSnapshot();
+  ASSERT_TRUE(test::ExpectSnapshotHasPixels(snapshot));
+  EXPECT_THAT(test::PixelAt(snapshot, 2, 2), test::RgbaEq(0, 255, 0, 255));
 }
 
 }  // namespace

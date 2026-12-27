@@ -893,34 +893,51 @@ public:
     }
   }
 
-  /// Visit the text content below \p parent for \p walk. Content that the text system hides, by
-  /// its own state or an ancestor's (\p parentHidden), paints no glyphs, so its paint records no
+  bool isSpanOccurrenceHidden(Entity cur, Entity dataCur, bool parentHidden) const {
+    if (cur != dataCur) {
+      if (const auto* style = registry_.try_get<ComputedStyleComponent>(cur);
+          style != nullptr && style->properties() &&
+          style->properties()->display.get().value() == Display::None) {
+        return true;
+      }
+    }
+    return IsTextHidden(EntityHandle(registry_, dataCur), parentHidden, conditionalContext());
+  }
+
+  /// Visit the text content below \p root for \p walk. Content that the text system hides, by
+  /// its own state or an ancestor's (\p rootHidden), paints no glyphs, so its paint records no
   /// pattern.
-  void walkTextSpans(Entity parent, TextSpanWalk& walk, bool parentHidden = false) {
-    for (Entity cur = registry_.get<donner::components::TreeComponent>(parent).firstChild();
-         cur != entt::null;
-         cur = registry_.get<donner::components::TreeComponent>(cur).nextSibling()) {
+  void walkTextSpans(Entity root, TextSpanWalk& walk, bool rootHidden = false) {
+    struct WalkFrame {
+      Entity entity = entt::null;
+      bool parentHidden = false;
+    };
+    std::vector<WalkFrame> stack;
+    const auto pushChildren = [&](Entity parent, bool parentHidden) {
+      const auto& tree = registry_.get<donner::components::TreeComponent>(parent);
+      for (Entity child = tree.lastChild(); child != entt::null;
+           child = registry_.get<donner::components::TreeComponent>(child).previousSibling()) {
+        stack.push_back({child, parentHidden});
+      }
+    };
+
+    pushChildren(root, rootHidden);
+    while (!stack.empty()) {
+      const WalkFrame frame = stack.back();
+      stack.pop_back();
+      const Entity cur = frame.entity;
       if (walk.claimsEffectSpans && textSpanDeclaresEffect(cur)) {
         walk.effectSpans.push_back(cur);
         continue;
       }
       const auto* shadow = registry_.try_get<ShadowEntityComponent>(cur);
       const Entity dataCur = shadow != nullptr ? shadow->lightEntity : cur;
-      bool hiddenByOccurrenceStyle = false;
-      if (cur != dataCur) {
-        if (const auto* style = registry_.try_get<ComputedStyleComponent>(cur);
-            style != nullptr && style->properties()) {
-          hiddenByOccurrenceStyle = style->properties()->display.get().value() == Display::None;
-        }
-      }
-      const bool hidden =
-          hiddenByOccurrenceStyle ||
-          IsTextHidden(EntityHandle(registry_, dataCur), parentHidden, conditionalContext());
+      const bool hidden = isSpanOccurrenceHidden(cur, dataCur, frame.parentHidden);
       if (walk.collectsPatterns && !hidden) {
         collectSpanPattern(cur, dataCur, /*forStroke=*/false, walk);
         collectSpanPattern(cur, dataCur, /*forStroke=*/true, walk);
       }
-      walkTextSpans(cur, walk, hidden);
+      pushChildren(cur, hidden);
     }
   }
 
@@ -943,17 +960,17 @@ public:
    *
    * @param treeEntity The entity just instantiated.
    */
-  void traverseTextSpans(Entity treeEntity) {
+  std::vector<Entity> collectTextSpanEffects(Entity treeEntity) {
     const auto* instance = registry_.try_get<RenderingInstanceComponent>(treeEntity);
     if (instance == nullptr) {
-      return;
+      return {};
     }
     const EntityHandle dataHandle = instance->dataHandle(registry_);
     TextSpanWalk walk;
     walk.claimsEffectSpans = registry_.all_of<TextRootComponent>(treeEntity);
     if (!walk.claimsEffectSpans && instance->textSpanRoot == entt::null &&
         !dataHandle.all_of<ComputedTextComponent>()) {
-      return;
+      return {};
     }
     walk.collectsPatterns = instance->visible;
     walk.ownFill = instance->resolvedFill;
@@ -968,14 +985,7 @@ public:
       registry_.get<RenderingInstanceComponent>(treeEntity).spanPatternPaints =
           std::move(walk.patterns);
     }
-    for (const Entity span : walk.effectSpans) {
-      if (isCancelled()) {
-        break;
-      }
-      currentTextSpanRoot_ = treeEntity;
-      traverseTree(span);
-      currentTextSpanRoot_ = entt::null;
-    }
+    return std::move(walk.effectSpans);
   }
 #endif
 
@@ -1020,36 +1030,84 @@ public:
    * @param lastRenderedEntityIfSubtree Optional, entity of the last rendered element if this is a
    *   subtree.
    */
-  bool tryStepIsolatedSpine(Entity treeEntity, std::optional<Entity> requiredChild = std::nullopt) {
+  struct TraversalFrame {
+    Entity treeEntity = entt::null;
+    Entity* lastRenderedEntityIfSubtree = nullptr;
+    PreparedTraversalNode prepared;
+    Entity nextChild = entt::null;
+    bool childrenInitialized = false;
+    bool childrenDone = false;
+#ifdef DONNER_TEXT_ENABLED
+    std::vector<Entity> effectSpans;
+    std::size_t nextEffectSpan = 0;
+#endif
+  };
+
+  std::optional<Entity> takeIsolatedSpineChild(Entity treeEntity,
+                                               std::optional<Entity> requiredChild = std::nullopt) {
     if (!onIsolatedSpine_ || isolatedSpineIndex_ + 1 >= isolatedSpine_.size() ||
         isolatedSpine_[isolatedSpineIndex_] != treeEntity) {
-      return false;
+      return std::nullopt;
     }
     const Entity nextOnSpine = isolatedSpine_[isolatedSpineIndex_ + 1];
     if (!isCancelled() && (!requiredChild.has_value() || *requiredChild == nextOnSpine)) {
       ++isolatedSpineIndex_;
-      traverseTree(nextOnSpine);
+      return nextOnSpine;
     }
-    return true;
+    return Entity(entt::null);
   }
 
-  void traverseChildren(Entity treeEntity, bool selectSwitchChild) {
-    if (selectSwitchChild) {
-      // <switch> ranks language matches up to the first unconditional child.
-      const Entity selectedChild = this->selectSwitchChild(treeEntity);
-      if (!tryStepIsolatedSpine(treeEntity, selectedChild) && selectedChild != entt::null) {
-        traverseTree(selectedChild);
+  Entity nextChildToVisit(TraversalFrame& frame) {
+    if (!frame.childrenInitialized) {
+      frame.childrenInitialized = true;
+      if (frame.prepared.selectSwitchChild) {
+        const Entity selectedChild = selectSwitchChild(frame.treeEntity);
+        frame.childrenDone = true;
+        if (const std::optional<Entity> spineChild =
+                takeIsolatedSpineChild(frame.treeEntity, selectedChild)) {
+          return *spineChild;
+        }
+        return selectedChild;
       }
+      if (const std::optional<Entity> spineChild = takeIsolatedSpineChild(frame.treeEntity)) {
+        frame.childrenDone = true;
+        return *spineChild;
+      }
+      frame.nextChild =
+          registry_.get<donner::components::TreeComponent>(frame.treeEntity).firstChild();
+    }
+    if (frame.nextChild == entt::null) {
+      frame.childrenDone = true;
+      return entt::null;
+    }
+    const Entity cur = frame.nextChild;
+    frame.nextChild = registry_.get<donner::components::TreeComponent>(cur).nextSibling();
+    return cur;
+  }
+
+  void enterTraversalNode(Entity treeEntity, Entity* lastRenderedEntityIfSubtree,
+                          std::vector<TraversalFrame>& stack) {
+    if (isCancelled()) {
       return;
     }
-    if (tryStepIsolatedSpine(treeEntity)) {
+    std::optional<PreparedTraversalNode> prepared = prepareTraversalNode(treeEntity);
+    if (!prepared.has_value() || isCancelled()) {
       return;
     }
-    const auto& tree = registry_.get<donner::components::TreeComponent>(treeEntity);
-    for (auto cur = tree.firstChild(); cur != entt::null && !isCancelled();
-         cur = registry_.get<donner::components::TreeComponent>(cur).nextSibling()) {
-      traverseTree(cur);
+    resolveFilterPaintInputsIfNeeded(treeEntity, prepared->styleEntity);
+
+    TraversalFrame frame{
+        .treeEntity = treeEntity,
+        .lastRenderedEntityIfSubtree = lastRenderedEntityIfSubtree,
+        .prepared = std::move(*prepared),
+    };
+#ifdef DONNER_TEXT_ENABLED
+    if (isCancelled()) {
+      return;
     }
+    frame.effectSpans = collectTextSpanEffects(treeEntity);
+#endif
+    stack.push_back(std::move(frame));
   }
 
   void finishTraversalNode(PreparedTraversalNode& prepared, Entity* lastRenderedEntityIfSubtree) {
@@ -1070,33 +1128,37 @@ public:
     }
   }
 
-  void traverseTree(Entity treeEntity, Entity* lastRenderedEntityIfSubtree = nullptr) {
-    if (isCancelled()) {
-      return;
-    }
+  void traverseTree(Entity rootEntity, Entity* lastRenderedEntityIfSubtree = nullptr) {
+    std::vector<TraversalFrame> stack;
+    enterTraversalNode(rootEntity, lastRenderedEntityIfSubtree, stack);
 
-    std::optional<PreparedTraversalNode> prepared = prepareTraversalNode(treeEntity);
-    if (!prepared.has_value() || isCancelled()) {
-      return;
-    }
-    resolveFilterPaintInputsIfNeeded(treeEntity, prepared->styleEntity);
-
+    while (!stack.empty()) {
+      if (isCancelled()) {
+        return;
+      }
+      TraversalFrame& frame = stack.back();
 #ifdef DONNER_TEXT_ENABLED
-    if (isCancelled()) {
-      return;
-    }
-    traverseTextSpans(treeEntity);
+      if (frame.nextEffectSpan < frame.effectSpans.size()) {
+        const Entity span = frame.effectSpans[frame.nextEffectSpan++];
+        currentTextSpanRoot_ = frame.treeEntity;
+        enterTraversalNode(span, nullptr, stack);
+        currentTextSpanRoot_ = entt::null;
+        continue;
+      }
 #endif
-
-    if (prepared->traverseChildren) {
-      traverseChildren(treeEntity, prepared->selectSwitchChild);
+      if (frame.prepared.traverseChildren && !frame.childrenDone) {
+        const Entity child = nextChildToVisit(frame);
+        if (child != entt::null) {
+          enterTraversalNode(child, nullptr, stack);
+          continue;
+        }
+      }
+      if (cancelled_) {
+        return;
+      }
+      finishTraversalNode(frame.prepared, frame.lastRenderedEntityIfSubtree);
+      stack.pop_back();
     }
-
-    if (cancelled_) {
-      return;
-    }
-
-    finishTraversalNode(*prepared, lastRenderedEntityIfSubtree);
   }
 
   /// Select the rendered child of a \ref xml_switch; see \ref SelectSwitchChild.
@@ -2053,11 +2115,14 @@ public:
            style->properties()->display.get().value() != Display::None;
   }
 
-  /**
-   * Bounds of @p entity's own geometry plus its descendants, in the coordinate space established
-   * by @p entity (i.e. the space its children live in). See \ref computeSubtreeContextBounds.
-   */
-  std::optional<Box2d> subtreeBoundsInLocalSpace(Entity entity) {
+  struct SubtreeBoundsFrame {
+    Transform2d worldFromEntity;
+    Transform2d entityFromWorld;
+    std::optional<Box2d> bounds;
+    Entity nextChild = entt::null;
+  };
+
+  std::optional<SubtreeBoundsFrame> prepareSubtreeBoundsFrame(Entity entity) {
     const auto* shadowEntityComponent = registry_.try_get<ShadowEntityComponent>(entity);
     const EntityHandle dataHandle(
         registry_, shadowEntityComponent ? shadowEntityComponent->lightEntity : entity);
@@ -2070,9 +2135,12 @@ public:
       return std::nullopt;
     }
 
-    std::optional<Box2d> bounds;
-    const auto addBox = [&bounds](const Box2d& box) {
-      bounds = bounds ? Box2d::Union(*bounds, box) : box;
+    SubtreeBoundsFrame frame{
+        .worldFromEntity = *maybeWorldFromEntity,
+        .entityFromWorld = maybeWorldFromEntity->inverse(),
+    };
+    const auto addBox = [&frame](const Box2d& box) {
+      frame.bounds = frame.bounds ? Box2d::Union(*frame.bounds, box) : box;
     };
 
     if (const auto* path = ShapeSystem::geometryHandle(EntityHandle(registry_, entity))
@@ -2082,24 +2150,53 @@ public:
     }
     if (const std::optional<Box2d> textBounds = textObjectBoundsInLocalSpace(entity, dataHandle)) {
       addBox(*textBounds);
-      return bounds;
+      return frame;
     }
     if (RendersWithoutChildren(dataHandle.try_get<RenderingBehaviorComponent>())) {
-      return bounds;
+      return frame;
+    }
+    frame.nextChild = registry_.get<donner::components::TreeComponent>(entity).firstChild();
+    return frame;
+  }
+
+  /**
+   * Bounds of @p rootEntity's own geometry plus its descendants, in the coordinate space
+   * established by @p rootEntity (i.e. the space its children live in). See
+   * \ref computeSubtreeContextBounds.
+   */
+  std::optional<Box2d> subtreeBoundsInLocalSpace(Entity rootEntity) {
+    std::vector<SubtreeBoundsFrame> stack;
+    if (std::optional<SubtreeBoundsFrame> rootFrame = prepareSubtreeBoundsFrame(rootEntity)) {
+      stack.push_back(std::move(*rootFrame));
+    } else {
+      return std::nullopt;
     }
 
-    const Transform2d entityFromWorld = maybeWorldFromEntity->inverse();
-    const auto& tree = registry_.get<donner::components::TreeComponent>(entity);
-    for (auto cur = tree.firstChild(); cur != entt::null;
-         cur = registry_.get<donner::components::TreeComponent>(cur).nextSibling()) {
-      if (const std::optional<Box2d> childBounds = subtreeBoundsInLocalSpace(cur)) {
-        const Transform2d entityFromChild =
-            *tryResolveWorldFromEntityTransform(cur) * entityFromWorld;
-        addBox(entityFromChild.transformBox(*childBounds));
+    while (!stack.empty()) {
+      SubtreeBoundsFrame& frame = stack.back();
+      if (frame.nextChild != entt::null) {
+        const Entity cur = frame.nextChild;
+        frame.nextChild = registry_.get<donner::components::TreeComponent>(cur).nextSibling();
+        if (std::optional<SubtreeBoundsFrame> childFrame = prepareSubtreeBoundsFrame(cur)) {
+          stack.push_back(std::move(*childFrame));
+        }
+        continue;
+      }
+
+      SubtreeBoundsFrame finished = std::move(stack.back());
+      stack.pop_back();
+      if (stack.empty()) {
+        return finished.bounds;
+      }
+      if (finished.bounds.has_value()) {
+        SubtreeBoundsFrame& parent = stack.back();
+        const Transform2d entityFromChild = finished.worldFromEntity * parent.entityFromWorld;
+        const Box2d transformed = entityFromChild.transformBox(*finished.bounds);
+        parent.bounds = parent.bounds ? Box2d::Union(*parent.bounds, transformed) : transformed;
       }
     }
 
-    return bounds;
+    return std::nullopt;
   }
 
   void instantiateClipPath(EntityHandle dataHandle, Entity styleEntity,

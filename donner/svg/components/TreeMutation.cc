@@ -63,8 +63,10 @@ void CheckCanInsert(EntityHandle parent, EntityHandle newNode) {
   CheckSameRegistry(parent, newNode);
   UTILS_RELEASE_ASSERT_MSG(parent.entity() != newNode.entity(),
                            "Cannot insert an entity as a child of itself");
-  UTILS_RELEASE_ASSERT_MSG(!IsAncestorOf(newNode, parent),
-                           "Cannot insert an ancestor as a child of its descendant");
+  if (newNode.get<donner::components::TreeComponent>().firstChild() != entt::null) {
+    UTILS_RELEASE_ASSERT_MSG(!IsAncestorOf(newNode, parent),
+                             "Cannot insert an ancestor as a child of its descendant");
+  }
 }
 
 components::RenderTreeState& GetRenderTreeState(EntityHandle handle) {

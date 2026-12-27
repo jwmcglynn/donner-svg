@@ -1743,6 +1743,7 @@ public:
     }
     return workerAfter_ ? *workerAfter_ : sink_;
   }
+  void markBeforeFlushed() { flushed_ = true; }
   void beforeParent() {
     if (staged_ && !flushed_) {
       *used_ += staged_->page->commit(sink_, *canonical_, staged_->before);
@@ -2120,33 +2121,12 @@ public:
     }
   }
 
-  const ComputedStyleComponent& compute(Entity entity) {
-    auto* trace = traces_ ? traces_->find(entity) : nullptr;
-    auto& slot = trace ? *trace->slot : registry_.get_or_emplace<ComputedStyleComponent>(entity);
-    if (slot.style) {
-      return slot;
-    }
-    if (!trace || !(trace->usePriorHit(pass_, entity) || usePriorHitsWithParent(*trace, entity))) {
-      computePropertiesInto(registry_, entity, slot, pass_, warnings_, this, nullptr, nullptr,
-                            trace);
-    }
-    if (trace) {
-      countTrace(*trace);
-    }
-    return slot;
-  }
+  const ComputedStyleComponent& compute(Entity entity);
 
   std::size_t countRecordedWork(StyleCascadeMetrics& metrics) const {
     metrics.preparedWarningPhases += reusedWarningPhases_;
     metrics.reusedCanonicalHits += reusedCanonicalHits_;
     return acceptedTraces_;
-  }
-
-  static void publishMissingParent(SerialCascade* serial, Entity parent, MatchedCacheState& state) {
-    if (!state.parentReady) {
-      UTILS_RELEASE_ASSERT(serial);
-      state.parentStyle = &serial->compute(parent);
-    }
   }
 
   AnimationResourceBudget* animationBudget() {
@@ -2156,6 +2136,10 @@ public:
   void rejectExternalResource() { StyleSystem::rejectExternalHostResource(registry_); }
 
 private:
+  std::optional<PendingStyleFrame> beginEntity(Entity entity,
+                                               const ComputedStyleComponent*& result);
+  const ComputedStyleComponent* resumeFrame(PendingStyleFrame& frame);
+
   void countTrace(const RuleTrace& trace) {
     acceptedTraces_ += trace.replayed;
     reusedWarningPhases_ += trace.reusedWarningPhases;
@@ -3089,6 +3073,22 @@ struct StyleSystem::PendingStyleDeclarations {
   bool hasVariableInputs = false;
 
   bool requiresPrivateResolution() const { return streamed || hasVariableInputs; }
+};
+
+/// Suspended serial-cascade state saved while an entity's missing parent computes iteratively.
+struct StyleSystem::PendingStyleFrame {
+  Entity entity = entt::null;
+  ComputedStyleComponent* slot = nullptr;
+  RuleTrace* replay = nullptr;
+  Entity dataEntity = entt::null;
+  Entity parent = entt::null;
+  const StyleComponent* styleComponent = nullptr;
+  MatchedPropertiesKey cacheKey;
+  PendingStyleDeclarations declarations;
+  MatchedCacheState cacheState;
+  std::shared_ptr<ComputedStyle> record;
+  bool warningBeforeParent = false;
+  std::size_t warningAttemptsAfterParent = 0;
 };
 
 void StyleSystem::applyStylesheetRules(const Registry& registry, Entity treeEntity,
@@ -4060,13 +4060,13 @@ bool StyleSystem::acceptsSizedElementDeclaration(const Registry& registry, Entit
   return std::ranges::find(kFullCssGeometryTypes, type) != kFullCssGeometryTypes.end();
 }
 
-void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
-                                        ComputedStyleComponent& computedStyle, CascadePass& pass,
-                                        ParseWarningSink& warningSink, SerialCascade* serial,
-                                        RuleTrace* capture, ParseWarningSink* workerAfter,
-                                        RuleTrace* replay) {
+bool StyleSystem::beginComputeProperties(const Registry& registry, Entity entity,
+                                         ComputedStyleComponent& computedStyle, CascadePass& pass,
+                                         ParseWarningSink& warningSink, SerialCascade* serial,
+                                         RuleTrace* capture, ParseWarningSink* workerAfter,
+                                         RuleTrace* replay, PendingStyleFrame* pendingFrame) {
   if (computedStyle.style) {
-    return;  // Already computed.
+    return true;  // Already computed.
   }
 
   const entt::basic_handle<const Registry> handle(registry, entity);
@@ -4102,7 +4102,7 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
   if (TryInstallMatchedStyle(registry, pass.cache, parent, cacheKey, declarations.entries.size(),
                              styleBudget, counters, computedStyle, cacheState)) {
     RuleTrace::rememberCacheOutcome(capture, replay, pass.cache);
-    return;
+    return true;
   }
 
   // A complete warning-free trace has already parsed these immutable inputs, or found
@@ -4110,18 +4110,58 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
   // defer the redundant local parse until after the ordinary late cache probe.
   const bool deferMaterialization = RuleTrace::mayDeferMaterialization(replay, cacheState);
   auto record = declarations.materializeWhenRequested(styleComponent, early, deferMaterialization);
-  auto* animationBudget = serial ? serial->animationBudget() : nullptr;
   const bool warningBeforeParent = early.warningAttempts() != warningAttemptsBefore;
   diagnostics.beforeParent();
-  SerialCascade::publishMissingParent(serial, parent, cacheState);
+
+  PendingStyleFrame localFrame{
+      .entity = entity,
+      .slot = &computedStyle,
+      .replay = replay,
+      .dataEntity = dataEntity,
+      .parent = parent,
+      .styleComponent = styleComponent,
+      .cacheKey = std::move(cacheKey),
+      .declarations = std::move(declarations),
+      .cacheState = cacheState,
+      .record = std::move(record),
+      .warningBeforeParent = warningBeforeParent,
+  };
+
+  if (!localFrame.cacheState.parentReady) {
+    UTILS_RELEASE_ASSERT(serial && pendingFrame);
+    *pendingFrame = std::move(localFrame);
+    return false;
+  }
+
   auto& late = diagnostics.after();
-  const std::size_t warningAttemptsAfterParent = late.warningAttempts();
-  if (TryInstallLateMatchedStyle(registry, pass.cache, parent, cacheKey, warningBeforeParent,
+  localFrame.warningAttemptsAfterParent = late.warningAttempts();
+  finishComputeProperties(registry, localFrame, pass, early, late, serial, capture, replay);
+  return true;
+}
+
+void StyleSystem::finishComputeProperties(const Registry& registry, PendingStyleFrame& frame,
+                                          CascadePass& pass, ParseWarningSink& early,
+                                          ParseWarningSink& late, SerialCascade* serial,
+                                          RuleTrace* capture, RuleTrace* replay) {
+  const entt::basic_handle<const Registry> handle(registry, frame.entity);
+  auto& styleBudget = pass.budget;
+  auto& counters = pass.counters;
+  ComputedStyleComponent& computedStyle = *frame.slot;
+  MatchedPropertiesKey& cacheKey = frame.cacheKey;
+  MatchedCacheState& cacheState = frame.cacheState;
+  const Entity dataEntity = frame.dataEntity;
+  const Entity parent = frame.parent;
+  const StyleComponent* styleComponent = frame.styleComponent;
+  const auto* occurrence = ExternalRootContext(registry, handle.entity());
+  auto* animationBudget = serial ? serial->animationBudget() : nullptr;
+
+  if (TryInstallLateMatchedStyle(registry, pass.cache, parent, cacheKey, frame.warningBeforeParent,
                                  styleBudget, counters, computedStyle, cacheState)) {
     RuleTrace::rememberCacheOutcome(capture, replay, pass.cache);
     return;
   }
-  record = declarations.finishMaterialization(styleComponent, early, std::move(record));
+  std::shared_ptr<ComputedStyle> record =
+      frame.declarations.finishMaterialization(styleComponent, early, std::move(frame.record));
   ApplyUserAgentRootColor(registry, handle.entity(), record->properties);
   RestoreSizeAttributeVariables(registry, dataEntity, styleComponent, record->properties);
   if (!resolveComputedVariables(*record, cacheState.parentStyle, pass, late)) {
@@ -4149,25 +4189,25 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
                                        [&] { pass.staging->declined_ = true; })) {
     return;
   }
-  inheritComputedParent(registry, entity, parent, properties, computedStyle, late, serial);
+  inheritComputedParent(registry, frame.entity, parent, properties, computedStyle, late, serial);
 
-  record->cachePlacement = static_cast<std::uint32_t>(entity);
+  record->cachePlacement = static_cast<std::uint32_t>(frame.entity);
   RetainComputedRecord(pass, *record, computedStyle, resourceOpacities, pendingUnresolvedBaseBytes);
 
   // Resolve font-size to absolute pixels. CSS spec requires the computed value of font-size to
   // always be an absolute length. Relative units (em, %, ex) resolve against the parent's computed
   // font-size, and percentages resolve against the parent font-size (not the viewBox). Local
   // text-indent em lengths compute from that result before descendants inherit them.
-  resolveComputedParentFonts(registry, entity, parent, properties, pass.staging);
+  resolveComputedParentFonts(registry, frame.entity, parent, properties, pass.staging);
   const double rootFontSizePx = ComputedRootFontSize(registry, handle.entity(), properties);
   properties.resolveTextDecorationThickness(rootFontSizePx);
   properties.resolveInsetClipLengths(rootFontSizePx);
   ResolveAnimatedFontSizeUnits(registry, dataEntity, rootFontSizePx, properties);
   const std::shared_ptr<ComputedStyle> serialRecord = record;
   computedStyle.style = pass.staging ? pass.staging->retain(*record) : std::move(record);
-  ApplyAnimatedPathLength(registry, animationBudget, entity, dataEntity, rootFontSizePx,
+  ApplyAnimatedPathLength(registry, animationBudget, frame.entity, dataEntity, rootFontSizePx,
                           serialRecord->properties);
-  ResolveFontMetricInheritedLengthsIfPresent(registry, entity, pass.staging == nullptr,
+  ResolveFontMetricInheritedLengthsIfPresent(registry, frame.entity, pass.staging == nullptr,
                                              serialRecord);
   if (!computedStyle.style) {
     computedStyle = {};
@@ -4175,9 +4215,85 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
   }
 
   if (FinishMatchedCacheMiss(registry, pass.cache, cacheKey, fillState, strokeState,
-                             warningBeforeParent, warningAttemptsAfterParent, late, styleBudget,
-                             counters, computedStyle, cacheState)) {
+                             frame.warningBeforeParent, frame.warningAttemptsAfterParent, late,
+                             styleBudget, counters, computedStyle, cacheState)) {
     RuleTrace::rememberCacheOutcome(capture, replay, pass.cache);
+  }
+}
+
+void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
+                                        ComputedStyleComponent& computedStyle, CascadePass& pass,
+                                        ParseWarningSink& warningSink, SerialCascade* serial,
+                                        RuleTrace* capture, ParseWarningSink* workerAfter,
+                                        RuleTrace* replay) {
+  const bool finished = beginComputeProperties(registry, entity, computedStyle, pass, warningSink,
+                                               serial, capture, workerAfter, replay, nullptr);
+  UTILS_RELEASE_ASSERT(finished);
+}
+
+std::optional<StyleSystem::PendingStyleFrame> StyleSystem::SerialCascade::beginEntity(
+    Entity entity, const ComputedStyleComponent*& result) {
+  auto* trace = traces_ ? traces_->find(entity) : nullptr;
+  auto& slot = trace ? *trace->slot : registry_.get_or_emplace<ComputedStyleComponent>(entity);
+  if (slot.style) {
+    result = &slot;
+    return std::nullopt;
+  }
+  if (trace && (trace->usePriorHit(pass_, entity) || usePriorHitsWithParent(*trace, entity))) {
+    countTrace(*trace);
+    result = &slot;
+    return std::nullopt;
+  }
+  PendingStyleFrame frame;
+  if (beginComputeProperties(registry_, entity, slot, pass_, warnings_, this, nullptr, nullptr,
+                             trace, &frame)) {
+    if (trace) {
+      countTrace(*trace);
+    }
+    result = &slot;
+    return std::nullopt;
+  }
+  return frame;
+}
+
+const ComputedStyleComponent* StyleSystem::SerialCascade::resumeFrame(PendingStyleFrame& frame) {
+  {
+    OrderedElementWarnings diagnostics(
+        warnings_, frame.replay ? frame.replay->diagnostics.get() : nullptr, nullptr,
+        frame.replay ? &frame.replay->reusedWarningPhases : nullptr);
+    diagnostics.markBeforeFlushed();
+    auto& late = diagnostics.after();
+    frame.warningAttemptsAfterParent = late.warningAttempts();
+    // When beginComputeProperties deferred materialization, RuleTrace guaranteed no staged
+    // diagnostics exist, so warnings_ is the exact early sink used during phase 1.
+    finishComputeProperties(registry_, frame, pass_, warnings_, late, this, nullptr, frame.replay);
+  }
+  if (frame.replay) {
+    countTrace(*frame.replay);
+  }
+  return frame.slot;
+}
+
+const ComputedStyleComponent& StyleSystem::SerialCascade::compute(Entity rootEntity) {
+  const RegistryCopyCount copyCount(pass_);
+  std::vector<PendingStyleFrame> pending;
+  Entity current = rootEntity;
+  const ComputedStyleComponent* lastResult = nullptr;
+
+  for (;;) {
+    std::optional<PendingStyleFrame> suspended = beginEntity(current, lastResult);
+    if (suspended.has_value()) {
+      current = suspended->parent;
+      pending.push_back(std::move(*suspended));
+      continue;
+    }
+    while (!pending.empty()) {
+      PendingStyleFrame frame = std::move(pending.back());
+      pending.pop_back();
+      frame.cacheState.parentStyle = lastResult;
+      lastResult = resumeFrame(frame);
+    }
+    return *lastResult;
   }
 }
 
@@ -5953,38 +6069,92 @@ bool IsHiddenSpanForFirstLetter(Registry& registry, Entity current,
   return IsHiddenTextPathForFirstLetter(registry, current);
 }
 
-Entity FindFirstLetterContainingEntityRecursive(
-    Registry& registry, Entity current, std::size_t depth,
-    const ConditionalProcessingContext& conditionalContext) {
-  if (!CanCollectFirstLetterSpan(registry, current, depth) ||
-      IsHiddenSpanForFirstLetter(registry, current, conditionalContext)) {
-    return entt::null;
+Entity NextChildSplittingText(Registry& registry, Entity node, bool fromParent) {
+  const auto* tree = registry.try_get<donner::components::TreeComponent>(node);
+  Entity cur = tree ? (fromParent ? tree->firstChild() : tree->nextSibling()) : entt::null;
+  while (cur != entt::null) {
+    if (SplitsDirectText(EntityHandle(registry, cur))) {
+      return cur;
+    }
+    const auto* curTree = registry.try_get<donner::components::TreeComponent>(cur);
+    cur = curTree ? curTree->nextSibling() : entt::null;
   }
-  const auto& text = registry.get<TextComponent>(current);
-  if (text.textChunks.empty() && HasNonWhitespaceText(text.text)) {
-    return current;
-  }
-  Entity found = entt::null;
+  return entt::null;
+}
+
+enum class FirstLetterVisitResult {
+  Skip,
+  FoundHere,
+  Descend,
+};
+
+struct FirstLetterFrame {
+  Entity entity = entt::null;
+  std::size_t depth = 0;
   std::size_t chunkBegin = 0;
-  ForAllChildrenSplittingText(EntityHandle(registry, current), [&](EntityHandle child) {
-    if (found != entt::null) {
-      return;
-    }
-    const std::size_t chunkEnd = FirstChunkAfterChild(text, child, chunkBegin);
-    if (HasNonWhitespaceText(JoinTextChunks(text, chunkBegin, chunkEnd))) {
-      found = current;
-      return;
-    }
-    found = FindFirstLetterContainingEntityRecursive(registry, child.entity(), depth + 1,
-                                                     conditionalContext);
-    chunkBegin = chunkEnd;
-  });
-  if (found != entt::null) {
-    return found;
+  Entity nextChild = entt::null;
+};
+
+FirstLetterVisitResult EnterFirstLetterFrame(
+    Registry& registry, FirstLetterFrame& frame,
+    const ConditionalProcessingContext& conditionalContext) {
+  if (!CanCollectFirstLetterSpan(registry, frame.entity, frame.depth) ||
+      IsHiddenSpanForFirstLetter(registry, frame.entity, conditionalContext)) {
+    return FirstLetterVisitResult::Skip;
   }
-  return HasNonWhitespaceText(JoinTextChunks(text, chunkBegin, text.textChunks.size()))
-             ? current
-             : entt::null;
+  const auto& text = registry.get<TextComponent>(frame.entity);
+  if (text.textChunks.empty() && HasNonWhitespaceText(text.text)) {
+    return FirstLetterVisitResult::FoundHere;
+  }
+  frame.nextChild = NextChildSplittingText(registry, frame.entity, /*fromParent=*/true);
+  return FirstLetterVisitResult::Descend;
+}
+
+Entity FindFirstLetterContainingEntityIterative(
+    Registry& registry, Entity rootEntity, const ConditionalProcessingContext& conditionalContext) {
+  std::vector<FirstLetterFrame> stack;
+  stack.push_back(FirstLetterFrame{.entity = rootEntity, .depth = 0});
+  bool initialized = false;
+
+  while (!stack.empty()) {
+    FirstLetterFrame& frame = stack.back();
+    if (!initialized) {
+      const FirstLetterVisitResult result =
+          EnterFirstLetterFrame(registry, frame, conditionalContext);
+      if (result == FirstLetterVisitResult::FoundHere) {
+        return frame.entity;
+      }
+      if (result == FirstLetterVisitResult::Skip) {
+        stack.pop_back();
+        initialized = !stack.empty();
+        continue;
+      }
+      initialized = true;
+    }
+
+    const auto& text = registry.get<TextComponent>(frame.entity);
+    if (frame.nextChild == entt::null) {
+      if (HasNonWhitespaceText(JoinTextChunks(text, frame.chunkBegin, text.textChunks.size()))) {
+        return frame.entity;
+      }
+      stack.pop_back();
+      initialized = true;
+      continue;
+    }
+
+    const Entity child = frame.nextChild;
+    frame.nextChild = NextChildSplittingText(registry, child, /*fromParent=*/false);
+    const std::size_t chunkEnd =
+        FirstChunkAfterChild(text, EntityHandle(registry, child), frame.chunkBegin);
+    if (HasNonWhitespaceText(JoinTextChunks(text, frame.chunkBegin, chunkEnd))) {
+      return frame.entity;
+    }
+    frame.chunkBegin = chunkEnd;
+    stack.push_back(FirstLetterFrame{.entity = child, .depth = frame.depth + 1});
+    initialized = false;
+  }
+
+  return entt::null;
 }
 
 Entity FindFirstLetterContainingEntity(Registry& registry, Entity rootEntity) {
@@ -5999,7 +6169,7 @@ Entity FindFirstLetterContainingEntity(Registry& registry, Entity rootEntity) {
     conditionalContext.supportedExtensions = documentContext->supportedExtensions;
   }
   const Entity found =
-      FindFirstLetterContainingEntityRecursive(registry, rootEntity, 0, conditionalContext);
+      FindFirstLetterContainingEntityIterative(registry, rootEntity, conditionalContext);
   return found != entt::null ? found : rootEntity;
 }
 
