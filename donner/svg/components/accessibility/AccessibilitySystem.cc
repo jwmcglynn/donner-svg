@@ -238,7 +238,7 @@ private:
 
   /// How an element was reached while collecting a name or description.
   struct Traversal {
-    bool viaReference = false;   ///< An ID list names the element itself.
+    Index root = kNoIndex;       ///< Element that gets the name or description.
     bool inReference = false;    ///< An ID list names the element or an ancestor.
     bool includeHidden = false;  ///< The element that the ID list names is hidden.
     std::size_t depth = 0;
@@ -925,7 +925,8 @@ private:
     ++currentVisit_;
     visitedIn_[index] = currentVisit_;
     std::string text;
-    appendContent(index, Traversal{.includeHidden = isHidden(occurrences_[index])}, text);
+    appendContent(index, Traversal{.root = index, .includeHidden = isHidden(occurrences_[index])},
+                  text);
     trimEnd(text);
     return text;
   }
@@ -944,11 +945,11 @@ private:
     forEachReference(index, idList, [&](Index target) {
       result.found = true;
       AppendCollapsed(text, " ");
-      appendAlternative(target,
-                        Traversal{.viaReference = true,
-                                  .inReference = true,
-                                  .includeHidden = isHidden(occurrences_[target])},
-                        text);
+      appendAlternative(
+          target,
+          Traversal{
+              .root = index, .inReference = true, .includeHidden = isHidden(occurrences_[target])},
+          text);
       const Occurrence& element = occurrences_[target];
       result.usesTitle |= ownTitle != entt::null &&
                           (element.source == ownTitle ||
@@ -992,7 +993,7 @@ private:
       AppendCollapsed(out,
                       ReadTextContent(EntityHandle(registry_, self.source), &remainingTextWork_));
     } else if (!appendReferencedText(index, traversal, out) &&
-               !appendAuthoredText(semanticsOf(self), traversal, out)) {
+               !appendAuthoredText(index, traversal, out)) {
       appendContent(index, traversal, out);
     }
   }
@@ -1008,7 +1009,7 @@ private:
     forEachReference(index, *idList, [&](Index target) {
       AppendCollapsed(out, " ");
       appendAlternative(target,
-                        Traversal{.viaReference = true,
+                        Traversal{.root = traversal.root,
                                   .inReference = true,
                                   .includeHidden = isHidden(occurrences_[target]),
                                   .depth = traversal.depth + 1},
@@ -1020,9 +1021,9 @@ private:
 
   /// Appends the value, label or title that an element has instead of its content.
   /// @return Whether there was any.
-  bool appendAuthoredText(const ElementSemantics& semantics, const Traversal& traversal,
-                          std::string& out) {
-    if (!traversal.viaReference && appendRangeValue(semantics, out)) {
+  bool appendAuthoredText(Index index, const Traversal& traversal, std::string& out) {
+    const ElementSemantics& semantics = semanticsOf(occurrences_[index]);
+    if (index != traversal.root && appendRangeValue(semantics, out)) {
       return true;
     }
     if (const RcString* label = semantics.find(AriaAttribute::Label)) {
@@ -1037,7 +1038,8 @@ private:
     return !title.empty();
   }
 
-  /// Appends the value of a control that is part of the content, if it has a range role.
+  /// Appends the value of a control in the label of another element, if it has a range role, see
+  /// https://www.w3.org/TR/accname-1.2/#comp_embedded_control
   bool appendRangeValue(const ElementSemantics& semantics, std::string& out) {
     if (!semantics.role || !IsRange(*semantics.role)) {
       return false;
@@ -1055,7 +1057,8 @@ private:
 
   /// Appends the text and the text alternatives of the child elements of an element.
   void appendContent(Index index, const Traversal& traversal, std::string& out) {
-    const Traversal childTraversal{.inReference = traversal.inReference,
+    const Traversal childTraversal{.root = traversal.root,
+                                   .inReference = traversal.inReference,
                                    .includeHidden = traversal.includeHidden,
                                    .depth = traversal.depth + 1};
     const Index end = occurrences_[index].end;
