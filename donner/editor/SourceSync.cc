@@ -252,6 +252,10 @@ StructuredApplyResult TryApplyStructuredSourceEdit(EditorApp& app, std::string_v
 StructuredApplyResult TryApplyStructuredSourceChange(EditorApp& app,
                                                      std::string_view previousSource,
                                                      std::string_view newSource) {
+  if (app.hasDocument() && app.document().hasSourceView() &&
+      app.document().sourceView().hasLimitError()) {
+    app.document().discardRefusedEditDiagnostic();
+  }
   std::string paneBaseline;
   std::string_view baseline = previousSource;
   if (app.hasDocument() && app.document().hasSourceView() &&

@@ -40,7 +40,8 @@ const std::string& CurrentSourceText(const SourceViewImpl& impl, const Pending& 
 
 bool WorkingRangeOverlapsDraft(const SourceViewImpl& /*impl*/, const Pending& pending,
                                std::size_t workingStart, std::size_t workingEnd) {
-  return !pending.workingDrafts.empty() && pending.workingDrafts.overlaps(workingStart, workingEnd);
+  return !pending.workingDrafts.empty() &&
+         pending.workingDrafts.overlapsSyntaxDraft(workingStart, workingEnd);
 }
 
 std::string SliceSourceAtWorkingRange(const SourceViewImpl& impl, const Pending& pending,
@@ -58,6 +59,7 @@ std::string SliceSourceAtWorkingRange(const SourceViewImpl& impl, const Pending&
 void ApplyTextDelta(const SourceViewImpl& impl, Pending& pending, std::size_t start,
                     std::size_t oldLen, std::string_view newText) {
   std::string oldText = SliceSourceAtWorkingRange(impl, pending, start, oldLen);
+  pending.workingDrafts.eraseOverlappingLimitDrafts(start, start + oldLen);
   const std::size_t paneStart = pending.workingDrafts.documentToPaneOffset(start);
   pending.projectedSourceSize = pending.projectedSourceSize - oldLen + newText.size();
   if (!pending.useInPlaceDeltas) {
@@ -638,7 +640,7 @@ Expected<void, DomError> InsertNewAttribute(SourceViewImpl& impl, Pending& pendi
 }
 
 bool IsOpeningTagIntactInPane(const SourceViewImpl& impl, Entity entity) {
-  if (impl.drafts.empty()) {
+  if (!impl.drafts.hasSyntaxDrafts()) {
     return true;
   }
   const std::optional<SourceRange> origOpen = impl.openingTagRange(entity);
@@ -1350,9 +1352,10 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   }
   const std::size_t currentTotal =
       drafts.empty() ? sourceText.size() : ProjectedPaneSize(drafts, sourceText.size());
-  const std::size_t newTotal = drafts.empty()
-                                   ? pending.projectedSourceSize
-                                   : ProjectedPaneSize(drafts, pending.projectedSourceSize);
+  const std::size_t newTotal =
+      pending.workingDrafts.empty()
+          ? pending.projectedSourceSize
+          : ProjectedPaneSize(pending.workingDrafts, pending.projectedSourceSize);
   if (newTotal > options.maximumSourceSize && newTotal > currentTotal) {
     return Refuse("Edit exceeds maximum configured source size");
   }
