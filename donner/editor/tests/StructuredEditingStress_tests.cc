@@ -762,8 +762,8 @@ protected:
   TextEditor textEditor_;
   std::optional<DocumentSyncController> controller_;
   SelectTool selectTool_;
-  RenderWorker renderWorker_;
   svg::Renderer renderWorkerBackend_;
+  RenderWorker renderWorker_;
   ViewportState viewport_;
   Vector2i canvasSize_ = Vector2i(180, 80);
   std::uint64_t expectedDocumentGeneration_ = 0;

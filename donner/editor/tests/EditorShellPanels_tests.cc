@@ -808,6 +808,55 @@ TEST(EditorShellTest, MainDocumentRenderTakesPriorityOverNewCarouselThumbnailWor
   shell.renderWorkerForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(0));
 }
 
+namespace {
+
+/// Holds the worker inside its wake callback until the test releases it.
+class WakeGate {
+public:
+  /// Called by the worker: report that it arrived, then block until \ref release.
+  void enterAndWait() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    entered_ = true;
+    cv_.notify_all();
+    cv_.wait(lock, [this] { return released_; });
+  }
+
+  /// Wait until the worker arrives. @return False if @p deadline passed first.
+  [[nodiscard]] bool waitUntilEntered(std::chrono::steady_clock::time_point deadline) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return cv_.wait_until(lock, deadline, [this] { return entered_; });
+  }
+
+  /// Let the worker, and every later wake, pass.
+  void release() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    released_ = true;
+    cv_.notify_all();
+  }
+
+private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool entered_ = false;
+  bool released_ = false;
+};
+
+/// Releases a \ref WakeGate when the test ends, including on an early `ASSERT`, so the worker can
+/// join. Declare it after the owner of the worker so it runs first.
+class ScopedWakeRelease {
+public:
+  explicit ScopedWakeRelease(WakeGate& gate) : gate_(gate) {}
+  ~ScopedWakeRelease() { gate_.release(); }
+
+  ScopedWakeRelease(const ScopedWakeRelease&) = delete;
+  ScopedWakeRelease& operator=(const ScopedWakeRelease&) = delete;
+
+private:
+  WakeGate& gate_;
+};
+
+}  // namespace
+
 TEST(EditorShellTest, TeardownKeepsFontProviderUntilTextThumbnailWorkerStopsAndDetachesWake) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -815,26 +864,23 @@ TEST(EditorShellTest, TeardownKeepsFontProviderUntilTextThumbnailWorkerStopsAndD
   }
 
   const svg::FontFamilyProvider* previousProvider = svg::FontManager::DefaultFontProvider();
+  const EditorSample* textSample = FindEditorSample("text-style");
+  ASSERT_NE(textSample, nullptr);
+
+  // Everything the worker can reach outlives the shell, which joins the worker on destruction.
+  svg::Renderer thumbnailRoot;
+  WakeGate wakeGate;
+  std::atomic<int> wakeCount{0};
   auto shell = std::make_unique<EditorShell>(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell->valid());
   const svg::FontFamilyProvider* shellProvider = &shell->fontCatalog();
   ASSERT_EQ(svg::FontManager::DefaultFontProvider(), shellProvider);
 
-  const EditorSample* textSample = FindEditorSample("text-style");
-  ASSERT_NE(textSample, nullptr);
-  svg::Renderer thumbnailRoot;
-
-  std::mutex wakeMutex;
-  std::condition_variable wakeCv;
-  bool wakeEntered = false;
-  bool releaseWake = false;
-  std::atomic<int> wakeCount{0};
+  // Declared after the shell so that an early ASSERT releases the worker before the join.
+  const ScopedWakeRelease releaseWakeAtEnd(wakeGate);
   shell->renderWorkerForReplay().setWakeCallback([&] {
     wakeCount.fetch_add(1, std::memory_order_relaxed);
-    std::unique_lock<std::mutex> lock(wakeMutex);
-    wakeEntered = true;
-    wakeCv.notify_all();
-    wakeCv.wait(lock, [&] { return releaseWake; });
+    wakeGate.enterAndWait();
   });
   ASSERT_TRUE(shell->renderWorkerForReplay().requestSampleThumbnail(SampleThumbnailRenderRequest{
       .key = 91u,
@@ -843,11 +889,8 @@ TEST(EditorShellTest, TeardownKeepsFontProviderUntilTextThumbnailWorkerStopsAndD
       .nativeRenderer = &thumbnailRoot,
   }));
 
-  {
-    std::unique_lock<std::mutex> lock(wakeMutex);
-    ASSERT_TRUE(wakeCv.wait_for(lock, std::chrono::seconds(5), [&] { return wakeEntered; }))
-        << "Expected the text thumbnail worker to reach its completion wake";
-  }
+  ASSERT_TRUE(wakeGate.waitUntilEntered(tests::HangGuard().deadline()))
+      << "Expected the text thumbnail worker to reach its completion wake";
 
   std::atomic<bool> destroyStarted{false};
   std::atomic<bool> destroyFinished{false};
@@ -871,11 +914,7 @@ TEST(EditorShellTest, TeardownKeepsFontProviderUntilTextThumbnailWorkerStopsAndD
       << "EditorShell detached/destroyed its font provider before RenderWorker joined";
   EXPECT_FALSE(destroyFinished.load(std::memory_order_acquire));
 
-  {
-    std::lock_guard<std::mutex> lock(wakeMutex);
-    releaseWake = true;
-  }
-  wakeCv.notify_all();
+  wakeGate.release();
   destroyer.join();
 
   EXPECT_TRUE(destroyFinished.load(std::memory_order_acquire));
