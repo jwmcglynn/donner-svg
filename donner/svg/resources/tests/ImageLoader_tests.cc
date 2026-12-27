@@ -936,7 +936,7 @@ TEST(ImageLoader, MultiFrameGifAttachesAnimationAndSingleFrameLeavesNull) {
     const auto* image = std::get_if<ImageResource>(&result);
     ASSERT_THAT(image, testing::NotNull());
     ASSERT_THAT(image->animation, testing::NotNull());
-    EXPECT_THAT(image->animation->frames(), testing::SizeIs(2));
+    EXPECT_THAT(image->animation->frameCount(), testing::Eq(2u));
     EXPECT_THAT(animationBytesAdmitted, testing::Eq(image->animation->heldBytes()));
   }
   {

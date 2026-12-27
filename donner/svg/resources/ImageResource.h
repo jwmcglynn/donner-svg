@@ -7,7 +7,7 @@
 
 namespace donner::svg {
 
-class GifAnimation;
+class ImageAnimation;
 
 /// Largest width or height, in pixels, of a raster that Donner decodes or accepts from a host.
 inline constexpr int kMaxImageDimension = 16384;
@@ -25,7 +25,7 @@ struct ImageResource {
 
   /// Indexed multi-frame GIF animation when this raster is an animated GIF; null for static images
   /// and single-frame GIFs.
-  std::shared_ptr<const GifAnimation> animation;
+  std::shared_ptr<const ImageAnimation> animation;
 };
 
 }  // namespace donner::svg

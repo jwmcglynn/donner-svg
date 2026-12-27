@@ -12,7 +12,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/core/ProcessingMode.h"
-#include "donner/svg/resources/GifAnimation.h"
+#include "donner/svg/resources/ImageAnimation.h"
 
 namespace donner::svg::components {
 namespace {
@@ -40,16 +40,15 @@ std::uint64_t SaturatingAdd(std::uint64_t a, std::uint64_t b) {
   return a + b;
 }
 
-PlayableTimingSummary SummarizePlayableTiming(const GifAnimation& animation,
+PlayableTimingSummary SummarizePlayableTiming(const ImageAnimation& animation,
                                               std::size_t playableFrameCount) {
   PlayableTimingSummary summary;
-  const auto& frames = animation.frames();
-  const std::size_t count = std::min(playableFrameCount, frames.size());
+  const std::size_t count = std::min(playableFrameCount, animation.frameCount());
   for (std::size_t i = 0; i < count; ++i) {
     if (i + 1 == count) {
       summary.prefixBeforeLastMs = summary.cycleDurationMs;
     }
-    summary.cycleDurationMs = SaturatingAdd(summary.cycleDurationMs, frames[i].delayMs);
+    summary.cycleDurationMs = SaturatingAdd(summary.cycleDurationMs, animation.frameDelayMs(i));
   }
 
   const std::optional<std::uint16_t> loopCount = animation.loopCount();
@@ -78,7 +77,7 @@ bool CanAnimateLoadedImage(const LoadedImageComponent& loaded) {
          loaded.gifPlayback().playableFrameCount > 1 && !loaded.gifPlayback().decoderRefused;
 }
 
-bool EnsureDecoderReady(const std::shared_ptr<const GifAnimation>& animation,
+bool EnsureDecoderReady(const std::shared_ptr<const ImageAnimation>& animation,
                         GifPlaybackState& playback) {
   if (playback.decoder) {
     return true;
@@ -88,7 +87,7 @@ bool EnsureDecoderReady(const std::shared_ptr<const GifAnimation>& animation,
   }
 
   std::shared_ptr<DecodedImageReservation> reservation;
-  auto decoder = GifFrameDecoder::Create(animation, [&](std::size_t bytes) {
+  auto decoder = animation->createDecoder([&](std::size_t bytes) {
     if (!playback.familyBudget) {
       return true;
     }
@@ -106,7 +105,7 @@ bool EnsureDecoderReady(const std::shared_ptr<const GifAnimation>& animation,
   return true;
 }
 
-bool PositionDecoderAtOrBefore(GifFrameDecoder& decoder, std::size_t targetFrame,
+bool PositionDecoderAtOrBefore(ImageFrameDecoder& decoder, std::size_t targetFrame,
                                std::size_t canvasBytes, std::size_t& decodedBytesThisDraw) {
   if (!decoder.currentFrame().has_value()) {
     if (!decoder.advance()) {
@@ -126,7 +125,7 @@ bool PositionDecoderAtOrBefore(GifFrameDecoder& decoder, std::size_t targetFrame
   return true;
 }
 
-bool ShouldStopCatchUp(const GifFrameDecoder& decoder, std::size_t displayedFrame,
+bool ShouldStopCatchUp(const ImageFrameDecoder& decoder, std::size_t displayedFrame,
                        std::size_t decodedBytesThisDraw, std::size_t canvasBytes,
                        std::size_t maxDecodeBytesPerDraw) {
   if (decodedBytesThisDraw == 0 || *decoder.currentFrame() == displayedFrame) {
@@ -157,7 +156,7 @@ bool AdvanceSingleImage(Registry& registry, Entity entity, double seconds,
     return false;
   }
 
-  const std::shared_ptr<const GifAnimation> animation = loaded.image->animation;
+  const std::shared_ptr<const ImageAnimation> animation = loaded.image->animation;
   GifPlaybackState& playback = loaded.gifPlayback();
   std::size_t targetFrame = SelectGifFrame(*animation, playback.playableFrameCount, seconds);
   if (targetFrame == playback.displayedFrame) {
@@ -229,10 +228,9 @@ std::uint64_t ElapsedGifMilliseconds(double seconds) {
   return ms;
 }
 
-std::size_t SelectGifFrame(const GifAnimation& animation, std::size_t playableFrameCount,
+std::size_t SelectGifFrame(const ImageAnimation& animation, std::size_t playableFrameCount,
                            double seconds) {
-  const auto& frames = animation.frames();
-  const std::size_t count = std::min(playableFrameCount, frames.size());
+  const std::size_t count = std::min(playableFrameCount, animation.frameCount());
   if (count <= 1) {
     return 0;
   }
@@ -250,7 +248,7 @@ std::size_t SelectGifFrame(const GifAnimation& animation, std::size_t playableFr
   const std::uint64_t offsetInCycle = elapsedMs % summary.cycleDurationMs;
   std::uint64_t cumulativeMs = 0;
   for (std::size_t i = 0; i < count; ++i) {
-    cumulativeMs += frames[i].delayMs;
+    cumulativeMs += animation.frameDelayMs(i);
     if (offsetInCycle < cumulativeMs) {
       return i;
     }
@@ -258,10 +256,9 @@ std::size_t SelectGifFrame(const GifAnimation& animation, std::size_t playableFr
   return count - 1;
 }
 
-std::optional<double> NextGifFrameTime(const GifAnimation& animation,
+std::optional<double> NextGifFrameTime(const ImageAnimation& animation,
                                        std::size_t playableFrameCount, double seconds) {
-  const auto& frames = animation.frames();
-  const std::size_t count = std::min(playableFrameCount, frames.size());
+  const std::size_t count = std::min(playableFrameCount, animation.frameCount());
   if (count <= 1) {
     return std::nullopt;
   }
@@ -280,7 +277,7 @@ std::optional<double> NextGifFrameTime(const GifAnimation& animation,
   const std::uint64_t offsetInCycle = elapsedMs % summary.cycleDurationMs;
   std::uint64_t cumulativeMs = 0;
   for (std::size_t i = 0; i < count; ++i) {
-    cumulativeMs += frames[i].delayMs;
+    cumulativeMs += animation.frameDelayMs(i);
     if (offsetInCycle < cumulativeMs) {
       const std::uint64_t nextBoundaryMs =
           SaturatingAdd(SaturatingMul(cycleIndex, summary.cycleDurationMs), cumulativeMs);
