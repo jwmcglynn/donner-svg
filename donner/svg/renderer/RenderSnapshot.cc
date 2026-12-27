@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -766,6 +767,9 @@ struct RenderSnapshot::Impl {
   std::size_t maximumCapturedImageBytes = RenderSnapshot::kMaximumCapturedImageBytes;
   std::size_t capturedImageBytes = 0;
   bool imagePayloadLimitExceeded = false;
+  std::size_t maximumCapturedTextBytes = RenderSnapshot::kMaximumCapturedTextBytes;
+  std::size_t capturedTextBytes = 0;
+  bool textPayloadLimitExceeded = false;
 #ifdef DONNER_TEXT_ENABLED
   /// Number of each text root whose shared SVG glyph selection was recorded. The recorded
   /// selections are kept for the snapshot's life, so that no other root's selection can reuse an
@@ -817,6 +821,14 @@ bool RenderSnapshot::imagePayloadLimitExceeded() const {
 
 std::size_t RenderSnapshot::capturedImagePayloadBytesForTesting() const {
   return impl_->capturedImageBytes;
+}
+
+bool RenderSnapshot::textPayloadLimitExceeded() const {
+  return impl_->textPayloadLimitExceeded;
+}
+
+std::size_t RenderSnapshot::capturedTextPayloadBytesForTesting() const {
+  return impl_->capturedTextBytes;
 }
 
 void RenderSnapshot::replay(RendererInterface& renderer) const {
@@ -1060,6 +1072,58 @@ bool AppendSnapshotCommand(std::vector<RenderCommand>& commands, std::size_t max
   return true;
 }
 
+std::size_t AddSaturating(std::size_t lhs, std::size_t rhs) {
+  return rhs > (std::numeric_limits<std::size_t>::max() - lhs)
+             ? std::numeric_limits<std::size_t>::max()
+             : lhs + rhs;
+}
+
+std::size_t MultiplySaturating(std::size_t lhs, std::size_t rhs) {
+  if (lhs == 0 || rhs == 0) {
+    return 0;
+  }
+  return lhs > (std::numeric_limits<std::size_t>::max() / rhs)
+             ? std::numeric_limits<std::size_t>::max()
+             : lhs * rhs;
+}
+
+std::size_t EstimatePreparedTextDrawBytes(const TextParams& params) {
+#ifdef DONNER_TEXT_ENABLED
+  if (!params.preparedTextDraw) {
+    return 0;
+  }
+  std::size_t bytes = sizeof(PreparedTextDraw);
+  const std::size_t runBytes = MultiplySaturating(params.preparedTextDraw->runs.size(),
+                                                  sizeof(TextRun) + sizeof(SnapshotFont));
+  bytes = AddSaturating(bytes, runBytes);
+  for (const TextRun& run : params.preparedTextDraw->runs) {
+    bytes = AddSaturating(bytes, MultiplySaturating(run.glyphs.size(), sizeof(TextGlyph)));
+    for (const TextGlyph& glyph : run.glyphs) {
+      if (glyph.font) {
+        bytes = AddSaturating(bytes, sizeof(std::pair<std::size_t, SnapshotFont>));
+      }
+    }
+  }
+  return bytes;
+#else
+  (void)params;
+  return 0;
+#endif
+}
+
+std::size_t EstimateCapturedTextPayloadBytes(const components::ComputedTextComponent& text,
+                                             const TextParams& params) {
+  std::size_t bytes =
+      MultiplySaturating(text.spans.size(), sizeof(components::ComputedTextComponent::TextSpan));
+  for (const auto& span : text.spans) {
+    if (span.end > span.start) {
+      bytes = AddSaturating(bytes, span.end - span.start);
+    }
+  }
+  bytes = AddSaturating(bytes, MultiplySaturating(params.fontFaces.size(), sizeof(css::FontFace)));
+  return AddSaturating(bytes, EstimatePreparedTextDrawBytes(params));
+}
+
 }  // namespace
 
 void RenderSnapshotRecorder::setMaximumCommandCountForTesting(std::size_t maximumCommandCount) {
@@ -1068,6 +1132,10 @@ void RenderSnapshotRecorder::setMaximumCommandCountForTesting(std::size_t maximu
 
 void RenderSnapshotRecorder::setMaximumCapturedImageBytesForTesting(std::size_t maximumBytes) {
   snapshot_.impl_->maximumCapturedImageBytes = maximumBytes;
+}
+
+void RenderSnapshotRecorder::setMaximumCapturedTextBytesForTesting(std::size_t maximumBytes) {
+  snapshot_.impl_->maximumCapturedTextBytes = maximumBytes;
 }
 
 void RenderSnapshotRecorder::beginFrame(const RenderViewport& viewport) {
@@ -1275,10 +1343,32 @@ void RenderSnapshotRecorder::drawImage(const ImageResource& image, const ImagePa
                         DrawImageCommand{std::move(sharedImage), std::move(snapshotParams)});
 }
 
+bool RenderSnapshotRecorder::reserveCapturedTextPayload(
+    const components::ComputedTextComponent& text, const TextParams& params) {
+  if (snapshot_.impl_->commandLimitExceeded) {
+    return false;
+  }
+  const std::size_t payloadBytes = EstimateCapturedTextPayloadBytes(text, params);
+  if (payloadBytes >
+      snapshot_.impl_->maximumCapturedTextBytes - snapshot_.impl_->capturedTextBytes) {
+    snapshot_.impl_->textPayloadLimitExceeded = true;
+    snapshot_.impl_->commandLimitExceeded = true;
+    snapshot_.impl_->commands.clear();
+    snapshot_.impl_->commands.shrink_to_fit();
+    pathDeduplicator_->entityImages.clear();
+    if (auto* maskBudget = cssMaskRasterWorkBudget()) {
+      maskBudget->rejectMaskComposites();
+    }
+    return false;
+  }
+  snapshot_.impl_->capturedTextBytes += payloadBytes;
+  return true;
+}
+
 void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
                                       const components::ComputedTextComponent& text,
                                       const TextParams& params) {
-  if (snapshot_.impl_->commandLimitExceeded) {
+  if (!reserveCapturedTextPayload(text, params)) {
     return;
   }
   DrawTextCommand command;

@@ -2601,6 +2601,9 @@ TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {
              "mask-image: radial-gradient(circle -10px, white, transparent)",
              "mask-image: radial-gradient(ellipse -10px 20px, white, transparent)",
              "mask-image: radial-gradient(ellipse 10px -20%, white, transparent)",
+             "mask-image: radial-gradient(circle 50%, white, transparent)",
+             "mask-image: radial-gradient(circle calc(50% + 0px), white, transparent)",
+             "mask-image: radial-gradient(calc(50% + 0px), white, transparent)",
          }) {
       SCOPED_TRACE(decl);
       const css::Declaration parsed = css::CSS::ParseStyleAttribute(decl).at(0);
@@ -2613,6 +2616,13 @@ TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {
     ASSERT_TRUE(registry.maskImage.get().has_value());
     EXPECT_THAT(registry.maskImage.get(),
                 Optional(testing::ElementsAre(MaskImageSource(Reference("#ok")))));
+
+    // Pure-length calc() (without percentage) remains valid as an explicit circle radius.
+    const css::Declaration validCircleCalc =
+        css::CSS::ParseStyleAttribute(
+            "mask-image: radial-gradient(circle calc(10px + 5px), white, transparent)")
+            .at(0);
+    EXPECT_FALSE(registry.parseProperty(validCircleCalc, Specificity::Override()).has_value());
   }
 
   // `no-clip` may appear either before or after the `<geometry-box>` in the `mask` shorthand,

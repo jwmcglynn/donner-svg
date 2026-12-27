@@ -3782,6 +3782,42 @@ TEST_F(RendererDriverTest, MultiLayerMaskReplayBudgetStopsRepeatedMaskAmplificat
   EXPECT_LT(maskCompositeLayerPushes, 1200);
 }
 
+TEST_F(RendererDriverTest, MultiLayerMaskReplayBudgetChargesMaskSubtreeTextWork) {
+  // One <text> entity with 4,096 characters inside #m repeated across 64 mask layers would cost
+  // only 64 entity replays without text-work accounting, yet amplify 262,144 glyphs/characters.
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m)";
+  }
+  const std::string textPayload(4096, 'A');
+  const std::string body =
+      "<defs><mask id=\"m\"><text x=\"0\" y=\"10\" fill=\"white\">" + textPayload +
+      "</text></mask></defs><rect width=\"16\" height=\"16\" fill=\"green\" style=\"mask-image: " +
+      maskList + "\"/>";
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  RendererCssMaskRasterWorkBudget budget;
+  ::testing::NiceMock<MockRendererInterface> mockRenderer;
+  ON_CALL(mockRenderer, cssMaskRasterWorkBudget()).WillByDefault(testing::Return(&budget));
+
+  int maskCompositeLayerPushes = 0;
+  ON_CALL(mockRenderer, pushMaskCompositeLayer(_)).WillByDefault([&](MaskCompositeMode) {
+    ++maskCompositeLayerPushes;
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskRasterRejected);
+  EXPECT_TRUE(budget.maskReplayExhausted);
+  // 65,536 replay budget / ~4,098 units per layer caps replay around 15-16 layers instead of 64.
+  EXPECT_LT(maskCompositeLayerPushes, 20);
+}
+
 TEST_F(RendererDriverTest, MaskBranchResolutionBudgetExhaustionFailsClosed) {
   std::string body = "<defs>";
   for (int i = 0; i < 6; ++i) {

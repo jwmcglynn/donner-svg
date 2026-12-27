@@ -7568,29 +7568,88 @@ std::uint64_t MaskSubtreeInstanceCount(const Registry& registry,
              : 1u;
 }
 
-bool ReserveMaskLayerReplayBudget(const Registry& registry,
+std::uint64_t TextInstanceReplayWorkUnits(const Registry& registry, Entity textRootEntity) {
+  std::uint64_t units = 0;
+  if (const auto* text = registry.try_get<components::ComputedTextComponent>(textRootEntity)) {
+    units += static_cast<std::uint64_t>(text->spans.size());
+    for (const auto& span : text->spans) {
+      if (span.end > span.start) {
+        units += static_cast<std::uint64_t>(span.end - span.start);
+      }
+    }
+  }
+  if (const auto* geom =
+          registry.try_get<components::ComputedTextGeometryComponent>(textRootEntity)) {
+    std::uint64_t glyphCount = 0;
+    for (const TextRun& run : geom->runs) {
+      glyphCount += static_cast<std::uint64_t>(run.glyphs.size());
+    }
+    units = std::max(units, glyphCount);
+  }
+  return units;
+}
+
+std::uint64_t MaskSubtreeTextWorkUnits(RenderingInstanceView& view, Registry& registry,
+                                       const components::SubtreeInfo& subtree) {
+  const RenderingInstanceView::SavedState savedPosition = view.save();
+  std::uint64_t textUnits = 0;
+  const auto scanRange = [&](RenderingInstanceView& scanView) {
+    if (!scanView.seek(subtree.firstRenderedEntity)) {
+      return;
+    }
+    while (!scanView.done()) {
+      const Entity current = scanView.currentEntity();
+      const auto& childInstance = scanView.get();
+      if (const Entity textRootEntity = InstanceTextRootEntity(registry, childInstance);
+          textRootEntity != entt::null) {
+        textUnits += TextInstanceReplayWorkUnits(registry, textRootEntity);
+      }
+      if (current == subtree.lastRenderedEntity) {
+        break;
+      }
+      scanView.advance();
+    }
+  };
+  if (view.isFullSnapshot()) {
+    scanRange(view);
+    view.restore(savedPosition);
+  } else {
+    RenderingInstanceView scanView(registry);
+    scanRange(scanView);
+  }
+  return textUnits;
+}
+
+bool ReserveMaskSubtreeReplayWork(RenderingInstanceView& view, Registry& registry,
+                                  const components::ResolvedMaskLayer& layer,
+                                  RendererCssMaskRasterWorkBudget* workBudget) {
+  const std::uint64_t instances =
+      layer.subtreeInfo.has_value() ? MaskSubtreeInstanceCount(registry, *layer.subtreeInfo) : 1u;
+  if (!workBudget->reserveMaskReplay(instances)) {
+    return false;
+  }
+  if (!layer.subtreeInfo.has_value()) {
+    return true;
+  }
+  const std::uint64_t textUnits = MaskSubtreeTextWorkUnits(view, registry, *layer.subtreeInfo);
+  return textUnits == 0 || workBudget->reserveMaskReplay(textUnits);
+}
+
+bool ReserveMaskLayerReplayBudget(RenderingInstanceView& view, Registry& registry,
                                   const components::ResolvedMaskLayer& layer,
                                   RendererCssMaskRasterWorkBudget* workBudget,
                                   RendererDriver::SecurityStats* securityStats) {
   if (workBudget == nullptr) {
     return true;
   }
-  if (layer.isMaskElement()) {
-    const std::uint64_t instances =
-        layer.subtreeInfo.has_value() ? MaskSubtreeInstanceCount(registry, *layer.subtreeInfo) : 1u;
-    if (!workBudget->reserveMaskReplay(instances)) {
-      if (securityStats != nullptr) {
-        securityStats->cssMaskRasterRejected = true;
-      }
-      return false;
-    }
+  if (layer.isMaskElement() && !ReserveMaskSubtreeReplayWork(view, registry, layer, workBudget)) {
+    RecordMaskRasterRejected(securityStats);
+    return false;
   }
   if (workBudget->reserveMaskCompositePass()) {
     return true;
   }
-  if (securityStats != nullptr) {
-    securityStats->cssMaskRasterRejected = true;
-  }
+  RecordMaskRasterRejected(securityStats);
   return false;
 }
 
@@ -7643,7 +7702,8 @@ int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& 
     if (IsIdentityNoneMaskLayer(layer, mode)) {
       continue;
     }
-    if (!ReserveMaskLayerReplayBudget(registry, layer, cssMaskRasterWorkBudget_, securityStats_)) {
+    if (!ReserveMaskLayerReplayBudget(view, registry, layer, cssMaskRasterWorkBudget_,
+                                      securityStats_)) {
       ClearAccumulatedMaskOnRejection(renderer_, drewAnyLayer);
       break;
     }

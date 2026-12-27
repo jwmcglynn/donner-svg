@@ -592,7 +592,7 @@ bool FinalizeRadialExplicitLengths(const std::vector<Lengthd>& explicitLengths, 
   if (explicitLengths.size() == 1) {
     // Single explicit radius implies circle; percentage not allowed for single-length circle.
     if ((hasShape && gradient.shape == CssRadialGradient::Shape::Ellipse) ||
-        explicitLengths[0].unit == Lengthd::Unit::Percent) {
+        explicitLengths[0].usesPercentage()) {
       return false;
     }
     gradient.shape = CssRadialGradient::Shape::Circle;

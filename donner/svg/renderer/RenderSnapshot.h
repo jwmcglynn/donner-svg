@@ -41,6 +41,9 @@ public:
   /// Maximum cumulative copied raster image payload bytes retained in one captured snapshot.
   static constexpr std::size_t kMaximumCapturedImageBytes = 128 * 1024 * 1024;
 
+  /// Maximum cumulative copied text/glyph payload bytes retained in one captured snapshot.
+  static constexpr std::size_t kMaximumCapturedTextBytes = 128 * 1024 * 1024;
+
   /// Move constructor.
   RenderSnapshot(RenderSnapshot&& other) noexcept;
 
@@ -88,6 +91,13 @@ public:
 
   /// Cumulative copied raster image payload bytes retained in this snapshot (for unit tests).
   [[nodiscard]] std::size_t capturedImagePayloadBytesForTesting() const;
+
+  /// True when copied text/glyph payloads exceeded \ref kMaximumCapturedTextBytes and failed
+  /// closed.
+  [[nodiscard]] bool textPayloadLimitExceeded() const;
+
+  /// Cumulative copied text/glyph payload bytes retained in this snapshot (for unit tests).
+  [[nodiscard]] std::size_t capturedTextPayloadBytesForTesting() const;
 
   /**
    * Replay the captured command stream into \p renderer.
@@ -138,6 +148,10 @@ public:
   /// Override the maximum copied raster image payload bytes for unit tests.
   /// @param maximumBytes Maximum copied image bytes accepted before failing closed.
   void setMaximumCapturedImageBytesForTesting(std::size_t maximumBytes);
+
+  /// Override the maximum copied text/glyph payload bytes for unit tests.
+  /// @param maximumBytes Maximum copied text/glyph bytes accepted before failing closed.
+  void setMaximumCapturedTextBytesForTesting(std::size_t maximumBytes);
 
   /**
    * The recorder is the backend a \ref RendererDriver records into; it never prepares or draws a
@@ -192,6 +206,9 @@ public:
 
 private:
   struct PathDeduplicator;
+
+  bool reserveCapturedTextPayload(const components::ComputedTextComponent& text,
+                                  const TextParams& params);
 
   RenderSnapshot& snapshot_;
   RendererInterface& offscreenFactory_;

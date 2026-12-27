@@ -970,5 +970,53 @@ TEST(RendererSnapshotTests, SnapshotImagePayloadBudgetFailsClosedWhenExceeded) {
   snapshot.replay(renderer);
 }
 
+TEST(RendererSnapshotTests, SnapshotTextPayloadBudgetFailsClosedWhenExceeded) {
+  Registry registry;
+  components::ComputedTextComponent text;
+  components::ComputedTextComponent::TextSpan span;
+  span.text = RcString(std::string(64, 'A'));
+  span.start = 0;
+  span.end = 64;
+  text.spans.push_back(std::move(span));
+
+  TextParams params;
+#ifdef DONNER_TEXT_ENABLED
+  auto prepared = std::make_shared<PreparedTextDraw>();
+  TextRun run;
+  run.glyphs.resize(256);
+  prepared->runs.push_back(std::move(run));
+  params.preparedTextDraw = std::move(prepared);
+#endif
+
+  RendererCssMaskRasterWorkBudget maskBudget;
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  ON_CALL(renderer, cssMaskRasterWorkBudget()).WillByDefault(::testing::Return(&maskBudget));
+
+  // Measure one draw's payload size, then cap at 2x so the 3rd draw exceeds the budget.
+  RenderSnapshot probeSnapshot;
+  {
+    RenderSnapshotRecorder probeRecorder(probeSnapshot, renderer);
+    probeRecorder.drawText(registry, text, params);
+  }
+  const std::size_t singleDrawBytes = probeSnapshot.capturedTextPayloadBytesForTesting();
+  ASSERT_GT(singleDrawBytes, 0u);
+
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCapturedTextBytesForTesting(singleDrawBytes * 2u);
+    for (int i = 0; i < 6; ++i) {
+      recorder.drawText(registry, text, params);
+    }
+  }
+
+  EXPECT_TRUE(snapshot.textPayloadLimitExceeded());
+  EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_TRUE(maskBudget.maskCompositeExhausted);
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+  EXPECT_CALL(renderer, drawText(_, _, _)).Times(0);
+  snapshot.replay(renderer);
+}
+
 }  // namespace
 }  // namespace donner::svg
