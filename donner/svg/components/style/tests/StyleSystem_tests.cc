@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/Path.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
@@ -48,6 +49,7 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
+#include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/DoNotInheritFillOrStrokeTag.h"
 #include "donner/svg/components/style/DocumentLayerOrder.h"
@@ -4946,6 +4948,403 @@ TEST_F(StyleSystemTest, InlineStyleSourceMapLookupsDoNotGrowWithAncestorDepth) {
   }
 }
 
+TEST_F(StyleSystemTest, TextPseudoElementsResolveVarDeclarations) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { --accent: red; }
+        text::first-letter { fill: var(--accent); }
+        text::first-line { --line-color: blue; fill: var(--line-color); }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_TRUE(text.has_value());
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  ASSERT_THAT(pseudo->firstLine, NotNull());
+  EXPECT_THAT(
+      pseudo->firstLetter->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
+  EXPECT_THAT(
+      pseudo->firstLine->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))))));
+}
+
+TEST_F(StyleSystemTest, TextPseudoElementsResolveRelativeFontSizeAgainstInheritedFont) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+      <style>
+        text { font-size: 12px; }
+        #letter::first-letter { font-size: 200%; }
+        #line::first-line { font-size: 1.5em; }
+      </style>
+      <text id="letter">Hello</text>
+      <text id="line">Hello</text>
+    </svg>
+  )");
+
+  const auto letterText = document.querySelector("#letter");
+  const auto lineText = document.querySelector("#line");
+  ASSERT_TRUE(letterText.has_value());
+  ASSERT_TRUE(lineText.has_value());
+  const auto* letterPseudo =
+      letterText->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  const auto* linePseudo = lineText->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(letterPseudo, NotNull());
+  ASSERT_THAT(letterPseudo->firstLetter, NotNull());
+  ASSERT_THAT(linePseudo, NotNull());
+  ASSERT_THAT(linePseudo->firstLine, NotNull());
+  EXPECT_THAT(letterPseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(24.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(linePseudo->firstLine->fontSize.get(),
+              testing::Optional(Lengthd(18.0, Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterInheritsThroughFirstLine) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { font-size: 12px; fill: black; }
+        text::first-line { font-size: 18px; fill: green; --line-accent: purple; }
+        text::first-letter { font-size: 200%; fill: inherit; stroke: var(--line-accent); }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_TRUE(text.has_value());
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLine, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLine->fontSize.get(),
+              testing::Optional(Lengthd(18.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(36.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(
+      pseudo->firstLetter->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))))));
+  EXPECT_THAT(
+      pseudo->firstLetter->stroke.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(128, 0, 128, 255))))));
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterResolvesRelativeStrokeWithoutFontDeclaration) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { font-size: 12px; }
+        text::first-line { font-size: 24px; }
+        text::first-letter { stroke: black; stroke-width: 0.1em; letter-spacing: 0.25em; }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_TRUE(text.has_value());
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_FALSE(pseudo->firstLetter->fontSize.isSpecified());
+  EXPECT_THAT(pseudo->firstLetter->strokeWidth.get(),
+              testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                      Field(&Lengthd::value, testing::DoubleNear(2.4, 1e-6)))));
+  EXPECT_THAT(pseudo->firstLetter->letterSpacing.get(),
+              testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                      Field(&Lengthd::value, testing::DoubleNear(6.0, 1e-6)))));
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterResolvesAgainstContainingTspan) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { font-size: 12px; fill: black; }
+        text::first-letter { font-size: 200%; fill: inherit; }
+      </style>
+      <text id="t"><tspan font-size="24" fill="blue">Hello</tspan></text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_TRUE(text.has_value());
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(48.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(
+      pseudo->firstLetter->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))))));
+}
+
+TEST_F(StyleSystemTest, TextPseudoSpacingUsesMeasuredFontMetricsWithoutMetricFontSize) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { font-size: 12px; }
+        text::first-letter { letter-spacing: 1ch; stroke: black; stroke-width: 1ex; }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  auto resolve = [](const Registry&, Entity, const Box2d&) {
+    FontMetrics metrics = FontMetrics::DefaultsWithFontSize(12.0);
+    metrics.chUnitInEm = 0.62;
+    metrics.exUnitInEm = 0.55;
+    return metrics;
+  };
+  document.registry().ctx().insert_or_assign<FontMetricsProvider>(
+      FontMetricsProvider{resolve, resolve});
+
+  ParseWarningSink warningSink;
+  StyleSystem().computeAllStyles(document.registry(), warningSink);
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->letterSpacing.get(),
+              testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                      Field(&Lengthd::value, testing::DoubleNear(7.44, 1e-6)))));
+  EXPECT_THAT(pseudo->firstLetter->strokeWidth.get(),
+              testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                      Field(&Lengthd::value, testing::DoubleNear(6.6, 1e-6)))));
+}
+
+TEST_F(StyleSystemTest, TextPseudoStylesFollowDocumentOrderAcrossUnlayeredStyleElements) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style id="later">
+        text::first-line { fill: blue; }
+        text::first-letter { fill: green; }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  // Insert an earlier <style> before #later so its entity is created after #later in registry
+  // storage order while appearing earlier in document order; #later must still win.
+  const auto laterStyle = document.querySelector("#later");
+  ASSERT_THAT(laterStyle, testing::Optional(testing::_));
+  SVGStyleElement earlierStyle = SVGStyleElement::Create(document);
+  earlierStyle.setContents("text::first-line { fill: red; } text::first-letter { fill: yellow; }");
+  document.svgElement().insertBefore(earlierStyle, *laterStyle);
+
+  ParseWarningSink warningSink;
+  StyleSystem().computeAllStyles(document.registry(), warningSink);
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLine, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(
+      pseudo->firstLine->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))))));
+  EXPECT_THAT(
+      pseudo->firstLetter->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))))));
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterSkipsConditionallyHiddenLeadingSpans) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { font-size: 12px; }
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="ext"><tspan requiredExtensions="urn:unsupported" font-size="40">X</tspan><tspan font-size="20">Hello</tspan></text>
+      <text id="lang"><tspan systemLanguage="zz" font-size="40">X</tspan><tspan font-size="20">Hello</tspan></text>
+      <text id="tp"><textPath font-size="40">X</textPath><tspan font-size="20">Hello</tspan></text>
+    </svg>
+  )");
+
+  for (const char* id : {"#ext", "#lang", "#tp"}) {
+    SCOPED_TRACE(id);
+    const auto text = document.querySelector(id);
+    ASSERT_THAT(text, testing::Optional(testing::_));
+    const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+    ASSERT_THAT(pseudo, NotNull());
+    ASSERT_THAT(pseudo->firstLetter, NotNull());
+    EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+                testing::Optional(Lengthd(40.0, Lengthd::Unit::Px)));
+  }
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterInheritsFirstLineCustomPropertiesThroughTspan) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-line { --accent: red; --other: purple; }
+        text::first-letter { fill: var(--accent, blue); }
+        tspan.reset { --accent: initial; }
+      </style>
+      <text id="plain"><tspan>Hello</tspan></text>
+      <text id="override"><tspan style="--accent: green">Hello</tspan></text>
+      <text id="unrelated" style="--accent: blue"><tspan style="--other: 10px">Hello</tspan></text>
+      <text id="nested-inherit" style="--accent: blue"><tspan style="--a: 1px"><tspan style="--b: 2px">Hello</tspan></tspan></text>
+      <text id="nested-override" style="--accent: blue"><tspan style="--accent: green"><tspan style="--b: 2px">Hello</tspan></tspan></text>
+      <text id="reset-inline"><tspan style="--accent: initial">Hello</tspan></text>
+      <text id="reset-rule"><tspan class="reset">Hello</tspan></text>
+      <text id="var-chain"><tspan style="--accent: var(--other)">Hello</tspan></text>
+    </svg>
+  )svg");
+
+  auto expectFirstLetterFill = [&](const char* id, const css::RGBA& expected) {
+    SCOPED_TRACE(id);
+    const auto text = document.querySelector(id);
+    ASSERT_THAT(text, testing::Optional(testing::_));
+    const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+    ASSERT_THAT(pseudo, NotNull());
+    ASSERT_THAT(pseudo->firstLetter, NotNull());
+    EXPECT_THAT(pseudo->firstLetter->fill.get(),
+                testing::Optional(PaintServer(PaintServer::Solid(css::Color(expected)))));
+  };
+
+  expectFirstLetterFill("#plain", css::RGBA(255, 0, 0, 255));
+  expectFirstLetterFill("#override", css::RGBA(0, 128, 0, 255));
+  expectFirstLetterFill("#unrelated", css::RGBA(255, 0, 0, 255));
+  expectFirstLetterFill("#nested-inherit", css::RGBA(255, 0, 0, 255));
+  expectFirstLetterFill("#nested-override", css::RGBA(0, 128, 0, 255));
+  expectFirstLetterFill("#reset-inline", css::RGBA(0, 0, 255, 255));
+  expectFirstLetterFill("#reset-rule", css::RGBA(0, 0, 255, 255));
+  expectFirstLetterFill("#var-chain", css::RGBA(128, 0, 128, 255));
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterResolvesLhAndFontMetricsAgainstFirstLine) {
+  {
+    auto document = ParseAndComputeStyles(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <style>
+          text { font-size: 12px; line-height: 12px; }
+          text::first-line { line-height: 48px; }
+          text::first-letter { font-size: 1lh; letter-spacing: 0.5lh; }
+        </style>
+        <text id="t">Hello</text>
+      </svg>
+    )");
+
+    const auto text = document.querySelector("#t");
+    ASSERT_THAT(text, testing::Optional(testing::_));
+    const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+    ASSERT_THAT(pseudo, NotNull());
+    ASSERT_THAT(pseudo->firstLetter, NotNull());
+    EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+                testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                        Field(&Lengthd::value, testing::DoubleNear(48.0, 1e-6)))));
+    EXPECT_THAT(pseudo->firstLetter->letterSpacing.get(),
+                testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                        Field(&Lengthd::value, testing::DoubleNear(24.0, 1e-6)))));
+  }
+
+  {
+    auto document = ParseSVG(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <style>
+          text { font-family: sans-serif; font-size: 12px; line-height: 12px; }
+          #lh::first-line { font-family: monospace; font-size: 20px; line-height: 48px; }
+          #lh::first-letter { font-size: 1lh; }
+          #ch::first-line { font-family: monospace; font-size: 20px; }
+          #ch::first-letter { font-size: 1ch; }
+        </style>
+        <text id="lh">Hello</text>
+        <text id="ch">Hello</text>
+      </svg>
+    )");
+
+    const auto resolveEntity = [](const Registry&, Entity, const Box2d&) {
+      FontMetrics metrics = FontMetrics::DefaultsWithFontSize(12.0);
+      metrics.chUnitInEm = 0.5;
+      metrics.lhPx = 12.0;
+      return metrics;
+    };
+    const auto resolveProps = [](const Registry&, Entity, const PropertyRegistry& props,
+                                 const Box2d&) {
+      const double fontSizePx = props.fontSize.get().value().value;
+      FontMetrics metrics = FontMetrics::DefaultsWithFontSize(fontSizePx);
+      const auto families = props.fontFamily.get().value();
+      const bool isMono = !families.empty() && families[0] == "monospace";
+      metrics.chUnitInEm = isMono ? 0.75 : 0.5;
+      const LineHeight lh = props.lineHeight.get().value();
+      if (lh.isLength() && lh.length.unit == Lengthd::Unit::Px) {
+        metrics.lhPx = lh.length.value;
+      } else {
+        metrics.lhPx = 1.2 * fontSizePx;
+      }
+      return metrics;
+    };
+    document.registry().ctx().insert_or_assign<FontMetricsProvider>(
+        FontMetricsProvider{resolveEntity, resolveEntity, resolveProps});
+
+    ParseWarningSink warningSink;
+    StyleSystem().computeAllStyles(document.registry(), warningSink);
+
+    const auto lhText = document.querySelector("#lh");
+    ASSERT_THAT(lhText, testing::Optional(testing::_));
+    const auto* lhPseudo = lhText->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+    ASSERT_THAT(lhPseudo, NotNull());
+    ASSERT_THAT(lhPseudo->firstLetter, NotNull());
+    EXPECT_THAT(lhPseudo->firstLetter->fontSize.get(),
+                testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                        Field(&Lengthd::value, testing::DoubleNear(48.0, 1e-6)))));
+
+    const auto chText = document.querySelector("#ch");
+    ASSERT_THAT(chText, testing::Optional(testing::_));
+    const auto* chPseudo = chText->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+    ASSERT_THAT(chPseudo, NotNull());
+    ASSERT_THAT(chPseudo->firstLetter, NotNull());
+    EXPECT_THAT(chPseudo->firstLetter->fontSize.get(),
+                testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                        Field(&Lengthd::value, testing::DoubleNear(15.0, 1e-6)))));
+  }
+}
+
+TEST_F(StyleSystemTest, TextPseudoStylesApplyFromHtmlLinkStylesheet) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <link xmlns="http://www.w3.org/1999/xhtml" id="lnk" rel="stylesheet" href="pseudo.css"/>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto link = document.querySelector("#lnk");
+  ASSERT_THAT(link, testing::Optional(testing::_));
+  auto* sheet = link->entityHandle().try_get<StylesheetComponent>();
+  ASSERT_THAT(sheet, NotNull());
+  ASSERT_TRUE(sheet->isDocumentLinkedStylesheet);
+
+  StylesheetComponent imported;
+  imported.parseStylesheet("text::first-line { fill: green; } text::first-letter { fill: red; }");
+  std::vector<css::Stylesheet> imports;
+  imports.push_back(std::move(imported.stylesheet));
+  sheet->setImportedStylesheets(std::move(imports), 1);
+
+  ParseWarningSink warningSink;
+  StyleSystem().computeAllStyles(document.registry(), warningSink);
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLine, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(
+      pseudo->firstLine->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))))));
+  EXPECT_THAT(
+      pseudo->firstLetter->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
+}
+
 TEST_F(StyleSystemTest, LinkUserActionAndLangPseudoClasses) {
   auto document = ParseAndComputeStyles(R"(
     <svg xmlns="http://www.w3.org/2000/svg" xml:lang="en-US">
@@ -5587,6 +5986,398 @@ TEST_F(StyleSystemTest, OfTypePseudoClassesCompareLocalNamesCaseSensitively) {
                 testing::Optional(testing::DoubleEq(0.5)));
     EXPECT_EQ(element->getComputedStyle().strokeWidth.get(), Lengthd(3, Lengthd::Unit::Px));
   }
+}
+
+TEST_F(StyleSystemTest, PseudoRulesChargeDeclarationBudgetAndFailClosed) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-line {
+          fill: red;
+          stroke: blue;
+          font-size: 20px;
+          font-weight: bold;
+          letter-spacing: 2px;
+          word-spacing: 3px;
+          opacity: 0.8;
+        }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  Registry& registry = document.registry();
+  StyleResourceBudget::Limits tightLimits;
+  tightLimits.declarationApplications = 3;
+  registry.ctx().erase<StyleResourceBudget>();
+  auto& budget = registry.ctx().emplace<StyleResourceBudget>(tightLimits);
+
+  ParseWarningSink warningSink;
+  StyleSystem().computeAllStyles(registry, warningSink);
+
+  EXPECT_TRUE(budget.rejected());
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  EXPECT_EQ(text->entityHandle().try_get<ComputedTextPseudoStylesComponent>(), nullptr);
+}
+
+TEST_F(StyleSystemTest, OccurrencePseudoCustomPropertyReplayChargesStyleBudgetAndFailsClosed) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-line { --a: 1; --b: 2; --c: 3; --d: 4; fill: red; }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  Registry& registry = document.registry();
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const Entity textEntity = text->entityHandle().entity();
+  const auto* baseStyle = registry.try_get<ComputedStyleComponent>(textEntity);
+  ASSERT_THAT(baseStyle, NotNull());
+  ASSERT_THAT(baseStyle->properties(), NotNull());
+  ASSERT_THAT(registry.try_get<ComputedTextPseudoStylesComponent>(textEntity), NotNull());
+
+  StyleResourceBudget::Limits tightLimits;
+  tightLimits.declarationApplications = 6;
+  registry.ctx().erase<StyleResourceBudget>();
+  auto& budget = registry.ctx().emplace<StyleResourceBudget>(tightLimits);
+
+  std::bitset<PropertyRegistry::numProperties()> allMask;
+  allMask.set();
+  const std::bitset<PropertyRegistry::numProperties()> emptyMask;
+
+  // First occurrence replay charges the 4 custom properties and succeeds.
+  StyleSystem::OccurrencePseudoMetadata meta1;
+  const PropertyRegistry resolved1 = StyleSystem::resolveOccurrencePseudoStyle(
+      registry, textEntity, textEntity, textEntity, *baseStyle->properties(),
+      /*hasFirstLine=*/true, /*hasFirstLetter=*/false, allMask, emptyMask, &meta1);
+  EXPECT_FALSE(budget.rejected());
+  const PaintServer::Solid kRed(css::Color(css::RGBA(255, 0, 0, 255)));
+  EXPECT_THAT(resolved1.fill.get(), testing::Optional(PaintServer(kRed)));
+
+  // Second occurrence replay exceeds the 6-declaration budget and fails closed before copying.
+  StyleSystem::OccurrencePseudoMetadata meta2;
+  const PropertyRegistry resolved2 = StyleSystem::resolveOccurrencePseudoStyle(
+      registry, textEntity, textEntity, textEntity, *baseStyle->properties(),
+      /*hasFirstLine=*/true, /*hasFirstLetter=*/false, allMask, emptyMask, &meta2);
+  EXPECT_TRUE(budget.rejected());
+  EXPECT_THAT(resolved2.fill.get(), testing::Eq(baseStyle->properties()->fill.get()));
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterSkipsLeadingBidiControlToSelectTspan) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="t" font-size="20">&#x200E;<tspan font-size="40">Hello</tspan></text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(80.0, Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, OccurrenceCustomPropertyReplayReusesLayerOrderAndRespectsBudget) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        @layer a, b;
+        @layer b { tspan { --accent: blue; } }
+        @layer a { tspan { --accent: green; } }
+        text::first-line { --accent: red; }
+        text::first-letter { fill: var(--accent, black); }
+      </style>
+      <text id="t"><tspan id="s">Hello</tspan></text>
+    </svg>
+  )");
+
+  Registry& registry = document.registry();
+  const auto text = document.querySelector("#t");
+  const auto tspan = document.querySelector("#s");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  ASSERT_THAT(tspan, testing::Optional(testing::_));
+  const Entity textEntity = text->entityHandle().entity();
+  const Entity tspanEntity = tspan->entityHandle().entity();
+  const auto* pseudo = registry.try_get<ComputedTextPseudoStylesComponent>(textEntity);
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->documentLayerOrder, NotNull());
+
+  const auto* tspanStyle = registry.try_get<ComputedStyleComponent>(tspanEntity);
+  ASSERT_THAT(tspanStyle, NotNull());
+  ASSERT_THAT(tspanStyle->properties(), NotNull());
+
+  std::bitset<PropertyRegistry::numProperties()> allMask;
+  allMask.set();
+  StyleSystem::OccurrencePseudoMetadata meta;
+  const PropertyRegistry resolved = StyleSystem::resolveOccurrencePseudoStyle(
+      registry, textEntity, tspanEntity, tspanEntity, *tspanStyle->properties(),
+      /*hasFirstLine=*/true, /*hasFirstLetter=*/true, allMask, allMask, &meta);
+  const PaintServer::Solid kBlue(css::Color(css::RGBA(0, 0, 255, 255)));
+  EXPECT_THAT(resolved.fill.get(), testing::Optional(PaintServer(kBlue)));
+
+  StyleResourceBudget::Limits tightLimits;
+  tightLimits.ruleElementMatches = 0;
+  registry.ctx().erase<StyleResourceBudget>();
+  auto& budget = registry.ctx().emplace<StyleResourceBudget>(tightLimits);
+
+  StyleSystem::OccurrencePseudoMetadata rejectedMeta;
+  const PropertyRegistry rejected = StyleSystem::resolveOccurrencePseudoStyle(
+      registry, textEntity, tspanEntity, tspanEntity, *tspanStyle->properties(),
+      /*hasFirstLine=*/true, /*hasFirstLetter=*/true, allMask, allMask, &rejectedMeta);
+  EXPECT_TRUE(budget.rejected());
+  EXPECT_THAT(rejected.fill.get(), testing::Eq(tspanStyle->properties()->fill.get()));
+}
+
+TEST_F(StyleSystemTest, TextPseudoStylesHonorImportProvenanceRefusal) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>@import 'bad.css' layer(theme);</style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto style = document.querySelector("style");
+  ASSERT_THAT(style, testing::Optional(testing::_));
+  auto& sheet = style->entityHandle().get<StylesheetComponent>();
+  ParseWarningSink warnings;
+  std::vector<css::Stylesheet> imported;
+  imported.push_back(css::CSS::ParseStylesheet("text::first-letter { fill: red; }", warnings));
+  // Empty origins refuse the imported stylesheet via DocumentLayerOrder::allowsImportsOf.
+  sheet.setImportedStylesheets(std::move(imported), 1, {});
+
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  EXPECT_THAT(pseudo, testing::IsNull());
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterSkipsUnresolvedAndEmptyTextPath) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <defs>
+        <path id="emptyPath" d=""/>
+      </defs>
+      <style>
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="t" font-size="12"><textPath href="#missing" font-size="40">X</textPath><textPath href="#emptyPath" font-size="30">Y</textPath><tspan font-size="20">Hello</tspan></text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(40.0, Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, LazyComputeStyleComputesDescendantStylesBeforePseudoInheritance) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="t" font-size="12"><tspan font-size="24">Hello</tspan></text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  ParseWarningSink warnings;
+  StyleSystem().computeStyle(text->entityHandle(), warnings);
+
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(48.0, Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, TextPseudoPreservesExplicitResetToNullValue) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { stroke: black; stroke-dasharray: 4 2; }
+        text::first-letter { stroke-dasharray: initial; }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_TRUE(pseudo->firstLetter->strokeDasharray.isSpecified());
+  EXPECT_EQ(pseudo->firstLetter->strokeDasharray.get(), std::nullopt);
+}
+
+TEST_F(StyleSystemTest, LazyComputeStyleOnTextInitializesPseudoStylesAfterDescendantFirstQuery) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-letter { fill: red; font-size: 200%; }
+      </style>
+      <text id="t" font-size="12"><tspan id="s" font-size="24">Hello</tspan></text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  const auto tspan = document.querySelector("#s");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  ASSERT_THAT(tspan, testing::Optional(testing::_));
+
+  ParseWarningSink warnings;
+  // Querying the descendant first caches the ancestor <text>'s ordinary style without pseudo
+  // styles.
+  StyleSystem().computeStyle(tspan->entityHandle(), warnings);
+  ASSERT_NE(text->entityHandle().try_get<ComputedStyleComponent>(), nullptr);
+  EXPECT_EQ(text->entityHandle().try_get<ComputedTextPseudoStylesComponent>(), nullptr);
+
+  // Subsequent computeStyle on the <text> root must still initialize its pseudo styles.
+  StyleSystem().computeStyle(text->entityHandle(), warnings);
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(48.0, Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterRecognizesBasicShapeTextPathReference) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <defs>
+        <rect id="box" x="10" y="10" width="80" height="40"/>
+      </defs>
+      <style>
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="t" font-size="12"><textPath href="#box" font-size="40">X</textPath><tspan font-size="20">Hello</tspan></text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(80.0, Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterHonorsCssPathDPropertyOnTextPathReference) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <defs>
+        <path id="p" style="d: 'M0 0 L200 0'"/>
+      </defs>
+      <style>
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="t" font-size="12"><textPath href="#p" font-size="40">X</textPath><tspan font-size="20">Hello</tspan></text>
+    </svg>
+  )svg");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(80.0, Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterSkipsDegenerateBasicShapeTextPathReferences) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <defs>
+        <rect id="zeroRect" width="0" height="10"/>
+        <circle id="zeroCircle" r="0"/>
+        <rect id="styledRect" width="0" height="10" style="width: 20px"/>
+      </defs>
+      <style>
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="t1" font-size="12"><textPath href="#zeroRect" font-size="40">X</textPath><textPath href="#zeroCircle" font-size="30">Y</textPath><tspan font-size="20">Hello</tspan></text>
+      <text id="t2" font-size="12"><textPath href="#styledRect" font-size="40">X</textPath><tspan font-size="20">Hello</tspan></text>
+    </svg>
+  )svg");
+
+  const auto text1 = document.querySelector("#t1");
+  ASSERT_THAT(text1, testing::Optional(testing::_));
+  const auto* pseudo1 = text1->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo1, NotNull());
+  ASSERT_THAT(pseudo1->firstLetter, NotNull());
+  EXPECT_THAT(pseudo1->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(40.0, Lengthd::Unit::Px)));
+
+  const auto text2 = document.querySelector("#t2");
+  ASSERT_THAT(text2, testing::Optional(testing::_));
+  const auto* pseudo2 = text2->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo2, NotNull());
+  ASSERT_THAT(pseudo2->firstLetter, NotNull());
+  EXPECT_THAT(pseudo2->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(80.0, Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterIgnoresStaleComputedPathAfterCssPathDSetToNone) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <defs>
+        <path id="p"/>
+      </defs>
+      <style id="st">
+        #p { d: 'M0 0 L200 0'; }
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="t" font-size="12"><textPath href="#p" font-size="40">X</textPath><tspan font-size="20">Hello</tspan></text>
+    </svg>
+  )svg");
+
+  const auto pathElem = document.querySelector("#p");
+  const auto styleElem = document.querySelector("#st");
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(pathElem, testing::Optional(testing::_));
+  ASSERT_THAT(styleElem, testing::Optional(testing::_));
+  ASSERT_THAT(text, testing::Optional(testing::_));
+
+  // Simulate a previous render frame leaving a cached ComputedPathComponent on #p.
+  Path cachedSpline = PathBuilder().moveTo(Vector2d(0, 0)).lineTo(Vector2d(200, 0)).build();
+  pathElem->entityHandle().emplace_or_replace<ComputedPathComponent>(
+      ComputedPathComponent{std::move(cachedSpline), std::nullopt});
+
+  const auto* initialPseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(initialPseudo, NotNull());
+  ASSERT_THAT(initialPseudo->firstLetter, NotNull());
+  EXPECT_THAT(initialPseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(80.0, Lengthd::Unit::Px)));
+
+  // Update the stylesheet to set #p { d: none; } while the stale ComputedPathComponent remains.
+  styleElem->cast<SVGStyleElement>().setContents(
+      "#p { d: none; } text::first-letter { font-size: 200%; }");
+  ParseWarningSink warnings;
+  StyleSystem().discardComputedStyles(document.registry());
+  StyleSystem().computeAllStyles(document.registry(), warnings);
+
+  const auto* updatedPseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(updatedPseudo, NotNull());
+  ASSERT_THAT(updatedPseudo->firstLetter, NotNull());
+  EXPECT_THAT(updatedPseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(40.0, Lengthd::Unit::Px)));
 }
 
 }  // namespace donner::svg::components

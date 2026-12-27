@@ -5178,6 +5178,7 @@ void PropertyRegistry::resolveFontSize(double parentFontSizePx, double rootFontS
   if (lineHeight.state == PropertyState::Inherit ||
       lineHeight.state == PropertyState::ExplicitUnset) {
     lineHeight.set(lineHeight.get().value(), lineHeight.specificity);
+    lineHeight.inherited = !isRootElement;
   }
   ResolveStoredLineHeightForFontSize(lineHeight, resolvedPx, effectiveRootFontSizePx);
 
@@ -5186,6 +5187,7 @@ void PropertyRegistry::resolveFontSize(double parentFontSizePx, double rootFontS
       textIndent.state == PropertyState::ExplicitUnset) {
     // Missing ancestor values still compute to the initial value before descendants inherit.
     textIndent.set(indent, textIndent.specificity);
+    textIndent.inherited = !isRootElement;
   }
   if (textIndentAncestorHops == 0) {
     textIndent.value = ResolveLengthForFontSize(indent, resolvedPx, effectiveRootFontSizePx);
