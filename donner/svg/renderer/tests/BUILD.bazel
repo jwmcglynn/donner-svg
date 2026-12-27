@@ -2266,20 +2266,22 @@ donner_multi_transitioned_test(
 )
 
 # Frame time, texture creations and peak surface bytes of about 180 small filtered elements on a
-# phone-sized canvas. Manual perf lane: run with `--config=geode`.
+# phone-sized canvas. The nightly perf job measures the `_geode` variant. An explicit
+# `target_compatible_with` on Geode would also reach that variant and skip it there.
 donner_cc_test(
     name = "geode_filter_surfaces_wallclock",
+    # Draws 70 full frames, estimated at 20 to 45 s on hosted macOS. That is too close to the 60 s
+    # limit, which sprite_field_prepare_tests_wallclock exhausted there.
+    timeout = "moderate",
     # Compatible only with Geode enabled.
     variant_neutral = False,
     srcs = ["GeodeFilterSurfacesWallclock_tests.cc"],
+    opens_gpu_device = True,
     tags = [
         "manual",
         "perf",
     ],
-    target_compatible_with = select({
-        "//donner/svg/renderer/geode:geode_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    variants = ["geode"],
     deps = [
         "//donner/base",
         "//donner/svg",
