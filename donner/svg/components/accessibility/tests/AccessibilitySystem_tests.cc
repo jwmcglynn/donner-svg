@@ -179,6 +179,34 @@ graphics-document ""
 )"));
 }
 
+TEST(AccessibilitySystemTests, PaintAndClippingContentIsExcluded) {
+  EXPECT_THAT(TreeOf(R"svg(
+      <pattern id="p" width="5" height="5" patternUnits="userSpaceOnUse">
+        <rect width="5" height="5"><title>x</title></rect>
+        <text aria-label="x">x</text>
+      </pattern>
+      <mask id="m"><rect width="9" height="9" fill="white"><title>x</title></rect></mask>
+      <clipPath id="c"><rect width="9" height="9" aria-label="x" tabindex="0"/></clipPath>
+      <marker id="k" markerWidth="2" markerHeight="2">
+        <rect width="2" height="2" aria-label="x"/>
+        <a href="#x"><title>x</title><rect width="1" height="1"/></a>
+      </marker>
+      <rect width="9" height="9" fill="url(#p)" aria-label="pattern fill"/>
+      <rect width="9" height="9" stroke="url(#p)" aria-label="pattern stroke"/>
+      <rect width="9" height="9" mask="url(#m)" aria-label="mask"/>
+      <rect width="9" height="9" clip-path="url(#c)" aria-label="clip path"/>
+      <path d="M 0 0 L 5 5 L 9 0" marker-start="url(#k)" marker-mid="url(#k)"
+          marker-end="url(#k)" aria-label="markers"/>)svg"),
+              Eq(R"(
+graphics-document ""
+  graphics-symbol "pattern fill"
+  graphics-symbol "pattern stroke"
+  graphics-symbol "mask"
+  graphics-symbol "clip path"
+  graphics-symbol "markers"
+)"));
+}
+
 TEST(AccessibilitySystemTests, SwitchIsTransparentAndExposesTheSelectedChild) {
   EXPECT_THAT(TreeOf(R"(
       <switch role="group" aria-label="x" tabindex="0">
@@ -222,7 +250,7 @@ graphics-document ""
 }
 
 TEST(AccessibilitySystemTests, InvisibleContainersAreExcludedUnlessTheContentIsVisible) {
-  EXPECT_THAT(TreeOf(R"(
+  EXPECT_THAT(TreeOf(R"svg(
       <defs>
         <rect id="visible" width="5" height="5" visibility="visible"/>
         <rect id="inherits" width="5" height="5"/>
@@ -236,8 +264,8 @@ TEST(AccessibilitySystemTests, InvisibleContainersAreExcludedUnlessTheContentIsV
         <text aria-label="hidden text">x</text>
         <text aria-label="shown text">x<tspan visibility="visible">y</tspan></text>
         <path aria-label="no marker" d="M 0 0 L 5 5"/>
-        <path aria-label="marker" d="M 0 0 L 5 5" marker-end="url(#m)" /
-                     > </ g>) "),
+        <path aria-label="marker" d="M 0 0 L 5 5" marker-end="url(#m)"/>
+      </g>)svg"),
               Eq(R"(
 graphics-document ""
   group "shown"
@@ -299,7 +327,9 @@ TEST(AccessibilitySystemTests, DefaultRoles) {
       <a aria-label="a without href"/>
       <a href="#p" aria-label="a"/>
       <a xlink:href="#p" aria-label="a with xlink:href"/>
-      <text>text</text>)"),
+      <foreignObject width="5" height="5" aria-label="foreignObject"/>
+      <text>text <tspan aria-label="tspan">x</tspan>
+        <textPath href="#p" aria-label="textPath">y</textPath></text>)"),
               Eq(R"(
 graphics-document ""
   graphics-symbol "path" #p
@@ -317,7 +347,12 @@ graphics-document ""
   group "a without href"
   link "a" focusable
   link "a with xlink:href" focusable
-  group "text"
+  group "foreignObject"
+  group "text tspan textPath"
+    group "tspan" description="x"
+      StaticText "x"
+    group "textPath" description="y"
+      StaticText "y"
 )"));
 }
 
@@ -802,14 +837,14 @@ graphics-document ""
 // Bounds
 
 TEST(AccessibilitySystemTests, BoundsAreInDocumentCoordinates) {
-  SVGDocument document = instantiateSubtree(R"(
+  SVGDocument document = instantiateSubtree(R"svg(
       <defs><rect id="r" width="2" height="2"/></defs>
       <g transform="translate(10 20)" aria-label="group">
         <rect x="1" y="2" width="3" height="4" stroke="black" stroke-width="10" aria-label="rect"/>
         <g><circle cx="10" cy="10" r="5" aria-hidden="true"/></g>
       </g>
       <use href="#r" x="50" y="60" aria-label="use"/>
-      <g aria-label="empty"/>)",
+      <g aria-label="empty"/>)svg",
                                             {}, Vector2i(100, 100));
   const AccessibilityTree tree = ComputeAccessibilityTree(document);
   ASSERT_THAT(tree.nodes, SizeIs(5)) << tree;
