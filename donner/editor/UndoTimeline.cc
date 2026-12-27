@@ -104,6 +104,24 @@ void UndoTimeline::setMaxHistoryBytes(std::size_t maxBytes) {
   enforceHistoryByteLimit();
 }
 
+void ShiftEntryIndicesAfterDrop(std::vector<UndoEntry>& entries,
+                                std::vector<std::size_t>& redoStack, std::size_t dropCount) {
+  for (UndoEntry& entry : entries) {
+    if (!entry.undoOf.has_value()) {
+      continue;
+    }
+    if (*entry.undoOf >= dropCount) {
+      *entry.undoOf -= dropCount;
+    } else {
+      entry.undoOf.reset();
+    }
+  }
+  std::erase_if(redoStack, [dropCount](std::size_t idx) { return idx < dropCount; });
+  for (std::size_t& idx : redoStack) {
+    idx -= dropCount;
+  }
+}
+
 void UndoTimeline::enforceHistoryByteLimit() {
   std::size_t dropCount = 0;
   while (entries_.size() - dropCount > 1u && retainedBytes_ > maxHistoryBytes_) {
@@ -114,24 +132,12 @@ void UndoTimeline::enforceHistoryByteLimit() {
     return;
   }
   entries_.erase(entries_.begin(), entries_.begin() + static_cast<std::ptrdiff_t>(dropCount));
-  for (UndoEntry& entry : entries_) {
-    if (entry.undoOf.has_value()) {
-      if (*entry.undoOf >= dropCount) {
-        *entry.undoOf -= dropCount;
-      } else {
-        entry.undoOf.reset();
-      }
-    }
-  }
+  ShiftEntryIndicesAfterDrop(entries_, redoStack_, dropCount);
   if (inUndoChain_) {
     chainStart_ = chainStart_ > dropCount ? chainStart_ - dropCount : 0u;
     if (undoCursor_ != kCursorExhausted) {
       undoCursor_ = undoCursor_ >= dropCount ? undoCursor_ - dropCount : kCursorExhausted;
     }
-  }
-  std::erase_if(redoStack_, [dropCount](std::size_t idx) { return idx < dropCount; });
-  for (std::size_t& idx : redoStack_) {
-    idx -= dropCount;
   }
   lastTransitionBackup_.reset();
 }

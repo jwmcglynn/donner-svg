@@ -40,8 +40,7 @@ const std::string& CurrentSourceText(const SourceViewImpl& impl, const Pending& 
 
 bool WorkingRangeOverlapsDraft(const SourceViewImpl& /*impl*/, const Pending& pending,
                                std::size_t workingStart, std::size_t workingEnd) {
-  return !pending.workingDrafts.empty() &&
-         pending.workingDrafts.overlaps(workingStart, workingEnd);
+  return !pending.workingDrafts.empty() && pending.workingDrafts.overlaps(workingStart, workingEnd);
 }
 
 std::string SliceSourceAtWorkingRange(const SourceViewImpl& impl, const Pending& pending,
@@ -246,6 +245,23 @@ std::optional<std::size_t> ApplyChildShifts(const Pending& pending, Entity paren
   return offset >= 0 ? std::optional<std::size_t>(static_cast<std::size_t>(offset)) : std::nullopt;
 }
 
+std::optional<std::size_t> WalkPreviousSiblingsOffset(const Registry& registry, Pending& pending,
+                                                      Entity cur, std::size_t startOffset) {
+  std::size_t offset = startOffset;
+  for (Entity sibling = registry.get<TreeComponent>(cur).previousSibling(); sibling != entt::null;
+       sibling = registry.get<TreeComponent>(sibling).previousSibling()) {
+    if (!IsXmlSourceEntity(registry, sibling)) {
+      continue;
+    }
+    const auto sibLengths = WorkingLengths(registry, pending, sibling);
+    if (!sibLengths.has_value()) {
+      return std::nullopt;
+    }
+    offset += sibLengths->totalBytes;
+  }
+  return offset;
+}
+
 std::optional<std::size_t> WorkingOffsetWithinParent(const Registry& registry, Pending& pending,
                                                      Entity parent,
                                                      const SourceNodeLengths& parentLengths,
@@ -255,24 +271,12 @@ std::optional<std::size_t> WorkingOffsetWithinParent(const Registry& registry, P
     if (origParentLengths != nullptr && !pending.removedChildren.contains(cur) &&
         registry.all_of<SourceNodeLengths>(cur) &&
         (pending.useFastChildShifts || !pending.workingLengths.contains(parent))) {
-      const auto origOffset = ComputeOffsetWithinParent(registry, parent, *origParentLengths, cur);
-      if (origOffset.has_value()) {
+      if (const auto origOffset =
+              ComputeOffsetWithinParent(registry, parent, *origParentLengths, cur)) {
         return ApplyChildShifts(pending, parent, *origOffset);
       }
     }
-    std::size_t offset = parentLengths.openingTagBytes;
-    for (Entity sibling = registry.get<TreeComponent>(cur).previousSibling(); sibling != entt::null;
-         sibling = registry.get<TreeComponent>(sibling).previousSibling()) {
-      if (!IsXmlSourceEntity(registry, sibling)) {
-        continue;
-      }
-      const auto sibLengths = WorkingLengths(registry, pending, sibling);
-      if (!sibLengths.has_value()) {
-        return std::nullopt;
-      }
-      offset += sibLengths->totalBytes;
-    }
-    return offset;
+    return WalkPreviousSiblingsOffset(registry, pending, cur, parentLengths.openingTagBytes);
   }
   std::size_t offset = parentLengths.openingTagBytes;
   for (const Entity sibling : pending.workingChildren[parent]) {
@@ -543,6 +547,19 @@ void SpliceInsertIndent(SourceViewImpl& impl, const TreeChange& change,
   expanded.push_back(change);
 }
 
+EntityHandle SkipRemovedSiblings(const Registry& registry,
+                                 const std::unordered_set<Entity>& alreadyRemoved,
+                                 EntityHandle reference) {
+  if (!reference.valid() || !alreadyRemoved.contains(reference.entity())) {
+    return reference;
+  }
+  Entity next = reference.entity();
+  while (next != entt::null && alreadyRemoved.contains(next)) {
+    next = registry.get<TreeComponent>(next).nextSibling();
+  }
+  return next == entt::null ? EntityHandle() : EntityHandle(const_cast<Registry&>(registry), next);
+}
+
 void ExpandWhitespaceMoves(SourceViewImpl& impl, std::vector<TreeChange>& group) {
   Registry& registry = impl.registry();
   std::unordered_set<Entity> alreadyRemoved;
@@ -559,13 +576,7 @@ void ExpandWhitespaceMoves(SourceViewImpl& impl, std::vector<TreeChange>& group)
       SpliceRemoveIndent(registry, change, expanded, carriedIndents, alreadyRemoved);
     } else if (change.kind == TreeChangeKind::InsertNode) {
       TreeChange adjusted = change;
-      if (adjusted.reference.valid() && alreadyRemoved.contains(adjusted.reference.entity())) {
-        Entity next = adjusted.reference.entity();
-        while (next != entt::null && alreadyRemoved.contains(next)) {
-          next = registry.get<TreeComponent>(next).nextSibling();
-        }
-        adjusted.reference = next == entt::null ? EntityHandle() : EntityHandle(registry, next);
-      }
+      adjusted.reference = SkipRemovedSiblings(registry, alreadyRemoved, adjusted.reference);
       SpliceInsertIndent(impl, adjusted, expanded, carriedIndents);
     } else {
       expanded.push_back(change);
@@ -637,6 +648,31 @@ Expected<void, DomError> InsertNewAttribute(SourceViewImpl& impl, Pending& pendi
   return {};
 }
 
+std::string BuildPanePrefix(const SourceViewImpl& impl, std::size_t needBytes) {
+  std::string prefixBuf;
+  prefixBuf.reserve(needBytes);
+  std::size_t docCursor = 0;
+  for (const SourceDraft& draft : impl.drafts.entries()) {
+    if (prefixBuf.size() >= needBytes) {
+      break;
+    }
+    const std::size_t cleanEnd = std::min(draft.start, impl.sourceText.size());
+    if (cleanEnd > docCursor) {
+      prefixBuf.append(impl.sourceText, docCursor,
+                       std::min(cleanEnd - docCursor, needBytes - prefixBuf.size()));
+    }
+    if (prefixBuf.size() < needBytes && !draft.text.empty()) {
+      prefixBuf.append(draft.text, 0, std::min(draft.text.size(), needBytes - prefixBuf.size()));
+    }
+    docCursor = std::max(docCursor, draft.end);
+  }
+  if (prefixBuf.size() < needBytes && docCursor < impl.sourceText.size()) {
+    prefixBuf.append(impl.sourceText, docCursor,
+                     std::min(impl.sourceText.size() - docCursor, needBytes - prefixBuf.size()));
+  }
+  return prefixBuf;
+}
+
 bool IsOpeningTagIntactInPane(const SourceViewImpl& impl, Entity entity) {
   if (!impl.drafts.hasSyntaxDrafts()) {
     return true;
@@ -650,39 +686,13 @@ bool IsOpeningTagIntactInPane(const SourceViewImpl& impl, Entity entity) {
     return true;
   }
   const std::size_t paneStart = impl.drafts.documentToPaneOffset(docOpenStart);
-  const std::size_t needBytes = paneStart + 1;
-  std::string prefixBuf;
-  prefixBuf.reserve(needBytes);
-  std::size_t docCursor = 0;
-  for (const SourceDraft& draft : impl.drafts.entries()) {
-    if (prefixBuf.size() >= needBytes) {
-      break;
-    }
-    if (draft.start > docCursor && docCursor < impl.sourceText.size()) {
-      const std::size_t avail = std::min(draft.start, impl.sourceText.size()) - docCursor;
-      const std::size_t take = std::min(avail, needBytes - prefixBuf.size());
-      prefixBuf.append(impl.sourceText, docCursor, take);
-    }
-    if (prefixBuf.size() < needBytes && !draft.text.empty()) {
-      const std::size_t take = std::min(draft.text.size(), needBytes - prefixBuf.size());
-      prefixBuf.append(draft.text, 0, take);
-    }
-    docCursor = std::max(docCursor, draft.end);
-  }
-  if (prefixBuf.size() < needBytes && docCursor < impl.sourceText.size()) {
-    const std::size_t take =
-        std::min(impl.sourceText.size() - docCursor, needBytes - prefixBuf.size());
-    prefixBuf.append(impl.sourceText, docCursor, take);
-  }
+  const std::string prefixBuf = BuildPanePrefix(impl, paneStart + 1);
   const std::string_view prefix(prefixBuf);
   bool foundTagOpen = false;
   xml::detail::XMLTokenizerImpl tokenizer(prefix);
   tokenizer.run([&](const xml::XMLToken& token) {
-    if (foundTagOpen || token.type != xml::XMLTokenType::TagOpen ||
-        !token.range.start.offset.has_value()) {
-      return;
-    }
-    if (*token.range.start.offset == paneStart && token.text(prefix) == "<") {
+    if (!foundTagOpen && token.type == xml::XMLTokenType::TagOpen &&
+        token.range.start.offset == paneStart && token.text(prefix) == "<") {
       foundTagOpen = true;
     }
   });
@@ -721,6 +731,23 @@ std::string MakeXmlDeclTagProbe(std::string_view declSlice) {
   return probe;
 }
 
+Expected<void, DomError> ReplaceOutsideRootAttribute(SourceViewImpl& impl, Pending& pending,
+                                                     std::size_t start,
+                                                     const LocatedAttribute& existing,
+                                                     std::string_view value) {
+  const std::optional<RcString> escaped = xml::EscapeAttributeValue(value, existing.quote);
+  if (!escaped.has_value()) {
+    return Refuse("Attribute value contains characters forbidden in XML");
+  }
+  const std::size_t vStart = start + *existing.valueRange.start.offset;
+  const std::size_t vLen = *existing.valueRange.end.offset - *existing.valueRange.start.offset;
+  ApplyTextDelta(impl, pending, vStart, vLen, *escaped);
+  RecordOutsideRootDelta(
+      impl, pending, start,
+      static_cast<std::ptrdiff_t>(escaped->size()) - static_cast<std::ptrdiff_t>(vLen));
+  return {};
+}
+
 Expected<void, DomError> CheckOutsideRootSetAttribute(SourceViewImpl& impl, Pending& pending,
                                                       Entity entity, const TreeChange& change) {
   const auto range = impl.nodeRange(entity);
@@ -734,20 +761,9 @@ Expected<void, DomError> CheckOutsideRootSetAttribute(SourceViewImpl& impl, Pend
   }
   const std::string probe = MakeXmlDeclTagProbe(
       std::string_view(CurrentSourceText(impl, pending)).substr(start, end - start));
-  if (const auto existing = FindAttributeInOpeningTag(probe, 0, probe.size(), change.attributeName);
-      existing.has_value()) {
-    const std::optional<RcString> escaped =
-        xml::EscapeAttributeValue(change.value, existing->quote);
-    if (!escaped.has_value()) {
-      return Refuse("Attribute value contains characters forbidden in XML");
-    }
-    const std::size_t vStart = start + *existing->valueRange.start.offset;
-    const std::size_t vLen = *existing->valueRange.end.offset - *existing->valueRange.start.offset;
-    ApplyTextDelta(impl, pending, vStart, vLen, *escaped);
-    RecordOutsideRootDelta(
-        impl, pending, start,
-        static_cast<std::ptrdiff_t>(escaped->size()) - static_cast<std::ptrdiff_t>(vLen));
-    return {};
+  if (const auto existing =
+          FindAttributeInOpeningTag(probe, 0, probe.size(), change.attributeName)) {
+    return ReplaceOutsideRootAttribute(impl, pending, start, *existing, change.value);
   }
   const std::optional<RcString> escaped = xml::EscapeAttributeValue(change.value, '"');
   const std::optional<std::size_t> relInsert = FindOpeningTagInsertOffset(probe, 0, probe.size());
@@ -1151,6 +1167,16 @@ Expected<void, DomError> CheckOutsideRootInsertNode(SourceViewImpl& impl, Pendin
   return {};
 }
 
+bool IsElementInsertIntoStyle(const Registry& reg, Entity parent, EntityHandle child) {
+  const auto* parentType = reg.try_get<components::ElementTypeComponent>(parent);
+  if (parentType == nullptr || parentType->type() != ElementType::Style) {
+    return false;
+  }
+  const auto childXml = xml::XMLNode::TryCast(child);
+  return reg.all_of<components::ElementTypeComponent>(child.entity()) ||
+         (childXml.has_value() && childXml->type() == xml::XMLNode::Type::Element);
+}
+
 Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
                                          const TreeChange& change) {
   const Entity parent = change.node.entity();
@@ -1161,13 +1187,8 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), parent)) {
     return {};
   }
-  const auto* parentType = impl.registry().try_get<components::ElementTypeComponent>(parent);
-  if (parentType != nullptr && parentType->type() == ElementType::Style) {
-    const auto childXml = xml::XMLNode::TryCast(change.child);
-    if (impl.registry().all_of<components::ElementTypeComponent>(change.child.entity()) ||
-        (childXml.has_value() && childXml->type() == xml::XMLNode::Type::Element)) {
-      return Refuse("Cannot insert element child into <style>");
-    }
+  if (IsElementInsertIntoStyle(impl.registry(), parent, change.child)) {
+    return Refuse("Cannot insert element child into <style>");
   }
   if (!IsOpeningTagIntactInPane(impl, parent)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
@@ -1250,21 +1271,7 @@ void EnsureXmlElementSubtree(xml::XMLDocument& xmlDoc, Registry& reg, Entity roo
   }
 }
 
-void FlushWorkingLengths(xml::XMLDocument xmlDoc, Registry& reg, Pending& pending) {
-  for (const Entity entity : pending.erasedLengths) {
-    if (reg.valid(entity) && !pending.workingLengths.contains(entity)) {
-      reg.remove<SourceNodeLengths>(entity);
-    }
-  }
-  for (const auto& [entity, lengths] : pending.workingLengths) {
-    if (reg.valid(entity)) {
-      SourceNodeLengths updated = lengths;
-      if (const auto* existing = reg.try_get<SourceNodeLengths>(entity)) {
-        updated.isBlockHead = existing->isBlockHead;
-      }
-      reg.emplace_or_replace<SourceNodeLengths>(entity, updated);
-    }
-  }
+void FlushSubtreeLengthsAndBlocks(xml::XMLDocument& xmlDoc, Registry& reg, Pending& pending) {
   for (const auto& [entity, bytes] : pending.initSubtreeBytes) {
     if (reg.valid(entity) && bytes.has_value() && pending.workingLengths.contains(entity)) {
       EnsureXmlElementSubtree(xmlDoc, reg, entity);
@@ -1284,24 +1291,27 @@ void FlushWorkingLengths(xml::XMLDocument xmlDoc, Registry& reg, Pending& pendin
   }
 }
 
-bool CanUseFastInsertRemoveGroup(const Registry& registry, const std::vector<TreeChange>& group) {
-  if (group.size() <= 1 || group.size() > 3) {
-    return false;
+void FlushWorkingLengths(xml::XMLDocument xmlDoc, Registry& reg, Pending& pending) {
+  for (const Entity entity : pending.erasedLengths) {
+    if (reg.valid(entity) && !pending.workingLengths.contains(entity)) {
+      reg.remove<SourceNodeLengths>(entity);
+    }
   }
-  const TreeChangeKind kind = group.front().kind;
-  if (kind != TreeChangeKind::InsertNode && kind != TreeChangeKind::RemoveNode) {
-    return false;
+  for (const auto& [entity, lengths] : pending.workingLengths) {
+    if (!reg.valid(entity)) {
+      continue;
+    }
+    SourceNodeLengths updated = lengths;
+    if (const auto* existing = reg.try_get<SourceNodeLengths>(entity)) {
+      updated.isBlockHead = existing->isBlockHead;
+    }
+    reg.emplace_or_replace<SourceNodeLengths>(entity, updated);
   }
-  const Entity parent = group.front().node.valid() ? group.front().node.entity() : entt::null;
-  if (parent == entt::null || IsXmlDocRoot(registry, parent)) {
-    return false;
-  }
-  const auto* parentLengths = registry.try_get<SourceNodeLengths>(parent);
-  if (parentLengths == nullptr || parentLengths->isSelfClosing()) {
-    return false;
-  }
-  const Entity firstRef =
-      group.front().reference.valid() ? group.front().reference.entity() : entt::null;
+  FlushSubtreeLengthsAndBlocks(xmlDoc, reg, pending);
+}
+
+bool AllChangesShareFastGroupTarget(const std::vector<TreeChange>& group, TreeChangeKind kind,
+                                    Entity parent, Entity firstRef) {
   for (const TreeChange& change : group) {
     const Entity curParent = change.node.valid() ? change.node.entity() : entt::null;
     const Entity curRef = change.reference.valid() ? change.reference.entity() : entt::null;
@@ -1311,6 +1321,24 @@ bool CanUseFastInsertRemoveGroup(const Registry& registry, const std::vector<Tre
     }
   }
   return true;
+}
+
+bool CanUseFastInsertRemoveGroup(const Registry& registry, const std::vector<TreeChange>& group) {
+  if (group.size() <= 1 || group.size() > 3) {
+    return false;
+  }
+  const TreeChangeKind kind = group.front().kind;
+  const Entity parent = group.front().node.valid() ? group.front().node.entity() : entt::null;
+  const auto* parentLengths =
+      parent != entt::null ? registry.try_get<SourceNodeLengths>(parent) : nullptr;
+  if ((kind != TreeChangeKind::InsertNode && kind != TreeChangeKind::RemoveNode) ||
+      parent == entt::null || IsXmlDocRoot(registry, parent) || parentLengths == nullptr ||
+      parentLengths->isSelfClosing()) {
+    return false;
+  }
+  const Entity firstRef =
+      group.front().reference.valid() ? group.front().reference.entity() : entt::null;
+  return AllChangesShareFastGroupTarget(group, kind, parent, firstRef);
 }
 
 bool CheckCanvasEntityBudget(const SourceViewImpl& impl, const Pending& pending) {
@@ -1349,6 +1377,17 @@ bool CheckCanvasEntityBudget(const SourceViewImpl& impl, const Pending& pending)
          reason.find("entity") == std::string_view::npos;
 }
 
+bool ExceedsMaxSourceSize(const SourceViewImpl& impl, const Pending& pending) {
+  const std::size_t currentTotal = impl.drafts.empty()
+                                       ? impl.sourceText.size()
+                                       : ProjectedPaneSize(impl.drafts, impl.sourceText.size());
+  const std::size_t newTotal =
+      pending.workingDrafts.empty()
+          ? pending.projectedSourceSize
+          : ProjectedPaneSize(pending.workingDrafts, pending.projectedSourceSize);
+  return newTotal > impl.options.maximumSourceSize && newTotal > currentTotal;
+}
+
 }  // namespace
 
 Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& group) {
@@ -1374,13 +1413,7 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
       return ok;
     }
   }
-  const std::size_t currentTotal =
-      drafts.empty() ? sourceText.size() : ProjectedPaneSize(drafts, sourceText.size());
-  const std::size_t newTotal =
-      pending.workingDrafts.empty()
-          ? pending.projectedSourceSize
-          : ProjectedPaneSize(pending.workingDrafts, pending.projectedSourceSize);
-  if (newTotal > options.maximumSourceSize && newTotal > currentTotal) {
+  if (ExceedsMaxSourceSize(*this, pending)) {
     return Refuse("Edit exceeds maximum configured source size");
   }
   if (!CheckCanvasEntityBudget(*this, pending)) {

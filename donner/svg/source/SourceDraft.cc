@@ -93,8 +93,8 @@ void SourceDraftList::shiftAfterDocumentEdit(std::size_t offset, std::size_t old
       static_cast<std::ptrdiff_t>(newLen) - static_cast<std::ptrdiff_t>(oldLen);
   const std::size_t editEnd = offset + oldLen;
   for (SourceDraft& draft : drafts_) {
-    const bool insertedBehind = oldLen == 0 && !insertBeforePointDraft &&
-                                draft.start == draft.end && draft.start == offset;
+    const bool insertedBehind =
+        oldLen == 0 && !insertBeforePointDraft && draft.start == draft.end && draft.start == offset;
     if (draft.start >= editEnd && !insertedBehind) {
       draft.start = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(draft.start) + delta);
       draft.end = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(draft.end) + delta);
@@ -210,6 +210,43 @@ std::vector<std::pair<std::size_t, std::size_t>> CollectFoldedDrafts(
   return folded;
 }
 
+std::string BuildMergedPaneReplacement(const std::vector<SourceDraft>& drafts,
+                                       std::string_view documentText, std::size_t firstPane,
+                                       std::size_t lastPane, std::size_t paneStart,
+                                       std::size_t paneEnd, std::string_view replacement) {
+  std::string merged;
+  merged.reserve((lastPane - firstPane) + replacement.size());
+  std::size_t slicePane = 0;
+  std::size_t sliceDoc = 0;
+  auto appendSlice = [&](std::size_t segPaneStart, std::string_view bytes) {
+    const std::size_t lo = std::max(segPaneStart, firstPane);
+    const std::size_t hi = std::min(segPaneStart + bytes.size(), lastPane);
+    if (hi > lo) {
+      merged.append(bytes.substr(lo - segPaneStart, hi - lo));
+    }
+  };
+  for (const SourceDraft& draft : drafts) {
+    const std::size_t cleanLen = draft.start > sliceDoc ? draft.start - sliceDoc : 0;
+    if (cleanLen > 0) {
+      appendSlice(slicePane, SafeSlice(documentText, sliceDoc, draft.start));
+    }
+    slicePane += cleanLen;
+    appendSlice(slicePane, draft.text);
+    slicePane += draft.text.size();
+    sliceDoc = draft.end;
+    if (slicePane >= lastPane) {
+      break;
+    }
+  }
+  if (slicePane < lastPane && sliceDoc < documentText.size()) {
+    appendSlice(slicePane, documentText.substr(sliceDoc));
+  }
+  const std::size_t relStart = std::min(paneStart - firstPane, merged.size());
+  const std::size_t relEnd = std::min(paneEnd - firstPane, merged.size());
+  merged.replace(relStart, relEnd - relStart, replacement);
+  return merged;
+}
+
 }  // namespace
 
 SourceDraftList::ResolvedPaneEdit SourceDraftList::resolvePaneEdit(
@@ -237,51 +274,19 @@ SourceDraftList::ResolvedPaneEdit SourceDraftList::resolvePaneEdit(
     paneCursor += draft.text.size();
     docCursor = draft.end;
   }
-  map.mapClean(paneCursor, docCursor,
-               documentText.size() > docCursor ? documentText.size() - docCursor : 0);
-  const std::size_t totalPaneSize = paneCursor +
-      (documentText.size() > docCursor ? documentText.size() - docCursor : 0);
-  const std::size_t firstPane =
-      map.foundStart ? std::min(map.firstPane, totalPaneSize) : paneStart;
+  const std::size_t tailLen = documentText.size() > docCursor ? documentText.size() - docCursor : 0;
+  map.mapClean(paneCursor, docCursor, tailLen);
+  const std::size_t totalPaneSize = paneCursor + tailLen;
+  const std::size_t firstPane = map.foundStart ? std::min(map.firstPane, totalPaneSize) : paneStart;
   const std::size_t lastPane =
       map.foundEnd ? std::min(std::max(map.lastPane, firstPane), totalPaneSize) : paneEnd;
-  std::string merged;
-  merged.reserve((lastPane - firstPane) + replacement.size());
-  std::size_t slicePane = 0;
-  std::size_t sliceDoc = 0;
-  auto appendSlice = [&](std::size_t segPaneStart, std::string_view bytes) {
-    const std::size_t segPaneEnd = segPaneStart + bytes.size();
-    const std::size_t lo = std::max(segPaneStart, firstPane);
-    const std::size_t hi = std::min(segPaneEnd, lastPane);
-    if (hi > lo) {
-      merged.append(bytes.substr(lo - segPaneStart, hi - lo));
-    }
-  };
-  for (const SourceDraft& draft : drafts_) {
-    const std::size_t cleanLen = draft.start > sliceDoc ? draft.start - sliceDoc : 0;
-    if (cleanLen > 0) {
-      appendSlice(slicePane, SafeSlice(documentText, sliceDoc, draft.start));
-    }
-    slicePane += cleanLen;
-    appendSlice(slicePane, draft.text);
-    slicePane += draft.text.size();
-    sliceDoc = draft.end;
-    if (slicePane >= lastPane) {
-      break;
-    }
-  }
-  if (slicePane < lastPane && sliceDoc < documentText.size()) {
-    appendSlice(slicePane, documentText.substr(sliceDoc));
-  }
-  const std::size_t relStart = std::min(paneStart - firstPane, merged.size());
-  const std::size_t relEnd = std::min(paneEnd - firstPane, merged.size());
-  merged.replace(relStart, relEnd - relStart, replacement);
   const std::size_t firstDoc = map.foundStart ? map.firstDoc : documentText.size();
   const std::size_t lastDoc = map.foundEnd ? map.lastDoc : documentText.size();
   return ResolvedPaneEdit{
       .docStart = firstDoc,
       .docEnd = lastDoc,
-      .replacement = std::move(merged),
+      .replacement = BuildMergedPaneReplacement(drafts_, documentText, firstPane, lastPane,
+                                                paneStart, paneEnd, replacement),
       .foldedDraftRanges = CollectFoldedDrafts(drafts_, firstPane, lastPane, firstDoc, lastDoc),
       .insertBeforePointDraft = insertBeforePointDraft,
   };

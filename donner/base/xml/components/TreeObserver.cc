@@ -607,6 +607,18 @@ void ApplyReplaceElementDefault(Registry& registry, EntityHandle oldElement,
   }
 }
 
+void ApplyContentsToChangeEndpoints(const TreeModelHooks& hooks, const TreeChange& change) {
+  if (!hooks.applyContents) {
+    return;
+  }
+  if (change.node.valid()) {
+    hooks.applyContents(change.node);
+  }
+  if (change.child.valid()) {
+    hooks.applyContents(change.child);
+  }
+}
+
 void ApplyNodeStructureChange(Registry& registry, const TreeModelHooks& hooks,
                               const TreeChange& change) {
   if (change.kind == TreeChangeKind::InsertNode) {
@@ -615,14 +627,7 @@ void ApplyNodeStructureChange(Registry& registry, const TreeModelHooks& hooks,
     } else {
       TreeMutationContext::DefaultInsertBefore(change.node, change.child, change.reference);
     }
-    if (hooks.applyContents) {
-      if (change.node.valid()) {
-        hooks.applyContents(change.node);
-      }
-      if (change.child.valid()) {
-        hooks.applyContents(change.child);
-      }
-    }
+    ApplyContentsToChangeEndpoints(hooks, change);
     return;
   }
   if (change.kind == TreeChangeKind::RemoveNode) {
@@ -631,14 +636,7 @@ void ApplyNodeStructureChange(Registry& registry, const TreeModelHooks& hooks,
     } else {
       TreeMutationContext::DefaultRemoveChild(change.node, change.child);
     }
-    if (hooks.applyContents) {
-      if (change.node.valid()) {
-        hooks.applyContents(change.node);
-      }
-      if (change.child.valid()) {
-        hooks.applyContents(change.child);
-      }
-    }
+    ApplyContentsToChangeEndpoints(hooks, change);
     return;
   }
   if (hooks.onReplaceElement) {

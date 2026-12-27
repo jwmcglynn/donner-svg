@@ -568,6 +568,10 @@ void FinalizeMutateUndo(EditorApp& app, const std::string& label, const std::str
   }
 }
 
+std::string UndoSourceSnapshot(const EditorApp& app, const std::string& fallback) {
+  return app.document().hasSourceView() ? app.document().paneText() : fallback;
+}
+
 }  // namespace
 
 ToolCallResult EditorControlSession::mutateTool(const json& arguments) {
@@ -586,8 +590,7 @@ ToolCallResult EditorControlSession::mutateTool(const json& arguments) {
   }
 
   const std::string beforeSource = currentSourceText_;
-  const std::string beforeUndoSource =
-      app_.document().hasSourceView() ? app_.document().paneText() : beforeSource;
+  const std::string beforeUndoSource = UndoSourceSnapshot(app_, beforeSource);
   const std::uint64_t beforeRevision = sourceRevision_;
   const std::string beforePath = currentSourcePath_;
   const std::size_t beforeUndoCount = app_.undoTimeline().entryCount();
@@ -619,9 +622,8 @@ ToolCallResult EditorControlSession::mutateTool(const json& arguments) {
   }
   app_.flushFrame();
   syncSourceTextFromDocumentIfChanged();
-  const std::string afterUndoSource =
-      app_.document().hasSourceView() ? app_.document().paneText() : currentSourceText_;
-  FinalizeMutateUndo(app_, label, beforeUndoSource, afterUndoSource, beforeUndoCount);
+  FinalizeMutateUndo(app_, label, beforeUndoSource, UndoSourceSnapshot(app_, currentSourceText_),
+                     beforeUndoCount);
 
   ToolCallResult out;
   out.body = json{

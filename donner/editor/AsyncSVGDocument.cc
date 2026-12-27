@@ -794,52 +794,58 @@ void AsyncSVGDocument::applyPasteShapes(const EditorCommand& command) {
   lastFlushResult_.pastedElements = std::move(pasteResult.pastedElements);
 }
 
+svg::source::SourceEdit ComputeMinimalPaneFallbackEdit(std::string_view currentPane,
+                                                       std::string_view rawBytes, bool* isNoOp) {
+  std::string targetPane(rawBytes);
+  if (!currentPane.empty() && currentPane.back() == '\n' &&
+      (targetPane.empty() || targetPane.back() != '\n')) {
+    targetPane.push_back('\n');
+  }
+  std::size_t prefix = 0;
+  const std::size_t commonLimit = std::min(currentPane.size(), targetPane.size());
+  while (prefix < commonLimit && currentPane[prefix] == targetPane[prefix]) {
+    ++prefix;
+  }
+  std::size_t oldEnd = currentPane.size();
+  std::size_t newEnd = targetPane.size();
+  while (oldEnd > prefix && newEnd > prefix && currentPane[oldEnd - 1] == targetPane[newEnd - 1]) {
+    --oldEnd;
+    --newEnd;
+  }
+  *isNoOp = (prefix == oldEnd && prefix == newEnd);
+  return svg::source::SourceEdit{
+      .start = prefix,
+      .end = oldEnd,
+      .replacement = targetPane.substr(prefix, newEnd - prefix),
+      .allowFullDocumentReparse = false,
+  };
+}
+
 void AsyncSVGDocument::applyReplaceDocument(const EditorCommand& command) {
   ParseWarningSink sink;
   auto result = svg::source::SourceView::Open(command.bytes, sink, EditorSourceViewOptions());
-  if (result.hasError()) {
-    if (command.preserveUndoOnReparse && sourceView_.has_value()) {
-      const std::string currentPane = sourceView_->paneText();
-      std::string targetPane = command.bytes;
-      if (!currentPane.empty() && currentPane.back() == '\n' &&
-          (targetPane.empty() || targetPane.back() != '\n')) {
-        targetPane.push_back('\n');
-      }
-      std::size_t prefix = 0;
-      const std::size_t commonLimit = std::min(currentPane.size(), targetPane.size());
-      while (prefix < commonLimit && currentPane[prefix] == targetPane[prefix]) {
-        ++prefix;
-      }
-      std::size_t oldEnd = currentPane.size();
-      std::size_t newEnd = targetPane.size();
-      while (oldEnd > prefix && newEnd > prefix &&
-             currentPane[oldEnd - 1] == targetPane[newEnd - 1]) {
-        --oldEnd;
-        --newEnd;
-      }
-      lastFlushResult_.replacedDocument = false;
-      if (prefix == oldEnd && prefix == newEnd && sourceView_->hasDrafts()) {
-        lastEditExceededLimit_ = sourceView_->hasLimitError();
-        publishParseDiagnostics(CopyWarnings(sink), sourceView_->latestDiagnostic());
-        return;
-      }
-      const xml::ApplySourceEditResult fallback = applySourceEdit(svg::source::SourceEdit{
-          .start = prefix,
-          .end = oldEnd,
-          .replacement = targetPane.substr(prefix, newEnd - prefix),
-          .allowFullDocumentReparse = false,
-      });
-      if (fallback.applied || sourceView_->hasDrafts()) {
-        return;
-      }
-    }
-    lastEditExceededLimit_ =
-        sourceView_.has_value() && sourceView_->hasLimitError();
-    publishParseDiagnostics(CopyWarnings(sink), std::move(result.error()));
+  if (!result.hasError()) {
+    (void)setDocumentMaybeStructural(std::move(result).result());
+    publishParseDiagnostics(CopyWarnings(sink), std::nullopt);
     return;
   }
-  (void)setDocumentMaybeStructural(std::move(result).result());
-  publishParseDiagnostics(CopyWarnings(sink), std::nullopt);
+  if (command.preserveUndoOnReparse && sourceView_.has_value()) {
+    bool isNoOp = false;
+    svg::source::SourceEdit fallbackEdit =
+        ComputeMinimalPaneFallbackEdit(sourceView_->paneText(), command.bytes, &isNoOp);
+    lastFlushResult_.replacedDocument = false;
+    if (isNoOp && sourceView_->hasDrafts()) {
+      lastEditExceededLimit_ = sourceView_->hasLimitError();
+      publishParseDiagnostics(CopyWarnings(sink), sourceView_->latestDiagnostic());
+      return;
+    }
+    const xml::ApplySourceEditResult fallback = applySourceEdit(fallbackEdit);
+    if (fallback.applied || sourceView_->hasDrafts()) {
+      return;
+    }
+  }
+  lastEditExceededLimit_ = sourceView_.has_value() && sourceView_->hasLimitError();
+  publishParseDiagnostics(CopyWarnings(sink), std::move(result.error()));
 }
 
 std::optional<ParseDiagnostic> InsertElementAndProjectIfDetached(
@@ -1009,36 +1015,175 @@ void AsyncSVGDocument::applySettleTransform(const EditorCommand& command) {
   drainSourceViewDeltas(!command.suppressUndoDeltaRecording);
 }
 
+namespace {
+
+struct PaneDraftGap {
+  std::size_t start = 0;
+  std::size_t end = 0;
+};
+
+std::vector<PaneDraftGap> BuildCleanPaneGaps(const svg::source::SourceView& view,
+                                             std::size_t paneSize) {
+  std::vector<PaneDraftGap> gaps;
+  std::size_t paneCursor = 0;
+  std::size_t docCursor = 0;
+  for (const svg::source::SourceDraft& draft : view.drafts().entries()) {
+    const std::size_t cleanLen = draft.start > docCursor ? draft.start - docCursor : 0;
+    if (cleanLen > 0) {
+      gaps.push_back(PaneDraftGap{paneCursor, paneCursor + cleanLen});
+    }
+    paneCursor += cleanLen + draft.text.size();
+    docCursor = draft.end;
+  }
+  if (paneCursor < paneSize) {
+    gaps.push_back(PaneDraftGap{paneCursor, paneSize});
+  }
+  return gaps;
+}
+
+std::optional<std::size_t> FindGapIndex(const std::vector<PaneDraftGap>& gaps, std::size_t offset,
+                                        std::size_t end) {
+  for (std::size_t i = 0; i < gaps.size(); ++i) {
+    if (offset >= gaps[i].start && end <= gaps[i].end) {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
+void ShiftGaps(std::vector<PaneDraftGap>& gaps, std::size_t fromIndex, std::ptrdiff_t delta) {
+  gaps[fromIndex].end =
+      static_cast<std::size_t>(static_cast<std::ptrdiff_t>(gaps[fromIndex].end) + delta);
+  for (std::size_t i = fromIndex + 1; i < gaps.size(); ++i) {
+    gaps[i].start = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(gaps[i].start) + delta);
+    gaps[i].end = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(gaps[i].end) + delta);
+  }
+}
+
+bool ApplyDraftFreeUndoChanges(svg::source::SourceView& view, const UndoStep& step,
+                               std::optional<ParseDiagnostic>* outError) {
+  const std::string originalPane = view.paneText();
+  std::string workingPane = originalPane;
+  if (!view.hasDrafts()) {
+    for (const UndoTextChange& change : step.changes) {
+      if (!PaneMatchesOldBytes(workingPane, change)) {
+        *outError = ParseDiagnostic::Warning("Undo step did not match current source",
+                                             FileOffset::Offset(change.offset));
+        return false;
+      }
+      workingPane.replace(change.offset, change.oldBytes.size(), change.newBytes);
+    }
+    bool isNoOp = false;
+    svg::source::SourceEdit singleEdit =
+        ComputeMinimalPaneFallbackEdit(originalPane, workingPane, &isNoOp);
+    if (isNoOp) {
+      return true;
+    }
+    singleEdit.allowFullDocumentReparse = true;
+    const svg::source::SourceEditResult editResult = view.applyEdit(singleEdit);
+    if (editResult.refused) {
+      *outError = editResult.diagnostic;
+      return false;
+    }
+    return true;
+  }
+
+  // With pending drafts, group edits into runs that never cross a draft span.
+  std::vector<PaneDraftGap> gaps = BuildCleanPaneGaps(view, originalPane.size());
+  std::vector<UndoTextChange> applied;
+  for (std::size_t i = 0; i < step.changes.size();) {
+    const UndoTextChange& first = step.changes[i];
+    const std::optional<std::size_t> gapIdx =
+        FindGapIndex(gaps, first.offset, first.offset + first.oldBytes.size());
+    if (!gapIdx.has_value()) {
+      if (!PaneMatchesOldBytes(workingPane, first)) {
+        RollbackAppliedUndoPrefix(view, applied, applied.size());
+        *outError = ParseDiagnostic::Warning("Undo step did not match current source",
+                                             FileOffset::Offset(first.offset));
+        return false;
+      }
+      const svg::source::SourceEditResult editResult = view.applyEdit(svg::source::SourceEdit{
+          .start = first.offset,
+          .end = first.offset + first.oldBytes.size(),
+          .replacement = first.newBytes,
+          .allowFullDocumentReparse = true,
+      });
+      if (editResult.refused) {
+        RollbackAppliedUndoPrefix(view, applied, applied.size());
+        *outError = editResult.diagnostic;
+        return false;
+      }
+      workingPane.replace(first.offset, first.oldBytes.size(), first.newBytes);
+      gaps = BuildCleanPaneGaps(view, workingPane.size());
+      applied.push_back(first);
+      ++i;
+      continue;
+    }
+    const std::string beforeGap = workingPane;
+    const std::size_t gapStart = gaps[*gapIdx].start;
+    std::ptrdiff_t gapDelta = 0;
+    std::size_t j = i;
+    while (j < step.changes.size()) {
+      const UndoTextChange& change = step.changes[j];
+      const std::optional<std::size_t> curGap =
+          FindGapIndex(gaps, change.offset, change.offset + change.oldBytes.size());
+      if (curGap != gapIdx) {
+        break;
+      }
+      if (!PaneMatchesOldBytes(workingPane, change)) {
+        RollbackAppliedUndoPrefix(view, applied, applied.size());
+        *outError = ParseDiagnostic::Warning("Undo step did not match current source",
+                                             FileOffset::Offset(change.offset));
+        return false;
+      }
+      workingPane.replace(change.offset, change.oldBytes.size(), change.newBytes);
+      const std::ptrdiff_t d = static_cast<std::ptrdiff_t>(change.newBytes.size()) -
+                               static_cast<std::ptrdiff_t>(change.oldBytes.size());
+      gapDelta += d;
+      ShiftGaps(gaps, *gapIdx, d);
+      ++j;
+    }
+    const std::size_t oldGapEnd =
+        static_cast<std::size_t>(static_cast<std::ptrdiff_t>(gaps[*gapIdx].end) - gapDelta);
+    const std::string_view oldGapBytes =
+        std::string_view(beforeGap).substr(gapStart, oldGapEnd - gapStart);
+    const std::string newGapBytes = workingPane.substr(gapStart, gaps[*gapIdx].end - gapStart);
+    if (oldGapBytes != newGapBytes) {
+      const svg::source::SourceEditResult editResult = view.applyEdit(svg::source::SourceEdit{
+          .start = gapStart,
+          .end = oldGapEnd,
+          .replacement = newGapBytes,
+          .allowFullDocumentReparse = true,
+      });
+      if (editResult.refused) {
+        RollbackAppliedUndoPrefix(view, applied, applied.size());
+        *outError = editResult.diagnostic;
+        return false;
+      }
+      applied.push_back(UndoTextChange{
+          .offset = gapStart,
+          .oldBytes = std::string(oldGapBytes),
+          .newBytes = newGapBytes,
+      });
+    }
+    i = j;
+  }
+  return true;
+}
+
+}  // namespace
+
 void AsyncSVGDocument::applyUndoStep(const EditorCommand& command) {
   if (!command.undoStep.has_value() || !sourceView_.has_value()) {
     return;
   }
   const UndoStep& step = *command.undoStep;
-  std::size_t appliedCount = 0;
-  for (const UndoTextChange& change : step.changes) {
-    const std::string currentPane = sourceView_->paneText();
-    if (!PaneMatchesOldBytes(currentPane, change)) {
-      RollbackAppliedUndoPrefix(*sourceView_, step.changes, appliedCount);
-      drainSourceViewDeltas(/*recordUndoChanges=*/false);
-      lastFlushResult_.undoStepFailed = true;
-      publishParseDiagnostics({}, ParseDiagnostic::Warning("Undo step did not match current source",
-                                                           FileOffset::Offset(change.offset)));
-      return;
-    }
-    const svg::source::SourceEditResult editResult = sourceView_->applyEdit(svg::source::SourceEdit{
-        .start = change.offset,
-        .end = change.offset + change.oldBytes.size(),
-        .replacement = change.newBytes,
-        .allowFullDocumentReparse = true,
-    });
-    if (editResult.refused) {
-      RollbackAppliedUndoPrefix(*sourceView_, step.changes, appliedCount);
-      drainSourceViewDeltas(/*recordUndoChanges=*/false);
-      lastFlushResult_.undoStepFailed = true;
-      publishParseDiagnostics({}, editResult.diagnostic);
-      return;
-    }
-    ++appliedCount;
+  std::optional<ParseDiagnostic> error;
+  if (!ApplyDraftFreeUndoChanges(*sourceView_, step, &error)) {
+    drainSourceViewDeltas(/*recordUndoChanges=*/false);
+    lastFlushResult_.undoStepFailed = true;
+    publishParseDiagnostics({}, std::move(error));
+    return;
   }
   drainSourceViewDeltas(/*recordUndoChanges=*/false);
   lastEditExceededLimit_ = sourceView_->hasLimitError();

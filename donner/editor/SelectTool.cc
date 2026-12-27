@@ -219,18 +219,12 @@ CapturedOpeningTag CaptureOpeningTag(const EditorApp& editor, const svg::SVGElem
   return captured;
 }
 
-std::optional<UndoTextChange> PlanParticipantTransformChange(
-    std::string_view openingTagBytes, std::optional<std::size_t> paneOpeningOffset,
-    const Transform2d& transform, const std::optional<RcString>& sourceTransformAttributeValue,
-    bool writesToInlineStyle, bool writesImportantInlineStyle,
-    const std::optional<RcString>& sourceStyleAttributeValue, bool fullPrecision) {
-  if (!paneOpeningOffset.has_value() || openingTagBytes.empty()) {
-    return std::nullopt;
-  }
-  std::optional<std::string> newAttrValue;
-  std::string_view attrName = "transform";
+std::string BuildTransformAttrValue(const Transform2d& transform,
+                                    const std::optional<RcString>& sourceTransformAttributeValue,
+                                    bool writesToInlineStyle, bool writesImportantInlineStyle,
+                                    const std::optional<RcString>& sourceStyleAttributeValue,
+                                    bool fullPrecision) {
   if (writesToInlineStyle) {
-    attrName = "style";
     std::string update = "transform: " + std::string(serializeTransformForCssStyle(transform));
     if (writesImportantInlineStyle) {
       update += " !important";
@@ -239,19 +233,32 @@ std::optional<UndoTextChange> PlanParticipantTransformChange(
     const std::vector<css::Declaration> existingDecls = css::CSS::ParseStyleAttribute(
         sourceStyleAttributeValue.has_value() ? std::string_view(*sourceStyleAttributeValue)
                                               : std::string_view());
-    newAttrValue = css::mergeStyleDeclarations(existingDecls, updateDecls);
-  } else {
-    const RcString serialized =
-        fullPrecision ? (transform.isIdentity() ? RcString() : toSVGTransformString(transform))
-                      : serializeTransformForWriteback(sourceTransformAttributeValue, transform);
-    if (!std::string_view(serialized).empty()) {
-      newAttrValue = std::string(serialized);
-    }
+    return css::mergeStyleDeclarations(existingDecls, updateDecls);
   }
+  const RcString serialized =
+      fullPrecision ? (transform.isIdentity() ? RcString() : toSVGTransformString(transform))
+                    : serializeTransformForWriteback(sourceTransformAttributeValue, transform);
+  return std::string(serialized);
+}
+
+std::optional<UndoTextChange> PlanParticipantTransformChange(
+    std::string_view openingTagBytes, std::optional<std::size_t> paneOpeningOffset,
+    const Transform2d& transform, const std::optional<RcString>& sourceTransformAttributeValue,
+    bool writesToInlineStyle, bool writesImportantInlineStyle,
+    const std::optional<RcString>& sourceStyleAttributeValue, bool fullPrecision) {
+  if (!paneOpeningOffset.has_value() || openingTagBytes.empty()) {
+    return std::nullopt;
+  }
+  const std::string_view attrName = writesToInlineStyle ? "style" : "transform";
+  const std::string attrValue =
+      BuildTransformAttrValue(transform, sourceTransformAttributeValue, writesToInlineStyle,
+                              writesImportantInlineStyle, sourceStyleAttributeValue, fullPrecision);
+  const std::optional<std::string_view> valueArg = (writesToInlineStyle || !attrValue.empty())
+                                                       ? std::optional<std::string_view>(attrValue)
+                                                       : std::nullopt;
   const std::optional<svg::source::SourceByteDelta> delta =
       svg::source::SourceView::PlanOpeningTagAttributeChange(
-          openingTagBytes, *paneOpeningOffset, xml::XMLQualifiedNameRef(attrName),
-          newAttrValue.has_value() ? std::optional<std::string_view>(*newAttrValue) : std::nullopt);
+          openingTagBytes, *paneOpeningOffset, xml::XMLQualifiedNameRef(attrName), valueArg);
   if (!delta.has_value() || delta->oldText == delta->newText) {
     return std::nullopt;
   }

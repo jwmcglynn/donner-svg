@@ -129,6 +129,24 @@ void ReserveZeroStylesheetBudget(Registry& registry, Entity entity) {
   }
 }
 
+bool SetNonCssStyleContents(EntityHandle handle, components::StylesheetComponent& stylesheet,
+                            components::ParsedPayloadResourceBudget* budget,
+                            std::string_view style) {
+  const std::optional<std::size_t> nonCssBytes = EstimateNonCssStyleBytes(style);
+  if (!CanReserveStylesheetBytes(budget, handle.entity(), nonCssBytes) ||
+      !ReplaceStyleDataNodes(handle, style)) {
+    return false;
+  }
+  if (budget != nullptr) {
+    (void)budget->reserve(handle.entity(), *nonCssBytes,
+                          components::ParsedPayloadResourceBudget::Category::Stylesheet);
+  }
+  stylesheet = stylesheet.withoutContents();
+  stylesheet.text = RcString(style);
+  components::RenderingContext(*handle.registry()).invalidateRenderTree();
+  return true;
+}
+
 void SVGStyleElement::setContents(std::string_view style) {
   DocumentWriteAccess contentsAccess = handle_.writeAccess();
   DocumentMutationBatch mutation(contentsAccess.documentState(), true);
@@ -136,19 +154,9 @@ void SVGStyleElement::setContents(std::string_view style) {
   auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
   components::ScopedSuppressProjectedContentRefresh suppressRefresh(*handle_.registry());
   if (!stylesheetComponent.isCssType()) {
-    const std::optional<std::size_t> nonCssBytes = EstimateNonCssStyleBytes(style);
-    if (!CanReserveStylesheetBytes(budget, handle_.entity(), nonCssBytes) ||
-        !ReplaceStyleDataNodes(unsafeEntityHandle(), style)) {
+    if (!SetNonCssStyleContents(unsafeEntityHandle(), stylesheetComponent, budget, style)) {
       mutation.cancel();
-      return;
     }
-    if (budget != nullptr) {
-      (void)budget->reserve(handle_.entity(), *nonCssBytes,
-                            components::ParsedPayloadResourceBudget::Category::Stylesheet);
-    }
-    stylesheetComponent = stylesheetComponent.withoutContents();
-    stylesheetComponent.text = RcString(style);
-    components::RenderingContext(*handle_.registry()).invalidateRenderTree();
     return;
   }
 

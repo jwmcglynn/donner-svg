@@ -95,6 +95,10 @@ struct LengthAssigner {
     if (!allowEntityExpanded || entity == entt::null) {
       return false;
     }
+    if (const auto* len = registry.try_get<SourceNodeLengths>(entity);
+        len != nullptr && len->fromEntityExpansion) {
+      return true;
+    }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
     if (!node.has_value() || node->type() == xml::XMLNode::Type::Data) {
       return false;
@@ -103,11 +107,17 @@ struct LengthAssigner {
     return !startOffset.has_value() || !startOffset->offset.has_value();
   }
 
-  void zeroLengthsRecursive(Entity entity, bool fromEntityExpansion = false) {
-    registry.emplace_or_replace<SourceNodeLengths>(
-        entity, SourceNodeLengths{.fromEntityExpansion = fromEntityExpansion});
-    for (Entity child = firstXmlChild(entity); child != entt::null; child = nextXmlSibling(child)) {
-      zeroLengthsRecursive(child, fromEntityExpansion);
+  void zeroLengthsRecursive(Entity root, bool fromEntityExpansion = false) {
+    std::vector<Entity> pending{root};
+    while (!pending.empty()) {
+      const Entity entity = pending.back();
+      pending.pop_back();
+      registry.emplace_or_replace<SourceNodeLengths>(
+          entity, SourceNodeLengths{.fromEntityExpansion = fromEntityExpansion});
+      for (Entity child = firstXmlChild(entity); child != entt::null;
+           child = nextXmlSibling(child)) {
+        pending.push_back(child);
+      }
     }
   }
 
@@ -292,22 +302,33 @@ struct LengthAssigner {
     finishElement(el, end);
   }
 
-  void onContentToken(XMLTokenType type, std::size_t start, std::size_t end) {
-    if (stack.empty() || cursorNext == entt::null) {
-      return;
-    }
+  void recordTokenLength(std::size_t start, std::size_t end) {
+    registry.emplace_or_replace<SourceNodeLengths>(cursorNext,
+                                                   SourceNodeLengths{.totalBytes = end - start});
+    cursorNext = nextXmlSibling(cursorNext);
+    popToNextSibling();
+  }
+
+  bool tryAccumulateEntityOrData(XMLTokenType type, std::size_t start, std::size_t end) {
     if (type == XMLTokenType::EntityRef &&
         (inEntityExpandedRun || isEntityExpandedNode(cursorNext))) {
       inEntityExpandedRun = true;
       hasEntityExpandedElements = true;
       pendingDataBytes += (end - start);
-      return;
+      return true;
     }
     if (inEntityExpandedRun) {
       flushDataNode();
-      if (cursorNext == entt::null) {
-        return;
-      }
+    }
+    return false;
+  }
+
+  void onContentToken(XMLTokenType type, std::size_t start, std::size_t end) {
+    if (stack.empty() || cursorNext == entt::null) {
+      return;
+    }
+    if (tryAccumulateEntityOrData(type, start, end) || cursorNext == entt::null) {
+      return;
     }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, cursorNext));
     if (!node.has_value() || node->type() == xml::XMLNode::Type::Element) {
@@ -320,13 +341,9 @@ struct LengthAssigner {
       return;
     }
     flushDataNode();
-    if (cursorNext == entt::null) {
-      return;
+    if (cursorNext != entt::null) {
+      recordTokenLength(start, end);
     }
-    registry.emplace_or_replace<SourceNodeLengths>(cursorNext,
-                                                   SourceNodeLengths{.totalBytes = end - start});
-    cursorNext = nextXmlSibling(cursorNext);
-    popToNextSibling();
   }
 
   void onToken(const XMLToken& token) {
@@ -735,24 +752,16 @@ std::optional<SourceRange> ComputeOutsideRootNodeRange(const SourceViewImpl& imp
     return std::nullopt;
   }
   const auto xmlNode = xml::XMLNode::TryCast(EntityHandle(const_cast<Registry&>(reg), entity));
-  const std::optional<XMLTokenType> wantedType =
-      xmlNode.has_value() ? TokenTypeForOutsideRootNode(xmlNode->type()) : std::nullopt;
-  if (!wantedType.has_value()) {
+  if (!xmlNode.has_value()) {
     return std::nullopt;
   }
+  const std::optional<XMLTokenType> wantedType = TokenTypeForOutsideRootNode(xmlNode->type());
   const std::optional<OutsideRootSlot> slot =
-      LocateOutsideRootSlot(reg, xmlCtx->rootEntity, impl.rootEntity(), entity, xmlNode->type());
+      wantedType.has_value() ? LocateOutsideRootSlot(reg, xmlCtx->rootEntity, impl.rootEntity(),
+                                                     entity, xmlNode->type())
+                             : std::nullopt;
   if (!slot.has_value()) {
     return std::nullopt;
-  }
-  if (xmlNode->type() == xml::XMLNode::Type::DocType) {
-    const std::size_t base = slot->inEpilog ? (impl.sourceText.size() - impl.epilogBytes) : 0;
-    const std::size_t len = slot->inEpilog ? impl.epilogBytes : impl.prologBytes;
-    if (const auto range = FindNthTokenRange(std::string_view(impl.sourceText).substr(base, len),
-                                             base, XMLTokenType::Doctype, slot->index)) {
-      return range;
-    }
-    return xmlNode->getNodeLocation();
   }
   const std::size_t base = slot->inEpilog ? (impl.sourceText.size() - impl.epilogBytes) : 0;
   const std::size_t len = slot->inEpilog ? impl.epilogBytes : impl.prologBytes;
@@ -1135,18 +1144,13 @@ std::optional<SVGElement> SourceView::elementAtPaneOpeningOffset(std::size_t pan
   return elementAtOpeningOffset(docOffset);
 }
 
+bool IsValidXmlAttrNameChar(char ch) {
+  static constexpr std::string_view kForbidden = "<>\"'=/&:";
+  return static_cast<unsigned char>(ch) > 0x20 && kForbidden.find(ch) == std::string_view::npos;
+}
+
 bool IsValidXmlAttrNameSegment(std::string_view seg) {
-  if (seg.empty()) {
-    return false;
-  }
-  for (const char ch : seg) {
-    const unsigned char u = static_cast<unsigned char>(ch);
-    if (u <= 0x20 || ch == '<' || ch == '>' || ch == '"' || ch == '\'' || ch == '=' || ch == '/' ||
-        ch == '&' || ch == ':') {
-      return false;
-    }
-  }
-  return true;
+  return !seg.empty() && std::ranges::all_of(seg, IsValidXmlAttrNameChar);
 }
 
 std::optional<SourceByteDelta> SourceView::PlanOpeningTagAttributeChange(
@@ -1198,6 +1202,22 @@ std::optional<SourceByteDelta> SourceView::planAttributeChange(
       newValue);
 }
 
+void EnsureXmlNodesForReplacementSubtree(xml::XMLDocument& xmlDoc, const SVGElement& root) {
+  std::vector<SVGElement> stack{root};
+  while (!stack.empty()) {
+    SVGElement cur = stack.back();
+    stack.pop_back();
+    EntityHandle handle = cur.entityHandle();
+    if (!xml::XMLNode::TryCast(handle).has_value()) {
+      (void)xml::XMLNode::CreateElementNodeOn(xmlDoc, handle, cur.tagName());
+    }
+    for (std::optional<SVGElement> child = cur.firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      stack.push_back(*child);
+    }
+  }
+}
+
 Expected<void, DomError> SourceView::replaceElements(
     std::span<const ElementReplacement> replacements) {
   [[maybe_unused]] DocumentWriteAccess access = impl_->document.writeAccess();
@@ -1215,19 +1235,7 @@ Expected<void, DomError> SourceView::replaceElements(
                                                                entry.original.entityHandle()));
   }
   for (const ElementReplacement& entry : replacements) {
-    std::vector<SVGElement> stack{entry.replacement};
-    while (!stack.empty()) {
-      SVGElement cur = stack.back();
-      stack.pop_back();
-      EntityHandle handle = cur.entityHandle();
-      if (!xml::XMLNode::TryCast(handle).has_value()) {
-        (void)xml::XMLNode::CreateElementNodeOn(xmlDoc, handle, cur.tagName());
-      }
-      for (std::optional<SVGElement> child = cur.firstChild(); child.has_value();
-           child = child->nextSibling()) {
-        stack.push_back(*child);
-      }
-    }
+    EnsureXmlNodesForReplacementSubtree(xmlDoc, entry.replacement);
     Entity next = reg.get<TreeComponent>(entry.original.entityHandle().entity()).nextSibling();
     while (next != entt::null && originalEntities.contains(next)) {
       next = reg.get<TreeComponent>(next).nextSibling();
@@ -1315,8 +1323,7 @@ std::ostream& operator<<(std::ostream& os, SourceEditFailureReason reason) {
     case SourceEditFailureReason::SourceSizeLimit: return os << "SourceSizeLimit";
     case SourceEditFailureReason::TreeNodeLimit: return os << "TreeNodeLimit";
     case SourceEditFailureReason::TreeDepthLimit: return os << "TreeDepthLimit";
-    case SourceEditFailureReason::EntitySubstitutionLimit:
-      return os << "EntitySubstitutionLimit";
+    case SourceEditFailureReason::EntitySubstitutionLimit: return os << "EntitySubstitutionLimit";
     case SourceEditFailureReason::ParsedPayloadLimit: return os << "ParsedPayloadLimit";
     case SourceEditFailureReason::ParseError: return os << "ParseError";
   }
