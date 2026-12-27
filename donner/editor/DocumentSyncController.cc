@@ -632,6 +632,12 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
     (void)app.flushFrame();
   }
 
+  if (!sourceTextRefused_ && app.hasDocument() && app.document().hasSourceView() &&
+      app.document().sourceView().hasLimitError()) {
+    sourceTextRefused_ = true;
+    previousSourceText_ = CanonicalizeForTextEditor(app.document().sourceText());
+  }
+
   const AsyncSVGDocument::FlushResult& lastFlush = app.document().lastFlushResult();
   const std::vector<xml::XMLSourceDelta> sourceDeltas =
       takeSourceDeltasOrMirrorWholeSource(app, textEditor);

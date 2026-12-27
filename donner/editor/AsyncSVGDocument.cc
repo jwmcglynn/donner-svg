@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/css/CSS.h"
 #include "donner/css/Declaration.h"
@@ -32,6 +34,14 @@ svg::source::SourceView::Options EditorSourceViewOptions() {
   options.parseOptions = EditorParseOptions();
   options.maximumSourceSize = options.parseOptions.maximumInputSize;
   return options;
+}
+
+bool IsLimitDiagnosticReason(std::string_view reason) {
+  return reason.find("limit") != std::string_view::npos ||
+         reason.find("maximum") != std::string_view::npos ||
+         reason.find("Maximum") != std::string_view::npos ||
+         reason.find("exceeds") != std::string_view::npos ||
+         reason.find("exceeded") != std::string_view::npos;
 }
 
 std::vector<xml::XMLSourceDelta> ConvertByteDeltas(
@@ -614,6 +624,44 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
   result.limitExceeded = editResult.limitExceeded;
   result.diagnostic = editResult.diagnostic;
   result.sourceDeltas = ConvertByteDeltas(sourceView_->takePendingByteDeltas());
+  if (editResult.refused && editResult.diagnostic.has_value() &&
+      editResult.diagnostic->reason == "Document is currently locked for shared reading") {
+    const std::string currentPane = sourceView_->paneText();
+    if (edit.start <= currentPane.size() && edit.end <= currentPane.size() &&
+        edit.start <= edit.end) {
+      const svg::source::SourceView::Options opts = EditorSourceViewOptions();
+      std::string candidatePane = currentPane;
+      candidatePane.replace(edit.start, edit.end - edit.start, edit.replacement);
+      if (candidatePane.size() > opts.maximumSourceSize) {
+        const ParseDiagnostic limitDiag = ParseDiagnostic::Error(
+            "Source text exceeds maximum configured size",
+            SourceRange{FileOffset::Offset(edit.start), FileOffset::Offset(edit.end)});
+        result.limitExceeded = true;
+        result.diagnostic = limitDiag;
+        lastEditExceededLimit_ = true;
+        publishParseDiagnostics({}, limitDiag);
+        return result;
+      }
+      xml::XMLParser::Options xmlOpts;
+      xmlOpts.maximumInputSize = opts.maximumSourceSize;
+      xmlOpts.maxElements = opts.parseOptions.maximumTreeNodes;
+      xmlOpts.maxNestingDepth = static_cast<int>(std::min<std::size_t>(
+          opts.parseOptions.maximumTreeDepth, static_cast<std::size_t>(std::numeric_limits<int>::max())));
+      xmlOpts.maxEntitySubstitutions = opts.maxEntitySubstitutions;
+      xmlOpts.trackSourceOffsets = false;
+      const ParseResult<xml::XMLDocument> probe = xml::XMLParser::Parse(candidatePane, xmlOpts);
+      if (probe.hasError()) {
+        const bool isLimit = IsLimitDiagnosticReason(probe.error().reason);
+        result.limitExceeded = isLimit;
+        result.diagnostic = probe.error();
+        if (isLimit) {
+          lastEditExceededLimit_ = true;
+        }
+        publishParseDiagnostics({}, probe.error());
+      }
+      return result;
+    }
+  }
   if (editResult.limitExceeded) {
     lastEditExceededLimit_ = true;
     publishParseDiagnostics({}, editResult.diagnostic);
@@ -625,7 +673,7 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
         {}, sourceView_->hasDrafts() ? sourceView_->latestDiagnostic() : result.diagnostic);
   }
 
-  if (result.applied || editResult.keptAsDraft) {
+  if (result.applied) {
     frameVersion_.fetch_add(1, std::memory_order_release);
     ++nonTransformRevision_;
   }
@@ -741,6 +789,41 @@ void AsyncSVGDocument::applyReplaceDocument(const EditorCommand& command) {
   ParseWarningSink sink;
   auto result = svg::source::SourceView::Open(command.bytes, sink, EditorSourceViewOptions());
   if (result.hasError()) {
+    if (command.preserveUndoOnReparse && sourceView_.has_value()) {
+      const std::string currentPane = sourceView_->paneText();
+      std::string targetPane = command.bytes;
+      if (!currentPane.empty() && currentPane.back() == '\n' &&
+          (targetPane.empty() || targetPane.back() != '\n')) {
+        targetPane.push_back('\n');
+      }
+      std::size_t prefix = 0;
+      const std::size_t commonLimit = std::min(currentPane.size(), targetPane.size());
+      while (prefix < commonLimit && currentPane[prefix] == targetPane[prefix]) {
+        ++prefix;
+      }
+      std::size_t oldEnd = currentPane.size();
+      std::size_t newEnd = targetPane.size();
+      while (oldEnd > prefix && newEnd > prefix && currentPane[oldEnd - 1] == targetPane[newEnd - 1]) {
+        --oldEnd;
+        --newEnd;
+      }
+      lastFlushResult_.replacedDocument = false;
+      if (prefix == oldEnd && prefix == newEnd && sourceView_->hasDrafts()) {
+        lastEditExceededLimit_ = sourceView_->hasLimitError();
+        publishParseDiagnostics(CopyWarnings(sink), sourceView_->latestDiagnostic());
+        return;
+      }
+      const xml::ApplySourceEditResult fallback = applySourceEdit(svg::source::SourceEdit{
+          .start = prefix,
+          .end = oldEnd,
+          .replacement = targetPane.substr(prefix, newEnd - prefix),
+          .allowFullDocumentReparse = false,
+      });
+      if (fallback.applied || sourceView_->hasDrafts()) {
+        return;
+      }
+    }
+    lastEditExceededLimit_ = IsLimitDiagnosticReason(result.error().reason);
     publishParseDiagnostics(CopyWarnings(sink), std::move(result.error()));
     return;
   }
@@ -943,6 +1026,7 @@ void AsyncSVGDocument::applyUndoStep(const EditorCommand& command) {
     ++appliedCount;
   }
   drainSourceViewDeltas(/*recordUndoChanges=*/false);
+  lastEditExceededLimit_ = sourceView_->hasLimitError();
   publishParseDiagnostics({}, sourceView_->latestDiagnostic());
   lastFlushResult_.forceWholeSourceMirror = true;
   lastFlushResult_.appliedUndoStep = true;
