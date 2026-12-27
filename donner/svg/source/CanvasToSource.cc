@@ -263,7 +263,8 @@ std::optional<std::size_t> WorkingOffsetWithinParent(const Registry& registry, P
   if (!pending.workingChildren.contains(parent)) {
     const auto* origParentLengths = registry.try_get<SourceNodeLengths>(parent);
     if (origParentLengths != nullptr && !pending.removedChildren.contains(cur) &&
-        registry.all_of<SourceNodeLengths>(cur)) {
+        registry.all_of<SourceNodeLengths>(cur) &&
+        (pending.useFastChildShifts || !pending.workingLengths.contains(parent))) {
       const auto origOffset = ComputeOffsetWithinParent(registry, parent, *origParentLengths, cur);
       if (origOffset.has_value()) {
         return ApplyChildShifts(pending, parent, *origOffset);
@@ -1128,6 +1129,14 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), parent)) {
     return {};
   }
+  const auto* parentType = impl.registry().try_get<components::ElementTypeComponent>(parent);
+  if (parentType != nullptr && parentType->type() == ElementType::Style) {
+    const auto childXml = xml::XMLNode::TryCast(change.child);
+    if (impl.registry().all_of<components::ElementTypeComponent>(change.child.entity()) ||
+        (childXml.has_value() && childXml->type() == xml::XMLNode::Type::Element)) {
+      return Refuse("Cannot insert element child into <style>");
+    }
+  }
   if (!IsOpeningTagIntactInPane(impl, parent)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
   }
@@ -1299,8 +1308,12 @@ bool CheckCanvasEntityBudget(const SourceViewImpl& impl, const Pending& pending)
       static_cast<int>(std::min(impl.options.parseOptions.maximumTreeDepth,
                                 static_cast<std::size_t>(std::numeric_limits<int>::max())));
   auto parsed = xml::XMLParser::Parse(candidate, xmlOpts);
-  return !parsed.hasError() ||
-         std::string_view(parsed.error().reason).find("entity") == std::string_view::npos;
+  if (!parsed.hasError()) {
+    return true;
+  }
+  const std::string_view reason = parsed.error().reason;
+  return reason.find("Entity") == std::string_view::npos &&
+         reason.find("entity") == std::string_view::npos;
 }
 
 }  // namespace

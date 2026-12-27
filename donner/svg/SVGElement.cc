@@ -1480,7 +1480,7 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(std::string_view n
         removeAttributeFromXMLMutation(xml::XMLQualifiedNameRef(name));
       }
       mutation.cancel();
-      return false;
+      return ParseDiagnostic::Error("Presentation attribute edit refused", FileOffset::Offset(0));
     }
 
     MarkPresentationVariableReplacement(handle_, access, elementType, actualName, commonProperty,
@@ -1910,9 +1910,6 @@ void FinishElementSpecificAttributeRemoval(EntityHandle handle, ElementType elem
 
 template <bool kLiveStyle>
 void SVGElement::removeAttributeImpl(const xml::XMLQualifiedNameRef& name) {
-  if (!hasAttribute(name)) {
-    return;
-  }
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   // TODO: Namespace support for these attributes

@@ -441,7 +441,12 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
       app.clearUnrecordedCanvasChanges();
       const std::size_t afterCursor =
           cursorOffset.value_or(change->offset + change->newBytes.size());
-      if (activeTypingUndoRevision_.has_value() &&
+      const bool canCoalesceTyping =
+          (change->oldBytes.empty() && !change->newBytes.empty() &&
+           change->newBytes.find_first_of(" \t\r\n") == std::string::npos) ||
+          (change->newBytes.empty() && !change->oldBytes.empty() &&
+           change->oldBytes.find_first_of(" \t\r\n") == std::string::npos);
+      if (canCoalesceTyping && activeTypingUndoRevision_.has_value() &&
           app.undoTimeline().revision() == *activeTypingUndoRevision_ &&
           app.undoTimeline().appendToLatestSourceEntry(*change, afterCursor)) {
         activeTypingUndoRevision_ = app.undoTimeline().revision();
@@ -452,7 +457,11 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
         step.cursorAfter = afterCursor;
         step.changes.push_back(*change);
         app.undoTimeline().record("Edit source", std::move(step));
-        activeTypingUndoRevision_ = app.undoTimeline().revision();
+        if (canCoalesceTyping) {
+          activeTypingUndoRevision_ = app.undoTimeline().revision();
+        } else {
+          activeTypingUndoRevision_.reset();
+        }
       }
     }
   }

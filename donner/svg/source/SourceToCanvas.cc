@@ -1470,7 +1470,8 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
                       std::size_t runDocEnd, std::size_t editDocStart, std::size_t editDocEnd,
                       std::string_view replacement, std::size_t& bytesParsedThisEdit,
                       SourceEditResult& outResult) {
-  constexpr std::size_t kMaxIncrementalParseBytesPerEdit = 512u * 1024u;
+  const std::size_t maxIncrementalParseBytes =
+      std::min<std::size_t>(512u * 1024u, std::max<std::size_t>(4096u, impl.sourceText.size() * 4u));
   std::optional<SiblingRun> run = BuildRunForParent(impl, parent, runDocStart, runDocEnd);
   if (!run.has_value()) {
     return false;
@@ -1484,7 +1485,7 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
   }
   AssembleRunText(impl, *run, editDocStart, editDocEnd, replacement);
   if (bytesParsedThisEdit > 0 &&
-      bytesParsedThisEdit + run->wrappedText.size() > kMaxIncrementalParseBytesPerEdit) {
+      bytesParsedThisEdit + run->wrappedText.size() > maxIncrementalParseBytes) {
     outResult.diagnostic = ParseDiagnostic::Error(
         "Incremental parse budget exceeded",
         SourceRange{FileOffset::Offset(run->docStart), FileOffset::Offset(run->docEnd)});
@@ -2412,7 +2413,18 @@ SourceEditResult SourceView::applyEdit(const SourceEdit& edit) {
         SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
     return result;
   }
-  DocumentMutationBatch batch(access->documentState(), /*commitOnScopeExit=*/false);
+  const std::uint64_t prevSourceVersion = impl_->sourceVersion;
+  DocumentMutationBatch batch(access->documentState(), /*commitOnScopeExit=*/true);
+  struct CancelUnchangedBatch {
+    DocumentMutationBatch& batch;
+    const SourceViewImpl& impl;
+    std::uint64_t prevVersion;
+    ~CancelUnchangedBatch() {
+      if (impl.sourceVersion == prevVersion) {
+        batch.cancel();
+      }
+    }
+  } cancelGuard{batch, *impl_, prevSourceVersion};
   const std::string currentPane = impl_->drafts.buildPaneText(impl_->sourceText);
   if (!ValidateEditPreconditions(*impl_, edit, currentPane.size(), result)) {
     return result;
@@ -2471,7 +2483,18 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
         SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
     return result;
   }
-  DocumentMutationBatch batch(access->documentState(), /*commitOnScopeExit=*/false);
+  const std::uint64_t prevSourceVersion = impl_->sourceVersion;
+  DocumentMutationBatch batch(access->documentState(), /*commitOnScopeExit=*/true);
+  struct CancelUnchangedBatch {
+    DocumentMutationBatch& batch;
+    const SourceViewImpl& impl;
+    std::uint64_t prevVersion;
+    ~CancelUnchangedBatch() {
+      if (impl.sourceVersion == prevVersion) {
+        batch.cancel();
+      }
+    }
+  } cancelGuard{batch, *impl_, prevSourceVersion};
   if (docStart > docEnd || docEnd > impl_->sourceText.size()) {
     result.refused = true;
     result.diagnostic = ParseDiagnostic::Error(
@@ -2519,8 +2542,13 @@ std::size_t SourceView::retryDrafts() {
   if (!access.has_value()) {
     return 0;
   }
-  DocumentMutationBatch batch(access->documentState(), /*commitOnScopeExit=*/false);
-  return impl_->retryDraftsImpl();
+  const std::uint64_t prevSourceVersion = impl_->sourceVersion;
+  DocumentMutationBatch batch(access->documentState(), /*commitOnScopeExit=*/true);
+  const std::size_t applied = impl_->retryDraftsImpl();
+  if (impl_->sourceVersion == prevSourceVersion) {
+    batch.cancel();
+  }
+  return applied;
 }
 
 }  // namespace donner::svg::source

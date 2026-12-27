@@ -853,7 +853,7 @@ void SettleTransformAttribute(svg::SVGElement& element,
     return;
   }
   const RcString serialized =
-      (settle.fullPrecision && !settle.sourceTransformAttributeValue.has_value())
+      settle.fullPrecision
           ? (settle.transform.isIdentity() ? RcString() : toSVGTransformString(settle.transform))
           : serializeTransformForWriteback(settle.sourceTransformAttributeValue, settle.transform);
   if (std::string_view(serialized).empty()) {

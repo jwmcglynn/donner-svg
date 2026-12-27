@@ -1045,16 +1045,23 @@ std::optional<SourceByteDelta> PlanReplaceOrInsertAttribute(
   if (!escaped.has_value() || !insertPos.has_value()) {
     return std::nullopt;
   }
+  std::size_t trimPos = *insertPos;
+  while (trimPos > tagStart &&
+         (sourceText[trimPos - 1] == ' ' || sourceText[trimPos - 1] == '\t' ||
+          sourceText[trimPos - 1] == '\r' || sourceText[trimPos - 1] == '\n')) {
+    --trimPos;
+  }
+  const std::size_t trimmedBytes = *insertPos - trimPos;
   std::string addition = " ";
   addition.append(name.toString());
   addition.append("=\"");
   addition.append(*escaped);
   addition.push_back('"');
   return SourceByteDelta{
-      .start = *insertPos,
-      .oldLength = 0,
+      .start = trimPos,
+      .oldLength = trimmedBytes,
       .newText = std::move(addition),
-      .oldText = {},
+      .oldText = std::string(sourceText.substr(trimPos, trimmedBytes)),
   };
 }
 

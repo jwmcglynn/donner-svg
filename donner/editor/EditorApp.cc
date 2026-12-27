@@ -2069,6 +2069,26 @@ bool EditorApp::flushFrame() {
     refreshFirstSelectionCache();
     controller_.reset();
     controllerVersion_ = 0;
+  } else if (documentFlush.appliedUndoStep && document_.hasDocument()) {
+    const svg::SVGElement root = document_.document().svgElement();
+    const std::size_t beforeCount = selection_.size();
+    std::erase_if(selection_, [&root](const svg::SVGElement& element) {
+      if (element == root) {
+        return false;
+      }
+      for (std::optional<svg::SVGElement> cur = element.parentElement(); cur.has_value();
+           cur = cur->parentElement()) {
+        if (*cur == root) {
+          return false;
+        }
+      }
+      return true;
+    });
+    if (selection_.size() != beforeCount) {
+      refreshFirstSelectionCache();
+      controller_.reset();
+      controllerVersion_ = 0;
+    }
   }
   restorePendingSelectionTargets();
 
