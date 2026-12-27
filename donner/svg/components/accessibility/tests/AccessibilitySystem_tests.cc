@@ -859,8 +859,49 @@ TEST(AccessibilitySystemTests, ComboBoxValuesInNames) {
       <g id="typed" role="combobox" aria-label="Unit" aria-controls="units"><text>mm</text></g>
       <g role="button" aria-labelledby="typed"/>
       <g id="empty" role="combobox" aria-label="Font"/>
-      <g role="button" aria-labelledby="empty"/>)"),
-              ElementsAre("3", "1", "cm", "cm", "mm", "Font"));
+      <g role="button" aria-labelledby="empty"/>
+      <g id="hidden-units" role="listbox" display="none">
+        <g role="option" aria-selected="true" aria-label="in"/>
+      </g>
+      <g id="collapsed" role="combobox" aria-label="Length" aria-controls="hidden-units"/>
+      <g role="button" aria-labelledby="collapsed"/>)"),
+              ElementsAre("3", "1", "cm", "cm", "mm", "Font", "Length"));
+}
+
+// https://www.w3.org/TR/wai-aria-1.2/#combobox lists the roles of popups.
+TEST(AccessibilitySystemTests, ComboBoxPopupsAreNotItsValue) {
+  EXPECT_THAT(NamesOf(AccessibilityRole::Button, R"(
+      <g id="list" role="combobox" aria-label="Size">
+        <g role="listbox" aria-label="Choices"><g role="option" aria-label="S"/></g>
+      </g>
+      <g role="button" aria-labelledby="list"/>
+      <g id="tree" role="combobox" aria-label="Folder">
+        <g role="tree"><g role="treeitem" aria-selected="true" aria-label="Home"/></g>
+      </g>
+      <g role="button" aria-labelledby="tree"/>
+      <g id="grid" role="combobox" aria-label="Date">
+        <g role="grid"><g role="row"><g role="gridcell"><text>27</text></g></g></g>
+      </g>
+      <g role="button" aria-labelledby="grid"/>
+      <g id="dialog" role="combobox" aria-label="Color">
+        <g><g role="dialog" aria-label="Picker"/></g>
+      </g>
+      <g role="button" aria-labelledby="dialog"/>
+      <g id="typed" role="combobox" aria-label="Times">
+        <text>3</text>
+        <g role="group"><g role="listbox" aria-label="Choices"/></g>
+      </g>
+      <g role="button" aria-labelledby="typed"/>
+      <g id="unlabelled" role="combobox"><g role="listbox" aria-label="Choices"/></g>
+      <g role="button" aria-labelledby="unlabelled" aria-label="Fallback"/>
+      <g id="chosen" role="combobox" aria-label="Times">
+        <text>1</text>
+        <g role="dialog">
+          <g role="listbox"><g role="option" aria-selected="true" aria-label="10"/></g>
+        </g>
+      </g>
+      <g role="button" aria-labelledby="chosen"/>)"),
+              ElementsAre("Size", "Folder", "Date", "Color", "3", "Fallback", "10"));
 }
 
 TEST(AccessibilitySystemTests, ChosenOptionsContributeOnce) {
@@ -1299,6 +1340,24 @@ TEST(AccessibilitySystemTests, ReferencesToATitleWithManyEmptyElementsAreBounded
   EXPECT_FALSE(tree.complete);
   ASSERT_THAT(tree.nodes, SizeIs(kCount + 1));
   EXPECT_THAT(tree.nodes[1].name, Eq("x"));
+}
+
+// The chain is hidden, so that only one name follows it and the limit for work is not reached.
+TEST(AccessibilitySystemTests, ChainsOfOwnedOptionsAreBounded) {
+  constexpr std::size_t kLinks = 1000;
+  std::string content = R"(<g display="none"><g id="list" role="listbox" aria-owns="o0"/>)";
+  for (std::size_t i = 0; i < kLinks; ++i) {
+    content += R"(<g id="o)" + std::to_string(i) + R"(" role="option" aria-selected="true">)" +
+               (i == 0 ? "<text>first</text>" : "") + R"(<g role="listbox" aria-owns="o)" +
+               std::to_string(i + 1) + R"("/></g>)";
+  }
+  content += R"(<g id="o)" + std::to_string(kLinks) +
+             R"(" role="option" aria-selected="true" aria-label="last"/></g>
+      <g role="button" aria-labelledby="list"/>)";
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  ASSERT_THAT(tree.nodes, SizeIs(2));
+  EXPECT_THAT(tree.nodes[1].name, Eq("first"));
 }
 
 // Every reference searches the whole list again.
