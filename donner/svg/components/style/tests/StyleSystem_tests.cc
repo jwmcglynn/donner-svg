@@ -6299,4 +6299,37 @@ TEST_F(StyleSystemTest, TextPseudoFirstLetterHonorsCssPathDPropertyOnTextPathRef
               testing::Optional(Lengthd(80.0, Lengthd::Unit::Px)));
 }
 
+TEST_F(StyleSystemTest, TextPseudoFirstLetterSkipsDegenerateBasicShapeTextPathReferences) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <defs>
+        <rect id="zeroRect" width="0" height="10"/>
+        <circle id="zeroCircle" r="0"/>
+        <rect id="styledRect" width="0" height="10" style="width: 20px"/>
+      </defs>
+      <style>
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="t1" font-size="12"><textPath href="#zeroRect" font-size="40">X</textPath><textPath href="#zeroCircle" font-size="30">Y</textPath><tspan font-size="20">Hello</tspan></text>
+      <text id="t2" font-size="12"><textPath href="#styledRect" font-size="40">X</textPath><tspan font-size="20">Hello</tspan></text>
+    </svg>
+  )svg");
+
+  const auto text1 = document.querySelector("#t1");
+  ASSERT_THAT(text1, testing::Optional(testing::_));
+  const auto* pseudo1 = text1->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo1, NotNull());
+  ASSERT_THAT(pseudo1->firstLetter, NotNull());
+  EXPECT_THAT(pseudo1->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(40.0, Lengthd::Unit::Px)));
+
+  const auto text2 = document.querySelector("#t2");
+  ASSERT_THAT(text2, testing::Optional(testing::_));
+  const auto* pseudo2 = text2->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo2, NotNull());
+  ASSERT_THAT(pseudo2->firstLetter, NotNull());
+  EXPECT_THAT(pseudo2->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(80.0, Lengthd::Unit::Px)));
+}
+
 }  // namespace donner::svg::components

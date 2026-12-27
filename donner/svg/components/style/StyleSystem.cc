@@ -5683,8 +5683,18 @@ bool HasNonEmptyPathDataString(std::string_view d) {
   return false;
 }
 
+const PropertyRegistry* EnsureReferencedShapeStyle(EntityHandle handle) {
+  const auto* computed = handle.try_get<ComputedStyleComponent>();
+  if ((!computed || !computed->style) && !GetStyleResourceBudget(*handle.registry()).rejected()) {
+    ParseWarningSink sink;
+    StyleSystem().computeStyle(handle, sink);
+    computed = handle.try_get<ComputedStyleComponent>();
+  }
+  return (computed && computed->properties()) ? computed->properties() : nullptr;
+}
+
 bool HasUsableBasicShapeTextPath(EntityHandle handle) {
-  if (handle.any_of<RectComponent, CircleComponent, EllipseComponent, LineComponent>()) {
+  if (handle.all_of<LineComponent>()) {
     return true;
   }
   if (const auto* animatedPoly = handle.try_get<AnimatedPolyComponent>()) {
@@ -5693,20 +5703,40 @@ bool HasUsableBasicShapeTextPath(EntityHandle handle) {
   if (const auto* poly = handle.try_get<PolyComponent>()) {
     return !poly->points.empty();
   }
+  const PropertyRegistry* props = EnsureReferencedShapeStyle(handle);
+  if (!props) {
+    return false;
+  }
+  const auto* document = handle.registry()->ctx().find<SVGDocumentContext>();
+  const RootFontEvalContext rootCtx =
+      BuildRootFontEvalContext(*handle.registry(), document, handle.entity(), *props);
+  const FontMetrics fm = FontMetrics::DefaultsWithFontSize(props->fontSize.get().value().value);
+  ParseWarningSink sink;
+  if (const auto* rect = handle.try_get<RectComponent>()) {
+    const ComputedRectComponent computed(rect->properties, props->unparsedProperties, sink);
+    return computed.properties.width.get().value().toPixels(rootCtx.viewportBox, fm,
+                                                            Lengthd::Extent::X) > 0.0 &&
+           computed.properties.height.get().value().toPixels(rootCtx.viewportBox, fm,
+                                                             Lengthd::Extent::Y) > 0.0;
+  }
+  if (const auto* circle = handle.try_get<CircleComponent>()) {
+    const ComputedCircleComponent computed(circle->properties, props->unparsedProperties, sink);
+    return computed.properties.r.get().value().toPixels(rootCtx.viewportBox, fm) > 0.0;
+  }
+  if (const auto* ellipse = handle.try_get<EllipseComponent>()) {
+    const ComputedEllipseComponent computed(ellipse->properties, props->unparsedProperties, sink);
+    return std::get<1>(computed.properties.calculateRx(rootCtx.viewportBox, fm)) > 0.0 &&
+           std::get<1>(computed.properties.calculateRy(rootCtx.viewportBox, fm)) > 0.0;
+  }
   return false;
 }
 
 void ApplyStyledPathDataForTextPath(EntityHandle handle, Property<RcString>& actualD) {
-  const auto* computed = handle.try_get<ComputedStyleComponent>();
-  if ((!computed || !computed->style) && !GetStyleResourceBudget(*handle.registry()).rejected()) {
-    ParseWarningSink sink;
-    StyleSystem().computeStyle(handle, sink);
-    computed = handle.try_get<ComputedStyleComponent>();
-  }
-  if (!computed || !computed->properties()) {
+  const PropertyRegistry* props = EnsureReferencedShapeStyle(handle);
+  if (!props) {
     return;
   }
-  const auto& unparsed = computed->properties()->unparsedProperties;
+  const auto& unparsed = props->unparsedProperties;
   const auto it = unparsed.find("d");
   if (it == unparsed.end()) {
     return;
