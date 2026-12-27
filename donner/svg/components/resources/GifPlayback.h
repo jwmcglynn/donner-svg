@@ -1,6 +1,7 @@
 #pragma once
 /// @file
-/// Playback scheduling and incremental frame advancement for animated GIF `<image>` elements.
+/// Playback scheduling and incremental frame advancement for animated GIF and WebP
+/// `<image>` elements.
 
 #include <cstddef>
 #include <cstdint>
@@ -14,7 +15,8 @@ class ImageAnimation;
 
 namespace donner::svg::components {
 
-/// Default maximum canvas RGBA bytes decoded per draw call while catching up an animated GIF.
+/// Default maximum decode work per draw call while catching up an animated image, counted by
+/// \ref ImageAnimation::frameWorkBytes.
 inline constexpr std::size_t kDefaultMaxGifDecodeBytesPerDraw = 64u * 1024u * 1024u;
 
 /**
@@ -73,16 +75,17 @@ void MarkAnimatedImagesAtTime(Registry& registry, double seconds);
 void RestartAnimatedImages(Registry& registry);
 
 /**
- * Advance every attached animated `<image>` toward its target frame at \p seconds, bounding total
- * canvas bytes decoded per image in this draw to \p maxDecodeBytesPerDraw while guaranteeing at
- * least one frame of progress per uncaught image.
+ * Advance every attached animated `<image>` toward its target frame at \p seconds, bounding the
+ * decode work per image in this draw to \p maxDecodeBytesPerDraw while guaranteeing at least one
+ * frame of progress per uncaught image.
  *
  * Images whose displayed pixels change are updated via `registry.patch<LoadedImageComponent>` so
  * renderer caches and GPU resident textures invalidate automatically.
  *
  * @param registry Document ECS registry.
  * @param seconds Current document time in seconds.
- * @param maxDecodeBytesPerDraw Per-image decode budget in RGBA canvas bytes for this draw.
+ * @param maxDecodeBytesPerDraw Per-image decode budget for this draw, counted by
+ *   \ref ImageAnimation::frameWorkBytes.
  * @param markContentFrameDirty Whether to mark `DirtyFlagsComponent::ContentFrame` on changed
  *   images.
  * @return True if any image's pixels changed during this call.

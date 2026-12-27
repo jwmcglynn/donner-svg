@@ -1,10 +1,10 @@
 #pragma once
 /// @file
-/// Renames every external symbol of the libwebp decoder that Donner builds, so that a program which
+/// Renames every external symbol of the libwebp code that Donner builds, so that a program which
 /// also links another copy of libwebp never mixes the two, and Donner's copy always allocates
 /// through \ref WebpWorkingMemory.h. The library is compiled with it (see WebpLibraryConfig.h), and
-/// Donner includes it before `<webp/decode.h>`. "libwebp" in docs/updating_dependencies.md says how
-/// to regenerate the list.
+/// Donner includes it before the headers in `<webp/>`. "libwebp" in docs/updating_dependencies.md
+/// says how to regenerate the list.
 
 // clang-format off
 #define GetColorPalette donner_libwebp_GetColorPalette
@@ -183,6 +183,17 @@
 #define WebPDecodeRGBInto donner_libwebp_WebPDecodeRGBInto
 #define WebPDecodeYUV donner_libwebp_WebPDecodeYUV
 #define WebPDecodeYUVInto donner_libwebp_WebPDecodeYUVInto
+#define WebPDemuxDelete donner_libwebp_WebPDemuxDelete
+#define WebPDemuxGetChunk donner_libwebp_WebPDemuxGetChunk
+#define WebPDemuxGetFrame donner_libwebp_WebPDemuxGetFrame
+#define WebPDemuxGetI donner_libwebp_WebPDemuxGetI
+#define WebPDemuxInternal donner_libwebp_WebPDemuxInternal
+#define WebPDemuxNextChunk donner_libwebp_WebPDemuxNextChunk
+#define WebPDemuxNextFrame donner_libwebp_WebPDemuxNextFrame
+#define WebPDemuxPrevChunk donner_libwebp_WebPDemuxPrevChunk
+#define WebPDemuxPrevFrame donner_libwebp_WebPDemuxPrevFrame
+#define WebPDemuxReleaseChunkIterator donner_libwebp_WebPDemuxReleaseChunkIterator
+#define WebPDemuxReleaseIterator donner_libwebp_WebPDemuxReleaseIterator
 #define WebPDequantizeLevels donner_libwebp_WebPDequantizeLevels
 #define WebPDispatchAlpha donner_libwebp_WebPDispatchAlpha
 #define WebPDispatchAlphaToGreen donner_libwebp_WebPDispatchAlphaToGreen
@@ -195,6 +206,7 @@
 #define WebPFreeDecBuffer donner_libwebp_WebPFreeDecBuffer
 #define WebPGetColorPalette donner_libwebp_WebPGetColorPalette
 #define WebPGetDecoderVersion donner_libwebp_WebPGetDecoderVersion
+#define WebPGetDemuxVersion donner_libwebp_WebPGetDemuxVersion
 #define WebPGetFeaturesInternal donner_libwebp_WebPGetFeaturesInternal
 #define WebPGetInfo donner_libwebp_WebPGetInfo
 #define WebPGetLinePairConverter donner_libwebp_WebPGetLinePairConverter

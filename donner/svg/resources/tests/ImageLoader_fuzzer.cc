@@ -32,14 +32,12 @@ private:
   std::vector<uint8_t> data_;
 };
 
-/// Decodes every frame of an animated GIF twice, across a restart, checking that the retained
-/// bytes stay within two canvases plus one index per screen pixel whatever the frames declare, that
-/// the canvas keeps the screen size, and that no more frames play than were admitted.
-void DecodeEveryFrame(const std::shared_ptr<const GifAnimation>& animation) {
-  const std::size_t canvasBytes =
-      std::size_t(animation->size().x) * std::size_t(animation->size().y) * 4u;
-  std::unique_ptr<GifFrameDecoder> decoder =
-      GifFrameDecoder::Create(animation, [canvasBytes](std::size_t bytes) {
+/// Decodes every frame of an animated image twice, across a restart, checking that the retained
+/// bytes stay within two canvases plus one byte per canvas pixel whatever the frames declare, that
+/// the canvas keeps its size of \p canvasBytes, and that no more frames play than were admitted.
+void DecodeEveryFrame(const ImageAnimation& animation, std::size_t canvasBytes) {
+  const std::unique_ptr<ImageFrameDecoder> decoder =
+      animation.createDecoder([canvasBytes](std::size_t bytes) {
         if (bytes > canvasBytes * 2u + canvasBytes / 4u) {
           std::abort();
         }
@@ -52,8 +50,8 @@ void DecodeEveryFrame(const std::shared_ptr<const GifAnimation>& animation) {
     std::size_t frames = 0;
     while (decoder->advance()) {
       ++frames;
-      if (decoder->canvas().size() != canvasBytes || frames > animation->frames().size() ||
-          decoder->decodedBytesForTesting() > animation->decodedBytesPerPass()) {
+      if (decoder->canvas().size() != canvasBytes || frames > animation.frameCount() ||
+          decoder->decodedBytesForTesting() != std::uint64_t{frames} * canvasBytes) {
         std::abort();
       }
     }
@@ -99,6 +97,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         remainingResourceBytes != maximumDecodedImageSize - image.data.size()) {
       std::abort();
     }
+    // The GIF index is also checked below, against limits of its own.
+    if (image.animation != nullptr &&
+        std::uint64_t{image.animation->frameCount()} * image.data.size() <=
+            std::uint64_t{fuzzCanvasCap} * 4u) {
+      DecodeEveryFrame(*image.animation, image.data.size());
+    }
   }
 
   GifAnimationLimits gifLimits;
@@ -117,7 +121,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         std::uint64_t(animation->size().x) * std::uint64_t(animation->size().y) * 4u;
     const std::uint64_t maxFuzzPassBytes = std::uint64_t{fuzzCanvasCap} * 4u;
     if (canvasBytes <= fuzzCanvasCap && animation->decodedBytesPerPass() <= maxFuzzPassBytes) {
-      DecodeEveryFrame(std::make_shared<const GifAnimation>(std::move(*animation)));
+      DecodeEveryFrame(*std::make_shared<const GifAnimation>(std::move(*animation)),
+                       static_cast<std::size_t>(canvasBytes));
     }
   }
 

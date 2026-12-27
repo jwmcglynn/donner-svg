@@ -4,7 +4,7 @@ load("@rules_python//python:defs.bzl", "py_test")
 load("//build_defs:packaged_resources.bzl", "packaged_resources")
 load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test", "donner_multi_transitioned_test", "donner_webp_disabled_test")
 
-# Decodes still WebP images through libwebp. Off, the library is not linked and a WebP image fails
+# Decodes WebP images through libwebp. Off, the library is not linked and a WebP image fails
 # to load with a warning. See "WebP images" in docs/building.md.
 bool_flag(
     name = "webp",
@@ -88,6 +88,7 @@ donner_cc_library(
     ],
     implementation_deps = select({
         ":webp_enabled": [
+            ":webp_animation",
             ":webp_working_memory",
             "@libwebp//:libwebp",
         ],
@@ -108,6 +109,45 @@ donner_cc_library(
     ],
     # Compiles with DONNER_WEBP_ENABLED, which the variant-neutral configuration would reset.
     variant_neutral = False,
+)
+
+# Needs libwebp, so only a build that decodes WebP depends on it.
+donner_cc_library(
+    name = "webp_animation",
+    srcs = ["WebpAnimation.cc"],
+    hdrs = ["WebpAnimation.h"],
+    implementation_deps = [
+        ":webp_working_memory",
+        "@libwebp//:libwebp",
+    ],
+    deps = [
+        ":image_animation",
+        ":url_loader",
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "webp_test_file",
+    testonly = True,
+    hdrs = ["tests/WebpTestFile.h"],
+    visibility = ["//donner/svg:__subpackages__"],
+)
+
+donner_cc_test(
+    name = "webp_animation_tests",
+    srcs = ["tests/WebpAnimation_tests.cc"],
+    data = ["tests/image_loader_corpus/exceeds-working-memory-32x32.webp"],
+    target_compatible_with = select({
+        ":webp_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":webp_animation",
+        ":webp_test_file",
+        "//donner/base:base_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
 )
 
 # Compiled into @libwebp (third_party/BUILD.libwebp), which allocates through it.
@@ -469,16 +509,18 @@ donner_cc_test(
     data = [
         "tests/image_loader_corpus/huge-dimensions-lossless.webp",
         "tests/image_loader_corpus/malformed-animated-header-only-max-canvas.webp",
+        "tests/image_loader_corpus/malformed-animated-truncated.webp",
         "tests/image_loader_corpus/malformed-canvas-frame-mismatch.webp",
         "tests/image_loader_corpus/malformed-truncated-lossless.webp",
         "tests/image_loader_corpus/regression-gif-declared-canvas.gif",
-        "tests/image_loader_corpus/unsupported-animated-two-frames.webp",
         "tests/image_loader_corpus/exceeds-working-memory-32x32.webp",
+        "tests/image_loader_corpus/exceeds-working-memory-animated-first-frame.webp",
         "tests/image_loader_corpus/malformed-canvas-header-only.webp",
         "tests/image_loader_corpus/valid-1x1-lossless-alpha.webp",
         "tests/image_loader_corpus/valid-4x4-lossy-alpha.webp",
         "tests/image_loader_corpus/valid-4x4-lossy-icc-exif.webp",
         "tests/image_loader_corpus/valid-4x4-lossy.webp",
+        "tests/image_loader_corpus/valid-animated-two-frames.webp",
         "tests/image_loader_production_corpus/valid-2048x2048-uniform.png",
         "//third_party/resvg-test-suite:resources",
     ],

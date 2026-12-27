@@ -23,8 +23,8 @@ struct ImageResource {
   /// Height of the image, in pixels.
   int height = 0;
 
-  /// Indexed multi-frame GIF animation when this raster is an animated GIF; null for static images
-  /// and single-frame GIFs.
+  /// Indexed frames when this raster is an animated GIF or WebP with several; null for static
+  /// images and single-frame GIFs.
   std::shared_ptr<const ImageAnimation> animation;
 };
 

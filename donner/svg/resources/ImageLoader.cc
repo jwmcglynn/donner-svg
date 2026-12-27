@@ -12,6 +12,7 @@
 #include "donner/svg/resources/GifAnimation.h"
 #include "donner/svg/resources/RasterImageDecoder.h"
 #ifdef DONNER_WEBP_ENABLED
+#include "donner/svg/resources/WebpAnimation.h"
 #include "donner/svg/resources/WebpWorkingMemory.h"
 // clang-format off: the new names have to be defined before the library's header.
 #include "donner/svg/resources/WebpLibrarySymbols.h"
@@ -151,18 +152,72 @@ size_t AmplificationBudget(size_t inputBytes, size_t maximumDecodedImageSize) {
                   std::max(ImageLoader::kMinimumDecodedImageAllowance, ratioBudget));
 }
 
+/// Limits for an animation whose canvas is admitted at up to \p decodedLimit bytes.
+ImageAnimationLimits AnimationLimits(size_t decodedLimit) {
+  ImageAnimationLimits limits;
+  limits.maxDimension = kMaxImageDimension;
+  limits.maxDecodedBytesPerPass =
+      std::max(limits.maxDecodedBytesPerPass, static_cast<std::uint64_t>(decodedLimit));
+  return limits;
+}
+
+/// Takes the first frame, which \p decoder has drawn, as the image, and attaches \p animation if it
+/// has more frames and \p animationAdmission admits what it holds.
+ImageResource TakeFirstFrame(ImageFrameDecoder& decoder,
+                             std::shared_ptr<const ImageAnimation> animation, int width, int height,
+                             const ImageLoader::DecodedImageAdmission& animationAdmission) {
+  ImageResource result;
+  result.data = decoder.takeCanvas();
+  result.width = width;
+  result.height = height;
+  if (animation->frameCount() > 1 &&
+      (!animationAdmission || animationAdmission(animation->heldBytes()))) {
+    result.animation = std::move(animation);
+  }
+  return result;
+}
+
 #ifdef DONNER_WEBP_ENABLED
-std::variant<ImageResource, UrlLoaderError> LoadWebpImage(
-    std::span<const uint8_t> fileContents, size_t maximumDecodedImageSize,
+/// Decodes the first frame of an animated file whose canvas size is within the limits.
+std::variant<ImageResource, UrlLoaderError> LoadAnimatedWebpImage(
+    std::vector<uint8_t>&& fileContents, size_t canvasBytes, size_t decodedLimit,
     const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
+    const ImageLoader::DecodedImageAdmission& animationAdmission,
+    bool& decodedImageAdmissionRefused) {
+  std::variant<WebpAnimation, UrlLoaderError> parsed =
+      WebpAnimation::Parse(std::make_shared<const std::vector<uint8_t>>(std::move(fileContents)),
+                           AnimationLimits(decodedLimit));
+  if (const UrlLoaderError* error = std::get_if<UrlLoaderError>(&parsed)) {
+    return *error;
+  }
+  if (decodedImageAdmission && !decodedImageAdmission(canvasBytes)) {
+    decodedImageAdmissionRefused = true;
+    return UrlLoaderError::ResourceTooLarge;
+  }
+
+  auto animation =
+      std::make_shared<const WebpAnimation>(std::get<WebpAnimation>(std::move(parsed)));
+  const std::unique_ptr<WebpFrameDecoder> decoder = WebpFrameDecoder::Create(animation, {});
+  if (!decoder) {
+    return UrlLoaderError::ResourceTooLarge;
+  }
+  if (!decoder->advance()) {
+    return decoder->workingMemoryRefused() ? UrlLoaderError::ResourceTooLarge
+                                           : UrlLoaderError::DataCorrupt;
+  }
+  const Vector2i size = animation->size();
+  return TakeFirstFrame(*decoder, std::move(animation), size.x, size.y, animationAdmission);
+}
+
+std::variant<ImageResource, UrlLoaderError> LoadWebpImage(
+    std::vector<uint8_t>&& fileContents, size_t maximumDecodedImageSize,
+    const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
+    const ImageLoader::DecodedImageAdmission& animationAdmission,
     bool& decodedImageAdmissionRefused) {
   // Reads only the headers. If the file has a frame header, its dimensions agree with the canvas.
   WebPBitstreamFeatures features{};
   if (WebPGetFeatures(fileContents.data(), fileContents.size(), &features) != VP8_STATUS_OK) {
     return UrlLoaderError::DataCorrupt;
-  }
-  if (features.has_animation) {
-    return UrlLoaderError::UnsupportedFormat;
   }
   const std::optional<size_t> dataSize = RgbaByteSize(features.width, features.height);
   if (!dataSize.has_value()) {
@@ -171,6 +226,11 @@ std::variant<ImageResource, UrlLoaderError> LoadWebpImage(
   const size_t decodedLimit = AmplificationBudget(fileContents.size(), maximumDecodedImageSize);
   if (*dataSize > decodedLimit) {
     return UrlLoaderError::ResourceTooLarge;
+  }
+  if (features.has_animation) {
+    return LoadAnimatedWebpImage(std::move(fileContents), *dataSize, decodedLimit,
+                                 decodedImageAdmission, animationAdmission,
+                                 decodedImageAdmissionRefused);
   }
   if (decodedImageAdmission && !decodedImageAdmission(*dataSize)) {
     decodedImageAdmissionRefused = true;
@@ -191,56 +251,24 @@ std::variant<ImageResource, UrlLoaderError> LoadWebpImage(
   return result;
 }
 #else
-std::variant<ImageResource, UrlLoaderError> LoadWebpImage(std::span<const uint8_t>, size_t,
+std::variant<ImageResource, UrlLoaderError> LoadWebpImage(std::vector<uint8_t>&&, size_t,
+                                                          const ImageLoader::DecodedImageAdmission&,
                                                           const ImageLoader::DecodedImageAdmission&,
                                                           bool&) {
   return UrlLoaderError::WebpNotBuiltIn;
 }
 #endif  // DONNER_WEBP_ENABLED
 
-struct ParsedGifResult {
-  std::optional<GifAnimation> animation;
-  bool animatedCandidate = false;
-};
-
-ParsedGifResult ParseGifForLoader(const std::shared_ptr<const std::vector<std::uint8_t>>& bytes,
-                                  size_t decodedLimit) {
-  GifAnimationLimits fullLimits;
-  fullLimits.maxDimension = kMaxImageDimension;
-  fullLimits.maxDecodedBytesPerPass =
-      std::max(fullLimits.maxDecodedBytesPerPass, static_cast<std::uint64_t>(decodedLimit));
-  if (std::optional<GifAnimation> parsed = GifAnimation::Parse(bytes, fullLimits)) {
-    const bool animatedCandidate = parsed->frames().size() > 1;
-    return {std::move(parsed), animatedCandidate};
+std::optional<GifAnimation> ParseGifForLoader(
+    const std::shared_ptr<const std::vector<std::uint8_t>>& bytes, size_t decodedLimit) {
+  GifAnimationLimits limits = AnimationLimits(decodedLimit);
+  if (std::optional<GifAnimation> parsed = GifAnimation::Parse(bytes, limits)) {
+    return parsed;
   }
-
-  GifAnimationLimits singleFrameLimits;
-  singleFrameLimits.maxDimension = kMaxImageDimension;
-  singleFrameLimits.maxFrames = 1;
-  singleFrameLimits.maxTotalDurationMs = std::numeric_limits<std::uint64_t>::max();
-  singleFrameLimits.maxDecodedBytesPerPass =
-      std::max(singleFrameLimits.maxDecodedBytesPerPass, static_cast<std::uint64_t>(decodedLimit));
-  return {GifAnimation::Parse(bytes, singleFrameLimits), false};
-}
-
-std::variant<ImageResource, UrlLoaderError> DecodeGifFirstFrame(
-    ParsedGifResult&& parsed, int width, int height,
-    const ImageLoader::DecodedImageAdmission& animationAdmission) {
-  auto animation = std::make_shared<const GifAnimation>(std::move(*parsed.animation));
-  std::unique_ptr<GifFrameDecoder> decoder = GifFrameDecoder::Create(animation, {});
-  if (!decoder || !decoder->advance()) {
-    return UrlLoaderError::DataCorrupt;
-  }
-
-  ImageResource result;
-  result.data = decoder->takeCanvas();
-  result.width = width;
-  result.height = height;
-  if (parsed.animatedCandidate &&
-      (!animationAdmission || animationAdmission(animation->heldBytes()))) {
-    result.animation = std::move(animation);
-  }
-  return result;
+  // The first frame alone may last longer than an animation.
+  limits.maxFrames = 1;
+  limits.maxTotalDurationMs = std::numeric_limits<std::uint64_t>::max();
+  return GifAnimation::Parse(bytes, limits);
 }
 
 std::variant<ImageResource, UrlLoaderError> LoadGifImage(
@@ -263,8 +291,8 @@ std::variant<ImageResource, UrlLoaderError> LoadGifImage(
   }
 
   auto sharedBytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(fileContents));
-  ParsedGifResult parsed = ParseGifForLoader(sharedBytes, decodedLimit);
-  if (!parsed.animation.has_value()) {
+  std::optional<GifAnimation> parsed = ParseGifForLoader(sharedBytes, decodedLimit);
+  if (!parsed.has_value()) {
     return UrlLoaderError::DataCorrupt;
   }
   if (decodedImageAdmission && !decodedImageAdmission(*dataSize)) {
@@ -272,7 +300,12 @@ std::variant<ImageResource, UrlLoaderError> LoadGifImage(
     return UrlLoaderError::ResourceTooLarge;
   }
 
-  return DecodeGifFirstFrame(std::move(parsed), width, height, animationAdmission);
+  auto animation = std::make_shared<const GifAnimation>(std::move(*parsed));
+  const std::unique_ptr<GifFrameDecoder> decoder = GifFrameDecoder::Create(animation, {});
+  if (!decoder || !decoder->advance()) {
+    return UrlLoaderError::DataCorrupt;
+  }
+  return TakeFirstFrame(*decoder, std::move(animation), width, height, animationAdmission);
 }
 
 struct StbiImageInfo {
@@ -387,8 +420,8 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
 
   // The contents select the decoder, whichever accepted type was declared.
   if (IsWebp(fileContents)) {
-    return LoadWebpImage(fileContents, maximumDecodedImageSize, decodedImageAdmission,
-                         decodedImageAdmissionRefused);
+    return LoadWebpImage(std::move(fileContents), maximumDecodedImageSize, decodedImageAdmission,
+                         animationAdmission, decodedImageAdmissionRefused);
   }
 
   // Only send remaining inputs to stb when they begin with one of its supported magic bytes. This

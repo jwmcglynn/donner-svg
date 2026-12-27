@@ -509,7 +509,7 @@ std::optional<GifAnimation> GifAnimation::Parse(
   }
   animation.size_ = screen->size;
 
-  ImageFrameAdmission admission(screen->size, animation.bytes_->size(), limits);
+  ImageFrameAdmission admission(animation.bytes_->size(), limits);
   GraphicControl control;
   while (const std::optional<std::uint8_t> tag = reader.u8()) {
     if (*tag == kExtensionIntroducer) {
@@ -523,7 +523,7 @@ std::optional<GifAnimation> GifAnimation::Parse(
     }
     const std::optional<GifFrame> frame = ReadImage(reader, globalTable, control, screen->size);
     control = GraphicControl();
-    if (!frame || !admission.admit(frame->delayMs)) {
+    if (!frame || !admission.admit(frame->delayMs, animation.canvasBytes())) {
       break;
     }
     animation.usesRestorePrevious_ |= frame->disposal == GifDisposal::RestorePrevious;
@@ -533,7 +533,7 @@ std::optional<GifAnimation> GifAnimation::Parse(
     animation.frames_.push_back(*frame);
   }
   animation.totalDurationMs_ = admission.totalDurationMs();
-  animation.decodedBytesPerPass_ = admission.decodedBytesPerPass();
+  animation.decodedBytesPerPass_ = admission.workBytesPerPass();
   if (animation.frames_.empty()) {
     return std::nullopt;
   }

@@ -105,13 +105,13 @@ bool EnsureDecoderReady(const std::shared_ptr<const ImageAnimation>& animation,
   return true;
 }
 
-bool PositionDecoderAtOrBefore(ImageFrameDecoder& decoder, std::size_t targetFrame,
-                               std::size_t canvasBytes, std::size_t& decodedBytesThisDraw) {
+bool PositionDecoderAtOrBefore(const ImageAnimation& animation, ImageFrameDecoder& decoder,
+                               std::size_t targetFrame, std::uint64_t& workThisDraw) {
   if (!decoder.currentFrame().has_value()) {
     if (!decoder.advance()) {
       return false;
     }
-    decodedBytesThisDraw += canvasBytes;
+    workThisDraw += animation.frameWorkBytes(0);
     return true;
   }
 
@@ -120,19 +120,19 @@ bool PositionDecoderAtOrBefore(ImageFrameDecoder& decoder, std::size_t targetFra
     if (!decoder.advance()) {
       return false;
     }
-    decodedBytesThisDraw += canvasBytes;
+    workThisDraw += animation.frameWorkBytes(0);
   }
   return true;
 }
 
+/// Whether the frame after the current one, which takes \p nextWork, has to wait for another draw.
 bool ShouldStopCatchUp(const ImageFrameDecoder& decoder, std::size_t displayedFrame,
-                       std::size_t decodedBytesThisDraw, std::size_t canvasBytes,
-                       std::size_t maxDecodeBytesPerDraw) {
-  if (decodedBytesThisDraw == 0 || *decoder.currentFrame() == displayedFrame) {
+                       std::uint64_t workThisDraw, std::uint64_t nextWork,
+                       std::uint64_t maxDecodeBytesPerDraw) {
+  if (workThisDraw == 0 || *decoder.currentFrame() == displayedFrame) {
     return false;
   }
-  return decodedBytesThisDraw > maxDecodeBytesPerDraw ||
-         canvasBytes > maxDecodeBytesPerDraw - decodedBytesThisDraw;
+  return workThisDraw > maxDecodeBytesPerDraw || nextWork > maxDecodeBytesPerDraw - workThisDraw;
 }
 
 void ApplyDecodedFrame(Registry& registry, Entity entity, std::size_t reachedFrame,
@@ -168,18 +168,17 @@ bool AdvanceSingleImage(Registry& registry, Entity entity, double seconds,
     return false;
   }
 
-  const std::size_t canvasBytes = loaded.image->data.size();
-  std::size_t decodedBytesThisDraw = 0;
-  if (!PositionDecoderAtOrBefore(*playback.decoder, targetFrame, canvasBytes,
-                                 decodedBytesThisDraw)) {
+  std::uint64_t workThisDraw = 0;
+  if (!PositionDecoderAtOrBefore(*animation, *playback.decoder, targetFrame, workThisDraw)) {
     playback.playableFrameCount = std::max<std::size_t>(1, playback.decoder->playableFrameCount());
     playback.caughtUp = true;
     return false;
   }
 
   while (*playback.decoder->currentFrame() < targetFrame) {
-    if (ShouldStopCatchUp(*playback.decoder, playback.displayedFrame, decodedBytesThisDraw,
-                          canvasBytes, maxDecodeBytesPerDraw)) {
+    const std::uint64_t nextWork = animation->frameWorkBytes(*playback.decoder->currentFrame() + 1);
+    if (ShouldStopCatchUp(*playback.decoder, playback.displayedFrame, workThisDraw, nextWork,
+                          maxDecodeBytesPerDraw)) {
       break;
     }
     if (!playback.decoder->advance()) {
@@ -188,7 +187,7 @@ bool AdvanceSingleImage(Registry& registry, Entity entity, double seconds,
       targetFrame = SelectGifFrame(*animation, playback.playableFrameCount, seconds);
       break;
     }
-    decodedBytesThisDraw += canvasBytes;
+    workThisDraw += nextWork;
   }
 
   const std::size_t reachedFrame = *playback.decoder->currentFrame();

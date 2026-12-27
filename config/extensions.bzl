@@ -35,7 +35,7 @@ Threading:
                      Incompatible with renderer="geode" (Geode always builds with threads).
 
 Images:
-  - webp=True:  Still WebP images decode, through libwebp (default).
+  - webp=True:  WebP images decode, through libwebp (default).
   - webp=False: libwebp is not linked and a WebP image fails to load with a warning. Same as
                 --@donner//donner/svg/resources:webp=false.
 """

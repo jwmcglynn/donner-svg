@@ -56,8 +56,8 @@ public:
    * decoded raster output.
    * @param maximumDecodedImageSize Maximum decoded RGBA bytes accepted for one image.
    * @param decodedImageAdmission Optional exact decoded-byte admission callback.
-   * @param animationAdmission Optional non-fatal admission callback for retained animated-GIF
-   *   index bytes; returning false keeps the static first frame without animation.
+   * @param animationAdmission Optional non-fatal admission callback for the retained index bytes of
+   * an animated GIF or WebP; returning false keeps the static first frame without animation.
    */
   explicit ImageLoader(ResourceLoaderInterface& resourceLoader,
                        size_t maximumResourceSize = UrlLoader::kDefaultMaximumResourceSize,

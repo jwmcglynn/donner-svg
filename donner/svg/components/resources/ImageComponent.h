@@ -105,9 +105,9 @@ private:
 };
 
 /**
- * Per-element playback state for an animated GIF `<image>`, owned by \ref LoadedImageComponent.
- * The incremental decoder is created lazily on the first draw past frame 0 and destroyed before
- * releasing its document-family byte reservation.
+ * Per-element playback state for an animated GIF or WebP `<image>`, owned by \ref
+ * LoadedImageComponent. The incremental decoder is created lazily on the first draw past frame 0
+ * and destroyed before releasing its document-family byte reservation.
  */
 struct GifPlaybackState {
   GifPlaybackState();
@@ -131,7 +131,7 @@ struct GifPlaybackState {
 
 /**
  * Loaded raster image resource, created from a \ref ImageComponent when the href references a
- * raster image (PNG, JPEG, GIF, or still WebP).
+ * raster image (PNG, JPEG, GIF, or WebP).
  */
 struct LoadedImageComponent {
   LoadedImageComponent();

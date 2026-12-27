@@ -278,13 +278,47 @@ TEST_F(ImageLoaderWebp, WebpDecodedLimitAdmitsExactRgbaSizeAndRefusesOneByteLess
   ExpectImageLoaderError(limitedLoader.fromUri("image.webp"), UrlLoaderError::ResourceTooLarge);
 }
 
-TEST_F(ImageLoaderWebp, RefusesAnimatedWebpBeforeReservingPixels) {
+TEST_F(ImageLoaderWebp, AnimatedWebpGivesItsFirstFrameAndTheAnimation) {
   const WebpLoadAttempts attempts =
-      LoadWebpThroughEveryPath(ReadWebpCorpusBytes("unsupported-animated-two-frames.webp"));
+      LoadWebpThroughEveryPath(ReadWebpCorpusBytes("valid-animated-two-frames.webp"));
+  EXPECT_THAT(attempts.results,
+              testing::Each(testing::VariantWith<ImageResource>(testing::AllOf(
+                  testing::Field("width", &ImageResource::width, 2),
+                  testing::Field("height", &ImageResource::height, 2),
+                  testing::Field("data", &ImageResource::data,
+                                 testing::ElementsAre(255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0,
+                                                      255, 255, 0, 0, 255)),
+                  testing::Field("animation", &ImageResource::animation,
+                                 testing::Pointee(testing::Property(
+                                     "frameCount", &ImageAnimation::frameCount, 2u)))))));
+  EXPECT_THAT(attempts.admissionRequests, testing::ElementsAre(16u, 16u, 16u));
+}
+
+TEST_F(ImageLoaderWebp, RefusedAnimationLeavesTheFirstFrameOfAWebp) {
+  StaticResourceLoader resource(ReadWebpCorpusBytes("valid-animated-two-frames.webp"));
+  std::vector<std::size_t> requests;
+  ImageLoader loader(resource, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                     ImageLoader::kDefaultMaximumDecodedImageSize, {}, [&](std::size_t bytes) {
+                       requests.push_back(bytes);
+                       return false;
+                     });
+  EXPECT_THAT(loader.fromUri("image.webp"),
+              testing::VariantWith<ImageResource>(testing::AllOf(
+                  testing::Field("data", &ImageResource::data, testing::SizeIs(16)),
+                  testing::Field("animation", &ImageResource::animation, testing::IsNull()))));
+  EXPECT_THAT(requests, testing::ElementsAre(testing::Gt(0u)));
+  EXPECT_THAT(loader.decodedImageAdmissionRefused(), testing::IsFalse());
+}
+
+TEST_F(ImageLoaderWebp, AnimatedWebpWithoutAUsableFirstFrameFailsLikeAStillOne) {
+  const auto load = [](std::string_view name) {
+    return LoadWebpThroughEveryPath(ReadWebpCorpusBytes(name)).results;
+  };
+  EXPECT_THAT(load("malformed-animated-truncated.webp"),
+              testing::Each(testing::VariantWith<UrlLoaderError>(UrlLoaderError::DataCorrupt)));
   EXPECT_THAT(
-      attempts.results,
-      testing::Each(testing::VariantWith<UrlLoaderError>(UrlLoaderError::UnsupportedFormat)));
-  EXPECT_THAT(attempts.admissionRequests, testing::IsEmpty());
+      load("exceeds-working-memory-animated-first-frame.webp"),
+      testing::Each(testing::VariantWith<UrlLoaderError>(UrlLoaderError::ResourceTooLarge)));
 }
 
 TEST_F(ImageLoaderWebp, RefusesAnimatedWebpHeaderWithoutFramesBeforeReservingPixels) {
@@ -417,7 +451,8 @@ TEST(ImageLoader, BuildWithoutWebpRefusesItAndStillLoadsOtherFormats) {
     GTEST_SKIP() << "This build decodes WebP";
   }
   for (const std::string_view name :
-       {"valid-1x1-lossless-alpha.webp", "valid-4x4-lossy.webp", "huge-dimensions-lossless.webp"}) {
+       {"valid-1x1-lossless-alpha.webp", "valid-4x4-lossy.webp", "valid-animated-two-frames.webp",
+        "huge-dimensions-lossless.webp"}) {
     const WebpLoadAttempts attempts = LoadWebpThroughEveryPath(ReadWebpCorpusBytes(name));
     EXPECT_THAT(attempts.results,
                 testing::Each(testing::VariantWith<UrlLoaderError>(UrlLoaderError::WebpNotBuiltIn)))

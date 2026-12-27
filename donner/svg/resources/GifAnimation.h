@@ -108,6 +108,10 @@ public:
   [[nodiscard]] std::uint32_t frameDelayMs(std::size_t index) const override {
     return frames_[index].delayMs;
   }
+  /// The bytes of the canvas, for every frame.
+  [[nodiscard]] std::uint64_t frameWorkBytes(std::size_t /*index*/) const override {
+    return canvasBytes();
+  }
   [[nodiscard]] std::unique_ptr<ImageFrameDecoder> createDecoder(
       const std::function<bool(std::size_t)>& admission) const override;
   /// Sum of the admitted frames' delays, in milliseconds.
@@ -126,6 +130,10 @@ public:
   [[nodiscard]] std::span<const std::uint8_t> bytes() const UTILS_LIFETIME_BOUND { return *bytes_; }
 
 private:
+  [[nodiscard]] std::uint64_t canvasBytes() const {
+    return std::uint64_t(size_.x) * std::uint64_t(size_.y) * 4u;
+  }
+
   GifAnimation() = default;
 
   std::shared_ptr<const std::vector<std::uint8_t>> bytes_;
