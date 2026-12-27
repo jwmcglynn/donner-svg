@@ -59,6 +59,9 @@ struct EditorControlSessionTestAccess {
   static void setLayerScanLimits(EditorControlSession& session, const DependentScanLimits& limits) {
     session.layerScanLimits_ = limits;
   }
+  static std::optional<svg::RendererBitmap> displayedBitmap(EditorControlSession& session) {
+    return session.composeDisplayFrameBitmap(session.currentDisplayFrame());
+  }
 };
 
 TEST(EditorControlSessionTest, MetadataOnlyTileKeepsMovableLayerOwnership) {
@@ -4360,6 +4363,63 @@ TEST(EditorControlAgentToolsTest, RenderAfterReferenceRectUsesTheDocumentCanvas)
   ASSERT_THAT(result.isError, testing::IsFalse()) << result.body.dump(2);
   const json& comparison = result.body.at("frames").at(0).at("comparison");
   EXPECT_THAT(comparison.at("differing_pixels").get<int>(), testing::Eq(0)) << comparison.dump(2);
+}
+
+constexpr std::string_view kDisplayedDocument =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">
+      <rect id="background" width="40" height="20" fill="#dc2626"/>
+      <rect id="foreground" x="12" y="4" width="16" height="12" fill="#2563eb"/></svg>)svg";
+
+/// Calls `render` once for each entry of \p renders, then returns the image that
+/// `click_layer_button` shows from before its own render.
+svg::RendererBitmap ImageBeforeClick(const std::vector<json>& renders) {
+  EditorControlSession session;
+  LoadComparisonScene(session, kDisplayedDocument, Vector2i(40, 20));
+  for (const json& arguments : renders) {
+    const ToolCallResult rendered = session.handleToolCall("render", arguments);
+    EXPECT_THAT(rendered.isError, testing::IsFalse()) << rendered.body.dump(2);
+  }
+  const ToolCallResult click = session.handleToolCall(
+      "click_layer_button", json{{"selector", "#foreground"}, {"render_after_click", false}});
+  EXPECT_THAT(click.isError, testing::IsFalse()) << click.body.dump(2);
+
+  const std::optional<svg::RendererBitmap> displayed =
+      EditorControlSessionTestAccess::displayedBitmap(session);
+  if (click.isError || !displayed.has_value()) {
+    ADD_FAILURE() << "no image from before the click: " << click.body.dump(2);
+    return {};
+  }
+  // Ties the bitmap to the one that the tool reports.
+  EXPECT_THAT(click.body.at("display_before_render_bitmap").value("content_hash", ""),
+              testing::Eq(BitmapContentHash(*displayed).value_or("no hash")));
+  return *displayed;
+}
+
+/// A render onto the pixel grid of a reference is not what the editor displays.
+TEST(EditorControlAgentToolsTest, RenderReferenceRectKeepsTheDisplayedFrame) {
+  const json canvasRender = json::object();
+  const json placedRender{
+      {"reference_png_path", WriteWhitePng(Vector2i(40, 40), "displayed_part.png")},
+      {"reference_rect", {{"x", 10}, {"y", 0}, {"width", 20}, {"height", 20}}}};
+  tests::CompareBitmapToBitmap(ImageBeforeClick({canvasRender, placedRender}),
+                               ImageBeforeClick({canvasRender}), "displayed_after_reference_rect",
+                               tests::PixelmatchIdentityParams());
+}
+
+/// A reference that covers the document at the canvas size gets the same tiles as the canvas. The
+/// next canvas render must still deliver their pixels, because the display never received them.
+TEST(EditorControlAgentToolsTest, RenderAfterMatchingReferenceRectDisplaysEveryTile) {
+  const json canvasRender = json::object();
+  const json placedRender{
+      {"reference_png_path", WriteWhitePng(Vector2i(40, 20), "displayed_whole.png")},
+      {"reference_rect", {{"x", 0}, {"y", 0}, {"width", 40}, {"height", 20}}}};
+  const svg::RendererBitmap expected = ImageBeforeClick({canvasRender});
+  tests::CompareBitmapToBitmap(ImageBeforeClick({placedRender, canvasRender}), expected,
+                               "displayed_first_after_matching_rect",
+                               tests::PixelmatchIdentityParams());
+  tests::CompareBitmapToBitmap(ImageBeforeClick({canvasRender, placedRender, canvasRender}),
+                               expected, "displayed_again_after_matching_rect",
+                               tests::PixelmatchIdentityParams());
 }
 
 TEST(EditorControlAgentToolsTest, RenderComparisonWithoutRectsKeepsItsKeys) {
