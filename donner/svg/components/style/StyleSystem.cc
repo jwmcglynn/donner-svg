@@ -58,8 +58,13 @@
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
+#include "donner/svg/components/shape/CircleComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/components/shape/EllipseComponent.h"
+#include "donner/svg/components/shape/LineComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
+#include "donner/svg/components/shape/PolyComponent.h"
+#include "donner/svg/components/shape/RectComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/CustomPropertyMap.h"
 #include "donner/svg/components/style/DoNotInheritFillOrStrokeTag.h"
@@ -5678,6 +5683,19 @@ bool HasNonEmptyPathDataString(std::string_view d) {
   return false;
 }
 
+bool HasUsableBasicShapeTextPath(EntityHandle handle) {
+  if (handle.any_of<RectComponent, CircleComponent, EllipseComponent, LineComponent>()) {
+    return true;
+  }
+  if (const auto* animatedPoly = handle.try_get<AnimatedPolyComponent>()) {
+    return !animatedPoly->points.empty();
+  }
+  if (const auto* poly = handle.try_get<PolyComponent>()) {
+    return !poly->points.empty();
+  }
+  return false;
+}
+
 bool HasUsableReferencedTextPath(Registry& registry, const RcString& href) {
   if (href.empty()) {
     return false;
@@ -5691,7 +5709,7 @@ bool HasUsableReferencedTextPath(Registry& registry, const RcString& href) {
   }
   const auto* pathComponent = resolved->handle.try_get<PathComponent>();
   if (!pathComponent) {
-    return false;
+    return HasUsableBasicShapeTextPath(resolved->handle);
   }
   const auto* animatedPath = resolved->handle.try_get<AnimatedPathComponent>();
   if (pathComponent->splineOverride.has_value() && !animatedPath) {
