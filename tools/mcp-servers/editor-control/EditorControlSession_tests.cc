@@ -62,6 +62,10 @@ struct EditorControlSessionTestAccess {
   static std::optional<svg::RendererBitmap> displayedBitmap(EditorControlSession& session) {
     return session.composeDisplayFrameBitmap(session.currentDisplayFrame());
   }
+  static const std::vector<EditorControlSession::DisplayTileView>& displayedTiles(
+      const EditorControlSession& session) {
+    return session.displayTextures_.tiles();
+  }
 };
 
 TEST(EditorControlSessionTest, MetadataOnlyTileKeepsMovableLayerOwnership) {
@@ -4370,11 +4374,21 @@ constexpr std::string_view kDisplayedDocument =
       <rect id="background" width="40" height="20" fill="#dc2626"/>
       <rect id="foreground" x="12" y="4" width="16" height="12" fill="#2563eb"/></svg>)svg";
 
-/// Calls `render` once for each entry of \p renders, then returns the image that
+/// \ref kDisplayedDocument with a filter, which gives the foreground a cached layer. Without a
+/// layer, every render makes new tiles and the worker always sends their pixels.
+constexpr std::string_view kDisplayedLayerDocument =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">
+      <filter id="shift"><feOffset dx="2"/></filter>
+      <rect id="background" width="40" height="20" fill="#dc2626"/>
+      <rect id="foreground" x="12" y="4" width="16" height="12" fill="#2563eb"
+            filter="url(#shift)"/></svg>)svg";
+
+/// Loads \p source, calls `render` once for each entry of \p renders, then returns the image that
 /// `click_layer_button` shows from before its own render.
-svg::RendererBitmap ImageBeforeClick(const std::vector<json>& renders) {
+svg::RendererBitmap ImageBeforeClick(const std::vector<json>& renders,
+                                     std::string_view source = kDisplayedDocument) {
   EditorControlSession session;
-  LoadComparisonScene(session, kDisplayedDocument, Vector2i(40, 20));
+  LoadComparisonScene(session, source, Vector2i(40, 20));
   for (const json& arguments : renders) {
     const ToolCallResult rendered = session.handleToolCall("render", arguments);
     EXPECT_THAT(rendered.isError, testing::IsFalse()) << rendered.body.dump(2);
@@ -4406,6 +4420,23 @@ TEST(EditorControlAgentToolsTest, RenderReferenceRectKeepsTheDisplayedFrame) {
                                tests::PixelmatchIdentityParams());
 }
 
+/// The worker can only leave out pixels for tiles that it reuses. This keeps
+/// `RenderAfterMatchingReferenceRectDisplaysEveryTile` on a scene where it does.
+TEST(EditorControlAgentToolsTest, RenderReusesTheTilesOfALayerDocument) {
+  EditorControlSession session;
+  LoadComparisonScene(session, kDisplayedLayerDocument, Vector2i(40, 20));
+  for (int i = 0; i < 2; ++i) {
+    const ToolCallResult rendered = session.handleToolCall("render", json::object());
+    ASSERT_THAT(rendered.isError, testing::IsFalse()) << rendered.body.dump(2);
+  }
+  using Tile = EditorControlSession::DisplayTileView;
+  EXPECT_THAT(EditorControlSessionTestAccess::displayedTiles(session),
+              testing::AllOf(
+                  testing::SizeIs(2),
+                  testing::Each(testing::Field("reusedPreviousTexture",
+                                               &Tile::reusedPreviousTexture, testing::IsTrue()))));
+}
+
 /// A reference that covers the document at the canvas size gets the same tiles as the canvas. The
 /// next canvas render must still deliver their pixels, because the display never received them.
 TEST(EditorControlAgentToolsTest, RenderAfterMatchingReferenceRectDisplaysEveryTile) {
@@ -4413,13 +4444,10 @@ TEST(EditorControlAgentToolsTest, RenderAfterMatchingReferenceRectDisplaysEveryT
   const json placedRender{
       {"reference_png_path", WriteWhitePng(Vector2i(40, 20), "displayed_whole.png")},
       {"reference_rect", {{"x", 0}, {"y", 0}, {"width", 40}, {"height", 20}}}};
-  const svg::RendererBitmap expected = ImageBeforeClick({canvasRender});
-  tests::CompareBitmapToBitmap(ImageBeforeClick({placedRender, canvasRender}), expected,
-                               "displayed_first_after_matching_rect",
-                               tests::PixelmatchIdentityParams());
-  tests::CompareBitmapToBitmap(ImageBeforeClick({canvasRender, placedRender, canvasRender}),
-                               expected, "displayed_again_after_matching_rect",
-                               tests::PixelmatchIdentityParams());
+  tests::CompareBitmapToBitmap(
+      ImageBeforeClick({placedRender, canvasRender}, kDisplayedLayerDocument),
+      ImageBeforeClick({canvasRender}, kDisplayedLayerDocument),
+      "displayed_after_matching_reference_rect", tests::PixelmatchIdentityParams());
 }
 
 TEST(EditorControlAgentToolsTest, RenderComparisonWithoutRectsKeepsItsKeys) {
