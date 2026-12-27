@@ -29,6 +29,7 @@
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextSystem.h"
+#include "donner/svg/core/WritingMode.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::svg::components {
@@ -47,13 +48,17 @@ constexpr Index kNoIndex = std::numeric_limits<Index>::max();
 constexpr std::size_t kMaximumTextWork = std::size_t{16} << 20;
 constexpr std::size_t kVisitWork = 16;
 
-/// Most work spent on resolving references: the bytes of each ID list whenever it is read, and one
-/// for each tree in which an ID is looked up.
+/// Most work spent on resolving references: the bytes of each ID list whenever it is read, and
+/// those of each ID for each tree in which it is looked up.
 constexpr std::size_t kMaximumReferenceWork = std::size_t{8} << 20;
 
 /// Most work spent on the bounds of the parts of `text` elements: one for each ancestor of a part
 /// in the same `text`.
 constexpr std::size_t kMaximumTextBoundsWork = std::size_t{1} << 20;
+
+/// Most work spent on the bounds of instances, in units of \ref CircleClipGeometryBudget. Text is
+/// laid out again for each instance.
+constexpr std::size_t kMaximumInstanceBoundsWork = 4 * CircleClipGeometryBudget::kMaximumWork;
 
 /// Most child nodes that instances of `text` elements read from their sources. The limits of the
 /// shadow trees do not cover them, because an instance has no text nodes of its own.
@@ -61,12 +66,6 @@ constexpr std::size_t kMaximumInstanceTextChildren = std::size_t{1} << 18;
 
 /// Deepest nesting of elements that names and descriptions are collected from.
 constexpr std::size_t kMaximumNameDepth = 512;
-
-/// Attributes that expose the element they refer to, see
-/// https://www.w3.org/TR/svg-aam-1.0/#include_elements
-constexpr auto kExposingReferences =
-    std::to_array({AriaAttribute::Controls, AriaAttribute::Describedby, AriaAttribute::Flowto,
-                   AriaAttribute::Labelledby, AriaAttribute::Owns});
 
 /// How the SVG Accessibility API Mappings treat an element without a `role` attribute.
 enum class Mapping : std::uint8_t {
@@ -177,6 +176,26 @@ struct Occurrence {
 struct Scope {
   std::uint32_t parent = 0;                 ///< Scope that contains the `use` element.
   std::unordered_map<RcString, Index> ids;  ///< First element with each ID.
+};
+
+/// Makes all text on paths that is measured during its lifetime share one work limit, as when a
+/// document is drawn.
+class ScopedTextPathWorkEpoch {
+public:
+  explicit ScopedTextPathWorkEpoch(Registry& registry)
+      : family_(registry.ctx().get<DocumentResourceFamilyContext>().budget) {
+    family_->beginTextPathMeasurementWorkEpoch();
+  }
+  ~ScopedTextPathWorkEpoch() { family_->endTextPathMeasurementWorkEpoch(); }
+
+  ScopedTextPathWorkEpoch(const ScopedTextPathWorkEpoch&) = delete;
+  ScopedTextPathWorkEpoch& operator=(const ScopedTextPathWorkEpoch&) = delete;
+
+  /// Whether the limit was reached.
+  bool isExceeded() const { return family_->securityStats().textPathMeasurementWorkRejected; }
+
+private:
+  std::shared_ptr<DocumentResourceFamilyBudget> family_;
 };
 
 /// Computes one tree. Every pass over the occurrences is linear. What can take more than constant
@@ -416,17 +435,12 @@ private:
 
   // Visibility and bounds
 
-  /// Computes the visibility and bounds as one query, so that all text on paths together has the
-  /// work limit that it has when the document is drawn.
   void measure() {
-    const std::shared_ptr<DocumentResourceFamilyBudget> resources =
-        registry_.ctx().get<DocumentResourceFamilyContext>().budget;
-    resources->beginTextPathMeasurementWorkEpoch();
+    const ScopedTextPathWorkEpoch textPathWorkEpoch(registry_);
     computeVisibilityAndBounds();
-    if (resources->securityStats().textPathMeasurementWorkRejected) {
+    if (textPathWorkEpoch.isExceeded()) {
       tree_.complete = false;
     }
-    resources->endTextPathMeasurementWorkEpoch();
   }
 
   void computeVisibilityAndBounds() {
@@ -440,13 +454,36 @@ private:
       self.perceivable = self.perceivable || self.styleVisible ||
                          (IsShape(self.type) && hasPerceivableMarker(self));
       if (HasOwnBounds(self.type) || canMeasureTextPart(self)) {
-        bounds_[i] = ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, self.entity));
+        bounds_[i] = self.entity == self.source
+                         ? ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, self.entity))
+                         : measureInstance(self);
       }
       if (self.parent != kNoIndex) {
         occurrences_[self.parent].perceivable |= self.perceivable;
         addBounds(bounds_[self.parent], bounds_[i]);
       }
     }
+  }
+
+  /**
+   * Get the bounds of an instance of an element with geometry. One instance can take as much work
+   * as one query elsewhere. When it is rejected, that whole share counts as spent, because the
+   * budget does not tell how much was.
+   */
+  std::optional<Box2d> measureInstance(const Occurrence& instance) {
+    const PropertyRegistry* style = styleOf(instance);
+    if (instance.type == ElementType::Text && style != nullptr &&
+        isVertical(style->writingMode.get().value())) {
+      return std::nullopt;
+    }
+    const std::size_t share =
+        std::min(remainingInstanceBoundsWork_, CircleClipGeometryBudget::kMaximumWork);
+    CircleClipGeometryBudget budget{.remainingWork = share};
+    const std::optional<Box2d> bounds = ShapeSystem().getShapeWorldBounds(
+        EntityHandle(registry_, instance.entity), /*includeStroke=*/false, &budget);
+    remainingInstanceBoundsWork_ -= budget.rejected ? share : share - budget.remainingWork;
+    tree_.complete = tree_.complete && !budget.rejected;
+    return bounds;
   }
 
   static void addBounds(std::optional<Box2d>& total, const std::optional<Box2d>& bounds) {
@@ -547,7 +584,7 @@ private:
   }
 
   Index resolveId(std::uint32_t scope, const RcString& id) {
-    while (Spend(remainingReferenceWork_, 1, tree_.complete)) {
+    while (Spend(remainingReferenceWork_, id.size(), tree_.complete)) {
       const auto& ids = scopes_[scope].ids;
       if (const auto it = ids.find(id); it != ids.end()) {
         return it->second;
@@ -571,14 +608,15 @@ private:
     return found;
   }
 
+  /// See https://www.w3.org/TR/wai-aria-1.2/#tree_inclusion
   void markReferencedElements() {
     for (Index i = 0; i < occurrences_.size(); ++i) {
-      if (occurrences_[i].isText || semanticsOf(occurrences_[i]).aria.empty()) {
+      if (occurrences_[i].isText) {
         continue;
       }
-      for (const AriaAttribute attribute : kExposingReferences) {
-        if (const RcString* idList = semanticsOf(occurrences_[i]).find(attribute)) {
-          forEachReference(i, *idList, [&](Index target) {
+      for (const auto& [attribute, value] : semanticsOf(occurrences_[i]).aria) {
+        if (kIdReferenceAriaAttributes.contains(attribute)) {
+          forEachReference(i, value, [&](Index target) {
             occurrences_[target].referenced = true;
             return true;
           });
@@ -1005,6 +1043,7 @@ private:
   std::size_t remainingTextWork_ = kMaximumTextWork;
   std::size_t remainingReferenceWork_ = kMaximumReferenceWork;
   std::size_t remainingTextBoundsWork_ = kMaximumTextBoundsWork;
+  std::size_t remainingInstanceBoundsWork_ = kMaximumInstanceBoundsWork;
   std::size_t remainingInstanceTextChildren_ = kMaximumInstanceTextChildren;
   AccessibilityTree tree_;
 };

@@ -27,8 +27,11 @@ class SVGDocument;
  * again after a change. WAI-ARIA attributes have their authored values, even if an animation
  * targets them. Content that \ref xml_use refers to in another file is not included.
  *
- * Names, references and the parts of texts have a fixed work limit, for a document that would
- * otherwise take too long; see \ref AccessibilityTree::complete.
+ * The query does not know which element has the focus, so an element with `tabindex="-1"` inside of
+ * `aria-hidden` content is left out even while it has the focus.
+ *
+ * Names, references, and the bounds of reused content and of the parts of texts have a fixed work
+ * limit, for a document that would otherwise take too long; see \ref AccessibilityTree::complete.
  *
  * @param document Document to read. Its styles and layout are computed if they are out of date.
  * @return A snapshot that does not refer to \p document.

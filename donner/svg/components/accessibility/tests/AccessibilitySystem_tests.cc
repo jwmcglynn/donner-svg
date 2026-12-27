@@ -1140,6 +1140,20 @@ TEST(AccessibilitySystemTests, LongIdsInInstancesAreBounded) {
   EXPECT_THAT(tree.nodes, SizeIs(kInstances + 1));
 }
 
+TEST(AccessibilitySystemTests, LongMissingIdsInNestedInstancesAreBounded) {
+  constexpr std::size_t kDepth = 30;
+  const std::string reference = R"(<rect aria-labelledby=")" + std::string(100000, 'x') + R"("/>)";
+  std::string content = R"(<defs><g id="g0">)" + reference + reference + reference + "</g>";
+  for (std::size_t i = 1; i <= kDepth; ++i) {
+    content += R"(<g id="g)" + std::to_string(i) + R"("><use href="#g)" + std::to_string(i - 1) +
+               R"("/></g>)";
+  }
+  content += R"(</defs><use href="#g)" + std::to_string(kDepth) + R"("/>)";
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  EXPECT_THAT(tree.nodes, SizeIs(1));
+}
+
 TEST(AccessibilitySystemTests, BoundsOfManyDeepTextPartsAreBounded) {
   constexpr std::size_t kDepth = 150;
   std::string content = "<text>";
@@ -1215,6 +1229,24 @@ TEST(AccessibilitySystemTests, TextOnPathsSharesOneWorkLimit) {
 }
 
 // Role characteristics
+
+// https://www.w3.org/TR/graphics-aria-1.0/#role_definitions, unlike the WAI-ARIA 1.2 superclasses
+TEST(AccessibilitySystemTests, GraphicsRolesSupportExpanded) {
+  EXPECT_THAT(TreeOf(R"(
+      <g role="graphics-document" aria-expanded="true"/>
+      <g role="graphics-object" aria-expanded="true"/>
+      <g role="graphics-symbol" aria-expanded="true"/>
+      <g role="group" aria-expanded="true"/>
+      <g role="img" aria-expanded="true"/>)"),
+              Eq(R"(
+graphics-document ""
+  graphics-document "" aria-expanded="true"
+  graphics-object "" aria-expanded="true"
+  graphics-symbol "" aria-expanded="true"
+  group ""
+  img ""
+)"));
+}
 
 // https://www.w3.org/TR/wai-aria-1.2/#namefromprohibited, where `presentation` is also listed.
 TEST(AccessibilitySystemTests, RolesThatCannotBeNamed) {

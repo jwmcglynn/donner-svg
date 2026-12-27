@@ -45,8 +45,10 @@ struct AccessibilityNode {
   bool focusable = false;
   /// Bounds in document coordinates, without strokes, as for \ref SVGGeometryElement::worldBounds.
   /// Those of a container enclose its rendered content. Text has the bounds of the element that
-  /// contains it. Not set for an element without geometry, such as an empty \ref xml_g, for a part
-  /// of a text that is reused by \ref xml_use, or for text in a build without text support.
+  /// contains it. Not set for an element without geometry, such as an empty \ref xml_g, or for text
+  /// in a build without text support. Text that is reused by \ref xml_use has no bounds for its
+  /// parts, and none at all in a vertical writing mode. The bounds of a container leave out content
+  /// without bounds.
   std::optional<Box2d> worldBounds;
   /// Index of the parent in \ref AccessibilityTree::nodes, or \c std::nullopt at the top level.
   std::optional<std::size_t> parent;

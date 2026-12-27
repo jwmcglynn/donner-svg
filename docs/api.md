@@ -451,9 +451,9 @@ The tree follows the [SVG Accessibility API Mappings](https://www.w3.org/TR/svg-
 - Bounds are in document coordinates, like
   \ref donner::svg::SVGGeometryElement::worldBounds "SVGGeometryElement::worldBounds()".
 
-The work for names, references and the parts of texts is limited, so that a hostile document cannot
-make it grow with the square of its size. \ref donner::svg::AccessibilityTree::complete is false if a
-limit was reached.
+The work for names, references, and the bounds of reused content and of the parts of texts is
+limited, so that a hostile document cannot make it grow with the square of its size.
+\ref donner::svg::AccessibilityTree::complete is false if a limit was reached.
 
 ### Using the CSS API {#UsingTheCssApi}
 
