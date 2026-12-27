@@ -173,10 +173,15 @@ TEST(RendererAnimationPathValue, InlineTextPathRetainsInterpolation) {
       parser::SVGParser::Options(), Vector2i(32, 32));
   document.setTime(1);
   const auto actual = RenderDocumentWithActiveBackend(document);
-  const auto& path =
-      document.querySelector("#t")->entityHandle().get<components::TextPathComponent>().inlinePath;
-  ASSERT_THAT(path, testing::Ne(std::nullopt));
+  const auto maybeTarget = document.querySelector("#t");
+  ASSERT_THAT(maybeTarget, testing::Optional(testing::_));
+  const EntityHandle handle = maybeTarget->entityHandle();
+  const auto& path = handle.get<components::AnimatedTextPathComponent>().inlinePath;
+  ASSERT_THAT(path, testing::Optional(testing::_));
   EXPECT_THAT(path->points(), testing::ElementsAre(Vector2d(0, 16), Vector2d(32, 16)));
+  const auto& authoredPath = handle.get<components::TextPathComponent>().inlinePath;
+  ASSERT_THAT(authoredPath, testing::Optional(testing::_));
+  EXPECT_THAT(authoredPath->points(), testing::ElementsAre(Vector2d(0, 12), Vector2d(32, 12)));
   if (IsTextBuiltIn()) {
     auto expected =
         instantiateSubtree("<text font-size='12'><textPath path='M0 16L32 16'>H</textPath></text>",
