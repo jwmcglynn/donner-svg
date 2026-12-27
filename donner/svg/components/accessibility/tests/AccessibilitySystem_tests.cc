@@ -1053,7 +1053,7 @@ TEST(AccessibilitySystemTests, ReusedLongTitlesAreBounded) {
 
 // Built through the DOM, because the parser limits the depth.
 TEST(AccessibilitySystemTests, DeepNestingWithInheritedTitleLanguage) {
-  constexpr std::size_t kDepth = 1000;
+  constexpr std::size_t kDepth = 4000;
   SVGDocument document;
   document.setCanvasSize(16, 16);
   document.setUserLanguages({"nl"});
