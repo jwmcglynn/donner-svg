@@ -514,7 +514,8 @@ private:
   /**
    * Get the bounds of an instance of an element with geometry. One instance can take as much work
    * as one query elsewhere. When it is rejected, that whole share counts as spent, because the
-   * budget does not tell how much was.
+   * budget does not tell how much was. An instance with an infinite box is rejected as well, so the
+   * tree is then not complete although no limit was reached.
    */
   std::optional<Box2d> measureInstance(const Occurrence& instance) {
     if (instance.type == ElementType::Text && !canLayOutAgain(instance.source)) {
@@ -530,18 +531,29 @@ private:
     return bounds;
   }
 
-  /// Takes the work to lay out a text once more from the budget.
+  /// Takes the work to lay out a text once more from the budget. A text that needs more than is
+  /// left takes nothing, so that shorter ones can still be measured.
   bool canLayOutAgain(Entity text) {
-    std::size_t work = 0;
-    if (const auto* computed = registry_.try_get<ComputedTextComponent>(text)) {
-      for (const auto& span : computed->spans) {
-        work += kSpanLayoutWork + span.text.size();
-        if (work > remainingInstanceLayoutWork_) {
-          break;
+    const std::size_t work = layoutWorkOf(text);
+    if (work > remainingInstanceLayoutWork_) {
+      tree_.complete = false;
+      return false;
+    }
+    remainingInstanceLayoutWork_ -= work;
+    return true;
+  }
+
+  /// The work to lay out a text, which is added up once for all of its instances.
+  std::size_t layoutWorkOf(Entity text) {
+    const auto [it, inserted] = layoutWork_.try_emplace(text, 0);
+    if (inserted) {
+      if (const auto* computed = registry_.try_get<ComputedTextComponent>(text)) {
+        for (const auto& span : computed->spans) {
+          it->second += kSpanLayoutWork + span.text.size();
         }
       }
     }
-    return Spend(remainingInstanceLayoutWork_, work, tree_.complete);
+    return it->second;
   }
 
   static void addBounds(std::optional<Box2d>& total, const std::optional<Box2d>& bounds) {
@@ -1093,6 +1105,8 @@ private:
   std::vector<bool> hiddenInText_;  ///< Whether each source is hidden as a part of a `text`.
   std::unordered_map<Entity, std::uint32_t> semanticsIndex_;
   std::vector<std::optional<Box2d>> bounds_;
+  /// Work to lay out each reused text once.
+  std::unordered_map<Entity, std::size_t> layoutWork_;
   std::vector<Context> contexts_;
   std::vector<std::optional<std::size_t>> nodeOf_;  ///< Node of each occurrence.
   std::vector<Index> nodeSources_;                  ///< Occurrence of each node.
