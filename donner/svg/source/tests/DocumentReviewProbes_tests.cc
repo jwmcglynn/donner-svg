@@ -26,9 +26,11 @@
 namespace donner::svg::source {
 namespace {
 
+using testing::AnyOf;
 using testing::ElementsAre;
 using testing::Eq;
 using testing::IsEmpty;
+using testing::Le;
 using testing::Not;
 using testing::StartsWith;
 
@@ -108,6 +110,36 @@ TEST_P(EditAtTheEdgeOfADraftTest, KeepsTheTypedText) {
   }
 }
 
+/// The draft holds the typed text and nothing else, so that everything outside of it can still be
+/// changed.
+TEST_P(EditAtTheEdgeOfADraftTest, KeepsTheRestOfTheDocumentEditable) {
+  const DraftEdgeCase& param = GetParam();
+  const std::string other = "<circle id=\"other\" r=\"1\"/>";
+  const std::string changedOther = "<circle id=\"other\" r=\"9\"/>";
+  SourceView view = OpenView(InSvg(param.content + other));
+  EXPECT_THAT(ApplyPlaced(view, param.draft), IsSyntaxDraft());
+
+  (void)ApplyPlaced(view, param.edit);
+
+  EXPECT_THAT(view.sourceText(),
+              AnyOf(Eq(InSvg(param.content + other)), Eq(InSvg(param.result + other))));
+  std::size_t replacedBytes = 0;
+  std::size_t draftBytes = 0;
+  for (const SourceDraft& draft : view.drafts().entries()) {
+    replacedBytes += draft.end - draft.start;
+    draftBytes += draft.text.size();
+  }
+  EXPECT_THAT(replacedBytes, Le(param.edit.removed.size()));
+  EXPECT_THAT(draftBytes, Le(param.draft.typed.size() + param.edit.typed.size()));
+
+  EXPECT_THAT(Find(view.document(), "#other").setAttribute("r", "9"), Succeeds());
+  EXPECT_THAT(view.paneText(), Eq(InSvg(param.pane + changedOther)));
+
+  EXPECT_THAT(ApplyPlaced(view, param.repair), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(InSvg(param.result + changedOther)));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
 INSTANTIATE_TEST_SUITE_P(Edits, EditAtTheEdgeOfADraftTest,
                          testing::Values(DraftEdgeCase{.name = "TypedInFront",
                                                        .content = "<text>ab</text>",
@@ -116,6 +148,13 @@ INSTANTIATE_TEST_SUITE_P(Edits, EditAtTheEdgeOfADraftTest,
                                                        .pane = "<text>ax<b</text>",
                                                        .repair = {"ax", "<", ""},
                                                        .result = "<text>axb</text>"},
+                                         DraftEdgeCase{.name = "TypedInFrontOfATagEnd",
+                                                       .content = "<text>a /></text>",
+                                                       .draft = {">a", "", "<"},
+                                                       .edit = {">a", "", "r"},
+                                                       .pane = "<text>ar< /></text>",
+                                                       .repair = {">ar", "<", ""},
+                                                       .result = "<text>ar /></text>"},
                                          DraftEdgeCase{.name = "TypedBehind",
                                                        .content = "<text>ab</text>",
                                                        .draft = {">a", "", "<"},
@@ -375,6 +414,13 @@ TEST_P(CanvasEditOfALimitDraftTest, IsRefused) {
 
   EXPECT_THAT(StateOf(view), Eq(before));
   EXPECT_TRUE(view.hasLimitError());
+
+  // Taking the long value back gives the opened text, and the same change works then.
+  EXPECT_THAT(ApplyToPane(view, {"x=\"" + longValue + "\"", "x=\"1\""}), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(source));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+  EXPECT_THAT(GetParam().change(view.document()), Succeeds());
+  EXPECT_THAT(DifferencesFromFreshParse(view, before.revision, options), IsEmpty());
 }
 
 INSTANTIATE_TEST_SUITE_P(
