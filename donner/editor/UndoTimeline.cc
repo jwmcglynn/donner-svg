@@ -92,8 +92,8 @@ std::size_t EntryByteSize(const UndoEntry& entry) {
   for (const UndoTextChange& change : entry.step.changes) {
     bytes += change.oldBytes.size() + change.newBytes.size();
   }
-  bytes += (entry.step.selectionBefore.size() + entry.step.selectionAfter.size()) *
-           sizeof(std::size_t);
+  bytes +=
+      (entry.step.selectionBefore.size() + entry.step.selectionAfter.size()) * sizeof(std::size_t);
   return bytes;
 }
 

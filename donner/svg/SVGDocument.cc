@@ -1494,8 +1494,9 @@ void UpdateNamespaceMembershipForSubtree(EntityHandle handle) {
   }
   if (auto* type = handle.try_get<components::ElementTypeComponent>()) {
     const xml::XMLQualifiedName& tag = tree->tagName();
-    type->setInSvgNamespace(nsCtx->getNamespaceUri(registry, handle.entity(), tag.namespacePrefix) ==
-                            xml::components::kSvgNamespaceUri);
+    type->setInSvgNamespace(
+        nsCtx->getNamespaceUri(registry, handle.entity(), tag.namespacePrefix) ==
+        xml::components::kSvgNamespaceUri);
   }
   for (Entity child = tree->firstChild(); child != entt::null;
        child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {

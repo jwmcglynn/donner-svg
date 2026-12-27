@@ -23,9 +23,9 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
-#include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/SourceViewInternal.h"
@@ -1488,8 +1488,8 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
                       std::size_t runDocEnd, std::size_t editDocStart, std::size_t editDocEnd,
                       std::string_view replacement, std::size_t& bytesParsedThisEdit,
                       SourceEditResult& outResult) {
-  const std::size_t maxIncrementalParseBytes =
-      std::min<std::size_t>(512u * 1024u, std::max<std::size_t>(4096u, impl.sourceText.size() * 4u));
+  const std::size_t maxIncrementalParseBytes = std::min<std::size_t>(
+      512u * 1024u, std::max<std::size_t>(4096u, impl.sourceText.size() * 4u));
   std::optional<SiblingRun> run = BuildRunForParent(impl, parent, runDocStart, runDocEnd);
   if (!run.has_value()) {
     return false;
@@ -1519,8 +1519,8 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
   }
   const std::optional<xml::XMLNode> parsedRoot =
       UniqueWrapperElement(xmlParsed.result().root(), run->runTag);
-  if (!parsedRoot.has_value() ||
-      !ValidateWrapperBounds(*parsedRoot, impl.doctypeDeclaration.size(), run->wrappedText.size())) {
+  if (!parsedRoot.has_value() || !ValidateWrapperBounds(*parsedRoot, impl.doctypeDeclaration.size(),
+                                                        run->wrappedText.size())) {
     outResult.diagnostic = ParseDiagnostic::Error(
         "Unexpected wrapper structure in fragment edit",
         SourceRange{FileOffset::Offset(run->docStart), FileOffset::Offset(run->docEnd)});
@@ -1632,8 +1632,7 @@ bool SyncParsedPrologNodes(SourceViewImpl& impl, const xml::XMLDocument& parsedP
       dstRoot.appendChild(cloned);
     }
   }
-  if (touchedPi ||
-      std::ranges::any_of(oldProlog, [](const xml::XMLNode& node) {
+  if (touchedPi || std::ranges::any_of(oldProlog, [](const xml::XMLNode& node) {
         return node.type() == xml::XMLNode::Type::ProcessingInstruction;
       })) {
     internal::SyncPrologXmlStylesheets(impl.document);
@@ -2546,9 +2545,9 @@ SourceEditResult SourceView::applyEdit(const SourceEdit& edit) {
   std::optional<DocumentWriteAccess> access = heldState->tryWrite();
   if (!access.has_value()) {
     result.refused = true;
-    result.diagnostic = ParseDiagnostic::Error(
-        "Document is currently locked for shared reading",
-        SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
+    result.diagnostic =
+        ParseDiagnostic::Error("Document is currently locked for shared reading",
+                               SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
     return result;
   }
   const std::uint64_t prevDomMutationCount = impl_->domMutationCount;
@@ -2616,9 +2615,9 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
   std::optional<DocumentWriteAccess> access = heldState->tryWrite();
   if (!access.has_value()) {
     result.refused = true;
-    result.diagnostic = ParseDiagnostic::Error(
-        "Document is currently locked for shared reading",
-        SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
+    result.diagnostic =
+        ParseDiagnostic::Error("Document is currently locked for shared reading",
+                               SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
     return result;
   }
   const std::uint64_t prevDomMutationCount = impl_->domMutationCount;
@@ -2642,7 +2641,8 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
   }
   const std::size_t currentTotal =
       ProjectedPaneSizeForLimit(impl_->drafts, impl_->sourceText.size());
-  const std::size_t newDocSize = impl_->sourceText.size() - (docEnd - docStart) + replacement.size();
+  const std::size_t newDocSize =
+      impl_->sourceText.size() - (docEnd - docStart) + replacement.size();
   const std::size_t newTotal = ProjectedPaneSizeForLimit(impl_->drafts, newDocSize);
   if (newTotal > impl_->options.maximumSourceSize && newTotal > currentTotal) {
     result.refused = true;

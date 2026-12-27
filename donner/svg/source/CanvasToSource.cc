@@ -40,8 +40,7 @@ const std::string& CurrentSourceText(const SourceViewImpl& impl, const Pending& 
 
 bool WorkingRangeOverlapsDraft(const SourceViewImpl& /*impl*/, const Pending& pending,
                                std::size_t workingStart, std::size_t workingEnd) {
-  return !pending.workingDrafts.empty() &&
-         pending.workingDrafts.overlaps(workingStart, workingEnd);
+  return !pending.workingDrafts.empty() && pending.workingDrafts.overlaps(workingStart, workingEnd);
 }
 
 std::string SliceSourceAtWorkingRange(const SourceViewImpl& impl, const Pending& pending,
@@ -195,7 +194,8 @@ bool WorkingAttachedToRoot(const Registry& registry, const Pending& pending, Ent
 
 void MarkDirtyParentBlock(const Registry& registry, Pending& pending, Entity parent,
                           Entity childInParent) {
-  if (parent == entt::null || !registry.valid(parent) || !registry.all_of<ChildByteBlocks>(parent)) {
+  if (parent == entt::null || !registry.valid(parent) ||
+      !registry.all_of<ChildByteBlocks>(parent)) {
     return;
   }
   std::optional<std::size_t> blockIdx = FindChildBlockIndex(registry, parent, childInParent);
@@ -722,9 +722,9 @@ Expected<void, DomError> CheckOutsideRootSetAttribute(SourceViewImpl& impl, Pend
     const std::size_t vStart = start + *existing->valueRange.start.offset;
     const std::size_t vLen = *existing->valueRange.end.offset - *existing->valueRange.start.offset;
     ApplyTextDelta(impl, pending, vStart, vLen, *escaped);
-    RecordOutsideRootDelta(impl, pending, start,
-                           static_cast<std::ptrdiff_t>(escaped->size()) -
-                               static_cast<std::ptrdiff_t>(vLen));
+    RecordOutsideRootDelta(
+        impl, pending, start,
+        static_cast<std::ptrdiff_t>(escaped->size()) - static_cast<std::ptrdiff_t>(vLen));
     return {};
   }
   const std::optional<RcString> escaped = xml::EscapeAttributeValue(change.value, '"');
@@ -740,9 +740,9 @@ Expected<void, DomError> CheckOutsideRootSetAttribute(SourceViewImpl& impl, Pend
   const std::size_t trimmedBytes = *relInsert - trimPos;
   std::string addition = " " + change.attributeName.toString() + "=\"" + escaped->str() + "\"";
   ApplyTextDelta(impl, pending, start + trimPos, trimmedBytes, addition);
-  RecordOutsideRootDelta(impl, pending, start,
-                         static_cast<std::ptrdiff_t>(addition.size()) -
-                             static_cast<std::ptrdiff_t>(trimmedBytes));
+  RecordOutsideRootDelta(
+      impl, pending, start,
+      static_cast<std::ptrdiff_t>(addition.size()) - static_cast<std::ptrdiff_t>(trimmedBytes));
   return {};
 }
 
@@ -1292,7 +1292,8 @@ bool CheckCanvasEntityBudget(const SourceViewImpl& impl, const Pending& pending)
     return true;
   }
   const bool introducesEntity = std::ranges::any_of(
-      pending.byteDeltas, [](const SourceByteDelta& d) { return ContainsEntityReference(d.newText); });
+      pending.byteDeltas,
+      [](const SourceByteDelta& d) { return ContainsEntityReference(d.newText); });
   if (!introducesEntity) {
     return true;
   }
@@ -1383,10 +1384,10 @@ void SourceViewImpl::commitChanges() {
   if (!pending.useInPlaceDeltas) {
     sourceText = std::move(pending.nextSourceText);
   }
-  prologBytes = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(prologBytes) +
-                                         pending.prologBytesDelta);
-  epilogBytes = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(epilogBytes) +
-                                         pending.epilogBytesDelta);
+  prologBytes =
+      static_cast<std::size_t>(static_cast<std::ptrdiff_t>(prologBytes) + pending.prologBytesDelta);
+  epilogBytes =
+      static_cast<std::size_t>(static_cast<std::ptrdiff_t>(epilogBytes) + pending.epilogBytesDelta);
   ++sourceVersion;
   if (!pending.byteDeltas.empty()) {
     ++domMutationCount;

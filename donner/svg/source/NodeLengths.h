@@ -99,8 +99,7 @@ void EnsureChildByteBlocksForWideParent(Registry& registry, Entity parent);
                                                              Entity parent, Entity childInParent);
 
 /// Re-chunk blocks `[bMin, bMax]` of \p parent's \ref ChildByteBlocks after tree/length updates.
-void RechunkDirtyChildBlocks(Registry& registry, Entity parent, std::size_t bMin,
-                             std::size_t bMax);
+void RechunkDirtyChildBlocks(Registry& registry, Entity parent, std::size_t bMin, std::size_t bMax);
 
 /// Compute the byte range of \p node inside the accepted document text.
 /// Returns `std::nullopt` if \p node is invalid, detached from \p rootEntity, or missing lengths.

@@ -376,10 +376,10 @@ void RechunkDirtyChildBlocks(Registry& registry, Entity parent, std::size_t bMin
       }
     }
   }
-  const Entity startEntity =
-      bMin == 0 ? FirstXmlSourceChild(registry, parent)
-                : AdvanceXmlSourceSiblings(registry, cbb->blocks[bMin - 1].head,
-                                           cbb->blocks[bMin - 1].count);
+  const Entity startEntity = bMin == 0
+                                 ? FirstXmlSourceChild(registry, parent)
+                                 : AdvanceXmlSourceSiblings(registry, cbb->blocks[bMin - 1].head,
+                                                            cbb->blocks[bMin - 1].count);
   const Entity endEntity =
       (bMax + 1 < cbb->blocks.size()) ? cbb->blocks[bMax + 1].head : entt::null;
   std::vector<ChildByteBlock> replacement = BuildBlocksInRange(registry, startEntity, endEntity);

@@ -706,11 +706,10 @@ TEST_F(StyleSystemTest, StylesheetSourceIndexKeepsEncodedAndCDataChunksDistinct)
   stylesheet->setContents("ellipse { fill: green; }");
   EXPECT_THAT(MapStylesheetSourceRange(*stylesheet, {FileOffset::Offset(0), FileOffset::Offset(7)}),
               testing::Optional(testing::_));
-  EXPECT_EQ(
-      SourceSlice(view.sourceText(),
-                  *MapStylesheetSourceRange(*stylesheet,
-                                            {FileOffset::Offset(0), FileOffset::Offset(7)})),
-      "ellipse");
+  EXPECT_EQ(SourceSlice(view.sourceText(),
+                        *MapStylesheetSourceRange(*stylesheet,
+                                                  {FileOffset::Offset(0), FileOffset::Offset(7)})),
+            "ellipse");
   EXPECT_EQ(StyleSystem::StylesheetSourceIndexBuildsForTesting(), starts + 2);
 
   SVGDocument standalone = ParseSVG(R"svg(<svg xmlns='http://www.w3.org/2000/svg'>

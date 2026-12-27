@@ -659,9 +659,9 @@ bool SourceViewImpl::initializeLengthsFromSource() {
   ClearAllChildByteBlocks(registry());
   lengthsValid = false;
   hasEntityExpandedElements = false;
-  const bool ok = AssignLengthsFromTokens(registry(), rootEntity(), sourceText, prologBytes,
-                                          epilogBytes, /*allowEntityExpanded=*/true,
-                                          &hasEntityExpandedElements);
+  const bool ok =
+      AssignLengthsFromTokens(registry(), rootEntity(), sourceText, prologBytes, epilogBytes,
+                              /*allowEntityExpanded=*/true, &hasEntityExpandedElements);
   lengthsValid = ok && VerifyNodeLengthSums(registry(), rootEntity());
   if (ok) {
     doctypeDeclaration = ExtractParsedDoctypeDeclarations(registry(), sourceText);

@@ -60,10 +60,9 @@ bool CanReserveStylesheetBytes(components::ParsedPayloadResourceBudget* budget, 
 }
 
 std::optional<std::size_t> EstimateNonCssStyleBytes(std::string_view style) {
-  return style.empty()
-             ? std::optional<std::size_t>(0)
-             : components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(style.size(),
-                                                                                      1);
+  return style.empty() ? std::optional<std::size_t>(0)
+                       : components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(
+                             style.size(), 1);
 }
 
 }  // namespace

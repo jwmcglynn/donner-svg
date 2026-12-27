@@ -871,7 +871,8 @@ bool PaneMatchesOldBytes(std::string_view pane, const UndoTextChange& change) {
          pane.substr(change.offset, change.oldBytes.size()) == change.oldBytes;
 }
 
-void RollbackAppliedUndoPrefix(svg::source::SourceView& view, const std::vector<UndoTextChange>& changes,
+void RollbackAppliedUndoPrefix(svg::source::SourceView& view,
+                               const std::vector<UndoTextChange>& changes,
                                std::size_t appliedCount) {
   for (std::size_t i = appliedCount; i > 0; --i) {
     const UndoTextChange& change = changes[i - 1u];
