@@ -525,17 +525,18 @@ TEST(SVGParser, ReplacingExpandedMaskWithLongerOrdinaryStyleSucceedsNearBudget) 
 }
 
 TEST(SVGParser, UpdateStyleAdmitsNetShrinkingMaskReplacementNearPayloadBudget) {
-  // Start with a long authored `style` attribute whose Attribute charge is large (~12 KiB) and
-  // whose expanded StylePayload is small (1 mask layer), then replace it via `updateStyle` with a
-  // compact multi-layer mask that grows StylePayload while shrinking total combined bytes.
-  std::string longMask = "mask: url(#";
-  longMask.append(10 * 1024, 'a');
-  longMask += ");";
+  // Start with a long whitespace-padded `style` attribute whose Attribute charge is large (~14 KiB)
+  // and whose expanded StylePayload is tiny (1 mask layer), then replace it via `updateStyle` with
+  // a compact multi-layer mask that grows StylePayload beyond remaining headroom while shrinking
+  // total combined bytes.
+  std::string longMask = "mask: ";
+  longMask.append(14 * 1024, ' ');
+  longMask += "url(#m);";
   const std::string source =
       "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' style='" + longMask + "'/></svg>";
 
   SVGParser::Options options;
-  options.maximumParsedPayloadSize = 18 * 1024;
+  options.maximumParsedPayloadSize = 20 * 1024;
   ParseWarningSink warnings;
   auto parsed = SVGParser::ParseSVG(source, warnings, options);
   ASSERT_THAT(parsed, NoParseError());
@@ -550,10 +551,10 @@ TEST(SVGParser, UpdateStyleAdmitsNetShrinkingMaskReplacementNearPayloadBudget) {
   const std::size_t styleBefore =
       budget->reservedBytes(rect->entityHandle().entity(), kStylePayload);
 
-  // Build a compact 32-layer mask (~260 bytes authored) whose expanded StylePayload exceeds the
-  // small remaining headroom on its own, yet reduces total Attribute + StylePayload bytes.
+  // Build a compact 24-layer mask (~200 bytes authored) whose expanded StylePayload exceeds the
+  // ~5.5 KiB remaining headroom on its own, yet reduces total Attribute + StylePayload bytes.
   std::string compactMultiLayerMask = "mask: ";
-  for (int i = 0; i < 32; ++i) {
+  for (int i = 0; i < 24; ++i) {
     if (i > 0) {
       compactMultiLayerMask += ",";
     }
@@ -562,7 +563,7 @@ TEST(SVGParser, UpdateStyleAdmitsNetShrinkingMaskReplacementNearPayloadBudget) {
   rect->updateStyle(compactMultiLayerMask);
 
   ASSERT_THAT(rect->specifiedStyle(), testing::NotNull());
-  EXPECT_THAT(rect->specifiedStyle()->maskImage.get(), testing::Optional(testing::SizeIs(32)));
+  EXPECT_THAT(rect->specifiedStyle()->maskImage.get(), testing::Optional(testing::SizeIs(24)));
   EXPECT_GT(budget->reservedBytes(rect->entityHandle().entity(), kStylePayload), styleBefore);
   EXPECT_LT(budget->securityStats().retainedBytes, retainedBefore);
 }

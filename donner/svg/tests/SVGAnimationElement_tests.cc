@@ -1207,7 +1207,10 @@ TEST(SVGAnimationElementTests, MaskToOnlyAnimationPreservesBaseMaskReference) {
     return values->overrides.at("mask");
   };
 
-  EXPECT_THAT(maskOverrideAt(0.25), Optional(StrEq(R"(url("#m1"))")));
+  EXPECT_THAT(
+      maskOverrideAt(0.25),
+      Optional(StrEq(
+          R"(url("#m1") left 0% top 0% / auto auto repeat repeat border-box add match-source)")));
   EXPECT_THAT(maskOverrideAt(1.5), Optional(StrEq("url(#m2)")));
 }
 
@@ -1356,12 +1359,11 @@ TEST(SVGAnimationElementTests, MaskShorthandToOnlyAnimationPreservesFullBaseLaye
               testing::VariantWith<Reference>(Reference("#m2")));
   EXPECT_THAT(baseComputed.maskMode.get(),
               Optional(ElementsAre(MaskMode::Alpha, MaskMode::Luminance)));
-  EXPECT_THAT(
-      baseComputed.maskPosition.get(),
-      Optional(ElementsAre(
-          MaskPosition{RadialClipPath::Position{Lengthd(10.0, Lengthd::Unit::Px), false},
-                       RadialClipPath::Position{Lengthd(20.0, Lengthd::Unit::Px), false}},
-          MaskPosition{})));
+  EXPECT_THAT(baseComputed.maskPosition.get(),
+              Optional(ElementsAre(
+                  MaskPosition{RadialClipPath::Position{Lengthd(10.0, Lengthd::Unit::Px), false},
+                               RadialClipPath::Position{Lengthd(20.0, Lengthd::Unit::Px), false}},
+                  MaskPosition{})));
   EXPECT_THAT(
       baseComputed.maskSize.get(),
       Optional(ElementsAre(MaskSize{MaskSize::Mode::Lengths, Lengthd(30.0, Lengthd::Unit::Px),
