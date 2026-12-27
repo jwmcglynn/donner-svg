@@ -187,10 +187,13 @@ FILAMENT_UTILS_FILES = [
 def _filament_utils_impl(rctx):
     for f in FILAMENT_UTILS_FILES:
         rctx.download(
-            url = "https://raw.githubusercontent.com/google/filament/%s/%s" % (
-                FILAMENT_TAG,
-                f.path,
-            ),
+            # Bazel retries an HTTP 503 for only a few seconds, then fails the download, and with it
+            # every build that loads this repository. With a second server it tries that one before
+            # it fails. The sha256 pins both.
+            url = [
+                "https://raw.githubusercontent.com/google/filament/%s/%s" % (FILAMENT_TAG, f.path),
+                "https://cdn.jsdelivr.net/gh/google/filament@%s/%s" % (FILAMENT_TAG, f.path),
+            ],
             output = f.path,
             sha256 = f.sha256,
         )
