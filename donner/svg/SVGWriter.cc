@@ -6,9 +6,12 @@
 
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/internal/XMLWriterEntity.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGElement.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 
@@ -22,6 +25,11 @@ bool IsShadowEntity(const Registry& registry, Entity entity) {
 
 bool IsSvgElementEntity(const Registry& registry, Entity entity) {
   return registry.all_of<components::ElementTypeComponent>(entity);
+}
+
+std::optional<bool> IsInSvgNamespace(const Registry& registry, Entity entity) {
+  const auto* type = registry.try_get<components::ElementTypeComponent>(entity);
+  return type != nullptr ? std::make_optional(type->inSvgNamespace()) : std::nullopt;
 }
 
 bool IsAttachedPrologXmlStylesheet(const Registry& registry, Entity entity) {
@@ -63,14 +71,20 @@ std::optional<xml::WriteError> AppendPrologXmlStylesheets(
   return std::nullopt;
 }
 
+/// Options for a tree of SVG elements, which leave generated shadow content out.
+xml::internal::XmlEntityWriteOptions SvgWriteOptions() {
+  xml::internal::XmlEntityWriteOptions options;
+  options.skipEntity = &IsShadowEntity;
+  options.isElementEntity = &IsSvgElementEntity;
+  return options;
+}
+
 }  // namespace
 
 Expected<std::string, xml::WriteError> WriteSvg(const SVGDocument& document) {
   DocumentReadAccess access = document.readAccess();
-  xml::internal::XmlEntityWriteOptions options;
-  options.skipEntity = &IsShadowEntity;
-  options.isElementEntity = &IsSvgElementEntity;
-  options.addSvgXmlnsIfMissing = true;
+  xml::internal::XmlEntityWriteOptions options = SvgWriteOptions();
+  options.rootNamespaceUri = xml::components::kSvgNamespaceUri;
 
   const EntityHandle rootHandle = document.rootEntityHandle();
   std::string out;
@@ -83,6 +97,17 @@ Expected<std::string, xml::WriteError> WriteSvg(const SVGDocument& document) {
   }
   out.append(root.value());
   return out;
+}
+
+Expected<std::string, xml::WriteError> WriteSvg(const SVGElement& element) {
+  return element.withReadAccess([](DocumentReadAccess& access, EntityHandle handle) {
+    xml::internal::XmlEntityWriteOptions options = SvgWriteOptions();
+    options.rootNamespaceUri = xml::components::kSvgNamespaceUri;
+    options.isInRootNamespace = &IsInSvgNamespace;
+    options.inheritedNamespaceScope =
+        access.registry().ctx().get<components::SVGDocumentContext>().rootEntity;
+    return xml::internal::WriteXmlEntity(handle, options);
+  });
 }
 
 }  // namespace donner::svg
