@@ -129,6 +129,21 @@ public:
     EXPECT_THAT(app_.document().paneText(), Eq(expected));
   }
 
+  /// Undo and redo all steps between \p texts, the texts of the pane from the first to the current.
+  void expectUndoAndRedo(const std::vector<std::string>& texts) {
+    for (std::size_t step = texts.size() - 1; step > 0; --step) {
+      SCOPED_TRACE("Undo of step " + std::to_string(step));
+      ASSERT_NE(texts[step], texts[step - 1]);
+      triggerUndo();
+      expectPane(texts[step - 1]);
+    }
+    for (std::size_t step = 1; step < texts.size(); ++step) {
+      SCOPED_TRACE("Redo of step " + std::to_string(step));
+      triggerRedo();
+      expectPane(texts[step]);
+    }
+  }
+
   EditorApp app_;
   SelectTool selectTool_;
   TextEditor textEditor_;
@@ -434,6 +449,35 @@ TEST(UndoParityTests, UndoRemovesPastedTextOverALimitAndRedoBringsItBack) {
   h.expectPane(pasted);
 }
 
+TEST(UndoParityTests, StepsBetweenBrokenTextsUndoAndRedoToEachEarlierText) {
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg"><path id="p1"/>)svg"
+      R"svg(<g>ab<rect id="r" x="1"/>cd</g><path id="p2"/></svg>)svg";
+  UndoParityHarness h(kSvg);
+  std::vector<std::string> texts{h.textEditor_.getText()};
+  const auto type = [&](std::string_view needle, std::string_view replacement) {
+    h.replaceInSource(needle, replacement);
+    texts.push_back(h.textEditor_.getText());
+  };
+  const auto remove = [&](std::string_view selector) {
+    h.select(selector);
+    ASSERT_TRUE(h.app_.deleteSelectionWithUndo());
+    h.finishFrame();
+    texts.push_back(h.textEditor_.getText());
+  };
+
+  // Canvas steps are between the typed ones, so that no two typed ones become one step.
+  type("ab", "a<b");
+  remove("#p1");
+  type("cd", "c<d");
+  remove("#p2");
+  type("x=\"1\"", "x=\"20\"");
+  ASSERT_TRUE(h.app_.document().hasDrafts());
+  remove("#r");
+
+  h.expectUndoAndRedo(texts);
+}
+
 TEST(UndoParityTests, MixedStepsUndoAndRedoToEachEarlierText) {
   UndoParityHarness h;
   std::vector<std::string> texts{h.textEditor_.getText()};
@@ -453,17 +497,7 @@ TEST(UndoParityTests, MixedStepsUndoAndRedoToEachEarlierText) {
   h.finishFrame();
   texts.push_back(h.textEditor_.getText());
 
-  for (std::size_t step = texts.size() - 1; step > 0; --step) {
-    SCOPED_TRACE("Undo of step " + std::to_string(step));
-    ASSERT_NE(texts[step], texts[step - 1]);
-    h.triggerUndo();
-    h.expectPane(texts[step - 1]);
-  }
-  for (std::size_t step = 1; step < texts.size(); ++step) {
-    SCOPED_TRACE("Redo of step " + std::to_string(step));
-    h.triggerRedo();
-    h.expectPane(texts[step]);
-  }
+  h.expectUndoAndRedo(texts);
 }
 
 }  // namespace

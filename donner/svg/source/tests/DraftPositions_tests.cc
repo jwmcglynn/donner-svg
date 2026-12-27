@@ -359,5 +359,67 @@ TEST_P(RandomEditsNextToDraftsTest, AreTheSameAsEditsOfAString) {
 
 INSTANTIATE_TEST_SUITE_P(Seeds, RandomEditsNextToDraftsTest, testing::Range(0, 10));
 
+const TextEdit kNextText{"cd", "c<d"};
+
+using UndoPositionParam = std::tuple<DraftsCase, TagEdit>;
+
+/// An edit of the circle between two drafts.
+class UndoPositionTest : public testing::TestWithParam<UndoPositionParam> {};
+
+/// Undo uses the reported position in the pane, which is the one before the edit.
+TEST_P(UndoPositionTest, CountsTheDraftsInFront) {
+  const auto& [drafts, edit] = GetParam();
+  SourceView view = OpenView(Source());
+  for (const TextEdit& typed : drafts.typed) {
+    EXPECT_THAT(ApplyToPane(view, typed), IsSyntaxDraft());
+  }
+  const std::string pane = view.paneText();
+  const SourceDraftList draftsBefore = view.drafts();
+  (void)view.takePendingByteDeltas();
+
+  if (edit.applyToCanvas != nullptr) {
+    edit.applyToCanvas(view.document());
+  } else {
+    EXPECT_THAT(ApplyToPane(view, edit.change), IsAccepted());
+  }
+
+  EXPECT_THAT(view.paneText(), Eq(ApplyToText(pane, edit.change)));
+  const std::vector<SourceByteDelta> deltas = view.takePendingByteDeltas();
+  ASSERT_THAT(deltas, testing::SizeIs(1));
+  EXPECT_THAT(deltas.front().paneStart,
+              Eq(draftsBefore.documentToPaneOffset(deltas.front().start)));
+  if (edit.applyToCanvas == nullptr) {
+    return;  // The text of the pane itself undoes a typed edit.
+  }
+
+  const SourceByteDelta& delta = deltas.front();
+  EXPECT_THAT(view.applyEdit(SourceEdit{.start = delta.paneStart,
+                                        .end = delta.paneStart + delta.newText.size(),
+                                        .replacement = delta.oldText}),
+              IsAccepted());
+  EXPECT_THAT(view.paneText(), Eq(pane));
+  EXPECT_THAT(view.sourceText(), Eq(Source()));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All, UndoPositionTest,
+    testing::Combine(
+        testing::Values(DraftsCase{"InOtherElements", {kText, kBehindTheParent}},
+                        DraftsCase{"NextToTheElement", {kText, kNextText}},
+                        DraftsCase{"OnlyInFront", {kText}}, DraftsCase{"OnlyBehind", {kNextText}}),
+        testing::Values(TagEdit{"Typed", {"r=\"3\"", "r=\"40\""}},
+                        TagEdit{"SetOnCanvas",
+                                {"r=\"3\"", "r=\"40\""},
+                                [](SVGDocument& document) {
+                                  EXPECT_THAT(Find(document, "circle").setAttribute("r", "40"),
+                                              Succeeds());
+                                }},
+                        TagEdit{"RemovedOnCanvas",
+                                {"<circle r=\"3\"/>", ""},
+                                [](SVGDocument& document) { Find(document, "circle").remove(); }})),
+    [](const testing::TestParamInfo<UndoPositionParam>& info) {
+      return std::get<0>(info.param).name + "_" + std::get<1>(info.param).name;
+    });
+
 }  // namespace
 }  // namespace donner::svg::source
