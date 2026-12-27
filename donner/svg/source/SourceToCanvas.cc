@@ -1304,8 +1304,10 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
   }
 
   Registry& reg = impl.registry();
+  InvalidateChildByteBlocks(reg, run.parent);
   for (const auto& [entity, lengths] : state.lengthUpdates) {
     if (reg.valid(entity)) {
+      InvalidateChildByteBlocks(reg, entity);
       reg.emplace_or_replace<SourceNodeLengths>(entity, lengths);
     }
   }
@@ -1684,8 +1686,10 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
     }
   }
   Registry& mutReg = impl.registry();
+  InvalidateChildByteBlocks(mutReg, impl.rootEntity());
   for (const auto& [entity, lengths] : state.lengthUpdates) {
     if (mutReg.valid(entity)) {
+      InvalidateChildByteBlocks(mutReg, entity);
       mutReg.emplace_or_replace<SourceNodeLengths>(entity, lengths);
     }
   }

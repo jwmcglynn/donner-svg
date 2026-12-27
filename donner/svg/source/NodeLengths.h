@@ -26,6 +26,8 @@ struct SourceNodeLengths {
   std::size_t openingTagBytes = 0;
   /// Byte length of the closing tag (`</tag>`), or `0` for self-closing or non-elements.
   std::size_t closingTagBytes = 0;
+  /// True when this node is the head of a block in its parent's \ref ChildByteBlocks index.
+  bool isBlockHead = false;
 
   /// Whether this element is currently serialized in self-closing form (`<tag .../>`).
   [[nodiscard]] bool isSelfClosing() const { return openingTagBytes > 0 && closingTagBytes == 0; }
@@ -57,9 +59,43 @@ struct RemovedNodeSourceCache {
   std::unordered_map<std::string, std::string> prefixBindings;
 };
 
+/// Summary of one contiguous block of direct XML-source children on a wide parent element.
+struct ChildByteBlock {
+  /// First XML-source child entity in this block.
+  Entity head = entt::null;
+  /// Sum of \ref SourceNodeLengths::totalBytes across the children in this block.
+  std::size_t sumBytes = 0;
+  /// Number of XML-source children in this block.
+  std::uint32_t count = 0;
+};
+
+/// Chunked sibling byte-sum index attached lazily to parents with many children.
+struct ChildByteBlocks {
+  std::vector<ChildByteBlock> blocks;
+};
+
 /// Return `true` when \p entity is an XML-backed document node (excluding generated shadow
 /// entities such as `<use>` shadow subtrees).
 [[nodiscard]] bool IsXmlSourceEntity(const Registry& registry, Entity entity);
+
+/// Compute the byte offset of direct child \p current relative to the start of \p parent.
+[[nodiscard]] std::optional<std::size_t> ComputeOffsetWithinParent(
+    const Registry& registry, Entity parent, const SourceNodeLengths& parentLengths,
+    Entity current);
+
+/// Remove all \ref ChildByteBlocks components from \p registry (for full document re-init).
+void ClearAllChildByteBlocks(Registry& registry);
+
+/// Remove \ref ChildByteBlocks from \p parent and clear `isBlockHead` on its heads.
+void InvalidateChildByteBlocks(Registry& registry, Entity parent);
+
+/// Return the block index in \p parent's \ref ChildByteBlocks containing \p childInParent, if any.
+[[nodiscard]] std::optional<std::size_t> FindChildBlockIndex(const Registry& registry,
+                                                             Entity parent, Entity childInParent);
+
+/// Re-chunk blocks `[bMin, bMax]` of \p parent's \ref ChildByteBlocks after tree/length updates.
+void RechunkDirtyChildBlocks(Registry& registry, Entity parent, std::size_t bMin,
+                             std::size_t bMax);
 
 /// Compute the byte range of \p node inside the accepted document text.
 /// Returns `std::nullopt` if \p node is invalid, detached from \p rootEntity, or missing lengths.

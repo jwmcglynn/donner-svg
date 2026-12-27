@@ -500,6 +500,7 @@ private:
 
 bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity,
                                     std::string_view source) {
+  InvalidateChildByteBlocks(registry, rootEntity);
   std::size_t prolog = 0;
   std::size_t epilog = 0;
   return AssignLengthsFromTokens(registry, rootEntity, source, prolog, epilog);
@@ -584,6 +585,7 @@ void SourceViewImpl::detachObserver() {
 }
 
 bool SourceViewImpl::initializeLengthsFromSource() {
+  ClearAllChildByteBlocks(registry());
   const bool ok =
       AssignLengthsFromTokens(registry(), rootEntity(), sourceText, prologBytes, epilogBytes);
   if (ok) {

@@ -36,18 +36,41 @@ const std::string& CurrentSourceText(const SourceViewImpl& impl, const Pending& 
   return pending.useInPlaceDeltas ? impl.sourceText : pending.nextSourceText;
 }
 
+std::string SliceSourceAtWorkingRange(const SourceViewImpl& impl, const Pending& pending,
+                                      std::size_t start, std::size_t len) {
+  if (len == 0) {
+    return "";
+  }
+  if (!pending.useInPlaceDeltas) {
+    return pending.nextSourceText.substr(start, len);
+  }
+  std::size_t origStart = start;
+  for (auto it = pending.byteDeltas.rbegin(); it != pending.byteDeltas.rend(); ++it) {
+    if (origStart >= it->start + it->newText.size()) {
+      origStart = origStart - it->newText.size() + it->oldLength;
+    }
+  }
+  return impl.sourceText.substr(origStart, len);
+}
+
 void ApplyTextDelta(const SourceViewImpl& impl, Pending& pending, std::size_t start,
                     std::size_t oldLen, std::string_view newText) {
-  std::string oldText = oldLen > 0 ? CurrentSourceText(impl, pending).substr(start, oldLen) : "";
+  std::string oldText = SliceSourceAtWorkingRange(impl, pending, start, oldLen);
   pending.projectedSourceSize = pending.projectedSourceSize - oldLen + newText.size();
   if (!pending.useInPlaceDeltas) {
     pending.nextSourceText.replace(start, oldLen, newText);
   }
-  if (!pending.byteDeltas.empty() && pending.byteDeltas.back().newText.empty() && newText.empty() &&
-      pending.byteDeltas.back().start == start) {
-    pending.byteDeltas.back().oldLength += oldLen;
-    pending.byteDeltas.back().oldText.append(oldText);
-    return;
+  if (!pending.byteDeltas.empty()) {
+    SourceByteDelta& back = pending.byteDeltas.back();
+    if (back.newText.empty() && newText.empty() && back.start == start) {
+      back.oldLength += oldLen;
+      back.oldText.append(oldText);
+      return;
+    }
+    if (back.oldLength == 0 && oldLen == 0 && start == back.start + back.newText.size()) {
+      back.newText.append(newText);
+      return;
+    }
   }
   pending.byteDeltas.push_back(SourceByteDelta{.start = start,
                                                .oldLength = oldLen,
@@ -164,6 +187,23 @@ bool WorkingAttachedToRoot(const Registry& registry, const Pending& pending, Ent
   return false;
 }
 
+void MarkDirtyParentBlock(const Registry& registry, Pending& pending, Entity parent,
+                          Entity childInParent) {
+  if (parent == entt::null || !registry.valid(parent) || !registry.all_of<ChildByteBlocks>(parent)) {
+    return;
+  }
+  std::optional<std::size_t> blockIdx = FindChildBlockIndex(registry, parent, childInParent);
+  if (!blockIdx.has_value()) {
+    const auto& blocks = registry.get<ChildByteBlocks>(parent).blocks;
+    blockIdx = blocks.empty() ? 0 : blocks.size() - 1;
+  }
+  auto [it, inserted] = pending.dirtyParentBlocks.try_emplace(parent, *blockIdx, *blockIdx);
+  if (!inserted) {
+    it->second.first = std::min(it->second.first, *blockIdx);
+    it->second.second = std::max(it->second.second, *blockIdx);
+  }
+}
+
 void WorkingAddDelta(const Registry& registry, Pending& pending, Entity rootEntity, Entity start,
                      std::ptrdiff_t delta) {
   if (delta == 0) {
@@ -178,18 +218,26 @@ void WorkingAddDelta(const Registry& registry, Pending& pending, Entity rootEnti
     if (cur == rootEntity) {
       return;
     }
-    cur = WorkingParent(registry, pending, cur);
+    const Entity parent = WorkingParent(registry, pending, cur);
+    MarkDirtyParentBlock(registry, pending, parent, cur);
+    cur = parent;
   }
 }
 
-bool WorkingHasNextXmlSibling(const Registry& registry, Entity node) {
-  for (Entity sibling = registry.get<TreeComponent>(node).nextSibling(); sibling != entt::null;
-       sibling = registry.get<TreeComponent>(sibling).nextSibling()) {
-    if (IsXmlSourceEntity(registry, sibling)) {
-      return true;
+std::optional<std::size_t> ApplyChildShifts(const Pending& pending, Entity parent,
+                                            std::size_t origOffset) {
+  std::ptrdiff_t offset = static_cast<std::ptrdiff_t>(origOffset);
+  if (const auto it = pending.parentChildShifts.find(parent);
+      it != pending.parentChildShifts.end()) {
+    for (const SourceViewImpl::PendingChildShift& shift : it->second) {
+      const bool affects =
+          shift.isInsertion ? (shift.origOffset <= origOffset) : (shift.origOffset < origOffset);
+      if (affects) {
+        offset += shift.delta;
+      }
     }
   }
-  return false;
+  return offset >= 0 ? std::optional<std::size_t>(static_cast<std::size_t>(offset)) : std::nullopt;
 }
 
 std::optional<std::size_t> WorkingOffsetWithinParent(const Registry& registry, Pending& pending,
@@ -197,10 +245,13 @@ std::optional<std::size_t> WorkingOffsetWithinParent(const Registry& registry, P
                                                      const SourceNodeLengths& parentLengths,
                                                      Entity cur) {
   if (!pending.workingChildren.contains(parent)) {
-    const auto curLengths = WorkingLengths(registry, pending, cur);
-    if (curLengths.has_value() && !WorkingHasNextXmlSibling(registry, cur) &&
-        parentLengths.totalBytes >= parentLengths.closingTagBytes + curLengths->totalBytes) {
-      return parentLengths.totalBytes - parentLengths.closingTagBytes - curLengths->totalBytes;
+    const auto* origParentLengths = registry.try_get<SourceNodeLengths>(parent);
+    if (origParentLengths != nullptr && !pending.removedChildren.contains(cur) &&
+        registry.all_of<SourceNodeLengths>(cur)) {
+      const auto origOffset = ComputeOffsetWithinParent(registry, parent, *origParentLengths, cur);
+      if (origOffset.has_value()) {
+        return ApplyChildShifts(pending, parent, *origOffset);
+      }
     }
     std::size_t offset = parentLengths.openingTagBytes;
     for (Entity sibling = registry.get<TreeComponent>(cur).previousSibling(); sibling != entt::null;
@@ -703,12 +754,31 @@ void MaybeCacheRemovedNode(SourceViewImpl& impl, Pending& pending, Entity child,
     return;
   }
   RemovedNodeSourceCache cache;
-  cache.rawBytes =
-      RcString(std::string_view(CurrentSourceText(impl, pending)).substr(start, end - start));
+  cache.rawBytes = RcString(SliceSourceAtWorkingRange(impl, pending, start, end - start));
   cache.openingTagBytes = lengths->openingTagBytes;
   cache.closingTagBytes = lengths->closingTagBytes;
   cache.prefixBindings = CollectNamespaceBindings(impl.registry(), child);
   pending.removalCaches.push_back({child, std::move(cache)});
+}
+
+void RecordFastChildShift(const Registry& registry, Pending& pending, Entity parent,
+                          Entity childOrRef, std::ptrdiff_t delta, bool isInsertion) {
+  if (!pending.useFastChildShifts) {
+    return;
+  }
+  const auto* origParentLengths = registry.try_get<SourceNodeLengths>(parent);
+  if (origParentLengths == nullptr) {
+    return;
+  }
+  std::size_t origOffset = origParentLengths->totalBytes - origParentLengths->closingTagBytes;
+  if (childOrRef != entt::null && registry.all_of<SourceNodeLengths>(childOrRef)) {
+    if (const auto rel =
+            ComputeOffsetWithinParent(registry, parent, *origParentLengths, childOrRef)) {
+      origOffset = *rel;
+    }
+  }
+  pending.parentChildShifts[parent].push_back(SourceViewImpl::PendingChildShift{
+      .origOffset = origOffset, .delta = delta, .isInsertion = isInsertion});
 }
 
 Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
@@ -736,15 +806,18 @@ Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
   if (impl.drafts.overlapsSyntaxDraft(start, end)) {
     return Refuse("Removal overlaps an unaccepted draft");
   }
+  const std::ptrdiff_t delta = -static_cast<std::ptrdiff_t>(end - start);
   MaybeCacheRemovedNode(impl, pending, child, start, end);
   ApplyTextDelta(impl, pending, start, end - start, "");
-  WorkingAddDelta(impl.registry(), pending, impl.rootEntity(), parent,
-                  -static_cast<std::ptrdiff_t>(end - start));
+  MarkDirtyParentBlock(impl.registry(), pending, parent, child);
+  RecordFastChildShift(impl.registry(), pending, parent, child, delta, /*isInsertion=*/false);
+  WorkingAddDelta(impl.registry(), pending, impl.rootEntity(), parent, delta);
   if (pending.trackWorkingChildren) {
     auto& kids =
         const_cast<std::vector<Entity>&>(WorkingChildren(impl.registry(), pending, parent));
     std::erase(kids, child);
   }
+  pending.removedChildren.insert(child);
   pending.workingParents[child] = entt::null;
   pending.workingLengths.erase(child);
   pending.erasedLengths.push_back(child);
@@ -797,6 +870,10 @@ void RecordInsertedChild(const Registry& registry, Pending& pending, Entity root
     }
     kids.insert(pos, child);
   }
+  const Entity refEntity = reference.valid() ? reference.entity() : entt::null;
+  MarkDirtyParentBlock(registry, pending, parent, refEntity);
+  RecordFastChildShift(registry, pending, parent, refEntity,
+                       static_cast<std::ptrdiff_t>(serialized.size()), /*isInsertion=*/true);
   pending.workingParents[child] = parent;
   pending.workingLengths[child] = SourceNodeLengths{.totalBytes = serialized.size()};
   pending.initSubtreeBytes[child] = serialized;
@@ -902,7 +979,11 @@ void FlushWorkingLengths(xml::XMLDocument xmlDoc, Registry& reg, Pending& pendin
   }
   for (const auto& [entity, lengths] : pending.workingLengths) {
     if (reg.valid(entity)) {
-      reg.emplace_or_replace<SourceNodeLengths>(entity, lengths);
+      SourceNodeLengths updated = lengths;
+      if (const auto* existing = reg.try_get<SourceNodeLengths>(entity)) {
+        updated.isBlockHead = existing->isBlockHead;
+      }
+      reg.emplace_or_replace<SourceNodeLengths>(entity, updated);
     }
   }
   for (const auto& [entity, bytes] : pending.initSubtreeBytes) {
@@ -911,6 +992,58 @@ void FlushWorkingLengths(xml::XMLDocument xmlDoc, Registry& reg, Pending& pendin
       (void)AssignSubtreeLengthsFromSource(reg, entity, *bytes);
     }
   }
+  for (const auto& [parent, range] : pending.dirtyParentBlocks) {
+    if (reg.valid(parent)) {
+      RechunkDirtyChildBlocks(reg, parent, range.first, range.second);
+    }
+  }
+}
+
+bool IsParentEligibleForFastChange(const Registry& registry,
+                                   const std::unordered_set<Entity>& insertedChildren,
+                                   Entity parent) {
+  if (insertedChildren.contains(parent)) {
+    return false;
+  }
+  if (parent == entt::null) {
+    return true;
+  }
+  const auto* parentLengths = registry.try_get<SourceNodeLengths>(parent);
+  return parentLengths == nullptr || !parentLengths->isSelfClosing();
+}
+
+bool CanUseFastChange(const Registry& registry, std::unordered_set<Entity>& insertedChildren,
+                      const TreeChange& change) {
+  if (change.kind != TreeChangeKind::InsertNode && change.kind != TreeChangeKind::RemoveNode) {
+    return false;
+  }
+  const Entity parent = change.node.valid() ? change.node.entity() : entt::null;
+  if (!IsParentEligibleForFastChange(registry, insertedChildren, parent)) {
+    return false;
+  }
+  if (change.kind == TreeChangeKind::RemoveNode) {
+    return !change.child.valid() || !insertedChildren.contains(change.child.entity());
+  }
+  if (change.reference.valid() && insertedChildren.contains(change.reference.entity())) {
+    return false;
+  }
+  if (change.child.valid()) {
+    insertedChildren.insert(change.child.entity());
+  }
+  return true;
+}
+
+bool CanUseFastInsertRemoveGroup(const Registry& registry, const std::vector<TreeChange>& group) {
+  if (group.size() <= 1 || group.size() > 8) {
+    return false;
+  }
+  std::unordered_set<Entity> insertedChildren;
+  for (const TreeChange& change : group) {
+    if (!CanUseFastChange(registry, insertedChildren, change)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 }  // namespace
@@ -920,9 +1053,11 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
     return {};
   }
   ExpandWhitespaceMoves(*this, group);
+  const bool fastInsertRemove = CanUseFastInsertRemoveGroup(registry(), group);
   Pending pending;
-  pending.trackWorkingChildren = group.size() > 1;
-  pending.useInPlaceDeltas = group.size() == 1;
+  pending.trackWorkingChildren = group.size() > 1 && !fastInsertRemove;
+  pending.useInPlaceDeltas = group.size() == 1 || fastInsertRemove;
+  pending.useFastChildShifts = fastInsertRemove;
   pending.projectedSourceSize = sourceText.size();
   if (!pending.useInPlaceDeltas) {
     pending.nextSourceText = sourceText;

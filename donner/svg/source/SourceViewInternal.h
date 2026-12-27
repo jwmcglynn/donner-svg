@@ -82,6 +82,12 @@ struct SourceViewImpl {
     std::optional<RemovedNodeSourceCache> cache;
   };
 
+  struct PendingChildShift {
+    std::size_t origOffset = 0;
+    std::ptrdiff_t delta = 0;
+    bool isInsertion = false;
+  };
+
   struct PendingCommit {
     std::string nextSourceText;
     std::vector<SourceByteDelta> byteDeltas;
@@ -91,11 +97,15 @@ struct SourceViewImpl {
     std::unordered_map<Entity, SourceNodeLengths> workingLengths;
     std::unordered_map<Entity, Entity> workingParents;
     std::unordered_map<Entity, std::vector<Entity>> workingChildren;
+    std::unordered_map<Entity, std::vector<PendingChildShift>> parentChildShifts;
+    std::unordered_map<Entity, std::pair<std::size_t, std::size_t>> dirtyParentBlocks;
+    std::unordered_set<Entity> removedChildren;
     std::vector<Entity> erasedLengths;
     std::unordered_map<Entity, std::optional<std::string>> initSubtreeBytes;
     std::size_t projectedSourceSize = 0;
     bool trackWorkingChildren = false;
     bool useInPlaceDeltas = false;
+    bool useFastChildShifts = false;
   };
 
   class Observer final : public donner::components::TreeObserver {

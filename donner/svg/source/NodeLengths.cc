@@ -1,5 +1,6 @@
 #include "donner/svg/source/NodeLengths.h"
 
+#include <algorithm>
 #include <vector>
 
 #include "donner/base/xml/XMLNode.h"
@@ -14,6 +15,9 @@ namespace {
 using donner::components::AttributesComponent;
 using donner::components::TreeComponent;
 
+constexpr std::uint32_t kChildBlockTarget = 64;
+constexpr std::uint32_t kChildBlockMax = 128;
+
 bool HasNextXmlSourceSibling(const Registry& registry, Entity node) {
   for (Entity sibling = registry.get<TreeComponent>(node).nextSibling(); sibling != entt::null;
        sibling = registry.get<TreeComponent>(sibling).nextSibling()) {
@@ -24,26 +28,123 @@ bool HasNextXmlSourceSibling(const Registry& registry, Entity node) {
   return false;
 }
 
-std::optional<std::size_t> ComputeOffsetWithinParent(const Registry& registry, Entity current,
-                                                     const SourceNodeLengths& parentLengths) {
-  const auto& curLengths = registry.get<SourceNodeLengths>(current);
-  if (!HasNextXmlSourceSibling(registry, current) &&
-      parentLengths.totalBytes >= parentLengths.closingTagBytes + curLengths.totalBytes) {
-    return parentLengths.totalBytes - parentLengths.closingTagBytes - curLengths.totalBytes;
+Entity FirstXmlSourceChild(const Registry& registry, Entity parent) {
+  for (Entity child = registry.get<TreeComponent>(parent).firstChild(); child != entt::null;
+       child = registry.get<TreeComponent>(child).nextSibling()) {
+    if (IsXmlSourceEntity(registry, child)) {
+      return child;
+    }
   }
-  std::size_t offset = parentLengths.openingTagBytes;
+  return entt::null;
+}
+
+Entity AdvanceXmlSourceSiblings(const Registry& registry, Entity start, std::uint32_t steps) {
+  Entity cur = start;
+  std::uint32_t moved = 0;
+  while (cur != entt::null && moved < steps) {
+    cur = registry.get<TreeComponent>(cur).nextSibling();
+    if (cur != entt::null && IsXmlSourceEntity(registry, cur)) {
+      ++moved;
+    }
+  }
+  return cur;
+}
+
+std::vector<ChildByteBlock> BuildBlocksInRange(Registry& registry, Entity startEntity,
+                                               Entity endEntity) {
+  std::vector<ChildByteBlock> built;
+  ChildByteBlock current;
+  for (Entity cur = startEntity; cur != entt::null && cur != endEntity;
+       cur = registry.get<TreeComponent>(cur).nextSibling()) {
+    if (!IsXmlSourceEntity(registry, cur)) {
+      continue;
+    }
+    auto* lengths = registry.try_get<SourceNodeLengths>(cur);
+    if (lengths == nullptr) {
+      return {};
+    }
+    lengths->isBlockHead = false;
+    if (current.count == kChildBlockTarget) {
+      built.push_back(current);
+      current = ChildByteBlock{};
+    }
+    if (current.count == 0) {
+      current.head = cur;
+      lengths->isBlockHead = true;
+    }
+    current.sumBytes += lengths->totalBytes;
+    ++current.count;
+  }
+  if (current.count > 0) {
+    built.push_back(current);
+  }
+  return built;
+}
+
+void BuildChildByteBlocks(Registry& registry, Entity parent) {
+  InvalidateChildByteBlocks(registry, parent);
+  const Entity first = FirstXmlSourceChild(registry, parent);
+  std::vector<ChildByteBlock> blocks = BuildBlocksInRange(registry, first, entt::null);
+  if (blocks.size() > 1) {
+    registry.emplace_or_replace<ChildByteBlocks>(parent, ChildByteBlocks{std::move(blocks)});
+  } else if (blocks.size() == 1 && registry.valid(blocks[0].head)) {
+    if (auto* lengths = registry.try_get<SourceNodeLengths>(blocks[0].head)) {
+      lengths->isBlockHead = false;
+    }
+  }
+}
+
+struct BlockWalkResult {
+  Entity head = entt::null;
+  std::size_t intraBlockBytes = 0;
+  bool valid = false;
+};
+
+BlockWalkResult WalkBackToBlockHead(const Registry& registry, Entity current) {
+  const auto* curLengths = registry.try_get<SourceNodeLengths>(current);
+  if (curLengths == nullptr) {
+    return {};
+  }
+  if (curLengths->isBlockHead) {
+    return BlockWalkResult{.head = current, .intraBlockBytes = 0, .valid = true};
+  }
+  std::size_t intraBytes = 0;
   for (Entity sibling = registry.get<TreeComponent>(current).previousSibling();
        sibling != entt::null; sibling = registry.get<TreeComponent>(sibling).previousSibling()) {
     if (!IsXmlSourceEntity(registry, sibling)) {
       continue;
     }
-    const auto* siblingLengths = registry.try_get<SourceNodeLengths>(sibling);
-    if (siblingLengths == nullptr) {
-      return std::nullopt;
+    const auto* sibLengths = registry.try_get<SourceNodeLengths>(sibling);
+    if (sibLengths == nullptr) {
+      return {};
     }
-    offset += siblingLengths->totalBytes;
+    intraBytes += sibLengths->totalBytes;
+    if (sibLengths->isBlockHead) {
+      return BlockWalkResult{.head = sibling, .intraBlockBytes = intraBytes, .valid = true};
+    }
   }
-  return offset;
+  return {};
+}
+
+std::optional<std::size_t> ComputeIndexedOffset(const Registry& registry, Entity parent,
+                                                const SourceNodeLengths& parentLengths,
+                                                Entity current) {
+  const auto* cbb = registry.try_get<ChildByteBlocks>(parent);
+  if (cbb == nullptr) {
+    return std::nullopt;
+  }
+  const BlockWalkResult walk = WalkBackToBlockHead(registry, current);
+  if (!walk.valid) {
+    return std::nullopt;
+  }
+  std::size_t prefixBytes = 0;
+  for (const ChildByteBlock& block : cbb->blocks) {
+    if (block.head == walk.head) {
+      return parentLengths.openingTagBytes + prefixBytes + walk.intraBlockBytes;
+    }
+    prefixBytes += block.sumBytes;
+  }
+  return std::nullopt;
 }
 
 std::optional<std::size_t> ComputeStartOffset(const Registry& registry, Entity rootEntity,
@@ -65,7 +166,7 @@ std::optional<std::size_t> ComputeStartOffset(const Registry& registry, Entity r
     if (parentLengths == nullptr) {
       return std::nullopt;
     }
-    const auto relOffset = ComputeOffsetWithinParent(registry, current, *parentLengths);
+    const auto relOffset = ComputeOffsetWithinParent(registry, parent, *parentLengths, current);
     if (!relOffset.has_value()) {
       return std::nullopt;
     }
@@ -90,6 +191,39 @@ void RecordBinding(std::unordered_map<std::string, std::string>& bindings,
   }
 }
 
+bool VerifyOneBlock(const Registry& registry, const ChildByteBlock& block, Entity& cur) {
+  if (block.count == 0 || cur != block.head) {
+    return false;
+  }
+  std::size_t sum = 0;
+  for (std::uint32_t i = 0; i < block.count; ++i) {
+    if (cur == entt::null) {
+      return false;
+    }
+    const auto& lengths = registry.get<SourceNodeLengths>(cur);
+    if (lengths.isBlockHead != (i == 0)) {
+      return false;
+    }
+    sum += lengths.totalBytes;
+    cur = AdvanceXmlSourceSiblings(registry, cur, 1);
+  }
+  return sum == block.sumBytes;
+}
+
+bool VerifyParentChildByteBlocks(const Registry& registry, Entity parent) {
+  const auto* cbb = registry.try_get<ChildByteBlocks>(parent);
+  if (cbb == nullptr) {
+    return true;
+  }
+  Entity cur = FirstXmlSourceChild(registry, parent);
+  for (const ChildByteBlock& block : cbb->blocks) {
+    if (!VerifyOneBlock(registry, block, cur)) {
+      return false;
+    }
+  }
+  return cur == entt::null;
+}
+
 bool VerifySubtreeLengthSums(const Registry& registry, Entity node) {
   const auto* lengths = registry.try_get<SourceNodeLengths>(node);
   const auto* tree = registry.try_get<TreeComponent>(node);
@@ -109,10 +243,22 @@ bool VerifySubtreeLengthSums(const Registry& registry, Entity node) {
     }
     childSum += registry.get<SourceNodeLengths>(child).totalBytes;
   }
+  if (!VerifyParentChildByteBlocks(registry, node)) {
+    return false;
+  }
   if (!hasXmlChildren) {
     return lengths->totalBytes >= lengths->openingTagBytes + lengths->closingTagBytes;
   }
   return lengths->totalBytes == lengths->openingTagBytes + childSum + lengths->closingTagBytes;
+}
+
+void ApplyBlockDelta(ChildByteBlock& block, std::ptrdiff_t delta) {
+  if (delta >= 0) {
+    block.sumBytes += static_cast<std::size_t>(delta);
+  } else {
+    const std::size_t sub = static_cast<std::size_t>(-delta);
+    block.sumBytes = block.sumBytes >= sub ? block.sumBytes - sub : 0;
+  }
 }
 
 }  // namespace
@@ -120,6 +266,127 @@ bool VerifySubtreeLengthSums(const Registry& registry, Entity node) {
 bool IsXmlSourceEntity(const Registry& registry, Entity entity) {
   return entity != entt::null && registry.valid(entity) &&
          !registry.all_of<components::ShadowEntityComponent>(entity);
+}
+
+std::optional<std::size_t> ComputeOffsetWithinParent(const Registry& registry, Entity parent,
+                                                     const SourceNodeLengths& parentLengths,
+                                                     Entity current) {
+  const auto& curLengths = registry.get<SourceNodeLengths>(current);
+  if (!HasNextXmlSourceSibling(registry, current) &&
+      parentLengths.totalBytes >= parentLengths.closingTagBytes + curLengths.totalBytes) {
+    return parentLengths.totalBytes - parentLengths.closingTagBytes - curLengths.totalBytes;
+  }
+  if (registry.all_of<ChildByteBlocks>(parent)) {
+    if (const auto indexed = ComputeIndexedOffset(registry, parent, parentLengths, current)) {
+      return indexed;
+    }
+    BuildChildByteBlocks(const_cast<Registry&>(registry), parent);
+    if (const auto rebuilt = ComputeIndexedOffset(registry, parent, parentLengths, current)) {
+      return rebuilt;
+    }
+  }
+  std::size_t offset = parentLengths.openingTagBytes;
+  std::uint32_t steps = 0;
+  for (Entity sibling = registry.get<TreeComponent>(current).previousSibling();
+       sibling != entt::null; sibling = registry.get<TreeComponent>(sibling).previousSibling()) {
+    if (!IsXmlSourceEntity(registry, sibling)) {
+      continue;
+    }
+    const auto* siblingLengths = registry.try_get<SourceNodeLengths>(sibling);
+    if (siblingLengths == nullptr) {
+      return std::nullopt;
+    }
+    offset += siblingLengths->totalBytes;
+    if (++steps == kChildBlockMax) {
+      BuildChildByteBlocks(const_cast<Registry&>(registry), parent);
+      if (const auto indexed = ComputeIndexedOffset(registry, parent, parentLengths, current)) {
+        return indexed;
+      }
+    }
+  }
+  return offset;
+}
+
+void ClearAllChildByteBlocks(Registry& registry) {
+  for (auto view = registry.view<ChildByteBlocks>(); auto entity : view) {
+    for (const ChildByteBlock& block : view.get<ChildByteBlocks>(entity).blocks) {
+      if (registry.valid(block.head)) {
+        if (auto* lengths = registry.try_get<SourceNodeLengths>(block.head)) {
+          lengths->isBlockHead = false;
+        }
+      }
+    }
+  }
+  registry.clear<ChildByteBlocks>();
+}
+
+void InvalidateChildByteBlocks(Registry& registry, Entity parent) {
+  if (parent == entt::null || !registry.valid(parent)) {
+    return;
+  }
+  auto* cbb = registry.try_get<ChildByteBlocks>(parent);
+  if (cbb == nullptr) {
+    return;
+  }
+  for (const ChildByteBlock& block : cbb->blocks) {
+    if (registry.valid(block.head)) {
+      if (auto* lengths = registry.try_get<SourceNodeLengths>(block.head)) {
+        lengths->isBlockHead = false;
+      }
+    }
+  }
+  registry.remove<ChildByteBlocks>(parent);
+}
+
+std::optional<std::size_t> FindChildBlockIndex(const Registry& registry, Entity parent,
+                                               Entity childInParent) {
+  const auto* cbb = registry.try_get<ChildByteBlocks>(parent);
+  if (cbb == nullptr || childInParent == entt::null || !registry.valid(childInParent)) {
+    return std::nullopt;
+  }
+  const BlockWalkResult walk = WalkBackToBlockHead(registry, childInParent);
+  if (!walk.valid) {
+    return std::nullopt;
+  }
+  for (std::size_t i = 0; i < cbb->blocks.size(); ++i) {
+    if (cbb->blocks[i].head == walk.head) {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
+void RechunkDirtyChildBlocks(Registry& registry, Entity parent, std::size_t bMin,
+                             std::size_t bMax) {
+  auto* cbb = registry.try_get<ChildByteBlocks>(parent);
+  if (cbb == nullptr || cbb->blocks.empty()) {
+    return;
+  }
+  if (bMin > bMax || bMax >= cbb->blocks.size()) {
+    InvalidateChildByteBlocks(registry, parent);
+    return;
+  }
+  for (std::size_t i = bMin; i <= bMax; ++i) {
+    if (registry.valid(cbb->blocks[i].head)) {
+      if (auto* lengths = registry.try_get<SourceNodeLengths>(cbb->blocks[i].head)) {
+        lengths->isBlockHead = false;
+      }
+    }
+  }
+  const Entity startEntity =
+      bMin == 0 ? FirstXmlSourceChild(registry, parent)
+                : AdvanceXmlSourceSiblings(registry, cbb->blocks[bMin - 1].head,
+                                           cbb->blocks[bMin - 1].count);
+  const Entity endEntity =
+      (bMax + 1 < cbb->blocks.size()) ? cbb->blocks[bMax + 1].head : entt::null;
+  std::vector<ChildByteBlock> replacement = BuildBlocksInRange(registry, startEntity, endEntity);
+  auto eraseBegin = cbb->blocks.begin() + static_cast<std::ptrdiff_t>(bMin);
+  auto eraseEnd = cbb->blocks.begin() + static_cast<std::ptrdiff_t>(bMax + 1);
+  auto insertPos = cbb->blocks.erase(eraseBegin, eraseEnd);
+  cbb->blocks.insert(insertPos, replacement.begin(), replacement.end());
+  if (cbb->blocks.size() <= 1) {
+    InvalidateChildByteBlocks(registry, parent);
+  }
 }
 
 std::optional<SourceRange> ComputeNodeRange(const Registry& registry, Entity rootEntity,
@@ -223,7 +490,15 @@ void AddTotalBytesDelta(Registry& registry, Entity rootEntity, Entity node, std:
     if (current == rootEntity) {
       return;
     }
-    current = registry.get<TreeComponent>(current).parent();
+    const Entity parent = registry.get<TreeComponent>(current).parent();
+    if (parent != entt::null && registry.all_of<ChildByteBlocks>(parent)) {
+      if (const auto idx = FindChildBlockIndex(registry, parent, current)) {
+        ApplyBlockDelta(registry.get<ChildByteBlocks>(parent).blocks[*idx], delta);
+      } else {
+        InvalidateChildByteBlocks(registry, parent);
+      }
+    }
+    current = parent;
   }
 }
 
