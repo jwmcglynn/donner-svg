@@ -90,19 +90,35 @@ bool ReserveContentProjection(SVGParserContext& context, EntityHandle handle,
   return false;
 }
 
+bool IsHrefDataUrl(const XMLNode& node, const XMLQualifiedNameRef& name, std::string_view value) {
+  if (name.name != "href") {
+    return false;
+  }
+  if (!name.namespacePrefix.empty() &&
+      node.getNamespaceUri(name.namespacePrefix) != xml::components::kXLinkNamespaceUri) {
+    return false;
+  }
+  return components::ParsedPayloadResourceBudget::isDataUrlValue(value);
+}
+
 std::optional<std::size_t> AttributePayloadBytes(const XMLNode& node) {
   std::size_t sourceBytes = 0;
+  std::size_t opaqueDataBytes = 0;
   std::size_t attributeCount = 0;
   for (const XMLQualifiedNameRef& name : node.attributes()) {
     const std::optional<RcString> value = node.getAttribute(name);
     if (!value.has_value() || !CheckedAdd(sourceBytes, name.namespacePrefix.size()) ||
-        !CheckedAdd(sourceBytes, name.name.size()) || !CheckedAdd(sourceBytes, value->size())) {
+        !CheckedAdd(sourceBytes, name.name.size())) {
+      return std::nullopt;
+    }
+    std::size_t& target = IsHrefDataUrl(node, name, *value) ? opaqueDataBytes : sourceBytes;
+    if (!CheckedAdd(target, value->size())) {
       return std::nullopt;
     }
     ++attributeCount;
   }
-  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(sourceBytes,
-                                                                         attributeCount);
+  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(
+      sourceBytes, opaqueDataBytes, attributeCount);
 }
 
 bool ReserveAttributePayload(SVGParserContext& context, EntityHandle handle, const XMLNode& node) {

@@ -1942,6 +1942,98 @@ TEST(SVGParser, WellFormednessErrorsEmitWarnings) {
               testing::Contains(ParseErrorIs(testing::HasSubstr("empty"))));
 }
 
+TEST(SVGParser, LargeImageDataUrlFitsDefaultParsedPayloadBudget) {
+  constexpr std::size_t kPayloadBytes = 2u * 1024u * 1024u;
+  const std::string dataUrl = "data:image/png;base64," + std::string(kPayloadBytes, 'A');
+  const std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">)"
+                             R"(<image id="img" x="10" y="20" width="64" height="32" href=")" +
+                             dataUrl + R"("/></svg>)";
+
+  ParseWarningSink warnings;
+  auto result = SVGParser::ParseSVG(source, warnings);
+  ASSERT_THAT(result, NoParseError());
+  EXPECT_THAT(warnings.warnings(),
+              testing::Not(testing::Contains(testing::Field(
+                  &ParseDiagnostic::reason, testing::HasSubstr("parsed-payload budget")))));
+
+  const auto* budget =
+      result.result().registry().ctx().find<components::ParsedPayloadResourceBudget>();
+  ASSERT_THAT(budget, testing::NotNull());
+  EXPECT_THAT(budget->securityStats().rejected, testing::IsFalse());
+  EXPECT_THAT(
+      budget->securityStats().attributeBytes,
+      testing::AllOf(testing::Gt(dataUrl.size()), testing::Lt(std::size_t{16} * 1024 * 1024)));
+
+  const std::optional<SVGElement> element = result.result().querySelector("#img");
+  ASSERT_THAT(element, testing::Optional(testing::_));
+  const SVGImageElement image = element->cast<SVGImageElement>();
+  EXPECT_THAT(image.x(), testing::Eq(Lengthd(10)));
+  EXPECT_THAT(image.y(), testing::Eq(Lengthd(20)));
+  EXPECT_THAT(image.width(), testing::Optional(Lengthd(64)));
+  EXPECT_THAT(image.height(), testing::Optional(Lengthd(32)));
+  EXPECT_THAT(image.href().size(), testing::Eq(dataUrl.size()));
+}
+
+TEST(SVGParser, XLinkDataUrlUsesLinearBudgetAndKeepsBounds) {
+  constexpr std::size_t kPayloadBytes = 2u * 1024u * 1024u;
+  const std::string dataUrl = "  DATA:image/png;base64," + std::string(kPayloadBytes, 'A');
+  const std::string source =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">)"
+      R"(<image id="img" width="12" height="8" xlink:href=")" +
+      dataUrl + R"("/></svg>)";
+
+  ParseWarningSink warnings;
+  auto result = SVGParser::ParseSVG(source, warnings);
+  ASSERT_THAT(result, NoParseError());
+  EXPECT_THAT(warnings.warnings(),
+              testing::Not(testing::Contains(testing::Field(
+                  &ParseDiagnostic::reason, testing::HasSubstr("parsed-payload budget")))));
+  const auto* budget =
+      result.result().registry().ctx().find<components::ParsedPayloadResourceBudget>();
+  ASSERT_THAT(budget, testing::NotNull());
+  EXPECT_THAT(budget->securityStats().rejected, testing::IsFalse());
+  const std::optional<SVGElement> element = result.result().querySelector("#img");
+  ASSERT_THAT(element, testing::Optional(testing::_));
+  const SVGImageElement image = element->cast<SVGImageElement>();
+  EXPECT_THAT(image.width(), testing::Optional(Lengthd(12)));
+  EXPECT_THAT(image.height(), testing::Optional(Lengthd(8)));
+
+  // Linear accounting still enforces maximumParsedPayloadSize for oversized data URLs.
+  SVGParser::Options tightOptions;
+  tightOptions.maximumParsedPayloadSize = std::size_t{64} * 1024;
+  const std::string oversizedDataUrl =
+      "data:image/png;base64," + std::string(std::size_t{32} * 1024, 'A');
+  const std::string oversizedSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><image id="img" width="12" href=")" +
+      oversizedDataUrl + R"("/></svg>)";
+  ParseWarningSink tightWarnings;
+  auto rejected = SVGParser::ParseSVG(oversizedSource, tightWarnings, tightOptions);
+  ASSERT_THAT(rejected, NoParseError());
+  const auto* tightBudget =
+      rejected.result().registry().ctx().find<components::ParsedPayloadResourceBudget>();
+  ASSERT_THAT(tightBudget, testing::NotNull());
+  EXPECT_THAT(tightBudget->securityStats().rejected, testing::IsTrue());
+  EXPECT_THAT(tightWarnings.warnings(),
+              testing::Contains(testing::Field(&ParseDiagnostic::reason,
+                                               testing::HasSubstr("parsed-payload budget"))));
+
+  // Expanding/non-data href attributes keep the 64x estimate.
+  const std::string externalUrl = "https://example.invalid/" + std::string(2u * 1024u, 'a');
+  const std::string externalSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><image id="img" width="12" href=")" + externalUrl +
+      R"("/></svg>)";
+  ParseWarningSink externalWarnings;
+  auto externalRejected = SVGParser::ParseSVG(externalSource, externalWarnings, tightOptions);
+  ASSERT_THAT(externalRejected, NoParseError());
+  const auto* externalBudget =
+      externalRejected.result().registry().ctx().find<components::ParsedPayloadResourceBudget>();
+  ASSERT_THAT(externalBudget, testing::NotNull());
+  EXPECT_THAT(externalBudget->securityStats().rejected, testing::IsTrue());
+  EXPECT_THAT(externalWarnings.warnings(),
+              testing::Contains(testing::Field(&ParseDiagnostic::reason,
+                                               testing::HasSubstr("parsed-payload budget"))));
+}
+
 }  // namespace
 
 }  // namespace donner::svg::parser
