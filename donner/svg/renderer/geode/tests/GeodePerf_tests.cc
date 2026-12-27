@@ -1406,9 +1406,8 @@ struct SiblingSurfacesCase {
 /// From 1024 px on, the pool keeps at most sixteen of these canvas-sized surfaces of one size, and
 /// fewer at 2048 px, where its overall budget binds first. So twenty layers or clips still outgrow
 /// it, as do twelve masks of two surfaces each at 1024 px and ten at 2048 px. Every surface costs a
-/// canvas-sized fill on a software adapter, and a frame of many masks also drains the GPU queue
-/// several times (#2711), so the large canvases draw no more siblings than that. The smaller
-/// canvases draw twenty-four.
+/// canvas-sized fill on a software adapter, so the large canvases draw no more siblings than that.
+/// The smaller canvases draw twenty-four.
 /// \ref SingleUseSurfacesOutgrowThePool checks at every size that the scene still outgrows the
 /// pool.
 int SiblingCount(SiblingSurfaceKind kind, int longEdge) {
@@ -1510,6 +1509,38 @@ INSTANTIATE_TEST_SUITE_P(AboveNaturalSize, GeodePerfSiblingSurfacesTest,
                                 << info.param.height;
                            return name.str();
                          });
+
+/// A frame of twenty-four sibling masks or layers reaches the queue once and never waits for it to
+/// go idle: composited siblings share command buffers, so an ordinary document stays under the most
+/// buffers one submission carries. Neither count depends on the canvas size, so a small one serves.
+TEST_F(GeodePerfTest, SiblingSurfaces_FrameTakesOneSubmissionAndNoQueueWait) {
+  auto device = sharedDevice();
+  ASSERT_THAT(device, testing::NotNull()) << "GeodeDevice::CreateHeadless failed";
+
+  for (const SiblingSurfaceKind kind : {SiblingSurfaceKind::Masks, SiblingSurfaceKind::Layers}) {
+    SCOPED_TRACE(testing::Message() << kind);
+    ParseWarningSink sink = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(SiblingSurfacesSvg(kind, 24), sink);
+    ASSERT_THAT(parsed, NoParseError());
+    SVGDocument document = std::move(parsed.result());
+    document.setCanvasSize(640, 320);
+
+    RendererGeode renderer(device);
+    for (int frame = 1; frame <= 2; ++frame) {
+      SCOPED_TRACE(testing::Message() << "frame " << frame);
+      const uint64_t waitsBefore = device->queueIdleWaitCountForTesting();
+      renderer.draw(document);
+      const uint64_t queueIdleWaits = device->queueIdleWaitCountForTesting() - waitsBefore;
+      const geode::GeodeCounters c = renderer.lastFrameTimings().counters;
+      printCounters(::testing::UnitTest::GetInstance()->current_test_info()->name(), c);
+
+      EXPECT_THAT(c.drawCalls, testing::Ge(48u))
+          << "premise: every sibling draws its content and its composite";
+      EXPECT_THAT(c.submits, testing::Eq(1u)) << "the frame split across submissions";
+      EXPECT_THAT(queueIdleWaits, testing::Eq(0u)) << "the frame drained the GPU queue";
+    }
+  }
+}
 
 /// Three patterns with tiles of one size: two fill rects and the third strokes a rect. The three
 /// tiles share one pool bucket, so each keeps its texture only because the pool hands a bucket's
