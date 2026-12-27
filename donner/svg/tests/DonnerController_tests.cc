@@ -883,6 +883,20 @@ TEST_F(DonnerControllerTest, InlineLinkInTextPath) {
   }
 }
 
+/// @test A character without a glyph still has a cell where a stretched path places it.
+TEST_F(DonnerControllerTest, InlineLinkOverMissingGlyphOnStretchedPath) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <path id="p" d="M50 20V300" fill="none"/>
+      <text font-size="20"><textPath id="t" href="#p" method="stretch">MM<a id="link"
+        href="#x">&#xE000;</a>MM</textPath></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#link", 0)), Optional(Eq("link")));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#t", 1)), Eq(std::nullopt));
+}
+
 /// @test Characters that do not fit on their path are not rendered and are not a link anywhere.
 TEST_F(DonnerControllerTest, InlineLinkPastTheEndOfItsPathIsNotHit) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();

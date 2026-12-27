@@ -356,10 +356,16 @@ public:
   /// @param styleContext Authored-to-occurrence style mapping for the rendered instance.
   Box2d computedInkBounds(EntityHandle handle, const TextStyleContext& styleContext) const;
 
-  /// Compute transient character and frame geometry for one styled shadow occurrence.
-  components::ComputedTextGeometryComponent occurrenceGeometry(EntityHandle handle,
-                                                               const TextStyleContext& styleContext,
-                                                               bool retainOutlines = false) const;
+  /// Compute transient character and frame geometry for one styled shadow occurrence. The result
+  /// has no layout runs; pass \p outRuns to receive them.
+  /// @param handle Authored text to measure.
+  /// @param styleContext Authored-to-occurrence style mapping for the rendered instance.
+  /// @param retainOutlines Whether the result keeps the glyph outlines.
+  /// @param[out] outRuns If not null, receives the layout runs, which can hold a charge on the
+  ///   document's geometry budget for as long as they live. Unchanged if there is no geometry.
+  components::ComputedTextGeometryComponent occurrenceGeometry(
+      EntityHandle handle, const TextStyleContext& styleContext, bool retainOutlines = false,
+      std::vector<TextRun>* outRuns = nullptr) const;
 
   /// Return the object bounding box for the text subtree rooted at \p handle.
   Box2d computedObjectBoundingBox(EntityHandle handle) const;

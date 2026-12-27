@@ -4515,6 +4515,16 @@ struct CapturedClipByteBudget {
 #ifdef DONNER_TEXT_ENABLED
 namespace {
 
+/// Returns the text of \p textRoot if a descendant element owns some of it, otherwise null.
+const ComputedTextComponent* TextOwnedByDescendants(EntityHandle textRoot) {
+  const auto* text = textRoot.try_get<ComputedTextComponent>();
+  const bool hasDescendantText =
+      text != nullptr && std::ranges::any_of(text->spans, [&](const auto& span) {
+        return span.sourceEntity != textRoot.entity();
+      });
+  return hasDescendantText ? text : nullptr;
+}
+
 /// Whether text owned by \p entity receives pointer events under its own computed style.
 bool TextReceivesPointerEvents(Registry& registry, Entity entity) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
@@ -4547,10 +4557,8 @@ Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector
     return hit;
   }
   const EntityHandle textRoot = instance->dataHandle(registry_);
-  const auto* text = textRoot.try_get<ComputedTextComponent>();
-  if (text == nullptr || std::ranges::all_of(text->spans, [&](const auto& span) {
-        return span.sourceEntity == textRoot.entity();
-      })) {
+  const ComputedTextComponent* text = TextOwnedByDescendants(textRoot);
+  if (text == nullptr) {
     return hit;
   }
   std::optional<TextStyleContext> instanceStyles;

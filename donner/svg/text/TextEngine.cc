@@ -13378,7 +13378,8 @@ void PopulateOccurrenceLineMetrics(TextEngine& engine, std::span<const TextRun> 
 }
 
 components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
-    EntityHandle handle, const TextStyleContext& styleContext, bool retainOutlines) const {
+    EntityHandle handle, const TextStyleContext& styleContext, bool retainOutlines,
+    std::vector<TextRun>* outRuns) const {
   const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(registry_);
   const Entity textRootEntity = findTextRootEntity(handle);
   const auto* computedText = registry_.try_get<components::ComputedTextComponent>(textRootEntity);
@@ -13416,7 +13417,9 @@ components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
                           /*persistReservation=*/false);
   }
   PopulateOccurrenceLineMetrics(const_cast<TextEngine&>(*this), runs, geometry);
-  geometry.runs = std::move(runs);
+  if (outRuns != nullptr) {
+    *outRuns = std::move(runs);
+  }
 
   return geometry;
 }
@@ -13525,11 +13528,16 @@ Box2d GlyphCell(const TextRun& run, const TextGlyph& glyph, double emTop, double
 }
 
 /// Returns whether the placed character cell of \p glyph contains \p point, in text-local space.
+///
+/// On a path, layout reports a glyph that falls off the path with glyph index 0, which is also the
+/// index of a missing glyph (`.notdef`). A stretched glyph has a \ref TextGlyph::textPathOrigin
+/// only when it was placed, so the two are told apart there. With `method="align"` nothing in the
+/// layout tells them apart, so a missing glyph on such a path contains no point either.
 bool GlyphCellContains(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom,
                        const Vector2d& point) {
-  // INVARIANT: Text path layout clears the glyph index of a glyph that falls off the path without
-  // placing it, so its position is meaningless and must not be tested.
-  if (run.onPath && glyph.glyphIndex == 0) {
+  // INVARIANT: A glyph that fell off its path was never placed, so its position is meaningless and
+  // must not be tested.
+  if (run.onPath && glyph.glyphIndex == 0 && !glyph.textPathOrigin) {
     return false;
   }
   const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
@@ -13559,12 +13567,12 @@ bool RunCellsContain(const TextEngine& engine, const TextRun& run, const Vector2
 std::vector<Entity> TextEngine::textSourcesAtPosition(EntityHandle handle, const Vector2d& point,
                                                       const TextStyleContext* styleContext) const {
   std::vector<Entity> result;
-  std::optional<components::ComputedTextGeometryComponent> occurrence;
+  std::vector<TextRun> occurrenceRuns;
   if (styleContext != nullptr) {
-    occurrence = occurrenceGeometry(handle, *styleContext);
+    (void)occurrenceGeometry(handle, *styleContext, /*retainOutlines=*/false, &occurrenceRuns);
   }
   const std::vector<TextRun>& runs =
-      occurrence ? occurrence->runs : ensureComputedTextGeometryComponent(handle).runs;
+      styleContext != nullptr ? occurrenceRuns : ensureComputedTextGeometryComponent(handle).runs;
   const auto* text =
       registry_.try_get<components::ComputedTextComponent>(findTextRootEntity(handle));
   if (text == nullptr) {
