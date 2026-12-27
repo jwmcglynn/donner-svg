@@ -616,6 +616,130 @@ JoinProc joinFactory(LineJoin join) {
 }
 
 // ---------------------------------------------------------------------------
+// ContourTracker
+// ---------------------------------------------------------------------------
+
+void ContourTracker::reset(Point start) {
+  firstPt_ = start;
+  lastPt_ = start;
+  min_ = start;
+  max_ = start;
+  firstDx_ = 0.0;
+  firstDy_ = 0.0;
+  prevDx_ = 0.0;
+  prevDy_ = 0.0;
+  totalTurn_ = 0.0;
+  turnSign_ = 0;
+  hasFirstVec_ = false;
+  hasPrevVec_ = false;
+  hasCurve_ = false;
+  convex_ = start.isFinite();
+}
+
+void ContourTracker::recordTurn(double ax, double ay, double bx, double by) {
+  const double lenA = std::hypot(ax, ay);
+  const double lenB = std::hypot(bx, by);
+  const double scale = lenA * lenB;
+  if (!(scale > 0.0) || !std::isfinite(scale)) {
+    convex_ = false;
+    return;
+  }
+  // Line-only contours keep a strict collinearity tolerance so large coordinates never swallow
+  // reflex turns. Curved contours allow a few float32 ULPs of conic-to-quad seam noise, capped
+  // at 1e-3 rad so real turns still fail closed.
+  double crossTol = 1e-6 * scale;
+  if (hasCurve_) {
+    const double maxCoord =
+        std::max({std::abs(static_cast<double>(min_.x)), std::abs(static_cast<double>(min_.y)),
+                  std::abs(static_cast<double>(max_.x)), std::abs(static_cast<double>(max_.y))});
+    constexpr double kFloatEps = std::numeric_limits<float>::epsilon();
+    const double ulpTol = 4.0 * kFloatEps * maxCoord * (lenA + lenB);
+    crossTol = std::max(crossTol, std::min(ulpTol, 1e-3 * scale));
+  }
+  const double cross = ax * by - ay * bx;
+  const double dot = ax * bx + ay * by;
+  // Ignore near-collinear forward jitter; reject 180-degree reversals.
+  if (std::abs(cross) <= crossTol) {
+    if (dot < 0.0) {
+      convex_ = false;
+    }
+    return;
+  }
+  const int sign = cross > 0.0 ? 1 : -1;
+  if (turnSign_ == 0) {
+    turnSign_ = sign;
+  } else if (turnSign_ != sign) {
+    convex_ = false;
+    return;
+  }
+  totalTurn_ += std::abs(std::atan2(cross, dot));
+}
+
+void ContourTracker::addPoint(Point p) {
+  if (!convex_) {
+    return;
+  }
+  if (!p.isFinite()) {
+    convex_ = false;
+    return;
+  }
+  min_.x = std::min(min_.x, p.x);
+  min_.y = std::min(min_.y, p.y);
+  max_.x = std::max(max_.x, p.x);
+  max_.y = std::max(max_.y, p.y);
+
+  const double dx = static_cast<double>(p.x) - lastPt_.x;
+  const double dy = static_cast<double>(p.y) - lastPt_.y;
+  lastPt_ = p;
+  if (dx == 0.0 && dy == 0.0) {
+    return;
+  }
+  if (!hasFirstVec_) {
+    firstDx_ = dx;
+    firstDy_ = dy;
+    hasFirstVec_ = true;
+  }
+  if (hasPrevVec_) {
+    recordTurn(prevDx_, prevDy_, dx, dy);
+  }
+  prevDx_ = dx;
+  prevDy_ = dy;
+  hasPrevVec_ = true;
+}
+
+void ContourTracker::close() {
+  if (!convex_) {
+    return;
+  }
+  addPoint(firstPt_);
+  if (convex_ && hasPrevVec_ && hasFirstVec_) {
+    recordTurn(prevDx_, prevDy_, firstDx_, firstDy_);
+  }
+}
+
+bool ContourTracker::mayBeFilledByWideStroke(float strokeWidth) const {
+  if (!convex_) {
+    return false;
+  }
+  constexpr double kTwoPi = 6.28318530717958647692;
+  if (totalTurn_ > kTwoPi + 1e-2) {
+    return false;
+  }
+  const double width = static_cast<double>(max_.x) - min_.x;
+  const double height = static_cast<double>(max_.y) - min_.y;
+  return std::isfinite(width) && std::isfinite(height) &&
+         std::min(width, height) <= static_cast<double>(strokeWidth);
+}
+
+bool ContourTracker::isFilledByWideStroke(float strokeWidth) const {
+  if (!mayBeFilledByWideStroke(strokeWidth) || turnSign_ == 0 || !hasFirstVec_) {
+    return false;
+  }
+  constexpr double kTwoPi = 6.28318530717958647692;
+  return std::abs(totalTurn_ - kTwoPi) <= 1e-2;
+}
+
+// ---------------------------------------------------------------------------
 // PathStroker
 // ---------------------------------------------------------------------------
 
@@ -632,7 +756,9 @@ PathStroker::PathStroker()
       firstPt_(Point::zero()),
       prevPt_(Point::zero()),
       firstOuterPt_(Point::zero()),
+      firstOuterVerbIndexInContour_(0),
       firstOuterPtIndexInContour_(0),
+      contourTracker_(),
       segmentCount_(-1),
       firstIsLine_(false),
       prevIsLine_(false),
@@ -722,7 +848,9 @@ std::optional<Path> PathStroker::strokeInner(const Path& path, float width, floa
   prevPt_ = Point::zero();
 
   firstOuterPt_ = Point::zero();
+  firstOuterVerbIndexInContour_ = 0;
   firstOuterPtIndexInContour_ = 0;
+  contourTracker_.reset(Point::zero());
   segmentCount_ = -1;
   firstIsLine_ = false;
   prevIsLine_ = false;
@@ -771,15 +899,24 @@ std::optional<Path> PathStroker::strokeInner(const Path& path, float width, floa
     }
     switch (segment->kind) {
       case PathSegment::Kind::MoveTo:
+        contourTracker_.reset(segment->pts[0]);
         moveTo(segment->pts[0]);
         break;
       case PathSegment::Kind::LineTo:
+        contourTracker_.addPoint(segment->pts[0]);
         lineTo(segment->pts[0], &iter);
         break;
       case PathSegment::Kind::QuadTo:
+        contourTracker_.markCurve();
+        contourTracker_.addPoint(segment->pts[0]);
+        contourTracker_.addPoint(segment->pts[1]);
         quadTo(segment->pts[0], segment->pts[1]);
         break;
       case PathSegment::Kind::CubicTo:
+        contourTracker_.markCurve();
+        contourTracker_.addPoint(segment->pts[0]);
+        contourTracker_.addPoint(segment->pts[1]);
+        contourTracker_.addPoint(segment->pts[2]);
         cubicTo(segment->pts[0], segment->pts[1], segment->pts[2]);
         break;
       case PathSegment::Kind::Close:
@@ -914,6 +1051,19 @@ std::size_t PathStroker::pendingPoints() const {
   return outer_.points().size() + inner_.points().size() + cusper_.points().size();
 }
 
+// Donner addition: minimum outline points guaranteed to survive if the current convex contour
+// discards its inverted inner offset on close.
+std::size_t PathStroker::lowerBoundPendingPoints() const {
+  if (!contourTracker_.mayBeFilledByWideStroke(radius_ * 2.0f) ||
+      contourTracker_.turnSign() == 0) {
+    return pendingPoints();
+  }
+  const std::size_t keptContourPoints = contourTracker_.isClockwise()
+                                            ? outer_.points().size() - firstOuterPtIndexInContour_
+                                            : inner_.points().size();
+  return firstOuterPtIndexInContour_ + keptContourPoints + cusper_.points().size();
+}
+
 // Donner addition: whether \p emitted more points pass the caller's outline bound.
 bool PathStroker::passesOutlineLimit(std::size_t emitted) const {
   return limits_->outlinePoints > limits_->maxOutlinePoints ||
@@ -926,8 +1076,27 @@ bool PathStroker::exceedsOutputLimit() {
   if (limits_ == nullptr) {
     return false;
   }
-  if (!limits_->exceeded && passesOutlineLimit(pendingPoints())) {
+  if (limits_->exceeded) {
+    return true;
+  }
+  if (passesOutlineLimit(lowerBoundPendingPoints())) {
     limits_->exceeded = true;
+    return true;
+  }
+  if (contourTracker_.mayBeFilledByWideStroke(radius_ * 2.0f) && contourTracker_.turnSign() != 0) {
+    // Still bound temporary points in the discardable side while allowing exact final checks
+    // after closeInnerContour removes it.
+    const std::size_t remaining = limits_->outlinePoints > limits_->maxOutlinePoints
+                                      ? 0
+                                      : limits_->maxOutlinePoints - limits_->outlinePoints;
+    constexpr std::size_t kPendingHardBoundMultiplier = 3;
+    const std::size_t hardLimit =
+        remaining > std::numeric_limits<std::size_t>::max() / kPendingHardBoundMultiplier
+            ? std::numeric_limits<std::size_t>::max()
+            : remaining * kPendingHardBoundMultiplier;
+    if (pendingPoints() > hardLimit) {
+      limits_->exceeded = true;
+    }
   }
   return limits_->exceeded;
 }
@@ -1279,18 +1448,36 @@ void PathStroker::cubicQuadEnds(const Point cubic[4], QuadConstruct& quadPoints)
 
 void PathStroker::closeContour() { finishContour(true); }
 
+void PathStroker::closeInnerContour() {
+  if (!contourTracker_.isFilledByWideStroke(radius_ * 2.0f)) {
+    outer_.close();
+    const Point pt = inner_.lastPoint().value_or(Point::zero());
+    outer_.moveTo(pt.x, pt.y);
+    outer_.reversePathTo(inner_);
+    outer_.close();
+    return;
+  }
+  // When the stroke width covers a closed convex contour's minor extent, the inner offset turns
+  // inside-out and would cancel the outer contour under nonzero winding. Keep only the true outer
+  // boundary (reversed to clockwise winding for CCW input).
+  if (contourTracker_.isClockwise()) {
+    outer_.close();
+    return;
+  }
+  outer_.truncate(firstOuterVerbIndexInContour_, firstOuterPtIndexInContour_);
+  const Point pt = inner_.lastPoint().value_or(Point::zero());
+  outer_.moveTo(pt.x, pt.y);
+  outer_.reversePathTo(inner_);
+  outer_.close();
+}
+
 void PathStroker::finishContour(bool close) {
   if (segmentCount_ > 0) {
     if (close) {
+      contourTracker_.close();
       (joiner_)(prevUnitNormal_, prevPt_, firstUnitNormal_, radius_, invMiterLimit_, prevIsLine_,
                 firstIsLine_, builders());
-      outer_.close();
-
-      // now add inner as its own contour
-      auto pt = inner_.lastPoint().value_or(Point::zero());
-      outer_.moveTo(pt.x, pt.y);
-      outer_.reversePathTo(inner_);
-      outer_.close();
+      closeInnerContour();
     } else {
       // add caps to start and end
 
@@ -1316,6 +1503,7 @@ void PathStroker::finishContour(bool close) {
   // reallocating its internal storage.
   inner_.clear();
   segmentCount_ = -1;
+  firstOuterVerbIndexInContour_ = outer_.verbs().size();
   firstOuterPtIndexInContour_ = outer_.points().size();
 }
 

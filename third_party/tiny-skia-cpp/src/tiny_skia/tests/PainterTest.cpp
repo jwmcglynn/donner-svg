@@ -1082,3 +1082,155 @@ TEST(PainterTest, ZeroLengthSubpathSquareCapFollowsPathDirectionality) {
     EXPECT_EQ(pixmap.pixel(112, 100)->alpha(), 0u);
   }
 }
+
+TEST(PainterTest, WideStrokeOfSmallCircleAndEllipseHasNoHole) {
+  const auto render = [](const Path& path, float strokeWidth) {
+    Paint paint;
+    paint.setColorRgba8(0, 0, 0, 255);
+    paint.antiAlias = true;
+
+    Stroke stroke;
+    stroke.width = strokeWidth;
+    stroke.lineJoin = LineJoin::Round;
+
+    auto pixmap = Pixmap::fromSize(64, 64);
+    EXPECT_THAT(pixmap, ::testing::Optional(::testing::_));
+    auto view = pixmap->mutableView();
+    tiny_skia::Painter::strokePath(view, path, paint, stroke, Transform::identity());
+    return std::move(*pixmap);
+  };
+
+  const auto appendCubicEllipse = [](PathBuilder& pb, float cx, float cy, float rx, float ry,
+                                     bool ccw) {
+    constexpr float kKappa = 0.5522847498307936f;
+    if (!ccw) {
+      pb.moveTo(cx + rx, cy);
+      pb.cubicTo(cx + rx, cy + kKappa * ry, cx + kKappa * rx, cy + ry, cx, cy + ry);
+      pb.cubicTo(cx - kKappa * rx, cy + ry, cx - rx, cy + kKappa * ry, cx - rx, cy);
+      pb.cubicTo(cx - rx, cy - kKappa * ry, cx - kKappa * rx, cy - ry, cx, cy - ry);
+      pb.cubicTo(cx + kKappa * rx, cy - ry, cx + rx, cy - kKappa * ry, cx + rx, cy);
+    } else {
+      pb.moveTo(cx + rx, cy);
+      pb.cubicTo(cx + rx, cy - kKappa * ry, cx + kKappa * rx, cy - ry, cx, cy - ry);
+      pb.cubicTo(cx - kKappa * rx, cy - ry, cx - rx, cy - kKappa * ry, cx - rx, cy);
+      pb.cubicTo(cx - rx, cy + kKappa * ry, cx - kKappa * rx, cy + ry, cx, cy + ry);
+      pb.cubicTo(cx + kKappa * rx, cy + ry, cx + rx, cy + kKappa * ry, cx + rx, cy);
+    }
+    pb.close();
+  };
+
+  const auto expectSolidDisc = [](const Pixmap& pixmap) {
+    for (const auto [px, py] : std::array<std::pair<std::uint32_t, std::uint32_t>, 5>{
+             {{32, 32}, {20, 32}, {44, 32}, {32, 20}, {32, 44}}}) {
+      const auto pixel = pixmap.pixel(px, py);
+      ASSERT_THAT(pixel, ::testing::Optional(::testing::_));
+      EXPECT_EQ(pixel->alpha(), 255u) << "expected solid fill at (" << px << ", " << py << ")";
+    }
+    for (const auto [px, py] : std::array<std::pair<std::uint32_t, std::uint32_t>, 5>{
+             {{54, 32}, {15, 15}, {48, 15}, {48, 48}, {15, 48}}}) {
+      const auto pixel = pixmap.pixel(px, py);
+      ASSERT_THAT(pixel, ::testing::Optional(::testing::_));
+      EXPECT_EQ(pixel->alpha(), 0u) << "expected empty pixel at (" << px << ", " << py << ")";
+    }
+  };
+
+  // Conic-based circle from Path::fromCircle (r = 1, stroke-width = 40).
+  {
+    SCOPED_TRACE("conic circle (32, 32) r=1");
+    const auto conicCircle = Path::fromCircle(32.0f, 32.0f, 1.0f);
+    ASSERT_THAT(conicCircle, ::testing::Optional(::testing::_));
+    expectSolidDisc(render(*conicCircle, 40.0f));
+  }
+
+  // Cubic-approximated CW and CCW circles (r = 1, stroke-width = 40).
+  for (const bool ccw : {false, true}) {
+    SCOPED_TRACE(ccw ? "CCW cubic circle" : "CW cubic circle");
+    PathBuilder pb;
+    appendCubicEllipse(pb, 32.0f, 32.0f, 1.0f, 1.0f, ccw);
+    const auto path = pb.finish();
+    ASSERT_THAT(path, ::testing::Optional(::testing::_));
+    expectSolidDisc(render(*path, 40.0f));
+  }
+
+  // Cubic-approximated small ellipse (rx = 1, ry = 0.5, stroke-width = 40).
+  {
+    SCOPED_TRACE("small ellipse (32, 32) rx=1 ry=0.5");
+    PathBuilder pb;
+    appendCubicEllipse(pb, 32.0f, 32.0f, 1.0f, 0.5f, false);
+    const auto path = pb.finish();
+    ASSERT_THAT(path, ::testing::Optional(::testing::_));
+    expectSolidDisc(render(*path, 40.0f));
+  }
+
+  // Skinny ellipse whose minor extent is smaller than stroke width.
+  {
+    PathBuilder pb;
+    appendCubicEllipse(pb, 32.0f, 32.0f, 10.0f, 1.0f, false);
+    const auto path = pb.finish();
+    ASSERT_THAT(path, ::testing::Optional(::testing::_));
+    const Pixmap pixmap = render(*path, 40.0f);
+    for (const auto [px, py] : std::array<std::pair<std::uint32_t, std::uint32_t>, 3>{
+             {{32, 32}, {32, 20}, {32, 44}}}) {
+      const auto pixel = pixmap.pixel(px, py);
+      ASSERT_THAT(pixel, ::testing::Optional(::testing::_));
+      EXPECT_EQ(pixel->alpha(), 255u);
+    }
+  }
+
+  // Overlapping CW and CCW small circles must keep positive winding so they do not cancel.
+  {
+    PathBuilder pb;
+    appendCubicEllipse(pb, 28.0f, 32.0f, 1.0f, 1.0f, false);
+    appendCubicEllipse(pb, 36.0f, 32.0f, 1.0f, 1.0f, true);
+    const auto path = pb.finish();
+    ASSERT_THAT(path, ::testing::Optional(::testing::_));
+    const Pixmap pixmap = render(*path, 40.0f);
+    const auto center = pixmap.pixel(32, 32);
+    ASSERT_THAT(center, ::testing::Optional(::testing::_));
+    EXPECT_EQ(center->alpha(), 255u);
+  }
+
+  // When stroke-width / 2 < r, the interior hole must be preserved.
+  {
+    const auto largeCircle = Path::fromCircle(32.0f, 32.0f, 21.0f);
+    ASSERT_THAT(largeCircle, ::testing::Optional(::testing::_));
+    const Pixmap pixmap = render(*largeCircle, 30.0f);
+    const auto center = pixmap.pixel(32, 32);
+    const auto ring = pixmap.pixel(12, 32);
+    ASSERT_THAT(center, ::testing::Optional(::testing::_));
+    ASSERT_THAT(ring, ::testing::Optional(::testing::_));
+    EXPECT_EQ(center->alpha(), 0u);
+    EXPECT_EQ(ring->alpha(), 255u);
+  }
+}
+
+TEST(PainterTest, LargeCoordinateReflexPolygonKeepsStrokeBoundary) {
+  constexpr float kOffset = 10000000.0f;
+  PathBuilder pb;
+  pb.moveTo(44.0f + kOffset, 56.0f + kOffset);
+  pb.lineTo(44.0f + kOffset, 49.0f + kOffset);
+  pb.lineTo(82.0f + kOffset, 45.0f + kOffset);
+  pb.lineTo(82.0f + kOffset, 42.0f + kOffset);
+  pb.lineTo(76.0f + kOffset, 41.0f + kOffset);
+  pb.close();
+  const auto path = pb.finish();
+  ASSERT_THAT(path, ::testing::Optional(::testing::_));
+
+  Paint paint;
+  paint.setColorRgba8(0, 0, 0, 255);
+  paint.antiAlias = true;
+
+  Stroke stroke;
+  stroke.width = 20.0f;
+  stroke.lineJoin = LineJoin::Round;
+
+  auto pixmap = Pixmap::fromSize(100, 100);
+  ASSERT_THAT(pixmap, ::testing::Optional(::testing::_));
+  auto view = pixmap->mutableView();
+  tiny_skia::Painter::strokePath(view, *path, paint, stroke,
+                                 Transform::fromTranslate(-kOffset, -kOffset));
+
+  const auto pixel = pixmap->pixel(73, 34);
+  ASSERT_THAT(pixel, ::testing::Optional(::testing::_));
+  EXPECT_EQ(pixel->alpha(), 255u);
+}

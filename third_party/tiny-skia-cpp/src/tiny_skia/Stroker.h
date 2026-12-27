@@ -71,6 +71,46 @@ using JoinProc = void (*)(Point beforeUnitNormal, Point pivot, Point afterUnitNo
                           float invMiterLimit, bool prevIsLine, bool currIsLine,
                           SwappableBuilders builders);
 
+/// Tracks the current contour's control polygon to detect closed convex contours whose minor
+/// bounding-box extent does not exceed the stroke width (so no interior hole can exist).
+class ContourTracker {
+ public:
+  /// Resets tracking for a new contour starting at \p start.
+  void reset(Point start);
+  /// Appends a control or endpoint of the current contour.
+  void addPoint(Point p);
+  /// Marks the current contour as containing a curve segment (quad or cubic).
+  void markCurve() { hasCurve_ = true; }
+  /// Closes the polygon back to its starting point and records the wrap-around turn.
+  void close();
+  /// Returns true when the closed contour is simple and convex with minor extent <= \p strokeWidth.
+  [[nodiscard]] bool isFilledByWideStroke(float strokeWidth) const;
+  /// Returns true while the open contour can still close as a wide-stroke-filled convex contour.
+  [[nodiscard]] bool mayBeFilledByWideStroke(float strokeWidth) const;
+  /// Returns the current winding sign (+1 CW, -1 CCW, 0 undetermined).
+  [[nodiscard]] int turnSign() const { return turnSign_; }
+  /// Returns true when the contour winds clockwise in screen coordinates (+x right, +y down).
+  [[nodiscard]] bool isClockwise() const { return turnSign_ > 0; }
+
+ private:
+  void recordTurn(double ax, double ay, double bx, double by);
+
+  Point firstPt_ = Point::zero();
+  Point lastPt_ = Point::zero();
+  Point min_ = Point::zero();
+  Point max_ = Point::zero();
+  double firstDx_ = 0.0;
+  double firstDy_ = 0.0;
+  double prevDx_ = 0.0;
+  double prevDy_ = 0.0;
+  double totalTurn_ = 0.0;
+  int turnSign_ = 0;
+  bool hasFirstVec_ = false;
+  bool hasPrevVec_ = false;
+  bool hasCurve_ = false;
+  bool convex_ = false;
+};
+
 /// A path stroker.
 class PathStroker {
  public:
@@ -111,6 +151,7 @@ class PathStroker {
 
   void closeContour();
   void finishContour(bool close);
+  void closeInnerContour();
 
   bool preJoinTo(Point p, bool currIsLine, Point& normal, Point& unitNormal);
   void postJoinTo(Point p, Point normal, Point unitNormal);
@@ -138,6 +179,7 @@ class PathStroker {
   bool withinCurveTolerance(Point a, Point b, float fraction = 1.0f) const;
   Point prepareCurve(std::span<Point> points);
   std::size_t pendingPoints() const;
+  std::size_t lowerBoundPendingPoints() const;
   bool passesOutlineLimit(std::size_t emitted) const;
   bool hasOnlyMoveTo() const;
   bool isCurrentContourEmpty() const;
@@ -158,7 +200,9 @@ class PathStroker {
   Point prevPt_ = Point::zero();
 
   Point firstOuterPt_ = Point::zero();
+  std::size_t firstOuterVerbIndexInContour_ = 0;
   std::size_t firstOuterPtIndexInContour_ = 0;
+  ContourTracker contourTracker_;
   std::int32_t segmentCount_ = -1;
   bool firstIsLine_ = false;
   bool prevIsLine_ = false;
