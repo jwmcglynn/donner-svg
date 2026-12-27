@@ -45,6 +45,9 @@ void RecordWasmScrollDebug(int zoomModifierHeld, double xoffset, double yoffset,
 
 EditorInputBridge::EditorInputBridge(gui::EditorWindow& window, double wheelZoomStep)
     : window_(window) {
+  if (!window_.receivesHostInput()) {
+    return;
+  }
   window_.setUserPointer(&pendingScrollEvents_);
   pendingScrollEvents_.previousCallback =
       window_.setScrollCallback(&EditorInputBridge::ScrollCallback);
@@ -52,7 +55,7 @@ EditorInputBridge::EditorInputBridge(gui::EditorWindow& window, double wheelZoom
 }
 
 EditorInputBridge::~EditorInputBridge() {
-  if (window_.rawHandle() != nullptr) {
+  if (window_.receivesHostInput() && window_.rawHandle() != nullptr) {
     std::ignore = window_.setScrollCallback(pendingScrollEvents_.previousCallback);
     window_.setUserPointer(nullptr);
   }
