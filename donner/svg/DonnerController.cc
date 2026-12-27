@@ -515,7 +515,15 @@ std::optional<DonnerController::LinkHit> DonnerController::hitTestLink(const Vec
     }
   }
 
-  return LinkForTarget(*hit, AttachedInstancePath(registry, renderedHit));
+  const Entity content = context.textContentAt(renderedHit, point);
+  std::vector<SVGElement> path = AttachedInstancePath(registry, content);
+  if (!registry.all_of<components::ShadowEntityComponent>(content)) {
+    for (std::optional<SVGElement> element = SVGElement(EntityHandle(registry, content));
+         element && *element != *hit; element = element->parentElement()) {
+      path.push_back(*element);
+    }
+  }
+  return LinkForTarget(*hit, path);
 }
 
 std::optional<DonnerController::LinkHit> DonnerController::LinkForTarget(

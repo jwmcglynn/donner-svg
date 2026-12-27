@@ -431,8 +431,8 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         [text_layout](../spec_audit/text_layout.md); `feat:css-fonts-4/default-features` in
         [text_font_properties](../spec_audit/text_font_properties.md).
 - [ ] **Milestone 9: interaction, accessibility and animation (16 to 29 days)**
-  - [ ] Per-character text hit testing and links inside text; the nested link rule (4 to 7 days).
-        `feat:svg2/interact-hit-text-character-cells`, `feat:svg2/interact-a-link-in-text`,
+  - [ ] Per-character text hit testing; the nested link rule (4 to 7 days).
+        `feat:svg2/interact-hit-text-character-cells`,
         `feat:svg2/interact-a-nested-links-inert` in
         [interactivity_accessibility](../spec_audit/interactivity_accessibility.md).
   - [ ] A focus model with `tabindex` order (4 to 8 days). `feat:svg2/interact-focus-*` in
@@ -947,7 +947,7 @@ attributes are not applicable without a script engine.
 | `prop:pointer-events`                                                                      | partial   | medium | M      | The keywords select the right tests, but the hit regions are wrong for text, clipped content and strokes.           |
 | `feat:svg2/interact-hit-stroke-region`                                                     | partial   | low    | M      | Dash gaps are hit, and point hit tests ignore `vector-effect: non-scaling-stroke`.                                  |
 | `feat:svg2/interact-hit-text-paint-and-visibility`                                         | divergent | low    | S      | Text with `fill="none" stroke="none"` still hits under the painted values.                                          |
-| `feat:svg2/interact-a-nested-links-inert`, `feat:svg2/interact-a-link-in-text`             | divergent | low    | S to M | A nested link resolves to the innermost link; an `a` inside `text` is never reported.                               |
+| `feat:svg2/interact-a-nested-links-inert`                                                  | divergent | low    | S      | A nested link resolves to the innermost link.                                                                       |
 | `feat:css-ui-4/cursor-ua-link-rule`                                                        | divergent | low    | S      | The built-in `:link` cursor rule is discarded by the selector parser.                                               |
 
 ### Painting properties

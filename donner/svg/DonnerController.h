@@ -133,8 +133,10 @@ public:
     /// performing any navigation; Donner returns the target verbatim and never navigates itself.
     RcString href;
 
-    /// The painted graphics element or the authored `<use>` whose instance was hit.
-    /// An anchor within the instance is returned through \ref linkElement.
+    /// The painted graphics element or the authored `<use>` whose instance was hit, which is the
+    /// element that \ref findIntersecting returns for the point. For a link inside a `<text>` it is
+    /// the `<text>`, so it contains \ref linkElement instead of being inside it. An anchor within
+    /// a `<use>` instance is also returned only through \ref linkElement.
     SVGGraphicsElement hitElement;
 
     /// Where the link asks to be opened, the `target` attribute of \ref linkElement, for example
@@ -225,11 +227,15 @@ public:
    * The point is in document coordinates (the user space of the root `<svg>` element's viewBox),
    * identical to \ref findIntersecting.
    *
-   * Resolution follows the document-tree ancestor chain, which has two consequences worth noting:
-   * a `<a>` wrapping graphics (or a whole `<text>`) resolves normally, but an inline `<a>` span
-   * nested *inside* a `<text>` resolves to that enclosing `<text>` rather than to the inline span,
-   * because text is hit-tested at text-element granularity. For a `<use>` hit, the nearest
-   * link in the instantiated branch takes precedence over links wrapping the `<use>`.
+   * Resolution follows the document-tree ancestor chain. Inside a hit `<text>` it starts at the
+   * element that owns the character whose cell is under the point, so an inline `<a>` resolves over
+   * its own text, spaces included, and wins over a link around the `<text>`. The cell spans the
+   * character's advance and the font's ascent and descent. A character whose element has
+   * `pointer-events="none"`, or whose value requires it to be visible or painted when it is not, is
+   * skipped. Points of the `<text>` that are on no such character, such as a gap made by `dx`,
+   * resolve to a link around the whole `<text>`, if any. Whether the `<text>` is hit at all is
+   * decided as for \ref findIntersecting. For a `<use>` hit, the nearest link in the instantiated
+   * branch takes precedence over links wrapping the `<use>`.
    *
    * ```cpp
    * DonnerController controller(document);

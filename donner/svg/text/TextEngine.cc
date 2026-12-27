@@ -12998,6 +12998,15 @@ bool AppendReferenceOutline(const TextEngine& engine, FontManager& manager, cons
   return true;
 }
 
+/// Returns how far the character cells of \p run reach above and below its baseline.
+std::pair<double, double> RunCellExtent(const TextEngine& engine, const TextRun& run) {
+  const float scale = run.font ? engine.scaleForPixelHeight(run.font, run.usedFontSizePx) : 0.0f;
+  const FontVMetrics metrics = run.font ? engine.fontVMetrics(run.font) : FontVMetrics();
+  const double emTop = scale > 0.0f ? metrics.ascent * scale : run.usedFontSizePx;
+  const double emBottom = scale > 0.0f ? -metrics.descent * scale : 0.0;
+  return {emTop, emBottom};
+}
+
 bool AppendTextReferenceRun(const TextEngine& engine, FontManager& manager, const TextRun& run,
                             Entity source,
                             const std::shared_ptr<const PropertyRegistry>& strokeProperties,
@@ -13006,10 +13015,7 @@ bool AppendTextReferenceRun(const TextEngine& engine, FontManager& manager, cons
   if (!work.reserve(run.glyphs.size())) {
     return false;
   }
-  const float scale = run.font ? engine.scaleForPixelHeight(run.font, run.usedFontSizePx) : 0.0f;
-  const FontVMetrics metrics = run.font ? engine.fontVMetrics(run.font) : FontVMetrics();
-  const double emTop = scale > 0.0f ? metrics.ascent * scale : run.usedFontSizePx;
-  const double emBottom = scale > 0.0f ? -metrics.descent * scale : 0.0;
+  const auto [emTop, emBottom] = RunCellExtent(engine, run);
   for (const auto& glyph : run.glyphs) {
     if (!AddReferenceGlyphCell(result, run, glyph, emTop, emBottom, work) ||
         (includeOutlines && !AppendReferenceOutline(engine, manager, run, glyph, source,
@@ -13410,6 +13416,7 @@ components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
                           /*persistReservation=*/false);
   }
   PopulateOccurrenceLineMetrics(const_cast<TextEngine&>(*this), runs, geometry);
+  geometry.runs = std::move(runs);
 
   return geometry;
 }
@@ -13497,6 +13504,80 @@ std::optional<double> TextEngine::getRotationOfChar(EntityHandle handle,
     return std::nullopt;
   }
   return characters[charnum]->rotation;
+}
+
+namespace {
+
+/// Returns the character cell of \p glyph in glyph space, before its rotation and placement.
+Box2d GlyphCell(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom) {
+  const bool vertical = isVertical(run.writingMode);
+  const double advance = vertical && !run.onPath ? glyph.yAdvance : glyph.xAdvance;
+  if (vertical && !glyph.sideways) {
+    // INVARIANT: An upright glyph's origin is offset from the pen. The cell is centered on the pen,
+    // so without removing the offset the cell would miss half of the glyph.
+    const Vector2d pen(-glyph.verticalCrossOffset,
+                       -glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset));
+    const double halfEm = run.usedFontSizePx * 0.5;
+    return Box2d(pen - Vector2d(halfEm, 0.0), pen + Vector2d(halfEm, advance));
+  }
+  return Box2d(Vector2d(std::min(0.0, advance), -emTop * glyph.stretchScaleY),
+               Vector2d(std::max(0.0, advance), emBottom * glyph.stretchScaleY));
+}
+
+/// Returns whether the placed character cell of \p glyph contains \p point, in text-local space.
+bool GlyphCellContains(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom,
+                       const Vector2d& point) {
+  // INVARIANT: Text path layout clears the glyph index of a glyph that falls off the path without
+  // placing it, so its position is meaningless and must not be tested.
+  if (run.onPath && glyph.glyphIndex == 0) {
+    return false;
+  }
+  const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
+  if (cell.isEmpty()) {
+    return false;
+  }
+  if (run.stretchedTextPath && glyph.textPathOrigin) {
+    return PlaceStretchedTextPathOutline(PathBuilder().addRect(cell).build(), run, glyph)
+        .isInside(point, FillRule::NonZero, /*boundaryTolerance=*/0.0);
+  }
+  return cell.contains(TextRootFromReferenceGlyph(glyph).inverse().transformPosition(point));
+}
+
+/// Returns whether a character cell of \p run contains \p point, in text-local space.
+bool RunCellsContain(const TextEngine& engine, const TextRun& run, const Vector2d& point) {
+  const auto [emTop, emBottom] = RunCellExtent(engine, run);
+  for (const TextGlyph& glyph : run.glyphs) {
+    if (GlyphCellContains(run, glyph, emTop, emBottom, point)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+std::vector<Entity> TextEngine::textSourcesAtPosition(EntityHandle handle, const Vector2d& point,
+                                                      const TextStyleContext* styleContext) const {
+  std::vector<Entity> result;
+  std::optional<components::ComputedTextGeometryComponent> occurrence;
+  if (styleContext != nullptr) {
+    occurrence = occurrenceGeometry(handle, *styleContext);
+  }
+  const std::vector<TextRun>& runs =
+      occurrence ? occurrence->runs : ensureComputedTextGeometryComponent(handle).runs;
+  const auto* text =
+      registry_.try_get<components::ComputedTextComponent>(findTextRootEntity(handle));
+  if (text == nullptr) {
+    return result;
+  }
+  // INVARIANT: Layout keeps one run per span, in paint order. Scanning from the last one reports
+  // the topmost text first.
+  for (std::size_t i = std::min(runs.size(), text->spans.size()); i-- > 0;) {
+    if (RunCellsContain(*this, runs[i], point)) {
+      result.push_back(text->spans[i].sourceEntity);
+    }
+  }
+  return result;
 }
 
 long TextEngine::getCharNumAtPosition(EntityHandle handle, const Vector2d& point) const {

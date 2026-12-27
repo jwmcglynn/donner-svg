@@ -4512,6 +4512,71 @@ struct CapturedClipByteBudget {
 
 }  // namespace
 
+#ifdef DONNER_TEXT_ENABLED
+namespace {
+
+/// Whether text owned by \p entity receives pointer events under its own computed style.
+bool TextReceivesPointerEvents(Registry& registry, Entity entity) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
+  const PointerEvents pointerEvents = style.properties()->pointerEvents.get().value();
+  if (pointerEvents == PointerEvents::None) {
+    return false;
+  }
+  if (pointerEvents == PointerEvents::BoundingBox) {
+    return true;
+  }
+  const HitTestConfig config = configFromPointerEvents(pointerEvents);
+  if (config.requireVisible &&
+      style.properties()->visibility.get().value() != Visibility::Visible) {
+    return false;
+  }
+  RenderingContext::HitGeometry geometry;
+  ConfigureHitPaint(registry, entity, style, config, geometry);
+  return geometry.testFill || geometry.testStroke;
+}
+
+}  // namespace
+#endif
+
+Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector2d& point) {
+#ifdef DONNER_TEXT_ENABLED
+  const auto* instance = registry_.try_get<RenderingInstanceComponent>(hit);
+  const auto* textEngine = registry_.ctx().find<TextEngine>();
+  if (instance == nullptr || textEngine == nullptr) {
+    return hit;
+  }
+  const EntityHandle textRoot = instance->dataHandle(registry_);
+  const auto* text = textRoot.try_get<ComputedTextComponent>();
+  if (text == nullptr || std::ranges::all_of(text->spans, [&](const auto& span) {
+        return span.sourceEntity == textRoot.entity();
+      })) {
+    return hit;
+  }
+  std::optional<TextStyleContext> instanceStyles;
+  if (registry_.all_of<ShadowEntityComponent>(hit)) {
+    instanceStyles = BuildShadowTextStyleContext(registry_, hit, *text);
+    if (!instanceStyles) {
+      return hit;
+    }
+  }
+
+  // SPEC: SVG 2 section 15.6, The 'pointer-events' property: text is hit-tested on a character cell
+  // basis, and each text content element's own value decides whether its cells receive events.
+  const Transform2d entityFromDocumentTransform =
+      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry_, hit)).inverse();
+  for (const Entity source : textEngine->textSourcesAtPosition(
+           textRoot, entityFromDocumentTransform.transformPosition(point),
+           instanceStyles ? &*instanceStyles : nullptr)) {
+    const Entity content = instanceStyles ? instanceStyles->styleEntityFor(source) : source;
+    if (content != entt::null && TextReceivesPointerEvents(registry_, content)) {
+      return content;
+    }
+  }
+#endif
+  return hit;
+}
+
 std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captureHitGeometry(
     std::size_t maximumRecords, std::size_t maximumPathBytes) {
   ParseWarningSink sink = ParseWarningSink::Disabled();

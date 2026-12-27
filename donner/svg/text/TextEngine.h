@@ -406,6 +406,16 @@ public:
   /// Return the character index at the given point for the text subtree rooted at \p handle.
   long getCharNumAtPosition(EntityHandle handle, const Vector2d& point) const;
 
+  /// Return the elements whose own text has a character cell at a point, topmost first. A cell
+  /// spans the character's advance and its font's ascent and descent, so spaces and the areas
+  /// around the ink count, while added `letter-spacing` and `word-spacing` do not.
+  /// @param handle Text content element; its whole text root is searched.
+  /// @param point Point in the text root's local coordinates.
+  /// @param styleContext Style mapping of a rendered `<use>` instance; null for authored text.
+  /// @return Authored source entities, one for each text span at \p point.
+  std::vector<Entity> textSourcesAtPosition(EntityHandle handle, const Vector2d& point,
+                                            const TextStyleContext* styleContext = nullptr) const;
+
   /// Cached per-face relative unit ratios (`ex`, `cap`, `ch`, `ic`, normal `lh`).
   struct CachedFaceUnits {
     double exInEm = 0.5;        ///< `1ex / 1em`.

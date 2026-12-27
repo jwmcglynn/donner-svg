@@ -266,6 +266,20 @@ public:
                                           double strokeTolerance = 0.0);
 
   /**
+   * Find the text content element whose own text is under a point inside a hit `<text>`.
+   *
+   * \ref findIntersecting tests text on one box for the whole `<text>`. This narrows such a hit to
+   * the topmost character cell at the point whose element receives pointer events.
+   *
+   * @param hit Rendered entity returned by \ref findIntersecting for \p point.
+   * @param point Point that was hit-tested, in document coordinates.
+   * @return The `<text>`, `<tspan>`, `<textPath>` or `<a>` that owns the character, in the same
+   *   light or shadow tree as \p hit. Returns \p hit itself if it is not text, or if no such
+   *   character is at the point.
+   */
+  Entity textContentAt(Entity hit, const Vector2d& point);
+
+  /**
    * Map a rendered entity to the document-tree element that receives its pointer events.
    *
    * Content instantiated by `<use>` lives in a shadow tree that is rebuilt with the render tree.

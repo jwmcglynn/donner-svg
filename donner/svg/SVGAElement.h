@@ -28,9 +28,8 @@ namespace donner::svg {
  * The link target is given by `href` (or the legacy `xlink:href`). An embedding application can
  * call \ref DonnerController::hitTestLink to map a pointer position to the enclosing link, then
  * decide whether and how to navigate; Donner returns the authored target and never navigates on
- * its own. Hit testing operates at text-element granularity, so an `<a>` wrapping a whole
- * `<text>` is detected, while an inline `<a>` nested inside `<text>` is not returned as a separate
- * inline link.
+ * its own. An `<a>` inside `<text>` is returned over the character cells of its own text, and an
+ * `<a>` around a whole `<text>` anywhere that the `<text>` is hit.
  *
  * ## Attributes
  *
