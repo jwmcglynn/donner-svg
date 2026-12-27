@@ -452,6 +452,11 @@ struct RendererCssMaskRasterWorkBudget {
     maskCompositeExhausted = true;
     remainingMaskCompositePasses = 0;
   }
+
+  /// True if any mask raster, replay, or composite budget was exhausted in this frame.
+  [[nodiscard]] bool anyRejected() const {
+    return exhausted || maskReplayExhausted || maskCompositeExhausted;
+  }
 };
 
 /**

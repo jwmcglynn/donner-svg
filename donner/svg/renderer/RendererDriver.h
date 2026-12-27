@@ -1049,6 +1049,9 @@ private:
   CssMaskRasterWorkBudget ownedCssMaskRasterWorkBudget_;
   CssMaskRasterWorkBudget* cssMaskRasterWorkBudget_ = &ownedCssMaskRasterWorkBudget_;
   int maskReplayDepth_ = 0;
+  int maskSuppressedUntilDrawOrder_ = -1;
+  bool currentEntityMaskSuppressed_ = false;
+  std::vector<bool> pushedFilterStageLive_;
   const std::function<bool()>* activeCancelPoll_ = nullptr;
   SecurityStats* securityStats_ = nullptr;
   class DeferredWarnings;
@@ -1061,6 +1064,9 @@ private:
   bool shouldStopTraversal() const;
   static bool ShouldStopTraversalThunk(const void* driver);
   void popRemainingSubtrees(std::vector<DeferredPop>& stack);
+  bool isMaskedInstanceSuppressed(const components::RenderingInstanceComponent& instance) const;
+  void suppressMaskedInstance(Registry& registry,
+                              const components::RenderingInstanceComponent& instance);
   bool pushRangeEntityIsolatedLayer(Entity entity, const components::ComputedStyleComponent& style,
                                     bool filterHidesElement);
   /// Paints the canvas background as the first draw of the root element group when @p entity is

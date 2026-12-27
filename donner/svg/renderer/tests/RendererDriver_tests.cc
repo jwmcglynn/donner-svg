@@ -4046,5 +4046,66 @@ TEST_F(RendererDriverTest, BackendMaskCompositeRejectionStopsRemainingCompositeP
   EXPECT_EQ(maskCompositeLayerPushes, 4);
 }
 
+TEST_F(RendererDriverTest, CssMaskRasterExhaustionSkipsSubsequentMaskPassesAndDraws) {
+  // First 1024x1024 rect with a 32-stop CSS gradient exceeds kMaxWorkUnitsPerFrame (16M) on its
+  // own (33.5M units), latching budget.exhausted. Every later CSS-masked rect must skip pushMask
+  // and skip drawing its geometry fail-closed instead of opening 2 full-target encoders per host.
+  std::string stops;
+  for (int i = 0; i < 32; ++i) {
+    if (i > 0) {
+      stops += ", ";
+    }
+    stops += (i % 2 == 0) ? "white" : "black";
+  }
+  std::string body = "<defs><filter id=\"noop\"><feOffset dx=\"0\" dy=\"0\"/></filter></defs>";
+  body += "<style>rect.big { mask-image: linear-gradient(" + stops +
+          "); } rect.small { mask-image: linear-gradient(white, transparent); }</style>";
+  body += R"svg(<rect class="big" width="1024" height="1024" fill="red"/>)svg";
+  for (int i = 0; i < 64; ++i) {
+    body += R"svg(<rect class="small" filter="url(#noop)" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(1024, 1024));
+  RendererCssMaskRasterWorkBudget budget;
+  ::testing::NiceMock<MockRendererInterface> mockRenderer;
+  ON_CALL(mockRenderer, cssMaskRasterWorkBudget()).WillByDefault(testing::Return(&budget));
+
+  int maskPushes = 0;
+  ON_CALL(mockRenderer, pushMask(_)).WillByDefault([&](const std::optional<Box2d>&) {
+    ++maskPushes;
+  });
+  ON_CALL(mockRenderer, pushMask(_, _)).WillByDefault([&](const std::optional<Box2d>&, MaskType) {
+    ++maskPushes;
+  });
+  ON_CALL(mockRenderer, pushMask(_, _, _)).WillByDefault(testing::InvokeWithoutArgs([&] {
+    ++maskPushes;
+  }));
+
+  int filterPushes = 0;
+  ON_CALL(mockRenderer, pushFilterLayer(_, _)).WillByDefault(testing::InvokeWithoutArgs([&] {
+    ++filterPushes;
+  }));
+
+  int pathDraws = 0;
+  ON_CALL(mockRenderer, drawPath(_, _)).WillByDefault([&](const PathShape&, const StrokeParams&) {
+    ++pathDraws;
+  });
+  int rectDraws = 0;
+  ON_CALL(mockRenderer, drawRect(_, _)).WillByDefault([&](const Box2d&, const StrokeParams&) {
+    ++rectDraws;
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskRasterRejected);
+  EXPECT_TRUE(budget.exhausted);
+  EXPECT_EQ(maskPushes, 0);
+  EXPECT_EQ(filterPushes, 0);
+  EXPECT_EQ(pathDraws, 0);
+  EXPECT_EQ(rectDraws, 0);
+}
+
 }  // namespace
 }  // namespace donner::svg

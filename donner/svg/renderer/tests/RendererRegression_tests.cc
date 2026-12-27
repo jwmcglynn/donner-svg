@@ -15920,6 +15920,90 @@ TEST_F(RendererRegressionTests, CssMaskNestedMaskBudgetExhaustionClearsEnclosing
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, CssMaskNestedCssRasterExhaustionClearsEnclosingExcludeMask) {
+  // 256-stop gradient across 64x64 pixels = 1,048,576 work units per rect; 17 rects inside
+  // `#nested` exceed kMaxWorkUnitsPerFrame (16M) while staying well below replay/composite caps.
+  std::string stops;
+  for (int i = 0; i < 256; ++i) {
+    if (i > 0) {
+      stops += ", ";
+    }
+    stops += (i % 2 == 0) ? "white" : "black";
+  }
+  std::string nestedShapes;
+  for (int i = 0; i < 17; ++i) {
+    nestedShapes += R"svg(<rect class="grad" width="64" height="64" fill="white"/>)svg";
+  }
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+      R"svg(<defs>)svg"
+      R"svg(<mask id="opaque"><rect width="64" height="64" fill="white"/></mask>)svg"
+      "<mask id=\"nested\">" +
+      nestedShapes +
+      "</mask>"
+      "</defs>"
+      "<style>rect.grad { mask-image: linear-gradient(" +
+      stops +
+      "); }</style>"
+      R"svg(<rect width="64" height="64" fill="green" )svg"
+      R"svg(style="mask-image: url(#nested), url(#opaque); mask-composite: exclude;"/>)svg"
+      "</svg>";
+  SVGDocument document = ParseSvg(source);
+  document.setCanvasSize(64, 64);
+
+  const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  SVGDocument emptyDocument =
+      ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>)svg");
+  emptyDocument.setCanvasSize(64, 64);
+  const RendererBitmap expected = RenderDocumentWithBackend(emptyDocument, ActiveRendererBackend());
+  editor::tests::CompareBitmapToBitmap(actual, expected,
+                                       "css_mask_nested_css_raster_exhaustion_clears_exclude",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, CssMaskSuppressedGroupHidesFilteredFeFloodChild) {
+  SVGDocument emptyDocument =
+      ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>)svg");
+  emptyDocument.setCanvasSize(16, 16);
+  const RendererBitmap expected = RenderDocumentWithBackend(emptyDocument, ActiveRendererBackend());
+
+  {
+    SVGDocument document = ParseSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+        <defs>
+          <filter id="flood" x="0" y="0" width="1" height="1">
+            <feFlood flood-color="red"/>
+          </filter>
+        </defs>
+        <g style="mask-image: linear-gradient(white, white); mask-size: 0px 0px;
+                  mask-repeat: no-repeat;">
+          <rect filter="url(#flood)" width="16" height="16" fill="green"/>
+        </g>
+      </svg>
+    )svg");
+    document.setCanvasSize(16, 16);
+    const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(actual, expected,
+                                         "css_mask_suppressed_group_hides_feflood_child",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  {
+    SVGDocument document = ParseSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"
+           style="background-color: red; mask-image: linear-gradient(white, white);
+                  mask-size: 0px 0px; mask-repeat: no-repeat;">
+        <rect width="16" height="16" fill="green"/>
+      </svg>
+    )svg");
+    document.setCanvasSize(16, 16);
+    const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(actual, expected,
+                                         "css_mask_suppressed_root_hides_background",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(RendererRegressionTests, CssMaskNoClipCoversFilteredOutputOutsideLocalBoxes) {
   const auto render64 = [&](std::string_view source) {
     SVGDocument document = ParseSvg(source);

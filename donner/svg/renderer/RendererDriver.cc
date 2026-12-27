@@ -3478,6 +3478,9 @@ private:
 };
 
 void RendererDriver::resetOwnedSecurityBudgets() {
+  maskSuppressedUntilDrawOrder_ = -1;
+  currentEntityMaskSuppressed_ = false;
+  pushedFilterStageLive_.clear();
   if (filterPreparationBudget_ == &ownedFilterPreparationBudget_) {
     ownedFilterPreparationBudget_ = {};
     if (securityStats_) {
@@ -3896,7 +3899,8 @@ bool IsDocumentRoot(Registry& registry, const components::RenderingInstanceCompo
 
 bool RendererDriver::pushViewportClip(Registry& registry,
                                       const components::RenderingInstanceComponent& instance) {
-  if (!instance.clipRect.has_value() || IsDocumentRoot(registry, instance)) {
+  if (isMaskedInstanceSuppressed(instance) || !instance.clipRect.has_value() ||
+      IsDocumentRoot(registry, instance)) {
     return false;
   }
   ResolvedClip viewportClip;
@@ -3909,6 +3913,10 @@ bool RendererDriver::pushViewportClip(Registry& registry,
 ResolvedClip RendererDriver::resolveElementClip(
     const components::RenderingInstanceComponent& instance,
     const components::ComputedStyleComponent& style, Registry& registry) {
+  currentEntityMaskSuppressed_ = isMaskedInstanceSuppressed(instance);
+  if (currentEntityMaskSuppressed_) {
+    return {};
+  }
   ResolvedClip clip =
       toResolvedClip(instance, style, registry, *clipGeometryCopyBudget_, securityStats_);
   applyExternalUseClipBounds(clip, registry, instance);
@@ -3980,6 +3988,9 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
                                         const components::ComputedStyleComponent& style,
                                         const PaintParams& paint,
                                         const std::function<bool()>& shouldCancel) {
+  if (isMaskedInstanceSuppressed(instance)) {
+    return;
+  }
   const EntityHandle data = instance.dataHandle(registry);
   if (const auto* path = components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
                              .try_get<components::ComputedPathComponent>()) {
@@ -5123,6 +5134,11 @@ void RendererDriver::pushFilterStages(Entity entity, std::uint32_t elementLayers
   if (prepared == preparedFilterGraphs_.end()) {
     return;
   }
+  const bool live = !currentEntityMaskSuppressed_;
+  pushedFilterStageLive_.insert(pushedFilterStageLive_.end(), prepared->second.size(), live);
+  if (!live) {
+    return;
+  }
   std::uint32_t backdropLayerSkip = elementLayers;
   for (auto it = prepared->second.rbegin(); it != prepared->second.rend(); ++it) {
     it->backdropLayerSkip = backdropLayerSkip++;
@@ -5133,9 +5149,15 @@ void RendererDriver::pushFilterStages(Entity entity, std::uint32_t elementLayers
 
 void RendererDriver::popFilterStages(std::size_t count) {
   for (std::size_t i = 0; i < count; ++i) {
-    renderer_.popFilterLayer();
+    const bool live = !pushedFilterStageLive_.empty() && pushedFilterStageLive_.back();
+    if (!pushedFilterStageLive_.empty()) {
+      pushedFilterStageLive_.pop_back();
+    }
+    if (live) {
+      renderer_.popFilterLayer();
+      --pushedFilterLayers_;
+    }
   }
-  pushedFilterLayers_ -= count;
 }
 
 bool RendererDriver::reservePreparedFilterGraph(const components::FilterGraph& filterGraph) {
@@ -5699,7 +5721,7 @@ bool IsSingleDefaultMaskLayer(const components::ResolvedMask& mask) {
 bool RendererDriver::shouldStopTraversal() const {
   return (activeCancelPoll_ != nullptr && *activeCancelPoll_ && (*activeCancelPoll_)()) ||
          (maskReplayDepth_ > 0 && cssMaskRasterWorkBudget_ != nullptr &&
-          cssMaskRasterWorkBudget_->maskReplayExhausted);
+          cssMaskRasterWorkBudget_->anyRejected());
 }
 
 bool RendererDriver::ShouldStopTraversalThunk(const void* driver) {
@@ -5989,7 +6011,8 @@ void RendererDriver::paintRootGroupBackground(
   // OpenType SVG glyph document or external `<use>` target has no canvas and paints none. Each
   // traversal calls this once below the filter layers and once inside them; only the call matching
   // RootBackgroundIsBelowFilter paints.
-  if (entity != registry.ctx().get<components::SVGDocumentContext>().rootEntity ||
+  if (isMaskedInstanceSuppressed(instance) ||
+      entity != registry.ctx().get<components::SVGDocumentContext>().rootEntity ||
       filterHidesElement || drawingWithoutCanvas_ ||
       belowFilter != RootBackgroundIsBelowFilter(registry, instance) ||
       PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, entity) == entt::null) {
@@ -7264,6 +7287,16 @@ MaskType ApplyMaskModeOverride(MaskType baseType, MaskMode mode) {
   return baseType;
 }
 
+bool IsMaskReplayBudgetExhausted(const RendererCssMaskRasterWorkBudget* workBudget) {
+  return workBudget != nullptr && workBudget->anyRejected();
+}
+
+void RecordMaskRasterRejected(RendererDriver::SecurityStats* securityStats) {
+  if (securityStats != nullptr) {
+    securityStats->cssMaskRasterRejected = true;
+  }
+}
+
 }  // namespace
 
 int RendererDriver::renderSingleMaskElement(RenderingInstanceView& view, Registry& registry,
@@ -7309,32 +7342,55 @@ int RendererDriver::renderSingleMaskElement(RenderingInstanceView& view, Registr
   return 1;
 }
 
+bool RendererDriver::isMaskedInstanceSuppressed(
+    const components::RenderingInstanceComponent& instance) const {
+  return instance.drawOrder <= maskSuppressedUntilDrawOrder_;
+}
+
+void RendererDriver::suppressMaskedInstance(
+    Registry& registry, const components::RenderingInstanceComponent& instance) {
+  maskSuppressedUntilDrawOrder_ =
+      std::max(maskSuppressedUntilDrawOrder_, ContentLastDrawOrder(registry, instance));
+}
+
 int RendererDriver::renderCssImageMask(Registry& registry,
                                        const components::RenderingInstanceComponent& instance,
                                        std::span<const components::ResolvedMaskLayer> layers,
                                        const Box2d& fillBox, const Box2d& strokeBox,
                                        const Transform2d& surfaceFromEntity) {
+  if (IsMaskReplayBudgetExhausted(cssMaskRasterWorkBudget_)) {
+    RecordMaskRasterRejected(securityStats_);
+    suppressMaskedInstance(registry, instance);
+    return 0;
+  }
   const bool allNone =
       std::all_of(layers.begin(), layers.end(),
                   [](const components::ResolvedMaskLayer& layer) { return layer.isNone; });
-  PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
-  if (!allNone) {
-    Box2d localRect;
-    const CssMaskRasterContext rasterContext{
-        cssMaskRasterWorkBudget_, securityStats_, activeCancelPoll_,
-        ComputeLocalSurfaceBounds(cullingSurfaceBounds(), surfaceFromEntity),
-        pushedFilterLayers_ > 0 || insideEnclosingFilterLayer_};
-    const ImageResource image =
-        RasterizeCssMaskLayers(registry, instance, layers, fillBox, strokeBox, surfaceFromEntity,
-                               rasterContext, localRect);
-    if (!localRect.isEmpty() && image.width > 0 && image.height > 0) {
-      renderer_.setTransform(surfaceFromEntity);
-      ImageParams params;
-      params.targetRect = localRect;
-      params.opacity = 1.0;
-      renderer_.drawImage(image, params);
-    }
+  if (allNone) {
+    suppressMaskedInstance(registry, instance);
+    return 0;
   }
+
+  Box2d localRect;
+  bool rejected = false;
+  const CssMaskRasterContext rasterContext{
+      cssMaskRasterWorkBudget_, securityStats_, activeCancelPoll_,
+      ComputeLocalSurfaceBounds(cullingSurfaceBounds(), surfaceFromEntity),
+      pushedFilterLayers_ > 0 || insideEnclosingFilterLayer_};
+  const ImageResource image =
+      RasterizeCssMaskLayers(registry, instance, layers, fillBox, strokeBox, surfaceFromEntity,
+                             rasterContext, localRect, &rejected);
+  if (rejected || localRect.isEmpty() || image.width <= 0 || image.height <= 0) {
+    suppressMaskedInstance(registry, instance);
+    return 0;
+  }
+
+  PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
+  renderer_.setTransform(surfaceFromEntity);
+  ImageParams params;
+  params.targetRect = localRect;
+  params.opacity = 1.0;
+  renderer_.drawImage(image, params);
   renderer_.transitionMaskToContent();
   renderer_.setTransform(surfaceFromEntity);
   return 1;
@@ -7348,10 +7404,28 @@ void RendererDriver::replayMaskSubtree(RenderingInstanceView& view, Registry& re
   }
   struct ScopedMaskReplayDepth {
     int& depth;
-    explicit ScopedMaskReplayDepth(int& d) : depth(d) { ++depth; }
-    ~ScopedMaskReplayDepth() { --depth; }
+    int& suppressedUntil;
+    bool& currentSuppressed;
+    int savedSuppressedUntil;
+    bool savedCurrentSuppressed;
+    ScopedMaskReplayDepth(int& d, int& s, bool& c)
+        : depth(d),
+          suppressedUntil(s),
+          currentSuppressed(c),
+          savedSuppressedUntil(s),
+          savedCurrentSuppressed(c) {
+      ++depth;
+      suppressedUntil = -1;
+      currentSuppressed = false;
+    }
+    ~ScopedMaskReplayDepth() {
+      --depth;
+      suppressedUntil = savedSuppressedUntil;
+      currentSuppressed = savedCurrentSuppressed;
+    }
   };
-  const ScopedMaskReplayDepth replayScope(maskReplayDepth_);
+  const ScopedMaskReplayDepth replayScope(maskReplayDepth_, maskSuppressedUntilDrawOrder_,
+                                          currentEntityMaskSuppressed_);
   RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_, registry);
   const RenderingInstanceView::SavedState savedPosition = view.save();
   if (view.isFullSnapshot() && view.seek(subtree.firstRenderedEntity)) {
@@ -7385,11 +7459,6 @@ bool DrawSingleCssMaskLayerImage(RendererInterface& renderer, Registry& registry
     renderer.drawImage(image, params);
   }
   return true;
-}
-
-bool IsMaskReplayBudgetExhausted(const RendererCssMaskRasterWorkBudget* workBudget) {
-  return workBudget != nullptr &&
-         (workBudget->maskReplayExhausted || workBudget->maskCompositeExhausted);
 }
 
 bool RendererDriver::renderMaskLayerIntoActiveTarget(
@@ -7526,8 +7595,7 @@ bool ReserveMaskLayerReplayBudget(const Registry& registry,
 }
 
 bool IsMaskReplayAllowed(const RendererCssMaskRasterWorkBudget* workBudget) {
-  return workBudget == nullptr ||
-         (!workBudget->maskReplayExhausted && !workBudget->maskCompositeExhausted);
+  return !IsMaskReplayBudgetExhausted(workBudget);
 }
 
 bool IsIdentityNoneMaskLayer(const components::ResolvedMaskLayer& layer, MaskCompositeMode mode) {
@@ -7555,40 +7623,40 @@ int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& 
   const Box2d coverRect = ComputeMaskCoverRect(viewBox, strokeBox, localSurfaceBounds);
 
   const auto layers = mask.layers();
+  if (!IsMaskReplayAllowed(cssMaskRasterWorkBudget_)) {
+    RecordMaskRasterRejected(securityStats_);
+    skipAheadMaskSubtrees(view, registry, instance, mask);
+    suppressMaskedInstance(registry, instance);
+    return 0;
+  }
   PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
-  const bool replayAllowed = IsMaskReplayAllowed(cssMaskRasterWorkBudget_);
   bool drewAnyLayer = false;
-  if (replayAllowed) {
-    for (std::size_t idx = layers.size(); idx-- > 0;) {
-      if (IsCancelRequested(activeCancelPoll_)) {
-        ClearAccumulatedMaskOnRejection(renderer_, drewAnyLayer);
-        break;
-      }
-      const auto& layer = layers[idx];
-      const bool isBottom = (idx + 1 == layers.size());
-      const MaskCompositeMode mode =
-          isBottom ? MaskCompositeMode::Add : ToMaskCompositeMode(layer.composite);
-      if (IsIdentityNoneMaskLayer(layer, mode)) {
-        continue;
-      }
-      if (!ReserveMaskLayerReplayBudget(registry, layer, cssMaskRasterWorkBudget_,
-                                        securityStats_)) {
-        ClearAccumulatedMaskOnRejection(renderer_, drewAnyLayer);
-        break;
-      }
-      renderer_.pushMaskCompositeLayer(mode);
-      const bool layerOk = renderMaskLayerIntoActiveTarget(view, registry, instance, layer, fillBox,
-                                                           strokeBox, coverRect, surfaceFromEntity);
-      renderer_.popMaskCompositeLayer();
-      if (!layerOk || !IsMaskReplayAllowed(cssMaskRasterWorkBudget_)) {
-        if (securityStats_ != nullptr) {
-          securityStats_->cssMaskRasterRejected = true;
-        }
-        ClearAccumulatedMaskOnRejection(renderer_, drewAnyLayer);
-        break;
-      }
-      drewAnyLayer = true;
+  for (std::size_t idx = layers.size(); idx-- > 0;) {
+    if (IsCancelRequested(activeCancelPoll_)) {
+      ClearAccumulatedMaskOnRejection(renderer_, drewAnyLayer);
+      break;
     }
+    const auto& layer = layers[idx];
+    const bool isBottom = (idx + 1 == layers.size());
+    const MaskCompositeMode mode =
+        isBottom ? MaskCompositeMode::Add : ToMaskCompositeMode(layer.composite);
+    if (IsIdentityNoneMaskLayer(layer, mode)) {
+      continue;
+    }
+    if (!ReserveMaskLayerReplayBudget(registry, layer, cssMaskRasterWorkBudget_, securityStats_)) {
+      ClearAccumulatedMaskOnRejection(renderer_, drewAnyLayer);
+      break;
+    }
+    renderer_.pushMaskCompositeLayer(mode);
+    const bool layerOk = renderMaskLayerIntoActiveTarget(view, registry, instance, layer, fillBox,
+                                                         strokeBox, coverRect, surfaceFromEntity);
+    renderer_.popMaskCompositeLayer();
+    if (!layerOk || !IsMaskReplayAllowed(cssMaskRasterWorkBudget_)) {
+      RecordMaskRasterRejected(securityStats_);
+      ClearAccumulatedMaskOnRejection(renderer_, drewAnyLayer);
+      break;
+    }
+    drewAnyLayer = true;
   }
   renderer_.transitionMaskToContent();
   skipAheadMaskSubtrees(view, registry, instance, mask);
@@ -7599,6 +7667,10 @@ int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& 
 int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
                                const components::RenderingInstanceComponent& instance,
                                const components::ResolvedMask& mask) {
+  if (isMaskedInstanceSuppressed(instance)) {
+    skipAheadMaskSubtrees(view, registry, instance, mask);
+    return 0;
+  }
   const auto layers = mask.layers();
   const bool isSingleMaskElement = (layers.empty() && mask.reference.valid()) ||
                                    (layers.size() == 1 && layers[0].isMaskElement());
@@ -7645,6 +7717,8 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
       std::exchange(rasterFromSurfaceScale_, surface.rasterFromSurfaceScale);
   const std::optional<Vector2i> savedDrawSurfaceSize =
       std::exchange(drawSurfaceSize_, std::nullopt);
+  const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
+  const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
   const std::optional<Box2d> savedCullingBounds =
       std::exchange(cullingBounds_, surface.visibleBounds);
   const std::optional<Box2d> savedFullSurfaceBounds =
@@ -7664,6 +7738,8 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
 
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
   rasterFromSurfaceScale_ = savedRasterFromSurfaceScale;
+  maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
+  currentEntityMaskSuppressed_ = savedCurrentSuppressed;
   drawSurfaceSize_ = savedDrawSurfaceSize;
   cullingBounds_ = savedCullingBounds;
   fullSurfaceBounds_ = savedFullSurfaceBounds;
@@ -7858,12 +7934,17 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
 void RendererDriver::renderPaintPatterns(RenderingInstanceView& view, Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
                                          bool drawsElement) {
+  const bool suppressed = isMaskedInstanceSuppressed(instance);
   for (const bool forStroke : {false, true}) {
     const auto* ref = std::get_if<components::PaintResolvedReference>(
         forStroke ? &instance.resolvedStroke : &instance.resolvedFill);
     if (ref != nullptr && ref->subtreeInfo &&
         ref->reference.handle.try_get<components::ComputedPatternComponent>()) {
-      renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
+      if (suppressed) {
+        skipPatternContent(view, registry, instance, *ref);
+      } else {
+        renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
+      }
     }
   }
   if (instance.spanPatternPaints.empty()) {
@@ -7872,7 +7953,7 @@ void RendererDriver::renderPaintPatterns(RenderingInstanceView& view, Registry& 
   const std::uint64_t slotBase = textFrameCache_->spanPatternSlotBase(registry, instance);
   for (std::size_t slot = 0; slot < instance.spanPatternPaints.size(); ++slot) {
     const components::SpanPatternPaint& span = instance.spanPatternPaints[slot];
-    if (drawsElement) {
+    if (drawsElement && !suppressed) {
       renderPattern(view, registry, instance, span.reference, span.forStroke,
                     slotBase | static_cast<std::uint64_t>(slot));
     } else {
@@ -7986,7 +8067,8 @@ void RendererDriver::skipUndrawnMarkerContent(
     const components::RenderingInstanceComponent& instance, bool filterHidesElement,
     bool cullDraw) {
   // A drawn path skips its inline marker content in drawMarkers.
-  if (instance.visible && !filterHidesElement && !cullDraw) {
+  if (instance.visible && !filterHidesElement && !cullDraw &&
+      !isMaskedInstanceSuppressed(instance)) {
     return;
   }
   skipInlineMarkerContent(view, registry, instance);
@@ -9160,6 +9242,8 @@ void RendererDriver::traverseSubDocument(Registry& registry) {
   // sub-document must not cull against the surface while one is open.
   const bool hostInsideFilterLayer =
       std::exchange(insideEnclosingFilterLayer_, pushedFilterLayers_ != 0);
+  const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
+  const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
   // The feImage recursion guard holds entity ids of the registry being prepared.
   std::vector<entt::id_type>* hostFeImageGuard = std::exchange(feImageFragmentGuard_, nullptr);
   prepareFilterGraphs(registry, entities);
@@ -9172,6 +9256,8 @@ void RendererDriver::traverseSubDocument(Registry& registry) {
     popEndedSubtrees(subtreeMarkers_, subtreeMarkers_.back().lastEntity);
   }
   forgetEffectBounds(registry);
+  maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
+  currentEntityMaskSuppressed_ = savedCurrentSuppressed;
   feImageFragmentGuard_ = hostFeImageGuard;
   insideEnclosingFilterLayer_ = hostInsideFilterLayer;
   subtreeMarkers_ = std::move(hostSubtreeMarkers);
