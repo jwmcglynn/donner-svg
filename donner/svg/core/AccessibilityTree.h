@@ -66,7 +66,8 @@ struct AccessibilityTree {
   std::vector<AccessibilityNode> nodes;
   /// False if the document exceeded a processing limit. Names, descriptions, references and
   /// bounds that were not computed are then missing, and so are elements that need them to have a
-  /// node, and text in further instances of an element.
+  /// node, and text in further instances of an element. Text that is not drawn because it exceeded
+  /// a limit of the parser, which reports a warning, has no bounds and does not change this value.
   bool complete = true;
 
   /// Equality operator.

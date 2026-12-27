@@ -1218,13 +1218,20 @@ TEST(AccessibilitySystemTests, UnmeasuredTextPartDoesNotTakeTheBoundsOfAnInnerPa
   EXPECT_THAT(measured, testing::ElementsAre("a outer", "inner")) << tree;
 }
 
-// The last instance is measured first.
+// One layout takes about two thirds of the limit. The last instance is measured first. The spans
+// are in groups because the parser drops the text of an element with more than 4,096 direct
+// children.
 TEST(AccessibilitySystemTests, LayoutsOfReusedTextShareOneWorkLimit) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  constexpr std::size_t kSpans = 4200;
+  constexpr std::size_t kGroups = 11;
+  constexpr std::size_t kSpansInGroup = 500;
   std::string content = R"(<defs><text id="t">x)";
-  for (std::size_t i = 0; i < kSpans; ++i) {
-    content += "<tspan/>";
+  for (std::size_t i = 0; i < kGroups; ++i) {
+    content += "<tspan>";
+    for (std::size_t j = 0; j < kSpansInGroup; ++j) {
+      content += "<tspan/>";
+    }
+    content += "</tspan>";
   }
   content += R"(</text></defs>
       <g aria-label="group"><rect width="5" height="6"/><use href="#t"/></g>
