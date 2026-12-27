@@ -35,6 +35,7 @@ donner_cc_test(
     ],
     deps = [
         "//donner/base",
+        "//donner/base:base_test_utils",
         "//donner/base/encoding:base64",
         "//donner/svg",
         "//donner/svg/components:components_core",
@@ -45,6 +46,8 @@ donner_cc_test(
         "//donner/svg/renderer",
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/resources:gif_animation",
+        "//donner/svg/resources:image_loader",
+        "//donner/svg/resources:webp_test_file",
         "@com_google_gtest//:gtest_main",
     ],
 )

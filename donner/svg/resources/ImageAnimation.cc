@@ -24,21 +24,21 @@ std::uint32_t ClampedFrameDelayMs(std::uint32_t delayMs) {
   return delayMs <= kClampedDelayThresholdMs ? kMinimumDelayMs : delayMs;
 }
 
-ImageFrameAdmission::ImageFrameAdmission(Vector2i canvasSize, std::size_t encodedBytes,
+ImageFrameAdmission::ImageFrameAdmission(std::size_t encodedBytes,
                                          const ImageAnimationLimits& limits)
-    : canvasBytes_(std::uint64_t(canvasSize.x) * std::uint64_t(canvasSize.y) * 4u),
-      workBudget_(WorkBudget(encodedBytes, limits)),
+    : workBudget_(WorkBudget(encodedBytes, limits)),
       maxFrames_(limits.maxFrames),
       maxTotalDurationMs_(limits.maxTotalDurationMs) {}
 
-bool ImageFrameAdmission::admit(std::uint32_t delayMs) {
-  if (frames_ >= maxFrames_ || totalDurationMs_ + delayMs > maxTotalDurationMs_ ||
-      decodedBytesPerPass_ + canvasBytes_ > workBudget_) {
+bool ImageFrameAdmission::admit(std::uint32_t delayMs, std::uint64_t workBytes) {
+  if (frames_ >= maxFrames_ || totalDurationMs_ > maxTotalDurationMs_ ||
+      delayMs > maxTotalDurationMs_ - totalDurationMs_ || workBytesPerPass_ > workBudget_ ||
+      workBytes > workBudget_ - workBytesPerPass_) {
     return false;
   }
   ++frames_;
   totalDurationMs_ += delayMs;
-  decodedBytesPerPass_ += canvasBytes_;
+  workBytesPerPass_ += workBytes;
   return true;
 }
 

@@ -49,7 +49,7 @@ the components. Check the release for runtime libraries that this list does not 
 
 ## libwebp
 
-Donner builds the decoder half of libwebp from the upstream release archive with
+Donner builds the decoder and demuxer of libwebp from the upstream release archive with
 `third_party/BUILD.libwebp`, so that every module that depends on Donner compiles it with the same
 settings. `tools/cmake/gen_cmakelists.py` reads the archive from `MODULE.bazel` and the source lists
 from that BUILD file. To move to another release:
@@ -61,7 +61,8 @@ from that BUILD file. To move to another release:
    once for x86-64, and list their external symbols with `llvm-nm --defined-only -g -j`, sorted and
    without duplicates. With the header, every external symbol must start with `donner_libwebp_`; the
    two that are macros in upstream's own headers are renamed in `WebpLibraryConfig.h`.
-3. Check the sizes in `WebpWorkingMemory::LimitForDimensions` against the decoder's allocations.
+3. Check the sizes in `WebpWorkingMemory::LimitForDimensions` against the decoder's allocations,
+   and that `webp_animation_tests` still indexes as many frames as `ImageAnimationLimits` admits.
 4. Update the version in `third_party/licenses/BUILD.bazel`.
 
 ## clang-format

@@ -1,9 +1,10 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
-# The decoder half of libwebp, for //donner/svg/resources:image_loader. Donner builds it here rather
-# than taking the registry's module so that every build of Donner, also as a dependency, compiles it
-# with WebpLibraryConfig.h: that bounds the decoder's working memory, gives its symbols names of
-# their own, and leaves out unused code. tools/cmake/gen_cmakelists.py reads the source lists below.
+# The decoder and demuxer of libwebp, for //donner/svg/resources:image_loader. Donner builds it here
+# rather than taking the registry's module so that every build of Donner, also as a dependency,
+# compiles it with WebpLibraryConfig.h: that bounds the decoder's working memory, gives its symbols
+# names of their own, and leaves out unused code. tools/cmake/gen_cmakelists.py reads the source
+# lists below.
 
 SOURCES = [
     "src/dec/alpha_dec.c",
@@ -16,6 +17,7 @@ SOURCES = [
     "src/dec/vp8_dec.c",
     "src/dec/vp8l_dec.c",
     "src/dec/webp_dec.c",
+    "src/demux/demux.c",
     "src/dsp/alpha_processing.c",
     "src/dsp/alpha_processing_neon.c",
     "src/dsp/alpha_processing_sse2.c",

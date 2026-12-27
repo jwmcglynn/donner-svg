@@ -1006,6 +1006,8 @@ def _condition_for_target(target: CMakeTarget) -> Optional[str]:
     cmake_name = cmake_target_name(target.package, target.name)
     if cmake_name in _WOFF2_CMAKE_TARGETS:
         return "DONNER_TEXT_WOFF2"
+    if cmake_name == "donner_svg_resources_webp_animation":
+        return "DONNER_WEBP"
     return _condition_for_config_names(target.configs)
 
 
@@ -1018,7 +1020,7 @@ def _condition_for_item(
     if item == "DONNER_TEXT_WOFF2_ENABLED" or item in _WOFF2_CMAKE_TARGETS:
         return "DONNER_TEXT_WOFF2"
     # The sampled Bazel configurations all decode WebP; the option guards what they add for it.
-    if item in ("DONNER_WEBP_ENABLED", "donner_libwebp",
+    if item in ("DONNER_WEBP_ENABLED", "donner_libwebp", "donner_svg_resources_webp_animation",
                 "donner_svg_resources_webp_working_memory"):
         return "DONNER_WEBP"
     if item_configs == target.configs:
@@ -1200,7 +1202,7 @@ def generate_root(output_dir: Path = Path(".")) -> None:
         f.write("option(DONNER_FILTERS \"Enable SVG filter effects\" ON)\n")
         f.write("option(DONNER_THREADING \"Run the task scheduler on worker threads; OFF compiles "
                 "threading out\" ON)\n")
-        f.write("option(DONNER_WEBP \"Decode still WebP images through libwebp\" ON)\n\n")
+        f.write("option(DONNER_WEBP \"Decode WebP images through libwebp\" ON)\n\n")
 
         # Validation
         f.write("# Validate options\n")

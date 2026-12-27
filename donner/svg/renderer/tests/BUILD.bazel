@@ -1038,6 +1038,28 @@ donner_cc_test(
     ],
 )
 
+donner_cc_test(
+    name = "webp_playback_tests",
+    srcs = ["WebpPlayback_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/encoding:base64",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/renderer",
+        "//donner/svg/resources:image_loader",
+        "//donner/svg/resources:webp_test_file",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_webp_disabled_test(
     name = "webp_image_no_webp_tests",
     dep = ":webp_image_tests",

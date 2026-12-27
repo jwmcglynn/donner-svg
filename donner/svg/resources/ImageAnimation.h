@@ -28,15 +28,16 @@ struct ImageAnimationLimits {
   /// Longest admitted animation, in milliseconds after the delay clamp: ten minutes.
   std::uint64_t maxTotalDurationMs = 600'000;
   /**
-   * Work bound for one pass through the animation, in canvas bytes: each frame is charged the full
-   * RGBA canvas it produces. The budget is the encoded size times \ref maxDecodedBytesPerInputByte,
-   * at least \ref minimumDecodedBytes, and never more than \ref maxDecodedBytesPerPass. This bounds
-   * CPU work per pass, including a restart, not memory: a decoder retains at most two canvases.
+   * Work bound for one pass through the animation: each frame is charged
+   * \ref ImageAnimation::frameWorkBytes. The budget is the encoded size times \ref
+   * maxDecodedBytesPerInputByte, at least \ref minimumDecodedBytes, and never more than \ref
+   * maxDecodedBytesPerPass. This bounds CPU work per pass, including a restart, not memory: a
+   * decoder retains at most two canvases.
    */
   std::uint64_t maxDecodedBytesPerInputByte = 4096;
   /// Floor of the per-pass work budget, so small inputs can still animate.
   std::uint64_t minimumDecodedBytes = 1024 * 1024;
-  /// Absolute cap of the per-pass work budget: 4 GiB of canvas bytes.
+  /// Absolute cap of the per-pass work budget: 4 GiB.
   std::uint64_t maxDecodedBytesPerPass = std::uint64_t{4} << 30;
 };
 
@@ -50,31 +51,33 @@ public:
   /**
    * Starts an animation.
    *
-   * @param canvasSize Canvas size in pixels.
    * @param encodedBytes Size of the encoded file.
    * @param limits Limits for the whole animation.
    */
-  ImageFrameAdmission(Vector2i canvasSize, std::size_t encodedBytes,
-                      const ImageAnimationLimits& limits);
+  ImageFrameAdmission(std::size_t encodedBytes, const ImageAnimationLimits& limits);
 
-  /// Counts one more frame, shown for \p delayMs. @return False, counting nothing, when it does not
-  /// fit the limits.
-  bool admit(std::uint32_t delayMs);
+  /**
+   * Counts one more frame.
+   *
+   * @param delayMs How long the frame is shown, in milliseconds.
+   * @param workBytes The frame's \ref ImageAnimation::frameWorkBytes.
+   * @return False, counting nothing, when the frame does not fit the limits.
+   */
+  bool admit(std::uint32_t delayMs, std::uint64_t workBytes);
 
   /// Sum of the admitted frames' delays, in milliseconds.
   [[nodiscard]] std::uint64_t totalDurationMs() const { return totalDurationMs_; }
 
-  /// Canvas bytes one pass through the admitted frames decodes.
-  [[nodiscard]] std::uint64_t decodedBytesPerPass() const { return decodedBytesPerPass_; }
+  /// Sum of the admitted frames' work, which one pass through them takes.
+  [[nodiscard]] std::uint64_t workBytesPerPass() const { return workBytesPerPass_; }
 
 private:
-  std::uint64_t canvasBytes_;
   std::uint64_t workBudget_;
   std::size_t maxFrames_;
   std::uint64_t maxTotalDurationMs_;
   std::size_t frames_ = 0;
   std::uint64_t totalDurationMs_ = 0;
-  std::uint64_t decodedBytesPerPass_ = 0;
+  std::uint64_t workBytesPerPass_ = 0;
 };
 
 /**
@@ -162,6 +165,10 @@ public:
 
   /// Display time of frame \p index, below \ref frameCount, in milliseconds.
   [[nodiscard]] virtual std::uint32_t frameDelayMs(std::size_t index) const = 0;
+
+  /// What decoding frame \p index, below \ref frameCount, counts toward the limits on decode work:
+  /// the bytes of its RGBA canvas, or more in a format that also counts a frame's encoded size.
+  [[nodiscard]] virtual std::uint64_t frameWorkBytes(std::size_t index) const = 0;
 
   /// Repetitions after the first play: 0 means forever. Absent when the animation plays once.
   [[nodiscard]] virtual std::optional<std::uint16_t> loopCount() const = 0;

@@ -763,6 +763,7 @@ class ConditionDerivationTest(unittest.TestCase):
         )
 
         for item in ("DONNER_WEBP_ENABLED", "donner_libwebp",
+                     "donner_svg_resources_webp_animation",
                      "donner_svg_resources_webp_working_memory"):
             self.assertEqual(
                 g._condition_for_item(target, item, set(g._ALL_CONFIG_NAMES)), "DONNER_WEBP")
