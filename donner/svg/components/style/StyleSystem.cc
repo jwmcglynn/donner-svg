@@ -5696,6 +5696,30 @@ bool HasUsableBasicShapeTextPath(EntityHandle handle) {
   return false;
 }
 
+void ApplyStyledPathDataForTextPath(EntityHandle handle, Property<RcString>& actualD) {
+  const auto* computed = handle.try_get<ComputedStyleComponent>();
+  if ((!computed || !computed->style) && !GetStyleResourceBudget(*handle.registry()).rejected()) {
+    ParseWarningSink sink;
+    StyleSystem().computeStyle(handle, sink);
+    computed = handle.try_get<ComputedStyleComponent>();
+  }
+  if (!computed || !computed->properties()) {
+    return;
+  }
+  const auto& unparsed = computed->properties()->unparsedProperties;
+  const auto it = unparsed.find("d");
+  if (it == unparsed.end()) {
+    return;
+  }
+  (void)Parse(
+      parser::PropertyParseFnParams::Create(it->second,
+                                            parser::PropertyParseBehavior::AllowUserUnits),
+      [](const parser::PropertyParseFnParams& params) {
+        return parser::ParsePathDataProperty(params.components());
+      },
+      &actualD);
+}
+
 bool HasUsableReferencedTextPath(Registry& registry, const RcString& href) {
   if (href.empty()) {
     return false;
@@ -5715,9 +5739,14 @@ bool HasUsableReferencedTextPath(Registry& registry, const RcString& href) {
   if (pathComponent->splineOverride.has_value() && !animatedPath) {
     return !pathComponent->splineOverride->empty();
   }
-  const std::optional<RcString> actualD =
-      animatedPath ? std::optional<RcString>(animatedPath->d) : pathComponent->d.get();
-  return actualD.has_value() && HasNonEmptyPathDataString(*actualD);
+  Property<RcString> actualD = pathComponent->d;
+  if (animatedPath) {
+    actualD.substitute(animatedPath->d);
+    actualD.specificity = css::Specificity::Animation();
+  }
+  ApplyStyledPathDataForTextPath(resolved->handle, actualD);
+  const std::optional<RcString> dValue = actualD.get();
+  return dValue.has_value() && HasNonEmptyPathDataString(*dValue);
 }
 
 bool IsHiddenTextPathForFirstLetter(Registry& registry, Entity current) {

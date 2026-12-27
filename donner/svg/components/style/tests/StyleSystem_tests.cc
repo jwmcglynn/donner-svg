@@ -6277,4 +6277,26 @@ TEST_F(StyleSystemTest, TextPseudoFirstLetterRecognizesBasicShapeTextPathReferen
               testing::Optional(Lengthd(80.0, Lengthd::Unit::Px)));
 }
 
+TEST_F(StyleSystemTest, TextPseudoFirstLetterHonorsCssPathDPropertyOnTextPathReference) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <defs>
+        <path id="p" style="d: 'M0 0 L200 0'"/>
+      </defs>
+      <style>
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="t" font-size="12"><textPath href="#p" font-size="40">X</textPath><tspan font-size="20">Hello</tspan></text>
+    </svg>
+  )svg");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(80.0, Lengthd::Unit::Px)));
+}
+
 }  // namespace donner::svg::components
