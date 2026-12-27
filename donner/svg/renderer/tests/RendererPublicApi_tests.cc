@@ -4141,6 +4141,9 @@ TEST(RendererPublicApiTest, DriverReportsWarningsToSinkFromEveryEntryPoint) {
        }},
   };
   for (const DriverEntryPoint& entryPoint : entryPoints) {
+    if (!kThreadingEnabled && entryPoint.threadingMode == ThreadingMode::ConcurrentDom) {
+      continue;
+    }
     SCOPED_TRACE(entryPoint.name);
     SVGDocument document = ParseDocument(kUnresolvedUseSvg);
     document.setThreadingMode(entryPoint.threadingMode);
@@ -4289,6 +4292,9 @@ TEST(RendererPublicApiTest, StreamedWarningsArriveBeforeDrawReturnsWhenTheCaller
 }
 
 TEST(RendererPublicApiTest, ConcurrentDomDrawWithoutWarningSinkKeepsStderrClean) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = ParseDocument(kUnresolvedUseSvg);
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   Renderer renderer;
@@ -4317,6 +4323,9 @@ constexpr std::string_view kRedImageSvg =
     "<rect width='8' height='8' fill='red'/></svg>";
 
 TEST(RendererPublicApiTest, ConcurrentDomDrawParsesInlineSvgImage) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = ParseDocument(SvgImageDocument(SvgDataUrl(kRedImageSvg)));
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   Renderer renderer;
@@ -4330,6 +4339,9 @@ TEST(RendererPublicApiTest, ConcurrentDomDrawParsesInlineSvgImage) {
 }
 
 TEST(RendererPublicApiTest, ConcurrentDomDrawParsesNestedInlineSvgImage) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   const std::string middle = SvgImageDocument(SvgDataUrl(kRedImageSvg));
   SVGDocument document = ParseDocument(SvgImageDocument(SvgDataUrl(middle)));
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
@@ -4344,6 +4356,9 @@ TEST(RendererPublicApiTest, ConcurrentDomDrawParsesNestedInlineSvgImage) {
 }
 
 TEST(RendererPublicApiTest, ConcurrentDomDrawParsesInlineSvgImageSetAfterTheFirstDraw) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = ParseDocument(
       "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
       "<image width='8' height='8'/></svg>");
@@ -4361,6 +4376,9 @@ TEST(RendererPublicApiTest, ConcurrentDomDrawParsesInlineSvgImageSetAfterTheFirs
 }
 
 TEST(RendererPublicApiTest, ConcurrentDomRenderElementAllowsPendingInlineSvgImage) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = ParseConcurrentImageDocument(kRedImageSvg);
   Renderer renderer;
   const RendererBitmap actual = NormalizeSnapshot(
@@ -4370,6 +4388,9 @@ TEST(RendererPublicApiTest, ConcurrentDomRenderElementAllowsPendingInlineSvgImag
 }
 
 TEST(RendererPublicApiTest, ConcurrentDomTextQueryAllowsPendingInlineSvgImage) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = ParseConcurrentImageDocument(kRedImageSvg);
   EXPECT_THAT(document.querySelector("#text")->cast<SVGTextElement>().getNumberOfChars(),
               testing::Eq(2));
@@ -4391,6 +4412,9 @@ std::string UnloadableInlineSvgImage(bool tooLarge) {
 class UnloadableInlineSvgImageTest : public testing::TestWithParam<bool> {};
 
 TEST_P(UnloadableInlineSvgImageTest, ConcurrentDomDrawReportsAWarning) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = ParseConcurrentImageDocument(UnloadableInlineSvgImage(GetParam()));
   Renderer renderer;
   ParseWarningSink warnings;
@@ -4441,6 +4465,9 @@ void UseFromSeveralThreads(SVGDocument& document) {
 }
 
 TEST(RendererPublicApiTest, SeveralThreadsUseADocumentWithAPendingInlineSvgImage) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = ParseConcurrentImageDocument(SvgImageDocument(SvgDataUrl(kRedImageSvg)));
   UseFromSeveralThreads(document);
 }
@@ -4455,12 +4482,18 @@ void LoadImagesBeforeTheModeChange(SVGDocument& document) {
 }
 
 TEST(RendererPublicApiTest, SeveralThreadsUseAnInlineSvgImageLoadedBeforeTheModeChange) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = ParseConcurrentImageDocument(SvgImageDocument(SvgDataUrl(kRedImageSvg)));
   LoadImagesBeforeTheModeChange(document);
   UseFromSeveralThreads(document);
 }
 
 TEST(RendererPublicApiTest, ImageSizeIsReadWhileAnotherThreadDrawsTheImage) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = ParseDocument(
       "<svg xmlns='http://www.w3.org/2000/svg' width='8' "
       "height='8'><image id='image' href='" +
@@ -4502,6 +4535,9 @@ TEST(RendererPublicApiTest, ImageSizeIsReadWhileAnotherThreadDrawsTheImage) {
 }
 
 TEST(RendererPublicApiTest, TwoDocumentsShareImageDocumentsInOppositeOrder) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   const std::string blueSource =
       "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
       "<rect width='8' height='8' fill='blue'/></svg>";
@@ -4569,6 +4605,9 @@ constexpr const char* kCallbackWithWriteAccess =
     "PrepareForUserCallback|must not run while document write access is held";
 
 TEST(RendererPublicApiDeathTest, ConcurrentDomRejectsAnApplicationParseCallbackDuringADraw) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   GTEST_FLAG_SET(death_test_style, "threadsafe");
   SVGDocument::Settings settings;
   settings.svgParseCallback = [](const std::vector<uint8_t>&,
@@ -4586,6 +4625,9 @@ TEST(RendererPublicApiDeathTest, ConcurrentDomRejectsAnApplicationParseCallbackD
 }
 
 TEST(RendererPublicApiDeathTest, ConcurrentDomRejectsAnApplicationLoaderDuringADraw) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   GTEST_FLAG_SET(death_test_style, "threadsafe");
   SVGDocument::Settings settings;
   settings.resourceLoader = std::make_unique<ExternalUseResourceLoader>(kRedImageSvg);
@@ -6291,6 +6333,9 @@ TEST(RendererPublicApiTest, FrameResourceScopeSharesFilterPreparationAcrossIndep
 }
 
 TEST(RendererPublicApiTest, ConcurrentSnapshotCaptureSharesOuterFilterPreparationBudget) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   std::string firstSource = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">
       <defs><filter id="f"><feFlood/></filter></defs>
