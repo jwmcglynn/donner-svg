@@ -724,6 +724,36 @@ graphics-document ""
 )"));
 }
 
+// https://www.w3.org/TR/accname-1.2/#comp_embedded_control, where the control is in the label of
+// "another widget". So a range never names itself with its own value.
+TEST(AccessibilitySystemTests, RangeValuesThroughReferences) {
+  EXPECT_THAT(TreeOf(R"(
+      <g id="now" role="slider" aria-valuenow="5"/>
+      <g role="button" aria-labelledby="now"/>
+      <g role="button" aria-label="Mute" aria-describedby="now"/>
+      <g id="text" role="slider" aria-label="Volume" aria-valuenow="5" aria-valuetext="low"/>
+      <g role="button" aria-labelledby="text"/>
+      <g id="unset" role="slider" aria-label="Volume"/>
+      <g role="button" aria-labelledby="unset"/>
+      <g id="itself" role="slider" aria-label="Volume" aria-valuenow="5" aria-labelledby="itself"/>
+      <g id="panel">
+        <g role="slider" aria-label="Volume" aria-valuenow="5" aria-labelledby="panel"/>
+      </g>)"),
+              Eq(R"(
+graphics-document ""
+  slider "" #now aria-valuenow="5"
+  button "5" aria-labelledby="now"->1
+  button "Mute" description="5" aria-describedby="now"->1
+  slider "Volume" #text aria-valuenow="5" aria-valuetext="low"
+  button "low" aria-labelledby="text"->4
+  slider "Volume" #unset
+  button "Volume" aria-labelledby="unset"->6
+  slider "Volume" #itself aria-labelledby="itself"->8 aria-valuenow="5"
+  group "" #panel
+    slider "Volume" aria-labelledby="panel"->9 aria-valuenow="5"
+)"));
+}
+
 // https://www.w3.org/TR/SVG2/struct.html#DescriptionAndTitleElements
 TEST(AccessibilitySystemTests, TitleAndDescInTheLanguageOfTheUser) {
   constexpr std::string_view kStar = R"(
