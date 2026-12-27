@@ -36,7 +36,6 @@ void ClearTransientElementTransform(const SVGElement& element) {
           handle, "transform", *authored);
     }
     components::LayoutSystem().invalidate(handle);
-    components::RenderingContext(*handle.registry()).invalidateRenderTree();
     access.bumpMutationRevision();
   });
 }

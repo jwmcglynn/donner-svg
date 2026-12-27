@@ -4,6 +4,7 @@
 #include <limits>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -35,13 +36,31 @@ bool IsSignificantTreeNode(const XMLNode& node) {
          std::string_view(*value).find_first_not_of(" \t\r\n") != std::string_view::npos;
 }
 
-std::uint64_t CountLiveSignificantNodes(Registry& registry) {
+std::uint64_t CountLiveSignificantNodes(Registry& registry, Entity rootEntity) {
+  if (rootEntity == entt::null || !registry.valid(rootEntity)) {
+    return 0;
+  }
   std::uint64_t count = 0;
-  for (Entity entity : registry.view<donner::components::TreeComponent>()) {
+  std::vector<Entity> stack;
+  if (const auto* rootTree = registry.try_get<donner::components::TreeComponent>(rootEntity)) {
+    for (Entity child = rootTree->firstChild(); child != entt::null;
+         child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+      stack.push_back(child);
+    }
+  }
+  while (!stack.empty()) {
+    const Entity entity = stack.back();
+    stack.pop_back();
     std::optional<XMLNode> node = XMLNode::TryCast(EntityHandle(registry, entity));
     const XMLNode::Type type = node.has_value() ? node->type() : XMLNode::Type::Document;
     if (type != XMLNode::Type::Document && IsSignificantTreeNode(*node)) {
       ++count;
+    }
+    if (const auto* tree = registry.try_get<donner::components::TreeComponent>(entity)) {
+      for (Entity child = tree->firstChild(); child != entt::null;
+           child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+        stack.push_back(child);
+      }
     }
   }
   return count;
@@ -109,9 +128,9 @@ void XMLDocument::setSourceEditTreeLimits(std::size_t maximumTreeNodes,
 }
 
 std::uint64_t XMLDocument::remainingSourceEditTreeNodeBudget() const {
-  const std::uint64_t liveNodes = CountLiveSignificantNodes(*registry_);
-  const std::uint64_t maximum =
-      registry_->ctx().get<XMLDocumentContext>().maximumSourceEditTreeNodes;
+  const auto& ctx = registry_->ctx().get<XMLDocumentContext>();
+  const std::uint64_t liveNodes = CountLiveSignificantNodes(*registry_, ctx.rootEntity);
+  const std::uint64_t maximum = ctx.maximumSourceEditTreeNodes;
   return liveNodes < maximum ? maximum - liveNodes : 0;
 }
 

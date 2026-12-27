@@ -893,8 +893,6 @@ std::optional<ParseDiagnostic> MaybeSyncNonCssStylesheet(EntityHandle handle,
 
 void ResetOverLimitStyleComponent(EntityHandle handle,
                                   components::StylesheetComponent& stylesheet) {
-  (void)handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
-      handle.entity(), 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
   stylesheet = stylesheet.withoutContents();
   MarkStylesheetChanged(handle);
 }
@@ -945,6 +943,8 @@ std::optional<ParseDiagnostic> ParseNewStyleContents(EntityHandle handle,
   }
   auto contents = ReadStyleWithinLimits(handle, node);
   if (contents.hasError()) {
+    (void)handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
+        handle.entity(), 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
     ResetOverLimitStyleComponent(handle, *stylesheet);
     return contents.error();
   }
@@ -954,6 +954,8 @@ std::optional<ParseDiagnostic> ParseNewStyleContents(EntityHandle handle,
                             std::move(contents.result().map));
   projected.disabled = stylesheet->disabled && projected.text == stylesheet->text;
   if (auto diagnostic = ReserveStylesheet(handle, node, contents.result().sourceBytes, projected)) {
+    (void)handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
+        handle.entity(), 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
     ResetOverLimitStyleComponent(handle, *stylesheet);
     return diagnostic;
   }
@@ -975,6 +977,8 @@ void FreeRemovedNodes(DocumentState& state) {
   if (const std::optional<DocumentWriteAccess> access = state.tryWrite()) {
     if (!state.detachedNodeState().detachedRoots.empty()) {
       components::NodeLifetimeCollector::Collect(state.registry());
+    } else {
+      components::NodeLifetimeCollector::CollectPutOff(state.registry());
     }
   }
 }
@@ -1289,11 +1293,15 @@ bool RebalanceDocumentAttributeBudgets(Registry& registry, Entity targetEntity,
 }
 
 bool IsEntityAttachedToDocumentRoot(const Registry& registry, Entity rootEntity, Entity entity) {
-  for (Entity cur = entity; cur != entt::null && registry.valid(cur);
-       cur = registry.get<donner::components::TreeComponent>(cur).parent()) {
+  for (Entity cur = entity; cur != entt::null && registry.valid(cur);) {
     if (cur == rootEntity) {
       return true;
     }
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(cur);
+    if (tree == nullptr) {
+      break;
+    }
+    cur = tree->parent();
   }
   return false;
 }
@@ -2701,6 +2709,7 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
   SVGElement mutableElement(element.handle_);
   result.diagnostic = setAttributeLikeParse(
       mutableElement, name, value, /*reportTypedDiagnostic=*/true, markSettledTransformPaint);
+  SyncAttributeBudgetForEntity(element.handle_.resolve());
   if (IsNamespaceDeclaration(name)) {
     xml::XMLDocument xmlDoc = xmlDocument();
     const xml::XMLNode node = EnsureXMLSubtreeForSVGElement(xmlDoc, mutableElement);

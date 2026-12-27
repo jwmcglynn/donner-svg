@@ -40,6 +40,9 @@ struct ApplySourceEditResult {
 class XMLDocument;
 namespace internal {
 XMLDocument EnsureXMLDocumentFromRegistry(std::shared_ptr<Registry> registry);
+std::optional<SourceRange> ParsedEntityNodeLocation(EntityHandle handle);
+std::optional<SourceRange> ParsedEntityOpeningTagLocation(EntityHandle handle);
+std::optional<SourceRange> ParsedEntityClosingTagLocation(EntityHandle handle);
 }  // namespace internal
 
 /**

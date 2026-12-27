@@ -1278,4 +1278,35 @@ Expected<std::string, WriteError> WriteXmlNode(const XMLNode& node) {
   return internal::WriteXmlEntity(node.entityHandle());
 }
 
+namespace internal {
+
+std::optional<SourceRange> ParsedEntityNodeLocation(EntityHandle handle) {
+  if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
+    if (loc->startOffset.has_value() && loc->endOffset.has_value()) {
+      const SourceRange range{*loc->startOffset, *loc->endOffset};
+      const auto* nodeType = handle.try_get<XMLNodeTypeComponent>();
+      return (nodeType != nullptr && nodeType->type() == XMLNode::Type::Data)
+                 ? TextRangeWithoutSiblings(handle, range)
+                 : range;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<SourceRange> ParsedEntityOpeningTagLocation(EntityHandle handle) {
+  if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
+    return loc->openingTagRange;
+  }
+  return std::nullopt;
+}
+
+std::optional<SourceRange> ParsedEntityClosingTagLocation(EntityHandle handle) {
+  if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
+    return loc->closingTagRange;
+  }
+  return std::nullopt;
+}
+
+}  // namespace internal
+
 }  // namespace donner::xml

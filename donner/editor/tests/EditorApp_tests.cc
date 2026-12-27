@@ -31,6 +31,7 @@
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGTitleElement.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/text/TextTier.h"
 #include "gmock/gmock.h"
@@ -3800,11 +3801,12 @@ std::optional<std::string> StyleTextOf(EditorApp& app) {
 TEST(EditorAppRenameTest, RenameDoesNotRemoveChildElementsOfStyleBlock) {
   constexpr std::string_view kSource =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><style>#grad{fill:red}</style><rect id="grad" width="50" height="50"/></svg>)svg";
-  EditorApp app;
-  ASSERT_TRUE(app.loadFromString(std::string(kSource)));
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  svg::SVGDocument parsed = svg::parser::SVGParser::ParseSVG(kSource, sink).result();
   // The parser refuses a `<style>` with child elements, but scripts can add one.
-  svg::SVGDocument& document = app.document().document();
-  document.querySelector("style")->appendChild(svg::SVGTitleElement::Create(document));
+  parsed.querySelector("style")->appendChild(svg::SVGTitleElement::Create(parsed));
+  EditorApp app;
+  app.document().setDocument(std::move(parsed));
   const std::string source(app.document().sourceText());
   SelectById(app, "grad");
 
@@ -3819,12 +3821,13 @@ TEST(EditorAppRenameTest, RenameDoesNotRemoveChildElementsOfStyleBlock) {
 TEST(EditorAppRenameTest, RenameIgnoresTextInChildElementsOfStyleBlock) {
   constexpr std::string_view kSource =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><style>rect{fill:red}</style><rect id="grad" width="50" height="50"/></svg>)svg";
-  EditorApp app;
-  ASSERT_TRUE(app.loadFromString(std::string(kSource)));
-  svg::SVGDocument& document = app.document().document();
-  svg::SVGTitleElement title = svg::SVGTitleElement::Create(document);
-  document.querySelector("style")->appendChild(title);
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  svg::SVGDocument parsed = svg::parser::SVGParser::ParseSVG(kSource, sink).result();
+  svg::SVGTitleElement title = svg::SVGTitleElement::Create(parsed);
+  parsed.querySelector("style")->appendChild(title);
   EXPECT_THAT(title.setTextContent("#grad{}"), Succeeds());
+  EditorApp app;
+  app.document().setDocument(std::move(parsed));
   SelectById(app, "grad");
 
   EXPECT_TRUE(app.renameSelectedElement("g2"));

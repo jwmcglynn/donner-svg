@@ -2126,10 +2126,10 @@ bool EditorApp::reconcileDocumentReplacement(
   refreshFirstSelectionCache();
   controller_.reset();
   controllerVersion_ = 0;
+  unrecordedCanvasChanges_.clear();
   if (!documentFlush.appliedUndoStep &&
       !(documentFlush.replacedDocument && documentFlush.preserveUndoOnReparse)) {
     undoTimeline_.clear();
-    unrecordedCanvasChanges_.clear();
   }
   return true;
 }
@@ -2673,6 +2673,8 @@ bool EditorApp::applyElementMove(svg::SVGElement element, svg::SVGElement parent
                                  std::optional<svg::SVGElement> referenceElement,
                                  std::string_view undoLabel) {
   if (document_.hasSourceView()) {
+    unrecordedCanvasChanges_.clear();
+    (void)document_.sourceView().takePendingByteDeltas();
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = std::string(undoLabel),
         .beforeSource = std::string(document_.sourceText()),
@@ -2803,6 +2805,8 @@ bool EditorApp::renameSelectedElement(std::string_view newId) {
     }
   }
   if (document_.hasSourceView()) {
+    unrecordedCanvasChanges_.clear();
+    (void)document_.sourceView().takePendingByteDeltas();
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = "Rename element",
         .beforeSource = std::string(document_.sourceText()),
@@ -3264,6 +3268,8 @@ bool EditorApp::applyPathOperation(PathOperationKind operation) {
   CopyPathOperationStyle(baseElement, resultPath);
 
   if (document_.hasSourceView()) {
+    unrecordedCanvasChanges_.clear();
+    (void)document_.sourceView().takePendingByteDeltas();
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = "Path operation",
         .beforeSource = std::string(document_.sourceText()),
@@ -3350,6 +3356,8 @@ bool EditorApp::unbundleCompoundPath(std::optional<svg::SVGElement> target) {
   replacementSelection.reserve(split.components.size());
 
   if (document_.hasSourceView()) {
+    unrecordedCanvasChanges_.clear();
+    (void)document_.sourceView().takePendingByteDeltas();
     const std::array<svg::SVGElement, 1> sourceSelection = {sourcePath};
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = "Unbundle compound path",
@@ -3376,6 +3384,10 @@ void EditorApp::recordDocumentSourceUndoOnNextFlush(std::string label,
                                                     svg::SVGElement /*anchorElement*/,
                                                     std::string beforeSource,
                                                     bool preserveSelection) {
+  unrecordedCanvasChanges_.clear();
+  if (document_.hasSourceView()) {
+    (void)document_.sourceView().takePendingByteDeltas();
+  }
   pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
       .label = std::move(label),
       .beforeSource = std::move(beforeSource),

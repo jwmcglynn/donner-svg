@@ -74,12 +74,10 @@ bool ExceedsReplacementBatchNodeLimit(svg::SVGDocument& document, const EditorCo
     while (!pending.empty()) {
       svg::SVGElement element = pending.back();
       pending.pop_back();
-      if (!xml::XMLNode::TryCast(element.entityHandle()).has_value()) {
-        if (needed == remaining) {
-          return true;
-        }
-        ++needed;
+      if (needed == remaining) {
+        return true;
       }
+      ++needed;
       for (std::optional<svg::SVGElement> child = element.firstChild(); child.has_value();
            child = child->nextSibling()) {
         pending.push_back(*child);
@@ -298,6 +296,7 @@ void AsyncSVGDocument::setDocument(svg::source::SourceView sourceView) {
   queue_.clear();
   unmirroredSourceDeltas_.clear();
   unmirroredSourceDeltasOverflowed_ = false;
+  lastEditExceededLimit_ = false;
   publishParseDiagnostics({}, std::nullopt);
   pendingStructuralRemap_.clear();
   frameVersion_.fetch_add(1, std::memory_order_release);
@@ -328,6 +327,7 @@ AsyncSVGDocument::ReplaceKind AsyncSVGDocument::setDocumentMaybeStructural(
   queue_.clear();
   unmirroredSourceDeltas_.clear();
   unmirroredSourceDeltasOverflowed_ = false;
+  lastEditExceededLimit_ = false;
   publishParseDiagnostics({}, std::nullopt);
   frameVersion_.fetch_add(1, std::memory_order_release);
   documentGeneration_.fetch_add(1, std::memory_order_release);
@@ -614,8 +614,17 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
   result.limitExceeded = editResult.limitExceeded;
   result.diagnostic = editResult.diagnostic;
   result.sourceDeltas = ConvertByteDeltas(sourceView_->takePendingByteDeltas());
-  publishParseDiagnostics(
-      {}, sourceView_->hasDrafts() ? sourceView_->latestDiagnostic() : result.diagnostic);
+  if (editResult.limitExceeded) {
+    sourceView_->clearLimitDrafts();
+    lastEditExceededLimit_ = true;
+    publishParseDiagnostics({}, editResult.diagnostic);
+  } else {
+    if (editResult.accepted) {
+      lastEditExceededLimit_ = false;
+    }
+    publishParseDiagnostics(
+        {}, sourceView_->hasDrafts() ? sourceView_->latestDiagnostic() : result.diagnostic);
+  }
 
   if (result.applied || editResult.keptAsDraft) {
     frameVersion_.fetch_add(1, std::memory_order_release);
@@ -626,6 +635,7 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
 }
 
 void AsyncSVGDocument::discardRefusedEditDiagnostic() {
+  lastEditExceededLimit_ = false;
   if (sourceView_.has_value()) {
     sourceView_->clearLimitDrafts();
     publishParseDiagnostics({}, sourceView_->latestDiagnostic());

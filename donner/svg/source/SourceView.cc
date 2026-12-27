@@ -760,6 +760,11 @@ std::optional<SourceRange> SourceViewImpl::nodeRange(Entity entity) const {
   if (!lengthsValid) {
     return std::nullopt;
   }
+  if (const auto* lengths = registry().try_get<SourceNodeLengths>(entity);
+      lengths != nullptr && lengths->fromEntityExpansion) {
+    return xml::internal::ParsedEntityNodeLocation(
+        EntityHandle(const_cast<Registry&>(registry()), entity));
+  }
   if (const auto range = ComputeNodeRange(registry(), rootEntity(), entity, prologBytes)) {
     return range;
   }
@@ -770,12 +775,22 @@ std::optional<SourceRange> SourceViewImpl::openingTagRange(Entity entity) const 
   if (!lengthsValid) {
     return std::nullopt;
   }
+  if (const auto* lengths = registry().try_get<SourceNodeLengths>(entity);
+      lengths != nullptr && lengths->fromEntityExpansion) {
+    return xml::internal::ParsedEntityOpeningTagLocation(
+        EntityHandle(const_cast<Registry&>(registry()), entity));
+  }
   return ComputeOpeningTagRange(registry(), rootEntity(), entity, prologBytes);
 }
 
 std::optional<SourceRange> SourceViewImpl::closingTagRange(Entity entity) const {
   if (!lengthsValid) {
     return std::nullopt;
+  }
+  if (const auto* lengths = registry().try_get<SourceNodeLengths>(entity);
+      lengths != nullptr && lengths->fromEntityExpansion) {
+    return xml::internal::ParsedEntityClosingTagLocation(
+        EntityHandle(const_cast<Registry&>(registry()), entity));
   }
   return ComputeClosingTagRange(registry(), rootEntity(), entity, prologBytes);
 }
@@ -894,6 +909,8 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
     return std::move(xmlParsed.error());
   }
   xml::XMLDocument xmlDoc = std::move(xmlParsed.result());
+  xmlDoc.setSourceEditTreeLimits(options.parseOptions.maximumTreeNodes,
+                                 options.parseOptions.maximumTreeDepth);
   parser::SVGParser::Options parseOpts = options.parseOptions;
   parseOpts.maximumInputSize = options.maximumSourceSize;
   RetainedDocumentSettings retainedSettings;

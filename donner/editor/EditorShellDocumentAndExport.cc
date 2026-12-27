@@ -1566,6 +1566,10 @@ void EditorShell::applyPendingHistoryActions() {
     }) || applied;
   }
   if (applied) {
+    if (app_.document().hasPendingMutations()) {
+      flushQueuedMutationAndRefreshOverlay();
+      documentSyncController_.applyPendingWritebacks(app_, selectTool_, textEditor_);
+    }
     requestRenderAtEndOfFrame_ = true;
   }
 }

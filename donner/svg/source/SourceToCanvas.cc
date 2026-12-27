@@ -183,7 +183,8 @@ std::string BuildNamespaceWrapperOpen(const Registry& registry, Entity parent,
   return tag;
 }
 
-xml::XMLParser::Options BuildFragmentXmlOptions(const SourceView::Options& options) {
+xml::XMLParser::Options BuildFragmentXmlOptions(const SourceViewImpl& impl) {
+  const SourceView::Options& options = impl.options;
   xml::XMLParser::Options xmlOptions;
   xmlOptions.parseComments = true;
   xmlOptions.parseProcessingInstructions = true;
@@ -196,6 +197,10 @@ xml::XMLParser::Options BuildFragmentXmlOptions(const SourceView::Options& optio
   xmlOptions.maxNestingDepth =
       static_cast<int>(std::min(options.parseOptions.maximumTreeDepth,
                                 static_cast<std::size_t>(std::numeric_limits<int>::max())));
+  if (const auto* xmlCtx = impl.registry().ctx().find<xml::components::XMLDocumentContext>()) {
+    xmlOptions.maxElements = static_cast<std::size_t>(xmlCtx->maximumSourceEditTreeNodes);
+    xmlOptions.maxNestingDepth = xmlCtx->maximumSourceEditTreeDepth;
+  }
   return xmlOptions;
 }
 
@@ -1197,7 +1202,7 @@ void RecordDraft(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
 bool TryFullDocumentReparse(SourceViewImpl& impl, const std::string& candidatePaneText,
                             SourceEditResult& outResult, ParseWarningSink& warnings) {
   impl.bytesRead += candidatePaneText.size();
-  auto xmlParsed = xml::XMLParser::Parse(candidatePaneText, BuildFragmentXmlOptions(impl.options));
+  auto xmlParsed = xml::XMLParser::Parse(candidatePaneText, BuildFragmentXmlOptions(impl));
   if (xmlParsed.hasError()) {
     outResult.diagnostic = xmlParsed.error();
     outResult.limitExceeded = IsLimitDiagnostic(xmlParsed.error());
@@ -1511,7 +1516,7 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
   }
   bytesParsedThisEdit += run->wrappedText.size();
   impl.bytesRead += run->wrappedText.size();
-  auto xmlParsed = xml::XMLParser::Parse(run->wrappedText, BuildFragmentXmlOptions(impl.options));
+  auto xmlParsed = xml::XMLParser::Parse(run->wrappedText, BuildFragmentXmlOptions(impl));
   if (xmlParsed.hasError()) {
     outResult.diagnostic = MapWrappedDiagnostic(impl, *run, std::move(xmlParsed.error()));
     outResult.limitExceeded = IsLimitDiagnostic(*outResult.diagnostic);
@@ -1530,8 +1535,16 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
                             outResult);
 }
 
+void FreeDeferredRemovedNodes(Registry& reg) {
+  if (auto* mutCtx = reg.ctx().find<donner::components::TreeMutationContext>();
+      mutCtx != nullptr && mutCtx->freeRemovedNodes) {
+    mutCtx->freeRemovedNodes();
+  }
+}
+
 void CommitSimpleSourceSlice(SourceViewImpl& impl, std::size_t sliceStart, std::size_t sliceEnd,
                              const std::string& replacement, SourceEditResult& outResult) {
+  FreeDeferredRemovedNodes(impl.registry());
   const std::size_t oldLen = sliceEnd - sliceStart;
   std::string oldText = impl.sourceText.substr(sliceStart, oldLen);
   impl.sourceText.replace(sliceStart, oldLen, replacement);
@@ -1714,7 +1727,7 @@ bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
   const std::string probeTag = ChooseAbsentTag(kRunTag, candidateProlog);
   const std::string probe = candidateProlog + "<" + probeTag + "/>";
   impl.bytesRead += probe.size();
-  auto xmlParsed = xml::XMLParser::Parse(probe, BuildFragmentXmlOptions(impl.options));
+  auto xmlParsed = xml::XMLParser::Parse(probe, BuildFragmentXmlOptions(impl));
   if (xmlParsed.hasError()) {
     outResult.diagnostic = xmlParsed.error();
     outResult.limitExceeded = IsLimitDiagnostic(xmlParsed.error());
@@ -1779,7 +1792,7 @@ bool TryApplyEpilogEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
   const std::string probeTag = ChooseAbsentTag(kRunTag, candidateEpilog);
   const std::string probe = "<" + probeTag + "/>" + candidateEpilog;
   impl.bytesRead += probe.size();
-  auto xmlParsed = xml::XMLParser::Parse(probe, BuildFragmentXmlOptions(impl.options));
+  auto xmlParsed = xml::XMLParser::Parse(probe, BuildFragmentXmlOptions(impl));
   if (xmlParsed.hasError()) {
     outResult.diagnostic = xmlParsed.error();
     outResult.limitExceeded = IsLimitDiagnostic(xmlParsed.error());
@@ -1833,7 +1846,7 @@ bool TryApplyRootClosingEdit(SourceViewImpl& impl, std::size_t docStart, std::si
   const std::string rootTag = reg.get<TreeComponent>(impl.rootEntity()).tagName().toString();
   const std::string probe = "<" + rootTag + ">" + candidateTail;
   impl.bytesRead += probe.size();
-  auto xmlParsed = xml::XMLParser::Parse(probe, BuildFragmentXmlOptions(impl.options));
+  auto xmlParsed = xml::XMLParser::Parse(probe, BuildFragmentXmlOptions(impl));
   if (xmlParsed.hasError()) {
     outResult.diagnostic = xmlParsed.error();
     outResult.limitExceeded = IsLimitDiagnostic(xmlParsed.error());
@@ -2020,7 +2033,7 @@ bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::si
       BuildRootOpeningRun(impl, docStart, docEnd, replacement, *rootOpen->start.offset,
                           *rootOpen->end.offset, *rootClose->start.offset, *rootClose->end.offset);
   impl.bytesRead += run.wrappedText.size();
-  auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildFragmentXmlOptions(impl.options));
+  auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildFragmentXmlOptions(impl));
   if (xmlParsed.hasError()) {
     outResult.diagnostic = xmlParsed.error();
     outResult.limitExceeded = IsLimitDiagnostic(xmlParsed.error());
@@ -2177,7 +2190,7 @@ bool CheckWholeDocumentEntityBudget(SourceViewImpl& impl, std::size_t docStart, 
     return true;
   }
   impl.bytesRead += acceptedCandidate.size();
-  auto parsed = xml::XMLParser::Parse(acceptedCandidate, BuildFragmentXmlOptions(impl.options));
+  auto parsed = xml::XMLParser::Parse(acceptedCandidate, BuildFragmentXmlOptions(impl));
   if (parsed.hasError() && IsLimitDiagnostic(parsed.error())) {
     outResult.diagnostic = parsed.error();
     outResult.limitExceeded = true;
@@ -2426,21 +2439,12 @@ bool TryRestoreFoldedDraftToCleanSource(SourceViewImpl& impl,
   if (resolved.replacement != oldSlice) {
     return false;
   }
-  bool hadNonLimitDraft = false;
   for (const auto& [start, end] : resolved.foldedDraftRanges) {
-    for (const SourceDraft& draft : impl.drafts.entries()) {
-      if (draft.start == start && draft.end == end && !draft.limitExceeded) {
-        hadNonLimitDraft = true;
-      }
-    }
     impl.drafts.eraseDraftExact(start, end);
   }
   impl.drafts.eraseWithin(resolved.docStart, resolved.docEnd);
   if (impl.sourceText == candidatePane) {
     impl.drafts.clear();
-  }
-  if (hadNonLimitDraft) {
-    ++impl.domMutationCount;
   }
   ++impl.sourceVersion;
   result.accepted = true;

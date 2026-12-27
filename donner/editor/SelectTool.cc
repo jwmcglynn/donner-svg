@@ -223,7 +223,7 @@ std::optional<UndoTextChange> PlanParticipantTransformChange(
     std::string_view openingTagBytes, std::optional<std::size_t> paneOpeningOffset,
     const Transform2d& transform, const std::optional<RcString>& sourceTransformAttributeValue,
     bool writesToInlineStyle, bool writesImportantInlineStyle,
-    const std::optional<RcString>& sourceStyleAttributeValue) {
+    const std::optional<RcString>& sourceStyleAttributeValue, bool fullPrecision) {
   if (!paneOpeningOffset.has_value() || openingTagBytes.empty()) {
     return std::nullopt;
   }
@@ -242,7 +242,9 @@ std::optional<UndoTextChange> PlanParticipantTransformChange(
     newAttrValue = css::mergeStyleDeclarations(existingDecls, updateDecls);
   } else {
     const RcString serialized =
-        serializeTransformForWriteback(sourceTransformAttributeValue, transform);
+        fullPrecision
+            ? (transform.isIdentity() ? RcString() : toSVGTransformString(transform))
+            : serializeTransformForWriteback(sourceTransformAttributeValue, transform);
     if (!std::string_view(serialized).empty()) {
       newAttrValue = std::string(serialized);
     }
@@ -896,13 +898,14 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
       };
     };
 
+    const bool fullPrecision = dragState_->gestureKind != DragState::GestureKind::Move;
     std::optional<UndoTextChange> primaryChange;
     std::vector<CompletedDragWriteback> extraWritebacks;
     const auto processParticipant = [&](const PerElementDrag& p, bool isPrimary) {
-      const std::optional<UndoTextChange> change =
-          PlanParticipantTransformChange(p.openingTagBytes, p.paneOpeningOffset, p.currentTransform,
-                                         p.sourceTransformAttributeValue, p.writesToInlineStyle,
-                                         p.writesImportantInlineStyle, p.sourceStyleAttributeValue);
+      const std::optional<UndoTextChange> change = PlanParticipantTransformChange(
+          p.openingTagBytes, p.paneOpeningOffset, p.currentTransform,
+          p.sourceTransformAttributeValue, p.writesToInlineStyle, p.writesImportantInlineStyle,
+          p.sourceStyleAttributeValue, fullPrecision);
       if (isPrimary) {
         primaryChange = change;
       } else {
@@ -922,6 +925,7 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
           .writesToInlineStyle = p.writesToInlineStyle,
           .writesImportantInlineStyle = p.writesImportantInlineStyle,
           .sourceStyleAttributeValue = p.sourceStyleAttributeValue,
+          .fullPrecision = fullPrecision,
       };
       editor.applyMutation(EditorCommand::SettleTransformCommand(
           p.element, std::move(payload), /*suppressUndoDeltaRecording=*/false));

@@ -168,7 +168,7 @@ public:
 
   /// True when any pending source draft exceeded a resource limit (blocks saving).
   [[nodiscard]] bool hasLimitError() const {
-    return sourceView_.has_value() && sourceView_->hasLimitError();
+    return lastEditExceededLimit_ || (sourceView_.has_value() && sourceView_->hasLimitError());
   }
 
   /// Push a command onto the per-frame queue. UI thread only.
@@ -402,6 +402,8 @@ private:
   std::vector<xml::XMLSourceDelta> unmirroredSourceDeltas_;
   /// Set when more than `kMaxUnmirroredSourceDeltas` accumulated and the list was dropped.
   bool unmirroredSourceDeltasOverflowed_ = false;
+  /// True after a refused edit hit a limit until cleared or replaced.
+  bool lastEditExceededLimit_ = false;
 };
 
 }  // namespace donner::editor

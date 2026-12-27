@@ -330,6 +330,13 @@ bool ApplyXMLSourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
                                               lastWritebackSourceText);
   }
 
+  if (workingText != source && sourceTextRefused && !hasPendingLocalTyping) {
+    // Keep refused text in the pane while tracking the updated document baseline.
+    MarkMirroredDocumentSource(app, source, previousSourceText, lastWritebackSourceText);
+    app.syncDirtyFromSource(workingText);
+    return true;
+  }
+
   if (workingText != source && (sourceTextRefused || hasPendingLocalTyping)) {
     // Keep both the accepted document changes and pending local typing (or refused text) so the
     // debounce timer flushes local typing relative to the updated document pane.
@@ -419,8 +426,10 @@ bool DocumentSyncController::mirrorWholeSource(EditorApp& app, TextEditor& textE
 
 void DocumentSyncController::forgetRefusedTextIfReplaced(EditorApp& app,
                                                          const TextEditor& textEditor) {
-  if (sourceTextRefused_ && textEditor.getText() == previousSourceText_ &&
-      (!app.hasDocument() || !app.document().hasLimitError())) {
+  if (sourceTextRefused_ && textEditor.getText() == previousSourceText_) {
+    if (app.hasDocument()) {
+      app.document().discardRefusedEditDiagnostic();
+    }
     sourceTextRefused_ = false;
   }
 }

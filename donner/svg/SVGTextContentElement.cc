@@ -320,8 +320,9 @@ void SVGTextContentElement::appendText(std::string_view text) {
       }
       projectedByTreeMutation = true;
     } else {
+      const bool parentHasXmlNode = xml::XMLNode::TryCast(selectorHandle).has_value();
       components::TreeMutation::AppendChild(selectorHandle, data.entityHandle());
-      projectedByTreeMutation = true;
+      projectedByTreeMutation = parentHasXmlNode;
     }
   }
   if (!projectedByTreeMutation) {

@@ -298,7 +298,6 @@ DispatchSourceTextChangeResult DispatchSourceTextChange(
   const StructuredApplyResult result =
       TryApplyStructuredSourceChange(app, *previousSourceText, newSource);
   if (result.refusedAtLimit) {
-    *previousSourceText = std::string(newSource);
     return DispatchSourceTextChangeResult{.refusedAtLimit = true};
   }
 
@@ -399,7 +398,7 @@ DispatchSourceTextChangeResult DispatchSourceEditIntents(
   lastWritebackSourceText->reset();
   if (!ApplySourceIntentBatch(app, intents, newSource, &workingSource)) {
     const bool appliedEarlierIntents = workingSource != *previousSourceText;
-    *previousSourceText = std::string(newSource);
+    *previousSourceText = std::move(workingSource);
     return DispatchSourceTextChangeResult{
         .dispatchedMutation = appliedEarlierIntents,
         .refusedAtLimit = true,

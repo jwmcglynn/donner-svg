@@ -93,28 +93,32 @@ struct StepOutcome {
   bool expectRevisionBump = false;
 };
 
-StepOutcome FuzzSetAttr(FuzzedDataProvider& fdp, SVGDocument& doc, SVGElement target) {
+StepOutcome FuzzSetAttr(FuzzedDataProvider& fdp, source::SourceView& view, SVGElement target) {
   if (!kEnableStructuredAttrEdits) {
     return {};
   }
+  const std::string sourceBefore(view.sourceText());
   const std::string_view name =
       kAttrNames[fdp.ConsumeIntegralInRange<std::size_t>(0, kAttrNames.size() - 1)];
   const std::string_view val =
       kAttrValues[fdp.ConsumeIntegralInRange<std::size_t>(0, kAttrValues.size() - 1)];
-  const auto res = doc.setElementAttribute(target, xml::XMLQualifiedNameRef(name), val);
+  const auto res = view.document().setElementAttribute(target, xml::XMLQualifiedNameRef(name), val);
   const bool ok = res.applied && !res.diagnostic.has_value();
-  return StepOutcome{.appliedWithoutDiagnostic = ok, .expectRevisionBump = ok};
+  return StepOutcome{.appliedWithoutDiagnostic = ok,
+                     .expectRevisionBump = ok && view.sourceText() != sourceBefore};
 }
 
-StepOutcome FuzzRemoveAttr(FuzzedDataProvider& fdp, SVGDocument& doc, SVGElement target) {
+StepOutcome FuzzRemoveAttr(FuzzedDataProvider& fdp, source::SourceView& view, SVGElement target) {
   if (!kEnableStructuredAttrEdits) {
     return {};
   }
+  const std::string sourceBefore(view.sourceText());
   const std::string_view name =
       kAttrNames[fdp.ConsumeIntegralInRange<std::size_t>(0, kAttrNames.size() - 1)];
-  const auto res = doc.removeElementAttribute(target, xml::XMLQualifiedNameRef(name));
+  const auto res = view.document().removeElementAttribute(target, xml::XMLQualifiedNameRef(name));
   const bool ok = res.applied && !res.diagnostic.has_value();
-  return StepOutcome{.appliedWithoutDiagnostic = ok, .expectRevisionBump = ok};
+  return StepOutcome{.appliedWithoutDiagnostic = ok,
+                     .expectRevisionBump = ok && view.sourceText() != sourceBefore};
 }
 
 StepOutcome FuzzInsertChild(SVGDocument& doc, SVGElement target) {
@@ -243,8 +247,10 @@ StepOutcome FuzzOptionalGates(FuzzedDataProvider& fdp, source::SourceView& view,
   }
   if (kEnableRawXmlNodeEdits) {
     if (auto node = doc.xmlDocument().root().firstChild()) {
+      const std::string sourceBefore(view.sourceText());
       node->setAttribute("opacity", "0.7");
-      return StepOutcome{.appliedWithoutDiagnostic = true, .expectRevisionBump = true};
+      return StepOutcome{.appliedWithoutDiagnostic = true,
+                         .expectRevisionBump = view.sourceText() != sourceBefore};
     }
   }
   return {};
@@ -309,8 +315,8 @@ StepOutcome DispatchFuzzOp(uint8_t op, FuzzedDataProvider& fdp, source::SourceVi
                            SVGElement target, bool& hadArbitrarySourceEdit) {
   SVGDocument& doc = view.document();
   switch (op) {
-    case 0: return FuzzSetAttr(fdp, doc, target);
-    case 1: return FuzzRemoveAttr(fdp, doc, target);
+    case 0: return FuzzSetAttr(fdp, view, target);
+    case 1: return FuzzRemoveAttr(fdp, view, target);
     case 2: return FuzzInsertChild(doc, target);
     case 3: return FuzzRemoveChild(doc, target);
     case 4: return FuzzSetText(fdp, target);
