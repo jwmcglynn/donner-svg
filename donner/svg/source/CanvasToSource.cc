@@ -9,6 +9,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLTokenizer.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -347,10 +348,28 @@ std::optional<SourceRange> WorkingOpeningTagRange(const Registry& registry, Pend
                      FileOffset::Offset(*start + lengths->openingTagBytes)};
 }
 
-void QueueDetachedCacheDrop(const Registry& registry, Pending& pending, Entity entity) {
+void QueueAncestorCacheDrops(const Registry& registry, Pending& pending, Entity entity) {
   for (Entity cur = entity; cur != entt::null && registry.valid(cur);
        cur = registry.get<TreeComponent>(cur).parent()) {
     pending.droppedRemovalCaches.push_back(cur);
+  }
+}
+
+void QueueSubtreeRemovalCacheDrops(const Registry& registry, Pending& pending, Entity root) {
+  std::vector<Entity> stack{root};
+  while (!stack.empty()) {
+    const Entity cur = stack.back();
+    stack.pop_back();
+    if (!registry.valid(cur)) {
+      continue;
+    }
+    pending.removalCaches.push_back({cur, std::nullopt});
+    if (const auto* tree = registry.try_get<TreeComponent>(cur)) {
+      for (Entity child = tree->firstChild(); child != entt::null;
+           child = registry.get<TreeComponent>(child).nextSibling()) {
+        stack.push_back(child);
+      }
+    }
   }
 }
 
@@ -750,8 +769,8 @@ Expected<void, DomError> CheckSetAttribute(SourceViewImpl& impl, Pending& pendin
   if (IsOutsideRootChild(impl, entity)) {
     return CheckOutsideRootSetAttribute(impl, pending, entity, change);
   }
+  QueueAncestorCacheDrops(impl.registry(), pending, entity);
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), entity)) {
-    QueueDetachedCacheDrop(impl.registry(), pending, entity);
     return {};
   }
   if (!IsOpeningTagIntactInPane(impl, entity)) {
@@ -778,8 +797,8 @@ Expected<void, DomError> CheckRemoveAttribute(SourceViewImpl& impl, Pending& pen
   if (IsOutsideRootChild(impl, entity)) {
     return CheckOutsideRootRemoveAttribute(impl, pending, entity, change);
   }
+  QueueAncestorCacheDrops(impl.registry(), pending, entity);
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), entity)) {
-    QueueDetachedCacheDrop(impl.registry(), pending, entity);
     return {};
   }
   if (!IsOpeningTagIntactInPane(impl, entity)) {
@@ -879,8 +898,8 @@ Expected<void, DomError> CheckReplaceText(SourceViewImpl& impl, Pending& pending
   if (IsOutsideRootChild(impl, entity)) {
     return CheckOutsideRootReplaceText(impl, pending, entity, change);
   }
+  QueueAncestorCacheDrops(impl.registry(), pending, entity);
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), entity)) {
-    QueueDetachedCacheDrop(impl.registry(), pending, entity);
     return {};
   }
   const std::optional<SourceRange> range =
@@ -970,9 +989,9 @@ Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
   if (IsXmlDocRoot(impl.registry(), parent)) {
     return CheckOutsideRootRemoveNode(impl, pending, child);
   }
+  QueueAncestorCacheDrops(impl.registry(), pending, parent);
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), parent) ||
       !WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), child)) {
-    QueueDetachedCacheDrop(impl.registry(), pending, parent);
     return {};
   }
   if (!IsOpeningTagIntactInPane(impl, child)) {
@@ -1105,8 +1124,8 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
   if (IsXmlDocRoot(impl.registry(), parent)) {
     return CheckOutsideRootInsertNode(impl, pending, change);
   }
+  QueueAncestorCacheDrops(impl.registry(), pending, parent);
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), parent)) {
-    QueueDetachedCacheDrop(impl.registry(), pending, parent);
     return {};
   }
   if (!IsOpeningTagIntactInPane(impl, parent)) {
@@ -1129,7 +1148,7 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
     return Refuse("Insertion overlaps an unaccepted draft");
   }
   ApplyTextDelta(impl, pending, insertPos, 0, *serialized);
-  pending.removalCaches.push_back({change.child.entity(), std::nullopt});
+  QueueSubtreeRemovalCacheDrops(impl.registry(), pending, change.child.entity());
   RecordInsertedChild(impl.registry(), pending, impl.rootEntity(), parent, change.child.entity(),
                       change.reference, *serialized);
   return {};
@@ -1218,51 +1237,64 @@ void FlushWorkingLengths(xml::XMLDocument xmlDoc, Registry& reg, Pending& pendin
   }
 }
 
-bool IsParentEligibleForFastChange(const Registry& registry,
-                                   const std::unordered_set<Entity>& insertedChildren,
-                                   Entity parent) {
-  if (insertedChildren.contains(parent)) {
+bool CanUseFastInsertRemoveGroup(const Registry& registry, const std::vector<TreeChange>& group) {
+  if (group.size() <= 1 || group.size() > 3) {
     return false;
   }
-  if (parent == entt::null) {
-    return true;
+  const TreeChangeKind kind = group.front().kind;
+  if (kind != TreeChangeKind::InsertNode && kind != TreeChangeKind::RemoveNode) {
+    return false;
+  }
+  const Entity parent = group.front().node.valid() ? group.front().node.entity() : entt::null;
+  if (parent == entt::null || IsXmlDocRoot(registry, parent)) {
+    return false;
   }
   const auto* parentLengths = registry.try_get<SourceNodeLengths>(parent);
-  return parentLengths == nullptr || !parentLengths->isSelfClosing();
-}
-
-bool CanUseFastChange(const Registry& registry, std::unordered_set<Entity>& insertedChildren,
-                      const TreeChange& change) {
-  if (change.kind != TreeChangeKind::InsertNode && change.kind != TreeChangeKind::RemoveNode) {
+  if (parentLengths == nullptr || parentLengths->isSelfClosing()) {
     return false;
   }
-  const Entity parent = change.node.valid() ? change.node.entity() : entt::null;
-  if (!IsParentEligibleForFastChange(registry, insertedChildren, parent)) {
-    return false;
-  }
-  if (change.kind == TreeChangeKind::RemoveNode) {
-    return !change.child.valid() || !insertedChildren.contains(change.child.entity());
-  }
-  if (change.reference.valid() && insertedChildren.contains(change.reference.entity())) {
-    return false;
-  }
-  if (change.child.valid()) {
-    insertedChildren.insert(change.child.entity());
-  }
-  return true;
-}
-
-bool CanUseFastInsertRemoveGroup(const Registry& registry, const std::vector<TreeChange>& group) {
-  if (group.size() <= 1 || group.size() > 8) {
-    return false;
-  }
-  std::unordered_set<Entity> insertedChildren;
+  const Entity firstRef =
+      group.front().reference.valid() ? group.front().reference.entity() : entt::null;
   for (const TreeChange& change : group) {
-    if (!CanUseFastChange(registry, insertedChildren, change)) {
+    const Entity curParent = change.node.valid() ? change.node.entity() : entt::null;
+    const Entity curRef = change.reference.valid() ? change.reference.entity() : entt::null;
+    if (change.kind != kind || curParent != parent ||
+        (kind == TreeChangeKind::InsertNode && curRef != firstRef)) {
       return false;
     }
   }
   return true;
+}
+
+bool CheckCanvasEntityBudget(const SourceViewImpl& impl, const Pending& pending) {
+  if (!impl.hasDoctypeOrEntities) {
+    return true;
+  }
+  const bool introducesEntity = std::ranges::any_of(
+      pending.byteDeltas, [](const SourceByteDelta& d) { return ContainsEntityReference(d.newText); });
+  if (!introducesEntity) {
+    return true;
+  }
+  std::string candidate = pending.useInPlaceDeltas ? impl.sourceText : pending.nextSourceText;
+  if (pending.useInPlaceDeltas) {
+    for (const SourceByteDelta& delta : pending.byteDeltas) {
+      candidate.replace(delta.start, delta.oldLength, delta.newText);
+    }
+  }
+  xml::XMLParser::Options xmlOpts;
+  xmlOpts.parseComments = true;
+  xmlOpts.parseProcessingInstructions = true;
+  xmlOpts.parseDoctype = true;
+  xmlOpts.parseCustomEntities = true;
+  xmlOpts.maximumInputSize = std::numeric_limits<std::size_t>::max();
+  xmlOpts.maxElements = impl.options.parseOptions.maximumTreeNodes;
+  xmlOpts.maxEntitySubstitutions = impl.options.maxEntitySubstitutions;
+  xmlOpts.maxNestingDepth =
+      static_cast<int>(std::min(impl.options.parseOptions.maximumTreeDepth,
+                                static_cast<std::size_t>(std::numeric_limits<int>::max())));
+  auto parsed = xml::XMLParser::Parse(candidate, xmlOpts);
+  return !parsed.hasError() ||
+         std::string_view(parsed.error().reason).find("entity") == std::string_view::npos;
 }
 
 }  // namespace
@@ -1297,23 +1329,12 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   if (newTotal > options.maximumSourceSize && newTotal > currentTotal) {
     return Refuse("Edit exceeds maximum configured source size");
   }
+  if (!CheckCanvasEntityBudget(*this, pending)) {
+    return Refuse("Edit exceeds entity substitution limit");
+  }
   pendingCommit = std::move(pending);
   return {};
 }
-
-namespace {
-
-void AppendOrCoalescePendingDelta(std::vector<SourceByteDelta>& out, std::size_t batchStart,
-                                  const SourceByteDelta& delta) {
-  if (out.size() > batchStart && out.back().oldLength == 0 && delta.oldLength == 0 &&
-      delta.start == out.back().start + out.back().newText.size()) {
-    out.back().newText.append(delta.newText);
-    return;
-  }
-  out.push_back(delta);
-}
-
-}  // namespace
 
 void SourceViewImpl::commitChanges() {
   if (suppressObserver || !pendingCommit.has_value()) {
@@ -1331,7 +1352,7 @@ void SourceViewImpl::commitChanges() {
     }
     shiftStylesheetSourceMaps(delta.start, delta.oldLength, delta.newText.size());
     drafts.shiftAfterDocumentEdit(delta.start, delta.oldLength, delta.newText.size());
-    AppendOrCoalescePendingDelta(pendingByteDeltas, commitDeltasStart, delta);
+    appendPendingByteDelta(delta, commitDeltasStart);
   }
   if (!pending.useInPlaceDeltas) {
     sourceText = std::move(pending.nextSourceText);
@@ -1341,9 +1362,6 @@ void SourceViewImpl::commitChanges() {
   epilogBytes = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(epilogBytes) +
                                          pending.epilogBytesDelta);
   ++sourceVersion;
-  if (!drafts.empty() && !retryingDrafts) {
-    (void)retryDraftsImpl(/*allowFullDocumentReparse=*/false);
-  }
 }
 
 Expected<void, DomError> SourceViewImpl::Observer::check(std::vector<TreeChange>& group) {

@@ -158,6 +158,7 @@ struct SourceViewImpl {
   void shiftStylesheetSourceMaps(std::size_t offset, std::size_t removedLength,
                                  std::size_t insertedLength,
                                  const std::unordered_set<Entity>* skipEntities = nullptr);
+  void appendPendingByteDelta(SourceByteDelta delta, std::size_t coalesceFrom = 0);
 
   [[nodiscard]] std::optional<SourceRange> nodeRange(Entity entity) const;
   [[nodiscard]] std::optional<SourceRange> openingTagRange(Entity entity) const;
@@ -183,6 +184,8 @@ struct SourceViewImpl {
   bool lengthsValid = false;
   SourceDraftList drafts;
   std::vector<SourceByteDelta> pendingByteDeltas;
+  std::size_t pendingByteDeltasBytes = 0;
+  bool pendingByteDeltasOverflowed = false;
   std::optional<PendingCommit> pendingCommit;
   std::vector<std::pair<std::size_t, std::size_t>> activeFoldedDrafts;
   std::unique_ptr<Observer> observer;

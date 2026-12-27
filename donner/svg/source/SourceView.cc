@@ -459,6 +459,14 @@ bool EndsXmlCommentAt(std::string_view text, std::size_t i) {
   return i + 2 < text.size() && text[i] == '-' && text[i + 1] == '-' && text[i + 2] == '>';
 }
 
+bool StartsXmlPiAt(std::string_view text, std::size_t i) {
+  return i + 1 < text.size() && text[i] == '<' && text[i + 1] == '?';
+}
+
+bool EndsXmlPiAt(std::string_view text, std::size_t i) {
+  return i + 1 < text.size() && text[i] == '?' && text[i + 1] == '>';
+}
+
 std::optional<SourceRange> FindDoctypeRange(std::string_view text) {
   const std::optional<std::size_t> start = FindDoctypeStartOffset(text);
   if (!start.has_value()) {
@@ -467,6 +475,7 @@ std::optional<SourceRange> FindDoctypeRange(std::string_view text) {
   int bracketDepth = 0;
   char quote = '\0';
   bool inComment = false;
+  bool inPi = false;
   for (std::size_t i = *start; i < text.size(); ++i) {
     if (inComment) {
       if (EndsXmlCommentAt(text, i)) {
@@ -475,9 +484,21 @@ std::optional<SourceRange> FindDoctypeRange(std::string_view text) {
       }
       continue;
     }
+    if (inPi) {
+      if (EndsXmlPiAt(text, i)) {
+        inPi = false;
+        ++i;
+      }
+      continue;
+    }
     if (quote == '\0' && StartsXmlCommentAt(text, i)) {
       inComment = true;
       i += 3;
+      continue;
+    }
+    if (quote == '\0' && StartsXmlPiAt(text, i)) {
+      inPi = true;
+      ++i;
       continue;
     }
     if (AdvanceDoctypeScanChar(text[i], bracketDepth, quote)) {
@@ -582,6 +603,31 @@ void SourceViewImpl::shiftStylesheetSourceMaps(std::size_t offset, std::size_t r
     view.get<components::StylesheetComponent>(entity).sourceMap.shiftSourceOffsets(
         offset, removedLength, insertedLength);
   }
+}
+
+void SourceViewImpl::appendPendingByteDelta(SourceByteDelta delta, std::size_t coalesceFrom) {
+  constexpr std::size_t kMaxPendingByteDeltas = 16384;
+  constexpr std::size_t kMaxPendingByteDeltasBytes = 16u * 1024u * 1024u;
+  if (pendingByteDeltasOverflowed) {
+    return;
+  }
+  const std::size_t deltaBytes = delta.newText.size() + delta.oldText.size();
+  if (pendingByteDeltas.size() >= kMaxPendingByteDeltas ||
+      pendingByteDeltasBytes + deltaBytes > kMaxPendingByteDeltasBytes) {
+    pendingByteDeltas.clear();
+    pendingByteDeltasBytes = 0;
+    pendingByteDeltasOverflowed = true;
+    return;
+  }
+  if (pendingByteDeltas.size() > coalesceFrom && pendingByteDeltas.back().oldLength == 0 &&
+      delta.oldLength == 0 &&
+      delta.start == pendingByteDeltas.back().start + pendingByteDeltas.back().newText.size()) {
+    pendingByteDeltas.back().newText.append(delta.newText);
+    pendingByteDeltasBytes += delta.newText.size();
+    return;
+  }
+  pendingByteDeltasBytes += deltaBytes;
+  pendingByteDeltas.push_back(std::move(delta));
 }
 
 void SourceViewImpl::attachObserver() {
@@ -867,6 +913,11 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
 }
 
 Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Options& options) {
+  if (const auto* treeCtx = document.handle()->registry().ctx().find<TreeMutationContext>();
+      treeCtx != nullptr && treeCtx->observer != nullptr) {
+    return Unexpected(
+        DomError{DomErrorType::InvalidStateError, RcString("Document already has a SourceView")});
+  }
   Expected<std::string, xml::WriteError> written = WriteSvg(document);
   if (!written.has_value()) {
     return Unexpected(DomError{DomErrorType::OperationError, written.error().message});
@@ -875,8 +926,10 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
     return Unexpected(DomError{DomErrorType::OperationError,
                                RcString("Serialized SVG exceeds maximum configured source size")});
   }
-  auto impl =
-      std::make_unique<SourceViewImpl>(std::move(document), std::move(*written), 0, 0, options);
+  RetainedDocumentSettings retainedSettings;
+  retainedSettings.processingMode = document.processingMode();
+  auto impl = std::make_unique<SourceViewImpl>(std::move(document), std::move(*written), 0, 0,
+                                               options, std::move(retainedSettings));
   (void)impl->initializeLengthsFromSource();
   return SourceView(std::move(impl));
 }
@@ -1030,10 +1083,25 @@ std::optional<SVGElement> SourceView::elementAtPaneOpeningOffset(std::size_t pan
   return elementAtOpeningOffset(docOffset);
 }
 
+bool IsValidXmlAttrNameSegment(std::string_view seg) {
+  if (seg.empty()) {
+    return false;
+  }
+  for (const char ch : seg) {
+    const unsigned char u = static_cast<unsigned char>(ch);
+    if (u <= 0x20 || ch == '<' || ch == '>' || ch == '"' || ch == '\'' || ch == '=' || ch == '/' ||
+        ch == '&' || ch == ':') {
+      return false;
+    }
+  }
+  return true;
+}
+
 std::optional<SourceByteDelta> SourceView::PlanOpeningTagAttributeChange(
     std::string_view openingTagBytes, std::size_t baseOffset, const xml::XMLQualifiedNameRef& name,
     std::optional<std::string_view> newValue) {
-  if (openingTagBytes.empty()) {
+  if (openingTagBytes.empty() || !IsValidXmlAttrNameSegment(name.name) ||
+      (!name.namespacePrefix.empty() && !IsValidXmlAttrNameSegment(name.namespacePrefix))) {
     return std::nullopt;
   }
   const std::optional<LocatedAttribute> existing =
@@ -1173,6 +1241,8 @@ std::optional<SourceRange> SourceView::attributeValueRange(
 std::vector<SourceByteDelta> SourceView::takePendingByteDeltas() {
   std::vector<SourceByteDelta> out;
   out.swap(impl_->pendingByteDeltas);
+  impl_->pendingByteDeltasBytes = 0;
+  impl_->pendingByteDeltasOverflowed = false;
   return out;
 }
 
