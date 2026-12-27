@@ -311,6 +311,14 @@ public:
     return commands_.size();
   }
 
+  /// Number of render and compute passes begun so far, still readable once \ref finish has
+  /// transferred the commands. A caller that bounds the size of its command buffers reads it to
+  /// decide when to finish one.
+  size_t recordedPassCount() const {
+    const auto exclusiveUseScope = device_->enterExclusiveUse("CommandEncoder", __func__);
+    return passCount_;
+  }
+
 private:
   friend class Device;
   friend class RenderPassEncoder;
@@ -476,6 +484,7 @@ private:
   RenderPassEncoder passEncoder_;
   ComputePassEncoder computePassEncoder_;
   std::vector<Command> commands_;
+  size_t passCount_ = 0;  //!< Render and compute passes begun.
   std::optional<GpuError> firstError_;
   PassKind activePass_ = PassKind::None;
   bool finished_ = false;

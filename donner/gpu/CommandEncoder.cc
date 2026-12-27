@@ -355,6 +355,7 @@ Result<RenderPassEncoder*> CommandEncoder::beginRenderPass(const RenderPassDescr
   resetPassBindings();
   passAttachmentTextures_ = std::move(seenTextures);
   commands_.push_back(BeginRenderPassCommand{descriptor});
+  ++passCount_;
   return &passEncoder_;
 }
 
@@ -895,6 +896,7 @@ Result<ComputePassEncoder*> CommandEncoder::beginComputePass(
   activePass_ = PassKind::Compute;
   resetPassBindings();
   commands_.push_back(BeginComputePassCommand{descriptor});
+  ++passCount_;
   return &computePassEncoder_;
 }
 

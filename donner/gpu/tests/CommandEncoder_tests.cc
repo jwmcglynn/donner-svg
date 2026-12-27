@@ -206,6 +206,18 @@ TEST_F(CommandEncoderTests, SecondPassAfterEndIsAllowed) {
   EXPECT_THAT(encoder_->beginRenderPass(passDescriptor()), HasResult());
 }
 
+TEST_F(CommandEncoderTests, PassCountCoversRenderAndComputePassesOnly) {
+  EXPECT_THAT(encoder_->recordedPassCount(), Eq(0u));
+  EXPECT_THAT(beginDrawablePass()->end(), IsOk());
+  EXPECT_THAT(encoder_->recordedPassCount(), Eq(1u));
+  ComputePassEncoder* computePass =
+      GetResultOrFail(encoder_->beginComputePass(ComputePassDescriptor{"computePass"}));
+  EXPECT_THAT(computePass->end(), IsOk());
+  EXPECT_THAT(encoder_->recordedPassCount(), Eq(2u));
+  EXPECT_THAT(encoder_->finish(), HasResult());
+  EXPECT_THAT(encoder_->recordedPassCount(), Eq(2u));
+}
+
 TEST_F(CommandEncoderTests, FinishWithOpenPassFails) {
   beginPass();
   EXPECT_THAT(encoder_->finish(),

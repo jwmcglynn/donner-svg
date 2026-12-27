@@ -1255,6 +1255,8 @@ TEST_P(FrameEncoderCloseFailureTest, APopWhoseCloseFailsAbandonsInsteadOfRecordi
   std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
+  // Every retire closes, so the failure lands on the pop's own retire.
+  renderer.setMaximumPassesPerFrameCommandBufferForTesting(1);
   beginFrame(renderer);
   ASSERT_THAT(device->counters(), testing::NotNull());
   const geode::GeodeCounters* counters = device->counters();
@@ -1304,6 +1306,38 @@ INSTANTIATE_TEST_SUITE_P(EveryPopThatRetires, FrameEncoderCloseFailureTest,
                            return std::string(info.param);
                          });
 
+/// A mask below the pass bound closes no command buffer when it pops, so a refused close surfaces
+/// only when the frame ends. The frame must still reach the queue with nothing.
+TEST_F(RendererGeodeTest, AMaskSharingTheFramesCommandBufferFailsAtTheFramesOwnClose) {
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+  beginFrame(renderer);
+  ASSERT_THAT(device->counters(), testing::NotNull());
+  const geode::GeodeCounters* counters = device->counters();
+  const Box2d viewportBox({0, 0}, {kViewportSize, kViewportSize});
+
+  renderer.pushMask(std::nullopt, MaskType::Luminance);
+  renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+  renderer.drawRect(viewportBox, StrokeParams{});
+  renderer.injectFrameEncoderCloseFailureForTesting();
+  renderer.transitionMaskToContent();
+  renderer.drawRect(viewportBox, StrokeParams{});
+  renderer.popMask();
+  EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
+  EXPECT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::IsTrue());
+
+  renderer.endFrame();
+
+  EXPECT_THAT(renderer.deviceLost(), testing::IsTrue());
+  EXPECT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::IsFalse());
+  EXPECT_THAT(renderer.failedFilterTextureCountForTesting(), testing::Ge(2u))
+      << "the mask's two surfaces must stay out of the reusable pool";
+  EXPECT_THAT(counters->submits, testing::Eq(0u));
+  EXPECT_THAT(counters->commandBuffers, testing::Eq(0u));
+  EXPECT_THAT(renderer.takeSnapshot().empty(), testing::IsTrue());
+}
+
 /// Splitting a frame mid-frame for a memory-limited filter budget has two ways to leave it with
 /// no encoder: the retire it starts with, and its own close. The caller reads a refusal as "no
 /// room for this filter" and keeps drawing, so both have to abandon rather than report through
@@ -1313,6 +1347,8 @@ void expectMidFrameSplitFailureAbandonsTheFrame(size_t closesBeforeFailure) {
   std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
+  // Every retire closes, so the split's opening retire is a close of its own.
+  renderer.setMaximumPassesPerFrameCommandBufferForTesting(1);
   RenderViewport viewport;
   viewport.size = Vector2d(kViewportSize, kViewportSize);
   renderer.beginFrame(viewport);
@@ -11820,6 +11856,66 @@ TEST_F(RendererGeodeTest, SharedSurfacesMatchOneSurfacePerUse) {
       << "the scene's surfaces are not shared, so this compares nothing new";
   editor::tests::CompareBitmapToBitmap(reusing.takeSnapshot(), singleUse.takeSnapshot(),
                                        "shared_surfaces",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// Where a frame's command buffers begin and end changes how it reaches the queue, never its pixels:
+// a buffer per retired encoder, buffers shared by a few passes in a frame that still splits, and
+// the default, which keeps the frame in one submission, all draw the same image. The scene nests
+// masks in masks, layers and a filter, and puts a layer, a clip, a filter and a pattern in masks.
+TEST_F(RendererGeodeTest, CommandBufferBoundariesDoNotChangePixels) {
+  std::string source = SiblingGroupsSource(
+      24, [](int i) { return "<g mask=\"url(#" + std::string(i % 2 == 0 ? "m" : "m2") + ")\">"; });
+  source.erase(source.size() - std::string_view("</svg>").size());
+  source += R"svg(
+      <filter id="f"><feOffset dx="3" dy="2"/></filter>
+      <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse">
+        <rect width="4" height="8" fill="yellow"/>
+      </pattern>
+      <g mask="url(#m)">
+        <g mask="url(#m2)"><rect x="20" y="70" width="60" height="40" fill="orange"/></g>
+        <g opacity="0.5"><rect x="60" y="60" width="60" height="40" fill="cyan"/></g>
+        <g clip-path="url(#c)"><rect x="40" y="80" width="60" height="40" fill="white"/></g>
+        <g filter="url(#f)"><rect x="100" y="90" width="30" height="30" fill="black"/></g>
+        <rect x="140" y="90" width="40" height="30" fill="url(#p)"/>
+      </g>
+      <g filter="url(#f)">
+        <g mask="url(#m)"><rect x="150" y="70" width="50" height="40" fill="purple"/></g>
+      </g>
+      <g opacity="0.8">
+        <g mask="url(#m)"><rect x="190" y="70" width="60" height="40" fill="lime"/></g>
+      </g>
+      <g style="mix-blend-mode: multiply">
+        <g mask="url(#m)"><rect x="200" y="10" width="50" height="80" fill="yellow"/></g>
+      </g>
+    </svg>)svg";
+  SVGDocument document = ParseDocumentOrFail(source);
+
+  RendererGeode perEncoder = createRenderer();
+  perEncoder.setMaximumPassesPerFrameCommandBufferForTesting(1);
+  perEncoder.draw(document);
+  const geode::GeodeCounters perEncoderCounters = perEncoder.lastFrameTimings().counters;
+  ASSERT_THAT(perEncoderCounters.submits, testing::Gt(1u));
+  const RendererBitmap expected = perEncoder.takeSnapshot();
+  ASSERT_THAT(expected.empty(), testing::IsFalse());
+
+  RendererGeode sharedAndSplit = createRenderer();
+  sharedAndSplit.setMaximumPassesPerFrameCommandBufferForTesting(3);
+  sharedAndSplit.draw(document);
+  const geode::GeodeCounters splitCounters = sharedAndSplit.lastFrameTimings().counters;
+  ASSERT_THAT(splitCounters.submits, testing::Gt(1u));
+  ASSERT_THAT(splitCounters.commandBuffers, testing::Lt(perEncoderCounters.commandBuffers));
+  editor::tests::CompareBitmapToBitmap(sharedAndSplit.takeSnapshot(), expected,
+                                       "command_buffers_shared_and_split",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  RendererGeode byDefault = createRenderer();
+  byDefault.draw(document);
+  const geode::GeodeCounters defaultCounters = byDefault.lastFrameTimings().counters;
+  EXPECT_THAT(defaultCounters.submits, testing::Eq(1u));
+  ASSERT_THAT(defaultCounters.commandBuffers, testing::Lt(splitCounters.commandBuffers));
+  editor::tests::CompareBitmapToBitmap(byDefault.takeSnapshot(), expected,
+                                       "command_buffers_shared_by_default",
                                        editor::tests::PixelmatchIdentityParams());
 }
 

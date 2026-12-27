@@ -2872,11 +2872,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   gpu::Texture ownedTarget;
   std::optional<RendererGeodeTextureSnapshot> borrowedTargetSnapshot;
 
-  // The frame's command buffers, in the order they must execute. endFrame submits all of them
-  // as one submission, so every recorded render pass (base + every pushed layer / filter / mask)
-  // runs in program order off one queue handoff. A frame is split across buffers wherever its
-  // recording interleaves with something recording its own: each GeoEncoder retire closes one,
-  // and a filter execution inside the frame adds the chunks it closes here.
+  /// The frame's command buffers, in the order they must execute. endFrame submits all of them
+  /// as one submission, so every recorded render pass (base + every pushed layer / filter / mask)
+  /// runs in program order off one queue handoff. A frame is split across buffers where a filter
+  /// execution, which adds the chunks it closes here, interleaves with the frame's own recording,
+  /// and where a GeoEncoder retires with \ref maximumPassesPerFrameCommandBuffer recorded.
   std::vector<gpu::CommandBuffer> frameCommandBuffers;
 
   // Whether a frame is open for recording. Distinct from `frameGpuEncoder`, which is null while
@@ -2894,6 +2894,19 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   // one - a filter graph of thousands of passes - is split across submissions at all, and the
   // split keeps recording order because submissions execute in the order they are made.
   static constexpr size_t kMaxFrameCommandBuffersPerSubmission = 16;
+
+  /// Passes at which retiring a GeoEncoder closes the frame's command buffer.
+  ///
+  /// Every layer, mask and pattern tile retires an encoder. Closing a buffer at each one would
+  /// reach \ref kMaxFrameCommandBuffersPerSubmission within a few surfaces, and on Vulkan the split
+  /// that follows drains the queue. The passes need no buffer boundary between them: the backend
+  /// orders a pass that samples a surface after the pass that drew it inside one command buffer.
+  ///
+  /// The count stays small because a bounded queue wait sees progress only when a command buffer
+  /// finishes, so one that runs longer than the wait's stall bound is taken for a hang.
+  static constexpr size_t kMaxPassesPerFrameCommandBuffer = 16;
+  /// \ref kMaxPassesPerFrameCommandBuffer, or the bound a test set.
+  size_t maximumPassesPerFrameCommandBuffer = kMaxPassesPerFrameCommandBuffer;
 
   // Runtime command encoder the frame is recording into right now.
   //
@@ -3244,6 +3257,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     encoder = std::move(nextEncoder);
   }
 
+  /// Ends the active encoder's pass and keeps the encoder alive until the frame ends. Closes the
+  /// frame's command buffer when it holds \ref maximumPassesPerFrameCommandBuffer passes, which
+  /// abandons the frame if the close fails.
   void retireActiveEncoder() {
     if (!encoder) {
       return;
@@ -3253,10 +3269,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       abandonFrameRecording();
       return;
     }
-    // Close before the encoder's recorded draws can outlive what they name: the resources a
-    // draw references stay alive only as long as whoever recorded it keeps them, and a
-    // subsequent encoder is free to re-upload over them.
-    const bool closed = flushFrameGpuEncoder();
+    const bool withinPassBound =
+        frameGpuEncoder != nullptr &&
+        frameGpuEncoder->recordedPassCount() < maximumPassesPerFrameCommandBuffer;
+    const bool closed = withinPassBound || flushFrameGpuEncoder();
     retireFinishedEncoder(std::move(encoder));
     if (!closed) {
       // The frame has no encoder to record into any more, and every later push and pop records
@@ -13338,6 +13354,10 @@ RendererBitmap RendererGeode::takeSnapshotInterruptibly(
 
 void RendererGeode::setWithinFrameTextureReuseForTesting(bool enabled) {
   impl_->withinFrameReuseEnabled = enabled;
+}
+
+void RendererGeode::setMaximumPassesPerFrameCommandBufferForTesting(std::size_t maximumPasses) {
+  impl_->maximumPassesPerFrameCommandBuffer = maximumPasses;
 }
 
 void RendererGeode::injectDeviceLossForTesting() {

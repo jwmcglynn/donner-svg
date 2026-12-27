@@ -622,12 +622,17 @@ document carry one:
 
 ## Command Buffers and Submission {#GeodePerformanceSubmission}
 
-A frame records through one runtime command encoder at a time. When the active `GeoEncoder`
+A frame records through one runtime command encoder at a time. The renderer closes it into a command
+buffer of the frame and opens a fresh one before a filter executes, and when the active `GeoEncoder`
 finishes (`RendererGeode::Impl::retireActiveEncoder`: at layer, filter, mask and pattern-tile
-boundaries and at the end of the frame), and before a filter executes, the renderer closes the
-runtime encoder into a command buffer of the frame and opens a fresh one. A filter execution
-appends command buffers of its own, closing one every `kMaxPassesPerCommandBuffer` (64) passes
-(`GeodeFilterEngine`), so a pathological graph cannot build one unbounded command buffer.
+boundaries and at the end of the frame) with at least `kMaxPassesPerFrameCommandBuffer` (16) passes
+recorded. Layers, masks and pattern tiles below that bound share a command buffer: the barriers
+recorded inside it order the pass that samples a surface after the pass that drew it. A masked group
+records three passes, so a frame of 24 sibling masks stays in one submission
+(`SiblingSurfaces_FrameTakesOneSubmissionAndNoQueueWait`). The bound exists because a bounded queue
+wait sees progress only when a command buffer finishes. A filter execution appends command buffers
+of its own, closing one every `kMaxPassesPerCommandBuffer` (64) passes (`GeodeFilterEngine`), so a
+pathological graph cannot build one unbounded command buffer.
 
 `RendererGeode::endFrame` submits all of the frame's command buffers together, in recording order,
 with two exceptions. A frame that already holds `kMaxFrameCommandBuffersPerSubmission` (16)

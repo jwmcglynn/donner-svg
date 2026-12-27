@@ -689,6 +689,11 @@ public:
   /// textures that are each used once per frame.
   void setWithinFrameTextureReuseForTesting(bool enabled);
 
+  /// Set how many passes the frame's command buffer holds before retiring a layer, mask, filter or
+  /// pattern-tile encoder closes it. One closes a command buffer at every retire.
+  /// @param maximumPasses Passes at which a retire closes the buffer.
+  void setMaximumPassesPerFrameCommandBufferForTesting(std::size_t maximumPasses);
+
   void injectDeviceLossForTesting();
 
   /// Inject transformed-filter suspension and following encoder-restoration failure once.
