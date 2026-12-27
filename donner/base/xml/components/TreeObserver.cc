@@ -616,7 +616,9 @@ void ApplyNodeStructureChange(Registry& registry, const TreeModelHooks& hooks,
       TreeMutationContext::DefaultInsertBefore(change.node, change.child, change.reference);
     }
     if (hooks.applyContents) {
-      hooks.applyContents(change.node);
+      if (change.node.valid()) {
+        hooks.applyContents(change.node);
+      }
       if (change.child.valid()) {
         hooks.applyContents(change.child);
       }
@@ -630,7 +632,9 @@ void ApplyNodeStructureChange(Registry& registry, const TreeModelHooks& hooks,
       TreeMutationContext::DefaultRemoveChild(change.node, change.child);
     }
     if (hooks.applyContents) {
-      hooks.applyContents(change.node);
+      if (change.node.valid()) {
+        hooks.applyContents(change.node);
+      }
       if (change.child.valid()) {
         hooks.applyContents(change.child);
       }
@@ -665,7 +669,7 @@ void ApplyOneChange(Registry& registry, const TreeModelHooks& hooks, const TreeC
     case TreeChangeKind::RemoveAttribute: ApplyAttributeChange(registry, hooks, change); return;
     case TreeChangeKind::ReplaceText:
       TreeMutationContext::DefaultSetValue(change.node, change.value);
-      if (hooks.applyContents) {
+      if (hooks.applyContents && change.node.valid()) {
         hooks.applyContents(change.node);
       }
       return;
@@ -813,7 +817,7 @@ Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<Tree
   if (ctx.observer != nullptr) {
     ctx.observer->commit();
   }
-  if (ctx.modelHooks.bumpRevision) {
+  if (ctx.modelHooks.bumpRevision && group.front().node.valid()) {
     ctx.modelHooks.bumpRevision(group.front().node);
   }
   return {};

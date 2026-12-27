@@ -197,10 +197,6 @@ xml::XMLParser::Options BuildFragmentXmlOptions(const SourceViewImpl& impl) {
   xmlOptions.maxNestingDepth =
       static_cast<int>(std::min(options.parseOptions.maximumTreeDepth,
                                 static_cast<std::size_t>(std::numeric_limits<int>::max())));
-  if (const auto* xmlCtx = impl.registry().ctx().find<xml::components::XMLDocumentContext>()) {
-    xmlOptions.maxElements = static_cast<std::size_t>(xmlCtx->maximumSourceEditTreeNodes);
-    xmlOptions.maxNestingDepth = xmlCtx->maximumSourceEditTreeDepth;
-  }
   return xmlOptions;
 }
 
@@ -1202,16 +1198,28 @@ void RecordDraft(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
 bool TryFullDocumentReparse(SourceViewImpl& impl, const std::string& candidatePaneText,
                             SourceEditResult& outResult, ParseWarningSink& warnings) {
   impl.bytesRead += candidatePaneText.size();
-  auto xmlParsed = xml::XMLParser::Parse(candidatePaneText, BuildFragmentXmlOptions(impl));
+  xml::XMLParser::Options fullXmlOpts = BuildFragmentXmlOptions(impl);
+  parser::SVGParser::Options parseOpts = impl.options.parseOptions;
+  parseOpts.maximumInputSize = impl.options.maximumSourceSize;
+  if (const auto* xmlCtx = impl.registry().ctx().find<xml::components::XMLDocumentContext>()) {
+    const std::size_t ctxNodes = static_cast<std::size_t>(xmlCtx->maximumSourceEditTreeNodes);
+    const std::size_t ctxDepth =
+        static_cast<std::size_t>(std::max(0, xmlCtx->maximumSourceEditTreeDepth));
+    fullXmlOpts.maxElements = std::min(fullXmlOpts.maxElements, ctxNodes);
+    fullXmlOpts.maxNestingDepth =
+        std::min(fullXmlOpts.maxNestingDepth, xmlCtx->maximumSourceEditTreeDepth);
+    parseOpts.maximumTreeNodes = std::min(parseOpts.maximumTreeNodes, ctxNodes);
+    parseOpts.maximumTreeDepth = std::min(parseOpts.maximumTreeDepth, ctxDepth);
+  }
+  auto xmlParsed = xml::XMLParser::Parse(candidatePaneText, fullXmlOpts);
   if (xmlParsed.hasError()) {
     outResult.diagnostic = xmlParsed.error();
     outResult.limitExceeded = IsLimitDiagnostic(xmlParsed.error());
     return false;
   }
   xml::XMLDocument xmlDoc = std::move(xmlParsed.result());
+  xmlDoc.setSourceEditTreeLimits(parseOpts.maximumTreeNodes, parseOpts.maximumTreeDepth);
   std::string ownedSource(candidatePaneText);
-  parser::SVGParser::Options parseOpts = impl.options.parseOptions;
-  parseOpts.maximumInputSize = impl.options.maximumSourceSize;
   ParseResult<SVGDocument> parsed = parser::SVGParser::ParseXMLDocument(
       std::move(xmlDoc), warnings, parseOpts, impl.buildDocumentSettings());
   if (parsed.hasError()) {

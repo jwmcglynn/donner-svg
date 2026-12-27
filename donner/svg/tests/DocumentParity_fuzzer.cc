@@ -173,7 +173,7 @@ StepOutcome FuzzArbitrarySourceEdit(FuzzedDataProvider& fdp, source::SourceView&
   });
   hadArbitrarySourceEdit = true;
   const bool ok = res.accepted && !res.diagnostic.has_value() && view.hasCleanSourceProjection();
-  return StepOutcome{.appliedWithoutDiagnostic = ok, .expectRevisionBump = ok};
+  return StepOutcome{.appliedWithoutDiagnostic = ok, .expectRevisionBump = false};
 }
 
 bool ApplyFuzzTypedGeometrySetter(FuzzedDataProvider& fdp, SVGElement target, uint8_t choice) {

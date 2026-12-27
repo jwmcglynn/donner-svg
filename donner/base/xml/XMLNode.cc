@@ -325,10 +325,10 @@ void XMLNode::setValue(const RcStringOrRef& value) {
   if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
     xmlCtx->attachedCountsValid = false;
   }
-  if (ctx.modelHooks.applyContents) {
+  if (ctx.modelHooks.applyContents && handle.valid()) {
     ctx.modelHooks.applyContents(handle);
   }
-  if (ctx.modelHooks.bumpRevision) {
+  if (ctx.modelHooks.bumpRevision && handle.valid()) {
     ctx.modelHooks.bumpRevision(handle);
   }
 }
@@ -847,7 +847,7 @@ void XMLNode::setAttribute(const XMLQualifiedNameRef& name, std::string_view val
   if (ctx.modelHooks.applyAttribute) {
     ctx.modelHooks.applyAttribute(handle, name, false, true);
   }
-  if (ctx.modelHooks.bumpRevision) {
+  if (ctx.modelHooks.bumpRevision && handle.valid()) {
     ctx.modelHooks.bumpRevision(handle);
   }
 }
@@ -871,7 +871,7 @@ void XMLNode::removeAttribute(const XMLQualifiedNameRef& name) {
   if (ctx.modelHooks.applyAttribute) {
     ctx.modelHooks.applyAttribute(handle, name, true, true);
   }
-  if (ctx.modelHooks.bumpRevision) {
+  if (ctx.modelHooks.bumpRevision && handle.valid()) {
     ctx.modelHooks.bumpRevision(handle);
   }
 }
@@ -992,7 +992,9 @@ void XMLNode::insertBeforeWithoutReport(const XMLNode& newNode,
     xmlCtx->attachedCountsValid = false;
   }
   if (mutations.modelHooks.applyContents) {
-    mutations.modelHooks.applyContents(handle);
+    if (handle.valid()) {
+      mutations.modelHooks.applyContents(handle);
+    }
     if (newHandle.valid()) {
       mutations.modelHooks.applyContents(newHandle);
     }
@@ -1017,7 +1019,9 @@ void XMLNode::appendChildWithoutReport(const XMLNode& child) {
     xmlCtx->attachedCountsValid = false;
   }
   if (mutations.modelHooks.applyContents) {
-    mutations.modelHooks.applyContents(handle);
+    if (handle.valid()) {
+      mutations.modelHooks.applyContents(handle);
+    }
     if (childHandle.valid()) {
       mutations.modelHooks.applyContents(childHandle);
     }
@@ -1051,7 +1055,9 @@ void XMLNode::replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& 
     xmlCtx->attachedCountsValid = false;
   }
   if (mutations.modelHooks.applyContents) {
-    mutations.modelHooks.applyContents(handle);
+    if (handle.valid()) {
+      mutations.modelHooks.applyContents(handle);
+    }
     if (newHandle.valid()) {
       mutations.modelHooks.applyContents(newHandle);
     }
@@ -1120,7 +1126,9 @@ void XMLNode::removeChild(const XMLNode& child) {
     xmlCtx->attachedCountsValid = false;
   }
   if (mutations.modelHooks.applyContents) {
-    mutations.modelHooks.applyContents(handle);
+    if (handle.valid()) {
+      mutations.modelHooks.applyContents(handle);
+    }
     if (childHandle.valid()) {
       mutations.modelHooks.applyContents(childHandle);
     }
@@ -1277,36 +1285,5 @@ Entity XMLNode::CreateEntity(Registry& registry, Type type, const XMLQualifiedNa
 Expected<std::string, WriteError> WriteXmlNode(const XMLNode& node) {
   return internal::WriteXmlEntity(node.entityHandle());
 }
-
-namespace internal {
-
-std::optional<SourceRange> ParsedEntityNodeLocation(EntityHandle handle) {
-  if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
-    if (loc->startOffset.has_value() && loc->endOffset.has_value()) {
-      const SourceRange range{*loc->startOffset, *loc->endOffset};
-      const auto* nodeType = handle.try_get<XMLNodeTypeComponent>();
-      return (nodeType != nullptr && nodeType->type() == XMLNode::Type::Data)
-                 ? TextRangeWithoutSiblings(handle, range)
-                 : range;
-    }
-  }
-  return std::nullopt;
-}
-
-std::optional<SourceRange> ParsedEntityOpeningTagLocation(EntityHandle handle) {
-  if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
-    return loc->openingTagRange;
-  }
-  return std::nullopt;
-}
-
-std::optional<SourceRange> ParsedEntityClosingTagLocation(EntityHandle handle) {
-  if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
-    return loc->closingTagRange;
-  }
-  return std::nullopt;
-}
-
-}  // namespace internal
 
 }  // namespace donner::xml

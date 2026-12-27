@@ -3384,9 +3384,11 @@ void EditorApp::recordDocumentSourceUndoOnNextFlush(std::string label,
                                                     svg::SVGElement /*anchorElement*/,
                                                     std::string beforeSource,
                                                     bool preserveSelection) {
-  unrecordedCanvasChanges_.clear();
-  if (document_.hasSourceView()) {
-    (void)document_.sourceView().takePendingByteDeltas();
+  if (!undoGesture_.has_value()) {
+    unrecordedCanvasChanges_.clear();
+    if (document_.hasSourceView()) {
+      (void)document_.sourceView().takePendingByteDeltas();
+    }
   }
   pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
       .label = std::move(label),
