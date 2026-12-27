@@ -965,10 +965,11 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   textEditor_.resetTextChanged();
   textEditor_.setActiveAutocomplete(true);
   textEditor_.setExternalHistoryHandler(TextEditor::ExternalHistoryHandler{
-      .canUndo = [this]() {
-        return app_.canUndo() || documentSyncController_.hasPendingSourceTextSync() ||
-               textEditor_.isTextChanged();
-      },
+      .canUndo =
+          [this]() {
+            return app_.canUndo() || documentSyncController_.hasPendingSourceTextSync() ||
+                   textEditor_.isTextChanged();
+          },
       .canRedo = [this]() { return app_.canRedo(); },
       .undo = [this]() { requestHistoryAction(HistoryAction::Undo); },
       .redo = [this]() { requestHistoryAction(HistoryAction::Redo); },

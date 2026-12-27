@@ -242,9 +242,8 @@ std::optional<UndoTextChange> PlanParticipantTransformChange(
     newAttrValue = css::mergeStyleDeclarations(existingDecls, updateDecls);
   } else {
     const RcString serialized =
-        fullPrecision
-            ? (transform.isIdentity() ? RcString() : toSVGTransformString(transform))
-            : serializeTransformForWriteback(sourceTransformAttributeValue, transform);
+        fullPrecision ? (transform.isIdentity() ? RcString() : toSVGTransformString(transform))
+                      : serializeTransformForWriteback(sourceTransformAttributeValue, transform);
     if (!std::string_view(serialized).empty()) {
       newAttrValue = std::string(serialized);
     }
