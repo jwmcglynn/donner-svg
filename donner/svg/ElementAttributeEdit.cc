@@ -237,6 +237,7 @@ bool HasTypedStateToReapply(const SVGElement& element, const XMLQualifiedNameRef
 
 void DropComputedFilterGraph(Registry& registry, const SVGElement& /*element*/) {
   registry.clear<components::ComputedFilterComponent>();
+  registry.clear<components::FilterPrimitiveLimitExceededComponent>();
   components::RenderingContext(registry).invalidateRenderTree();
 }
 

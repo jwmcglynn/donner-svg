@@ -510,6 +510,7 @@ void MarkPresentationAttributeDirty(EntityHandle handle, ElementType elementType
                                     bool markSettledTransformPaint = true) {
   if (IsFilterElementFamily(elementType)) {
     handle.registry()->clear<components::ComputedFilterComponent>();
+    handle.registry()->clear<components::FilterPrimitiveLimitExceededComponent>();
   }
   if (TryMarkFastPathPresentationAttributeDirty(handle, elementType, name, actualName,
                                                 commonProperty, route, markSettledTransformPaint)) {

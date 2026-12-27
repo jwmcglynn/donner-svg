@@ -4308,9 +4308,9 @@ TEST_F(RendererRegressionTests, CssFilterContractMixedUrlGrayscaleUsesSrgb) {
                          "mixed_url_grayscale_srgb");
 }
 
-// Filter primitive limit: a filter graph holds at most 32 primitives. A filter over the limit is a
-// valid filter whose preparation fails closed, so the element it applies to is not rendered, while
-// independent content still renders. It is never truncated to its first 32 primitives.
+// Filter primitive limit: a filter graph holds at most 32 primitives. A filter over the limit is
+// never truncated to its first 32 primitives: it emits a warning and renders the element
+// unfiltered, while independent content still renders.
 
 /// Filter `id` covering the whole 84x16 canvas, holding \p offsets one-pixel feOffset primitives
 /// and then \p blurs feGaussianBlur primitives.
@@ -4366,9 +4366,9 @@ TEST_F(RendererRegressionTests, FilterPrimitiveLimitAppliesEveryPrimitiveAtTheLi
       shifted, "primitive_limit_32_offsets_url_chain", editor::tests::PixelmatchIdentityParams());
 }
 
-TEST_F(RendererRegressionTests, FilterPrimitiveLimitRefusesElementOverTheLimit) {
-  const RendererBitmap refused = RenderPrimitiveLimitOracle({});
-  AssertVisibleFixture(refused, "primitive_limit_refused_oracle");
+TEST_F(RendererRegressionTests, FilterPrimitiveLimitRendersElementUnfilteredOverTheLimit) {
+  const RendererBitmap unfiltered = RenderPrimitiveLimitOracle({"4"});
+  AssertVisibleFixture(unfiltered, "primitive_limit_unfiltered_oracle");
   struct Case {
     std::string_view name;
     std::string definitions;
@@ -4384,7 +4384,7 @@ TEST_F(RendererRegressionTests, FilterPrimitiveLimitRefusesElementOverTheLimit) 
   for (const Case& item : cases) {
     SCOPED_TRACE(item.name);
     editor::tests::CompareBitmapToBitmap(RenderPrimitiveLimitCase(item.definitions, item.filter),
-                                         refused, "primitive_limit_" + std::string(item.name),
+                                         unfiltered, "primitive_limit_" + std::string(item.name),
                                          editor::tests::PixelmatchIdentityParams());
   }
 }
@@ -4404,11 +4404,10 @@ TEST_F(RendererRegressionTests, FilterPrimitiveLimitAppliesToCssFilterFunctions)
   editor::tests::CompareBitmapToBitmap(RenderPrimitiveLimitCase("", IdentityFilterFunctions(32)),
                                        unshifted, "primitive_limit_32_functions",
                                        editor::tests::PixelmatchIdentityParams());
-  const RendererBitmap refused = RenderPrimitiveLimitOracle({});
   for (const std::size_t count : {std::size_t{33}, std::size_t{1024}}) {
     SCOPED_TRACE(count);
     editor::tests::CompareBitmapToBitmap(
-        RenderPrimitiveLimitCase("", IdentityFilterFunctions(count)), refused,
+        RenderPrimitiveLimitCase("", IdentityFilterFunctions(count)), unshifted,
         "primitive_limit_" + std::to_string(count) + "_functions",
         editor::tests::PixelmatchIdentityParams());
   }
@@ -4692,21 +4691,22 @@ TEST_F(RendererRegressionTests, FilterPrimitiveLimitAppliesInsideFeImageContent)
   const RendererBitmap shifted = RenderPrimitiveLimitFeImageCase(
       R"svg(<filter id="inner" filterUnits="userSpaceOnUse" x="0" y="0" width="84" height="16"
           color-interpolation-filters="sRGB"><feOffset dx="32"/></filter>)svg");
+  const RendererBitmap unfiltered = RenderPrimitiveLimitFeImageCase("");
   AssertVisibleFixture(shifted, "primitive_limit_fe_image_shifted_oracle");
+  AssertVisibleFixture(unfiltered, "primitive_limit_fe_image_unfiltered_oracle");
   editor::tests::CompareBitmapToBitmap(
       RenderPrimitiveLimitFeImageCase(PrimitiveLimitFilter("inner", 32)), shifted,
       "primitive_limit_fe_image_32_offsets", editor::tests::PixelmatchIdentityParams());
   editor::tests::CompareBitmapToBitmap(
-      RenderPrimitiveLimitFeImageCase(PrimitiveLimitFilter("inner", 4096)),
-      RenderPrimitiveLimitOracle({}), "primitive_limit_fe_image_4096_offsets",
-      editor::tests::PixelmatchIdentityParams());
+      RenderPrimitiveLimitFeImageCase(PrimitiveLimitFilter("inner", 4096)), unfiltered,
+      "primitive_limit_fe_image_4096_offsets", editor::tests::PixelmatchIdentityParams());
   editor::tests::CompareBitmapToBitmap(
-      RenderPrimitiveLimitFeImageCase(PrimitiveLimitFilter("inner", 32, 1)),
-      RenderPrimitiveLimitOracle({}), "primitive_limit_fe_image_33_primitives",
-      editor::tests::PixelmatchIdentityParams());
+      RenderPrimitiveLimitFeImageCase(PrimitiveLimitFilter("inner", 32, 1)), unfiltered,
+      "primitive_limit_fe_image_33_primitives", editor::tests::PixelmatchIdentityParams());
 }
 
-// Appending a 33rd primitive to a rendered filter refuses its element; removing it renders again.
+// Appending a 33rd primitive to a rendered filter renders its element unfiltered; removing it
+// renders filtered again.
 TEST_F(RendererRegressionTests, FilterPrimitiveLimitFollowsDomMutation) {
   SVGDocument document = instantiateSubtree(
       PrimitiveLimitFilter("f", 32) +
@@ -4714,6 +4714,7 @@ TEST_F(RendererRegressionTests, FilterPrimitiveLimitFollowsDomMutation) {
           <rect x="72" y="4" width="8" height="8" fill="lime"/>)svg",
       {}, Vector2i(84, 16));
   const RendererBitmap shifted = RenderPrimitiveLimitOracle({"36"});
+  const RendererBitmap unfiltered = RenderPrimitiveLimitOracle({"4"});
   editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
                                        shifted, "primitive_limit_mutation_before",
                                        editor::tests::PixelmatchIdentityParams());
@@ -4722,9 +4723,9 @@ TEST_F(RendererRegressionTests, FilterPrimitiveLimitFollowsDomMutation) {
   ASSERT_TRUE(filter.has_value());
   SVGFEOffsetElement extra = SVGFEOffsetElement::Create(document);
   filter->appendChild(extra);
-  editor::tests::CompareBitmapToBitmap(
-      RenderDocumentWithBackend(document, ActiveRendererBackend()), RenderPrimitiveLimitOracle({}),
-      "primitive_limit_mutation_appended", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
+                                       unfiltered, "primitive_limit_mutation_appended",
+                                       editor::tests::PixelmatchIdentityParams());
 
   filter->removeChild(extra);
   editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
