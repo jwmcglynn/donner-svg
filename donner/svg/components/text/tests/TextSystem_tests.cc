@@ -2171,6 +2171,57 @@ TEST_F(TextSystemTest, FirstLinePseudoSpansShareSnapshotsAndRespectRetainedStyle
   }
 }
 
+TEST_F(TextSystemTest, FirstLinePseudoBudgetRefusalLatchesAcrossSubsequentSpans) {
+  auto document = ParseAndCompute(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-line { fill: red; }
+        .a { font-size: 10px; }
+        .b { font-size: 20px; }
+      </style>
+<text id="t"><tspan class="a">A</tspan><tspan class="b">B</tspan><tspan class="a">C</tspan></text>
+    </svg>
+  )");
+
+  Registry& registry = document.registry();
+  const Entity textEntity = document.querySelector("#t")->unsafeEntityHandle().entity();
+  auto* pseudo = registry.try_get<ComputedTextPseudoStylesComponent>(textEntity);
+  ASSERT_NE(pseudo, nullptr);
+
+  // Allow room for two merged PropertyRegistry snapshots (the leading root span and "A") so "B"
+  // trips the budget and "C" (same base style as "A") stops immediately via the latched refusal.
+  pseudo->retainedStyleBytes =
+      std::make_shared<RetainedStyleBytes>(2 * sizeof(PropertyRegistry) + 256);
+  registry.remove<ComputedTextComponent>(textEntity);
+  ParseWarningSink warningSink;
+  TextSystem().instantiateComputedComponent(EntityHandle(registry, textEntity), warningSink);
+
+  const auto& computed = registry.get<ComputedTextComponent>(textEntity);
+  const ComputedTextComponent::TextSpan* spanA = nullptr;
+  const ComputedTextComponent::TextSpan* spanB = nullptr;
+  const ComputedTextComponent::TextSpan* spanC = nullptr;
+  for (const auto& span : computed.spans) {
+    if (span.text == "A") {
+      spanA = &span;
+    } else if (span.text == "B") {
+      spanB = &span;
+    } else if (span.text == "C") {
+      spanC = &span;
+    }
+  }
+  ASSERT_NE(spanA, nullptr);
+  ASSERT_NE(spanB, nullptr);
+  ASSERT_NE(spanC, nullptr);
+  EXPECT_NE(spanA->pseudoStyle, nullptr);
+  EXPECT_TRUE(spanA->hasFirstLinePseudoStyle);
+  EXPECT_EQ(spanB->pseudoStyle, nullptr);
+  EXPECT_FALSE(spanB->hasFirstLinePseudoStyle);
+  EXPECT_TRUE(spanB->firstLineOverrideMask.none());
+  EXPECT_EQ(spanC->pseudoStyle, nullptr);
+  EXPECT_FALSE(spanC->hasFirstLinePseudoStyle);
+  EXPECT_TRUE(spanC->firstLineOverrideMask.none());
+}
+
 TEST_F(TextSystemTest, FirstLinePseudoStyleDeepTspanTreePreservesOverridesAndSharesSnapshots) {
   std::string svg = R"(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">

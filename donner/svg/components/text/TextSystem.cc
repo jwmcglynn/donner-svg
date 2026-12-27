@@ -1208,12 +1208,23 @@ private:
     }
   }
 
-  struct MergedPseudoCacheEntry {
+  struct MergedPseudoCacheKey {
     const PropertyRegistry* baseProps = nullptr;
     const PropertyRegistry* pseudoProps = nullptr;
     bool isFirstLine = false;
     ComputedTextComponent::TextSpan::PseudoPropertyMask appliedMask;
-    std::shared_ptr<const PropertyRegistry> merged;
+    bool operator==(const MergedPseudoCacheKey&) const = default;
+  };
+
+  struct MergedPseudoCacheKeyHash {
+    std::size_t operator()(const MergedPseudoCacheKey& key) const {
+      std::size_t h = std::hash<const PropertyRegistry*>()(key.baseProps);
+      const auto combine = [&h](std::size_t v) { h ^= v + 0x9e3779b9u + (h << 6) + (h >> 2); };
+      combine(std::hash<const PropertyRegistry*>()(key.pseudoProps));
+      combine(std::hash<bool>()(key.isFirstLine));
+      combine(std::hash<ComputedTextComponent::TextSpan::PseudoPropertyMask>()(key.appliedMask));
+      return h;
+    }
   };
 
   std::shared_ptr<const PropertyRegistry> allocateMergedPseudoStyle(
@@ -1221,6 +1232,7 @@ private:
     const std::size_t bytes = sizeof(PropertyRegistry) + merged.complexPropertyBytes();
     const std::shared_ptr<RetainedStyleBytes> account = retainedStyleBytes_;
     if (account && !account->reserve(bytes)) {
+      pseudoStyleBudgetRejected_ = true;
       return nullptr;
     }
     auto* heapProps = new PropertyRegistry(std::move(merged));
@@ -1234,15 +1246,9 @@ private:
   }
 
   std::shared_ptr<const PropertyRegistry> findCachedPseudoStyle(
-      const PropertyRegistry* baseProps, const PropertyRegistry* pseudoProps, bool isFirstLine,
-      const ComputedTextComponent::TextSpan::PseudoPropertyMask& appliedMask) const {
-    for (const auto& entry : pseudoStyleCache_) {
-      if (entry.baseProps == baseProps && entry.pseudoProps == pseudoProps &&
-          entry.isFirstLine == isFirstLine && entry.appliedMask == appliedMask) {
-        return entry.merged;
-      }
-    }
-    return nullptr;
+      const MergedPseudoCacheKey& key) const {
+    const auto it = pseudoStyleCache_.find(key);
+    return it != pseudoStyleCache_.end() ? it->second : nullptr;
   }
 
   const ComputedTextComponent::TextSpan::PseudoPropertyMask* firstLineDescendantMask(
@@ -1256,6 +1262,9 @@ private:
   std::shared_ptr<const PropertyRegistry> mergeSpanPseudoStyle(
       ComputedTextComponent::TextSpan& span, const PropertyRegistry& pseudoProps,
       bool isFirstLine) const {
+    if (pseudoStyleBudgetRejected_) {
+      return nullptr;
+    }
     const PropertyRegistry* baseProps = resolveBasePropertiesForSpan(span);
     if (!baseProps) {
       return nullptr;
@@ -1284,8 +1293,8 @@ private:
       appliedMask.set(index.value);
     });
 
-    std::shared_ptr<const PropertyRegistry> result =
-        findCachedPseudoStyle(baseProps, &pseudoProps, isFirstLine, appliedMask);
+    const MergedPseudoCacheKey cacheKey{baseProps, &pseudoProps, isFirstLine, appliedMask};
+    std::shared_ptr<const PropertyRegistry> result = findCachedPseudoStyle(cacheKey);
     if (!result) {
       PropertyRegistry merged = *baseProps;
       auto dstTuple = merged.allPropertiesMutable();
@@ -1298,8 +1307,7 @@ private:
       if (!result) {
         return nullptr;
       }
-      pseudoStyleCache_.push_back(
-          MergedPseudoCacheEntry{baseProps, &pseudoProps, isFirstLine, appliedMask, result});
+      pseudoStyleCache_.emplace(cacheKey, result);
     }
 
     CommitPseudoSpanMetadata(span, isFirstLine, appliedMask, overridesFill, overridesStroke);
@@ -1407,6 +1415,9 @@ private:
   void applyFirstLinePseudoStyle(const PropertyRegistry& firstLineProps) {
     const auto firstLineDecoration = buildFirstLineDecorationStyle(firstLineProps);
     for (std::size_t i = 0; i < computed_.spans.size(); ++i) {
+      if (pseudoStyleBudgetRejected_) {
+        return;
+      }
       if (computed_.spans[i].hidden) {
         continue;
       }
@@ -1416,12 +1427,16 @@ private:
         if (newlinePos > 0) {
           splitSpanAtByte(i, newlinePos);
           applyPseudoStyleToSpan(computed_.spans[i], firstLineProps, /*isFirstLine=*/true);
-          computed_.spans[i].firstLineDecorationStyle = firstLineDecoration;
+          if (!pseudoStyleBudgetRejected_) {
+            computed_.spans[i].firstLineDecorationStyle = firstLineDecoration;
+          }
         }
         return;
       }
       applyPseudoStyleToSpan(computed_.spans[i], firstLineProps, /*isFirstLine=*/true);
-      computed_.spans[i].firstLineDecorationStyle = firstLineDecoration;
+      if (!pseudoStyleBudgetRejected_) {
+        computed_.spans[i].firstLineDecorationStyle = firstLineDecoration;
+      }
     }
   }
 
@@ -1543,7 +1558,7 @@ private:
       applyFirstLinePseudoStyle(*pseudoStyles->firstLine);
       computed_.needsWrappedFirstLineTrim = true;
     }
-    if (pseudoStyles->firstLetter) {
+    if (pseudoStyles->firstLetter && !pseudoStyleBudgetRejected_) {
       applyFirstLetterPseudoStyle(*pseudoStyles->firstLetter);
     }
   }
@@ -1557,9 +1572,12 @@ private:
   std::vector<RcString> userLanguages_;
   std::vector<RcString> supportedExtensions_;
   std::shared_ptr<RetainedStyleBytes> retainedStyleBytes_;
+  mutable bool pseudoStyleBudgetRejected_ = false;
   mutable std::unordered_map<Entity, ComputedTextComponent::TextSpan::PseudoPropertyMask>
       descendantOverrideMasks_;
-  mutable std::vector<MergedPseudoCacheEntry> pseudoStyleCache_;
+  mutable std::unordered_map<MergedPseudoCacheKey, std::shared_ptr<const PropertyRegistry>,
+                             MergedPseudoCacheKeyHash>
+      pseudoStyleCache_;
 };
 
 }  // namespace
