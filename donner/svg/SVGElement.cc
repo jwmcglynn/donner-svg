@@ -90,20 +90,29 @@ void markStyleCascadeDirty(EntityHandle handle, uint16_t extraFlags = 0) {
   (void)components::InvalidateTextLayout(handle);
 }
 
-/// Ensures the document's parsed-payload budget covers expanded complex property storage (such as
-/// multi-layer `mask` shorthand vectors) beyond the initial authored-byte estimate.
-bool ReserveExpandedStylePayload(const ElementAnchor& handle,
-                                 const components::StyleComponent& candidate) {
-  const std::size_t complexBytes = candidate.complexPropertyBytes();
-  if (complexBytes == 0) {
-    return true;
-  }
+/// Synchronizes the document's parsed-payload budget for expanded complex property storage (such as
+/// multi-layer `mask` shorthand vectors) in its own category so unrelated XML attribute edits
+/// cannot overwrite or drop the style reservation.
+bool SyncExpandedStylePayload(const ElementAnchor& handle,
+                              const components::StyleComponent& candidate) {
   auto* budget = handle.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
   if (budget == nullptr) {
     return true;
   }
-  return budget->reserveAtLeast(handle.entity(), complexBytes,
-                                components::ParsedPayloadResourceBudget::Category::Attribute);
+  const std::size_t complexBytes = candidate.complexPropertyBytes();
+  constexpr auto kStylePayload = components::ParsedPayloadResourceBudget::Category::StylePayload;
+  if (complexBytes == 0 && budget->reservedBytes(handle.entity(), kStylePayload) == 0) {
+    return true;
+  }
+  return budget->reserve(handle.entity(), complexBytes, kStylePayload);
+}
+
+void ReleaseExpandedStylePayload(const ElementAnchor& handle) {
+  auto* budget = handle.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
+  constexpr auto kStylePayload = components::ParsedPayloadResourceBudget::Category::StylePayload;
+  if (budget != nullptr && budget->reservedBytes(handle.entity(), kStylePayload) != 0) {
+    (void)budget->reserve(handle.entity(), 0, kStylePayload);
+  }
 }
 
 /// Attributes outside the presentation whitelist do not need a style registry.
@@ -121,7 +130,7 @@ ParseResult<bool> TrySetCommonPresentationAttribute(const ElementAnchor& handle,
   if (result.hasError() || !result.result()) {
     return result;
   }
-  if (!ReserveExpandedStylePayload(handle, candidate)) {
+  if (!SyncExpandedStylePayload(handle, candidate)) {
     return ParseDiagnostic::Error(
         "Presentation attribute exceeds the document parsed-payload budget",
         SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
@@ -586,6 +595,9 @@ bool RemovePresentationDeclaration(const ElementAnchor& handle, DocumentWriteAcc
   const Clear result = style ? style->clearPresentationAttribute(name)
                              : PropertyRegistry().clearPresentationAttribute(name);
   if (result == Clear::Cleared) {
+    if (style != nullptr) {
+      (void)SyncExpandedStylePayload(handle, *style);
+    }
     MarkPresentationAttributeDirty(handle, elementType, name, name, true, route);
   } else if (result == Clear::NotSet) {
     // The attribute may still be present, overridden by `style` or holding a value that did not
@@ -1165,8 +1177,10 @@ void RestoreStyleAttributeAndComponent(
   }
   if (previousStyleComponent.has_value()) {
     handle.emplace_or_replace<components::StyleComponent>(access, *previousStyleComponent);
+    (void)SyncExpandedStylePayload(handle, *previousStyleComponent);
   } else {
     handle.remove<components::StyleComponent>(access);
+    ReleaseExpandedStylePayload(handle);
   }
 }
 
@@ -1314,7 +1328,7 @@ void SVGElement::setStyleImpl(std::string_view style) {
     candidate = *existing;
   }
   const bool parsed = candidate.setStyle(style);
-  if (parsed && !ReserveExpandedStylePayload(handle_, candidate)) {
+  if (parsed && !SyncExpandedStylePayload(handle_, candidate)) {
     if (auto* existing = handle_.try_get<components::StyleComponent>(access)) {
       existing->styleParseRejected = true;
     }
@@ -1373,7 +1387,7 @@ void SVGElement::updateStyle(std::string_view style) {
     return;
   }
   const auto* updated = handle_.try_get<components::StyleComponent>();
-  const bool payloadAccepted = updated == nullptr || ReserveExpandedStylePayload(handle_, *updated);
+  const bool payloadAccepted = updated == nullptr || SyncExpandedStylePayload(handle_, *updated);
   if (!payloadAccepted || !SyncStyleUpdateToXmlSource(*this, handle_, access, previousStyleAttr,
                                                       getAttribute("style"))) {
     RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr, previousStyleComponent);

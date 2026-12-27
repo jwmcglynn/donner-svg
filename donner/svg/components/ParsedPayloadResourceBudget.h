@@ -21,6 +21,7 @@ public:
     Attribute,      ///< Parsed XML attribute representations.
     Stylesheet,     ///< Parsed stylesheet representations.
     ProjectedText,  ///< SVG text projected from the XML tree.
+    StylePayload,   ///< Expanded complex style property representations.
   };
 
   /// Local ceiling for all retained parsed payloads.
@@ -142,15 +143,6 @@ public:
     return reservedBytes(reservations_[index], entity);
   }
 
-  /// Ensure an entity's reservation in \p category covers at least \p minimumBytes.
-  /// Returns true if already covered or the increased reservation succeeds.
-  bool reserveAtLeast(Entity entity, std::size_t minimumBytes, Category category) {
-    if (minimumBytes <= reservedBytes(entity, category)) {
-      return true;
-    }
-    return reserve(entity, minimumBytes, category);
-  }
-
   /// Release every parsed-payload reservation owned by one entity.
   void release(Entity entity) {
     for (std::size_t index = 0; index < reservations_.size(); ++index) {
@@ -179,7 +171,8 @@ public:
 
     stats_.retainedBytes += bytes;
     switch (category) {
-      case Category::Attribute: stats_.attributeBytes += bytes; break;
+      case Category::Attribute:
+      case Category::StylePayload: stats_.attributeBytes += bytes; break;
       case Category::Stylesheet: stats_.stylesheetBytes += bytes; break;
       case Category::ProjectedText: stats_.projectedTextBytes += bytes; break;
     }
@@ -295,7 +288,8 @@ private:
 
   std::size_t& categoryBytes(Category category) {
     switch (category) {
-      case Category::Attribute: return stats_.attributeBytes;
+      case Category::Attribute:
+      case Category::StylePayload: return stats_.attributeBytes;
       case Category::Stylesheet: return stats_.stylesheetBytes;
       case Category::ProjectedText: return stats_.projectedTextBytes;
     }
@@ -305,7 +299,7 @@ private:
   Limits limits_;
   SecurityStats stats_;
   std::shared_ptr<DocumentResourceFamilyBudget> family_;
-  std::array<Reservations, 3> reservations_;
+  std::array<Reservations, 4> reservations_;
   mutable std::uint64_t lookupProbes_ = 0;
 };
 

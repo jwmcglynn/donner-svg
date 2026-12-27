@@ -308,11 +308,11 @@ TEST(SVGParser, ExpandedMaskLayersAreChargedToParsedPayloadBudget) {
   }
   source += "</svg>";
 
-  // One 64-layer `mask="0,...,0"` attribute is estimated at ~8.5 KiB from authored text, but
-  // expands into 8 typed vectors retaining ~20 KiB. Under a 32 KiB parsed-payload budget, at most
+  // One 64-layer `mask="0,...,0"` attribute is estimated at ~8.5 KiB from authored text and
+  // expands into 8 typed vectors retaining ~20 KiB. Under a 40 KiB parsed-payload budget, at most
   // one expanded element fits and subsequent elements must be rejected without retaining vectors.
   SVGParser::Options options;
-  options.maximumParsedPayloadSize = 32 * 1024;
+  options.maximumParsedPayloadSize = 40 * 1024;
   ParseWarningSink warnings;
   auto result = SVGParser::ParseSVG(source, warnings, options);
   ASSERT_THAT(result, NoParseError());
@@ -371,6 +371,71 @@ TEST(SVGParser, RejectedUpdateStyleRestoresStyleAttributeAndSubsequentMerges) {
   EXPECT_THAT(std::string_view(*mergedStyle), testing::Not(testing::HasSubstr("mask")));
   EXPECT_THAT(rect->specifiedStyle()->maskImage.get(), testing::Eq(std::nullopt));
   EXPECT_THAT(rect->specifiedStyle()->opacity.get(), testing::Optional(testing::DoubleEq(0.5)));
+}
+
+TEST(SVGParser, ExpandedMaskPayloadReservationSurvivesUnrelatedAttributeEdits) {
+  std::string compactLayers;
+  for (std::size_t i = 0; i < 64; ++i) {
+    if (i > 0) {
+      compactLayers += ",";
+    }
+    compactLayers += "0";
+  }
+
+  const std::string source = "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r0' mask='" +
+                             compactLayers + "'/><rect id='r1'/></svg>";
+  SVGParser::Options options;
+  options.maximumParsedPayloadSize = 40 * 1024;
+  ParseWarningSink warnings;
+  auto parsed = SVGParser::ParseSVG(source, warnings, options);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+
+  auto r0 = document.querySelector("#r0");
+  auto r1 = document.querySelector("#r1");
+  ASSERT_THAT(r0, testing::Optional(testing::_));
+  ASSERT_THAT(r1, testing::Optional(testing::_));
+
+  const auto* budget = document.registry().ctx().find<components::ParsedPayloadResourceBudget>();
+  ASSERT_THAT(budget, testing::NotNull());
+  constexpr auto kStylePayload = components::ParsedPayloadResourceBudget::Category::StylePayload;
+  const std::size_t stylePayloadBefore =
+      budget->reservedBytes(r0->entityHandle().entity(), kStylePayload);
+  EXPECT_GT(stylePayloadBefore, 0u);
+  const std::size_t retainedBefore = budget->securityStats().retainedBytes;
+
+  // Editing an unrelated attribute replaces Category::Attribute but must keep
+  // Category::StylePayload intact so the document budget still enforces the expanded mask vectors.
+  const xml::ApplySourceEditResult renameEdit =
+      document.setElementAttribute(*r0, xml::XMLQualifiedNameRef("id"), "r0-renamed");
+  EXPECT_TRUE(renameEdit.applied);
+  EXPECT_THAT(renameEdit.diagnostic, testing::Eq(std::nullopt));
+  EXPECT_EQ(budget->reservedBytes(r0->entityHandle().entity(), kStylePayload), stylePayloadBefore);
+  EXPECT_GE(budget->securityStats().retainedBytes, retainedBefore);
+
+  // With #r0 still retaining its expanded mask vectors, adding a second 64-layer mask on #r1 must
+  // still be rejected by the parsed-payload budget.
+  (void)document.setElementAttribute(*r1, xml::XMLQualifiedNameRef("mask"), compactLayers);
+  EXPECT_THAT(budget->securityStats().rejected, testing::IsTrue());
+  EXPECT_LE(budget->securityStats().retainedBytes, options.maximumParsedPayloadSize);
+  const auto* r1Style = r1->specifiedStyle();
+  EXPECT_TRUE(r1Style == nullptr || r1Style->maskImage.getStoredValue() == nullptr);
+
+  // Removing `mask` on #r0 releases its StylePayload reservation so #r1 can now fit within budget.
+  const xml::ApplySourceEditResult removeEdit =
+      document.removeElementAttribute(*r0, xml::XMLQualifiedNameRef("mask"));
+  EXPECT_TRUE(removeEdit.applied);
+  EXPECT_THAT(removeEdit.diagnostic, testing::Eq(std::nullopt));
+  EXPECT_EQ(budget->reservedBytes(r0->entityHandle().entity(), kStylePayload), 0u);
+  EXPECT_LT(budget->securityStats().retainedBytes, retainedBefore);
+
+  const xml::ApplySourceEditResult retryEdit =
+      document.setElementAttribute(*r1, xml::XMLQualifiedNameRef("mask"), compactLayers);
+  EXPECT_TRUE(retryEdit.applied);
+  EXPECT_THAT(retryEdit.diagnostic, testing::Eq(std::nullopt));
+  EXPECT_GT(budget->reservedBytes(r1->entityHandle().entity(), kStylePayload), 0u);
+  ASSERT_THAT(r1->specifiedStyle(), testing::NotNull());
+  EXPECT_THAT(r1->specifiedStyle()->maskImage.getStoredValue(), testing::NotNull());
 }
 
 TEST(SVGParser, StylesheetPointMappingDoesNotChangeExistingRangeEndSemantics) {
