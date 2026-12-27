@@ -144,6 +144,12 @@ export interface CompositedSample {
   /** `window.__donnerWorkerStats.completedResults`. */
   completedResults: number;
   /**
+   * Plain nonzero-delta wheel events targeting `#canvas` between
+   * `startCompositedProbe()` and this sample. Optional for synthetic samples
+   * created outside the probe.
+   */
+  wheelEvents?: number;
+  /**
    * Presented width of the document on screen, CSS px, from
    * `window.__donnerViewportStats`.
    *
@@ -401,6 +407,7 @@ export async function installCompositedProbe(
     if (matchesContentPixel === undefined) {
       throw new Error("composited probe: pixel classifier was not installed");
     }
+    let wheelEvents = 0;
 
     type CapturedSample = CompositedSample & {
       attempts: number;
@@ -418,6 +425,7 @@ export async function installCompositedProbe(
         | "backingWidth"
         | "backingHeight"
         | "completedResults"
+        | "wheelEvents"
         | "presentedDocumentWidth"
         | "presentedFrame"
       >,
@@ -533,6 +541,7 @@ export async function installCompositedProbe(
           backingWidth: 0,
           backingHeight: 0,
           completedResults,
+          wheelEvents,
           presentedDocumentWidth,
           presentedFrame,
         });
@@ -560,6 +569,7 @@ export async function installCompositedProbe(
         backingWidth: surface.width,
         backingHeight: surface.height,
         completedResults,
+        wheelEvents,
         presentedDocumentWidth,
         presentedFrame,
       };
@@ -612,19 +622,38 @@ export async function installCompositedProbe(
       seenContent: false,
       secondReads: [] as SecondRead[],
       lastUsable: null as CompositedSample | null,
+      cleanupWheelListener: null as (() => void) | null,
       start(): void {
+        probe.cleanupWheelListener?.();
+        probe.cleanupWheelListener = null;
         probe.samples.length = 0;
         probe.rawReadbacks.length = 0;
         probe.rawReadbackBytes = 0;
         probe.rawReadbackOverflow = false;
         probe.drawFailures = 0;
         probe.frames = 0;
+        wheelEvents = 0;
         probe.readbackRetries = 0;
         probe.readbackRescues = 0;
         probe.seenContent = false;
         probe.secondReads.length = 0;
         probe.lastUsable = null;
         probe.running = true;
+        if (typeof document.addEventListener === "function") {
+          const onWheel = (event: WheelEvent): void => {
+            if (!probe.running || event.ctrlKey || (event.deltaX === 0 && event.deltaY === 0)) {
+              return;
+            }
+            const surface = document.querySelector<HTMLCanvasElement>("canvas#canvas");
+            if (surface !== null && event.target === surface) {
+              wheelEvents += 1;
+            }
+          };
+          document.addEventListener("wheel", onWheel, { capture: true, passive: true });
+          probe.cleanupWheelListener = () => {
+            document.removeEventListener?.("wheel", onWheel, { capture: true });
+          };
+        }
         const tick = (): void => {
           if (!probe.running) {
             return;
@@ -690,8 +719,11 @@ export async function installCompositedProbe(
       },
       stop(): void {
         probe.running = false;
+        probe.cleanupWheelListener?.();
+        probe.cleanupWheelListener = null;
       },
     };
+    window.__donnerCompositedProbe?.stop?.();
     window.__donnerCompositedProbe = probe;
   }, config);
 }
@@ -1020,6 +1052,132 @@ export function contentMotionFraction(
     movedSamples: moved,
     comparedSamples: compared,
     fraction: compared === 0 ? 0 : moved / compared,
+  };
+}
+
+/** Wheel-event-based pan motion accounting over a sampled window. */
+export interface PanMotionStats {
+  /** Samples with a usable read-back and valid content centroid. */
+  usableSamples: number;
+  /** Usable samples that carried a finite `wheelEvents` count. */
+  wheelCountSamples: number;
+  /** Wheel events observed between the first and last usable sample. */
+  totalWheelEvents: number;
+  /**
+   * Longest run of wheel events seen while the centroid stayed within
+   * `minDeltaReadbackPx` of the last moved position (stops at the last unmoved
+   * sample before movement resumes, or at the last usable sample).
+   */
+  maxUnmovedWheelEvents: number;
+  /**
+   * Largest wheel-event count between two consecutive moved positions
+   * (includes the interval in which the move landed, or runs to the last
+   * usable sample if the document never moved again).
+   */
+  maxWheelEventsBetweenMoves: number;
+  /** Unmoved intervals skipped because they crossed an alternating-leg reversal. */
+  skippedReversalIntervals: number;
+}
+
+export interface PanMotionOptions {
+  /** Centroid delta above which the content counts as moved, read-back px. */
+  minDeltaReadbackPx?: number;
+  /**
+   * Active wheel events per alternating leg when `panStream` reversed direction.
+   * When set, a single unmoved interval shorter than one leg that crosses a leg
+   * boundary resets the baseline instead of counting a symmetric reversal as a
+   * stall.
+   */
+  legWheelEvents?: number;
+}
+
+/**
+ * Measure pan motion against the wheel events that arrived at the canvas.
+ *
+ * Frame-fraction metrics depend on how fast the browser delivers animation
+ * frames and can both fail when the whole page stalls (no wheels arrive either)
+ * and pass on a jumping pan when frames are sparse. Counting wheel events
+ * instead ignores whole-page stalls while still accumulating events across
+ * every interval where the presented document does not move.
+ */
+export function panMotionStats(
+  samples: readonly CompositedSample[],
+  options: PanMotionOptions = {},
+): PanMotionStats {
+  const minDeltaReadbackPx = options.minDeltaReadbackPx ?? 0.25;
+  const legWheelEvents = options.legWheelEvents;
+  const hasLegs = typeof legWheelEvents === "number"
+    && Number.isFinite(legWheelEvents)
+    && legWheelEvents > 0;
+  const legIndex = (wheelCount: number): number =>
+    wheelCount <= 0 ? 0 : Math.floor((wheelCount - 1) / (legWheelEvents as number));
+
+  let usableSamples = 0;
+  let wheelCountSamples = 0;
+  let firstWheelEvents: number | null = null;
+  let lastWheelEvents: number | null = null;
+  let lastMoved: CompositedSample | undefined;
+  let previous: CompositedSample | undefined;
+  let maxUnmovedWheelEvents = 0;
+  let maxWheelEventsBetweenMoves = 0;
+  let skippedReversalIntervals = 0;
+
+  for (const sample of samples) {
+    if (sample.coloredCentroidX < 0 || !sample.drawOk) {
+      continue;
+    }
+    usableSamples += 1;
+    const sampleWheels = sample.wheelEvents;
+    if (typeof sampleWheels !== "number" || !Number.isFinite(sampleWheels)) {
+      previous = sample;
+      continue;
+    }
+    wheelCountSamples += 1;
+    if (firstWheelEvents === null) {
+      firstWheelEvents = sampleWheels;
+    }
+    lastWheelEvents = sampleWheels;
+
+    if (lastMoved === undefined || typeof lastMoved.wheelEvents !== "number") {
+      lastMoved = sample;
+      previous = sample;
+      continue;
+    }
+
+    const moved = Math.abs(sample.coloredCentroidX - lastMoved.coloredCentroidX)
+        > minDeltaReadbackPx
+      || Math.abs(sample.coloredCentroidY - lastMoved.coloredCentroidY) > minDeltaReadbackPx;
+    const wheelsSinceMove = Math.max(0, sampleWheels - lastMoved.wheelEvents);
+    if (moved) {
+      maxWheelEventsBetweenMoves = Math.max(maxWheelEventsBetweenMoves, wheelsSinceMove);
+      lastMoved = sample;
+    } else {
+      const previousWheels = previous?.wheelEvents;
+      const crossedReversal = hasLegs
+        && typeof previousWheels === "number"
+        && Number.isFinite(previousWheels)
+        && sampleWheels - previousWheels < (legWheelEvents as number)
+        && legIndex(previousWheels) !== legIndex(sampleWheels);
+      if (crossedReversal) {
+        skippedReversalIntervals += 1;
+        lastMoved = sample;
+      } else {
+        maxUnmovedWheelEvents = Math.max(maxUnmovedWheelEvents, wheelsSinceMove);
+        maxWheelEventsBetweenMoves = Math.max(maxWheelEventsBetweenMoves, wheelsSinceMove);
+      }
+    }
+    previous = sample;
+  }
+
+  return {
+    usableSamples,
+    wheelCountSamples,
+    totalWheelEvents: firstWheelEvents === null || lastWheelEvents === null
+      ? 0
+      : Math.max(0, lastWheelEvents - firstWheelEvents),
+    maxUnmovedWheelEvents,
+    maxWheelEventsBetweenMoves,
+    skippedReversalIntervals,
   };
 }
 
