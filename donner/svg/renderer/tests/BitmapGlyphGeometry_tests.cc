@@ -14,6 +14,7 @@
 #include "donner/base/tests/Runfiles.h"
 #include "donner/css/FontFace.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -24,16 +25,8 @@
 namespace donner::svg {
 namespace {
 
-SVGDocument BitmapDocument(int angle, bool rotateParent) {
-  const std::string rotation = std::to_string(angle);
-  const std::string group = rotateParent ? "<g transform=\"rotate(" + rotation + " 96 128)\">" : "";
-  const std::string textRotation = rotateParent ? "" : " rotate=\"" + rotation + "\"";
-  SVGDocument document = instantiateSubtree(
-      group +
-          "<text id=\"emoji\" x=\"96\" y=\"128\" font-family=\"BitmapGeometryFixture\" "
-          "font-size=\"32\" textLength=\"64\" lengthAdjust=\"spacingAndGlyphs\"" +
-          textRotation + ">&#x1F601;</text>" + (rotateParent ? "</g>" : ""),
-      {}, Vector2i(256, 256));
+/// Adds the bitmap-only emoji font to \p document as "BitmapGeometryFixture".
+void AddBitmapFont(SVGDocument& document) {
   const auto path = Runfiles::instance().Rlocation(
       "donner/svg/text/tests/font_decoder_corpus/bitmap_emoji_subset.ttf");
   std::ifstream source(path, std::ios::binary);
@@ -52,6 +45,19 @@ SVGDocument BitmapDocument(int angle, bool rotateParent) {
                       ? registry.ctx().get<FontManager>()
                       : registry.ctx().emplace<FontManager>(registry);
   manager.addFontFace(face);
+}
+
+SVGDocument BitmapDocument(int angle, bool rotateParent) {
+  const std::string rotation = std::to_string(angle);
+  const std::string group = rotateParent ? "<g transform=\"rotate(" + rotation + " 96 128)\">" : "";
+  const std::string textRotation = rotateParent ? "" : " rotate=\"" + rotation + "\"";
+  SVGDocument document = instantiateSubtree(
+      group +
+          "<text id=\"emoji\" x=\"96\" y=\"128\" font-family=\"BitmapGeometryFixture\" "
+          "font-size=\"32\" textLength=\"64\" lengthAdjust=\"spacingAndGlyphs\"" +
+          textRotation + ">&#x1F601;</text>" + (rotateParent ? "</g>" : ""),
+      {}, Vector2i(256, 256));
+  AddBitmapFont(document);
   return document;
 }
 
@@ -141,6 +147,26 @@ TEST(BitmapGlyphGeometryTest, RealFontPixelsBoundsHitAndCropMatchParentRotation)
                                          "bitmap_geometry_crop_" + std::to_string(angle),
                                          editor::tests::PixelmatchIdentityParams());
   }
+}
+
+TEST(BitmapGlyphGeometryTest, InlineLinkIsHitOverItsBitmapGlyph) {
+  SVGDocument document = instantiateSubtree(
+      "<text id=\"t\" x=\"32\" y=\"128\" font-family=\"BitmapGeometryFixture\" font-size=\"32\""
+      ">&#x1F601;<a id=\"link\" href=\"#x\">&#x1F601;</a></text>",
+      {}, Vector2i(256, 256));
+  AddBitmapFont(document);
+  DonnerController controller(document);
+  const auto glyphCenter = [&](std::string_view selector) {
+    const auto element = document.querySelector(selector)->cast<SVGTextContentElement>();
+    const auto extent = element.getExtentOfChar(0);
+    EXPECT_THAT(extent.has_value(), testing::IsTrue()) << selector;
+    return extent ? (extent->topLeft + extent->bottomRight) * 0.5 : Vector2d();
+  };
+
+  const auto link = controller.hitTestLink(glyphCenter("#link"));
+  ASSERT_THAT(link, testing::Ne(std::nullopt));
+  EXPECT_EQ(link->linkElement, *document.querySelector("#link"));
+  EXPECT_THAT(controller.hitTestLink(glyphCenter("#t")), testing::Eq(std::nullopt));
 }
 
 }  // namespace

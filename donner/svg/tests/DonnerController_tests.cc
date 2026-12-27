@@ -9,11 +9,17 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <string>
+
+#include "donner/base/MathUtils.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/text/tests/TextTierTestUtils.h"
 
 using testing::ElementsAre;
 using testing::Eq;
@@ -705,6 +711,345 @@ TEST_F(DonnerControllerTest, CapturedHitSnapshotRespectsClipPathAndAncestorOverf
   document.querySelector("#cpRect")->setAttribute("width", "10");
   EXPECT_THAT(snapshot->findIntersecting(Vector2d(20, 20)), Optional(target));
   EXPECT_THAT(controller.findIntersecting(Vector2d(20, 20)), Optional(bg));
+}
+
+// --- Links inside text content ---
+
+/// Returns the point halfway along the advance of one character and a quarter em of 20px text above
+/// its baseline, following the character's rotation, in the local coordinates of its `<text>`.
+Vector2d CharacterPoint(SVGDocument& document, std::string_view selector, std::size_t charnum) {
+  const std::optional<SVGElement> element = document.querySelector(selector);
+  EXPECT_THAT(element, testing::Ne(std::nullopt)) << selector;
+  if (!element) {
+    return Vector2d();
+  }
+  const auto text = element->cast<SVGTextContentElement>();
+  const auto start = text.getStartPositionOfChar(charnum);
+  const auto end = text.getEndPositionOfChar(charnum);
+  const auto rotation = text.getRotationOfChar(charnum);
+  EXPECT_TRUE(start.has_value() && end.has_value() && rotation.has_value())
+      << selector << " has no character " << charnum;
+  if (!start || !end || !rotation) {
+    return Vector2d();
+  }
+  const Vector2d offset((*end - *start).length() * 0.5, -5.0);
+  return *start + Transform2d::Rotate(*rotation * MathConstants<double>::kDegToRad)
+                      .transformPosition(offset);
+}
+
+/// Returns the id of the link at \p point, or `std::nullopt` if there is none.
+std::optional<std::string> LinkIdAt(DonnerController& controller, const Vector2d& point) {
+  const auto link = controller.hitTestLink(point);
+  return link ? std::make_optional(link->linkElement.id().str()) : std::nullopt;
+}
+
+/// @test An `<a>` inside `<text>` is found over its own characters, including its space, and not
+/// over the text around it. The hit element stays the `<text>`, as for `findIntersecting`.
+TEST_F(DonnerControllerTest, InlineLinkInTextIsHitOverItsOwnCharacters) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <text id="t" x="20" y="40" font-size="20"
+        >see <a id="link" href="#spec" target="_blank">SVG 2</a> for details</text>
+    </svg>)svg");
+  DonnerController controller(document);
+  const SVGElement text = *document.querySelector("#t");
+
+  for (const std::size_t charnum : {0u, 1u, 2u, 3u, 4u}) {
+    SCOPED_TRACE(charnum);
+    const auto link = controller.hitTestLink(CharacterPoint(document, "#link", charnum));
+    ASSERT_THAT(link, testing::Ne(std::nullopt));
+    EXPECT_EQ(link->linkElement, *document.querySelector("#link"));
+    EXPECT_THAT(link->href, Eq(RcString("#spec")));
+    EXPECT_THAT(link->target, Optional(RcString("_blank")));
+    EXPECT_EQ(link->hitElement, text);
+  }
+  for (const std::size_t charnum : {0u, 2u, 10u, 14u}) {
+    SCOPED_TRACE(charnum);
+    const Vector2d point = CharacterPoint(document, "#t", charnum);
+    EXPECT_THAT(LinkIdAt(controller, point), Eq(std::nullopt));
+    EXPECT_THAT(controller.findIntersecting(point), Optional(text));
+  }
+}
+
+/// @test Moving across a link's text never leaves the link between two glyphs.
+TEST_F(DonnerControllerTest, InlineLinkHasNoGapsBetweenItsGlyphs) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <text x="20" y="40" font-size="20">H<a id="link" href="#x">i i i</a>H</text>
+    </svg>)svg");
+  DonnerController controller(document);
+  const auto link = document.querySelector("#link")->cast<SVGTextContentElement>();
+  const auto start = link.getStartPositionOfChar(0);
+  const auto end = link.getEndPositionOfChar(4);
+  ASSERT_TRUE(start.has_value() && end.has_value());
+  ASSERT_THAT(end->x, testing::Gt(start->x + 10.0));
+
+  for (double x = start->x + 0.25; x < end->x; x += 0.5) {
+    EXPECT_THAT(LinkIdAt(controller, Vector2d(x, 35)), Optional(Eq("link"))) << "x = " << x;
+  }
+}
+
+/// @test A link around a whole `<text>` is found over all of it, and an inline link inside it wins
+/// over its own characters only.
+TEST_F(DonnerControllerTest, InlineLinkWinsOverLinkAroundTheText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <a id="outer" href="#outer-link"><text id="t" x="20" y="40" font-size="20"
+        >ab <a id="inner" href="#inner-link">cd</a> <a id="plain">ef</a></text></a>
+    </svg>)svg");
+  DonnerController controller(document);
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#t", 0)), Optional(Eq("outer")));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#inner", 1)), Optional(Eq("inner")));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#plain", 0)), Optional(Eq("outer")));
+}
+
+/// @test The innermost link with an `href` wins among inline links and `<tspan>` elements nested in
+/// either order.
+TEST_F(DonnerControllerTest, NestedInlineLinksResolveToInnermostWithHref) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <text x="20" y="40" font-size="20"><tspan id="before">ab</tspan><a id="outer" href="#1"
+        ><tspan id="span">cd</tspan><a id="inner" href="#2"><tspan id="deep">ef</tspan></a
+        ><a id="plain">gh</a></a><tspan id="after">ij<a id="in-span" href="#3">kl</a></tspan></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#before", 0)), Eq(std::nullopt));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#span", 0)), Optional(Eq("outer")));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#deep", 0)), Optional(Eq("inner")));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#plain", 0)), Optional(Eq("outer")));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#after", 0)), Eq(std::nullopt));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#in-span", 1)),
+              Optional(Eq("in-span")));
+}
+
+/// @test The point is mapped through the transforms of the text and its ancestors.
+TEST_F(DonnerControllerTest, InlineLinkInTransformedText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <g transform="translate(100 50)"><text id="t" transform="rotate(30)" x="20" y="40"
+        font-size="20">abc<a id="link" href="#x">def</a>ghi</text></g>
+    </svg>)svg");
+  DonnerController controller(document);
+  const Transform2d documentFromText =
+      Transform2d::Rotate(30.0 * MathConstants<double>::kDegToRad) *
+      Transform2d::Translate(100.0, 50.0);
+  const auto linkAt = [&](std::string_view selector, std::size_t charnum) {
+    return LinkIdAt(controller, documentFromText.transformPosition(
+                                    CharacterPoint(document, selector, charnum)));
+  };
+  EXPECT_THAT(linkAt("#link", 0), Optional(Eq("link")));
+  EXPECT_THAT(linkAt("#link", 2), Optional(Eq("link")));
+  EXPECT_THAT(linkAt("#t", 2), Eq(std::nullopt));
+  EXPECT_THAT(linkAt("#t", 6), Eq(std::nullopt));
+}
+
+/// @test A glyph turned by the `rotate` attribute is hit where it is painted.
+TEST_F(DonnerControllerTest, InlineLinkWithRotatedGlyph) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <text id="t" x="20" y="40" font-size="20">H<a id="link" href="#x" rotate="90">H</a></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  const Vector2d point = CharacterPoint(document, "#link", 0);
+  // The turned glyph hangs below the baseline, further than an upright cell of this font reaches.
+  ASSERT_THAT(point.y, testing::Gt(45.0));
+  EXPECT_THAT(LinkIdAt(controller, point), Optional(Eq("link")));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#t", 0)), Eq(std::nullopt));
+}
+
+/// @test Links are found in text on a path, with glyphs placed whole or stretched along it.
+TEST_F(DonnerControllerTest, InlineLinkInTextPath) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string method : {"align", "stretch"}) {
+    SCOPED_TRACE(method);
+    SVGDocument document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+        <path id="p" d="M50 20V300" fill="none"/>
+        <text font-size="20"><textPath id="t" href="#p" method=")svg" +
+                                    method +
+                                    R"svg(">abc<a id="link" href="#x">def</a>ghi</textPath></text>
+      </svg>)svg");
+    DonnerController controller(document);
+    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#link", 0)), Optional(Eq("link")));
+    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#link", 2)), Optional(Eq("link")));
+    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#t", 1)), Eq(std::nullopt));
+    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#t", 7)), Eq(std::nullopt));
+  }
+}
+
+/// @test Characters that do not fit on their path are not rendered and are not a link anywhere.
+TEST_F(DonnerControllerTest, InlineLinkPastTheEndOfItsPathIsNotHit) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <path id="p" d="M0 12H36" fill="none"/>
+      <text id="t" font-size="20"><textPath href="#p">MM<a href="#x">MMMM</a></textPath></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  for (double x = 1.0; x < 36.0; x += 2.0) {
+    for (double y = -4.0; y < 16.0; y += 2.0) {
+      EXPECT_THAT(LinkIdAt(controller, Vector2d(x, y)), Eq(std::nullopt)) << x << ", " << y;
+    }
+  }
+  EXPECT_THAT(controller.findIntersecting(Vector2d(8, 5)), Optional(*document.querySelector("#t")));
+}
+
+/// @test Links are found in vertical text, with glyphs set sideways or upright.
+TEST_F(DonnerControllerTest, InlineLinkInVerticalText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string orientation : {"sideways", "upright"}) {
+    SCOPED_TRACE(orientation);
+    SVGDocument document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+        <text id="t" x="100" y="20" font-size="20" style="writing-mode: vertical-rl;
+          text-orientation: )svg" + orientation +
+                                    R"svg(">HHH<a id="link" href="#x">HHH</a>HHH</text>
+      </svg>)svg");
+    DonnerController controller(document);
+    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#link", 0)), Optional(Eq("link")));
+    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#link", 2)), Optional(Eq("link")));
+    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#t", 1)), Eq(std::nullopt));
+    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#t", 7)), Eq(std::nullopt));
+  }
+}
+
+/// @test Where characters of one `<text>` overlap, the one painted last decides.
+TEST_F(DonnerControllerTest, OverlappingCharactersResolveToTheTopmost) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <text x="20" y="40" font-size="20">H<a id="above" href="#x" x="20">H</a></text>
+      <text x="120" y="40" font-size="20"><a id="below" href="#x">H</a><tspan x="120">H</tspan
+        ></text>
+      <text x="220" y="40" font-size="20"><a id="through" href="#x">H</a
+        ><tspan x="220" pointer-events="none">H</tspan></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#above", 0)), Optional(Eq("above")));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#below", 0)), Eq(std::nullopt));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#through", 0)),
+              Optional(Eq("through")));
+}
+
+/// @test An element painted over an inline link occludes it.
+TEST_F(DonnerControllerTest, ElementOverInlineLinkOccludesIt) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <text x="20" y="40" font-size="20">H<a id="link" href="#x">HHHH</a></text>
+      <rect width="40" height="100" transform="translate(-100)" id="cover"/>
+    </svg>)svg");
+  DonnerController controller(document);
+  const Vector2d first = CharacterPoint(document, "#link", 0);
+  const Vector2d last = CharacterPoint(document, "#link", 3);
+  EXPECT_THAT(LinkIdAt(controller, first), Optional(Eq("link")));
+
+  document.querySelector("#cover")->setAttribute(
+      "transform", "translate(" + std::to_string(first.x + 5.0 - 40.0) + ")");
+  EXPECT_THAT(LinkIdAt(controller, first), Eq(std::nullopt));
+  EXPECT_THAT(LinkIdAt(controller, last), Optional(Eq("link")));
+}
+
+/// @test A character is part of a link only if its own element receives pointer events there. The
+/// `<text>` itself is still hit.
+TEST_F(DonnerControllerTest, InlineLinkHonorsPointerEventsAndVisibility) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 100">
+      <text id="t" x="20" y="40" font-size="20">H<a href="#x"
+        ><tspan id="on">H</tspan><tspan id="none" pointer-events="none">H</tspan
+        ><tspan id="hidden" visibility="hidden">H</tspan
+        ><tspan id="hidden-all" visibility="hidden" pointer-events="all">H</tspan
+        ><tspan id="unpainted" fill="none">H</tspan
+        ><tspan id="unpainted-visible" fill="none" pointer-events="visible">H</tspan
+        ></a>H</text>
+    </svg>)svg");
+  DonnerController controller(document);
+  const auto isLinked = [&](std::string_view selector) {
+    const Vector2d point = CharacterPoint(document, selector, 0);
+    EXPECT_THAT(controller.findIntersecting(point), Optional(*document.querySelector("#t")));
+    return controller.hitTestLink(point).has_value();
+  };
+  EXPECT_THAT(isLinked("#on"), testing::IsTrue());
+  EXPECT_THAT(isLinked("#none"), testing::IsFalse());
+  EXPECT_THAT(isLinked("#hidden"), testing::IsFalse());
+  EXPECT_THAT(isLinked("#hidden-all"), testing::IsTrue());
+  EXPECT_THAT(isLinked("#unpainted"), testing::IsFalse());
+  EXPECT_THAT(isLinked("#unpainted-visible"), testing::IsTrue());
+}
+
+/// @test An inline link with `display="none"` takes no space and is not found in its text.
+TEST_F(DonnerControllerTest, InlineLinkWithDisplayNoneIsNotHit) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <text x="20" y="40" font-size="20">HH<a href="#x" display="none">HH</a>HH</text>
+    </svg>)svg");
+  DonnerController controller(document);
+  for (double x = 20.0; x < 120.0; x += 2.0) {
+    EXPECT_THAT(LinkIdAt(controller, Vector2d(x, 35)), Eq(std::nullopt)) << "x = " << x;
+  }
+}
+
+/// @test A gap that `dx` opens inside a `<text>` belongs to no character, so only a link around the
+/// whole `<text>` is found there.
+TEST_F(DonnerControllerTest, GapInTextResolvesToLinkAroundTheText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <text x="20" y="40" font-size="20"><a href="#x">H<tspan dx="60">H</tspan></a></text>
+      <a id="outer" href="#outer-link"><text x="20" y="140" font-size="20"
+        ><a href="#x">H<tspan dx="60">H</tspan></a></text></a>
+    </svg>)svg");
+  DonnerController controller(document);
+  EXPECT_THAT(controller.findIntersecting(Vector2d(65, 35)), testing::Ne(std::nullopt));
+  EXPECT_THAT(LinkIdAt(controller, Vector2d(65, 35)), Eq(std::nullopt));
+  EXPECT_THAT(LinkIdAt(controller, Vector2d(65, 135)), Optional(Eq("outer")));
+}
+
+/// @test An inline link in text instantiated by `<use>` wins over a link around the `<use>`, and
+/// the hit element is the `<use>`.
+TEST_F(DonnerControllerTest, InlineLinkInsideUseWinsOverLinkWrappingUse) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <text id="t" x="20" y="40" font-size="20">ab<a id="inner" href="#x">cd</a></text>
+      <a id="outer" href="#y"><use id="u" href="#t" y="100"/></a>
+    </svg>)svg");
+  DonnerController controller(document);
+  const Vector2d instanceOffset(0.0, 100.0);
+  const auto inside =
+      controller.hitTestLink(CharacterPoint(document, "#inner", 0) + instanceOffset);
+  ASSERT_THAT(inside, testing::Ne(std::nullopt));
+  EXPECT_EQ(inside->linkElement, *document.querySelector("#inner"));
+  EXPECT_EQ(inside->hitElement, *document.querySelector("#u"));
+
+  const auto outside = controller.hitTestLink(CharacterPoint(document, "#t", 0) + instanceOffset);
+  ASSERT_THAT(outside, testing::Ne(std::nullopt));
+  EXPECT_EQ(outside->linkElement, *document.querySelector("#outer"));
+}
+
+/// @test An instance whose text inherits another font size from its `<use>` is tested with its own
+/// layout.
+TEST_F(DonnerControllerTest, InlineLinkInsideUseFollowsTheInstanceFontSize) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <defs font-size="5"><text id="t" x="20" y="40">HH<a id="link" href="#x">HH</a>H</text></defs>
+      <text id="large" x="20" y="40" font-size="20">HH<a id="large-link">HH</a>H</text>
+      <use href="#t" font-size="20" y="100"/>
+    </svg>)svg");
+  DonnerController controller(document);
+  const Vector2d text = CharacterPoint(document, "#large", 0);
+  const Vector2d link = CharacterPoint(document, "#large-link", 1);
+  EXPECT_THAT(LinkIdAt(controller, text + Vector2d(0.0, 100.0)), Eq(std::nullopt));
+  EXPECT_THAT(LinkIdAt(controller, link + Vector2d(0.0, 100.0)), Optional(Eq("link")));
 }
 
 }  // namespace donner::svg
