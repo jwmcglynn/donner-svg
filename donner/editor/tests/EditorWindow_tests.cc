@@ -24,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 // Resizing a window is the one thing these cases ask of the window library directly.
@@ -4346,6 +4347,80 @@ TEST(EditorWindowTest, RepeatedPartialFramesWakeAPendingAdmissionAtMostThreeTime
   EXPECT_THAT(completionWakes, testing::AllOf(testing::Gt(0u), testing::Le(3u)))
       << "a frame that never presents must not keep the event loop redrawing";
 }
+
+/// Returns the callback that \p set installs on \p window, and leaves it installed.
+template <typename Callback>
+Callback InstalledCallback(GLFWwindow* window, Callback (*set)(GLFWwindow*, Callback)) {
+  const Callback installed = set(window, nullptr);
+  std::ignore = set(window, installed);
+  return installed;
+}
+
+/// Reports mouse and keyboard input of the host to \p window as GLFW does, through the callbacks
+/// that are installed on it.
+void ReportHostInput(GLFWwindow* window) {
+  if (const auto callback = InstalledCallback(window, &glfwSetCursorEnterCallback)) {
+    callback(window, GLFW_TRUE);
+  }
+  if (const auto callback = InstalledCallback(window, &glfwSetCursorPosCallback)) {
+    callback(window, 12.0, 18.0);
+  }
+  if (const auto callback = InstalledCallback(window, &glfwSetMouseButtonCallback)) {
+    callback(window, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+  }
+  if (const auto callback = InstalledCallback(window, &glfwSetScrollCallback)) {
+    callback(window, 0.0, 1.0);
+  }
+  if (const auto callback = InstalledCallback(window, &glfwSetKeyCallback)) {
+    callback(window, GLFW_KEY_A, 0, GLFW_PRESS, 0);
+  }
+  if (const auto callback = InstalledCallback(window, &glfwSetCharCallback)) {
+    callback(window, 'a');
+  }
+}
+
+TEST(EditorWindowTest, HiddenWindowIgnoresHostInput) {
+  EditorWindow window(EditorWindowOptions{
+      .title = "Host input test", .initialWidth = 64, .initialHeight = 64, .visible = false});
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  EXPECT_THAT(window.receivesHostInput(), testing::IsFalse());
+
+  window.beginFrame();
+  window.endFrame();
+  ReportHostInput(window.rawHandle());
+  EXPECT_THAT(window.hasQueuedInputEvents(), testing::IsFalse());
+  window.beginFrame();
+  EXPECT_THAT(window.inputEventsConsumedThisFrame(), testing::IsFalse());
+  EXPECT_THAT(ImGui::IsMousePosValid(), testing::IsFalse());
+  EXPECT_THAT(ImGui::GetIO().MouseDown[0], testing::IsFalse());
+  window.endFrame();
+
+  // Input that a test feeds itself still arrives.
+  ImGui::GetIO().AddMousePosEvent(20.0f, 30.0f);
+  window.beginFrame();
+  EXPECT_THAT(ImGui::GetIO().MousePos.x, testing::Eq(20.0f));
+  EXPECT_THAT(ImGui::GetIO().MousePos.y, testing::Eq(30.0f));
+  window.endFrame();
+}
+
+#if defined(__linux__)
+// Only here, because an offscreen window uses no display on Linux, even if it counts as visible.
+TEST(EditorWindowTest, VisibleWindowReceivesHostInput) {
+  EXPECT_THAT(EditorWindowOptions{}.visible, testing::IsTrue());
+  EditorWindow window(EditorWindowOptions{.title = "Host input test",
+                                          .initialWidth = 64,
+                                          .initialHeight = 64,
+                                          .visible = true,
+                                          .offscreen = true});
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  EXPECT_THAT(window.receivesHostInput(), testing::IsTrue());
+
+  window.beginFrame();
+  window.endFrame();
+  ReportHostInput(window.rawHandle());
+  EXPECT_THAT(window.hasQueuedInputEvents(), testing::IsTrue());
+}
+#endif
 
 TEST(EditorWindowTest, FrameRecordsInputQueuedBeforeImGuiConsumption) {
   EditorWindow window(EditorWindowOptions{

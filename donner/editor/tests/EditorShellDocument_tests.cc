@@ -958,6 +958,27 @@ TEST(EditorShellTest, ReturningFromFileDialogDiscardsQueuedAndHeldInput) {
   window.endFrame();
 }
 
+// Loading a document resets the input as a closed file dialog does. A visible window then reads the
+// pointer of the machine again. The pointer is always somewhere, so a hidden window that reads it
+// gets a valid position wherever the pointer rests.
+TEST(EditorShellTest, OpeningDocumentInAHiddenWindowDoesNotReadTheHostPointer) {
+  gui::EditorWindow window(TestWindowOptions({.title = "Open without the host pointer"}));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  const auto path = TempPathForTest("open-without-host-pointer.svg");
+  WriteTextFile(path, kInitialSvg);
+  std::string error;
+  ASSERT_TRUE(EditorShellTestAccess::TryOpenPath(shell, path.string(), &error)) << error;
+
+  EXPECT_FALSE(window.hasQueuedInputEvents());
+  window.beginFrame();
+  EXPECT_FALSE(ImGui::IsMousePosValid());
+  window.endFrame();
+}
+
 TEST(EditorShellTest, FirstSelectionClickAfterDialogDoesNotMoveTheShape) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());

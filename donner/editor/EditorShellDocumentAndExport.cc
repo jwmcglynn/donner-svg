@@ -1335,7 +1335,7 @@ void EditorShell::resetFileDialogInput() {
     io.MouseClickedTime[button] = -DBL_MAX;
     io.MouseDragMaxDistanceSqr[button] = 0.0f;
   }
-  if (window_.rawHandle() != nullptr) {
+  if (window_.receivesHostInput() && window_.rawHandle() != nullptr) {
     double x = 0.0;
     double y = 0.0;
     glfwGetCursorPos(window_.rawHandle(), &x, &y);
