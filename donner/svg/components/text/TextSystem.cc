@@ -1456,6 +1456,7 @@ private:
 
     bool foundStart = false;
     bool foundLetter = false;
+    bool inLeadingPunctuation = false;
     CharPos startPos{};
     CharPos endPos{};
     GraphemeBreaker graphemeBreaker;
@@ -1469,11 +1470,16 @@ private:
         foundStart = true;
         startPos = {spanIndex, offset};
       }
-      if (IsFirstLetterPunctuation(cp)) {
+      const bool breaks = graphemeBreaker.breakBefore(cp);
+      if (inLeadingPunctuation && !breaks) {
         return StepResult::Continue;
       }
+      if (IsFirstLetterPunctuation(cp)) {
+        inLeadingPunctuation = true;
+        return StepResult::Continue;
+      }
+      inLeadingPunctuation = false;
       foundLetter = true;
-      (void)graphemeBreaker.breakBefore(cp);
       endPos = {spanIndex, offset + step};
       return StepResult::Continue;
     }

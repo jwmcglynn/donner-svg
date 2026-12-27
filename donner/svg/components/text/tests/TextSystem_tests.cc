@@ -2330,4 +2330,27 @@ TEST_F(TextSystemTest, FirstLetterTrailingPunctuationIncludesVariationSelectorCl
   EXPECT_FALSE(computed.spans[1].hasFirstLetterPseudoStyle);
 }
 
+TEST_F(TextSystemTest, FirstLetterLeadingPunctuationIncludesVariationSelectorCluster) {
+  auto document = ParseAndCompute(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-letter { fill: red; }
+      </style>
+      <text id="t">&#x203C;&#xFE0F;AB</text>
+    </svg>
+  )");
+
+  Registry& registry = document.registry();
+  const Entity textEntity = document.querySelector("#t")->unsafeEntityHandle().entity();
+  const auto& computed = registry.get<ComputedTextComponent>(textEntity);
+
+  ASSERT_THAT(computed.spans, testing::SizeIs(2));
+  // U+203C (3 bytes) + U+FE0F (3 bytes) + "A" (1 byte) = 7 bytes.
+  EXPECT_EQ(computed.spans[0].text.size(), 7u);
+  EXPECT_EQ(computed.spans[0].text, RcString("\xE2\x80\xBC\xEF\xB8\x8F\x41"));
+  EXPECT_TRUE(computed.spans[0].hasFirstLetterPseudoStyle);
+  EXPECT_EQ(computed.spans[1].text, RcString("B"));
+  EXPECT_FALSE(computed.spans[1].hasFirstLetterPseudoStyle);
+}
+
 }  // namespace donner::svg::components
