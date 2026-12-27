@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -87,6 +88,8 @@ struct GlRnrReplayOptions {
   bool collectTexturePixelStats = false;
   /// Show the native editor window while replaying.
   bool visible = false;
+  /// Replay-only completed-serial probe forwarded to `EditorWindow` for testing.
+  std::function<std::uint64_t()> presentationCompletionProbeForTesting;
 };
 
 /// One PNG written by \ref RunGlRnrReplay.

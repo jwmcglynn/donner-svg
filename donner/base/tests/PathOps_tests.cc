@@ -2085,4 +2085,76 @@ TEST(PathOpsTest, FindFilledAreaIgnoresDiagonalLinesThatMissRect) {
       FilledAreaIs(Optional(BoxEq(Vector2Near(3000.5, 1500), Vector2Near(3001.1, 1500.1)))));
 }
 
+TEST(PathOpsTest, KeepsCubicWithCuspAtMidpoint) {
+  const Path cusp =
+      PathBuilder().moveTo({0, 0}).curveTo({100, 100}, {0, 100}, {100, 0}).closePath().build();
+  const Path separate = RectPath(200, 0, 50, 50);
+  const Path acrossBase = RectPath(-10, -10, 120, 30);
+  const Path around = RectPath(-10, -10, 200, 200);
+
+  EXPECT_THAT(Boolean(PathBooleanOp::Union, {Input(cusp), Input(separate)}).paths,
+              testing::ElementsAre(AllOf(IsInside(Vector2d(50, 40)), IsInside(Vector2d(225, 25)))));
+  EXPECT_THAT(Boolean(PathBooleanOp::Union, {Input(cusp), Input(acrossBase)}).paths,
+              testing::ElementsAre(AllOf(IsInside(Vector2d(50, 40)), IsInside(Vector2d(50, 0)))));
+  EXPECT_THAT(Boolean(PathBooleanOp::Intersect, {Input(cusp), Input(around)}).paths,
+              testing::ElementsAre(IsInside(Vector2d(50, 40))));
+  EXPECT_THAT(Boolean(PathBooleanOp::Difference, {Input(cusp), Input(separate)}).paths,
+              testing::ElementsAre(IsInside(Vector2d(50, 40))));
+  EXPECT_THAT(Boolean(PathBooleanOp::Difference, {Input(around), Input(cusp)}).paths,
+              testing::ElementsAre(AllOf(IsInside(Vector2d(0, 100)), IsOutside(Vector2d(50, 40)))));
+  EXPECT_THAT(Boolean(PathBooleanOp::Xor, {Input(cusp), Input(separate)}).paths,
+              testing::ElementsAre(AllOf(IsInside(Vector2d(50, 40)), IsInside(Vector2d(225, 25)))));
+}
+
+TEST(PathOpsTest, KeepsSelfCrossingCubic) {
+  const Path loop =
+      PathBuilder().moveTo({0, 0}).curveTo({200, 100}, {-100, 100}, {100, 0}).closePath().build();
+  const Path separate = RectPath(400, 0, 50, 50);
+  const Path acrossBase = RectPath(-200, -10, 500, 20);
+  const Path acrossMiddle = RectPath(-200, 40, 500, 20);
+  const Path around = RectPath(-200, -100, 500, 400);
+
+  EXPECT_THAT(
+      Boolean(PathBooleanOp::Union, {Input(loop), Input(separate)}).paths,
+      testing::ElementsAre(AllOf(IsInside(Vector2d(50, 15)), IsInside(Vector2d(50, 50)),
+                                 IsInside(Vector2d(425, 25)), IsOutside(Vector2d(50, 80)))));
+  EXPECT_THAT(Boolean(PathBooleanOp::Union, {Input(loop), Input(acrossBase)}).paths,
+              testing::ElementsAre(AllOf(IsInside(Vector2d(50, 50)), IsInside(Vector2d(200, 0)))));
+  EXPECT_THAT(Boolean(PathBooleanOp::Intersect, {Input(loop), Input(around)}).paths,
+              testing::ElementsAre(AllOf(IsInside(Vector2d(50, 15)), IsInside(Vector2d(50, 50)))));
+  EXPECT_THAT(Boolean(PathBooleanOp::Difference, {Input(loop), Input(separate)}).paths,
+              testing::ElementsAre(AllOf(IsInside(Vector2d(50, 15)), IsInside(Vector2d(50, 50)))));
+  EXPECT_THAT(Boolean(PathBooleanOp::Difference, {Input(loop), Input(acrossMiddle)}).paths,
+              testing::ElementsAre(AllOf(IsInside(Vector2d(50, 15)), IsInside(Vector2d(50, 68)),
+                                         IsOutside(Vector2d(50, 50)))));
+  EXPECT_THAT(Boolean(PathBooleanOp::Difference, {Input(around), Input(loop)}).paths,
+              testing::ElementsAre(AllOf(IsInside(Vector2d(0, 100)), IsOutside(Vector2d(50, 15)),
+                                         IsOutside(Vector2d(50, 50)))));
+  EXPECT_THAT(Boolean(PathBooleanOp::Xor, {Input(loop), Input(separate)}).paths,
+              testing::ElementsAre(AllOf(IsInside(Vector2d(50, 15)), IsInside(Vector2d(50, 50)),
+                                         IsInside(Vector2d(425, 25)))));
+
+  const PathBooleanInput evenOddLoop{.path = loop, .fillRule = FillRule::EvenOdd};
+  EXPECT_THAT(Boolean(PathBooleanOp::Union, {evenOddLoop, Input(separate)}).paths,
+              testing::ElementsAre(AllOf(IsInside(Vector2d(50, 15)), IsInside(Vector2d(50, 50)),
+                                         IsInside(Vector2d(425, 25)))));
+  EXPECT_THAT(Boolean(PathBooleanOp::Intersect, {evenOddLoop, Input(around)}).paths,
+              testing::ElementsAre(AllOf(IsInside(Vector2d(50, 15)), IsInside(Vector2d(50, 50)))));
+}
+
+TEST(PathOpsTest, KeepsSelfCrossingCubicWithTinyLoop) {
+  const Path separate = RectPath(400, 0, 50, 50);
+  for (const double epsilon : {1e-4, 1e-7}) {
+    const Path tinyLoop = PathBuilder()
+                              .moveTo({0, 0})
+                              .curveTo({100.0 + epsilon, 100}, {-epsilon, 100}, {100, 0})
+                              .closePath()
+                              .build();
+    EXPECT_THAT(
+        Boolean(PathBooleanOp::Union, {Input(tinyLoop), Input(separate)}).paths,
+        testing::ElementsAre(AllOf(IsInside(Vector2d(50, 40)), IsInside(Vector2d(425, 25)))))
+        << "epsilon=" << epsilon;
+  }
+}
+
 }  // namespace donner

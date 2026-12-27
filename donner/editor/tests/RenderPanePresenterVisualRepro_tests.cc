@@ -661,7 +661,8 @@ svg::RendererBitmap CaptureActiveBesideOverview(gui::EditorWindow* window, const
 }
 
 /// Opacity of the tiles, content scale of the window, and pan in logical pixels. Every pan puts the
-/// four edges of the active tile between pixels.
+/// four edges of the active tile between pixels. Every scale gives the window an even number of
+/// pixels each way, as macOS sizes a window in whole points, which are two pixels on some displays.
 struct OverviewSeamCase {
   std::uint8_t alpha;
   double scale;
@@ -729,8 +730,8 @@ TEST_P(OverviewSeamTest, OverviewFillsUpToTheActiveTile) {
 INSTANTIATE_TEST_SUITE_P(EdgesBetweenPixels, OverviewSeamTest,
                          testing::Values(OverviewSeamCase{255, 1.0, Vector2d(0.25, 0.25)},
                                          OverviewSeamCase{128, 1.0, Vector2d(-0.25, 0.75)},
-                                         OverviewSeamCase{255, 1.25, Vector2d(-0.25, 0.75)},
-                                         OverviewSeamCase{128, 1.25, Vector2d(0.25, 0.25)}));
+                                         OverviewSeamCase{255, 1.5, Vector2d(-0.25, 0.75)},
+                                         OverviewSeamCase{128, 1.5, Vector2d(0.25, 0.25)}));
 
 TEST(RenderPanePresenterVisualReproTest, RotatedDragTileUsesItsQuadInsteadOfAxisAlignedBounds) {
   gui::EditorWindow window(gui::EditorWindowOptions{

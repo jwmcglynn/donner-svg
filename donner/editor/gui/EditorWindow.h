@@ -718,6 +718,8 @@ struct EditorWindowOptions {
   /// They are additionally created undecorated: a titled window's frame is
   /// constrained to the display it lands on, and a silently shrunk replay
   /// window changes the editor's layout. See the constructor for details.
+  /// They also take no input from the host, see \ref
+  /// donner::editor::gui::EditorWindow::receivesHostInput "receivesHostInput".
   bool visible = true;
   /// Request an offscreen framebuffer-readback replay surface. Linux uses GLFW's
   /// windowless "null" platform (OSMesa software GL), even when a display is
@@ -1041,6 +1043,12 @@ public:
   [[nodiscard]] const EditorWindowFrameTiming& lastEndFrameTiming() const {
     return lastEndFrameTiming_;
   }
+
+  /// Whether mouse and keyboard input of the host reaches this window. False for a hidden window:
+  /// it still has a place on the screen, so the pointer can be over it, and tests and replays would
+  /// depend on where the pointer rests. Input fed through ImGui or \ref beginFrameWithInput still
+  /// works.
+  [[nodiscard]] bool receivesHostInput() const { return options_.visible; }
 
   /// Install a GLFW user pointer on the wrapped window.
   void setUserPointer(void* pointer);

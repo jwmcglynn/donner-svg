@@ -374,8 +374,11 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         replay pixel goldens identical across modes, and a ThreadSanitizer run of the render worker
         in `Dedicated` mode with scheduler workers (2 days):
         `//donner/editor/tests:render_worker_tests`, `ci_no_threads_render_worker_tests`,
-        `ci_tsan_render_worker_tests`, `//donner/editor/tests:rnr_replay_tests`, and
-        `ci_no_threads_rnr_replay_tests`.
+        `ci_tsan_render_worker_tests`, `//donner/editor/tests:render_worker_compositing_tests`,
+        `ci_no_threads_render_worker_compositing_tests`, `//donner/editor/tests:rnr_replay_tests`,
+        and `ci_no_threads_rnr_replay_tests`. The Geode-only coordinator and E2E suites
+        (`//donner/editor/tests:render_worker_coordinator_tests` and
+        `//donner/editor/tests:render_worker_e2e_tests`) run only with threading enabled.
   - [x] The native symbol check of [Renderer threading](#renderer-threading) over Donner's own
         object files, `//donner:threading_symbol_check_test`, and
         `//donner:threading_symbol_allowlist_test` holding the allow list empty (0.5 day).
@@ -2287,8 +2290,9 @@ clients that size work from documents.
     `//donner/svg/renderer/wasm:threading_symbol_check_test` in the Wasm CI job.
   - The plain Wasm module's transition is reviewed: `build_defs/check_variant_transitions.py`.
   - Identical output in `Dedicated` and `Inline`: the render-worker tests
-    (`//donner/editor/tests:render_worker_tests`) and the editor's replay
-    golden tests, in both modes.
+    (`//donner/editor/tests:render_worker_tests` and
+    `//donner/editor/tests:render_worker_compositing_tests`, plus their `ci_no_threads_`
+    variants) and the editor's replay golden tests, in both modes.
   - Bit-identical client output at every worker count: each client's differential tests, the
     first being 0072's `//donner/svg/components/style:style_parallel_tests`.
   - The debug-only checks (the in-task flag that rejects document guards and blocking helpers

@@ -441,6 +441,78 @@ std::optional<TexturePixelStats> TexturePixelStatsForSnapshot(
       error, "timed out waiting for replay worker before frame " + std::to_string(frame.index));
 }
 
+/// Forwards an optional testing completion probe to the editor window.
+/// @param window Editor window to configure.
+/// @param options Replay options carrying the optional probe callback.
+void ApplyPresentationCompletionProbeForTesting(EditorWindow& window,
+                                                const GlRnrReplayOptions& options) {
+  if (options.presentationCompletionProbeForTesting) {
+    window.setPresentationCompletionProbeForTesting(options.presentationCompletionProbeForTesting);
+  }
+}
+
+/// Polls pending UI submissions until the window can admit the next capture frame, or fails if
+/// the queue times out or the presentation device is lost.
+/// @param window Editor window owning the presentation queue.
+/// @param frame Replayed frame about to be captured.
+/// @param hasCapture Whether this frame will read back its framebuffer.
+/// @param pace Whether to shift @p pacingStart by the wait duration.
+/// @param pacingStart Replay pacing epoch updated when @p pace is true.
+/// @param error Output error message on timeout or device failure.
+[[nodiscard]] bool WaitForPresentationSlotBeforeCapture(
+    EditorWindow& window, const ReproFrame& frame, bool hasCapture, bool pace,
+    std::chrono::steady_clock::time_point& pacingStart, std::string* error) {
+  if (!hasCapture) {
+    return true;
+  }
+  // Wait before polling events or queueing input so waitEventsTimeout cannot interleave.
+  const auto waitStart = std::chrono::steady_clock::now();
+  constexpr std::chrono::seconds kReplayPresentationSlotTimeout(30);
+  const auto deadline = waitStart + kReplayPresentationSlotTimeout;
+  EditorWindow::PresentationProgress progress = window.pollDeferredPresentation();
+  while (progress == EditorWindow::PresentationProgress::Pending &&
+         std::chrono::steady_clock::now() < deadline) {
+    window.waitEventsTimeout(0.001);
+    progress = window.pollDeferredPresentation();
+  }
+  if (pace) {
+    pacingStart += std::chrono::steady_clock::now() - waitStart;
+  }
+  switch (progress) {
+    case EditorWindow::PresentationProgress::Idle:
+    case EditorWindow::PresentationProgress::Ready: return true;
+    case EditorWindow::PresentationProgress::Pending:
+    case EditorWindow::PresentationProgress::Deadline:
+      return SetError(error, "timed out waiting for presentation slot before frame " +
+                                 std::to_string(frame.index));
+    case EditorWindow::PresentationProgress::Failed:
+      return SetError(error, "presentation device failed waiting for slot before frame " +
+                                 std::to_string(frame.index));
+  }
+  return false;
+}
+
+/// Waits for any required worker drain and, on capture frames, an available presentation slot
+/// before polling window events or queueing frame input.
+/// @param options Replay options controlling worker scheduling and pacing.
+/// @param window Editor window owning the presentation queue.
+/// @param shell Editor shell owning the replay render worker.
+/// @param frame Replayed frame about to run.
+/// @param hasCapture Whether this frame will read back its framebuffer.
+/// @param pacingStart Replay pacing epoch shifted by any capture-slot wait when pacing is true.
+/// @param error Output error message on timeout or device failure.
+[[nodiscard]] bool WaitForReplayFrameReadiness(const GlRnrReplayOptions& options,
+                                               EditorWindow& window, EditorShell& shell,
+                                               const ReproFrame& frame, bool hasCapture,
+                                               std::chrono::steady_clock::time_point& pacingStart,
+                                               std::string* error) {
+  if (!WaitForReplayWorkerBeforeFrame(options, shell, frame, error)) {
+    return false;
+  }
+  return WaitForPresentationSlotBeforeCapture(window, frame, hasCapture, options.pace, pacingStart,
+                                              error);
+}
+
 bool ValidateReplayDocumentHold(const GlRnrReplayOptions& options, std::string* error) {
   if (options.workerDocumentAccessHoldStartFrame != -1 ||
       options.workerDocumentAccessHoldEndFrame != -1) {
@@ -591,6 +663,7 @@ bool RunGlRnrReplay(const GlRnrReplayOptions& options, GlRnrReplayResult* result
     }
     return SetError(error, "failed to initialize editor window");
   }
+  ApplyPresentationCompletionProbeForTesting(window, options);
 
   EditorShell shell(
       window,
@@ -643,7 +716,7 @@ bool RunGlRnrReplay(const GlRnrReplayOptions& options, GlRnrReplayResult* result
   Vector2d lastLeftMousePressDoc = Vector2d::Zero();
   // Space held, from the recorded key events: it moves what a tool drag is drawing.
   bool spaceHeld = false;
-  const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
   ReplayExecutionResourceBudget executionBudget;
   ReplayHeldMutationKeyState heldMutationKeys;
   const std::size_t physicalWidth =
@@ -707,7 +780,8 @@ bool RunGlRnrReplay(const GlRnrReplayOptions& options, GlRnrReplayResult* result
                                                             std::chrono::seconds(30))) {
       return SetError(error, "worker did not settle before document-access hold");
     }
-    if (!WaitForReplayWorkerBeforeFrame(options, shell, frame, error)) {
+    if (!WaitForReplayFrameReadiness(options, window, shell, frame, captureReason.has_value(),
+                                     start, error)) {
       return false;
     }
 

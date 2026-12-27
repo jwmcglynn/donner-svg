@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -276,6 +278,56 @@ test("the close report ends before Playwright kills the browser", async (context
     failure,
     "chromium launched for project p but did not close within 30000 ms, so no case ran",
   );
+});
+
+// Runs the real Playwright command without a browser: its global setup reports a pending close, and
+// its only spec then loads the recorder the way the browser specs do.
+test("a spec that uses the recorder still loads after a close report", () => {
+  const directory = mkdtempSync(path.join(process.env.TEST_TMPDIR ?? tmpdir(), "close-report-"));
+  const write = (name, source) => {
+    const file = path.join(directory, name);
+    writeFileSync(file, source);
+    return file;
+  };
+  const quoted = (file) => JSON.stringify(path.join(testDirectory, file));
+  const setup = write(
+    "setup.cjs",
+    `const { reportCloseStall } = require(${quoted("browser-launch-probe.js")});
+module.exports = () => reportCloseStall(${JSON.stringify(kCloseStall)});
+`,
+  );
+  write(
+    "recorder.spec.ts",
+    `import { test } from ${JSON.stringify(require.resolve("@playwright/test"))};
+import { installBrowserStallDiagnostics } from ${quoted("browser-stall-diagnostics.ts")};
+installBrowserStallDiagnostics(test);
+test("uses the recorder", () => {});
+`,
+  );
+  const config = write(
+    "playwright.config.cjs",
+    `module.exports = {
+  testDir: ${JSON.stringify(directory)},
+  testMatch: "recorder.spec.ts",
+  outputDir: ${JSON.stringify(path.join(directory, "output"))},
+  globalSetup: ${JSON.stringify(setup)},
+  reporter: "list",
+  workers: 1,
+};
+`,
+  );
+  const result = spawnSync(
+    process.execPath,
+    [require.resolve("@playwright/test/cli"), "test", `--config=${config}`],
+    {
+      encoding: "utf8",
+      // A cache of its own, so no compiled form from another run can decide the result.
+      env: { ...process.env, PLAYWRIGHT_TRANSFORM_CACHE_DIR: path.join(directory, "cache") },
+    },
+  );
+  const output = `${result.stdout}${result.stderr}`;
+  assert.equal(result.status, 0, output);
+  assert.match(output, /\b1 passed\b/);
 });
 
 test("a newPage stall names newPage and still closes the browser cleanly", async () => {

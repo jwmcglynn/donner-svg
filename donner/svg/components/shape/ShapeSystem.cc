@@ -230,6 +230,24 @@ const Path* PrepareStrokeSource(const Path& centerline, const Transform2d& world
   return source;
 }
 
+/// Largest factor by which \p destFromSource stretches a distance.
+double LargestScale(const Transform2d& destFromSource) {
+  const auto& m = destFromSource.data;
+  return 0.5 * (std::hypot(m[0] + m[3], m[1] - m[2]) + std::hypot(m[0] - m[3], m[1] + m[2]));
+}
+
+/// Path-local flattening tolerance that keeps chord error bounded in document space when
+/// \p worldFromOutline scales geometry up, while capping refinement to stay within work limits.
+double StrokeFlattenToleranceFor(const Transform2d& worldFromOutline) {
+  constexpr double kMinStrokeFlattenTolerance = 1e-4;
+  const double scale = LargestScale(worldFromOutline);
+  if (!std::isfinite(scale) || scale <= 1.0) {
+    return Path::kLocalFlattenTolerance;
+  }
+  return std::clamp(Path::kLocalFlattenTolerance / scale, kMinStrokeFlattenTolerance,
+                    Path::kLocalFlattenTolerance);
+}
+
 struct StrokeOutline {
   Path path;
   Transform2d worldFromOutline;
@@ -269,10 +287,11 @@ std::optional<StrokeOutline> MakeStrokeOutline(EntityHandle styleHandle, const P
   if (!strokeSource) {
     return std::nullopt;
   }
+  const Transform2d worldFromOutline = hostSpace ? Transform2d() : worldFromGeometry;
   bool usedCoarserOutline = false;
   bool refused = false;
-  Path outline = strokeSource->strokeToFill(*strokeStyle, Path::kLocalFlattenTolerance,
-                                            &usedCoarserOutline, &refused);
+  Path outline = strokeSource->strokeToFill(
+      *strokeStyle, StrokeFlattenToleranceFor(worldFromOutline), &usedCoarserOutline, &refused);
   if (outline.empty()) {
     if (refused) {
       RejectGeometry(budget, failed);
@@ -283,8 +302,7 @@ std::optional<StrokeOutline> MakeStrokeOutline(EntityHandle styleHandle, const P
     failed = true;
     return std::nullopt;
   }
-  return StrokeOutline{std::move(outline), hostSpace ? Transform2d() : worldFromGeometry,
-                       usedCoarserOutline};
+  return StrokeOutline{std::move(outline), worldFromOutline, usedCoarserOutline};
 }
 
 std::optional<Box2d> StrokeBounds(EntityHandle styleHandle, const Path& centerline,

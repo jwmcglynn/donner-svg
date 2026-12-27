@@ -1724,4 +1724,84 @@ TEST(SVGSVGElementTests, ZoomAndPanMoveHitTesting) {
   EXPECT_THAT(hitIdAt(Vector2d(72, 38)), Eq(std::nullopt));
 }
 
+/// Scaled curved strokes refine flattening tolerance in document space so rectangle queries and
+/// marquee selection stay accurate to a small fraction of a document unit.
+TEST(SVGSVGElementTests, RectangleQueriesStayAccurateOnScaledCurvedStrokes) {
+  SVGDocument document = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <defs>
+        <circle id="circleDef" cx="2" cy="2" r="1.2" fill="none" stroke="black" stroke-width="0.4"
+                transform="scale(50)" />
+      </defs>
+      <circle id="circle" cx="2" cy="2" r="1.2" fill="none" stroke="black" stroke-width="0.4"
+              transform="scale(50)" />
+      <use id="useCircle" href="#circleDef" />
+    </svg>)svg");
+  const SVGSVGElement svg = document.svgElement();
+  const SVGGraphicsElement circle = Find(document, "#circle").cast<SVGGraphicsElement>();
+  const SVGUseElement useCircle = Find(document, "#useCircle").cast<SVGUseElement>();
+
+  // Document circle: center (100, 100), inner radius 50, outer radius 70.
+  // Sample along 22.5 degrees (halfway between 0 and 45 degrees, where coarse flattening
+  // chord error peaks).
+  constexpr double kAngle = MathConstants<double>::kPi / 8.0;
+  const double cosAngle = std::cos(kAngle);
+  const double sinAngle = std::sin(kAngle);
+  const auto radialRect = [&](double radius) {
+    const double x = 100.0 + radius * cosAngle;
+    const double y = 100.0 + radius * sinAngle;
+    return Rect(x - 0.1, y - 0.1, 0.2, 0.2);
+  };
+
+  EXPECT_THAT(Ids(svg.getIntersectionList(radialRect(68.0))), ElementsAre("circle", "useCircle"));
+  EXPECT_THAT(Ids(svg.getIntersectionList(radialRect(52.0))), ElementsAre("circle", "useCircle"));
+  EXPECT_THAT(Ids(svg.getIntersectionList(radialRect(48.0))), IsEmpty());
+  EXPECT_THAT(Ids(svg.getIntersectionList(radialRect(72.0))), IsEmpty());
+
+  EXPECT_TRUE(svg.checkIntersection(circle, radialRect(68.0)));
+  EXPECT_FALSE(svg.checkIntersection(circle, radialRect(48.0)));
+
+  // Marquee crossing the outer edge at 22.5 degrees (r in [67, 73], well outside an 8-gon).
+  const Box2d outerEdgeMarquee(Vector2d(100.0 + 67.0 * cosAngle, 100.0 + 67.0 * sinAngle),
+                               Vector2d(100.0 + 73.0 * cosAngle, 100.0 + 73.0 * sinAngle));
+  EXPECT_TRUE(useCircle.intersectsWorldRect(outerEdgeMarquee));
+  // Marquee inside the hole near the inner edge at 22.5 degrees (r in [44, 48.5]).
+  const Box2d innerHoleMarquee(Vector2d(100.0 + 44.0 * cosAngle, 100.0 + 44.0 * sinAngle),
+                               Vector2d(100.0 + 48.5 * cosAngle, 100.0 + 48.5 * sinAngle));
+  EXPECT_FALSE(useCircle.intersectsWorldRect(innerHoleMarquee));
+
+  EXPECT_THAT(Ids(svg.getEnclosureList(Rect(29.0, 29.0, 142.0, 142.0))),
+              ElementsAre("circle", "useCircle"));
+  EXPECT_THAT(Ids(svg.getEnclosureList(Rect(31.0, 31.0, 138.0, 138.0))), IsEmpty());
+  EXPECT_TRUE(svg.checkEnclosure(circle, Rect(29.0, 29.0, 142.0, 142.0)));
+  EXPECT_FALSE(svg.checkEnclosure(circle, Rect(31.0, 31.0, 138.0, 138.0)));
+
+  SVGDocument quadDocument = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <defs>
+        <path id="quadDef" d="M 1 1 Q 2 3 3 1" fill="none" stroke="black" stroke-width="0.4"
+              transform="scale(50)" />
+      </defs>
+      <path id="quad" d="M 1 1 Q 2 3 3 1" fill="none" stroke="black" stroke-width="0.4"
+            transform="scale(50)" />
+      <use id="useQuad" href="#quadDef" />
+    </svg>)svg");
+  const SVGSVGElement quadSvg = quadDocument.svgElement();
+  const SVGGraphicsElement quad = Find(quadDocument, "#quad").cast<SVGGraphicsElement>();
+
+  // At t = 0.25, Q(0.25) = (1.5, 1.75) -> (75, 87.5) in document space with outward normal
+  // (-1/sqrt(2), 1/sqrt(2)) and half-width 10.
+  constexpr double kInvSqrt2 = MathConstants<double>::kInvSqrt2;
+  const auto quadOffsetRect = [&](double signedOffset) {
+    const double x = 75.0 - signedOffset * kInvSqrt2;
+    const double y = 87.5 + signedOffset * kInvSqrt2;
+    return Rect(x - 0.1, y - 0.1, 0.2, 0.2);
+  };
+  EXPECT_THAT(Ids(quadSvg.getIntersectionList(quadOffsetRect(8.0))),
+              ElementsAre("quad", "useQuad"));
+  EXPECT_THAT(Ids(quadSvg.getIntersectionList(quadOffsetRect(-12.0))), IsEmpty());
+  EXPECT_TRUE(quadSvg.checkIntersection(quad, quadOffsetRect(8.0)));
+  EXPECT_FALSE(quadSvg.checkIntersection(quad, quadOffsetRect(-12.0)));
+}
+
 }  // namespace donner::svg

@@ -1945,7 +1945,7 @@ EditorWindow::EditorWindow(EditorWindowOptions options) : options_(std::move(opt
   // ImGui's stock dark ramp. This also publishes the active theme so raw
   // ImDrawList widgets (overlay, chips, toolbar selection) read the same tokens.
   EditorTheme::Dark(Accent::SignalTeal).applyToImGuiStyle(ImGui::GetStyle());
-  if (!ImGui_ImplGlfw_InitForOther(window_, /*install_callbacks=*/true)) {
+  if (!ImGui_ImplGlfw_InitForOther(window_, /*install_callbacks=*/receivesHostInput())) {
     std::fprintf(stderr, "EditorWindow: ImGui_ImplGlfw_InitForOther failed\n");
     return;
   }

@@ -160,6 +160,24 @@ function assertListsLoadedFiles(targetName, target, { entryPoints = [], runfiles
   }
 }
 
+// Playwright compiles the static imports of its specs, configs and setups to `require`, and caches
+// one compiled form per file name in its process. A file that one of them loads with a dynamic
+// import and another with `require` is then handed to the second loader in the wrong form, and no
+// case runs. The `.mjs` specs here run under Node alone and may use dynamic imports.
+test("no file Playwright compiles loads a module with a dynamic import", () => {
+  // A type such as `import("@playwright/test").TestInfo` loads nothing.
+  const dynamicImport = /\bimport\((?!\s*(["'])[^"']+\1\s*\)\.[A-Z])/;
+  assert.match("const lazy = await import('./dynamic.mjs');", dynamicImport);
+  assert.doesNotMatch("info: import(\"@playwright/test\").TestInfo", dynamicImport);
+  const compiled = readdirSync(testDirectory).filter((file) => /\.(?:js|cjs|ts)$/.test(file));
+  assert.ok(compiled.includes("browser-launch-probe.js"));
+  assert.ok(compiled.includes("smoke.spec.ts"));
+  const offenders = compiled.filter((file) =>
+    dynamicImport.test(readFileSync(path.join(testDirectory, file), "utf8"))
+  );
+  assert.deepEqual(offenders, [], "load these modules with require or a static import");
+});
+
 test("the browser lane walk follows every way a module loads a file beside it", () => {
   const source = [
     "import { a } from \"./static\";",

@@ -1,4 +1,7 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
+#include <cfloat>
+#include <tuple>
+
 #include "donner/editor/tests/EditorShellTestFixture.h"
 
 namespace donner::editor {
@@ -1170,6 +1173,83 @@ INSTANTIATE_TEST_SUITE_P(DraftKinds, EditorShellPenFocusChangeTest,
                          [](const testing::TestParamInfo<PenFocusDraftKind>& info) {
                            return info.param == PenFocusDraftKind::Fresh ? "Fresh" : "Reopened";
                          });
+
+// The pointer of the machine can rest over the place of a hidden window. A row under it must not
+// count as hovered, because a new hover asks for a frame.
+TEST(EditorShellTest, HostPointerOverALayerRowOfAHiddenWindowNeitherHoversNorWakes) {
+  gui::EditorWindow window(LayersPanelWindowOptions("Host pointer over a layer row"));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "host-pointer.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell, 4);
+  // The worker calls its wake callback after it finished a render. An idle step runs on the worker
+  // only after that call, so no wake of a render arrives below.
+  const auto workerIdle = std::make_shared<std::promise<void>>();
+  shell.renderWorkerForReplay().setIdleWarmup([workerIdle] {
+    workerIdle->set_value();
+    return false;
+  });
+  ASSERT_EQ(workerIdle->get_future().wait_until(tests::HangGuard().deadline()),
+            std::future_status::ready);
+
+  LayersPanel& layers = EditorShellTestAccess::Layers(shell);
+  const auto renderFrame = [&] {
+    window.beginFrame();
+    EditorShellTestAccess::RenderSidebars(shell);
+    window.endFrame();
+  };
+  // Run frames until one asks for no further frame.
+  const auto settle = [&] {
+    return tests::WaitUntil([&] {
+      const std::uint64_t before = window.wakeEventLoopRequestSerialForTesting();
+      renderFrame();
+      return window.wakeEventLoopRequestSerialForTesting() == before;
+    });
+  };
+  ASSERT_TRUE(settle());
+  ASSERT_THAT(layers.hoveredElement(), testing::Eq(std::nullopt));
+
+  // Find a row with pointer events of the test itself, which shows that those still arrive.
+  const ImGuiWindow* panel = ImGui::FindWindowByName(kLayersWindowName);
+  ASSERT_NE(panel, nullptr);
+  const ImRect panelRect = panel->InnerRect;
+  ImVec2 row(panelRect.GetCenter().x, panelRect.Min.y);
+  for (; row.y < panelRect.Max.y; row.y += 4.0f) {
+    ImGui::GetIO().AddMousePosEvent(row.x, row.y);
+    renderFrame();
+    renderFrame();
+    if (layers.hoveredElement().has_value()) {
+      break;
+    }
+  }
+  ASSERT_THAT(layers.hoveredElement(), testing::Ne(std::nullopt))
+      << "no layer row found in the panel";
+  ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+  renderFrame();
+  ASSERT_TRUE(settle());
+  ASSERT_THAT(layers.hoveredElement(), testing::Eq(std::nullopt));
+
+  // Report the same place as GLFW does for the pointer of the machine.
+  const std::uint64_t wakeSerial = window.wakeEventLoopRequestSerialForTesting();
+  GLFWwindow* const handle = window.rawHandle();
+  const GLFWcursorposfun hostPointerMoved = glfwSetCursorPosCallback(handle, nullptr);
+  std::ignore = glfwSetCursorPosCallback(handle, hostPointerMoved);
+  if (hostPointerMoved != nullptr) {
+    hostPointerMoved(handle, row.x, row.y);
+  }
+  for (int frame = 0; frame < 3; ++frame) {
+    renderFrame();
+    EXPECT_THAT(layers.hoveredElement(), testing::Eq(std::nullopt));
+    EXPECT_EQ(window.wakeEventLoopRequestSerialForTesting(), wakeSerial);
+  }
+
+  // The shell adds its own scroll callback to a window that receives host input.
+  const GLFWscrollfun hostScrolled = glfwSetScrollCallback(handle, nullptr);
+  std::ignore = glfwSetScrollCallback(handle, hostScrolled);
+  EXPECT_EQ(hostScrolled, nullptr);
+}
 
 TEST(EditorShellTest, BackspaceInATextSessionWithTheLayersPanelFocusedOnlyEditsTheText) {
   gui::EditorWindow window(LayersPanelWindowOptions("Layers key owner: text session"));

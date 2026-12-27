@@ -894,10 +894,14 @@ js_test(
     data = [
         "browser-launch-probe.js",
         "browser-stall-diagnostics.mjs",
+        "browser-stall-diagnostics.ts",
         "prepare-browser-archives.js",
         "test-timing.cjs",
+        ":node_modules/@playwright/test",
     ],
     entry_point = "browser-launch-probe.spec.mjs",
+    # Loading Playwright config initializes its llhttp WebAssembly module.
+    env = {"NODE_OPTIONS": ""},
     node_options = ["--test"],
 )
 
