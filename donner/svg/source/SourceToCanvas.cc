@@ -20,6 +20,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/TreeObserver.h"
+#include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/ElementTypeComponent.h"
