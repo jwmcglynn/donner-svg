@@ -2694,10 +2694,11 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
     return result;
   }
 
-  if (IsEntityAttachedToDocumentRoot(
-          documentState_->registry(),
-          documentState_->registry().ctx().get<components::SVGDocumentContext>().rootEntity,
-          element.handle_.entity())) {
+  const bool isAttached = IsEntityAttachedToDocumentRoot(
+      documentState_->registry(),
+      documentState_->registry().ctx().get<components::SVGDocumentContext>().rootEntity,
+      element.handle_.entity());
+  if (isAttached) {
     if (std::optional<ParseDiagnostic> refusal =
             CheckAttributePayloadBudget(element, name, value)) {
       result.applied = false;
@@ -2709,7 +2710,9 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
   SVGElement mutableElement(element.handle_);
   result.diagnostic = setAttributeLikeParse(
       mutableElement, name, value, /*reportTypedDiagnostic=*/true, markSettledTransformPaint);
-  SyncAttributeBudgetForEntity(element.handle_.resolve());
+  if (isAttached) {
+    SyncAttributeBudgetForEntity(element.handle_.resolve());
+  }
   if (IsNamespaceDeclaration(name)) {
     xml::XMLDocument xmlDoc = xmlDocument();
     const xml::XMLNode node = EnsureXMLSubtreeForSVGElement(xmlDoc, mutableElement);
