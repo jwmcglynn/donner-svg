@@ -589,9 +589,8 @@ public:
         instantiateClipPath(dataHandle, styleEntity, instance, *clip);
       }
 
-      if (properties.mask.get()) {
-        if (auto resolved =
-                resolveMask(EntityHandle(registry_, styleEntity), properties.mask.get().value());
+      if (const std::optional<Reference> maskRef = properties.firstMaskUrlReference()) {
+        if (auto resolved = resolveMask(EntityHandle(registry_, styleEntity), *maskRef);
             resolved.valid()) {
           instance.mask = std::move(resolved);
         }
@@ -735,7 +734,7 @@ public:
 
     const auto& properties = *style->properties();
     const std::vector<FilterEffect>* filterEffects = properties.filter.getStoredValue();
-    return properties.clipPath.getStoredValue() != nullptr || properties.mask.get().has_value() ||
+    return properties.clipPath.getStoredValue() != nullptr || properties.hasMaskLayers() ||
            (filterEffects != nullptr && !filterEffects->empty());
   }
 
@@ -2098,7 +2097,7 @@ public:
     if (!maskStyle || !maskStyle->properties()) {
       return false;
     }
-    const auto nestedMask = maskStyle->properties()->mask.get();
+    const auto nestedMask = maskStyle->properties()->firstMaskUrlReference();
     if (!nestedMask) {
       return false;
     }
@@ -3858,7 +3857,7 @@ void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSi
     InstantiatePaintShadowTree(registry, entity, ShadowBranchType::OffscreenStroke,
                                StyleSystem::localPaintForInstantiation(styleComponent, true),
                                warningSink);
-    InstantiateMaskShadowTree(registry, entity, properties.mask.get(), warningSink);
+    InstantiateMaskShadowTree(registry, entity, properties.firstMaskUrlReference(), warningSink);
     InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerStart,
                                 properties.markerStart.get(), warningSink);
     InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerMid,
