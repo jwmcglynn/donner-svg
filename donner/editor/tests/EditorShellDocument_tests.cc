@@ -868,6 +868,58 @@ TEST(EditorShellTest, SaveWithLimitExceededSourceEditRefusesWithoutOverwriting) 
   EXPECT_EQ(ReadTextFile(savePath), kSource);
 }
 
+TEST(EditorShellTest, SavedFileHasTheTextOfThePaneAfterUndoWithTextOverALimit) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  constexpr std::string_view kSource =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect id=\"r\" width=\"10\" "
+      "height=\"10\"/></svg>\n";
+  EditorShell shell(window, OptionsWithSource(kSource));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  const std::optional<svg::SVGElement> rect = app.document().document().querySelector("#r");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  app.setSelection(*rect);
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
+  RunShellFrame(window, shell);
+
+  const std::string textBeforePaste = source.getText();
+
+  std::string tooDeep;
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "<g>";
+  }
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "</g>";
+  }
+  source.setCursorPosition(source.getCoordinatesAtByteOffset(source.getText().find("</svg>")));
+  source.insertText(tooDeep);
+  EditorShellTestAccess::SyncController(shell).handleTextEdits(app, source, /*deltaSeconds=*/0.0f);
+  RunShellFrame(window, shell);
+  ASSERT_TRUE(app.document().hasLimitError());
+
+  EditorShellTestAccess::RequestUndo(shell);
+  RunShellFrame(window, shell);
+  EXPECT_THAT(source.getText(), testing::Eq(textBeforePaste));
+  const std::filesystem::path savePath = TempPathForTest("undo_with_text_over_a_limit.svg");
+  std::string error;
+  const bool saved = EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error);
+
+  // A refused save says why. A save that succeeds, and so shows the document as saved, has written
+  // everything the pane shows.
+  if (saved) {
+    EXPECT_THAT(internal::CanonicalizeForTextEditor(ReadTextFile(savePath)),
+                testing::Eq(source.getText()));
+  } else {
+    EXPECT_THAT(error, testing::Not(testing::IsEmpty()));
+    EXPECT_TRUE(app.isDirty());
+  }
+}
+
 TEST(EditorShellTest, GroupDispatchFlushesAtomicallyAndDeferredSampleWaitsForQueuedEdits) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
