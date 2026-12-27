@@ -1372,15 +1372,31 @@ std::optional<std::pair<xml::XMLDocument, xml::XMLNode>> TryGetSourceXmlNode(
   return std::pair<xml::XMLDocument, xml::XMLNode>{std::move(xmlDocument), *xmlNode};
 }
 
+void RevertXmlStyleAttribute(xml::XMLDocument& xmlDocument, const xml::XMLNode& xmlNode,
+                             const std::optional<RcString>& previousStyleAttr) {
+  const xml::XMLQualifiedNameRef styleName("style");
+  if (previousStyleAttr.has_value()) {
+    (void)xmlDocument.setAttribute(xmlNode, styleName, *previousStyleAttr);
+  } else {
+    (void)xmlDocument.removeAttribute(xmlNode, styleName);
+  }
+}
+
 bool ApplyStyleUpdateOrdered(xml::XMLDocument& xmlDocument, const xml::XMLNode& xmlNode,
-                             const ElementAnchor& handle, const RcString& merged,
-                             const components::StyleComponent* updated, bool attributeShrinks) {
+                             const ElementAnchor& handle,
+                             const std::optional<RcString>& previousStyleAttr,
+                             const RcString& merged, const components::StyleComponent* updated,
+                             bool attributeShrinks) {
   const xml::XMLQualifiedNameRef styleName("style");
   if (attributeShrinks) {
     if (!xmlDocument.setAttribute(xmlNode, styleName, merged).applied) {
       return false;
     }
-    return updated == nullptr || SyncExpandedStylePayload(handle, *updated);
+    if (updated != nullptr && !SyncExpandedStylePayload(handle, *updated)) {
+      RevertXmlStyleAttribute(xmlDocument, xmlNode, previousStyleAttr);
+      return false;
+    }
+    return true;
   }
   if (updated != nullptr && !SyncExpandedStylePayload(handle, *updated)) {
     return false;
@@ -1390,6 +1406,7 @@ bool ApplyStyleUpdateOrdered(xml::XMLDocument& xmlDocument, const xml::XMLNode& 
 
 bool CommitStyleUpdatePayloadAndXml(const SVGElement& element, const ElementAnchor& handle,
                                     DocumentWriteAccess& access,
+                                    const std::optional<RcString>& previousStyleAttr,
                                     const std::optional<RcString>& merged,
                                     const components::StyleComponent* updated) {
   auto sourceNode = merged.has_value() ? TryGetSourceXmlNode(handle, access) : std::nullopt;
@@ -1407,8 +1424,8 @@ bool CommitStyleUpdatePayloadAndXml(const SVGElement& element, const ElementAnch
     return false;
   }
   const std::size_t prevAttr = budget.reservedBytes(handle.entity(), Budget::Category::Attribute);
-  return ApplyStyleUpdateOrdered(sourceNode->first, sourceNode->second, handle, *merged, updated,
-                                 *prospectiveAttrBytes < prevAttr);
+  return ApplyStyleUpdateOrdered(sourceNode->first, sourceNode->second, handle, previousStyleAttr,
+                                 *merged, updated, *prospectiveAttrBytes < prevAttr);
 }
 
 }  // namespace
@@ -1427,7 +1444,8 @@ void SVGElement::updateStyle(std::string_view style) {
     return;
   }
   const auto* updated = handle_.try_get<components::StyleComponent>();
-  if (!CommitStyleUpdatePayloadAndXml(*this, handle_, access, getAttribute("style"), updated)) {
+  if (!CommitStyleUpdatePayloadAndXml(*this, handle_, access, previousStyleAttr,
+                                      getAttribute("style"), updated)) {
     RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr, previousStyleComponent);
     mutation.cancel();
     return;
