@@ -7,8 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <future>
-#include <iostream>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -357,21 +357,14 @@ TEST(SourceEditNodes, ReplacementInsideAReadAccessFreesTheNode) {
     EXPECT_THAT(view.document().handle()->detachedNodeState().detachedRoots, IsEmpty());
     EXPECT_FALSE(view.document().handle()->currentThreadHasWriteAccess());
   });
+  view.document().setThreadingMode(ThreadingMode::SingleThreaded);
   EXPECT_THAT(view.sourceText(), Eq(InSvg("<g><line/></g>")));
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
 
-struct SharedReadCase {
-  std::string name;
-  void (*change)(SourceView& view);
-
-  friend std::ostream& operator<<(std::ostream& os, const SharedReadCase& param) {
-    return os << param.name;
-  }
-};
-
 /// Run \p change inside a read access of this thread, while another thread also reads.
-void ChangeBesideAnotherReader(SourceView& view, void (*change)(SourceView& view)) {
+void ChangeBesideAnotherReader(SourceView& view, const std::function<void()>& change) {
+  view.document().setThreadingMode(ThreadingMode::ConcurrentDom);
   std::promise<void> otherReads;
   std::promise<void> done;
   std::thread otherReader([&] {
@@ -381,50 +374,63 @@ void ChangeBesideAnotherReader(SourceView& view, void (*change)(SourceView& view
     });
   });
   otherReads.get_future().wait();
-  view.document().withReadAccess([&](DocumentReadAccess&) { change(view); });
+  view.document().withReadAccess([&](DocumentReadAccess&) { change(); });
   done.set_value();
   otherReader.join();
+  view.document().setThreadingMode(ThreadingMode::SingleThreaded);
 }
 
-/// Run \p change as above, then exit with 0 if text and document still agree and can be edited.
-[[noreturn]] void ExitAfterChangeBesideAnotherReader(void (*change)(SourceView& view)) {
+/// Exit with 0 if a source edit beside another reader is refused with a diagnostic, changes
+/// nothing, and is accepted later.
+[[noreturn]] void ExitAfterSourceEditBesideAnotherReader() {
+  const TextEdit edit{"\"b\"", "\"c\""};
   SourceView view = OpenView(InSvg("<rect id=\"a\"/><rect id=\"b\"/>"));
-  view.document().setThreadingMode(ThreadingMode::ConcurrentDom);
-  ChangeBesideAnotherReader(view, change);
-  std::vector<std::string> differences = DifferencesInContent(view);
-  if (!ApplyToPane(view, {"<rect id=\"a\"/>", ""}).accepted) {
-    differences.emplace_back("a later edit is not accepted");
-  }
-  for (const std::string& difference : differences) {
-    std::cerr << difference << '\n';
-  }
-  std::_Exit(differences.empty() ? 0 : 1);
+  const ViewState before = StateOf(view);
+  SourceEditResult result;
+  ChangeBesideAnotherReader(view, [&] { result = ApplyToPane(view, edit); });
+
+  EXPECT_TRUE(result.refused);
+  EXPECT_FALSE(result.accepted);
+  EXPECT_FALSE(result.keptAsDraft);
+  EXPECT_THAT(result.diagnostic, Not(Eq(std::nullopt)));
+  EXPECT_THAT(StateOf(view), Eq(before));
+  EXPECT_THAT(ApplyToPane(view, edit), IsAccepted());
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+  std::_Exit(testing::Test::HasFailure() ? 1 : 0);
 }
 
-class ChangeBesideAnotherReaderDeathTest : public testing::TestWithParam<SharedReadCase> {};
-
-/// The change is made or refused, but it does not stop the program.
-TEST_P(ChangeBesideAnotherReaderDeathTest, DoesNotStopTheProgram) {
+/// The edit cannot get the exclusive access that it needs. This is no reason to stop the program.
+TEST(ChangeBesideAnotherReaderDeathTest, SourceEditIsRefused) {
   GTEST_FLAG_SET(death_test_style, "threadsafe");
-  EXPECT_EXIT(ExitAfterChangeBesideAnotherReader(GetParam().change), testing::ExitedWithCode(0),
-              "");
+  EXPECT_EXIT(ExitAfterSourceEditBesideAnotherReader(), testing::ExitedWithCode(0), "");
+}
+
+struct NodeChangeCase {
+  std::string name;
+  void (*change)(xml::XMLNode node);
+
+  friend std::ostream& operator<<(std::ostream& os, const NodeChangeCase& param) {
+    return os << param.name;
+  }
+};
+
+class NodeChangeBesideAnotherReaderDeathTest : public testing::TestWithParam<NodeChangeCase> {};
+
+/// These functions return nothing, so they cannot report that they need exclusive access.
+TEST_P(NodeChangeBesideAnotherReaderDeathTest, StopsWithAMessage) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  SourceView view = OpenView(InSvg("<rect id=\"a\"/>"));
+  const xml::XMLNode node = XmlNode(Find(view.document(), "#a"));
+  EXPECT_DEATH(ChangeBesideAnotherReader(view, [&] { GetParam().change(node); }),
+               "Cannot implicitly upgrade document read access");
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    Changes, ChangeBesideAnotherReaderDeathTest,
-    testing::Values(SharedReadCase{"SourceEdit",
-                                   [](SourceView& view) {
-                                     (void)ApplyToPane(view, {"\"b\"", "\"c\""});
-                                   }},
-                    SharedReadCase{"SetAttributeOfANode",
-                                   [](SourceView& view) {
-                                     XmlNode(Find(view.document(), "#b")).setAttribute("id", "c");
-                                   }},
-                    SharedReadCase{"RemoveAttributeOfANode",
-                                   [](SourceView& view) {
-                                     XmlNode(Find(view.document(), "#b")).removeAttribute("id");
-                                   }}),
-    CaseName<testing::TestParamInfo<SharedReadCase>>);
+    Changes, NodeChangeBesideAnotherReaderDeathTest,
+    testing::Values(
+        NodeChangeCase{"SetAttribute", [](xml::XMLNode node) { node.setAttribute("id", "c"); }},
+        NodeChangeCase{"RemoveAttribute", [](xml::XMLNode node) { node.removeAttribute("id"); }}),
+    CaseName<testing::TestParamInfo<NodeChangeCase>>);
 
 /// A caller can put off freeing nodes. Moves in between must not free them, nor lose anything.
 TEST(SourceEditNodes, MoveLeavesFreeingToTheCaller) {
