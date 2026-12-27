@@ -438,10 +438,9 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
                                                 std::optional<std::size_t> cursorOffset) {
   const bool wasRefused = sourceTextRefused_;
   const std::string beforeText = previousSourceText_;
-  const std::string beforePaneText =
-      (app.hasDocument() && app.document().hasSourceView())
-          ? std::string(app.document().paneText())
-          : beforeText;
+  const std::string beforePaneText = (app.hasDocument() && app.document().hasSourceView())
+                                         ? std::string(app.document().paneText())
+                                         : beforeText;
   std::vector<SourceEditIntent> intents = std::exchange(pendingSourceEditIntents_, {});
   if (wasRefused) {
     intents.clear();
