@@ -119,6 +119,14 @@ class StoreTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "raw chunk changed"):
             store.restore(record, self.root / "expansion", lambda path: (self.payload / path).read_bytes())
 
+    def test_missing_protection_blocks_before_any_write(self):
+        api = mock.Mock()
+        api.tip.return_value = "a" * 40
+        api.require_protection.side_effect = ValueError("missing protection")
+        with self.assertRaisesRegex(ValueError, "missing protection"):
+            store.commit(api, "a" * 40, self.payload, {})
+        api.push_commit.assert_not_called()
+
     def test_pinned_branch_advance_blocks_before_any_blob_write(self):
         api = mock.Mock()
         api.tip.return_value = "b" * 40
@@ -230,38 +238,45 @@ class StoreTest(unittest.TestCase):
 
     def test_writer_requires_complete_live_branch_and_environment_protection(self):
         rules = [{"type": "deletion"}, {"type": "non_fast_forward"}]
-        env = {"can_admins_bypass": False, "protection_rules": [
+        env = {"can_admins_bypass": False, "protection_rules": [{"type": "branch_policy"}],
+               "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
+        branches = {"total_count": 1, "branch_policies": [{"name": "main", "type": "branch"}]}
+        api = store.GitHub()
+        for accepted in (env, {**env, "can_admins_bypass": True}):
+            with mock.patch.object(api, "call", side_effect=[rules, accepted, branches]) as call:
+                api.require_protection()
+                self.assertEqual([args.args[0].partition("/environments/")[2] for args in call.call_args_list[1:]],
+                                 ["github-pages", "github-pages/deployment-branch-policies"])
+        for remaining in rules:
+            with self.subTest(remaining=remaining), \
+                 mock.patch.object(api, "call", side_effect=[[remaining]]), \
+                 self.assertRaisesRegex(ValueError, "deletion and non-fast-forward"):
+                api.require_protection()
+        with mock.patch.object(api, "call", side_effect=[rules, {**env, "can_admins_bypass": None}]), \
+             self.assertRaisesRegex(ValueError, "github-pages needs an explicit administrator bypass"):
+            api.require_protection()
+        for policy in (None, {"protected_branches": True, "custom_branch_policies": False}):
+            with self.subTest(policy=policy), \
+                 mock.patch.object(api, "call", side_effect=[rules, {**env, "deployment_branch_policy": policy}]), \
+                 self.assertRaisesRegex(ValueError, "github-pages needs an explicit main-only branch policy"):
+                api.require_protection()
+        for selected in ([{"name": "*", "type": "branch"}], [{"name": "main", "type": "tag"}],
+                         [*branches["branch_policies"], {"name": "release/*", "type": "branch"}], []):
+            with self.subTest(selected=selected), \
+                 mock.patch.object(api, "call", side_effect=[rules, env,
+                     {"total_count": len(selected), "branch_policies": selected}]), \
+                 self.assertRaisesRegex(ValueError, "github-pages must allow only the main"):
+                api.require_protection()
+
+    def test_a_reviewer_left_on_the_manual_environment_blocks_the_writer(self):
+        rules = [{"type": "deletion"}, {"type": "non_fast_forward"}]
+        env = {"can_admins_bypass": True, "protection_rules": [
             {"type": "required_reviewers", "prevent_self_review": False, "reviewers": [
                 {"type": "User", "reviewer": {"login": "jwmcglynn", "id": 103489}}]}],
             "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
-        branches = {"total_count": 1, "branch_policies": [{"name": "main", "type": "branch"}]}
-        api = store.GitHub()
-        with mock.patch.object(api, "call", side_effect=[rules, env, branches]):
-            api.require_protection()
-        with mock.patch.object(api, "call", side_effect=[rules, {**env, "can_admins_bypass": True}, branches]):
-            api.require_protection()
-        for changed in ({**env, "can_admins_bypass": None}, {**env, "protection_rules": []}):
-            with mock.patch.object(api, "call", side_effect=[rules, changed]), self.assertRaisesRegex(ValueError, "required reviewers"):
-                api.require_protection()
-        with mock.patch.object(api, "call", side_effect=[rules, env,
-            {"total_count": 1, "branch_policies": [{"name": "*", "type": "branch"}]}]), \
-            self.assertRaisesRegex(ValueError, "only the main"):
-            api.require_protection()
-
-    def test_manual_environment_rejects_another_reviewer_or_team(self):
-        rules = [{"type": "deletion"}, {"type": "non_fast_forward"}]
-        reviewer = {"type": "User", "reviewer": {"login": "jwmcglynn", "id": 103489}}
-        env = {"can_admins_bypass": True, "protection_rules": [
-            {"type": "required_reviewers", "prevent_self_review": False, "reviewers": [reviewer]}],
-            "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
-        for replacement in ([{"type": "User"}], [{"type": "Team", "reviewer": {"login": "jwmcglynn", "id": 103489}}],
-                            [{"type": "User", "reviewer": {"login": "another-user", "id": 103489}}],
-                            [{"type": "User", "reviewer": {"login": "jwmcglynn", "id": 1}}], [reviewer, reviewer]):
-            changed = copy.deepcopy(env)
-            changed["protection_rules"][0]["reviewers"] = replacement
-            with self.subTest(replacement=replacement), mock.patch.object(store.GitHub, "call", side_effect=[rules, changed, {"total_count": 1, "branch_policies": [{"name": "main", "type": "branch"}]}]), \
-                 self.assertRaisesRegex(ValueError, "reviewer"):
-                store.GitHub().require_protection()
+        with mock.patch.object(store.GitHub, "call", side_effect=[rules, env]), \
+             self.assertRaisesRegex(ValueError, "github-pages must have no required reviewers"):
+            store.GitHub().require_protection()
 
     def test_automatic_environment_has_its_own_exact_main_only_protection(self):
         import os
@@ -276,7 +291,13 @@ class StoreTest(unittest.TestCase):
         api = store.GitHub()
         with mock.patch.dict(os.environ, context), mock.patch.object(api, "call", side_effect=[rules, env, branches]) as call:
             api.require_protection()
-            self.assertIn("environments/github-pages-main", call.call_args_list[1].args[0])
+            self.assertEqual([args.args[0].partition("/environments/")[2] for args in call.call_args_list[1:]],
+                             ["github-pages-main", "github-pages-main/deployment-branch-policies"])
+        reviewed = {**env, "protection_rules": [{"type": "required_reviewers", "reviewers": []}]}
+        with mock.patch.dict(os.environ, context), \
+             mock.patch.object(api, "call", side_effect=[rules, reviewed]), \
+             self.assertRaisesRegex(ValueError, "github-pages-main must have no required reviewers"):
+            api.require_protection()
         with mock.patch.dict(os.environ, context), mock.patch.object(api, "call", side_effect=[rules, {**env, "can_admins_bypass": True}, branches]):
             api.require_protection()
         with mock.patch.dict(os.environ, context), \

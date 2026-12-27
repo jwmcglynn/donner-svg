@@ -132,16 +132,18 @@ answer 404 at the new address. Rollback has no such exception.
 
 ## One-time setup
 
-Configure the existing `github-pages` environment with its sole repository-owner reviewer and exactly
-one deployment branch policy for `main` (not tags). Administrator bypass may be enabled or
-disabled; the writer requires an explicit setting and uses the normal deployment path. Configure
-`github-pages-main` separately with no required reviewers or wait timer and exactly one selected
-`main` branch rule. Neither environment needs a new secret. The writer
+Configure the `github-pages` and `github-pages-main` environments alike: no required reviewers, no
+wait timer, and exactly one deployment branch policy, for the branch `main` (not tags). A dispatched
+publication or rollback uses `github-pages` and starts without a confirmation in GitHub; the
+automatic deployment of `main` uses `github-pages-main`. Administrator bypass may be enabled or
+disabled; the writer requires an explicit setting and uses the normal deployment path. Neither
+environment needs a new secret. Only a run that the repository owner dispatched or reran can
+publish, roll back or seed; a workflow token cannot. The writer
 reads these protections before every data-branch update and Pages POST, including rollback and
 recovery, and blocks until setup is complete. Manual release changes, initial migration and elective rollback
 use dispatches on `main`; their publication request approves the named candidate and
 recovery to the verified prior composition if the candidate cuts over and fails health checks.
-Do not approve a request whose candidate or prior identity has changed.
+Do not dispatch a request whose candidate or prior identity has changed.
 
 Create an active repository ruleset matching `docs-snapshots` that prevents deletion and
 non-fast-forward updates. The storage writer checks these effective rules before creating or
@@ -181,8 +183,9 @@ Review the whole recovery site and retain its assembly run/attempt, composition 
 and inner Pages archive digest. Independently record the current public `index.html` SHA-256 and
 confirm that `docs-site.json` is absent. This fingerprint is only an observed-site guard.
 
-The one-time environment approval must explicitly accept that a failed initial cutover can
-recover to this complete release-based site, which differs from the old prerelease site.
+The maintainer's approval of this one-time step must explicitly accept that a failed initial
+cutover can recover to this complete release-based site, which differs from the old prerelease
+site.
 Dispatch `selection: seed` with:
 
 ```json
@@ -264,7 +267,9 @@ Retain the assembly run/attempt and composition record digest as the publication
 
 ## Publish a complete site
 
-After maintainer publication approval, dispatch `selection: publish` with:
+The approval of a release covers its documentation. GitHub does not ask for another confirmation, so
+the dispatch publishes the site: check the selected composition first. Dispatch
+`selection: publish` with:
 
 ```json
 {
@@ -344,6 +349,6 @@ Dispatch `selection: rollback` with:
 Rollback restores the complete selected site from the data branch, verifies its stored
 attestation bundles against the original trusted workflow commit, and uploads the exact restored
 archive for Pages. It preserves the current site as the recovery artifact, then uses the same
-approval, serialization, health and identity guards as publication. It does not need the original
+serialization, health and identity guards as publication. It does not need the original
 Actions artifacts to remain available. A rollback covers main content, release trees, root
 redirects and selector metadata together.
