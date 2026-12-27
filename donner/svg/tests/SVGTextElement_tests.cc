@@ -2261,12 +2261,17 @@ TEST(SVGTextElementPublicApiTests,
 
 TEST(SVGTextElementPublicApiTests,
      XmlNodeInsertReplaceAndRemoveTspanBetweenDataAndCDataRendersInDomOrder) {
+  // The default test canvas is 16x16 and shows only the first letter, so draw the whole text.
+  const auto parseFullSize = [](std::string_view source) {
+    return instantiateSubtree(source, parser::SVGParser::Options(), Vector2i(180, 60));
+  };
+
   // 1. Insert <tspan>X</tspan> between Data("A") and CData("B"), then remove it.
   {
-    SVGDocument doc = instantiateSubtree(
-        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
-        R"(<defs><tspan id="x">X</tspan></defs>)"
-        R"(<text id="t" x="4" y="24" font-size="16">A<![CDATA[B]]></text></svg>)");
+    SVGDocument doc =
+        parseFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+                      R"(<defs><tspan id="x">X</tspan></defs>)"
+                      R"(<text id="t" x="4" y="24" font-size="16">A<![CDATA[B]]></text></svg>)");
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto textNode = xml::XMLNode::TryCast(text.entityHandle());
     ASSERT_THAT(textNode, Ne(std::nullopt));
@@ -2279,7 +2284,7 @@ TEST(SVGTextElementPublicApiTests,
     ASSERT_THAT(tspanNode, Ne(std::nullopt));
     textNode->insertBefore(*tspanNode, *cdataB);
 
-    SVGDocument freshAxb = instantiateSubtree(
+    SVGDocument freshAxb = parseFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<defs></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
@@ -2288,16 +2293,16 @@ TEST(SVGTextElementPublicApiTests,
 
     tspanNode->remove();
     SVGDocument freshAb =
-        instantiateSubtree(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
-                           R"(<defs></defs>)"
-                           R"(<text id="t" x="4" y="24" font-size="16">AB</text></svg>)");
+        parseFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+                      R"(<defs></defs>)"
+                      R"(<text id="t" x="4" y="24" font-size="16">AB</text></svg>)");
     EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
               RendererTestUtils::renderToAsciiImage(std::move(freshAb)).generated);
   }
 
   // 2. Replace a comment between Data("A") and CData("B") with <tspan>X</tspan>.
   {
-    SVGDocument doc = instantiateSubtree(
+    SVGDocument doc = parseFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<defs><tspan id="x">X</tspan></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<!--c--><![CDATA[B]]></text></svg>)");
@@ -2318,7 +2323,7 @@ TEST(SVGTextElementPublicApiTests,
     ASSERT_THAT(tspanNode, Ne(std::nullopt));
     textNode->replaceChild(*tspanNode, *commentNode);
 
-    SVGDocument freshAxb = instantiateSubtree(
+    SVGDocument freshAxb = parseFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<defs></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
@@ -2329,9 +2334,9 @@ TEST(SVGTextElementPublicApiTests,
   // 3. Insert <tspan>X</tspan> before a trailing comment after Data("A").
   {
     SVGDocument doc =
-        instantiateSubtree(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
-                           R"(<defs><tspan id="x">X</tspan></defs>)"
-                           R"(<text id="t" x="4" y="24" font-size="16">A<!--c--></text></svg>)");
+        parseFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+                      R"(<defs><tspan id="x">X</tspan></defs>)"
+                      R"(<text id="t" x="4" y="24" font-size="16">A<!--c--></text></svg>)");
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto textNode = xml::XMLNode::TryCast(text.entityHandle());
     ASSERT_THAT(textNode, Ne(std::nullopt));
@@ -2343,7 +2348,7 @@ TEST(SVGTextElementPublicApiTests,
     ASSERT_THAT(tspanNode, Ne(std::nullopt));
     textNode->insertBefore(*tspanNode, *commentNode);
 
-    SVGDocument freshAx = instantiateSubtree(
+    SVGDocument freshAx = parseFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<defs></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan></text></svg>)");
@@ -2354,10 +2359,10 @@ TEST(SVGTextElementPublicApiTests,
   // 4. Insert before first text child, move within same parent (before first -> between -> after
   // last), and remove + re-insert.
   {
-    SVGDocument doc = instantiateSubtree(
-        R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
-        R"(<defs><tspan id="x">X</tspan></defs>)"
-        R"(<text id="t" x="4" y="24" font-size="16">A<![CDATA[B]]></text></svg>)");
+    SVGDocument doc =
+        parseFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+                      R"(<defs><tspan id="x">X</tspan></defs>)"
+                      R"(<text id="t" x="4" y="24" font-size="16">A<![CDATA[B]]></text></svg>)");
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto textNode = xml::XMLNode::TryCast(text.entityHandle());
     ASSERT_THAT(textNode, Ne(std::nullopt));
@@ -2372,7 +2377,7 @@ TEST(SVGTextElementPublicApiTests,
 
     // Insert before first text child -> XAB.
     textNode->insertBefore(*tspanNode, *firstData);
-    SVGDocument freshXab = instantiateSubtree(
+    SVGDocument freshXab = parseFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
         R"(<defs></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16"><tspan id="x">X</tspan>AB</text></svg>)");
@@ -2381,7 +2386,7 @@ TEST(SVGTextElementPublicApiTests,
 
     // Move within same parent to between A and B -> AXB.
     textNode->insertBefore(*tspanNode, *cdataB);
-    SVGDocument freshAxb = instantiateSubtree(
+    SVGDocument freshAxb = parseFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
         R"(<defs></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
@@ -2390,7 +2395,7 @@ TEST(SVGTextElementPublicApiTests,
 
     // Move within same parent to after last text child -> ABX.
     textNode->appendChild(*tspanNode);
-    SVGDocument freshAbx = instantiateSubtree(
+    SVGDocument freshAbx = parseFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
         R"(<defs></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">AB<tspan id="x">X</tspan></text></svg>)");
@@ -2400,14 +2405,14 @@ TEST(SVGTextElementPublicApiTests,
     // Remove and re-insert between A and B -> AB then AXB.
     tspanNode->remove();
     SVGDocument freshAb =
-        instantiateSubtree(R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
-                           R"(<defs></defs>)"
-                           R"(<text id="t" x="4" y="24" font-size="16">AB</text></svg>)");
+        parseFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
+                      R"(<defs></defs>)"
+                      R"(<text id="t" x="4" y="24" font-size="16">AB</text></svg>)");
     EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
               RendererTestUtils::renderToAsciiImage(std::move(freshAb)).generated);
 
     textNode->insertBefore(*tspanNode, *cdataB);
-    SVGDocument freshAxb2 = instantiateSubtree(
+    SVGDocument freshAxb2 = parseFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40">)"
         R"(<defs></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
@@ -2417,7 +2422,7 @@ TEST(SVGTextElementPublicApiTests,
 
   // 5. <tspan> and <textPath> as parents, with inserted child <tspan> having its own text children.
   {
-    SVGDocument doc = instantiateSubtree(
+    SVGDocument doc = parseFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="180" height="60">)"
         R"(<defs><path id="p" d="M 4 45 L 176 45"/>)"
         R"(<tspan id="x1"></tspan><tspan id="x2"></tspan></defs>)"
@@ -2442,7 +2447,7 @@ TEST(SVGTextElementPublicApiTests,
     inner2Node->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "Z"));
     parentTextPathNode->insertBefore(*inner2Node, *parentTextPathNode->lastChild());
 
-    SVGDocument fresh = instantiateSubtree(
+    SVGDocument fresh = parseFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="180" height="60">)"
         R"(<defs><path id="p" d="M 4 45 L 176 45"/></defs>)"
         R"(<text x="4" y="20" font-size="14"><tspan id="ts">A<tspan id="x1">XY</tspan>B</tspan></text>)"
@@ -2455,7 +2460,7 @@ TEST(SVGTextElementPublicApiTests,
   // 6. A refused hierarchy cycle and an over-limit text edit leave the existing text chunks and
   // rendered order untouched.
   {
-    SVGDocument doc = instantiateSubtree(
+    SVGDocument doc = parseFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan><![CDATA[B]]></text></svg>)");
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
@@ -2479,6 +2484,7 @@ TEST(SVGTextElementPublicApiTests,
       auto limited = parser::SVGParser::ParseSVG(kLimitedSource, sink, opts);
       ASSERT_FALSE(limited.hasError());
       SVGDocument limitedDoc = std::move(limited.result());
+      limitedDoc.setCanvasSize(180, 60);
       const std::string huge(600, 'z');
       const xml::ApplySourceEditResult overLimit =
           limitedDoc.xmlDocument().applySourceEdit(xml::XMLEditIntent{
@@ -2492,12 +2498,13 @@ TEST(SVGTextElementPublicApiTests,
           R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)",
           sink, opts);
       ASSERT_FALSE(freshAxbLimited.hasError());
-      EXPECT_EQ(
-          RendererTestUtils::renderToAsciiImage(std::move(limitedDoc)).generated,
-          RendererTestUtils::renderToAsciiImage(std::move(freshAxbLimited.result())).generated);
+      SVGDocument freshAxbLimitedDoc = std::move(freshAxbLimited.result());
+      freshAxbLimitedDoc.setCanvasSize(180, 60);
+      EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(limitedDoc)).generated,
+                RendererTestUtils::renderToAsciiImage(std::move(freshAxbLimitedDoc)).generated);
     }
 
-    SVGDocument freshAxb = instantiateSubtree(
+    SVGDocument freshAxb = parseFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
     EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
@@ -2507,7 +2514,7 @@ TEST(SVGTextElementPublicApiTests,
   // 7. Appending 500 <tspan> elements into one long <text> preserves DOM order.
   {
     const std::string longPrefix(4096, 'a');
-    SVGDocument doc = instantiateSubtree(
+    SVGDocument doc = parseFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><text id="t">)" +
         longPrefix + R"(</text></svg>)");
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();

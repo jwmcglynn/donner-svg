@@ -1927,9 +1927,10 @@ TreeCounts CountDocument(XMLDocument& document, CountedNodes counted) {
   Registry& registry = document.registry();
   for (Entity entity : registry.view<donner::components::TreeComponent>()) {
     std::optional<XMLNode> node = XMLNode::TryCast(EntityHandle(registry, entity));
-    if (node.has_value() && node->type() != XMLNode::Type::Document) {
+    const XMLNode::Type type = node.has_value() ? node->type() : XMLNode::Type::Document;
+    if (type != XMLNode::Type::Document) {
       counts += TreeCounts{
-          .nodes = IsSignificantTreeNode(*node) ? 1u : 0u,
+          .nodes = (type == XMLNode::Type::Element || IsSignificantTreeNode(*node)) ? 1u : 0u,
           .totalNodes = 1,
           .attributes = AttributeCount(*node),
       };
