@@ -2440,6 +2440,238 @@ TEST_F(RenderingContextTest, FarPathsDoNotUseTheBudgetOfFindAllIntersecting) {
   }
 }
 
+TEST_F(RenderingContextTest, HitTestRespectsClipPathAndPointerEvents) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <clipPath id="leftHalf"><rect x="0" y="0" width="50" height="100"/></clipPath>
+      </defs>
+      <rect id="bg" x="0" y="0" width="100" height="100" fill="gray"/>
+      <rect id="clipped" x="0" y="0" width="100" height="100" fill="red"
+            clip-path="url(#leftHalf)"/>
+      <rect id="clippedAll" x="0" y="20" width="100" height="20" fill="none"
+            pointer-events="all" clip-path="url(#leftHalf)"/>
+      <rect id="clippedBox" x="0" y="60" width="100" height="20" fill="none"
+            pointer-events="bounding-box" clip-path="url(#leftHalf)"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const auto entity = [&](std::string_view selector) {
+    return document.querySelector(selector)->unsafeEntityHandle().entity();
+  };
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(25, 10)), Eq(entity("#clipped")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(75, 10)), Eq(entity("#bg")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(25, 30)), Eq(entity("#clippedAll")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(75, 30)), Eq(entity("#bg")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(25, 70)), Eq(entity("#clippedBox")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(75, 70)), Eq(entity("#bg")));
+}
+
+TEST_F(RenderingContextTest, HitTestRespectsAncestorClipPathAndViewportOverflow) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <clipPath id="band"><rect x="10" y="10" width="40" height="40"/></clipPath>
+      </defs>
+      <g clip-path="url(#band)">
+        <rect id="child" x="0" y="0" width="80" height="80" fill="red"
+              transform="translate(5, 5)"/>
+      </g>
+      <svg x="60" y="10" width="30" height="30" overflow="hidden">
+        <rect id="nested" x="0" y="0" width="60" height="60" fill="blue"/>
+      </svg>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const Entity child = document.querySelector("#child")->unsafeEntityHandle().entity();
+  const Entity nested = document.querySelector("#nested")->unsafeEntityHandle().entity();
+  const Entity none = entt::null;
+
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(25, 25)), Eq(child));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(6, 6)), Eq(none));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(55, 25)), Eq(none));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(75, 25)), Eq(nested));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(95, 25)), Eq(none));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(75, 50)), Eq(none));
+}
+
+TEST_F(RenderingContextTest, HitTestRespectsEmptyAndBasicShapeClipPaths) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs><clipPath id="empty"/></defs>
+      <rect id="hidden" x="0" y="0" width="50" height="50" fill="red"
+            clip-path="url(#empty)"/>
+      <rect id="circleClip" x="0" y="0" width="100" height="100" fill="blue"
+            clip-path="circle(20px at 50px 50px)"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const Entity circleClip = document.querySelector("#circleClip")->unsafeEntityHandle().entity();
+  const Entity none = entt::null;
+
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(10, 10)), Eq(none));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(50, 50)), Eq(circleClip));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(65, 50)), Eq(circleClip));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(25, 25)), Eq(none));
+}
+
+TEST_F(RenderingContextTest, HitTestRespectsClipPathUnitsAndTransform) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <clipPath id="obb" clipPathUnits="objectBoundingBox">
+          <rect x="0" y="0" width="0.5" height="1"/>
+        </clipPath>
+        <clipPath id="shifted" transform="translate(40, 0)">
+          <rect x="0" y="0" width="20" height="40"/>
+        </clipPath>
+      </defs>
+      <rect id="obbTarget" x="20" y="10" width="60" height="30" fill="red"
+            clip-path="url(#obb)"/>
+      <rect id="shiftedTarget" x="0" y="0" width="100" height="30" fill="blue"
+            transform="translate(0, 60)" clip-path="url(#shifted)"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const Entity obbTarget = document.querySelector("#obbTarget")->unsafeEntityHandle().entity();
+  const Entity shiftedTarget =
+      document.querySelector("#shiftedTarget")->unsafeEntityHandle().entity();
+  const Entity none = entt::null;
+
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(35, 25)), Eq(obbTarget));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(65, 25)), Eq(none));
+  // #shiftedTarget is translated by (0, 60), so local (50, 20) lands at document (50, 80).
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(50, 80)), Eq(shiftedTarget));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(20, 80)), Eq(none));
+}
+
+TEST_F(RenderingContextTest, HitTestRespectsClipRuleEvenOddAndMultiShapeUnion) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <clipPath id="donut">
+          <path clip-rule="evenodd"
+                d="M 10 10 H 50 V 50 H 10 Z M 20 20 H 40 V 40 H 20 Z"/>
+          <rect x="70" y="10" width="20" height="40"/>
+        </clipPath>
+      </defs>
+      <rect id="target" x="0" y="0" width="100" height="100" fill="red"
+            clip-path="url(#donut)"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
+  const Entity none = entt::null;
+
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(15, 15)), Eq(target));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(30, 30)), Eq(none));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(80, 30)), Eq(target));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(60, 30)), Eq(none));
+}
+
+TEST_F(RenderingContextTest, HitTestRespectsNestedClipPathIntersectionAndGroupClip) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <clipPath id="inner"><rect x="0" y="0" width="50" height="100"/></clipPath>
+        <clipPath id="childClip">
+          <rect x="20" y="0" width="60" height="40" clip-path="url(#inner)"/>
+          <rect x="80" y="0" width="15" height="40"/>
+        </clipPath>
+        <clipPath id="groupClip" clip-path="url(#inner)">
+          <rect x="20" y="60" width="40" height="30"/>
+          <rect x="40" y="60" width="50" height="30"/>
+        </clipPath>
+      </defs>
+      <rect id="childTarget" x="0" y="0" width="100" height="40" fill="red"
+            clip-path="url(#childClip)"/>
+      <rect id="groupTarget" x="0" y="60" width="100" height="30" fill="blue"
+            clip-path="url(#groupClip)"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const Entity childTarget = document.querySelector("#childTarget")->unsafeEntityHandle().entity();
+  const Entity groupTarget = document.querySelector("#groupTarget")->unsafeEntityHandle().entity();
+  const Entity none = entt::null;
+
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(30, 20)), Eq(childTarget));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(60, 20)), Eq(none));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(85, 20)), Eq(childTarget));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(10, 20)), Eq(none));
+
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(30, 75)), Eq(groupTarget));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(60, 75)), Eq(none));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(10, 75)), Eq(none));
+}
+
+TEST_F(RenderingContextTest, HitTestRespectsClipPathOnUseImageAndStrokeTolerance) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <rect id="unit" x="0" y="0" width="40" height="20" fill="red"/>
+        <clipPath id="useClip"><rect x="0" y="0" width="20" height="20"/></clipPath>
+        <clipPath id="imgClip"><rect x="0" y="40" width="20" height="20"/></clipPath>
+        <clipPath id="strokeClip"><rect x="0" y="70" width="50" height="20"/></clipPath>
+      </defs>
+      <use id="u" href="#unit" clip-path="url(#useClip)"/>
+      <image id="img" x="0" y="40" width="40" height="20" clip-path="url(#imgClip)"
+        href="data:image/gif;base64,R0lGODlhAQABAIABAP8AAP///yH5BAEAAAEALAAAAAABAAEAAAICTAEAOw=="/>
+      <line id="line" x1="10" y1="80" x2="90" y2="80" stroke="black" stroke-width="4"
+            clip-path="url(#strokeClip)"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const Entity img = document.querySelector("#img")->unsafeEntityHandle().entity();
+  const Entity line = document.querySelector("#line")->unsafeEntityHandle().entity();
+  const Entity none = entt::null;
+
+  EXPECT_THAT(RenderingContext::EventTargetEntity(document.registry(),
+                                                  ctx.findIntersecting(Vector2d(10, 10))),
+              Eq(document.querySelector("#u")->unsafeEntityHandle().entity()));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(30, 10)), Eq(none));
+
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(10, 50)), Eq(img));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(30, 50)), Eq(none));
+
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(45, 80), HitTestMode::EditorSelection, 4.0), Eq(line));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(52, 80), HitTestMode::EditorSelection, 4.0), Eq(none));
+}
+
+TEST_F(RenderingContextTest, HitTestRespectsClipPathOnText) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <defs>
+        <clipPath id="leftHalf"><rect x="0" y="0" width="20" height="100"/></clipPath>
+      </defs>
+      <text id="t" x="10" y="50" font-family="Noto Sans" font-size="24"
+            clip-path="url(#leftHalf)">HELLO</text>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  ctx.instantiateRenderTree(false, warningSink_);
+  Registry& registry = document.registry();
+  if (!registry.ctx().contains<TextEngine>()) {
+    GTEST_SKIP() << "Text is disabled in this renderer variant";
+  }
+
+  const EntityHandle textHandle = document.querySelector("#t")->unsafeEntityHandle();
+  const Box2d inkBounds = registry.ctx().get<TextEngine>().computedInkBounds(textHandle);
+  ASSERT_FALSE(inkBounds.isEmpty());
+  const double midY = (inkBounds.topLeft.y + inkBounds.bottomRight.y) * 0.5;
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(inkBounds.topLeft.x + 2.0, midY)),
+              Eq(textHandle.entity()));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(inkBounds.bottomRight.x - 2.0, midY)),
+              Eq(Entity(entt::null)));
+}
+
 TEST_F(RenderingContextTest, FindIntersectingRectReturnsFrontToBackOrder) {
   auto document = ParseSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">

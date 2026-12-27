@@ -3106,6 +3106,168 @@ bool FillContains(const Path& path, FillRule fillRule, const Vector2d& documentP
          (nearDistance > 0.0 && documentPath.isInside(documentPoint, fillRule, nearDistance));
 }
 
+/// Matches RendererDriver::kMaximumClipGeometryPaths so hit-testing fails closed on the same
+/// oversized clip DAGs as rendering.
+constexpr std::size_t kMaximumHitClipShapes = 1024;
+constexpr int kMaximumHitClipEvalDepth = 128;
+constexpr std::size_t kMaximumHitClipAncestorDepth = 256;
+
+bool IsFiniteHitTransform(const Transform2d& transform) {
+  return std::ranges::all_of(transform.data, [](double value) { return std::isfinite(value); });
+}
+
+bool IsInvertibleHitTransform(const Transform2d& transform) {
+  return IsFiniteHitTransform(transform) && std::isnormal(transform.determinant());
+}
+
+bool HitClipShapeContainsPoint(const ComputedClipPathsComponent::ClipPath& shape,
+                               const Transform2d& userFromObjectBox,
+                               const Transform2d& userFromClipPath, const Vector2d& ownerPoint) {
+  if (!shape.path || shape.path->empty()) {
+    return false;
+  }
+  const Transform2d userFromEntryBase =
+      shape.inRootSpace ? userFromObjectBox : (userFromObjectBox * userFromClipPath);
+  const Transform2d ownerFromShape = shape.parentFromEntity * userFromEntryBase;
+  if (!IsInvertibleHitTransform(ownerFromShape)) {
+    return false;
+  }
+  const Vector2d shapePoint = ownerFromShape.inverse().transformPosition(ownerPoint);
+  const FillRule fillRule =
+      shape.clipRule == ClipRule::EvenOdd ? FillRule::EvenOdd : FillRule::NonZero;
+  return HasFillAtPoint(*shape.path, fillRule, shapePoint);
+}
+
+/// Evaluates flattened clip shapes in reverse order using the same layer and group-marker rules
+/// as the raster clip mask builder.
+struct HitClipLayerEvaluator {
+  std::span<const ComputedClipPathsComponent::ClipPath> shapes;
+  const Transform2d& userFromObjectBox;
+  const Transform2d& userFromClipPath;
+  Vector2d ownerPoint;
+  std::ptrdiff_t index = 0;
+  bool valid = true;
+
+  bool hasNextAtLayer(int layer, std::ptrdiff_t lowerBound) const {
+    return valid && index >= lowerBound && shapes[static_cast<std::size_t>(index)].layer == layer;
+  }
+
+  bool hasNextAboveLayer(int layer, std::ptrdiff_t lowerBound) const {
+    return valid && index >= lowerBound && shapes[static_cast<std::size_t>(index)].layer > layer;
+  }
+
+  bool evaluateShape(const ComputedClipPathsComponent::ClipPath& shape, std::ptrdiff_t lowerBound,
+                     int depth) {
+    if (shape.groupPathCount == 0) {
+      return HitClipShapeContainsPoint(shape, userFromObjectBox, userFromClipPath, ownerPoint);
+    }
+    if (index < lowerBound ||
+        shape.groupPathCount > static_cast<std::size_t>(index - lowerBound + 1) ||
+        shapes[static_cast<std::size_t>(index)].layer <= shape.layer) {
+      valid = false;
+      return false;
+    }
+    const std::ptrdiff_t groupBegin =
+        index + 1 - static_cast<std::ptrdiff_t>(shape.groupPathCount);
+    const bool hit =
+        evaluateLayer(shapes[static_cast<std::size_t>(index)].layer, groupBegin, depth + 1);
+    valid = valid && index == groupBegin - 1;
+    return hit;
+  }
+
+  bool evaluateLayer(int layer, std::ptrdiff_t lowerBound, int depth) {
+    if (depth >= kMaximumHitClipEvalDepth) {
+      valid = false;
+      return false;
+    }
+    bool layerHit = false;
+    while (hasNextAtLayer(layer, lowerBound)) {
+      const auto& shape = shapes[static_cast<std::size_t>(index--)];
+      bool shapeHit = evaluateShape(shape, lowerBound, depth);
+      if (hasNextAboveLayer(layer, lowerBound)) {
+        // Always consume nested shapes even when shapeHit is false so index stays aligned.
+        const bool nestedHit =
+            evaluateLayer(shapes[static_cast<std::size_t>(index)].layer, lowerBound, depth + 1);
+        shapeHit = shapeHit && nestedHit;
+      }
+      layerHit = layerHit || shapeHit;
+    }
+    return layerHit;
+  }
+};
+
+bool HitClipListContainsPoint(const RenderingContext::HitClip& clip, const Vector2d& ownerPoint) {
+  if (!clip.clipPathList) {
+    return true;
+  }
+  const std::size_t count = clip.clipPathList->flattenedCount;
+  if (count == 0 || count > kMaximumHitClipShapes) {
+    return false;
+  }
+  std::vector<ComputedClipPathsComponent::ClipPath> shapes;
+  shapes.reserve(count);
+  clip.clipPathList->forEachClipPath(
+      [&](const ComputedClipPathsComponent::ClipPath& shape) { shapes.push_back(shape); });
+  if (shapes.empty()) {
+    return false;
+  }
+  HitClipLayerEvaluator evaluator{
+      .shapes = shapes,
+      .userFromObjectBox = clip.userFromObjectBox,
+      .userFromClipPath = clip.userFromClipPath,
+      .ownerPoint = ownerPoint,
+      .index = static_cast<std::ptrdiff_t>(shapes.size()) - 1,
+  };
+  const bool hit = evaluator.evaluateLayer(shapes.back().layer, 0, 0);
+  return evaluator.valid && evaluator.index == -1 && hit;
+}
+
+bool HitClipContainsPoint(const RenderingContext::HitClip& clip, const Vector2d& documentPoint) {
+  if (clip.emptyClip || !IsFiniteHitTransform(clip.ownerFromDocument)) {
+    return false;
+  }
+  const Vector2d ownerPoint = clip.ownerFromDocument.transformPosition(documentPoint);
+  if (!std::isfinite(ownerPoint.x) || !std::isfinite(ownerPoint.y)) {
+    return false;
+  }
+  if (clip.clipRect && !clip.clipRect->contains(ownerPoint)) {
+    return false;
+  }
+  if (clip.basicShape) {
+    return HitClipShapeContainsPoint(*clip.basicShape, Transform2d(), Transform2d(), ownerPoint);
+  }
+  return HitClipListContainsPoint(clip, ownerPoint);
+}
+
+bool ClipsContainPoint(std::span<const RenderingContext::HitClip> clips,
+                       const Vector2d& documentPoint) {
+  return std::ranges::all_of(clips, [&](const RenderingContext::HitClip& clip) {
+    return HitClipContainsPoint(clip, documentPoint);
+  });
+}
+
+bool HitGeometryContainsShape(const RenderingContext::HitGeometry& geometry, const Path& path,
+                              const Vector2d& point, const Vector2d& localPoint,
+                              double strokeTolerance, StrokeHitBudget& budget) {
+  if (geometry.testFill && geometry.documentBounds.contains(point) &&
+      FillContains(path, geometry.fillRule, point, geometry.entityFromDocumentTransform,
+                   strokeTolerance)) {
+    return true;
+  }
+  if (!geometry.testStroke || !(geometry.stroke.width > 0.0)) {
+    return false;
+  }
+  // Both tests below use the same method, also if the first one spends the budget.
+  const bool buildOutline = budget.allowsOutlineOf(path.commands().size());
+  const StrokeHitPath hitPath{.path = path, .bounds = geometry.pathBounds};
+  if (StrokeContains(hitPath, geometry.stroke, localPoint, buildOutline, budget)) {
+    return true;
+  }
+  return StrokeIsWithinDocumentDistance(hitPath, geometry.stroke, point,
+                                        geometry.entityFromDocumentTransform, strokeTolerance,
+                                        buildOutline, budget);
+}
+
 }  // namespace
 
 bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* path,
@@ -3113,32 +3275,15 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
                                              StrokeHitBudget& budget) const {
   const Vector2d localPoint = entityFromDocumentTransform.transformPosition(point);
   if (textBounds) {
-    return textBounds->contains(localPoint);
+    return textBounds->contains(localPoint) && ClipsContainPoint(clips, point);
   }
   if (boundsOnly) {
-    return documentBounds.contains(point);
+    return documentBounds.contains(point) && ClipsContainPoint(clips, point);
   }
-  if (path == nullptr) {
+  if (path == nullptr || !ClipsContainPoint(clips, point)) {
     return false;
   }
-  if (testFill && documentBounds.contains(point) &&
-      FillContains(*path, fillRule, point, entityFromDocumentTransform, strokeTolerance)) {
-    return true;
-  }
-  if (!testStroke) {
-    return false;
-  }
-  if (!(stroke.width > 0.0)) {
-    return false;
-  }
-  // Both tests below use the same method, also if the first one spends the budget.
-  const bool buildOutline = budget.allowsOutlineOf(path->commands().size());
-  const StrokeHitPath hitPath{.path = *path, .bounds = pathBounds};
-  if (StrokeContains(hitPath, stroke, localPoint, buildOutline, budget)) {
-    return true;
-  }
-  return StrokeIsWithinDocumentDistance(hitPath, stroke, point, entityFromDocumentTransform,
-                                        strokeTolerance, buildOutline, budget);
+  return HitGeometryContainsShape(*this, *path, point, localPoint, strokeTolerance, budget);
 }
 
 namespace {
@@ -3225,6 +3370,117 @@ std::optional<Box2d> LocalHitBounds(Registry& registry, const RenderingInstanceC
     return textBounds;
   }
   return ImageHitBounds(registry, instance, entity, pointerEvents, mode);
+}
+
+std::optional<Box2d> TextObjectBoundsInLocalSpace([[maybe_unused]] Registry& registry,
+                                                   [[maybe_unused]] Entity entity,
+                                                   [[maybe_unused]] EntityHandle dataHandle) {
+#ifdef DONNER_TEXT_ENABLED
+  if (!dataHandle.all_of<TextRootComponent>()) {
+    return std::nullopt;
+  }
+  const auto* textEngine = registry.ctx().find<TextEngine>();
+  if (textEngine == nullptr) {
+    return std::nullopt;
+  }
+  Box2d textBox;
+  if (registry.all_of<ShadowEntityComponent>(entity)) {
+    const auto* text = dataHandle.try_get<ComputedTextComponent>();
+    const auto styleContext =
+        text ? BuildShadowTextStyleContext(registry, entity, *text) : std::nullopt;
+    if (!styleContext) {
+      return std::nullopt;
+    }
+    textBox = textEngine->occurrenceGeometry(dataHandle, *styleContext).emBoxBounds;
+  } else {
+    textBox = textEngine->computedObjectBoundingBox(dataHandle);
+  }
+  return textBox.isEmpty() ? std::nullopt : std::optional(textBox);
+#else
+  return std::nullopt;
+#endif
+}
+
+std::optional<Box2d> ClipObjectBoundingBox(Registry& registry, Entity owner,
+                                           EntityHandle dataHandle) {
+#ifdef DONNER_TEXT_ENABLED
+  if (dataHandle.all_of<TextRootComponent>() && registry.ctx().contains<TextEngine>()) {
+    return TextObjectBoundsInLocalSpace(registry, owner, dataHandle);
+  }
+#else
+  (void)dataHandle;
+#endif
+  return ShapeSystem().getShapeBounds(EntityHandle(registry, owner));
+}
+
+void PopulateHitClipPath(Registry& registry, Entity entity,
+                         const RenderingInstanceComponent& instance,
+                         RenderingContext::HitClip& clip) {
+  const auto* clipPaths = registry.try_get<ComputedClipPathsComponent>(entity);
+  if (clipPaths == nullptr || clipPaths->empty()) {
+    clip.emptyClip = true;
+    return;
+  }
+  if (clipPaths->basicShape.has_value()) {
+    clip.basicShape = clipPaths->basicShape;
+    return;
+  }
+  if (instance.clipPath && instance.clipPath->valid()) {
+    clip.userFromClipPath = LayoutSystem()
+                                .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
+                                .worldFromEntity;
+    if (instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
+      const std::optional<Box2d> objectBox =
+          ClipObjectBoundingBox(registry, entity, instance.dataHandle(registry));
+      if (!objectBox || objectBox->isEmpty()) {
+        clip.emptyClip = true;
+        return;
+      }
+      clip.userFromObjectBox =
+          Transform2d::Scale(objectBox->size()) * Transform2d::Translate(objectBox->topLeft);
+    }
+  }
+  clip.clipPathList = clipPaths->sharedList;
+  if (!clip.clipPathList) {
+    clip.emptyClip = true;
+  }
+}
+
+std::optional<RenderingContext::HitClip> BuildHitClipForEntity(Registry& registry, Entity entity) {
+  const auto* instance = registry.try_get<RenderingInstanceComponent>(entity);
+  if (instance == nullptr || (!instance->clipRect.has_value() && !instance->hasClipPath())) {
+    return std::nullopt;
+  }
+  RenderingContext::HitClip clip;
+  if (!IsInvertibleHitTransform(instance->worldFromEntityTransform)) {
+    clip.emptyClip = true;
+    return clip;
+  }
+  clip.ownerFromDocument = instance->worldFromEntityTransform.inverse();
+  clip.clipRect = instance->clipRect;
+  if (instance->hasClipPath()) {
+    PopulateHitClipPath(registry, entity, *instance, clip);
+  }
+  return clip;
+}
+
+bool CollectHitClips(Registry& registry, Entity entity,
+                     std::vector<RenderingContext::HitClip>& clips) {
+  std::size_t depth = 0;
+  for (Entity current = entity; current != entt::null && registry.valid(current);) {
+    if (++depth > kMaximumHitClipAncestorDepth) {
+      return false;
+    }
+    if (std::optional<RenderingContext::HitClip> clip = BuildHitClipForEntity(registry, current)) {
+      if (clip->emptyClip) {
+        return false;
+      }
+      clips.push_back(std::move(*clip));
+    }
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
+    current = tree != nullptr ? tree->parent() : Entity(entt::null);
+  }
+  return true;
 }
 
 bool IsHitTestableInstance(const Registry& registry, const RenderingInstanceComponent* instance,
@@ -3751,6 +4007,9 @@ bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, 
   ConfigureHitPaint(registry_, entity, style, config, geometry);
   geometry.entityFromDocumentTransform =
       LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry_, entity)).inverse();
+  if (!CollectHitClips(registry_, entity, geometry.clips)) {
+    return false;
+  }
   geometry.textBounds = LocalHitBounds(registry_, *instance, entity, pointerEvents, mode);
   if (geometry.textBounds) {
     return !geometry.textBounds->isEmpty();
