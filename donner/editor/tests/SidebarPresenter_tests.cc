@@ -1031,6 +1031,7 @@ TEST(SidebarTransformEditTest, StartingAnotherFieldCommitsThePreviousEditOnce) {
   ASSERT_THAT(app.flushFrame(), testing::IsTrue());
   presenter.refreshSnapshot(app);
   presenter.beginTransformEditForTesting(app, SidebarPresenter::TransformField::Height);
+  ASSERT_THAT(app.flushFrame(), testing::IsTrue());
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
   ASSERT_THAT(presenter.applyTransformEditForTesting(app, 75.0), testing::IsTrue());
   presenter.commitTransformEditForTesting(app);
@@ -4377,6 +4378,7 @@ TEST_F(SidebarPresenterImGuiTest, TransformEditCommitsWhenSelectionChanges) {
   // instead of composing against a stale baseline.
   app.setSelection(*peer);
   EXPECT_FALSE(RenderInspectorFrame(presenter, &app, "##sidebar_commit_on_selection_change"));
+  ASSERT_TRUE(app.flushFrame());
   EXPECT_FALSE(presenter.hasTransformEditForTesting())
       << "A selection change must commit the in-progress transform edit.";
   EXPECT_TRUE(app.canUndo()) << "The committed edit must be undoable.";
@@ -4402,6 +4404,7 @@ TEST_F(SidebarPresenterImGuiTest, TransformEditPendingCommitFinalizesOnNextLiveF
 
   // The next live frame lands the parked commit.
   EXPECT_FALSE(RenderInspectorFrame(presenter, &app, "##sidebar_pending_commit_test"));
+  ASSERT_TRUE(app.flushFrame());
   EXPECT_FALSE(presenter.hasTransformEditForTesting())
       << "The parked edit must commit on the next frame with live app access.";
   EXPECT_TRUE(app.canUndo()) << "The committed edit must be undoable.";
@@ -4442,6 +4445,7 @@ TEST_F(SidebarPresenterImGuiTest, TransformFieldDragAppliesAndCommitsEdit) {
   EXPECT_TRUE(applied) << "Dragging the X field must queue a live transform mutation.";
 
   EXPECT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName, dragged, /*mouseDown=*/false));
+  ASSERT_TRUE(app.flushFrame());
   EXPECT_FALSE(presenter.hasTransformEditForTesting())
       << "Releasing the drag must commit the transform edit.";
   EXPECT_TRUE(app.canUndo()) << "The committed drag edit must be undoable.";

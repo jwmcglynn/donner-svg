@@ -138,7 +138,9 @@ bool ShouldKeepNonElementNode(const std::optional<SVGElement>& parent, const XML
                               bool preserveWhitespaceDataNodes) {
   const XMLNode::Type type = node.type();
   if (!parent.has_value()) {
-    return preserveWhitespaceDataNodes && type == XMLNode::Type::DocType;
+    return preserveWhitespaceDataNodes &&
+           (type == XMLNode::Type::DocType || type == XMLNode::Type::XMLDeclaration ||
+            type == XMLNode::Type::Comment || type == XMLNode::Type::ProcessingInstruction);
   }
   if (type == XMLNode::Type::Data) {
     return preserveWhitespaceDataNodes || !IsWhitespaceDataNode(node);

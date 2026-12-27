@@ -41,7 +41,7 @@ const std::string& CurrentSourceText(const SourceViewImpl& impl, const Pending& 
 bool WorkingRangeOverlapsDraft(const SourceViewImpl& /*impl*/, const Pending& pending,
                                std::size_t workingStart, std::size_t workingEnd) {
   return !pending.workingDrafts.empty() &&
-         pending.workingDrafts.overlapsDomEdit(workingStart, workingEnd);
+         pending.workingDrafts.overlaps(workingStart, workingEnd);
 }
 
 std::string SliceSourceAtWorkingRange(const SourceViewImpl& impl, const Pending& pending,
@@ -732,9 +732,17 @@ Expected<void, DomError> CheckOutsideRootSetAttribute(SourceViewImpl& impl, Pend
   if (!escaped.has_value() || !relInsert.has_value()) {
     return Refuse("Cannot insert attribute into XML declaration");
   }
+  std::size_t trimPos = *relInsert;
+  while (trimPos > 0 && (probe[trimPos - 1] == ' ' || probe[trimPos - 1] == '\t' ||
+                         probe[trimPos - 1] == '\r' || probe[trimPos - 1] == '\n')) {
+    --trimPos;
+  }
+  const std::size_t trimmedBytes = *relInsert - trimPos;
   std::string addition = " " + change.attributeName.toString() + "=\"" + escaped->str() + "\"";
-  ApplyTextDelta(impl, pending, start + *relInsert, 0, addition);
-  RecordOutsideRootDelta(impl, pending, start, static_cast<std::ptrdiff_t>(addition.size()));
+  ApplyTextDelta(impl, pending, start + trimPos, trimmedBytes, addition);
+  RecordOutsideRootDelta(impl, pending, start,
+                         static_cast<std::ptrdiff_t>(addition.size()) -
+                             static_cast<std::ptrdiff_t>(trimmedBytes));
   return {};
 }
 
@@ -1320,7 +1328,7 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   if (suppressObserver) {
     return {};
   }
-  if (!lengthsValid) {
+  if (!lengthsValid || hasEntityExpandedElements) {
     return Refuse("Direct tree edits are unavailable when entity declarations expand to markup");
   }
   ExpandWhitespaceMoves(*this, group);
@@ -1380,6 +1388,13 @@ void SourceViewImpl::commitChanges() {
   epilogBytes = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(epilogBytes) +
                                          pending.epilogBytesDelta);
   ++sourceVersion;
+  if (!pending.byteDeltas.empty()) {
+    ++domMutationCount;
+    document.handle()->bumpMutationRevision();
+  }
+  if (!drafts.empty() && !retryingDrafts) {
+    (void)retryDraftsImpl(/*allowFullDocumentReparse=*/false);
+  }
 }
 
 Expected<void, DomError> SourceViewImpl::Observer::check(std::vector<TreeChange>& group) {

@@ -957,7 +957,7 @@ void AsyncSVGDocument::applyUndoStep(const EditorCommand& command) {
   publishParseDiagnostics({}, sourceView_->latestDiagnostic());
   lastFlushResult_.forceWholeSourceMirror = true;
   lastFlushResult_.appliedUndoStep = true;
-  if (!step.selectionAfter.empty()) {
+  if (step.restoreSelection || !step.selectionAfter.empty()) {
     lastFlushResult_.undoSelectionAfter = step.selectionAfter;
   }
   lastFlushResult_.undoCursorAfter = step.cursorAfter;

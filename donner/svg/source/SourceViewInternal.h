@@ -184,9 +184,11 @@ struct SourceViewImpl {
   SourceView::Options options;
   RetainedDocumentSettings documentSettings;
   std::uint64_t sourceVersion = 0;
+  std::uint64_t domMutationCount = 0;
   std::uint64_t bytesRead = 0;
   std::string doctypeDeclaration;
   bool hasDoctypeOrEntities = false;
+  bool hasEntityExpandedElements = false;
   bool suppressObserver = false;
   bool retryingDrafts = false;
   bool lengthsValid = false;

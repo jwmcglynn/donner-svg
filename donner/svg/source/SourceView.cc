@@ -57,6 +57,9 @@ struct LengthAssigner {
   bool checkOpeningTagName = false;
   bool inClosingTag = false;
   bool inDataNode = false;
+  bool inEntityExpandedRun = false;
+  bool allowEntityExpanded = false;
+  bool hasEntityExpandedElements = false;
   std::size_t tagStart = 0;
   std::optional<std::size_t> rootStart;
   std::optional<std::size_t> rootEnd;
@@ -85,6 +88,43 @@ struct LengthAssigner {
   bool isDataNode(Entity entity) const {
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
     return node.has_value() && node->type() == xml::XMLNode::Type::Data;
+  }
+
+  bool isEntityExpandedNode(Entity entity) const {
+    if (!allowEntityExpanded || entity == entt::null) {
+      return false;
+    }
+    const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
+    if (!node.has_value() || node->type() == xml::XMLNode::Type::Data) {
+      return false;
+    }
+    const std::optional<FileOffset> startOffset = node->sourceStartOffset();
+    return !startOffset.has_value() || !startOffset->offset.has_value();
+  }
+
+  void zeroLengthsRecursive(Entity entity) {
+    registry.emplace_or_replace<SourceNodeLengths>(entity, SourceNodeLengths{});
+    for (Entity child = firstXmlChild(entity); child != entt::null; child = nextXmlSibling(child)) {
+      zeroLengthsRecursive(child);
+    }
+  }
+
+  void assignEntityExpandedRunBytes(std::size_t runBytes) {
+    if (cursorNext == entt::null) {
+      return;
+    }
+    bool first = true;
+    while (cursorNext != entt::null && isEntityExpandedNode(cursorNext)) {
+      const Entity cur = cursorNext;
+      zeroLengthsRecursive(cur);
+      if (first) {
+        registry.emplace_or_replace<SourceNodeLengths>(cur,
+                                                       SourceNodeLengths{.totalBytes = runBytes});
+        first = false;
+      }
+      cursorNext = nextXmlSibling(cur);
+    }
+    popToNextSibling();
   }
 
   void assignDataRunBytes(std::size_t runBytes) {
@@ -128,6 +168,13 @@ struct LengthAssigner {
   }
 
   void flushDataNode() {
+    if (inEntityExpandedRun) {
+      inEntityExpandedRun = false;
+      const std::size_t runBytes = pendingDataBytes;
+      pendingDataBytes = 0;
+      assignEntityExpandedRunBytes(runBytes);
+      return;
+    }
     if (!inDataNode) {
       skipEmptyDataNodes();
       return;
@@ -247,6 +294,19 @@ struct LengthAssigner {
     if (stack.empty() || cursorNext == entt::null) {
       return;
     }
+    if (type == XMLTokenType::EntityRef &&
+        (inEntityExpandedRun || isEntityExpandedNode(cursorNext))) {
+      inEntityExpandedRun = true;
+      hasEntityExpandedElements = true;
+      pendingDataBytes += (end - start);
+      return;
+    }
+    if (inEntityExpandedRun) {
+      flushDataNode();
+      if (cursorNext == entt::null) {
+        return;
+      }
+    }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, cursorNext));
     if (!node.has_value() || node->type() == xml::XMLNode::Type::Element) {
       return;
@@ -286,8 +346,11 @@ struct LengthAssigner {
 };
 
 bool AssignLengthsFromTokens(Registry& registry, Entity rootEntity, std::string_view source,
-                             std::size_t& outPrologBytes, std::size_t& outEpilogBytes) {
+                             std::size_t& outPrologBytes, std::size_t& outEpilogBytes,
+                             bool allowEntityExpanded = false,
+                             bool* outHasEntityExpanded = nullptr) {
   LengthAssigner assigner{registry, rootEntity, source};
+  assigner.allowEntityExpanded = allowEntityExpanded;
   xml::detail::XMLTokenizerImpl tokenizer(source);
   tokenizer.run([&](const XMLToken& token) { assigner.onToken(token); });
   if (!assigner.ok || !assigner.rootStart.has_value() || !assigner.rootEnd.has_value() ||
@@ -296,6 +359,9 @@ bool AssignLengthsFromTokens(Registry& registry, Entity rootEntity, std::string_
   }
   outPrologBytes = *assigner.rootStart;
   outEpilogBytes = source.size() - *assigner.rootEnd;
+  if (outHasEntityExpanded != nullptr) {
+    *outHasEntityExpanded = assigner.hasEntityExpandedElements;
+  }
   return true;
 }
 
@@ -589,8 +655,11 @@ void SourceViewImpl::detachObserver() {
 
 bool SourceViewImpl::initializeLengthsFromSource() {
   ClearAllChildByteBlocks(registry());
-  const bool ok =
-      AssignLengthsFromTokens(registry(), rootEntity(), sourceText, prologBytes, epilogBytes);
+  lengthsValid = false;
+  hasEntityExpandedElements = false;
+  const bool ok = AssignLengthsFromTokens(registry(), rootEntity(), sourceText, prologBytes,
+                                          epilogBytes, /*allowEntityExpanded=*/true,
+                                          &hasEntityExpandedElements);
   lengthsValid = ok && VerifyNodeLengthSums(registry(), rootEntity());
   if (ok) {
     doctypeDeclaration = ExtractParsedDoctypeDeclarations(registry(), sourceText);

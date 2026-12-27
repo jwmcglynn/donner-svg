@@ -2073,6 +2073,9 @@ bool EditorApp::flushFrame() {
     const svg::SVGElement root = document_.document().svgElement();
     const std::size_t beforeCount = selection_.size();
     std::erase_if(selection_, [&root](const svg::SVGElement& element) {
+      if (IsLocked(element)) {
+        return true;
+      }
       if (element == root) {
         return false;
       }
@@ -2188,6 +2191,7 @@ void EditorApp::consumePendingDocumentSourceUndo() {
       step.selectionBefore = std::move(pendingDocumentSourceUndo_->selectionBefore);
       if (pendingDocumentSourceUndo_->preserveSelection) {
         step.selectionAfter = CaptureSelectionOffsets(document_, selection_);
+        step.restoreSelection = true;
       }
       undoTimeline_.record(pendingDocumentSourceUndo_->label, std::move(step));
     }
@@ -2599,7 +2603,9 @@ bool EditorApp::groupSelection() {
 
   svg::SVGGElement group = svg::SVGGElement::Create(document);
   recordDocumentSourceUndoOnNextFlush("Group", orderedSelection.front(),
-                                      std::string(document_.sourceText()));
+                                      std::string(document_.sourceText()),
+                                      /*preserveSelection=*/true);
+  pendingDocumentSourceUndo_->selectionBefore.clear();
   applyMutation(EditorCommand::InsertElementCommand(parent, group, orderedSelection.front()));
   for (const svg::SVGElement& element : orderedSelection) {
     applyMutation(EditorCommand::InsertElementCommand(group, element));
@@ -2652,7 +2658,9 @@ bool EditorApp::ungroupSelection() {
     return false;
   }
 
-  recordDocumentSourceUndoOnNextFlush("Ungroup", group, std::string(document_.sourceText()));
+  recordDocumentSourceUndoOnNextFlush("Ungroup", group, std::string(document_.sourceText()),
+                                      /*preserveSelection=*/true);
+  pendingDocumentSourceUndo_->selectionBefore.clear();
   for (const svg::SVGElement& child : children) {
     applyMutation(EditorCommand::InsertElementCommand(parent, child, group));
   }

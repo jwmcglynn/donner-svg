@@ -700,9 +700,13 @@ xml::XMLNode CreateNodeOfType(xml::XMLDocument& dstDoc, const xml::XMLNode& src)
     case xml::XMLNode::Type::ProcessingInstruction:
       return xml::XMLNode::CreateProcessingInstructionNode(dstDoc, src.tagName().name,
                                                            src.value().value_or(RcString("")));
+    case xml::XMLNode::Type::XMLDeclaration: {
+      xml::XMLNode decl = xml::XMLNode::CreateXMLDeclarationNode(dstDoc);
+      CopyAttributes(src, decl);
+      return decl;
+    }
     case xml::XMLNode::Type::Document:
     case xml::XMLNode::Type::DocType:
-    case xml::XMLNode::Type::XMLDeclaration:
       return xml::XMLNode::CreateCommentNode(dstDoc, src.value().value_or(RcString("")));
   }
   return xml::XMLNode::CreateDataNode(dstDoc, "");
@@ -1071,6 +1075,9 @@ void DiffSiblingSlice(xml::XMLDocument& dstDoc, Entity targetParent,
   AppendUnmatchedRemovals(reg, targetParent, oldSlice, state);
 }
 
+bool TryDiffSingleReplacement(xml::XMLDocument& dstDoc, Entity oldEl, const xml::XMLNode& newEl,
+                              const SiblingRun& run, PendingCommitState& state);
+
 void DiffElementChildren(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedParent,
                          Entity existingChildrenSource, Entity targetParentForMutations,
                          const SiblingRun& run, PendingCommitState& state) {
@@ -1080,6 +1087,10 @@ void DiffElementChildren(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedPar
   for (std::optional<xml::XMLNode> child = parsedParent.firstChild(); child.has_value();
        child = child->nextSibling()) {
     newChildren.push_back(*child);
+  }
+  if (newChildren.size() == 1 && oldChildren.size() == 1 &&
+      TryDiffSingleReplacement(dstDoc, oldChildren[0], newChildren[0], run, state)) {
+    return;
   }
   DiffSiblingSlice(dstDoc, targetParentForMutations, oldChildren, newChildren, EntityHandle(), run,
                    state);
@@ -1223,6 +1234,7 @@ bool TryFullDocumentReparse(SourceViewImpl& impl, const std::string& candidatePa
                                               .newText = impl.sourceText,
                                               .oldText = oldSource});
   ++impl.sourceVersion;
+  ++impl.domMutationCount;
   outResult.accepted = true;
   outResult.sourceVersion = impl.sourceVersion;
   return true;
@@ -1357,6 +1369,13 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
       outResult.limitExceeded = IsLimitDiagnostic(*outResult.diagnostic);
       return false;
     }
+  }
+  if (auto* mutCtx = impl.registry().ctx().find<donner::components::TreeMutationContext>();
+      mutCtx != nullptr && mutCtx->freeRemovedNodes) {
+    mutCtx->freeRemovedNodes();
+  }
+  if (!state.changes.empty()) {
+    ++impl.domMutationCount;
   }
 
   Registry& reg = impl.registry();
@@ -1531,14 +1550,48 @@ void CommitSimpleSourceSlice(SourceViewImpl& impl, std::size_t sliceStart, std::
   EraseActiveFoldedDrafts(impl);
   impl.drafts.shiftAfterDocumentEdit(sliceStart, oldLen, replacement.size());
   ++impl.sourceVersion;
-  impl.document.handle()->bumpMutationRevision();
   outResult.accepted = true;
   outResult.keptAsDraft = false;
   outResult.limitExceeded = false;
   outResult.sourceVersion = impl.sourceVersion;
 }
 
-void SyncParsedPrologNodes(SourceViewImpl& impl, const xml::XMLDocument& parsedProbe) {
+bool IsTrackedPrologNode(xml::XMLNode::Type type) {
+  return type == xml::XMLNode::Type::XMLDeclaration || type == xml::XMLNode::Type::Comment ||
+         type == xml::XMLNode::Type::ProcessingInstruction;
+}
+
+bool IsTrackedEpilogNode(xml::XMLNode::Type type) {
+  return type == xml::XMLNode::Type::Comment || type == xml::XMLNode::Type::ProcessingInstruction;
+}
+
+bool SameOutsideRootNode(const xml::XMLNode& oldNode, const xml::XMLNode& newNode) {
+  if (oldNode.type() != newNode.type()) {
+    return false;
+  }
+  if (oldNode.type() == xml::XMLNode::Type::XMLDeclaration) {
+    return SameElementAttributes(oldNode, newNode);
+  }
+  if (oldNode.type() == xml::XMLNode::Type::ProcessingInstruction) {
+    return oldNode.tagName().name == newNode.tagName().name && oldNode.value() == newNode.value();
+  }
+  return oldNode.value() == newNode.value();
+}
+
+bool OutsideRootListsEqual(const std::vector<xml::XMLNode>& oldNodes,
+                           const std::vector<xml::XMLNode>& newNodes) {
+  if (oldNodes.size() != newNodes.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < oldNodes.size(); ++i) {
+    if (!SameOutsideRootNode(oldNodes[i], newNodes[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool SyncParsedPrologNodes(SourceViewImpl& impl, const xml::XMLDocument& parsedProbe) {
   SuppressObserverGuard guard(impl);
   [[maybe_unused]] DocumentWriteAccess access = impl.document.writeAccess();
   xml::XMLDocument dstDoc =
@@ -1550,36 +1603,83 @@ void SyncParsedPrologNodes(SourceViewImpl& impl, const xml::XMLDocument& parsedP
     if (child->entityHandle().entity() == svgRoot) {
       break;
     }
-    if (child->type() == xml::XMLNode::Type::ProcessingInstruction) {
+    if (IsTrackedPrologNode(child->type())) {
       oldProlog.push_back(*child);
     }
+  }
+  std::vector<xml::XMLNode> newProlog;
+  for (auto child = parsedProbe.root().firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Element) {
+      break;
+    }
+    if (IsTrackedPrologNode(child->type())) {
+      newProlog.push_back(*child);
+    }
+  }
+  if (OutsideRootListsEqual(oldProlog, newProlog)) {
+    return false;
   }
   for (xml::XMLNode& oldNode : oldProlog) {
     dstRoot.removeChild(oldNode);
   }
   const std::optional<xml::XMLNode> refSvg =
       xml::XMLNode::TryCast(EntityHandle(dstDoc.registry(), svgRoot));
-  for (auto child = parsedProbe.root().firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    if (child->type() == xml::XMLNode::Type::Element) {
-      break;
-    }
-    if (child->type() != xml::XMLNode::Type::ProcessingInstruction) {
-      continue;
-    }
-    if (child->tagName().name != "xml-stylesheet" ||
-        !components::ParseXmlStylesheetPseudoAttributes(child->value().value_or(RcString()))
-             .has_value()) {
-      continue;
-    }
-    xml::XMLNode cloned = CreateNodeOfType(dstDoc, *child);
+  bool touchedPi = false;
+  for (const xml::XMLNode& srcNode : newProlog) {
+    touchedPi = touchedPi || srcNode.type() == xml::XMLNode::Type::ProcessingInstruction;
+    xml::XMLNode cloned = CreateNodeOfType(dstDoc, srcNode);
     if (refSvg.has_value()) {
       dstRoot.insertBefore(cloned, *refSvg);
     } else {
       dstRoot.appendChild(cloned);
     }
   }
-  internal::SyncPrologXmlStylesheets(impl.document);
+  if (touchedPi ||
+      std::ranges::any_of(oldProlog, [](const xml::XMLNode& node) {
+        return node.type() == xml::XMLNode::Type::ProcessingInstruction;
+      })) {
+    internal::SyncPrologXmlStylesheets(impl.document);
+  }
+  return true;
+}
+
+bool SyncParsedEpilogNodes(SourceViewImpl& impl, const xml::XMLNode& parsedProbeRoot) {
+  SuppressObserverGuard guard(impl);
+  [[maybe_unused]] DocumentWriteAccess access = impl.document.writeAccess();
+  xml::XMLDocument dstDoc =
+      xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
+  xml::XMLNode dstRoot = dstDoc.root();
+  const Entity svgRoot = impl.rootEntity();
+  bool pastSvg = false;
+  std::vector<xml::XMLNode> oldEpilog;
+  for (auto child = dstRoot.firstChild(); child.has_value(); child = child->nextSibling()) {
+    if (child->entityHandle().entity() == svgRoot) {
+      pastSvg = true;
+      continue;
+    }
+    if (pastSvg && IsTrackedEpilogNode(child->type())) {
+      oldEpilog.push_back(*child);
+    }
+  }
+  std::vector<xml::XMLNode> newEpilog;
+  for (auto sibling = parsedProbeRoot.nextSibling(); sibling.has_value();
+       sibling = sibling->nextSibling()) {
+    if (IsTrackedEpilogNode(sibling->type())) {
+      newEpilog.push_back(*sibling);
+    }
+  }
+  if (OutsideRootListsEqual(oldEpilog, newEpilog)) {
+    return false;
+  }
+  for (xml::XMLNode& oldNode : oldEpilog) {
+    dstRoot.removeChild(oldNode);
+  }
+  for (const xml::XMLNode& srcNode : newEpilog) {
+    xml::XMLNode cloned = CreateNodeOfType(dstDoc, srcNode);
+    dstRoot.appendChild(cloned);
+  }
+  return true;
 }
 
 bool HasOnlyValidPrologNodes(const xml::XMLNode& docRoot, std::string_view probeTag) {
@@ -1643,7 +1743,9 @@ bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
       dstXmlCtx->doctypeRanges = srcXmlCtx->doctypeRanges;
     }
   }
-  SyncParsedPrologNodes(impl, xmlParsed.result());
+  if (SyncParsedPrologNodes(impl, xmlParsed.result())) {
+    ++impl.domMutationCount;
+  }
   const std::size_t oldProlog = impl.prologBytes;
   impl.prologBytes = candidateProlog.size();
   CommitSimpleSourceSlice(impl, 0, oldProlog, candidateProlog, outResult);
@@ -1696,6 +1798,9 @@ bool TryApplyEpilogEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
         SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
     return false;
   }
+  if (SyncParsedEpilogNodes(impl, *parsedProbe)) {
+    ++impl.domMutationCount;
+  }
   const std::size_t oldEnd = impl.sourceText.size();
   impl.epilogBytes = candidateEpilog.size();
   CommitSimpleSourceSlice(impl, rootEnd, oldEnd, candidateEpilog, outResult);
@@ -1742,6 +1847,11 @@ bool TryApplyRootClosingEdit(SourceViewImpl& impl, std::size_t docStart, std::si
       ValidateClosingTagProbe(xmlParsed.result(), rootTag, candidateTail.size());
   if (!newCloseBytes.has_value()) {
     return false;
+  }
+  const std::optional<xml::XMLNode> parsedProbeRoot =
+      UniqueWrapperElement(xmlParsed.result().root(), rootTag);
+  if (parsedProbeRoot.has_value() && SyncParsedEpilogNodes(impl, *parsedProbeRoot)) {
+    ++impl.domMutationCount;
   }
   auto& lengths = impl.registry().get<SourceNodeLengths>(impl.rootEntity());
   const std::ptrdiff_t closeDelta = static_cast<std::ptrdiff_t>(*newCloseBytes) -
@@ -1832,6 +1942,13 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
       outResult.limitExceeded = IsLimitDiagnostic(*outResult.diagnostic);
       return false;
     }
+  }
+  if (auto* mutCtx = impl.registry().ctx().find<donner::components::TreeMutationContext>();
+      mutCtx != nullptr && mutCtx->freeRemovedNodes) {
+    mutCtx->freeRemovedNodes();
+  }
+  if (!state.changes.empty()) {
+    ++impl.domMutationCount;
   }
   Registry& mutReg = impl.registry();
   InvalidateChildByteBlocks(mutReg, impl.rootEntity());
@@ -2084,7 +2201,7 @@ bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size
     return false;
   }
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  if (!impl.lengthsValid) {
+  if (!impl.lengthsValid || impl.hasEntityExpandedElements) {
     return allowFullDocumentReparse &&
            TryFullDocumentReparse(impl, candidatePane, outResult, warnings);
   }
@@ -2231,8 +2348,10 @@ void TrimCommonEdgeBytesForRootEdit(const SourceViewImpl& impl,
   const auto rootClose = ComputeClosingTagRange(impl.registry(), impl.rootEntity(),
                                                 impl.rootEntity(), impl.prologBytes);
   if (!rootClose.has_value() || !rootClose->start.offset.has_value() ||
-      !rootClose->end.offset.has_value() || resolved.docStart < *rootClose->start.offset ||
-      resolved.docEnd > *rootClose->end.offset) {
+      !rootClose->end.offset.has_value() || resolved.docEnd > *rootClose->end.offset) {
+    return;
+  }
+  if (resolved.docStart < *rootClose->start.offset && resolved.docEnd != *rootClose->end.offset) {
     return;
   }
   std::string_view oldSlice = std::string_view(impl.sourceText)
@@ -2430,18 +2549,18 @@ SourceEditResult SourceView::applyEdit(const SourceEdit& edit) {
         SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
     return result;
   }
-  const std::uint64_t prevSourceVersion = impl_->sourceVersion;
+  const std::uint64_t prevDomMutationCount = impl_->domMutationCount;
   DocumentMutationBatch batch(access->documentState(), /*commitOnScopeExit=*/true);
   struct CancelUnchangedBatch {
     DocumentMutationBatch& batch;
     const SourceViewImpl& impl;
-    std::uint64_t prevVersion;
+    std::uint64_t prevCount;
     ~CancelUnchangedBatch() {
-      if (impl.sourceVersion == prevVersion) {
+      if (impl.domMutationCount == prevCount) {
         batch.cancel();
       }
     }
-  } cancelGuard{batch, *impl_, prevSourceVersion};
+  } cancelGuard{batch, *impl_, prevDomMutationCount};
   const std::string currentPane = impl_->drafts.buildPaneText(impl_->sourceText);
   if (!ValidateEditPreconditions(*impl_, edit, currentPane.size(), result)) {
     return result;
@@ -2500,18 +2619,18 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
         SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
     return result;
   }
-  const std::uint64_t prevSourceVersion = impl_->sourceVersion;
+  const std::uint64_t prevDomMutationCount = impl_->domMutationCount;
   DocumentMutationBatch batch(access->documentState(), /*commitOnScopeExit=*/true);
   struct CancelUnchangedBatch {
     DocumentMutationBatch& batch;
     const SourceViewImpl& impl;
-    std::uint64_t prevVersion;
+    std::uint64_t prevCount;
     ~CancelUnchangedBatch() {
-      if (impl.sourceVersion == prevVersion) {
+      if (impl.domMutationCount == prevCount) {
         batch.cancel();
       }
     }
-  } cancelGuard{batch, *impl_, prevSourceVersion};
+  } cancelGuard{batch, *impl_, prevDomMutationCount};
   if (docStart > docEnd || docEnd > impl_->sourceText.size()) {
     result.refused = true;
     result.diagnostic = ParseDiagnostic::Error(
@@ -2559,10 +2678,10 @@ std::size_t SourceView::retryDrafts() {
   if (!access.has_value()) {
     return 0;
   }
-  const std::uint64_t prevSourceVersion = impl_->sourceVersion;
+  const std::uint64_t prevDomMutationCount = impl_->domMutationCount;
   DocumentMutationBatch batch(access->documentState(), /*commitOnScopeExit=*/true);
   const std::size_t applied = impl_->retryDraftsImpl();
-  if (impl_->sourceVersion == prevSourceVersion) {
+  if (impl_->domMutationCount == prevDomMutationCount) {
     batch.cancel();
   }
   return applied;

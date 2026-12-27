@@ -59,6 +59,9 @@ struct UndoStep {
   /// Source-pane cursor byte offset after this step (populated for \ref UndoOrigin::Source).
   std::optional<std::size_t> cursorAfter;
 
+  /// When true, applying this step restores \ref selectionAfter even if it is empty.
+  bool restoreSelection = false;
+
   /// Return the inverse step that reverses \ref changes in reverse order and swaps
   /// selection/cursor.
   [[nodiscard]] UndoStep reversed() const;

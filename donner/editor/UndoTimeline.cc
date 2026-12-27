@@ -20,6 +20,7 @@ UndoStep UndoStep::reversed() const {
   inv.selectionAfter = selectionBefore;
   inv.cursorBefore = cursorAfter;
   inv.cursorAfter = cursorBefore;
+  inv.restoreSelection = restoreSelection;
   return inv;
 }
 

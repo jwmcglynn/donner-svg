@@ -531,6 +531,12 @@ private:
     }
   }
 
+  void cancelOutermostMutationBatch() {
+    if (activeMutationBatchDocument_ == this && activeMutationBatchDepth_ == 1) {
+      activeMutationBatchMutated_ = false;
+    }
+  }
+
   void bumpMutationRevisionNow() {
     const std::uint64_t revision = revision_.fetch_add(1, std::memory_order_relaxed) + 1;
     recordMutation(revision);
@@ -920,7 +926,12 @@ public:
   const DocumentWriteAccess& access() const { return access_; }
 
   /// Cancel the automatic revision commit for this mutation scope.
-  void cancel() { commitOnScopeExit_ = false; }
+  void cancel() {
+    commitOnScopeExit_ = false;
+    if (documentState_ != nullptr && coalescesRevisions_) {
+      documentState_->cancelOutermostMutationBatch();
+    }
+  }
 
 private:
   DocumentWriteAccess access_;
