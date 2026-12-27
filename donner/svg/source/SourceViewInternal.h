@@ -71,7 +71,7 @@ struct RetainedDocumentSettings {
   std::shared_ptr<ResourceLoaderInterface> resourceLoader;
   std::shared_ptr<components::DocumentResourceFamilyBudget> resourceFamilyBudget;
   RcString userAgentStylesheet;
-  SVGDocument::Settings::SvgParseCallback svgParseCallback;
+  SVGDocument::SvgParseCallback svgParseCallback;
 };
 
 /// Internal state of \ref SourceView, heap-allocated so moving \ref SourceView keeps the

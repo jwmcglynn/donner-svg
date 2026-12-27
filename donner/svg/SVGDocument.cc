@@ -2728,18 +2728,6 @@ xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
     return result;
   }
 
-  if (IsEntityAttachedToDocumentRoot(
-          documentState_->registry(),
-          documentState_->registry().ctx().get<components::SVGDocumentContext>().rootEntity,
-          element.handle_.entity())) {
-    if (std::optional<ParseDiagnostic> refusal =
-            CheckAttributePayloadBudget(element, name, value)) {
-      result.applied = false;
-      result.diagnostic = std::move(refusal);
-      return result;
-    }
-  }
-
   SVGElement mutableElement(element.handle_);
   mutableElement.removeAttributeFromXMLMutation(name);
   result.diagnostic = ApplyEditedTypedAttribute(mutableElement, name);
@@ -2984,18 +2972,6 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
                                                               std::string_view text) {
   DocumentMutationBatch mutation(*documentState_);
   xml::ApplySourceEditResult result;
-  if (IsEntityAttachedToDocumentRoot(
-          documentState_->registry(),
-          documentState_->registry().ctx().get<components::SVGDocumentContext>().rootEntity,
-          element.handle_.entity())) {
-    if (std::optional<ParseDiagnostic> refusal =
-            CheckAttributePayloadBudget(element, name, value)) {
-      result.applied = false;
-      result.diagnostic = std::move(refusal);
-      return result;
-    }
-  }
-
   SVGElement mutableElement(element.handle_);
   if (const Expected<void, DomError> ok = mutableElement.setTextContent(text); !ok.has_value()) {
     result.applied = false;
