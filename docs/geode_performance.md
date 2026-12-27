@@ -506,9 +506,12 @@ image, a composite past the cap) allocates its uniform and bind group for that f
   WebAssembly builds), so creating a texture leaves the two together within it unless the charged
   surfaces alone pass it (`LiveTexturesStayWithinTheLimitAfterAFrameSplits`). The count ends when a
   texture's release is requested. The runtime or the driver frees its memory once the GPU work that
-  used it has completed and that completion has been observed, so allocated memory can stay above
-  the count for part of a frame. Surfaces that other renderers on the device have charged are not
-  included.
+  used it has completed and that completion has been observed, so driver-allocated memory can stay
+  above the counted limit up to a soft 2x ceiling (`2 * kMaximumFilterFrameBytes` per renderer:
+  one active chunk plus one in-flight split submission, plus brief completion-thread release lag
+  after serial completion on Metal). The browser backend never blocks its main thread on a GPU
+  wait under document access, so it does not pace splits synchronously. Surfaces that other
+  renderers on the device have charged are not included.
 - **Surfaces reused within a frame.** A texture whose last reader is already recorded in the
   renderer's open frame can serve a later acquisition of the same descriptor in that frame
   (`releaseTextureWithinFrame`): every command that writes it next is recorded after that reader.
@@ -629,8 +632,12 @@ appends command buffers of its own, closing one every `kMaxPassesPerCommandBuffe
 `RendererGeode::endFrame` submits all of the frame's command buffers together, in recording order,
 with two exceptions. A frame that already holds `kMaxFrameCommandBuffersPerSubmission` (16)
 command buffers splits before the next one (`splitFrameSubmission`): it submits what it holds and,
-on Vulkan, waits for the queue to go idle before recording continues. A memory-limited filter
-budget that must free retained bytes before admitting another filter splits the frame the same way
+on Vulkan, waits for the queue to go idle before recording continues. On native Metal, it waits for
+the previous split submission before issuing another (`GeodeDevice::waitForSplitSubmissionRoom`),
+keeping at most one split submission in flight (soft 2x allocated-texture-memory ceiling per
+renderer, plus brief driver release lag). The browser backend skips synchronous split waiting so
+its main thread never blocks on a GPU wait under document access. A memory-limited filter budget
+that must free retained bytes before admitting another filter splits the frame the same way
 (`submitFilterBudgetChunk`). Snapshot readback is an explicit capture with its own submission,
 outside the frame's.
 

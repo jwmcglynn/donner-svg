@@ -321,6 +321,32 @@ public:
   /// @return False if the queue reported a failure or stopped progressing.
   bool waitForFrameSubmissionRoom() const;
 
+  /// Whether split-frame submissions pace themselves by waiting for the previous split submission
+  /// before issuing another. True on native Metal, which does not wait synchronously on every
+  /// split. False on Vulkan (which already waits per split) and on the browser backend (whose main
+  /// thread cannot block on a GPU wait under document access).
+  [[nodiscard]] bool pacesSplitFrameSubmissions() const;
+
+  /// Record the serial of a just-submitted split frame on backends where
+  /// \ref pacesSplitFrameSubmissions() is true. Monotonic; older serials are ignored.
+  /// @param serial Submission serial returned by `Device::submit`.
+  void recordSplitSubmission(uint64_t serial) const;
+
+  /// Wait for the previously recorded split submission before issuing another split, keeping at
+  /// most one split submission in flight on backends where \ref pacesSplitFrameSubmissions() is
+  /// true. Never waits on Vulkan or the browser backend.
+  /// @return False if the device is lost or the bounded wait failed or stalled.
+  [[nodiscard]] bool waitForSplitSubmissionRoom() const;
+
+  /// Override whether \ref pacesSplitFrameSubmissions() treats this device as split-paced. Test
+  /// seam so split-submission pacing can be exercised without a native Metal queue.
+  /// @param enabled Override value, or `std::nullopt` to restore backend-derived behavior.
+  void setPacesSplitSubmissionsForTesting(std::optional<bool> enabled) {
+    pacesSplitSubmissionsForTesting_.store(
+        enabled.has_value() ? static_cast<int8_t>(*enabled ? 1 : 0) : int8_t{-1},
+        std::memory_order_relaxed);
+  }
+
   /// Overrides one queue-idle result while preserving its loss side effects. Test seam.
   void setQueueWaitResultForTesting(std::optional<GpuWaitResult> result) {
     queueWaitResultForTesting_ = result;
@@ -1133,6 +1159,10 @@ private:
 
   /// See \ref queueIdleWaitCountForTesting.
   mutable std::atomic<uint64_t> queueIdleWaitCount_{0};
+  /// Most recent split-frame submission serial recorded on split-paced backends.
+  mutable std::atomic<uint64_t> lastSplitSubmissionSerial_{0};
+  /// Optional override for \ref pacesSplitFrameSubmissions (-1 unset, 0 false, 1 true).
+  std::atomic<int8_t> pacesSplitSubmissionsForTesting_{-1};
 
   /// Held only when this context created its own runtime device; null when it renders through the
   /// owner's. Declared before \ref impl_ so the pipelines and pooled resources there, which

@@ -433,6 +433,38 @@ bool GeodeDevice::waitForFrameSubmissionRoom() const {
          waitForQueueSerial(retireThrough, defaultQueueIdleStallBound()) == GpuWaitResult::Complete;
 }
 
+bool GeodeDevice::pacesSplitFrameSubmissions() const {
+  const int8_t overrideValue = pacesSplitSubmissionsForTesting_.load(std::memory_order_relaxed);
+  if (overrideValue >= 0) {
+    return overrideValue != 0;
+  }
+  return physicalDevice_->root().capabilities().backend == GpuBackendKind::NativeMetal;
+}
+
+void GeodeDevice::recordSplitSubmission(uint64_t serial) const {
+  if (serial == 0 || !pacesSplitFrameSubmissions()) {
+    return;
+  }
+  uint64_t current = lastSplitSubmissionSerial_.load(std::memory_order_relaxed);
+  while (serial > current &&
+         !lastSplitSubmissionSerial_.compare_exchange_weak(
+             current, serial, std::memory_order_release, std::memory_order_relaxed)) {}
+}
+
+bool GeodeDevice::waitForSplitSubmissionRoom() const {
+  if (!pacesSplitFrameSubmissions()) {
+    return true;
+  }
+  if (isDeviceLost()) {
+    return false;
+  }
+  const uint64_t pendingSplit = lastSplitSubmissionSerial_.load(std::memory_order_acquire);
+  if (pendingSplit == 0 || runtimeDevice_->completedSerial() >= pendingSplit) {
+    return true;
+  }
+  return waitForQueueSerial(pendingSplit, defaultQueueIdleStallBound()) == GpuWaitResult::Complete;
+}
+
 GpuWaitResult GeodeDevice::waitForQueueSerial(uint64_t serial,
                                               std::chrono::milliseconds stallBound) const {
   const gpu::SerialWaitResult wait = runtimeDevice_->waitForSerialUnlessStalled(serial, stallBound);
