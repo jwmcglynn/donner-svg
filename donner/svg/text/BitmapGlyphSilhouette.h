@@ -36,8 +36,9 @@ std::optional<Path> TraceBitmapGlyphSilhouette(const TextBackend::BitmapGlyph& b
  * content instead of revealing it. Other glyphs and shapes of the clip path still apply.
  */
 struct BitmapSilhouetteBudget {
-  /// Maximum points of one silhouette.
-  static constexpr std::size_t kMaximumPointsPerGlyph = std::size_t{1} << 16;
+  /// Maximum points of one silhouette, about ten times what the most detailed 136 by 128 emoji
+  /// strikes need.
+  static constexpr std::size_t kMaximumPointsPerGlyph = std::size_t{1} << 14;
 
   /// Identifies a strike by font entity, glyph index and the bits of the requested scale.
   using StrikeKey = std::tuple<std::uint32_t, int, std::uint32_t>;
@@ -47,7 +48,7 @@ struct BitmapSilhouetteBudget {
   /// Strikes that may still be decoded.
   std::size_t decodesLeft = 4096;
   /// Points that may still be added to clip paths, over all copies of all silhouettes.
-  std::size_t pointsLeft = std::size_t{1} << 20;
+  std::size_t pointsLeft = std::size_t{1} << 18;
   /// Traced silhouettes in bitmap space, so a repeated glyph is decoded once. A strike that could
   /// not be decoded or traced has an empty path.
   std::map<StrikeKey, Path> silhouettes;
