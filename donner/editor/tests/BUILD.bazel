@@ -126,6 +126,13 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "held_document_access",
+    testonly = 1,
+    hdrs = ["HeldDocumentAccess.h"],
+    deps = ["//donner/svg"],
+)
+
+donner_cc_library(
     name = "imgui_popup_test_utils",
     testonly = 1,
     hdrs = ["ImGuiPopupTestUtils.h"],
@@ -334,6 +341,7 @@ donner_cc_test(
     shard_count = 2,
     deps = [
         ":editor_shell_test_fixture",
+        ":held_document_access",
         "@com_google_gtest//:gtest_main",
     ] + _EDITOR_SHELL_TEST_DEPS,
 )
@@ -1611,13 +1619,16 @@ donner_cc_test(
     renderer_backend = "tiny_skia",
     srcs = ["UndoParity_tests.cc"],
     deps = [
+        ":held_document_access",
         "//donner/base",
         "//donner/editor:document_sync_controller",
         "//donner/editor:editor_app",
         "//donner/editor:select_tool",
         "//donner/editor:shape_tool",
         "//donner/editor:text_editor",
+        "//donner/editor:undo_timeline",
         "//donner/svg",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )

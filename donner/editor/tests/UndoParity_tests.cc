@@ -2,9 +2,11 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "donner/base/Transform.h"
@@ -14,7 +16,10 @@
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/ShapeTool.h"
 #include "donner/editor/TextEditor.h"
+#include "donner/editor/UndoTimeline.h"
+#include "donner/editor/tests/HeldDocumentAccess.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 namespace {
@@ -30,6 +35,31 @@ constexpr std::string_view kParitySvg =
   <rect id="r1" x="10" y="10" width="30" height="30" fill="red"/>
   <circle id="c1" cx="120" cy="120" r="20" fill="blue"/>
 </svg>)svg";
+
+/// Elements nested more deeply than the editor accepts. The space at the end makes the text a step
+/// of its own in the history, because only text without spaces joins the step before it.
+std::string TooDeepElements() {
+  std::string result;
+  for (int i = 0; i < 400; ++i) {
+    result += "<g>";
+  }
+  for (int i = 0; i < 400; ++i) {
+    result += "</g>";
+  }
+  return result + " ";
+}
+
+/// Copy of \p text with the first \p needle replaced by \p replacement.
+std::string Replaced(std::string text, std::string_view needle, std::string_view replacement) {
+  const std::size_t offset = text.find(needle);
+  EXPECT_NE(offset, std::string::npos) << needle;
+  return offset == std::string::npos ? text : text.replace(offset, needle.size(), replacement);
+}
+
+/// Copy of \p text with \p inserted in front of the first \p needle.
+std::string InsertedBefore(std::string text, std::string_view needle, std::string_view inserted) {
+  return Replaced(std::move(text), needle, std::string(inserted) + std::string(needle));
+}
 
 class UndoParityHarness {
 public:
@@ -103,6 +133,71 @@ public:
   void pauseTyping() {
     controller_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/0.2f);
     finishFrame();
+  }
+
+  /// Type \p text in front of the first \p needle of the pane.
+  void typeBefore(std::string_view needle, std::string_view text) {
+    const std::size_t offset = textEditor_.getText().find(needle);
+    ASSERT_NE(offset, std::string::npos) << needle;
+    typeAt(offset, text);
+  }
+
+  /// Send waiting text to the document after a pause in typing, without applying canvas edits.
+  void pauseTypingDuringRender() {
+    controller_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/0.2f);
+  }
+
+  /// Drag from \p start by \p dx, and finish the frame. The editor may refuse the edit.
+  void dragFrom(const Vector2d& start, double dx) {
+    const Vector2d end = start + Vector2d(dx, 0.0);
+    selectTool_.onMouseDown(app_, start, MouseModifiers{});
+    selectTool_.onMouseMove(app_, end, /*buttonHeld=*/true);
+    selectTool_.onMouseUp(app_, end);
+    finishFrame();
+  }
+
+  /// Undo step by step from the last of \p texts to the first, and redo back to the last.
+  void expectUndoAndRedoThrough(const std::vector<std::string>& texts) {
+    expectPane(texts.back());
+    for (std::size_t step = texts.size() - 1; step > 0; --step) {
+      SCOPED_TRACE("Undo of step " + std::to_string(step));
+      triggerUndo();
+      expectPane(texts[step - 1]);
+    }
+    for (std::size_t step = 1; step < texts.size(); ++step) {
+      SCOPED_TRACE("Redo of step " + std::to_string(step));
+      triggerRedo();
+      expectPane(texts[step]);
+    }
+  }
+
+  /// Undo from the last of \p texts to the first, and redo back to the last. One step can cover
+  /// several of the texts, as for keys typed in a row, but it must end at one of them.
+  void expectUndoAndRedoWithin(const std::vector<std::string>& texts) {
+    const auto indexOfPane = [this, &texts]() {
+      std::size_t index = 0;
+      while (index < texts.size() && texts[index] != textEditor_.getText()) {
+        ++index;
+      }
+      return index;
+    };
+    expectPane(texts.back());
+    std::size_t index = texts.size() - 1;
+    while (index > 0) {
+      triggerUndo();
+      const std::size_t next = indexOfPane();
+      ASSERT_LT(next, index) << "wrong text after undo: " << textEditor_.getText();
+      expectPane(texts[next]);
+      index = next;
+    }
+    while (index + 1 < texts.size()) {
+      triggerRedo();
+      const std::size_t next = indexOfPane();
+      ASSERT_GT(next, index) << "wrong text after redo: " << textEditor_.getText();
+      ASSERT_LT(next, texts.size()) << "wrong text after redo: " << textEditor_.getText();
+      expectPane(texts[next]);
+      index = next;
+    }
   }
 
   void select(std::string_view selector) {
@@ -498,6 +593,296 @@ TEST(UndoParityTests, MixedStepsUndoAndRedoToEachEarlierText) {
   texts.push_back(h.textEditor_.getText());
 
   h.expectUndoAndRedo(texts);
+}
+
+TEST(UndoParityTests, TextTypedDuringARenderIsKeptBesideBrokenText) {
+  UndoParityHarness h;
+  const std::string broken = InsertedBefore(std::string(kParitySvg), "<circle", "<x y");
+  h.typeBefore("<circle", "<x y");
+  h.pauseTyping();
+  ASSERT_TRUE(h.app_.document().hasDrafts());
+  h.expectPane(broken);
+  const std::string source(h.app_.document().sourceText());
+
+  tests::HeldDocumentAccess render(h.app_.document().document());
+  render.letEnd();
+  h.typeBefore("<circle", "z");
+  h.pauseTypingDuringRender();
+  render.release();
+  h.pauseTyping();
+
+  EXPECT_TRUE(h.app_.document().hasDrafts());
+  EXPECT_THAT(h.app_.document().sourceText(), Eq(source));
+  h.expectUndoAndRedoThrough({
+      std::string(kParitySvg),
+      broken,
+      InsertedBefore(std::string(kParitySvg), "<circle", "<x yz"),
+  });
+  EXPECT_TRUE(h.app_.document().hasDrafts());
+}
+
+TEST(UndoParityTests, DragAfterTextTypedDuringARenderKeepsTheText) {
+  UndoParityHarness h;
+  const std::string broken = InsertedBefore(std::string(kParitySvg), "<circle", "<x y");
+  const std::string typed = InsertedBefore(std::string(kParitySvg), "<circle", "<x yz");
+  h.typeBefore("<circle", "<x y");
+  h.pauseTyping();
+  ASSERT_TRUE(h.app_.document().hasDrafts());
+
+  tests::HeldDocumentAccess render(h.app_.document().document());
+  render.letEnd();
+  h.typeBefore("<circle", "z");
+  h.pauseTypingDuringRender();
+  render.release();
+  h.dragFrom(Vector2d(20.0, 20.0), 25.0);
+
+  h.expectUndoAndRedoThrough({
+      std::string(kParitySvg),
+      broken,
+      typed,
+      Replaced(typed, "fill=\"red\"", "fill=\"red\" transform=\"translate(25)\""),
+  });
+}
+
+TEST(UndoParityTests, DeletingAnElementThatContainsTextOverALimitIsRefused) {
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g id="a"><rect id="r1"/></g><circle id="c1" r="20"/></svg>)svg";
+  UndoParityHarness h(kSvg);
+  const std::string pasted = InsertedBefore(std::string(kSvg), "</g>", TooDeepElements());
+  h.typeBefore("</g>", TooDeepElements());
+  h.pauseTyping();
+  ASSERT_TRUE(h.app_.document().hasLimitError());
+  h.expectPane(pasted);
+
+  h.select("#a");
+  (void)h.app_.deleteSelectionWithUndo();
+  h.finishFrame();
+
+  EXPECT_THAT(h.app_.document().document().querySelector("#a"), Ne(std::nullopt));
+  EXPECT_THAT(h.app_.document().sourceText(), Eq(kSvg));
+  EXPECT_TRUE(h.app_.document().hasLimitError());
+  h.expectUndoAndRedoThrough({std::string(kSvg), pasted});
+  EXPECT_TRUE(h.app_.document().hasLimitError());
+}
+
+TEST(UndoParityTests, DragBetweenTwoPastesOverALimitKeepsBoth) {
+  UndoParityHarness h;
+  const std::string first = InsertedBefore(std::string(kParitySvg), "  <rect", TooDeepElements());
+  const std::string second = InsertedBefore(first, "</svg>", TooDeepElements());
+  h.typeBefore("  <rect", TooDeepElements());
+  h.pauseTyping();
+  h.expectPane(first);
+  h.typeBefore("</svg>", TooDeepElements());
+  h.pauseTyping();
+  h.expectPane(second);
+  ASSERT_TRUE(h.app_.document().hasLimitError());
+
+  h.dragFrom(Vector2d(20.0, 20.0), 25.0);
+
+  // The editor can apply the drag, or refuse it when both pastes and the text between them are one
+  // draft. The pastes stay either way.
+  EXPECT_TRUE(h.app_.document().hasLimitError());
+  std::vector<std::string> texts{std::string(kParitySvg), first, second};
+  if (h.app_.document().sourceText() != kParitySvg) {
+    texts.push_back(Replaced(second, "fill=\"red\"", "fill=\"red\" transform=\"translate(25)\""));
+  }
+  h.expectUndoAndRedoThrough(texts);
+  EXPECT_TRUE(h.app_.document().hasLimitError());
+}
+
+TEST(UndoParityTests, TwoDragsBetweenBrokenTextAndTextOverALimitKeepBoth) {
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+  <line id="l1" x1="1"/>
+  <rect id="r1" x="10" y="10" width="30" height="30" fill="red"/>
+</svg>)svg";
+  UndoParityHarness h(kSvg);
+  const std::string broken = InsertedBefore(std::string(kSvg), "<line", "<x y");
+  const std::string pasted = InsertedBefore(broken, "</svg>", TooDeepElements());
+  const std::string movedOnce =
+      Replaced(pasted, "fill=\"red\"", "fill=\"red\" transform=\"translate(25)\"");
+  const std::string movedTwice = Replaced(movedOnce, "translate(25)", "translate(40)");
+  h.typeBefore("<line", "<x y");
+  h.pauseTyping();
+  ASSERT_TRUE(h.app_.document().hasDrafts());
+  h.typeBefore("</svg>", TooDeepElements());
+  h.pauseTyping();
+  ASSERT_TRUE(h.app_.document().hasLimitError());
+
+  h.dragFrom(Vector2d(20.0, 20.0), 25.0);
+  h.expectPane(movedOnce);
+  h.dragFrom(Vector2d(45.0, 20.0), 15.0);
+
+  EXPECT_TRUE(h.app_.document().hasDrafts());
+  EXPECT_TRUE(h.app_.document().hasLimitError());
+  h.expectUndoAndRedoThrough({std::string(kSvg), broken, pasted, movedOnce, movedTwice});
+  EXPECT_TRUE(h.app_.document().hasLimitError());
+}
+
+TEST(UndoParityTests, TextTypedDuringARenderKeepsAReleasedDrag) {
+  UndoParityHarness h;
+  const std::string moved =
+      Replaced(std::string(kParitySvg), "fill=\"red\"", "fill=\"red\" transform=\"translate(25)\"");
+  const std::string both = InsertedBefore(moved, "blue", "dark");
+  h.selectTool_.onMouseDown(h.app_, Vector2d(20.0, 20.0), MouseModifiers{});
+  h.selectTool_.onMouseMove(h.app_, Vector2d(45.0, 20.0), /*buttonHeld=*/true);
+  h.finishFrame();
+  h.selectTool_.onMouseUp(h.app_, Vector2d(45.0, 20.0));
+
+  // The end of the drag still waits for a frame when the text is typed.
+  tests::HeldDocumentAccess render(h.app_.document().document());
+  render.letEnd();
+  h.typeBefore("blue", "dark");
+  h.pauseTypingDuringRender();
+  render.release();
+  h.pauseTyping();
+
+  EXPECT_THAT(h.app_.document().sourceText(), Eq(both));
+  EXPECT_FALSE(h.app_.document().hasDrafts());
+  h.expectUndoAndRedoThrough({std::string(kParitySvg), moved, both});
+  EXPECT_THAT(h.app_.document().sourceText(), Eq(both));
+}
+
+TEST(UndoParityTests, TextTypedDuringRendersEditsTheOpenDocument) {
+  UndoParityHarness h;
+  const std::optional<svg::SVGElement> rect = h.app_.document().document().querySelector("#r1");
+  ASSERT_THAT(rect, Ne(std::nullopt));
+  const std::uint64_t generation = h.app_.document().documentGeneration();
+  std::vector<std::string> texts{std::string(kParitySvg)};
+
+  for (const std::string_view key : {"d", "a", "r", "k"}) {
+    tests::HeldDocumentAccess render(h.app_.document().document());
+    render.letEnd();
+    h.typeBefore("blue", key);
+    h.pauseTypingDuringRender();
+    render.release();
+    h.pauseTyping();
+    texts.push_back(InsertedBefore(texts.back(), "blue", key));
+    h.expectPane(texts.back());
+  }
+
+  EXPECT_THAT(h.app_.document().sourceText(), Eq(texts.back()));
+  EXPECT_THAT(h.app_.document().documentGeneration(), Eq(generation))
+      << "the whole document was read again";
+  EXPECT_THAT(h.app_.document().document().querySelector("#r1"), Eq(rect));
+  h.expectUndoAndRedoWithin(texts);
+}
+
+TEST(UndoParityTests, PasteOverALimitAndAKeyDuringOneRenderAreTwoSteps) {
+  UndoParityHarness h;
+  const std::string pasted =
+      InsertedBefore(std::string(kParitySvg), "  <circle", TooDeepElements());
+
+  tests::HeldDocumentAccess render(h.app_.document().document());
+  render.letEnd();
+  h.typeBefore("  <circle", TooDeepElements());
+  h.pauseTypingDuringRender();
+  h.typeBefore("red", "dark");
+  h.pauseTypingDuringRender();
+  render.release();
+  h.pauseTyping();
+
+  EXPECT_TRUE(h.app_.document().hasLimitError());
+  h.expectUndoAndRedoThrough({
+      std::string(kParitySvg),
+      pasted,
+      InsertedBefore(pasted, "red", "dark"),
+  });
+  EXPECT_TRUE(h.app_.document().hasLimitError());
+}
+
+TEST(UndoParityTests, PasteOverALimitAndItsRemovalDuringOneRenderAreTwoSteps) {
+  UndoParityHarness h;
+  const std::string tooDeep = TooDeepElements();
+  const std::string pasted = InsertedBefore(std::string(kParitySvg), "  <circle", tooDeep);
+
+  tests::HeldDocumentAccess render(h.app_.document().document());
+  render.letEnd();
+  h.typeBefore("  <circle", tooDeep);
+  h.pauseTypingDuringRender();
+  const std::size_t start = pasted.find(tooDeep);
+  h.textEditor_.setSelection(h.textEditor_.getCoordinatesAtByteOffset(start),
+                             h.textEditor_.getCoordinatesAtByteOffset(start + tooDeep.size()));
+  h.textEditor_.insertText("");
+  EXPECT_THAT(h.textEditor_.getText(), Eq(kParitySvg));
+  h.controller_.handleTextEdits(h.app_, h.textEditor_, /*deltaSeconds=*/0.0f);
+  h.pauseTypingDuringRender();
+  render.release();
+  h.pauseTyping();
+
+  EXPECT_FALSE(h.app_.document().hasLimitError());
+  EXPECT_FALSE(h.app_.document().hasDrafts());
+  EXPECT_THAT(h.app_.document().sourceText(), Eq(kParitySvg));
+  h.expectUndoAndRedoThrough({std::string(kParitySvg), pasted, std::string(kParitySvg)});
+}
+
+TEST(UndoParityTests, EditOnAThreadThatReadsTheDocumentIsRefused) {
+  // Waiting for write access would never end here, because this thread itself holds read access.
+  for (const bool otherReader : {false, true}) {
+    SCOPED_TRACE(otherReader ? "another thread reads too" : "no other reader");
+    UndoParityHarness h;
+    svg::SVGDocument& document = h.app_.document().document();
+    std::optional<tests::HeldDocumentAccess> render;
+    if (otherReader) {
+      render.emplace(document);
+    } else {
+      document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+    }
+    const std::size_t offset = kParitySvg.find("blue");
+    const svg::source::SourceEdit edit{.start = offset, .end = offset, .replacement = "dark"};
+
+    {
+      const svg::DocumentReadAccess access = document.readAccess();
+      const svg::source::SourceEditResult result = h.app_.document().sourceView().applyEdit(edit);
+      EXPECT_TRUE(result.refused);
+      EXPECT_FALSE(result.accepted);
+      ASSERT_THAT(result.diagnostic, Ne(std::nullopt));
+      EXPECT_THAT(std::string_view(result.diagnostic->reason), Ne(""));
+      EXPECT_THAT(h.app_.document().sourceText(), Eq(kParitySvg));
+      h.expectPane(kParitySvg);
+      EXPECT_FALSE(h.app_.document().hasDrafts());
+    }
+    render.reset();
+
+    // The refusal leaves nothing behind that stops the same edit later.
+    EXPECT_TRUE(h.app_.document().sourceView().applyEdit(edit).accepted);
+    EXPECT_THAT(h.app_.document().sourceText(),
+                Eq(InsertedBefore(std::string(kParitySvg), "blue", "dark")));
+  }
+}
+
+TEST(UndoParityTests, StepThatDoesNotMatchTheTextDoesNotBlockTheOthers) {
+  UndoParityHarness h;
+  h.dragRectBy(25.0, 0.0);
+  const std::string moved = h.textEditor_.getText();
+  ASSERT_THAT(moved, Ne(kParitySvg));
+  // The text never had these bytes, so nothing can undo this step.
+  h.app_.undoTimeline().record(
+      "Does not match",
+      UndoStep{.origin = UndoOrigin::Canvas,
+               .changes = {UndoTextChange{.offset = 0, .oldBytes = "?????", .newBytes = "!!!!!"}}});
+  h.replaceInSource("fill=\"blue\"", "fill=\"green\"");
+  const std::string recolored = Replaced(moved, "blue", "green");
+  h.expectPane(recolored);
+
+  h.triggerUndo();
+  h.expectPane(moved);
+  // The step can use up one undo that changes nothing, or none.
+  h.triggerUndo();
+  if (h.textEditor_.getText() == moved) {
+    h.expectPane(moved);
+    h.triggerUndo();
+  }
+  h.expectPane(kParitySvg);
+
+  h.triggerRedo();
+  h.expectPane(moved);
+  h.triggerRedo();
+  if (h.textEditor_.getText() == moved) {
+    h.expectPane(moved);
+    h.triggerRedo();
+  }
+  h.expectPane(recolored);
 }
 
 }  // namespace
