@@ -418,109 +418,44 @@ bool ContainsEntityReference(std::string_view fragment) {
   return found;
 }
 
-std::optional<std::size_t> FindDoctypeStartOffset(std::string_view text) {
-  std::optional<std::size_t> start;
-  xml::detail::XMLTokenizerImpl tokenizer(text);
-  tokenizer.run([&](const XMLToken& token) {
-    if (!start.has_value() && token.type == XMLTokenType::Doctype &&
-        token.range.start.offset.has_value()) {
-      start = *token.range.start.offset;
-    }
-  });
-  return start;
-}
-
-bool AdvanceDoctypeScanChar(char c, int& bracketDepth, char& quote) {
-  if (quote != '\0') {
-    if (c == quote) {
-      quote = '\0';
-    }
-    return false;
+std::string ExtractParsedDoctypeDeclarations(const Registry& reg, std::string_view source) {
+  const auto* xmlCtx = reg.ctx().find<xml::components::XMLDocumentContext>();
+  if (xmlCtx == nullptr || xmlCtx->doctypeRanges.empty()) {
+    return {};
   }
-  if (c == '"' || c == '\'') {
-    quote = c;
-    return false;
-  }
-  if (c == '[') {
-    ++bracketDepth;
-    return false;
-  }
-  if (c == ']' && bracketDepth > 0) {
-    --bracketDepth;
-    return false;
-  }
-  return c == '>' && bracketDepth == 0;
-}
-
-bool StartsXmlCommentAt(std::string_view text, std::size_t i) {
-  return i + 3 < text.size() && text[i] == '<' && text[i + 1] == '!' && text[i + 2] == '-' &&
-         text[i + 3] == '-';
-}
-
-bool EndsXmlCommentAt(std::string_view text, std::size_t i) {
-  return i + 2 < text.size() && text[i] == '-' && text[i + 1] == '-' && text[i + 2] == '>';
-}
-
-bool StartsXmlPiAt(std::string_view text, std::size_t i) {
-  return i + 1 < text.size() && text[i] == '<' && text[i + 1] == '?';
-}
-
-bool EndsXmlPiAt(std::string_view text, std::size_t i) {
-  return i + 1 < text.size() && text[i] == '?' && text[i + 1] == '>';
-}
-
-std::optional<SourceRange> FindDoctypeRange(std::string_view text) {
-  const std::optional<std::size_t> start = FindDoctypeStartOffset(text);
-  if (!start.has_value()) {
-    return std::nullopt;
-  }
-  int bracketDepth = 0;
-  char quote = '\0';
-  bool inComment = false;
-  bool inPi = false;
-  for (std::size_t i = *start; i < text.size(); ++i) {
-    if (inComment) {
-      if (EndsXmlCommentAt(text, i)) {
-        inComment = false;
-        i += 2;
-      }
+  std::string combined;
+  for (const SourceRange& range : xmlCtx->doctypeRanges) {
+    if (!range.start.offset.has_value() || !range.end.offset.has_value()) {
       continue;
     }
-    if (inPi) {
-      if (EndsXmlPiAt(text, i)) {
-        inPi = false;
-        ++i;
-      }
-      continue;
-    }
-    if (quote == '\0' && StartsXmlCommentAt(text, i)) {
-      inComment = true;
-      i += 3;
-      continue;
-    }
-    if (quote == '\0' && StartsXmlPiAt(text, i)) {
-      inPi = true;
-      ++i;
-      continue;
-    }
-    if (AdvanceDoctypeScanChar(text[i], bracketDepth, quote)) {
-      return SourceRange{FileOffset::Offset(*start), FileOffset::Offset(i + 1)};
+    const std::size_t start = *range.start.offset;
+    const std::size_t end = *range.end.offset;
+    if (start <= end && end <= source.size()) {
+      combined.append(source.substr(start, end - start));
     }
   }
-  return std::nullopt;
-}
-
-bool ContainsDoctype(std::string_view source) {
-  return FindDoctypeRange(source).has_value();
+  return combined;
 }
 
 std::string ExtractDoctypeDeclaration(std::string_view prolog) {
-  const std::optional<SourceRange> range = FindDoctypeRange(prolog);
-  if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
+  if (!MightMentionDoctype(prolog)) {
     return {};
   }
-  return std::string(
-      prolog.substr(*range->start.offset, *range->end.offset - *range->start.offset));
+  xml::XMLParser::Options opts = xml::XMLParser::Options::ParseAll();
+  opts.maximumInputSize = std::max<std::size_t>(opts.maximumInputSize, prolog.size());
+  auto parsed = xml::XMLParser::Parse(prolog, opts);
+  if (parsed.hasError()) {
+    return {};
+  }
+  return ExtractParsedDoctypeDeclarations(parsed.result().registry(), prolog);
+}
+
+bool ContainsDoctype(std::string_view source) {
+  return !ExtractDoctypeDeclaration(source).empty();
+}
+
+bool MightMentionDoctype(std::string_view fragment) {
+  return fragment.find("DOCTYPE") != std::string_view::npos;
 }
 
 namespace {
@@ -560,8 +495,8 @@ SourceViewImpl::SourceViewImpl(SVGDocument doc, std::string text, std::size_t pr
       epilogBytes(epilog),
       options(opts),
       documentSettings(std::move(docSettings)),
-      hasDoctypeOrEntities(ContainsDoctype(sourceText)),
-      doctypeDeclaration(ExtractDoctypeDeclaration(sourceText)),
+      doctypeDeclaration(ExtractParsedDoctypeDeclarations(document.registry(), sourceText)),
+      hasDoctypeOrEntities(!doctypeDeclaration.empty()),
       observer(std::make_unique<Observer>(*this)) {
   attachObserver();
 }
@@ -658,8 +593,7 @@ bool SourceViewImpl::initializeLengthsFromSource() {
       AssignLengthsFromTokens(registry(), rootEntity(), sourceText, prologBytes, epilogBytes);
   lengthsValid = ok && VerifyNodeLengthSums(registry(), rootEntity());
   if (ok) {
-    doctypeDeclaration =
-        ExtractDoctypeDeclaration(std::string_view(sourceText).substr(0, prologBytes));
+    doctypeDeclaration = ExtractParsedDoctypeDeclarations(registry(), sourceText);
     hasDoctypeOrEntities = !doctypeDeclaration.empty();
   }
   return lengthsValid;
@@ -667,14 +601,6 @@ bool SourceViewImpl::initializeLengthsFromSource() {
 
 std::optional<SourceRange> FindNthTokenRange(std::string_view slice, std::size_t baseOffset,
                                              XMLTokenType wantedType, std::size_t targetIndex) {
-  if (wantedType == XMLTokenType::Doctype && targetIndex == 0) {
-    const std::optional<SourceRange> dt = FindDoctypeRange(slice);
-    if (dt.has_value() && dt->start.offset.has_value() && dt->end.offset.has_value()) {
-      return SourceRange{FileOffset::Offset(baseOffset + *dt->start.offset),
-                         FileOffset::Offset(baseOffset + *dt->end.offset)};
-    }
-    return std::nullopt;
-  }
   std::size_t seen = 0;
   std::optional<SourceRange> found;
   xml::detail::XMLTokenizerImpl tokenizer(slice);
@@ -746,6 +672,12 @@ std::optional<SourceRange> ComputeOutsideRootNodeRange(const SourceViewImpl& imp
       LocateOutsideRootSlot(reg, xmlCtx->rootEntity, impl.rootEntity(), entity, xmlNode->type());
   if (!slot.has_value()) {
     return std::nullopt;
+  }
+  if (xmlNode->type() == xml::XMLNode::Type::DocType) {
+    if (!slot->inEpilog && slot->index < xmlCtx->doctypeRanges.size()) {
+      return xmlCtx->doctypeRanges[slot->index];
+    }
+    return xmlNode->getNodeLocation();
   }
   const std::size_t base = slot->inEpilog ? (impl.sourceText.size() - impl.epilogBytes) : 0;
   const std::size_t len = slot->inEpilog ? impl.epilogBytes : impl.prologBytes;
@@ -1162,8 +1094,18 @@ Expected<void, DomError> SourceView::replaceElements(
     std::span<const ElementReplacement> replacements) {
   [[maybe_unused]] DocumentWriteAccess access = impl_->document.writeAccess();
   xml::XMLDocument xmlDoc = impl_->document.xmlDocument();
+  Registry& reg = impl_->registry();
+  std::unordered_set<Entity> originalEntities;
+  originalEntities.reserve(replacements.size());
+  for (const ElementReplacement& entry : replacements) {
+    originalEntities.insert(entry.original.entityHandle().entity());
+  }
   std::vector<donner::components::TreeChange> group;
   group.reserve(replacements.size() * 2u);
+  for (const ElementReplacement& entry : replacements) {
+    group.push_back(donner::components::TreeChange::RemoveNode(entry.parent.entityHandle(),
+                                                               entry.original.entityHandle()));
+  }
   for (const ElementReplacement& entry : replacements) {
     std::vector<SVGElement> stack{entry.replacement};
     while (!stack.empty()) {
@@ -1178,13 +1120,13 @@ Expected<void, DomError> SourceView::replaceElements(
         stack.push_back(*child);
       }
     }
-    group.push_back(donner::components::TreeChange::InsertNode(entry.parent.entityHandle(),
-                                                               entry.replacement.entityHandle(),
-                                                               entry.original.entityHandle()));
-  }
-  for (const ElementReplacement& entry : replacements) {
-    group.push_back(donner::components::TreeChange::RemoveNode(entry.parent.entityHandle(),
-                                                               entry.original.entityHandle()));
+    Entity next = reg.get<TreeComponent>(entry.original.entityHandle().entity()).nextSibling();
+    while (next != entt::null && originalEntities.contains(next)) {
+      next = reg.get<TreeComponent>(next).nextSibling();
+    }
+    const EntityHandle nextRef = next == entt::null ? EntityHandle() : EntityHandle(reg, next);
+    group.push_back(donner::components::TreeChange::InsertNode(
+        entry.parent.entityHandle(), entry.replacement.entityHandle(), nextRef));
   }
   if (Expected<void, DomError> ok =
           donner::components::ExecuteTreeChanges(impl_->registry(), group);

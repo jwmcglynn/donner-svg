@@ -24,6 +24,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/SourceViewInternal.h"
@@ -1210,7 +1211,8 @@ bool TryFullDocumentReparse(SourceViewImpl& impl, const std::string& candidatePa
     impl.document.handle()->bumpMutationRevision();
   }
   impl.sourceText = std::move(ownedSource);
-  impl.hasDoctypeOrEntities = ContainsDoctype(impl.sourceText);
+  impl.doctypeDeclaration = ExtractParsedDoctypeDeclarations(impl.registry(), impl.sourceText);
+  impl.hasDoctypeOrEntities = !impl.doctypeDeclaration.empty();
   impl.drafts.clear();
   impl.attachObserver();
   (void)impl.initializeLengthsFromSource();
@@ -1564,6 +1566,11 @@ void SyncParsedPrologNodes(SourceViewImpl& impl, const xml::XMLDocument& parsedP
     if (child->type() != xml::XMLNode::Type::ProcessingInstruction) {
       continue;
     }
+    if (child->tagName().name != "xml-stylesheet" ||
+        !components::ParseXmlStylesheetPseudoAttributes(child->value().value_or(RcString()))
+             .has_value()) {
+      continue;
+    }
     xml::XMLNode cloned = CreateNodeOfType(dstDoc, *child);
     if (refSvg.has_value()) {
       dstRoot.insertBefore(cloned, *refSvg);
@@ -1622,9 +1629,18 @@ bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
         SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
     return false;
   }
-  if (ExtractDoctypeDeclaration(candidateProlog) != impl.doctypeDeclaration) {
+  if (ExtractParsedDoctypeDeclarations(xmlParsed.result().registry(), probe) !=
+      impl.doctypeDeclaration) {
     needsFullReparse = true;
     return false;
+  }
+  if (auto* dstXmlCtx = impl.registry().ctx().find<xml::components::XMLDocumentContext>();
+      dstXmlCtx != nullptr) {
+    if (const auto* srcXmlCtx =
+            xmlParsed.result().registry().ctx().find<xml::components::XMLDocumentContext>();
+        srcXmlCtx != nullptr) {
+      dstXmlCtx->doctypeRanges = srcXmlCtx->doctypeRanges;
+    }
   }
   SyncParsedPrologNodes(impl, xmlParsed.result());
   const std::size_t oldProlog = impl.prologBytes;
@@ -1940,7 +1956,7 @@ bool TryApplyRootOrOutsideEdit(SourceViewImpl& impl, std::size_t docStart, std::
 bool TouchesRootTagOrOutside(const SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                              std::string_view replacement) {
   if (docStart < impl.prologBytes || docEnd > (impl.sourceText.size() - impl.epilogBytes) ||
-      ContainsDoctype(replacement) ||
+      MightMentionDoctype(replacement) ||
       (impl.drafts.overlaps(0, impl.prologBytes) && ContainsEntityReference(replacement))) {
     return true;
   }
@@ -2006,7 +2022,7 @@ bool TryApplyRootOrOutsideWithFallback(SourceViewImpl& impl, std::size_t docStar
                                        const std::string& candidatePane,
                                        bool allowFullDocumentReparse, SourceEditResult& outResult,
                                        ParseWarningSink& warnings) {
-  bool needsFullReparse = docEnd > impl.prologBytes && ContainsDoctype(replacement);
+  bool needsFullReparse = docEnd > impl.prologBytes && MightMentionDoctype(replacement);
   if (!needsFullReparse &&
       TryApplyRootOrOutsideEdit(impl, docStart, docEnd, replacement, needsFullReparse, outResult)) {
     return true;
@@ -2027,14 +2043,14 @@ bool TryApplyRootOrOutsideWithFallback(SourceViewImpl& impl, std::size_t docStar
 
 bool EditTouchesEntityOrDoctype(std::string_view sourceText, std::size_t docStart,
                                 std::size_t docEnd, std::string_view replacement) {
-  if (ContainsEntityReference(replacement) || ContainsDoctype(replacement)) {
+  if (ContainsEntityReference(replacement) || MightMentionDoctype(replacement)) {
     return true;
   }
   if (docStart > docEnd || docEnd > sourceText.size()) {
     return false;
   }
   const std::string_view oldSlice = sourceText.substr(docStart, docEnd - docStart);
-  return ContainsEntityReference(oldSlice) || ContainsDoctype(oldSlice);
+  return ContainsEntityReference(oldSlice) || MightMentionDoctype(oldSlice);
 }
 
 bool CheckWholeDocumentEntityBudget(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,

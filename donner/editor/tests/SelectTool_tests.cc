@@ -530,8 +530,8 @@ TEST_F(SelectToolTest, MultipleMoveEventsCoalesceToFinalDelta) {
   tool.onMouseMove(app, Vector2d(50.0, 35.0), /*buttonHeld=*/true);
   tool.onMouseUp(app, Vector2d(50.0, 35.0));
 
-  // Three SetTransform commands queued, all for the same entity.
-  EXPECT_EQ(app.document().queue().size(), 3u);
+  // Three SetTransform commands plus one SettleTransform command, all for the same entity.
+  EXPECT_EQ(app.document().queue().size(), 4u);
   ASSERT_TRUE(app.flushFrame());
 
   // After flush, the final transform reflects only the last move's delta:
@@ -577,6 +577,7 @@ TEST_F(SelectToolTest, MissedClickEndsAnyPriorDragSilently) {
 TEST_F(SelectToolTest, DragWithMoveRecordsUndoEntry) {
   app.setSelection(elementById("#r1"));
   drag(Vector2d(15.0, 15.0), Vector2d(40.0, 35.0));
+  ASSERT_TRUE(app.flushFrame());
 
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
   EXPECT_TRUE(app.canUndo());
@@ -635,6 +636,7 @@ TEST_F(SelectToolTest, MultiStepDragCollapsesToSingleUndoEntry) {
   tool.onMouseMove(app, Vector2d(30.0, 20.0), /*buttonHeld=*/true);
   tool.onMouseMove(app, Vector2d(50.0, 35.0), /*buttonHeld=*/true);
   tool.onMouseUp(app, Vector2d(50.0, 35.0));
+  ASSERT_TRUE(app.flushFrame());
 
   // 60fps drag → many SetTransform commands, but exactly one undo entry.
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);

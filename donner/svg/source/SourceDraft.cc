@@ -93,8 +93,9 @@ void SourceDraftList::shiftAfterDocumentEdit(std::size_t offset, std::size_t old
       static_cast<std::ptrdiff_t>(newLen) - static_cast<std::ptrdiff_t>(oldLen);
   const std::size_t editEnd = offset + oldLen;
   for (SourceDraft& draft : drafts_) {
-    // An insertion exactly at a draft's start goes behind it.
-    if (draft.start >= editEnd || (oldLen == 0 && draft.start == offset)) {
+    // An insertion exactly at a point draft goes behind it.
+    const bool insertedBehind = oldLen == 0 && draft.start == draft.end && draft.start == offset;
+    if (draft.start >= editEnd && !insertedBehind) {
       draft.start = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(draft.start) + delta);
       draft.end = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(draft.end) + delta);
     }

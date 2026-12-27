@@ -48,11 +48,18 @@ struct LocatedAttribute {
 /// Return true if \p fragment contains any non-character XML entity reference token.
 [[nodiscard]] bool ContainsEntityReference(std::string_view fragment);
 
-/// Return true if \p source contains a `<!DOCTYPE` token.
+/// Return true if \p source contains a `<!DOCTYPE` declaration parsed by XMLParser.
 [[nodiscard]] bool ContainsDoctype(std::string_view source);
 
-/// Extract the first `<!DOCTYPE ...>` token bytes from \p prolog, or empty string if none.
+/// Concatenate all `<!DOCTYPE ...>` declaration slices reported by XMLParser on \p reg.
+[[nodiscard]] std::string ExtractParsedDoctypeDeclarations(const Registry& reg,
+                                                           std::string_view source);
+
+/// Extract all `<!DOCTYPE ...>` declaration bytes found by XMLParser in \p prolog.
 [[nodiscard]] std::string ExtractDoctypeDeclaration(std::string_view prolog);
+
+/// Conservative check for whether an unparsed snippet might introduce a DOCTYPE declaration.
+[[nodiscard]] bool MightMentionDoctype(std::string_view fragment);
 
 /// Initialize \ref SourceNodeLengths on \p rootEntity and its descendants from \p source.
 [[nodiscard]] bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity,
@@ -90,6 +97,7 @@ struct SourceViewImpl {
 
   struct PendingCommit {
     std::string nextSourceText;
+    SourceDraftList workingDrafts;
     std::vector<SourceByteDelta> byteDeltas;
     std::vector<PreparedLengthUpdate> lengthUpdates;
     std::vector<PreparedRemovalCache> removalCaches;
@@ -177,8 +185,8 @@ struct SourceViewImpl {
   RetainedDocumentSettings documentSettings;
   std::uint64_t sourceVersion = 0;
   std::uint64_t bytesRead = 0;
-  bool hasDoctypeOrEntities = false;
   std::string doctypeDeclaration;
+  bool hasDoctypeOrEntities = false;
   bool suppressObserver = false;
   bool retryingDrafts = false;
   bool lengthsValid = false;

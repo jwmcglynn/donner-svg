@@ -3,8 +3,10 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/FileOffset.h"
 #include "donner/base/Utils.h"
 
 namespace donner::xml {
@@ -67,6 +69,9 @@ public:
 
   /// Whether the parse that built this document resolved a DOCTYPE internal subset.
   bool declaredDoctypeInternalSubset = false;
+
+  /// Byte ranges of all `<!DOCTYPE ...>` declarations consumed by the parser, in document order.
+  std::vector<SourceRange> doctypeRanges;
 
   /// Maximum live non-document XML nodes admitted by one incremental source edit.
   std::uint64_t maximumSourceEditTreeNodes = kDefaultMaximumSourceEditTreeNodes;

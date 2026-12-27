@@ -1662,6 +1662,9 @@ private:
     // The substring includes everything up to `i`
     ChunkedString doctypeStr = remaining_.substr(0, i);
     remaining_.remove_prefix(i + 1);  // consume the '>' as well
+    const FileOffset endOffset = currentOffset(remaining_);
+    document_.registry().ctx().get<components::XMLDocumentContext>().doctypeRanges.push_back(
+        SourceRange{startOffset, endOffset});
 
     if (!options_.parseDoctype) {
       return std::optional<XMLNode>(std::nullopt);
@@ -1672,7 +1675,6 @@ private:
     XMLNode docNode = XMLNode::CreateDocTypeNode(document_, doctypeStr.toSingleRcString());
     if (options_.trackSourceOffsets) {
       docNode.setSourceStartOffset(startOffset);
-      const FileOffset endOffset = currentOffset(remaining_);
       docNode.setSourceEndOffset(endOffset);
       docNode.setOpeningTagLocation(SourceRange{startOffset, endOffset});
       if (std::optional<SourceRange> valueRange =

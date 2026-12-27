@@ -26,6 +26,7 @@ donner_cc_library(
         "//donner/base/xml/components",
         "//donner/svg",
         "//donner/svg:svg_writer",
+        "//donner/svg/components:components_core",
         "//donner/svg/components:element_type_component",
         "//donner/svg/components/shadow:components",
         "//donner/svg/parser",

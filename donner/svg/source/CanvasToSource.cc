@@ -38,24 +38,10 @@ const std::string& CurrentSourceText(const SourceViewImpl& impl, const Pending& 
   return pending.useInPlaceDeltas ? impl.sourceText : pending.nextSourceText;
 }
 
-std::size_t MapWorkingOffsetToOriginal(const Pending& pending, std::size_t workingOffset) {
-  std::size_t origOffset = workingOffset;
-  for (auto it = pending.byteDeltas.rbegin(); it != pending.byteDeltas.rend(); ++it) {
-    if (origOffset >= it->start + it->newText.size()) {
-      origOffset = origOffset - it->newText.size() + it->oldLength;
-    }
-  }
-  return origOffset;
-}
-
-bool WorkingRangeOverlapsDraft(const SourceViewImpl& impl, const Pending& pending,
+bool WorkingRangeOverlapsDraft(const SourceViewImpl& /*impl*/, const Pending& pending,
                                std::size_t workingStart, std::size_t workingEnd) {
-  if (impl.drafts.empty()) {
-    return false;
-  }
-  const std::size_t origStart = MapWorkingOffsetToOriginal(pending, workingStart);
-  const std::size_t origEnd = MapWorkingOffsetToOriginal(pending, workingEnd);
-  return impl.drafts.overlaps(origStart, origEnd);
+  return !pending.workingDrafts.empty() &&
+         pending.workingDrafts.overlapsDomEdit(workingStart, workingEnd);
 }
 
 std::string SliceSourceAtWorkingRange(const SourceViewImpl& impl, const Pending& pending,
@@ -63,20 +49,23 @@ std::string SliceSourceAtWorkingRange(const SourceViewImpl& impl, const Pending&
   if (len == 0) {
     return "";
   }
-  if (!pending.useInPlaceDeltas) {
-    return pending.nextSourceText.substr(start, len);
+  const std::string& src = CurrentSourceText(impl, pending);
+  if (start >= src.size()) {
+    return "";
   }
-  return impl.sourceText.substr(MapWorkingOffsetToOriginal(pending, start), len);
+  return src.substr(start, len);
 }
 
 void ApplyTextDelta(const SourceViewImpl& impl, Pending& pending, std::size_t start,
                     std::size_t oldLen, std::string_view newText) {
   std::string oldText = SliceSourceAtWorkingRange(impl, pending, start, oldLen);
+  const std::size_t paneStart = pending.workingDrafts.documentToPaneOffset(start);
   pending.projectedSourceSize = pending.projectedSourceSize - oldLen + newText.size();
   if (!pending.useInPlaceDeltas) {
     pending.nextSourceText.replace(start, oldLen, newText);
   }
-  if (!pending.byteDeltas.empty()) {
+  pending.workingDrafts.shiftAfterDocumentEdit(start, oldLen, newText.size());
+  if (pending.workingDrafts.empty() && !pending.byteDeltas.empty()) {
     SourceByteDelta& back = pending.byteDeltas.back();
     if (back.newText.empty() && newText.empty() && back.start == start) {
       back.oldLength += oldLen;
@@ -89,6 +78,7 @@ void ApplyTextDelta(const SourceViewImpl& impl, Pending& pending, std::size_t st
     }
   }
   pending.byteDeltas.push_back(SourceByteDelta{.start = start,
+                                               .paneStart = paneStart,
                                                .oldLength = oldLen,
                                                .newText = std::string(newText),
                                                .oldText = std::move(oldText)});
@@ -568,7 +558,15 @@ void ExpandWhitespaceMoves(SourceViewImpl& impl, std::vector<TreeChange>& group)
     if (change.kind == TreeChangeKind::RemoveNode) {
       SpliceRemoveIndent(registry, change, expanded, carriedIndents, alreadyRemoved);
     } else if (change.kind == TreeChangeKind::InsertNode) {
-      SpliceInsertIndent(impl, change, expanded, carriedIndents);
+      TreeChange adjusted = change;
+      if (adjusted.reference.valid() && alreadyRemoved.contains(adjusted.reference.entity())) {
+        Entity next = adjusted.reference.entity();
+        while (next != entt::null && alreadyRemoved.contains(next)) {
+          next = registry.get<TreeComponent>(next).nextSibling();
+        }
+        adjusted.reference = next == entt::null ? EntityHandle() : EntityHandle(registry, next);
+      }
+      SpliceInsertIndent(impl, adjusted, expanded, carriedIndents);
     } else {
       expanded.push_back(change);
     }
@@ -1328,8 +1326,9 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   ExpandWhitespaceMoves(*this, group);
   const bool fastInsertRemove = CanUseFastInsertRemoveGroup(registry(), group);
   Pending pending;
+  pending.workingDrafts = drafts;
   pending.trackWorkingChildren = group.size() > 1 && !fastInsertRemove;
-  pending.useInPlaceDeltas = group.size() == 1 || fastInsertRemove;
+  pending.useInPlaceDeltas = (group.size() == 1);
   pending.useFastChildShifts = fastInsertRemove;
   pending.projectedSourceSize = sourceText.size();
   if (!pending.useInPlaceDeltas) {
@@ -1366,14 +1365,13 @@ void SourceViewImpl::commitChanges() {
   FlushWorkingLengths(document.xmlDocument(), reg, pending);
   const std::size_t commitDeltasStart = pendingByteDeltas.size();
   for (SourceByteDelta& delta : pending.byteDeltas) {
-    delta.paneStart = drafts.documentToPaneOffset(delta.start);
     if (pending.useInPlaceDeltas) {
       sourceText.replace(delta.start, delta.oldLength, delta.newText);
     }
     shiftStylesheetSourceMaps(delta.start, delta.oldLength, delta.newText.size());
-    drafts.shiftAfterDocumentEdit(delta.start, delta.oldLength, delta.newText.size());
     appendPendingByteDelta(delta, commitDeltasStart);
   }
+  drafts = std::move(pending.workingDrafts);
   if (!pending.useInPlaceDeltas) {
     sourceText = std::move(pending.nextSourceText);
   }

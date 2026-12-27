@@ -237,7 +237,12 @@ std::optional<UndoStep> UndoTimeline::redo() {
   retainedBytes_ += EntryByteSize(redoEntry);
   entries_.push_back(std::move(redoEntry));
 
-  inUndoChain_ = false;
+  if (targetCopy.undoOf.has_value()) {
+    inUndoChain_ = true;
+    undoCursor_ = *targetCopy.undoOf;
+  } else {
+    inUndoChain_ = false;
+  }
   enforceHistoryByteLimit();
   return reappliedStep;
 }

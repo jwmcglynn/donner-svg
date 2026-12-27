@@ -80,6 +80,17 @@ public:
         drafts_, [start, end](const SourceDraft& d) { return d.overlapsRange(start, end); });
   }
 
+  /// Return true if a DOM edit replacing `[start, end)` overlaps the interior of any draft.
+  /// Point edits at either edge of a point draft do not overlap it (insertions go behind it).
+  [[nodiscard]] bool overlapsDomEdit(std::size_t start, std::size_t end) const {
+    return std::ranges::any_of(drafts_, [start, end](const SourceDraft& d) {
+      if (d.start == d.end) {
+        return start < d.start && d.start < end;
+      }
+      return start < d.end && d.start < end;
+    });
+  }
+
   /// Return true if any non-limit (syntax) draft overlaps `[start, end)`.
   [[nodiscard]] bool overlapsSyntaxDraft(std::size_t start, std::size_t end) const {
     return std::ranges::any_of(drafts_, [start, end](const SourceDraft& d) {

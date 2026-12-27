@@ -293,13 +293,14 @@ std::optional<MappedSourceDelta> MapDeltaIntoWorkingText(std::string_view baseli
 
 bool ApplyXMLSourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
                                         const std::vector<xml::XMLSourceDelta>& sourceDeltas,
-                                        bool sourceTextRefused, std::string* previousSourceText,
+                                        bool sourceTextRefused, bool hasPendingLocalTyping,
+                                        std::string* previousSourceText,
                                         std::optional<std::string>* lastWritebackSourceText) {
   if (!app.hasDocument() || sourceDeltas.empty()) {
     return false;
   }
 
-  const std::string source = CanonicalizeForTextEditor(app.document().sourceText());
+  const std::string source = CanonicalizeForTextEditor(app.document().paneText());
   std::string baselineSource = *previousSourceText;
   std::string workingText = textEditor.getText();
   for (const xml::XMLSourceDelta& delta : sourceDeltas) {
@@ -329,10 +330,11 @@ bool ApplyXMLSourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
                                               lastWritebackSourceText);
   }
 
-  if (workingText != source && sourceTextRefused) {
-    // The document cannot hold the text in the pane. Keep both; the next change is compared with
-    // the source of the document.
-    MarkMirroredDocumentSource(app, source, previousSourceText, lastWritebackSourceText);
+  if (workingText != source && (sourceTextRefused || hasPendingLocalTyping)) {
+    // Keep both the accepted document changes and pending local typing (or refused text) so the
+    // debounce timer flushes local typing relative to the updated document pane.
+    previousSourceText->assign(source);
+    lastWritebackSourceText->reset();
     app.syncDirtyFromSource(workingText);
     return true;
   }
@@ -393,9 +395,13 @@ void DocumentSyncController::syncParseErrorMarkers(EditorApp& app, TextEditor& t
 
 bool DocumentSyncController::mirrorSourceDeltas(
     EditorApp& app, TextEditor& textEditor, const std::vector<xml::XMLSourceDelta>& sourceDeltas) {
-  const bool mirrored =
-      ApplyXMLSourceDeltasIntoTextEditor(app, textEditor, sourceDeltas, sourceTextRefused_,
-                                         &previousSourceText_, &lastWritebackSourceText_);
+  const bool hasPendingLocalTyping = textChangePending_ || textEditor.isTextChanged();
+  const bool mirrored = ApplyXMLSourceDeltasIntoTextEditor(
+      app, textEditor, sourceDeltas, sourceTextRefused_, hasPendingLocalTyping,
+      &previousSourceText_, &lastWritebackSourceText_);
+  if (mirrored && hasPendingLocalTyping) {
+    pendingSourceEditIntents_.clear();
+  }
   if (mirrored) {
     forgetRefusedTextIfReplaced(app, textEditor);
   }
