@@ -219,6 +219,48 @@ CapturedOpeningTag CaptureOpeningTag(const EditorApp& editor, const svg::SVGElem
   return captured;
 }
 
+std::optional<UndoTextChange> PlanParticipantTransformChange(
+    std::string_view openingTagBytes, std::optional<std::size_t> paneOpeningOffset,
+    const Transform2d& transform, const std::optional<RcString>& sourceTransformAttributeValue,
+    bool writesToInlineStyle, bool writesImportantInlineStyle,
+    const std::optional<RcString>& sourceStyleAttributeValue) {
+  if (!paneOpeningOffset.has_value() || openingTagBytes.empty()) {
+    return std::nullopt;
+  }
+  std::optional<std::string> newAttrValue;
+  std::string_view attrName = "transform";
+  if (writesToInlineStyle) {
+    attrName = "style";
+    std::string update = "transform: " + std::string(serializeTransformForCssStyle(transform));
+    if (writesImportantInlineStyle) {
+      update += " !important";
+    }
+    const std::vector<css::Declaration> updateDecls = css::CSS::ParseStyleAttribute(update);
+    const std::vector<css::Declaration> existingDecls = css::CSS::ParseStyleAttribute(
+        sourceStyleAttributeValue.has_value() ? std::string_view(*sourceStyleAttributeValue)
+                                              : std::string_view());
+    newAttrValue = css::mergeStyleDeclarations(existingDecls, updateDecls);
+  } else {
+    const RcString serialized =
+        serializeTransformForWriteback(sourceTransformAttributeValue, transform);
+    if (!std::string_view(serialized).empty()) {
+      newAttrValue = std::string(serialized);
+    }
+  }
+  const std::optional<svg::source::SourceByteDelta> delta =
+      svg::source::SourceView::PlanOpeningTagAttributeChange(
+          openingTagBytes, *paneOpeningOffset, xml::XMLQualifiedNameRef(attrName),
+          newAttrValue.has_value() ? std::optional<std::string_view>(*newAttrValue) : std::nullopt);
+  if (!delta.has_value() || delta->oldText == delta->newText) {
+    return std::nullopt;
+  }
+  return UndoTextChange{
+      .offset = delta->start,
+      .oldBytes = delta->oldText,
+      .newBytes = delta->newText,
+  };
+}
+
 }  // namespace
 
 bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& documentPoint,
@@ -854,11 +896,19 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
       };
     };
 
+    std::optional<UndoTextChange> primaryChange;
     std::vector<CompletedDragWriteback> extraWritebacks;
     const auto processParticipant = [&](const PerElementDrag& p, bool isPrimary) {
-      if (!isPrimary) {
+      const std::optional<UndoTextChange> change =
+          PlanParticipantTransformChange(p.openingTagBytes, p.paneOpeningOffset, p.currentTransform,
+                                         p.sourceTransformAttributeValue, p.writesToInlineStyle,
+                                         p.writesImportantInlineStyle, p.sourceStyleAttributeValue);
+      if (isPrimary) {
+        primaryChange = change;
+      } else {
         extraWritebacks.push_back(CompletedDragWriteback{
             .target = makeTargetInfo(p.element),
+            .change = change.value_or(UndoTextChange{}),
             .transform = p.currentTransform,
             .sourceTransformAttributeValue = p.sourceTransformAttributeValue,
             .writesToInlineStyle = p.writesToInlineStyle,
@@ -884,6 +934,7 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
 
     completedDragWriteback_ = CompletedDragWriteback{
         .target = makeTargetInfo(dragState_->primary.element),
+        .change = primaryChange.value_or(UndoTextChange{}),
         .transform = dragState_->primary.currentTransform,
         .sourceTransformAttributeValue = dragState_->primary.sourceTransformAttributeValue,
         .writesToInlineStyle = dragState_->primary.writesToInlineStyle,

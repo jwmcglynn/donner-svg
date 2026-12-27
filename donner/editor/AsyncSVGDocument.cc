@@ -74,10 +74,12 @@ bool ExceedsReplacementBatchNodeLimit(svg::SVGDocument& document, const EditorCo
     while (!pending.empty()) {
       svg::SVGElement element = pending.back();
       pending.pop_back();
-      if (needed == remaining) {
-        return true;
+      if (!xml::XMLNode::TryCast(element.entityHandle()).has_value()) {
+        if (needed == remaining) {
+          return true;
+        }
+        ++needed;
       }
-      ++needed;
       for (std::optional<svg::SVGElement> child = element.firstChild(); child.has_value();
            child = child->nextSibling()) {
         pending.push_back(*child);
@@ -726,30 +728,6 @@ void AsyncSVGDocument::applyPasteShapes(const EditorCommand& command) {
 }
 
 void AsyncSVGDocument::applyReplaceDocument(const EditorCommand& command) {
-  if (command.preserveUndoOnReparse && sourceView_.has_value()) {
-    const svg::SVGDocumentHandle prevHandle = sourceView_->document().handle();
-    const std::string prevPane = sourceView_->paneText();
-    const svg::source::SourceEditResult editResult = sourceView_->applyEdit(svg::source::SourceEdit{
-        .start = 0,
-        .end = prevPane.size(),
-        .replacement = command.bytes,
-        .allowFullDocumentReparse = true,
-    });
-    (void)sourceView_->takePendingByteDeltas();
-    if (sourceView_->document().handle() != prevHandle) {
-      pendingStructuralRemap_.clear();
-      documentGeneration_.fetch_add(1, std::memory_order_release);
-      lastFlushResult_.replacedDocument = true;
-      lastFlushResult_.preserveUndoOnReparse = true;
-    }
-    if (editResult.accepted || editResult.keptAsDraft) {
-      frameVersion_.fetch_add(1, std::memory_order_release);
-      ++nonTransformRevision_;
-    }
-    publishParseDiagnostics(
-        {}, sourceView_->hasDrafts() ? sourceView_->latestDiagnostic() : editResult.diagnostic);
-    return;
-  }
   ParseWarningSink sink;
   auto result = svg::source::SourceView::Open(command.bytes, sink, EditorSourceViewOptions());
   if (result.hasError()) {

@@ -560,7 +560,10 @@ std::vector<xml::XMLSourceDelta> DocumentSyncController::takeSourceDeltasOrMirro
 
 void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& selectTool,
                                                     TextEditor& textEditor) {
-  (void)selectTool.consumeCompletedDragWriteback();
+  if (const auto completed = selectTool.consumeCompletedDragWriteback();
+      completed.has_value() && app.document().hasPendingMutations()) {
+    (void)app.flushFrame();
+  }
 
   const AsyncSVGDocument::FlushResult& lastFlush = app.document().lastFlushResult();
   const std::vector<xml::XMLSourceDelta> sourceDeltas =
