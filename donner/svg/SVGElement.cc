@@ -2147,9 +2147,9 @@ Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
   if (xml::XMLNode::TryCast(handle_.resolve()).has_value()) {
     const xml::ApplySourceEditResult res = document.insertElement(*this, newNode, referenceNode);
     if (!res.applied) {
-      return Unexpected(DomError{
-          DomErrorType::OperationError,
-          res.diagnostic ? res.diagnostic->reason : RcString("Insertion was refused")});
+      return Unexpected(
+          DomError{DomErrorType::OperationError,
+                   res.diagnostic ? res.diagnostic->reason : RcString("Insertion was refused")});
     }
     return {};
   }
@@ -2174,9 +2174,9 @@ Expected<void, DomError> SVGElement::appendChild(const SVGElement& child) {
   if (xml::XMLNode::TryCast(handle_.resolve()).has_value()) {
     const xml::ApplySourceEditResult res = document.insertElement(*this, child, std::nullopt);
     if (!res.applied) {
-      return Unexpected(DomError{
-          DomErrorType::OperationError,
-          res.diagnostic ? res.diagnostic->reason : RcString("Insertion was refused")});
+      return Unexpected(
+          DomError{DomErrorType::OperationError,
+                   res.diagnostic ? res.diagnostic->reason : RcString("Insertion was refused")});
     }
     return {};
   }
