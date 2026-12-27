@@ -1696,6 +1696,7 @@ TEST(SVGElementLifetimeTests, XmlEditFreesACreatedElementThatADeferralKept) {
   auto attached = source::SourceView::Attach(document);
   ASSERT_TRUE(attached.has_value()) << attached.error().message;
   source::SourceView view = std::move(*attached);
+  EXPECT_TRUE(Exists(document, createdEntity));
   const std::size_t pos = view.sourceText().find("\"b\"");
   ASSERT_NE(pos, std::string_view::npos);
   EXPECT_THAT(view.applyEdit(source::SourceEdit{

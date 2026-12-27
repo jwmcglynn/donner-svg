@@ -593,6 +593,18 @@ TEST_F(SelectToolTest, ClickWithoutDragDoesNotRecordUndo) {
   EXPECT_FALSE(app.canUndo());
 }
 
+TEST_F(SelectToolTest, UndoImmediatelyAfterDragBeforeFlushRestoresPosition) {
+  app.setSelection(elementById("#r1"));
+  const std::string before(app.document().sourceText());
+  drag(Vector2d(15.0, 15.0), Vector2d(40.0, 35.0));
+
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_EQ(app.undoTimeline().entryCount(), 2u);
+  EXPECT_EQ(app.document().sourceText(), before);
+}
+
 TEST_F(SelectToolTest, UndoRestoresElementToPreDragPosition) {
   // Drag r1 by (25, 20) and flush.
   app.setSelection(elementById("#r1"));

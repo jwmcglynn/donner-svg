@@ -159,6 +159,7 @@ StepOutcome FuzzArbitrarySourceEdit(FuzzedDataProvider& fdp, source::SourceView&
   if (!kEnableArbitrarySourceEdits || view.sourceText().empty()) {
     return {};
   }
+  const std::string sourceBefore(view.sourceText());
   const std::string pane = view.paneText();
   const std::size_t len = pane.size();
   const std::size_t start = fdp.ConsumeIntegralInRange<std::size_t>(0, len);
@@ -173,7 +174,8 @@ StepOutcome FuzzArbitrarySourceEdit(FuzzedDataProvider& fdp, source::SourceView&
   });
   hadArbitrarySourceEdit = true;
   const bool ok = res.accepted && !res.diagnostic.has_value() && view.hasCleanSourceProjection();
-  return StepOutcome{.appliedWithoutDiagnostic = ok, .expectRevisionBump = false};
+  return StepOutcome{.appliedWithoutDiagnostic = ok,
+                     .expectRevisionBump = ok && view.sourceText() != sourceBefore};
 }
 
 bool ApplyFuzzTypedGeometrySetter(FuzzedDataProvider& fdp, SVGElement target, uint8_t choice) {

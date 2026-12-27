@@ -3473,6 +3473,10 @@ bool EditorApp::applyHistoryAction(bool undo, bool draftLive,
   if (draftLive && (!undo || !finishDraftsBeforeUndo(finishDrafts))) {
     return false;
   }
+  recordOpenUndoGesture();
+  if (document_.hasPendingMutations() || pendingDocumentSourceUndo_.has_value()) {
+    (void)flushFrame();
+  }
   if (undo ? !canUndo() : !canRedo()) {
     return false;
   }
@@ -3486,6 +3490,9 @@ bool EditorApp::applyHistoryAction(bool undo, bool draftLive,
 
 void EditorApp::undo() {
   recordOpenUndoGesture();
+  if (document_.hasPendingMutations() || pendingDocumentSourceUndo_.has_value()) {
+    (void)flushFrame();
+  }
   std::optional<UndoStep> step = undoTimeline_.undo();
   if (!step.has_value()) {
     return;
@@ -3495,6 +3502,9 @@ void EditorApp::undo() {
 
 void EditorApp::redo() {
   recordOpenUndoGesture();
+  if (document_.hasPendingMutations() || pendingDocumentSourceUndo_.has_value()) {
+    (void)flushFrame();
+  }
   std::optional<UndoStep> step = undoTimeline_.redo();
   if (!step.has_value()) {
     return;
