@@ -4035,6 +4035,40 @@ TEST(SVGDocument, AnimationControlsAndLifecyclePreserveSourceAndClock) {
   EXPECT_EQ(document.source(), source);
 }
 
+TEST(SVGDocument, EndAnimationBeforeBeginSchedulesEndTime) {
+  constexpr std::string_view source = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><rect>
+      <set id="a" attributeName="fill" to="red" begin="indefinite" dur="10s"/>
+    </rect></svg>)svg";
+  parser::SVGParser::Options options;
+  options.enableExperimental = true;
+  const auto matchInterval = [](double beginTime, double endTime) {
+    return testing::ElementsAre(
+        testing::AllOf(testing::Field(&SVGAnimationEvent::type, SVGAnimationEvent::Type::Begin),
+                       testing::Field(&SVGAnimationEvent::time, beginTime)),
+        testing::AllOf(testing::Field(&SVGAnimationEvent::type, SVGAnimationEvent::Type::End),
+                       testing::Field(&SVGAnimationEvent::time, endTime)));
+  };
+
+  auto beginThenEnd = ParseSVG(source, options);
+  auto firstAnimation = beginThenEnd.querySelector("#a");
+  ASSERT_THAT(firstAnimation, testing::Optional(testing::_));
+  EXPECT_TRUE(beginThenEnd.beginAnimation(*firstAnimation, 2));
+  EXPECT_TRUE(beginThenEnd.endAnimation(*firstAnimation, 4));
+  const auto firstBatch = beginThenEnd.animationEvents(0, 12);
+  EXPECT_TRUE(firstBatch.complete);
+  EXPECT_THAT(firstBatch.events, matchInterval(2.0, 4.0));
+
+  auto endThenBegin = ParseSVG(source, options);
+  auto secondAnimation = endThenBegin.querySelector("#a");
+  ASSERT_THAT(secondAnimation, testing::Optional(testing::_));
+  EXPECT_TRUE(endThenBegin.endAnimation(*secondAnimation, 4));
+  EXPECT_TRUE(endThenBegin.beginAnimation(*secondAnimation, 2));
+  const auto secondBatch = endThenBegin.animationEvents(0, 12);
+  EXPECT_TRUE(secondBatch.complete);
+  EXPECT_THAT(secondBatch.events, matchInterval(2.0, 4.0));
+}
+
 TEST(SVGDocument, AnimationControlsRejectForeignDetachedAndSecureTargets) {
   parser::SVGParser::Options options;
   options.enableExperimental = true;

@@ -119,6 +119,7 @@ TEST_P(RendererAnimationTextPathEdit, MatchesTheAuthoredMarkup) {
     editor::tests::CompareBitmapToBitmap(drawAt(0.5), animate ? animated : edited,
                                          name + "_playing",
                                          editor::tests::PixelmatchIdentityParams());
+    EXPECT_THAT(TypedState(document), HasStateOf(TypedState(reference))) << "while playing";
     EXPECT_THAT(Target(document), HasGettersOf(Target(reference))) << "after the next render";
     editor::tests::CompareBitmapToBitmap(drawAt(2.0), edited, name + "_ended",
                                          editor::tests::PixelmatchIdentityParams());

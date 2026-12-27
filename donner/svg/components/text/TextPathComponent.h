@@ -4,9 +4,11 @@
 #include <optional>
 #include <string_view>
 
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/Length.h"
 #include "donner/base/Path.h"
 #include "donner/base/RcString.h"
+#include "donner/base/Utils.h"
 #include "donner/svg/core/TextPath.h"
 #include "donner/svg/parser/CssAttributeValue.h"
 
@@ -83,5 +85,70 @@ struct TextPathComponent {
 struct TextPathLaidOutTargetComponent {
   Entity target = entt::null;  //!< The resolved element at layout, or `entt::null`.
 };
+
+/**
+ * Active SMIL animation overrides for a \ref xml_textPath element's `side`, `method`, `spacing`,
+ * and `path` attributes. Kept separate from \ref TextPathComponent so authored state and edits stay
+ * untouched while an animation is active.
+ */
+struct AnimatedTextPathComponent {
+  std::optional<TextPathSide> side;        ///< Animated `side` override, if active.
+  std::optional<TextPathMethod> method;    ///< Animated `method` override, if active.
+  std::optional<TextPathSpacing> spacing;  ///< Animated `spacing` override, if active.
+  std::optional<Path> inlinePath;          ///< Animated `path` override, if active.
+};
+
+/**
+ * Return the presented `side` for \p entity, overlaying any active \ref AnimatedTextPathComponent
+ * override onto \p base.
+ */
+inline TextPathSide PresentedTextPathSide(const Registry& registry, Entity entity,
+                                          const TextPathComponent& base) {
+  if (const auto* animated = registry.try_get<AnimatedTextPathComponent>(entity);
+      animated && animated->side.has_value()) {
+    return *animated->side;
+  }
+  return base.side;
+}
+
+/**
+ * Return the presented `method` for \p entity, overlaying any active
+ * \ref AnimatedTextPathComponent override onto \p base.
+ */
+inline TextPathMethod PresentedTextPathMethod(const Registry& registry, Entity entity,
+                                              const TextPathComponent& base) {
+  if (const auto* animated = registry.try_get<AnimatedTextPathComponent>(entity);
+      animated && animated->method.has_value()) {
+    return *animated->method;
+  }
+  return base.method;
+}
+
+/**
+ * Return the presented `spacing` for \p entity, overlaying any active
+ * \ref AnimatedTextPathComponent override onto \p base.
+ */
+inline TextPathSpacing PresentedTextPathSpacing(const Registry& registry, Entity entity,
+                                                const TextPathComponent& base) {
+  if (const auto* animated = registry.try_get<AnimatedTextPathComponent>(entity);
+      animated && animated->spacing.has_value()) {
+    return *animated->spacing;
+  }
+  return base.spacing;
+}
+
+/**
+ * Return the presented non-empty inline `path` for \p entity, overlaying any active
+ * \ref AnimatedTextPathComponent override onto \p base, or `nullptr` if none applies.
+ */
+inline const Path* PresentedTextPathInlinePath(const Registry& registry UTILS_LIFETIME_BOUND,
+                                               Entity entity,
+                                               const TextPathComponent& base UTILS_LIFETIME_BOUND) {
+  if (const auto* animated = registry.try_get<AnimatedTextPathComponent>(entity);
+      animated && animated->inlinePath.has_value()) {
+    return animated->inlinePath->empty() ? nullptr : &*animated->inlinePath;
+  }
+  return base.inlinePath.has_value() && !base.inlinePath->empty() ? &*base.inlinePath : nullptr;
+}
 
 }  // namespace donner::svg::components

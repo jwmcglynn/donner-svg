@@ -354,8 +354,8 @@ void removeTrailingSpace(RcString& text) {
 /// Returns true when the element declares somewhere for its glyphs to be placed, either inline
 /// geometry from `path` or a reference through `href`. An element declaring neither renders
 /// nothing.
-bool hasTextPathGeometrySource(const TextPathComponent& textPath) {
-  return (textPath.inlinePath && !textPath.inlinePath->empty()) || !textPath.href.empty();
+bool hasTextPathGeometrySource(const TextPathComponent& textPath, const Path* inlinePath) {
+  return inlinePath != nullptr || !textPath.href.empty();
 }
 
 /// Resolves the effective authored `path-length` on a `<textPath>` target geometry element.
@@ -479,11 +479,12 @@ Path TransformTextPathSpline(const Path& spline, const Transform2d& textRootFrom
 
 /// Resolves the geometry a \ref xml_textPath places glyphs on, in the textPath element's own user
 /// space, or an empty result when the element names no usable geometry.
-std::optional<Path> resolveTextPathGeometry(Registry& registry, const TextPathComponent& textPath) {
+std::optional<Path> resolveTextPathGeometry(Registry& registry, const TextPathComponent& textPath,
+                                            const Path* inlinePath) {
   // The `path` attribute wins over `href` when it parsed to geometry; its coordinates are already
   // in the textPath element's user space, so no referenced-element transform applies.
-  if (textPath.inlinePath && !textPath.inlinePath->empty()) {
-    return *textPath.inlinePath;
+  if (inlinePath != nullptr) {
+    return *inlinePath;
   }
 
   if (textPath.href.empty()) {
@@ -518,8 +519,9 @@ std::optional<Path> resolveTextPathGeometry(Registry& registry, const TextPathCo
 /// unchanged when no usable geometry exists.
 void resolveTextPath(Registry& registry, Entity textPathEntity, const TextPathComponent& textPath,
                      ComputedTextComponent::TextSpan& span) {
+  const Path* inlinePath = PresentedTextPathInlinePath(registry, textPathEntity, textPath);
   EntityHandle targetHandle;
-  if (textPath.inlinePath && !textPath.inlinePath->empty()) {
+  if (inlinePath != nullptr) {
     registry.remove<TextPathLaidOutTargetComponent>(textPathEntity);
   } else {
     const std::optional<ResolvedReference> target =
@@ -530,16 +532,16 @@ void resolveTextPath(Registry& registry, Entity textPathEntity, const TextPathCo
     registry.emplace_or_replace<TextPathLaidOutTargetComponent>(
         textPathEntity, target ? target->handle.entity() : Entity(entt::null));
   }
-  std::optional<Path> geometry = resolveTextPathGeometry(registry, textPath);
+  std::optional<Path> geometry = resolveTextPathGeometry(registry, textPath, inlinePath);
   if (!geometry) {
     return;
   }
 
   // `side="right"` puts glyphs on the other side of the path, which is the same as travelling the
   // path backwards: glyphs face the opposite way and `startOffset` counts from what was the end.
-  span.pathSpline =
-      textPath.side == TextPathSide::Right ? geometry->reversed() : std::move(*geometry);
-  span.textPathMethod = textPath.method;
+  const TextPathSide side = PresentedTextPathSide(registry, textPathEntity, textPath);
+  span.pathSpline = side == TextPathSide::Right ? geometry->reversed() : std::move(*geometry);
+  span.textPathMethod = PresentedTextPathMethod(registry, textPathEntity, textPath);
   applyStartOffset(registry, textPathEntity, textPath, resolveTargetPathLength(targetHandle), span);
 }
 
@@ -610,7 +612,9 @@ bool IsHiddenTextPath(EntityHandle handle) {
     return false;
   }
 
-  if (!hasTextPathGeometrySource(*textPath)) {
+  const Path* inlinePath =
+      PresentedTextPathInlinePath(*handle.registry(), handle.entity(), *textPath);
+  if (!hasTextPathGeometrySource(*textPath, inlinePath)) {
     return true;
   }
 
