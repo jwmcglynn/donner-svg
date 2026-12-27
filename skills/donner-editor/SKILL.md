@@ -41,6 +41,9 @@ bazel-bin/tools/mcp-servers/editor-control/editor_control_mcp_server --profile=a
 5. **`render`**
    - Single frame (`time_seconds`) or multi-timestamp animation strip (`times_seconds`, up to 64 frames).
    - Reference-guided refinement: pass `reference_png_path` to run `pixelmatch` and receive `differing_pixels`, `diff_pixel_percent`, and `worst_tiles` with the intersecting SVG element selectors (`contributors`) for each tile.
+   - Cropped or rescaled references: pass `reference_rect` (`{x, y, width, height}` in document units) to say which part of the document the image covers. The document is rendered onto the image's own pixel grid, so offsets and unequal x and y scales need no resampling. Rotated or skewed references are not supported.
+   - Pass `region` (same shape) to score only part of the document. The score and tiles then cover that region, and the returned images are cropped to it. Tile `x` and `y` still count from the top left of the whole raster, so subtract `region.pixel_rect.x` and `region.pixel_rect.y` to find a tile in a cropped image. With either argument, the comparison also reports the scored `region` and each tile's `document_rect` in document units, and `contributors_truncated` when a tile has more elements than it lists.
+   - References are limited to 256 MiB, both as a file and decoded, which fits a render at the largest canvas size (8192x8192).
 
 ## Recommended Loop
 
