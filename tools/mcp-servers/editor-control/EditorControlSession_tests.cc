@@ -3951,7 +3951,7 @@ void PrintTo(const RejectedBatchCase& testCase, std::ostream* os) {
 
 class RejectedMutateBatchTest : public testing::TestWithParam<RejectedBatchCase> {};
 
-// INVARIANT: A rejected batch leaves the session as if it was never sent.
+// INVARIANT: A rejected batch leaves everything in MutateObservableState as it was.
 TEST_P(RejectedMutateBatchTest, LeavesTheSessionUnchanged) {
   EditorControlSession session;
   LoadMutateBatchScene(session);

@@ -26,6 +26,11 @@ void SetTransientElementTransform(const SVGElement& element, const Transform2d& 
 /// layout and render-tree caches.
 void ClearTransientElementTransform(const SVGElement& element);
 
+/// Put back the transform that \p element has without animation if the last render presented an
+/// animated one, as every edit of the element does. Call this before reading a transform that an
+/// edit builds on. The next render that prepares the document presents the animation again.
+void RestoreUnanimatedTransform(const SVGElement& element);
+
 /// Classify \p element's winning `transform` declaration in one style computation.
 [[nodiscard]] CssTransformCascade ClassifyCssCascadedTransform(const SVGElement& element);
 

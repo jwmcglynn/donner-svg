@@ -451,6 +451,7 @@ bool OpTransform(MutateContext& ctx, const json& opObj, std::string* error) {
       *error = "transform target must be an unlocked graphics element";
       return false;
     }
+    svg::internal::RestoreUnanimatedTransform(target);
     const Transform2d nextParentFromElement = graphics->transform() * stepFromCurrent;
     if (!QueueAuthoredTransform(ctx.app, target, nextParentFromElement, error)) {
       return false;
