@@ -2178,7 +2178,30 @@ void EditorApp::consumePendingDocumentSourceUndo() {
     UndoStep step;
     step.origin = UndoOrigin::Canvas;
     if (!flushResult.replacedDocument && !unrecordedCanvasChanges_.empty()) {
-      step.changes = std::exchange(unrecordedCanvasChanges_, {});
+      std::string reverted(document_.sourceText());
+      bool reversible = true;
+      for (auto it = unrecordedCanvasChanges_.rbegin(); it != unrecordedCanvasChanges_.rend();
+           ++it) {
+        const std::size_t docOffset = document_.sourceView().paneToDocumentOffset(it->offset);
+        if (docOffset > reverted.size() || it->newBytes.size() > reverted.size() - docOffset ||
+            reverted.compare(docOffset, it->newBytes.size(), it->newBytes) != 0) {
+          reversible = false;
+          break;
+        }
+        reverted.replace(docOffset, it->newBytes.size(), it->oldBytes);
+      }
+      if (reversible && reverted == pendingDocumentSourceUndo_->beforeSource) {
+        step.changes = std::exchange(unrecordedCanvasChanges_, {});
+      } else {
+        unrecordedCanvasChanges_.clear();
+        if (const std::optional<UndoTextChange> change = computeMinimalUndoTextChange(
+                pendingDocumentSourceUndo_->beforeSource, document_.sourceText());
+            change.has_value()) {
+          UndoTextChange paneChange = *change;
+          paneChange.offset = document_.sourceView().documentToPaneOffset(paneChange.offset);
+          step.changes.push_back(std::move(paneChange));
+        }
+      }
     } else if (const std::optional<UndoTextChange> change = computeMinimalUndoTextChange(
                    pendingDocumentSourceUndo_->beforeSource, document_.sourceText());
                change.has_value()) {
@@ -2877,27 +2900,6 @@ bool IsElementOrDescendantOf(const svg::SVGElement& candidate, const svg::SVGEle
   return false;
 }
 
-std::vector<svg::SVGElement> FilterElementsOutsideSubtree(
-    const std::vector<svg::SVGElement>& elements, const svg::SVGElement& excludedRoot) {
-  std::vector<svg::SVGElement> remaining;
-  for (const svg::SVGElement& selected : elements) {
-    if (!IsElementOrDescendantOf(selected, excludedRoot)) {
-      remaining.push_back(selected);
-    }
-  }
-  return remaining;
-}
-
-void ShiftSelectionOffsetsAfterByteDelta(std::vector<std::size_t>& offsets, std::size_t editOffset,
-                                         std::ptrdiff_t byteShift) {
-  for (std::size_t& selOffset : offsets) {
-    if (editOffset < selOffset) {
-      const std::ptrdiff_t adjusted = static_cast<std::ptrdiff_t>(selOffset) + byteShift;
-      selOffset = adjusted > 0 ? static_cast<std::size_t>(adjusted) : 0;
-    }
-  }
-}
-
 }  // namespace
 
 void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
@@ -3384,11 +3386,10 @@ void EditorApp::recordDocumentSourceUndoOnNextFlush(std::string label,
                                                     svg::SVGElement /*anchorElement*/,
                                                     std::string beforeSource,
                                                     bool preserveSelection) {
-  if (!undoGesture_.has_value()) {
+  if (!undoGesture_.has_value() && document_.hasSourceView() &&
+      beforeSource == document_.sourceText()) {
     unrecordedCanvasChanges_.clear();
-    if (document_.hasSourceView()) {
-      (void)document_.sourceView().takePendingByteDeltas();
-    }
+    (void)document_.sourceView().takePendingByteDeltas();
   }
   pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
       .label = std::move(label),

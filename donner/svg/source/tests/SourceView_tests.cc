@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <iostream>
 #include <string>
 #include <string_view>
 
@@ -311,6 +313,90 @@ TEST(SourceViewTests, MoveExistingElementsIntoNestedDetachedGroupsAndInsertUndo)
   EXPECT_THAT(document.querySelector("#outer"), Eq(std::nullopt));
   EXPECT_THAT(document.querySelector("#inner"), Eq(std::nullopt));
   EXPECT_TRUE(view.verifyLengthSumsForTesting());
+}
+
+TEST(SourceViewTests, MiddleAndEdgeEditScalingUnindentedAndIndented) {
+  constexpr std::size_t kCounts[] = {1000, 2000, 4000, 8000};
+  constexpr int kOps = 20;
+  std::cout << "| Layout | N | DOM start (us/op) | DOM mid (us/op) | DOM end (us/op) | "
+               "Src start (us/op, B) | Src mid (us/op, B) | Src end (us/op, B) |\n";
+  std::cout << "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+  for (const bool indented : {false, true}) {
+    for (const std::size_t count : kCounts) {
+      std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg">)";
+      if (indented) {
+        svg.push_back('\n');
+      }
+      for (std::size_t i = 0; i < count; ++i) {
+        if (indented) {
+          svg.append("  ");
+        }
+        svg.append(R"(<rect id="r)");
+        svg.append(std::to_string(i));
+        svg.append(R"(" width="4" height="4"/>)");
+        if (indented) {
+          svg.push_back('\n');
+        }
+      }
+      svg.append("</svg>");
+
+      SourceView view = OpenOrFail(svg);
+      SVGDocument& doc = view.document();
+      const SVGElement root = doc.svgElement();
+      const auto first = doc.querySelector("#r0").value();
+      const auto mid = doc.querySelector("#r" + std::to_string(count / 2)).value();
+      const auto last = doc.querySelector("#r" + std::to_string(count - 1)).value();
+      const auto measureDom = [&](std::optional<SVGElement> ref) -> double {
+        SVGRectElement added = SVGRectElement::Create(doc);
+        (void)added.setAttribute("width", "1");
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < kOps; ++i) {
+          EXPECT_TRUE(root.insertBefore(added, ref).has_value());
+          EXPECT_TRUE(root.removeChild(added).has_value());
+        }
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        EXPECT_TRUE(view.verifyLengthSumsForTesting());
+        return std::chrono::duration<double, std::micro>(elapsed).count() /
+               static_cast<double>(kOps);
+      };
+      const double domStartUs = measureDom(first);
+      const double domMidUs = measureDom(mid);
+      const double domEndUs = measureDom(last.nextSibling());
+
+      const auto measureSrc = [&](std::size_t index) -> std::pair<double, std::uint64_t> {
+        const std::string needleOld = R"(id="r)" + std::to_string(index) + R"(" width="4")";
+        const std::string needleNew = R"(id="r)" + std::to_string(index) + R"(" width="5")";
+        const std::size_t pos = view.sourceText().find(needleOld);
+        EXPECT_NE(pos, std::string_view::npos);
+        view.resetBytesReadForTesting();
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < kOps; ++i) {
+          const std::string_view from = (i % 2 == 0) ? needleOld : needleNew;
+          const std::string_view to = (i % 2 == 0) ? needleNew : needleOld;
+          const SourceEditResult res = view.applyEdit(SourceEdit{
+              .start = pos,
+              .end = pos + from.size(),
+              .replacement = std::string(to),
+          });
+          EXPECT_TRUE(res.accepted);
+        }
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        const std::uint64_t bytesPerOp = view.bytesReadForTesting() / static_cast<std::uint64_t>(kOps);
+        EXPECT_LT(bytesPerOp, 4096u);
+        EXPECT_TRUE(view.verifyLengthSumsForTesting());
+        return {std::chrono::duration<double, std::micro>(elapsed).count() /
+                    static_cast<double>(kOps),
+                bytesPerOp};
+      };
+      const auto [srcStartUs, srcStartB] = measureSrc(0);
+      const auto [srcMidUs, srcMidB] = measureSrc(count / 2);
+      const auto [srcEndUs, srcEndB] = measureSrc(count - 1);
+      std::cout << "| " << (indented ? "indented" : "unindented") << " | " << count << " | "
+                << domStartUs << " | " << domMidUs << " | " << domEndUs << " | " << srcStartUs
+                << " (" << srcStartB << ") | " << srcMidUs << " (" << srcMidB << ") | " << srcEndUs
+                << " (" << srcEndB << ") |\n";
+    }
+  }
 }
 
 }  // namespace

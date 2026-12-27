@@ -2127,6 +2127,21 @@ SVGElement SVGElement::cloneNode(bool deep) const {
   return result;
 }
 
+namespace {
+
+void EnsureXmlNodeSubtreeForElement(xml::XMLDocument& xmlDoc, const SVGElement& element) {
+  const EntityHandle handle = element.entityHandle();
+  if (!xml::XMLNode::TryCast(handle).has_value()) {
+    (void)xml::XMLNode::CreateElementNodeOn(xmlDoc, handle, element.tagName());
+  }
+  for (std::optional<SVGElement> child = element.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    EnsureXmlNodeSubtreeForElement(xmlDoc, *child);
+  }
+}
+
+}  // namespace
+
 Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
                                                   std::optional<SVGElement> referenceNode) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
@@ -2145,13 +2160,8 @@ Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
     return donner::components::ExecuteTreeChanges(*handle_.registry(), group);
   }
   if (xml::XMLNode::TryCast(handle_.resolve()).has_value()) {
-    const xml::ApplySourceEditResult res = document.insertElement(*this, newNode, referenceNode);
-    if (!res.applied) {
-      return Unexpected(
-          DomError{DomErrorType::OperationError,
-                   res.diagnostic ? res.diagnostic->reason : RcString("Insertion was refused")});
-    }
-    return {};
+    xml::XMLDocument xmlDoc = document.xmlDocument();
+    EnsureXmlNodeSubtreeForElement(xmlDoc, newNode);
   }
   components::TreeMutation::InsertBefore(handle_, newNode.handle_,
                                          referenceNode ? referenceNode->handle_ : EntityHandle());
@@ -2172,13 +2182,8 @@ Expected<void, DomError> SVGElement::appendChild(const SVGElement& child) {
     return donner::components::ExecuteTreeChanges(*handle_.registry(), group);
   }
   if (xml::XMLNode::TryCast(handle_.resolve()).has_value()) {
-    const xml::ApplySourceEditResult res = document.insertElement(*this, child, std::nullopt);
-    if (!res.applied) {
-      return Unexpected(
-          DomError{DomErrorType::OperationError,
-                   res.diagnostic ? res.diagnostic->reason : RcString("Insertion was refused")});
-    }
-    return {};
+    xml::XMLDocument xmlDoc = document.xmlDocument();
+    EnsureXmlNodeSubtreeForElement(xmlDoc, child);
   }
   components::TreeMutation::AppendChild(handle_, child.handle_);
   document.buildInsertedXMLElements(child.unsafeEntityHandle());
