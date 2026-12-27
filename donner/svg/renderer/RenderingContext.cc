@@ -3167,8 +3167,7 @@ struct HitClipLayerEvaluator {
       valid = false;
       return false;
     }
-    const std::ptrdiff_t groupBegin =
-        index + 1 - static_cast<std::ptrdiff_t>(shape.groupPathCount);
+    const std::ptrdiff_t groupBegin = index + 1 - static_cast<std::ptrdiff_t>(shape.groupPathCount);
     const bool hit =
         evaluateLayer(shapes[static_cast<std::size_t>(index)].layer, groupBegin, depth + 1);
     valid = valid && index == groupBegin - 1;
@@ -3206,9 +3205,17 @@ bool HitClipListContainsPoint(const RenderingContext::HitClip& clip, const Vecto
   }
   std::vector<ComputedClipPathsComponent::ClipPath> shapes;
   shapes.reserve(count);
-  clip.clipPathList->forEachClipPath(
-      [&](const ComputedClipPathsComponent::ClipPath& shape) { shapes.push_back(shape); });
-  if (shapes.empty()) {
+  ComputedClipPathsComponent wrapper;
+  wrapper.sharedList = clip.clipPathList;
+  const bool complete =
+      wrapper.forEachClipPath([&](const ComputedClipPathsComponent::ClipPath& shape) -> bool {
+        if (shapes.size() >= kMaximumHitClipShapes) {
+          return false;
+        }
+        shapes.push_back(shape);
+        return true;
+      });
+  if (!complete || shapes.empty()) {
     return false;
   }
   HitClipLayerEvaluator evaluator{
@@ -3280,10 +3287,11 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
   if (boundsOnly) {
     return documentBounds.contains(point) && ClipsContainPoint(clips, point);
   }
-  if (path == nullptr || !ClipsContainPoint(clips, point)) {
+  if (path == nullptr) {
     return false;
   }
-  return HitGeometryContainsShape(*this, *path, point, localPoint, strokeTolerance, budget);
+  return HitGeometryContainsShape(*this, *path, point, localPoint, strokeTolerance, budget) &&
+         ClipsContainPoint(clips, point);
 }
 
 namespace {
@@ -3373,8 +3381,8 @@ std::optional<Box2d> LocalHitBounds(Registry& registry, const RenderingInstanceC
 }
 
 std::optional<Box2d> TextObjectBoundsInLocalSpace([[maybe_unused]] Registry& registry,
-                                                   [[maybe_unused]] Entity entity,
-                                                   [[maybe_unused]] EntityHandle dataHandle) {
+                                                  [[maybe_unused]] Entity entity,
+                                                  [[maybe_unused]] EntityHandle dataHandle) {
 #ifdef DONNER_TEXT_ENABLED
   if (!dataHandle.all_of<TextRootComponent>()) {
     return std::nullopt;
@@ -3452,11 +3460,13 @@ std::optional<RenderingContext::HitClip> BuildHitClipForEntity(Registry& registr
     return std::nullopt;
   }
   RenderingContext::HitClip clip;
-  if (!IsInvertibleHitTransform(instance->worldFromEntityTransform)) {
+  const Transform2d documentFromOwner =
+      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity));
+  if (!IsInvertibleHitTransform(documentFromOwner)) {
     clip.emptyClip = true;
     return clip;
   }
-  clip.ownerFromDocument = instance->worldFromEntityTransform.inverse();
+  clip.ownerFromDocument = documentFromOwner.inverse();
   clip.clipRect = instance->clipRect;
   if (instance->hasClipPath()) {
     PopulateHitClipPath(registry, entity, *instance, clip);
@@ -3466,6 +3476,9 @@ std::optional<RenderingContext::HitClip> BuildHitClipForEntity(Registry& registr
 
 bool CollectHitClips(Registry& registry, Entity entity,
                      std::vector<RenderingContext::HitClip>& clips) {
+  const auto* documentContext = registry.ctx().find<SVGDocumentContext>();
+  const Entity rootEntity =
+      documentContext != nullptr ? documentContext->rootEntity : Entity(entt::null);
   std::size_t depth = 0;
   for (Entity current = entity; current != entt::null && registry.valid(current);) {
     if (++depth > kMaximumHitClipAncestorDepth) {
@@ -3476,6 +3489,9 @@ bool CollectHitClips(Registry& registry, Entity entity,
         return false;
       }
       clips.push_back(std::move(*clip));
+    }
+    if (current == rootEntity) {
+      break;
     }
     const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
     current = tree != nullptr ? tree->parent() : Entity(entt::null);
