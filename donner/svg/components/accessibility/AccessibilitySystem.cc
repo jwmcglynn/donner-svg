@@ -1,0 +1,971 @@
+#include "donner/svg/components/accessibility/AccessibilitySystem.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "donner/base/StringUtils.h"
+#include "donner/base/Utils.h"
+#include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/components/ConditionalProcessingComponent.h"
+#include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/IdComponent.h"
+#include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/accessibility/ElementSemantics.h"
+#include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
+#include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/text/TextContentProjection.h"
+#include "donner/svg/components/text/TextSystem.h"
+#include "donner/svg/properties/PropertyRegistry.h"
+
+namespace donner::svg::components {
+
+namespace {
+
+using donner::components::TreeComponent;
+
+/// Index of an \ref Occurrence.
+using Index = std::uint32_t;
+
+constexpr Index kNoIndex = std::numeric_limits<Index>::max();
+
+/// Most work spent on assembling names and descriptions, in bytes of text. Visiting an element
+/// counts as \ref kVisitWork bytes.
+constexpr std::size_t kMaximumTextWork = std::size_t{16} << 20;
+constexpr std::size_t kVisitWork = 16;
+
+/// Most work spent on resolving references: the bytes of each ID list whenever it is read, and one
+/// for each tree in which an ID is looked up.
+constexpr std::size_t kMaximumReferenceWork = std::size_t{8} << 20;
+
+/// Deepest nesting of elements that names and descriptions are collected from.
+constexpr std::size_t kMaximumNameDepth = 512;
+
+/// Attributes that expose the element they refer to, see
+/// https://www.w3.org/TR/svg-aam-1.0/#include_elements
+constexpr auto kExposingReferences =
+    std::to_array({AriaAttribute::Controls, AriaAttribute::Describedby, AriaAttribute::Flowto,
+                   AriaAttribute::Labelledby, AriaAttribute::Owns});
+
+/// How the SVG Accessibility API Mappings treat an element without a `role` attribute.
+enum class Mapping : std::uint8_t {
+  NoObject,    //!< It has no accessible object, whatever its attributes are.
+  IfSemantic,  //!< It has one if the author gives it semantics.
+  Always,      //!< It has one if it is rendered.
+};
+
+/// Default semantics of an element.
+struct DefaultMapping {
+  Mapping mapping = Mapping::NoObject;
+  AccessibilityRole role = AccessibilityRole::Generic;
+};
+
+/// Elements that can have an accessible object, except for links.
+constexpr auto kDefaultMappings = std::to_array<std::pair<ElementType, DefaultMapping>>({
+    {ElementType::SVG, {Mapping::Always, AccessibilityRole::GraphicsDocument}},
+    {ElementType::Text, {Mapping::Always, AccessibilityRole::Group}},
+    {ElementType::A, {Mapping::IfSemantic, AccessibilityRole::Group}},
+    {ElementType::ForeignObject, {Mapping::IfSemantic, AccessibilityRole::Group}},
+    {ElementType::G, {Mapping::IfSemantic, AccessibilityRole::Group}},
+    {ElementType::TextPath, {Mapping::IfSemantic, AccessibilityRole::Group}},
+    {ElementType::TSpan, {Mapping::IfSemantic, AccessibilityRole::Group}},
+    {ElementType::Image, {Mapping::IfSemantic, AccessibilityRole::Img}},
+    {ElementType::Circle, {Mapping::IfSemantic, AccessibilityRole::GraphicsSymbol}},
+    {ElementType::Ellipse, {Mapping::IfSemantic, AccessibilityRole::GraphicsSymbol}},
+    {ElementType::Line, {Mapping::IfSemantic, AccessibilityRole::GraphicsSymbol}},
+    {ElementType::Path, {Mapping::IfSemantic, AccessibilityRole::GraphicsSymbol}},
+    {ElementType::Polygon, {Mapping::IfSemantic, AccessibilityRole::GraphicsSymbol}},
+    {ElementType::Polyline, {Mapping::IfSemantic, AccessibilityRole::GraphicsSymbol}},
+    {ElementType::Rect, {Mapping::IfSemantic, AccessibilityRole::GraphicsSymbol}},
+    {ElementType::Symbol, {Mapping::IfSemantic, AccessibilityRole::GraphicsObject}},
+    {ElementType::Use, {Mapping::IfSemantic, AccessibilityRole::GraphicsObject}},
+});
+
+/// See https://www.w3.org/TR/svg-aam-1.0/#mapping_role_table
+DefaultMapping DefaultMappingOf(ElementType type, bool isLink) {
+  if (type == ElementType::A && isLink) {
+    return {Mapping::Always, AccessibilityRole::Link};
+  }
+  const auto it =
+      std::ranges::find(kDefaultMappings, type, &std::pair<ElementType, DefaultMapping>::first);
+  return it != kDefaultMappings.end() ? it->second : DefaultMapping();
+}
+
+bool IsShape(ElementType type) {
+  return DefaultMappingOf(type, false).role == AccessibilityRole::GraphicsSymbol;
+}
+
+/// Whether a node with a role lists an attribute.
+bool IsSupported(AriaAttribute attribute, AccessibilityRole role, bool isFocusable) {
+  constexpr AriaAttributeSet kReflectedElsewhere = {AriaAttribute::Description,
+                                                    AriaAttribute::Hidden, AriaAttribute::Label};
+  constexpr AriaAttributeSet kFocusableSeparatorOnly = {
+      AriaAttribute::Valuemax, AriaAttribute::Valuemin, AriaAttribute::Valuenow,
+      AriaAttribute::Valuetext};
+  const RoleTraits& traits = TraitsOf(role);
+  if (kReflectedElsewhere.contains(attribute)) {
+    return false;
+  }
+  if (attribute == AriaAttribute::Labelledby) {
+    return traits.nameFrom != NameFrom::Prohibited;
+  }
+  if (attribute == AriaAttribute::Roledescription) {
+    return role != AccessibilityRole::Generic;
+  }
+  if (role == AccessibilityRole::Separator && !isFocusable &&
+      kFocusableSeparatorOnly.contains(attribute)) {
+    return false;
+  }
+  return kGlobalAriaAttributes.contains(attribute) ||
+         traits.supportedNonGlobalAttributes.contains(attribute);
+}
+
+/// Whether a role is a kind of https://www.w3.org/TR/wai-aria-1.2/#range
+bool IsRange(AccessibilityRole role) {
+  return role == AccessibilityRole::Meter || role == AccessibilityRole::Progressbar ||
+         role == AccessibilityRole::Scrollbar || role == AccessibilityRole::Slider ||
+         role == AccessibilityRole::Spinbutton;
+}
+
+/// Whether the element has bounds of its own, rather than those of its children.
+bool HasOwnBounds(ElementType type) {
+  return IsShape(type) || type == ElementType::Text || type == ElementType::Image ||
+         type == ElementType::ForeignObject;
+}
+
+/// One element, instance of an element in a shadow tree, or text node, in tree order.
+struct Occurrence {
+  Entity entity = entt::null;   ///< Has the computed style and the rendering instance.
+  Entity source = entt::null;   ///< Has the attributes. Equals \ref entity except in instances.
+  Index parent = kNoIndex;      ///< Parent, or the `use` element for the root of its instance.
+  Index end = 0;                ///< Index after the last descendant.
+  std::uint32_t scope = 0;      ///< Tree whose IDs it can refer to first.
+  std::uint32_t semantics = 0;  ///< Index of the \ref ElementSemantics; unused for text.
+  ElementType type = ElementType::Unknown;  ///< Element type; that of the parent for text.
+  bool isText = false;                      ///< Whether this is a text node.
+  bool inText = false;        ///< Whether this is a `text` element or part of its content.
+  bool rendered = false;      ///< Whether this is part of the rendering tree.
+  bool ariaHidden = false;    ///< Whether this or an ancestor has `aria-hidden="true"`.
+  bool styleVisible = false;  ///< Whether this is visible or interactive by itself.
+  bool perceivable = false;   ///< Whether this or a descendant is \ref styleVisible.
+  bool referenced = false;    ///< Whether an element refers to this.
+};
+
+/// The document, or the instance tree of one `use` element.
+struct Scope {
+  std::uint32_t parent = 0;                 ///< Scope that contains the `use` element.
+  std::unordered_map<RcString, Index> ids;  ///< First element with each ID.
+};
+
+/// Computes one tree. Every pass over the occurrences is linear, except for the collection of names
+/// and the resolution of references, which stop when their budget is spent.
+class TreeBuilder {
+public:
+  explicit TreeBuilder(Registry& registry)
+      : registry_(registry), documentContext_(registry.ctx().get<SVGDocumentContext>()) {}
+
+  AccessibilityTree build() {
+    collectOccurrences();
+    computeVisibilityAndBounds();
+    markReferencedElements();
+    createNodes();
+    resolveNodeReferences();
+    return std::move(tree_);
+  }
+
+private:
+  /// What an exposed ancestor implies for the content of an element.
+  struct Context {
+    std::optional<std::size_t> node;      ///< Nearest exposed ancestor.
+    bool childrenPresentational = false;  ///< Whether a role removes the semantics of descendants.
+    bool textInName = false;              ///< Whether the name of \ref node has all of its text.
+  };
+
+  /// How an element was reached while collecting a name or description.
+  struct Traversal {
+    bool viaReference = false;   ///< An ID list names the element itself.
+    bool inReference = false;    ///< An ID list names the element or an ancestor.
+    bool includeHidden = false;  ///< The element that the ID list names is hidden.
+    std::size_t depth = 0;
+  };
+
+  enum class NameSource : std::uint8_t { None, Attribute, Title, LinkTitle, Content };
+
+  struct Name {
+    std::string text;
+    NameSource source = NameSource::None;
+    bool usesTitle = false;  ///< Whether the own `title` element contributed.
+  };
+
+  struct RoleAndName {
+    AccessibilityRole role = AccessibilityRole::Generic;
+    Name name;
+  };
+
+  // Occurrences
+
+  void collectOccurrences() {
+    scopes_.emplace_back();
+    std::vector<Occurrence> stack;
+    const Entity root = documentContext_.rootEntity;
+    if (root != entt::null) {
+      stack.push_back(Occurrence{.entity = root, .source = root});
+    }
+    std::vector<Occurrence> children;
+    while (!stack.empty()) {
+      const Index index = static_cast<Index>(occurrences_.size());
+      occurrences_.push_back(stack.back());
+      stack.pop_back();
+      occurrences_.back().end = index + 1;
+      if (occurrences_.back().isText) {
+        continue;
+      }
+      initializeElement(index);
+      children.clear();
+      appendChildren(index, children);
+      stack.insert(stack.end(), children.rbegin(), children.rend());
+    }
+    for (Index i = static_cast<Index>(occurrences_.size()); i-- > 1;) {
+      Occurrence& parent = occurrences_[occurrences_[i].parent];
+      parent.end = std::max(parent.end, occurrences_[i].end);
+    }
+  }
+
+  void initializeElement(Index index) {
+    Occurrence& self = occurrences_[index];
+    const EntityHandle source(registry_, self.source);
+    self.type = source.get<ElementTypeComponent>().type();
+    self.semantics = semanticsIndexOf(source);
+    enterScope(index);
+
+    const bool isTextChild = isTextContentChild(self);
+    self.inText = self.type == ElementType::Text || isTextChild;
+    self.rendered = isTextChild ? occurrences_[self.parent].rendered && !isTextContentHidden(self)
+                                : isRendered(self);
+    const RcString* hidden = semanticsOf(self).find(AriaAttribute::Hidden);
+    self.ariaHidden = self.ariaHidden || (hidden != nullptr && *hidden == "true");
+  }
+
+  /// Registers the ID of an element, in a new scope if it is the root of an instance.
+  void enterScope(Index index) {
+    Occurrence& self = occurrences_[index];
+    if (registry_.all_of<ShadowTreeRootComponent>(self.entity)) {
+      scopes_.push_back(Scope{.parent = self.scope, .ids = {}});
+      self.scope = static_cast<std::uint32_t>(scopes_.size() - 1);
+    }
+    const auto* id = registry_.try_get<IdComponent>(self.source);
+    if (id != nullptr && !id->id().empty()) {
+      scopes_[self.scope].ids.emplace(id->id(), index);
+    }
+  }
+
+  bool isTextContentChild(const Occurrence& element) const {
+    return element.parent != kNoIndex && occurrences_[element.parent].inText &&
+           (element.type == ElementType::TSpan || element.type == ElementType::TextPath ||
+            element.type == ElementType::A);
+  }
+
+  std::uint32_t semanticsIndexOf(EntityHandle source) {
+    const auto [it, inserted] =
+        semanticsIndex_.try_emplace(source.entity(), static_cast<std::uint32_t>(semantics_.size()));
+    if (inserted) {
+      semantics_.push_back(ReadElementSemantics(source, documentContext_.userLanguages));
+    }
+    return it->second;
+  }
+
+  const ElementSemantics& semanticsOf(const Occurrence& element) const {
+    return semantics_[element.semantics];
+  }
+
+  /// Whether an element that is not part of the content of a `text` element is rendered. The render
+  /// tree already reflects `display`, conditional processing, `switch` and never-rendered elements.
+  bool isRendered(const Occurrence& element) const {
+    if (element.type == ElementType::TSpan || element.type == ElementType::TextPath) {
+      return false;
+    }
+    if (element.type == ElementType::Symbol &&
+        !registry_.all_of<ShadowTreeRootComponent>(element.entity)) {
+      return false;
+    }
+    return registry_.all_of<RenderingInstanceComponent>(element.entity);
+  }
+
+  bool isTextContentHidden(const Occurrence& element) const {
+    const ConditionalProcessingContext conditionalContext{
+        .userLanguages = documentContext_.userLanguages,
+        .supportedExtensions = documentContext_.supportedExtensions};
+    if (IsTextHidden(EntityHandle(registry_, element.source), /*parentHidden=*/false,
+                     conditionalContext)) {
+      return true;
+    }
+    const PropertyRegistry* style = styleOf(element);
+    return style != nullptr && style->display.get().value() == Display::None;
+  }
+
+  const PropertyRegistry* styleOf(const Occurrence& element) const {
+    const auto* style = registry_.try_get<ComputedStyleComponent>(element.entity);
+    return style != nullptr ? style->properties() : nullptr;
+  }
+
+  /**
+   * Append the child elements and, in text content, the text nodes of an element. An instance does
+   * not have its own text nodes, so those of its source are placed between its child elements.
+   */
+  void appendChildren(Index index, std::vector<Occurrence>& children) const {
+    const Occurrence& self = occurrences_[index];
+    const auto append = [&](Entity entity, Entity source, bool isText) {
+      children.push_back(Occurrence{.entity = entity,
+                                    .source = source,
+                                    .parent = index,
+                                    .scope = self.scope,
+                                    .type = self.type,
+                                    .isText = isText,
+                                    .inText = isText,
+                                    .rendered = isText && self.rendered,
+                                    .ariaHidden = self.ariaHidden});
+    };
+
+    const std::vector<Entity> instances = instancesIn(self.entity);
+    auto instance = instances.begin();
+    const bool isInstance = self.entity != self.source;
+    if (!isInstance || self.inText) {
+      for (Entity child = registry_.get<TreeComponent>(self.source).firstChild();
+           child != entt::null; child = registry_.get<TreeComponent>(child).nextSibling()) {
+        if (isTextNodeIn(self, child)) {
+          append(child, child, true);
+        } else if (!isInstance && isSourceElement(child)) {
+          append(child, child, false);
+        } else if (instance != instances.end() && sourceOf(*instance) == child) {
+          append(*instance, child, false);
+          ++instance;
+        }
+      }
+    }
+    for (; instance != instances.end(); ++instance) {
+      append(*instance, sourceOf(*instance), false);
+    }
+  }
+
+  /// Get the children of an element that are instances of other elements.
+  std::vector<Entity> instancesIn(Entity parent) const {
+    std::vector<Entity> result;
+    for (Entity child = registry_.get<TreeComponent>(parent).firstChild(); child != entt::null;
+         child = registry_.get<TreeComponent>(child).nextSibling()) {
+      if (registry_.all_of<ShadowEntityComponent>(child)) {
+        result.push_back(child);
+      }
+    }
+    return result;
+  }
+
+  bool isTextNodeIn(const Occurrence& parent, Entity child) const {
+    return parent.inText && TextNodeValue(EntityHandle(registry_, child)).has_value();
+  }
+
+  bool isSourceElement(Entity entity) const {
+    return registry_.all_of<ElementTypeComponent>(entity) &&
+           !registry_.all_of<ShadowEntityComponent>(entity);
+  }
+
+  Entity sourceOf(Entity instance) const {
+    return registry_.get<ShadowEntityComponent>(instance).lightEntity;
+  }
+
+  // Visibility and bounds
+
+  void computeVisibilityAndBounds() {
+    bounds_.resize(occurrences_.size());
+    for (Index i = static_cast<Index>(occurrences_.size()); i-- > 0;) {
+      Occurrence& self = occurrences_[i];
+      if (self.isText || !self.rendered) {
+        continue;
+      }
+      self.styleVisible = isVisibleOrInteractive(self);
+      self.perceivable = self.perceivable || self.styleVisible ||
+                         (IsShape(self.type) && hasPerceivableMarker(self));
+      if (HasOwnBounds(self.type)) {
+        bounds_[i] = ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, self.entity));
+      }
+      if (self.parent != kNoIndex) {
+        occurrences_[self.parent].perceivable |= self.perceivable;
+        if (bounds_[i]) {
+          std::optional<Box2d>& parentBounds = bounds_[self.parent];
+          parentBounds = parentBounds ? Box2d::Union(*parentBounds, *bounds_[i]) : bounds_[i];
+        }
+      }
+    }
+  }
+
+  /// See https://www.w3.org/TR/svg-aam-1.0/#exclude_elements
+  bool isVisibleOrInteractive(const Occurrence& element) const {
+    const PropertyRegistry* style = styleOf(element);
+    if (style == nullptr || style->visibility.get().value() == Visibility::Visible) {
+      return true;
+    }
+    const PointerEvents pointerEvents = style->pointerEvents.get().value();
+    if (pointerEvents == PointerEvents::Painted) {
+      return isPainted(element, *style);
+    }
+    return pointerEvents == PointerEvents::BoundingBox || pointerEvents == PointerEvents::Fill ||
+           pointerEvents == PointerEvents::Stroke || pointerEvents == PointerEvents::All;
+  }
+
+  /// Whether an element has a fill or stroke, or is of a type that needs neither.
+  static bool isPainted(const Occurrence& element, const PropertyRegistry& style) {
+    return !(IsShape(element.type) || element.inText) ||
+           !style.fill.get().value().is<PaintServer::None>() ||
+           !style.stroke.get().value().is<PaintServer::None>();
+  }
+
+  /// Whether a marker of a shape has visible content.
+  bool hasPerceivableMarker(const Occurrence& shape) const {
+    const auto* shadowTrees = registry_.try_get<ComputedShadowTreeComponent>(shape.entity);
+    if (shadowTrees == nullptr) {
+      return false;
+    }
+    return std::ranges::any_of(shadowTrees->branches, [&](const auto& branch) {
+      return (branch.branchType == ShadowBranchType::OffscreenMarkerStart ||
+              branch.branchType == ShadowBranchType::OffscreenMarkerMid ||
+              branch.branchType == ShadowBranchType::OffscreenMarkerEnd) &&
+             std::ranges::any_of(branch.shadowEntities, [&](Entity entity) {
+               const auto* instance = registry_.try_get<RenderingInstanceComponent>(entity);
+               const auto& source = registry_.get<ShadowEntityComponent>(entity);
+               const auto* type = registry_.try_get<ElementTypeComponent>(source.lightEntity);
+               return instance != nullptr && instance->visible && type != nullptr &&
+                      HasOwnBounds(type->type());
+             });
+    });
+  }
+
+  /// Whether an element is not rendered, or is excluded from the accessibility tree nevertheless.
+  bool isHidden(const Occurrence& element) const {
+    if (!element.rendered || element.ariaHidden) {
+      return true;
+    }
+    const RcString* hidden = semanticsOf(element).find(AriaAttribute::Hidden);
+    return !element.perceivable && !(hidden != nullptr && *hidden == "false");
+  }
+
+  /// Get the bounds of a part of a `text` element.
+  std::optional<Box2d> textContentBounds(Index index) const {
+    const Occurrence& element = occurrences_[index];
+    if (element.type == ElementType::Text) {
+      return bounds_[index];
+    }
+    if (element.entity != element.source) {
+      return std::nullopt;
+    }
+    return ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, element.entity));
+  }
+
+  // References
+
+  static bool Spend(std::size_t& budget, std::size_t work, bool& complete) {
+    if (work > budget) {
+      budget = 0;
+      complete = false;
+      return false;
+    }
+    budget -= work;
+    return true;
+  }
+
+  /**
+   * Call \p visit with the element that each ID in a list refers to. IDs without an element are
+   * skipped.
+   *
+   * @param from Element with the list. In a `use` instance, IDs refer to elements in the same
+   *   instance before those in the trees around it.
+   * @param idList Value of the attribute.
+   * @param visit Function that takes an \ref Index and returns whether to continue.
+   */
+  template <typename Visitor>
+  void forEachReference(Index from, std::string_view idList, const Visitor& visit) {
+    if (!Spend(remainingReferenceWork_, idList.size(), tree_.complete)) {
+      return;
+    }
+    for (const std::string_view id : StringUtils::SplitAsciiWhitespace(idList)) {
+      const Index target = resolveId(occurrences_[from].scope, RcString(id));
+      if (target != kNoIndex && !visit(target)) {
+        return;
+      }
+    }
+  }
+
+  Index resolveId(std::uint32_t scope, const RcString& id) {
+    while (Spend(remainingReferenceWork_, 1, tree_.complete)) {
+      const auto& ids = scopes_[scope].ids;
+      if (const auto it = ids.find(id); it != ids.end()) {
+        return it->second;
+      }
+      if (scope == 0) {
+        break;
+      }
+      scope = scopes_[scope].parent;
+    }
+    return kNoIndex;
+  }
+
+  bool hasValidReference(Index index, AriaAttribute attribute) {
+    bool found = false;
+    if (const RcString* idList = semanticsOf(occurrences_[index]).find(attribute)) {
+      forEachReference(index, *idList, [&](Index) {
+        found = true;
+        return false;
+      });
+    }
+    return found;
+  }
+
+  void markReferencedElements() {
+    for (Index i = 0; i < occurrences_.size(); ++i) {
+      if (occurrences_[i].isText || semanticsOf(occurrences_[i]).aria.empty()) {
+        continue;
+      }
+      for (const AriaAttribute attribute : kExposingReferences) {
+        if (const RcString* idList = semanticsOf(occurrences_[i]).find(attribute)) {
+          forEachReference(i, *idList, [&](Index target) {
+            occurrences_[target].referenced = true;
+            return true;
+          });
+        }
+      }
+    }
+  }
+
+  // Nodes
+
+  void createNodes() {
+    contexts_.resize(occurrences_.size());
+    visitedIn_.resize(occurrences_.size(), 0);
+    nodeOf_.resize(occurrences_.size());
+    for (Index i = 0; i < occurrences_.size(); ++i) {
+      const Occurrence& self = occurrences_[i];
+      contexts_[i] = self.parent != kNoIndex ? contexts_[self.parent] : Context();
+      if (!self.rendered) {
+        continue;
+      }
+      if (self.isText) {
+        createTextNode(i);
+      } else {
+        createElementNode(i);
+      }
+    }
+  }
+
+  std::size_t addNode(Index index, AccessibilityNode node) {
+    const std::size_t nodeIndex = tree_.nodes.size();
+    node.parent = contexts_[index].node;
+    if (node.parent) {
+      tree_.nodes[*node.parent].children.push_back(nodeIndex);
+    }
+    tree_.nodes.push_back(std::move(node));
+    nodeSources_.push_back(index);
+    return nodeIndex;
+  }
+
+  /// Exposes text whose nearest exposed ancestor does not have it as part of its name.
+  void createTextNode(Index index) {
+    const Occurrence& self = occurrences_[index];
+    const Context& context = contexts_[index];
+    if (context.childrenPresentational || context.textInName || !isTextPerceivable(self)) {
+      return;
+    }
+    const RcString value = TextNodeValue(EntityHandle(registry_, self.source)).value_or(RcString());
+    if (!Spend(remainingTextWork_, value.size(), tree_.complete)) {
+      return;
+    }
+    std::string text = FlatString(value);
+    if (text.empty()) {
+      return;
+    }
+    AccessibilityNode node;
+    node.role = AccessibilityRole::StaticText;
+    node.name = std::move(text);
+    node.worldBounds = textContentBounds(self.parent);
+    addNode(index, std::move(node));
+  }
+
+  /// Whether a text node is visible, given the element that contains it.
+  bool isTextPerceivable(const Occurrence& text) const {
+    const Occurrence& parent = occurrences_[text.parent];
+    return !isHidden(parent) && (parent.styleVisible || !parent.perceivable);
+  }
+
+  void createElementNode(Index index) {
+    if (isExcluded(index)) {
+      return;
+    }
+    std::optional<RoleAndName> exposed = computeRoleAndName(index);
+    if (!exposed) {
+      return;
+    }
+
+    const Occurrence& self = occurrences_[index];
+    const ElementSemantics& semantics = semanticsOf(self);
+    AccessibilityNode node;
+    node.role = exposed->role;
+    node.description = computeDescription(index, exposed->name);
+    node.name = std::move(exposed->name.text);
+    node.attributes = supportedAttributes(semantics, node.role);
+    if (const auto* id = registry_.try_get<IdComponent>(self.source)) {
+      node.elementId = id->id();
+    }
+    node.focusable = semantics.isFocusable();
+    node.worldBounds = self.inText ? textContentBounds(index) : bounds_[index];
+
+    const std::size_t nodeIndex = addNode(index, std::move(node));
+    nodeOf_[index] = nodeIndex;
+    Context& context = contexts_[index];
+    context.node = nodeIndex;
+    context.childrenPresentational |= TraitsOf(exposed->role).childrenPresentational;
+    context.textInName = exposed->name.source == NameSource::Content;
+  }
+
+  /// Whether an element has no node, whatever its role is.
+  bool isExcluded(Index index) const {
+    const Occurrence& self = occurrences_[index];
+    const ElementSemantics& semantics = semanticsOf(self);
+    return DefaultMappingOf(self.type, semantics.link).mapping == Mapping::NoObject ||
+           (isHidden(self) && !semantics.isKeyboardFocusable()) ||
+           (contexts_[index].childrenPresentational && !semantics.overridesPresentationalRole());
+  }
+
+  /// Computes the role and the name, which can depend on each other.
+  /// @return \c std::nullopt if the element has no node, because it has no role.
+  std::optional<RoleAndName> computeRoleAndName(Index index) {
+    const Occurrence& self = occurrences_[index];
+    const ElementSemantics& semantics = semanticsOf(self);
+    if (semantics.roleIfNamed) {
+      Name name = computeName(index, *semantics.roleIfNamed, /*isDefaultRole=*/false);
+      if (!name.text.empty()) {
+        return RoleAndName{*semantics.roleIfNamed, std::move(name)};
+      }
+    }
+    if (semantics.role) {
+      return RoleAndName{*semantics.role,
+                         computeName(index, *semantics.role, /*isDefaultRole=*/false)};
+    }
+
+    const DefaultMapping defaults = DefaultMappingOf(self.type, semantics.link);
+    const bool isExposed = semantics.presentational
+                               ? semantics.overridesPresentationalRole()
+                               : defaults.mapping == Mapping::Always || hasAuthoredSemantics(index);
+    if (!isExposed) {
+      return std::nullopt;
+    }
+    return RoleAndName{defaults.role, computeName(index, defaults.role, /*isDefaultRole=*/true)};
+  }
+
+  /// Whether an element that is exposed only on demand is, see
+  /// https://www.w3.org/TR/svg-aam-1.0/#include_elements
+  bool hasAuthoredSemantics(Index index) {
+    const Occurrence& self = occurrences_[index];
+    const ElementSemantics& semantics = semanticsOf(self);
+    if (!semantics.title.empty() || !semantics.description.empty() || self.referenced ||
+        semantics.tabIndex != TabIndex::None) {
+      return true;
+    }
+    const bool hasGlobalAttribute = std::ranges::any_of(semantics.aria, [](const auto& entry) {
+      return kGlobalAriaAttributes.contains(entry.first) &&
+             entry.first != AriaAttribute::Labelledby && entry.first != AriaAttribute::Describedby;
+    });
+    return hasGlobalAttribute || hasValidReference(index, AriaAttribute::Labelledby) ||
+           hasValidReference(index, AriaAttribute::Describedby);
+  }
+
+  static std::vector<AccessibilityAttribute> supportedAttributes(const ElementSemantics& semantics,
+                                                                 AccessibilityRole role) {
+    std::vector<AccessibilityAttribute> result;
+    for (const auto& [attribute, value] : semantics.aria) {
+      if (IsSupported(attribute, role, semantics.isFocusable())) {
+        result.push_back({.name = RcString(NameOf(attribute)), .value = value, .targets = {}});
+      }
+    }
+    return result;
+  }
+
+  void resolveNodeReferences() {
+    for (std::size_t i = 0; i < tree_.nodes.size(); ++i) {
+      for (AccessibilityAttribute& attribute : tree_.nodes[i].attributes) {
+        const std::optional<AriaAttribute> parsed = ParseAriaAttribute(attribute.name);
+        if (parsed && kIdReferenceAriaAttributes.contains(*parsed)) {
+          forEachReference(nodeSources_[i], attribute.value, [&](Index target) {
+            if (nodeOf_[target]) {
+              attribute.targets.push_back(*nodeOf_[target]);
+            }
+            return true;
+          });
+        }
+      }
+    }
+  }
+
+  // Names and descriptions
+
+  /// See https://www.w3.org/TR/svg-aam-1.0/#mapping_additional_nd
+  Name computeName(Index index, AccessibilityRole role, bool isDefaultRole) {
+    const Occurrence& self = occurrences_[index];
+    const ElementSemantics& semantics = semanticsOf(self);
+    Name result;
+    if (TraitsOf(role).nameFrom == NameFrom::Prohibited) {
+      return result;
+    }
+
+    if (const RcString* idList = semantics.find(AriaAttribute::Labelledby)) {
+      result.usesTitle = collectReferences(index, *idList, result.text).usesTitle;
+      if (!result.text.empty()) {
+        result.source = NameSource::Attribute;
+        return result;
+      }
+    }
+    if (const RcString* label = semantics.find(AriaAttribute::Label)) {
+      return {.text = flatText(*label), .source = NameSource::Attribute};
+    }
+    if (!semantics.title.empty()) {
+      return {.text = flatText(semantics.title), .source = NameSource::Title, .usesTitle = true};
+    }
+    if (!semantics.linkTitle.empty()) {
+      return {.text = flatText(semantics.linkTitle), .source = NameSource::LinkTitle};
+    }
+    if (TraitsOf(role).nameFrom == NameFrom::Contents || (isDefaultRole && self.inText)) {
+      result.text = contentText(index);
+      result.source = NameSource::Content;
+    }
+    return result;
+  }
+
+  std::string computeDescription(Index index, const Name& name) {
+    const Occurrence& self = occurrences_[index];
+    const ElementSemantics& semantics = semanticsOf(self);
+    if (const RcString* idList = semantics.find(AriaAttribute::Describedby)) {
+      std::string text;
+      if (collectReferences(index, *idList, text).found) {
+        return text;
+      }
+    }
+    if (const RcString* description = semantics.find(AriaAttribute::Description)) {
+      return flatText(*description);
+    }
+    if (!semantics.description.empty()) {
+      return flatText(semantics.description);
+    }
+    if (self.inText && name.source != NameSource::Content) {
+      if (std::string text = contentText(index); !text.empty()) {
+        return text;
+      }
+    }
+    if (!semantics.title.empty() && !name.usesTitle) {
+      return flatText(semantics.title);
+    }
+    if (name.source != NameSource::LinkTitle) {
+      return flatText(semantics.linkTitle);
+    }
+    return std::string();
+  }
+
+  std::string flatText(std::string_view text) {
+    return Spend(remainingTextWork_, text.size(), tree_.complete) ? FlatString(text)
+                                                                  : std::string();
+  }
+
+  std::string contentText(Index index) {
+    ++currentVisit_;
+    visitedIn_[index] = currentVisit_;
+    std::string text;
+    appendContent(index, Traversal{.includeHidden = isHidden(occurrences_[index])}, text);
+    trimEnd(text);
+    return text;
+  }
+
+  struct ReferenceResult {
+    bool found = false;      ///< Whether any ID has an element.
+    bool usesTitle = false;  ///< Whether the `title` child of the referring element contributed.
+  };
+
+  /// Collects the text alternatives of the elements in an ID list, separated by spaces. Each
+  /// element contributes once, so cycles end.
+  ReferenceResult collectReferences(Index index, std::string_view idList, std::string& text) {
+    ++currentVisit_;
+    ReferenceResult result;
+    const Entity ownTitle = semanticsOf(occurrences_[index]).titleElement;
+    forEachReference(index, idList, [&](Index target) {
+      result.found = true;
+      AppendCollapsed(text, " ");
+      appendAlternative(target,
+                        Traversal{.viaReference = true,
+                                  .inReference = true,
+                                  .includeHidden = isHidden(occurrences_[target])},
+                        text);
+      const Occurrence& element = occurrences_[target];
+      result.usesTitle |= ownTitle != entt::null &&
+                          (element.source == ownTitle ||
+                           (target == index && !semanticsOf(element).find(AriaAttribute::Label)));
+      return remainingTextWork_ > 0;
+    });
+    trimEnd(text);
+    return result;
+  }
+
+  static void trimEnd(std::string& text) {
+    if (text.ends_with(' ')) {
+      text.pop_back();
+    }
+  }
+
+  void appendText(std::string_view text, std::string& out) {
+    if (Spend(remainingTextWork_, text.size(), tree_.complete)) {
+      AppendCollapsed(out, text);
+    }
+  }
+
+  /**
+   * Append the text alternative of an element that contributes to the name or description of
+   * another one, see https://www.w3.org/TR/accname-1.2/#computation-steps
+   */
+  void appendAlternative(Index index, const Traversal& traversal, std::string& out) {
+    const Occurrence& self = occurrences_[index];
+    if (remainingTextWork_ == 0 || visitedIn_[index] == currentVisit_ ||
+        (!traversal.includeHidden && isHidden(self))) {
+      return;
+    }
+    if (traversal.depth > kMaximumNameDepth) {
+      tree_.complete = false;
+      return;
+    }
+    visitedIn_[index] = currentVisit_;
+
+    if (self.type == ElementType::Title || self.type == ElementType::Desc ||
+        self.type == ElementType::Metadata) {
+      appendText(ReadTextContent(EntityHandle(registry_, self.source)), out);
+    } else if (!appendReferencedText(index, traversal, out) &&
+               !appendAuthoredText(semanticsOf(self), traversal, out)) {
+      appendContent(index, traversal, out);
+    }
+  }
+
+  /// Appends the text of the elements in `aria-labelledby`, unless a reference led here.
+  /// @return Whether there was any.
+  bool appendReferencedText(Index index, const Traversal& traversal, std::string& out) {
+    const RcString* idList = semanticsOf(occurrences_[index]).find(AriaAttribute::Labelledby);
+    if (idList == nullptr || traversal.inReference) {
+      return false;
+    }
+    const std::size_t lengthBefore = out.size();
+    forEachReference(index, *idList, [&](Index target) {
+      AppendCollapsed(out, " ");
+      appendAlternative(target,
+                        Traversal{.viaReference = true,
+                                  .inReference = true,
+                                  .includeHidden = isHidden(occurrences_[target]),
+                                  .depth = traversal.depth + 1},
+                        out);
+      return remainingTextWork_ > 0;
+    });
+    return out.find_first_not_of(' ', lengthBefore) != std::string::npos;
+  }
+
+  /// Appends the value, label or title that an element has instead of its content.
+  /// @return Whether there was any.
+  bool appendAuthoredText(const ElementSemantics& semantics, const Traversal& traversal,
+                          std::string& out) {
+    if (!traversal.viaReference && appendRangeValue(semantics, out)) {
+      return true;
+    }
+    if (const RcString* label = semantics.find(AriaAttribute::Label)) {
+      appendText(*label, out);
+      return true;
+    }
+    if (semantics.presentational && !semantics.overridesPresentationalRole()) {
+      return false;
+    }
+    const RcString& title = semantics.title.empty() ? semantics.linkTitle : semantics.title;
+    appendText(title, out);
+    return !title.empty();
+  }
+
+  /// Appends the value of a control that is part of the content, if it has a range role.
+  bool appendRangeValue(const ElementSemantics& semantics, std::string& out) {
+    if (!semantics.role || !IsRange(*semantics.role)) {
+      return false;
+    }
+    const RcString* value = semantics.find(AriaAttribute::Valuetext);
+    if (value == nullptr) {
+      value = semantics.find(AriaAttribute::Valuenow);
+    }
+    if (value == nullptr) {
+      return false;
+    }
+    appendText(*value, out);
+    return true;
+  }
+
+  /// Appends the text and the text alternatives of the child elements of an element.
+  void appendContent(Index index, const Traversal& traversal, std::string& out) {
+    const Traversal childTraversal{.inReference = traversal.inReference,
+                                   .includeHidden = traversal.includeHidden,
+                                   .depth = traversal.depth + 1};
+    const Index end = occurrences_[index].end;
+    for (Index child = index + 1; child < end; child = occurrences_[child].end) {
+      if (!Spend(remainingTextWork_, kVisitWork, tree_.complete)) {
+        return;
+      }
+      const Occurrence& element = occurrences_[child];
+      if (element.isText) {
+        if (traversal.includeHidden || isTextPerceivable(element)) {
+          appendText(TextNodeValue(EntityHandle(registry_, element.source)).value_or(RcString()),
+                     out);
+        }
+        continue;
+      }
+      if (element.type != ElementType::Switch &&
+          DefaultMappingOf(element.type, false).mapping == Mapping::NoObject) {
+        continue;
+      }
+      if (element.inText && element.type != ElementType::Text) {
+        appendAlternative(child, childTraversal, out);
+      } else {
+        AppendCollapsed(out, " ");
+        appendAlternative(child, childTraversal, out);
+        AppendCollapsed(out, " ");
+      }
+    }
+  }
+
+  Registry& registry_;
+  const SVGDocumentContext& documentContext_;
+  std::vector<Occurrence> occurrences_;
+  std::vector<Scope> scopes_;
+  std::vector<ElementSemantics> semantics_;
+  std::unordered_map<Entity, std::uint32_t> semanticsIndex_;
+  std::vector<std::optional<Box2d>> bounds_;
+  std::vector<Context> contexts_;
+  std::vector<std::optional<std::size_t>> nodeOf_;  ///< Node of each occurrence.
+  std::vector<Index> nodeSources_;                  ///< Occurrence of each node.
+  /// Computation in which each occurrence last contributed; compared to \ref currentVisit_.
+  std::vector<std::uint32_t> visitedIn_;
+  std::uint32_t currentVisit_ = 0;
+  std::size_t remainingTextWork_ = kMaximumTextWork;
+  std::size_t remainingReferenceWork_ = kMaximumReferenceWork;
+  AccessibilityTree tree_;
+};
+
+}  // namespace
+
+AccessibilityTree AccessibilitySystem::createTree(Registry& registry) const {
+  return TreeBuilder(registry).build();
+}
+
+}  // namespace donner::svg::components

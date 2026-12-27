@@ -1,0 +1,964 @@
+/// @file
+/// Tests of the accessibility tree through \ref donner::svg::ComputeAccessibilityTree. Expected
+/// trees have one line for each node; see \ref donner::svg::AccessibilityTree for the format.
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "donner/base/tests/BaseTestUtils.h"
+#include "donner/svg/SVGAccessibilityQuery.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGRectElement.h"
+#include "donner/svg/components/accessibility/AriaTraits.h"
+#include "donner/svg/tests/ParserTestUtils.h"
+#include "donner/svg/text/tests/TextTierTestUtils.h"
+
+using testing::ElementsAre;
+using testing::Eq;
+using testing::Field;
+using testing::Le;
+using testing::Optional;
+using testing::SizeIs;
+
+namespace donner::svg {
+
+namespace {
+
+/// Prints a tree without bounds, after a line break so that a raw string can start on its own line.
+std::string Print(AccessibilityTree tree) {
+  for (AccessibilityNode& node : tree.nodes) {
+    node.worldBounds.reset();
+  }
+  std::ostringstream out;
+  out << "\n" << tree;
+  return out.str();
+}
+
+/// Computes and prints the tree of a document with \p content inside its outermost `svg`.
+std::string TreeOf(std::string_view content) {
+  return Print(ComputeAccessibilityTree(instantiateSubtree(content)));
+}
+
+/// Same as \ref TreeOf, for a user who prefers \p languages.
+std::string TreeForLanguages(std::vector<RcString> languages, std::string_view content) {
+  SVGDocument document = instantiateSubtree(content);
+  document.setUserLanguages(std::move(languages));
+  return Print(ComputeAccessibilityTree(document));
+}
+
+std::size_t TotalTextSize(const AccessibilityTree& tree) {
+  std::size_t size = 0;
+  for (const AccessibilityNode& node : tree.nodes) {
+    size += node.name.size() + node.description.size();
+  }
+  return size;
+}
+
+constexpr std::string_view kOnlyRoot = R"(
+graphics-document ""
+)";
+
+}  // namespace
+
+// Which elements are included. https://www.w3.org/TR/svg-aam-1.0/#include_elements
+
+TEST(AccessibilitySystemTests, ElementsWithoutSemanticsAreOmitted) {
+  EXPECT_THAT(TreeOf(R"(
+      <g><rect width="5" height="5"/></g>
+      <use href="#c"/>
+      <circle id="c" r="5"/>
+      <image width="5" height="5"/>
+      <a><rect width="5" height="5"/></a>)"),
+              Eq(kOnlyRoot));
+}
+
+TEST(AccessibilitySystemTests, AuthoredSemanticsIncludeAnElement) {
+  EXPECT_THAT(TreeOf(R"(
+      <rect id="title" width="5" height="5"><title>T</title></rect>
+      <rect id="desc" width="5" height="5"><desc>D</desc></rect>
+      <rect id="label" width="5" height="5" aria-label="L"/>
+      <rect id="roledescription" width="5" height="5" aria-roledescription="bar"/>
+      <rect id="labelledby" width="5" height="5" aria-labelledby="title"/>
+      <rect id="describedby" width="5" height="5" aria-describedby="title"/>
+      <rect id="global" width="5" height="5" aria-live="polite"/>
+      <rect id="tabindex" width="5" height="5" tabindex="-1"/>
+      <rect id="role" width="5" height="5" role="note"/>)"),
+              Eq(R"(
+graphics-document ""
+  graphics-symbol "T" #title
+  graphics-symbol "" #desc description="D"
+  graphics-symbol "L" #label
+  graphics-symbol "" #roledescription aria-roledescription="bar"
+  graphics-symbol "T" #labelledby aria-labelledby="title"->1
+  graphics-symbol "" #describedby description="T" aria-describedby="title"->1
+  graphics-symbol "" #global aria-live="polite"
+  graphics-symbol "" #tabindex focusable
+  note "" #role
+)"));
+}
+
+TEST(AccessibilitySystemTests, BlankAndInvalidSemanticsDoNotIncludeAnElement) {
+  EXPECT_THAT(TreeOf(R"(
+      <rect width="5" height="5"><title> </title><desc/></rect>
+      <rect width="5" height="5" aria-label=" "/>
+      <rect width="5" height="5" aria-roledescription=""/>
+      <rect width="5" height="5" aria-labelledby="missing"/>
+      <rect width="5" height="5" aria-describedby="missing"/>
+      <rect width="5" height="5" tabindex="first"/>
+      <rect width="5" height="5" role="bar"/>
+      <rect width="5" height="5" aria-checked="true"/>
+      <rect width="5" height="5" aria-unknown="true"/>
+      <g><g><title>Not a direct child of the outer group</title></g></g>)"),
+              Eq(R"(
+graphics-document ""
+  group "Not a direct child of the outer group"
+)"));
+}
+
+TEST(AccessibilitySystemTests, ReferenceFromAnotherElementIncludesAnElement) {
+  EXPECT_THAT(TreeOf(R"(
+      <rect id="a" width="5" height="5"/>
+      <rect id="b" width="5" height="5"/>
+      <g role="button" aria-label="Open" aria-controls="a missing" aria-details="b"/>)"),
+              Eq(R"(
+graphics-document ""
+  graphics-symbol "" #a
+  button "Open" aria-controls="a missing"->1 aria-details="b"
+)"));
+}
+
+// https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-integers
+TEST(AccessibilitySystemTests, TabIndexIsParsedAsInHtml) {
+  EXPECT_THAT(TreeOf(R"(
+      <g id="space" tabindex=" 1"/>
+      <g id="plus" tabindex="+2"/>
+      <g id="suffix" tabindex="3px"/>
+      <g id="large" tabindex="99999999999999999999"/>
+      <g id="empty" tabindex=""/>
+      <g id="sign" tabindex="-"/>
+      <g id="fraction" tabindex=".5"/>
+      <g visibility="hidden">
+        <g id="zero" tabindex="-0"/>
+        <g id="negative" tabindex="-1"/>
+      </g>)"),
+              Eq(R"(
+graphics-document ""
+  group "" #space focusable
+  group "" #plus focusable
+  group "" #suffix focusable
+  group "" #large focusable
+  group "" #zero focusable
+)"));
+}
+
+// Which elements are excluded. https://www.w3.org/TR/svg-aam-1.0/#exclude_elements
+
+TEST(AccessibilitySystemTests, ElementsThatAreNotRenderedAreExcluded) {
+  EXPECT_THAT(TreeOf(R"(
+      <defs role="group" aria-label="x"><g aria-label="x" tabindex="0"/></defs>
+      <symbol role="group" aria-label="x"><text>x</text></symbol>
+      <clipPath aria-label="x"><rect width="5" height="5" aria-label="x"/></clipPath>
+      <linearGradient aria-label="x" role="img"/>
+      <g display="none" aria-label="x"><text>x</text></g>
+      <g style="display: none" aria-hidden="false" tabindex="0" aria-label="x"/>
+      <g systemLanguage="tlh" aria-label="x"/>
+      <text>shown<tspan display="none" aria-label="x">x</tspan></text>
+      <tspan aria-label="x">x</tspan>
+      <unknown aria-label="x" role="img"/>)"),
+              Eq(R"(
+graphics-document ""
+  group "shown"
+)"));
+}
+
+TEST(AccessibilitySystemTests, SwitchIsTransparentAndExposesTheSelectedChild) {
+  EXPECT_THAT(TreeOf(R"(
+      <switch role="group" aria-label="x" tabindex="0">
+        <g systemLanguage="tlh"><title>Klingon</title></g>
+        <g systemLanguage="en"><title>English</title></g>
+        <g><title>Other</title></g>
+      </switch>)"),
+              Eq(R"(
+graphics-document ""
+  group "English"
+)"));
+}
+
+TEST(AccessibilitySystemTests, InvisibleElementsAreExcludedUnlessInteractive) {
+  EXPECT_THAT(TreeOf(R"(
+      <g visibility="hidden">
+        <rect aria-label="auto" width="5" height="5"/>
+        <rect aria-label="visible" width="5" height="5" pointer-events="visible"/>
+        <rect aria-label="none" width="5" height="5" pointer-events="none"/>
+        <rect aria-label="all" width="5" height="5" pointer-events="all"/>
+        <rect aria-label="fill" width="5" height="5" pointer-events="fill"/>
+        <rect aria-label="stroke" width="5" height="5" pointer-events="stroke"/>
+        <rect aria-label="box" width="5" height="5" pointer-events="bounding-box"/>
+        <rect aria-label="painted" width="5" height="5" pointer-events="painted"/>
+        <rect aria-label="unpainted" width="5" height="5" pointer-events="painted" fill="none"/>
+        <rect aria-label="override" width="5" height="5" aria-hidden="false"/>
+        <rect aria-label="focus" width="5" height="5" tabindex="0"/>
+        <rect aria-label="script focus" width="5" height="5" tabindex="-1"/>
+      </g>
+      <rect aria-label="collapse" width="5" height="5" visibility="collapse"/>)"),
+              Eq(R"(
+graphics-document ""
+  graphics-symbol "all"
+  graphics-symbol "fill"
+  graphics-symbol "stroke"
+  graphics-symbol "box"
+  graphics-symbol "painted"
+  graphics-symbol "override"
+  graphics-symbol "focus" focusable
+)"));
+}
+
+TEST(AccessibilitySystemTests, InvisibleContainersAreExcludedUnlessTheContentIsVisible) {
+  EXPECT_THAT(TreeOf(R"(
+      <defs>
+        <rect id="visible" width="5" height="5" visibility="visible"/>
+        <rect id="inherits" width="5" height="5"/>
+        <marker id="m" markerWidth="2" markerHeight="2"><rect width="2" height="2"/></marker>
+      </defs>
+      <g visibility="hidden">
+        <g aria-label="hidden"><rect width="5" height="5"/></g>
+        <g aria-label="shown"><rect width="5" height="5" visibility="visible"/></g>
+        <use aria-label="hidden use" href="#inherits"/>
+        <use aria-label="shown use" href="#visible"/>
+        <text aria-label="hidden text">x</text>
+        <text aria-label="shown text">x<tspan visibility="visible">y</tspan></text>
+        <path aria-label="no marker" d="M 0 0 L 5 5"/>
+        <path aria-label="marker" d="M 0 0 L 5 5" marker-end="url(#m)" /
+                     > </ g>) "),
+              Eq(R"(
+graphics-document ""
+  group "shown"
+  graphics-object "shown use"
+  group "shown text" description="y"
+    StaticText "y"
+  graphics-symbol "marker"
+)"));
+}
+
+TEST(AccessibilitySystemTests, AriaHiddenExcludesTheSubtreeExceptFocusableContent) {
+  EXPECT_THAT(TreeOf(R"(
+      <g aria-hidden="true" aria-label="x">
+        <text>x</text>
+        <g aria-hidden="false" aria-label="x"/>
+        <a href="#top"><title>Top</title></a>
+        <a href="#top" tabindex="-1"><title>x</title></a>
+        <rect role="none" tabindex="0" width="5" height="5"/>
+      </g>
+      <g aria-hidden="TRUE" aria-label="not a true value"/>)"),
+              Eq(R"(
+graphics-document ""
+  link "Top" focusable
+  graphics-symbol "" focusable
+  group "not a true value"
+)"));
+}
+
+TEST(AccessibilitySystemTests, HiddenRootLeavesFocusableContentAtTheTopLevel) {
+  SVGDocument document = instantiateSubtree(R"(
+      <text>x</text>
+      <a href="#a"><title>A</title></a>
+      <a href="#b"><title>B</title></a>)");
+  document.svgElement().setAttribute("aria-hidden", "true");
+  EXPECT_THAT(Print(ComputeAccessibilityTree(document)), Eq(R"(
+link "A" focusable
+link "B" focusable
+)"));
+
+  document.svgElement().setAttribute("display", "none");
+  EXPECT_THAT(ComputeAccessibilityTree(document), Eq(AccessibilityTree()));
+}
+
+// Roles. https://www.w3.org/TR/svg-aam-1.0/#mapping_role_table
+
+TEST(AccessibilitySystemTests, DefaultRoles) {
+  EXPECT_THAT(TreeOf(R"(
+      <path id="p" d="M 0 0 L 5 5" aria-label="path"/>
+      <circle r="5" aria-label="circle"/>
+      <ellipse rx="5" ry="5" aria-label="ellipse"/>
+      <line x2="5" y2="5" aria-label="line"/>
+      <polygon points="0,0 5,5 5,0" aria-label="polygon"/>
+      <polyline points="0,0 5,5 5,0" aria-label="polyline"/>
+      <rect width="5" height="5" aria-label="rect"/>
+      <g aria-label="g"/>
+      <image width="5" height="5" aria-label="image"/>
+      <svg width="5" height="5"/>
+      <use href="#p" aria-label="use"/>
+      <a aria-label="a without href"/>
+      <a href="#p" aria-label="a"/>
+      <a xlink:href="#p" aria-label="a with xlink:href"/>
+      <text>text</text>)"),
+              Eq(R"(
+graphics-document ""
+  graphics-symbol "path" #p
+  graphics-symbol "circle"
+  graphics-symbol "ellipse"
+  graphics-symbol "line"
+  graphics-symbol "polygon"
+  graphics-symbol "polyline"
+  graphics-symbol "rect"
+  group "g"
+  img "image"
+  graphics-document ""
+  graphics-object "use"
+    graphics-symbol "path" #p
+  group "a without href"
+  link "a" focusable
+  link "a with xlink:href" focusable
+  group "text"
+)"));
+}
+
+// https://www.w3.org/TR/wai-aria-1.2/#host_general_role
+TEST(AccessibilitySystemTests, RoleIsTheFirstKnownToken) {
+  EXPECT_THAT(TreeOf(R"(
+      <g role="button" aria-label="one token"/>
+      <g role=" chart&#9;button img " aria-label="fallback"/>
+      <g role="widget button" aria-label="abstract"/>
+      <g role="Button img" aria-label="case-sensitive"/>
+      <g role="button, img" aria-label="comma"/>
+      <g role="graphics-object group" aria-label="graphics module"/>
+      <g role="chart" aria-label="unknown"/>
+      <text role="chart">unknown</text>
+      <g role="" aria-label="empty"/>)"),
+              Eq(R"(
+graphics-document ""
+  button "one token"
+  button "fallback"
+  button "abstract"
+  img "case-sensitive"
+  img "comma"
+  graphics-object "graphics module"
+  group "unknown"
+  group "unknown"
+  group "empty"
+)"));
+}
+
+// https://www.w3.org/TR/core-aam-1.2/#role-map-region-nameless
+TEST(AccessibilitySystemTests, FormAndRegionNeedAName) {
+  EXPECT_THAT(TreeOf(R"(
+      <g role="region" aria-label="Map"/>
+      <g role="form"><title>Search</title></g>
+      <g role="region"/>
+      <g role="region" aria-live="polite"/>
+      <g role="region list"/>
+      <g role="form region list" aria-label="Both"/>
+      <text role="region">Text is not a name</text>
+      <text role="region none">Presentational</text>)"),
+              Eq(R"(
+graphics-document ""
+  region "Map"
+  form "Search"
+  group "" aria-live="polite"
+  list ""
+  form "Both"
+  group "Text is not a name"
+  StaticText "Presentational"
+)"));
+}
+
+TEST(AccessibilitySystemTests, PresentationalRolesRemoveOnlyTheElement) {
+  EXPECT_THAT(TreeOf(R"(
+      <g role="none"><title>x</title><rect width="5" height="5" aria-label="content"/></g>
+      <g role="presentation"><title>x</title></g>
+      <text role="none">text <tspan>and</tspan> more</text>
+      <g role="chart none"><title>x</title></g>
+      <g role="group none"><title>first token</title></g>)"),
+              Eq(R"(
+graphics-document ""
+  graphics-symbol "content"
+  StaticText "text"
+  StaticText "and"
+  StaticText "more"
+  group "first token"
+)"));
+}
+
+// https://www.w3.org/TR/wai-aria-1.3/#conflict_resolution_presentation_none
+TEST(AccessibilitySystemTests, FocusAndGlobalAttributesOverridePresentationalRoles) {
+  EXPECT_THAT(TreeOf(R"(
+      <g role="none" tabindex="0"/>
+      <g role="none" tabindex="-1"/>
+      <a role="none" href="#x"/>
+      <g role="none" aria-describedby="missing"/>
+      <g role="none" aria-label="label"/>
+      <g role="none" aria-level="2"/>
+      <g role="none" aria-live=""/>)"),
+              Eq(R"(
+graphics-document ""
+  group "" focusable
+  group "" focusable
+  link "" focusable
+  group "" aria-describedby="missing"
+  group "label"
+)"));
+}
+
+// https://www.w3.org/TR/wai-aria-1.2/#childrenArePresentational
+TEST(AccessibilitySystemTests, ContentOfSomeRolesIsPresentational) {
+  EXPECT_THAT(TreeOf(R"(
+      <g role="img" aria-label="Chart">
+        <rect width="5" height="5"><title>x</title></rect>
+        <g role="list"/>
+        <text>x</text>
+        <a href="#more"><title>More</title><text>x</text></a>
+        <rect width="5" height="5" aria-label="global attribute"/>
+      </g>
+      <g role="button"><text>Save <tspan>all</tspan></text></g>)"),
+              Eq(R"(
+graphics-document ""
+  img "Chart"
+    link "More" focusable
+    graphics-symbol "global attribute"
+  button "Save all"
+)"));
+}
+
+// States and properties. https://www.w3.org/TR/wai-aria-1.2/#states_and_properties
+
+TEST(AccessibilitySystemTests, RolesDetermineTheSupportedAttributes) {
+  EXPECT_THAT(TreeOf(R"(
+      <g role="checkbox" aria-label="box" aria-level="2" aria-checked="mixed" aria-busy="true"/>
+      <g role="heading" aria-label="heading" aria-level="2" aria-checked="true"/>
+      <g role="switch" aria-label="inherits" aria-checked="true" aria-readonly="true"/>
+      <g role="slider" aria-label="slider" aria-valuenow="as authored" aria-valuemin=""/>
+      <g role="separator" aria-valuenow="1" aria-orientation="vertical"/>
+      <g role="separator" aria-valuenow="1" tabindex="0"/>
+      <g role="generic" aria-label="x" aria-roledescription="x" aria-labelledby="x" id="x"/>)"),
+              Eq(R"(
+graphics-document ""
+  checkbox "box" aria-busy="true" aria-checked="mixed"
+  heading "heading" aria-level="2"
+  switch "inherits" aria-checked="true" aria-readonly="true"
+  slider "slider" aria-valuenow="as authored"
+  separator "" aria-orientation="vertical"
+  separator "" focusable aria-valuenow="1"
+  generic "" #x
+)"));
+}
+
+TEST(AccessibilitySystemTests, EveryAttributeIsSupportedByARole) {
+  EXPECT_THAT(TreeOf(R"(
+      <g role="note" id="n" aria-atomic="true" aria-busy="true" aria-current="page"
+          aria-details="n" aria-disabled="true" aria-dropeffect="copy" aria-errormessage="n"/>
+      <g role="button" aria-expanded="false" aria-flowto="n" aria-grabbed="false"
+          aria-haspopup="menu" aria-invalid="true" aria-pressed="mixed"/>
+      <g role="treegrid" aria-colcount="3" aria-keyshortcuts="A" aria-multiselectable="true"
+          aria-relevant="text" aria-rowcount="4"/>
+      <g role="columnheader" aria-colindex="1" aria-colspan="2" aria-rowindex="1" aria-rowspan="1"
+          aria-selected="false" aria-sort="none"/>
+      <g role="textbox" aria-autocomplete="list" aria-multiline="true" aria-placeholder="Name"
+          aria-required="true"/>
+      <g role="dialog" aria-modal="true"/>
+      <g role="listitem" aria-posinset="1" aria-setsize="2"/>
+      <g role="slider" aria-valuemax="9" aria-valuemin="1" aria-valuetext="low"/>)"),
+              Eq(R"(
+graphics-document ""
+  note "" #n aria-atomic="true" aria-busy="true" aria-current="page" aria-details="n"->1 aria-disabled="true" aria-dropeffect="copy" aria-errormessage="n"->1
+  button "" aria-expanded="false" aria-flowto="n"->1 aria-grabbed="false" aria-haspopup="menu" aria-invalid="true" aria-pressed="mixed"
+  treegrid "" aria-colcount="3" aria-keyshortcuts="A" aria-multiselectable="true" aria-relevant="text" aria-rowcount="4"
+  columnheader "" aria-colindex="1" aria-colspan="2" aria-rowindex="1" aria-rowspan="1" aria-selected="false" aria-sort="none"
+  textbox "" aria-autocomplete="list" aria-multiline="true" aria-placeholder="Name" aria-required="true"
+  dialog "" aria-modal="true"
+  listitem "" aria-posinset="1" aria-setsize="2"
+  slider "" aria-valuemax="9" aria-valuemin="1" aria-valuetext="low"
+)"));
+}
+
+TEST(AccessibilitySystemTests, RelationsReferToNodes) {
+  EXPECT_THAT(TreeOf(R"(
+      <g id="list" role="listbox" aria-label="List" tabindex="0" aria-activedescendant="two"
+          aria-owns="three one three hidden">
+        <g id="one" role="option"><text>1</text></g>
+        <g id="two" role="option"><text>2</text></g>
+      </g>
+      <g id="three" role="option"><text>3</text></g>
+      <g id="hidden" display="none"/>)"),
+              Eq(R"(
+graphics-document ""
+  listbox "List" #list focusable aria-activedescendant="two"->3 aria-owns="three one three hidden"->4->2->4
+    option "1" #one
+    option "2" #two
+  option "3" #three
+)"));
+}
+
+// Names. https://www.w3.org/TR/svg-aam-1.0/#mapping_additional_nd
+
+TEST(AccessibilitySystemTests, NamePrecedence) {
+  EXPECT_THAT(TreeOf(R"(
+      <text id="other">by ID</text>
+      <a href="#x" aria-labelledby="other" aria-label="label" xlink:title="link title">
+        <title>title</title><text>content</text></a>
+      <a href="#x" aria-label="label" xlink:title="link title">
+        <title>title</title><text role="none">content</text></a>
+      <a href="#x" xlink:title="link title"><title>title</title></a>
+      <a href="#x" xlink:title="link title"><rect width="5" height="5"/></a>
+      <a href="#x"><g><text role="none">content</text></g></a>
+      <g xlink:title="not a link" aria-live="off"/>)"),
+              Eq(R"(
+graphics-document ""
+  group "by ID" #other
+  link "by ID" description="title" focusable aria-labelledby="other"->1
+    group "content"
+  link "label" description="title" focusable
+    StaticText "content"
+  link "title" description="link title" focusable
+  link "link title" focusable
+  link "content" focusable
+  group "" aria-live="off"
+)"));
+}
+
+TEST(AccessibilitySystemTests, NameFromContentDependsOnTheRole) {
+  EXPECT_THAT(TreeOf(R"(
+      <g role="button"><text>Yes</text><text>No</text></g>
+      <g role="heading">
+        <circle r="5"><title>Icon</title></circle>
+        <text>Title</text>
+        <text display="none">x</text>
+        <text aria-hidden="true">x</text>
+        <defs><text>x</text></defs>
+      </g>
+      <g role="list"><text>Item</text></g>
+      <text role="note">Remark</text>
+      <text role="paragraph" aria-label="x">Paragraph</text>)"),
+              Eq(R"(
+graphics-document ""
+  button "Yes No"
+  heading "Icon Title"
+    graphics-symbol "Icon"
+    group "Title"
+  list ""
+    group "Item"
+  note "" description="Remark"
+    StaticText "Remark"
+  paragraph "" description="Paragraph"
+    StaticText "Paragraph"
+)"));
+}
+
+// https://www.w3.org/TR/accname-1.2/#comp_labelledby
+TEST(AccessibilitySystemTests, LabelledbyReferences) {
+  EXPECT_THAT(TreeOf(R"(
+      <text id="file">Report.pdf</text>
+      <g id="joined" aria-labelledby="  file&#10;missing joined-2 file "/>
+      <g id="joined-2" aria-label=" two
+          words "/>
+      <g id="itself" aria-label="Delete" aria-labelledby="itself file"/>
+      <g id="missing-only" aria-labelledby="missing"><title>fallback</title></g>
+      <g id="nameless" role="img"/>
+      <g id="empty" aria-labelledby="nameless" aria-label="fallback"/>)"),
+              Eq(R"(
+graphics-document ""
+  group "Report.pdf" #file
+  group "Report.pdf two words" #joined aria-labelledby="  file
+missing joined-2 file "->1->3->1
+  group "two words" #joined-2
+  group "Delete Report.pdf" #itself aria-labelledby="itself file"->4->1
+  group "fallback" #missing-only aria-labelledby="missing"
+  img "" #nameless
+  group "fallback" #empty aria-labelledby="nameless"->6
+)"));
+}
+
+TEST(AccessibilitySystemTests, LabelledbyCyclesEnd) {
+  EXPECT_THAT(TreeOf(R"(
+      <g id="a" aria-labelledby="b"><title>A</title></g>
+      <g id="b" aria-labelledby="c"><title>B</title></g>
+      <g id="c" aria-labelledby="a"/>
+      <g id="self" aria-labelledby="self"/>
+      <text id="t">outer <tspan aria-labelledby="t">inner</tspan></text>)"),
+              Eq(R"(
+graphics-document ""
+  group "B" #a description="A" aria-labelledby="b"->2
+  group "B" #b aria-labelledby="c"->3
+  group "A" #c aria-labelledby="a"->1
+  group "" #self aria-labelledby="self"->4
+  group "outer inner" #t
+    group "outer inner" description="inner" aria-labelledby="t"->5
+      StaticText "inner"
+)"));
+}
+
+// https://www.w3.org/TR/accname-1.2/#comp_hidden_not_referenced
+TEST(AccessibilitySystemTests, ReferencesReadHiddenElements) {
+  EXPECT_THAT(TreeOf(R"(
+      <g id="hidden" display="none"><text>all<tspan visibility="hidden"> of it</tspan></text></g>
+      <text id="shown">only<tspan visibility="hidden"> x</tspan><tspan> this</tspan></text>
+      <defs><text id="defs">definition</text></defs>
+      <g id="aria-hidden" aria-hidden="true"><g aria-label="too"/></g>
+      <g aria-labelledby="hidden"/>
+      <g aria-labelledby="shown"/>
+      <g aria-labelledby="defs"/>
+      <g aria-labelledby="aria-hidden"/>)"),
+              Eq(R"(
+graphics-document ""
+  group "only this" #shown
+  group "all of it" aria-labelledby="hidden"
+  group "only this" aria-labelledby="shown"->1
+  group "definition" aria-labelledby="defs"
+  group "too" aria-labelledby="aria-hidden"
+)"));
+}
+
+TEST(AccessibilitySystemTests, ReferencesToDescriptiveElements) {
+  EXPECT_THAT(TreeOf(R"(
+      <g aria-labelledby="t d"><title id="t">Title</title><desc id="d">Description</desc></g>
+      <g aria-labelledby="m" aria-describedby="t2"><title id="t2">Tooltip</title></g>
+      <metadata id="m">Meta <b>data</b></metadata>)"),
+              Eq(R"(
+graphics-document ""
+  group "Title Description" description="Description" aria-labelledby="t d"
+  group "Meta data" description="Tooltip" aria-describedby="t2" aria-labelledby="m"
+)"));
+}
+
+// https://www.w3.org/TR/accname-1.2/#comp_embedded_control
+TEST(AccessibilitySystemTests, RangeValuesInContent) {
+  EXPECT_THAT(TreeOf(R"(
+      <g role="checkbox">
+        <text>Flash</text>
+        <g role="slider" aria-label="x" aria-valuenow="5"/>
+        <g role="meter" aria-valuenow="5" aria-valuetext="often"/>
+        <text>times</text>
+      </g>)"),
+              Eq(R"(
+graphics-document ""
+  checkbox "Flash 5 often times"
+    slider "x" aria-valuenow="5"
+)"));
+}
+
+// https://www.w3.org/TR/SVG2/struct.html#DescriptionAndTitleElements
+TEST(AccessibilitySystemTests, TitleAndDescInTheLanguageOfTheUser) {
+  constexpr std::string_view kStar = R"(
+      <g lang="en"><g>
+        <title>Favourite</title>
+        <title lang="en-us">Favorite</title>
+        <title lang="de" xml:lang="nl">Favoriet</title>
+        <title lang="">*</title>
+        <desc lang="nl">Ster</desc>
+        <desc>Star</desc>
+      </g></g>)";
+  const auto expected = [](std::string_view name, std::string_view description) {
+    return "\ngraphics-document \"\"\n  group \"" + std::string(name) + "\" description=\"" +
+           std::string(description) + "\"\n";
+  };
+  EXPECT_THAT(TreeForLanguages({"en-US"}, kStar), Eq(expected("Favorite", "Star")));
+  EXPECT_THAT(TreeForLanguages({"en"}, kStar), Eq(expected("Favourite", "Star")));
+  EXPECT_THAT(TreeForLanguages({"en-AU"}, kStar), Eq(expected("Favourite", "Star")));
+  EXPECT_THAT(TreeForLanguages({"NL", "en"}, kStar), Eq(expected("Favoriet", "Ster")));
+  EXPECT_THAT(TreeForLanguages({"nl-BE"}, kStar), Eq(expected("Favoriet", "Ster")));
+  EXPECT_THAT(TreeForLanguages({"fr", "nl"}, kStar), Eq(expected("Favoriet", "Ster")));
+  EXPECT_THAT(TreeForLanguages({"fr"}, kStar), Eq(expected("*", "Ster")));
+}
+
+TEST(AccessibilitySystemTests, TitleSelectionSkipsBlankTitles) {
+  EXPECT_THAT(TreeOf(R"(
+      <g><title/><title>First</title><title>Second</title></g>
+      <g><title lang="fr">Un</title><title lang="de">Eins</title></g>
+      <g><title>  With <b>markup</b><!-- x --> <![CDATA[& data]]>  </title></g>)"),
+              Eq(R"(
+graphics-document ""
+  group "First"
+  group "Un"
+  group "With markup & data"
+)"));
+}
+
+// Descriptions. https://www.w3.org/TR/svg-aam-1.0/#mapping_additional_nd
+
+TEST(AccessibilitySystemTests, DescriptionPrecedence) {
+  EXPECT_THAT(TreeOf(R"(
+      <text id="other">by ID</text>
+      <text aria-label="1" aria-describedby="missing other" aria-description="attribute"
+        ><desc>desc</desc><title>title</title>content</text>
+      <text aria-label="2" aria-description="attribute"
+        ><desc>desc</desc><title>title</title>content</text>
+      <text aria-label="3"><desc>desc</desc><title>title</title>content</text>
+      <text aria-label="4"><title>title</title>content</text>
+      <g aria-label="5"><title>title</title></g>
+      <g><title>6</title></g>
+      <text>7</text>
+      <g aria-describedby="missing"><title>8</title><desc>desc</desc></g>)"),
+              Eq(R"(
+graphics-document ""
+  group "by ID" #other
+  group "1" description="by ID" aria-describedby="missing other"->1
+    StaticText "content"
+  group "2" description="attribute"
+    StaticText "content"
+  group "3" description="desc"
+    StaticText "content"
+  group "4" description="content"
+    StaticText "content"
+  group "5" description="title"
+  group "6"
+  group "7"
+  group "8" description="desc" aria-describedby="missing"
+)"));
+}
+
+// Text content
+
+TEST(AccessibilitySystemTests, TextContentIsOneName) {
+  EXPECT_THAT(TreeOf(R"(
+      <path id="p" d="M 0 0 L 50 0"/>
+      <text>
+        Two  <tspan>w<tspan>or</tspan></tspan>ds
+        <![CDATA[<raw>]]>
+      </text>
+      <text><textPath href="#p">On a path</textPath></text>
+      <text>x<textPath href="#missing">no path</textPath></text>)"),
+              Eq(R"(
+graphics-document ""
+  group "Two words <raw>"
+  group "On a path"
+  group "x"
+)"));
+}
+
+TEST(AccessibilitySystemTests, PartsOfTextWithSemanticsHaveNodes) {
+  EXPECT_THAT(TreeOf(R"(
+      <text>See <a href="#docs">the docs</a>, <tspan aria-label="or">/</tspan> ask</text>
+      <text aria-label="Label">a<tspan role="link">b</tspan>c</text>)"),
+              Eq(R"(
+graphics-document ""
+  group "See the docs, or ask"
+    link "the docs" focusable
+    group "or" description="/"
+      StaticText "/"
+  group "Label" description="abc"
+    StaticText "a"
+    link "b"
+    StaticText "c"
+)"));
+}
+
+// Reused content. https://www.w3.org/TR/svg-aam-1.0/#mapping_use_shadow_tree
+
+TEST(AccessibilitySystemTests, UseExposesItsInstance) {
+  EXPECT_THAT(TreeOf(R"(
+      <defs>
+        <g id="star"><title>Star</title><text>5 <tspan>points</tspan></text></g>
+        <symbol id="sun"><title>Sun</title><circle r="5" aria-label="disk"/></symbol>
+        <g id="sky"><use href="#sun"><title>Nested</title></use></g>
+      </defs>
+      <use href="#star"/>
+      <use id="favorite" href="#star"><title>Favorite</title></use>
+      <use href="#sun"/>
+      <use href="#sky"/>
+      <use href="#missing" aria-label="broken"/>)"),
+              Eq(R"(
+graphics-document ""
+  group "Star" #star
+    group "5 points"
+  graphics-object "Favorite" #favorite
+    group "Star" #star
+      group "5 points"
+  graphics-object "Sun" #sun
+    graphics-symbol "disk"
+  graphics-object "Nested"
+    graphics-object "Sun" #sun
+      graphics-symbol "disk"
+  graphics-object "broken"
+)"));
+}
+
+TEST(AccessibilitySystemTests, ReferencesInAnInstancePreferTheSameInstance) {
+  EXPECT_THAT(TreeOf(R"(
+      <defs>
+        <g id="field">
+          <text id="label">Inner</text>
+          <g role="button" aria-labelledby="label suffix" aria-controls="label"/>
+        </g>
+      </defs>
+      <text id="suffix">Outer</text>
+      <use href="#field"/>
+      <g id="light" aria-labelledby="label" aria-controls="label"/>)"),
+              Eq(R"(
+graphics-document ""
+  group "Outer" #suffix
+  group "Inner" #label
+  button "Inner Outer" aria-controls="label"->2 aria-labelledby="label suffix"->2->1
+  group "Inner" #light aria-controls="label" aria-labelledby="label"
+)"));
+}
+
+// Bounds
+
+TEST(AccessibilitySystemTests, BoundsAreInDocumentCoordinates) {
+  SVGDocument document = instantiateSubtree(R"(
+      <defs><rect id="r" width="2" height="2"/></defs>
+      <g transform="translate(10 20)" aria-label="group">
+        <rect x="1" y="2" width="3" height="4" stroke="black" stroke-width="10" aria-label="rect"/>
+        <g><circle cx="10" cy="10" r="5" aria-hidden="true"/></g>
+      </g>
+      <use href="#r" x="50" y="60" aria-label="use"/>
+      <g aria-label="empty"/>)",
+                                            {}, Vector2i(100, 100));
+  const AccessibilityTree tree = ComputeAccessibilityTree(document);
+  ASSERT_THAT(tree.nodes, SizeIs(5)) << tree;
+  EXPECT_THAT(tree.nodes[0].worldBounds, Optional(BoxEq(Vector2d(11, 22), Vector2d(52, 62))));
+  EXPECT_THAT(tree.nodes[1].worldBounds, Optional(BoxEq(Vector2d(11, 22), Vector2d(25, 35))));
+  EXPECT_THAT(tree.nodes[2].worldBounds, Optional(BoxEq(Vector2d(11, 22), Vector2d(14, 26))));
+  EXPECT_THAT(tree.nodes[3].worldBounds, Optional(BoxEq(Vector2d(50, 60), Vector2d(52, 62))));
+  EXPECT_THAT(tree.nodes[4].worldBounds, Eq(std::nullopt));
+
+  const auto rect = document.querySelector("g > rect")->cast<SVGRectElement>();
+  EXPECT_THAT(tree.nodes[2].worldBounds, Eq(rect.worldBounds()));
+}
+
+TEST(AccessibilitySystemTests, TextBounds) {
+  const AccessibilityTree tree =
+      ComputeAccessibilityTree(instantiateSubtree(R"(
+      <defs><text id="t">Reused <tspan aria-label="part">text</tspan></text></defs>
+      <text x="10" y="50" role="none">Plain <tspan aria-label="part">text</tspan></text>
+      <use href="#t"/>)",
+                                                  {}, Vector2i(200, 100)));
+  ASSERT_THAT(tree.nodes, SizeIs(7)) << tree;
+  const AccessibilityNode& plain = tree.nodes[1];
+  const AccessibilityNode& part = tree.nodes[2];
+  const AccessibilityNode& reused = tree.nodes[4];
+  const AccessibilityNode& reusedPart = tree.nodes[5];
+  EXPECT_THAT(plain.name, Eq("Plain"));
+  EXPECT_THAT(reused.name, Eq("Reused part"));
+  EXPECT_THAT(reusedPart.worldBounds, Eq(std::nullopt));
+  if (!IsTextBuiltIn()) {
+    EXPECT_THAT(plain.worldBounds, Eq(std::nullopt));
+    EXPECT_THAT(part.worldBounds, Eq(std::nullopt));
+    EXPECT_THAT(reused.worldBounds, Eq(std::nullopt));
+    return;
+  }
+
+  ASSERT_TRUE(plain.worldBounds && part.worldBounds && reused.worldBounds) << tree;
+  EXPECT_THAT(plain.worldBounds->topLeft.x, testing::DoubleNear(10.0, 0.01));
+  EXPECT_THAT(part.worldBounds->topLeft.x, testing::Gt(plain.worldBounds->topLeft.x));
+  EXPECT_THAT(part.worldBounds->bottomRight.x,
+              testing::DoubleNear(plain.worldBounds->bottomRight.x, 0.01));
+  EXPECT_THAT(reused.worldBounds->topLeft.x, testing::DoubleNear(0.0, 0.01));
+}
+
+// The result is a snapshot
+
+TEST(AccessibilitySystemTests, TreeReflectsTheDocumentWhenComputed) {
+  AccessibilityTree before;
+  AccessibilityTree after;
+  {
+    SVGDocument document = instantiateSubtree(R"(<g id="a" role="button" aria-label="Old"/>)");
+    before = ComputeAccessibilityTree(document);
+    SVGElement element = *document.querySelector("#a");
+    element.setAttribute("aria-label", "New");
+    element.setAttribute("aria-pressed", "true");
+    after = ComputeAccessibilityTree(document);
+  }
+  EXPECT_THAT(Print(before), Eq(R"(
+graphics-document ""
+  button "Old" #a
+)"));
+  EXPECT_THAT(Print(after), Eq(R"(
+graphics-document ""
+  button "New" #a aria-pressed="true"
+)"));
+  EXPECT_THAT(before.nodes[0].children, ElementsAre(1));
+  EXPECT_THAT(before.nodes[1].parent, Optional(0u));
+}
+
+// Hostile input
+
+TEST(AccessibilitySystemTests, DeepNestingWithNamesFromContent) {
+  constexpr std::size_t kDepth = 200;
+  std::string content;
+  for (std::size_t i = 0; i < kDepth; ++i) {
+    content += R"(<g role="heading">)";
+  }
+  content += "<text>x</text>";
+  for (std::size_t i = 0; i < kDepth; ++i) {
+    content += "</g>";
+  }
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_TRUE(tree.complete);
+  ASSERT_THAT(tree.nodes, SizeIs(kDepth + 2));
+  EXPECT_THAT(tree.nodes[1].name, Eq("x"));
+  EXPECT_THAT(tree.nodes.back().parent, Optional(kDepth));
+}
+
+TEST(AccessibilitySystemTests, ManyNamesFromTheSameLargeElementAreBounded) {
+  constexpr std::size_t kCount = 3000;
+  std::string content = R"(<g id="all">)";
+  for (std::size_t i = 0; i < kCount; ++i) {
+    content += "<g><title>some text</title></g>";
+  }
+  content += "</g>";
+  for (std::size_t i = 0; i < kCount; ++i) {
+    content += R"(<g aria-labelledby="all all"/>)";
+  }
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  EXPECT_THAT(tree.nodes, SizeIs(2 * kCount + 2));
+  EXPECT_THAT(TotalTextSize(tree), Le(std::size_t{32} << 20));
+}
+
+TEST(AccessibilitySystemTests, LongIdListsAreBounded) {
+  std::string idList;
+  for (int i = 0; i < 2000; ++i) {
+    idList += "a b ";
+  }
+  std::string content = R"(<g id="a" aria-label="A"/><g id="b" aria-label="B"/>)";
+  for (int i = 0; i < 500; ++i) {
+    content += R"(<g role="img" aria-labelledby=")" + idList + R"("/>)";
+  }
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  EXPECT_THAT(tree.nodes, SizeIs(503));
+  EXPECT_THAT(tree.nodes[3].name, Eq("A B"));
+}
+
+TEST(AccessibilitySystemTests, ReusedLongTitlesAreBounded) {
+  std::string content =
+      R"(<defs><g id="g"><title>)" + std::string(20000, 'x') + "</title></g></defs>";
+  for (int i = 0; i < 1000; ++i) {
+    content += R"(<use href="#g"/>)";
+  }
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  EXPECT_THAT(tree.nodes, SizeIs(1001));
+  EXPECT_THAT(TotalTextSize(tree), Le(std::size_t{32} << 20));
+}
+
+// Role characteristics
+
+TEST(AccessibilitySystemTests, AriaTraits) {
+  using components::AriaAttribute;
+  using components::NameFrom;
+  using components::RoleTraits;
+  using components::TraitsOf;
+
+  EXPECT_THAT(TraitsOf(AccessibilityRole::Treeitem),
+              testing::AllOf(
+                  Field("nameFrom", &RoleTraits::nameFrom, Eq(NameFrom::Contents)),
+                  Field("childrenPresentational", &RoleTraits::childrenPresentational, Eq(false))));
+  EXPECT_TRUE(TraitsOf(AccessibilityRole::Treeitem)
+                  .supportedNonGlobalAttributes.contains(AriaAttribute::Level));
+  EXPECT_FALSE(TraitsOf(AccessibilityRole::Treeitem)
+                   .supportedNonGlobalAttributes.contains(AriaAttribute::Sort));
+  EXPECT_THAT(components::ParseAriaAttribute("aria-valuetext"), Optional(AriaAttribute::Valuetext));
+  EXPECT_THAT(components::NameOf(AriaAttribute::Valuetext), Eq("aria-valuetext"));
+  EXPECT_THAT(components::ParseAriaAttribute("aria-"), Eq(std::nullopt));
+}
+
+}  // namespace donner::svg
