@@ -281,16 +281,24 @@ TEST_F(ImageLoaderWebp, WebpDecodedLimitAdmitsExactRgbaSizeAndRefusesOneByteLess
 TEST_F(ImageLoaderWebp, AnimatedWebpGivesItsFirstFrameAndTheAnimation) {
   const WebpLoadAttempts attempts =
       LoadWebpThroughEveryPath(ReadWebpCorpusBytes("valid-animated-two-frames.webp"));
-  EXPECT_THAT(attempts.results,
-              testing::Each(testing::VariantWith<ImageResource>(testing::AllOf(
-                  testing::Field("width", &ImageResource::width, 2),
-                  testing::Field("height", &ImageResource::height, 2),
-                  testing::Field("data", &ImageResource::data,
-                                 testing::ElementsAre(255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0,
-                                                      255, 255, 0, 0, 255)),
-                  testing::Field("animation", &ImageResource::animation,
-                                 testing::Pointee(testing::Property(
-                                     "frameCount", &ImageAnimation::frameCount, 2u)))))));
+  const RendererBitmap expected{
+      .dimensions = Vector2i(2, 2),
+      .pixels = {255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255},
+      .rowBytes = 8,
+      .alphaType = AlphaType::Unpremultiplied,
+  };
+  ASSERT_THAT(attempts.results, testing::SizeIs(3));
+  for (std::size_t i = 0; i < attempts.results.size(); ++i) {
+    const auto* image = std::get_if<ImageResource>(&attempts.results[i]);
+    ASSERT_THAT(image, testing::NotNull()) << "path " << i;
+    EXPECT_THAT(image->width, testing::Eq(2));
+    EXPECT_THAT(image->height, testing::Eq(2));
+    EXPECT_THAT(image->animation,
+                testing::Pointee(testing::Property("frameCount", &ImageAnimation::frameCount, 2u)));
+    editor::tests::CompareBitmapToBitmap(BitmapOf(*image), expected,
+                                         "animated_webp_first_frame_" + std::to_string(i),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
   EXPECT_THAT(attempts.admissionRequests, testing::ElementsAre(16u, 16u, 16u));
 }
 
