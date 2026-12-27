@@ -469,6 +469,8 @@ filegroup(
 
 donner_cc_fuzzer(
     name = "font_decoder_fuzzer",
+    # Sees DONNER_TEXT_FULL, the full text backend and the WOFF2 parser only in the full text tier.
+    variant_neutral = False,
     srcs = ["tests/FontDecoder_fuzzer.cc"],
     corpus = ":font_decoder_fuzzer_corpus",
     data = [
