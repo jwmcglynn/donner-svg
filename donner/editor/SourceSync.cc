@@ -12,10 +12,10 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLTokenizer.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -35,22 +35,29 @@ struct StructuredApplyResult {
 
 struct SelectionRemapTarget {
   svg::SVGElement element;
-  AttributeWritebackTarget writebackTarget;
+  std::optional<std::size_t> paneOpeningOffset;
+  std::optional<std::string> elementId;
+  xml::XMLQualifiedName tagName;
 };
 
 std::vector<SelectionRemapTarget> CaptureSelectionRemapTargets(const EditorApp& app) {
   std::vector<SelectionRemapTarget> targets;
+  if (!app.hasDocument() || !app.document().hasSourceView()) {
+    return targets;
+  }
+  const svg::source::SourceView& view = app.document().sourceView();
   targets.reserve(app.selectedElements().size());
   for (const svg::SVGElement& element : app.selectedElements()) {
-    if (std::optional<AttributeWritebackTarget> target = captureAttributeWritebackTarget(element);
-        target.has_value()) {
-      targets.push_back(SelectionRemapTarget{
-          .element = element,
-          .writebackTarget = std::move(*target),
-      });
+    SelectionRemapTarget target{.element = element, .tagName = element.tagName()};
+    if (const RcString id = element.id(); !id.empty()) {
+      target.elementId = std::string(id.str());
     }
+    if (const std::optional<SourceRange> open = view.openingTagRange(element);
+        open.has_value() && open->start.offset.has_value()) {
+      target.paneOpeningOffset = view.documentToPaneOffset(*open->start.offset);
+    }
+    targets.push_back(std::move(target));
   }
-
   return targets;
 }
 
@@ -76,20 +83,19 @@ bool DocumentContainsElement(svg::SVGDocument& document, const svg::SVGElement& 
 }
 
 std::optional<svg::SVGElement> ResolveSelectionTargetById(svg::SVGDocument& document,
-                                                          const AttributeWritebackTarget& target) {
+                                                          const SelectionRemapTarget& target) {
   return document.withReadAccess(
       [&document, &target](svg::DocumentReadAccess&) -> std::optional<svg::SVGElement> {
-        if (!target.elementId.has_value() || target.elementPath.empty()) {
+        if (!target.elementId.has_value()) {
           return std::nullopt;
         }
 
-        const auto targetTagName = target.elementPath.back().qualifiedName;
         std::vector<svg::SVGElement> stack;
         stack.push_back(document.svgElement());
         while (!stack.empty()) {
           svg::SVGElement current = stack.back();
           stack.pop_back();
-          if (current.tagName() == targetTagName && current.id() == *target.elementId) {
+          if (current.tagName() == target.tagName && current.id() == *target.elementId) {
             return current;
           }
 
@@ -119,10 +125,10 @@ void RemapSelectionAfterStructuredSourceEdit(EditorApp& app,
     }
 
     std::optional<svg::SVGElement> element;
-    if (target.writebackTarget.elementId.has_value()) {
-      element = ResolveSelectionTargetById(document, target.writebackTarget);
-    } else {
-      element = resolveAttributeWritebackTarget(document, target.writebackTarget);
+    if (target.elementId.has_value()) {
+      element = ResolveSelectionTargetById(document, target);
+    } else if (target.paneOpeningOffset.has_value() && app.document().hasSourceView()) {
+      element = app.document().sourceView().elementAtPaneOpeningOffset(*target.paneOpeningOffset);
     }
 
     if (element.has_value()) {
@@ -462,7 +468,7 @@ CommittedSourceStepResult ApplyCommittedSourceEditStep(
       .start = shiftedOffset,
       .end = shiftedOffset + edit.removedLength,
       .replacement = std::string(edit.replacement),
-      .expectedVersion = expectedVersion > 0 ? std::make_optional(expectedVersion) : std::nullopt,
+      .expectedVersion = expectedVersion,
   });
   if (!result.applied || result.sourceDeltas.size() != 1) {
     return CommittedSourceStepResult{

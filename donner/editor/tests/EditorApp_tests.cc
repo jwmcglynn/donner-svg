@@ -866,7 +866,7 @@ TEST(EditorAppTest, DeleteSelectionWithUndoRefusesDocumentRoot) {
   EXPECT_FALSE(app.deleteSelectionWithUndo());
   EXPECT_FALSE(app.flushFrame());
 
-  EXPECT_THAT(app.consumeElementRemoveWritebacks(), ::testing::IsEmpty());
+  EXPECT_FALSE(app.document().hasPendingMutations());
   EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("r1", "r2"));
   EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
@@ -1313,14 +1313,15 @@ TEST(EditorAppTest, HiddenElementDisplayCacheSurvivesUndoRedoOfTransform) {
   ASSERT_TRUE(app.flushFrame());
   ASSERT_EQ(app.hiddenElementAuthorDisplayCountForTesting(), 1u);
 
-  const Transform2d before = r1->cast<svg::SVGGraphicsElement>().transform();
-  const Transform2d after = Transform2d::Translate(Vector2d(25.0, 0.0));
-  r1->cast<svg::SVGGraphicsElement>().setTransform(after);
-  UndoSnapshot beforeSnapshot{
-      .element = *r1, .transform = before, .writebackTarget = captureAttributeWritebackTarget(*r1)};
-  UndoSnapshot afterSnapshot{
-      .element = *r1, .transform = after, .writebackTarget = captureAttributeWritebackTarget(*r1)};
-  app.undoTimeline().record("Drag r1", std::move(beforeSnapshot), std::move(afterSnapshot));
+  const std::string beforeSource(app.document().sourceText());
+  r1->setAttribute("transform", "translate(25, 0)");
+  const std::optional<UndoTextChange> change =
+      computeMinimalUndoTextChange(beforeSource, app.document().sourceText());
+  ASSERT_THAT(change, ::testing::Ne(std::nullopt));
+  UndoStep step;
+  step.origin = UndoOrigin::Canvas;
+  step.changes.push_back(*change);
+  app.undoTimeline().record("Drag r1", std::move(step));
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());

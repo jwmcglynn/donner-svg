@@ -7,9 +7,12 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/css/CSS.h"
+#include "donner/css/Declaration.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/LockState.h"
 #include "donner/editor/ShapeClipboardCommands.h"
+#include "donner/editor/TransformSyntaxPreserving.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTextContentElement.h"
@@ -206,20 +209,49 @@ bool DeferredCommandIsLocked(const EditorCommand& command) {
 }
 
 bool InvalidatesExistingCompositedPixels(const EditorCommand& command) {
-  switch (command.kind) {
-    case EditorCommand::Kind::SetAttribute:
-    case EditorCommand::Kind::RemoveAttribute:
-    case EditorCommand::Kind::SetTextContent: return command.element.has_value();
-
-    case EditorCommand::Kind::SetTransform:
-    case EditorCommand::Kind::ReplaceDocument:
-    case EditorCommand::Kind::InsertElement:
-    case EditorCommand::Kind::ReplaceElements:
-    case EditorCommand::Kind::DeleteElement:
-    case EditorCommand::Kind::PasteShapes:
-    case EditorCommand::Kind::InsertText: return false;
+  if (!command.element.has_value()) {
+    return false;
   }
-  return false;
+  return command.kind == EditorCommand::Kind::SetAttribute ||
+         command.kind == EditorCommand::Kind::RemoveAttribute ||
+         command.kind == EditorCommand::Kind::SetTextContent;
+}
+
+bool IsElementMutationCommand(EditorCommand::Kind kind) {
+  return kind == EditorCommand::Kind::SetTransform || kind == EditorCommand::Kind::SetAttribute ||
+         kind == EditorCommand::Kind::RemoveAttribute ||
+         kind == EditorCommand::Kind::InsertElement || kind == EditorCommand::Kind::DeleteElement;
+}
+
+struct ResolvedSpanEdit {
+  std::size_t docStart = 0;
+  std::size_t docEnd = 0;
+  std::string replacement;
+};
+
+std::optional<std::vector<ResolvedSpanEdit>> ResolveTextSpanEdits(
+    const svg::source::SourceView& sourceView, const svg::SVGElement& textElement,
+    const std::vector<EditorCommand::TextSpanEdit>& edits) {
+  const std::optional<SourceRange> targetRange = sourceView.valueRange(textElement);
+  if (!targetRange.has_value() || !targetRange->start.offset.has_value() ||
+      !targetRange->end.offset.has_value()) {
+    return std::nullopt;
+  }
+  std::vector<ResolvedSpanEdit> resolved;
+  resolved.reserve(edits.size());
+  for (const EditorCommand::TextSpanEdit& edit : edits) {
+    const std::size_t base = *targetRange->start.offset;
+    const std::size_t length = *targetRange->end.offset - base;
+    if (edit.startOffset > edit.endOffset || edit.endOffset > length) {
+      return std::nullopt;
+    }
+    resolved.push_back(ResolvedSpanEdit{
+        .docStart = base + edit.startOffset,
+        .docEnd = base + edit.endOffset,
+        .replacement = edit.replacement,
+    });
+  }
+  return resolved;
 }
 
 }  // namespace
@@ -242,12 +274,21 @@ void AsyncSVGDocument::publishParseDiagnostics(std::vector<ParseDiagnostic> warn
   ++parseDiagnosticsRevision_;
 }
 
-void AsyncSVGDocument::drainSourceViewDeltas() {
+void AsyncSVGDocument::drainSourceViewDeltas(bool recordUndoChanges) {
   if (!sourceView_.has_value()) {
     return;
   }
-  const std::vector<xml::XMLSourceDelta> converted =
-      ConvertByteDeltas(sourceView_->takePendingByteDeltas());
+  const std::vector<svg::source::SourceByteDelta> raw = sourceView_->takePendingByteDeltas();
+  if (recordUndoChanges) {
+    for (const svg::source::SourceByteDelta& delta : raw) {
+      lastFlushResult_.undoChanges.push_back(UndoTextChange{
+          .offset = sourceView_->documentToPaneOffset(delta.start),
+          .oldBytes = delta.oldText,
+          .newBytes = delta.newText,
+      });
+    }
+  }
+  const std::vector<xml::XMLSourceDelta> converted = ConvertByteDeltas(raw);
   lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(), converted.begin(),
                                        converted.end());
 }
@@ -741,66 +782,6 @@ void AsyncSVGDocument::applyElementMutation(const EditorCommand& command) {
   drainSourceViewDeltas();
 }
 
-namespace {
-
-struct ResolvedTextSpanEdit {
-  std::size_t docStart = 0;
-  std::size_t docEnd = 0;
-  std::string replacement;
-};
-
-std::optional<SourceRange> ResolveSpanTargetRange(const svg::source::SourceView& sourceView,
-                                                  const std::optional<SourceRange>& elementRange,
-                                                  const std::vector<xml::XMLNode>& xmlChildren,
-                                                  const EditorCommand::TextSpanEdit& edit) {
-  if (!edit.childIndex.has_value()) {
-    return elementRange;
-  }
-  if (*edit.childIndex >= xmlChildren.size()) {
-    return std::nullopt;
-  }
-  const xml::XMLNode& childNode = xmlChildren[*edit.childIndex];
-  std::optional<SourceRange> range = sourceView.valueRange(childNode);
-  return range.has_value() ? range : sourceView.nodeRange(childNode);
-}
-
-std::vector<ResolvedTextSpanEdit> ResolveTextSpanEdits(
-    const svg::source::SourceView& sourceView, svg::SVGElement textElement,
-    std::span<const EditorCommand::TextSpanEdit> edits) {
-  std::vector<xml::XMLNode> xmlChildren;
-  if (const std::optional<xml::XMLNode> parentXml =
-          xml::XMLNode::TryCast(textElement.entityHandle());
-      parentXml.has_value()) {
-    for (std::optional<xml::XMLNode> child = parentXml->firstChild(); child.has_value();
-         child = child->nextSibling()) {
-      xmlChildren.push_back(*child);
-    }
-  }
-  std::vector<ResolvedTextSpanEdit> resolved;
-  resolved.reserve(edits.size());
-  const std::optional<SourceRange> elementRange = sourceView.valueRange(textElement);
-  for (const EditorCommand::TextSpanEdit& edit : edits) {
-    const std::optional<SourceRange> range =
-        ResolveSpanTargetRange(sourceView, elementRange, xmlChildren, edit);
-    if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
-      return {};
-    }
-    const std::size_t base = *range->start.offset;
-    const std::size_t length = *range->end.offset - base;
-    if (edit.startOffset > edit.endOffset || edit.endOffset > length) {
-      return {};
-    }
-    resolved.push_back(ResolvedTextSpanEdit{
-        .docStart = base + edit.startOffset,
-        .docEnd = base + edit.endOffset,
-        .replacement = edit.replacement,
-    });
-  }
-  return resolved;
-}
-
-}  // namespace
-
 void AsyncSVGDocument::applySetTextContent(const EditorCommand& command) {
   if (!command.element.has_value() || !sourceView_.has_value()) {
     return;
@@ -808,14 +789,14 @@ void AsyncSVGDocument::applySetTextContent(const EditorCommand& command) {
   [[maybe_unused]] svg::DocumentWriteAccess access = sourceView_->document().writeAccess();
   svg::SVGElement textElement = *command.element;
   if (!command.textSpanEdits.empty()) {
-    std::vector<ResolvedTextSpanEdit> resolved =
-        ResolveTextSpanEdits(*sourceView_, textElement, command.textSpanEdits);
-    if (!resolved.empty()) {
-      std::sort(resolved.begin(), resolved.end(),
-                [](const ResolvedTextSpanEdit& a, const ResolvedTextSpanEdit& b) {
+    if (std::optional<std::vector<ResolvedSpanEdit>> resolved =
+            ResolveTextSpanEdits(*sourceView_, textElement, command.textSpanEdits);
+        resolved.has_value() && !resolved->empty()) {
+      std::sort(resolved->begin(), resolved->end(),
+                [](const ResolvedSpanEdit& a, const ResolvedSpanEdit& b) {
                   return a.docStart > b.docStart;
                 });
-      for (const ResolvedTextSpanEdit& edit : resolved) {
+      for (const ResolvedSpanEdit& edit : *resolved) {
         (void)sourceView_->applyEdit(svg::source::SourceEdit{
             .start = edit.docStart,
             .end = edit.docEnd,
@@ -837,18 +818,110 @@ void AsyncSVGDocument::applySetTextContent(const EditorCommand& command) {
   drainSourceViewDeltas();
 }
 
+namespace {
+
+void SettleInlineStyleTransform(svg::SVGElement& element,
+                                const EditorCommand::SettleTransformPayload& settle) {
+  if (settle.restoreSourceStyleAttributeValue) {
+    if (settle.sourceStyleAttributeValue.has_value()) {
+      (void)element.setAttribute("style", *settle.sourceStyleAttributeValue);
+    } else {
+      element.removeAttribute("style");
+    }
+    return;
+  }
+  std::optional<RcString> baseStyle = element.getAttribute("style");
+  if (!baseStyle.has_value()) {
+    baseStyle = settle.sourceStyleAttributeValue;
+  }
+  std::string update = "transform: " + std::string(serializeTransformForCssStyle(settle.transform));
+  if (settle.writesImportantInlineStyle) {
+    update += " !important";
+  }
+  const std::vector<css::Declaration> updateDecls = css::CSS::ParseStyleAttribute(update);
+  const std::vector<css::Declaration> existingDecls = css::CSS::ParseStyleAttribute(
+      baseStyle.has_value() ? std::string_view(*baseStyle) : std::string_view());
+  (void)element.setAttribute("style", css::mergeStyleDeclarations(existingDecls, updateDecls));
+}
+
+void SettleTransformAttribute(svg::SVGElement& element,
+                              const EditorCommand::SettleTransformPayload& settle) {
+  if (settle.restoreSourceTransformAttributeValue) {
+    if (settle.sourceTransformAttributeValue.has_value()) {
+      (void)element.setAttribute("transform", *settle.sourceTransformAttributeValue);
+    } else {
+      element.removeAttribute("transform");
+    }
+    return;
+  }
+  const RcString serialized =
+      serializeTransformForWriteback(settle.sourceTransformAttributeValue, settle.transform);
+  if (std::string_view(serialized).empty()) {
+    element.removeAttribute("transform");
+  } else {
+    (void)element.setAttribute("transform", serialized);
+  }
+}
+
+}  // namespace
+
+void AsyncSVGDocument::applySettleTransform(const EditorCommand& command) {
+  if (!command.element.has_value() || !sourceView_.has_value()) {
+    return;
+  }
+  [[maybe_unused]] svg::DocumentWriteAccess access = sourceView_->document().writeAccess();
+  svg::SVGElement element = *command.element;
+  svg::internal::ClearTransientElementTransform(element);
+  if (command.settleTransform.writesToInlineStyle) {
+    SettleInlineStyleTransform(element, command.settleTransform);
+  } else {
+    SettleTransformAttribute(element, command.settleTransform);
+  }
+  drainSourceViewDeltas(!command.suppressUndoDeltaRecording);
+}
+
+void AsyncSVGDocument::applyUndoStep(const EditorCommand& command) {
+  if (!command.undoStep.has_value() || !sourceView_.has_value()) {
+    return;
+  }
+  const UndoStep& step = *command.undoStep;
+  for (const UndoTextChange& change : step.changes) {
+    if (step.origin == UndoOrigin::Source) {
+      (void)sourceView_->applyEdit(svg::source::SourceEdit{
+          .start = change.offset,
+          .end = change.offset + change.oldBytes.size(),
+          .replacement = change.newBytes,
+      });
+    } else {
+      const std::size_t docStart = sourceView_->paneToDocumentOffset(change.offset);
+      const std::size_t docEnd = docStart + change.oldBytes.size();
+      (void)sourceView_->applyAcceptedDocumentEdit(docStart, docEnd, change.newBytes);
+    }
+  }
+  drainSourceViewDeltas(/*recordUndoChanges=*/false);
+  publishParseDiagnostics({}, sourceView_->latestDiagnostic());
+  lastFlushResult_.forceWholeSourceMirror = true;
+  lastFlushResult_.appliedUndoStep = true;
+  if (!step.selectionAfter.empty() || step.origin == UndoOrigin::Canvas) {
+    lastFlushResult_.undoSelectionAfter = step.selectionAfter;
+  }
+  lastFlushResult_.undoCursorAfter = step.cursorAfter;
+}
+
 void AsyncSVGDocument::applyOne(const EditorCommand& command) {
+  if (IsElementMutationCommand(command.kind)) {
+    applyElementMutation(command);
+    return;
+  }
   switch (command.kind) {
-    case EditorCommand::Kind::SetTransform:
-    case EditorCommand::Kind::SetAttribute:
-    case EditorCommand::Kind::RemoveAttribute:
-    case EditorCommand::Kind::InsertElement:
-    case EditorCommand::Kind::DeleteElement: applyElementMutation(command); break;
     case EditorCommand::Kind::ReplaceDocument: applyReplaceDocument(command); break;
     case EditorCommand::Kind::ReplaceElements: applyReplacementBatch(command); break;
     case EditorCommand::Kind::PasteShapes: applyPasteShapes(command); break;
     case EditorCommand::Kind::InsertText: applyInsertText(command); break;
     case EditorCommand::Kind::SetTextContent: applySetTextContent(command); break;
+    case EditorCommand::Kind::SettleTransform: applySettleTransform(command); break;
+    case EditorCommand::Kind::ApplyUndoStep: applyUndoStep(command); break;
+    default: break;
   }
 }
 

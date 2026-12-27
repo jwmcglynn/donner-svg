@@ -43,7 +43,6 @@
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
 #include "donner/editor/DocumentSave.h"
@@ -388,39 +387,32 @@ bool EditorShell::synchronizeSourceBeforeSave(std::string* error, bool* retryWhe
 
 namespace {
 
-std::string FormatSaveLimitError(const AsyncSVGDocument& document) {
-  if (const std::optional<ParseDiagnostic> diag = document.sourceView().latestDiagnostic();
-      diag.has_value()) {
-    return std::string(diag->reason.str());
+std::optional<std::string> ValidateSavePathPreconditions(bool allowFileSystemActions,
+                                                         std::string_view path, bool hasDocument) {
+  if (!allowFileSystemActions) {
+    return "File operations are disabled for this session.";
   }
-  return "Cannot save because a source edit exceeded a document limit.";
+  if (path.empty()) {
+    return "Choose a file path.";
+  }
+  if (!hasDocument) {
+    return "No SVG document is loaded.";
+  }
+  return std::nullopt;
 }
 
-void FinalizePathSaveDraftState(EditorApp& app, DialogPresenter& dialogPresenter,
-                                DocumentSyncController& syncController,
-                                const std::string& editorText, bool savingDrafts,
-                                std::string* error) {
-  if (savingDrafts) {
-    constexpr std::string_view kWarning = "Saved file with malformed SVG drafts as shown.";
-    if (error != nullptr) {
-      *error = std::string(kWarning);
-    }
-    app.setSaveWarning(std::string(kWarning));
-  } else {
-    app.clearSaveWarning();
-    dialogPresenter.clearSaveFileError();
-    syncController.resetForLoadedDocument(editorText);
-  }
+std::string LimitErrorMessage(const AsyncSVGDocument& document) {
+  const auto& diag = document.sourceView().latestDiagnostic();
+  return diag.has_value() ? std::string(diag->reason.str())
+                          : "Cannot save because a source edit exceeded a document limit.";
 }
 
-void FinalizeBrowserSaveDraftWarning(EditorApp& app, bool hadDrafts) {
-  if (hadDrafts) {
-    constexpr std::string_view kWarning = "Saved file with malformed SVG drafts as shown.";
-    app.setSaveWarning(std::string(kWarning));
-    BrowserFileDialog::reportError(std::string(kWarning));
-  } else {
-    app.clearSaveWarning();
-  }
+bool DocumentHasChangesAfterSave(const AsyncSVGDocument& document,
+                                 const DocumentSyncController& syncController,
+                                 std::uint64_t savedFrameVersion) {
+  return document.hasPendingMutations() || document.hasUnmirroredSourceDeltas() ||
+         syncController.hasPendingWritebacks() ||
+         document.currentFrameVersion() != savedFrameVersion;
 }
 
 }  // namespace
@@ -429,12 +421,10 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
   if (retryWhenReady != nullptr) {
     *retryWhenReady = false;
   }
-  if (!options_.allowFileSystemActions) {
-    *error = "File operations are disabled for this session.";
-    return false;
-  }
-  if (path.empty() || !app_.hasDocument()) {
-    *error = path.empty() ? "Choose a file path." : "No SVG document is loaded.";
+  if (std::optional<std::string> preconditionError =
+          ValidateSavePathPreconditions(options_.allowFileSystemActions, path, app_.hasDocument());
+      preconditionError.has_value()) {
+    *error = std::move(*preconditionError);
     return false;
   }
   if (!synchronizeSourceBeforeSave(error, retryWhenReady)) {
@@ -445,14 +435,13 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
     return false;
   }
   if (app_.document().hasLimitError()) {
-    *error = FormatSaveLimitError(app_.document());
+    *error = LimitErrorMessage(app_.document());
     return false;
   }
 
   const bool savingDrafts = app_.document().hasDrafts();
-  const std::string savedBytes = app_.document().paneText();
   const DocumentSaveResult result =
-      SaveSourceToPath(std::filesystem::path(std::string(path)), savedBytes);
+      SaveSourceToPath(std::filesystem::path(std::string(path)), app_.document().paneText());
   if (!result.ok()) {
     *error = result.message;
     return false;
@@ -463,8 +452,17 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
   // published active sample cannot display its old catalog identity.
   activeSampleId_.clear();
   app_.setCleanSourceText(textEditor_.getText());
-  FinalizePathSaveDraftState(app_, dialogPresenter_, documentSyncController_, textEditor_.getText(),
-                             savingDrafts, error);
+  if (savingDrafts) {
+    constexpr std::string_view kWarning = "Saved file with malformed SVG drafts as shown.";
+    if (error != nullptr) {
+      *error = std::string(kWarning);
+    }
+    app_.setSaveWarning(std::string(kWarning));
+  } else {
+    app_.clearSaveWarning();
+    dialogPresenter_.clearSaveFileError();
+    documentSyncController_.resetForLoadedDocument(textEditor_.getText());
+  }
   updateWindowTitle();
   return true;
 }
@@ -1282,20 +1280,27 @@ void EditorShell::consumeBrowserFileResult(BrowserFileDialog::Result result) {
 }
 
 void EditorShell::finishBrowserSave(const BrowserFileDialog::Result& result) {
-  if (result.status == BrowserFileDialog::Status::Success && browserSavedSource_ &&
-      app_.hasDocument() && documentSessionId_ == browserSaveSessionId_ &&
-      saveTarget_ == SaveTarget::Document) {
+  const bool applyDocumentSave = result.status == BrowserFileDialog::Status::Success &&
+                                 browserSavedSource_.has_value() && app_.hasDocument() &&
+                                 documentSessionId_ == browserSaveSessionId_ &&
+                                 saveTarget_ == SaveTarget::Document;
+  if (applyDocumentSave) {
     const std::string currentSource = textEditor_.getText();
     app_.setCurrentFilePath(result.name);
     app_.setCleanSourceText(CanonicalizeForTextEditor(*browserSavedSource_));
     app_.syncDirtyFromSource(currentSource);
-    if (app_.document().hasPendingMutations() || app_.document().hasUnmirroredSourceDeltas() ||
-        documentSyncController_.hasPendingWritebacks() ||
-        app_.document().currentFrameVersion() != browserSavedFrameVersion_) {
+    if (DocumentHasChangesAfterSave(app_.document(), documentSyncController_,
+                                    browserSavedFrameVersion_)) {
       app_.markDirty();
     }
     activeSampleId_.clear();
-    FinalizeBrowserSaveDraftWarning(app_, browserSaveHadDrafts_);
+    if (browserSaveHadDrafts_) {
+      constexpr std::string_view kWarning = "Saved file with malformed SVG drafts as shown.";
+      app_.setSaveWarning(std::string(kWarning));
+      BrowserFileDialog::reportError(std::string(kWarning));
+    } else {
+      app_.clearSaveWarning();
+    }
     updateWindowTitle();
   }
   if (saveTarget_ == SaveTarget::Session) {
@@ -1541,6 +1546,10 @@ void EditorShell::applyPendingHistoryActions() {
   if (pendingHistoryActions_.empty() || renderCoordinator_.renderWorker().isBusy()) {
     return;
   }
+  // Flush any throttled source-pane typing before applying undo/redo so chronological history
+  // order is preserved between source edits and canvas mutations.
+  documentSyncController_.flushPendingTextEdits(app_, textEditor_);
+
   // A finished draft whose flush waited for the renderer lands, with its undo step, before undo.
   if (app_.document().hasPendingMutations()) {
     flushQueuedMutationAndRefreshOverlay();
@@ -1562,20 +1571,12 @@ void EditorShell::applyPendingHistoryActions() {
 }
 
 void EditorShell::applyMenuHistoryActions(const MenuBarActions& menuActions,
-                                          bool sourcePaneFocused) {
+                                          bool /*sourcePaneFocused*/) {
   if (menuActions.undo) {
-    if (sourcePaneFocused) {
-      textEditor_.undo();
-    } else {
-      requestHistoryAction(HistoryAction::Undo);
-    }
+    requestHistoryAction(HistoryAction::Undo);
   }
   if (menuActions.redo) {
-    if (sourcePaneFocused) {
-      textEditor_.redo();
-    } else {
-      requestHistoryAction(HistoryAction::Redo);
-    }
+    requestHistoryAction(HistoryAction::Redo);
   }
 }
 

@@ -11,13 +11,11 @@
 
 #include "donner/base/RcString.h"
 #include "donner/base/Transform.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/SelectionAabb.h"
-#include "donner/editor/TextPatch.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -85,71 +83,25 @@ Box2d TileScreenRect(const RenderResult::CompositedTile& tile, const ViewportSta
   return Box2d(topLeft, topLeft + size);
 }
 
-std::optional<TextPatch> BuildTransformPatch(std::string_view source,
-                                             const AttributeWritebackTarget& target,
-                                             const Transform2d& elementFromParent) {
-  const RcString serialized = toSVGTransformString(elementFromParent);
-  if (std::string_view(serialized).empty()) {
-    return buildAttributeRemoveWriteback(source, target, "transform");
-  }
-
-  return buildAttributeWriteback(source, target, "transform", std::string_view(serialized));
-}
-
 bool DrainDragWritebackAndQueueReparse(EditorApp& app, SelectTool& selectTool,
                                        std::string* source) {
   auto completed = selectTool.consumeCompletedDragWriteback();
   if (!completed.has_value()) {
     return false;
   }
-
-  std::vector<TextPatch> patches;
-  patches.reserve(1u + completed->extras.size());
-  if (auto patch = BuildTransformPatch(*source, completed->target, completed->transform);
-      patch.has_value()) {
-    patches.push_back(*std::move(patch));
+  if (app.document().hasPendingMutations()) {
+    (void)app.flushFrame();
   }
-  for (const auto& extra : completed->extras) {
-    if (auto patch = BuildTransformPatch(*source, extra.target, extra.transform);
-        patch.has_value()) {
-      patches.push_back(*std::move(patch));
-    }
-  }
-  if (patches.empty()) {
-    return false;
-  }
-
-  const auto result = applyPatches(*source, patches);
-  if (result.applied != patches.size()) {
-    return false;
-  }
-
+  *source = std::string(app.document().sourceText());
   app.applyMutation(EditorCommand::ReplaceDocumentCommand(*source, /*preserveUndoOnReparse=*/true));
   return true;
 }
 
 bool DrainElementRemoveWritebacksAndQueueReparse(EditorApp& app, std::string* source) {
-  auto completed = app.consumeElementRemoveWritebacks();
-  if (completed.empty()) {
+  if (!app.hasDocument() || !app.document().hasSourceView()) {
     return false;
   }
-
-  std::vector<TextPatch> patches;
-  patches.reserve(completed.size());
-  for (const auto& writeback : completed) {
-    if (auto patch = buildElementRemoveWriteback(*source, writeback.target); patch.has_value()) {
-      patches.push_back(*std::move(patch));
-    }
-  }
-  if (patches.empty()) {
-    return false;
-  }
-
-  const auto result = applyPatches(*source, patches);
-  if (result.applied != patches.size()) {
-    return false;
-  }
-
+  *source = std::string(app.document().sourceText());
   app.applyMutation(EditorCommand::ReplaceDocumentCommand(*source, /*preserveUndoOnReparse=*/true));
   return true;
 }
@@ -391,11 +343,6 @@ protected:
 
     app_.setSelection(std::nullopt);
     for (const svg::SVGElement& element : selected) {
-      if (auto target = captureAttributeWritebackTarget(element); target.has_value()) {
-        app_.enqueueElementRemoveWriteback(EditorApp::CompletedElementRemoveWriteback{
-            .target = *target,
-        });
-      }
       app_.applyMutation(EditorCommand::DeleteElementCommand(element));
     }
     ASSERT_TRUE(app_.flushFrame()) << phase << ": delete mutation did not flush";

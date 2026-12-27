@@ -8,13 +8,9 @@
 #include <vector>
 
 #include "donner/base/xml/XMLTokenizer.h"
-#include "donner/css/CSS.h"
-#include "donner/css/Declaration.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/SourceSync.h"
-#include "donner/editor/TextPatch.h"
-#include "donner/editor/TransformSyntaxPreserving.h"
-#include "donner/svg/internal/TransientTransform.h"
+#include "donner/editor/UndoTimeline.h"
 
 namespace donner::editor {
 
@@ -358,8 +354,6 @@ DocumentSyncController::DocumentSyncController(std::string initialSource)
 void DocumentSyncController::resetForLoadedDocument(const std::string& source) {
   previousSourceText_ = source;
   lastWritebackSourceText_.reset();
-  pendingTransformWritebacks_.clear();
-  pendingElementRemoveWritebacks_.clear();
   pendingSourceEditIntents_.clear();
   sourceDiagnostics_ = {};
   lastSyncedDiagnosticsRevision_ = std::numeric_limits<std::uint64_t>::max();
@@ -424,8 +418,10 @@ void DocumentSyncController::forgetRefusedTextIfReplaced(EditorApp& app,
   }
 }
 
-void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view newSource) {
+void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view newSource,
+                                                std::optional<std::size_t> cursorOffset) {
   const bool wasRefused = sourceTextRefused_;
+  const std::string beforeText = previousSourceText_;
   std::vector<SourceEditIntent> intents = std::exchange(pendingSourceEditIntents_, {});
   if (wasRefused) {
     // The pane also holds edits that the document refused, so discard the limit draft and
@@ -448,6 +444,43 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
   if (wasRefused && !result.refusedAtLimit && !result.dispatchedMutation) {
     app.document().discardRefusedEditDiagnostic();
   }
+  if (!result.refusedAtLimit && !result.skippedSelfWriteback && previousSourceText_ != beforeText) {
+    if (const std::optional<UndoTextChange> change =
+            computeMinimalUndoTextChange(beforeText, previousSourceText_);
+        change.has_value()) {
+      UndoStep step;
+      step.origin = UndoOrigin::Source;
+      step.cursorBefore = change->offset + change->oldBytes.size();
+      step.cursorAfter = cursorOffset.value_or(change->offset + change->newBytes.size());
+      step.changes.push_back(*change);
+      app.undoTimeline().record("Edit source", std::move(step));
+    }
+  }
+}
+
+void DocumentSyncController::flushPendingTextEdits(EditorApp& app, TextEditor& textEditor) {
+  if (textEditor.isTextChanged()) {
+    const std::string newSource = textEditor.getText();
+    std::vector<SourceEditIntent> editIntents = textEditor.takePendingSourceEditIntents();
+    pendingSourceEditIntents_.insert(pendingSourceEditIntents_.end(),
+                                     std::make_move_iterator(editIntents.begin()),
+                                     std::make_move_iterator(editIntents.end()));
+    const std::size_t cursorOffset =
+        textEditor.getByteOffsetAtCoordinates(textEditor.getCursorPosition());
+    app.syncDirtyFromSource(newSource);
+    textEditor.resetTextChanged();
+    dispatchTextChange(app, newSource, cursorOffset);
+  } else if (textChangePending_) {
+    const std::string newSource = textEditor.getText();
+    const std::size_t cursorOffset =
+        textEditor.getByteOffsetAtCoordinates(textEditor.getCursorPosition());
+    app.syncDirtyFromSource(newSource);
+    dispatchTextChange(app, newSource, cursorOffset);
+  }
+  textChangePending_ = false;
+  textDispatchThrottled_ = false;
+  stylesheetEditBurst_ = false;
+  textChangeIdleTimer_ = 0.0f;
 }
 
 void DocumentSyncController::handleTextEdits(EditorApp& app, TextEditor& textEditor,
@@ -467,27 +500,23 @@ void DocumentSyncController::handleTextEdits(EditorApp& app, TextEditor& textEdi
     app.syncDirtyFromSource(newSource);
     textEditor.resetTextChanged();
 
-    if (!textDispatchThrottled_ || stylesheetEditBurst_ || stylesheetEdit) {
-      dispatchTextChange(app, newSource);
+    const bool dispatchNow = !textDispatchThrottled_ || stylesheetEdit;
+    if (dispatchNow) {
+      dispatchTextChange(app, newSource, cursorOffset);
       textDispatchThrottled_ = true;
       textChangePending_ = false;
-      stylesheetEditBurst_ = stylesheetEditBurst_ || stylesheetEdit;
+      stylesheetEditBurst_ = stylesheetEdit;
     } else {
       textChangePending_ = true;
     }
     textChangeIdleTimer_ = 0.0f;
-  } else if (textDispatchThrottled_) {
+    return;
+  }
+
+  if (textDispatchThrottled_) {
     textChangeIdleTimer_ += deltaSeconds;
     if (textChangeIdleTimer_ >= kTextChangeDebounceSeconds) {
-      if (textChangePending_) {
-        const std::string newSource = textEditor.getText();
-        app.syncDirtyFromSource(newSource);
-        dispatchTextChange(app, newSource);
-        textChangePending_ = false;
-      }
-      textDispatchThrottled_ = false;
-      stylesheetEditBurst_ = false;
-      textChangeIdleTimer_ = 0.0f;
+      flushPendingTextEdits(app, textEditor);
     }
   }
 }
@@ -513,229 +542,28 @@ std::vector<xml::XMLSourceDelta> DocumentSyncController::takeSourceDeltasOrMirro
   return {};
 }
 
-std::string MergeCssTransformIntoStyle(const std::optional<RcString>& baseStyle,
-                                       const Transform2d& parentFromEntity,
-                                       bool important = false) {
-  std::string update = "transform: " + std::string(serializeTransformForCssStyle(parentFromEntity));
-  if (important) {
-    update += " !important";
-  }
-  const std::vector<css::Declaration> updateDeclarations = css::CSS::ParseStyleAttribute(update);
-  const std::vector<css::Declaration> existingDeclarations = css::CSS::ParseStyleAttribute(
-      baseStyle.has_value() ? std::string_view(*baseStyle) : std::string_view());
-  return css::mergeStyleDeclarations(existingDeclarations, updateDeclarations);
-}
-
-void ApplyTransformWritebackToElement(svg::SVGElement& element,
-                                      const EditorApp::CompletedTransformWriteback& writeback) {
-  svg::internal::ClearTransientElementTransform(element);
-  if (writeback.writesToInlineStyle) {
-    if (writeback.restoreSourceStyleAttributeValue) {
-      if (writeback.sourceStyleAttributeValue.has_value()) {
-        (void)element.setAttribute("style", *writeback.sourceStyleAttributeValue);
-      } else {
-        element.removeAttribute("style");
-      }
-      return;
-    }
-    std::optional<RcString> baseStyle = element.getAttribute("style");
-    if (!baseStyle.has_value()) {
-      baseStyle = writeback.sourceStyleAttributeValue;
-    }
-    (void)element.setAttribute("style",
-                               MergeCssTransformIntoStyle(baseStyle, writeback.transform,
-                                                          writeback.writesImportantInlineStyle));
-    return;
-  }
-  if (writeback.restoreSourceTransformAttributeValue) {
-    if (writeback.sourceTransformAttributeValue.has_value()) {
-      (void)element.setAttribute("transform", *writeback.sourceTransformAttributeValue);
-    } else {
-      element.removeAttribute("transform");
-    }
-    return;
-  }
-  const RcString serialized =
-      serializeTransformForWriteback(writeback.sourceTransformAttributeValue, writeback.transform);
-  if (std::string_view(serialized).empty()) {
-    element.removeAttribute("transform");
-  } else {
-    (void)element.setAttribute("transform", serialized);
-  }
-}
-
-std::optional<TextPatch> BuildTransformWritebackPatch(
-    std::string_view source, const EditorApp::CompletedTransformWriteback& writeback) {
-  if (writeback.writesToInlineStyle) {
-    if (writeback.restoreSourceStyleAttributeValue) {
-      return writeback.sourceStyleAttributeValue.has_value()
-                 ? buildAttributeWriteback(source, writeback.target, "style",
-                                           std::string_view(*writeback.sourceStyleAttributeValue))
-                 : buildAttributeRemoveWriteback(source, writeback.target, "style");
-    }
-    const std::string merged =
-        MergeCssTransformIntoStyle(writeback.sourceStyleAttributeValue, writeback.transform,
-                                   writeback.writesImportantInlineStyle);
-    return buildAttributeWriteback(source, writeback.target, "style", merged);
-  }
-  if (writeback.restoreSourceTransformAttributeValue) {
-    return writeback.sourceTransformAttributeValue.has_value()
-               ? buildAttributeWriteback(source, writeback.target, "transform",
-                                         std::string_view(*writeback.sourceTransformAttributeValue))
-               : buildAttributeRemoveWriteback(source, writeback.target, "transform");
-  }
-  const RcString serialized =
-      serializeTransformForWriteback(writeback.sourceTransformAttributeValue, writeback.transform);
-  return std::string_view(serialized).empty()
-             ? buildAttributeRemoveWriteback(source, writeback.target, "transform")
-             : buildAttributeWriteback(source, writeback.target, "transform",
-                                       std::string_view(serialized));
-}
-
-void CollectPendingWritebacks(EditorApp& app, SelectTool& selectTool,
-                              std::vector<EditorApp::CompletedTransformWriteback>& transforms,
-                              std::vector<EditorApp::CompletedElementRemoveWriteback>& removals) {
-  if (auto completed = selectTool.consumeCompletedDragWriteback(); completed.has_value()) {
-    transforms.push_back(EditorApp::CompletedTransformWriteback{
-        .target = std::move(completed->target),
-        .transform = completed->transform,
-        .sourceTransformAttributeValue = std::move(completed->sourceTransformAttributeValue),
-        .writesToInlineStyle = completed->writesToInlineStyle,
-        .writesImportantInlineStyle = completed->writesImportantInlineStyle,
-        .sourceStyleAttributeValue = std::move(completed->sourceStyleAttributeValue),
-    });
-    for (auto& extra : completed->extras) {
-      transforms.push_back(EditorApp::CompletedTransformWriteback{
-          .target = std::move(extra.target),
-          .transform = extra.transform,
-          .sourceTransformAttributeValue = std::move(extra.sourceTransformAttributeValue),
-          .writesToInlineStyle = extra.writesToInlineStyle,
-          .writesImportantInlineStyle = extra.writesImportantInlineStyle,
-          .sourceStyleAttributeValue = std::move(extra.sourceStyleAttributeValue),
-      });
-    }
-  }
-  for (auto& completed : app.consumeTransformWritebacks()) {
-    transforms.push_back(std::move(completed));
-  }
-  for (auto& writeback : app.consumeElementRemoveWritebacks()) {
-    removals.push_back(std::move(writeback));
-  }
-}
-
-void ApplyElementRemovePatchesFallback(
-    EditorApp& app, TextEditor& textEditor,
-    std::vector<EditorApp::CompletedElementRemoveWriteback>& pendingRemovals,
-    std::string* previousSourceText, std::optional<std::string>* lastWritebackSourceText) {
-  std::string source = textEditor.getText();
-  bool changed = false;
-  for (const auto& pendingRemove : pendingRemovals) {
-    if (auto patch = buildElementRemoveWriteback(source, pendingRemove.target); patch.has_value()) {
-      applyPatches(source, {{*patch}});
-      changed = true;
-    }
-  }
-  pendingRemovals.clear();
-  if (changed) {
-    textEditor.setText(source, /*preserveScroll=*/true);
-    QueueSourceWritebackReparse(app, source, previousSourceText, lastWritebackSourceText);
-  }
-}
-
-void ApplyTransformWritebackPatchesFallback(
-    EditorApp& app, TextEditor& textEditor,
-    std::vector<EditorApp::CompletedTransformWriteback>& pendingTransforms,
-    std::string* previousSourceText, std::optional<std::string>* lastWritebackSourceText) {
-  std::string source = textEditor.getText();
-  std::vector<TextPatch> patches;
-  patches.reserve(pendingTransforms.size());
-  for (const auto& writeback : pendingTransforms) {
-    if (std::optional<TextPatch> patch = BuildTransformWritebackPatch(source, writeback);
-        patch.has_value()) {
-      patches.push_back(*std::move(patch));
-    }
-  }
-  pendingTransforms.clear();
-  if (patches.empty()) {
-    return;
-  }
-  applyPatches(source, patches);
-  textEditor.setText(source, /*preserveScroll=*/true);
-  QueueSourceWritebackReparse(app, source, previousSourceText, lastWritebackSourceText);
-}
-
-std::vector<xml::XMLSourceDelta> ConvertPendingByteDeltas(svg::source::SourceView& sourceView) {
-  std::vector<xml::XMLSourceDelta> writebackDeltas;
-  for (const svg::source::SourceByteDelta& d : sourceView.takePendingByteDeltas()) {
-    writebackDeltas.push_back(xml::XMLSourceDelta{
-        .offset = d.start, .removedLength = d.oldLength, .insertedLength = d.newText.size()});
-  }
-  return writebackDeltas;
-}
-
-bool ApplySourceViewTransformWritebacks(
-    DocumentSyncController& controller, EditorApp& app, TextEditor& textEditor,
-    std::vector<EditorApp::CompletedTransformWriteback>& writebacks, bool sourceTextRefused) {
-  svg::SVGDocument& document = app.document().document();
-  [[maybe_unused]] svg::DocumentWriteAccess access = document.writeAccess();
-  bool mirroredSourceDeltas = sourceTextRefused;
-  for (const auto& writeback : writebacks) {
-    if (std::optional<svg::SVGElement> element =
-            resolveAttributeWritebackTarget(document, writeback.target);
-        element.has_value()) {
-      ApplyTransformWritebackToElement(*element, writeback);
-      const std::vector<xml::XMLSourceDelta> writebackDeltas =
-          ConvertPendingByteDeltas(app.document().sourceView());
-      mirroredSourceDeltas =
-          controller.mirrorSourceDeltas(app, textEditor, writebackDeltas) || mirroredSourceDeltas;
-    }
-  }
-  writebacks.clear();
-  return mirroredSourceDeltas;
-}
-
-bool ShouldMirrorReplacedDocument(const EditorApp& app) {
-  const AsyncSVGDocument::FlushResult& lastFlush = app.document().lastFlushResult();
-  return lastFlush.replacedDocument && lastFlush.preserveUndoOnReparse && app.hasDocument() &&
-         !app.document().lastParseError().has_value();
-}
-
 void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& selectTool,
                                                     TextEditor& textEditor) {
-  // Take every delta flushed since the last mirror, not only the latest flush's: tools flush their
-  // own edits, and any later flush (even a no-op) resets lastFlushResult() before this runs.
+  (void)selectTool.consumeCompletedDragWriteback();
+
+  const AsyncSVGDocument::FlushResult& lastFlush = app.document().lastFlushResult();
   const std::vector<xml::XMLSourceDelta> sourceDeltas =
       takeSourceDeltasOrMirrorWholeSource(app, textEditor);
-  if (ShouldMirrorReplacedDocument(app)) {
+  if (lastFlush.forceWholeSourceMirror ||
+      (lastFlush.replacedDocument && lastFlush.preserveUndoOnReparse && app.hasDocument() &&
+       !app.document().lastParseError().has_value())) {
     (void)mirrorWholeSource(app, textEditor);
-  }
-
-  CollectPendingWritebacks(app, selectTool, pendingTransformWritebacks_,
-                           pendingElementRemoveWritebacks_);
-
-  if (!pendingElementRemoveWritebacks_.empty()) {
-    if (mirrorSourceDeltas(app, textEditor, sourceDeltas) || mirrorWholeSource(app, textEditor)) {
-      pendingElementRemoveWritebacks_.clear();
-    } else {
-      ApplyElementRemovePatchesFallback(app, textEditor, pendingElementRemoveWritebacks_,
-                                        &previousSourceText_, &lastWritebackSourceText_);
+    if (lastFlush.undoCursorAfter.has_value()) {
+      textEditor.setCursorPosition(
+          textEditor.getCoordinatesAtByteOffset(*lastFlush.undoCursorAfter));
     }
-  } else if (!sourceDeltas.empty() && !mirrorSourceDeltas(app, textEditor, sourceDeltas)) {
-    (void)mirrorWholeSource(app, textEditor);
-  }
-
-  if (pendingTransformWritebacks_.empty()) {
-    return;
-  }
-  if (!app.hasDocument() || !app.document().hasSourceView()) {
-    ApplyTransformWritebackPatchesFallback(app, textEditor, pendingTransformWritebacks_,
-                                           &previousSourceText_, &lastWritebackSourceText_);
     return;
   }
 
-  if (!ApplySourceViewTransformWritebacks(*this, app, textEditor, pendingTransformWritebacks_,
-                                          sourceTextRefused_)) {
-    (void)mirrorWholeSource(app, textEditor);
+  if (!sourceDeltas.empty()) {
+    if (!mirrorSourceDeltas(app, textEditor, sourceDeltas)) {
+      (void)mirrorWholeSource(app, textEditor);
+    }
   }
 }
 

@@ -208,11 +208,11 @@ TEST(StyleSourceAnnotations, DetachedComputationReturnsResolvableElementTargets)
   ASSERT_NE(contributionIter, detached.contributions.end());
   EXPECT_TRUE(contributionIter->contribution.matchedElements.empty());
   ASSERT_EQ(contributionIter->matchedElementTargetIndices.size(), 1u);
-  ASSERT_EQ(detached.elementTargets.size(), 1u);
+  ASSERT_EQ(detached.elementOpeningOffsets.size(), 1u);
 
   ParsedSvg liveDocument = ParseSvg(kSource);
   const std::optional<svg::SVGElement> resolved =
-      resolveAttributeWritebackTarget(liveDocument, detached.elementTargets.front());
+      liveDocument.sourceView.elementAtOpeningOffset(detached.elementOpeningOffsets.front());
   ASSERT_TRUE(resolved.has_value());
   EXPECT_EQ(resolved->getAttribute("id"), "target");
 }

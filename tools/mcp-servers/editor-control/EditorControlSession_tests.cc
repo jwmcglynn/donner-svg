@@ -3193,7 +3193,7 @@ TEST(EditorControlSessionTest, GroupedUndoDrainsAllTransformWritebacksAndPreserv
       session.handleToolCall("history", json{{"action", "undo"}, {"render_after", false}});
   ASSERT_FALSE(undo.isError) << undo.body.dump(2);
   EXPECT_TRUE(undo.body.value("applied", false)) << undo.body.dump(2);
-  EXPECT_THAT(app.consumeTransformWritebacks(), ::testing::IsEmpty());
+  EXPECT_FALSE(app.document().hasPendingMutations());
 
   const json afterUndo = ReadSourceText(&session);
   EXPECT_EQ(afterUndo["source"], undo.body["source"]);
@@ -3211,7 +3211,7 @@ TEST(EditorControlSessionTest, GroupedUndoDrainsAllTransformWritebacksAndPreserv
       session.handleToolCall("history", json{{"action", "redo"}, {"render_after", false}});
   ASSERT_FALSE(redo.isError) << redo.body.dump(2);
   EXPECT_TRUE(redo.body.value("applied", false)) << redo.body.dump(2);
-  EXPECT_THAT(app.consumeTransformWritebacks(), ::testing::IsEmpty());
+  EXPECT_FALSE(app.document().hasPendingMutations());
 
   const json afterRedo = ReadSourceText(&session);
   EXPECT_EQ(afterRedo["source"], redo.body["source"]);
@@ -3324,7 +3324,7 @@ TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragW
 
   // INVARIANT: A successful replay leaves no drag writebacks for the next tool call.
   EditorApp& app = EditorControlSessionTestAccess::app(session);
-  EXPECT_THAT(app.consumeTransformWritebacks(), ::testing::IsEmpty());
+  EXPECT_FALSE(app.document().hasPendingMutations());
 
   const json afterReplay = ReadSourceText(&session);
   const std::string targetTag = ElementStartTag(afterReplay.value("text", ""), "target");

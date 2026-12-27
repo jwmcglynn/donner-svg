@@ -25,13 +25,11 @@
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/tests/TestTempDir.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
-#include "donner/editor/TextPatch.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/editor/repro/ReproFile.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
@@ -170,10 +168,6 @@ void DeleteCurrentSelection(EditorApp& app) {
   const std::vector<svg::SVGElement> selected = app.selectedElements();
   app.clearSelection();
   for (const auto& element : selected) {
-    if (auto target = captureAttributeWritebackTarget(element); target.has_value()) {
-      app.enqueueElementRemoveWriteback(
-          EditorApp::CompletedElementRemoveWriteback{.target = *target});
-    }
     app.applyMutation(EditorCommand::DeleteElementCommand(element));
   }
 }
@@ -268,33 +262,10 @@ bool DrainWritebackAndReparse(EditorApp& app, SelectTool& selectTool, std::strin
   if (!completed.has_value()) {
     return false;
   }
-
-  std::vector<TextPatch> patches;
-  patches.reserve(1u + completed->extras.size());
-
-  const auto appendPatchForTarget = [&](const AttributeWritebackTarget& target,
-                                        const Transform2d& transform) {
-    const RcString serialized = toSVGTransformString(transform);
-    std::optional<TextPatch> patch;
-    if (std::string_view(serialized).empty()) {
-      patch = buildAttributeRemoveWriteback(*source, target, "transform");
-    } else {
-      patch = buildAttributeWriteback(*source, target, "transform", std::string_view(serialized));
-    }
-    if (patch.has_value()) {
-      patches.push_back(*std::move(patch));
-    }
-  };
-
-  appendPatchForTarget(completed->target, completed->transform);
-  for (const auto& extra : completed->extras) {
-    appendPatchForTarget(extra.target, extra.transform);
+  if (app.document().hasPendingMutations()) {
+    (void)app.flushFrame();
   }
-  if (patches.empty()) {
-    return false;
-  }
-
-  applyPatches(*source, patches);
+  *source = std::string(app.document().sourceText());
   app.applyMutation(EditorCommand::ReplaceDocumentCommand(*source, /*preserveUndoOnReparse=*/true));
   return true;
 }
@@ -646,8 +617,6 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
   // the user's "I clicked the lighting_glow_dark in my repro" step).
   auto target = app.document().document().querySelector("#Lightning_glow_dark");
   ASSERT_TRUE(target.has_value()) << "Lightning_glow_dark missing from live DOM";
-  auto removeTarget = captureAttributeWritebackTarget(*target);
-  ASSERT_TRUE(removeTarget.has_value());
   app.setSelection(*target);
   // One render with the selection active so the compositor's
   // promote-on-selection path runs (the user's repro has the element
@@ -658,11 +627,8 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
   }
 
   // Press Delete: the editor's shortcut handler clears selection
-  // first, then enqueues the element-remove writeback and dispatches
-  // `DeleteElementCommand`. Mirror that order exactly.
+  // first, then dispatches `DeleteElementCommand`.
   app.setSelection(std::nullopt);
-  app.enqueueElementRemoveWriteback(
-      EditorApp::CompletedElementRemoveWriteback{.target = *removeTarget});
   app.applyMutation(EditorCommand::DeleteElementCommand(*target));
   ASSERT_TRUE(app.flushFrame());
 
@@ -679,15 +645,7 @@ TEST_F(RnrReplayTest, DeleteElementDoesNotResetPreviouslyMovedShapes) {
     ASSERT_TRUE(stateAfterHysteresis.has_value());
   }
 
-  // Drain the element-remove writeback to patch source text and
-  // dispatch `ReplaceDocumentCommand(preserveUndoOnReparse=true)` -
-  // exactly what `DocumentSyncController::applyPendingWritebacks`
-  // does for the post-delete source-pane sync.
-  auto removals = app.consumeElementRemoveWritebacks();
-  ASSERT_EQ(removals.size(), 1u);
-  auto patch = buildElementRemoveWriteback(liveSource_, removals[0].target);
-  ASSERT_TRUE(patch.has_value()) << "Failed to build element-remove patch";
-  applyPatches(liveSource_, {{*patch}});
+  liveSource_ = std::string(app.document().sourceText());
   app.applyMutation(
       EditorCommand::ReplaceDocumentCommand(liveSource_, /*preserveUndoOnReparse=*/true));
   ASSERT_TRUE(app.flushFrame());

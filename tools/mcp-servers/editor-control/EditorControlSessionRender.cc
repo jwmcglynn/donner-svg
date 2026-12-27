@@ -20,7 +20,6 @@
 #include "donner/base/Box.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/PresentationRenderScheduler.h"
 #include "donner/editor/PresentedFrameComposer.h"
 #include "donner/editor/TransformSyntaxPreserving.h"
@@ -380,62 +379,17 @@ ToolCallResult EditorControlSession::sessionState(const json&) {
 }
 
 bool EditorControlSession::drainPendingWritebacks() {
-  std::vector<EditorApp::CompletedTransformWriteback> transformWritebacks;
-  if (auto completed = selectTool_->consumeCompletedDragWriteback(); completed.has_value()) {
-    transformWritebacks.push_back(EditorApp::CompletedTransformWriteback{
-        .target = std::move(completed->target),
-        .transform = completed->transform,
-        .sourceTransformAttributeValue = std::move(completed->sourceTransformAttributeValue),
-    });
-    for (auto& extra : completed->extras) {
-      transformWritebacks.push_back(EditorApp::CompletedTransformWriteback{
-          .target = std::move(extra.target),
-          .transform = extra.transform,
-          .sourceTransformAttributeValue = std::move(extra.sourceTransformAttributeValue),
-      });
-    }
+  const bool hadDragWriteback = selectTool_->consumeCompletedDragWriteback().has_value();
+  if (!app_.hasDocument()) {
+    return false;
   }
-  for (auto& completed : app_.consumeTransformWritebacks()) {
-    transformWritebacks.push_back(std::move(completed));
-  }
-
-  bool changed = false;
-  if (app_.hasDocument() && app_.document().hasSourceView()) {
-    svg::SVGDocument& document = app_.document().document();
-    for (const EditorApp::CompletedTransformWriteback& writeback : transformWritebacks) {
-      std::optional<svg::SVGElement> element =
-          resolveAttributeWritebackTarget(document, writeback.target);
-      if (!element.has_value()) {
-        continue;
-      }
-
-      if (writeback.restoreSourceTransformAttributeValue) {
-        if (writeback.sourceTransformAttributeValue.has_value()) {
-          (void)element->setAttribute("transform", *writeback.sourceTransformAttributeValue);
-        } else {
-          element->removeAttribute("transform");
-        }
-      } else {
-        const RcString serialized = serializeTransformForWriteback(
-            writeback.sourceTransformAttributeValue, writeback.transform);
-        if (std::string_view(serialized).empty()) {
-          element->removeAttribute("transform");
-        } else {
-          (void)element->setAttribute("transform", serialized);
-        }
-      }
-      changed = true;
-    }
-    (void)app_.document().sourceView().takePendingByteDeltas();
-  }
-
-  const std::vector<EditorApp::CompletedElementRemoveWriteback> elementRemoveWritebacks =
-      app_.consumeElementRemoveWritebacks();
-  changed = changed || !elementRemoveWritebacks.empty();
-  if (changed && app_.hasDocument()) {
-    syncSourceTextFromDocumentIfChanged();
-  }
-  return changed;
+  const bool hadUnmirroredDeltas = !app_.document()
+                                        .takeUnmirroredSourceDeltas()
+                                        .value_or(std::vector<xml::XMLSourceDelta>{})
+                                        .empty();
+  const std::string before = currentSourceText_;
+  syncSourceTextFromDocumentIfChanged();
+  return hadDragWriteback || hadUnmirroredDeltas || currentSourceText_ != before;
 }
 
 bool EditorControlSession::renderCurrentFrame(std::vector<CapturedRenderResult>* results,

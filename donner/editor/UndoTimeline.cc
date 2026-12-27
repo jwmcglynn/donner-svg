@@ -1,164 +1,160 @@
 #include "donner/editor/UndoTimeline.h"
 
+#include <algorithm>
 #include <utility>
-
-#include "donner/editor/AttributeWriteback.h"
-#include "donner/svg/SVGGraphicsElement.h"
 
 namespace donner::editor {
 
-UndoSnapshot captureTransformSnapshot(const svg::SVGElement& element) {
-  // The snapshot must capture the local (parent-from-entity) transform so
-  // that `applySnapshot` can restore it via `setTransform`. The prototype
-  // used `elementFromWorld()` here, but that's the world-space cumulative
-  // transform and does not round-trip through `setTransform`.
-  auto graphicsElement = element.cast<svg::SVGGraphicsElement>();
-  return UndoSnapshot{
-      .kind = UndoSnapshot::Kind::Transform,
-      .element = element,
-      .transform = graphicsElement.transform(),
-      .writebackTarget = captureAttributeWritebackTarget(element),
-  };
+UndoStep UndoStep::reversed() const {
+  UndoStep inv;
+  inv.origin = origin;
+  inv.changes.reserve(changes.size());
+  for (auto it = changes.rbegin(); it != changes.rend(); ++it) {
+    inv.changes.push_back(UndoTextChange{
+        .offset = it->offset,
+        .oldBytes = it->newBytes,
+        .newBytes = it->oldBytes,
+    });
+  }
+  inv.selectionBefore = selectionAfter;
+  inv.selectionAfter = selectionBefore;
+  inv.cursorBefore = cursorAfter;
+  inv.cursorAfter = cursorBefore;
+  return inv;
 }
 
-UndoSnapshot captureDocumentSourceSnapshot(const svg::SVGElement& anchorElement,
-                                           std::string_view source) {
-  return UndoSnapshot{
-      .kind = UndoSnapshot::Kind::DocumentSource,
-      .element = anchorElement,
-      .documentSource = std::string(source),
-  };
-}
-
-UndoSnapshot captureAttributeSnapshot(const svg::SVGElement& element,
-                                      std::string_view attributeName,
-                                      std::optional<std::string> attributeValue) {
-  return UndoSnapshot{
-      .kind = UndoSnapshot::Kind::Attribute,
-      .element = element,
-      .writebackTarget = captureAttributeWritebackTarget(element),
-      .attributeName = std::string(attributeName),
-      .attributeValue = std::move(attributeValue),
-  };
-}
-
-void applySnapshot(const UndoSnapshot& snapshot) {
-  if (snapshot.kind != UndoSnapshot::Kind::Transform) {
-    return;
+std::optional<UndoTextChange> computeMinimalUndoTextChange(std::string_view before,
+                                                           std::string_view after) {
+  if (before == after) {
+    return std::nullopt;
   }
 
-  auto graphicsElement = snapshot.element.cast<svg::SVGGraphicsElement>();
-  graphicsElement.setTransform(snapshot.transform);
-  for (const UndoSnapshot& extra : snapshot.extras) {
-    applySnapshot(extra);
+  std::size_t prefix = 0;
+  const std::size_t commonLimit = std::min(before.size(), after.size());
+  while (prefix < commonLimit && before[prefix] == after[prefix]) {
+    ++prefix;
   }
+
+  std::size_t suffix = 0;
+  while (suffix < before.size() - prefix && suffix < after.size() - prefix &&
+         before[before.size() - suffix - 1u] == after[after.size() - suffix - 1u]) {
+    ++suffix;
+  }
+
+  return UndoTextChange{
+      .offset = prefix,
+      .oldBytes = std::string(before.substr(prefix, before.size() - prefix - suffix)),
+      .newBytes = std::string(after.substr(prefix, after.size() - prefix - suffix)),
+  };
 }
 
-void UndoTimeline::beginTransaction(std::string_view label, UndoSnapshot before) {
+void UndoTimeline::beginTransaction(std::string_view label, UndoOrigin origin,
+                                    std::vector<std::size_t> selectionBefore) {
   if (pendingTransaction_.has_value()) {
     return;  // Nested - outermost wins.
   }
-  pendingTransaction_ = PendingTransaction{std::string(label), std::move(before)};
+  UndoStep step;
+  step.origin = origin;
+  step.selectionBefore = std::move(selectionBefore);
+  pendingTransaction_ = PendingTransaction{std::string(label), std::move(step)};
 }
 
-void UndoTimeline::commitTransaction(UndoSnapshot after) {
+void UndoTimeline::appendTransactionChanges(std::span<const UndoTextChange> changes) {
   if (!pendingTransaction_.has_value()) {
     return;
   }
+  pendingTransaction_->step.changes.insert(pendingTransaction_->step.changes.end(), changes.begin(),
+                                           changes.end());
+}
 
-  breakUndoChain();
-  entries_.push_back(UndoEntry{
-      .label = std::move(pendingTransaction_->label),
-      .before = std::move(pendingTransaction_->before),
-      .after = std::move(after),
-  });
-  redoStack_.clear();
-  pendingTransaction_ = std::nullopt;
-  ++revision_;
+void UndoTimeline::commitTransaction(std::vector<std::size_t> selectionAfter) {
+  if (!pendingTransaction_.has_value()) {
+    return;
+  }
+  PendingTransaction pending = std::move(*pendingTransaction_);
+  pendingTransaction_.reset();
+  if (pending.step.changes.empty()) {
+    return;
+  }
+  pending.step.selectionAfter = std::move(selectionAfter);
+  record(pending.label, std::move(pending.step));
 }
 
 void UndoTimeline::abortTransaction() {
-  pendingTransaction_ = std::nullopt;
+  pendingTransaction_.reset();
 }
 
-void UndoTimeline::record(std::string_view label, UndoSnapshot before, UndoSnapshot after) {
+void UndoTimeline::record(std::string_view label, UndoStep step) {
   breakUndoChain();
   entries_.push_back(UndoEntry{
       .label = std::string(label),
-      .before = std::move(before),
-      .after = std::move(after),
+      .step = std::move(step),
   });
   redoStack_.clear();
   ++revision_;
 }
 
-std::optional<UndoSnapshot> UndoTimeline::undo() {
+std::optional<UndoStep> UndoTimeline::undo() {
   if (!canUndo()) {
     return std::nullopt;
   }
   ++revision_;
 
   if (!inUndoChain_) {
-    // Start a new undo chain. The cursor walks backward through entries that existed before the
-    // chain started. New undo entries appended during the chain are not revisited.
     inUndoChain_ = true;
     chainStart_ = entries_.size();
-    undoCursor_ = chainStart_ - 1;
+    undoCursor_ = chainStart_ - 1u;
   }
 
-  // Copy the target out of the vector before appending - `push_back` can
-  // reallocate, invalidating any reference into `entries_`.
-  const size_t cursorAtEntry = undoCursor_;
-  UndoEntry targetCopy = entries_[cursorAtEntry];
+  // Copy before appending so reallocation cannot invalidate references.
+  const std::size_t cursorAtEntry = undoCursor_;
+  const UndoEntry targetCopy = entries_[cursorAtEntry];
+  UndoStep reversedStep = targetCopy.step.reversed();
 
-  // Record the undo as a new timeline entry (appended after chainStart_, so not revisited).
   entries_.push_back(UndoEntry{
       .label = "Undo: " + targetCopy.label,
-      .before = targetCopy.after,
-      .after = targetCopy.before,
+      .step = reversedStep,
       .undoOf = cursorAtEntry,
   });
-  redoStack_.push_back(entries_.size() - 1);
+  redoStack_.push_back(entries_.size() - 1u);
 
-  // Move cursor backward for the next undo in this chain.
-  if (undoCursor_ == 0) {
+  if (undoCursor_ == 0u) {
     undoCursor_ = kCursorExhausted;
   } else {
     --undoCursor_;
   }
 
-  return targetCopy.before;
+  return reversedStep;
 }
 
-std::optional<UndoSnapshot> UndoTimeline::redo() {
+std::optional<UndoStep> UndoTimeline::redo() {
   if (!canRedo()) {
     return std::nullopt;
   }
   ++revision_;
 
-  const size_t redoEntryIndex = redoStack_.back();
+  const std::size_t redoEntryIndex = redoStack_.back();
   redoStack_.pop_back();
   if (redoEntryIndex >= entries_.size()) {
     return std::nullopt;
   }
 
   const UndoEntry targetCopy = entries_[redoEntryIndex];
+  UndoStep reappliedStep = targetCopy.step.reversed();
   entries_.push_back(UndoEntry{
       .label = "Redo: " + targetCopy.label,
-      .before = targetCopy.after,
-      .after = targetCopy.before,
+      .step = reappliedStep,
       .undoOf = redoEntryIndex,
   });
 
   inUndoChain_ = false;
-  return targetCopy.before;
+  return reappliedStep;
 }
 
 bool UndoTimeline::canUndo() const {
   if (inUndoChain_) {
     return undoCursor_ != kCursorExhausted;
   }
-
   return !entries_.empty();
 }
 
@@ -170,18 +166,16 @@ std::optional<std::string_view> UndoTimeline::nextUndoLabel() const {
   if (!canUndo()) {
     return std::nullopt;
   }
-
   if (inUndoChain_) {
     return entries_[undoCursor_].label;
   }
-
   return entries_.back().label;
 }
 
 void UndoTimeline::clear() {
   ++revision_;
   entries_.clear();
-  pendingTransaction_ = std::nullopt;
+  pendingTransaction_.reset();
   inUndoChain_ = false;
   undoCursor_ = 0;
   chainStart_ = 0;

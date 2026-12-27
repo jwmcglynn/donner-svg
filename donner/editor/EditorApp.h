@@ -31,7 +31,6 @@
 #include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
 #include "donner/editor/AsyncSVGDocument.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/ElementDependents.h"
 #include "donner/editor/LockState.h"
@@ -249,8 +248,9 @@ public:
   /// Remove @p element and its descendants from the selection, as locking a layer does.
   void deselectElementAndDescendants(svg::SVGElement element);
 
-  /// Restore these selection targets after the next source-backed document replacement.
-  void restoreSelectionAfterNextDocumentReplace(std::vector<AttributeWritebackTarget> targets);
+  /// Restore these pane opening-tag selection offsets after the next source-backed document
+  /// replacement.
+  void restoreSelectionAfterNextDocumentReplace(std::vector<std::size_t> openingOffsets);
 
   /// Drain and apply any pending mutations. Called once per frame at the
   /// start of the main loop. Returns true if any commands were applied.
@@ -842,77 +842,12 @@ public:
   /// Whether the structured-editing incremental path is active.
   [[nodiscard]] bool structuredEditingEnabled() const { return structuredEditingEnabled_; }
 
-  // ---------------------------------------------------------------------------
-  // Canvas → text writeback queue
-  // ---------------------------------------------------------------------------
-
-  /// Payload describing a completed DOM-side transform mutation that needs
-  /// to be spliced into the source text. `target` is a stable path-based
-  /// reference captured while the source was still in sync with the DOM;
-  /// `transform` is the local (parent-space) transform that should appear
-  /// in the element's `transform=` attribute.
-  struct CompletedTransformWriteback {
-    AttributeWritebackTarget target;
-    Transform2d transform;
-    std::optional<RcString> sourceTransformAttributeValue;
-    bool restoreSourceTransformAttributeValue = false;
-    bool writesToInlineStyle = false;
-    bool writesImportantInlineStyle = false;
-    std::optional<RcString> sourceStyleAttributeValue;
-    bool restoreSourceStyleAttributeValue = false;
-  };
-
-  /// Source writeback information retained after an element removal completes.
-  struct CompletedElementRemoveWriteback {
-    AttributeWritebackTarget target;
-  };
-
-  /// Queue a transform writeback that `main.cc` will splice into the
-  /// source on its next `applyPendingTransformWriteback()` call. SelectTool
-  /// calls this when a drag completes; `undo()` / `redo()` call it so
-  /// undoing a canvas drag restores both the DOM transform *and* the
-  /// source text in lock-step. Multiple entries are preserved so grouped
-  /// multi-selection undo/redo updates every participant.
-  void enqueueTransformWriteback(CompletedTransformWriteback writeback) {
-    pendingTransformWritebacks_.push_back(std::move(writeback));
-  }
-
-  /// Drain the oldest queued transform writeback, if any.
-  [[nodiscard]] std::optional<CompletedTransformWriteback> consumeTransformWriteback() {
-    if (pendingTransformWritebacks_.empty()) {
-      return std::nullopt;
-    }
-    auto result = std::move(pendingTransformWritebacks_.front());
-    pendingTransformWritebacks_.erase(pendingTransformWritebacks_.begin());
-    return result;
-  }
-
-  /// Drain all queued transform writebacks. Called once per frame by
-  /// `DocumentSyncController`.
-  [[nodiscard]] std::vector<CompletedTransformWriteback> consumeTransformWritebacks() {
-    auto result = std::move(pendingTransformWritebacks_);
-    pendingTransformWritebacks_.clear();
-    return result;
-  }
-
-  /// Queue an element-removal writeback that `main.cc` will splice into the
-  /// source on its next drain.
-  void enqueueElementRemoveWriteback(CompletedElementRemoveWriteback writeback) {
-    pendingElementRemoveWritebacks_.push_back(std::move(writeback));
-  }
-
-  /// Drain any queued element-removal writebacks.
-  [[nodiscard]] std::vector<CompletedElementRemoveWriteback> consumeElementRemoveWritebacks() {
-    auto result = std::move(pendingElementRemoveWritebacks_);
-    pendingElementRemoveWritebacks_.clear();
-    return result;
-  }
-
 private:
   /// Remap selection and undo state when a flush replaces the document.
-  bool reconcileDocumentReplacement(const std::optional<svg::SVGDocument>& documentBeforeFlush,
-                                    const std::vector<AttributeWritebackTarget>& selectionTargets,
-                                    const AsyncSVGDocument::FlushResult& documentFlush);
+  bool reconcileDocumentReplacement(
+      const std::optional<svg::SVGDocument>& documentBeforeFlush,
+      const std::vector<std::pair<std::string, std::optional<std::size_t>>>& selectionHints,
+      const AsyncSVGDocument::FlushResult& documentFlush);
 
   /// The undo part of \ref applyHistoryAction while a draft is live: finish the drafts, and return
   /// false when that only discarded a draft, which consumes the undo.
@@ -969,7 +904,8 @@ private:
 
   struct PendingDocumentSourceUndo {
     std::string label;
-    UndoSnapshot before;
+    std::string beforeSource;
+    std::vector<std::size_t> selectionBefore;
   };
 
   AsyncSVGDocument document_;
@@ -991,8 +927,6 @@ private:
 
   bool structuredEditingEnabled_ = true;
 
-  std::vector<CompletedTransformWriteback> pendingTransformWritebacks_;
-  std::vector<CompletedElementRemoveWriteback> pendingElementRemoveWritebacks_;
   /// Per-session memory of the author `display` value an element carried
   /// immediately before `setElementVisible` hid it, so the matching Show
   /// restores that value instead of clobbering it with `display="inline"`.
@@ -1015,7 +949,7 @@ private:
   std::optional<std::vector<svg::SVGElement>> pendingSelectionAfterFlush_;
   std::optional<std::vector<std::pair<svg::SVGElement, svg::SVGElement>>>
       pendingReplacementSelectionAfterFlush_;
-  std::optional<std::vector<AttributeWritebackTarget>> pendingSelectionRestoreTargets_;
+  std::optional<std::vector<std::size_t>> pendingSelectionRestoreOffsets_;
 
   std::optional<std::string> currentFilePath_;
   std::string cleanSourceText_;

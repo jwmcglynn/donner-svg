@@ -353,8 +353,8 @@ std::optional<LocatedSourceAttribute> MakeLocatedAttribute(
   };
 }
 
-std::optional<std::pair<std::size_t, std::size_t>> ValidOpeningTagBounds(const xml::XMLNode& node,
-                                                                         std::size_t sourceSize) {
+std::optional<std::pair<std::size_t, std::string_view>> ExtractOpeningTagSlice(
+    const xml::XMLNode& node, std::string_view source) {
   const std::optional<SourceRange> opening = node.getOpeningTagLocation();
   if (!opening.has_value() || !opening->start.offset.has_value() ||
       !opening->end.offset.has_value()) {
@@ -362,10 +362,11 @@ std::optional<std::pair<std::size_t, std::size_t>> ValidOpeningTagBounds(const x
   }
   const std::size_t tagStart = *opening->start.offset;
   const std::size_t tagEnd = *opening->end.offset;
-  if (tagEnd <= tagStart || tagEnd > sourceSize) {
+  if (tagEnd <= tagStart || tagEnd > source.size()) {
     return std::nullopt;
   }
-  return std::pair{tagStart, tagEnd};
+  return std::pair<std::size_t, std::string_view>{tagStart,
+                                                  source.substr(tagStart, tagEnd - tagStart)};
 }
 
 std::optional<LocatedSourceAttribute> FindAttributeAtSourceOffset(
@@ -374,12 +375,11 @@ std::optional<LocatedSourceAttribute> FindAttributeAtSourceOffset(
   if (!node.has_value() || node->type() != xml::XMLNode::Type::Element) {
     return std::nullopt;
   }
-  const auto bounds = ValidOpeningTagBounds(*node, source.size());
-  if (!bounds.has_value()) {
+  const auto slice = ExtractOpeningTagSlice(*node, source);
+  if (!slice.has_value()) {
     return std::nullopt;
   }
-  const auto [tagStart, tagEnd] = *bounds;
-  const std::string_view tagSlice = source.substr(tagStart, tagEnd - tagStart);
+  const auto [tagStart, tagSlice] = *slice;
   std::optional<LocatedSourceAttribute> found;
   std::string_view currentAttrName;
   xml::Tokenize(tagSlice, [&](const xml::XMLToken& token) {
@@ -600,15 +600,19 @@ bool ApplyReplacements(EditorApp& app, DocumentSyncController& sync, TextEditor&
   if (!intents.has_value()) {
     return false;
   }
-  const auto& document = app.document().document();
-  auto before = captureDocumentSourceSnapshot(document.svgElement(), app.document().sourceText());
+  const std::string beforeText(app.document().sourceText());
   const auto deltas = CommitStructuredSourceEdits(app, *intents, sourceVersion);
   if (!deltas) {
     return false;
   }
-  const auto& committed = app.document().document();
-  auto after = captureDocumentSourceSnapshot(committed.svgElement(), app.document().sourceText());
-  app.undoTimeline().record("Edit CSS", std::move(before), std::move(after));
+  if (const std::optional<UndoTextChange> change =
+          computeMinimalUndoTextChange(beforeText, app.document().sourceText());
+      change.has_value()) {
+    UndoStep step;
+    step.origin = UndoOrigin::Canvas;
+    step.changes.push_back(*change);
+    app.undoTimeline().record("Edit CSS", std::move(step));
+  }
   std::ignore = sync.mirrorSourceDeltas(app, editor, *deltas);
   return true;
 }

@@ -19,7 +19,6 @@
 #include "donner/base/RelativeLengthMetrics.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/ImGuiIncludes.h"
@@ -447,8 +446,9 @@ private:
     bool lastTextRejected = false;  ///< The field's text was rejected on its last typing frame.
     bool restoringStart = false;    ///< The edit was cancelled; apply `startTransform` exactly.
 
-    /// Stable locator so undo / source writeback survive document identity changes.
-    std::optional<AttributeWritebackTarget> writebackTarget;
+    /// Pane opening-tag offset and bytes captured at activation for byte-delta undo.
+    std::optional<std::size_t> paneOpeningOffset;
+    std::string openingTagBytes;
     /// Verbatim `transform=` source bytes at activation, restored on undo.
     std::optional<RcString> sourceTransformAttributeValue;
     /// True when `transform` comes from a CSS rule or inline `style`.
@@ -475,6 +475,7 @@ private:
     std::uint64_t frameVersion;
     bool restored;
   };
+  static std::optional<UndoTextChange> planTransformUndoChange(const TransformEditState& state);
   std::optional<CompletedTransformBaseline> takeCompletedTransformBaseline(
       EditorApp& app, const svg::SVGElement& element);
   TransformEditState captureTransformBaseline(EditorApp& app, const svg::SVGElement& element,

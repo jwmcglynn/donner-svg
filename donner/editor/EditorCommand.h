@@ -20,6 +20,7 @@
 #include "donner/base/Transform.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/editor/ShapeClipboardPayload.h"
+#include "donner/editor/UndoTimeline.h"
 #include "donner/svg/SVGElement.h"
 
 namespace donner::editor {
@@ -95,6 +96,14 @@ struct EditorCommand {
     /// successive SetTextContent commands targeting the same element collapse
     /// to the most-recently-queued value, like SetTransform.
     SetTextContent,
+
+    /// Clear any transient drag transform on `element` and write or remove its
+    /// settled `transform` or `style` attribute on the DOM (updating `SourceView`).
+    SettleTransform,
+
+    /// Apply a reversible \ref UndoStep (undo or redo) to `SourceView` under
+    /// document write access.
+    ApplyUndoStep,
   };
 
   Kind kind = Kind::SetTransform;  //!< Operation used to interpret the command payload.
@@ -149,13 +158,11 @@ struct EditorCommand {
   /// SetAttribute payload: the new attribute value.
   std::string attributeValue;
 
-  /// One source-preserving byte-span edit relative to an element's text/CDATA child (or element
-  /// body range when `childIndex` is unset).
+  /// One source-preserving byte-span edit relative to an element's body range.
   struct TextSpanEdit {
-    std::optional<std::size_t> childIndex;  //!< Index among `Data`/`CData` children, or nullopt.
-    std::size_t startOffset = 0;            //!< Byte offset from target node's value start.
-    std::size_t endOffset = 0;              //!< End byte offset from target node's value start.
-    std::string replacement;  //!< Raw replacement bytes to splice into `[start, end)`.
+    std::size_t startOffset = 0;  //!< Byte offset from target node's value start.
+    std::size_t endOffset = 0;    //!< End byte offset from target node's value start.
+    std::string replacement;      //!< Raw replacement bytes to splice into `[start, end)`.
   };
 
   /// InsertText / SetTextContent payload: the text content to apply. Stored
@@ -166,6 +173,25 @@ struct EditorCommand {
   /// Optional targeted source-span edits for SetTextContent (e.g. `<style>` id renames that
   /// preserve CDATA wrappers, combinators, and surrounding bytes).
   std::vector<TextSpanEdit> textSpanEdits;
+
+  /// Payload for \ref Kind::SettleTransform.
+  struct SettleTransformPayload {
+    Transform2d transform;
+    std::optional<RcString> sourceTransformAttributeValue;
+    bool restoreSourceTransformAttributeValue = false;
+    bool writesToInlineStyle = false;
+    bool writesImportantInlineStyle = false;
+    std::optional<RcString> sourceStyleAttributeValue;
+    bool restoreSourceStyleAttributeValue = false;
+  };
+  SettleTransformPayload settleTransform;
+
+  /// Payload for \ref Kind::ApplyUndoStep.
+  std::optional<UndoStep> undoStep;
+
+  /// When true, `AsyncSVGDocument` omits the byte deltas produced by this command from
+  /// `FlushResult::undoChanges` because the caller already recorded the undo step.
+  bool suppressUndoDeltaRecording = false;
 
   /// Builds a SetTransform command.
   static EditorCommand SetTransformCommand(svg::SVGElement element, const Transform2d& transform) {
@@ -289,6 +315,28 @@ struct EditorCommand {
                                                       std::vector<TextSpanEdit> spanEdits) {
     EditorCommand cmd = SetTextContentCommand(std::move(element), std::move(content));
     cmd.textSpanEdits = std::move(spanEdits);
+    return cmd;
+  }
+
+  /// Builds a SettleTransform command that clears transient transform state and settles the
+  /// authored `transform` or `style` attribute on \p element.
+  static EditorCommand SettleTransformCommand(svg::SVGElement element,
+                                              SettleTransformPayload payload,
+                                              bool suppressUndoDeltaRecording = true) {
+    EditorCommand cmd;
+    cmd.kind = Kind::SettleTransform;
+    cmd.element = std::move(element);
+    cmd.settleTransform = std::move(payload);
+    cmd.suppressUndoDeltaRecording = suppressUndoDeltaRecording;
+    return cmd;
+  }
+
+  /// Builds an ApplyUndoStep command to execute a reversed or reapplied \ref UndoStep on flush.
+  static EditorCommand ApplyUndoStepCommand(UndoStep step) {
+    EditorCommand cmd;
+    cmd.kind = Kind::ApplyUndoStep;
+    cmd.undoStep = std::move(step);
+    cmd.suppressUndoDeltaRecording = true;
     return cmd;
   }
 };

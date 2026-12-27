@@ -24,6 +24,10 @@ edited in both directions through `donner::svg::source::SourceView` (`//donner/s
   another element previews the insertion point on the source and canvas. A valid
   drop queues one DOM reparent/reorder operation; `SourceView` mirrors the
   committed order back into the source pane without text-surgery cut-and-paste.
+- **Unified chronological undo and redo.** Canvas gestures and source-pane edits
+  record byte-delta `UndoStep` entries onto a single `UndoTimeline`. Undo and
+  redo work in exact reverse/forward chronological order regardless of whether
+  focus is in the canvas or the source pane.
 
 Guarantees callers can rely on:
 
@@ -72,12 +76,19 @@ Guarantees callers can rely on:
   (`start`, `oldLength`, `oldText`, `newText`) emitted by accepted DOM or source
   mutations.
 
-**Editor sync (`donner/editor`).**
+**Editor sync and unified undo (`donner/editor`).**
 
 - `AsyncSVGDocument` always owns a `SourceView` when a document is loaded and
   drains `SourceView` byte deltas during `flushFrame()`.
 - `DocumentSyncController` owns source-pane typing debounce, parse-error markers,
-  and mirroring `SourceView` deltas back into `TextEditor`.
+  source-origin `UndoStep` recording, and mirroring `SourceView` deltas (or full
+  pane text after undo/redo) back into `TextEditor`.
+- `UndoTimeline` stores chronological byte-delta `UndoStep` entries
+  (`UndoOrigin::Canvas` and `UndoOrigin::Source`) with selection opening-tag
+  offsets and source cursor positions. `EditorShell` installs an
+  `ExternalHistoryHandler` on `TextEditor` so `Cmd/Ctrl+Z` and
+  `Cmd/Ctrl+Shift+Z` always route through `EditorApp`'s single timeline
+  regardless of pane focus.
 - `SourceStructuralMove` (`donner/editor/SourceStructuralMove.h`) validates and
   commits DOM-first structural moves initiated from the source gutter.
 
@@ -121,8 +132,9 @@ with the initial source; `resetForLoadedDocument`, `handleTextEdits`,
 `applyPendingWritebacks`, `nextTextSyncWakeSeconds`.
 
 `EditorApp`: `structuredEditingEnabled()` / `setStructuredEditingEnabled(bool)`
-(default `true`); `moveElementBefore(...)` validates and queues cross-parent or
-same-parent DOM moves used by source dragging.
+(default `true`); `undo()` / `redo()` / `applyHistoryAction(...)`;
+`moveElementBefore(...)` validates and queues cross-parent or same-parent DOM
+moves used by source dragging.
 
 ## Testing and Observability
 
@@ -136,6 +148,10 @@ same-parent DOM moves used by source dragging.
   **`//tools/ci:native_shipped_symbol_absence_test`** verify that embedded
   non-editor products never depend on or link `//donner/svg/source` or
   source-editing code.
+- **`//donner/editor/tests:undo_parity_tests`** and
+  **`//donner/editor/tests:undo_timeline_tests`** cover unified chronological
+  canvas + source undo/redo regardless of focus, broken draft undo/redo, Emacs
+  non-destructive undo chains, and throttled typing flushes.
 - **`//donner/editor/tests:document_sync_controller_tests`** covers bidirectional
   sync: source-pane debounce, delta mirroring with suppression, fallback
   mirroring, parse-error markers, and transform writebacks.

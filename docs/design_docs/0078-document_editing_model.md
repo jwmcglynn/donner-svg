@@ -1,7 +1,8 @@
 # Design: One Document Model for DOM and Source Editing
 
-**Status:** In Progress. Milestones 1 to 6 and 8 are implemented; Milestone 7 (unified byte-delta
-undo timeline) lands in the stacked follow-up PR.
+**Status:** Implemented. All 8 milestones (parity harness, unified attributes, tree-owned text,
+pre-checked errors, `SourceView`, editor `SourceView` migration, unified byte-delta undo timeline,
+and documentation/symbol audits) are complete.
 **Author:** Claude Opus 5.6
 **Requested by:** Jeff McGlynn
 **Created:** 2026-12-25
@@ -57,8 +58,7 @@ The aim is less code, not another layer. Each milestone deletes the mechanism th
 
 ## Next Steps
 
-- Land Milestone 7 (unified chronological byte-delta undo timeline and removal of legacy
-  `AttributeWriteback` / `TextPatch`) in the stacked follow-up PR.
+- Track optional follow-up items under [Future Work](#future-work).
 
 ## Implementation Plan
 
@@ -113,10 +113,10 @@ takes a test that follows its steps. #3698 is in the table and is fixed outside 
 - [x] Milestone 6: Every document in the editor has a source view
   - [x] `SourceView::Attach` for documents that were loaded without source or built by code
   - [x] Delete the editor's branches for documents without source
-- [ ] Milestone 7: Undo as text changes
-  - [ ] Undo entries and pending writebacks hold text changes; delete source snapshots and element
+- [x] Milestone 7: Undo as text changes
+  - [x] Undo entries and pending writebacks hold text changes; delete source snapshots and element
         paths
-  - [ ] Closes #3295
+  - [x] Closes #3295
 - [x] Milestone 8: Finish
   - [x] Measure shipped-product sizes and verify zero linked source-editing symbols
   - [x] Rewrite [Structured Source Editing](../structured_source_editing.md) and update this

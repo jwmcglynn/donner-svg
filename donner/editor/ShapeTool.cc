@@ -10,7 +10,6 @@
 #include "donner/base/FormatNumber.h"
 #include "donner/base/Utils.h"
 #include "donner/base/xml/XMLQualifiedName.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/svg/SVGCircleElement.h"
@@ -18,6 +17,7 @@
 #include "donner/svg/SVGEllipseElement.h"
 #include "donner/svg/SVGLineElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -199,9 +199,13 @@ void ShapeTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
   startDocument_ = documentPoint;
   pointerDocument_ = documentPoint;
   modifiers_ = modifiers;
-  for (const svg::SVGElement& selected : editor.selectedElements()) {
-    if (std::optional<AttributeWritebackTarget> place = captureAttributeWritebackTarget(selected)) {
-      selectionBefore_.push_back(std::move(*place));
+  if (editor.document().hasSourceView()) {
+    const svg::source::SourceView& view = editor.document().sourceView();
+    for (const svg::SVGElement& selected : editor.selectedElements()) {
+      if (const std::optional<SourceRange> open = view.openingTagRange(selected);
+          open.has_value() && open->start.offset.has_value()) {
+        selectionBeforeOffsets_.push_back(view.documentToPaneOffset(*open->start.offset));
+      }
     }
   }
 }
@@ -409,7 +413,7 @@ void ShapeTool::removeShape(EditorApp& editor) {
   editor.clearSelection();
   editor.applyMutation(EditorCommand::DeleteElementCommand(*element_));
   // Resolved after the removal applies, when the tree is back to its shape before the drag.
-  editor.restoreSelectionAfterNextDocumentReplace(selectionBefore_);
+  editor.restoreSelectionAfterNextDocumentReplace(selectionBeforeOffsets_);
 }
 
 bool ShapeTool::refreshElement(EditorApp& editor) {
@@ -469,7 +473,7 @@ void ShapeTool::reset() {
   historyRevision_ = 0;
   generation_ = 0;
   insertionFlushed_ = false;
-  selectionBefore_.clear();
+  selectionBeforeOffsets_.clear();
 }
 
 }  // namespace donner::editor

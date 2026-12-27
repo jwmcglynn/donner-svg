@@ -6,7 +6,6 @@
 #include <string_view>
 #include <vector>
 
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/FlashDecorations.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -82,8 +81,8 @@ struct DetachedStyleSourceContribution {
 struct DetachedStyleSourceAnnotations {
   bool valid = false;  ///< False when the source could not be parsed.
 
-  /// Deduplicated, source-stable writeback targets shared by contribution match lists.
-  std::vector<AttributeWritebackTarget> elementTargets;
+  /// Deduplicated opening-tag byte offsets shared by contribution match lists.
+  std::vector<std::size_t> elementOpeningOffsets;
   /// Source declarations contributing to the captured style annotations.
   std::vector<DetachedStyleSourceContribution> contributions;
   /// True when an element, contribution, or aggregate fanout cap truncated analysis.

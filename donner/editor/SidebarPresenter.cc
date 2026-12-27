@@ -45,6 +45,7 @@
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/source/SourceView.h"
 #include "embed_resources/BootstrapIcons.h"
 #include "embed_resources/EditorIcons.h"
 
@@ -2959,35 +2960,72 @@ SidebarPresenter::TransformEditState SidebarPresenter::captureTransformBaseline(
   state.sourceStyleAttributeValue = element.getAttribute("style");
   state.unitViewBox = PercentReference(app.document().document());
   state.unitFontMetrics = TypedUnitFontMetrics(app.document().document().svgElement(), element);
-  state.writebackTarget = captureAttributeWritebackTarget(element);
+  if (app.document().hasSourceView()) {
+    const svg::source::SourceView& view = app.document().sourceView();
+    if (const std::optional<SourceRange> open = view.openingTagRange(element);
+        open.has_value() && open->start.offset.has_value() && open->end.offset.has_value()) {
+      const std::size_t start = *open->start.offset;
+      const std::size_t end = *open->end.offset;
+      const std::string_view src = view.sourceText();
+      if (start < end && end <= src.size()) {
+        state.paneOpeningOffset = view.documentToPaneOffset(start);
+        state.openingTagBytes.assign(src.substr(start, end - start));
+      }
+    }
+  }
   return state;
 }
+
+namespace {
+
+std::string MergeTransformIntoStyleAttribute(const Transform2d& currentTransform, bool important,
+                                             const std::optional<RcString>& existingStyle) {
+  std::string update = "transform: " + std::string(serializeTransformForCssStyle(currentTransform));
+  if (important) {
+    update += " !important";
+  }
+  const std::vector<css::Declaration> updateDecls = css::CSS::ParseStyleAttribute(update);
+  const std::vector<css::Declaration> existingDecls = css::CSS::ParseStyleAttribute(
+      existingStyle.has_value() ? std::string_view(*existingStyle) : std::string_view());
+  return css::mergeStyleDeclarations(existingDecls, updateDecls);
+}
+
+}  // namespace
 
 void SidebarPresenter::carryCommittedTransformBaseline(const svg::SVGElement& element,
                                                        const TransformEditState& completed,
                                                        TransformEditState& next) {
+  std::string_view attrName = "transform";
+  std::optional<std::string> newAttrValue;
   if (completed.writesToInlineStyle) {
+    attrName = "style";
     next.writesToInlineStyle = true;
     next.writesImportantInlineStyle = completed.writesImportantInlineStyle;
-    std::string update =
-        "transform: " + std::string(serializeTransformForCssStyle(completed.currentTransform));
-    if (completed.writesImportantInlineStyle) {
-      update += " !important";
-    }
-    const std::vector<css::Declaration> updateDecls = css::CSS::ParseStyleAttribute(update);
-    const std::vector<css::Declaration> existingDecls =
-        css::CSS::ParseStyleAttribute(completed.sourceStyleAttributeValue.has_value()
-                                          ? std::string_view(*completed.sourceStyleAttributeValue)
-                                          : std::string_view());
-    next.sourceStyleAttributeValue =
-        RcString(css::mergeStyleDeclarations(existingDecls, updateDecls));
+    next.sourceStyleAttributeValue = RcString(MergeTransformIntoStyleAttribute(
+        completed.currentTransform, completed.writesImportantInlineStyle,
+        completed.sourceStyleAttributeValue));
+    newAttrValue = std::string(*next.sourceStyleAttributeValue);
   } else {
     const RcString serialized = serializeTransformForWriteback(
         completed.sourceTransformAttributeValue, completed.currentTransform);
     next.sourceTransformAttributeValue =
         std::string_view(serialized).empty() ? std::nullopt : std::optional<RcString>(serialized);
+    if (next.sourceTransformAttributeValue.has_value()) {
+      newAttrValue = std::string(*next.sourceTransformAttributeValue);
+    }
   }
-  next.writebackTarget = completed.writebackTarget;
+  next.paneOpeningOffset = completed.paneOpeningOffset;
+  next.openingTagBytes = completed.openingTagBytes;
+  if (!next.openingTagBytes.empty()) {
+    const std::optional<svg::source::SourceByteDelta> delta =
+        svg::source::SourceView::PlanOpeningTagAttributeChange(
+            next.openingTagBytes, 0, xml::XMLQualifiedNameRef(attrName),
+            newAttrValue.has_value() ? std::optional<std::string_view>(*newAttrValue)
+                                     : std::nullopt);
+    if (delta.has_value() && delta->start + delta->oldLength <= next.openingTagBytes.size()) {
+      next.openingTagBytes.replace(delta->start, delta->oldLength, delta->newText);
+    }
+  }
   const bool pendingGeometry = next.startTransform != completed.currentTransform;
   next.startTransform = completed.currentTransform;
   if (pendingGeometry) {
@@ -3216,63 +3254,78 @@ void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
   // attribute back and leave history untouched.
   if (std::equal(std::begin(state.currentTransform.data), std::end(state.currentTransform.data),
                  std::begin(state.startTransform.data))) {
-    if (state.writebackTarget.has_value()) {
-      liveApp.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-          .target = *state.writebackTarget,
-          .transform = state.startTransform,
-          .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
-          .restoreSourceTransformAttributeValue = true,
-          .writesToInlineStyle = state.writesToInlineStyle,
-          .writesImportantInlineStyle = state.writesImportantInlineStyle,
-          .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
-          .restoreSourceStyleAttributeValue = true,
-      });
-    }
+    EditorCommand::SettleTransformPayload payload{
+        .transform = state.startTransform,
+        .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
+        .restoreSourceTransformAttributeValue = true,
+        .writesToInlineStyle = state.writesToInlineStyle,
+        .writesImportantInlineStyle = state.writesImportantInlineStyle,
+        .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
+        .restoreSourceStyleAttributeValue = true,
+    };
+    liveApp.applyMutation(EditorCommand::SettleTransformCommand(
+        state.element, std::move(payload), /*suppressUndoDeltaRecording=*/true));
     completedTransformBaseline_ = CompletedTransformBaseline{
         std::move(state), liveApp.document().currentFrameVersion(), true};
     return;
   }
 
-  // One undo step per completed edit, mirroring SelectTool's end-of-drag
-  // recording: per-frame SetTransformCommands already moved the DOM, so only
-  // the snapshot pair and the source writeback remain.
-  UndoSnapshot before{.element = state.element,
-                      .transform = state.startTransform,
-                      .writebackTarget = state.writebackTarget,
-                      .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
-                      .restoreSourceTransformAttributeValue = true,
-                      .writesToInlineStyle = state.writesToInlineStyle,
-                      .writesImportantInlineStyle = state.writesImportantInlineStyle,
-                      .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
-                      .restoreSourceStyleAttributeValue = true};
-  // Carry the author's original transform bytes on the forward ("after")
-  // snapshot too so redo re-derives the same syntax-preserving writeback the
-  // original edit produced (restore stays false: this is a forward apply).
-  UndoSnapshot after{.element = state.element,
-                     .transform = state.currentTransform,
-                     .writebackTarget = state.writebackTarget,
-                     .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
-                     .writesToInlineStyle = state.writesToInlineStyle,
-                     .writesImportantInlineStyle = state.writesImportantInlineStyle,
-                     .sourceStyleAttributeValue = state.sourceStyleAttributeValue};
-  liveApp.undoTimeline().record(state.undoLabel, std::move(before), std::move(after));
-
-  // Keep the source pane's transform= attribute in lock-step with the DOM;
-  // DocumentSyncController drains this queue once per frame. The original
-  // attribute bytes let the writeback preserve the author's function syntax
-  // (rotate()/translate()/scale()) instead of canonicalizing to matrix().
-  if (state.writebackTarget.has_value()) {
-    liveApp.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-        .target = *state.writebackTarget,
-        .transform = state.currentTransform,
-        .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
-        .writesToInlineStyle = state.writesToInlineStyle,
-        .writesImportantInlineStyle = state.writesImportantInlineStyle,
-        .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
-    });
+  // One byte-delta undo step per completed edit, mirroring SelectTool's end-of-drag recording.
+  std::optional<UndoTextChange> change = planTransformUndoChange(state);
+  if (change.has_value()) {
+    UndoStep step;
+    step.origin = UndoOrigin::Canvas;
+    step.changes.push_back(*change);
+    if (state.paneOpeningOffset.has_value()) {
+      step.selectionBefore = {*state.paneOpeningOffset};
+      step.selectionAfter = {*state.paneOpeningOffset};
+    }
+    liveApp.undoTimeline().record(state.undoLabel, std::move(step));
   }
+
+  EditorCommand::SettleTransformPayload payload{
+      .transform = state.currentTransform,
+      .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
+      .writesToInlineStyle = state.writesToInlineStyle,
+      .writesImportantInlineStyle = state.writesImportantInlineStyle,
+      .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
+  };
+  liveApp.applyMutation(EditorCommand::SettleTransformCommand(
+      state.element, std::move(payload), /*suppressUndoDeltaRecording=*/change.has_value()));
   completedTransformBaseline_ =
       CompletedTransformBaseline{std::move(state), liveApp.document().currentFrameVersion(), false};
+}
+
+std::optional<UndoTextChange> SidebarPresenter::planTransformUndoChange(
+    const TransformEditState& state) {
+  if (!state.paneOpeningOffset.has_value() || state.openingTagBytes.empty()) {
+    return std::nullopt;
+  }
+  std::string_view attrName = "transform";
+  std::optional<std::string> newAttrValue;
+  if (state.writesToInlineStyle) {
+    attrName = "style";
+    newAttrValue = MergeTransformIntoStyleAttribute(
+        state.currentTransform, state.writesImportantInlineStyle, state.sourceStyleAttributeValue);
+  } else {
+    const RcString serialized =
+        serializeTransformForWriteback(state.sourceTransformAttributeValue, state.currentTransform);
+    if (!std::string_view(serialized).empty()) {
+      newAttrValue = std::string(serialized);
+    }
+  }
+  const std::optional<svg::source::SourceByteDelta> delta =
+      svg::source::SourceView::PlanOpeningTagAttributeChange(
+          state.openingTagBytes, *state.paneOpeningOffset, xml::XMLQualifiedNameRef(attrName),
+          newAttrValue.has_value() ? std::optional<std::string_view>(*newAttrValue) : std::nullopt);
+  if (!delta.has_value() || delta->oldText == delta->newText) {
+    return std::nullopt;
+  }
+  return UndoTextChange{
+      .offset = delta->start,
+      .oldBytes = delta->oldText,
+      .newBytes = delta->newText,
+  };
 }
 
 }  // namespace donner::editor

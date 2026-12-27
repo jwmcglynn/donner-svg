@@ -660,8 +660,7 @@ TEST(AsyncSVGDocumentTest,
   // Valid span edit patches `#a` to `#b` while preserving CDATA and `>`.
   doc.applyMutation(EditorCommand::SetTextContentWithSpansCommand(
       *style, "#b > .c { fill: red; }",
-      {EditorCommand::TextSpanEdit{
-          .childIndex = std::nullopt, .startOffset = 10u, .endOffset = 11u, .replacement = "b"}}));
+      {EditorCommand::TextSpanEdit{.startOffset = 10u, .endOffset = 11u, .replacement = "b"}}));
   ASSERT_TRUE(doc.flushFrame());
   EXPECT_THAT(std::string(doc.sourceText()),
               ::testing::HasSubstr("<![CDATA[#b > .c { fill: red; }]]>"));
@@ -670,12 +669,9 @@ TEST(AsyncSVGDocumentTest,
   // falling back cleanly to full text replacement instead of leaving a partial span mutation.
   doc.applyMutation(EditorCommand::SetTextContentWithSpansCommand(
       *style, "#fallback { fill: blue; }",
-      {EditorCommand::TextSpanEdit{
-           .childIndex = std::nullopt, .startOffset = 10u, .endOffset = 11u, .replacement = "c"},
-       EditorCommand::TextSpanEdit{.childIndex = std::nullopt,
-                                   .startOffset = 9999u,
-                                   .endOffset = 10000u,
-                                   .replacement = "bad"}}));
+      {EditorCommand::TextSpanEdit{.startOffset = 10u, .endOffset = 11u, .replacement = "c"},
+       EditorCommand::TextSpanEdit{
+           .startOffset = 9999u, .endOffset = 10000u, .replacement = "bad"}}));
   ASSERT_TRUE(doc.flushFrame());
   EXPECT_THAT(std::string(doc.sourceText()), ::testing::HasSubstr("#fallback { fill: blue; }"));
 }

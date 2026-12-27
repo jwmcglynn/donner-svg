@@ -44,7 +44,6 @@
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
 #include "donner/editor/DocumentSave.h"
@@ -1116,6 +1115,28 @@ void EditorShell::updateSourceStyleDecorations() {
   adoptReadySourceStyleAnnotations();
 }
 
+namespace {
+
+std::vector<StyleSourceContribution> AttachResolvedStyleElements(
+    std::vector<DetachedStyleSourceContribution>&& detachedContributions,
+    const std::vector<std::optional<svg::SVGElement>>& resolvedElements) {
+  std::vector<StyleSourceContribution> result;
+  result.reserve(detachedContributions.size());
+  for (DetachedStyleSourceContribution& detachedContribution : detachedContributions) {
+    StyleSourceContribution& contribution = detachedContribution.contribution;
+    contribution.matchedElements.reserve(detachedContribution.matchedElementTargetIndices.size());
+    for (const std::size_t targetIndex : detachedContribution.matchedElementTargetIndices) {
+      if (targetIndex < resolvedElements.size() && resolvedElements[targetIndex].has_value()) {
+        contribution.matchedElements.push_back(*resolvedElements[targetIndex]);
+      }
+    }
+    result.push_back(std::move(contribution));
+  }
+  return result;
+}
+
+}  // namespace
+
 void EditorShell::adoptReadySourceStyleAnnotations() {
   // INVARIANT: The browser GPU owner cannot wait on the render worker under document access.
   // The worker can need the owner for GPU progress.
@@ -1137,21 +1158,16 @@ void EditorShell::adoptReadySourceStyleAnnotations() {
     return;
   }
 
-  const std::vector<std::optional<svg::SVGElement>> resolvedElements =
-      resolveAttributeWritebackTargets(app_.document().document(), detached.elementTargets);
-
-  styleSourceContributions_.clear();
-  styleSourceContributions_.reserve(detached.contributions.size());
-  for (DetachedStyleSourceContribution& detachedContribution : detached.contributions) {
-    StyleSourceContribution& contribution = detachedContribution.contribution;
-    contribution.matchedElements.reserve(detachedContribution.matchedElementTargetIndices.size());
-    for (const std::size_t targetIndex : detachedContribution.matchedElementTargetIndices) {
-      if (targetIndex < resolvedElements.size() && resolvedElements[targetIndex].has_value()) {
-        contribution.matchedElements.push_back(*resolvedElements[targetIndex]);
-      }
+  std::vector<std::optional<svg::SVGElement>> resolvedElements;
+  resolvedElements.reserve(detached.elementOpeningOffsets.size());
+  app_.document().document().withReadAccess([&](const svg::DocumentReadAccess&) {
+    for (const std::size_t offset : detached.elementOpeningOffsets) {
+      resolvedElements.push_back(app_.document().sourceView().elementAtOpeningOffset(offset));
     }
-    styleSourceContributions_.push_back(std::move(contribution));
-  }
+  });
+
+  styleSourceContributions_ =
+      AttachResolvedStyleElements(std::move(detached.contributions), resolvedElements);
 
   std::vector<TextEditor::SourceStyleDecoration> decorations;
   decorations.reserve(styleSourceContributions_.size());

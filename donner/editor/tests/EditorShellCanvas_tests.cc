@@ -693,7 +693,7 @@ TEST_P(SwapAuthoredColorTest, ToolbarSwapKeepsAuthoredColors) {
   svg::SVGDocument& document = app.document().document();
   const auto target = document.querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
-  const std::string before(document.source());
+  const std::string before(app.document().sourceText());
   app.setSelection(*target);
 
   constexpr ImVec2 kCursor(20.0f, 40.0f);
@@ -701,7 +701,8 @@ TEST_P(SwapAuthoredColorTest, ToolbarSwapKeepsAuthoredColors) {
   const ImVec2 swapCenter((layout.swapMin.x + layout.swapMax.x) * 0.5f,
                           (layout.swapMin.y + layout.swapMax.y) * 0.5f);
   RenderToolbarFrame(window, shell, kCursor, swapCenter, /*mouseDown=*/false);
-  EXPECT_THAT(document.source(), testing::Eq(before)) << "showing a swatch must not edit a color";
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(before))
+      << "showing a swatch must not edit a color";
 
   ClickToolbar(window, shell, kCursor, swapCenter);
   EXPECT_THAT(target->getAttribute("style"),
@@ -712,7 +713,7 @@ TEST_P(SwapAuthoredColorTest, ToolbarSwapKeepsAuthoredColors) {
 
   app.undo();
   app.flushFrame();
-  EXPECT_THAT(document.source(), testing::Eq(before));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(before));
 }
 
 INSTANTIATE_TEST_SUITE_P(

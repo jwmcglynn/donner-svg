@@ -40,7 +40,6 @@
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
 #include "donner/editor/DocumentSave.h"
@@ -965,6 +964,13 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   textEditor_.setText(*initialSource);
   textEditor_.resetTextChanged();
   textEditor_.setActiveAutocomplete(true);
+  textEditor_.setExternalHistoryHandler(TextEditor::ExternalHistoryHandler{
+      .canUndo =
+          [this]() { return app_.canUndo() || documentSyncController_.hasPendingSourceTextSync(); },
+      .canRedo = [this]() { return app_.canRedo(); },
+      .undo = [this]() { requestHistoryAction(HistoryAction::Undo); },
+      .redo = [this]() { requestHistoryAction(HistoryAction::Redo); },
+  });
   shapeClipboard_ = std::make_unique<ImGuiClipboard>();
   configureSourceAutocomplete();
   configureEditorFonts();
@@ -3730,11 +3736,11 @@ struct MenuHistoryAvailability {
   bool canRevert;
 };
 
-MenuHistoryAvailability MenuHistoryForFocus(const EditorApp& app, const TextEditor& source,
-                                            bool sourcePaneFocused) {
+MenuHistoryAvailability MenuHistoryForFocus(const EditorApp& app,
+                                            const DocumentSyncController& sync) {
   return {
-      .canUndo = sourcePaneFocused ? source.canUndo() : app.canUndo(),
-      .canRedo = sourcePaneFocused ? source.canRedo() : app.canRedo(),
+      .canUndo = app.canUndo() || sync.hasPendingSourceTextSync(),
+      .canRedo = app.canRedo(),
       .canRevert = app.hasDocument() && app.isDirty() && !app.cleanSourceText().empty(),
   };
 }
@@ -3766,7 +3772,7 @@ void EditorShell::applyPreviewMenuState(MenuBarState& state) const {
 MenuBarState EditorShell::buildMenuBarState(bool compactUi) {
   const bool rendererIdle = !renderCoordinator_.renderWorker().isBusy();
   const bool sourcePaneFocused = !compactUi && sourcePaneVisible_ && textEditor_.isFocused();
-  const MenuHistoryAvailability history = MenuHistoryForFocus(app_, textEditor_, sourcePaneFocused);
+  const MenuHistoryAvailability history = MenuHistoryForFocus(app_, documentSyncController_);
   MenuBarState state{
       .sourcePaneFocused = sourcePaneFocused,
       .textToolEditing = !sourcePaneFocused && activeTool_ == ToolId::Text && textTool_.isEditing(),

@@ -661,6 +661,20 @@ public:
 
   // Undo/Redo
 
+  /// External undo/redo handler installed by the editor shell so source-pane Undo/Redo
+  /// routes through the document's unified chronological `UndoTimeline`.
+  struct ExternalHistoryHandler {
+    std::function<bool()> canUndo;
+    std::function<bool()> canRedo;
+    std::function<void()> undo;
+    std::function<void()> redo;
+  };
+
+  /// Install an external undo/redo handler. When unset, the editor uses its internal buffer undo.
+  void setExternalHistoryHandler(ExternalHistoryHandler handler) {
+    externalHistoryHandler_ = std::move(handler);
+  }
+
   /**
    * Check if undo operation is available.
    * @return true if undo is possible
@@ -1808,6 +1822,8 @@ private:
    * Process all input events.
    */
   void processInputs();
+
+  std::optional<ExternalHistoryHandler> externalHistoryHandler_;
 };
 
 }  // namespace donner::editor

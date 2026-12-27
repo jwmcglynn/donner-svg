@@ -4689,18 +4689,36 @@ void TextEditor::paste() {
 }
 
 bool TextEditor::canUndo() const {
+  if (externalHistoryHandler_.has_value() && externalHistoryHandler_->canUndo) {
+    return externalHistoryHandler_->canUndo();
+  }
   return core_.canUndo();
 }
 
 bool TextEditor::canRedo() const {
+  if (externalHistoryHandler_.has_value() && externalHistoryHandler_->canRedo) {
+    return externalHistoryHandler_->canRedo();
+  }
   return core_.canRedo();
 }
 
 void TextEditor::undo(int steps) {
+  if (externalHistoryHandler_.has_value() && externalHistoryHandler_->undo) {
+    for (int i = 0; i < steps; ++i) {
+      externalHistoryHandler_->undo();
+    }
+    return;
+  }
   core_.undo(steps);
 }
 
 void TextEditor::redo(int steps) {
+  if (externalHistoryHandler_.has_value() && externalHistoryHandler_->redo) {
+    for (int i = 0; i < steps; ++i) {
+      externalHistoryHandler_->redo();
+    }
+    return;
+  }
   core_.redo(steps);
 }
 

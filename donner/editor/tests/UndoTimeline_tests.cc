@@ -1,111 +1,132 @@
 #include "donner/editor/UndoTimeline.h"
 
 #include <cstdint>
+#include <string>
 
-#include "donner/svg/SVGDocument.h"
-#include "donner/svg/SVGGraphicsElement.h"
-#include "donner/svg/parser/SVGParser.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
 namespace donner::editor {
 namespace {
 
-constexpr std::string_view kTrivialSvg =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
-         <rect id="r1" x="10" y="10" width="20" height="20" fill="red"/>
-       </svg>)";
-
-svg::SVGDocument ParseOrDie() {
-  ParseWarningSink sink = ParseWarningSink::Disabled();
-  auto result = svg::parser::SVGParser::ParseSVG(kTrivialSvg, sink);
-  EXPECT_FALSE(result.hasError());
-  return std::move(result.result());
+void ApplyStepToBuffer(std::string& buffer, const UndoStep& step) {
+  for (const UndoTextChange& change : step.changes) {
+    ASSERT_LE(change.offset + change.oldBytes.size(), buffer.size());
+    ASSERT_EQ(buffer.substr(change.offset, change.oldBytes.size()), change.oldBytes);
+    buffer.replace(change.offset, change.oldBytes.size(), change.newBytes);
+  }
 }
 
-svg::SVGElement FirstRect(svg::SVGDocument& doc) {
-  auto element = doc.querySelector("#r1");
-  EXPECT_TRUE(element.has_value());
-  return *element;
+UndoStep MakeStep(std::size_t offset, std::string oldBytes, std::string newBytes,
+                  UndoOrigin origin = UndoOrigin::Canvas) {
+  return UndoStep{
+      .origin = origin,
+      .changes = {UndoTextChange{
+          .offset = offset, .oldBytes = std::move(oldBytes), .newBytes = std::move(newBytes)}},
+  };
 }
 
 TEST(UndoTimelineTest, EmptyByDefault) {
   UndoTimeline timeline;
   EXPECT_FALSE(timeline.canUndo());
+  EXPECT_FALSE(timeline.canRedo());
   EXPECT_EQ(timeline.entryCount(), 0u);
-  EXPECT_FALSE(timeline.undo().has_value());
+  EXPECT_THAT(timeline.undo(), testing::Eq(std::nullopt));
 }
 
-TEST(UndoTimelineTest, CaptureSnapshotRoundTripsThroughApply) {
-  auto doc = ParseOrDie();
-  auto rect = FirstRect(doc);
-  auto graphics = rect.cast<svg::SVGGraphicsElement>();
+TEST(UndoTimelineTest, MinimalTextChangeRoundTrips) {
+  const std::string before = R"(<svg><rect x="10"/></svg>)";
+  const std::string after = R"(<svg><rect x="250" fill="red"/></svg>)";
+  const std::optional<UndoTextChange> change = computeMinimalUndoTextChange(before, after);
+  ASSERT_THAT(change, testing::Ne(std::nullopt));
 
-  // Initial transform is identity; capture it.
-  const UndoSnapshot initial = captureTransformSnapshot(rect);
+  std::string buffer = before;
+  UndoStep forward{.changes = {*change}};
+  ApplyStepToBuffer(buffer, forward);
+  EXPECT_EQ(buffer, after);
 
-  // Move the element.
-  const Transform2d moved = Transform2d::Translate(Vector2d(50.0, 70.0));
-  graphics.setTransform(moved);
-  EXPECT_DOUBLE_EQ(graphics.transform().data[4], 50.0);
-  EXPECT_DOUBLE_EQ(graphics.transform().data[5], 70.0);
-
-  // Applying the initial snapshot must round-trip us back.
-  applySnapshot(initial);
-  EXPECT_DOUBLE_EQ(graphics.transform().data[4], 0.0);
-  EXPECT_DOUBLE_EQ(graphics.transform().data[5], 0.0);
+  ApplyStepToBuffer(buffer, forward.reversed());
+  EXPECT_EQ(buffer, before);
 }
 
-TEST(UndoTimelineTest, RecordAppendsAnEntry) {
-  auto doc = ParseOrDie();
-  auto rect = FirstRect(doc);
+TEST(UndoTimelineTest, MultiChangeStepReversesInReverseOrder) {
+  std::string buffer = "abcdef";
+  UndoStep step{
+      .changes =
+          {
+              UndoTextChange{.offset = 1, .oldBytes = "bc", .newBytes = "XYZ"},
+              UndoTextChange{.offset = 5, .oldBytes = "e", .newBytes = "1234"},
+          },
+      .selectionBefore = {10u},
+      .selectionAfter = {20u},
+      .cursorBefore = 3u,
+      .cursorAfter = 9u,
+  };
+  ApplyStepToBuffer(buffer, step);
+  EXPECT_EQ(buffer, "aXYZd1234f");
 
+  const UndoStep inv = step.reversed();
+  EXPECT_EQ(inv.selectionBefore, std::vector<std::size_t>{20u});
+  EXPECT_EQ(inv.selectionAfter, std::vector<std::size_t>{10u});
+  EXPECT_EQ(inv.cursorBefore, std::optional<std::size_t>(9u));
+  EXPECT_EQ(inv.cursorAfter, std::optional<std::size_t>(3u));
+  ApplyStepToBuffer(buffer, inv);
+  EXPECT_EQ(buffer, "abcdef");
+}
+
+TEST(UndoTimelineTest, RecordUndoAndRedoRestoreExactBytes) {
+  std::string buffer = R"(<svg><rect/></svg>)";
   UndoTimeline timeline;
 
-  UndoSnapshot before{.element = rect, .transform = Transform2d()};
-  UndoSnapshot after{.element = rect, .transform = Transform2d::Translate(Vector2d(10, 0))};
-
-  timeline.record("Move", before, after);
+  UndoStep move = MakeStep(10, "", R"svg( transform="translate(25, 40)")svg");
+  ApplyStepToBuffer(buffer, move);
+  timeline.record("Move element", move);
 
   EXPECT_EQ(timeline.entryCount(), 1u);
   EXPECT_TRUE(timeline.canUndo());
-  ASSERT_TRUE(timeline.nextUndoLabel().has_value());
-  EXPECT_EQ(*timeline.nextUndoLabel(), "Move");
-}
+  EXPECT_THAT(timeline.nextUndoLabel(), testing::Optional(std::string_view("Move element")));
 
-TEST(UndoTimelineTest, UndoRestoresBeforeStateAndAppendsUndoEntry) {
-  auto doc = ParseOrDie();
-  auto rect = FirstRect(doc);
-  auto graphics = rect.cast<svg::SVGGraphicsElement>();
-
-  UndoTimeline timeline;
-
-  const Transform2d startXform = graphics.transform();
-  const Transform2d movedXform = Transform2d::Translate(Vector2d(25, 40));
-
-  // Move the element and record the drag.
-  graphics.setTransform(movedXform);
-  timeline.record("Move", UndoSnapshot{.element = rect, .transform = startXform},
-                  UndoSnapshot{.element = rect, .transform = movedXform});
-
-  // Undo should restore the start state and leave the timeline with two
-  // entries (original + undo).
-  auto restored = timeline.undo();
-  ASSERT_TRUE(restored.has_value());
-  applySnapshot(*restored);
-
-  EXPECT_DOUBLE_EQ(graphics.transform().data[4], startXform.data[4]);
-  EXPECT_DOUBLE_EQ(graphics.transform().data[5], startXform.data[5]);
+  const std::optional<UndoStep> undone = timeline.undo();
+  ASSERT_THAT(undone, testing::Ne(std::nullopt));
+  ApplyStepToBuffer(buffer, *undone);
+  EXPECT_EQ(buffer, R"(<svg><rect/></svg>)");
   EXPECT_EQ(timeline.entryCount(), 2u);
   EXPECT_TRUE(timeline.canRedo());
+
+  const std::optional<UndoStep> redone = timeline.redo();
+  ASSERT_THAT(redone, testing::Ne(std::nullopt));
+  ApplyStepToBuffer(buffer, *redone);
+  EXPECT_EQ(buffer, R"svg(<svg><rect transform="translate(25, 40)"/></svg>)svg");
+  EXPECT_FALSE(timeline.canRedo());
 }
 
-// The revision changes with every change to the history and with nothing else.
-TEST(UndoTimelineTest, RevisionChangesWithTheHistory) {
-  auto doc = ParseOrDie();
-  auto rect = FirstRect(doc);
+TEST(UndoTimelineTest, UndoOfUndoReappliesOriginalChange) {
+  std::string buffer = R"(<svg><rect/></svg>)";
   UndoTimeline timeline;
-  const UndoSnapshot snapshot{.element = rect, .transform = Transform2d()};
+
+  UndoStep move = MakeStep(10, "", R"svg( transform="translate(30, 50)")svg");
+  ApplyStepToBuffer(buffer, move);
+  timeline.record("Move", move);
+
+  {
+    const auto restored = timeline.undo();
+    ASSERT_THAT(restored, testing::Ne(std::nullopt));
+    ApplyStepToBuffer(buffer, *restored);
+    EXPECT_EQ(buffer, R"(<svg><rect/></svg>)");
+  }
+
+  timeline.breakUndoChain();
+  {
+    const auto restored = timeline.undo();
+    ASSERT_THAT(restored, testing::Ne(std::nullopt));
+    ApplyStepToBuffer(buffer, *restored);
+    EXPECT_EQ(buffer, R"svg(<svg><rect transform="translate(30, 50)"/></svg>)svg");
+  }
+}
+
+TEST(UndoTimelineTest, RevisionChangesWithTheHistory) {
+  UndoTimeline timeline;
+  const UndoStep step = MakeStep(0, "a", "b");
   std::uint64_t revision = timeline.revision();
   const auto changed = [&timeline, &revision] {
     const bool different = timeline.revision() != revision;
@@ -115,174 +136,53 @@ TEST(UndoTimelineTest, RevisionChangesWithTheHistory) {
 
   EXPECT_THAT(timeline.undo(), testing::Eq(std::nullopt));
   EXPECT_FALSE(changed()) << "nothing to undo";
-  timeline.record("Move", snapshot, snapshot);
+  timeline.record("Move", step);
   EXPECT_TRUE(changed()) << "record";
   ASSERT_THAT(timeline.undo(), testing::Ne(std::nullopt));
   EXPECT_TRUE(changed()) << "undo";
   ASSERT_THAT(timeline.redo(), testing::Ne(std::nullopt));
   EXPECT_TRUE(changed()) << "redo";
-  timeline.beginTransaction("Edit", snapshot);
+  timeline.beginTransaction("Edit");
   EXPECT_FALSE(changed()) << "an open transaction";
-  timeline.commitTransaction(snapshot);
+  timeline.appendTransactionChanges(step.changes);
+  timeline.commitTransaction();
   EXPECT_TRUE(changed()) << "commit";
   timeline.clear();
   EXPECT_TRUE(changed()) << "clear";
 }
 
-TEST(UndoTimelineTest, RedoRestoresMostRecentUndo) {
-  auto doc = ParseOrDie();
-  auto rect = FirstRect(doc);
-  auto graphics = rect.cast<svg::SVGGraphicsElement>();
-
+TEST(UndoTimelineTest, TransactionsSupportNestingCommitAndAbort) {
   UndoTimeline timeline;
-
-  const Transform2d a = graphics.transform();
-  const Transform2d b = Transform2d::Translate(Vector2d(30, 50));
-
-  graphics.setTransform(b);
-  timeline.record("Move", UndoSnapshot{.element = rect, .transform = a},
-                  UndoSnapshot{.element = rect, .transform = b});
-  EXPECT_FALSE(timeline.canRedo());
-
-  auto undone = timeline.undo();
-  ASSERT_TRUE(undone.has_value());
-  applySnapshot(*undone);
-  ASSERT_TRUE(timeline.canRedo());
-
-  auto redone = timeline.redo();
-  ASSERT_TRUE(redone.has_value());
-  applySnapshot(*redone);
-  EXPECT_DOUBLE_EQ(graphics.transform().data[4], b.data[4]);
-  EXPECT_DOUBLE_EQ(graphics.transform().data[5], b.data[5]);
-  EXPECT_FALSE(timeline.canRedo());
-}
-
-TEST(UndoTimelineTest, UndoOfUndoReappliesTheOriginalMove) {
-  auto doc = ParseOrDie();
-  auto rect = FirstRect(doc);
-  auto graphics = rect.cast<svg::SVGGraphicsElement>();
-
-  UndoTimeline timeline;
-
-  const Transform2d a = graphics.transform();
-  const Transform2d b = Transform2d::Translate(Vector2d(30, 50));
-
-  graphics.setTransform(b);
-  timeline.record("Move", UndoSnapshot{.element = rect, .transform = a},
-                  UndoSnapshot{.element = rect, .transform = b});
-
-  // Undo: back to `a`.
-  {
-    auto restored = timeline.undo();
-    ASSERT_TRUE(restored.has_value());
-    applySnapshot(*restored);
-    EXPECT_DOUBLE_EQ(graphics.transform().data[4], a.data[4]);
-  }
-
-  // Break the chain and start a new one: the new chain walks back through
-  // the undo entry we just appended, and undoing it re-applies `b`.
-  timeline.breakUndoChain();
-  {
-    auto restored = timeline.undo();
-    ASSERT_TRUE(restored.has_value());
-    applySnapshot(*restored);
-    EXPECT_DOUBLE_EQ(graphics.transform().data[4], b.data[4]);
-    EXPECT_DOUBLE_EQ(graphics.transform().data[5], b.data[5]);
-  }
-}
-
-TEST(UndoTimelineTest, TransactionBeginCommitAppendsEntry) {
-  auto doc = ParseOrDie();
-  auto rect = FirstRect(doc);
-
-  UndoTimeline timeline;
-
   EXPECT_FALSE(timeline.inTransaction());
-  timeline.beginTransaction("Drag", UndoSnapshot{.element = rect, .transform = Transform2d()});
+
+  timeline.beginTransaction("Outer");
+  timeline.beginTransaction("Inner");
   EXPECT_TRUE(timeline.inTransaction());
-
-  timeline.commitTransaction(
-      UndoSnapshot{.element = rect, .transform = Transform2d::Translate(Vector2d(10, 0))});
+  const UndoTextChange c{.offset = 0, .oldBytes = "a", .newBytes = "b"};
+  timeline.appendTransactionChanges(std::span(&c, 1));
+  timeline.commitTransaction();
 
   EXPECT_FALSE(timeline.inTransaction());
   EXPECT_EQ(timeline.entryCount(), 1u);
-}
+  EXPECT_THAT(timeline.nextUndoLabel(), testing::Optional(std::string_view("Outer")));
 
-TEST(UndoTimelineTest, NestedTransactionKeepsOutermostEntry) {
-  auto doc = ParseOrDie();
-  auto rect = FirstRect(doc);
-
-  UndoTimeline timeline;
-  timeline.beginTransaction("Outer", UndoSnapshot{.element = rect, .transform = Transform2d()});
-  timeline.beginTransaction(
-      "Inner",
-      UndoSnapshot{.element = rect, .transform = Transform2d::Translate(Vector2d(5.0, 0.0))});
-
-  timeline.commitTransaction(
-      UndoSnapshot{.element = rect, .transform = Transform2d::Translate(Vector2d(10.0, 0.0))});
-
-  ASSERT_TRUE(timeline.nextUndoLabel().has_value());
-  EXPECT_EQ(*timeline.nextUndoLabel(), "Outer");
-  EXPECT_EQ(timeline.entryCount(), 1u);
-}
-
-TEST(UndoTimelineTest, CommitWithoutTransactionIsNoOp) {
-  auto doc = ParseOrDie();
-  auto rect = FirstRect(doc);
-
-  UndoTimeline timeline;
-  timeline.commitTransaction(UndoSnapshot{.element = rect, .transform = Transform2d()});
-
-  EXPECT_FALSE(timeline.inTransaction());
-  EXPECT_EQ(timeline.entryCount(), 0u);
-  EXPECT_FALSE(timeline.canUndo());
-}
-
-TEST(UndoTimelineTest, AbortTransactionLeavesNoEntry) {
-  auto doc = ParseOrDie();
-  auto rect = FirstRect(doc);
-
-  UndoTimeline timeline;
-
-  timeline.beginTransaction("Drag", UndoSnapshot{.element = rect, .transform = Transform2d()});
+  timeline.beginTransaction("Aborted");
+  timeline.appendTransactionChanges(std::span(&c, 1));
   timeline.abortTransaction();
-
   EXPECT_FALSE(timeline.inTransaction());
-  EXPECT_EQ(timeline.entryCount(), 0u);
-  EXPECT_FALSE(timeline.canUndo());
+  EXPECT_EQ(timeline.entryCount(), 1u);
 }
 
-TEST(UndoTimelineTest, NextUndoLabelTracksUndoChainCursor) {
-  auto doc = ParseOrDie();
-  auto rect = FirstRect(doc);
-
+TEST(UndoTimelineTest, NextUndoLabelTracksUndoChainCursorAndClearResets) {
   UndoTimeline timeline;
-  timeline.record(
-      "A", UndoSnapshot{.element = rect, .transform = Transform2d()},
-      UndoSnapshot{.element = rect, .transform = Transform2d::Translate(Vector2d(1.0, 0.0))});
-  timeline.record(
-      "B", UndoSnapshot{.element = rect, .transform = Transform2d::Translate(Vector2d(1.0, 0.0))},
-      UndoSnapshot{.element = rect, .transform = Transform2d::Translate(Vector2d(2.0, 0.0))});
+  timeline.record("A", MakeStep(0, "a", "b"));
+  timeline.record("B", MakeStep(0, "b", "c"));
 
-  ASSERT_TRUE(timeline.nextUndoLabel().has_value());
-  EXPECT_EQ(*timeline.nextUndoLabel(), "B");
-  ASSERT_TRUE(timeline.undo().has_value());
-  ASSERT_TRUE(timeline.nextUndoLabel().has_value());
-  EXPECT_EQ(*timeline.nextUndoLabel(), "A");
-  ASSERT_TRUE(timeline.undo().has_value());
-  EXPECT_FALSE(timeline.nextUndoLabel().has_value());
-}
-
-TEST(UndoTimelineTest, ClearResetsEverything) {
-  auto doc = ParseOrDie();
-  auto rect = FirstRect(doc);
-
-  UndoTimeline timeline;
-  timeline.record("A", UndoSnapshot{.element = rect, .transform = Transform2d()},
-                  UndoSnapshot{.element = rect, .transform = Transform2d()});
-  timeline.record("B", UndoSnapshot{.element = rect, .transform = Transform2d()},
-                  UndoSnapshot{.element = rect, .transform = Transform2d()});
-  EXPECT_EQ(timeline.entryCount(), 2u);
+  EXPECT_THAT(timeline.nextUndoLabel(), testing::Optional(std::string_view("B")));
+  ASSERT_THAT(timeline.undo(), testing::Ne(std::nullopt));
+  EXPECT_THAT(timeline.nextUndoLabel(), testing::Optional(std::string_view("A")));
+  ASSERT_THAT(timeline.undo(), testing::Ne(std::nullopt));
+  EXPECT_THAT(timeline.nextUndoLabel(), testing::Eq(std::nullopt));
 
   timeline.clear();
   EXPECT_EQ(timeline.entryCount(), 0u);

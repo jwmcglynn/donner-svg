@@ -7,7 +7,6 @@
 #include <vector>
 
 #include "donner/base/ParseDiagnostic.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/SourceDiagnostics.h"
 #include "donner/editor/SourceEditIntent.h"
@@ -62,22 +61,21 @@ public:
   /// @param textEditor Source editor containing the current text.
   /// @param deltaSeconds Elapsed frame time used by pending-edit timers.
   void handleTextEdits(EditorApp& app, TextEditor& textEditor, float deltaSeconds);
+
+  /// Flush any throttled source-pane edits immediately into the document and undo timeline.
+  /// Call before a canvas mutation or undo/redo so chronological history order is preserved.
+  void flushPendingTextEdits(EditorApp& app, TextEditor& textEditor);
+
   /// Return the pending source-text sync wake interval, if a throttled edit is waiting.
   [[nodiscard]] std::optional<float> nextTextSyncWakeSeconds() const;
 
   /// Apply queued document-to-source changes when document access permits.
   /// @param app Application containing completed mutations.
-  /// @param selectTool Selection tool whose element handles may need remapping.
+  /// @param selectTool Selection tool whose completed writeback latch is drained.
   /// @param textEditor Source pane to synchronize.
   void applyPendingWritebacks(EditorApp& app, SelectTool& selectTool, TextEditor& textEditor);
-  /// True when `applyPendingWritebacks` still has queued work. Writebacks accumulate while the
-  /// render worker owns the document and are drained by the first frame that finds it idle - so a
-  /// frame that skips the document-sync stage while this holds would strand them until the next
-  /// user input.
-  [[nodiscard]] bool hasPendingWritebacks() const {
-    return !pendingTransformWritebacks_.empty() || !pendingElementRemoveWritebacks_.empty() ||
-           hasPendingSourceTextSync();
-  }
+  /// True when `applyPendingWritebacks` or throttled source typing still has queued work.
+  [[nodiscard]] bool hasPendingWritebacks() const { return hasPendingSourceTextSync(); }
 
   /// True while text typed in the source pane is held back by the typing throttle and has not
   /// been dispatched to the document yet.
@@ -89,10 +87,12 @@ public:
   [[nodiscard]] bool hasRefusedSourceText() const { return sourceTextRefused_; }
 
 private:
-  /// Apply the text of the source pane to the document.
+  /// Apply the text of the source pane to the document and record a source-origin undo step.
   /// @param app Application that holds the document.
   /// @param newSource All of the text in the pane.
-  void dispatchTextChange(EditorApp& app, std::string_view newSource);
+  /// @param cursorOffset Cursor byte offset after the edit, if known.
+  void dispatchTextChange(EditorApp& app, std::string_view newSource,
+                          std::optional<std::size_t> cursorOffset = std::nullopt);
 
   /// Replace the text in the pane with the source of the document.
   /// @param app Application that holds the document.
@@ -107,11 +107,6 @@ private:
 
   std::string previousSourceText_;
   std::optional<std::string> lastWritebackSourceText_;
-  /// Pending transform writebacks that haven't been reflected in the source
-  /// pane yet. Source-backed documents route these through XML DOM mutation;
-  /// source-less fallbacks still use legacy text patches.
-  std::vector<EditorApp::CompletedTransformWriteback> pendingTransformWritebacks_;
-  std::vector<EditorApp::CompletedElementRemoveWriteback> pendingElementRemoveWritebacks_;
   std::vector<SourceEditIntent> pendingSourceEditIntents_;
 
   SourceDiagnosticSnapshot sourceDiagnostics_;

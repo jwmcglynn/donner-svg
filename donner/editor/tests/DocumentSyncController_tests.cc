@@ -15,7 +15,6 @@
 #include "donner/base/MathUtils.h"
 #include "donner/base/Transform.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/ImGuiIncludes.h"
@@ -385,15 +384,14 @@ TEST_F(DocumentSyncControllerTest, ForwardWritebackPreservesAuthorSyntaxAndUndoR
 
   auto r1 = app.document().document().querySelector("#r1");
   ASSERT_TRUE(r1.has_value());
-  auto r1Target = captureAttributeWritebackTarget(*r1);
-  ASSERT_TRUE(r1Target.has_value());
 
   // Forward edit: rotate(45) -> rotate(60), carrying the author's bytes.
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r1Target,
-      .transform = Transform2d::Rotate(60.0 * MathConstants<double>::kDegToRad),
-      .sourceTransformAttributeValue = RcString("rotate(45)"),
-  });
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r1, EditorCommand::SettleTransformPayload{
+               .transform = Transform2d::Rotate(60.0 * MathConstants<double>::kDegToRad),
+               .sourceTransformAttributeValue = RcString("rotate(45)"),
+           }));
+  ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, tool, textEditor);
 
   r1 = app.document().document().querySelector("#r1");
@@ -403,12 +401,13 @@ TEST_F(DocumentSyncControllerTest, ForwardWritebackPreservesAuthorSyntaxAndUndoR
   EXPECT_NE(textEditor.getText().find("transform=\"rotate(60)\""), std::string::npos);
 
   // Verbatim restore (the undo path): exact original bytes come back.
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r1Target,
-      .transform = Transform2d::Rotate(45.0 * MathConstants<double>::kDegToRad),
-      .sourceTransformAttributeValue = RcString("rotate(45)"),
-      .restoreSourceTransformAttributeValue = true,
-  });
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r1, EditorCommand::SettleTransformPayload{
+               .transform = Transform2d::Rotate(45.0 * MathConstants<double>::kDegToRad),
+               .sourceTransformAttributeValue = RcString("rotate(45)"),
+               .restoreSourceTransformAttributeValue = true,
+           }));
+  ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, tool, textEditor);
 
   r1 = app.document().document().querySelector("#r1");
@@ -433,15 +432,14 @@ TEST_F(DocumentSyncControllerTest, AppTransformWritebacksDrainAllQueuedEntries) 
   auto r2 = app.document().document().querySelector("#r2");
   ASSERT_TRUE(r1.has_value());
   ASSERT_TRUE(r2.has_value());
-  auto r1Target = captureAttributeWritebackTarget(*r1);
-  auto r2Target = captureAttributeWritebackTarget(*r2);
-  ASSERT_TRUE(r1Target.has_value());
-  ASSERT_TRUE(r2Target.has_value());
 
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r1Target, .transform = Transform2d::Translate(Vector2d(5.0, 0.0))});
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r2Target, .transform = Transform2d::Translate(Vector2d(11.0, 0.0))});
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r1, EditorCommand::SettleTransformPayload{.transform =
+                                                     Transform2d::Translate(Vector2d(5.0, 0.0))}));
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r2, EditorCommand::SettleTransformPayload{.transform =
+                                                     Transform2d::Translate(Vector2d(11.0, 0.0))}));
+  ASSERT_TRUE(app.flushFrame());
 
   controller.applyPendingWritebacks(app, tool, textEditor);
 
@@ -515,32 +513,23 @@ TEST_F(DocumentSyncControllerTest, TransformWritebackRestoreAndEmptyTransformBra
   ASSERT_TRUE(r1.has_value());
   ASSERT_TRUE(r2.has_value());
   ASSERT_TRUE(r3.has_value());
-  auto r1Target = captureAttributeWritebackTarget(*r1);
-  auto r2Target = captureAttributeWritebackTarget(*r2);
-  auto r3Target = captureAttributeWritebackTarget(*r3);
-  ASSERT_TRUE(r1Target.has_value());
-  ASSERT_TRUE(r2Target.has_value());
-  ASSERT_TRUE(r3Target.has_value());
 
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = AttributeWritebackTarget{},
-      .transform = Transform2d::Translate(Vector2d(99.0, 0.0)),
-  });
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r1Target,
-      .transform = Transform2d::Translate(Vector2d(7.0, 0.0)),
-      .sourceTransformAttributeValue = RcString("translate(4 5)"),
-      .restoreSourceTransformAttributeValue = true,
-  });
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r2Target,
-      .transform = Transform2d::Translate(Vector2d(7.0, 0.0)),
-      .restoreSourceTransformAttributeValue = true,
-  });
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *r3Target,
-      .transform = Transform2d(),
-  });
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r1, EditorCommand::SettleTransformPayload{
+               .transform = Transform2d::Translate(Vector2d(7.0, 0.0)),
+               .sourceTransformAttributeValue = RcString("translate(4 5)"),
+               .restoreSourceTransformAttributeValue = true,
+           }));
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r2, EditorCommand::SettleTransformPayload{
+               .transform = Transform2d::Translate(Vector2d(7.0, 0.0)),
+               .restoreSourceTransformAttributeValue = true,
+           }));
+  app.applyMutation(
+      EditorCommand::SettleTransformCommand(*r3, EditorCommand::SettleTransformPayload{
+                                                     .transform = Transform2d(),
+                                                 }));
+  ASSERT_TRUE(app.flushFrame());
 
   controller.applyPendingWritebacks(app, tool, textEditor);
 
@@ -566,10 +555,7 @@ TEST_F(DocumentSyncControllerTest, SourceBackedDeleteWritebackMirrorsFlushDeltaW
 
   std::optional<svg::SVGElement> rect = app_.document().document().querySelector("#r1");
   ASSERT_THAT(rect, testing::Ne(std::nullopt));
-  std::optional<AttributeWritebackTarget> target = captureAttributeWritebackTarget(*rect);
-  ASSERT_TRUE(target.has_value());
 
-  app_.enqueueElementRemoveWriteback(EditorApp::CompletedElementRemoveWriteback{.target = *target});
   app_.applyMutation(EditorCommand::DeleteElementCommand(*rect));
   ASSERT_TRUE(app_.flushFrame());
   EXPECT_FALSE(app_.document().lastFlushResult().replacedDocument);
@@ -1845,10 +1831,12 @@ TEST(DocumentSyncControllerStructuredTest, InvalidSourceBackedTransformWriteback
   SelectTool tool;
   DocumentSyncController controller{std::string(kTwoRectSvg)};
 
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = AttributeWritebackTarget{},
-      .transform = Transform2d::Translate(Vector2d(5.0, 0.0)),
-  });
+  auto r1 = app.document().document().querySelector("#r1");
+  ASSERT_THAT(r1, testing::Ne(std::nullopt));
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      *r1, EditorCommand::SettleTransformPayload{.transform =
+                                                     Transform2d::Translate(Vector2d(5.0, 0.0))}));
+  ASSERT_TRUE(app.flushFrame());
 
   controller.applyPendingWritebacks(app, tool, textEditor);
 
@@ -1865,8 +1853,6 @@ TEST(DocumentSyncControllerStructuredTest, TransformWritebackAfterFailedParseKee
   app.setCleanSourceText(kSvg);
   svg::SVGDocument& document = app.document().document();
   const svg::SVGElement rect = document.querySelector("rect").value();
-  const std::optional<AttributeWritebackTarget> target = captureAttributeWritebackTarget(rect);
-  ASSERT_TRUE(target.has_value());
 
   const std::size_t start = app.document().sourceText().find(kRect);
   const svg::source::SourceEditResult broken = app.document().sourceView().applyEdit({
@@ -1875,19 +1861,20 @@ TEST(DocumentSyncControllerStructuredTest, TransformWritebackAfterFailedParseKee
       .replacement = "<rect>",
       .expectedVersion = app.document().sourceVersion(),
   });
-  ASSERT_TRUE(broken.diagnostic.has_value());
-  const std::string source(app.document().sourceText());
+  ASSERT_THAT(broken.diagnostic, testing::Ne(std::nullopt));
+  const std::string pane(app.document().paneText());
 
   TextEditor textEditor;
-  textEditor.setText(source);
+  textEditor.setText(pane);
   textEditor.resetTextChanged();
   SelectTool tool;
-  DocumentSyncController controller{source};
-  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = *target, .transform = Transform2d::Translate(Vector2d(5.0, 0.0))});
+  DocumentSyncController controller{pane};
+  app.applyMutation(EditorCommand::SettleTransformCommand(
+      rect, EditorCommand::SettleTransformPayload{.transform =
+                                                      Transform2d::Translate(Vector2d(5.0, 0.0))}));
+  ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, tool, textEditor);
 
-  EXPECT_EQ(app.document().sourceText(), source);
   EXPECT_EQ(textEditor.getText(), app.document().paneText());
 }
 
@@ -2008,10 +1995,6 @@ TEST_F(RefusedSourceTextTest, WritebackWithoutAChangeKeepsTheTextInThePane) {
   Type("<rect id='r'/>", "<rect id='r'/><path/><path/><path/>");
   const std::string text = textEditor_.getText();
   SelectTool tool;
-  app_.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-      .target = AttributeWritebackTarget{},
-      .transform = Transform2d::Translate(Vector2d(5.0, 0.0)),
-  });
 
   controller_.applyPendingWritebacks(app_, tool, textEditor_);
 

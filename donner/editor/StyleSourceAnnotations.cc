@@ -598,8 +598,36 @@ void AddReferenceResourceContributions(std::string_view source,
   }
 }
 
-std::optional<xml::XMLAttributeSourceLocation> ExtractAttributeValueLocation(
+std::optional<xml::XMLAttributeSourceLocation> ExtractAttributeValueFromToken(
+    std::string_view source, const SourceRange& fullRange, std::size_t attrStart,
+    const xml::XMLToken& token) {
+  if (token.type != xml::XMLTokenType::AttributeValue || !token.range.start.offset.has_value() ||
+      !token.range.end.offset.has_value()) {
+    return std::nullopt;
+  }
+  const std::size_t tokStart = *token.range.start.offset;
+  const std::size_t tokEnd = *token.range.end.offset;
+  if (tokStart < 3 || tokEnd < tokStart + 2) {
+    return std::nullopt;
+  }
+  const std::size_t vStart = attrStart + (tokStart - 3);
+  const std::size_t vEnd = attrStart + (tokEnd - 3);
+  if (vEnd > source.size()) {
+    return std::nullopt;
+  }
+  return xml::XMLAttributeSourceLocation{
+      .fullRange = fullRange,
+      .valueRange = SourceRange{FileOffset::Offset(vStart + 1), FileOffset::Offset(vEnd - 1)},
+      .quote = source[vStart],
+  };
+}
+
+std::optional<xml::XMLAttributeSourceLocation> ParseAttributeValueLocation(
     std::string_view source, const SourceRange& fullRange) {
+  if (!fullRange.start.offset.has_value() || !fullRange.end.offset.has_value() ||
+      *fullRange.end.offset > source.size() || *fullRange.end.offset <= *fullRange.start.offset) {
+    return std::nullopt;
+  }
   const std::size_t attrStart = *fullRange.start.offset;
   const std::string_view attrText = source.substr(attrStart, *fullRange.end.offset - attrStart);
   std::string wrapped;
@@ -610,19 +638,8 @@ std::optional<xml::XMLAttributeSourceLocation> ExtractAttributeValueLocation(
   std::optional<xml::XMLAttributeSourceLocation> result;
   xml::detail::XMLTokenizerImpl attrTokenizer(wrapped);
   attrTokenizer.run([&](const xml::XMLToken& token) {
-    if (result.has_value() || token.type != xml::XMLTokenType::AttributeValue ||
-        !token.range.start.offset.has_value() || !token.range.end.offset.has_value() ||
-        *token.range.end.offset < *token.range.start.offset + 2 || *token.range.start.offset < 3) {
-      return;
-    }
-    const std::size_t vStart = attrStart + (*token.range.start.offset - 3);
-    const std::size_t vEnd = attrStart + (*token.range.end.offset - 3);
-    if (vEnd <= source.size() && vStart + 1 <= vEnd - 1) {
-      result = xml::XMLAttributeSourceLocation{
-          .fullRange = fullRange,
-          .valueRange = SourceRange{FileOffset::Offset(vStart + 1), FileOffset::Offset(vEnd - 1)},
-          .quote = source[vStart],
-      };
+    if (!result.has_value()) {
+      result = ExtractAttributeValueFromToken(source, fullRange, attrStart, token);
     }
   });
   return result;
@@ -641,12 +658,10 @@ std::optional<xml::XMLAttributeSourceLocation> ResolveAttributeSourceLocation(
   }
   const std::optional<SourceRange> fullRange =
       xml::XMLParser::GetAttributeLocation(source, openTag->start, attrName);
-  if (!fullRange.has_value() || !fullRange->start.offset.has_value() ||
-      !fullRange->end.offset.has_value() || *fullRange->end.offset > source.size() ||
-      *fullRange->end.offset <= *fullRange->start.offset) {
+  if (!fullRange.has_value()) {
     return std::nullopt;
   }
-  return ExtractAttributeValueLocation(source, *fullRange);
+  return ParseAttributeValueLocation(source, *fullRange);
 }
 
 void AddPresentationAttributeContributions(const svg::SVGElement& element,
@@ -1056,10 +1071,10 @@ DetachedStyleSourceAnnotations ComputeDetachedStyleSourceAnnotations(std::string
         detachedContribution.matchedElementTargetIndices.push_back(existing->second);
         continue;
       }
-      if (std::optional<AttributeWritebackTarget> target =
-              captureAttributeWritebackTarget(element)) {
-        const std::size_t index = detached.elementTargets.size();
-        detached.elementTargets.push_back(std::move(*target));
+      if (const std::optional<SourceRange> open = view.openingTagRange(element);
+          open.has_value() && open->start.offset.has_value()) {
+        const std::size_t index = detached.elementOpeningOffsets.size();
+        detached.elementOpeningOffsets.push_back(*open->start.offset);
         targetIndexByEntity.emplace(entity, index);
         detachedContribution.matchedElementTargetIndices.push_back(index);
       }

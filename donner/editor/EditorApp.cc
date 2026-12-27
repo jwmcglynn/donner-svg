@@ -25,11 +25,9 @@
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/details/Tokenizer.h"
 #include "donner/editor/AnimatedHrefReference.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/LockState.h"
 #include "donner/editor/SelectionAabb.h"
 #include "donner/editor/ShapeClipboardCommands.h"
-#include "donner/editor/TextPatch.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGAnimationQuery.h"
 #include "donner/svg/SVGDocument.h"
@@ -46,6 +44,7 @@
 #include "donner/svg/parser/ClockValueParser.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -583,127 +582,38 @@ void CopyPathOperationStyle(const svg::SVGElement& source, svg::SVGPathElement& 
   }
 }
 
-std::vector<AttributeWritebackTarget> CaptureSelectionTargets(
-    std::span<const svg::SVGElement> selection) {
-  std::vector<AttributeWritebackTarget> targets;
-  targets.reserve(selection.size());
+std::vector<std::size_t> CaptureSelectionOffsets(const AsyncSVGDocument& document,
+                                                 std::span<const svg::SVGElement> selection) {
+  std::vector<std::size_t> offsets;
+  if (!document.hasSourceView()) {
+    return offsets;
+  }
+  const svg::source::SourceView& view = document.sourceView();
+  offsets.reserve(selection.size());
   for (const svg::SVGElement& element : selection) {
-    if (std::optional<AttributeWritebackTarget> target = captureAttributeWritebackTarget(element);
-        target.has_value()) {
-      targets.push_back(std::move(*target));
+    if (const std::optional<SourceRange> open = view.openingTagRange(element);
+        open.has_value() && open->start.offset.has_value()) {
+      offsets.push_back(view.documentToPaneOffset(*open->start.offset));
     }
   }
-  return targets;
+  return offsets;
 }
 
-// Rehydrate a snapshot's target element against the live document.
-//
-// - If the snapshot never captured a `writebackTarget` (the element had no
-//   XML node backing at capture time), there is nothing to rehydrate against;
-//   trust the originally captured element - this is the common case for
-//   snapshots that never survive a reparse.
-// - If a `writebackTarget` was captured but the document has since been
-//   reparsed (or is momentarily absent) such that the target no longer
-//   resolves, return `std::nullopt` rather than silently falling back to the
-//   pre-reparse `snapshot.element`. That handle may still be a technically
-//   live reference into an orphaned pre-reparse document (kept alive only by
-//   this snapshot's own reference), so applying a mutation - or worse,
-//   computing a fresh writeback target - against it risks writing a
-//   correctly-shaped but wrongly-targeted patch into the live source text.
-std::optional<svg::SVGElement> ResolveSnapshotElement(AsyncSVGDocument& document,
-                                                      const UndoSnapshot& snapshot) {
-  if (!snapshot.writebackTarget.has_value()) {
-    return snapshot.element;
+std::vector<svg::SVGElement> ResolveSelectionOffsets(const AsyncSVGDocument& document,
+                                                     std::span<const std::size_t> offsets) {
+  std::vector<svg::SVGElement> resolved;
+  if (!document.hasSourceView()) {
+    return resolved;
   }
-
-  if (!document.hasDocument()) {
-    return std::nullopt;
-  }
-
-  return resolveAttributeWritebackTarget(document.document(), *snapshot.writebackTarget);
-}
-
-void ApplyTimelineSnapshot(EditorApp& app, AsyncSVGDocument& document,
-                           const UndoSnapshot& snapshot) {
-  if (snapshot.kind == UndoSnapshot::Kind::DocumentSource) {
-    app.restoreSelectionAfterNextDocumentReplace(snapshot.selectionTargets);
-    app.applyMutation(EditorCommand::ReplaceDocumentCommand(snapshot.documentSource,
-                                                            /*preserveUndoOnReparse=*/true));
-    return;
-  }
-
-  const std::optional<svg::SVGElement> liveElement = ResolveSnapshotElement(document, snapshot);
-  if (!liveElement.has_value()) {
-    // Rehydration was attempted (the snapshot carried a `writebackTarget`)
-    // but failed - a structural edit since this entry was captured means
-    // the target no longer resolves in the live document. There is nothing
-    // safe to replay this entry against; skip it gracefully instead of
-    // dereferencing the stale pre-reparse handle. Extras (grouped
-    // multi-element gestures) are independent snapshots, so still give each
-    // of them a chance to resolve on their own.
-    for (const UndoSnapshot& extra : snapshot.extras) {
-      ApplyTimelineSnapshot(app, document, extra);
+  const svg::source::SourceView& view = document.sourceView();
+  resolved.reserve(offsets.size());
+  for (const std::size_t offset : offsets) {
+    if (const std::optional<svg::SVGElement> element = view.elementAtPaneOpeningOffset(offset);
+        element.has_value()) {
+      resolved.push_back(*element);
     }
-    return;
   }
-
-  if (snapshot.kind == UndoSnapshot::Kind::Attribute) {
-    if (snapshot.attributeName == kLockedAttributeName && snapshot.attributeValue.has_value()) {
-      // Locking deselects the layer, whether by the toggle or by replaying it.
-      app.deselectElementAndDescendants(*liveElement);
-    }
-    if (snapshot.attributeValue.has_value()) {
-      app.applyMutation(EditorCommand::SetAttributeCommand(*liveElement, snapshot.attributeName,
-                                                           *snapshot.attributeValue));
-    } else {
-      app.applyMutation(
-          EditorCommand::RemoveAttributeCommand(*liveElement, snapshot.attributeName));
-    }
-    for (const UndoSnapshot& extra : snapshot.extras) {
-      ApplyTimelineSnapshot(app, document, extra);
-    }
-    return;
-  }
-
-  // Route the restored transform through the command queue so every
-  // DOM write - tool drags, text-pane re-parse, and undo - goes through
-  // the same mutation seam. The queue coalesces with any pending
-  // commands and applies on the next `flushFrame()`.
-  app.applyMutation(EditorCommand::SetTransformCommand(*liveElement, snapshot.transform));
-
-  // Capture the source-text writeback target BEFORE the command drains
-  // so the path-based target resolves against the in-sync document.
-  // The writeback will be applied by `main.cc` after `flushFrame()`
-  // lands the undone transform on the element - at that point the
-  // transform the user sees on the canvas and the `transform=` value
-  // in the source must agree. Without this the DOM reverts but the
-  // source keeps the post-drag text, and the next edit lands on the
-  // wrong baseline.
-  if (snapshot.writebackTarget.has_value()) {
-    app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-        .target = *snapshot.writebackTarget,
-        .transform = snapshot.transform,
-        .sourceTransformAttributeValue = snapshot.sourceTransformAttributeValue,
-        .restoreSourceTransformAttributeValue = snapshot.restoreSourceTransformAttributeValue,
-        .writesToInlineStyle = snapshot.writesToInlineStyle,
-        .writesImportantInlineStyle = snapshot.writesImportantInlineStyle,
-        .sourceStyleAttributeValue = snapshot.sourceStyleAttributeValue,
-        .restoreSourceStyleAttributeValue = snapshot.restoreSourceStyleAttributeValue});
-  } else if (auto target = captureAttributeWritebackTarget(*liveElement); target.has_value()) {
-    app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
-        .target = std::move(*target),
-        .transform = snapshot.transform,
-        .sourceTransformAttributeValue = snapshot.sourceTransformAttributeValue,
-        .restoreSourceTransformAttributeValue = snapshot.restoreSourceTransformAttributeValue,
-        .writesToInlineStyle = snapshot.writesToInlineStyle,
-        .writesImportantInlineStyle = snapshot.writesImportantInlineStyle,
-        .sourceStyleAttributeValue = snapshot.sourceStyleAttributeValue,
-        .restoreSourceStyleAttributeValue = snapshot.restoreSourceStyleAttributeValue});
-  }
-
-  for (const UndoSnapshot& extra : snapshot.extras) {
-    ApplyTimelineSnapshot(app, document, extra);
-  }
+  return resolved;
 }
 
 /// Whether an attribute's value can be a bare `#id` reference: only `href`, with or without a
@@ -1437,7 +1347,6 @@ std::optional<EditorCommand::TextSpanEdit> MapStyleReplacement(
       return std::nullopt;
     }
     return EditorCommand::TextSpanEdit{
-        .childIndex = std::nullopt,
         .startOffset = relStart,
         .endOffset = relEnd,
         .replacement = rep.text,
@@ -1448,7 +1357,6 @@ std::optional<EditorCommand::TextSpanEdit> MapStyleReplacement(
     return std::nullopt;
   }
   return EditorCommand::TextSpanEdit{
-      .childIndex = std::nullopt,
       .startOffset = relStart,
       .endOffset = relEnd,
       .replacement = std::string(escaped->str()),
@@ -1495,7 +1403,6 @@ std::optional<EditorCommand::TextSpanEdit> CoalesceStyleBodyEdits(
     merged.append(rawBody.substr(cursor, lastEnd - cursor));
   }
   return EditorCommand::TextSpanEdit{
-      .childIndex = std::nullopt,
       .startOffset = firstStart,
       .endOffset = lastEnd,
       .replacement = std::move(merged),
@@ -2008,6 +1915,67 @@ std::vector<svg::SVGElement> TopmostSelected(std::span<const svg::SVGElement> se
   return topmost;
 }
 
+std::optional<svg::SVGElement> FindElementByExactId(const svg::SVGElement& root,
+                                                    std::string_view id) {
+  std::vector<svg::SVGElement> stack;
+  stack.push_back(root);
+  while (!stack.empty()) {
+    svg::SVGElement current = stack.back();
+    stack.pop_back();
+    if (current.id() == id) {
+      return current;
+    }
+    for (std::optional<svg::SVGElement> child = current.lastChild(); child.has_value();
+         child = child->previousSibling()) {
+      stack.push_back(*child);
+    }
+  }
+  return std::nullopt;
+}
+
+std::vector<std::pair<std::string, std::optional<std::size_t>>> CaptureSelectionRemapHints(
+    const AsyncSVGDocument& document, std::span<const svg::SVGElement> selection) {
+  std::vector<std::pair<std::string, std::optional<std::size_t>>> hints;
+  hints.reserve(selection.size());
+  for (const svg::SVGElement& element : selection) {
+    std::string id = element.id().str();
+    std::optional<std::size_t> offset;
+    if (document.hasSourceView()) {
+      const svg::source::SourceView& view = document.sourceView();
+      if (const std::optional<SourceRange> open = view.openingTagRange(element);
+          open.has_value() && open->start.offset.has_value()) {
+        offset = view.documentToPaneOffset(*open->start.offset);
+      }
+    }
+    hints.emplace_back(std::move(id), offset);
+  }
+  return hints;
+}
+
+std::vector<svg::SVGElement> ResolveSelectionRemapHints(
+    const AsyncSVGDocument& document,
+    const std::vector<std::pair<std::string, std::optional<std::size_t>>>& hints) {
+  std::vector<svg::SVGElement> resolved;
+  if (!document.hasDocument()) {
+    return resolved;
+  }
+  const svg::SVGElement root = document.document().svgElement();
+  for (const auto& [id, offset] : hints) {
+    std::optional<svg::SVGElement> found;
+    if (!id.empty()) {
+      found = FindElementByExactId(root, id);
+    }
+    if (!found.has_value() && offset.has_value() && document.hasSourceView()) {
+      found = document.sourceView().elementAtPaneOpeningOffset(*offset);
+    }
+    if (found.has_value() &&
+        std::find(resolved.begin(), resolved.end(), *found) == resolved.end()) {
+      resolved.push_back(*found);
+    }
+  }
+  return resolved;
+}
+
 }  // namespace
 
 EditorApp::EditorApp() = default;
@@ -2021,13 +1989,11 @@ bool EditorApp::loadFromString(std::string_view svgBytes) {
   refreshFirstSelectionCache();
   controller_.reset();
   undoTimeline_.clear();
-  pendingTransformWritebacks_.clear();
-  pendingElementRemoveWritebacks_.clear();
   pendingDocumentSourceUndo_.reset();
   undoGesture_.reset();
   pendingSelectionAfterFlush_.reset();
   pendingReplacementSelectionAfterFlush_.reset();
-  pendingSelectionRestoreTargets_.reset();
+  pendingSelectionRestoreOffsets_.reset();
   const bool result = document_.loadFromString(svgBytes);
   // A successful load resets the dirty state - the in-memory document
   // now matches the last-loaded bytes. `setCurrentFilePath` should be
@@ -2041,9 +2007,8 @@ bool EditorApp::loadFromString(std::string_view svgBytes) {
   return result;
 }
 
-void EditorApp::restoreSelectionAfterNextDocumentReplace(
-    std::vector<AttributeWritebackTarget> targets) {
-  pendingSelectionRestoreTargets_ = std::move(targets);
+void EditorApp::restoreSelectionAfterNextDocumentReplace(std::vector<std::size_t> openingOffsets) {
+  pendingSelectionRestoreOffsets_ = std::move(openingOffsets);
 }
 
 bool EditorApp::revertToCleanSource() {
@@ -2062,15 +2027,10 @@ bool EditorApp::revertToCleanSource() {
 
 bool EditorApp::flushFrame() {
   std::optional<svg::SVGDocument> documentBeforeFlush;
-  std::vector<AttributeWritebackTarget> selectionTargets;
+  std::vector<std::pair<std::string, std::optional<std::size_t>>> selectionHints;
   if (document_.hasDocument()) {
     documentBeforeFlush = document_.document();
-    selectionTargets.reserve(selection_.size());
-    for (const auto& element : selection_) {
-      if (auto target = captureAttributeWritebackTarget(element); target.has_value()) {
-        selectionTargets.push_back(std::move(*target));
-      }
-    }
+    selectionHints = CaptureSelectionRemapHints(document_, selection_);
   }
 
   const bool appliedCommands = document_.flushFrame();
@@ -2092,7 +2052,14 @@ bool EditorApp::flushFrame() {
   }
 
   const bool documentReplaced =
-      reconcileDocumentReplacement(documentBeforeFlush, selectionTargets, documentFlush);
+      reconcileDocumentReplacement(documentBeforeFlush, selectionHints, documentFlush);
+  if (documentFlush.undoSelectionAfter.has_value()) {
+    selection_ = ResolveSelectionOffsets(document_, *documentFlush.undoSelectionAfter);
+    std::erase_if(selection_, [](const svg::SVGElement& element) { return IsLocked(element); });
+    refreshFirstSelectionCache();
+    controller_.reset();
+    controllerVersion_ = 0;
+  }
   restorePendingSelectionTargets();
 
   if (pendingSelectionAfterFlush_.has_value()) {
@@ -2111,7 +2078,7 @@ bool EditorApp::flushFrame() {
 
 bool EditorApp::reconcileDocumentReplacement(
     const std::optional<svg::SVGDocument>& documentBeforeFlush,
-    const std::vector<AttributeWritebackTarget>& selectionTargets,
+    const std::vector<std::pair<std::string, std::optional<std::size_t>>>& selectionHints,
     const AsyncSVGDocument::FlushResult& documentFlush) {
   const bool documentReplaced = documentBeforeFlush.has_value() && document_.hasDocument() &&
                                 !(*documentBeforeFlush == document_.document());
@@ -2122,41 +2089,26 @@ bool EditorApp::reconcileDocumentReplacement(
   focusedUse_.reset();
   previousEditingScopes_.clear();
   focusedInstanceFromSource_ = Transform2d();
-  std::vector<svg::SVGElement> remappedSelection;
-  remappedSelection.reserve(selectionTargets.size());
-  for (const auto& target : selectionTargets) {
-    if (auto element = resolveAttributeWritebackTarget(document_.document(), target);
-        element.has_value()) {
-      remappedSelection.push_back(*element);
-    }
-  }
-  selection_ = std::move(remappedSelection);
+  selection_ = ResolveSelectionRemapHints(document_, selectionHints);
   refreshFirstSelectionCache();
   controller_.reset();
   controllerVersion_ = 0;
-  if (!(documentFlush.replacedDocument && documentFlush.preserveUndoOnReparse)) {
+  if (!documentFlush.appliedUndoStep &&
+      !(documentFlush.replacedDocument && documentFlush.preserveUndoOnReparse)) {
     undoTimeline_.clear();
   }
   return true;
 }
 
 void EditorApp::restorePendingSelectionTargets() {
-  if (!pendingSelectionRestoreTargets_.has_value() || !document_.hasDocument()) {
+  if (!pendingSelectionRestoreOffsets_.has_value() || !document_.hasDocument()) {
     return;
   }
-  std::vector<svg::SVGElement> restoredSelection;
-  restoredSelection.reserve(pendingSelectionRestoreTargets_->size());
-  for (const AttributeWritebackTarget& target : *pendingSelectionRestoreTargets_) {
-    if (auto element = resolveAttributeWritebackTarget(document_.document(), target);
-        element.has_value()) {
-      restoredSelection.push_back(*element);
-    }
-  }
-  selection_ = std::move(restoredSelection);
+  selection_ = ResolveSelectionOffsets(document_, *pendingSelectionRestoreOffsets_);
   refreshFirstSelectionCache();
   controller_.reset();
   controllerVersion_ = 0;
-  pendingSelectionRestoreTargets_.reset();
+  pendingSelectionRestoreOffsets_.reset();
 }
 
 void EditorApp::resolvePendingReplacementSelection(bool documentReplaced) {
@@ -2188,13 +2140,22 @@ void EditorApp::consumePendingDocumentSourceUndo() {
     return;
   }
   if (document_.hasSourceView()) {
-    std::string sourceAfter(document_.sourceText());
-    if (sourceAfter != pendingDocumentSourceUndo_->before.documentSource) {
-      UndoSnapshot after =
-          captureDocumentSourceSnapshot(pendingDocumentSourceUndo_->before.element, sourceAfter);
-      after.selectionTargets = CaptureSelectionTargets(selection_);
-      undoTimeline_.record(pendingDocumentSourceUndo_->label,
-                           std::move(pendingDocumentSourceUndo_->before), std::move(after));
+    const auto& flushResult = document_.lastFlushResult();
+    UndoStep step;
+    step.origin = UndoOrigin::Canvas;
+    if (!flushResult.replacedDocument && !flushResult.undoChanges.empty()) {
+      step.changes = flushResult.undoChanges;
+    } else if (const std::optional<UndoTextChange> change = computeMinimalUndoTextChange(
+                   pendingDocumentSourceUndo_->beforeSource, document_.sourceText());
+               change.has_value()) {
+      UndoTextChange paneChange = *change;
+      paneChange.offset = document_.sourceView().documentToPaneOffset(paneChange.offset);
+      step.changes.push_back(std::move(paneChange));
+    }
+    if (!step.changes.empty()) {
+      step.selectionBefore = std::move(pendingDocumentSourceUndo_->selectionBefore);
+      step.selectionAfter = CaptureSelectionOffsets(document_, selection_);
+      undoTimeline_.record(pendingDocumentSourceUndo_->label, std::move(step));
     }
   }
   pendingDocumentSourceUndo_.reset();
@@ -2670,11 +2631,10 @@ bool EditorApp::applyElementMove(svg::SVGElement element, svg::SVGElement parent
                                  std::optional<svg::SVGElement> referenceElement,
                                  std::string_view undoLabel) {
   if (document_.hasSourceView()) {
-    UndoSnapshot before = captureDocumentSourceSnapshot(element, document_.sourceText());
-    before.selectionTargets = CaptureSelectionTargets(selection_);
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = std::string(undoLabel),
-        .before = std::move(before),
+        .beforeSource = std::string(document_.sourceText()),
+        .selectionBefore = CaptureSelectionOffsets(document_, selection_),
     };
   }
 
@@ -2801,11 +2761,10 @@ bool EditorApp::renameSelectedElement(std::string_view newId) {
     }
   }
   if (document_.hasSourceView()) {
-    UndoSnapshot before = captureDocumentSourceSnapshot(element, document_.sourceText());
-    before.selectionTargets = CaptureSelectionTargets(selection_);
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = "Rename element",
-        .before = std::move(before),
+        .beforeSource = std::string(document_.sourceText()),
+        .selectionBefore = CaptureSelectionOffsets(document_, selection_),
     };
   }
   applyMutation(EditorCommand::SetAttributeCommand(element, "id", newIdStr));
@@ -2860,20 +2819,71 @@ bool IsLockGatedCommand(const EditorCommand& command) {
   }
 }
 
+namespace {
+
+bool IsElementOrDescendantOf(const svg::SVGElement& candidate, const svg::SVGElement& ancestor) {
+  for (std::optional<svg::SVGElement> cur = candidate; cur.has_value();
+       cur = cur->parentElement()) {
+    if (*cur == ancestor) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<svg::SVGElement> FilterElementsOutsideSubtree(
+    const std::vector<svg::SVGElement>& elements, const svg::SVGElement& excludedRoot) {
+  std::vector<svg::SVGElement> remaining;
+  for (const svg::SVGElement& selected : elements) {
+    if (!IsElementOrDescendantOf(selected, excludedRoot)) {
+      remaining.push_back(selected);
+    }
+  }
+  return remaining;
+}
+
+void ShiftSelectionOffsetsAfterByteDelta(std::vector<std::size_t>& offsets, std::size_t editOffset,
+                                         std::ptrdiff_t byteShift) {
+  for (std::size_t& selOffset : offsets) {
+    if (editOffset < selOffset) {
+      const std::ptrdiff_t adjusted = static_cast<std::ptrdiff_t>(selOffset) + byteShift;
+      selOffset = adjusted > 0 ? static_cast<std::size_t>(adjusted) : 0;
+    }
+  }
+}
+
+}  // namespace
+
 void EditorApp::recordAttributeToggleUndo(std::string_view label, const svg::SVGElement& element,
                                           std::string_view attributeName,
                                           std::optional<std::string> valueAfter) {
-  // The live attribute is current: toggles come from UI clicks, and each frame flushes its queue.
-  std::optional<std::string> valueBefore;
-  if (const std::optional<RcString> current = element.getAttribute(attributeName);
-      current.has_value()) {
-    valueBefore = std::string(current->str());
-  }
-  if (valueBefore == valueAfter) {
+  if (!document_.hasSourceView()) {
     return;
   }
-  undoTimeline_.record(label, captureAttributeSnapshot(element, attributeName, valueBefore),
-                       captureAttributeSnapshot(element, attributeName, std::move(valueAfter)));
+  const svg::source::SourceView& view = document_.sourceView();
+  const std::optional<svg::source::SourceByteDelta> delta = view.planAttributeChange(
+      element, xml::XMLQualifiedNameRef(attributeName),
+      valueAfter.has_value() ? std::optional<std::string_view>(*valueAfter) : std::nullopt);
+  if (!delta.has_value() || delta->oldText == delta->newText) {
+    return;
+  }
+  UndoStep step;
+  step.origin = UndoOrigin::Canvas;
+  const std::size_t paneOffset = view.documentToPaneOffset(delta->start);
+  step.changes.push_back(UndoTextChange{
+      .offset = paneOffset,
+      .oldBytes = delta->oldText,
+      .newBytes = delta->newText,
+  });
+  step.selectionBefore = CaptureSelectionOffsets(document_, selection_);
+  const bool locking = attributeName == kLockedAttributeName && valueAfter.has_value();
+  step.selectionAfter = locking ? CaptureSelectionOffsets(
+                                      document_, FilterElementsOutsideSubtree(selection_, element))
+                                : step.selectionBefore;
+  const std::ptrdiff_t shift = static_cast<std::ptrdiff_t>(delta->newText.size()) -
+                               static_cast<std::ptrdiff_t>(delta->oldText.size());
+  ShiftSelectionOffsetsAfterByteDelta(step.selectionAfter, paneOffset, shift);
+  undoTimeline_.record(label, std::move(step));
 }
 
 void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
@@ -3227,11 +3237,10 @@ bool EditorApp::applyPathOperation(PathOperationKind operation) {
   CopyPathOperationStyle(baseElement, resultPath);
 
   if (document_.hasSourceView()) {
-    UndoSnapshot before = captureDocumentSourceSnapshot(baseElement, document_.sourceText());
-    before.selectionTargets = CaptureSelectionTargets(selected);
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = "Path operation",
-        .before = std::move(before),
+        .beforeSource = std::string(document_.sourceText()),
+        .selectionBefore = CaptureSelectionOffsets(document_, selected),
     };
   }
 
@@ -3314,12 +3323,11 @@ bool EditorApp::unbundleCompoundPath(std::optional<svg::SVGElement> target) {
   replacementSelection.reserve(split.components.size());
 
   if (document_.hasSourceView()) {
-    UndoSnapshot before = captureDocumentSourceSnapshot(sourcePath, document_.sourceText());
     const std::array<svg::SVGElement, 1> sourceSelection = {sourcePath};
-    before.selectionTargets = CaptureSelectionTargets(sourceSelection);
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = "Unbundle compound path",
-        .before = std::move(before),
+        .beforeSource = std::string(document_.sourceText()),
+        .selectionBefore = CaptureSelectionOffsets(document_, sourceSelection),
     };
   }
 
@@ -3338,29 +3346,27 @@ bool EditorApp::unbundleCompoundPath(std::optional<svg::SVGElement> target) {
 }
 
 void EditorApp::recordDocumentSourceUndoOnNextFlush(std::string label,
-                                                    svg::SVGElement anchorElement,
+                                                    svg::SVGElement /*anchorElement*/,
                                                     std::string beforeSource,
                                                     bool preserveSelection) {
   pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
       .label = std::move(label),
-      .before = captureDocumentSourceSnapshot(anchorElement, beforeSource),
+      .beforeSource = std::move(beforeSource),
+      .selectionBefore = preserveSelection ? CaptureSelectionOffsets(document_, selection_)
+                                           : std::vector<std::size_t>{},
   };
-  if (preserveSelection) {
-    pendingDocumentSourceUndo_->before.selectionTargets = CaptureSelectionTargets(selection_);
-  }
 }
 
 void EditorApp::beginUndoGesture(std::string label) {
   if (undoGesture_.has_value() || !document_.hasSourceView()) {
     return;
   }
-  svg::SVGDocument& document = document_.document();
   ++undoGestureId_;
   undoGesture_ = PendingDocumentSourceUndo{
       .label = std::move(label),
-      .before = captureDocumentSourceSnapshot(document.svgElement(), document_.sourceText()),
+      .beforeSource = std::string(document_.sourceText()),
+      .selectionBefore = CaptureSelectionOffsets(document_, selection_),
   };
-  undoGesture_->before.selectionTargets = CaptureSelectionTargets(selection_);
 }
 
 void EditorApp::endUndoGesture() {
@@ -3450,30 +3456,20 @@ bool EditorApp::applyHistoryAction(bool undo, bool draftLive,
 
 void EditorApp::undo() {
   recordOpenUndoGesture();
-  auto snapshot = undoTimeline_.undo();
-  if (!snapshot.has_value()) {
+  std::optional<UndoStep> step = undoTimeline_.undo();
+  if (!step.has_value()) {
     return;
   }
-
-  if (snapshot->kind == UndoSnapshot::Kind::DocumentSource) {
-    pendingTransformWritebacks_.clear();
-    pendingElementRemoveWritebacks_.clear();
-  }
-  ApplyTimelineSnapshot(*this, document_, *snapshot);
+  applyMutation(EditorCommand::ApplyUndoStepCommand(std::move(*step)));
 }
 
 void EditorApp::redo() {
   recordOpenUndoGesture();
-  auto snapshot = undoTimeline_.redo();
-  if (!snapshot.has_value()) {
+  std::optional<UndoStep> step = undoTimeline_.redo();
+  if (!step.has_value()) {
     return;
   }
-
-  if (snapshot->kind == UndoSnapshot::Kind::DocumentSource) {
-    pendingTransformWritebacks_.clear();
-    pendingElementRemoveWritebacks_.clear();
-  }
-  ApplyTimelineSnapshot(*this, document_, *snapshot);
+  applyMutation(EditorCommand::ApplyUndoStepCommand(std::move(*step)));
 }
 
 namespace {

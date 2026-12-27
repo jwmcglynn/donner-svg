@@ -16,7 +16,6 @@
 #include "donner/base/Path.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/Tool.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGElement.h"
@@ -193,8 +192,8 @@ private:
   bool insertionFlushed_ = false;
   /// True once a release was requested; it completes when the document is free.
   bool releasePending_ = false;
-  /// The selection when the drag started, restored when the shape is removed.
-  std::vector<AttributeWritebackTarget> selectionBefore_;
+  /// Pane opening-tag offsets of the selection when the drag started, restored on remove.
+  std::vector<std::size_t> selectionBeforeOffsets_;
 };
 
 }  // namespace donner::editor

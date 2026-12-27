@@ -75,13 +75,14 @@ void ApplyStyleSubstringEdit(EditorApp& app, std::string_view label, std::string
   ASSERT_TRUE(result.accepted);
   ASSERT_FALSE(result.diagnostic.has_value()) << *result.diagnostic;
 
-  app.undoTimeline().record(std::string(label),
-                            UndoSnapshot{.kind = UndoSnapshot::Kind::DocumentSource,
-                                         .element = svgDoc.svgElement(),
-                                         .documentSource = before},
-                            UndoSnapshot{.kind = UndoSnapshot::Kind::DocumentSource,
-                                         .element = svgDoc.svgElement(),
-                                         .documentSource = std::string(view.sourceText())});
+  if (const std::optional<UndoTextChange> change =
+          computeMinimalUndoTextChange(before, view.sourceText());
+      change.has_value()) {
+    UndoStep step;
+    step.origin = UndoOrigin::Source;
+    step.changes.push_back(*change);
+    app.undoTimeline().record(std::string(label), std::move(step));
+  }
   std::ignore = app.flushFrame();
 }
 

@@ -1,147 +1,113 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "donner/base/Transform.h"
-#include "donner/editor/AttributeWriteback.h"
-#include "donner/svg/SVGElement.h"
-
 namespace donner::editor {
 
 /**
- * Captured state of an element at a point in time.
+ * One byte-span text replacement in pane-text coordinates.
  */
-struct UndoSnapshot {
-  /// The kind of state captured by this snapshot.
-  enum class Kind : std::uint8_t {
-    /// A graphics element's local transform.
-    Transform,
+struct UndoTextChange {
+  /// Inclusive byte offset in pane text before this replacement.
+  std::size_t offset = 0;
+  /// Bytes removed starting at \ref offset.
+  std::string oldBytes;
+  /// Bytes inserted starting at \ref offset.
+  std::string newBytes;
 
-    /// The full SVG source text for structural edits such as element deletion.
-    DocumentSource,
-
-    /// One attribute's value on one element, such as the Layers-panel `display` and lock
-    /// markers. Restored as a DOM attribute edit, so undo stays incremental.
-    Attribute,
-  };
-
-  /// Snapshot payload kind.
-  Kind kind = Kind::Transform;
-
-  /// The element this snapshot applies to.
-  svg::SVGElement element;
-
-  /// The captured transform.
-  Transform2d transform;
-
-  /// Stable locator for the element, used to resolve a live handle after a
-  /// self-initiated ReplaceDocument swaps the document identity.
-  std::optional<AttributeWritebackTarget> writebackTarget;
-
-  /// Exact `transform=` attribute bytes from the source pane, when undo
-  /// should restore the user's original text verbatim instead of the
-  /// canonical serializer output. `std::nullopt` means the attribute was
-  /// absent in the captured source.
-  std::optional<RcString> sourceTransformAttributeValue;
-
-  /// Whether `sourceTransformAttributeValue` should be restored verbatim.
-  /// When false, source writeback falls back to canonical serialization of
-  /// `transform`.
-  bool restoreSourceTransformAttributeValue = false;
-
-  /// True when the element's `transform` came from a CSS rule or inline `style`, so writeback
-  /// updates inline `style` instead of writing a `transform` presentation attribute.
-  bool writesToInlineStyle = false;
-
-  /// True when the winning CSS `transform` declaration is marked `!important`.
-  bool writesImportantInlineStyle = false;
-
-  /// Exact `style=` attribute bytes captured before the edit when `writesToInlineStyle` is true.
-  /// `std::nullopt` means the attribute was absent in the captured source.
-  std::optional<RcString> sourceStyleAttributeValue;
-
-  /// Whether `sourceStyleAttributeValue` should be restored verbatim (removing `style` when
-  /// absent).
-  bool restoreSourceStyleAttributeValue = false;
-
-  /// Full SVG source text for `Kind::DocumentSource` snapshots.
-  std::string documentSource;
-
-  /// Attribute restored by a `Kind::Attribute` snapshot.
-  std::string attributeName;
-
-  /// Value of `attributeName` for a `Kind::Attribute` snapshot; `std::nullopt` removes it.
-  std::optional<std::string> attributeValue;
-
-  /// Selection targets to restore after a `Kind::DocumentSource` snapshot reparses the document.
-  std::vector<AttributeWritebackTarget> selectionTargets;
-
-  /// Additional element snapshots that belong to the same user operation.
-  /// Multi-selection move/resize/rotate gestures use this so one UI undo
-  /// restores the whole manipulation instead of stepping through elements
-  /// one at a time.
-  std::vector<UndoSnapshot> extras;
+  /// Equality comparison.
+  bool operator==(const UndoTextChange& other) const = default;
 };
 
-/// Capture the current transform of an SVGElement as an undo snapshot.
-UndoSnapshot captureTransformSnapshot(const svg::SVGElement& element);
-
-/// Capture the full SVG source text for a structural undo snapshot.
-UndoSnapshot captureDocumentSourceSnapshot(const svg::SVGElement& anchorElement,
-                                           std::string_view source);
+/// Whether an undo step originated from a canvas/DOM mutation or a typed source-pane edit.
+enum class UndoOrigin : std::uint8_t {
+  /// Canvas, inspector, or tool DOM mutation.
+  Canvas,
+  /// Direct text edit in the source pane (including edits inside syntax drafts).
+  Source,
+};
 
 /**
- * Capture one attribute's value on an element for an attribute undo snapshot.
+ * Reversible byte-delta step in the unified chronological undo timeline.
  *
- * @param element Element that owns the attribute.
- * @param attributeName Attribute to restore.
- * @param attributeValue Value to restore, or `std::nullopt` to remove the attribute.
+ * No element paths or full-document source snapshots are stored; selection is restored by
+ * opening-tag byte offset in pane coordinates.
  */
-UndoSnapshot captureAttributeSnapshot(const svg::SVGElement& element,
-                                      std::string_view attributeName,
-                                      std::optional<std::string> attributeValue);
+struct UndoStep {
+  /// Origin of the edit (decides whether undo routes through accepted-document or pane edit).
+  UndoOrigin origin = UndoOrigin::Canvas;
 
-/// Apply a previously captured snapshot, including grouped extra element snapshots.
-void applySnapshot(const UndoSnapshot& snapshot);
+  /// Sequential text changes applied forward (`oldBytes` -> `newBytes`).
+  std::vector<UndoTextChange> changes;
 
-/// A single entry in the non-destructive undo timeline.
+  /// Pane-text opening-tag byte offsets of selected elements before this step.
+  std::vector<std::size_t> selectionBefore;
+
+  /// Pane-text opening-tag byte offsets of selected elements after this step.
+  std::vector<std::size_t> selectionAfter;
+
+  /// Source-pane cursor byte offset before this step (populated for \ref UndoOrigin::Source).
+  std::optional<std::size_t> cursorBefore;
+
+  /// Source-pane cursor byte offset after this step (populated for \ref UndoOrigin::Source).
+  std::optional<std::size_t> cursorAfter;
+
+  /// Return the inverse step that reverses \ref changes in reverse order and swaps
+  /// selection/cursor.
+  [[nodiscard]] UndoStep reversed() const;
+
+  /// Equality comparison.
+  bool operator==(const UndoStep& other) const = default;
+};
+
+/**
+ * Compute a single minimal \ref UndoTextChange transforming \p before into \p after, or
+ * `std::nullopt` when the strings are identical.
+ *
+ * @param before Text before the edit.
+ * @param after Text after the edit.
+ */
+[[nodiscard]] std::optional<UndoTextChange> computeMinimalUndoTextChange(std::string_view before,
+                                                                         std::string_view after);
+
+/// A single entry in the non-destructive chronological undo timeline.
 struct UndoEntry {
-  /// Human-readable label (e.g. "Move element").
+  /// Human-readable label (e.g. "Move element", "Edit source").
   std::string label;
 
-  /// Element state before the operation.
-  UndoSnapshot before;
-
-  /// Element state after the operation.
-  UndoSnapshot after;
+  /// Forward byte-delta step recorded for this entry.
+  UndoStep step;
 
   /// If this entry undoes another entry, the index of that entry.
-  std::optional<size_t> undoOf;
+  std::optional<std::size_t> undoOf;
 };
 
 /**
- * Non-destructive chronological undo timeline.
+ * Non-destructive chronological undo timeline shared by the canvas and the source pane.
  *
  * Uses an Emacs-style undo model: consecutive undos walk backward through the entry list,
  * reversing each entry. Any non-undo action breaks the chain. After a break, subsequent undos
  * traverse the entire list (including previous undo entries), allowing undo-of-undo to re-apply
  * a previously reversed action.
- *
- * No entries are ever removed. The full editing history is preserved indefinitely.
  */
 class UndoTimeline {
 public:
-  /// Begin a drag transaction. The before snapshot is captured now; the after snapshot is captured
-  /// on commit. Nested calls are ignored (outermost transaction wins).
-  void beginTransaction(std::string_view label, UndoSnapshot before);
+  /// Begin a multi-flush transaction. Nested calls are ignored (outermost transaction wins).
+  void beginTransaction(std::string_view label, UndoOrigin origin = UndoOrigin::Canvas,
+                        std::vector<std::size_t> selectionBefore = {});
 
-  /// Commit the current transaction with the given after snapshot.
-  void commitTransaction(UndoSnapshot after);
+  /// Append forward byte changes produced inside the currently open transaction.
+  void appendTransactionChanges(std::span<const UndoTextChange> changes);
+
+  /// Commit the current transaction if it accumulated at least one change.
+  void commitTransaction(std::vector<std::size_t> selectionAfter = {});
 
   /// Discard the current transaction without recording an entry.
   void abortTransaction();
@@ -150,16 +116,15 @@ public:
   [[nodiscard]] bool inTransaction() const { return pendingTransaction_.has_value(); }
 
   /// Record a complete single-step action (breaks any active undo chain).
-  void record(std::string_view label, UndoSnapshot before, UndoSnapshot after);
+  void record(std::string_view label, UndoStep step);
 
-  /// Undo the next entry in the current undo chain. If no chain is active, starts a new chain
-  /// from the end of the timeline. Returns the snapshot the caller should apply, or nullopt if
-  /// there is nothing to undo.
-  std::optional<UndoSnapshot> undo();
+  /// Undo the next entry in the current undo chain. Returns the reversed \ref UndoStep the caller
+  /// should apply, or `std::nullopt` if there is nothing to undo.
+  std::optional<UndoStep> undo();
 
-  /// Redo the most recently undone entry. Returns the snapshot the caller
-  /// should apply, or nullopt if there is nothing to redo.
-  std::optional<UndoSnapshot> redo();
+  /// Redo the most recently undone entry. Returns the \ref UndoStep the caller should apply, or
+  /// `std::nullopt` if there is nothing to redo.
+  std::optional<UndoStep> redo();
 
   /// Whether there is an entry to undo (either in the current chain or by starting a new one).
   [[nodiscard]] bool canUndo() const;
@@ -171,10 +136,10 @@ public:
   [[nodiscard]] std::optional<std::string_view> nextUndoLabel() const;
 
   /// Number of entries in the timeline.
-  [[nodiscard]] size_t entryCount() const { return entries_.size(); }
+  [[nodiscard]] std::size_t entryCount() const { return entries_.size(); }
 
   /// Counter that changes whenever the history does: an entry is recorded, undone or redone, or
-  /// the history is cleared. Equal values mean nothing happened to the history in between.
+  /// the history is cleared.
   [[nodiscard]] std::uint64_t revision() const { return revision_; }
 
   /// Break the current undo chain (called on any non-undo user action).
@@ -184,21 +149,20 @@ public:
   void clear();
 
 private:
-  static constexpr size_t kCursorExhausted = static_cast<size_t>(-1);
+  static constexpr std::size_t kCursorExhausted = static_cast<std::size_t>(-1);
 
   std::vector<UndoEntry> entries_;
 
   struct PendingTransaction {
     std::string label;
-    UndoSnapshot before;
+    UndoStep step;
   };
   std::optional<PendingTransaction> pendingTransaction_;
 
-  /// Undo chain state.
   bool inUndoChain_ = false;
-  size_t undoCursor_ = 0;  ///< Entry index being reversed during the chain.
-  size_t chainStart_ = 0;  ///< entries_.size() when the chain started.
-  std::vector<size_t> redoStack_;
+  std::size_t undoCursor_ = 0;  ///< Entry index being reversed during the chain.
+  std::size_t chainStart_ = 0;  ///< `entries_.size()` when the chain started.
+  std::vector<std::size_t> redoStack_;
   std::uint64_t revision_ = 0;
 };
 

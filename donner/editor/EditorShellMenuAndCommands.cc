@@ -46,7 +46,6 @@
 #include "donner/css/CSS.h"
 #include "donner/css/parser/ColorParser.h"
 #include "donner/css/parser/ValueParser.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
 #include "donner/editor/DocumentSave.h"

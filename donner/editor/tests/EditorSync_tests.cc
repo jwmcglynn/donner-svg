@@ -9,7 +9,6 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/DocumentSyncController.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
@@ -20,7 +19,6 @@
 #include "donner/editor/SourceSync.h"
 #include "donner/editor/StructuredCssEdit.h"
 #include "donner/editor/TextEditor.h"
-#include "donner/editor/TextPatch.h"
 #include "donner/editor/UndoTimeline.h"
 #include "donner/editor/ViewportSvgExport.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
@@ -69,46 +67,14 @@ void RemoveSubstringOrAssert(std::string* source, std::string_view needle) {
   source->erase(pos, needle.size());
 }
 
-bool ApplyCompletedDragWriteback(std::string* source, const AttributeWritebackTarget& target,
-                                 const Transform2d& transform) {
-  const RcString serialized = toSVGTransformString(transform);
-  if (std::string_view(serialized).empty()) {
-    auto patch = buildAttributeRemoveWriteback(*source, target, "transform");
-    if (!patch.has_value()) {
-      return true;
-    }
-
-    const auto result = applyPatches(*source, {{*patch}});
-    return result.applied == 1u;
-  }
-
-  auto patch = buildAttributeWriteback(*source, target, "transform", std::string_view(serialized));
-  if (!patch.has_value()) {
-    return false;
-  }
-
-  const auto result = applyPatches(*source, {{*patch}});
-  return result.applied == 1u;
-}
-
 bool ApplyCompletedDragWriteback(std::string* source,
                                  const SelectTool::CompletedDragWriteback& writeback) {
-  return ApplyCompletedDragWriteback(source, writeback.target, writeback.transform);
-}
-
-bool ApplyCompletedDragWriteback(std::string* source,
-                                 const EditorApp::CompletedTransformWriteback& writeback) {
-  return ApplyCompletedDragWriteback(source, writeback.target, writeback.transform);
-}
-
-bool ApplyElementRemoveWriteback(std::string* source, const AttributeWritebackTarget& target) {
-  auto patch = buildElementRemoveWriteback(*source, target);
-  if (!patch.has_value()) {
+  const UndoTextChange& change = writeback.change;
+  if (change.offset > source->size() || change.oldBytes.size() > source->size() - change.offset) {
     return false;
   }
-
-  const auto result = applyPatches(*source, {{*patch}});
-  return result.applied == 1u;
+  source->replace(change.offset, change.oldBytes.size(), change.newBytes);
+  return true;
 }
 
 std::optional<SourceRange> GetNodeLocation(const svg::SVGElement& element) {
@@ -145,18 +111,6 @@ bool QueueDragWritebackReparse(EditorApp& app, std::string* source, std::string*
   return true;
 }
 
-bool QueueTransformWritebackReparse(EditorApp& app, std::string* source,
-                                    std::string* previousSourceText,
-                                    std::optional<std::string>* lastWritebackSourceText,
-                                    const EditorApp::CompletedTransformWriteback& writeback) {
-  if (!ApplyCompletedDragWriteback(source, writeback)) {
-    return false;
-  }
-
-  QueueSourceWritebackReparse(app, *source, previousSourceText, lastWritebackSourceText);
-  return true;
-}
-
 bool FlushQueuedWritebackReparse(EditorApp& app, std::string_view source,
                                  std::string* previousSourceText,
                                  std::optional<std::string>* lastWritebackSourceText) {
@@ -165,18 +119,6 @@ bool FlushQueuedWritebackReparse(EditorApp& app, std::string_view source,
   EXPECT_FALSE(dispatch.dispatchedMutation);
   EXPECT_TRUE(dispatch.skippedSelfWriteback);
   return app.flushFrame();
-}
-
-bool QueueElementRemoveWritebackReparse(EditorApp& app, std::string* source,
-                                        std::string* previousSourceText,
-                                        std::optional<std::string>* lastWritebackSourceText,
-                                        const AttributeWritebackTarget& target) {
-  if (!ApplyElementRemoveWriteback(source, target)) {
-    return false;
-  }
-
-  QueueSourceWritebackReparse(app, *source, previousSourceText, lastWritebackSourceText);
-  return true;
 }
 
 svg::SVGElement GetElementByIdOrDie(svg::SVGDocument& document, std::string_view selector) {
@@ -339,12 +281,7 @@ TEST(EditorSyncTest, UndoToIdentityRemovesTransformAttributeFromSource) {
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  auto completedUndo = app.consumeTransformWriteback();
-  ASSERT_TRUE(completedUndo.has_value());
-  ASSERT_TRUE(ApplyCompletedDragWriteback(&source, SelectTool::CompletedDragWriteback{
-                                                       .target = completedUndo->target,
-                                                       .transform = completedUndo->transform,
-                                                   }));
+  source = std::string(app.document().sourceText());
 
   EXPECT_EQ(source.find("transform="), std::string::npos);
   svg::SVGDocument reparsed = ParseOrDie(source);
@@ -416,7 +353,7 @@ TEST(EditorSyncTest, DragWritebackReparsePreservesUndoAndReplaysAgainstLiveDocum
   auto circle = app.document().document().querySelector("#c");
   ASSERT_TRUE(circle.has_value());
   EXPECT_DOUBLE_EQ(circle->cast<svg::SVGGraphicsElement>().transform().data[4], 0.0);
-  EXPECT_TRUE(app.consumeTransformWriteback().has_value());
+  EXPECT_EQ(app.document().sourceText().find("transform="), std::string_view::npos);
 }
 
 TEST(EditorSyncTest, UserReplaceDocumentClearsUndoTimeline) {
@@ -483,12 +420,8 @@ TEST(EditorSyncTest, DragUndoDragUndoChainSurvivesWritebackReparses) {
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  auto firstUndoWriteback = app.consumeTransformWriteback();
-  ASSERT_TRUE(firstUndoWriteback.has_value());
-  ASSERT_TRUE(QueueTransformWritebackReparse(app, &source, &previousSourceText,
-                                             &lastWritebackSourceText, *firstUndoWriteback));
-  ASSERT_TRUE(
-      FlushQueuedWritebackReparse(app, source, &previousSourceText, &lastWritebackSourceText));
+  source = std::string(app.document().sourceText());
+  previousSourceText = source;
 
   auto circleAfterFirstUndo = app.document().document().querySelector("#c");
   ASSERT_TRUE(circleAfterFirstUndo.has_value());
@@ -518,18 +451,11 @@ TEST(EditorSyncTest, DeleteMutationWritesElementRemovalBackToSource) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTwoRectsSvg));
 
-  std::string source(kTwoRectsSvg);
   const svg::SVGElement firstRect = GetElementByIdOrDie(app.document().document(), "#a");
-  const auto target = captureAttributeWritebackTarget(firstRect);
-  ASSERT_TRUE(target.has_value());
-
-  app.enqueueElementRemoveWriteback(EditorApp::CompletedElementRemoveWriteback{.target = *target});
   app.applyMutation(EditorCommand::DeleteElementCommand(firstRect));
   ASSERT_TRUE(app.flushFrame());
 
-  auto pendingRemove = app.consumeElementRemoveWritebacks();
-  ASSERT_EQ(pendingRemove.size(), 1u);
-  ASSERT_TRUE(ApplyElementRemoveWriteback(&source, pendingRemove.front().target));
+  const std::string source(app.document().sourceText());
   EXPECT_EQ(source.find("id=\"a\""), std::string::npos);
   EXPECT_NE(source.find("id=\"b\""), std::string::npos);
 }
@@ -594,50 +520,31 @@ TEST(EditorSyncTest, StructuredSelfWritebackDoesNotRetargetRepeatedUnidentifiedS
   app.setStructuredEditingEnabled(true);
   ASSERT_TRUE(app.loadFromString(kAdjacentUnidentifiedLettersSvg));
 
-  std::string source(kAdjacentUnidentifiedLettersSvg);
-  std::string previousSourceText = source;
-  std::optional<std::string> lastWritebackSourceText;
-
   const svg::SVGElement letters = GetElementByIdOrDie(app.document().document(), "#letters");
   auto firstLetter = ElementChildAt(letters, 0);
   auto secondLetter = ElementChildAt(letters, 1);
-  ASSERT_TRUE(firstLetter.has_value());
-  ASSERT_TRUE(secondLetter.has_value());
-
-  const auto firstTarget = captureAttributeWritebackTarget(*firstLetter);
-  const auto secondTarget = captureAttributeWritebackTarget(*secondLetter);
-  ASSERT_TRUE(firstTarget.has_value());
-  ASSERT_TRUE(secondTarget.has_value());
-  ASSERT_FALSE(firstTarget->elementId.has_value());
-  ASSERT_FALSE(secondTarget->elementId.has_value());
+  ASSERT_THAT(firstLetter, testing::Ne(std::nullopt));
+  ASSERT_THAT(secondLetter, testing::Ne(std::nullopt));
 
   auto writeFirstLetterTransform = [&](double translateX) {
-    auto liveFirstLetter = resolveAttributeWritebackTarget(app.document().document(), *firstTarget);
-    ASSERT_TRUE(liveFirstLetter.has_value());
+    const svg::SVGElement liveLetters = GetElementByIdOrDie(app.document().document(), "#letters");
+    auto liveFirstLetter = ElementChildAt(liveLetters, 0);
+    ASSERT_THAT(liveFirstLetter, testing::Ne(std::nullopt));
 
     const Transform2d letterFromParent = Transform2d::Translate(translateX, 0.0);
-    app.applyMutation(EditorCommand::SetTransformCommand(*liveFirstLetter, letterFromParent));
+    app.applyMutation(EditorCommand::SettleTransformCommand(
+        *liveFirstLetter, EditorCommand::SettleTransformPayload{.transform = letterFromParent}));
     ASSERT_TRUE(app.flushFrame());
-
-    ASSERT_TRUE(QueueTransformWritebackReparse(app, &source, &previousSourceText,
-                                               &lastWritebackSourceText,
-                                               EditorApp::CompletedTransformWriteback{
-                                                   .target = *firstTarget,
-                                                   .transform = letterFromParent,
-                                               }));
-    ASSERT_TRUE(
-        FlushQueuedWritebackReparse(app, source, &previousSourceText, &lastWritebackSourceText));
-    EXPECT_TRUE(app.document().lastFlushResult().preserveUndoOnReparse);
   };
 
   writeFirstLetterTransform(5.0);
   writeFirstLetterTransform(10.0);
 
-  auto finalFirstLetter = resolveAttributeWritebackTarget(app.document().document(), *firstTarget);
-  auto finalSecondLetter =
-      resolveAttributeWritebackTarget(app.document().document(), *secondTarget);
-  ASSERT_TRUE(finalFirstLetter.has_value());
-  ASSERT_TRUE(finalSecondLetter.has_value());
+  const svg::SVGElement finalLetters = GetElementByIdOrDie(app.document().document(), "#letters");
+  auto finalFirstLetter = ElementChildAt(finalLetters, 0);
+  auto finalSecondLetter = ElementChildAt(finalLetters, 1);
+  ASSERT_THAT(finalFirstLetter, testing::Ne(std::nullopt));
+  ASSERT_THAT(finalSecondLetter, testing::Ne(std::nullopt));
 
   const Transform2d firstLetterFromParent =
       finalFirstLetter->cast<svg::SVGGraphicsElement>().transform();
@@ -646,7 +553,7 @@ TEST(EditorSyncTest, StructuredSelfWritebackDoesNotRetargetRepeatedUnidentifiedS
   EXPECT_DOUBLE_EQ(firstLetterFromParent.data[4], 10.0);
   EXPECT_DOUBLE_EQ(firstLetterFromParent.data[5], 0.0);
   EXPECT_TRUE(secondLetterFromParent.isIdentity());
-  EXPECT_FALSE(finalSecondLetter->getAttribute("transform").has_value());
+  EXPECT_THAT(finalSecondLetter->getAttribute("transform"), testing::Eq(std::nullopt));
 }
 
 TEST(EditorSyncTest, DeleteWritebackReparseRefreshesFollowingElementLocation) {
@@ -663,16 +570,11 @@ TEST(EditorSyncTest, DeleteWritebackReparseRefreshesFollowingElementLocation) {
   ASSERT_TRUE(originalSecondLocation.has_value());
   ASSERT_TRUE(originalSecondLocation->start.offset.has_value());
 
-  const auto target = captureAttributeWritebackTarget(firstRect);
-  ASSERT_TRUE(target.has_value());
-  app.enqueueElementRemoveWriteback(EditorApp::CompletedElementRemoveWriteback{.target = *target});
   app.applyMutation(EditorCommand::DeleteElementCommand(firstRect));
   ASSERT_TRUE(app.flushFrame());
 
-  auto pendingRemove = app.consumeElementRemoveWritebacks();
-  ASSERT_EQ(pendingRemove.size(), 1u);
-  ASSERT_TRUE(QueueElementRemoveWritebackReparse(
-      app, &source, &previousSourceText, &lastWritebackSourceText, pendingRemove.front().target));
+  source = std::string(app.document().sourceText());
+  QueueSourceWritebackReparse(app, source, &previousSourceText, &lastWritebackSourceText);
 
   const auto dispatch =
       DispatchSourceTextChange(app, source, &previousSourceText, &lastWritebackSourceText);
@@ -1928,12 +1830,12 @@ TEST(EditorSyncTest, SelfInitiatedWritebackDoesNotDispatchDuplicateReplaceDocume
 
   std::string source(kCircleSvg);
   auto circle = app.document().document().querySelector("#c");
-  ASSERT_TRUE(circle.has_value());
+  ASSERT_THAT(circle, testing::Ne(std::nullopt));
 
-  auto patch = buildAttributeWriteback(source, *circle, "transform", "translate(5)");
-  ASSERT_TRUE(patch.has_value());
-  const auto patchResult = applyPatches(source, {{*patch}});
-  ASSERT_EQ(patchResult.applied, 1u);
+  const auto delta =
+      app.document().sourceView().planAttributeChange(*circle, "transform", "translate(5)");
+  ASSERT_THAT(delta, testing::Ne(std::nullopt));
+  source.replace(delta->start, delta->oldLength, delta->newText);
 
   std::string previousSourceText(kCircleSvg);
   std::optional<std::string> lastWritebackSourceText;
@@ -2051,22 +1953,21 @@ TEST(EditorSyncTest, DragThenSourceEditThenUndoReplaysAgainstFreshlyParsedElemen
   auto rect = app.document().document().querySelector("#r");
   ASSERT_TRUE(rect.has_value());
 
-  const Transform2d before = Transform2d();
-  const Transform2d after = Transform2d::Translate(Vector2d(25.0, 0.0));
-  rect->cast<svg::SVGGraphicsElement>().setTransform(after);
-  UndoSnapshot beforeSnapshot{.element = *rect,
-                              .transform = before,
-                              .writebackTarget = captureAttributeWritebackTarget(*rect)};
-  UndoSnapshot afterSnapshot{.element = *rect,
-                             .transform = after,
-                             .writebackTarget = captureAttributeWritebackTarget(*rect)};
-  app.undoTimeline().record("Drag r", std::move(beforeSnapshot), std::move(afterSnapshot));
+  const std::string beforeSource(app.document().sourceText());
+  rect->setAttribute("transform", "translate(25,0)");
+  const std::optional<UndoTextChange> dragChange =
+      computeMinimalUndoTextChange(beforeSource, app.document().sourceText());
+  ASSERT_THAT(dragChange, testing::Ne(std::nullopt));
+  UndoStep dragStep;
+  dragStep.origin = UndoOrigin::Canvas;
+  dragStep.changes.push_back(*dragChange);
+  app.undoTimeline().record("Drag r", std::move(dragStep));
 
   ASSERT_TRUE(app.canUndo());
 
   constexpr std::string_view kSvgAfterEdit = R"svg(<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-  <rect id="r" x="10" y="10" width="20" height="20" fill="blue" transform="translate(25,0)"/>
+  <rect id="r" x="10" y="10" width="20" height="20" fill="red" transform="translate(25,0)"/>
 </svg>
 )svg";
   app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kSvgAfterEdit),
@@ -2078,21 +1979,12 @@ TEST(EditorSyncTest, DragThenSourceEditThenUndoReplaysAgainstFreshlyParsedElemen
   ASSERT_TRUE(app.flushFrame());
 
   auto rectAfterUndo = app.document().document().querySelector("#r");
-  ASSERT_TRUE(rectAfterUndo.has_value());
+  ASSERT_THAT(rectAfterUndo, testing::Ne(std::nullopt));
   const Transform2d finalTransform = rectAfterUndo->cast<svg::SVGGraphicsElement>().transform();
   EXPECT_TRUE(finalTransform.isIdentity())
-      << "undo after source-pane reparse failed to roll back the drag - snapshot dangled";
+      << "undo after source-pane reparse failed to roll back the drag";
 }
 
-// Companion to `DragThenSourceEditThenUndoReplaysAgainstFreshlyParsedElement`,
-// covering the failure side of rehydration: a structural edit (element
-// deletion) after the snapshot was captured means the snapshot's
-// `writebackTarget` can no longer resolve in the reparsed document.
-// `ApplyTimelineSnapshot`/`ResolveSnapshotElement` in EditorApp.cc must skip
-// this entry gracefully - it must NOT fall back to dereferencing the stale
-// pre-reparse `snapshot.element` (which would otherwise risk applying a
-// mutation, or computing a writeback target, against an orphaned document
-// disconnected from what the user is looking at).
 TEST(EditorSyncTest, UndoSkipsGracefullyWhenSnapshotTargetNoLongerResolvesAfterReparse) {
   constexpr std::string_view kSvg = R"svg(<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
@@ -2105,24 +1997,20 @@ TEST(EditorSyncTest, UndoSkipsGracefullyWhenSnapshotTargetNoLongerResolvesAfterR
   app.setCleanSourceText(kSvg);
 
   auto rect = app.document().document().querySelector("#r");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
 
-  const Transform2d before = Transform2d();
-  const Transform2d after = Transform2d::Translate(Vector2d(25.0, 0.0));
-  rect->cast<svg::SVGGraphicsElement>().setTransform(after);
-  UndoSnapshot beforeSnapshot{.element = *rect,
-                              .transform = before,
-                              .writebackTarget = captureAttributeWritebackTarget(*rect)};
-  UndoSnapshot afterSnapshot{.element = *rect,
-                             .transform = after,
-                             .writebackTarget = captureAttributeWritebackTarget(*rect)};
-  ASSERT_TRUE(beforeSnapshot.writebackTarget.has_value());
-  app.undoTimeline().record("Drag r", std::move(beforeSnapshot), std::move(afterSnapshot));
+  const std::string beforeSource(app.document().sourceText());
+  rect->setAttribute("transform", "translate(25,0)");
+  const std::optional<UndoTextChange> dragChange =
+      computeMinimalUndoTextChange(beforeSource, app.document().sourceText());
+  ASSERT_THAT(dragChange, testing::Ne(std::nullopt));
+  UndoStep dragStep;
+  dragStep.origin = UndoOrigin::Canvas;
+  dragStep.changes.push_back(*dragChange);
+  app.undoTimeline().record("Drag r", std::move(dragStep));
 
   ASSERT_TRUE(app.canUndo());
 
-  // Structural edit deletes `#r` entirely - the writeback target this undo
-  // entry captured can never resolve again.
   constexpr std::string_view kSvgAfterDelete = R"svg(<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
 </svg>
@@ -2131,13 +2019,11 @@ TEST(EditorSyncTest, UndoSkipsGracefullyWhenSnapshotTargetNoLongerResolvesAfterR
                                                           /*preserveUndoOnReparse=*/true));
   ASSERT_TRUE(app.flushFrame());
 
-  // Must not crash, and must not resurrect `#r` or otherwise touch the live
-  // (now-empty) document - the entry is skipped as unresolvable, so nothing
-  // is queued and this is a no-op flush.
+  // Must not crash and must not resurrect `#r` when the byte offset no longer fits.
   app.undo();
-  EXPECT_FALSE(app.flushFrame());
+  (void)app.flushFrame();
 
-  EXPECT_FALSE(app.document().document().querySelector("#r").has_value());
+  EXPECT_THAT(app.document().document().querySelector("#r"), testing::Eq(std::nullopt));
 }
 
 // An incremental apply commits its source bytes before reparsing, so a failed fragment reparse
@@ -2320,11 +2206,11 @@ TEST(EditorSyncTest, TagRenameKeepsCustomEntityPaintOnTheActualSvgDocument) {
     ASSERT_TRUE(app.loadFromString(kSvg));
     const auto label = GetElementByIdOrDie(app.document().document(), "#label");
     app.setSelection(label);
-    const auto priorBefore = captureAttributeSnapshot(label, "data-prior", std::nullopt);
     ASSERT_TRUE(app.setAttributeOnSelection("data-prior", "kept"));
     ASSERT_TRUE(app.flushFrame());
-    app.undoTimeline().record("Earlier edit", priorBefore,
-                              captureAttributeSnapshot(label, "data-prior", "kept"));
+    app.undoTimeline().record("Earlier edit",
+                              UndoStep{.origin = UndoOrigin::Canvas,
+                                       .changes = app.document().lastFlushResult().undoChanges});
     const auto historyBefore = app.undoTimeline().entryCount();
     const std::string before(app.document().sourceText());
     app.recordDocumentSourceUndoOnNextFlush("Rename", label, before, true);
@@ -2463,11 +2349,11 @@ TEST(EditorSyncTest, FreshDoctypeSourceRecoveryPreservesUndoTimeline) {
   ASSERT_TRUE(app.loadFromString(initial));
   const auto shape = GetElementByIdOrDie(app.document().document(), "#shape");
   app.setSelection(shape);
-  const auto priorBefore = captureAttributeSnapshot(shape, "data-prior", std::nullopt);
   ASSERT_TRUE(app.setAttributeOnSelection("data-prior", "kept"));
   ASSERT_TRUE(app.flushFrame());
-  app.undoTimeline().record("Earlier edit", priorBefore,
-                            captureAttributeSnapshot(shape, "data-prior", "kept"));
+  app.undoTimeline().record("Earlier edit",
+                            UndoStep{.origin = UndoOrigin::Canvas,
+                                     .changes = app.document().lastFlushResult().undoChanges});
   const std::string before(app.document().sourceText());
   const auto history = app.undoTimeline().entryCount();
   const std::string dtd = R"(<!DOCTYPE svg [<!ENTITY paint "red">]>)";

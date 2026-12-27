@@ -62,6 +62,16 @@ public:
     /// applied nothing.
     std::string pasteError;
     std::vector<xml::XMLSourceDelta> sourceDeltas;
+    /// Pane-space forward byte changes emitted by undo-recording commands in this flush.
+    std::vector<UndoTextChange> undoChanges;
+    /// Selection opening-tag pane offsets to restore when an `ApplyUndoStep` command ran.
+    std::optional<std::vector<std::size_t>> undoSelectionAfter;
+    /// Source-pane cursor byte offset to restore when an `ApplyUndoStep` command ran.
+    std::optional<std::size_t> undoCursorAfter;
+    /// True when the source pane should mirror `paneText()` directly (e.g. after undo/redo).
+    bool forceWholeSourceMirror = false;
+    /// True when an `ApplyUndoStep` command ran during this flush.
+    bool appliedUndoStep = false;
   };
 
   AsyncSVGDocument();
@@ -362,7 +372,9 @@ private:
                                std::optional<ParseDiagnostic> fatalError);
 
   /// Drain pending byte deltas from `sourceView_` into `lastFlushResult_.sourceDeltas`.
-  void drainSourceViewDeltas();
+  void drainSourceViewDeltas(bool recordUndoChanges = true);
+  void applySettleTransform(const EditorCommand& command);
+  void applyUndoStep(const EditorCommand& command);
 
   std::optional<svg::source::SourceView> sourceView_;
   CommandQueue queue_;

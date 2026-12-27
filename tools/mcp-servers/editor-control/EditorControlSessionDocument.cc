@@ -12,10 +12,8 @@
 #include <vector>
 
 #include "donner/base/Box.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/SourceEditIntent.h"
 #include "donner/editor/SourceSync.h"
-#include "donner/editor/TextPatch.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/resources/FontManager.h"

@@ -17,7 +17,6 @@
 #include "donner/base/RcString.h"
 #include "donner/base/Transform.h"
 #include "donner/base/xml/XMLNode.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/DocumentSyncController.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
@@ -646,12 +645,6 @@ protected:
 
     app_.setSelection(std::nullopt);
     for (const svg::SVGElement& element : selected) {
-      if (std::optional<AttributeWritebackTarget> target = captureAttributeWritebackTarget(element);
-          target.has_value()) {
-        app_.enqueueElementRemoveWriteback(EditorApp::CompletedElementRemoveWriteback{
-            .target = *target,
-        });
-      }
       app_.applyMutation(EditorCommand::DeleteElementCommand(element));
     }
 
@@ -668,30 +661,12 @@ protected:
     const std::vector<svg::SVGElement> selected = app_.selectedElements();
     ASSERT_FALSE(selected.empty()) << phase;
 
-    struct PendingDelete {
-      svg::SVGElement element;
-      std::optional<AttributeWritebackTarget> target;
-    };
-    std::vector<PendingDelete> pendingDeletes;
-    pendingDeletes.reserve(selected.size());
-    for (const svg::SVGElement& element : selected) {
-      pendingDeletes.push_back(PendingDelete{
-          .element = element,
-          .target = captureAttributeWritebackTarget(element),
-      });
-    }
-
     renderWorker_.requestRender(BuildRenderRequest(++asyncVersion_));
     ASSERT_TRUE(renderWorker_.isBusy()) << phase << ": render request did not enter busy state";
 
     app_.setSelection(std::nullopt);
-    for (const PendingDelete& pendingDelete : pendingDeletes) {
-      if (pendingDelete.target.has_value()) {
-        app_.enqueueElementRemoveWriteback(EditorApp::CompletedElementRemoveWriteback{
-            .target = *pendingDelete.target,
-        });
-      }
-      app_.applyMutation(EditorCommand::DeleteElementCommand(pendingDelete.element));
+    for (const svg::SVGElement& element : selected) {
+      app_.applyMutation(EditorCommand::DeleteElementCommand(element));
     }
     EXPECT_FALSE(app_.document().queue().empty()) << phase;
 

@@ -24,13 +24,11 @@
 #include "donner/base/Vector2.h"
 #include "donner/base/tests/PackagedResourceTestProvider.h"
 #include "donner/base/xml/XMLNode.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/FocusView.h"
 #include "donner/editor/SelectionAabb.h"
 #include "donner/editor/SourceSync.h"
 #include "donner/editor/TextEditorCore.h"
-#include "donner/editor/TextPatch.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/renderer/Renderer.h"
 
@@ -522,35 +520,7 @@ private:
     lastWritebackSourceText_ = source;
   }
 
-  void DrainElementRemoveWritebacks() {
-    std::vector<EditorApp::CompletedElementRemoveWriteback> completed =
-        app_.consumeElementRemoveWritebacks();
-    if (completed.empty()) {
-      return;
-    }
-
-    std::string source = textEditor_.getText();
-    std::vector<TextPatch> patches;
-    patches.reserve(completed.size());
-    for (const auto& writeback : completed) {
-      if (std::optional<TextPatch> patch = buildElementRemoveWriteback(source, writeback.target);
-          patch.has_value()) {
-        patches.push_back(std::move(*patch));
-      }
-    }
-    if (patches.empty()) {
-      return;
-    }
-
-    const ApplyPatchesResult result = applyPatches(source, patches);
-    if (result.applied != patches.size()) {
-      return;
-    }
-
-    textEditor_.setText(source, /*preserveScroll=*/true);
-    textEditor_.resetTextChanged();
-    QueueSourceWritebackReparse(app_, source, &previousSourceText_, &lastWritebackSourceText_);
-  }
+  void DrainElementRemoveWritebacks() {}
 
   bool HasSynchronizedSource() const {
     return app_.hasDocument() && !textEditor_.isTextChanged() &&

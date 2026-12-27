@@ -2453,19 +2453,8 @@ TEST(RenderWorkerE2ETest, DragOThenSelectEDoesNotAdvanceExistingLayerGenerations
     if (!completed.has_value()) {
       return false;
     }
-
-    std::optional<svg::SVGElement> element =
-        resolveAttributeWritebackTarget(app.document().document(), completed->target);
-    if (!element.has_value()) {
-      return false;
-    }
-
-    const RcString serialized = toSVGTransformString(completed->transform);
-    if (std::string_view(serialized).empty()) {
-      (void)app.document().document().removeElementAttribute(*element, "transform");
-    } else {
-      (void)app.document().document().setElementAttribute(*element, "transform",
-                                                          std::string_view(serialized));
+    if (app.document().hasPendingMutations()) {
+      (void)app.flushFrame();
     }
     return true;
   };
