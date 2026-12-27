@@ -588,15 +588,15 @@ TEST(ColrGlyphTest, ResolvesColrV1ScaleAroundCenter) {
   const auto layers = QuerySingleTransformV1(MakePayload(18u, {0x6000u, 0x2000u, 100u, 40u}));
   ASSERT_TRUE(layers.has_value());
   ASSERT_THAT(*layers, SizeIs(1u));
-  const Transform2d& xform = (*layers)[0].glyphFromLayer;
-  EXPECT_THAT(xform.data[0], DoubleNear(1.5, 1e-6));
-  EXPECT_THAT(xform.data[1], DoubleNear(0.0, 1e-6));
-  EXPECT_THAT(xform.data[2], DoubleNear(0.0, 1e-6));
-  EXPECT_THAT(xform.data[3], DoubleNear(0.5, 1e-6));
-  const Vector2d fixed = xform.transformPosition(Vector2d(100.0, 40.0));
+  const Transform2d& glyphFromLayer = (*layers)[0].glyphFromLayer;
+  EXPECT_THAT(glyphFromLayer.data[0], DoubleNear(1.5, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[1], DoubleNear(0.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[2], DoubleNear(0.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[3], DoubleNear(0.5, 1e-6));
+  const Vector2d fixed = glyphFromLayer.transformPosition(Vector2d(100.0, 40.0));
   EXPECT_THAT(fixed.x, DoubleNear(100.0, 1e-6));
   EXPECT_THAT(fixed.y, DoubleNear(40.0, 1e-6));
-  const Vector2d moved = xform.transformPosition(Vector2d(110.0, 60.0));
+  const Vector2d moved = glyphFromLayer.transformPosition(Vector2d(110.0, 60.0));
   EXPECT_THAT(moved.x, DoubleNear(115.0, 1e-6));
   EXPECT_THAT(moved.y, DoubleNear(50.0, 1e-6));
 }
@@ -616,13 +616,13 @@ TEST(ColrGlyphTest, ResolvesColrV1ScaleUniformAndAroundCenter) {
       QuerySingleTransformV1(MakePayload(22u, {0xE000u, 80u, static_cast<std::uint16_t>(-20)}));
   ASSERT_TRUE(centered.has_value());
   ASSERT_THAT(*centered, SizeIs(1u));
-  const Transform2d& xform = (*centered)[0].glyphFromLayer;
-  EXPECT_THAT(xform.data[0], DoubleNear(-0.5, 1e-6));
-  EXPECT_THAT(xform.data[3], DoubleNear(-0.5, 1e-6));
-  const Vector2d fixed = xform.transformPosition(Vector2d(80.0, -20.0));
+  const Transform2d& glyphFromLayer = (*centered)[0].glyphFromLayer;
+  EXPECT_THAT(glyphFromLayer.data[0], DoubleNear(-0.5, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[3], DoubleNear(-0.5, 1e-6));
+  const Vector2d fixed = glyphFromLayer.transformPosition(Vector2d(80.0, -20.0));
   EXPECT_THAT(fixed.x, DoubleNear(80.0, 1e-6));
   EXPECT_THAT(fixed.y, DoubleNear(-20.0, 1e-6));
-  const Vector2d moved = xform.transformPosition(Vector2d(100.0, 0.0));
+  const Vector2d moved = glyphFromLayer.transformPosition(Vector2d(100.0, 0.0));
   EXPECT_THAT(moved.x, DoubleNear(70.0, 1e-6));
   EXPECT_THAT(moved.y, DoubleNear(-30.0, 1e-6));
 }
@@ -632,11 +632,11 @@ TEST(ColrGlyphTest, ResolvesColrV1RotateAroundCenter) {
   const auto layers = QuerySingleTransformV1(MakePayload(26u, {0x2000u, 100u, 40u}));
   ASSERT_TRUE(layers.has_value());
   ASSERT_THAT(*layers, SizeIs(1u));
-  const Transform2d& xform = (*layers)[0].glyphFromLayer;
-  const Vector2d fixed = xform.transformPosition(Vector2d(100.0, 40.0));
+  const Transform2d& glyphFromLayer = (*layers)[0].glyphFromLayer;
+  const Vector2d fixed = glyphFromLayer.transformPosition(Vector2d(100.0, 40.0));
   EXPECT_THAT(fixed.x, DoubleNear(100.0, 1e-6));
   EXPECT_THAT(fixed.y, DoubleNear(40.0, 1e-6));
-  const Vector2d moved = xform.transformPosition(Vector2d(110.0, 40.0));
+  const Vector2d moved = glyphFromLayer.transformPosition(Vector2d(110.0, 40.0));
   EXPECT_THAT(moved.x, DoubleNear(100.0, 1e-6));
   EXPECT_THAT(moved.y, DoubleNear(50.0, 1e-6));
 }
@@ -646,23 +646,23 @@ TEST(ColrGlyphTest, ResolvesColrV1SkewAndSkewAroundCenter) {
   const auto skew = QuerySingleTransformV1(MakePayload(28u, {0x1000u, 0xF000u}));
   ASSERT_TRUE(skew.has_value());
   ASSERT_THAT(*skew, SizeIs(1u));
-  const Transform2d& m = (*skew)[0].glyphFromLayer;
-  EXPECT_THAT(m.data[0], DoubleNear(1.0, 1e-6));
-  EXPECT_THAT(m.data[1], DoubleNear(-1.0, 1e-6));
-  EXPECT_THAT(m.data[2], DoubleNear(-1.0, 1e-6));
-  EXPECT_THAT(m.data[3], DoubleNear(1.0, 1e-6));
-  EXPECT_THAT(m.data[4], DoubleNear(0.0, 1e-6));
-  EXPECT_THAT(m.data[5], DoubleNear(0.0, 1e-6));
+  const Transform2d& glyphFromLayer = (*skew)[0].glyphFromLayer;
+  EXPECT_THAT(glyphFromLayer.data[0], DoubleNear(1.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[1], DoubleNear(-1.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[2], DoubleNear(-1.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[3], DoubleNear(1.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[4], DoubleNear(0.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[5], DoubleNear(0.0, 1e-6));
 
   // Format 30: xSkew=0.25 (45 deg), ySkew=0, center=(50, 20).
   const auto centered = QuerySingleTransformV1(MakePayload(30u, {0x1000u, 0x0000u, 50u, 20u}));
   ASSERT_TRUE(centered.has_value());
   ASSERT_THAT(*centered, SizeIs(1u));
-  const Transform2d& cm = (*centered)[0].glyphFromLayer;
-  const Vector2d fixed = cm.transformPosition(Vector2d(50.0, 20.0));
+  const Transform2d& centeredGlyphFromLayer = (*centered)[0].glyphFromLayer;
+  const Vector2d fixed = centeredGlyphFromLayer.transformPosition(Vector2d(50.0, 20.0));
   EXPECT_THAT(fixed.x, DoubleNear(50.0, 1e-6));
   EXPECT_THAT(fixed.y, DoubleNear(20.0, 1e-6));
-  const Vector2d moved = cm.transformPosition(Vector2d(50.0, 30.0));
+  const Vector2d moved = centeredGlyphFromLayer.transformPosition(Vector2d(50.0, 30.0));
   EXPECT_THAT(moved.x, DoubleNear(40.0, 1e-6));
   EXPECT_THAT(moved.y, DoubleNear(30.0, 1e-6));
 }

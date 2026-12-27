@@ -380,7 +380,7 @@ struct ColrV1Context {
     return evaluatePaint(paintOffset + *rel, glyphFromChild, pendingGlyph, depth + 1u);
   }
 
-  std::optional<Transform2d> aroundCenter(const Transform2d& linear,
+  std::optional<Transform2d> aroundCenter(const Transform2d& centeredPaintFromCenteredChild,
                                           std::size_t centerOffset) const {
     const auto cx = colr.i16(centerOffset);
     const auto cy = colr.i16(centerOffset + 2u);
@@ -389,7 +389,7 @@ struct ColrV1Context {
     }
     const double centerX = static_cast<double>(*cx);
     const double centerY = static_cast<double>(*cy);
-    return Transform2d::Translate(Vector2d(-centerX, -centerY)) * linear *
+    return Transform2d::Translate(Vector2d(-centerX, -centerY)) * centeredPaintFromCenteredChild *
            Transform2d::Translate(Vector2d(centerX, centerY));
   }
 
@@ -412,16 +412,18 @@ struct ColrV1Context {
       if (!scale) {
         return std::nullopt;
       }
-      const Transform2d linear = Transform2d::Scale(*scale);
-      return format == 22u ? aroundCenter(linear, paintOffset + 6u) : std::optional(linear);
+      const Transform2d paintFromChild = Transform2d::Scale(*scale);
+      return format == 22u ? aroundCenter(paintFromChild, paintOffset + 6u)
+                           : std::optional(paintFromChild);
     }
     const auto sx = colr.f2dot14(paintOffset + 4u);
     const auto sy = colr.f2dot14(paintOffset + 6u);
     if (!sx || !sy) {
       return std::nullopt;
     }
-    const Transform2d linear = Transform2d::Scale(Vector2d(*sx, *sy));
-    return format == 18u ? aroundCenter(linear, paintOffset + 8u) : std::optional(linear);
+    const Transform2d paintFromChild = Transform2d::Scale(Vector2d(*sx, *sy));
+    return format == 18u ? aroundCenter(paintFromChild, paintOffset + 8u)
+                         : std::optional(paintFromChild);
   }
 
   std::optional<Transform2d> readRotateTransform(std::uint8_t format,
@@ -430,8 +432,9 @@ struct ColrV1Context {
     if (!halfTurns) {
       return std::nullopt;
     }
-    const Transform2d linear = Transform2d::Rotate(*halfTurns * MathConstants<double>::kPi);
-    return format == 26u ? aroundCenter(linear, paintOffset + 6u) : std::optional(linear);
+    const Transform2d paintFromChild = Transform2d::Rotate(*halfTurns * MathConstants<double>::kPi);
+    return format == 26u ? aroundCenter(paintFromChild, paintOffset + 6u)
+                         : std::optional(paintFromChild);
   }
 
   std::optional<Transform2d> readSkewTransform(std::uint8_t format, std::size_t paintOffset) const {
@@ -441,10 +444,11 @@ struct ColrV1Context {
       return std::nullopt;
     }
     // OpenType COLR v1 PaintSkew maps x' = x - tan(xSkew) * y, y' = tan(ySkew) * x + y.
-    Transform2d linear;
-    linear.data[1] = *tanY;
-    linear.data[2] = -*tanX;
-    return format == 30u ? aroundCenter(linear, paintOffset + 8u) : std::optional(linear);
+    Transform2d paintFromChild;
+    paintFromChild.data[1] = *tanY;
+    paintFromChild.data[2] = -*tanX;
+    return format == 30u ? aroundCenter(paintFromChild, paintOffset + 8u)
+                         : std::optional(paintFromChild);
   }
 
   std::optional<Transform2d> readSimpleTransform(std::uint8_t format,
