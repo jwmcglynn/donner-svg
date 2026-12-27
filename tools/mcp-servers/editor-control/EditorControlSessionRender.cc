@@ -455,7 +455,10 @@ bool EditorControlSession::renderCurrentFrame(std::vector<CapturedRenderResult>*
   const std::optional<SelectTool::ActiveDragPreview> activePreview =
       selectTool_->activeDragPreview();
   const Entity selectedEntity = SelectedGraphicsEntity(app_);
-  displayPresentation_.clearSettlingIfSelectionChanged(selectedEntity, activePreview.has_value());
+  const bool isDisplayed = rasterViewport.outputSizePx == Vector2i::Zero();
+  if (isDisplayed) {
+    displayPresentation_.clearSettlingIfSelectionChanged(selectedEntity, activePreview.has_value());
+  }
 
   RenderRequest request(renderer_, app_.document().document());
   request.captureCpuSnapshot = true;
@@ -493,13 +496,7 @@ bool EditorControlSession::renderCurrentFrame(std::vector<CapturedRenderResult>*
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
   while (std::chrono::steady_clock::now() < deadline) {
     if (auto result = renderWorker_.pollResult(); result.has_value()) {
-      DisplayFrameSnapshot displayFrame = recordDisplayFrame(*result);
-      std::optional<svg::RendererBitmap> presentedBitmap = composeDisplayFrameBitmap(displayFrame);
-      results->push_back(CapturedRenderResult{
-          .renderResult = std::move(*result),
-          .displayFrame = std::move(displayFrame),
-          .presentedBitmap = std::move(presentedBitmap),
-      });
+      results->push_back(captureRenderResult(std::move(*result), isDisplayed));
       // A completed render can leave a deferred first-frame cache warmup queued on the
       // worker. That warmup traverses the document from the worker thread, while the next
       // tool call mutates the DOM from this thread through `EditorApp::flushFrame()`, which
@@ -522,6 +519,27 @@ bool EditorControlSession::renderCurrentFrame(std::vector<CapturedRenderResult>*
 
   *error = "timed out waiting for async render result";
   return false;
+}
+
+EditorControlSession::CapturedRenderResult EditorControlSession::captureRenderResult(
+    RenderResult result, bool isDisplayed) {
+  if (!isDisplayed) {
+    // INVARIANT: The worker sends a tile's pixels once, so it must not count these tiles as
+    // received.
+    renderWorker_.discardUnpresentedResult(result);
+    return CapturedRenderResult{
+        .renderResult = std::move(result),
+        .displayFrame = currentDisplayFrame(),
+        .presentedBitmap = std::nullopt,
+    };
+  }
+  DisplayFrameSnapshot displayFrame = recordDisplayFrame(result);
+  std::optional<svg::RendererBitmap> presentedBitmap = composeDisplayFrameBitmap(displayFrame);
+  return CapturedRenderResult{
+      .renderResult = std::move(result),
+      .displayFrame = std::move(displayFrame),
+      .presentedBitmap = std::move(presentedBitmap),
+  };
 }
 
 std::optional<svg::RendererBitmap> EditorControlSession::composeDisplayFrameBitmap(

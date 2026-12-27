@@ -227,7 +227,8 @@ json AgentToolList() {
           {"name", "render"},
           {"description",
            "Render one frame or a multi-timestamp strip, optionally saving PNGs and computing "
-           "pixelmatch reference diffs with worst-tile SVG element attribution."},
+           "pixelmatch reference diffs with the elements whose bounds overlap each of the worst "
+           "tiles."},
           {"inputSchema",
            {
                {"type", "object"},
