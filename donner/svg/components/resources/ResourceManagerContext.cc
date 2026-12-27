@@ -641,24 +641,6 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
   }
 }
 
-/// Whether \p source satisfies CSS Fonts 4 `format()` and `tech()` hints for this build.
-bool AreFontSourceHintsSupported(const css::FontFaceSource& source) {
-  const FontSourceCapabilities capabilities{
-      .woff2 = IsWoff2BuiltIn(),
-      .fullText = IsFullTextBuiltIn(),
-  };
-  const bool isDataSource = source.kind == css::FontFaceSource::Kind::Data;
-  if (!IsFontSourceFormatHintSupported(source.formatHint, isDataSource, capabilities)) {
-    return false;
-  }
-  for (const RcString& tech : source.techHints) {
-    if (!IsFontSourceTechHintSupported(tech, capabilities)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 /**
  * The next entry of the `src` list of \p face that can be tried. This is the only place that
  * decides whether to try an entry, applying CSS Fonts 4 `format()` and `tech()` hint filtering
@@ -674,8 +656,13 @@ bool AreFontSourceHintsSupported(const css::FontFaceSource& source) {
  * @return Index of the entry, or the number of entries if there is none.
  */
 std::size_t NextFontSource(const css::FontFace& face, std::size_t first, bool loaderAvailable) {
-  const auto canTry = [loaderAvailable](const css::FontFaceSource& source) {
-    if (!AreFontSourceHintsSupported(source)) {
+  const FontSourceCapabilities capabilities{
+      .woff2 = IsWoff2BuiltIn(),
+      .fullText = IsFullTextBuiltIn(),
+  };
+  const auto canTry = [loaderAvailable, capabilities](const css::FontFaceSource& source) {
+    if (!AreFontSourceHintsSupported(source.formatHint, source.formatHintFromMime, source.techHints,
+                                     capabilities)) {
       return false;
     }
     switch (source.kind) {

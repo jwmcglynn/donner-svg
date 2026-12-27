@@ -2003,9 +2003,10 @@ TEST(FontManagerTest, CheckRespectsFormatAndTechHints) {
   FontManager manager(registry);
   const css::FontFace base = MakeEmbeddedFace("Hinted");
 
-  auto withFormat = [&](std::string_view formatHint) {
+  auto withFormat = [&](std::string_view formatHint, bool fromMime = false) {
     css::FontFaceSource source = base.sources[0];
     source.formatHint = RcString(formatHint);
+    source.formatHintFromMime = fromMime;
     return source;
   };
   auto withTech = [&](std::initializer_list<std::string_view> techHints) {
@@ -2016,14 +2017,29 @@ TEST(FontManagerTest, CheckRespectsFormatAndTechHints) {
     return source;
   };
 
-  for (const std::string_view format : {"woff", "truetype", "OPENTYPE", "font/woff"}) {
+  for (const std::string_view format : {"woff", "truetype", "OPENTYPE"}) {
     SCOPED_TRACE(format);
     EXPECT_EQ(manager.checkSource(withFormat(format)), FontSourceVerdict::Font);
   }
-  for (const std::string_view format : {"collection", "embedded-opentype", "svg", "unknown"}) {
+  EXPECT_EQ(manager.checkSource(withFormat("font/woff", /*fromMime=*/true)),
+            FontSourceVerdict::Font);
+  for (const std::string_view format : {"collection", "embedded-opentype", "svg", "unknown",
+                                        "font/woff", "image/svg+xml", "application/x-unknown"}) {
     SCOPED_TRACE(format);
     EXPECT_EQ(manager.checkSource(withFormat(format)), FontSourceVerdict::NotAFont);
   }
+  const FontSourceCapabilities capabilities{
+      .woff2 = IsWoff2BuiltIn(),
+      .fullText = IsFullTextBuiltIn(),
+  };
+  css::FontFaceSource urlWithMimeFormat;
+  urlWithMimeFormat.kind = css::FontFaceSource::Kind::Url;
+  urlWithMimeFormat.payload = RcString("font.woff");
+  urlWithMimeFormat.formatHint = RcString("font/woff");
+  EXPECT_FALSE(AreFontSourceHintsSupported(urlWithMimeFormat.formatHint,
+                                           urlWithMimeFormat.formatHintFromMime,
+                                           urlWithMimeFormat.techHints, capabilities));
+  EXPECT_EQ(manager.checkSource(urlWithMimeFormat), FontSourceVerdict::NotAFont);
   EXPECT_EQ(manager.checkSource(withFormat("woff2")),
             IsWoff2BuiltIn() ? FontSourceVerdict::Font : FontSourceVerdict::NotAFont);
 

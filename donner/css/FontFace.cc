@@ -118,6 +118,7 @@ std::string FontFaceIdentityKey(const FontFace& face) {
     appendField(key, std::to_string(static_cast<int>(source.kind)));
     appendField(key, source.trusted ? "T" : "U");
     appendField(key, std::string_view(source.formatHint));
+    appendField(key, source.formatHintFromMime ? "M" : "H");
     appendField(key, std::to_string(source.techHints.size()));
     for (const RcString& tech : source.techHints) {
       appendField(key, std::string_view(tech));

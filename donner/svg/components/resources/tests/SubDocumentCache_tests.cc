@@ -1554,7 +1554,11 @@ TEST_F(FontSourceLoadingTest, TechHintsGateFullTextCapabilitiesOnBuildTier) {
 }
 
 TEST_F(FontSourceLoadingTest, DataSourceSkipsExplicitUnsupportedHints) {
-  load({"url(data:,F) format(\"svg\"), url(data:,F) tech(features-graphite), url(font2)"});
+  load({"url(data:,F) format(\"svg\"), "
+        "url(data:font/woff;base64,Rg==) format(\"application/x-unknown\"), "
+        "url(bad.woff) format(\"font/woff\"), "
+        "url(data:,F) tech(features-graphite), "
+        "url(font2)"});
   EXPECT_THAT(requests_, testing::ElementsAre("font2"));
   EXPECT_EQ(loadedBytes(), "F");
 }

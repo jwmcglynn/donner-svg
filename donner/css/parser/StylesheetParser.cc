@@ -238,6 +238,7 @@ std::optional<FontFaceSource> TryParseFontFaceSourceFromUrl(std::string_view url
     source.payload = std::make_shared<const std::vector<uint8_t>>(
         std::move(std::get<std::vector<uint8_t>>(parsedUrl.payload)));
     source.formatHint = parsedUrl.mimeType;
+    source.formatHintFromMime = !parsedUrl.mimeType.empty();
     return source;
   } else if (parsedUrl.kind == DataUrlParser::Result::Kind::ExternalUrl) {
     FontFaceSource source;
@@ -300,6 +301,7 @@ void ApplyFontFaceHints(std::span<const ComponentValue> items, FontFaceSource& s
     if (function->name.equalsLowercase("format")) {
       if (const auto hint = FirstFunctionString(*function)) {
         source.formatHint = *hint;
+        source.formatHintFromMime = false;
       }
       continue;
     }

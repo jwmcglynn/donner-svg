@@ -79,8 +79,13 @@ struct FontFaceSource {
   /// objects are copied across documents, preventing glibc heap fragmentation in test suites.
   std::variant<RcString, std::shared_ptr<const std::vector<uint8_t>>> payload;
 
-  /// Format hint, if provided, e.g. "woff2" or "opentype".
+  /// Format hint, if provided, e.g. "woff2" or "opentype", or the inferred MIME type of an
+  /// unhinted `data:` URL when \ref formatHintFromMime is true.
   RcString formatHint;
+
+  /// True only when \ref formatHint holds the inferred MIME type of an unhinted `data:` URL
+  /// rather than an explicit CSS `format()` hint.
+  bool formatHintFromMime = false;
 
   /// Technology hints, if provided, e.g. {"variations","color-COLRv1"}.
   std::vector<RcString> techHints;

@@ -78,21 +78,19 @@ inline bool EqualsAsciiIgnoreCase(std::string_view a, std::string_view b) {
 /**
  * Check whether an `@font-face` `src` `format()` hint is supported by this build per CSS Fonts 4.
  *
- * Empty hints are accepted. For inline `data:` sources, a value containing `/` is treated as a
- * parsed MIME type rather than a CSS `format()` keyword so valid `data:font/woff;...` sources are
- * not rejected when no explicit `format()` hint was provided.
+ * Empty hints and inferred MIME types from unhinted `data:` URLs are accepted. Explicit CSS
+ * `format()` hints must match a supported CSS `<font-format>` keyword (`truetype`, `opentype`,
+ * `woff`, or `woff2` when built in); MIME-shaped explicit hints such as `format("font/woff")` or
+ * `format("image/svg+xml")` are rejected.
  *
- * @param formatHint Format keyword (or MIME type for unhinted `data:` sources).
- * @param isDataSource True when the source came from an inline `data:` payload.
+ * @param formatHint Format keyword (or inferred MIME type when @p formatHintFromMime is true).
+ * @param formatHintFromMime True only when @p formatHint was inferred from a `data:` URL MIME type.
  * @param capabilities Active build capabilities.
  * @return True if the source should be kept as a candidate; false to skip without fetching.
  */
-inline bool IsFontSourceFormatHintSupported(std::string_view formatHint, bool isDataSource,
+inline bool IsFontSourceFormatHintSupported(std::string_view formatHint, bool formatHintFromMime,
                                             FontSourceCapabilities capabilities) {
-  if (formatHint.empty()) {
-    return true;
-  }
-  if (isDataSource && formatHint.find('/') != std::string_view::npos) {
+  if (formatHint.empty() || formatHintFromMime) {
     return true;
   }
   if (detail::EqualsAsciiIgnoreCase(formatHint, "truetype") ||
@@ -133,6 +131,31 @@ inline bool IsFontSourceTechHintSupported(std::string_view techHint,
   // `features-aat`, `features-graphite`, `color-COLRv1`, `color-SVG`, `color-sbix`, `palettes`,
   // `incremental`, and unknown keywords are unsupported for document `@font-face` sources.
   return false;
+}
+
+/**
+ * Check whether a font source satisfies both its `format()` hint and every listed `tech()` hint.
+ *
+ * @tparam TechRange Range whose elements are convertible to `std::string_view`.
+ * @param formatHint Format keyword (or inferred MIME type when @p formatHintFromMime is true).
+ * @param formatHintFromMime True only when @p formatHint was inferred from a `data:` URL MIME type.
+ * @param techHints Technology hints listed in `tech(...)`.
+ * @param capabilities Active build capabilities.
+ * @return True if the source should be kept as a candidate; false to skip without fetching.
+ */
+template <typename TechRange>
+inline bool AreFontSourceHintsSupported(std::string_view formatHint, bool formatHintFromMime,
+                                        const TechRange& techHints,
+                                        FontSourceCapabilities capabilities) {
+  if (!IsFontSourceFormatHintSupported(formatHint, formatHintFromMime, capabilities)) {
+    return false;
+  }
+  for (const std::string_view tech : techHints) {
+    if (!IsFontSourceTechHintSupported(tech, capabilities)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
