@@ -7,8 +7,6 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -20,7 +18,6 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
-#include "donner/base/tests/Runfiles.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
@@ -31,15 +28,15 @@
 namespace donner::svg {
 namespace {
 
-std::vector<uint8_t> ReadResvgResource(std::string_view name) {
-  const std::string path =
-      Runfiles::instance().Rlocation("third_party/resvg-test-suite/resources/" + std::string(name));
-  std::ifstream input(path, std::ios::binary);
-  EXPECT_TRUE(input.is_open()) << path;
-  return std::vector<uint8_t>(std::istreambuf_iterator<char>{input}, {});
-}
+// Independently authored 4x4 RGBA image (2x2 quadrants: opaque red, green, blue, and translucent
+// amber) stored losslessly as PNG (92 bytes) and WebP (56 bytes) with identical RGBA pixels.
+constexpr std::string_view kQuadPngBase64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAI0lEQVR42mP4z8DwH4QZThhBMIaAiMb//yD8/wRDAwhj"
+    "CAAAU6Qh4SsU+ccAAAAASUVORK5CYII=";
+constexpr std::string_view kQuadWebpBase64 =
+    "UklGRjAAAABXRUJQVlA4TCQAAAAvA8AAEBAIEHL8V/gyIRBIhthfNYFAEtP+bh/wPyCsVvf7Qxg=";
 
-/// Serves the resvg suite's `image.png` and `image.webp`, which hold the same pixels.
+/// Serves the independently authored 4x4 RGBA `image.png` and `image.webp` pair.
 class ImageResourceLoader final : public ResourceLoaderInterface {
 public:
   std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
@@ -47,7 +44,10 @@ public:
     if (url != "image.png" && url != "image.webp") {
       return ResourceLoaderError::NotFound;
     }
-    return ReadResvgResource(url);
+    ParseResult<std::vector<uint8_t>> decoded =
+        DecodeBase64Data(url == "image.png" ? kQuadPngBase64 : kQuadWebpBase64);
+    EXPECT_THAT(decoded, NoParseError());
+    return decoded.hasResult() ? std::move(decoded.result()) : std::vector<uint8_t>{};
   }
 };
 
@@ -73,8 +73,8 @@ struct ImagePair {
 std::vector<ImagePair> ImagePairs() {
   return {
       {"external", "image.png", "image.webp"},
-      {"data-url", "data:image/png;base64," + EncodeBase64Data(ReadResvgResource("image.png")),
-       "data:image/webp;base64," + EncodeBase64Data(ReadResvgResource("image.webp"))},
+      {"data-url", "data:image/png;base64," + std::string(kQuadPngBase64),
+       "data:image/webp;base64," + std::string(kQuadWebpBase64)},
       {"translucent",
        "data:image/png;base64,"
        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DQAAAEgQGA8wvcoAAAAABJRU5ErkJ"
