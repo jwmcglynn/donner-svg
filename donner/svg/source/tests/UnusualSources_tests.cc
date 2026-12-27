@@ -1,13 +1,16 @@
 /// @file
 /// Edits of unusual sources that can be opened: long or quoted namespace values, entities that
-/// contain elements, element names that the source view also uses itself, deep nesting, and many
-/// references to entities. The accepted text and the document must agree after every edit.
+/// contain elements, element names that the source view also uses itself, deep nesting, long
+/// values, and many references to entities. The accepted text and the document must agree after
+/// every edit.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -82,8 +85,9 @@ std::vector<std::string> DifferencesInAcceptedText(SourceView& view,
 
 /// Like \ref DifferencesInAcceptedText, without the positions. A node from an entity has no place
 /// of its own in the text.
-std::vector<std::string> DifferencesWithoutPositions(SourceView& view) {
-  std::vector<std::string> differences = DifferencesInAcceptedText(view);
+std::vector<std::string> DifferencesWithoutPositions(SourceView& view,
+                                                     const SourceView::Options& options = {}) {
+  std::vector<std::string> differences = DifferencesInAcceptedText(view, options);
   std::erase_if(differences, [](const std::string& line) {
     return line.starts_with("position: ") || line == "the lengths do not add up";
   });
@@ -399,6 +403,94 @@ INSTANTIATE_TEST_SUITE_P(Places, SecondRootTest,
                          testing::Values(SecondRootCase{"InFront", false},
                                          SecondRootCase{"Behind", true}),
                          [](const auto& info) { return CaseName(info); });
+
+/// Typing inside the name of a reference selects another entity.
+struct ReferenceNameCase {
+  std::string name;
+  std::string longerValue;  ///< Value of the entity `ab`. The entity `a` is `x`.
+  std::string content;
+  TypedText edit;
+  bool opens = true;  ///< Whether a new view opens the text after the edit.
+
+  friend std::ostream& operator<<(std::ostream& os, const ReferenceNameCase& param) {
+    return os << param.name;
+  }
+};
+
+class ReferenceNameTest : public testing::TestWithParam<ReferenceNameCase> {};
+
+/// The edit has the result that opening the new text has.
+TEST_P(ReferenceNameTest, HasTheResultOfANewView) {
+  const ReferenceNameCase& param = GetParam();
+  SourceView::Options options;
+  options.maxEntitySubstitutions = 6;
+  const std::string source = "<!DOCTYPE svg [<!ENTITY a 'x'><!ENTITY ab '" + param.longerValue +
+                             "'>]>" + InSvg("<g>&a;&a;&a;&a;</g>" + param.content);
+  const std::string edited = ApplyToText(
+      source, {param.edit.behind + param.edit.removed, param.edit.behind + param.edit.typed});
+  ASSERT_THAT(OpenError(edited, options).has_value(), Eq(!param.opens));
+  SourceView view = OpenView(source, options);
+
+  const SourceEditResult result = Type(view, param.edit);
+
+  EXPECT_THAT(view.paneText(), Eq(edited));
+  if (param.opens) {
+    EXPECT_THAT(result, IsAccepted());
+    EXPECT_THAT(view.sourceText(), Eq(edited));
+  } else {
+    EXPECT_THAT(result, Not(IsAccepted()));
+    EXPECT_THAT(view.sourceText(), Eq(source));
+  }
+  EXPECT_THAT(DifferencesWithoutPositions(view, options), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Names, ReferenceNameTest,
+    testing::Values(
+        ReferenceNameCase{"OtherText", "y", "<text id=\"t\">&a;</text>", {"\"t\">&a", "", "b"}},
+        ReferenceNameCase{
+            "OtherAttributeValue", "y", "<rect class=\"&a;\"/>", {"class=\"&a", "", "b"}},
+        ReferenceNameCase{
+            "LetterDeleted", "y", "<text id=\"t\">&ab;</text>", {"\"t\">&a", "b", ""}},
+        ReferenceNameCase{"UnknownName", "y", "<text id=\"t\">&a;</text>", {"\"t\">&a", "", "c"}},
+        ReferenceNameCase{
+            "Element", "<path id=\"p\"/>", "<g id=\"t\">&a;</g>", {"\"t\">&a", "", "b"}},
+        ReferenceNameCase{"SeveralReferences",
+                          "&a;&a;&a;&a;&a;",
+                          "<text id=\"t\">&a;</text>",
+                          {"\"t\">&a", "", "b"},
+                          /*opens=*/false},
+        ReferenceNameCase{"SeveralReferencesInAttribute",
+                          "&a;&a;&a;&a;&a;",
+                          "<rect class=\"&a;\"/>",
+                          {"class=\"&a", "", "b"},
+                          /*opens=*/false}),
+    [](const auto& info) { return CaseName(info); });
+
+/// The parameter is the length of the path data in front of the pasted tags.
+class PasteBehindALongPathTest : public testing::TestWithParam<int> {};
+
+/// The two tags are valid only together with the group around them. The text in front of them does
+/// not matter for that, however long it is.
+TEST_P(PasteBehindALongPathTest, SplitsTheGroup) {
+  const std::string path =
+      "<path id=\"p\" d=\"M0 0" + Repeat("L1 1", (GetParam() - 4) / 4) + "\"/>";
+  SourceView view = OpenView(InSvg("<g>" + path + "</g>"));
+
+  EXPECT_THAT(Type(view, {"\"/>", "", "</g><g>"}), IsAccepted());
+
+  EXPECT_THAT(view.drafts().entries(), IsEmpty());
+  // The texts are too long to print them.
+  const std::string expected = InSvg("<g>" + path + "</g><g></g>");
+  const auto difference = std::ranges::mismatch(view.sourceText(), expected);
+  EXPECT_THAT(difference.in1 - view.sourceText().begin(), Eq(std::ssize(expected)));
+  EXPECT_THAT(view.sourceText().size(), Eq(expected.size()));
+  EXPECT_THAT(DifferencesInAcceptedText(view), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Lengths, PasteBehindALongPathTest,
+                         testing::Values(1'000, 200'000, 300'000),
+                         testing::PrintToStringParamName());
 
 }  // namespace
 }  // namespace donner::svg::source
