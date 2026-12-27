@@ -62,11 +62,12 @@ constexpr std::size_t kMaximumTextBoundsWork = std::size_t{1} << 18;
 /// Most work spent on the bounds of instances, in units of \ref CircleClipGeometryBudget.
 constexpr std::size_t kMaximumInstanceBoundsWork = 4 * CircleClipGeometryBudget::kMaximumWork;
 
-/// Most work spent on laying out text again for each of its instances: \ref kLayoutWork for each
-/// instance, and one for each span and each byte of text. Such a unit takes far longer than one of
-/// \ref CircleClipGeometryBudget.
-constexpr std::size_t kMaximumInstanceLayoutWork = std::size_t{1} << 16;
-constexpr std::size_t kLayoutWork = 32;
+/// Most work spent on laying out text again for each of its instances: \ref kSpanLayoutWork for
+/// each span, whose style and font are resolved again, and one for each byte of text. This is
+/// enough for \ref ShadowTreeResourceBudget::kMaximumInstances labels of one span and 32 bytes.
+/// Such a unit takes far longer than one of \ref CircleClipGeometryBudget.
+constexpr std::size_t kMaximumInstanceLayoutWork = std::size_t{1} << 18;
+constexpr std::size_t kSpanLayoutWork = 32;
 
 /// Most child nodes that instances of `text` elements read from their sources. The limits of the
 /// shadow trees do not cover them, because an instance has no text nodes of its own.
@@ -531,10 +532,10 @@ private:
 
   /// Takes the work to lay out a text once more from the budget.
   bool canLayOutAgain(Entity text) {
-    std::size_t work = kLayoutWork;
+    std::size_t work = 0;
     if (const auto* computed = registry_.try_get<ComputedTextComponent>(text)) {
       for (const auto& span : computed->spans) {
-        work += 1 + span.text.size();
+        work += kSpanLayoutWork + span.text.size();
         if (work > remainingInstanceLayoutWork_) {
           break;
         }

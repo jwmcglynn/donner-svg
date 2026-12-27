@@ -1127,24 +1127,23 @@ TEST(AccessibilitySystemTests, ReferencesToATitleWithManyEmptyElementsAreBounded
   EXPECT_THAT(tree.nodes[1].name, Eq("x"));
 }
 
+// The space collapses, so that only the limit for text nodes is reached.
 TEST(AccessibilitySystemTests, TextNodesInInstancesAreBounded) {
   constexpr std::size_t kTextNodes = 3000;
   constexpr std::size_t kInstances = 100;
   std::string content = R"(<text id="t">)";
   for (std::size_t i = 0; i < kTextNodes; ++i) {
-    content += "a<!-- -->";
+    content += " <!-- -->";
   }
-  content += "</text>";
+  content += "a</text>";
   for (std::size_t i = 0; i < kInstances; ++i) {
     content += R"(<use href="#t"/>)";
   }
   const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
   EXPECT_FALSE(tree.complete);
   ASSERT_THAT(tree.nodes, SizeIs(kInstances + 2));
-  EXPECT_THAT(tree.nodes[2].name, SizeIs(kTextNodes));
-  // The last instances are measured first.
-  EXPECT_THAT(tree.nodes[2].worldBounds, Eq(std::nullopt));
-  EXPECT_THAT(tree.nodes.back().worldBounds.has_value(), Eq(IsTextBuiltIn()));
+  EXPECT_THAT(tree.nodes[2].name, Eq("a"));
+  EXPECT_THAT(tree.nodes.back().name, Eq(""));
 }
 
 TEST(AccessibilitySystemTests, LongIdsInInstancesAreBounded) {
@@ -1219,16 +1218,23 @@ TEST(AccessibilitySystemTests, UnmeasuredTextPartDoesNotTakeTheBoundsOfAnInnerPa
   EXPECT_THAT(measured, testing::ElementsAre("a outer", "inner")) << tree;
 }
 
-TEST(AccessibilitySystemTests, LongReusedTextIsNotMeasured) {
+// The last instance is measured first.
+TEST(AccessibilitySystemTests, LayoutsOfReusedTextShareOneWorkLimit) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  const AccessibilityTree tree = ComputeAccessibilityTree(
-      instantiateSubtree(R"(<defs><text id="t">)" + std::string(100000, 'x') +
-                         R"(</text></defs>
-      <g aria-label="group"><rect width="5" height="6"/><use href="#t"/></g>)"));
+  constexpr std::size_t kSpans = 4200;
+  std::string content = R"(<defs><text id="t">x)";
+  for (std::size_t i = 0; i < kSpans; ++i) {
+    content += "<tspan/>";
+  }
+  content += R"(</text></defs>
+      <g aria-label="group"><rect width="5" height="6"/><use href="#t"/></g>
+      <use href="#t"/>)";
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
   EXPECT_FALSE(tree.complete);
-  ASSERT_THAT(tree.nodes, SizeIs(3));
+  ASSERT_THAT(tree.nodes, SizeIs(4));
   EXPECT_THAT(tree.nodes[1].worldBounds, Optional(BoxEq(Vector2d(0, 0), Vector2d(5, 6))));
   EXPECT_THAT(tree.nodes[2].worldBounds, Eq(std::nullopt));
+  EXPECT_THAT(tree.nodes[3].worldBounds, Optional(testing::_));
 }
 
 TEST(AccessibilitySystemTests, BoundsOfInstancesShareOneWorkLimit) {
