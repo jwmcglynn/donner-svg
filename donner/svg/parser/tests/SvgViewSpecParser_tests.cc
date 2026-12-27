@@ -91,6 +91,8 @@ TEST(SvgViewSpecParserTest, RejectsInvalidWrapperAndEmptySpec) {
   EXPECT_THAT(SvgViewSpecParser::Parse("SVGVIEW(viewBox(0,0,10,10))"),
               ParseErrorIs("Expected svgView(...) specification"));
   EXPECT_THAT(SvgViewSpecParser::Parse("svgView(viewBox(0,0,10,10)"),
+              ParseErrorIs("Unclosed '(' in svgView()"));
+  EXPECT_THAT(SvgViewSpecParser::Parse("svgView(viewBox(0,0,10,10"),
               ParseErrorIs("Expected svgView(...) specification"));
   EXPECT_THAT(SvgViewSpecParser::Parse("svgView(viewBox(0,0,10,10))extra"),
               ParseErrorIs("Expected svgView(...) specification"));
