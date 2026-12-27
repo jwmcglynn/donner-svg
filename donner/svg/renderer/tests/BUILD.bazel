@@ -1021,10 +1021,10 @@ donner_cc_test(
         "//third_party/resvg-test-suite:fonts",
     ],
     opens_gpu_device = True,
-    # About 330 cases. Unsharded under ASan on the hosted nightly runner, the base target timed out
-    # at the 60 s `size = "small"` limit and the text_full and geode variants took 58 s and 50 s.
-    # Sharding keeps each shard well under that limit; the variants inherit the shard count.
-    shard_count = 4,
+    # About 430 cases. Under ASan on the hosted nightly runner, three of four text_full shards timed
+    # out at the 60 s `size = "small"` limit while the build ran beside them (#3807). At those case
+    # times, 16 shards stay under half the limit. The variants inherit the shard count.
+    shard_count = 16,
     # Variant lanes (doc 0031 M2.3): tiny / text_full / geode wrappers run
     # automatically under `bazel test //...`. The base test still runs at
     # the active default config.
