@@ -80,6 +80,21 @@ std::size_t TotalTextSize(const AccessibilityTree& tree) {
   return size;
 }
 
+/// Content for a `text`: \p count `tspan` elements with 500 empty ones in each. They are in groups
+/// because the parser drops the text of an element with more than 4,096 direct children.
+std::string GroupsOfEmptySpans(std::size_t count) {
+  std::string group = "<tspan>";
+  for (std::size_t i = 0; i < 500; ++i) {
+    group += "<tspan/>";
+  }
+  group += "</tspan>";
+  std::string content;
+  for (std::size_t i = 0; i < count; ++i) {
+    content += group;
+  }
+  return content;
+}
+
 constexpr std::string_view kOnlyRoot = R"(
 graphics-document ""
 )";
@@ -1218,22 +1233,10 @@ TEST(AccessibilitySystemTests, UnmeasuredTextPartDoesNotTakeTheBoundsOfAnInnerPa
   EXPECT_THAT(measured, testing::ElementsAre("a outer", "inner")) << tree;
 }
 
-// One layout takes about two thirds of the limit. The last instance is measured first. The spans
-// are in groups because the parser drops the text of an element with more than 4,096 direct
-// children.
+// One layout takes about two thirds of the limit. The last instance is measured first.
 TEST(AccessibilitySystemTests, LayoutsOfReusedTextShareOneWorkLimit) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  constexpr std::size_t kGroups = 11;
-  constexpr std::size_t kSpansInGroup = 500;
-  std::string content = R"(<defs><text id="t">x)";
-  for (std::size_t i = 0; i < kGroups; ++i) {
-    content += "<tspan>";
-    for (std::size_t j = 0; j < kSpansInGroup; ++j) {
-      content += "<tspan/>";
-    }
-    content += "</tspan>";
-  }
-  content += R"(</text></defs>
+  const std::string content = R"(<defs><text id="t">x)" + GroupsOfEmptySpans(11) + R"(</text></defs>
       <g aria-label="group"><rect width="5" height="6"/><use href="#t"/></g>
       <use href="#t"/>)";
   const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
@@ -1242,6 +1245,23 @@ TEST(AccessibilitySystemTests, LayoutsOfReusedTextShareOneWorkLimit) {
   EXPECT_THAT(tree.nodes[1].worldBounds, Optional(BoxEq(Vector2d(0, 0), Vector2d(5, 6))));
   EXPECT_THAT(tree.nodes[2].worldBounds, Eq(std::nullopt));
   EXPECT_THAT(tree.nodes[3].worldBounds, Optional(testing::_));
+}
+
+// One layout of the long text takes more than the limit. Its instance is last, so it is measured
+// first.
+TEST(AccessibilitySystemTests, ReusedTextOverTheWorkLimitLeavesTheBoundsOfOthers) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string content = R"(<defs><text id="label">label</text><text id="long">long)" +
+                              GroupsOfEmptySpans(20) + R"(</text></defs>
+      <use href="#label"/>
+      <use href="#long"/>)";
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  ASSERT_THAT(tree.nodes, SizeIs(3));
+  EXPECT_THAT(tree.nodes[1].name, Eq("label"));
+  EXPECT_THAT(tree.nodes[1].worldBounds, Optional(testing::_));
+  EXPECT_THAT(tree.nodes[2].name, Eq("long"));
+  EXPECT_THAT(tree.nodes[2].worldBounds, Eq(std::nullopt));
 }
 
 TEST(AccessibilitySystemTests, BoundsOfInstancesShareOneWorkLimit) {
