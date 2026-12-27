@@ -479,6 +479,36 @@ donner_cc_test(
     ],
 )
 
+donner_cc_test(
+    name = "xml_node_edits_tests",
+    size = "small",
+    srcs = [
+        "XmlNodeEdits_tests.cc",
+    ],
+    data = [
+        "//third_party/public-sans:public-sans_resource_files",
+    ],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        ":document_parity_check",
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer/tests:renderer_test_utils",
+        "//donner/svg/source:source_view",
+        "//donner/svg/source/tests:source_view_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_fuzzer(
     name = "document_parity_fuzzer",
     testonly = True,

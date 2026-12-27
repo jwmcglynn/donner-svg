@@ -1,4 +1,25 @@
-load("//build_defs:rules.bzl", "donner_cc_test")
+load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+
+donner_cc_library(
+    name = "source_view_test_utils",
+    testonly = True,
+    srcs = ["SourceViewTestUtils.cc"],
+    hdrs = ["SourceViewTestUtils.h"],
+    variant_neutral = False,
+    visibility = [
+        "//donner/editor/tests:__pkg__",
+        "//donner/svg:__subpackages__",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/source:source_view",
+        "//donner/svg/tests:document_parity_check",
+        "@com_google_gtest//:gtest",
+    ],
+)
 
 donner_cc_test(
     name = "source_view_tests",
@@ -39,6 +60,432 @@ donner_cc_test(
     deps = [
         "//donner/base:base_test_utils",
         "//donner/base:optional_test_utils",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_ranges_tests",
+    size = "small",
+    srcs = [
+        "SourceRanges_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_entities_tests",
+    size = "small",
+    srcs = [
+        "SourceEntities_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_limits_tests",
+    size = "small",
+    srcs = [
+        "SourceLimits_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/components:document_resource_family_budget",
+        "//donner/svg/source:source_view",
+        "//donner/svg/tests:document_parity_check",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "edits_next_to_drafts_tests",
+    size = "small",
+    srcs = [
+        "EditsNextToDrafts_tests.cc",
+    ],
+    shard_count = 3,
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "draft_positions_tests",
+    size = "small",
+    srcs = [
+        "DraftPositions_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "document_identity_tests",
+    size = "small",
+    srcs = [
+        "DocumentIdentity_tests.cc",
+    ],
+    shard_count = 4,
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/components:document_resource_family_budget",
+        "//donner/svg/components/resources:resource_manager_context",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "edits_after_drawing_tests",
+    size = "small",
+    srcs = [
+        "EditsAfterDrawing_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/base/xml:xml_writer",
+        "//donner/svg",
+        "//donner/svg/renderer:rendering_context",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_large_documents_tests",
+    size = "medium",
+    srcs = [
+        "SourceLargeDocuments_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_many_nodes_tests",
+    size = "medium",
+    srcs = [
+        "SourceManyNodes_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_edit_refusals_tests",
+    size = "small",
+    srcs = [
+        "SourceEditRefusals_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_edit_nodes_tests",
+    size = "small",
+    srcs = [
+        "SourceEditNodes_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "typed_edits_tests",
+    size = "small",
+    srcs = [
+        "TypedEdits_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "content_states_tests",
+    size = "small",
+    srcs = [
+        "ContentStates_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "refused_insertions_tests",
+    size = "small",
+    srcs = [
+        "RefusedInsertions_tests.cc",
+    ],
+    data = [
+        "//third_party/public-sans:public-sans_resource_files",
+    ],
+    opens_gpu_device = True,
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/base/xml:xml_writer",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/renderer/tests:renderer_test_utils",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "canvas_edit_bytes_tests",
+    size = "small",
+    srcs = [
+        "CanvasEditBytes_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_markup_edits_tests",
+    size = "small",
+    srcs = [
+        "SourceMarkupEdits_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_revision_tests",
+    size = "small",
+    srcs = [
+        "SourceRevision_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_element_types_tests",
+    size = "small",
+    srcs = [
+        "SourceElementTypes_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_contents_tests",
+    size = "small",
+    srcs = [
+        "SourceContents_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/css:core",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "remove_and_insert_tests",
+    size = "small",
+    srcs = [
+        "RemoveAndInsert_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_drafts_tests",
+    size = "small",
+    srcs = [
+        "SourceDrafts_tests.cc",
+    ],
+    shard_count = 3,
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "attribute_plans_tests",
+    size = "small",
+    srcs = [
+        "AttributePlans_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_offsets_tests",
+    size = "small",
+    srcs = [
+        "SourceOffsets_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/renderer:rendering_context",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_entity_policy_tests",
+    size = "small",
+    srcs = [
+        "SourceEntityPolicy_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "document_review_probes_tests",
+    size = "small",
+    srcs = [
+        "DocumentReviewProbes_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
         "//donner/svg",
         "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",

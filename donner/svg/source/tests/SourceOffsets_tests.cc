@@ -1,0 +1,202 @@
+/// @file
+/// Offsets in the source pane and in the accepted text, elements at an offset, and edits of the
+/// accepted text next to drafts.
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGElement.h"
+#include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/source/SourceView.h"
+#include "donner/svg/source/tests/SourceViewTestUtils.h"
+
+namespace donner::svg::source {
+namespace {
+
+using testing::Eq;
+using testing::HasSubstr;
+using testing::IsEmpty;
+using testing::Ne;
+using testing::Not;
+using testing::Optional;
+
+constexpr std::string_view kContent =
+    "<rect id=\"a\"/>text<rect/><!--c--><rect/>"
+    "<g id=\"g\"><circle r=\"1\"/><circle r=\"2\"/></g><rect id=\"z\"/>";
+
+SVGElement Find(SVGDocument& document, std::string_view selector) {
+  return document.querySelector(selector).value();
+}
+
+/// Edits of the source pane that stay drafts.
+struct DraftCase {
+  std::string name;
+  std::vector<TextEdit> edits;
+
+  friend std::ostream& operator<<(std::ostream& os, const DraftCase& param) {
+    return os << param.name;
+  }
+};
+
+class SourceOffsetsTest : public testing::TestWithParam<DraftCase> {
+protected:
+  SourceOffsetsTest() : view_(OpenView(InSvg(kContent))) {
+    for (const TextEdit& edit : GetParam().edits) {
+      EXPECT_THAT(ApplyToPane(view_, edit), IsSyntaxDraft());
+    }
+  }
+
+  /// Whether the byte of the accepted text at \p offset is replaced by a draft.
+  bool isInDraft(std::size_t offset) const {
+    return std::ranges::any_of(view_.drafts().entries(), [offset](const SourceDraft& draft) {
+      return draft.start <= offset && offset < draft.end;
+    });
+  }
+
+  SourceView view_;
+};
+
+/// Bytes outside of drafts are the same in the pane, and their offsets can be converted both ways.
+TEST_P(SourceOffsetsTest, AreTheSameBytes) {
+  const std::string source(view_.sourceText());
+  const std::string pane = view_.paneText();
+  for (std::size_t offset = 0; offset < source.size(); ++offset) {
+    if (isInDraft(offset)) {
+      continue;
+    }
+    SCOPED_TRACE(offset);
+    const std::size_t paneOffset = view_.documentToPaneOffset(offset);
+    ASSERT_THAT(paneOffset, testing::Lt(pane.size()));
+    EXPECT_THAT(pane.substr(paneOffset, 1), Eq(source.substr(offset, 1)));
+    EXPECT_THAT(view_.paneToDocumentOffset(paneOffset), Eq(offset));
+  }
+  EXPECT_THAT(view_.documentToPaneOffset(source.size()), Eq(pane.size()));
+}
+
+/// The start of each tag outside of drafts leads to its element. Other offsets lead to none.
+TEST_P(SourceOffsetsTest, LeadToTheElementOfTheTag) {
+  std::vector<std::optional<SVGElement>> expected(view_.sourceText().size());
+  std::vector<SVGElement> open{view_.document().svgElement()};
+  while (!open.empty()) {
+    const SVGElement element = open.back();
+    open.pop_back();
+    expected[view_.openingTagRange(element)->start.offset.value()] = element;
+    for (auto child = element.firstChild(); child; child = child->nextSibling()) {
+      open.push_back(*child);
+    }
+  }
+  for (std::size_t offset = 0; offset < expected.size(); ++offset) {
+    SCOPED_TRACE(offset);
+    EXPECT_THAT(view_.elementAtOpeningOffset(offset), Eq(expected[offset]));
+    if (!isInDraft(offset)) {
+      EXPECT_THAT(view_.elementAtPaneOpeningOffset(view_.documentToPaneOffset(offset)),
+                  Eq(expected[offset]));
+    }
+  }
+  EXPECT_THAT(view_.elementAtOpeningOffset(expected.size()), Eq(std::nullopt));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Drafts, SourceOffsetsTest,
+    testing::Values(DraftCase{"None", {}}, DraftCase{"Longer", {{"r=\"1\"", "r=100000"}}},
+                    DraftCase{"Shorter", {{"r=\"1\"", "r="}}},
+                    DraftCase{"Inserted", {{"text", "te<xt"}}},
+                    DraftCase{"InTheFirstTag", {{"id=\"a\"", "id=abc"}}},
+                    DraftCase{"InTheLastTag", {{"id=\"z\"", "id=zzz"}}},
+                    DraftCase{"Several", {{"id=\"a\"", "id=abc"}, {"id=\"z\"", "id="}}}),
+    [](const testing::TestParamInfo<DraftCase>& info) { return info.param.name; });
+
+/// Drawing gives `<use>` children that are not in the text.
+TEST(SourceOffsets, LeadToElementsBehindADrawnUse) {
+  SourceView view = OpenView(
+      InSvg("<rect id=\"a\" width=\"1\" height=\"1\"/><use href=\"#a\"/><circle id=\"c\"/>"));
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  components::RenderingContext(view.document().registry()).instantiateRenderTree(false, warnings);
+  for (const std::string_view selector : {"#a", "use", "#c"}) {
+    SCOPED_TRACE(selector);
+    const SVGElement element = Find(view.document(), selector);
+    const std::optional<SourceRange> range = view.openingTagRange(element);
+    ASSERT_THAT(range, Ne(std::nullopt));
+    EXPECT_THAT(view.elementAtOpeningOffset(range->start.offset.value()),
+                Optional(IsElement(element)));
+  }
+}
+
+/// An edit of the accepted text in front of or behind a draft.
+struct AcceptedEditCase {
+  std::string name;
+  TextEdit edit;
+  std::string selector;  ///< Element that the edit changes.
+  std::string value;     ///< Its new `class`.
+
+  friend std::ostream& operator<<(std::ostream& os, const AcceptedEditCase& param) {
+    return os << param.name;
+  }
+};
+
+class AcceptedEditTest : public testing::TestWithParam<AcceptedEditCase> {};
+
+TEST_P(AcceptedEditTest, KeepsTheDraft) {
+  const auto& [name, edit, selector, value] = GetParam();
+  SourceView view = OpenView(InSvg(kContent));
+  const SVGElement element = Find(view.document(), selector);
+  EXPECT_THAT(ApplyToPane(view, {"r=\"1\"", "r=100"}), IsSyntaxDraft());
+  const std::string source(view.sourceText());
+  const std::string pane = view.paneText();
+  (void)view.takePendingByteDeltas();
+
+  const std::size_t start = source.find(edit.needle);
+  EXPECT_THAT(view.applyAcceptedDocumentEdit(start, start + edit.needle.size(), edit.replacement),
+              IsAccepted());
+
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, edit)));
+  EXPECT_THAT(view.paneText(), Eq(ApplyToText(pane, edit)));
+  EXPECT_THAT(element.getAttribute("class"), Optional(Eq(value)));
+  const std::vector<SourceByteDelta> deltas = view.takePendingByteDeltas();
+  ASSERT_THAT(deltas, testing::SizeIs(1));
+  EXPECT_THAT(deltas.front().start, Eq(start));
+  EXPECT_THAT(deltas.front().oldText, Eq(edit.needle));
+  EXPECT_THAT(deltas.front().newText, Eq(edit.replacement));
+
+  EXPECT_THAT(ApplyToPane(view, {"r=100", "r=\"100\""}), IsAccepted());
+  EXPECT_THAT(view.sourceText(), HasSubstr("<circle r=\"100\"/>"));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Places, AcceptedEditTest,
+    testing::Values(
+        AcceptedEditCase{"InFront", {"id=\"a\"", "id=\"a\" class=\"new\""}, "#a", "new"},
+        AcceptedEditCase{"Behind", {"id=\"z\"", "id=\"z\" class=\"new\""}, "#z", "new"},
+        AcceptedEditCase{"InTheParent", {"id=\"g\"", "id=\"g\" class=\"new\""}, "#g", "new"},
+        AcceptedEditCase{
+            "InTheNextElement", {"r=\"2\"", "r=\"2\" class=\"new\""}, "circle + circle", "new"}),
+    [](const testing::TestParamInfo<AcceptedEditCase>& info) { return info.param.name; });
+
+TEST(SourceOffsets, AcceptedEditOutsideOfTheTextIsRefused) {
+  SourceView view = OpenView(InSvg(kContent));
+  const ViewState before = StateOf(view);
+  const std::size_t size = view.sourceText().size();
+  for (const auto& [start, end] :
+       {std::pair{size + 1, size + 1}, std::pair{size - 1, size + 1}, std::pair{size, size - 1}}) {
+    const SourceEditResult result = view.applyAcceptedDocumentEdit(start, end, "x");
+    EXPECT_TRUE(result.refused);
+    EXPECT_THAT(result, Not(IsAccepted()));
+  }
+  EXPECT_THAT(StateOf(view), Eq(before));
+  EXPECT_THAT(view.takePendingByteDeltas(), IsEmpty());
+}
+
+}  // namespace
+}  // namespace donner::svg::source

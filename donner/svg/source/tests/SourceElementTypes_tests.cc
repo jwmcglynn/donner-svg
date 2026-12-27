@@ -1,0 +1,200 @@
+/// @file
+/// The types of elements that a source edit adds, renames or moves into another namespace.
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <ostream>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+#include "donner/base/tests/DomErrorTestUtils.h"
+#include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/svg/AllSVGElements.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGElement.h"
+#include "donner/svg/source/SourceView.h"
+#include "donner/svg/source/tests/SourceViewTestUtils.h"
+
+namespace donner::svg::source {
+namespace {
+
+using testing::Eq;
+using testing::IsEmpty;
+
+SVGElement Find(SVGDocument& document, std::string_view selector) {
+  return document.querySelector(selector).value();
+}
+
+struct TypeCase {
+  std::string tag;
+  ElementType type = ElementType::Unknown;
+  bool experimental = false;  ///< The type exists only if experimental elements are enabled.
+
+  friend std::ostream& operator<<(std::ostream& os, const TypeCase& param) {
+    return os << param.tag;
+  }
+};
+
+template <typename ElementT>
+TypeCase CaseOf() {
+  TypeCase result{.tag = std::string(ElementT::Tag), .type = ElementT::Type};
+  if constexpr (requires { ElementT::IsExperimental; }) {
+    result.experimental = ElementT::IsExperimental;
+  }
+  return result;
+}
+
+template <typename... Types>
+std::vector<TypeCase> CasesOf(entt::type_list<Types...>) {
+  return {CaseOf<Types>()...};
+}
+
+using TypeParam = std::tuple<TypeCase, bool>;
+
+/// The parameters are every element type, and whether experimental elements are enabled.
+class ElementTypeTest : public testing::TestWithParam<TypeParam> {
+protected:
+  const std::string tag_ = std::get<0>(GetParam()).tag;
+  const ElementType type_ = std::get<0>(GetParam()).experimental && !std::get<1>(GetParam())
+                                ? ElementType::Unknown
+                                : std::get<0>(GetParam()).type;
+
+  static SourceView::Options options() {
+    SourceView::Options result;
+    result.parseOptions.enableExperimental = std::get<1>(GetParam());
+    return result;
+  }
+};
+
+TEST_P(ElementTypeTest, IsRightAfterInsertion) {
+  SourceView view = OpenView(InSvg("<g id=\"host\"><rect/></g>"), options());
+  EXPECT_THAT(ApplyToPane(view, {"<rect/>", "<" + tag_ + "/>"}), IsAccepted());
+  EXPECT_THAT(Find(view.document(), "#host").firstChild()->type(), Eq(type_));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0, options()), IsEmpty());
+}
+
+TEST_P(ElementTypeTest, IsRightAfterRename) {
+  SourceView view = OpenView(InSvg("<g id=\"host\"><other/></g>"), options());
+  EXPECT_THAT(ApplyToPane(view, {"other", tag_}), IsAccepted());
+  EXPECT_THAT(Find(view.document(), "#host").firstChild()->type(), Eq(type_));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0, options()), IsEmpty());
+}
+
+TEST_P(ElementTypeTest, IsRightAfterNamespaceChange) {
+  SourceView view =
+      OpenView(InSvg("<g id=\"host\" xmlns:x=\"http://example.test/other\"><x:" + tag_ + "/></g>"),
+               options());
+  EXPECT_THAT(Find(view.document(), "#host").firstChild()->type(), Eq(ElementType::Unknown));
+  EXPECT_THAT(ApplyToPane(view, {"http://example.test/other", "http://www.w3.org/2000/svg"}),
+              IsAccepted());
+  EXPECT_THAT(Find(view.document(), "#host").firstChild()->type(), Eq(type_));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0, options()), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Types, ElementTypeTest,
+                         testing::Combine(testing::ValuesIn(CasesOf(AllSVGElements{})),
+                                          testing::Bool()),
+                         [](const testing::TestParamInfo<TypeParam>& info) {
+                           return std::get<0>(info.param).tag +
+                                  (std::get<1>(info.param) ? "_Experimental" : "_Default");
+                         });
+
+/// A change of the element `#e`.
+struct ChangeCase {
+  std::string name;
+  std::string source;
+  void (*change)(SourceView& view);
+  ElementType before = ElementType::Unknown;
+  ElementType after = ElementType::Unknown;
+
+  friend std::ostream& operator<<(std::ostream& os, const ChangeCase& param) {
+    return os << param.name;
+  }
+};
+
+class TypeChangeTest : public testing::TestWithParam<ChangeCase> {};
+
+TEST_P(TypeChangeTest, IsTheSameAsInANewDocument) {
+  SourceView view = OpenView(GetParam().source);
+  EXPECT_THAT(Find(view.document(), "#e").type(), Eq(GetParam().before));
+  GetParam().change(view);
+  EXPECT_THAT(Find(view.document(), "#e").type(), Eq(GetParam().after));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+std::string ForeignGroup() {
+  return InSvg(
+      "<g id=\"host\" xmlns=\"http://example.test/other\">"
+      "<image id=\"e\" width=\"4\" height=\"4\" href=\"picture.png\"/></g>");
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Changes, TypeChangeTest,
+    testing::Values(
+        ChangeCase{"UnknownToRect", InSvg("<custom id=\"e\" width=\"4\" height=\"2\"/><rect/>"),
+                   [](SourceView& view) {
+                     EXPECT_THAT(ApplyToPane(view, {"custom", "rect"}), IsAccepted());
+                   },
+                   ElementType::Unknown, ElementType::Rect},
+        ChangeCase{"LetterTypedAndDeleted", InSvg("<ellipse id=\"e\" rx=\"4\" ry=\"2\"/>"),
+                   [](SourceView& view) {
+                     EXPECT_THAT(ApplyToPane(view, {"ellipse", "elXlipse"}), IsAccepted());
+                     EXPECT_THAT(Find(view.document(), "#e").type(), Eq(ElementType::Unknown));
+                     EXPECT_THAT(ApplyToPane(view, {"elXlipse", "ellipse"}), IsAccepted());
+                   },
+                   ElementType::Ellipse, ElementType::Ellipse},
+        ChangeCase{"RectToCircle", InSvg("<rect id=\"e\" width=\"4\" r=\"3\"/>"),
+                   [](SourceView& view) {
+                     EXPECT_THAT(ApplyToPane(view, {"rect", "circle"}), IsAccepted());
+                   },
+                   ElementType::Rect, ElementType::Circle},
+        ChangeCase{
+            "NamespaceRemovedOnCanvas", ForeignGroup(),
+            [](SourceView& view) { Find(view.document(), "#host").removeAttribute("xmlns"); },
+            ElementType::Unknown, ElementType::Image},
+        ChangeCase{"NamespaceEditedInSource", ForeignGroup(),
+                   [](SourceView& view) {
+                     EXPECT_THAT(ApplyToPane(view, {"http://example.test/other",
+                                                    "http://www.w3.org/2000/svg"}),
+                                 IsAccepted());
+                   },
+                   ElementType::Unknown, ElementType::Image},
+        ChangeCase{"PrefixSetOnCanvas",
+                   InSvg("<g id=\"host\" xmlns:x=\"http://example.test/other\">"
+                         "<x:image id=\"e\" width=\"4\" href=\"picture.png\"/></g>"),
+                   [](SourceView& view) {
+                     EXPECT_THAT(Find(view.document(), "#host")
+                                     .setAttribute(xml::XMLQualifiedNameRef("xmlns", "x"),
+                                                   "http://www.w3.org/2000/svg"),
+                                 Succeeds());
+                   },
+                   ElementType::Unknown, ElementType::Image},
+        ChangeCase{"PrefixOfAnUntouchedChild",
+                   InSvg("<g xmlns:s=\"http://www.w3.org/2000/svg\"><title/>"
+                         "<s:rect id=\"e\" width=\"4\"/></g>"),
+                   [](SourceView& view) {
+                     EXPECT_THAT(
+                         ApplyToPane(view, {"xmlns:s=\"http://www.w3.org/2000/svg\"><title/>",
+                                            "xmlns:s=\"http://example.test/other\">"}),
+                         IsAccepted());
+                   },
+                   ElementType::Rect, ElementType::Unknown}),
+    [](const testing::TestParamInfo<ChangeCase>& info) { return info.param.name; });
+
+/// An animation of another namespace does nothing.
+TEST(SourceElementTypes, ForeignAnimationDoesNothing) {
+  SourceView view = OpenView(InSvg("<g id=\"g\"/>"));
+  EXPECT_THAT(ApplyToPane(view, {"<g id=\"g\"/>",
+                                 "<g xmlns:x=\"urn:other\"><x:animate id=\"e\" "
+                                 "attributeName=\"width\" from=\"0\" to=\"9\" dur=\"1s\"/></g>"}),
+              IsAccepted());
+  EXPECT_THAT(Find(view.document(), "#e").type(), Eq(ElementType::Unknown));
+  EXPECT_THAT(view.document().animationEvents(-1, 2).events, IsEmpty());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+}  // namespace
+}  // namespace donner::svg::source
