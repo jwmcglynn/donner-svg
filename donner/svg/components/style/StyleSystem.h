@@ -1090,6 +1090,7 @@ public:
 
 private:
   struct PendingStyleDeclarations;
+  struct PendingStyleFrame;
   struct RuleTrace;
   struct RuleTraces;
   class SerialCascade;
@@ -1133,6 +1134,15 @@ private:
                                     RuleTrace* capture = nullptr,
                                     ParseWarningSink* workerAfter = nullptr,
                                     RuleTrace* replay = nullptr);
+  static bool beginComputeProperties(const Registry& registry, Entity entity,
+                                     ComputedStyleComponent& computedStyle, CascadePass& pass,
+                                     ParseWarningSink& warningSink, SerialCascade* serial,
+                                     RuleTrace* capture, ParseWarningSink* workerAfter,
+                                     RuleTrace* replay, PendingStyleFrame* pendingFrame);
+  static void finishComputeProperties(const Registry& registry, PendingStyleFrame& frame,
+                                      CascadePass& pass, ParseWarningSink& early,
+                                      ParseWarningSink& late, SerialCascade* serial,
+                                      RuleTrace* capture, RuleTrace* replay);
 };
 
 }  // namespace donner::svg::components

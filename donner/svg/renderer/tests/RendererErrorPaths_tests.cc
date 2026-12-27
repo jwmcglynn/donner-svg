@@ -10,11 +10,15 @@
 
 #include <array>
 #include <filesystem>
+#include <optional>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererImageIO.h"
+#include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 namespace donner::svg {
 namespace {
@@ -339,6 +343,46 @@ TEST(RendererErrorPathsTest, FillNone) {
 
   const RendererBitmap snapshot = renderer.takeSnapshot();
   EXPECT_FALSE(snapshot.empty());
+}
+
+TEST(RendererErrorPathsTest, DeeplyNestedDomElementsDrawWithoutCrash) {
+  // Regression test for issue #3493: drawing a 5,000-level nested DOM chain must not overflow
+  // the call stack during style cascade or render-tree traversal.
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+      <g id="host"/>
+    </svg>
+  )svg");
+
+  const std::optional<SVGElement> host = document.querySelector("#host");
+  ASSERT_TRUE(host.has_value());
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  const std::optional<xml::XMLNode> hostNode = xml::XMLNode::TryCast(host->unsafeEntityHandle());
+  ASSERT_TRUE(hostNode.has_value());
+
+  constexpr int kNestingDepth = 5000;
+  xml::XMLNode outermost = xml::XMLNode::CreateElementNode(xmlDocument, "a");
+  outermost.setAttribute("fill", "#00ff00");
+  xml::XMLNode current = outermost;
+  for (int i = 1; i < kNestingDepth; ++i) {
+    xml::XMLNode next = xml::XMLNode::CreateElementNode(xmlDocument, "a");
+    current.appendChild(next);
+    current = next;
+  }
+
+  xml::XMLNode leafRect = xml::XMLNode::CreateElementNode(xmlDocument, "rect");
+  leafRect.setAttribute("width", "4");
+  leafRect.setAttribute("height", "4");
+  current.appendChild(leafRect);
+
+  hostNode->appendChild(outermost);
+
+  Renderer renderer;
+  renderer.draw(document);
+
+  const RendererBitmap snapshot = renderer.takeSnapshot();
+  ASSERT_TRUE(test::ExpectSnapshotHasPixels(snapshot));
+  EXPECT_THAT(test::PixelAt(snapshot, 2, 2), test::RgbaEq(0, 255, 0, 255));
 }
 
 }  // namespace
