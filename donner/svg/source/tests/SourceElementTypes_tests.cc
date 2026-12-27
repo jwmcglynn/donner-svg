@@ -1,20 +1,24 @@
 /// @file
-/// The types of elements that a source edit adds, renames or moves into another namespace.
+/// The types of elements that an edit adds, renames or moves into another namespace.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <vector>
 
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGWriter.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/tests/SourceViewTestUtils.h"
 
@@ -195,6 +199,68 @@ TEST(SourceElementTypes, ForeignAnimationDoesNothing) {
   EXPECT_THAT(view.document().animationEvents(-1, 2).events, IsEmpty());
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
+
+struct PrefixedInsertionCase {
+  std::string name;
+  Expected<void, DomError> (*insert)(SVGDocument& document, const SVGElement& element);
+
+  friend std::ostream& operator<<(std::ostream& os, const PrefixedInsertionCase& param) {
+    return os << param.name;
+  }
+};
+
+using PrefixedInsertionParam = std::tuple<PrefixedInsertionCase, bool>;
+
+/// The second parameter tells whether the document has a source view.
+class PrefixedInsertionTest : public testing::TestWithParam<PrefixedInsertionParam> {};
+
+/// Issue #3803: a new SVG element stays one in a document that has a prefix for all SVG names, and
+/// the written text says so too.
+TEST_P(PrefixedInsertionTest, KeepsTheTypeOfANewElement) {
+  const auto& [param, withView] = GetParam();
+  std::optional<SourceView> view = OpenView(
+      "<s:svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:g id=\"g\"><s:path/></s:g></s:svg>");
+  SVGDocument document = view->document();
+  if (!withView) {
+    view.reset();
+  }
+  const SVGElement rect = SVGElement::CreateElement(document, "rect").value();
+  ASSERT_THAT(rect.type(), Eq(ElementType::Rect));
+
+  EXPECT_THAT(param.insert(document, rect), Succeeds());
+
+  EXPECT_THAT(rect.type(), Eq(ElementType::Rect));
+  const std::string text = withView ? std::string(view->sourceText()) : WriteSvg(document).value();
+  SourceView written = OpenView(text);
+  EXPECT_THAT(Find(written.document(), "#g").firstChild()->type(), Eq(ElementType::Rect)) << text;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Insertions, PrefixedInsertionTest,
+    testing::Combine(
+        testing::Values(PrefixedInsertionCase{"InsertBefore",
+                                              [](SVGDocument& document, const SVGElement& element) {
+                                                SVGElement group = Find(document, "#g");
+                                                return group.insertBefore(element,
+                                                                          group.firstChild());
+                                              }},
+                        PrefixedInsertionCase{"ReplaceChild",
+                                              [](SVGDocument& document, const SVGElement& element) {
+                                                SVGElement group = Find(document, "#g");
+                                                return group.replaceChild(
+                                                    element, group.firstChild().value());
+                                              }},
+                        PrefixedInsertionCase{"AppendChild",
+                                              [](SVGDocument& document, const SVGElement& element) {
+                                                SVGElement group = Find(document, "#g");
+                                                group.firstChild()->remove();
+                                                return group.appendChild(element);
+                                              }}),
+        testing::Bool()),
+    [](const testing::TestParamInfo<PrefixedInsertionParam>& info) {
+      return std::get<0>(info.param).name +
+             (std::get<1>(info.param) ? "_WithView" : "_WithoutView");
+    });
 
 }  // namespace
 }  // namespace donner::svg::source
