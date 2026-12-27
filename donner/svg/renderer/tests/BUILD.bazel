@@ -1686,6 +1686,56 @@ donner_cc_test(
     ],
 )
 
+# A face without outline tables is shaped only in the full text tier.
+donner_variant_cc_test(
+    name = "bitmap_glyph_clip_tests",
+    dep = ":bitmap_glyph_clip_tests_impl",
+    named_variants = [
+        {
+            "name": "tiny_full",
+            "backend": "tiny_skia",
+            "text": "true",
+            "text_full": "true",
+        },
+        {
+            "name": "geode_full",
+            "backend": "geode",
+            "text": "true",
+            "text_full": "true",
+        },
+    ],
+    opens_gpu_device = True,
+)
+
+donner_cc_test(
+    name = "bitmap_glyph_clip_tests_impl",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
+    srcs = ["BitmapGlyphClip_tests.cc"],
+    data = [
+        "//donner/svg/text:bitmap_glyph_test_font",
+        "//third_party/resvg-test-suite:fonts",
+    ],
+    tags = ["manual"],
+    target_compatible_with = select({
+        "//donner/svg/renderer:text_full_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":renderer_test_backend",
+        "//donner/base",
+        "//donner/base:gtest_timeout_main",
+        "//donner/base:runfiles",
+        "//donner/css:core",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/resources:font_manager",
+        "//donner/svg/text:text_engine",
+    ],
+)
+
 donner_cc_test(
     name = "text_indent_tests",
     srcs = [

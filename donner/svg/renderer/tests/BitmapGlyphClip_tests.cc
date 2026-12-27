@@ -1,0 +1,288 @@
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/Vector2.h"
+#include "donner/base/tests/Runfiles.h"
+#include "donner/css/FontFace.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/RendererDriver.h"
+#include "donner/svg/renderer/tests/RendererTestBackend.h"
+#include "donner/svg/resources/FontManager.h"
+#include "donner/svg/text/TextEngine.h"
+
+namespace donner::svg {
+namespace {
+
+/// One color glyph for U+1F601 in a CBDT strike of 109 pixels per em, with no outline table.
+constexpr std::string_view kCbdtFont =
+    "donner/svg/text/tests/font_decoder_corpus/bitmap_emoji_subset.ttf";
+/// CFF outlines plus opaque sbix strikes of 64, 128, 256 and 512 pixels per em for the letter A.
+constexpr std::string_view kSbixFont =
+    "third_party/resvg-test-suite/fonts/case-scoped/text/color-font/sbix/CFF-and-SBIX.otf";
+
+std::vector<std::uint8_t> LoadFont(std::string_view path) {
+  std::ifstream input(Runfiles::instance().Rlocation(std::string(path)), std::ios::binary);
+  return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+/// The sbix font as a face without outlines: the CFF table is renamed to an unknown tag and the
+/// header no longer announces CFF outlines.
+std::vector<std::uint8_t> LoadSbixFontWithoutOutlines() {
+  std::vector<std::uint8_t> bytes = LoadFont(kSbixFont);
+  constexpr std::array<std::uint8_t, 4> kCff = {'C', 'F', 'F', ' '};
+  constexpr std::array<std::uint8_t, 4> kTrueTypeHeader = {0, 1, 0, 0};
+  const auto cff = std::search(bytes.begin(), bytes.end(), kCff.begin(), kCff.end());
+  if (cff == bytes.end()) {
+    ADD_FAILURE() << "The sbix font has no CFF table record";
+    return {};
+  }
+  *(cff + 3) = 'x';
+  std::copy(kTrueTypeHeader.begin(), kTrueTypeHeader.end(), bytes.begin());
+  return bytes;
+}
+
+/// A document filled with a lime rect that is clipped to #cut, whose content is \p clip.
+/// \p clipAttributes are added to the clipPath element.
+std::optional<SVGDocument> ClipDocument(std::string_view clip, std::vector<std::uint8_t> font,
+                                        std::string_view clipAttributes = {},
+                                        std::string_view rectClip = "url(#cut)") {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256")svg"
+      R"svg( font-size="109" font-family="Bitmap"><defs><clipPath id="cut" )svg" +
+      std::string(clipAttributes) + ">" + std::string(clip) +
+      R"svg(</clipPath></defs><rect width="256" height="256" fill="lime" clip-path=")svg" +
+      std::string(rectClip) + R"svg("/></svg>)svg";
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  if (parsed.hasError()) {
+    ADD_FAILURE() << "Could not parse the clip scene: " << parsed.error().reason;
+    return std::nullopt;
+  }
+  SVGDocument document = std::move(parsed.result());
+
+  css::FontFaceSource fontSource;
+  fontSource.kind = css::FontFaceSource::Kind::Data;
+  fontSource.payload = std::make_shared<const std::vector<std::uint8_t>>(std::move(font));
+  fontSource.trusted = true;
+  css::FontFace face;
+  face.familyName = RcString("Bitmap");
+  face.sources.push_back(std::move(fontSource));
+  Registry& registry = document.registry();
+  auto& manager = registry.ctx().contains<FontManager>()
+                      ? registry.ctx().get<FontManager>()
+                      : registry.ctx().emplace<FontManager>(registry);
+  manager.addFontFace(face);
+  return document;
+}
+
+RendererBitmap Draw(SVGDocument& document) {
+  const auto renderer = CreateActiveRendererInstance();
+  if (!renderer) {
+    ADD_FAILURE() << "No renderer for the active backend";
+    return {};
+  }
+  RendererDriver(*renderer).draw(document);
+  return SnapshotActiveFrame(*renderer);
+}
+
+/// The decoded strike of the only glyph of the first text element of a drawn document, along with
+/// its origin.
+struct PlacedStrike {
+  TextBackend::BitmapGlyph bitmap;
+  Vector2d origin;
+
+  /// Whether the texel holding the point at \p offset from the glyph origin is not fully
+  /// transparent.
+  bool isInked(const Vector2d& offset) const {
+    const double column = std::floor((offset.x - bitmap.bearingX) / bitmap.scale);
+    const double row = std::floor((offset.y + bitmap.bearingY) / bitmap.scale);
+    return column >= 0 && row >= 0 && column < bitmap.width && row < bitmap.height &&
+           alphaAt(static_cast<std::size_t>(column), static_cast<std::size_t>(row)) != 0;
+  }
+
+  std::uint8_t alphaAt(std::size_t column, std::size_t row) const {
+    return bitmap.rgbaPixels[(row * static_cast<std::size_t>(bitmap.width) + column) * 4 + 3];
+  }
+
+  std::vector<std::uint8_t> alphas() const {
+    std::vector<std::uint8_t> result;
+    for (std::size_t offset = 3; offset < bitmap.rgbaPixels.size(); offset += 4) {
+      result.push_back(bitmap.rgbaPixels[offset]);
+    }
+    return result;
+  }
+};
+
+/// Finds the strike that the only glyph of a drawn document's text is drawn from.
+std::optional<PlacedStrike> DrawnStrike(SVGDocument& document) {
+  auto access = document.writeAccess();
+  const auto text = document.querySelector("text");
+  if (!text) {
+    ADD_FAILURE() << "The clip scene has no text";
+    return std::nullopt;
+  }
+  const TextEngine& engine = document.registry().ctx().get<TextEngine>();
+  const auto& runs = engine.ensureComputedTextGeometryComponent(text->entityHandle()).runs;
+  if (runs.size() != 1 || runs[0].glyphs.size() != 1) {
+    ADD_FAILURE() << "Expected one run with one glyph";
+    return std::nullopt;
+  }
+  const TextGlyph& glyph = runs[0].glyphs[0];
+  const FontHandle font = glyph.font ? glyph.font : runs[0].font;
+  EXPECT_THAT(engine.isBitmapOnly(font), testing::IsTrue());
+  auto bitmap = engine.bitmapGlyph(font, glyph.glyphIndex,
+                                   engine.scaleForPixelHeight(font, runs[0].usedFontSizePx));
+  if (!bitmap) {
+    ADD_FAILURE() << "The font has no strike for glyph " << glyph.glyphIndex;
+    return std::nullopt;
+  }
+  return PlacedStrike{std::move(*bitmap), Vector2d(glyph.xPosition, glyph.yPosition)};
+}
+
+/// \p unclipped with every pixel whose center is not \p inside made transparent.
+RendererBitmap KeepPixels(RendererBitmap unclipped,
+                          const std::function<bool(const Vector2d&)>& inside) {
+  const std::size_t rowBytes = unclipped.rowBytes != 0
+                                   ? unclipped.rowBytes
+                                   : static_cast<std::size_t>(unclipped.dimensions.x) * 4;
+  for (int y = 0; y < unclipped.dimensions.y; ++y) {
+    for (int x = 0; x < unclipped.dimensions.x; ++x) {
+      if (!inside(Vector2d(x + 0.5, y + 0.5))) {
+        const std::size_t offset =
+            static_cast<std::size_t>(y) * rowBytes + static_cast<std::size_t>(x) * 4;
+        std::fill_n(unclipped.pixels.begin() + static_cast<std::ptrdiff_t>(offset), 4,
+                    std::uint8_t{0});
+      }
+    }
+  }
+  return unclipped;
+}
+
+/**
+ * Checks that clipping to \p clip keeps exactly the pixels inside its glyph's strike, or inside
+ * \p sibling. Every scene maps texel edges to pixel edges, so no pixel is partially covered.
+ *
+ * @param label Names the comparison artifacts.
+ * @param clip Content of the clipPath, with one single-glyph text element.
+ * @param textFromCanvas Maps a canvas point to the coordinates of the text element.
+ * @param font Font file bytes.
+ * @param strikeScale User units per texel that the scene must draw the strike with.
+ * @param clipAttributes Attributes of the clipPath.
+ * @param glyphFromOffset Maps an offset from the glyph origin to an unrotated one.
+ * @param sibling Whether another child of the clipPath covers a canvas point.
+ */
+void ExpectClipsToStrike(
+    std::string_view label, std::string_view clip,
+    const std::function<Vector2d(const Vector2d&)>& textFromCanvas, std::vector<std::uint8_t> font,
+    double strikeScale = 1.0, std::string_view clipAttributes = {},
+    const std::function<Vector2d(const Vector2d&)>& glyphFromOffset = std::identity(),
+    const std::function<bool(const Vector2d&)>& sibling = [](const Vector2d&) { return false; }) {
+  SCOPED_TRACE(label);
+  auto clipped = ClipDocument(clip, font, clipAttributes);
+  auto unclipped = ClipDocument(clip, std::move(font), clipAttributes, "none");
+  ASSERT_THAT(clipped, testing::Ne(std::nullopt));
+  ASSERT_THAT(unclipped, testing::Ne(std::nullopt));
+  const RendererBitmap actual = Draw(*clipped);
+  const RendererBitmap everything = Draw(*unclipped);
+  ASSERT_THAT(everything.empty(), testing::IsFalse());
+  const auto strike = DrawnStrike(*clipped);
+  ASSERT_THAT(strike, testing::Ne(std::nullopt));
+  ASSERT_THAT(strike->bitmap.scale, testing::DoubleNear(strikeScale, 1e-6));
+  ASSERT_THAT(strike->alphas(), testing::Contains(255));
+
+  const RendererBitmap expected = KeepPixels(everything, [&](const Vector2d& canvas) {
+    return sibling(canvas) ||
+           strike->isInked(glyphFromOffset(textFromCanvas(canvas) - strike->origin));
+  });
+  editor::tests::CompareBitmapToBitmap(actual, expected, label,
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(BitmapGlyphClipTest, CbdtTextClipsToEveryTexelThatIsNotFullyTransparent) {
+  constexpr std::string_view kClip = R"(<text x="60" y="150">&#x1F601;</text>)";
+  // The strike has transparent corners, translucent edges and an opaque middle, so its silhouette
+  // differs from its bounding box and from its opaque texels.
+  auto document = ClipDocument(kClip, LoadFont(kCbdtFont));
+  ASSERT_THAT(document, testing::Ne(std::nullopt));
+  Draw(*document);
+  const auto strike = DrawnStrike(*document);
+  ASSERT_THAT(strike, testing::Ne(std::nullopt));
+  ASSERT_THAT(strike->alphas(),
+              testing::AllOf(testing::Contains(0),
+                             testing::Contains(testing::AllOf(testing::Gt(0), testing::Lt(255))),
+                             testing::Contains(255)));
+
+  ExpectClipsToStrike("bitmap_clip_cbdt", kClip, std::identity(), LoadFont(kCbdtFont));
+}
+
+TEST(BitmapGlyphClipTest, SbixTextWithoutOutlinesClipsToItsStrike) {
+  // The largest strike, of 512 pixels per em, is drawn at 64 user units per em.
+  ExpectClipsToStrike("bitmap_clip_sbix", R"(<text x="80" y="160" font-size="64">A</text>)",
+                      std::identity(), LoadSbixFontWithoutOutlines(), 64.0 / 512.0);
+}
+
+TEST(BitmapGlyphClipTest, TextTransformAppliesToTheSilhouette) {
+  const auto undoQuarterTurn = [](const Vector2d& canvas) {
+    return Vector2d(canvas.y, 256.0 - canvas.x);
+  };
+  ExpectClipsToStrike(
+      "bitmap_clip_quarter_turn",
+      R"svg(<text x="60" y="150" transform="matrix(0 1 -1 0 256 0)">&#x1F601;</text>)svg",
+      undoQuarterTurn, LoadFont(kCbdtFont));
+
+  const auto undoMagnification = [](const Vector2d& canvas) { return canvas * 0.5; };
+  ExpectClipsToStrike("bitmap_clip_magnified",
+                      R"svg(<text x="20" y="100" transform="scale(2)">&#x1F601;</text>)svg",
+                      undoMagnification, LoadFont(kCbdtFont));
+}
+
+TEST(BitmapGlyphClipTest, GlyphRotationAppliesToTheSilhouette) {
+  ExpectClipsToStrike("bitmap_clip_glyph_rotation",
+                      R"(<text x="100" y="100" rotate="90">&#x1F601;</text>)", std::identity(),
+                      LoadFont(kCbdtFont), 1.0, {},
+                      [](const Vector2d& offset) { return Vector2d(offset.y, -offset.x); });
+}
+
+TEST(BitmapGlyphClipTest, ObjectBoundingBoxUnitsApplyToTheSilhouette) {
+  ExpectClipsToStrike(
+      "bitmap_clip_object_bounding_box",
+      R"svg(<text x="60" y="150" transform="scale(0.00390625)">&#x1F601;</text>)svg",
+      std::identity(), LoadFont(kCbdtFont), 1.0, R"(clipPathUnits="objectBoundingBox")");
+}
+
+TEST(BitmapGlyphClipTest, ClipRuleDoesNotChangeTheSilhouette) {
+  ExpectClipsToStrike("bitmap_clip_evenodd",
+                      R"(<text x="60" y="150" clip-rule="evenodd">&#x1F601;</text>)",
+                      std::identity(), LoadFont(kCbdtFont));
+}
+
+TEST(BitmapGlyphClipTest, SilhouetteIsUnitedWithSiblingShapes) {
+  const auto insideRect = [](const Vector2d& canvas) {
+    return canvas.x > 40 && canvas.x < 100 && canvas.y > 100 && canvas.y < 200;
+  };
+  ExpectClipsToStrike(
+      "bitmap_clip_sibling",
+      R"(<rect x="40" y="100" width="60" height="100"/><text x="60" y="150">&#x1F601;</text>)",
+      std::identity(), LoadFont(kCbdtFont), 1.0, {}, std::identity(), insideRect);
+}
+
+}  // namespace
+}  // namespace donner::svg
