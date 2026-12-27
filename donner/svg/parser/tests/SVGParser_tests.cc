@@ -322,26 +322,25 @@ TEST(SVGParser, StyleConcatenatesTextAndCDataAndIgnoresElementChildren) {
   RendererUtils::prepareDocumentForRendering(styleResult.result(), /*verbose*/ false,
                                              renderWarnings);
   const auto rect = styleResult.result().querySelector("rect");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Optional(testing::_));
   EXPECT_THAT(rect->resolvedFillPaint(), testing::Optional(testing::Eq(kRed)));
 
-  const std::string_view childElementXml(
-      R"(<svg xmlns="http://www.w3.org/2000/svg">)"
-      R"(<style>rect{fill:red}<g/></style>)"
-      R"(<rect width="9" height="9"/></svg>)");
+  const std::string_view childElementXml(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                                         R"(<style>rect{fill:red}<g/></style>)"
+                                         R"(<rect width="9" height="9"/></svg>)");
   ParseWarningSink childWarnings;
   auto childResult = SVGParser::ParseSVG(childElementXml, childWarnings);
   ASSERT_THAT(childResult, NoParseError());
-  ASSERT_THAT(childWarnings.warnings(),
-              ElementsAre(AllOf(
-                  testing::Field(&ParseDiagnostic::severity, DiagnosticSeverity::Warning),
-                  ParseErrorIs("Unexpected <style> element contents, expected text or CDATA, "
-                               "found 'Element'"))));
+  ASSERT_THAT(
+      childWarnings.warnings(),
+      ElementsAre(AllOf(testing::Field(&ParseDiagnostic::severity, DiagnosticSeverity::Warning),
+                        ParseErrorIs("Unexpected <style> element contents, expected text or CDATA, "
+                                     "found 'Element'"))));
   EXPECT_THAT(childWarnings.warnings()[0].range.start.offset,
               testing::Eq(childElementXml.find("<g/>")));
 
   const auto styleElement = childResult.result().querySelector("style");
-  ASSERT_TRUE(styleElement.has_value());
+  ASSERT_THAT(styleElement, testing::Optional(testing::_));
   EXPECT_THAT(styleElement->entityHandle().get<components::StylesheetComponent>().text,
               testing::Eq("rect{fill:red}"));
 
@@ -349,62 +348,59 @@ TEST(SVGParser, StyleConcatenatesTextAndCDataAndIgnoresElementChildren) {
   RendererUtils::prepareDocumentForRendering(childResult.result(), /*verbose*/ false,
                                              childRenderWarnings);
   const auto styledRect = childResult.result().querySelector("rect");
-  ASSERT_TRUE(styledRect.has_value());
+  ASSERT_THAT(styledRect, testing::Optional(testing::_));
   EXPECT_THAT(styledRect->resolvedFillPaint(), testing::Optional(testing::Eq(kRed)));
 }
 
 TEST(SVGParser, StyleIgnoresTextInsideSkippedChildElement) {
   const PaintServer kRed = PaintServer::Solid(css::Color(css::RGBA::RGB(255, 0, 0)));
-  const std::string_view xml(
-      R"(<svg xmlns="http://www.w3.org/2000/svg">)"
-      R"(<style>rect{fill:red}<g>rect{fill:blue}</g></style>)"
-      R"(<rect width="9" height="9"/></svg>)");
+  const std::string_view xml(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                             R"(<style>rect{fill:red}<g>rect{fill:blue}</g></style>)"
+                             R"(<rect width="9" height="9"/></svg>)");
   ParseWarningSink warnings;
   auto result = SVGParser::ParseSVG(xml, warnings);
   ASSERT_THAT(result, NoParseError());
-  EXPECT_THAT(warnings.warnings(),
-              ElementsAre(AllOf(
-                  testing::Field(&ParseDiagnostic::severity, DiagnosticSeverity::Warning),
-                  ParseErrorIs("Unexpected <style> element contents, expected text or CDATA, "
-                               "found 'Element'"))));
+  EXPECT_THAT(
+      warnings.warnings(),
+      ElementsAre(AllOf(testing::Field(&ParseDiagnostic::severity, DiagnosticSeverity::Warning),
+                        ParseErrorIs("Unexpected <style> element contents, expected text or CDATA, "
+                                     "found 'Element'"))));
 
   const auto styleElement = result.result().querySelector("style");
-  ASSERT_TRUE(styleElement.has_value());
+  ASSERT_THAT(styleElement, testing::Optional(testing::_));
   EXPECT_THAT(styleElement->entityHandle().get<components::StylesheetComponent>().text,
               testing::Eq("rect{fill:red}"));
 
   ParseWarningSink renderWarnings;
   RendererUtils::prepareDocumentForRendering(result.result(), /*verbose*/ false, renderWarnings);
   const auto rect = result.result().querySelector("rect");
-  ASSERT_TRUE(rect.has_value());
+  ASSERT_THAT(rect, testing::Optional(testing::_));
   EXPECT_THAT(rect->resolvedFillPaint(), testing::Optional(testing::Eq(kRed)));
 }
 
 TEST(SVGParser, StyleSkipsCommentsSilentlyAndWarnsOnProcessingInstructions) {
-  const std::string_view commentXml(
-      R"(<svg xmlns="http://www.w3.org/2000/svg">)"
-      R"(<style><!--ignored-->rect{fill:red}</style>)"
-      R"(<rect width="9" height="9"/></svg>)");
+  const std::string_view commentXml(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                                    R"(<style><!--ignored-->rect{fill:red}</style>)"
+                                    R"(<rect width="9" height="9"/></svg>)");
   ParseWarningSink commentWarnings;
   auto commentResult = SVGParser::ParseSVG(commentXml, commentWarnings);
   ASSERT_THAT(commentResult, NoParseError());
   EXPECT_THAT(commentWarnings.warnings(), testing::IsEmpty());
 
-  const std::string_view piXml(
-      R"(<svg xmlns="http://www.w3.org/2000/svg">)"
-      R"(<style><?pi ignored?>rect{fill:red}</style>)"
-      R"(<rect width="9" height="9"/></svg>)");
+  const std::string_view piXml(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                               R"(<style><?pi ignored?>rect{fill:red}</style>)"
+                               R"(<rect width="9" height="9"/></svg>)");
   ParseWarningSink piWarnings;
   auto piResult = SVGParser::ParseSVG(piXml, piWarnings);
   ASSERT_THAT(piResult, NoParseError());
-  EXPECT_THAT(piWarnings.warnings(),
-              ElementsAre(AllOf(
-                  testing::Field(&ParseDiagnostic::severity, DiagnosticSeverity::Warning),
-                  ParseErrorIs("Unexpected <style> element contents, expected text or CDATA, "
-                               "found 'ProcessingInstruction'"))));
+  EXPECT_THAT(
+      piWarnings.warnings(),
+      ElementsAre(AllOf(testing::Field(&ParseDiagnostic::severity, DiagnosticSeverity::Warning),
+                        ParseErrorIs("Unexpected <style> element contents, expected text or CDATA, "
+                                     "found 'ProcessingInstruction'"))));
 
   const auto styleElement = piResult.result().querySelector("style");
-  ASSERT_TRUE(styleElement.has_value());
+  ASSERT_THAT(styleElement, testing::Optional(testing::_));
   EXPECT_THAT(styleElement->entityHandle().get<components::StylesheetComponent>().text,
               testing::Eq("rect{fill:red}"));
 }
@@ -1043,11 +1039,11 @@ TEST(SVGParser, NestedStyleElementContentsWarningPropagates) {
                   R"(<svg xmlns="http://www.w3.org/2000/svg"><g><style><rect/></style></g></svg>)",
                   warnings),
               NoParseError());
-  EXPECT_THAT(warnings.warnings(),
-              ElementsAre(AllOf(
-                  testing::Field(&ParseDiagnostic::severity, DiagnosticSeverity::Warning),
-                  ParseErrorIs("Unexpected <style> element contents, expected text or CDATA, "
-                               "found 'Element'"))));
+  EXPECT_THAT(
+      warnings.warnings(),
+      ElementsAre(AllOf(testing::Field(&ParseDiagnostic::severity, DiagnosticSeverity::Warning),
+                        ParseErrorIs("Unexpected <style> element contents, expected text or CDATA, "
+                                     "found 'Element'"))));
 }
 
 TEST(SVGParser, GzipErrors) {

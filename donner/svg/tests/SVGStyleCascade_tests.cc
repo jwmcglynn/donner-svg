@@ -2473,4 +2473,24 @@ TEST(SVGStyleCascadeTests, SourceEditElsewhereKeepsAStylesheetDisabled) {
   EXPECT_THAT(rect, FillIs(RGBA(0, 0, 0, 255)));
 }
 
+TEST(SVGStyleCascadeTests, StyleElementChildrenNeverRenderEvenWithDisplayInlineImportant) {
+  const RendererBitmap expectedBlank =
+      RenderFile(R"(<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>)");
+  const RendererBitmap withChildRect =
+      RenderFile(R"(<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">)"
+                 R"(<style><rect width="9" height="9" fill="green"/></style></svg>)");
+  const RendererBitmap withInlineImportant =
+      RenderFile(R"(<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">)"
+                 R"(<style>style { display: inline !important; })"
+                 R"(<rect width="9" height="9" fill="green"/></style></svg>)");
+
+  ASSERT_THAT(expectedBlank.dimensions, Eq(Vector2i(9, 9)));
+  EXPECT_THAT(expectedBlank.pixels, testing::Each(uint8_t{0}));
+  editor::tests::CompareBitmapToBitmap(withChildRect, expectedBlank, "style_child_rect",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(withInlineImportant, expectedBlank,
+                                       "style_child_rect_display_inline_important",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace donner::svg
