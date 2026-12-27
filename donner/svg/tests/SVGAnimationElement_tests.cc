@@ -1242,11 +1242,50 @@ TEST(SVGAnimationElementTests, MaskLonghandSetAnimationAppliesToComputedStyle) {
   EXPECT_FALSE(rawAttr.parseAnimatedCssProperty("font", "24px serif"));
 }
 
-TEST(SVGAnimationElementTests, MaskSizeToOnlyAnimationPreservesBaseMaskSize) {
+TEST(SVGAnimationElementTests, MaskSizeToOnlyAnimationInterpolatesFromSingleLengthBase) {
+  // Sample each timestamp on a fresh document because removing and recomputing
+  // ComputedStyleComponent folds the animated override back into the cached base.
+  const auto sampleAt = [](double time) -> std::optional<std::vector<MaskSize>> {
+    auto document = ParseContent(R"svg(
+      <style>#target { mask-size: 10px; }</style>
+      <rect id="target" width="10" height="10">
+        <animate attributeName="mask-size" to="20px" begin="0s" dur="2s"/>
+      </rect>)svg");
+
+    document.registry().ctx().erase<components::AnimationStyleContext>();
+    document.registry().ctx().emplace<components::AnimationStyleContext>(
+        components::AnimationStyleContext{.enabled = true});
+
+    const auto targetEl = document.querySelector("#target");
+    EXPECT_THAT(targetEl, Optional(testing::_));
+    if (!targetEl.has_value()) {
+      return std::nullopt;
+    }
+    const Entity target = targetEl->entityHandle().entity();
+    // Populate ComputedStyleComponent so AnimationBaseValue reads the cascaded `mask-size: 10px`.
+    std::ignore = targetEl->getComputedStyle();
+
+    components::AnimationSystem().advance(document.registry(), time);
+    document.registry().remove<components::ComputedStyleComponent>(target);
+    return targetEl->getComputedStyle().maskSize.get();
+  };
+
+  EXPECT_THAT(sampleAt(0.25),
+              Optional(ElementsAre(MaskSize{MaskSize::Mode::Lengths,
+                                            Lengthd(11.25, Lengthd::Unit::Px), std::nullopt})));
+  EXPECT_THAT(sampleAt(1.0),
+              Optional(ElementsAre(MaskSize{MaskSize::Mode::Lengths,
+                                            Lengthd(15.0, Lengthd::Unit::Px), std::nullopt})));
+  EXPECT_THAT(sampleAt(1.5),
+              Optional(ElementsAre(MaskSize{MaskSize::Mode::Lengths,
+                                            Lengthd(17.5, Lengthd::Unit::Px), std::nullopt})));
+}
+
+TEST(SVGAnimationElementTests, MaskSizeLeadingAutoBaseStaysDiscrete) {
   auto document = ParseContent(R"svg(
-    <style>#target { mask-size: 10px; }</style>
+    <style>#target { mask-size: auto 20px; }</style>
     <rect id="target" width="10" height="10">
-      <animate attributeName="mask-size" to="20px" begin="0s" dur="2s"/>
+      <animate attributeName="mask-size" to="40px" begin="0s" dur="2s"/>
     </rect>)svg");
 
   document.registry().ctx().erase<components::AnimationStyleContext>();
@@ -1256,20 +1295,19 @@ TEST(SVGAnimationElementTests, MaskSizeToOnlyAnimationPreservesBaseMaskSize) {
   const auto targetEl = document.querySelector("#target");
   ASSERT_THAT(targetEl, Optional(testing::_));
   const Entity target = targetEl->entityHandle().entity();
-  // Populate ComputedStyleComponent so AnimationBaseValue reads the cascaded `mask-size: 10px`.
   std::ignore = targetEl->getComputedStyle();
 
   components::AnimationSystem().advance(document.registry(), 0.25);
   document.registry().remove<components::ComputedStyleComponent>(target);
   EXPECT_THAT(targetEl->getComputedStyle().maskSize.get(),
-              Optional(ElementsAre(MaskSize{MaskSize::Mode::Lengths,
-                                            Lengthd(10.0, Lengthd::Unit::Px), std::nullopt})));
+              Optional(ElementsAre(MaskSize{MaskSize::Mode::Lengths, std::nullopt,
+                                            Lengthd(20.0, Lengthd::Unit::Px)})));
 
-  components::AnimationSystem().advance(document.registry(), 1.5);
+  components::AnimationSystem().advance(document.registry(), 1.25);
   document.registry().remove<components::ComputedStyleComponent>(target);
   EXPECT_THAT(targetEl->getComputedStyle().maskSize.get(),
               Optional(ElementsAre(MaskSize{MaskSize::Mode::Lengths,
-                                            Lengthd(20.0, Lengthd::Unit::Px), std::nullopt})));
+                                            Lengthd(40.0, Lengthd::Unit::Px), std::nullopt})));
 }
 
 TEST(SVGAnimationElementTests, MaskSizeMixedUnitAnimationRetainsCssUnits) {

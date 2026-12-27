@@ -282,6 +282,19 @@ std::optional<std::string> SerializeMaskPositionList(const std::vector<MaskPosit
   });
 }
 
+/// Serialize a `mask-size` list, omitting implicit trailing `auto` for a single layer so
+/// single-value numeric bases remain interpolatable by `ParseAnimationOperandLengths()`.
+std::optional<std::string> SerializeMaskSizeList(const std::vector<MaskSize>& value,
+                                                 AnimationResourceBudget* budget) {
+  return SerializeMaskVector(value, budget, [single = value.size() == 1](const MaskSize& item) {
+    if (single && item.mode == MaskSize::Mode::Lengths && item.width.has_value() &&
+        !item.height.has_value()) {
+      return std::optional<std::string>(std::string(std::string_view(item.width->toRcString())));
+    }
+    return std::optional<std::string>(SerializeMaskSize(item));
+  });
+}
+
 template <typename T>
 std::optional<std::string> SerializeValue(const T& value, const AnimationValueContext& context,
                                           AnimationResourceBudget* budget = nullptr) {
@@ -339,9 +352,7 @@ std::optional<std::string> SerializeValue(const T& value, const AnimationValueCo
   } else if constexpr (std::is_same_v<T, std::vector<MaskPosition>>) {
     return SerializeMaskPositionList(value, budget);
   } else if constexpr (std::is_same_v<T, std::vector<MaskSize>>) {
-    return SerializeMaskVector(value, budget, [](const MaskSize& item) {
-      return std::optional<std::string>(SerializeMaskSize(item));
-    });
+    return SerializeMaskSizeList(value, budget);
   }
   return std::nullopt;
 }
