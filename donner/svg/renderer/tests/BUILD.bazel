@@ -1130,6 +1130,9 @@ donner_cc_test(
         "geode",
     ],
     deps = [
+        ":rgba_test_matchers",
+        "//donner/base/xml",
+        "//donner/base/xml/components",
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_image_io",
