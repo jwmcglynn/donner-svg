@@ -16,7 +16,6 @@
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
 #include "donner/base/StringUtils.h"
-#include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
@@ -106,21 +105,6 @@ bool IsPlainOrXLinkHref(const SVGElement& element, const XMLQualifiedNameRef& na
 /// `href` takes precedence and XLink `href` is ignored.
 bool IsOverriddenXLinkHref(const SVGElement& element, const XMLQualifiedNameRef& name) {
   return IsXLinkHrefAttribute(element, name) && element.hasAttribute(XMLQualifiedNameRef("href"));
-}
-
-std::optional<double> ParseNumberNoSuffix(std::string_view str) {
-  str = StringUtils::TrimCssWhitespace(str);
-  const auto maybeResult = donner::parser::NumberParser::Parse(str);
-  if (maybeResult.hasResult()) {
-    if (maybeResult.result().consumedChars != str.size()) {
-      // We had extra characters, treat as invalid.
-      return std::nullopt;
-    }
-
-    return maybeResult.result().number;
-  } else {
-    return std::nullopt;
-  }
 }
 
 /// Parses a length attribute, or adds a warning and returns \c std::nullopt. See
@@ -1766,10 +1750,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGSymbolElement>(AttributeParseCo
                                                                 std::string_view value) {
   if (IsVariableSizeAttribute(name, value)) {
     return ParseCommonAttribute(context, element, name, value);
-  } else if (auto& properties =
-                 element.entityHandle()
-                     .get_or_emplace<components::SizedElementComponent>()
-                     .properties;
+  } else if (auto& properties = element.entityHandle()
+                                    .get_or_emplace<components::SizedElementComponent>()
+                                    .properties;
              ParseSizedWidthHeight(context, properties, name, value) ||
              ParseSizedXYWidthHeight(context, properties, name, value)) {
     // Warning already added if there was an error.

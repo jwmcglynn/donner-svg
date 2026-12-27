@@ -27,6 +27,7 @@
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
@@ -1010,6 +1011,114 @@ TEST(SVGElementClone, WorksWithConcurrentDom) {
   const std::optional<SVGElement> child = group.cloneNode(true).firstChild();
   ASSERT_THAT(child, Ne(std::nullopt));
   EXPECT_THAT(child->getAttribute("class"), Optional(Eq("a")));
+}
+
+TEST(SVGElementClone, OverBudgetStyleCloneOmitsRawTextAndRules) {
+  const std::string css = "/* " + std::string(120, 'a') + " */ rect { opacity: 0.25; }";
+  const std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s">)" + css +
+                          R"(</style><rect id="r" width="10" height="10"/></svg>)";
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(svg, sink);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  SVGDocument document = std::move(parsed.result());
+
+  auto originalStyle = document.querySelector("#s")->cast<SVGStyleElement>();
+  ASSERT_THAT(originalStyle.contents(), Eq(RcString(css)));
+
+  auto& registry = document.registry();
+  registry.ctx().erase<components::ParsedPayloadResourceBudget>();
+  registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 16});
+
+  SVGElement clone = originalStyle.cloneNode(true);
+  EXPECT_THAT(clone.textContent(), Eq(RcString()));
+  EXPECT_THAT(clone.cast<SVGStyleElement>().contents(), Eq(RcString()));
+
+  // Removing original and inserting the refused clone must not apply its CSS rules or write CSS.
+  originalStyle.remove();
+  document.svgElement().appendChild(clone);
+  EXPECT_THAT(document.querySelector("#r")->getComputedStyle().opacity.get(), Optional(1.0));
+  EXPECT_THAT(document.source(), Not(HasSubstr("opacity: 0.25")));
+}
+
+TEST(SVGElementClone, InBudgetStyleCloneKeepsCDataCssCommentsAndRules) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+      R"(<style id="s">/* keep */<![CDATA[rect { opacity: 0.5; }]]></style>)"
+      R"(<rect id="r" width="10" height="10"/></svg>)";
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(kSvg, sink);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  SVGDocument document = std::move(parsed.result());
+
+  auto originalStyle = document.querySelector("#s")->cast<SVGStyleElement>();
+  SVGElement clone = originalStyle.cloneNode(true);
+  EXPECT_THAT(clone.textContent(), HasSubstr("/* keep */"));
+  EXPECT_THAT(clone.textContent(), HasSubstr("opacity: 0.5"));
+  EXPECT_THAT(clone.cast<SVGStyleElement>().contents(), HasSubstr("opacity: 0.5"));
+
+  originalStyle.remove();
+  document.svgElement().appendChild(clone);
+  EXPECT_THAT(document.querySelector("#r")->getComputedStyle().opacity.get(), Optional(0.5));
+  EXPECT_THAT(document.source(), HasSubstr("/* keep */"));
+  EXPECT_THAT(document.source(), HasSubstr("<![CDATA[rect { opacity: 0.5; }]]>"));
+}
+
+TEST(SVGElementClone, NonCssStyleCloneRespectsBudget) {
+  const std::string payload(1500, 'x');
+  const std::string svg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s" type="text/plain">)" + payload +
+      R"(</style></svg>)";
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+
+  // Within budget: non-CSS style keeps its text in textContent and source.
+  {
+    auto parsed = parser::SVGParser::ParseSVG(svg, sink);
+    ASSERT_FALSE(parsed.hasError()) << parsed.error();
+    SVGDocument document = std::move(parsed.result());
+    SVGElement clone = document.querySelector("#s")->cloneNode(true);
+    EXPECT_THAT(clone.textContent(), Eq(RcString(payload)));
+    document.querySelector("#s")->remove();
+    document.svgElement().appendChild(clone);
+    EXPECT_THAT(document.source(), HasSubstr(payload));
+  }
+
+  // Over budget: non-CSS style clone populated via setContents omits raw text when refused.
+  {
+    auto parsed = parser::SVGParser::ParseSVG(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s" type="text/plain"/></svg>)", sink);
+    ASSERT_FALSE(parsed.hasError()) << parsed.error();
+    SVGDocument document = std::move(parsed.result());
+    document.querySelector("#s")->cast<SVGStyleElement>().setContents(payload);
+    auto& registry = document.registry();
+    registry.ctx().erase<components::ParsedPayloadResourceBudget>();
+    registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
+        components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 16});
+    SVGElement clone = document.querySelector("#s")->cloneNode(true);
+    EXPECT_THAT(clone.textContent(), Eq(RcString()));
+    document.querySelector("#s")->remove();
+    document.svgElement().appendChild(clone);
+    EXPECT_THAT(document.source(), Not(HasSubstr(payload)));
+  }
+}
+
+TEST(SVGElementClone, OverBudgetTitleAndTextClonesKeepText) {
+  const std::string payload(1500, 'm');
+  for (const std::string_view tag : {"title", "text"}) {
+    SCOPED_TRACE(tag);
+    const std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg"><)" + std::string(tag) +
+                            R"( id="n">)" + payload + "</" + std::string(tag) + "></svg>";
+    parser::SVGParser::Options options;
+    options.maximumParsedPayloadSize = 2048;
+    ParseWarningSink sink = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(svg, sink, options);
+    ASSERT_FALSE(parsed.hasError()) << parsed.error();
+    SVGDocument document = std::move(parsed.result());
+
+    SVGElement original = document.querySelector("#n").value();
+    SVGElement clone = original.cloneNode(true);
+    EXPECT_THAT(clone.textContent(), Eq(RcString(payload)));
+  }
 }
 
 }  // namespace

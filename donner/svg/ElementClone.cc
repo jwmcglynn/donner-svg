@@ -25,6 +25,7 @@
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/HyperlinkComponent.h"
 #include "donner/svg/components/IdComponent.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
@@ -60,7 +61,6 @@
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
-#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
@@ -122,26 +122,42 @@ void CopyAttributes(EntityHandle source, EntityHandle target) {
 }
 
 /// Parse the contents again, since the source map of the original does not apply to the copy.
-void CopyStylesheet(EntityHandle source, EntityHandle target, bool copyText) {
+/// Returns false when the document's payload budget refused the stylesheet or non-CSS style text.
+bool CopyStylesheet(EntityHandle source, EntityHandle target, bool copyText) {
   std::optional<SVGStyleElement> style = ElementFactory::TryWrapStyle(target);
   const auto* stylesheet = source.try_get<components::StylesheetComponent>();
   if (!style.has_value() || stylesheet == nullptr) {
-    return;
+    return copyText;
   }
   const RcString type = stylesheet->type;
   const RcString media = stylesheet->media;
   const bool disabled = stylesheet->disabled;
-  style->setContents(copyText ? stylesheet->text : RcString());
+  // Set type before setContents so non-CSS <style> uses the non-CSS budget path.
+  components::GetOrCreateStylesheet(target).type = type;
+  const RcString textToCopy = copyText ? stylesheet->text : RcString();
+  style->setContents(textToCopy);
   auto& targetStylesheet = components::GetOrCreateStylesheet(target);
+  const bool accepted = textToCopy.empty() || targetStylesheet.text == textToCopy;
   targetStylesheet.type = type;
   targetStylesheet.disabled = disabled;
-  if (!targetStylesheet.isCssType()) {
+  if (!accepted) {
+    components::ResetSelectorTextContent(target);
+    targetStylesheet = targetStylesheet.withoutContents();
+    targetStylesheet.type = type;
+    targetStylesheet.disabled = disabled;
+    if (auto* budget = target.registry()->ctx().find<components::ParsedPayloadResourceBudget>()) {
+      (void)budget->reserve(target.entity(), 0,
+                            components::ParsedPayloadResourceBudget::Category::Stylesheet);
+    }
+  } else if (!targetStylesheet.isCssType()) {
     const RcString retainedText = targetStylesheet.text;
     targetStylesheet = targetStylesheet.withoutContents();
+    targetStylesheet.type = type;
     targetStylesheet.text = retainedText;
     targetStylesheet.disabled = disabled;
   }
   std::ignore = targetStylesheet.setMedia(media);
+  return copyText && accepted;
 }
 
 void ClearText(EntityHandle handle) {
@@ -150,6 +166,10 @@ void ClearText(EntityHandle handle) {
     text->textChunks.clear();
   }
   handle.remove<components::DescriptiveTextComponent>();
+  if (auto* budget = handle.registry()->ctx().find<components::ParsedPayloadResourceBudget>()) {
+    (void)budget->reserve(handle.entity(), 0,
+                          components::ParsedPayloadResourceBudget::Category::ProjectedText);
+  }
 }
 
 /// Whether `cloneNode` copies \p child. It leaves out XML elements that have no SVG element.
@@ -177,7 +197,7 @@ void CloneDirectTextChild(xml::XMLDocument& document, EntityHandle clone, Entity
 
 }  // namespace
 
-void CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
+bool CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
   // A running animation can keep its value in place of the authored one.
   components::RestoreAnimationPresentationForMutation(*source.registry(), source.entity());
 
@@ -188,11 +208,14 @@ void CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
   if (target.get<components::ElementTypeComponent>().type() == ElementType::Use) {
     RetargetUseFromAttributes(target);
   }
-  CopyStylesheet(source, target, copyText);
+  const bool stylesheetAccepted = CopyStylesheet(source, target, copyText);
 
   if (!copyText) {
     ClearText(target);
+    return false;
   }
+  return target.get<components::ElementTypeComponent>().type() != ElementType::Style ||
+         stylesheetAccepted;
 }
 
 void CopyTextNodes(xml::XMLDocument document,

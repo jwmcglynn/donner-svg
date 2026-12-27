@@ -2077,11 +2077,17 @@ SVGElement SVGElement::cloneNode(bool deep) const {
       }
     }
   }
-  for (const auto& [source, clone] : clones) {
-    details::CopyElementState(source, clone, deep);
-  }
+  std::vector<std::pair<EntityHandle, EntityHandle>> textClones;
   if (deep) {
-    details::CopyTextNodes(result.ownerDocument().xmlDocument(), clones);
+    textClones.reserve(clones.size());
+  }
+  for (const auto& [source, clone] : clones) {
+    if (details::CopyElementState(source, clone, deep) && deep) {
+      textClones.emplace_back(source, clone);
+    }
+  }
+  if (deep && !textClones.empty()) {
+    details::CopyTextNodes(result.ownerDocument().xmlDocument(), textClones);
   }
   return result;
 }

@@ -37,6 +37,12 @@ SVGDocument ParseOrFail(std::string_view source) {
   return std::move(result).result();
 }
 
+RendererBitmap RenderDocument(SVGDocument& document) {
+  Renderer renderer;
+  renderer.draw(document);
+  return renderer.takeSnapshot();
+}
+
 void ExpectParity(SVGDocument& document, std::string_view label) {
   DocumentParityOptions options;
   options.checkNodePositions = false;
@@ -377,18 +383,23 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
     ExpectParity(doc, label);
   };
 
-  auto pixelAtCenter = [](SVGDocument& doc) {
-    Renderer renderer;
-    renderer.draw(doc);
-    const RendererBitmap bitmap = renderer.takeSnapshot();
-    const std::size_t idx = (static_cast<std::size_t>(bitmap.dimensions.y / 2) * bitmap.rowBytes) +
-                            (static_cast<std::size_t>(bitmap.dimensions.x / 2) * 4u);
-    return std::array<std::uint8_t, 4>{bitmap.pixels[idx], bitmap.pixels[idx + 1],
-                                       bitmap.pixels[idx + 2], bitmap.pixels[idx + 3]};
-  };
+  SVGDocument expectedRedDoc = ParseOrFail(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="red"/></svg>)");
+  const RendererBitmap expectedRed = RenderDocument(expectedRedDoc);
+  SVGDocument expectedEmptyGradDoc = ParseOrFail(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><defs><linearGradient id="g"/></defs><rect width="20" height="20" fill="url(#g)"/></svg>)svg");
+  const RendererBitmap expectedEmptyGrad = RenderDocument(expectedEmptyGradDoc);
+  SVGDocument expectedEmptyPatDoc = ParseOrFail(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><defs><pattern id="p"/></defs><rect width="20" height="20" fill="url(#p)"/></svg>)svg");
+  const RendererBitmap expectedEmptyPat = RenderDocument(expectedEmptyPatDoc);
 
-  for (const std::string_view attrs : {std::string_view(R"(xlink:href="#tmpl")"),
-                                       std::string_view(R"(href="#tmpl" xlink:href="#tmpl")")}) {
+  struct AttrCase {
+    std::string_view attrs;
+    std::string_view tag;
+  };
+  for (const AttrCase& c : {AttrCase{R"(xlink:href="#tmpl")", "xlink"},
+                            AttrCase{R"(href="#tmpl" xlink:href="#tmpl")", "both"}}) {
+    const std::string_view attrs = c.attrs;
     // Gradient: template provides the red stop.
     {
       const std::string svg =
@@ -398,15 +409,16 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
           std::string(attrs) +
           R"svg(/></defs><rect width="20" height="20" fill="url(#g)"/></svg>)svg";
       SVGDocument doc = ParseOrFail(svg);
-      const auto before = pixelAtCenter(doc);
-      EXPECT_EQ(before[0], 255u) << attrs;
-      EXPECT_EQ(before[3], 255u) << attrs;
+      editor::tests::CompareBitmapToBitmap(RenderDocument(doc), expectedRed,
+                                           "set_href_nullopt_gradient_before_" + std::string(c.tag),
+                                           editor::tests::PixelmatchIdentityParams());
 
       auto grad = doc.querySelector("#g")->cast<SVGGradientElement>();
       grad.setHref(std::nullopt);
       expectCleared(doc, grad, "gradient", grad.href().has_value());
-      const auto after = pixelAtCenter(doc);
-      EXPECT_EQ(after[3], 0u) << attrs;
+      editor::tests::CompareBitmapToBitmap(RenderDocument(doc), expectedEmptyGrad,
+                                           "set_href_nullopt_gradient_after_" + std::string(c.tag),
+                                           editor::tests::PixelmatchIdentityParams());
     }
 
     // Pattern: template provides the red tile.
@@ -419,15 +431,16 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
           std::string(attrs) +
           R"svg(/></defs><rect width="20" height="20" fill="url(#p)"/></svg>)svg";
       SVGDocument doc = ParseOrFail(svg);
-      const auto before = pixelAtCenter(doc);
-      EXPECT_EQ(before[0], 255u) << attrs;
-      EXPECT_EQ(before[3], 255u) << attrs;
+      editor::tests::CompareBitmapToBitmap(RenderDocument(doc), expectedRed,
+                                           "set_href_nullopt_pattern_before_" + std::string(c.tag),
+                                           editor::tests::PixelmatchIdentityParams());
 
       auto pat = doc.querySelector("#p")->cast<SVGPatternElement>();
       pat.setHref(std::nullopt);
       expectCleared(doc, pat, "pattern", pat.href().has_value());
-      const auto after = pixelAtCenter(doc);
-      EXPECT_EQ(after[3], 0u) << attrs;
+      editor::tests::CompareBitmapToBitmap(RenderDocument(doc), expectedEmptyPat,
+                                           "set_href_nullopt_pattern_after_" + std::string(c.tag),
+                                           editor::tests::PixelmatchIdentityParams());
     }
 
     // Filter: template provides the inherited href reference.
@@ -820,23 +833,16 @@ TEST(TypedSetterParityTests, AttributePayloadBudgetRejectsOversizedEditsBeforeMu
       R"(<image id="im" width="10" height="10" href=")" + std::string(kRedPixelDataUrl) +
       R"("/></svg>)");
 
-  auto pixelAtCenter = [](SVGDocument& document) {
-    Renderer renderer;
-    renderer.draw(document);
-    const RendererBitmap bitmap = renderer.takeSnapshot();
-    const std::size_t idx = (static_cast<std::size_t>(bitmap.dimensions.y / 2) * bitmap.rowBytes) +
-                            (static_cast<std::size_t>(bitmap.dimensions.x / 2) * 4u);
-    return std::array<std::uint8_t, 4>{bitmap.pixels[idx], bitmap.pixels[idx + 1],
-                                       bitmap.pixels[idx + 2], bitmap.pixels[idx + 3]};
-  };
-
+  SVGDocument expectedRedDoc = ParseOrFail(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff00007f"/></svg>)");
   auto image = doc.querySelector("#im")->cast<SVGImageElement>();
   const RcString sourceBefore(doc.source());
   const std::optional<RcString> attrBefore = image.getAttribute("href");
   const RcString hrefBefore = image.href();
-  const auto pixelBefore = pixelAtCenter(doc);
-  EXPECT_EQ(pixelBefore[0], 255u);
-  EXPECT_GT(pixelBefore[3], 0u);
+  const RendererBitmap snapshotBefore = RenderDocument(doc);
+  editor::tests::CompareBitmapToBitmap(snapshotBefore, RenderDocument(expectedRedDoc),
+                                       "attr_payload_budget_image_before",
+                                       editor::tests::PixelmatchIdentityParams());
 
   const std::string twoMiBDataUrl = "data:image/png;base64," + std::string(2u * 1024u * 1024u, 'A');
   const Expected<void, DomError> err = image.setAttribute("href", twoMiBDataUrl);
@@ -845,13 +851,17 @@ TEST(TypedSetterParityTests, AttributePayloadBudgetRejectsOversizedEditsBeforeMu
   EXPECT_EQ(doc.source(), sourceBefore);
   EXPECT_EQ(image.getAttribute("href"), attrBefore);
   EXPECT_EQ(image.href(), hrefBefore);
-  EXPECT_EQ(pixelAtCenter(doc), pixelBefore);
+  editor::tests::CompareBitmapToBitmap(RenderDocument(doc), snapshotBefore,
+                                       "attr_payload_budget_image_after_set_attribute",
+                                       editor::tests::PixelmatchIdentityParams());
 
   image.setHref(std::string_view(twoMiBDataUrl));
   EXPECT_EQ(doc.source(), sourceBefore);
   EXPECT_EQ(image.getAttribute("href"), attrBefore);
   EXPECT_EQ(image.href(), hrefBefore);
-  EXPECT_EQ(pixelAtCenter(doc), pixelBefore);
+  editor::tests::CompareBitmapToBitmap(RenderDocument(doc), snapshotBefore,
+                                       "attr_payload_budget_image_after_set_href",
+                                       editor::tests::PixelmatchIdentityParams());
 
   // Find the exact maximum accepted `data-pad` size under the default 64 MiB payload budget.
   std::size_t lo = 900u * 1024u;
@@ -913,8 +923,8 @@ TEST(TypedSetterParityTests, SetTransformListReturnsFalseOverBudgetAndKeepsOverr
   ASSERT_FALSE(parsed.hasError()) << parsed.error();
   SVGDocument doc = std::move(parsed.result());
   auto rect = doc.querySelector("#r")->cast<SVGGraphicsElement>();
-  const Transform2d dragOverride = Transform2d::Translate(7.0, 9.0);
-  rect.setTransform(dragOverride);
+  const Transform2d parentFromEntityAfterDrag = Transform2d::Translate(7.0, 9.0);
+  rect.setTransform(parentFromEntityAfterDrag);
   const std::string sourceBefore(doc.source());
 
   std::vector<TransformFunction> huge;
@@ -924,20 +934,10 @@ TEST(TypedSetterParityTests, SetTransformListReturnsFalseOverBudgetAndKeepsOverr
   }
   EXPECT_FALSE(rect.setTransformList(huge));
   EXPECT_EQ(doc.source(), sourceBefore);
-  EXPECT_EQ(rect.transform(), dragOverride);
+  EXPECT_EQ(rect.transform(), parentFromEntityAfterDrag);
 }
 
 TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
-  auto pixelAtCenter = [](SVGDocument& document) {
-    Renderer renderer;
-    renderer.draw(document);
-    const RendererBitmap bitmap = renderer.takeSnapshot();
-    const std::size_t idx = (static_cast<std::size_t>(bitmap.dimensions.y / 2) * bitmap.rowBytes) +
-                            (static_cast<std::size_t>(bitmap.dimensions.x / 2) * 4u);
-    return std::array<std::uint8_t, 4>{bitmap.pixels[idx], bitmap.pixels[idx + 1],
-                                       bitmap.pixels[idx + 2], bitmap.pixels[idx + 3]};
-  };
-
   parser::SVGParser::Options options;
   options.maximumParsedPayloadSize = 16384;
   ParseWarningSink sink = ParseWarningSink::Disabled();
@@ -950,12 +950,15 @@ TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
   SVGDocument doc = std::move(parsed.result());
   auto& ctx = doc.registry().ctx().get<components::SVGDocumentContext>();
 
+  SVGDocument expectedRedDoc = ParseOrFail(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>)");
   auto rect = doc.querySelector("#r").value();
   const std::string sourceBefore(doc.source());
   const std::optional<RcString> styleBefore = rect.getAttribute("style");
-  const auto pixelBefore = pixelAtCenter(doc);
-  EXPECT_EQ(pixelBefore[0], 255u);
-  EXPECT_EQ(pixelBefore[1], 0u);
+  const RendererBitmap snapshotBefore = RenderDocument(doc);
+  editor::tests::CompareBitmapToBitmap(snapshotBefore, RenderDocument(expectedRedDoc),
+                                       "update_style_over_budget_before",
+                                       editor::tests::PixelmatchIdentityParams());
   const std::uint64_t revBefore = ctx.mutationRevision();
 
   const std::string huge = "fill: lime; --pad: " + std::string(4000, 'x');
@@ -965,7 +968,9 @@ TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
   EXPECT_EQ(rect.entityHandle().get<components::StyleComponent>().properties().fill.get(),
             PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF)))));
   EXPECT_EQ(ctx.mutationRevision(), revBefore);
-  EXPECT_EQ(pixelAtCenter(doc), pixelBefore);
+  editor::tests::CompareBitmapToBitmap(RenderDocument(doc), snapshotBefore,
+                                       "update_style_over_budget_after_huge",
+                                       editor::tests::PixelmatchIdentityParams());
 
   // Element without an initial style attribute also refuses over-budget updates without mutating.
   auto plain = doc.querySelector("#plain").value();
@@ -980,13 +985,17 @@ TEST(TypedSetterParityTests, UpdateStyleRefusesOverBudgetWithoutMutating) {
   // Control character rejected by XML source editing must roll back DOM, StyleComponent, pixels,
   // and revision cleanly.
   const std::uint64_t ctrlRevBefore = ctx.mutationRevision();
-  rect.updateStyle(std::string_view("fill: lime; --x: a\x01b", 21));
+  rect.updateStyle(
+      std::string_view("fill: lime; --x: a\x01"
+                       "b"));
   EXPECT_EQ(doc.source(), sourceBefore);
   EXPECT_EQ(rect.getAttribute("style"), styleBefore);
   EXPECT_EQ(rect.entityHandle().get<components::StyleComponent>().properties().fill.get(),
             PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF)))));
   EXPECT_EQ(ctx.mutationRevision(), ctrlRevBefore);
-  EXPECT_EQ(pixelAtCenter(doc), pixelBefore);
+  editor::tests::CompareBitmapToBitmap(RenderDocument(doc), snapshotBefore,
+                                       "update_style_over_budget_after_control_char",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(TypedSetterParityTests, NumericSettersRejectNonFiniteValues) {

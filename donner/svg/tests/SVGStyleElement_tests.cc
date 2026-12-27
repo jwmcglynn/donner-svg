@@ -559,5 +559,98 @@ TEST(SVGStyleElementTests,
             PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0xFF, 0xFF)))));
 }
 
+TEST(SVGStyleElementTests, CloneOverStylesheetBudgetOmitsChildNodesAndSource) {
+  for (const std::string_view styleBody : {".a{fill:red}", "<![CDATA[.a{fill:red}]]>"}) {
+    SCOPED_TRACE(styleBody);
+    const std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="q"><style id="x">)" +
+                            std::string(styleBody) + R"(</style></g><g id="t"/></svg>)";
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_FALSE(parsed.hasError());
+    SVGDocument document = std::move(parsed.result());
+
+    auto& registry = document.registry();
+    registry.ctx().erase<components::ParsedPayloadResourceBudget>();
+    registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
+        components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 16});
+
+    auto original = document.querySelector("#x")->cast<SVGStyleElement>();
+    SVGElement clone = original.cloneNode(true);
+    ASSERT_THAT(clone.setAttribute("id", "y"), Succeeds());
+    ASSERT_THAT(document.querySelector("#t")->appendChild(clone), Succeeds());
+
+    const auto cloneXml = xml::XMLNode::TryCast(clone.entityHandle());
+    ASSERT_THAT(cloneXml, testing::Ne(std::nullopt));
+    EXPECT_THAT(cloneXml->firstChild(), testing::Eq(std::nullopt));
+    EXPECT_EQ(clone.textContent(), RcString());
+    EXPECT_EQ(clone.cast<SVGStyleElement>().contents(), RcString());
+    EXPECT_THAT(clone.entityHandle().get<components::StylesheetComponent>().stylesheet.rules(),
+                testing::IsEmpty());
+    EXPECT_THAT(document.source(), testing::HasSubstr(R"(<style id="y"/>)"));
+    EXPECT_EQ(original.contents(), RcString(".a{fill:red}"));
+  }
+
+  // Control at the default limit: child node, one rule, and source are kept.
+  {
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="q"><style id="x">.a{fill:red}</style></g><g id="t"/></svg>)",
+        warnings);
+    ASSERT_FALSE(parsed.hasError());
+    SVGDocument document = std::move(parsed.result());
+    SVGElement clone = document.querySelector("#x")->cloneNode(true);
+    ASSERT_THAT(clone.setAttribute("id", "y"), Succeeds());
+    ASSERT_THAT(document.querySelector("#t")->appendChild(clone), Succeeds());
+
+    const auto cloneXml = xml::XMLNode::TryCast(clone.entityHandle());
+    ASSERT_THAT(cloneXml, testing::Ne(std::nullopt));
+    EXPECT_THAT(cloneXml->firstChild(), testing::Ne(std::nullopt));
+    EXPECT_EQ(clone.entityHandle().get<components::StylesheetComponent>().stylesheet.rules().size(),
+              1u);
+    EXPECT_THAT(document.source(), testing::HasSubstr(R"(<style id="y">.a{fill:red}</style>)"));
+  }
+
+  // Control for non-CSS type="text/x": node and source are kept.
+  {
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="q"><style id="x" type="text/x">.a{fill:red}</style></g><g id="t"/></svg>)",
+        warnings);
+    ASSERT_FALSE(parsed.hasError());
+    SVGDocument document = std::move(parsed.result());
+    SVGElement clone = document.querySelector("#x")->cloneNode(true);
+    ASSERT_THAT(clone.setAttribute("id", "y"), Succeeds());
+    ASSERT_THAT(document.querySelector("#t")->appendChild(clone), Succeeds());
+
+    const auto cloneXml = xml::XMLNode::TryCast(clone.entityHandle());
+    ASSERT_THAT(cloneXml, testing::Ne(std::nullopt));
+    EXPECT_THAT(cloneXml->firstChild(), testing::Ne(std::nullopt));
+    EXPECT_THAT(document.source(),
+                testing::HasSubstr(R"(<style id="y" type="text/x">.a{fill:red}</style>)"));
+  }
+}
+
+TEST(SVGStyleElementTests, RefusedDisabledStyleCloneKeepsDisabledState) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="x">.a{opacity:0.25}</style></svg>)",
+      warnings);
+  ASSERT_FALSE(parsed.hasError());
+  SVGDocument document = std::move(parsed.result());
+
+  auto original = document.querySelector("#x")->cast<SVGStyleElement>();
+  original.setDisabled(true);
+  ASSERT_TRUE(original.disabled());
+
+  auto& registry = document.registry();
+  registry.ctx().erase<components::ParsedPayloadResourceBudget>();
+  registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 16});
+
+  SVGStyleElement clone = original.cloneNode(true).cast<SVGStyleElement>();
+  EXPECT_EQ(clone.contents(), RcString());
+  EXPECT_TRUE(clone.disabled());
+}
+
 }  // namespace
 }  // namespace donner::svg
