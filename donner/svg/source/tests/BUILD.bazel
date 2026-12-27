@@ -197,6 +197,7 @@ donner_cc_test(
     ],
     deps = [
         ":source_view_test_utils",
+        "//donner/base",
         "//donner/base:base_test_utils",
         "//donner/svg",
         "//donner/svg/source:source_view",
