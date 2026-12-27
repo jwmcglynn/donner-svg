@@ -4,6 +4,7 @@
 #include <array>
 #include <iterator>
 #include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -239,6 +240,20 @@ private:
   std::size_t childCount = 0;
 };
 
+struct LayerNameKey {
+  css::LayerId parent = 0;
+  RcString name;
+  bool operator==(const LayerNameKey&) const = default;
+};
+
+struct LayerNameKeyHash {
+  std::size_t operator()(const LayerNameKey& key) const {
+    const std::size_t h1 = std::hash<css::LayerId>()(key.parent);
+    const std::size_t h2 = std::hash<std::string_view>()(key.name);
+    return h1 ^ (h2 + 0x9e3779b9u + (h1 << 6) + (h1 >> 2));
+  }
+};
+
 }  // namespace
 
 struct DocumentLayerOrder::Data {
@@ -258,7 +273,7 @@ struct DocumentLayerOrder::Data {
     previous.lastChild = id;
     nodes.push_back({.depth = static_cast<std::uint16_t>(previous.depth + 1)});
     if (!name.empty()) {
-      names.tryEmplace(std::pair(parent, name), id);
+      names.try_emplace(LayerNameKey{parent, name}, id);
     }
     return id;
   }
@@ -272,7 +287,7 @@ struct DocumentLayerOrder::Data {
       if (name.empty()) {
         break;
       }
-      const auto* existing = names.find(std::pair(parent, name));
+      const auto existing = names.find(LayerNameKey{parent, name});
       if (existing == names.end()) {
         break;
       }
@@ -387,13 +402,13 @@ struct DocumentLayerOrder::Data {
       sheet.base = rankOf(sheet.base);
       std::ranges::transform(sheet.bySheetId, sheet.bySheetId.begin(), rankOf);
     }
-    names = {};
+    names.clear();
     std::vector<LayerNode>().swap(nodes);
   }
 
   std::vector<LayerNode> nodes{1};
   std::vector<Entity> orderedSheets;
-  VectorMap<std::pair<css::LayerId, RcString>, css::LayerId> names;
+  std::unordered_map<LayerNameKey, css::LayerId, LayerNameKeyHash> names;
   VectorMap<const css::Stylesheet*, SheetLayers> sheets;
   std::uint16_t rootRank = 0;
   bool refused = false;

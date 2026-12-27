@@ -755,7 +755,7 @@ PseudoClassSelector MakeParentIsPseudo(const Selector& parent) {
   pseudo.argsIfFunction.emplace();
   Selector validParent;
   for (const ComplexSelector& entry : parent.entries) {
-    if (entry.isValid()) {
+    if (entry.isValid() && entry.pseudoElement() == PseudoElementKind::None) {
       validParent.entries.push_back(entry);
     }
   }
