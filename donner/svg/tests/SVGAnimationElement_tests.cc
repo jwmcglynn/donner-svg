@@ -23,6 +23,7 @@
 #include "donner/svg/SVGMPathElement.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
+#include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
@@ -1234,6 +1235,36 @@ TEST(SVGAnimationElementTests, MaskLonghandSetAnimationAppliesToComputedStyle) {
   // Raw XML presentation-attribute parsing must still reject CSS-only mask longhands.
   PropertyRegistry rawAttr;
   EXPECT_THAT(rawAttr.parsePresentationAttribute("mask-image", "url(#m)"), ParseResultIs(false));
+}
+
+TEST(SVGAnimationElementTests, MaskSizeToOnlyAnimationPreservesBaseMaskSize) {
+  auto document = ParseContent(R"svg(
+    <style>#target { mask-size: 10px; }</style>
+    <rect id="target" width="10" height="10">
+      <animate attributeName="mask-size" to="20px" begin="0s" dur="2s"/>
+    </rect>)svg");
+
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+
+  const auto targetEl = document.querySelector("#target");
+  ASSERT_THAT(targetEl, Optional(testing::_));
+  const Entity target = targetEl->entityHandle().entity();
+  // Populate ComputedStyleComponent so AnimationBaseValue reads the cascaded `mask-size: 10px`.
+  std::ignore = targetEl->getComputedStyle();
+
+  components::AnimationSystem().advance(document.registry(), 0.25);
+  document.registry().remove<components::ComputedStyleComponent>(target);
+  EXPECT_THAT(targetEl->getComputedStyle().maskSize.get(),
+              Optional(ElementsAre(MaskSize{MaskSize::Mode::Lengths,
+                                            Lengthd(10.0, Lengthd::Unit::Px), std::nullopt})));
+
+  components::AnimationSystem().advance(document.registry(), 1.5);
+  document.registry().remove<components::ComputedStyleComponent>(target);
+  EXPECT_THAT(targetEl->getComputedStyle().maskSize.get(),
+              Optional(ElementsAre(MaskSize{MaskSize::Mode::Lengths,
+                                            Lengthd(20.0, Lengthd::Unit::Px), std::nullopt})));
 }
 
 }  // namespace donner::svg

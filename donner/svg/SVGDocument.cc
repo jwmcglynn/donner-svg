@@ -172,6 +172,10 @@ bool FitsCombinedAttributeAndStylePayload(const components::ParsedPayloadResourc
 std::optional<components::StyleComponent> TryBuildStyleCandidate(const SVGElement& element,
                                                                  std::string_view attrName,
                                                                  std::string_view newValue) {
+  if (attrName == "transform") {
+    // `transform` is stored in TransformComponent, not StyleComponent; never mutate live state.
+    return std::nullopt;
+  }
   components::StyleComponent candidate;
   if (const auto* existing = element.entityHandle().try_get<components::StyleComponent>()) {
     candidate = *existing;
@@ -179,7 +183,8 @@ std::optional<components::StyleComponent> TryBuildStyleCandidate(const SVGElemen
   if (attrName == "style") {
     return candidate.setStyle(newValue) ? std::optional(std::move(candidate)) : std::nullopt;
   }
-  auto res = candidate.trySetPresentationAttribute(element.entityHandle(), attrName, newValue);
+  // Pass an empty EntityHandle so presentation-attribute preflight cannot mutate live components.
+  auto res = candidate.trySetPresentationAttribute(EntityHandle(), attrName, newValue);
   return (!res.hasError() && res.result()) ? std::optional(std::move(candidate)) : std::nullopt;
 }
 

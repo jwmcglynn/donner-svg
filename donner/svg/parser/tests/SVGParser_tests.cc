@@ -31,6 +31,7 @@
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/style/StyleComponent.h"
@@ -521,6 +522,42 @@ TEST(SVGParser, ReplacingExpandedMaskWithLongerOrdinaryStyleSucceedsNearBudget) 
   ASSERT_THAT(rect->specifiedStyle(), testing::NotNull());
   EXPECT_THAT(rect->specifiedStyle()->maskImage.get(), testing::Eq(std::nullopt));
   EXPECT_THAT(rect->specifiedStyle()->opacity.get(), testing::Optional(testing::DoubleEq(0.5)));
+}
+
+TEST(SVGParser, RejectedSetTransformAttributeDoesNotMutateLiveTransform) {
+  SVGParser::Options options;
+  options.maximumParsedPayloadSize = 4096;
+  ParseWarningSink warnings;
+  auto parsed = SVGParser::ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' transform='translate(5 0)'/></svg>",
+      warnings, options);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+  const std::string sourceBefore(document.source());
+
+  auto rect = document.querySelector("#r");
+  ASSERT_THAT(rect, testing::Optional(testing::_));
+  const auto* transformBefore = rect->entityHandle().try_get<components::TransformComponent>();
+  ASSERT_THAT(transformBefore, testing::NotNull());
+  const std::optional<CssTransform> beforeCss = transformBefore->transform.get();
+  ASSERT_THAT(beforeCss, testing::Optional(testing::_));
+  const Transform2d expectedMatrix = beforeCss->compute(Box2d(), FontMetrics());
+
+  // An oversized `transform` attribute exceeds the 4 KiB parsed-payload budget; preflight must
+  // reject it without mutating the live TransformComponent.
+  std::string oversizedTransform = "translate(99 0)";
+  oversizedTransform.append(128, ' ');
+  const xml::ApplySourceEditResult rejected = document.setElementAttribute(
+      *rect, xml::XMLQualifiedNameRef("transform"), oversizedTransform);
+  EXPECT_FALSE(rejected.applied);
+  EXPECT_THAT(rejected.diagnostic,
+              testing::Optional(ParseErrorIs(testing::HasSubstr("parsed-payload budget"))));
+  EXPECT_EQ(document.source(), sourceBefore);
+  const auto* transformAfter = rect->entityHandle().try_get<components::TransformComponent>();
+  ASSERT_THAT(transformAfter, testing::NotNull());
+  const std::optional<CssTransform> afterCss = transformAfter->transform.get();
+  ASSERT_THAT(afterCss, testing::Optional(testing::_));
+  EXPECT_EQ(afterCss->compute(Box2d(), FontMetrics()), expectedMatrix);
 }
 
 TEST(SVGParser, StylesheetPointMappingDoesNotChangeExistingRangeEndSemantics) {
