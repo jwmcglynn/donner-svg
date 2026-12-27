@@ -2144,6 +2144,15 @@ Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
         referenceNode ? referenceNode->handle_.resolve() : EntityHandle())};
     return donner::components::ExecuteTreeChanges(*handle_.registry(), group);
   }
+  if (xml::XMLNode::TryCast(handle_.resolve()).has_value()) {
+    const xml::ApplySourceEditResult res = document.insertElement(*this, newNode, referenceNode);
+    if (!res.applied) {
+      return Unexpected(DomError{
+          DomErrorType::OperationError,
+          res.diagnostic ? res.diagnostic->reason : RcString("Insertion was refused")});
+    }
+    return {};
+  }
   components::TreeMutation::InsertBefore(handle_, newNode.handle_,
                                          referenceNode ? referenceNode->handle_ : EntityHandle());
   document.buildInsertedXMLElements(newNode.unsafeEntityHandle());
@@ -2161,6 +2170,15 @@ Expected<void, DomError> SVGElement::appendChild(const SVGElement& child) {
     std::vector<donner::components::TreeChange> group{
         donner::components::TreeChange::InsertNode(handle_.resolve(), child.handle_.resolve())};
     return donner::components::ExecuteTreeChanges(*handle_.registry(), group);
+  }
+  if (xml::XMLNode::TryCast(handle_.resolve()).has_value()) {
+    const xml::ApplySourceEditResult res = document.insertElement(*this, child, std::nullopt);
+    if (!res.applied) {
+      return Unexpected(DomError{
+          DomErrorType::OperationError,
+          res.diagnostic ? res.diagnostic->reason : RcString("Insertion was refused")});
+    }
+    return {};
   }
   components::TreeMutation::AppendChild(handle_, child.handle_);
   document.buildInsertedXMLElements(child.unsafeEntityHandle());

@@ -641,6 +641,9 @@ void CompareElementAttributePositions(const XMLNode& editedNode, const XMLNode& 
 void CompareNamedRange(std::string_view label, const std::optional<SourceRange>& eRange,
                        const std::optional<SourceRange>& fRange, std::size_t sourceSize,
                        const std::string& path, ParityReport& report) {
+  if (!eRange.has_value() && !RangeInBounds(fRange, sourceSize)) {
+    return;
+  }
   if (!RangeInBounds(eRange, sourceSize)) {
     Record(report, ParityMismatchCategory::NodePositions, path,
            std::string(label) + " out of bounds: " + FormatRange(eRange));

@@ -439,8 +439,15 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
   const bool wasRefused = sourceTextRefused_;
   const std::string beforeText = previousSourceText_;
   std::vector<SourceEditIntent> intents = std::exchange(pendingSourceEditIntents_, {});
-  if (wasRefused && app.hasDocument() && !app.document().hasLimitError()) {
+  if (wasRefused) {
     intents.clear();
+    if (newSource == previousSourceText_) {
+      if (app.hasDocument()) {
+        app.document().discardRefusedEditDiagnostic();
+      }
+      sourceTextRefused_ = false;
+      return;
+    }
   }
 
   const DispatchSourceTextChangeResult result =
