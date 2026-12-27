@@ -5,9 +5,6 @@
 #include <gtest/gtest.h>
 
 #include <array>
-#include <chrono>
-#include <cinttypes>
-#include <cstdio>
 #include <cstring>
 #include <format>
 #include <memory>
@@ -22,7 +19,6 @@
 #include "donner/gpu/shader/MslEmitter.h"
 #include "donner/gpu/shader/programs/ErrorLatch.h"
 #include "donner/gpu/tests/GpuTestUtils.h"
-#include "donner/svg/renderer/benchmarks/AllocationTracker.h"
 
 namespace donner::gpu::metal {
 namespace {
@@ -202,19 +198,7 @@ protected:
         encoder->copyTextureToBuffer(TexelCopyTextureInfo{output}, readback, {0, 256, 1}, {1, 1}),
         IsOk());
     CommandBuffer commands = GetResultOrFail(encoder->finish());
-    benchmarks::allocations::Scope allocations;
-    const auto start = std::chrono::steady_clock::now();
     const uint64_t serial = GetResultOrFail(device_->submit(std::move(commands)));
-    const auto elapsed = std::chrono::steady_clock::now() - start;
-    const auto snapshot = allocations.stop();
-    if (options.dispatchCount > 1) {
-      std::fprintf(
-          stderr,
-          "native_dispatch rebind=%d count=%u ns=%.3f allocations=%" PRIu64 " bytes=%" PRIu64 "\n",
-          options.bindEachDispatch, options.dispatchCount,
-          std::chrono::duration<double, std::nano>(elapsed).count() / options.dispatchCount,
-          snapshot.allocationCalls, snapshot.allocationBytes);
-    }
     ASSERT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue())
         << device_->lastErrorForTest();
     auto result = device_->readBackBuffer(readback);
@@ -322,11 +306,10 @@ TEST_F(MetalBufferBoundsTests, ANewPassBindsTheSameGroupsLengthsAgain) {
   expectRead(1, 256, 16, {0, 0, 0, 0}, {.secondPass = true});
 }
 
-TEST_F(MetalBufferBoundsTests, RepeatedBindingsReportNativeSubmissionCost) {
+TEST_F(MetalBufferBoundsTests, RepeatedDispatchesKeepTheBoundLengths) {
   for (bool bindEach : {false, true}) {
-    for (uint32_t sample = 0; sample < 7; ++sample) {
-      expectRead(0, 0, 16, {255, 0, 0, 255}, {.dispatchCount = 512, .bindEachDispatch = bindEach});
-    }
+    SCOPED_TRACE(bindEach ? "group bound for each dispatch" : "group bound once");
+    expectRead(0, 0, 16, {255, 0, 0, 255}, {.dispatchCount = 512, .bindEachDispatch = bindEach});
   }
 }
 
