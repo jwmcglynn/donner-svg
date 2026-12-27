@@ -17,11 +17,14 @@ graph LR
     PaintSystem
     ShadowTreeSystem
     FilterSystem
+    AccessibilitySystem
 
     ShapeSystem --> LayoutSystem
     ShapeSystem --> StyleSystem
     LayoutSystem --> StyleSystem
     PaintSystem --> StyleSystem
+    AccessibilitySystem --> ShapeSystem
+    AccessibilitySystem --> StyleSystem
 @endmermaid
 
 */

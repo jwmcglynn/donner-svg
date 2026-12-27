@@ -424,6 +424,36 @@ if (auto link = controller.hitTestLink(clickPosition)) {
 }
 ```
 
+### Accessibility
+
+\ref donner::svg::ComputeAccessibilityTree "ComputeAccessibilityTree()" describes a document to
+assistive technology. It returns a snapshot of values, which the application can map to the
+accessibility API of its platform:
+
+```cpp
+#include "donner/svg/SVGAccessibilityQuery.h"
+
+const donner::svg::AccessibilityTree tree = donner::svg::ComputeAccessibilityTree(document);
+for (const donner::svg::AccessibilityNode& node : tree.nodes) {
+  // node.role, node.name, node.description, node.attributes, node.worldBounds, node.children
+}
+```
+
+The tree follows the [SVG Accessibility API Mappings](https://www.w3.org/TR/svg-aam-1.0/):
+
+- The `<svg>` elements, text and links always have a node. Other rendered elements have one if the
+  author gives them a `<title>`, a `<desc>`, a `role`, a WAI-ARIA attribute or a `tabindex`, or
+  refers to them from a WAI-ARIA attribute.
+- Text that is not part of the name of a node has a \ref donner::svg::AccessibilityRole::StaticText
+  node of its own.
+- With several `<title>` or `<desc>` children, the languages from
+  \ref donner::svg::SVGDocument::setUserLanguages "SVGDocument::setUserLanguages()" decide.
+- Bounds are in document coordinates, like
+  \ref donner::svg::SVGGeometryElement::worldBounds "SVGGeometryElement::worldBounds()".
+
+The work for names and references is limited, so that a hostile document cannot make it grow with the
+square of its size. \ref donner::svg::AccessibilityTree::complete is false if a limit was reached.
+
 ### Using the CSS API {#UsingTheCssApi}
 
 The CSS API is used internally within the SVG library, but can be used standalone.

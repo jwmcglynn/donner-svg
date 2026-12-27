@@ -440,8 +440,15 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         interval edge cases (8 to 14 days). `attr:attributeName@animate, animateTransform, set`,
         `val:attributeName/css-property`, `feat:svg-animations/*` in
         [animation](../spec_audit/animation.md).
-  - [ ] An accessibility tree export for hosts, if wanted. No range until the decision is made.
-        `attr:role@*` and `attr:aria-*` in
+  - [x] An accessibility tree for hosts: `ComputeAccessibilityTree` returns roles, names,
+        descriptions, WAI-ARIA attributes and bounds. `attr:role@*`,
+        `feat:svg2/access-title-*`, `feat:svg2/access-role-*` and
+        `feat:svg-aam-1.0/inclusion-and-exclusion` in
+        [interactivity_accessibility](../spec_audit/interactivity_accessibility.md).
+  - [ ] Accessibility tree gaps: animated `aria-*` attributes, checks and default values for them,
+        and the values of text boxes, combo boxes and list boxes in names. No estimate yet.
+        `attr:aria-*`, `feat:svg2/access-aria-attribute-processing` and
+        `feat:svg-aam-1.0/name-and-description` in
         [interactivity_accessibility](../spec_audit/interactivity_accessibility.md).
 - [ ] **Milestone 10: XML and data formats (10 to 18 days)**
   - [x] UTF-16 input and byte order mark detection. `feat:xml/encoding-utf16` in
@@ -489,10 +496,10 @@ Row counts are an itemization, not a score. Three distortions are known.
   property rows. In [text_font_properties](../spec_audit/text_font_properties.md), 184 of the 248
   `missing` rows are value rows spread over 44 properties: 159 belong to the 35 properties that are
   missing outright, and 25 are missing values of 9 `partial` properties. The same holds for the mask
-  longhands, the math functions, the media features and CSS Color 5. The opposite also occurs: 49
+  longhands, the math functions, the media features and CSS Color 5. The opposite also occurs: 48
   `partial` rows in [interactivity_accessibility](../spec_audit/interactivity_accessibility.md) are
-  `role` and the `aria-*` attributes, which are retained as attributes with no accessibility tree
-  behind them, and 60 `not-applicable` rows there are event handler attributes.
+  the `aria-*` attributes, which share the gaps of the accessibility tree, and 60
+  `not-applicable` rows there are event handler attributes.
 - **The same defect in several ledgers.** A defect that two specifications describe has a row in
   each owning ledger. `@media` has four rows in three ledgers, for example. 119 keys appear in more
   than one ledger (240 rows), and more defects recur under different keys. Where
@@ -611,8 +618,7 @@ that does not assert the behavior.
     used for table names only.
   - RFC 1952, RFC 3986, RFC 3987, RFC 7303 and the URL and Fetch standards were not fetched;
     statements that rely on them are marked ([xml_data_formats](../spec_audit/xml_data_formats.md)).
-    HTML, DOM, WAI-ARIA and the accessibility mapping specifications other than SVG-AAM were not
-    fetched ([structure](../spec_audit/structure.md),
+    HTML and DOM were not fetched ([structure](../spec_audit/structure.md),
     [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)).
   - The `@import` loader beyond its entry point, the incremental source-edit path of the XML
     document, external-document URL resolution, and the Geode pattern-tile and clip-stack paths were
@@ -929,8 +935,9 @@ Ledger: [interactivity_accessibility](../spec_audit/interactivity_accessibility.
 
 The `pointer-events` keyword set for filled and stroked shapes, raster image hits, the `cursor`
 value set (37 rows conformant), and hit testing through `use` instances are implemented with tests.
-The 49 `partial` rows for `role` and `aria-*` record that the attributes are retained with no
-accessibility tree; the 60 event handler attributes are not applicable without a script engine.
+An accessibility tree exposes `role`, the `aria-*` attributes, `title` and `desc`; the 48 `partial`
+rows for `aria-*` record that it ignores animations and does not check values. The 60 event handler
+attributes are not applicable without a script engine.
 
 | Key                                                                                        | Class     | Impact | Size   | Gap                                                                                                                 |
 | ------------------------------------------------------------------------------------------ | --------- | ------ | ------ | ------------------------------------------------------------------------------------------------------------------- |
@@ -1574,7 +1581,6 @@ Decisions the ledgers surface for the maintainer:
   [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md))?
 - **Scope decisions.** Is `mask-border` in scope (`prop:mask-border` in
   [clipping_masking](../spec_audit/clipping_masking.md))? CSS Color 5 while it is a Working Draft?
-  An accessibility tree export?
 - **Filter limits.** What should an over-limit filter do in place of hiding the element: render
   unfiltered, clamp, or report an error (`feat:filter-effects-1/implementation-limits` in
   [filters_core](../spec_audit/filters_core.md))?
