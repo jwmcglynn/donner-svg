@@ -428,7 +428,11 @@ TEST_P(ReferenceNameTest, HasTheResultOfANewView) {
                              "'>]>" + InSvg("<g>&a;&a;&a;&a;</g>" + param.content);
   const std::string edited = ApplyToText(
       source, {param.edit.behind + param.edit.removed, param.edit.behind + param.edit.typed});
-  ASSERT_THAT(OpenError(edited, options).has_value(), Eq(!param.opens));
+  if (param.opens) {
+    ASSERT_THAT(OpenError(edited, options), Eq(std::nullopt));
+  } else {
+    ASSERT_THAT(OpenError(edited, options), Ne(std::nullopt));
+  }
   SourceView view = OpenView(source, options);
 
   const SourceEditResult result = Type(view, param.edit);

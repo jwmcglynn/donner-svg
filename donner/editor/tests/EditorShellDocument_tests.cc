@@ -1068,7 +1068,8 @@ TEST(EditorShellTest, UndoOfTextToOutlinesOnBothSidesOfBrokenText) {
   renderer.draw(document);
   const std::optional<svg::SVGElement> first = document.querySelector("#first");
   const std::optional<svg::SVGElement> second = document.querySelector("#second");
-  ASSERT_TRUE(first.has_value() && second.has_value());
+  ASSERT_THAT(first, testing::Ne(std::nullopt));
+  ASSERT_THAT(second, testing::Ne(std::nullopt));
   app.setSelection({*first, *second});
   EditorShellTestAccess::ConvertSelectedTextToOutlines(shell);
   ASSERT_THAT(EditorShellTestAccess::LastConvertTextError(shell), testing::IsEmpty());
