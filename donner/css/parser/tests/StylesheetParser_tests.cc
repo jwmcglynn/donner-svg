@@ -1294,6 +1294,40 @@ TEST(StylesheetParser, FontFaceSrcDropsOnlyInvalidEntries) {
               ElementsAre(UrlFontSourceIs("a.woff"), UrlFontSourceIs("b.woff")));
 }
 
+TEST(StylesheetParser, FontFaceSecondSrcDescriptorReplacesFirst) {
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const Stylesheet sheet = StylesheetParser::Parse(R"(
+    @font-face {
+      font-family: Replaced;
+      src: url(first.woff2) format("woff2"), local(FirstLocal);
+      src: url(second.woff) format("woff");
+    }
+  )",
+                                                   disabled);
+
+  EXPECT_THAT(
+      sheet.fontFaces(),
+      ElementsAre(FontFaceIs("Replaced",
+                             ElementsAre(UrlFontSourceIs("second.woff", "woff", IsEmpty())))));
+}
+
+TEST(StylesheetParser, FontFaceInvalidOrImportantSrcDescriptorPreservesFirst) {
+  for (const std::string_view secondSrc :
+       {"bogus", "url()", "local()", "url(override.woff) !important"}) {
+    SCOPED_TRACE(secondSrc);
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    const Stylesheet sheet = StylesheetParser::Parse(
+        "@font-face { font-family: Kept; src: url(first.woff) format(woff); src: " +
+            std::string(secondSrc) + "; }",
+        disabled);
+
+    EXPECT_THAT(
+        sheet.fontFaces(),
+        ElementsAre(FontFaceIs("Kept",
+                               ElementsAre(UrlFontSourceIs("first.woff", "woff", IsEmpty())))));
+  }
+}
+
 TEST(StylesheetParser, FontFaceUnicodeRangeParsesValidRanges) {
   ParseWarningSink disabled = ParseWarningSink::Disabled();
   const Stylesheet sheet = StylesheetParser::Parse(R"(

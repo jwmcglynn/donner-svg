@@ -342,7 +342,8 @@ std::optional<FontFaceSource> ParseFontFaceSourceItem(std::span<const ComponentV
   return source;
 }
 
-void AppendFontFaceSources(std::span<const ComponentValue> values, FontFace& fontFace) {
+void ApplyFontFaceSources(std::span<const ComponentValue> values, FontFace& fontFace) {
+  std::vector<FontFaceSource> sources;
   std::size_t itemStart = 0;
   for (std::size_t i = 0; i <= values.size(); ++i) {
     const bool atEnd = i == values.size();
@@ -352,9 +353,14 @@ void AppendFontFaceSources(std::span<const ComponentValue> values, FontFace& fon
     }
     if (auto source =
             ParseFontFaceSourceItem(SkipLeadingSpace(values.subspan(itemStart, i - itemStart)))) {
-      fontFace.sources.push_back(std::move(*source));
+      sources.push_back(std::move(*source));
     }
     itemStart = i + 1;
+  }
+  // A later valid `src` descriptor replaces an earlier one per CSS Fonts 4; an empty or wholly
+  // invalid `src` declaration is ignored so it does not wipe out a prior valid descriptor.
+  if (!sources.empty()) {
+    fontFace.sources = std::move(sources);
   }
 }
 
@@ -718,7 +724,9 @@ std::optional<FontFace> BuildFontFace(std::span<const Declaration> declarations)
         }
       }
     } else if (descriptor == FontFaceDescriptor::Source) {
-      AppendFontFaceSources(declaration.values, fontFace);
+      if (!declaration.important) {
+        ApplyFontFaceSources(declaration.values, fontFace);
+      }
     } else {
       ApplyFontFaceMatchingDescriptor(descriptor, declaration, fontFace);
     }

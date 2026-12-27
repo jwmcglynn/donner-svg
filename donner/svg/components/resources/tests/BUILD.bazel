@@ -20,6 +20,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/parser",
+        "//donner/svg/text:text_tier",
         "@com_google_gtest//:gtest_main",
     ],
 )

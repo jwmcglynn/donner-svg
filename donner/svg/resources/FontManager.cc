@@ -29,6 +29,7 @@
 #include "donner/base/fonts/Woff2Parser.h"
 #endif
 #include "donner/svg/resources/FontMetadata.h"
+#include "donner/svg/text/TextTier.h"
 #include "embed_resources/PublicSansFont.h"
 
 namespace donner::svg {
@@ -929,10 +930,34 @@ bool FontManager::admitReleasingIdleFonts(Admit&& admit, bool* retainedBudgetExc
   return admitted;
 }
 
+namespace {
+
+/// Whether a `src` entry satisfies CSS Fonts 4 `format()` and `tech()` hints for this build.
+bool AreFontSourceHintsSupported(const css::FontFaceSource& source) {
+  const FontSourceCapabilities capabilities{
+      .woff2 = IsWoff2BuiltIn(),
+      .fullText = IsFullTextBuiltIn(),
+  };
+  const bool isDataSource = source.kind == css::FontFaceSource::Kind::Data;
+  if (!IsFontSourceFormatHintSupported(source.formatHint, isDataSource, capabilities)) {
+    return false;
+  }
+  for (const RcString& tech : source.techHints) {
+    if (!IsFontSourceTechHintSupported(tech, capabilities)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 bool FontManager::loadFaceData(Entity entity, const css::FontFace& face, bool lent) {
   const auto loadSources = [&](bool* budgetRefused) {
     for (const auto& source : face.sources) {
-      if (source.kind != css::FontFaceSource::Kind::Data) {
+      // `local()` is skipped because FontFamilyProvider indexes CSS families rather than full or
+      // PostScript face names; callers fall through to the next source, provider, or fallback.
+      if (source.kind != css::FontFaceSource::Kind::Data || !AreFontSourceHintsSupported(source)) {
         continue;
       }
       const auto& dataPtr = std::get<std::shared_ptr<const std::vector<uint8_t>>>(source.payload);
@@ -953,7 +978,7 @@ bool FontManager::loadFaceData(Entity entity, const css::FontFace& face, bool le
 }
 
 FontSourceVerdict FontManager::checkSource(const css::FontFaceSource& source) {
-  if (source.kind != css::FontFaceSource::Kind::Data) {
+  if (source.kind != css::FontFaceSource::Kind::Data || !AreFontSourceHintsSupported(source)) {
     return FontSourceVerdict::NotAFont;
   }
   const auto& data = std::get<std::shared_ptr<const std::vector<uint8_t>>>(source.payload);

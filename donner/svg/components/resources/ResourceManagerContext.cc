@@ -29,6 +29,7 @@
 #include "donner/svg/resources/ImageLoader.h"
 #include "donner/svg/resources/NullResourceLoader.h"
 #include "donner/svg/resources/UrlLoader.h"
+#include "donner/svg/text/TextTier.h"
 
 namespace donner::svg::components {
 namespace {
@@ -640,9 +641,32 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
   }
 }
 
+/// Whether \p source satisfies CSS Fonts 4 `format()` and `tech()` hints for this build.
+bool AreFontSourceHintsSupported(const css::FontFaceSource& source) {
+  const FontSourceCapabilities capabilities{
+      .woff2 = IsWoff2BuiltIn(),
+      .fullText = IsFullTextBuiltIn(),
+  };
+  const bool isDataSource = source.kind == css::FontFaceSource::Kind::Data;
+  if (!IsFontSourceFormatHintSupported(source.formatHint, isDataSource, capabilities)) {
+    return false;
+  }
+  for (const RcString& tech : source.techHints) {
+    if (!IsFontSourceTechHintSupported(tech, capabilities)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * The next entry of the `src` list of \p face that can be tried. This is the only place that
- * decides whether to try an entry. It does not look at the `format()` and `tech()` hints yet.
+ * decides whether to try an entry, applying CSS Fonts 4 `format()` and `tech()` hint filtering
+ * before fetching.
+ *
+ * `local()` sources are skipped because \ref FontFamilyProvider resolves CSS family names rather
+ * than full or PostScript face names, so the platform-free core engine falls through to the next
+ * source in the list.
  *
  * @param face Font face to search.
  * @param first Index of the first entry to look at.
@@ -651,6 +675,9 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
  */
 std::size_t NextFontSource(const css::FontFace& face, std::size_t first, bool loaderAvailable) {
   const auto canTry = [loaderAvailable](const css::FontFaceSource& source) {
+    if (!AreFontSourceHintsSupported(source)) {
+      return false;
+    }
     switch (source.kind) {
       case css::FontFaceSource::Kind::Local: return false;
       case css::FontFaceSource::Kind::Url:

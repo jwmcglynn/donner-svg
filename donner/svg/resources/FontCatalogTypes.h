@@ -45,6 +45,96 @@ inline std::ostream& operator<<(std::ostream& os, FontSourceVerdict verdict) {
   return os << "FontSourceVerdict(" << static_cast<int>(verdict) << ")";
 }
 
+/// Build-time capabilities used to filter CSS Fonts 4 `@font-face` `src` `format()` and `tech()`
+/// hints before fetching or decoding font resources.
+struct FontSourceCapabilities {
+  bool woff2 = false;     ///< Whether WOFF 2.0 decoding is built in.
+  bool fullText = false;  ///< Whether the full text tier (FreeType/HarfBuzz) is built in.
+};
+
+namespace detail {
+
+/// Locale-independent ASCII lowercase conversion for a single byte.
+inline unsigned char ToLowerAsciiChar(unsigned char ch) {
+  return (ch >= 'A' && ch <= 'Z') ? static_cast<unsigned char>(ch + 32) : ch;
+}
+
+/// Locale-independent ASCII case-insensitive equality for CSS font hint keywords.
+inline bool EqualsAsciiIgnoreCase(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (ToLowerAsciiChar(static_cast<unsigned char>(a[i])) !=
+        ToLowerAsciiChar(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace detail
+
+/**
+ * Check whether an `@font-face` `src` `format()` hint is supported by this build per CSS Fonts 4.
+ *
+ * Empty hints are accepted. For inline `data:` sources, a value containing `/` is treated as a
+ * parsed MIME type rather than a CSS `format()` keyword so valid `data:font/woff;...` sources are
+ * not rejected when no explicit `format()` hint was provided.
+ *
+ * @param formatHint Format keyword (or MIME type for unhinted `data:` sources).
+ * @param isDataSource True when the source came from an inline `data:` payload.
+ * @param capabilities Active build capabilities.
+ * @return True if the source should be kept as a candidate; false to skip without fetching.
+ */
+inline bool IsFontSourceFormatHintSupported(std::string_view formatHint, bool isDataSource,
+                                            FontSourceCapabilities capabilities) {
+  if (formatHint.empty()) {
+    return true;
+  }
+  if (isDataSource && formatHint.find('/') != std::string_view::npos) {
+    return true;
+  }
+  if (detail::EqualsAsciiIgnoreCase(formatHint, "truetype") ||
+      detail::EqualsAsciiIgnoreCase(formatHint, "opentype") ||
+      detail::EqualsAsciiIgnoreCase(formatHint, "woff")) {
+    return true;
+  }
+  if (detail::EqualsAsciiIgnoreCase(formatHint, "woff2")) {
+    return capabilities.woff2;
+  }
+  // `collection`, `embedded-opentype`, `svg`, and unknown keywords are unsupported.
+  return false;
+}
+
+/**
+ * Check whether a single `@font-face` `src` `tech()` hint is supported for document font sources
+ * in this build per CSS Fonts 4.
+ *
+ * Document `@font-face` sources are untrusted, so technologies available only for trusted faces
+ * (`color-SVG`, `color-sbix`) or only partially supported (`color-COLRv1`, `features-opentype` and
+ * `variations` on the basic text tier) are reported unsupported to allow fallback to the next
+ * `src` entry.
+ *
+ * @param techHint Technology keyword from `tech(...)`.
+ * @param capabilities Active build capabilities.
+ * @return True if the technology is supported for document fonts in this build.
+ */
+inline bool IsFontSourceTechHintSupported(std::string_view techHint,
+                                          FontSourceCapabilities capabilities) {
+  if (detail::EqualsAsciiIgnoreCase(techHint, "color-COLRv0") ||
+      detail::EqualsAsciiIgnoreCase(techHint, "color-CBDT")) {
+    return true;
+  }
+  if (detail::EqualsAsciiIgnoreCase(techHint, "features-opentype") ||
+      detail::EqualsAsciiIgnoreCase(techHint, "variations")) {
+    return capabilities.fullText;
+  }
+  // `features-aat`, `features-graphite`, `color-COLRv1`, `color-SVG`, `color-sbix`, `palettes`,
+  // `incremental`, and unknown keywords are unsupported for document `@font-face` sources.
+  return false;
+}
+
 /**
  * Coarse style bucket for a font family, used to give the picker variety and (later) to inform
  * generic-family fallback. Best-effort: `Unknown` is used when a provider cannot classify a

@@ -1998,6 +1998,48 @@ TEST(FontManagerTest, CheckAcceptsWoff2OnlyIfBuiltIn) {
             IsWoff2BuiltIn() ? FontSourceVerdict::Font : FontSourceVerdict::NotAFont);
 }
 
+TEST(FontManagerTest, CheckRespectsFormatAndTechHints) {
+  Registry registry;
+  FontManager manager(registry);
+  const css::FontFace base = MakeEmbeddedFace("Hinted");
+
+  auto withFormat = [&](std::string_view formatHint) {
+    css::FontFaceSource source = base.sources[0];
+    source.formatHint = RcString(formatHint);
+    return source;
+  };
+  auto withTech = [&](std::initializer_list<std::string_view> techHints) {
+    css::FontFaceSource source = base.sources[0];
+    for (const std::string_view tech : techHints) {
+      source.techHints.emplace_back(tech);
+    }
+    return source;
+  };
+
+  for (const std::string_view format : {"woff", "truetype", "OPENTYPE", "font/woff"}) {
+    SCOPED_TRACE(format);
+    EXPECT_EQ(manager.checkSource(withFormat(format)), FontSourceVerdict::Font);
+  }
+  for (const std::string_view format : {"collection", "embedded-opentype", "svg", "unknown"}) {
+    SCOPED_TRACE(format);
+    EXPECT_EQ(manager.checkSource(withFormat(format)), FontSourceVerdict::NotAFont);
+  }
+  EXPECT_EQ(manager.checkSource(withFormat("woff2")),
+            IsWoff2BuiltIn() ? FontSourceVerdict::Font : FontSourceVerdict::NotAFont);
+
+  EXPECT_EQ(manager.checkSource(withTech({"color-COLRv0", "color-CBDT"})),
+            FontSourceVerdict::Font);
+  EXPECT_EQ(manager.checkSource(withTech({"features-opentype", "variations"})),
+            IsFullTextBuiltIn() ? FontSourceVerdict::Font : FontSourceVerdict::NotAFont);
+  for (const std::string_view tech : {"features-aat", "features-graphite", "color-COLRv1",
+                                      "color-SVG", "color-sbix", "palettes", "incremental"}) {
+    SCOPED_TRACE(tech);
+    EXPECT_EQ(manager.checkSource(withTech({tech})), FontSourceVerdict::NotAFont);
+  }
+  EXPECT_EQ(manager.checkSource(withTech({"color-COLRv0", "features-graphite"})),
+            FontSourceVerdict::NotAFont);
+}
+
 TEST(FontManagerTest, CheckedFontsYieldTheBudgetToUsedFaces) {
   Registry registry;
   FontManager manager(registry, FontManager::kDefaultMaximumLoadedFontBytes, 2);
