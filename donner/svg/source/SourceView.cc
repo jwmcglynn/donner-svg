@@ -238,6 +238,7 @@ struct LengthAssigner {
     auto& lengths = registry.get_or_emplace<SourceNodeLengths>(el);
     lengths.closingTagBytes = end - tagStart;
     lengths.totalBytes = end - elStart;
+    EnsureChildByteBlocksForWideParent(registry, el);
     finishElement(el, end);
   }
 

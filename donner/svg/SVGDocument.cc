@@ -1285,11 +1285,30 @@ bool RebalanceDocumentAttributeBudgets(Registry& registry, Entity targetEntity,
   return !docCtx->overAttributeBudgetEntities.contains(targetEntity);
 }
 
+bool IsEntityAttachedToDocumentRoot(const Registry& registry, Entity rootEntity, Entity entity) {
+  for (Entity cur = entity; cur != entt::null && registry.valid(cur);
+       cur = registry.get<donner::components::TreeComponent>(cur).parent()) {
+    if (cur == rootEntity) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool EnsureAttributeBudgetOrClear(EntityHandle handle,
                                   SetAttributeFromMutationFn setAttributeFromMutation,
                                   AttributeFromMutationFn removeAttributeFromMutation,
                                   AttributeFromMutationFn applyTypedAttribute) {
   auto* docCtx = handle.registry()->ctx().find<components::SVGDocumentContext>();
+  if (docCtx != nullptr &&
+      !IsEntityAttachedToDocumentRoot(*handle.registry(), docCtx->rootEntity, handle.entity())) {
+    if (!SyncAttributeBudgetForEntity(handle, /*recordDiagnostic=*/true)) {
+      ClearTypedAttributesForOverBudgetEntity(handle, removeAttributeFromMutation,
+                                              applyTypedAttribute);
+      return false;
+    }
+    return true;
+  }
   if (!SyncAttributeBudgetForEntity(handle, /*recordDiagnostic=*/false) ||
       (docCtx != nullptr && !docCtx->overAttributeBudgetEntities.empty())) {
     return RebalanceDocumentAttributeBudgets(*handle.registry(), handle.entity(),
