@@ -68,6 +68,7 @@ void InvalidateComputedFilters(const ElementAnchor& handle) {
   [[maybe_unused]] DocumentWriteAccess access = handle.writeAccess();
   Registry& registry = *handle.registry();
   registry.clear<components::ComputedFilterComponent>();
+  registry.clear<components::FilterPrimitiveLimitExceededComponent>();
   components::RenderingContext(registry).invalidateRenderTree();
 }
 

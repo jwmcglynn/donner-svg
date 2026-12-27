@@ -79,7 +79,7 @@ ImageComparisonParams strictGeodeParams() {
 /// are captured on macOS/Metal; on Linux CI's Mesa lavapipe (llvmpipe) the
 /// WGSL Slug coverage math diverges by a few LSB along edges (ULP-level
 /// `sqrt`/`fma`/derivative precision) - NOT hardware MSAA, which this backend
-/// no longer uses (0041, sampleCount=1). Measured: every differing pixel is a
+/// no longer uses (sampleCount=1). Measured: every differing pixel is a
 /// <=1px edge band of magnitude <=28/255; a genuine regression (color flip)
 /// scores ~70x above this threshold's maxDelta, so it still trips loudly. 0.1
 /// is the same tolerance the rest of this suite's golden tests already use.

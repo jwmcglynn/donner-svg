@@ -3350,10 +3350,17 @@ TEST(SubDocumentWarningsTest, BatchesDifferingOnlyInLineInfoAreBothHeld) {
 }
 
 TEST_F(RendererDriverTest, ComputeEntityRangeBoundsDistinguishesEmptyFromUnmodeledContent) {
-  auto document = makeDocument(R"svg(
+  std::string overLimitPrimitives;
+  for (std::size_t i = 0; i < components::kMaximumFilterGraphNodes + 1; ++i) {
+    overLimitPrimitives += "<feOffset/>";
+  }
+  auto document = makeDocument(
+      R"svg(
     <defs>
       <marker id="m" markerWidth="4" markerHeight="4"><rect width="4" height="4" fill="red"/></marker>
       <filter id="droppedFilter"><feOffset/></filter>
+      <filter id="overLimitFilter">)svg" +
+          overLimitPrimitives + R"svg(</filter>
     </defs>
     <rect id="hidden" x="2" y="2" width="10" height="10" fill="red" display="none"/>
     <use id="missingUse" href="#doesNotExist"/>
@@ -3361,12 +3368,15 @@ TEST_F(RendererDriverTest, ComputeEntityRangeBoundsDistinguishesEmptyFromUnmodel
     <g id="failedFilter" filter="url(#droppedFilter)">
       <rect x="2" y="2" width="10" height="10" fill="purple"/>
     </g>
+    <g id="overLimitElement" filter="url(#overLimitFilter)">
+      <rect x="2" y="2" width="10" height="10" fill="orange"/>
+    </g>
     <rect id="missingFilter" x="2" y="2" width="10" height="10" fill="green"
           filter="url(#doesNotExist)"/>
     <path id="marked" d="M4 4 L20 20" stroke="black" marker-end="url(#m)"/>
     <text id="label" x="4" y="20">hi</text>
   )svg",
-                               Vector2i(64, 64));
+      Vector2i(64, 64));
   ParseWarningSink warnings;
   RendererUtils::prepareDocumentForRendering(document, false, warnings);
   const auto droppedFilter = document.querySelector("#droppedFilter");
@@ -3391,9 +3401,97 @@ TEST_F(RendererDriverTest, ComputeEntityRangeBoundsDistinguishesEmptyFromUnmodel
   checkBounds("#missingUse", /*expectedUnknown=*/false);
   checkBounds("#zeroWidth", /*expectedUnknown=*/false);
   checkBounds("#failedFilter", /*expectedUnknown=*/false);
+  checkBounds("#overLimitElement", /*expectedUnknown=*/true);
   checkBounds("#missingFilter", /*expectedUnknown=*/true);
   checkBounds("#marked", /*expectedUnknown=*/true);
   checkBounds("#label", /*expectedUnknown=*/true);
+}
+
+TEST_F(RendererDriverTest, FilterPrimitiveLimitRendersUnfilteredAndWarns) {
+  const auto repeat = [](std::string_view item, std::size_t count) {
+    std::string result;
+    for (std::size_t i = 0; i < count; ++i) {
+      result += item;
+    }
+    return result;
+  };
+  const auto repeatCss = [](std::string_view item, std::size_t count) {
+    std::string result;
+    for (std::size_t i = 0; i < count; ++i) {
+      if (i != 0) {
+        result += ' ';
+      }
+      result += item;
+    }
+    return result;
+  };
+  const auto warningReason = [](std::string_view reason) {
+    return Field(&ParseDiagnostic::reason, Eq(RcString(reason)));
+  };
+  const auto checkCase = [&](std::string_view name, std::string_view body, int expectedFilterLayers,
+                             int expectedDraws,
+                             testing::Matcher<const std::vector<ParseDiagnostic>&> matcher) {
+    SCOPED_TRACE(name);
+    SVGDocument document = makeDocument(body, Vector2i(32, 32));
+    ParseWarningSink warnings;
+    ::testing::NiceMock<MockRendererInterface> caseRenderer;
+    RendererDriver caseDriver(caseRenderer, /*verbose=*/false, /*securityStats=*/nullptr,
+                              /*externalUseStyleWork=*/nullptr, &warnings);
+
+    EXPECT_CALL(caseRenderer, beginFrame(_)).Times(1);
+    EXPECT_CALL(caseRenderer, endFrame()).Times(1);
+    EXPECT_CALL(caseRenderer, pushFilterLayer(_, _)).Times(expectedFilterLayers);
+    EXPECT_CALL(caseRenderer, popFilterLayer()).Times(expectedFilterLayers);
+    EXPECT_CALL(caseRenderer, drawPath(_, _)).Times(expectedDraws);
+
+    caseDriver.draw(document);
+    EXPECT_THAT(warnings.warnings(), matcher);
+  };
+
+  checkCase("css_at_limit",
+            R"svg(<rect x="4" y="4" width="8" height="8" fill="seagreen" filter=")svg" +
+                repeatCss("opacity(1)", 32) + R"svg("/>)svg",
+            /*expectedFilterLayers=*/1, /*expectedDraws=*/1, testing::IsEmpty());
+  checkCase("css_over_limit_33",
+            R"svg(<rect x="4" y="4" width="8" height="8" fill="seagreen" filter=")svg" +
+                repeatCss("opacity(1)", 33) + R"svg("/>)svg",
+            /*expectedFilterLayers=*/0, /*expectedDraws=*/1,
+            testing::ElementsAre(warningReason("Filter primitive limit exceeded")));
+  checkCase("css_over_limit_1024",
+            R"svg(<rect x="4" y="4" width="8" height="8" fill="seagreen" filter=")svg" +
+                repeatCss("opacity(1)", 1024) + R"svg("/>)svg",
+            /*expectedFilterLayers=*/0, /*expectedDraws=*/1,
+            testing::ElementsAre(warningReason("Filter primitive limit exceeded")));
+  checkCase("url_chain_over_limit",
+            "<defs><filter id=\"a\">" + repeat("<feOffset/>", 16) + "</filter><filter id=\"b\">" +
+                repeat("<feOffset/>", 17) +
+                R"svg(</filter></defs><rect x="4" y="4" width="8" height="8" fill="seagreen"
+                      filter="url(#a) url(#b)"/>)svg",
+            /*expectedFilterLayers=*/0, /*expectedDraws=*/1,
+            testing::ElementsAre(warningReason("Filter primitive limit exceeded")));
+  checkCase(
+      "svg_filter_over_limit_no_duplicate_warning",
+      "<defs><filter id=\"over\">" + repeat("<feOffset/>", 33) +
+          R"svg(</filter></defs><rect x="4" y="4" width="8" height="8" fill="seagreen"
+                      filter="url(#over)"/>)svg",
+      /*expectedFilterLayers=*/0, /*expectedDraws=*/1,
+      testing::ElementsAre(warningReason("Filter primitive limit exceeded in filter \"over\"")));
+  checkCase(
+      "mixed_chain_with_over_limit_svg_filter",
+      "<defs><filter id=\"over\">" + repeat("<feOffset/>", 33) +
+          "</filter><filter id=\"ok\"><feOffset/></filter></defs>"
+          R"svg(<rect x="4" y="4" width="8" height="8" fill="seagreen"
+                      filter="url(#over) url(#ok)"/>)svg",
+      /*expectedFilterLayers=*/0, /*expectedDraws=*/1,
+      testing::ElementsAre(warningReason("Filter primitive limit exceeded in filter \"over\"")));
+  checkCase("per_primitive_merge_limit_still_hides",
+            "<defs><filter id=\"overMerge\"><feMerge>" + repeat("<feMergeNode/>", 17) +
+                R"svg(</feMerge></filter></defs>
+                <rect x="4" y="4" width="8" height="8" fill="seagreen"
+                      filter="url(#overMerge)"/>)svg",
+            /*expectedFilterLayers=*/0, /*expectedDraws=*/0,
+            testing::ElementsAre(
+                warningReason("Filter merge input limit exceeded in filter \"overMerge\"")));
 }
 
 TEST_F(RendererDriverTest, DrawInterruptiblyAbortsMidPrepareBeforeDrawing) {

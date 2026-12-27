@@ -2886,7 +2886,7 @@ bool CompositorController::assertPixelIdentityUnlessCancelled(const RendererBitm
   UTILS_RELEASE_ASSERT_MSG(
       mismatch == 0,
       "Compositor dual-path pixel-identity assertion failed: composited output "
-      "differs from full-render reference. Check 0025 § Dual-path debug assertion.");
+      "differs from full-render reference.");
   return true;
 }
 

@@ -3035,7 +3035,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return frameGpuEncoder != nullptr;
   }
 
-  /// Submit what the frame holds so far and let the backend finish it before recording resumes.
+  /// Submit what the frame holds so far and keep at most one split submission in flight.
   ///
   /// Splitting a frame is a cross-submit edge for whatever recorded the buffers on either side of
   /// it: a pass in the next submission may sample a storage texture the submitted one wrote, and
@@ -3044,6 +3044,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// async queue and produce nondeterministic large-area corruption. The wait is bounded, and a
   /// timeout is reported as a failure so the frame is abandoned rather than recorded against
   /// unproven work.
+  ///
+  /// On native Metal, the call waits for the previous split submission before issuing another so
+  /// at most one split stays in flight alongside the active chunk. This bounds driver-retained
+  /// texture memory to a soft 2x ceiling (`2 * kMaximumFilterFrameBytes` per renderer, plus brief
+  /// driver release lag after serial completion) without adding a wait to the first split or
+  /// blocking the browser main thread.
   [[nodiscard]] bool splitFrameSubmission() {
     if (frameArenaWriteFailed) {
       return false;
@@ -3051,11 +3057,18 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (frameCommandBuffers.empty()) {
       return true;  // Nothing was split, so there is no edge to wait across.
     }
-    if (!submitFrameCommandBuffers()) {
+    if (!device->waitForSplitSubmissionRoom()) {
       return false;
     }
-    return !device->requiresChunkBoundaryFilterSync() ||
-           device->waitForQueueIdle() == geode::GpuWaitResult::Complete;
+    uint64_t submittedSerial = 0;
+    if (!submitFrameCommandBuffers(&submittedSerial)) {
+      return false;
+    }
+    if (device->requiresChunkBoundaryFilterSync()) {
+      return device->waitForQueueIdle() == geode::GpuWaitResult::Complete;
+    }
+    device->recordSplitSubmission(submittedSerial);
+    return true;
   }
 
   /// Add \p commandBuffer to the frame, splitting the submission first when the frame has
@@ -3073,7 +3086,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   /// Submit every command buffer the frame has accumulated as one submission, in recording order.
-  [[nodiscard]] bool submitFrameCommandBuffers() {
+  /// @param submittedSerial Optional output receiving the submitted queue serial.
+  [[nodiscard]] bool submitFrameCommandBuffers(uint64_t* submittedSerial = nullptr) {
     if (frameArenaWriteFailed) {
       return false;
     }
@@ -3089,6 +3103,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       std::fprintf(stderr, "[Geode] submitting the frame's command buffers failed: %s\n",
                    submitted.error().message.c_str());
       return false;
+    }
+    if (submittedSerial != nullptr) {
+      *submittedSerial = submitted.result();
     }
     return true;
   }
@@ -3697,8 +3714,13 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
    * Splitting a frame moves the submitted part's textures from the surface budget to the pool,
    * where they stay allocated. Without this bound, the rest of the frame could charge the whole
    * budget again beside them. The bound is the frame's filter byte limit, 128 MiB in WebAssembly
-   * builds and 256 MiB elsewhere, or the surface limit if a test made that smaller. It covers this
-   * renderer's charge and the shared pool, not what other renderers on the device have charged.
+   * builds and 256 MiB elsewhere, or the surface limit if a test made that smaller. On native
+   * Metal, split pacing allows at most one split submission in flight, yielding a soft 2x
+   * driver-allocated texture-memory ceiling (`2 * kMaximumFilterFrameBytes` per renderer, plus
+   * brief completion-thread release lag after serial completion). The browser backend cannot wait
+   * synchronously on the GPU under document access, so it documents the same soft ceiling without
+   * blocking the main thread. It covers this renderer's charge and the shared pool, not what other
+   * renderers on the device have charged.
    */
   uint64_t maximumFreeTextureBytes() const {
     const uint64_t limit =

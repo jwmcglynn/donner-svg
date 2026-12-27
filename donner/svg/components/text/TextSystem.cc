@@ -850,26 +850,109 @@ private:
     }
   }
 
-  void collectSpans(EntityHandle handle, size_t depth, bool parentHidden,
-                    LanguageTags inheritedLanguage) {
-    if (!CanCollectTextSpan(handle)) {
-      return;
-    }
+  struct CollectFrame {
+    EntityHandle handle;
+    size_t depth = 0;
+    bool isHidden = false;
+    LanguageTags language;
+    size_t firstSpan = 0;
+    WhiteSpace mode = WhiteSpace::Normal;
+    bool legacyPreserve = false;
+    bool preserveSpaces = false;
+    size_t chunkBegin = 0;
+    bool emittedFirstChunk = false;
+    Entity nextChild = entt::null;
+  };
 
-    if (depth > 0 && handle.all_of<TextRootComponent>()) {
-      return;
+  Entity nextChildSplittingText(Entity node, bool fromParent) const {
+    const auto* tree = registry_.try_get<donner::components::TreeComponent>(node);
+    Entity cur = tree ? (fromParent ? tree->firstChild() : tree->nextSibling()) : entt::null;
+    while (cur != entt::null) {
+      if (SplitsDirectText(EntityHandle(registry_, cur))) {
+        return cur;
+      }
+      const auto* curTree = registry_.try_get<donner::components::TreeComponent>(cur);
+      cur = curTree ? curTree->nextSibling() : entt::null;
     }
+    return entt::null;
+  }
 
-    const size_t firstSpan = pendingSpans_.size();
+  void emitFrameChunk(CollectFrame& frame, const RcString& chunk) {
+    if (!frame.emittedFirstChunk || !chunk.empty()) {
+      pendingSpans_.push_back(PendingTextSpan{
+          frame.handle, collapseTextWhitespace(chunk, frame.mode, frame.legacyPreserve),
+          !frame.emittedFirstChunk, frame.depth, frame.preserveSpaces, frame.mode, frame.isHidden,
+          frame.language});
+      frame.emittedFirstChunk = true;
+    }
+  }
+
+  std::optional<CollectFrame> prepareCollectFrame(EntityHandle handle, size_t depth,
+                                                  bool parentHidden,
+                                                  LanguageTags inheritedLanguage) {
+    if (!CanCollectTextSpan(handle) || (depth > 0 && handle.all_of<TextRootComponent>())) {
+      return std::nullopt;
+    }
     recordOwnerFontSize(handle);
-    const bool isHidden = IsTextHidden(handle, parentHidden,
-                                       ConditionalProcessingContext{
-                                           .userLanguages = userLanguages_,
-                                           .supportedExtensions = supportedExtensions_,
-                                       });
-    const auto language = AuthoredLanguage(registry_, handle.entity()).value_or(inheritedLanguage);
-    emitTextChunks(handle, depth, isHidden, language);
-    computed_.ownerSpanRanges[handle.entity()] = {firstSpan, pendingSpans_.size()};
+    const auto* style = handle.try_get<ComputedStyleComponent>();
+    const auto* property =
+        style && style->properties() ? &style->properties()->whiteSpace : nullptr;
+    const WhiteSpace mode = property ? property->getOr(WhiteSpace::Normal) : WhiteSpace::Normal;
+    const bool legacyPreserve =
+        (!property || !property->isSpecified()) && hasXmlSpacePreserve(registry_, handle.entity());
+    CollectFrame frame{
+        .handle = handle,
+        .depth = depth,
+        .isHidden = IsTextHidden(handle, parentHidden,
+                                 ConditionalProcessingContext{
+                                     .userLanguages = userLanguages_,
+                                     .supportedExtensions = supportedExtensions_,
+                                 }),
+        .language = AuthoredLanguage(registry_, handle.entity()).value_or(inheritedLanguage),
+        .firstSpan = pendingSpans_.size(),
+        .mode = mode,
+        .legacyPreserve = legacyPreserve,
+        .preserveSpaces = legacyPreserve || PreservesSpaces(mode),
+        .nextChild = nextChildSplittingText(handle.entity(), /*fromParent=*/true),
+    };
+    const auto& text = handle.get<TextComponent>();
+    if (text.textChunks.empty()) {
+      emitFrameChunk(frame, text.text);
+    }
+    return frame;
+  }
+
+  void collectSpans(EntityHandle rootHandle, size_t rootDepth, bool rootHidden,
+                    LanguageTags rootLanguage) {
+    std::vector<CollectFrame> stack;
+    if (std::optional<CollectFrame> root =
+            prepareCollectFrame(rootHandle, rootDepth, rootHidden, rootLanguage)) {
+      stack.push_back(std::move(*root));
+    }
+
+    while (!stack.empty()) {
+      CollectFrame& frame = stack.back();
+      const auto& text = frame.handle.get<TextComponent>();
+      if (frame.nextChild != entt::null) {
+        const EntityHandle child(registry_, frame.nextChild);
+        frame.nextChild = nextChildSplittingText(frame.nextChild, /*fromParent=*/false);
+        const size_t chunkEnd = FirstChunkAfterChild(text, child, frame.chunkBegin);
+        emitFrameChunk(frame, JoinTextChunks(text, frame.chunkBegin, chunkEnd));
+        frame.chunkBegin = chunkEnd;
+        const size_t childDepth = frame.depth + 1;
+        const bool childParentHidden = frame.isHidden;
+        const LanguageTags childLanguage = frame.language;
+        if (std::optional<CollectFrame> childFrame =
+                prepareCollectFrame(child, childDepth, childParentHidden, childLanguage)) {
+          stack.push_back(std::move(*childFrame));
+        }
+        continue;
+      }
+
+      emitFrameChunk(frame, JoinTextChunks(text, frame.chunkBegin, text.textChunks.size()));
+      computed_.ownerSpanRanges[frame.handle.entity()] = {frame.firstSpan, pendingSpans_.size()};
+      stack.pop_back();
+    }
   }
 
   void recordOwnerFontSize(EntityHandle handle) {
@@ -878,39 +961,6 @@ private:
       computed_.textLengthOwnerFontSizes.try_emplace(handle.entity(),
                                                      style->properties()->fontSize.get().value());
     }
-  }
-
-  void emitTextChunks(EntityHandle handle, size_t depth, bool isHidden, LanguageTags language) {
-    const auto& text = handle.get<TextComponent>();
-    const auto* style = handle.try_get<ComputedStyleComponent>();
-    const auto* property =
-        style && style->properties() ? &style->properties()->whiteSpace : nullptr;
-    const WhiteSpace mode = property ? property->getOr(WhiteSpace::Normal) : WhiteSpace::Normal;
-    const bool legacyPreserve =
-        (!property || !property->isSpecified()) && hasXmlSpacePreserve(registry_, handle.entity());
-    const bool preserveSpaces = legacyPreserve || PreservesSpaces(mode);
-    size_t chunkBegin = 0;
-    bool emittedFirstChunk = false;
-
-    auto emitChunk = [&](const RcString& chunk) {
-      if (!emittedFirstChunk || !chunk.empty()) {
-        pendingSpans_.push_back(
-            PendingTextSpan{handle, collapseTextWhitespace(chunk, mode, legacyPreserve),
-                            !emittedFirstChunk, depth, preserveSpaces, mode, isHidden, language});
-        emittedFirstChunk = true;
-      }
-    };
-
-    if (text.textChunks.empty()) {
-      emitChunk(text.text);
-    }
-    ForAllChildrenSplittingText(handle, [&](EntityHandle child) {
-      const size_t chunkEnd = FirstChunkAfterChild(text, child, chunkBegin);
-      emitChunk(JoinTextChunks(text, chunkBegin, chunkEnd));
-      collectSpans(child, depth + 1, isHidden, language);
-      chunkBegin = chunkEnd;
-    });
-    emitChunk(JoinTextChunks(text, chunkBegin, text.textChunks.size()));
   }
 
   /// One element on the path from the text root to the span being materialized.

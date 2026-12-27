@@ -112,4 +112,13 @@ struct ComputedFilterComponent {
   std::vector<FilterEffect> effectChain;
 };
 
+/**
+ * Marker attached to a \ref xml_filter entity when its direct or inherited active primitives exceed
+ * \ref kMaximumFilterGraphNodes.
+ *
+ * Keeps the filter without a \ref ComputedFilterComponent so no truncated graph is retained, while
+ * allowing the renderer to draw referencing elements unfiltered instead of hiding them.
+ */
+struct FilterPrimitiveLimitExceededComponent {};
+
 }  // namespace donner::svg::components

@@ -118,7 +118,7 @@ donner_cc_test(
     srcs = [
         "tests/ShapeSystem_tests.cc",
     ],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
@@ -140,7 +140,7 @@ donner_cc_test(
     srcs = [
         "tests/RectComponent_tests.cc",
     ],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
@@ -161,7 +161,7 @@ donner_cc_test(
     srcs = [
         "tests/CircleEllipseComponent_tests.cc",
     ],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",

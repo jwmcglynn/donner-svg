@@ -1132,7 +1132,7 @@ def donner_cc_test(
         to the default-config `name` target, emits one `{name}_{variant}`
         wrapper per entry via `donner_multi_transitioned_test`. This is the
         opt-in mechanism that lets `bazel test //...` cover variant lanes
-        without per-test `--config=` flags. See doc 0031 M2.3.
+        without per-test `--config=` flags.
       opens_gpu_device: True when this test instantiates a real GPU
         device/adapter, so its geode-backed variants must never run alongside
         another GPU-opening test.

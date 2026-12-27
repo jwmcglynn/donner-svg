@@ -1332,7 +1332,7 @@ TEST_F(FilterSystemTest, FilterAtPrimitiveLimitRetainsEveryPrimitive) {
 }
 
 // A filter with more primitives than the limit is rejected as a whole, never truncated to its
-// first primitives, so the element referencing it is not rendered.
+// first primitives, and marked so referencing elements render unfiltered instead of being hidden.
 TEST_F(FilterSystemTest, FilterOverPrimitiveLimitIsRejectedWithoutTruncation) {
   for (const auto& [offsets, blurs] :
        {std::pair<std::size_t, std::size_t>{32, 1}, {33, 0}, {4096, 0}}) {
@@ -1345,6 +1345,7 @@ TEST_F(FilterSystemTest, FilterOverPrimitiveLimitIsRejectedWithoutTruncation) {
     auto element = document.querySelector("#f");
     ASSERT_TRUE(element.has_value());
     EXPECT_THAT(element->entityHandle().try_get<ComputedFilterComponent>(), testing::IsNull());
+    EXPECT_TRUE(element->entityHandle().all_of<FilterPrimitiveLimitExceededComponent>());
     EXPECT_THAT(warningSink.warnings(),
                 ElementsAre(WarningReason("Filter primitive limit exceeded in filter \"f\"")));
   }
@@ -1389,7 +1390,8 @@ TEST_F(FilterSystemTest, PrimitiveLimitCountsOnlyKeptPrimitives) {
   EXPECT_THAT(computed->filterGraph.nodes, SizeIs(32));
 }
 
-// A filter inheriting an over-limit primitive list through href is refused like its source.
+// A filter inheriting an over-limit primitive list through href is refused and marked like its
+// source.
 TEST_F(FilterSystemTest, PrimitiveLimitAppliesToInheritedPrimitives) {
   auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><defs>
     <filter id="base">)" + Repeat(R"(<feOffset dx="1"/>)", 33) +
@@ -1400,6 +1402,12 @@ TEST_F(FilterSystemTest, PrimitiveLimitAppliesToInheritedPrimitives) {
                   WarningReason("Filter primitive limit exceeded in filter \"derived\"")));
   EXPECT_THAT(ComputedFilterFor(document, "base"), testing::IsNull());
   EXPECT_THAT(ComputedFilterFor(document, "derived"), testing::IsNull());
+  EXPECT_TRUE(document.querySelector("#base")
+                  ->entityHandle()
+                  .all_of<FilterPrimitiveLimitExceededComponent>());
+  EXPECT_TRUE(document.querySelector("#derived")
+                  ->entityHandle()
+                  .all_of<FilterPrimitiveLimitExceededComponent>());
 }
 
 // The limit is checked before the 33rd primitive is built, so an feImage there neither copies its
@@ -1420,19 +1428,54 @@ TEST_F(FilterSystemTest, PrimitiveLimitRejectsBeforeBuildingTheExtraPrimitive) {
     EXPECT_THAT(ComputeFilterWarnings(filterSystem, document),
                 ElementsAre(WarningReason("Filter primitive limit exceeded in filter \"f\"")));
     EXPECT_THAT(ComputedFilterFor(document, "f"), testing::IsNull());
+    EXPECT_TRUE(document.querySelector("#f")
+                    ->entityHandle()
+                    .all_of<FilterPrimitiveLimitExceededComponent>());
     const auto& budget = registry.ctx().get<ComputedFilterResourceBudget>();
     EXPECT_EQ(budget.sharedImageMaterializations(), 0u);
     EXPECT_FALSE(budget.rejected());
   }
 }
 
-// --- Per-primitive resource limits ---
+TEST_F(FilterSystemTest, PrimitiveLimitMarkerClearsWhenFilterIsRecomputedWithinLimit) {
+  auto document = ParseSVG(PrimitiveCountDocument(33, 0));
+  auto element = document.querySelector("#f");
+  ASSERT_TRUE(element.has_value());
+  EXPECT_THAT(ComputeFilterWarnings(filterSystem, document),
+              ElementsAre(WarningReason("Filter primitive limit exceeded in filter \"f\"")));
+  ASSERT_TRUE(element->entityHandle().all_of<FilterPrimitiveLimitExceededComponent>());
+  ASSERT_THAT(ComputedFilterFor(document, "f"), testing::IsNull());
+
+  auto extra = element->lastChild();
+  ASSERT_TRUE(extra.has_value());
+  ASSERT_TRUE(element->removeChild(*extra).has_value());
+  EXPECT_THAT(ComputeFilterWarnings(filterSystem, document), IsEmpty());
+  EXPECT_FALSE(element->entityHandle().all_of<FilterPrimitiveLimitExceededComponent>());
+  const ComputedFilterComponent* computed = ComputedFilterFor(document, "f");
+  ASSERT_THAT(computed, NotNull());
+  EXPECT_THAT(computed->filterGraph.nodes, SizeIs(32));
+}
 
 /// A document whose filter `f` holds \p primitive.
 std::string SinglePrimitiveDocument(std::string_view primitive) {
   return std::string(R"(<svg xmlns="http://www.w3.org/2000/svg"><defs><filter id="f">)") +
          std::string(primitive) + "</filter></defs></svg>";
 }
+
+TEST_F(FilterSystemTest, PrimitiveLimitMarkerClearsWhenRejectedByPerPrimitiveLimit) {
+  auto document =
+      ParseSVG(SinglePrimitiveDocument("<feMerge>" + Repeat("<feMergeNode/>", 16) +
+                                       R"(<feMergeNode in="SourceGraphic"/></feMerge>)"));
+  auto filter = document.querySelector("#f");
+  ASSERT_TRUE(filter.has_value());
+  filter->entityHandle().emplace<FilterPrimitiveLimitExceededComponent>();
+  EXPECT_THAT(ComputeFilterWarnings(filterSystem, document),
+              ElementsAre(WarningReason("Filter merge input limit exceeded in filter \"f\"")));
+  EXPECT_THAT(ComputedFilterFor(document, "f"), testing::IsNull());
+  EXPECT_FALSE(filter->entityHandle().all_of<FilterPrimitiveLimitExceededComponent>());
+}
+
+// --- Per-primitive resource limits ---
 
 TEST_F(FilterSystemTest, MergeInputLimitKeepsEveryInputAtTheLimit) {
   auto document =

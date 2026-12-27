@@ -457,8 +457,11 @@ TEST_P(DomErrorsKindTest, UncheckedSelectorMethodsFindNothingForAnInvalidSelecto
   EXPECT_THAT(fixture.document.querySelectorAll("!"), IsEmpty());
 }
 
-TEST(DomErrors, ExhaustedSelectorWorkLimit) {
-  // Without a match, every choice of five of the nested groups is tried.
+/// Has no match in \ref ParseNestedGroups. Every choice of five of the nested groups is tried.
+constexpr std::string_view kExhaustingSelector = "nope g g g g g rect";
+
+/// Parses a `<rect id="r"/>` inside 120 nested groups.
+SVGDocument ParseNestedGroups() {
   constexpr int kDepth = 120;
   std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg">)";
   for (int i = 0; i < kDepth; ++i) {
@@ -469,15 +472,32 @@ TEST(DomErrors, ExhaustedSelectorWorkLimit) {
     source += "</g>";
   }
   source += "</svg>";
-  SVGDocument document = ParseDocument(source);
-  const SVGElement rect = document.querySelector("#r").value();
-  constexpr std::string_view kSelector = "nope g g g g g rect";
+  return ParseDocument(source);
+}
 
-  // All selector methods share the check, and each call uses the whole limit, so test only two.
-  EXPECT_THAT(document.tryQuerySelectorAll(kSelector), IsDomError(DomErrorType::OperationError));
-  EXPECT_THAT(document.querySelectorAll(kSelector), IsEmpty());
-  EXPECT_THAT(rect.tryMatches(kSelector), IsDomError(DomErrorType::OperationError));
-  EXPECT_THAT(rect.matches(kSelector), Eq(false));
+// All selector methods share the check, so test only two of them, checked and unchecked. Each call
+// uses the whole limit, which takes seconds: one call per test lets the shards divide the time.
+TEST(DomErrorsSelectorWorkLimit, TryQuerySelectorAllReportsIt) {
+  SVGDocument document = ParseNestedGroups();
+  EXPECT_THAT(document.tryQuerySelectorAll(kExhaustingSelector),
+              IsDomError(DomErrorType::OperationError));
+}
+
+TEST(DomErrorsSelectorWorkLimit, QuerySelectorAllFindsNothing) {
+  SVGDocument document = ParseNestedGroups();
+  EXPECT_THAT(document.querySelectorAll(kExhaustingSelector), IsEmpty());
+}
+
+TEST(DomErrorsSelectorWorkLimit, TryMatchesReportsIt) {
+  SVGDocument document = ParseNestedGroups();
+  const SVGElement rect = document.querySelector("#r").value();
+  EXPECT_THAT(rect.tryMatches(kExhaustingSelector), IsDomError(DomErrorType::OperationError));
+}
+
+TEST(DomErrorsSelectorWorkLimit, MatchesIsFalse) {
+  SVGDocument document = ParseNestedGroups();
+  const SVGElement rect = document.querySelector("#r").value();
+  EXPECT_THAT(rect.matches(kExhaustingSelector), Eq(false));
 }
 
 TEST_P(DomErrorsKindTest, SetAttributeRefusesNamesThatXmlCannotHold) {
