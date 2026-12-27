@@ -1202,9 +1202,8 @@ bool TryFullDocumentReparse(SourceViewImpl& impl, const std::string& candidatePa
   parser::SVGParser::Options parseOpts = impl.options.parseOptions;
   parseOpts.maximumInputSize = impl.options.maximumSourceSize;
   if (const auto* xmlCtx = impl.registry().ctx().find<xml::components::XMLDocumentContext>()) {
-    const std::size_t ctxNodes = static_cast<std::size_t>(
-        std::min<std::uint64_t>(xmlCtx->maximumSourceEditTreeNodes,
-                                std::numeric_limits<std::size_t>::max()));
+    const std::size_t ctxNodes = static_cast<std::size_t>(std::min<std::uint64_t>(
+        xmlCtx->maximumSourceEditTreeNodes, std::numeric_limits<std::size_t>::max()));
     const std::size_t ctxDepth =
         static_cast<std::size_t>(std::max(0, xmlCtx->maximumSourceEditTreeDepth));
     fullXmlOpts.maxElements =
