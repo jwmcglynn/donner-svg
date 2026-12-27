@@ -26,6 +26,8 @@ struct SourceNodeLengths {
   std::size_t openingTagBytes = 0;
   /// Byte length of the closing tag (`</tag>`), or `0` for self-closing or non-elements.
   std::size_t closingTagBytes = 0;
+  /// True when this node came from entity expansion and has no range of its own in the source.
+  bool fromEntityExpansion = false;
   /// True when this node is the head of a block in its parent's \ref ChildByteBlocks index.
   bool isBlockHead = false;
 

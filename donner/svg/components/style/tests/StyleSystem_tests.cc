@@ -705,8 +705,23 @@ TEST_F(StyleSystemTest, StylesheetSourceIndexKeepsEncodedAndCDataChunksDistinct)
   auto stylesheet = rules[0].stylesheetElement;
   stylesheet->setContents("ellipse { fill: green; }");
   EXPECT_THAT(MapStylesheetSourceRange(*stylesheet, {FileOffset::Offset(0), FileOffset::Offset(7)}),
-              testing::Eq(std::nullopt));
+              testing::Optional(testing::_));
+  EXPECT_EQ(
+      SourceSlice(view.sourceText(),
+                  *MapStylesheetSourceRange(*stylesheet,
+                                            {FileOffset::Offset(0), FileOffset::Offset(7)})),
+      "ellipse");
   EXPECT_EQ(StyleSystem::StylesheetSourceIndexBuildsForTesting(), starts + 2);
+
+  SVGDocument standalone = ParseSVG(R"svg(<svg xmlns='http://www.w3.org/2000/svg'>
+<style>rect { --x: '&amp;'; fill: red; }<![CDATA[circle { --x: '<raw&>'; stroke: blue; }]]></style>
+</svg>)svg");
+  auto standaloneSheet = CollectStylesheetRules(standalone).front().stylesheetElement;
+  ASSERT_THAT(standaloneSheet, testing::Optional(testing::_));
+  standaloneSheet->setContents("ellipse { fill: green; }");
+  EXPECT_THAT(
+      MapStylesheetSourceRange(*standaloneSheet, {FileOffset::Offset(0), FileOffset::Offset(7)}),
+      testing::Eq(std::nullopt));
 }
 
 TEST_F(StyleSystemTest, StylesheetQueryIncludesUserAgentRulesOnlyWhenRequested) {

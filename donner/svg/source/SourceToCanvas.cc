@@ -1545,6 +1545,7 @@ void CommitSimpleSourceSlice(SourceViewImpl& impl, std::size_t sliceStart, std::
   impl.drafts.eraseWithin(sliceStart, sliceEnd);
   EraseActiveFoldedDrafts(impl);
   impl.drafts.shiftAfterDocumentEdit(sliceStart, oldLen, replacement.size());
+  ++impl.domMutationCount;
   ++impl.sourceVersion;
   outResult.accepted = true;
   outResult.keptAsDraft = false;
@@ -2426,12 +2427,21 @@ bool TryRestoreFoldedDraftToCleanSource(SourceViewImpl& impl,
   if (resolved.replacement != oldSlice) {
     return false;
   }
+  bool hadNonLimitDraft = false;
   for (const auto& [start, end] : resolved.foldedDraftRanges) {
+    for (const SourceDraft& draft : impl.drafts.entries()) {
+      if (draft.start == start && draft.end == end && !draft.limitExceeded) {
+        hadNonLimitDraft = true;
+      }
+    }
     impl.drafts.eraseDraftExact(start, end);
   }
   impl.drafts.eraseWithin(resolved.docStart, resolved.docEnd);
   if (impl.sourceText == candidatePane) {
     impl.drafts.clear();
+  }
+  if (hadNonLimitDraft) {
+    ++impl.domMutationCount;
   }
   ++impl.sourceVersion;
   result.accepted = true;

@@ -893,6 +893,8 @@ std::optional<ParseDiagnostic> MaybeSyncNonCssStylesheet(EntityHandle handle,
 
 void ResetOverLimitStyleComponent(EntityHandle handle,
                                   components::StylesheetComponent& stylesheet) {
+  (void)handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
+      handle.entity(), 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
   stylesheet = stylesheet.withoutContents();
   MarkStylesheetChanged(handle);
 }
@@ -950,6 +952,7 @@ std::optional<ParseDiagnostic> ParseNewStyleContents(EntityHandle handle,
   components::StylesheetComponent projected = stylesheet->withoutContents();
   projected.parseStylesheet(std::string_view(contents.result().text),
                             std::move(contents.result().map));
+  projected.disabled = stylesheet->disabled && projected.text == stylesheet->text;
   if (auto diagnostic = ReserveStylesheet(handle, node, contents.result().sourceBytes, projected)) {
     ResetOverLimitStyleComponent(handle, *stylesheet);
     return diagnostic;
@@ -1886,9 +1889,16 @@ bool IsAttachedAnimation(EntityHandle handle) {
 }
 
 bool RecordAnimationBoundary(components::AnimationStateComponent* state, bool begin, double time) {
-  return state && (begin || state->phase == components::AnimationPhase::Active) &&
-         components::InsertAnimationInstance(begin ? state->eventBeginTimes : state->eventEndTimes,
-                                             time);
+  if (!state || !components::InsertAnimationInstance(
+                    begin ? state->eventBeginTimes : state->eventEndTimes, time)) {
+    return false;
+  }
+  // An end that ended no interval came before this begin, and must not end the new interval.
+  if (begin && std::ranges::find(state->intervals, time, &components::AnimationInterval::end) ==
+                   state->intervals.end()) {
+    std::erase(state->eventEndTimes, time);
+  }
+  return true;
 }
 
 bool ValidAnimationRepeatStep(double index, double time, double previous, std::size_t steps) {
@@ -1977,7 +1987,7 @@ bool SVGDocument::scheduleAnimationBoundary(const SVGElement& animation, double 
   const auto animations = components::CollectAnimationEntities(
       registry, components::AnimationCollectionMode::DiscardExcludedState);
   if (std::find(animations.begin(), animations.end(), handle.entity()) == animations.end() ||
-      !components::ResolveAnimationTimeline(registry, animations, time)) {
+      !components::ResolveAnimationTimeline(registry, animations, time, time + offset)) {
     mutation.cancel();
     return false;
   }
@@ -2003,8 +2013,8 @@ SVGAnimationEventBatch SVGDocument::animationEvents(double from, double to) {
   const auto animations = components::CollectAnimationEntities(
       registry, components::AnimationCollectionMode::DiscardExcludedState);
   if (!components::ResolveAnimationTimeline(
-          registry, animations,
-          registry.ctx().get<components::SVGDocumentContext>().documentTime)) {
+          registry, animations, registry.ctx().get<components::SVGDocumentContext>().documentTime,
+          to)) {
     return {{}, false};
   }
   AnimationEventCollector collector(from, to);
@@ -2675,6 +2685,18 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
     return result;
   }
 
+  if (IsEntityAttachedToDocumentRoot(
+          documentState_->registry(),
+          documentState_->registry().ctx().get<components::SVGDocumentContext>().rootEntity,
+          element.handle_.entity())) {
+    if (std::optional<ParseDiagnostic> refusal =
+            CheckAttributePayloadBudget(element, name, value)) {
+      result.applied = false;
+      result.diagnostic = std::move(refusal);
+      return result;
+    }
+  }
+
   SVGElement mutableElement(element.handle_);
   result.diagnostic = setAttributeLikeParse(
       mutableElement, name, value, /*reportTypedDiagnostic=*/true, markSettledTransformPaint);
@@ -2703,6 +2725,18 @@ xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
     }
     result.applied = true;
     return result;
+  }
+
+  if (IsEntityAttachedToDocumentRoot(
+          documentState_->registry(),
+          documentState_->registry().ctx().get<components::SVGDocumentContext>().rootEntity,
+          element.handle_.entity())) {
+    if (std::optional<ParseDiagnostic> refusal =
+            CheckAttributePayloadBudget(element, name, value)) {
+      result.applied = false;
+      result.diagnostic = std::move(refusal);
+      return result;
+    }
   }
 
   SVGElement mutableElement(element.handle_);
@@ -2949,6 +2983,18 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
                                                               std::string_view text) {
   DocumentMutationBatch mutation(*documentState_);
   xml::ApplySourceEditResult result;
+  if (IsEntityAttachedToDocumentRoot(
+          documentState_->registry(),
+          documentState_->registry().ctx().get<components::SVGDocumentContext>().rootEntity,
+          element.handle_.entity())) {
+    if (std::optional<ParseDiagnostic> refusal =
+            CheckAttributePayloadBudget(element, name, value)) {
+      result.applied = false;
+      result.diagnostic = std::move(refusal);
+      return result;
+    }
+  }
+
   SVGElement mutableElement(element.handle_);
   if (const Expected<void, DomError> ok = mutableElement.setTextContent(text); !ok.has_value()) {
     result.applied = false;
@@ -3347,9 +3393,9 @@ std::optional<ParseDiagnostic> SVGDocument::reprojectXMLSubtreeNonIncremental(
     return std::nullopt;
   }
   const EntityHandle handle = node.entityHandle();
-  const bool updateAttributes =
-      !handle.all_of<components::ElementTypeComponent>() || !contentsReparsed;
   const ProjectedElement projected = EnsureProjectedElementComponents(handle, node);
+  const bool updateAttributes = !handle.all_of<components::ElementTypeComponent>() ||
+                                projected.builtTypedElement || !contentsReparsed;
   std::optional<ParseDiagnostic> contentDiagnostic =
       updateAttributes ? ReserveProjectedAttributes(handle, node) : std::nullopt;
   std::optional<ParseDiagnostic> attributeDiagnostic;

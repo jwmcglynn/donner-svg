@@ -394,19 +394,22 @@ void RechunkDirtyChildBlocks(Registry& registry, Entity parent, std::size_t bMin
 
 std::optional<SourceRange> ComputeNodeRange(const Registry& registry, Entity rootEntity,
                                             Entity node, std::size_t prologBytes) {
+  const auto* lengths = registry.try_get<SourceNodeLengths>(node);
+  if (lengths == nullptr || lengths->fromEntityExpansion) {
+    return std::nullopt;
+  }
   const std::optional<std::size_t> start =
       ComputeStartOffset(registry, rootEntity, node, prologBytes);
   if (!start.has_value()) {
     return std::nullopt;
   }
-  const auto& lengths = registry.get<SourceNodeLengths>(node);
-  return SourceRange{FileOffset::Offset(*start), FileOffset::Offset(*start + lengths.totalBytes)};
+  return SourceRange{FileOffset::Offset(*start), FileOffset::Offset(*start + lengths->totalBytes)};
 }
 
 std::optional<SourceRange> ComputeOpeningTagRange(const Registry& registry, Entity rootEntity,
                                                   Entity node, std::size_t prologBytes) {
   const auto* lengths = registry.try_get<SourceNodeLengths>(node);
-  if (lengths == nullptr || lengths->openingTagBytes == 0) {
+  if (lengths == nullptr || lengths->fromEntityExpansion || lengths->openingTagBytes == 0) {
     return std::nullopt;
   }
   const std::optional<std::size_t> start =
@@ -421,7 +424,7 @@ std::optional<SourceRange> ComputeOpeningTagRange(const Registry& registry, Enti
 std::optional<SourceRange> ComputeClosingTagRange(const Registry& registry, Entity rootEntity,
                                                   Entity node, std::size_t prologBytes) {
   const auto* lengths = registry.try_get<SourceNodeLengths>(node);
-  if (lengths == nullptr || lengths->closingTagBytes == 0) {
+  if (lengths == nullptr || lengths->fromEntityExpansion || lengths->closingTagBytes == 0) {
     return std::nullopt;
   }
   const std::optional<std::size_t> start =

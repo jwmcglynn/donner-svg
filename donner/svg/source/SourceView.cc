@@ -102,10 +102,11 @@ struct LengthAssigner {
     return !startOffset.has_value() || !startOffset->offset.has_value();
   }
 
-  void zeroLengthsRecursive(Entity entity) {
-    registry.emplace_or_replace<SourceNodeLengths>(entity, SourceNodeLengths{});
+  void zeroLengthsRecursive(Entity entity, bool fromEntityExpansion = false) {
+    registry.emplace_or_replace<SourceNodeLengths>(
+        entity, SourceNodeLengths{.fromEntityExpansion = fromEntityExpansion});
     for (Entity child = firstXmlChild(entity); child != entt::null; child = nextXmlSibling(child)) {
-      zeroLengthsRecursive(child);
+      zeroLengthsRecursive(child, fromEntityExpansion);
     }
   }
 
@@ -116,10 +117,10 @@ struct LengthAssigner {
     bool first = true;
     while (cursorNext != entt::null && isEntityExpandedNode(cursorNext)) {
       const Entity cur = cursorNext;
-      zeroLengthsRecursive(cur);
+      zeroLengthsRecursive(cur, /*fromEntityExpansion=*/true);
       if (first) {
-        registry.emplace_or_replace<SourceNodeLengths>(cur,
-                                                       SourceNodeLengths{.totalBytes = runBytes});
+        registry.emplace_or_replace<SourceNodeLengths>(
+            cur, SourceNodeLengths{.totalBytes = runBytes, .fromEntityExpansion = true});
         first = false;
       }
       cursorNext = nextXmlSibling(cur);
@@ -576,6 +577,7 @@ SVGDocument::Settings SourceViewImpl::buildDocumentSettings() const {
   }
   settings.resourceFamilyBudget = documentSettings.resourceFamilyBudget;
   settings.userAgentStylesheet = documentSettings.userAgentStylesheet;
+  settings.svgParseCallback = documentSettings.svgParseCallback;
   return settings;
 }
 
@@ -904,6 +906,7 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
   }
   retainedSettings.resourceFamilyBudget = settings.resourceFamilyBudget;
   retainedSettings.userAgentStylesheet = settings.userAgentStylesheet;
+  retainedSettings.svgParseCallback = settings.svgParseCallback;
   ParseResult<SVGDocument> parsed = parser::SVGParser::ParseXMLDocument(
       std::move(xmlDoc), warningSink, parseOpts, std::move(settings));
   if (parsed.hasError()) {

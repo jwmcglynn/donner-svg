@@ -304,7 +304,7 @@ void SVGTextContentElement::appendText(std::string_view text) {
   const EntityHandle selectorHandle = unsafeEntityHandle();
   const bool wasEmpty =
       components::IsSelectorEmpty(*selectorHandle.registry(), selectorHandle.entity(), nullptr);
-  bool observerApplied = false;
+  bool projectedByTreeMutation = false;
   if (!text.empty()) {
     xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
         selectorHandle.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
@@ -318,12 +318,13 @@ void SVGTextContentElement::appendText(std::string_view text) {
         mutation.cancel();
         return;
       }
-      observerApplied = true;
+      projectedByTreeMutation = true;
     } else {
       components::TreeMutation::AppendChild(selectorHandle, data.entityHandle());
+      projectedByTreeMutation = true;
     }
   }
-  if (!observerApplied) {
+  if (!projectedByTreeMutation) {
     auto& textComponent = handle_.get_or_emplace<components::TextComponent>(access);
     if (textComponent.text.empty()) {
       textComponent.text = text;

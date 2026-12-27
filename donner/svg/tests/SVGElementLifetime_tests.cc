@@ -45,6 +45,7 @@
 #include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/resources/FontCatalogTypes.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg {
 namespace {
@@ -1692,7 +1693,19 @@ TEST(SVGElementLifetimeTests, XmlEditFreesACreatedElementThatADeferralKept) {
   }
   EXPECT_TRUE(Exists(document, createdEntity));
 
-  EXPECT_THAT(EditThroughXml(document, "\"b\"", "\"c\"").diagnostic, Eq(std::nullopt));
+  auto attached = source::SourceView::Attach(document);
+  ASSERT_TRUE(attached.has_value()) << attached.error().message;
+  source::SourceView view = std::move(*attached);
+  const std::size_t pos = view.sourceText().find("\"b\"");
+  ASSERT_NE(pos, std::string_view::npos);
+  EXPECT_THAT(view.applyEdit(source::SourceEdit{
+                                 .start = pos,
+                                 .end = pos + 3,
+                                 .replacement = "\"c\"",
+                                 .expectedVersion = view.sourceVersion(),
+                             })
+                  .diagnostic,
+              Eq(std::nullopt));
   EXPECT_FALSE(Exists(document, createdEntity));
 }
 

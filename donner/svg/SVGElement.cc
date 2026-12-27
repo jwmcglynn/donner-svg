@@ -1474,10 +1474,12 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(std::string_view n
   if (trySetResult.hasResult() && trySetResult.result()) {
     // Set succeeded, so store the attribute value (and sync the XML source when called directly).
     if (!StorePresentationAttribute(handle_, access, name, value, syncSource)) {
-      if (previousAttrValue.has_value()) {
-        (void)setAttributeFromXMLMutation(xml::XMLQualifiedNameRef(name), *previousAttrValue);
-      } else {
-        removeAttributeFromXMLMutation(xml::XMLQualifiedNameRef(name));
+      if constexpr (kLiveStyle) {
+        if (previousAttrValue.has_value()) {
+          (void)setAttributeFromXMLMutation(xml::XMLQualifiedNameRef(name), *previousAttrValue);
+        } else {
+          removeAttributeFromXMLMutation(xml::XMLQualifiedNameRef(name));
+        }
       }
       mutation.cancel();
       return ParseDiagnostic::Error("Presentation attribute edit refused", FileOffset::Offset(0));
@@ -1874,11 +1876,11 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualif
 
 void SVGElement::removeAttribute(const xml::XMLQualifiedNameRef& name) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
-  if (!hasAttribute(name)) {
-    return;
-  }
   SVGDocument document = ownerDocument();
   if (HasTreeObserver(*document.handle()->sharedRegistry())) {
+    if (!hasAttribute(name)) {
+      return;
+    }
     std::vector<donner::components::TreeChange> group{
         donner::components::TreeChange::RemoveAttribute(handle_.resolve(), name)};
     (void)donner::components::ExecuteTreeChanges(*document.handle()->sharedRegistry(), group);
