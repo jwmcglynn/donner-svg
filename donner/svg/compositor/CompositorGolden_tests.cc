@@ -9919,6 +9919,18 @@ TEST_F(CompositorGoldenTest, SettledFractionalTranslationMatchesFreshRender) {
          <g id="target" mask="url(#m)" transform="translate(1 1)"><rect x="4" y="4" width="10" height="10" fill="red"/></g>
        </svg>)svg",
        false, 2, "translate(0.5 0.25)"},
+      {"promoted_layer_y_only",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+         <rect width="48" height="48" fill="white"/>
+         <g id="target"><rect x="4" y="4" width="12" height="12" fill="red"/></g>
+       </svg>)svg",
+       true, 1, "translate(3 4.5)"},
+      {"opacity_group_y_only",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+         <rect width="48" height="48" fill="white"/>
+         <g id="target" opacity="0.5"><rect x="4" y="4" width="10" height="10" fill="red"/></g>
+       </svg>)svg",
+       false, 2, "translate(3 4.5)"},
   };
 
   for (const Case& testCase : kCases) {

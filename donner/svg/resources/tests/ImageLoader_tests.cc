@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -12,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/renderer/GifEncoder.h"
@@ -70,6 +72,32 @@ void ExpectImageLoaderError(const ImageLoader::Result& result, UrlLoaderError er
   EXPECT_EQ(*actual, error);
 }
 
+std::vector<uint8_t> ReadRunfileBytes(const std::string& relativePath) {
+  const std::string path = Runfiles::instance().Rlocation(relativePath);
+  std::ifstream input(path, std::ios::binary);
+  EXPECT_TRUE(input.is_open()) << path;
+  return std::vector<uint8_t>(std::istreambuf_iterator<char>{input}, {});
+}
+
+RendererBitmap BitmapOf(const ImageResource& image) {
+  return RendererBitmap{
+      .dimensions = Vector2i(image.width, image.height),
+      .pixels = image.data,
+      .rowBytes = static_cast<std::size_t>(image.width) * 4u,
+      .alphaType = AlphaType::Unpremultiplied,
+  };
+}
+
+/// Cases that need a WebP decoder; the build without one covers its refusal below.
+class ImageLoaderWebp : public testing::Test {
+protected:
+  void SetUp() override {
+    if (!ImageLoader::IsWebpBuiltIn()) {
+      GTEST_SKIP() << "This build has no WebP decoder";
+    }
+  }
+};
+
 TEST(ImageLoader, CorruptRasterDataUrlReturnsDataCorrupt) {
   NullResourceLoader resourceLoader;
   ImageLoader imageLoader(resourceLoader);
@@ -83,7 +111,7 @@ TEST(ImageLoader, RejectsMagiclessTgaDecodeBomb) {
   // Regression: an 18-byte TGA header declaring 8000x8000. TGA has no magic
   // bytes, so stb auto-detects it and its decoder iterates the full declared
   // pixel grid regardless of input size (CPU-exhaustion decode-bomb). Only
-  // PNG/JPEG/GIF are supported, so this must be rejected before any decode.
+  // PNG/JPEG/GIF/WebP are supported, so this must be rejected before any decode.
   StaticResourceLoader resourceLoader(std::vector<uint8_t>{0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00,
                                                            0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x1F,
                                                            0x40, 0x1F, 0x08, 0x00});
@@ -107,7 +135,7 @@ TEST(ImageLoader, RejectsUnsupportedRasterMimeType) {
   NullResourceLoader resourceLoader;
   ImageLoader imageLoader(resourceLoader);
 
-  ImageLoader::Result result = imageLoader.fromUri("data:image/webp;base64,AAAA");
+  ImageLoader::Result result = imageLoader.fromUri("data:image/bmp;base64,AAAA");
 
   ExpectImageLoaderError(result, UrlLoaderError::UnsupportedFormat);
 }
@@ -122,6 +150,328 @@ TEST(ImageLoader, AllowsSupportedRasterMimeTypesBeforeDecode) {
                          UrlLoaderError::DataCorrupt);
   ExpectImageLoaderError(imageLoader.fromUri("data:image/gif;base64,AAAA"),
                          UrlLoaderError::DataCorrupt);
+  ExpectImageLoaderError(imageLoader.fromUri("data:image/webp;base64,AAAA"),
+                         UrlLoaderError::DataCorrupt);
+}
+
+TEST_F(ImageLoaderWebp, LoadsExternalDataAndUntypedWebpWithExactPixels) {
+  const std::vector<uint8_t> webp =
+      ReadRunfileBytes("third_party/resvg-test-suite/resources/image.webp");
+  const std::vector<uint8_t> png =
+      ReadRunfileBytes("third_party/resvg-test-suite/resources/image.png");
+  StaticResourceLoader pngResource(png);
+  ImageLoader pngLoader(pngResource);
+  const ImageLoader::Result pngResult = pngLoader.fromUri("image.png");
+  const auto* expectedImage = std::get_if<ImageResource>(&pngResult);
+  ASSERT_THAT(expectedImage, testing::NotNull());
+  const RendererBitmap expected = BitmapOf(*expectedImage);
+
+  StaticResourceLoader externalResource(webp);
+  ImageLoader externalLoader(externalResource);
+  const ImageLoader::Result externalResult = externalLoader.fromUri("image.webp");
+  const auto* externalImage = std::get_if<ImageResource>(&externalResult);
+  ASSERT_THAT(externalImage, testing::NotNull());
+  editor::tests::CompareBitmapToBitmap(BitmapOf(*externalImage), expected, "external_webp_decode",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  NullResourceLoader nullResource;
+  ImageLoader dataLoader(nullResource);
+  const ImageLoader::Result dataResult =
+      dataLoader.fromUri("data:image/webp;base64," + EncodeBase64Data(webp));
+  const auto* dataImage = std::get_if<ImageResource>(&dataResult);
+  ASSERT_THAT(dataImage, testing::NotNull());
+  editor::tests::CompareBitmapToBitmap(BitmapOf(*dataImage), expected, "data_webp_decode",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  StaticResourceLoader untypedResource(webp);
+  ImageLoader untypedLoader(untypedResource);
+  const ImageLoader::Result untypedResult = untypedLoader.fromUri("image.bin");
+  const auto* untypedImage = std::get_if<ImageResource>(&untypedResult);
+  ASSERT_THAT(untypedImage, testing::NotNull());
+  editor::tests::CompareBitmapToBitmap(BitmapOf(*untypedImage), expected, "untyped_webp_decode",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(ImageLoaderWebp, RejectsWebpBeforeDecodeWhenBudgetsRefuseItsRgbaSize) {
+  const std::vector<uint8_t> webp =
+      ReadRunfileBytes("third_party/resvg-test-suite/resources/image.webp");
+  constexpr std::size_t kDecodedBytes = 64u * 64u * 4u;
+  StaticResourceLoader limitedResource(webp);
+  ImageLoader limitedLoader(limitedResource, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                            kDecodedBytes - 1u);
+  ExpectImageLoaderError(limitedLoader.fromUri("image.webp"), UrlLoaderError::ResourceTooLarge);
+
+  StaticResourceLoader refusedResource(webp);
+  std::size_t requestedBytes = 0;
+  ImageLoader refusedLoader(refusedResource, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                            ImageLoader::kDefaultMaximumDecodedImageSize, [&](std::size_t bytes) {
+                              requestedBytes = bytes;
+                              return false;
+                            });
+  ExpectImageLoaderError(refusedLoader.fromUri("image.webp"), UrlLoaderError::ResourceTooLarge);
+  EXPECT_EQ(requestedBytes, kDecodedBytes);
+  EXPECT_TRUE(refusedLoader.decodedImageAdmissionRefused());
+}
+
+/// Reads one of the small WebP files the image fuzzer also starts from.
+std::vector<uint8_t> ReadWebpCorpusBytes(std::string_view name) {
+  return ReadRunfileBytes("donner/svg/resources/tests/image_loader_corpus/" + std::string(name));
+}
+
+/// Loads \p bytes as an external `.webp`, as a typed data URL and as an untyped resource, with an
+/// admission callback that records every reservation request.
+struct WebpLoadAttempts {
+  std::vector<ImageLoader::Result> results;
+  std::vector<std::size_t> admissionRequests;
+};
+
+WebpLoadAttempts LoadWebpThroughEveryPath(const std::vector<uint8_t>& bytes) {
+  WebpLoadAttempts attempts;
+  const auto admission = [&attempts](std::size_t requested) {
+    attempts.admissionRequests.push_back(requested);
+    return true;
+  };
+  for (const std::string_view url : {"image.webp", "image.bin"}) {
+    StaticResourceLoader resource(bytes);
+    ImageLoader loader(resource, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                       ImageLoader::kDefaultMaximumDecodedImageSize, admission);
+    attempts.results.push_back(loader.fromUri(url));
+  }
+  NullResourceLoader nullResource;
+  ImageLoader dataLoader(nullResource, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                         ImageLoader::kDefaultMaximumDecodedImageSize, admission);
+  attempts.results.push_back(
+      dataLoader.fromUri("data:image/webp;base64," + EncodeBase64Data(bytes)));
+  return attempts;
+}
+
+TEST_F(ImageLoaderWebp, DecodesLosslessWebpAlphaAsUnpremultipliedRgba) {
+  const WebpLoadAttempts attempts =
+      LoadWebpThroughEveryPath(ReadWebpCorpusBytes("valid-1x1-lossless-alpha.webp"));
+  for (const ImageLoader::Result& result : attempts.results) {
+    EXPECT_THAT(
+        result,
+        testing::VariantWith<ImageResource>(testing::AllOf(
+            testing::Field("width", &ImageResource::width, 1),
+            testing::Field("height", &ImageResource::height, 1),
+            testing::Field("data", &ImageResource::data, testing::ElementsAre(255, 0, 0, 128)))));
+  }
+  EXPECT_THAT(attempts.admissionRequests, testing::ElementsAre(4u, 4u, 4u));
+}
+
+TEST_F(ImageLoaderWebp, WebpDecodedLimitAdmitsExactRgbaSizeAndRefusesOneByteLess) {
+  const std::vector<uint8_t> webp = ReadWebpCorpusBytes("valid-4x4-lossy.webp");
+  constexpr std::size_t kDecodedBytes = 4u * 4u * 4u;
+
+  StaticResourceLoader exactResource(webp);
+  ImageLoader exactLoader(exactResource, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                          kDecodedBytes);
+  EXPECT_THAT(exactLoader.fromUri("image.webp"),
+              testing::VariantWith<ImageResource>(testing::AllOf(
+                  testing::Field("width", &ImageResource::width, 4),
+                  testing::Field("height", &ImageResource::height, 4),
+                  testing::Field("data", &ImageResource::data, testing::SizeIs(kDecodedBytes)))));
+
+  StaticResourceLoader limitedResource(webp);
+  ImageLoader limitedLoader(limitedResource, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                            kDecodedBytes - 1u);
+  ExpectImageLoaderError(limitedLoader.fromUri("image.webp"), UrlLoaderError::ResourceTooLarge);
+}
+
+TEST_F(ImageLoaderWebp, AnimatedWebpGivesItsFirstFrameAndTheAnimation) {
+  const WebpLoadAttempts attempts =
+      LoadWebpThroughEveryPath(ReadWebpCorpusBytes("valid-animated-two-frames.webp"));
+  const RendererBitmap expected{
+      .dimensions = Vector2i(2, 2),
+      .pixels = {255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255},
+      .rowBytes = 8,
+      .alphaType = AlphaType::Unpremultiplied,
+  };
+  ASSERT_THAT(attempts.results, testing::SizeIs(3));
+  for (std::size_t i = 0; i < attempts.results.size(); ++i) {
+    const auto* image = std::get_if<ImageResource>(&attempts.results[i]);
+    ASSERT_THAT(image, testing::NotNull()) << "path " << i;
+    EXPECT_THAT(image->width, testing::Eq(2));
+    EXPECT_THAT(image->height, testing::Eq(2));
+    EXPECT_THAT(image->animation,
+                testing::Pointee(testing::Property("frameCount", &ImageAnimation::frameCount, 2u)));
+    editor::tests::CompareBitmapToBitmap(BitmapOf(*image), expected,
+                                         "animated_webp_first_frame_" + std::to_string(i),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  EXPECT_THAT(attempts.admissionRequests, testing::ElementsAre(16u, 16u, 16u));
+}
+
+TEST_F(ImageLoaderWebp, RefusedAnimationLeavesTheFirstFrameOfAWebp) {
+  StaticResourceLoader resource(ReadWebpCorpusBytes("valid-animated-two-frames.webp"));
+  std::vector<std::size_t> requests;
+  ImageLoader loader(resource, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                     ImageLoader::kDefaultMaximumDecodedImageSize, {}, [&](std::size_t bytes) {
+                       requests.push_back(bytes);
+                       return false;
+                     });
+  EXPECT_THAT(loader.fromUri("image.webp"),
+              testing::VariantWith<ImageResource>(testing::AllOf(
+                  testing::Field("data", &ImageResource::data, testing::SizeIs(16)),
+                  testing::Field("animation", &ImageResource::animation, testing::IsNull()))));
+  EXPECT_THAT(requests, testing::ElementsAre(testing::Gt(0u)));
+  EXPECT_THAT(loader.decodedImageAdmissionRefused(), testing::IsFalse());
+}
+
+TEST_F(ImageLoaderWebp, AnimatedWebpWithoutAUsableFirstFrameFailsLikeAStillOne) {
+  const auto load = [](std::string_view name) {
+    return LoadWebpThroughEveryPath(ReadWebpCorpusBytes(name)).results;
+  };
+  EXPECT_THAT(load("malformed-animated-truncated.webp"),
+              testing::Each(testing::VariantWith<UrlLoaderError>(UrlLoaderError::DataCorrupt)));
+  EXPECT_THAT(
+      load("exceeds-working-memory-animated-first-frame.webp"),
+      testing::Each(testing::VariantWith<UrlLoaderError>(UrlLoaderError::ResourceTooLarge)));
+}
+
+TEST_F(ImageLoaderWebp, RefusesAnimatedWebpHeaderWithoutFramesBeforeReservingPixels) {
+  // An animation header declaring the largest 16777216x16777216 canvas with no frame data.
+  const WebpLoadAttempts attempts = LoadWebpThroughEveryPath(
+      ReadWebpCorpusBytes("malformed-animated-header-only-max-canvas.webp"));
+  EXPECT_THAT(attempts.results,
+              testing::Each(testing::VariantWith<UrlLoaderError>(UrlLoaderError::DataCorrupt)));
+  EXPECT_THAT(attempts.admissionRequests, testing::IsEmpty());
+}
+
+TEST_F(ImageLoaderWebp, RefusesWebpDeclaringMaximumDimensionsBeforeReservingPixels) {
+  // 16384x16384 RGBA is 1 GiB, declared by a 26-byte file with no pixel data.
+  const WebpLoadAttempts attempts =
+      LoadWebpThroughEveryPath(ReadWebpCorpusBytes("huge-dimensions-lossless.webp"));
+  EXPECT_THAT(
+      attempts.results,
+      testing::Each(testing::VariantWith<UrlLoaderError>(UrlLoaderError::ResourceTooLarge)));
+  EXPECT_THAT(attempts.admissionRequests, testing::IsEmpty());
+}
+
+TEST_F(ImageLoaderWebp, TruncatedWebpIsCorruptOnEveryPath) {
+  const WebpLoadAttempts attempts =
+      LoadWebpThroughEveryPath(ReadWebpCorpusBytes("malformed-truncated-lossless.webp"));
+  EXPECT_THAT(attempts.results,
+              testing::Each(testing::VariantWith<UrlLoaderError>(UrlLoaderError::DataCorrupt)));
+}
+
+TEST_F(ImageLoaderWebp, RefusesCanvasThatDisagreesWithItsFrameBeforeReservingPixels) {
+  // An extended header declares an 8x8 canvas around a 4x4 lossy frame.
+  const WebpLoadAttempts attempts =
+      LoadWebpThroughEveryPath(ReadWebpCorpusBytes("malformed-canvas-frame-mismatch.webp"));
+  EXPECT_THAT(attempts.results,
+              testing::Each(testing::VariantWith<UrlLoaderError>(UrlLoaderError::DataCorrupt)));
+  EXPECT_THAT(attempts.admissionRequests, testing::IsEmpty());
+}
+
+TEST_F(ImageLoaderWebp, ExtendedHeaderWithoutAFrameIsCorrupt) {
+  // A still file that ends after its canvas size: only the decode finds that the frame is missing.
+  const WebpLoadAttempts attempts =
+      LoadWebpThroughEveryPath(ReadWebpCorpusBytes("malformed-canvas-header-only.webp"));
+  EXPECT_THAT(attempts.results,
+              testing::Each(testing::VariantWith<UrlLoaderError>(UrlLoaderError::DataCorrupt)));
+  EXPECT_THAT(attempts.admissionRequests, testing::Each(16u * 16u * 4u));
+}
+
+TEST_F(ImageLoaderWebp, RefusesAFileThatNeedsTooMuchWorkingMemory) {
+  const WebpLoadAttempts attempts =
+      LoadWebpThroughEveryPath(ReadWebpCorpusBytes("exceeds-working-memory-32x32.webp"));
+  EXPECT_THAT(
+      attempts.results,
+      testing::Each(testing::VariantWith<UrlLoaderError>(UrlLoaderError::ResourceTooLarge)));
+}
+
+TEST_F(ImageLoaderWebp, DecodesLosslessAtTheLargestAdmittedSize) {
+  // 4096x4096 pixels of one color, 64 MiB decoded, as for the other formats. The padding after the
+  // image keeps the file within the limit on decoded bytes per input byte.
+  std::vector<uint8_t> webp = {'R',  'I',  'F',  'F',  26,   0,    0,    0,    'W',
+                               'E',  'B',  'P',  'V',  'P',  '8',  'L',  13,   0,
+                               0,    0,    0x2f, 0xff, 0xcf, 0xff, 0x13, 0x28, 0x48,
+                               0x21, 0x0a, 0x53, 0xc0, 0x02, 0x00, 0x00};
+  webp.resize(16384);
+  StaticResourceLoader resource(webp);
+  ImageLoader loader(resource);
+  const ImageLoader::Result result = loader.fromUri("image.webp");
+  ASSERT_THAT(result, testing::VariantWith<ImageResource>(testing::_));
+  const ImageResource& image = std::get<ImageResource>(result);
+  EXPECT_THAT(image, testing::AllOf(testing::Field("width", &ImageResource::width, 4096),
+                                    testing::Field("height", &ImageResource::height, 4096)));
+  ASSERT_EQ(image.data.size(), ImageLoader::kDefaultMaximumDecodedImageSize);
+  EXPECT_THAT(std::vector<uint8_t>(image.data.end() - 4, image.data.end()),
+              testing::ElementsAre(16, 32, 48, 128));
+}
+
+TEST_F(ImageLoaderWebp, DecodesLossyWebpAlphaAsUnpremultipliedRgba) {
+  // One color, with alpha rising by 17 per pixel from fully transparent to opaque.
+  std::vector<uint8_t> expected;
+  for (int alpha = 0; alpha <= 255; alpha += 17) {
+    expected.insert(expected.end(), {199, 40, 39, static_cast<uint8_t>(alpha)});
+  }
+  const WebpLoadAttempts attempts =
+      LoadWebpThroughEveryPath(ReadWebpCorpusBytes("valid-4x4-lossy-alpha.webp"));
+  EXPECT_THAT(attempts.results, testing::Each(testing::VariantWith<ImageResource>(
+                                    testing::Field("data", &ImageResource::data, expected))));
+}
+
+// PNG and JPEG color profiles and orientation are ignored too.
+TEST_F(ImageLoaderWebp, IgnoresColorProfileAndOrientation) {
+  const auto decode = [](std::string_view name) {
+    StaticResourceLoader resource(ReadWebpCorpusBytes(name));
+    ImageLoader loader(resource);
+    const ImageLoader::Result result = loader.fromUri("image.webp");
+    const auto* image = std::get_if<ImageResource>(&result);
+    return image != nullptr ? image->data : std::vector<uint8_t>();
+  };
+
+  const std::vector<uint8_t> plain = decode("valid-4x4-lossy.webp");
+  EXPECT_THAT(plain, testing::SizeIs(4u * 4u * 4u));
+  EXPECT_THAT(decode("valid-4x4-lossy-icc-exif.webp"), testing::ElementsAreArray(plain));
+}
+
+TEST_F(ImageLoaderWebp, ContentsSelectTheDecoderWhicheverRasterTypeIsDeclared) {
+  const std::string webp =
+      EncodeBase64Data(ReadRunfileBytes("third_party/resvg-test-suite/resources/image.webp"));
+  const std::string png =
+      EncodeBase64Data(ReadRunfileBytes("third_party/resvg-test-suite/resources/image.png"));
+  NullResourceLoader nullResource;
+  ImageLoader loader(nullResource);
+  for (const std::string& url : {"data:image/png;base64," + webp, "data:image/gif;base64," + webp,
+                                 "data:image/webp;base64," + png, "data:;base64," + webp}) {
+    EXPECT_THAT(loader.fromUri(url), testing::VariantWith<ImageResource>(testing::AllOf(
+                                         testing::Field("width", &ImageResource::width, 64),
+                                         testing::Field("height", &ImageResource::height, 64))))
+        << url.substr(0, 24);
+  }
+  ExpectImageLoaderError(loader.fromUri("data:image/bmp;base64," + webp),
+                         UrlLoaderError::UnsupportedFormat);
+}
+
+TEST(ImageLoader, WebpIsBuiltInWhenTheBuildSettingSaysSo) {
+  const char* expected = std::getenv("DONNER_EXPECT_WEBP_BUILT_IN");
+  if (expected == nullptr) {
+    GTEST_SKIP() << "Only the Bazel build states which configuration it expects";
+  }
+  EXPECT_EQ(ImageLoader::IsWebpBuiltIn(), std::string_view(expected) == "1");
+}
+
+TEST(ImageLoader, BuildWithoutWebpRefusesItAndStillLoadsOtherFormats) {
+  if (ImageLoader::IsWebpBuiltIn()) {
+    GTEST_SKIP() << "This build decodes WebP";
+  }
+  for (const std::string_view name :
+       {"valid-1x1-lossless-alpha.webp", "valid-4x4-lossy.webp", "valid-animated-two-frames.webp",
+        "huge-dimensions-lossless.webp"}) {
+    const WebpLoadAttempts attempts = LoadWebpThroughEveryPath(ReadWebpCorpusBytes(name));
+    EXPECT_THAT(attempts.results,
+                testing::Each(testing::VariantWith<UrlLoaderError>(UrlLoaderError::WebpNotBuiltIn)))
+        << name;
+    EXPECT_THAT(attempts.admissionRequests, testing::IsEmpty()) << name;
+  }
+
+  StaticResourceLoader pngResource(
+      ReadRunfileBytes("third_party/resvg-test-suite/resources/image.png"));
+  ImageLoader pngLoader(pngResource);
+  EXPECT_THAT(pngLoader.fromUri("image.png"), testing::VariantWith<ImageResource>(testing::_));
 }
 
 TEST(ImageLoader, LoadsPngDataUrl) {
@@ -629,7 +979,7 @@ TEST(ImageLoader, MultiFrameGifAttachesAnimationAndSingleFrameLeavesNull) {
     const auto* image = std::get_if<ImageResource>(&result);
     ASSERT_THAT(image, testing::NotNull());
     ASSERT_THAT(image->animation, testing::NotNull());
-    EXPECT_THAT(image->animation->frames(), testing::SizeIs(2));
+    EXPECT_THAT(image->animation->frameCount(), testing::Eq(2u));
     EXPECT_THAT(animationBytesAdmitted, testing::Eq(image->animation->heldBytes()));
   }
   {

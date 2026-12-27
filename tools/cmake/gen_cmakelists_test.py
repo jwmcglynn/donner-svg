@@ -122,6 +122,13 @@ class ExternalDepManifestTest(unittest.TestCase):
         )
         self.assertIn("SheenBidi", g._KNOWN_EXTERNAL_TARGETS)
 
+    def test_maps_webp_decoder(self):
+        self.assertEqual(
+            g._resolve_external_dep("@libwebp//:libwebp"),
+            g.ExternalDepResolution("target", "donner_libwebp"),
+        )
+        self.assertIn("donner_libwebp", g._KNOWN_EXTERNAL_TARGETS)
+
     def test_maps_mask_color_space_without_filter_configuration(self):
         dep = g._resolve_external_dep("@tiny-skia-cpp//src/tiny_skia/filter:color_space")
         self.assertEqual(dep, g.ExternalDepResolution("target", "tiny_skia"))
@@ -398,6 +405,26 @@ class GeneratedRootCmakeTest(unittest.TestCase):
                               ("SB_CONFIG_UNITY", "ON")):
             self.assertIn(f"set({option} {value})", bidi)
             self.assertNotIn(f"set({option} {value} CACHE", bidi)
+
+        webp = contents.split("if(DONNER_WEBP)\n", 1)[1].split("endif() # DONNER_WEBP", 1)[0]
+        self.assertEqual(contents.count("FetchContent_MakeAvailable(libwebp)"), 1)
+        for expected in (
+            "URL https://github.com/webmproject/libwebp/archive/refs/tags/v1.6.0.tar.gz",
+            "URL_HASH SHA256=93a852c2b3efafee3723efd4636de855b46f9fe1efddd607e1f42f60fc8f2136",
+            "add_library(donner_libwebp STATIC",
+            "  ${libwebp_SOURCE_DIR}/src/utils/utils.c\n",
+            "    ${libwebp_SOURCE_DIR}/src/dsp/dec_sse41.c\n",
+            "PROPERTIES COMPILE_OPTIONS -msse4.1",
+            "target_compile_definitions(donner_libwebp PRIVATE DONNER_WEBP_NO_SSE41)",
+            '"SHELL:-include donner/svg/resources/WebpLibraryConfig.h"',
+            "target_link_libraries(donner_libwebp PUBLIC donner_svg_resources_webp_working_memory)",
+            "target_link_libraries(donner_libwebp PRIVATE Threads::Threads)",
+        ):
+            self.assertIn(expected, webp)
+        # Upstream's targets, which a parent project may define too, are not created.
+        self.assertNotIn("webpdecoder", webp)
+        self.assertNotIn("add_subdirectory", webp)
+        self.assertNotIn("CACHE", webp)
 
         self.assertNotIn("DONNER_BUILD_EXAMPLES", contents)
         # Issue #1212: the generated root must not advertise a test contract
@@ -724,6 +751,22 @@ class ConditionDerivationTest(unittest.TestCase):
         )
 
         self.assertEqual(condition, "DONNER_TEXT_WOFF2")
+
+    def test_webp_define_and_library_follow_the_cmake_option(self):
+        target = g.CMakeTarget(
+            label="//donner/svg/resources:image_loader",
+            package="donner/svg/resources",
+            name="image_loader",
+            kind="cc_library",
+            configs=set(g._ALL_CONFIG_NAMES),
+            values={"defines": {}},
+        )
+
+        for item in ("DONNER_WEBP_ENABLED", "donner_libwebp",
+                     "donner_svg_resources_webp_animation",
+                     "donner_svg_resources_webp_working_memory"):
+            self.assertEqual(
+                g._condition_for_item(target, item, set(g._ALL_CONFIG_NAMES)), "DONNER_WEBP")
 
     def test_dependency_condition_respects_referenced_target_guard(self):
         all_configs_target = g.CMakeTarget(
@@ -1136,6 +1179,17 @@ class RustToolchainInEmittedCMakeTest(unittest.TestCase):
             any("invokes a Rust toolchain" in e for e in errors),
             errors,
         )
+
+
+class LibwebpInEmittedCMakeTest(unittest.TestCase):
+    def test_libwebp_links_only_known_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with (root / "CMakeLists.txt").open("w", encoding="utf-8") as f:
+                f.write("add_library(donner_svg_resources_webp_working_memory INTERFACE)\n")
+                g._write_libwebp(f, g._find_module_bazel().read_text(), g.libwebp_build_file())
+            errors = g._validate_generated_output(root, root, {Path("CMakeLists.txt")})
+        self.assertEqual(errors, [])
 
 
 class InstallSurfaceInEmittedCMakeTest(unittest.TestCase):

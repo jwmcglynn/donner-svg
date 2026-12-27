@@ -101,6 +101,11 @@ SANITIZER_VARIANT_PACKAGES = {
         test_names = ("renderer_options_tests",),
         shard_count = None,
     ),
+    "donner/svg/resources": struct(
+        sanitizers = ("tsan",),
+        test_names = ("webp_first_decode_tests",),
+        shard_count = None,
+    ),
     "donner/svg/tests": struct(
         sanitizers = ("tsan",),
         test_names = (

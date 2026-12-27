@@ -7,6 +7,7 @@ import {
   type CompositedProbeResult,
   contentMotionFraction,
   installCompositedProbe,
+  panMotionStats,
   readDocumentArtWidth,
   readViewportStats,
   startCompositedProbe,
@@ -328,11 +329,17 @@ async function captureConfirmedSplashArtWidth(
 // every epoch class the invariants examine.
 const kMinimumProbeSamples = process.env.CI ? 12 : 20;
 
-function assertProbeUsable(result: CompositedProbeResult, minimumSamples: number): void {
+function assertProbeUsable(
+  result: CompositedProbeResult,
+  minimumSamples: number,
+  shortWindowMessage?: string,
+): void {
   expect(
     result.samples.length,
-    `the probe collected ${result.samples.length} samples, expected at least ${minimumSamples};`
-      + " the sampled window was too short to say anything about per-frame behavior",
+    shortWindowMessage
+      ?? (`the probe collected ${result.samples.length} samples, expected at least`
+        + ` ${minimumSamples}; the sampled window was too short to say anything about per-frame`
+        + " behavior"),
   ).toBeGreaterThanOrEqual(minimumSamples);
   const usable = result.samples.filter((sample) => sample.drawOk).length;
   expect(
@@ -548,6 +555,11 @@ test.describe("composited output invariants", () => {
     // tail's own defect class (a resize committed once input goes quiet) is
     // covered by (a) and (c), which do include it.
     // A slower fixed-distance gesture falls below the probe's per-frame spatial resolution.
+    // With the Mac display off, Firefox delivers far fewer animation frames
+    // (~100-177 ms gaps), so one 700 ms leg can yield only 6-10 samples. Repeat
+    // alternating legs inside one continuous stream until the sample floor is
+    // met, keeping the same 420 px/s speed and [0, 294] px corridor; fast runs
+    // still finish after a single 700 ms leg.
     const panDurationMs = 700;
     const kPanDistanceCssPx = 294;
     const stream = await panStream(page, at, {
@@ -556,35 +568,80 @@ test.describe("composited output invariants", () => {
       durationMs: panDurationMs,
       hz: 90,
       momentumMs: 0,
+      minProbeSamples: kMinimumProbeSamples,
     });
     const result = await stopCompositedProbe(page, test.info(), stream);
 
-    // Motion is now read from the pixels, so the read-back path has to work for
-    // this test to say anything at all.
-    assertProbeUsable(result, kMinimumProbeSamples);
+    // Print measurements before the first assertion so missing-frame failures
+    // still report how many legs ran and what the probe observed.
+    const legs = stream.legs ?? 1;
     const motion = contentMotionFraction(result.samples);
+    const panMotion = panMotionStats(
+      result.samples,
+      legs > 1 ? { legWheelEvents: Math.round(stream.activeWheelEvents / legs) } : undefined,
+    );
     console.log(
       `composited-pan-motion engine=${browserName} samples=${result.samples.length}`
         + ` moved=${motion.movedSamples}/${motion.comparedSamples}`
-        + ` fraction=${motion.fraction.toFixed(3)} wheels=${stream.activeWheelEvents}`
-        + ` totalDeltaY=${stream.totalDeltaY.toFixed(1)}`,
+        + ` fraction=${motion.fraction.toFixed(3)}`
+        + ` wheelSamples=${panMotion.wheelCountSamples}/${panMotion.usableSamples}`
+        + ` probeWheels=${panMotion.totalWheelEvents}`
+        + ` maxUnmovedWheels=${panMotion.maxUnmovedWheelEvents}`
+        + ` maxWheelsBetweenMoves=${panMotion.maxWheelEventsBetweenMoves}`
+        + ` reversedIntervals=${panMotion.skippedReversalIntervals}`
+        + ` wheels=${stream.activeWheelEvents}`
+        + ` totalDeltaY=${stream.totalDeltaY.toFixed(1)} legs=${legs}`
+        + ` elapsedMs=${Math.round(stream.elapsedMs)}`,
     );
-    // Chromium updates placement about as often as it services animation
-    // frames, so a working pan moves in most sampled frames (measured ~0.59 on
-    // desktop, down to ~0.39 when virtualized macOS runners coalesce frames).
-    // Gecko services animation frames faster than it applies placement here,
-    // so the same working pan measures 0.29-0.39 across runs with the motion
-    // spread evenly through the window. Both bounds sit far above what the
-    // guarded defect produces: an epoch-pinned pan moves only when the worker
-    // publishes, which is a handful of frames out of ninety (~0.03, ~10x below
-    // the Chromium bound). Keeping headroom against host coalescing avoids
-    // false positives without weakening regression detection.
-    const motionBound = browserName === "firefox" ? 0.2 : 0.3;
+
+    // Motion is now read from the pixels, so the read-back path has to work for
+    // this test to say anything at all.
+    assertProbeUsable(
+      result,
+      kMinimumProbeSamples,
+      `the browser delivered too few frames during the pan: collected ${result.samples.length}`
+        + ` samples, expected at least ${kMinimumProbeSamples}, after trying ${legs}`
+        + ` ${legs === 1 ? "leg" : "legs"} (${stream.activeWheelEvents} wheel events over`
+        + ` ${Math.round(stream.elapsedMs)} ms)`,
+    );
     expect(
-      motion.fraction,
-      `the presented document moved in only ${motion.movedSamples}/${motion.comparedSamples}`
-        + " sampled frames during a continuous pan; an epoch-pinned pan looks exactly like this",
-    ).toBeGreaterThanOrEqual(motionBound);
+      panMotion.usableSamples,
+      `only ${panMotion.usableSamples} usable samples contained visible document content`,
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      panMotion.wheelCountSamples,
+      `only ${panMotion.wheelCountSamples}/${panMotion.usableSamples} usable samples recorded`
+        + " wheel-event counts; the pan motion check cannot run without them",
+    ).toBe(panMotion.usableSamples);
+    expect(
+      panMotion.totalWheelEvents,
+      "no wheel events arrived at the canvas during the sampled pan window",
+    ).toBeGreaterThan(0);
+
+    // Judge pan motion by wheel events rather than animation-frame fraction.
+    // Whole-page stalls stop wheel delivery too, so they add nothing here,
+    // whereas an epoch-pinned or jumping pan accumulates events without moving.
+    // Measured on healthy Chromium pans at normal cadence: at most 7 unmoved
+    // wheel events (median 2). A 350 ms jumping pan accumulates ~31 events per
+    // jump at 90 Hz (~13-27 unmoved and ~31-45 between moves even when samples
+    // are 150 ms apart), while a 120 ms slow editor accumulates ~11+ unmoved on
+    // Chromium. Requiring both bounds catches both defects without penalizing
+    // whole-page stalls or healthy 150 ms sparse frames (~0 unmoved, ~14
+    // between moves).
+    const kMaxUnmovedWheelEvents = 10;
+    const kMaxWheelEventsBetweenMoves = 22;
+    expect(
+      panMotion.maxUnmovedWheelEvents,
+      `the presented document did not move across ${panMotion.maxUnmovedWheelEvents}`
+        + " consecutive wheel events during a continuous pan"
+        + ` (max ${kMaxUnmovedWheelEvents}); an epoch-pinned or jumping pan looks like this`,
+    ).toBeLessThanOrEqual(kMaxUnmovedWheelEvents);
+    expect(
+      panMotion.maxWheelEventsBetweenMoves,
+      `up to ${panMotion.maxWheelEventsBetweenMoves} wheel events arrived between consecutive`
+        + " document movements during a continuous pan"
+        + ` (max ${kMaxWheelEventsBetweenMoves}); a jumping or epoch-pinned pan looks like this`,
+    ).toBeLessThanOrEqual(kMaxWheelEventsBetweenMoves);
     expect(failures).toEqual([]);
   });
 

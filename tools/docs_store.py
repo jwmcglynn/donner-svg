@@ -47,16 +47,6 @@ def deployment_environment() -> str:
     return "github-pages"
 
 
-def _owner_review_required(environment: dict) -> bool:
-    rules = [rule for rule in environment.get("protection_rules", [])
-             if rule.get("type") == "required_reviewers"]
-    if len(rules) != 1 or rules[0].get("prevent_self_review") is not False:
-        return False
-    reviewers = [(entry.get("type"), entry.get("reviewer", {}).get("login"),
-                  entry.get("reviewer", {}).get("id")) for entry in rules[0].get("reviewers", [])]
-    return reviewers == [("User", "jwmcglynn", 103489)]
-
-
 def _safe_diagnostic(value: str, data: dict | None) -> str:
     secrets = {os.environ.get(name, "") for name in
                ("GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")}
@@ -220,20 +210,17 @@ class GitHub:
         environment = self.call(REPO + "/environments/" + name)
         reviewers = [rule for rule in environment.get("protection_rules", [])
                      if rule.get("type") == "required_reviewers"]
-        if name == "github-pages":
-            site.require(isinstance(environment.get("can_admins_bypass"), bool) and _owner_review_required(environment),
-                         "github-pages required reviewers must name only its owner, with an explicit administrator bypass setting")
-        else:
-            site.require(isinstance(environment.get("can_admins_bypass"), bool) and not reviewers,
-                         "github-pages-main needs automatic approval and an explicit administrator bypass setting")
+        site.require(isinstance(environment.get("can_admins_bypass"), bool),
+                     name + " needs an explicit administrator bypass setting")
+        site.require(not reviewers, name + " must have no required reviewers")
         policy = environment.get("deployment_branch_policy") or {}
         site.require(policy == {"protected_branches": False, "custom_branch_policies": True},
-                     "github-pages needs an explicit main-only branch policy")
+                     name + " needs an explicit main-only branch policy")
         branches = self.call(REPO + "/environments/" + name + "/deployment-branch-policies")
         selected = branches.get("branch_policies", [])
         site.require(branches.get("total_count") == 1 and len(selected) == 1
                      and selected[0].get("name") == "main" and selected[0].get("type") == "branch",
-                     "github-pages must allow only the main branch")
+                     name + " must allow only the main branch")
 
     def file(self, commit: str, name: str) -> bytes:
         site.require(site.SHA.fullmatch(commit), "invalid snapshot commit")

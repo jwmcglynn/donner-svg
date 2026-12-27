@@ -51,6 +51,11 @@
       "reason": "The generator builds Donner's vendored stb_truetype wrapper."
     },
     {
+      "labels": ["@libwebp//:libwebp"],
+      "cmake": "donner_libwebp",
+      "reason": "The generator builds libwebp's decoder as third_party/BUILD.libwebp does."
+    },
+    {
       "labels": ["@pixelmatch-cpp17//:pixelmatch-cpp17"],
       "cmake": "pixelmatch-cpp17",
       "reason": "FetchContent pixelmatch-cpp17 exports this target."

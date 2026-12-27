@@ -643,6 +643,19 @@ CssMathExprPtr CssMathExpr::bindDeclaringLengths(double emPx, double remPx,
   return Create(std::move(bound), minClamp_, maxClamp_);
 }
 
+CssMathExprPtr CssMathExpr::bindFontMetrics(const FontMetrics& fontMetrics) const {
+  std::vector<Instruction> bound = instructions_;
+  for (Instruction& inst : bound) {
+    if (inst.op == CssMathOp::PushRelativeLength && IsFontMetricLengthUnit(inst.unit)) {
+      inst.op = CssMathOp::PushNumber;
+      inst.literal = ResolveLengthUnitToPixels(inst.literal, inst.unit, Box2d(), fontMetrics,
+                                               LengthExtent::Mixed);
+      inst.unit = LengthUnit::Px;
+    }
+  }
+  return Create(std::move(bound), minClamp_, maxClamp_);
+}
+
 RcString CssMathExpr::toCssText() const {
   FormattedStack stack;
   for (const Instruction& inst : instructions_) {

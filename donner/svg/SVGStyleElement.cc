@@ -6,6 +6,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
+#include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/TreeMutation.h"
@@ -69,6 +70,8 @@ std::optional<std::size_t> EstimateNonCssStyleBytes(std::string_view style) {
 
 SVGStyleElement SVGStyleElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
+  handle.emplace<components::RenderingBehaviorComponent>(
+      components::RenderingBehavior::Nonrenderable);
   return SVGStyleElement(handle);
 }
 

@@ -6,7 +6,6 @@
 #include <initializer_list>
 #include <limits>
 #include <optional>
-#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -14,7 +13,6 @@
 #include "donner/base/StringUtils.h"
 #include "donner/base/Utils.h"
 #include "donner/base/parser/NumberParser.h"
-#include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
@@ -50,76 +48,6 @@
 namespace donner::svg::components {
 namespace {
 
-struct AttributeRestoreContext {
-  AnimationResourceBudget budget;
-};
-
-enum class AttributeRestoreMode { Restore, Reset };
-
-class RestoreCallback {
-public:
-  using DispatchFn = void (*)(void*, Registry*, Entity, AttributeRestoreMode);
-
-  RestoreCallback() = default;
-  RestoreCallback(void* state, DispatchFn fn) noexcept : state_(state), fn_(fn) {}
-  RestoreCallback(const RestoreCallback&) = delete;
-  RestoreCallback& operator=(const RestoreCallback&) = delete;
-  RestoreCallback(RestoreCallback&& other) noexcept
-      : state_(std::exchange(other.state_, nullptr)), fn_(std::exchange(other.fn_, nullptr)) {}
-  RestoreCallback& operator=(RestoreCallback&& other) noexcept {
-    if (this != &other) {
-      reset();
-      state_ = std::exchange(other.state_, nullptr);
-      fn_ = std::exchange(other.fn_, nullptr);
-    }
-    return *this;
-  }
-  ~RestoreCallback() { reset(); }
-
-  void operator()(Registry& registry, Entity entity, AttributeRestoreMode mode) const {
-    if (fn_) {
-      fn_(state_, &registry, entity, mode);
-    }
-  }
-
-private:
-  void reset() noexcept {
-    if (fn_) {
-      fn_(state_, nullptr, entt::null, AttributeRestoreMode::Restore);
-      state_ = nullptr;
-      fn_ = nullptr;
-    }
-  }
-
-  void* state_ = nullptr;
-  DispatchFn fn_ = nullptr;
-};
-
-struct AttributeRestore {
-  std::optional<RcString> source;
-  RestoreCallback restore;
-};
-
-struct AnimationAttributeBackup {
-  AnimationAttributeBackup() = default;
-  AnimationAttributeBackup(const AnimationAttributeBackup&) = delete;
-  AnimationAttributeBackup& operator=(const AnimationAttributeBackup&) = delete;
-  AnimationAttributeBackup(AnimationAttributeBackup&&) noexcept = default;
-  AnimationAttributeBackup& operator=(AnimationAttributeBackup&&) noexcept = default;
-
-  std::vector<std::pair<std::string, AttributeRestore>> fields;
-
-  bool contains(std::string_view name) const {
-    return std::any_of(fields.begin(), fields.end(),
-                       [name](const auto& entry) { return entry.first == name; });
-  }
-};
-
-std::optional<RcString> SourceAttribute(Registry& registry, Entity entity, std::string_view name) {
-  const auto* attributes = registry.try_get<donner::components::AttributesComponent>(entity);
-  return attributes ? attributes->getAttribute(xml::XMLQualifiedNameRef(name)) : std::nullopt;
-}
-
 template <typename Value>
 std::size_t RetainedValueBytes(const Value& value) {
   if constexpr (std::is_same_v<Value, RcString>) {
@@ -142,95 +70,6 @@ std::size_t RetainedValueBytes(const Value& value) {
   } else {
     return sizeof(Value);
   }
-}
-
-template <typename Value>
-bool PresentationValueMatches(const Value& current, const Value& applied) {
-  return current == applied;
-}
-
-template <typename Value, PropertyCascade Cascade>
-bool PresentationValueMatches(const Property<Value, Cascade>& current,
-                              const Property<Value, Cascade>& applied) {
-  return current.state == applied.state && current.specificity == applied.specificity &&
-         current.get() == applied.get();
-}
-
-template <typename Component>
-Component* ResolveTargetComponent(Registry& registry, Entity entity, bool create, bool& created) {
-  auto* component = registry.try_get<Component>(entity);
-  created = component == nullptr;
-  if (component != nullptr) {
-    return component;
-  }
-  if constexpr (std::is_default_constructible_v<Component>) {
-    return create ? &registry.emplace<Component>(entity) : nullptr;
-  }
-  return nullptr;
-}
-
-template <typename Component, typename State>
-void DispatchOverrideRestore(void* raw, Registry* destination, Entity target,
-                             AttributeRestoreMode mode) {
-  auto* s = static_cast<State*>(raw);
-  if (destination == nullptr) {
-    delete s;
-    return;
-  }
-  if (auto* comp = destination->try_get<Component>(target);
-      comp &&
-      (mode == AttributeRestoreMode::Reset || PresentationValueMatches(s->read(*comp), s->value))) {
-    if (s->created) {
-      destination->remove<Component>(target);
-    } else if (mode == AttributeRestoreMode::Reset) {
-      s->write(*comp, s->read(Component{}));
-    } else {
-      s->write(*comp, s->original);
-    }
-  }
-}
-
-template <typename Component, typename State>
-void DispatchSimpleFieldRestore(void* raw, Registry* destination, Entity target,
-                                AttributeRestoreMode mode) {
-  auto* s = static_cast<State*>(raw);
-  if (destination == nullptr) {
-    delete s;
-    return;
-  }
-  if (auto* comp = destination->try_get<Component>(target);
-      comp && (mode == AttributeRestoreMode::Reset ||
-               PresentationValueMatches(comp->*(s->field), s->value))) {
-    if (s->created) {
-      destination->remove<Component>(target);
-    } else if (mode == AttributeRestoreMode::Reset) {
-      comp->*(s->field) = Component{}.*(s->field);
-    } else {
-      comp->*(s->field) = s->original;
-    }
-  }
-}
-
-enum class BackupAction {
-  ApplyDirectly,
-  RecordAndApply,
-};
-
-struct BackupPlan {
-  BackupAction action;
-  AnimationAttributeBackup* backup = nullptr;
-};
-
-UTILS_NOINLINE BackupPlan PlanAttributeBackup(Registry& registry, Entity entity,
-                                              std::string_view name) {
-  if (registry.ctx().contains<AttributeRestoreContext>()) {
-    return {BackupAction::ApplyDirectly, nullptr};
-  }
-  auto& backup = registry.get_or_emplace<AnimationAttributeBackup>(entity);
-  if (backup.contains(name)) {
-    return {BackupAction::ApplyDirectly, nullptr};
-  }
-  return {BackupAction::RecordAndApply, &backup};
 }
 
 UTILS_NOINLINE bool ReserveAttributeBackupBudget(Registry& registry, std::size_t retainedBytes) {
@@ -259,82 +98,6 @@ UTILS_NOINLINE bool EmplaceSeparatedField(Registry& registry, Entity entity,
     return true;
   }
   registry.get_or_emplace<AnimatedComponent>(entity).*field = std::move(applied);
-  return true;
-}
-
-UTILS_NOINLINE void CommitAttributeBackup(Registry& registry, Entity entity,
-                                          AnimationAttributeBackup& backup, std::string_view name,
-                                          RestoreCallback callback) {
-  backup.fields.emplace_back(
-      std::string(name),
-      AttributeRestore{SourceAttribute(registry, entity, name), std::move(callback)});
-}
-
-template <typename Component, typename Value, typename Read, typename Write>
-UTILS_NOINLINE bool OverrideField(Registry& registry, Entity entity, std::string_view name,
-                                  const Value& value, Read read, Write write, bool create = false) {
-  bool created = false;
-  auto* component = ResolveTargetComponent<Component>(registry, entity, create, created);
-  if (component == nullptr) {
-    return false;
-  }
-  const BackupPlan plan = PlanAttributeBackup(registry, entity, name);
-  if (plan.action == BackupAction::RecordAndApply) {
-    const auto& current = read(*component);
-    if (!ReserveAttributeBackupBudget(registry,
-                                      RetainedValueBytes(current) + RetainedValueBytes(value))) {
-      if (created) {
-        registry.remove<Component>(entity);
-      }
-      return true;
-    }
-    struct State {
-      std::decay_t<decltype(current)> original;
-      Value value;
-      Read read;
-      Write write;
-      bool created;
-    };
-    auto* state = new State{current, value, std::move(read), std::move(write), created};
-    CommitAttributeBackup(registry, entity, *plan.backup, name,
-                          RestoreCallback(state, &DispatchOverrideRestore<Component, State>));
-    state->write(*component, state->value);
-    return true;
-  }
-  write(*component, value);
-  return true;
-}
-
-template <typename Component, typename Field>
-UTILS_NOINLINE bool SimpleField(Registry& registry, Entity entity, std::string_view name,
-                                Field Component::* field, std::type_identity_t<Field> applied,
-                                bool create = false) {
-  bool created = false;
-  auto* component = ResolveTargetComponent<Component>(registry, entity, create, created);
-  if (component == nullptr) {
-    return false;
-  }
-  const BackupPlan plan = PlanAttributeBackup(registry, entity, name);
-  if (plan.action == BackupAction::RecordAndApply) {
-    const Field& original = component->*field;
-    if (!ReserveAttributeBackupBudget(registry,
-                                      RetainedValueBytes(original) + RetainedValueBytes(applied))) {
-      if (created) {
-        registry.remove<Component>(entity);
-      }
-      return true;
-    }
-    struct State {
-      Field original;
-      Field value;
-      Field Component::* field;
-      bool created;
-    };
-    auto* state = new State{original, applied, field, created};
-    CommitAttributeBackup(registry, entity, *plan.backup, name,
-                          RestoreCallback(state, &DispatchSimpleFieldRestore<Component, State>));
-  }
-  component->*field = std::move(applied);
   return true;
 }
 
@@ -982,34 +745,34 @@ bool ApplyMaskOrClipUnits(Registry& registry, Entity entity, std::string_view na
   return false;
 }
 
-bool ApplyTextPathSide(Registry& registry, Entity entity, std::string_view name,
-                       std::string_view value) {
+bool ApplyTextPathSide(Registry& registry, Entity entity, std::string_view value) {
   const RcString keyword = parser::KeywordText(value);
   if (keyword != "left" && keyword != "right") {
-    return false;
+    return true;
   }
-  return SimpleField(registry, entity, name, &TextPathComponent::side,
-                     keyword == "left" ? TextPathSide::Left : TextPathSide::Right);
+  return SetSeparatedField<TextPathComponent, AnimatedTextPathComponent>(
+      registry, entity, &AnimatedTextPathComponent::side,
+      keyword == "left" ? TextPathSide::Left : TextPathSide::Right);
 }
 
-bool ApplyTextPathMethod(Registry& registry, Entity entity, std::string_view name,
-                         std::string_view value) {
+bool ApplyTextPathMethod(Registry& registry, Entity entity, std::string_view value) {
   const RcString keyword = parser::KeywordText(value);
   if (keyword != "align" && keyword != "stretch") {
-    return false;
+    return true;
   }
-  return SimpleField(registry, entity, name, &TextPathComponent::method,
-                     keyword == "align" ? TextPathMethod::Align : TextPathMethod::Stretch);
+  return SetSeparatedField<TextPathComponent, AnimatedTextPathComponent>(
+      registry, entity, &AnimatedTextPathComponent::method,
+      keyword == "align" ? TextPathMethod::Align : TextPathMethod::Stretch);
 }
 
-bool ApplyTextPathSpacing(Registry& registry, Entity entity, std::string_view name,
-                          std::string_view value) {
+bool ApplyTextPathSpacing(Registry& registry, Entity entity, std::string_view value) {
   const RcString keyword = parser::KeywordText(value);
   if (keyword != "auto" && keyword != "exact") {
-    return false;
+    return true;
   }
-  return SimpleField(registry, entity, name, &TextPathComponent::spacing,
-                     keyword == "auto" ? TextPathSpacing::Auto : TextPathSpacing::Exact);
+  return SetSeparatedField<TextPathComponent, AnimatedTextPathComponent>(
+      registry, entity, &AnimatedTextPathComponent::spacing,
+      keyword == "auto" ? TextPathSpacing::Auto : TextPathSpacing::Exact);
 }
 
 bool ApplyTextPathAttribute(Registry& registry, Entity entity, std::string_view name,
@@ -1018,13 +781,13 @@ bool ApplyTextPathAttribute(Registry& registry, Entity entity, std::string_view 
     return false;
   }
   if (name == "side") {
-    return ApplyTextPathSide(registry, entity, name, value);
+    return ApplyTextPathSide(registry, entity, value);
   }
   if (name == "method") {
-    return ApplyTextPathMethod(registry, entity, name, value);
+    return ApplyTextPathMethod(registry, entity, value);
   }
   if (name == "spacing") {
-    return ApplyTextPathSpacing(registry, entity, name, value);
+    return ApplyTextPathSpacing(registry, entity, value);
   }
   return false;
 }
@@ -1034,8 +797,7 @@ bool ApplyTextPathGeometry(Registry& registry, Entity entity, std::string_view n
   if (name != "path" || !registry.all_of<TextPathComponent>(entity)) {
     return false;
   }
-  auto* restoration = registry.ctx().find<AttributeRestoreContext>();
-  auto& budget = restoration ? restoration->budget : registry.ctx().get<AnimationResourceBudget>();
+  auto& budget = registry.ctx().get<AnimationResourceBudget>();
   if (value.size() > AnimationResourceBudget::kMaximumPathValueBytes ||
       !budget.reserveGeometryWork(value.size())) {
     return true;
@@ -1044,11 +806,9 @@ bool ApplyTextPathGeometry(Registry& registry, Entity entity, std::string_view n
   if (parsed.hasError() || parsed.result().empty()) {
     return true;
   }
-  std::optional<Path> path(std::move(parsed.result()));
-  return OverrideField<TextPathComponent>(
-      registry, entity, name, path,
-      [](const TextPathComponent& component) -> const auto& { return component.inlinePath; },
-      [](TextPathComponent& component, const auto& value) { component.inlinePath = value; });
+  return SetSeparatedField<TextPathComponent, AnimatedTextPathComponent>(
+      registry, entity, &AnimatedTextPathComponent::inlinePath,
+      std::optional<Path>(std::move(parsed.result())));
 }
 
 bool IsViewBoxTarget(ElementType type) {
@@ -1216,6 +976,7 @@ void ClearAllSeparatedAnimationAttributes(Registry& registry) {
   ClearAnimatedComponentPool<AnimatedFilterComponent>(registry);
   ClearAnimatedComponentPools(registry, AnimatedFilterPrimitiveParameters{});
   ClearAnimatedComponentPool<AnimatedTextComponent>(registry);
+  ClearAnimatedComponentPool<AnimatedTextPathComponent>(registry);
 }
 
 void ClearEntitySeparatedAnimationAttributes(Registry& registry, Entity entity) {
@@ -1229,7 +990,8 @@ void ClearEntitySeparatedAnimationAttributes(Registry& registry, Entity entity) 
                       AnimatedSymbolComponent, AnimatedPatternComponent, AnimatedGradientComponent,
                       AnimatedLinearGradientComponent, AnimatedRadialGradientComponent,
                       AnimatedStopComponent, AnimatedMaskComponent, AnimatedClipPathComponent,
-                      AnimatedMarkerComponent, AnimatedFilterComponent, AnimatedTextComponent>{});
+                      AnimatedMarkerComponent, AnimatedFilterComponent, AnimatedTextComponent,
+                      AnimatedTextPathComponent>{});
   if (!hadFilterParameters && !hadOther) {
     return;
   }
@@ -1240,66 +1002,14 @@ void ClearEntitySeparatedAnimationAttributes(Registry& registry, Entity entity) 
   InvalidateAnimatedText(registry, entity);
 }
 
-struct ChangedAttribute {
-  Entity entity;
-  std::string name;
-  std::optional<RcString> value;
-};
-
-void RestoreAttributeBackup(Registry& registry, Entity entity,
-                            std::vector<ChangedAttribute>& changed) {
-  auto* stored = registry.try_get<AnimationAttributeBackup>(entity);
-  if (!stored) {
-    return;
-  }
-  auto backup = std::move(*stored);
-  registry.remove<AnimationAttributeBackup>(entity);
-  for (const auto& [name, field] : backup.fields) {
-    const auto source = SourceAttribute(registry, entity, name);
-    if (!source && source != field.source) {
-      field.restore(registry, entity, AttributeRestoreMode::Reset);
-    } else {
-      field.restore(registry, entity, AttributeRestoreMode::Restore);
-      if (source != field.source) {
-        changed.push_back({entity, name, source});
-      }
-    }
-  }
-  LayoutSystem().invalidate(EntityHandle(registry, entity),
-                            /*viewportChanged=*/backup.contains("viewBox"));
-  InvalidateAnimatedText(registry, entity);
-}
-
-void ReapplyChangedBackups(Registry& registry, const std::vector<ChangedAttribute>& changed) {
-  if (changed.empty()) {
-    return;
-  }
-  registry.ctx().emplace<AttributeRestoreContext>();
-  for (const auto& change : changed) {
-    if (change.value && change.value->size() > AnimationResourceBudget::kMaximumSourceBytes) {
-      continue;
-    }
-    const std::string_view value = change.value ? std::string_view(*change.value)
-                                                : (change.name == "viewBox" ? "0 0 1 1" : "0");
-    ApplyAttribute(registry, change.entity, change.name, value);
-  }
-  registry.ctx().erase<AttributeRestoreContext>();
-}
-
 }  // namespace
 
 void RestoreAnimationAttributes(Registry& registry, Entity target) {
-  std::vector<ChangedAttribute> changed;
   if (target != entt::null) {
     ClearEntitySeparatedAnimationAttributes(registry, target);
-    RestoreAttributeBackup(registry, target, changed);
   } else {
     ClearAllSeparatedAnimationAttributes(registry);
-    for (auto entity : registry.view<AnimationAttributeBackup>()) {
-      RestoreAttributeBackup(registry, entity, changed);
-    }
   }
-  ReapplyChangedBackups(registry, changed);
 }
 
 bool ApplyAnimationAttributes(Registry& registry) {

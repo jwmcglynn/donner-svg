@@ -1,6 +1,7 @@
 /// @file
-/// Rectangular overflow clips whose edges lie between device pixels. Such a clip covers part of the
-/// pixels on its edges, so what it clips must fade there as the edge of a rectangle does.
+/// Rectangular overflow clips and clip paths whose edges lie between device pixels, or cross them
+/// at an angle. Such a clip covers part of the pixels on its edges, so what it clips must fade
+/// there as the edge of a rectangle does.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -39,12 +40,14 @@ RendererBitmap Render(std::string_view body, RendererBackend backend) {
   return RenderDocumentWithBackend(document, backend);
 }
 
-/// A clipped scene and the same picture drawn without the clip. All members refer to string
+/// A clipped scene and the same picture drawn without the clip. All views refer to string
 /// literals.
 struct ClipScene {
   std::string_view name;
   std::string_view clipped;
   std::string_view reference;
+  /// Whether the clip leaves nothing to draw.
+  bool isBlank = false;
 
   friend void PrintTo(const ClipScene& scene, std::ostream* os) { *os << scene.name; }
 };
@@ -379,6 +382,103 @@ constexpr ClipScene kScenes[] = {
              <feOffset/></filter>
              <g filter="url(#f)">
              <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g>)svg"},
+    {"ClipPathOnTheEdgesOfTheShape",
+     R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"
+             clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathInsideTheShape",
+     R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathFromAPath",
+     R"svg(<clipPath id="c"><path d="M10.25 39.75 V9.5 H40.75 V39.75"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathInBoundingBoxUnits",
+     R"svg(<clipPath id="c" clipPathUnits="objectBoundingBox">
+             <rect x="0.25" y="0.25" width="0.5" height="0.5"/></clipPath>
+             <rect x="3" y="4" width="50" height="50" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="15.5" y="16.5" width="25" height="25" fill="blue"/>)svg"},
+    {"ClipPathWithTransforms",
+     R"svg(<clipPath id="c" transform="translate(5 5)"><rect transform="scale(0.5)"
+             x="10.5" y="9" width="61" height="60.5"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathWithAMirroredChild",
+     R"svg(<clipPath id="c"><rect transform="matrix(-1 0 0 1 51 0)"
+             x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"
+             clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathWithAUsedChild",
+     R"svg(<defs><rect id="r" x="5.25" y="6.5" width="30.5" height="30.25"/></defs>
+             <clipPath id="c"><use href="#r" x="5" y="3"/></clipPath>
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"
+             clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathWithAnUnfilledChild",
+     R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"
+             fill="none" stroke="red" stroke-width="9"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathWithAHiddenChild",
+     R"svg(<clipPath id="c"><rect width="30" height="30" visibility="hidden"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<g/>)svg", /*isBlank=*/true},
+    {"ClipPathWithoutWidth",
+     R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="0" height="30"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<g/>)svg", /*isBlank=*/true},
+    {"ClipPathWithoutArea",
+     R"svg(<clipPath id="c"><path d="M10.25 9.5 H40 V9.5 H10.25 Z"/></clipPath>
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg",
+     R"svg(<g/>)svg", /*isBlank=*/true},
+    {"StackedClipPaths",
+     R"svg(<clipPath id="a"><rect x="5.5" y="5.5" width="30" height="30"/></clipPath>
+             <clipPath id="c"><rect x="15.75" y="15.5" width="40" height="40"/></clipPath>
+             <g clip-path="url(#a)">
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/></g>)svg",
+     R"svg(<rect x="15.75" y="15.5" width="19.75" height="20" fill="blue"/>)svg"},
+    {"ClipPathInsideAnOverflowClip",
+     R"svg(<clipPath id="c"><rect x="10.25" y="10" width="40" height="40"/></clipPath>
+             <svg x="5.5" y="5.5" width="30" height="30">
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/></svg>)svg",
+     R"svg(<rect x="15.75" y="15.5" width="19.75" height="20" fill="blue"/>)svg"},
+    {"StackedClipPathsSharedEdgeCountsOnce",
+     R"svg(<clipPath id="a"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <clipPath id="c"><rect x="10.25" y="9.5" width="40" height="30.25"/></clipPath>
+             <g clip-path="url(#a)">
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/></g>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ClipPathOnTheEdgesOfAnOverflowClip",
+     R"svg(<clipPath id="c"><rect width="30.5" height="30.25"/></clipPath>
+             <svg x="10.25" y="9.5" width="30.5" height="30.25">
+             <rect width="64" height="64" fill="blue" clip-path="url(#c)"/></svg>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    // A mask multiplies, and so does a clip over a masked layer whose content ends on its edges.
+    {"ClipPathOnTheSidesOfMaskedContent",
+     R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="-9" y="-9" width="90" height="90">
+             <rect x="-9" y="-9" width="90" height="90" fill="white"/></mask>
+             <clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <g clip-path="url(#c)"><g mask="url(#m)">
+             <rect x="10.25" y="-9" width="30.5" height="90" fill="blue"/></g></g>)svg",
+     R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="-9" y="-9" width="90" height="90">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="white"/></mask>
+             <g mask="url(#m)">
+             <rect x="10.25" y="-9" width="30.5" height="90" fill="blue"/></g>)svg"},
+    {"ClipPathOnALayer",
+     R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <g clip-path="url(#c)" opacity="0.5"><rect width="64" height="64" fill="blue"/>
+             <rect width="1" height="1" fill="blue"/></g>)svg",
+     R"svg(<g opacity="0.5">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g>)svg"},
+    {"ClipPathAroundALayer",
+     R"svg(<clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <g clip-path="url(#c)"><g opacity="0.5"><rect width="64" height="64" fill="blue"/>
+             <rect width="1" height="1" fill="blue"/></g></g>)svg",
+     R"svg(<g opacity="0.5">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g>)svg"},
     {"RasterImage",
      R"svg(<image x="10.25" y="9.25" width="30.5" height="30.5" preserveAspectRatio="none"
              href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
@@ -445,22 +545,179 @@ TEST(FractionalClipTinySkia, HalfTransparentMaskAndSharedClipEdgeMatchReference)
   }
 }
 
+/// Checks that \p reference has something in it, or nothing if \p isBlank.
+void ExpectDrawn(const RendererBitmap& reference, bool isBlank = false) {
+  if (isBlank) {
+    EXPECT_THAT(reference.pixels, testing::Each(testing::Eq(0))) << "The reference is not blank";
+  } else {
+    EXPECT_THAT(reference.pixels, testing::Contains(testing::Gt(0))) << "The reference is blank";
+  }
+}
+
 // TinySkia draws the shape, since Geode does not cover the corner pixels of a shape by their area.
 TEST_P(FractionalClip, GeodeMatchesTheSameShapeWithoutAClip) {
   const ClipScene& scene = GetParam();
-  editor::tests::CompareBitmapToBitmap(Render(scene.clipped, RendererBackend::Geode),
-                                       Render(scene.reference, RendererBackend::TinySkia),
+  const RendererBitmap expected = Render(scene.reference, RendererBackend::TinySkia);
+  ExpectDrawn(expected, scene.isBlank);
+  editor::tests::CompareBitmapToBitmap(Render(scene.clipped, RendererBackend::Geode), expected,
                                        std::string("clip_reference_") + std::string(scene.name),
                                        editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_P(FractionalClip, GeodeMatchesTinySkia) {
   const ClipScene& scene = GetParam();
-  editor::tests::CompareBitmapToBitmap(Render(scene.clipped, RendererBackend::Geode),
-                                       Render(scene.clipped, RendererBackend::TinySkia),
+  const RendererBitmap expected = Render(scene.clipped, RendererBackend::TinySkia);
+  ExpectDrawn(expected, scene.isBlank);
+  editor::tests::CompareBitmapToBitmap(Render(scene.clipped, RendererBackend::Geode), expected,
                                        std::string("clip_backends_") + std::string(scene.name),
                                        editor::tests::PixelmatchIdentityParams());
 }
+
+// TinySkia takes the smaller of a mask and a clip, so it is no reference where their edges meet.
+TEST(FractionalClipCoverage, ClipPathOnTheSidesOfTheMaskShapeMultiplies) {
+  if (!IsRendererBackendAvailable(RendererBackend::Geode)) {
+    GTEST_SKIP() << "Requires the Geode backend";
+  }
+  constexpr std::string_view kClipped =
+      R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="-9" y="-9" width="90" height="90">
+             <rect x="10.25" y="-9" width="30.5" height="90" fill="white"/></mask>
+             <clipPath id="c"><rect x="10.25" y="9.5" width="30.5" height="30.25"/></clipPath>
+             <g clip-path="url(#c)"><g mask="url(#m)">
+             <rect width="64" height="64" fill="blue"/></g></g>)svg";
+  constexpr std::string_view kReference =
+      R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="-9" y="-9" width="90" height="90">
+             <rect x="10.25" y="-9" width="30.5" height="90" fill="white"/></mask>
+             <g mask="url(#m)">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g>)svg";
+  const RendererBitmap expected = Render(kReference, RendererBackend::TinySkia);
+  ExpectDrawn(expected);
+  editor::tests::CompareBitmapToBitmap(Render(kClipped, RendererBackend::Geode), expected,
+                                       "clip_path_on_mask_shape",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// Content that is drawn as a textured rectangle, in a clip that is turned or skewed against the
+/// pixel grid. The clips have slopes and corners that binary fractions hold exactly, so both
+/// renderers round the same area. All views refer to string literals.
+struct TurnedClipScene {
+  std::string_view name;
+  std::string_view body;
+  /// The same picture without a clip inside another clip or a mask, where TinySkia keeps the
+  /// smaller of the two coverages. Empty if \ref body has no such pair.
+  std::string_view reference;
+
+  friend void PrintTo(const TurnedClipScene& scene, std::ostream* os) { *os << scene.name; }
+};
+
+constexpr TurnedClipScene kTurnedClipScenes[] = {
+    {"Image",
+     R"svg(<g transform="matrix(1 0.5 -0.5 1 20 4)"><svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g>)svg"},
+    {"ImageInSkewedClip",
+     R"svg(<g transform="matrix(1 0 0.5 1 8 8)"><svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g>)svg"},
+    {"ImageOnALayer",
+     R"svg(<g transform="matrix(1 0.5 -0.5 1 20 4)"><svg width="30.5" height="28">
+             <g opacity="0.5">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/>
+             <rect x="9" y="9" width="1" height="1" fill="blue"/></g></svg></g>)svg"},
+    {"BlendLayer",
+     R"svg(<rect width="64" height="64" fill="yellow"/>
+             <g transform="matrix(1 0.5 -0.5 1 20 4)"><svg width="30.5" height="28">
+             <g style="mix-blend-mode: multiply">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></g></svg></g>)svg"},
+    {"FilterReachingOutsideTheClip",
+     R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-20" y="-20" width="90"
+             height="90"><feFlood flood-color="blue"/></filter>
+             <g transform="matrix(1 0.5 -0.5 1 20 4)"><svg width="30.5" height="28">
+             <g filter="url(#f)"><rect width="9" height="9"/></g></svg></g>)svg"},
+    {"Mask",
+     R"svg(<mask id="n" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white"/></mask>
+             <g transform="matrix(1 0.5 -0.5 1 20 4)"><svg width="30.5" height="28">
+             <g mask="url(#n)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>
+             </svg></g>)svg"},
+    {"ImageInTwoClips",
+     R"svg(<svg x="9.25" y="6.5" width="40.5" height="22.25">
+             <g transform="matrix(1 0.5 -0.5 1 20 4)"><svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g></svg>)svg",
+     R"svg(<path d="M29.25 10.5 L49.75 20.75 V28.75 H20.125 Z" fill="blue"/>)svg"},
+    {"ImageInTurnedClipInsideAClipPath",
+     R"svg(<clipPath id="c"><rect x="9.25" y="6.5" width="40.5" height="22.25"/></clipPath>
+             <g clip-path="url(#c)">
+             <g transform="matrix(1 0.5 -0.5 1 29.25 10.5)"><svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g></g>)svg",
+     R"svg(<path d="M29.25 10.5 L49.75 20.75 V28.75 H20.125 Z" fill="blue"/>)svg"},
+    {"ImageInTwoClipsWithTheSameTurn",
+     R"svg(<g transform="matrix(1 0.5 -0.5 1 20 4)"><svg width="30.5" height="28">
+             <svg x="6" y="-5" width="40" height="20.5">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></svg></g>)svg",
+     R"svg(<rect transform="matrix(1 0.5 -0.5 1 20 4)" x="6" width="24.5" height="15.5"
+             fill="blue"/>)svg"},
+    {"ImageInTwoClipsOnTheSameEdges",
+     R"svg(<g transform="matrix(1 0.5 -0.5 1 20 4)"><svg width="30.5" height="28">
+             <svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></svg></g>)svg",
+     R"svg(<rect transform="matrix(1 0.5 -0.5 1 20 4)" width="30.5" height="28"
+             fill="blue"/>)svg"},
+    {"MaskOnTheClippedElement",
+     R"svg(<mask id="n" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white" opacity="0.5"/></mask>
+             <g transform="matrix(1 0.5 -0.5 1 20 4)"><svg width="30.5" height="28" mask="url(#n)">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g>)svg",
+     R"svg(<g transform="matrix(1 0.5 -0.5 1 20 4)" opacity="0.5"><svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g>)svg"},
+    {"MaskAroundAndInsideTheClip",
+     R"svg(<mask id="n" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white" opacity="0.5"/></mask>
+             <g transform="matrix(1 0.5 -0.5 1 20 4)" mask="url(#n)"><svg width="30.5" height="28">
+             <g mask="url(#n)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>
+             </svg></g>)svg",
+     R"svg(<g transform="matrix(1 0.5 -0.5 1 20 4)" opacity="0.25"><svg width="30.5" height="28">
+             <image x="-20" y="-20" width="90" height="90" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></svg></g>)svg"},
+};
+
+class TurnedClip : public testing::TestWithParam<TurnedClipScene> {};
+
+TEST_P(TurnedClip, GeodeCoversTheAreaInsideTheClip) {
+  if (!IsRendererBackendAvailable(RendererBackend::Geode)) {
+    GTEST_SKIP() << "Requires the Geode backend";
+  }
+  const TurnedClipScene& scene = GetParam();
+  const std::string_view reference = scene.reference.empty() ? scene.body : scene.reference;
+  const RendererBitmap expected = Render(reference, RendererBackend::TinySkia);
+  ExpectDrawn(expected);
+  editor::tests::CompareBitmapToBitmap(Render(scene.body, RendererBackend::Geode), expected,
+                                       "turned_clip_" + std::string(scene.name),
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+INSTANTIATE_TEST_SUITE_P(Scenes, TurnedClip, testing::ValuesIn(kTurnedClipScenes),
+                         [](const testing::TestParamInfo<TurnedClipScene>& info) {
+                           return std::string(info.param.name);
+                         });
 
 INSTANTIATE_TEST_SUITE_P(Scenes, FractionalClip, testing::ValuesIn(kScenes), SceneName);
 

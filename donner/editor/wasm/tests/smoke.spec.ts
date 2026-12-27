@@ -2151,6 +2151,121 @@ async function armPipelineCompileFault(page: Page) {
 const kBasicShapesTile = kCarouselSamples.find((sample) => sample.id === "basic-shapes")!;
 const kDonnerSplashTile = kCarouselSamples.find((sample) => sample.id === "donner-splash")!;
 
+type CarouselControlFlags = {
+  holdsScheduledFrames: boolean;
+  delayedControl: boolean;
+  compileFaultControl: boolean;
+};
+
+type CarouselPresentationFault = {
+  delayMs: number;
+  requested: number;
+  flushed: number;
+  releaseRequestedAtMs: number;
+};
+
+type CarouselPhaseTimings = {
+  activatedMs?: number;
+  submittedMs?: number;
+  dequeuedMs?: number;
+  startedMs?: number;
+  completedMs?: number;
+  polledMs?: number;
+  presentedMs?: number;
+};
+
+type CarouselPresentationSnapshot = {
+  activeSample: Window["__donnerActiveSampleStats"];
+  frames: number;
+  worker: Window["__donnerWorkerStats"];
+  documentPresentation: Window["__donnerPresentedDocumentStats"];
+};
+
+type CarouselPipelineReadiness = Awaited<ReturnType<typeof waitForPipelineCompilesToSettle>>;
+type CarouselCanvasGpuDelay = Awaited<ReturnType<typeof armCarouselCanvasGpuDelay>>;
+
+async function armCarouselCompileFaultIfNeeded(
+  page: Page,
+  testInfo: TestInfo,
+  compileFaultControl: boolean,
+) {
+  if (!compileFaultControl) return;
+  // The fault adds up to its compile delay before the measured click.
+  testInfo.setTimeout(testInfo.timeout + kPipelineCompileFault.compileDelayMs);
+  await armPipelineCompileFault(page);
+}
+
+// Withhold scheduled animation frames from before the click until the result is on the canvas so
+// a due scheduled frame cannot mask a completion wake that stopped requesting an event frame.
+async function holdWorkerAnimationFramesBeforeClick(page: Page) {
+  expect(
+    await page.evaluate(() =>
+      (window as Window & { __donnerFrameDriver?: string }).__donnerFrameDriver
+    ),
+  ).toBe("worker-raf");
+  await holdWorkerAnimationFrames(page);
+  await expect.poll(async () => (await readHeldAnimationFrames(page))?.held ?? 0, {
+    message: "the scheduler is waiting on a withheld animation frame before the click",
+  }).toBeGreaterThan(0);
+  expect(await completionBarrier(page, "request"), "the completion barrier is test-only")
+    .toBe("off");
+}
+
+async function verifyPipelineCompileFaultAndArmFirstUse(
+  page: Page,
+  pipelineReadiness: CarouselPipelineReadiness,
+) {
+  // The fault must have reached the GPU owner and still held its compiles when the wait began,
+  // or this case would not show that the click waited for them.
+  const pipelineCompileFault = await readOwnerPipelineCompileFault(page);
+  expect(pipelineCompileFault?.compilesDelayed ?? 0, "the GPU owner's compiles were delayed")
+    .toBeGreaterThan(0);
+  expect(pipelineCompileFault?.compilesPending).toBe(0);
+  expect(pipelineReadiness.pendingAtStart, "compiles were still pending when the wait began")
+    .toBeGreaterThan(0);
+  // From here on, a pipeline created at its first use holds the device timeline as a cold
+  // compile does. Boot's own first-use creations ran before this and are not measured.
+  const owner = await findGpuOwnerWorker(page);
+  expect(owner && await owner.evaluate(armPipelineFirstUseCompiles)).toBe(true);
+  return pipelineCompileFault;
+}
+
+async function prepareCarouselControlBeforeClick(page: Page, flags: CarouselControlFlags) {
+  if (flags.holdsScheduledFrames) await holdWorkerAnimationFramesBeforeClick(page);
+  const pipelineReadiness = await waitForPipelineCompilesToSettle(page);
+  const pipelineCompileFault = flags.compileFaultControl
+    ? await verifyPipelineCompileFaultAndArmFirstUse(page, pipelineReadiness)
+    : null;
+  return { pipelineReadiness, pipelineCompileFault };
+}
+
+async function holdOwnerEventTimersAndReleaseHeldRender(
+  page: Page,
+): Promise<CarouselPresentationFault> {
+  const owner = await boundBrowserDiagnostic(Promise.any(page.workers().map(async (worker) => {
+    await worker.evaluate(installOwnerEventTimerHold);
+    return worker;
+  })), 2000);
+  if (!owner) throw new Error("the GPU owner did not acknowledge the event-task hold");
+  let presentationFault: CarouselPresentationFault;
+  try {
+    expect(await completionBarrier(page, "release"), "the finished render was still held")
+      .toBe("holding");
+    await expect.poll(async () => (await owner.evaluate(readOwnerEventTimerHold))?.pending ?? 0,
+      { message: "the completed result must request a held event task" }).toBeGreaterThan(0);
+    await page.waitForTimeout(1500);
+  } finally {
+    // Page clock just before the release: the held event frame cannot present before it. A
+    // failed read must not skip the release below.
+    const releaseRequestedAtMs = await page.evaluate(() => performance.now())
+      .catch(() => Number.NaN);
+    const released = await owner.evaluate(releaseOwnerEventTimerHold);
+    presentationFault = { delayMs: 1500, releaseRequestedAtMs, ...released };
+  }
+  expect(presentationFault.flushed).toBeGreaterThan(0);
+  return presentationFault;
+}
+
 /**
  * With the worker's animation frames withheld, drive the frames that apply the carousel click from
  * the main-thread tick until the raster worker holds the finished render, let every driven tick
@@ -2158,9 +2273,6 @@ const kDonnerSplashTile = kCarouselSamples.find((sample) => sample.id === "donne
  * event tasks for 1500 ms after the render has finished; its record is returned.
  */
 async function driveHeldCarouselRender(page: Page, sampleName: string, delayedControl: boolean) {
-  let presentationFault:
-    | { delayMs: number; requested: number; flushed: number; releaseRequestedAtMs: number }
-    | undefined;
   // Input waits for a scheduled frame by design, so drive the frames that apply the click
   // through the main-thread tick instead of the withheld worker animation frames. The frame
   // that activates the sample arms the completion barrier and defers its render request to a
@@ -2202,32 +2314,294 @@ async function driveHeldCarouselRender(page: Page, sampleName: string, delayedCo
     message: "the sample's finished render is held once driven ticks have drained",
     timeout: kStallGuardMs,
   }).toBe("holding");
-  if (delayedControl) {
-    const owner = await boundBrowserDiagnostic(Promise.any(page.workers().map(async (worker) => {
-      await worker.evaluate(installOwnerEventTimerHold);
-      return worker;
-    })), 2000);
-    if (!owner) throw new Error("the GPU owner did not acknowledge the event-task hold");
-    try {
-      expect(await completionBarrier(page, "release"), "the finished render was still held")
-        .toBe("holding");
-      await expect.poll(async () => (await owner.evaluate(readOwnerEventTimerHold))?.pending ?? 0,
-        { message: "the completed result must request a held event task" }).toBeGreaterThan(0);
-      await page.waitForTimeout(1500);
-    } finally {
-      // Page clock just before the release: the held event frame cannot present before it. A
-      // failed read must not skip the release below.
-      const releaseRequestedAtMs = await page.evaluate(() => performance.now())
-        .catch(() => Number.NaN);
-      const released = await owner.evaluate(releaseOwnerEventTimerHold);
-      presentationFault = { delayMs: 1500, releaseRequestedAtMs, ...released };
-    }
-    expect(presentationFault.flushed).toBeGreaterThan(0);
-  } else {
-    expect(await completionBarrier(page, "release"), "the finished render was still held")
-      .toBe("holding");
+  if (delayedControl) return await holdOwnerEventTimersAndReleaseHeldRender(page);
+  expect(await completionBarrier(page, "release"), "the finished render was still held")
+    .toBe("holding");
+  return undefined;
+}
+
+async function readCarouselClickBaseline(page: Page) {
+  const firstUseCreationsBeforeClick = await readPipelinesCreatedAtFirstUse(page);
+  const deviceCreationsBeforeClick = await page.evaluate(
+    () => window.__donnerHeadlessDeviceCreations ?? -1,
+  );
+  const beforeSample = await page.evaluate(
+    () => window.__donnerWorkerStats?.completedResults || 0,
+  );
+  const beforeFrames = await page.evaluate(() => window.__donnerMainLoopRenderedFrames || 0);
+  const clickStartedAt = await page.evaluate(() => performance.now());
+  return {
+    firstUseCreationsBeforeClick,
+    deviceCreationsBeforeClick,
+    beforeSample,
+    beforeFrames,
+    clickStartedAt,
+  };
+}
+
+function recordCarouselPhaseTimings(
+  state: CarouselPresentationSnapshot,
+  sampleId: string,
+  clickStartedAt: number,
+  beforeSample: number,
+  phaseTimings: CarouselPhaseTimings,
+) {
+  if (state.activeSample?.sampleId === sampleId) {
+    phaseTimings.activatedMs = state.activeSample.activatedAtMs - clickStartedAt;
   }
-  return presentationFault;
+  const completedResults = state.worker?.completedResults || 0;
+  if (state.worker && completedResults > beforeSample) {
+    phaseTimings.polledMs = state.worker.publishedAtMs - clickStartedAt;
+    phaseTimings.completedMs = phaseTimings.polledMs - state.worker.pollDelayMs;
+    phaseTimings.startedMs = phaseTimings.completedMs - state.worker.workerMs;
+    phaseTimings.dequeuedMs = phaseTimings.startedMs - state.worker.dequeueToStartMs;
+    phaseTimings.submittedMs = phaseTimings.dequeuedMs - state.worker.queueWaitMs;
+    return state.worker;
+  }
+  return undefined;
+}
+
+function isCarouselPresentationReady(
+  state: CarouselPresentationSnapshot,
+  sampleId: string,
+  beforeSample: number,
+  beforeFrames: number,
+) {
+  // Match GPU-complete document telemetry; CPU frame acceptance can precede its retirement.
+  const completedResults = state.worker?.completedResults || 0;
+  return state.activeSample?.sampleId === sampleId
+    && completedResults > beforeSample
+    && state.frames > beforeFrames
+    && state.worker?.resultFramePresented === true
+    && state.documentPresentation?.documentGeneration === state.worker.documentGeneration
+    && state.documentPresentation?.frameVersion === state.worker.frameVersion
+    && Number.isFinite(state.worker?.resultFrameCompletedAtMs);
+}
+
+async function logCarouselPresentationDiagnostics(
+  page: Page,
+  options: {
+    sampleId: string;
+    clickStartedAt: number;
+    carouselGpuDelay: CarouselCanvasGpuDelay;
+    holdsScheduledFrames: boolean;
+    phaseTimings: CarouselPhaseTimings;
+    completedWorkerStats: Window["__donnerWorkerStats"] | undefined;
+    lastPresentationState: CarouselPresentationSnapshot | undefined;
+  },
+) {
+  // Best-effort, like the diagnostics below: a failed disarm must not replace the real failure.
+  const injected = await options.carouselGpuDelay?.finish()
+    .catch((error: unknown) => ({ disarmError: String(error) }));
+  if (injected) console.log(`carousel-canvas-gpu-delay ${JSON.stringify(injected)}`);
+  // Best-effort: a whole-test timeout tears the page down, and a rejection
+  // here must not replace the real failure.
+  const workerBusy = await page
+    .evaluate(() => window.__donnerInteractionStats?.workerBusy)
+    .catch(() => undefined);
+  console.log(
+    `carousel-frame-diagnostics sample=${options.sampleId} ${
+      JSON.stringify(await readCarouselFrameDiagnostics(page))
+    }`,
+  );
+  console.log(
+    `carousel-gpu-timeline sample=${options.sampleId} clickStartedAt=${options.clickStartedAt} ${
+      JSON.stringify(await readCarouselGpuTimeline(page))
+    }`,
+  );
+  const heldSuffix = options.holdsScheduledFrames
+    ? ` heldFrames=${JSON.stringify(await readHeldAnimationFrames(page))}`
+    : "";
+  console.log(
+    `carousel-presentation sample=${options.sampleId} timings=${
+      JSON.stringify(options.phaseTimings)
+    } worker=${JSON.stringify(options.completedWorkerStats)} last=${
+      JSON.stringify(options.lastPresentationState)
+    } workerBusy=${JSON.stringify(workerBusy)}${heldSuffix}`,
+  );
+}
+
+async function waitForCarouselPresentation(
+  page: Page,
+  options: {
+    sampleId: string;
+    sampleName: string;
+    clickStartedAt: number;
+    beforeSample: number;
+    beforeFrames: number;
+    holdsScheduledFrames: boolean;
+    carouselGpuDelay: CarouselCanvasGpuDelay;
+  },
+) {
+  // This case asserts ordering only: which frame presents the result and that it carries the
+  // completed document. The completion-to-presentation time is reported here and bounded in the
+  // performance lane (browser-responsiveness.perf.ts), because the presenting frame's GPU work
+  // can retire behind other GPU work on a shared runner. A controlled negative case delays owner
+  // event tasks only after its render is finished.
+  const phaseTimings: CarouselPhaseTimings = {};
+  let completedWorkerStats: Window["__donnerWorkerStats"] | undefined;
+  // Last observation the poll made, reported on both the passing and failing paths so raw state
+  // separates sample-activation, missing-result, and unpresented-result failures. `workerBusy` is
+  // read once in finally so extra round trips cannot perturb the polled wait.
+  let lastPresentationState: CarouselPresentationSnapshot | undefined;
+  let firstUseCreationsAtPresentation: number | null = null;
+  // The exact qualifying capture must finish GPU execution. Its producer-clock
+  // completion timestamp is converted to the page clock before publication.
+  const presentationReady = async () => {
+    const state = await page.evaluate(() => ({
+      activeSample: window.__donnerActiveSampleStats,
+      frames: window.__donnerMainLoopRenderedFrames || 0,
+      worker: window.__donnerWorkerStats,
+      documentPresentation: window.__donnerPresentedDocumentStats,
+    }));
+    lastPresentationState = state;
+    const worker = recordCarouselPhaseTimings(
+      state,
+      options.sampleId,
+      options.clickStartedAt,
+      options.beforeSample,
+      phaseTimings,
+    );
+    if (worker) completedWorkerStats = worker;
+    const pixelsPresented = isCarouselPresentationReady(
+      state,
+      options.sampleId,
+      options.beforeSample,
+      options.beforeFrames,
+    );
+    if (pixelsPresented) {
+      phaseTimings.presentedMs ??= state.worker!.resultFrameCompletedAtMs! - options.clickStartedAt;
+    }
+    return pixelsPresented;
+  };
+  try {
+    await expect.poll(presentationReady, {
+      message: `expected ${options.sampleName} to present a document frame in the editor canvas`,
+      timeout: kStallGuardMs,
+      intervals: [8, 16, 25, 50],
+    }).toBe(true);
+    firstUseCreationsAtPresentation = await readPipelinesCreatedAtFirstUse(page);
+  } finally {
+    await logCarouselPresentationDiagnostics(page, {
+      sampleId: options.sampleId,
+      clickStartedAt: options.clickStartedAt,
+      carouselGpuDelay: options.carouselGpuDelay,
+      holdsScheduledFrames: options.holdsScheduledFrames,
+      phaseTimings,
+      completedWorkerStats,
+      lastPresentationState,
+    });
+  }
+  return { phaseTimings, completedWorkerStats, firstUseCreationsAtPresentation };
+}
+
+async function recordAndAssertCarouselHandoff(
+  page: Page,
+  testInfo: TestInfo,
+  options: {
+    sampleId: string;
+    browserName: string;
+    flags: CarouselControlFlags;
+    phaseTimings: CarouselPhaseTimings;
+    presentationFault: CarouselPresentationFault | undefined;
+    pipelineReadiness: CarouselPipelineReadiness;
+    firstUseCreationsBeforeClick: number | null;
+    firstUseCreationsAtPresentation: number | null;
+    pipelineCompileFault: ReturnType<typeof readPipelineCompileFault>;
+    completedWorkerStats: Window["__donnerWorkerStats"] | undefined;
+  },
+) {
+  const { phaseTimings, presentationFault, completedWorkerStats, flags } = options;
+  const handoff = completedResultHandoff(phaseTimings.completedMs, phaseTimings.presentedMs);
+  const runtime = await page.evaluate(() => ({
+    backend: window.__donnerBackend,
+    viewport: { width: innerWidth, height: innerHeight },
+    dpr: devicePixelRatio,
+  }));
+  const pipelinesCreatedAtFirstUse = {
+    beforeClick: options.firstUseCreationsBeforeClick,
+    atPresentation: options.firstUseCreationsAtPresentation,
+  };
+  const report = {
+    workload: options.sampleId,
+    heldWorkerRaf: flags.holdsScheduledFrames,
+    browser: options.browserName,
+    ...runtime,
+    ...packageHashes(),
+    ...handoff,
+    phaseTimings,
+    presentationFault,
+    pipelineReadiness: options.pipelineReadiness,
+    pipelinesCreatedAtFirstUse,
+    pipelineCompileFault: options.pipelineCompileFault,
+    pipelineCompileFaultAfterPresentation: flags.compileFaultControl
+      ? await readOwnerPipelineCompileFault(page)
+      : undefined,
+    worker: completedWorkerStats,
+  };
+  const reportPath = testInfo.outputPath("nominal-completed-result-handoff.json");
+  await writeFile(reportPath, JSON.stringify(report, null, 2));
+  await testInfo.attach("nominal-completed-result-handoff", {
+    path: reportPath,
+    contentType: "application/json",
+  });
+  for (const value of Object.values(phaseTimings)) {
+    expect(Number.isFinite(value)).toBe(true);
+    expect(value).toBeGreaterThanOrEqual(0);
+  }
+  expect(Number.isFinite(handoff.handoffMs)).toBe(true);
+  expect(handoff.handoffMs).toBeGreaterThanOrEqual(0);
+  if (flags.delayedControl) {
+    expect(presentationFault!.requested).toBeGreaterThan(0);
+    expect(presentationFault!.flushed).toBeGreaterThan(0);
+    // The held event tasks carried the presentation: the presenting frame retired only after
+    // they were released.
+    expect(
+      completedWorkerStats!.resultFrameCompletedAtMs!,
+      `the result presented before the held event tasks were released: ${JSON.stringify(report)}`,
+    ).toBeGreaterThan(presentationFault!.releaseRequestedAtMs);
+  }
+  // The pipelines this interaction draws with were built ahead of use, so it creates none at
+  // first use, in order with its own GPU work. Checked where it is verified, in Chromium;
+  // WebKit creates every pipeline at first use by design.
+  if (options.browserName === "chromium") {
+    expect(
+      pipelinesCreatedAtFirstUse.beforeClick !== null
+        && pipelinesCreatedAtFirstUse.atPresentation !== null,
+      `the GPU owner reported its first-use pipeline count: ${JSON.stringify(report)}`,
+    ).toBe(true);
+    expect(
+      pipelinesCreatedAtFirstUse.atPresentation,
+      `pipelines created at first use during the interaction: ${JSON.stringify(report)}`,
+    ).toBe(pipelinesCreatedAtFirstUse.beforeClick);
+  }
+}
+
+async function expectCarouselPostPresentationInvariants(
+  page: Page,
+  completedWorkerStats: Window["__donnerWorkerStats"] | undefined,
+  deviceCreationsBeforeClick: number,
+  fatalMessages: string[],
+) {
+  expect(
+    completedWorkerStats?.postPollFramesCompletedWithoutResult,
+    `a post-poll admitted frame omitted the completed capture: ${
+      JSON.stringify(completedWorkerStats)
+    }`,
+  ).toBe(0);
+  expect(completedWorkerStats?.presentationBoundaryKnown).toBe(true);
+  expect(completedWorkerStats?.framesPresentedWithoutResult).toBeGreaterThanOrEqual(
+    completedWorkerStats?.postPollFramesCompletedWithoutResult ?? 0,
+  );
+  if (kBackend === "geode" && (completedWorkerStats?.readbackCount || 0) > 0) {
+    expect(completedWorkerStats?.readbackWaitStrategy).toBe(kExpectedRasterWaitStrategy);
+  }
+  if (kBackend === "geode") {
+    expect(await page.evaluate(() => window.__donnerHeadlessDeviceCreations)).toBe(
+      deviceCreationsBeforeClick,
+    );
+  }
+  expect(fatalMessages).toEqual([]);
 }
 
 /**
@@ -2332,257 +2706,68 @@ for (
   ]
 ) {
   test(`carousel loads ${sample.name} on the first interactive frame`, async ({ page, browserName }, testInfo) => {
-    const delayedControl = "delayPresentation" in sample;
-    const compileFaultControl = "delayPipelineCompiles" in sample;
+    const flags: CarouselControlFlags = {
+      holdsScheduledFrames: "holdWorkerRaf" in sample,
+      delayedControl: "delayPresentation" in sample,
+      compileFaultControl: "delayPipelineCompiles" in sample,
+    };
     test.skip(
-      (delayedControl || compileFaultControl) && browserName !== "chromium",
+      (flags.delayedControl || flags.compileFaultControl) && browserName !== "chromium",
       "controlled Chromium scheduling fault",
     );
-    let presentationFault:
-      | { delayMs: number; requested: number; flushed: number; releaseRequestedAtMs: number }
-      | undefined;
-    if (compileFaultControl) {
-      // The fault adds up to its compile delay before the measured click.
-      testInfo.setTimeout(testInfo.timeout + kPipelineCompileFault.compileDelayMs);
-      await armPipelineCompileFault(page);
-    }
+    await armCarouselCompileFaultIfNeeded(page, testInfo, flags.compileFaultControl);
     const fatalMessages = await openEditor(page, { postInitializationDwellMs: 0 });
-    const canvas = page.locator("canvas#canvas");
-    const bounds = await canvas.boundingBox();
+    const bounds = await page.locator("canvas#canvas").boundingBox();
     expect(bounds).not.toBeNull();
-    if (bounds === null) {
-      return;
-    }
+    if (bounds === null) return;
 
-    // The completion wake must not depend on the scheduler's animation frames. Delaying those
-    // frames cannot show that: a delayed frame that happens to become due between the completion
-    // wake and the dispatch of its event frame legitimately carries the result first, and the event
-    // frame still follows at once. So the scheduled frames are withheld outright from before the
-    // click until the result is on the canvas.
-    const holdsScheduledFrames = "holdWorkerRaf" in sample;
-    if (holdsScheduledFrames) {
-      expect(
-        await page.evaluate(() =>
-          (window as Window & { __donnerFrameDriver?: string }).__donnerFrameDriver
-        ),
-      ).toBe("worker-raf");
-      await holdWorkerAnimationFrames(page);
-      await expect.poll(async () => (await readHeldAnimationFrames(page))?.held ?? 0, {
-        message: "the scheduler is waiting on a withheld animation frame before the click",
-      }).toBeGreaterThan(0);
-      expect(await completionBarrier(page, "request"), "the completion barrier is test-only")
-        .toBe("off");
-    }
-    const pipelineReadiness = await waitForPipelineCompilesToSettle(page);
-    let pipelineCompileFault: ReturnType<typeof readPipelineCompileFault> = null;
-    if (compileFaultControl) {
-      // The fault must have reached the GPU owner and still held its compiles when the wait began,
-      // or this case would not show that the click waited for them.
-      pipelineCompileFault = await readOwnerPipelineCompileFault(page);
-      expect(pipelineCompileFault?.compilesDelayed ?? 0, "the GPU owner's compiles were delayed")
-        .toBeGreaterThan(0);
-      expect(pipelineCompileFault?.compilesPending).toBe(0);
-      expect(pipelineReadiness.pendingAtStart, "compiles were still pending when the wait began")
-        .toBeGreaterThan(0);
-      // From here on, a pipeline created at its first use holds the device timeline as a cold
-      // compile does. Boot's own first-use creations ran before this and are not measured.
-      const owner = await findGpuOwnerWorker(page);
-      expect(owner && await owner.evaluate(armPipelineFirstUseCompiles)).toBe(true);
-    }
+    const { pipelineReadiness, pipelineCompileFault } =
+      await prepareCarouselControlBeforeClick(page, flags);
     const carouselGpuDelay = await armCarouselCanvasGpuDelay(page, testInfo);
-    const firstUseCreationsBeforeClick = await readPipelinesCreatedAtFirstUse(page);
-    let firstUseCreationsAtPresentation: number | null = null;
-    const deviceCreationsBeforeClick = await page.evaluate(
-      () => window.__donnerHeadlessDeviceCreations ?? -1,
-    );
-    const beforeSample = await page.evaluate(
-      () => window.__donnerWorkerStats?.completedResults || 0,
-    );
-    const beforeFrames = await page.evaluate(() => window.__donnerMainLoopRenderedFrames || 0);
-    const clickStartedAt = await page.evaluate(() => performance.now());
+    const baseline = await readCarouselClickBaseline(page);
     await page.mouse.click(bounds.x + bounds.width * sample.xFraction, bounds.y + sample.y);
-    if (holdsScheduledFrames) {
-      presentationFault = await driveHeldCarouselRender(page, sample.name, delayedControl);
-    }
-    // This case asserts ordering only: which frame presents the result and that it carries the
-    // completed document. The completion-to-presentation time is reported here and bounded in the
-    // performance lane (browser-responsiveness.perf.ts), because the presenting frame's GPU work
-    // can retire behind other GPU work on a shared runner. A controlled negative case delays owner
-    // event tasks only after its render is finished.
-    const phaseTimings: {
-      activatedMs?: number;
-      submittedMs?: number;
-      dequeuedMs?: number;
-      startedMs?: number;
-      completedMs?: number;
-      polledMs?: number;
-      presentedMs?: number;
-    } = {};
-    let completedWorkerStats: Window["__donnerWorkerStats"] | undefined;
-    // Last observation the poll made, reported on both the passing and the
-    // failing path. Three different faults share this wait's failure message -
-    // the sample never activated, the worker never returned a result, or a
-    // result landed that no app frame carried - and only the raw observation
-    // separates them.
-    //
-    // `workerBusy` answers the remaining question - whether a render is still
-    // in flight or was never started - but it is read ONCE after the wait
-    // ends, never inside the poll. A diagnostic that adds a round trip to
-    // every iteration changes the timing of the wait it is measuring, which
-    // is exactly the way an instrument stops observing its own subject.
-    let lastPresentationState: {
-      activeSample: Window["__donnerActiveSampleStats"];
-      frames: number;
-      worker: Window["__donnerWorkerStats"];
-    } | undefined;
-    // The exact qualifying capture must finish GPU execution. Its producer-clock
-    // completion timestamp is converted to the page clock before publication.
-    const presentationReady = async () => {
-      const state = await page.evaluate(() => ({
-        activeSample: window.__donnerActiveSampleStats,
-        frames: window.__donnerMainLoopRenderedFrames || 0,
-        worker: window.__donnerWorkerStats,
-        documentPresentation: window.__donnerPresentedDocumentStats,
-      }));
-      lastPresentationState = state;
-      if (state.activeSample?.sampleId === sample.id) {
-        phaseTimings.activatedMs = state.activeSample.activatedAtMs - clickStartedAt;
-      }
-      const completedResults = state.worker?.completedResults || 0;
-      if (state.worker && completedResults > beforeSample) {
-        completedWorkerStats = state.worker;
-        phaseTimings.polledMs = state.worker.publishedAtMs - clickStartedAt;
-        phaseTimings.completedMs = phaseTimings.polledMs - state.worker.pollDelayMs;
-        phaseTimings.startedMs = phaseTimings.completedMs - state.worker.workerMs;
-        phaseTimings.dequeuedMs = phaseTimings.startedMs - state.worker.dequeueToStartMs;
-        phaseTimings.submittedMs = phaseTimings.dequeuedMs - state.worker.queueWaitMs;
-      }
-      // Match GPU-complete document telemetry; CPU frame acceptance can precede its retirement.
-      const pixelsPresented = state.activeSample?.sampleId === sample.id
-        && completedResults > beforeSample
-        && state.frames > beforeFrames
-        && state.worker?.resultFramePresented === true
-        && state.documentPresentation?.documentGeneration === state.worker.documentGeneration
-        && state.documentPresentation?.frameVersion === state.worker.frameVersion
-        && Number.isFinite(state.worker?.resultFrameCompletedAtMs);
-      if (pixelsPresented) {
-        phaseTimings.presentedMs ??= state.worker!.resultFrameCompletedAtMs! - clickStartedAt;
-      }
-      return pixelsPresented;
-    };
-    try {
-      await expect.poll(presentationReady, {
-        message: `expected ${sample.name} to present a document frame in the editor canvas`,
-        timeout: kStallGuardMs,
-        intervals: [8, 16, 25, 50],
-      }).toBe(true);
-      firstUseCreationsAtPresentation = await readPipelinesCreatedAtFirstUse(page);
-    } finally {
-      // Best-effort, like the diagnostics below: a failed disarm must not replace the real failure.
-      const injected = await carouselGpuDelay?.finish()
-        .catch((error: unknown) => ({ disarmError: String(error) }));
-      if (injected) console.log(`carousel-canvas-gpu-delay ${JSON.stringify(injected)}`);
-      // Best-effort: a whole-test timeout tears the page down, and a rejection
-      // here must not replace the real failure.
-      const workerBusy = await page
-        .evaluate(() => window.__donnerInteractionStats?.workerBusy)
-        .catch(() => undefined);
-      console.log(
-        `carousel-frame-diagnostics sample=${sample.id} ${
-          JSON.stringify(await readCarouselFrameDiagnostics(page))
-        }`,
-      );
-      console.log(
-        `carousel-gpu-timeline sample=${sample.id} clickStartedAt=${clickStartedAt} ${
-          JSON.stringify(await readCarouselGpuTimeline(page))
-        }`,
-      );
-      console.log(
-        `carousel-presentation sample=${sample.id} timings=${JSON.stringify(phaseTimings)} worker=${
-          JSON.stringify(completedWorkerStats)
-        } last=${JSON.stringify(lastPresentationState)} workerBusy=${JSON.stringify(workerBusy)}${
-          holdsScheduledFrames
-            ? ` heldFrames=${JSON.stringify(await readHeldAnimationFrames(page))}`
-            : ""
-        }`,
-      );
-    }
-    if (holdsScheduledFrames) {
+    const presentationFault = flags.holdsScheduledFrames
+      ? await driveHeldCarouselRender(page, sample.name, flags.delayedControl)
+      : undefined;
+    const {
+      phaseTimings,
+      completedWorkerStats,
+      firstUseCreationsAtPresentation,
+    } = await waitForCarouselPresentation(page, {
+      sampleId: sample.id,
+      sampleName: sample.name,
+      clickStartedAt: baseline.clickStartedAt,
+      beforeSample: baseline.beforeSample,
+      beforeFrames: baseline.beforeFrames,
+      holdsScheduledFrames: flags.holdsScheduledFrames,
+      carouselGpuDelay,
+    });
+    if (flags.holdsScheduledFrames) {
       await expectEventFramePresentedHeldResult(page, completedWorkerStats, phaseTimings);
     }
     if (sample.id === "geode-splash") await expectGeodeSplashPostLoad(page, bounds);
     expect(phaseTimings.presentedMs).toBeDefined();
     expect(phaseTimings.completedMs).toBeDefined();
-    if (browserName === "chromium" || holdsScheduledFrames) {
-      const handoff = completedResultHandoff(phaseTimings.completedMs, phaseTimings.presentedMs);
-      const runtime = await page.evaluate(() => ({
-        backend: window.__donnerBackend,
-        viewport: { width: innerWidth, height: innerHeight },
-        dpr: devicePixelRatio,
-      }));
-      const pipelinesCreatedAtFirstUse = {
-        beforeClick: firstUseCreationsBeforeClick,
-        atPresentation: firstUseCreationsAtPresentation,
-      };
-      const report = { workload: sample.id, heldWorkerRaf: holdsScheduledFrames, browser: browserName,
-        ...runtime, ...packageHashes(), ...handoff, phaseTimings, presentationFault,
-        pipelineReadiness, pipelinesCreatedAtFirstUse, pipelineCompileFault,
-        pipelineCompileFaultAfterPresentation: compileFaultControl
-          ? await readOwnerPipelineCompileFault(page)
-          : undefined,
-        worker: completedWorkerStats };
-      const reportPath = testInfo.outputPath("nominal-completed-result-handoff.json");
-      await writeFile(reportPath, JSON.stringify(report, null, 2));
-      await testInfo.attach("nominal-completed-result-handoff", { path: reportPath,
-        contentType: "application/json" });
-      for (const value of Object.values(phaseTimings)) {
-        expect(Number.isFinite(value)).toBe(true);
-        expect(value).toBeGreaterThanOrEqual(0);
-      }
-      expect(Number.isFinite(handoff.handoffMs)).toBe(true);
-      expect(handoff.handoffMs).toBeGreaterThanOrEqual(0);
-      if (delayedControl) {
-        expect(presentationFault!.requested).toBeGreaterThan(0);
-        expect(presentationFault!.flushed).toBeGreaterThan(0);
-        // The held event tasks carried the presentation: the presenting frame retired only after
-        // they were released.
-        expect(
-          completedWorkerStats!.resultFrameCompletedAtMs!,
-          `the result presented before the held event tasks were released: ${JSON.stringify(report)}`,
-        ).toBeGreaterThan(presentationFault!.releaseRequestedAtMs);
-      }
-      // The pipelines this interaction draws with were built ahead of use, so it creates none at
-      // first use, in order with its own GPU work. Checked where it is verified, in Chromium;
-      // WebKit creates every pipeline at first use by design.
-      if (browserName === "chromium") {
-        expect(
-          pipelinesCreatedAtFirstUse.beforeClick !== null
-            && pipelinesCreatedAtFirstUse.atPresentation !== null,
-          `the GPU owner reported its first-use pipeline count: ${JSON.stringify(report)}`,
-        ).toBe(true);
-        expect(
-          pipelinesCreatedAtFirstUse.atPresentation,
-          `pipelines created at first use during the interaction: ${JSON.stringify(report)}`,
-        ).toBe(pipelinesCreatedAtFirstUse.beforeClick);
-      }
+    if (browserName === "chromium" || flags.holdsScheduledFrames) {
+      await recordAndAssertCarouselHandoff(page, testInfo, {
+        sampleId: sample.id,
+        browserName,
+        flags,
+        phaseTimings,
+        presentationFault,
+        pipelineReadiness,
+        firstUseCreationsBeforeClick: baseline.firstUseCreationsBeforeClick,
+        firstUseCreationsAtPresentation,
+        pipelineCompileFault,
+        completedWorkerStats,
+      });
     }
-    expect(
-      completedWorkerStats?.postPollFramesCompletedWithoutResult,
-      `a post-poll admitted frame omitted the completed capture: ${JSON.stringify(completedWorkerStats)}`,
-    ).toBe(0);
-    expect(completedWorkerStats?.presentationBoundaryKnown).toBe(true);
-    expect(completedWorkerStats?.framesPresentedWithoutResult).toBeGreaterThanOrEqual(
-      completedWorkerStats?.postPollFramesCompletedWithoutResult ?? 0,
+    await expectCarouselPostPresentationInvariants(
+      page,
+      completedWorkerStats,
+      baseline.deviceCreationsBeforeClick,
+      fatalMessages,
     );
-    if (kBackend === "geode" && (completedWorkerStats?.readbackCount || 0) > 0) {
-      expect(completedWorkerStats?.readbackWaitStrategy).toBe(kExpectedRasterWaitStrategy);
-    }
-    if (kBackend === "geode") {
-      expect(await page.evaluate(() => window.__donnerHeadlessDeviceCreations)).toBe(
-        deviceCreationsBeforeClick,
-      );
-    }
-    expect(fatalMessages).toEqual([]);
   });
 }
 

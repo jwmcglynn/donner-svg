@@ -1196,6 +1196,21 @@ TEST(CompositorGeodeSplashTest, SoftMaskOverlapHeldDragMatchesFullOwner) {
                                        kRecomposedOwnerParams);
 }
 
+TEST(CompositorGeodeSplashTest, SoftMaskOverlapHeldDragByAFractionInYMatchesFullOwner) {
+  const RenderViewport viewport{Vector2d(96, 96)};
+  const Vector2d offset(5, 0.5);
+  const HeldMaskedDragResult held =
+      RunHeldMaskedDrag(kSoftMaskOverlapSource, "#owner", "#target", offset, 1, viewport);
+  EXPECT_THAT(held.maskedChildComposeTiles, testing::Eq(1));
+  Vector2d referenceOffset;
+  const RendererBitmap reference = FreshOwnerTexture(kSoftMaskOverlapSource, "#owner", "#target",
+                                                     offset, viewport, &referenceOffset);
+  EXPECT_THAT(held.ownerCanvasOffset, testing::Eq(referenceOffset));
+  editor::tests::CompareBitmapToBitmap(held.ownerTexture, reference,
+                                       "soft_mask_overlap_fraction_in_y_vs_full_owner",
+                                       kRecomposedOwnerParams);
+}
+
 TEST(CompositorGeodeSplashTest, HeldDragMatchesFullOwnerWhenContentUsesOtherContent) {
   constexpr int kSteps = 2;
   // Each case sets the content of the owner's mask and the attributes of a shape beside the target.

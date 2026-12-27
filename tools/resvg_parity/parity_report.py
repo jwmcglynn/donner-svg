@@ -611,6 +611,7 @@ def _required_features_from_params(expression: str, category: str) -> tuple[set[
             "RendererBackendFeature::TextFull": "text-full",
             "RendererBackendFeature::FilterEffects": "filter-effects",
             "RendererBackendFeature::AsciiSnapshot": "ascii-snapshot",
+            "RendererBackendFeature::WebpImages": "webp-images",
         }
         feature = features.get(_normalize_cpp_expression(arguments[0]))
         if feature is None:
@@ -858,7 +859,7 @@ class CorpusLane:
         return self.corpus == "all" or path in text_cases
 
 
-_SIMPLE_TEXT = frozenset({"text", "filter-effects", "ascii-snapshot"})
+_SIMPLE_TEXT = frozenset({"text", "filter-effects", "ascii-snapshot", "webp-images"})
 _FULL_TEXT = _SIMPLE_TEXT | {"text-full"}
 # The `max` lane is the union of the two disjoint full-shaping wrappers, resvg_test_suite_max_text
 # and resvg_test_suite_max_nontext. The `geode_max_text` lane runs the text cases only: the other
@@ -3024,6 +3025,7 @@ _FEATURE_NAMES = {
     "TextFull": "text-full",
     "FilterEffects": "filter-effects",
     "AsciiSnapshot": "ascii-snapshot",
+    "WebpImages": "webp-images",
 }
 
 
@@ -3043,6 +3045,7 @@ _BUILD_FEATURE_GATES = {
     "Text": r"case RendererBackendFeature::Text:\s*return IsTextBuiltIn\(\);",
     "TextFull": r"case RendererBackendFeature::TextFull:\s*return IsFullTextBuiltIn\(\);",
     "FilterEffects": _macro_gate("FilterEffects", "DONNER_FILTERS_ENABLED"),
+    "WebpImages": r"case RendererBackendFeature::WebpImages:\s*return ImageLoader::IsWebpBuiltIn\(\);",
 }
 
 
@@ -3052,8 +3055,8 @@ def _check_capabilities(
     """Check that `function` returns true for `always` and follows the build for `build_gated`.
 
     A build-gated feature follows the configuration: text features through the run-time text
-    tier query and filter effects through their Bazel feature macro, so the corpus wrapper's text
-    and filter flags select it.
+    tier query, WebP images through the run-time decoder query and filter effects through their
+    Bazel feature macro, so the corpus wrapper's build flags select it.
     """
 
     body = _backend_function(source, function)
@@ -3071,13 +3074,13 @@ def _check_capabilities(
 def _check_geode_capabilities(source: str) -> None:
     _check_capabilities(source, "GeodeSupportsFeature", "Geode",
                         always={"FilterEffects", "AsciiSnapshot"},
-                        build_gated={"Text", "TextFull"})
+                        build_gated={"Text", "TextFull", "WebpImages"})
 
 
 def _check_tiny_capabilities(source: str) -> None:
     _check_capabilities(source, "TinySkiaSupportsFeature", "TinySkia",
                         always={"AsciiSnapshot"},
-                        build_gated={"Text", "TextFull", "FilterEffects"})
+                        build_gated={"Text", "TextFull", "FilterEffects", "WebpImages"})
 
 
 def _check_corpus_wrappers(source: str) -> None:

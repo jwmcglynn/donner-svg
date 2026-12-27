@@ -1,0 +1,102 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# The decoder and demuxer of libwebp, for //donner/svg/resources:image_loader. Donner builds it here
+# rather than taking the registry's module so that every build of Donner, also as a dependency,
+# compiles it with WebpLibraryConfig.h: that bounds the decoder's working memory, gives its symbols
+# names of their own, and leaves out unused code. tools/cmake/gen_cmakelists.py reads the source
+# lists below.
+
+SOURCES = [
+    "src/dec/alpha_dec.c",
+    "src/dec/buffer_dec.c",
+    "src/dec/frame_dec.c",
+    "src/dec/idec_dec.c",
+    "src/dec/io_dec.c",
+    "src/dec/quant_dec.c",
+    "src/dec/tree_dec.c",
+    "src/dec/vp8_dec.c",
+    "src/dec/vp8l_dec.c",
+    "src/dec/webp_dec.c",
+    "src/demux/demux.c",
+    "src/dsp/alpha_processing.c",
+    "src/dsp/alpha_processing_neon.c",
+    "src/dsp/alpha_processing_sse2.c",
+    "src/dsp/cpu.c",
+    "src/dsp/dec.c",
+    "src/dsp/dec_clip_tables.c",
+    "src/dsp/dec_neon.c",
+    "src/dsp/dec_sse2.c",
+    "src/dsp/filters.c",
+    "src/dsp/filters_neon.c",
+    "src/dsp/filters_sse2.c",
+    "src/dsp/lossless.c",
+    "src/dsp/lossless_avx2.c",
+    "src/dsp/lossless_neon.c",
+    "src/dsp/lossless_sse2.c",
+    "src/dsp/rescaler.c",
+    "src/dsp/rescaler_neon.c",
+    "src/dsp/rescaler_sse2.c",
+    "src/dsp/upsampling.c",
+    "src/dsp/upsampling_neon.c",
+    "src/dsp/upsampling_sse2.c",
+    "src/dsp/yuv.c",
+    "src/dsp/yuv_neon.c",
+    "src/dsp/yuv_sse2.c",
+    "src/utils/bit_reader_utils.c",
+    "src/utils/color_cache_utils.c",
+    "src/utils/filters_utils.c",
+    "src/utils/huffman_utils.c",
+    "src/utils/palette.c",
+    "src/utils/quant_levels_dec_utils.c",
+    "src/utils/random_utils.c",
+    "src/utils/rescaler_utils.c",
+    "src/utils/thread_utils.c",
+    "src/utils/utils.c",
+]
+
+# Compiled for SSE4.1 on x86-64 and used only on processors that have it.
+SSE41_SOURCES = [
+    "src/dsp/alpha_processing_sse41.c",
+    "src/dsp/dec_sse41.c",
+    "src/dsp/lossless_sse41.c",
+    "src/dsp/upsampling_sse41.c",
+    "src/dsp/yuv_sse41.c",
+]
+
+COPTS = [
+    "-include",
+    "donner/svg/resources/WebpLibraryConfig.h",
+]
+
+cc_library(
+    name = "headers",
+    hdrs = glob([
+        "src/**/*.h",
+    ]),
+    includes = [
+        ".",
+        "src",
+    ],
+    deps = ["@donner//donner/svg/resources:webp_working_memory"],
+)
+
+cc_library(
+    name = "sse41",
+    srcs = SSE41_SOURCES,
+    copts = COPTS + select({
+        "@platforms//cpu:x86_64": ["-msse4.1"],
+        "//conditions:default": [],
+    }),
+    deps = [":headers"],
+)
+
+cc_library(
+    name = "libwebp",
+    srcs = SOURCES,
+    copts = COPTS,
+    visibility = ["//visibility:public"],
+    deps = [
+        ":headers",
+        ":sse41",
+    ],
+)

@@ -233,7 +233,7 @@ bool VisitUninheritedReferences(const svg::PropertyRegistry& style, const Fragme
       return false;
     }
   }
-  if (!VisitNonEmpty(ReferenceFragment(style.mask.get()), visit)) {
+  if (!VisitNonEmpty(ReferenceFragment(style.firstMaskUrlReference()), visit)) {
     return false;
   }
   for (const svg::FilterEffect& effect :

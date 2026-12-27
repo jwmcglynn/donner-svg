@@ -17,8 +17,8 @@ namespace donner::svg {
 namespace {
 
 /// Resource loader that returns the fuzz input verbatim for any URL. This is used to feed raw
-/// bytes directly into the raster image decoder (stb_image), which is the highest-risk untrusted
-/// input surface in this directory.
+/// bytes directly into the raster image decoders (stb_image and libwebp), which are the
+/// highest-risk untrusted input surfaces in this directory.
 class FuzzResourceLoader : public ResourceLoaderInterface {
 public:
   explicit FuzzResourceLoader(std::vector<uint8_t> data) : data_(std::move(data)) {}
@@ -32,14 +32,12 @@ private:
   std::vector<uint8_t> data_;
 };
 
-/// Decodes every frame of an animated GIF twice, across a restart, checking that the retained
-/// bytes stay within two canvases plus one index per screen pixel whatever the frames declare, that
-/// the canvas keeps the screen size, and that no more frames play than were admitted.
-void DecodeEveryFrame(const std::shared_ptr<const GifAnimation>& animation) {
-  const std::size_t canvasBytes =
-      std::size_t(animation->size().x) * std::size_t(animation->size().y) * 4u;
-  std::unique_ptr<GifFrameDecoder> decoder =
-      GifFrameDecoder::Create(animation, [canvasBytes](std::size_t bytes) {
+/// Decodes every frame of an animated image twice, across a restart, checking that the retained
+/// bytes stay within two canvases plus one byte per canvas pixel whatever the frames declare, that
+/// the canvas keeps its size of \p canvasBytes, and that no more frames play than were admitted.
+void DecodeEveryFrame(const ImageAnimation& animation, std::size_t canvasBytes) {
+  const std::unique_ptr<ImageFrameDecoder> decoder =
+      animation.createDecoder([canvasBytes](std::size_t bytes) {
         if (bytes > canvasBytes * 2u + canvasBytes / 4u) {
           std::abort();
         }
@@ -52,8 +50,8 @@ void DecodeEveryFrame(const std::shared_ptr<const GifAnimation>& animation) {
     std::size_t frames = 0;
     while (decoder->advance()) {
       ++frames;
-      if (decoder->canvas().size() != canvasBytes || frames > animation->frames().size() ||
-          decoder->decodedBytesForTesting() > animation->decodedBytesPerPass()) {
+      if (decoder->canvas().size() != canvasBytes || frames > animation.frameCount() ||
+          decoder->decodedBytesForTesting() != std::uint64_t{frames} * canvasBytes) {
         std::abort();
       }
     }
@@ -90,14 +88,20 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   ImageLoader imageLoader(loader, UrlLoader::kDefaultMaximumResourceSize, &remainingResourceBytes,
                           maximumDecodedImageSize);
 
-  // Use a fixed URL with a raster image extension. The parser gates supported magic bytes before
-  // stb_image, so this exercises the PNG, JPEG, and GIF decoders on arbitrary fuzz bytes.
+  // Use a fixed URL with a raster image extension. The leading bytes, not the extension, select the
+  // decoder, so this exercises PNG, JPEG, GIF, and WebP on arbitrary fuzz bytes.
   auto result = imageLoader.fromUri("fuzz-input.png");
   if (std::holds_alternative<ImageResource>(result)) {
     const ImageResource& image = std::get<ImageResource>(result);
     if (image.data.size() > maximumDecodedImageSize || !canAccountInput ||
         remainingResourceBytes != maximumDecodedImageSize - image.data.size()) {
       std::abort();
+    }
+    // The GIF index is also checked below, against limits of its own.
+    if (image.animation != nullptr &&
+        std::uint64_t{image.animation->frameCount()} * image.data.size() <=
+            std::uint64_t{fuzzCanvasCap} * 4u) {
+      DecodeEveryFrame(*image.animation, image.data.size());
     }
   }
 
@@ -117,7 +121,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         std::uint64_t(animation->size().x) * std::uint64_t(animation->size().y) * 4u;
     const std::uint64_t maxFuzzPassBytes = std::uint64_t{fuzzCanvasCap} * 4u;
     if (canvasBytes <= fuzzCanvasCap && animation->decodedBytesPerPass() <= maxFuzzPassBytes) {
-      DecodeEveryFrame(std::make_shared<const GifAnimation>(std::move(*animation)));
+      DecodeEveryFrame(*std::make_shared<const GifAnimation>(std::move(*animation)),
+                       static_cast<std::size_t>(canvasBytes));
     }
   }
 

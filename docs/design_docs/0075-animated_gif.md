@@ -33,7 +33,8 @@ User-facing usage and host scheduling are documented in \ref GettingStartedAnima
 
 ## Non-Goals
 
-- Other animated raster formats (APNG, animated WebP).
+- Other animated raster formats (APNG). Animated WebP reuses this playback; see
+  [Animated WebP](#animated-webp).
 - Playing a GIF inside an SVG document loaded through `<image>`: such a sub-document is static, so
   its GIFs show their first frame.
 - A clock inside Donner. The host keeps choosing the document time.
@@ -137,9 +138,10 @@ The image's frame at document time `t` comes from the delays: the elapsed time w
 loop selects the frame, and after the last loop the last frame is held.
 
 A host can set any time, so a draw bounds its decode work. A draw advances the decoder by at most
-64 MiB of canvas bytes (about eight 1920x1080 frames); if the frame for `t` is behind the decoder,
-it restarts first, and the restart counts against the same budget. When the budget runs out before
-the frame for `t` is reached, the draw shows the newest frame reached and reports an immediate next
+64 MiB of decode work, counted per frame as under [Security / Privacy](#security--privacy): about
+eight 1920x1080 frames by their canvas bytes. If the frame for `t` is behind the decoder, it
+restarts first, and the restart counts against the same budget. When the budget runs out before the
+frame for `t` is reached, the draw shows the newest frame reached and reports an immediate next
 boundary, so the host draws again until the image has caught up. A forward step of one frame, the
 ordinary case, costs one frame.
 
@@ -156,6 +158,29 @@ active or a GIF is still catching up, and `std::nullopt` when static, finished, 
 decoder's retained buffers are charged to the document's decoded-image budget before it is created,
 through the non-latching decoded-image reservation.
 
+### Animated WebP
+
+An animated WebP plays through the same code. Playback, the document clock, the decoded-image
+reservations and the content-frame mark work on two base types, `ImageAnimation` (frame count,
+delays, loop count, held bytes) and `ImageFrameDecoder` (one frame per call onto a canvas), which
+the GIF and the WebP classes implement. The limits, the frame admission and the delay clamp are
+shared too. What differs:
+
+- `WebpAnimation::Parse` lets libwebp's demuxer index the file, copies the frame table and releases
+  the demuxer. A truncated file or a frame outside the canvas makes the image fail to load, as a
+  damaged still WebP does, instead of ending the admission.
+- Each frame decodes through libwebp to straight-alpha RGBA. The first is decoded in place; later
+  ones go to a buffer and then replace their rectangle or are blended over it. A frame's rectangle
+  may be cleared to transparent before the next frame; there is no restore to previous.
+- The file stores how often the animation plays, `0` for ever, so a stored `N` is `N - 1`
+  repetitions. The background color in the file is ignored, as browsers do.
+- libwebp's own memory is limited while it decodes a frame, by the frame's dimensions, and while it
+  indexes a file, by a fixed limit that has room for every frame the limits below admit. A file
+  whose frames and other chunks do not fit in the index shows its first frame only.
+- A later frame that does not decode, or needs more memory than it is allowed, ends the animation
+  before it. A first frame like that makes the image fail to load.
+- With `//donner/svg/resources:webp` off, none of this is built.
+
 ## Security / Privacy
 
 GIF bytes come from the document and are untrusted. Limits for the whole animation:
@@ -164,17 +189,18 @@ GIF bytes come from the document and are untrusted. Limits for the whole animati
 - Frames: 4096.
 - Duration: 600 seconds after the delay clamp.
 - Work per pass: canvas bytes summed over the admitted frames, at most 4096 per encoded input byte,
-  at least 1 MiB and at most 4 GiB.
+  at least 1 MiB and at most 4 GiB. A WebP frame counts 128 times its encoded size instead if that
+  is more than its canvas bytes.
 - LZW work per frame: at most twice the frame's pixels plus one chain. A frame's pixels are bounded
   by its data as well: with 12-bit codes and chains of at most 4096 entries, one input byte yields
   at most about 2731 pixels.
 
-Frames are admitted in file order until one of these is reached or a block is malformed
-(truncated, zero-size, outside the screen, or without any color table); the animation ends at the
-last admitted frame. An animation whose first frame is not admitted is no animation, and the image
-behaves as it does today. The work bound is a CPU bound per pass, not a memory bound: each frame is
-charged the full canvas it produces, so a pass, including the replay after a restart, decodes at
-most that budget.
+Frames are admitted in file order until one of these is reached or a block is malformed (truncated,
+zero-size, outside the screen, or without any color table); the animation ends at the last admitted
+frame. An animation whose first frame is not admitted is no animation, and the image behaves as it
+does today. The work bound is a CPU bound per pass, not a memory bound: each frame is charged at
+least the full canvas it produces, so a pass, including the replay after a restart, decodes at most
+that budget.
 
 Memory retained, with every size computed in 64 bits and checked before narrowing to `size_t`:
 
@@ -190,6 +216,10 @@ Memory retained, with every size computed in 64 bits and checked before narrowin
   frame restores to previous, and the color indices of the largest frame's part inside the screen,
   at most one byte per screen pixel. Charged by `GifFrameDecoder::Create` before anything is
   allocated.
+- `WebpAnimation`: as `GifAnimation`, with one fixed-size entry per frame.
+- `WebpFrameDecoder`: the RGBA canvas, and four bytes per pixel of the largest frame after the
+  first. Charged by `WebpFrameDecoder::Create` before anything is allocated. Not charged: libwebp's
+  working memory, which has the limits above and is released after each frame.
 - LZW tables: about 20 KiB, fixed, on the stack while one frame decodes. Not charged.
 
 While indexing, the frame list grows to at most 4096 entries and is released if indexing fails or
@@ -242,6 +272,12 @@ Each stage B invariant also has a CI target that enforces it:
   `//donner/editor/tests:async_svg_document_tests`, `//donner/editor/tests:editor_shell_tests`,
   `//examples:svg_animation_test`, and `//tools:documented_examples_tests`.
 
+Animated WebP has its own targets: `//donner/svg/resources:webp_animation_tests` for indexing,
+timing, compositing, each limit and malformed files, `//donner/svg/resources:image_loader_tests`
+for admission and the first frame, `//donner/svg/renderer/tests:webp_playback_tests` for frame
+selection, invalidation and secure static mode on TinySkia and Geode, and the image loader fuzzer
+with a seed for each refusal.
+
 ## Testing and Validation
 
 - Stage A: unit tests of indexing, delays and the clamp, loop counts, lazy one-frame-per-call
@@ -269,7 +305,8 @@ Each stage B invariant also has a CI target that enforces it:
   ([#2899](https://github.com/jwmcglynn/donner/issues/2899)).
 - A positive Netscape loop count `N` plays the animation `N + 1` times (`N` repetitions after the
   initial play) and holds the last frame; `0` repeats forever; an absent extension plays once.
-- A GIF inside an SVG document loaded through `<image>` shows its first frame.
+- A stored WebP play count `N` plays the animation `N` times.
+- A GIF or WebP inside an SVG document loaded through `<image>` shows its first frame.
 
 ## Open Questions
 

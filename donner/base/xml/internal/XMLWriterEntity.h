@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -16,8 +17,17 @@ struct XmlEntityWriteOptions {
   bool (*skipEntity)(const Registry&, Entity) = nullptr;
   /// Returns true for element entities created without an `XMLNodeTypeComponent`.
   bool (*isElementEntity)(const Registry&, Entity) = nullptr;
-  /// Emit `xmlns="http://www.w3.org/2000/svg"` on the root element when unprefixed and missing.
-  bool addSvgXmlnsIfMissing = false;
+  /// Namespace URI of the root element. If not empty, the root element declares it for its own
+  /// prefix, or as the default namespace, unless it has such a declaration.
+  std::string_view rootNamespaceUri;
+  /// Returns whether an element belongs to \ref rootNamespaceUri, or `std::nullopt` if unknown. If
+  /// set, a root element outside of that namespace does not declare it, and every element without a
+  /// prefix gets a default namespace declaration if the text would otherwise change the answer.
+  std::optional<bool> (*isInRootNamespace)(const Registry&, Entity) = nullptr;
+  /// If set, the root element also declares every namespace prefix that names in the subtree use
+  /// and that it only inherits, so the text stands on its own. A prefix is looked up from the root
+  /// element upwards and then, for an element outside of the document tree, from this entity.
+  Entity inheritedNamespaceScope = entt::null;
 };
 
 /**
@@ -32,7 +42,7 @@ bool IsValidXmlNCName(std::string_view name);
  * Refuses unrepresentable names, characters, comments, CDATA, or PIs rather than omitting them.
  *
  * @param root Entity handle carrying a `TreeComponent`.
- * @param options Optional skip predicate and root namespace behavior.
+ * @param options Optional skip predicate and namespace declarations of the root element.
  * @return Serialized XML bytes, or a \ref WriteError.
  */
 Expected<std::string, WriteError> WriteXmlEntity(EntityHandle root,

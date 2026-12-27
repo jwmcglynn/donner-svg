@@ -19,9 +19,10 @@ struct SvgImageContent {
 };
 
 /**
- * Utility class for loading images from a URI. Supports both raster images (PNG, JPEG, GIF) and
- * SVG images. Raster images are decoded into pixel data (\ref ImageResource), while SVG images
- * are returned as raw bytes (\ref SvgImageContent) for parsing by the caller.
+ * Utility class for loading images from a URI. Supports raster images (PNG, JPEG, GIF, and
+ * still-image WebP) and SVG images. Raster images are decoded into pixel data
+ * (\ref ImageResource), while SVG images are returned as raw bytes (\ref SvgImageContent) for
+ * parsing by the caller.
  */
 class ImageLoader {
 public:
@@ -55,8 +56,8 @@ public:
    * decoded raster output.
    * @param maximumDecodedImageSize Maximum decoded RGBA bytes accepted for one image.
    * @param decodedImageAdmission Optional exact decoded-byte admission callback.
-   * @param animationAdmission Optional non-fatal admission callback for retained animated-GIF
-   *   index bytes; returning false keeps the static first frame without animation.
+   * @param animationAdmission Optional non-fatal admission callback for the retained index bytes of
+   * an animated GIF or WebP; returning false keeps the static first frame without animation.
    */
   explicit ImageLoader(ResourceLoaderInterface& resourceLoader,
                        size_t maximumResourceSize = UrlLoader::kDefaultMaximumResourceSize,
@@ -69,6 +70,13 @@ public:
         maximumDecodedImageSize_(maximumDecodedImageSize),
         decodedImageAdmission_(std::move(decodedImageAdmission)),
         animationAdmission_(std::move(animationAdmission)) {}
+
+  /**
+   * Whether this build decodes WebP. The `//donner/svg/resources:webp` build setting, or
+   * `DONNER_WEBP` in CMake, turns it off; WebP images then fail with
+   * \ref UrlLoaderError::WebpNotBuiltIn.
+   */
+  static bool IsWebpBuiltIn();
 
   /// Destructor.
   ~ImageLoader() = default;

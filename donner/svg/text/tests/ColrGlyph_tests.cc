@@ -13,6 +13,7 @@
 namespace donner::svg {
 namespace {
 
+using ::testing::DoubleNear;
 using ::testing::Eq;
 using ::testing::Optional;
 using ::testing::SizeIs;
@@ -509,6 +510,194 @@ TEST(ColrGlyphTest, RejectsNonZeroClipListOffset) {
   const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
   ASSERT_TRUE(static_cast<bool>(font));
   EXPECT_EQ(QueryColrGlyphLayers(manager, font, 1), std::nullopt);
+}
+
+std::optional<std::vector<ColrGlyphLayer>> QuerySingleTransformV1(
+    const std::vector<std::uint8_t>& transformPayload) {
+  std::vector<std::uint8_t> fontBytes = BaseFontBytes();
+  if (fontBytes.empty()) {
+    return std::nullopt;
+  }
+  const std::vector<std::uint8_t> cpal = BuildCpalTable({css::RGBA(0x10, 0xA0, 0x20, 0xFF)});
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, 0u);
+  // BaseGlyphList (10 bytes): glyph 1 -> transform node at offset 44.
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, 10u);
+
+  // Transform node pointing immediately past itself to PaintGlyph(2) -> PaintSolid(0, 1.0).
+  colr.push_back(transformPayload[0]);
+  AppendBe24(colr, static_cast<std::uint32_t>(transformPayload.size() + 3u));
+  colr.insert(colr.end(), transformPayload.begin() + 1, transformPayload.end());
+
+  colr.push_back(10u);
+  AppendBe24(colr, 6u);
+  tests::AppendBe16(colr, 2u);
+  colr.push_back(2u);
+  tests::AppendBe16(colr, 0u);
+  tests::AppendBe16(colr, 0x4000u);
+
+  fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  if (!static_cast<bool>(font)) {
+    return std::nullopt;
+  }
+  return QueryColrGlyphLayers(manager, font, 1);
+}
+
+std::optional<std::vector<ColrGlyphLayer>> QueryTruncatedTransformV1(
+    const std::vector<std::uint8_t>& transformNode) {
+  std::vector<std::uint8_t> fontBytes = BaseFontBytes();
+  if (fontBytes.empty()) {
+    return std::nullopt;
+  }
+  const std::vector<std::uint8_t> cpal = BuildCpalTable({css::RGBA(0x10, 0xA0, 0x20, 0xFF)});
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, 0u);
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, 10u);
+  colr.insert(colr.end(), transformNode.begin(), transformNode.end());
+
+  fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  if (!static_cast<bool>(font)) {
+    return std::nullopt;
+  }
+  return QueryColrGlyphLayers(manager, font, 1);
+}
+
+std::vector<std::uint8_t> MakePayload(std::uint8_t format,
+                                      const std::vector<std::uint16_t>& words) {
+  std::vector<std::uint8_t> payload{format};
+  for (const std::uint16_t word : words) {
+    tests::AppendBe16(payload, word);
+  }
+  return payload;
+}
+
+TEST(ColrGlyphTest, ResolvesColrV1ScaleAroundCenter) {
+  // Format 18: scaleX=1.5 (0x6000), scaleY=0.5 (0x2000), center=(100, 40).
+  const auto layers = QuerySingleTransformV1(MakePayload(18u, {0x6000u, 0x2000u, 100u, 40u}));
+  ASSERT_TRUE(layers.has_value());
+  ASSERT_THAT(*layers, SizeIs(1u));
+  const Transform2d& glyphFromLayer = (*layers)[0].glyphFromLayer;
+  EXPECT_THAT(glyphFromLayer.data[0], DoubleNear(1.5, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[1], DoubleNear(0.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[2], DoubleNear(0.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[3], DoubleNear(0.5, 1e-6));
+  const Vector2d fixed = glyphFromLayer.transformPosition(Vector2d(100.0, 40.0));
+  EXPECT_THAT(fixed.x, DoubleNear(100.0, 1e-6));
+  EXPECT_THAT(fixed.y, DoubleNear(40.0, 1e-6));
+  const Vector2d moved = glyphFromLayer.transformPosition(Vector2d(110.0, 60.0));
+  EXPECT_THAT(moved.x, DoubleNear(115.0, 1e-6));
+  EXPECT_THAT(moved.y, DoubleNear(50.0, 1e-6));
+}
+
+TEST(ColrGlyphTest, ResolvesColrV1ScaleUniformAndAroundCenter) {
+  // Format 20: scale=0.75 (0x3000 in F2DOT14).
+  const auto uniform = QuerySingleTransformV1(MakePayload(20u, {0x3000u}));
+  ASSERT_TRUE(uniform.has_value());
+  ASSERT_THAT(*uniform, SizeIs(1u));
+  EXPECT_THAT((*uniform)[0].glyphFromLayer.data[0], DoubleNear(0.75, 1e-6));
+  EXPECT_THAT((*uniform)[0].glyphFromLayer.data[3], DoubleNear(0.75, 1e-6));
+  EXPECT_THAT((*uniform)[0].glyphFromLayer.data[4], DoubleNear(0.0, 1e-6));
+  EXPECT_THAT((*uniform)[0].glyphFromLayer.data[5], DoubleNear(0.0, 1e-6));
+
+  // Format 22: scale=-0.5 (0xE000 in F2DOT14), center=(80, -20).
+  const auto centered =
+      QuerySingleTransformV1(MakePayload(22u, {0xE000u, 80u, static_cast<std::uint16_t>(-20)}));
+  ASSERT_TRUE(centered.has_value());
+  ASSERT_THAT(*centered, SizeIs(1u));
+  const Transform2d& glyphFromLayer = (*centered)[0].glyphFromLayer;
+  EXPECT_THAT(glyphFromLayer.data[0], DoubleNear(-0.5, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[3], DoubleNear(-0.5, 1e-6));
+  const Vector2d fixed = glyphFromLayer.transformPosition(Vector2d(80.0, -20.0));
+  EXPECT_THAT(fixed.x, DoubleNear(80.0, 1e-6));
+  EXPECT_THAT(fixed.y, DoubleNear(-20.0, 1e-6));
+  const Vector2d moved = glyphFromLayer.transformPosition(Vector2d(100.0, 0.0));
+  EXPECT_THAT(moved.x, DoubleNear(70.0, 1e-6));
+  EXPECT_THAT(moved.y, DoubleNear(-30.0, 1e-6));
+}
+
+TEST(ColrGlyphTest, ResolvesColrV1RotateAroundCenter) {
+  // Format 26: angle=0.5 (+90 degrees CCW in Y-up font space), center=(100, 40).
+  const auto layers = QuerySingleTransformV1(MakePayload(26u, {0x2000u, 100u, 40u}));
+  ASSERT_TRUE(layers.has_value());
+  ASSERT_THAT(*layers, SizeIs(1u));
+  const Transform2d& glyphFromLayer = (*layers)[0].glyphFromLayer;
+  const Vector2d fixed = glyphFromLayer.transformPosition(Vector2d(100.0, 40.0));
+  EXPECT_THAT(fixed.x, DoubleNear(100.0, 1e-6));
+  EXPECT_THAT(fixed.y, DoubleNear(40.0, 1e-6));
+  const Vector2d moved = glyphFromLayer.transformPosition(Vector2d(110.0, 40.0));
+  EXPECT_THAT(moved.x, DoubleNear(100.0, 1e-6));
+  EXPECT_THAT(moved.y, DoubleNear(50.0, 1e-6));
+}
+
+TEST(ColrGlyphTest, ResolvesColrV1SkewAndSkewAroundCenter) {
+  // Format 28: xSkew=0.25 (45 deg, tan=1), ySkew=-0.25 (-45 deg, tan=-1).
+  const auto skew = QuerySingleTransformV1(MakePayload(28u, {0x1000u, 0xF000u}));
+  ASSERT_TRUE(skew.has_value());
+  ASSERT_THAT(*skew, SizeIs(1u));
+  const Transform2d& glyphFromLayer = (*skew)[0].glyphFromLayer;
+  EXPECT_THAT(glyphFromLayer.data[0], DoubleNear(1.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[1], DoubleNear(-1.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[2], DoubleNear(-1.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[3], DoubleNear(1.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[4], DoubleNear(0.0, 1e-6));
+  EXPECT_THAT(glyphFromLayer.data[5], DoubleNear(0.0, 1e-6));
+
+  // Format 30: xSkew=0.25 (45 deg), ySkew=0, center=(50, 20).
+  const auto centered = QuerySingleTransformV1(MakePayload(30u, {0x1000u, 0x0000u, 50u, 20u}));
+  ASSERT_TRUE(centered.has_value());
+  ASSERT_THAT(*centered, SizeIs(1u));
+  const Transform2d& centeredGlyphFromLayer = (*centered)[0].glyphFromLayer;
+  const Vector2d fixed = centeredGlyphFromLayer.transformPosition(Vector2d(50.0, 20.0));
+  EXPECT_THAT(fixed.x, DoubleNear(50.0, 1e-6));
+  EXPECT_THAT(fixed.y, DoubleNear(20.0, 1e-6));
+  const Vector2d moved = centeredGlyphFromLayer.transformPosition(Vector2d(50.0, 30.0));
+  EXPECT_THAT(moved.x, DoubleNear(40.0, 1e-6));
+  EXPECT_THAT(moved.y, DoubleNear(30.0, 1e-6));
+}
+
+TEST(ColrGlyphTest, RejectsSingularColrV1SkewAngles) {
+  // Exact +/-90 and +/-270 degrees (0.5, -0.5, 1.5, -1.5 half-turns in F2DOT14).
+  static constexpr std::uint16_t kSingularAngles[] = {0x2000u, 0xE000u, 0x6000u, 0xA000u};
+  for (const std::uint16_t angle : kSingularAngles) {
+    EXPECT_THAT(QuerySingleTransformV1(MakePayload(28u, {angle, 0u})), Eq(std::nullopt));
+    EXPECT_THAT(QuerySingleTransformV1(MakePayload(28u, {0u, angle})), Eq(std::nullopt));
+    EXPECT_THAT(QuerySingleTransformV1(MakePayload(30u, {angle, 0u, 10u, 20u})), Eq(std::nullopt));
+  }
+}
+
+TEST(ColrGlyphTest, RejectsTruncatedColrV1TransformFormats) {
+  // Build each format with relOffset=4 so the offset check passes and the field reader rejects
+  // the missing trailing byte.
+  const std::vector<std::pair<std::uint8_t, std::size_t>> kFormats = {
+      {18u, 12u}, {20u, 6u}, {22u, 10u}, {26u, 10u}, {28u, 8u}, {30u, 12u},
+  };
+  for (const auto& [format, fullSize] : kFormats) {
+    std::vector<std::uint8_t> node(fullSize - 1u, 0u);
+    node[0] = format;
+    node[3] = 4u;
+    EXPECT_THAT(QueryTruncatedTransformV1(node), Eq(std::nullopt))
+        << "format " << static_cast<int>(format);
+  }
+}
+
+TEST(ColrGlyphTest, RejectsVariableColrV1TransformFormats) {
+  // Odd formats 15..31 are PaintVar* and remain unsupported.
+  for (std::uint8_t format = 15u; format <= 31u; format = static_cast<std::uint8_t>(format + 2u)) {
+    EXPECT_THAT(QuerySingleTransformV1(MakePayload(format, {0u, 0u, 0u, 0u, 0u})), Eq(std::nullopt))
+        << "format " << static_cast<int>(format);
+  }
 }
 
 }  // namespace

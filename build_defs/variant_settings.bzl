@@ -22,6 +22,7 @@ VARIANT_SETTINGS = {
     "//donner/svg/renderer:text": True,
     "//donner/svg/renderer:text_full": False,
     "//donner/svg/renderer/geode:enable_geode": False,
+    "//donner/svg/resources:webp": True,
 }
 
 # Variant settings that the variant-neutral configuration carries over unchanged instead of

@@ -8,6 +8,7 @@ attribute both that bundled runtime and the configured C++ and font closure of t
 """
 
 import json
+import os
 import pathlib
 import sys
 import unittest
@@ -28,6 +29,9 @@ COMMON_DEPENDENCIES = {
     "stb",
     "zlib",
 }
+
+# Linked unless the build turns WebP decoding off.
+WEBP_DEPENDENCIES = {"libwebp"} if os.environ["DONNER_EXPECT_WEBP_BUILT_IN"] == "1" else set()
 
 TEXT_DEPENDENCIES = {
     "public-sans",
@@ -144,6 +148,7 @@ class RendererWasmNoticeTest(unittest.TestCase):
             expected = (
                 set(BUNDLED_RUNTIME)
                 | COMMON_DEPENDENCIES
+                | WEBP_DEPENDENCIES
                 | spec["backend_required"]
                 | (TEXT_DEPENDENCIES if spec["text"] else set())
             )

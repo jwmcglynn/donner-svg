@@ -501,10 +501,9 @@ bool isBackendAllowed(RendererBackend backend, const ImageComparisonParams& para
 std::optional<RendererBackendFeature> missingRequiredFeature(RendererBackend backend,
                                                              uint32_t requiredFeatures) {
   constexpr RendererBackendFeature kFeatures[] = {
-      RendererBackendFeature::Text,
-      RendererBackendFeature::TextFull,
-      RendererBackendFeature::FilterEffects,
-      RendererBackendFeature::AsciiSnapshot,
+      RendererBackendFeature::Text,          RendererBackendFeature::TextFull,
+      RendererBackendFeature::FilterEffects, RendererBackendFeature::AsciiSnapshot,
+      RendererBackendFeature::WebpImages,
   };
 
   for (RendererBackendFeature feature : kFeatures) {

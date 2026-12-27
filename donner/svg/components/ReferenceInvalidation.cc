@@ -230,7 +230,7 @@ std::unordered_map<Entity, std::vector<Entity>> ClipAndMaskUsers(Registry& regis
         addUser(*reference, entity);
       }
     }
-    if (const std::optional<Reference> mask = style.properties()->mask.get()) {
+    if (const std::optional<Reference> mask = style.properties()->firstMaskUrlReference()) {
       addUser(*mask, entity);
     }
   }
@@ -895,7 +895,7 @@ bool StyleReferencesChangedId(const PropertyRegistry& properties,
       return true;
     }
   }
-  return OptionalReferencesChangedId(properties.mask.get(), changedIds) ||
+  return OptionalReferencesChangedId(properties.firstMaskUrlReference(), changedIds) ||
          FilterListReferencesChangedId(properties.filter.get(), changedIds) ||
          OptionalReferencesChangedId(properties.markerStart.get(), changedIds) ||
          OptionalReferencesChangedId(properties.markerMid.get(), changedIds) ||

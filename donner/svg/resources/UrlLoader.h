@@ -15,11 +15,12 @@ namespace donner::svg {
  */
 enum class UrlLoaderError : uint8_t {
   NotFound,           ///< The file was not found.
-  UnsupportedFormat,  ///< The format is not supported (for images, mime type must be either
-                      ///< "image/png" or "image/jpeg").
+  UnsupportedFormat,  ///< The declared format, or the format or animation found in the contents, is
+                      ///< unsupported by the consuming loader.
   InvalidDataUrl,     ///< The data URL is invalid.
   DataCorrupt,        ///< The loaded data is corrupt and cannot be decoded.
   ResourceTooLarge,   ///< The loaded or decoded resource exceeds the byte limit.
+  WebpNotBuiltIn,     ///< The image is WebP and this build has no WebP decoder.
 };
 
 /// Converts a \ref UrlLoaderError to a human-readable string.
@@ -30,6 +31,8 @@ inline std::string_view ToString(UrlLoaderError err) {
     case UrlLoaderError::InvalidDataUrl: return "Invalid data URL";
     case UrlLoaderError::DataCorrupt: return "Data corrupted";
     case UrlLoaderError::ResourceTooLarge: return "Resource too large";
+    case UrlLoaderError::WebpNotBuiltIn:
+      return "Unsupported format: this build has no WebP decoder";
   }
 
   UTILS_UNREACHABLE();

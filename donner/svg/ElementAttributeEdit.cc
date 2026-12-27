@@ -467,7 +467,20 @@ std::optional<ParseDiagnostic> ApplyEditedTypedAttribute(const SVGElement& eleme
 
 namespace {
 
-bool AddPayloadBytes(std::size_t& sourceBytes, std::size_t& attributeCount,
+bool IsHrefDataUrl(EntityHandle handle, const xml::XMLQualifiedNameRef& name,
+                   std::string_view value) {
+  if (name.name != "href") {
+    return false;
+  }
+  if (!name.namespacePrefix.empty() &&
+      !xml::components::IsXLinkAttribute(*handle.registry(), handle.entity(), name, "href")) {
+    return false;
+  }
+  return components::ParsedPayloadResourceBudget::isDataUrlValue(value);
+}
+
+bool AddPayloadBytes(std::size_t& sourceBytes, std::size_t& opaqueDataBytes,
+                     std::size_t& attributeCount, EntityHandle handle,
                      const xml::XMLQualifiedNameRef& name, std::string_view value) {
   if (name.namespacePrefix.size() > std::numeric_limits<std::size_t>::max() - sourceBytes) {
     return false;
@@ -477,10 +490,11 @@ bool AddPayloadBytes(std::size_t& sourceBytes, std::size_t& attributeCount,
     return false;
   }
   sourceBytes += name.name.size();
-  if (value.size() > std::numeric_limits<std::size_t>::max() - sourceBytes) {
+  std::size_t& target = IsHrefDataUrl(handle, name, value) ? opaqueDataBytes : sourceBytes;
+  if (value.size() > std::numeric_limits<std::size_t>::max() - target) {
     return false;
   }
-  sourceBytes += value.size();
+  target += value.size();
   ++attributeCount;
   return true;
 }
@@ -490,7 +504,9 @@ bool AddPayloadBytes(std::size_t& sourceBytes, std::size_t& attributeCount,
 std::optional<std::size_t> ProspectiveAttributePayloadBytes(
     const SVGElement& element, const xml::XMLQualifiedNameRef& editedName,
     std::optional<std::string_view> newValue) {
+  const EntityHandle handle = element.entityHandle();
   std::size_t sourceBytes = 0;
+  std::size_t opaqueDataBytes = 0;
   std::size_t attributeCount = 0;
   bool sawEdited = false;
   for (const xml::XMLQualifiedNameRef& attr : element.attributes()) {
@@ -505,17 +521,18 @@ std::optional<std::size_t> ProspectiveAttributePayloadBytes(
       }
       effectiveValue = *existingValue;
     }
-    if (effectiveValue.has_value() &&
-        !AddPayloadBytes(sourceBytes, attributeCount, attr, *effectiveValue)) {
+    if (effectiveValue.has_value() && !AddPayloadBytes(sourceBytes, opaqueDataBytes, attributeCount,
+                                                       handle, attr, *effectiveValue)) {
       return std::nullopt;
     }
   }
   if (!sawEdited && newValue.has_value() &&
-      !AddPayloadBytes(sourceBytes, attributeCount, editedName, *newValue)) {
+      !AddPayloadBytes(sourceBytes, opaqueDataBytes, attributeCount, handle, editedName,
+                       *newValue)) {
     return std::nullopt;
   }
-  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(sourceBytes,
-                                                                         attributeCount);
+  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(
+      sourceBytes, opaqueDataBytes, attributeCount);
 }
 
 }  // namespace donner::svg

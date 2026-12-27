@@ -149,6 +149,39 @@ for (let i = 0; i < pixels.length; i++) {
 }
 donnerFreePixels(ptr);
 
+// A WebP image that needs more working memory than its dimensions allow is refused without growing
+// the heap, and the module still renders afterwards.
+if (process.env["DONNER_EXPECT_WEBP_BUILT_IN"] === "1") {
+  const renderWebp = (base64) => {
+    const webpPtr = donnerRenderSvg(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image width="8" height="8" ' +
+        'href="data:image/webp;base64,' + base64 + '"/></svg>', 8, 8);
+    if (webpPtr === 0) {
+      fail("render with a WebP image returned null: " + donnerGetError());
+    }
+    const painted = Module.HEAPU8.subarray(webpPtr, webpPtr + 8 * 8 * 4).some((byte) => byte !== 0);
+    donnerFreePixels(webpPtr);
+    return painted;
+  };
+  const validWebp = "UklGRhwAAABXRUJQVlA4TA8AAAAvAAAAEAcQ/Y8CBiKi/wEA";
+  const oversizedWorkWebp =
+    "UklGRjQAAABXRUJQVlA4TCgAAAAvH8AHAG44wPkBBgpQgAIMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  if (!renderWebp(validWebp)) {
+    fail("a valid WebP image was not painted");
+  }
+  const heapBefore = Module.HEAPU8.byteLength;
+  if (renderWebp(oversizedWorkWebp)) {
+    fail("a WebP image over the working-memory limit was painted");
+  }
+  const heapGrowth = Module.HEAPU8.byteLength - heapBefore;
+  if (heapGrowth > 4 * 1024 * 1024) {
+    fail("a refused WebP image grew the heap by " + heapGrowth + " bytes");
+  }
+  if (!renderWebp(validWebp)) {
+    fail("a valid WebP image was not painted after a refused one");
+  }
+}
+
 console.log("HASH=" + hash.toString(16).padStart(8, "0"));
 console.log("NONZERO=" + nonZero + "/" + total);
 console.log("BYTES=" + total);

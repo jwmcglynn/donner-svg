@@ -20,6 +20,7 @@
 #include "donner/svg/renderer/geode/GeodeWgpuAdapterDevice.h"
 #endif
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
+#include "donner/svg/resources/ImageLoader.h"
 #include "donner/svg/text/TextTier.h"
 
 namespace donner::svg {
@@ -75,6 +76,7 @@ bool GeodeSupportsFeature(RendererBackendFeature feature) {
     case RendererBackendFeature::Text: return IsTextBuiltIn();
     case RendererBackendFeature::TextFull: return IsFullTextBuiltIn();
     case RendererBackendFeature::AsciiSnapshot: return true;
+    case RendererBackendFeature::WebpImages: return ImageLoader::IsWebpBuiltIn();
   }
 
   return false;
@@ -150,7 +152,7 @@ public:
       }
     }
     // Registered cases include disabled cases; a corpus change needs explicit review.
-    constexpr size_t kReviewedGeodeGoldenCases = 1755;
+    constexpr size_t kReviewedGeodeGoldenCases = 1757;
     if (geodeCases != kReviewedGeodeGoldenCases || tinyCases != geodeCases) {
       FAIL() << "resvg wgpu reference case census changed: GeodeGolden=" << geodeCases
              << ", TinyGolden=" << tinyCases << ", reviewed=" << kReviewedGeodeGoldenCases;

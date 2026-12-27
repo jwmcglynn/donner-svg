@@ -177,10 +177,10 @@ TEST(RendererAnimation, AnimatedKeywordsAcceptCssTokens) {
     EXPECT_THAT(marker.orient, testing::Optional(MarkerOrient::AutoStartReverse()));
     EXPECT_THAT(ElementComponent<AnimatedTextComponent>(document, "text").lengthAdjust,
                 testing::Optional(LengthAdjust::SpacingAndGlyphs));
-    const auto textPath = ElementComponent<TextPathComponent>(document, "textPath");
-    EXPECT_EQ(textPath.side, TextPathSide::Right);
-    EXPECT_EQ(textPath.method, TextPathMethod::Stretch);
-    EXPECT_EQ(textPath.spacing, TextPathSpacing::Auto);
+    const auto textPath = ElementComponent<AnimatedTextPathComponent>(document, "textPath");
+    EXPECT_THAT(textPath.side, testing::Optional(TextPathSide::Right));
+    EXPECT_THAT(textPath.method, testing::Optional(TextPathMethod::Stretch));
+    EXPECT_THAT(textPath.spacing, testing::Optional(TextPathSpacing::Auto));
   }
 }
 

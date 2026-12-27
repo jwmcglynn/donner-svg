@@ -118,6 +118,183 @@ std::string StreamValueToString(void (*write)(std::ostream&, const void*), const
   return out;
 }
 
+std::string SerializeMaskPosition(const MaskPosition& position) {
+  std::string out = position.x.fromFarEdge ? "right " : "left ";
+  out.append(std::string_view(position.x.offset.toRcString()));
+  out += position.y.fromFarEdge ? " bottom " : " top ";
+  out.append(std::string_view(position.y.offset.toRcString()));
+  return out;
+}
+
+std::string SerializeMaskSize(const MaskSize& size) {
+  if (size.mode == MaskSize::Mode::Cover) {
+    return "cover";
+  }
+  if (size.mode == MaskSize::Mode::Contain) {
+    return "contain";
+  }
+  std::string out = size.width ? std::string(std::string_view(size.width->toRcString())) : "auto";
+  out += " ";
+  out += size.height ? std::string(std::string_view(size.height->toRcString())) : "auto";
+  return out;
+}
+
+std::optional<std::string> SerializeGradientStops(const std::vector<CssGradientStop>& stops,
+                                                  const AnimationValueContext& context,
+                                                  AnimationResourceBudget* budget) {
+  if (!budget || stops.size() > kMaxCssGradientStops ||
+      !budget->reserveSourceBytes(stops.size() * 64)) {
+    return std::nullopt;
+  }
+  std::string out;
+  for (std::size_t i = 0; i < stops.size(); ++i) {
+    if (i > 0) {
+      out += ", ";
+    }
+    if (stops[i].transitionHint.has_value()) {
+      out.append(std::string_view(stops[i].transitionHint->toRcString()));
+      out += ", ";
+    }
+    out += stops[i].color.resolve(context.currentColor, 1).toHexString();
+    if (stops[i].position.has_value()) {
+      out += " ";
+      out.append(std::string_view(stops[i].position->toRcString()));
+    }
+  }
+  return out;
+}
+
+std::string SerializeLinearDirection(const CssLinearGradient& lin) {
+  if (lin.directionKind == CssLinearGradient::DirectionKind::Angle) {
+    return donner::detail::FormatNumberForSVG(lin.angleDeg) + "deg";
+  }
+  std::string out = "to";
+  if (lin.toX < 0) {
+    out += " left";
+  } else if (lin.toX > 0) {
+    out += " right";
+  }
+  if (lin.toY < 0) {
+    out += " top";
+  } else if (lin.toY > 0) {
+    out += " bottom";
+  }
+  return out;
+}
+
+std::string_view RadialExtentName(CssRadialGradient::Extent extent) {
+  switch (extent) {
+    case CssRadialGradient::Extent::ClosestSide: return "closest-side";
+    case CssRadialGradient::Extent::FarthestSide: return "farthest-side";
+    case CssRadialGradient::Extent::ClosestCorner: return "closest-corner";
+    case CssRadialGradient::Extent::FarthestCorner:
+    case CssRadialGradient::Extent::Explicit: return "farthest-corner";
+  }
+  return "farthest-corner";
+}
+
+std::string SerializeRadialPrelude(const CssRadialGradient& rad) {
+  std::string out;
+  if (rad.extent == CssRadialGradient::Extent::Explicit) {
+    if (rad.shape == CssRadialGradient::Shape::Circle && rad.radiusX) {
+      out = "circle ";
+      out.append(std::string_view(rad.radiusX->toRcString()));
+    } else if (rad.radiusX && rad.radiusY) {
+      out = "ellipse ";
+      out.append(std::string_view(rad.radiusX->toRcString()));
+      out += " ";
+      out.append(std::string_view(rad.radiusY->toRcString()));
+    }
+  } else {
+    out = rad.shape == CssRadialGradient::Shape::Circle ? "circle " : "ellipse ";
+    out.append(RadialExtentName(rad.extent));
+  }
+  out += " at ";
+  out += SerializeMaskPosition(rad.center);
+  return out;
+}
+
+std::optional<std::string> SerializeMaskImageSource(const MaskImageSource& source,
+                                                    const AnimationValueContext& context,
+                                                    AnimationResourceBudget* budget) {
+  if (std::holds_alternative<MaskImageSource::None>(source.value)) {
+    return std::string("none");
+  }
+  if (const auto* ref = std::get_if<Reference>(&source.value)) {
+    return SerializeReference(*ref, budget);
+  }
+  if (const auto* lin = std::get_if<CssLinearGradient>(&source.value)) {
+    auto stops = SerializeGradientStops(lin->stops, context, budget);
+    if (!stops) {
+      return std::nullopt;
+    }
+    return std::string(lin->repeating ? "repeating-linear-gradient(" : "linear-gradient(") +
+           SerializeLinearDirection(*lin) + ", " + *stops + ")";
+  }
+  if (const auto* rad = std::get_if<CssRadialGradient>(&source.value)) {
+    auto stops = SerializeGradientStops(rad->stops, context, budget);
+    if (!stops) {
+      return std::nullopt;
+    }
+    return std::string(rad->repeating ? "repeating-radial-gradient(" : "radial-gradient(") +
+           SerializeRadialPrelude(*rad) + ", " + *stops + ")";
+  }
+  return std::nullopt;
+}
+
+template <typename Elem, typename Formatter>
+std::optional<std::string> SerializeMaskVector(const std::vector<Elem>& values,
+                                               AnimationResourceBudget* budget,
+                                               Formatter&& formatElem) {
+  if (values.empty()) {
+    return std::nullopt;
+  }
+  if (!budget || values.size() > kMaxMaskLayers ||
+      !budget->reserveSourceBytes(values.size() * 64)) {
+    return std::string{};
+  }
+  std::string out;
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    if (i > 0) {
+      out += ", ";
+    }
+    const std::optional<std::string> item = formatElem(values[i]);
+    if (!item.has_value()) {
+      return std::nullopt;
+    }
+    out += *item;
+  }
+  return out;
+}
+
+/// Serialize a `mask-position` list, omitting default `left`/`top` edge keywords for a single
+/// layer so numeric base values remain interpolatable by `ParseAnimationOperandLengths()`.
+std::optional<std::string> SerializeMaskPositionList(const std::vector<MaskPosition>& value,
+                                                     AnimationResourceBudget* budget) {
+  return SerializeMaskVector(value, budget, [single = value.size() == 1](const MaskPosition& item) {
+    if (single && !item.x.fromFarEdge && !item.y.fromFarEdge) {
+      std::string out(std::string_view(item.x.offset.toRcString()));
+      out += " ";
+      out.append(std::string_view(item.y.offset.toRcString()));
+      return std::optional<std::string>(std::move(out));
+    }
+    return std::optional<std::string>(SerializeMaskPosition(item));
+  });
+}
+
+/// Serialize a `mask-size` list, omitting implicit trailing `auto` for a single layer so
+/// single-value numeric bases remain interpolatable by `ParseAnimationOperandLengths()`.
+std::optional<std::string> SerializeMaskSizeList(const std::vector<MaskSize>& value,
+                                                 AnimationResourceBudget* budget) {
+  return SerializeMaskVector(value, budget, [single = value.size() == 1](const MaskSize& item) {
+    if (single && item.mode == MaskSize::Mode::Lengths && item.width.has_value() &&
+        !item.height.has_value()) {
+      return std::optional<std::string>(std::string(std::string_view(item.width->toRcString())));
+    }
+    return std::optional<std::string>(SerializeMaskSize(item));
+  });
+}
+
 template <typename T>
 std::optional<std::string> SerializeValue(const T& value, const AnimationValueContext& context,
                                           AnimationResourceBudget* budget = nullptr) {
@@ -159,6 +336,23 @@ std::optional<std::string> SerializeValue(const T& value, const AnimationValueCo
     return SerializeReference(value, budget);
   } else if constexpr (std::is_same_v<T, StrokeDasharray>) {
     return SerializeDasharray(value, budget);
+  } else if constexpr (std::is_same_v<T, std::vector<MaskImageSource>>) {
+    return SerializeMaskVector(value, budget, [&](const MaskImageSource& item) {
+      return SerializeMaskImageSource(item, context, budget);
+    });
+  } else if constexpr (std::is_same_v<T, std::vector<MaskMode>> ||
+                       std::is_same_v<T, std::vector<MaskRepeat>> ||
+                       std::is_same_v<T, std::vector<MaskGeometryBox>> ||
+                       std::is_same_v<T, std::vector<MaskComposite>>) {
+    using Elem = typename T::value_type;
+    return SerializeMaskVector(value, budget, [](const Elem& item) -> std::optional<std::string> {
+      return StreamValueToString(
+          [](std::ostream& out, const void* ptr) { out << *static_cast<const Elem*>(ptr); }, &item);
+    });
+  } else if constexpr (std::is_same_v<T, std::vector<MaskPosition>>) {
+    return SerializeMaskPositionList(value, budget);
+  } else if constexpr (std::is_same_v<T, std::vector<MaskSize>>) {
+    return SerializeMaskSizeList(value, budget);
   }
   return std::nullopt;
 }
@@ -913,11 +1107,101 @@ template <typename PropertyType>
   }
 }
 
+template <typename T>
+std::string SerializeMaskToken(const T& item) {
+  return StreamValueToString(
+      [](std::ostream& out, const void* ptr) { out << *static_cast<const T*>(ptr); }, &item);
+}
+
+template <typename T>
+const T& MaskLayerOrDefault(const std::optional<std::vector<T>>& list, std::size_t index,
+                            const T& fallback) {
+  return (list.has_value() && !list->empty()) ? (*list)[index % list->size()] : fallback;
+}
+
+std::optional<std::string> SerializeMaskShorthandLayer(
+    const MaskImageSource& image, MaskMode mode, const MaskRepeat& repeat,
+    const MaskPosition& position, MaskGeometryBox origin, MaskGeometryBox clip,
+    const MaskSize& size, MaskComposite composite, const AnimationValueContext& context,
+    AnimationResourceBudget* budget) {
+  const std::optional<std::string> serializedImage =
+      SerializeMaskImageSource(image, context, budget);
+  if (!serializedImage) {
+    return std::nullopt;
+  }
+  std::string out = *serializedImage;
+  out += " ";
+  out += SerializeMaskPosition(position);
+  out += " / ";
+  out += SerializeMaskSize(size);
+  out += " ";
+  out += SerializeMaskToken(repeat);
+  out += " ";
+  out += SerializeMaskToken(origin);
+  if (clip != origin) {
+    out += " ";
+    out += SerializeMaskToken(clip);
+  }
+  out += " ";
+  out += SerializeMaskToken(composite);
+  out += " ";
+  out += SerializeMaskToken(mode);
+  return out;
+}
+
+/// Serialize all mask shorthand layers and their eight longhands so discrete/to-only `mask`
+/// animations preserve `mask-mode`, `mask-position`, `mask-size`, and additional layers.
+std::optional<std::string> SerializeMaskShorthand(const PropertyRegistry& properties,
+                                                  const AnimationValueContext& context,
+                                                  AnimationResourceBudget* budget) {
+  const auto images = properties.maskImage.get();
+  const std::size_t layerCount = (images.has_value() && !images->empty()) ? images->size() : 1u;
+  if (!budget || layerCount > kMaxMaskLayers || !budget->reserveSourceBytes(layerCount * 128)) {
+    return std::nullopt;
+  }
+  const auto modes = properties.maskMode.get();
+  const auto repeats = properties.maskRepeat.get();
+  const auto positions = properties.maskPosition.get();
+  const auto origins = properties.maskOrigin.get();
+  const auto clips = properties.maskClip.get();
+  const auto sizes = properties.maskSize.get();
+  const auto composites = properties.maskComposite.get();
+  const MaskImageSource defaultImage{};
+  const MaskMode defaultMode = MaskMode::MatchSource;
+  const MaskRepeat defaultRepeat{};
+  const MaskPosition defaultPosition{};
+  const MaskGeometryBox defaultBox = MaskGeometryBox::BorderBox;
+  const MaskSize defaultSize{};
+  const MaskComposite defaultComposite = MaskComposite::Add;
+
+  std::string out;
+  for (std::size_t i = 0; i < layerCount; ++i) {
+    if (i > 0) {
+      out += ", ";
+    }
+    const std::optional<std::string> layer = SerializeMaskShorthandLayer(
+        MaskLayerOrDefault(images, i, defaultImage), MaskLayerOrDefault(modes, i, defaultMode),
+        MaskLayerOrDefault(repeats, i, defaultRepeat),
+        MaskLayerOrDefault(positions, i, defaultPosition),
+        MaskLayerOrDefault(origins, i, defaultBox), MaskLayerOrDefault(clips, i, defaultBox),
+        MaskLayerOrDefault(sizes, i, defaultSize),
+        MaskLayerOrDefault(composites, i, defaultComposite), context, budget);
+    if (!layer) {
+      return std::nullopt;
+    }
+    out += *layer;
+  }
+  return out;
+}
+
 // Keep registry expansion out of the caller to bound browser function-body complexity.
 [[gnu::noinline]] std::optional<std::string> StyleValue(const PropertyRegistry& properties,
                                                         std::string_view attribute,
                                                         const AnimationValueContext& context,
                                                         AnimationResourceBudget& budget) {
+  if (attribute == "mask") {
+    return SerializeMaskShorthand(properties, context, &budget);
+  }
   std::optional<std::string> result;
   const auto all = properties.allProperties();
   PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
@@ -1004,6 +1288,7 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
   context.referenceValue = HasTrait(traits, AttributeTrait::Reference);
   context.preserveCalcPercentage = attribute == "stroke-width" || attribute == "stroke-dasharray" ||
                                    attribute == "stroke-dashoffset";
+  context.emitPxForMixedLengths = attribute == "mask-size" || attribute == "mask-position";
   context.numberPair = HasTrait(traits, AttributeTrait::NumberPair);
   context.integerValue = HasTrait(traits, AttributeTrait::Integer);
   if (traits.name == "order") {

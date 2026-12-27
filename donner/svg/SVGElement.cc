@@ -97,6 +97,31 @@ void markStyleCascadeDirty(EntityHandle handle, uint16_t extraFlags = 0) {
   (void)components::InvalidateTextLayout(handle);
 }
 
+/// Synchronizes the document's parsed-payload budget for expanded complex property storage (such as
+/// multi-layer `mask` shorthand vectors) in its own category so unrelated XML attribute edits
+/// cannot overwrite or drop the style reservation.
+bool SyncExpandedStylePayload(const ElementAnchor& handle,
+                              const components::StyleComponent& candidate) {
+  auto* budget = handle.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
+  if (budget == nullptr) {
+    return true;
+  }
+  const std::size_t complexBytes = candidate.complexPropertyBytes();
+  constexpr auto kStylePayload = components::ParsedPayloadResourceBudget::Category::StylePayload;
+  if (complexBytes == 0 && budget->reservedBytes(handle.entity(), kStylePayload) == 0) {
+    return true;
+  }
+  return budget->reserve(handle.entity(), complexBytes, kStylePayload);
+}
+
+void ReleaseExpandedStylePayload(const ElementAnchor& handle) {
+  auto* budget = handle.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
+  constexpr auto kStylePayload = components::ParsedPayloadResourceBudget::Category::StylePayload;
+  if (budget != nullptr && budget->reservedBytes(handle.entity(), kStylePayload) != 0) {
+    (void)budget->reserve(handle.entity(), 0, kStylePayload);
+  }
+}
+
 /// Attributes outside the presentation whitelist do not need a style registry.
 ParseResult<bool> TrySetCommonPresentationAttribute(const ElementAnchor& handle,
                                                     DocumentWriteAccess& access,
@@ -104,8 +129,25 @@ ParseResult<bool> TrySetCommonPresentationAttribute(const ElementAnchor& handle,
   if (!PropertyRegistry::isPresentationAttributeName(name)) {
     return false;
   }
-  return handle.get_or_emplace<components::StyleComponent>(access).trySetPresentationAttribute(
-      handle, name, value);
+  if (name != "mask") {
+    return handle.get_or_emplace<components::StyleComponent>(access).trySetPresentationAttribute(
+        handle, name, value);
+  }
+  components::StyleComponent candidate;
+  if (const auto* existing = handle.try_get<components::StyleComponent>()) {
+    candidate = *existing;
+  }
+  auto result = candidate.trySetPresentationAttribute(handle, name, value);
+  if (result.hasError() || !result.result()) {
+    return result;
+  }
+  if (!SyncExpandedStylePayload(handle, candidate)) {
+    return ParseDiagnostic::Error(
+        "Presentation attribute exceeds the document parsed-payload budget",
+        SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
+  }
+  handle.get_or_emplace<components::StyleComponent>(access) = std::move(candidate);
+  return result;
 }
 
 /// SMIL timing attributes share the `fill` name with the paint property; route them to XML
@@ -565,6 +607,9 @@ bool RemovePresentationDeclaration(const ElementAnchor& handle, DocumentWriteAcc
   const Clear result = style ? style->clearPresentationAttribute(name)
                              : PropertyRegistry().clearPresentationAttribute(name);
   if (result == Clear::Cleared) {
+    if (style != nullptr) {
+      (void)SyncExpandedStylePayload(handle, *style);
+    }
     MarkPresentationAttributeDirty(handle, elementType, name, name, true, route);
   } else if (result == Clear::NotSet) {
     // The attribute may still be present, overridden by `style` or holding a value that did not
@@ -1112,31 +1157,6 @@ DomError ListTooLargeError() {
                   "The list exceeds the document's limit for parsed values"};
 }
 
-bool StyleUpdateFitsBudget(const SVGElement& element, const ElementAnchor& handle,
-                           DocumentWriteAccess& access,
-                           const std::optional<RcString>& previousStyleAttr,
-                           std::string_view mergedStyle) {
-  using Budget = components::ParsedPayloadResourceBudget;
-  const xml::XMLQualifiedNameRef styleName("style");
-  const std::optional<std::size_t> currentBytes = ProspectiveAttributePayloadBytes(
-      element, styleName,
-      previousStyleAttr.has_value() ? std::optional<std::string_view>(*previousStyleAttr)
-                                    : std::nullopt);
-  const std::optional<std::size_t> prospectiveBytes =
-      ProspectiveAttributePayloadBytes(element, styleName, mergedStyle);
-  if (currentBytes.has_value() && prospectiveBytes.has_value() &&
-      *prospectiveBytes <= *currentBytes) {
-    return true;
-  }
-  auto& budget = access.registry().ctx().get<Budget>();
-  if (prospectiveBytes.has_value() &&
-      budget.canReserve(handle.entity(), *prospectiveBytes, Budget::Category::Attribute)) {
-    return true;
-  }
-  budget.recordRejection();
-  return false;
-}
-
 void RestoreStyleAttributeAndComponent(
     const ElementAnchor& handle, DocumentWriteAccess& access,
     const std::optional<RcString>& previousStyleAttr,
@@ -1149,8 +1169,10 @@ void RestoreStyleAttributeAndComponent(
   }
   if (previousStyleComponent.has_value()) {
     handle.emplace_or_replace<components::StyleComponent>(access, *previousStyleComponent);
+    (void)SyncExpandedStylePayload(handle, *previousStyleComponent);
   } else {
     handle.remove<components::StyleComponent>(access);
+    ReleaseExpandedStylePayload(handle);
   }
 }
 
@@ -1290,10 +1312,22 @@ void SVGElement::setStyle(std::string_view style) {
 }
 
 template <bool kLiveStyle>
-void SVGElement::setStyleImpl(std::string_view style) {
+std::optional<ParseDiagnostic> SVGElement::setStyleImpl(std::string_view style) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::StyleComponent>(access).setStyle(style);
+  components::StyleComponent candidate;
+  if (const auto* existing = handle_.try_get<components::StyleComponent>()) {
+    candidate = *existing;
+  }
+  const bool parsed = candidate.setStyle(style);
+  if (parsed && !SyncExpandedStylePayload(handle_, candidate)) {
+    if (auto* existing = handle_.try_get<components::StyleComponent>(access)) {
+      existing->styleParseRejected = true;
+    }
+    return ParseDiagnostic::Error("Style attribute exceeds the document parsed-payload budget",
+                                  SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
+  }
+  handle_.get_or_emplace<components::StyleComponent>(access) = std::move(candidate);
 
   handle_.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
       *handle_.registry(), xml::XMLQualifiedName("style"), RcString(style));
@@ -1304,7 +1338,125 @@ void SVGElement::setStyleImpl(std::string_view style) {
   if (!routed) {
     MarkFullClassOrStyleEdit(handle_);
   }
+  return std::nullopt;
 }
+
+namespace {
+
+bool FitsCombinedStyleUpdate(const components::ParsedPayloadResourceBudget& budget, Entity entity,
+                             std::size_t prospectiveAttrBytes, std::size_t newStyleBytes) {
+  using Budget = components::ParsedPayloadResourceBudget;
+  const std::size_t prevAttr = budget.reservedBytes(entity, Budget::Category::Attribute);
+  const std::size_t prevStyle = budget.reservedBytes(entity, Budget::Category::StylePayload);
+  const std::size_t retained = budget.securityStats().retainedBytes;
+  if (prevAttr > retained || prevStyle > retained - prevAttr) {
+    return false;
+  }
+  const std::size_t retainedWithout = retained - prevAttr - prevStyle;
+  const std::size_t maxRetained = budget.maximumRetainedBytes();
+  if (retainedWithout > maxRetained || prospectiveAttrBytes > maxRetained - retainedWithout ||
+      newStyleBytes > maxRetained - retainedWithout - prospectiveAttrBytes) {
+    return false;
+  }
+  const std::size_t newTotal = retainedWithout + prospectiveAttrBytes + newStyleBytes;
+  if (newTotal <= retained) {
+    return true;
+  }
+  const auto family = budget.familyBudget();
+  return family == nullptr ||
+         family->canReserve(components::DocumentResourceFamilyBudget::Kind::ParsedPayload,
+                            newTotal - retained);
+}
+
+bool SetObservedStyleAttribute(Registry& registry, const ElementAnchor& handle,
+                               const RcString& value) {
+  donner::components::TreeChange change =
+      donner::components::TreeChange::SetAttribute(handle.resolve(), "style", value);
+  change.skipModelHook = true;
+  std::vector<donner::components::TreeChange> group{std::move(change)};
+  return donner::components::ExecuteTreeChanges(registry, group).has_value();
+}
+
+void RevertObservedStyleAttribute(Registry& registry, const ElementAnchor& handle,
+                                  const std::optional<RcString>& previousStyleAttr) {
+  donner::components::TreeChange change =
+      previousStyleAttr.has_value()
+          ? donner::components::TreeChange::SetAttribute(handle.resolve(), "style",
+                                                         *previousStyleAttr)
+          : donner::components::TreeChange::RemoveAttribute(handle.resolve(), "style");
+  change.skipModelHook = true;
+  std::vector<donner::components::TreeChange> group{std::move(change)};
+  (void)donner::components::ExecuteTreeChanges(registry, group);
+}
+
+bool ApplyShrinkingStyleUpdate(Registry& registry, const ElementAnchor& handle,
+                               const std::optional<RcString>& previousStyleAttr,
+                               const RcString& merged, const components::StyleComponent* updated,
+                               components::ParsedPayloadResourceBudget& budget,
+                               std::size_t prevAttr, std::size_t prospectiveAttrBytes) {
+  using Budget = components::ParsedPayloadResourceBudget;
+  if (!SetObservedStyleAttribute(registry, handle, merged)) {
+    return false;
+  }
+  if (!budget.reserve(handle.entity(), prospectiveAttrBytes, Budget::Category::Attribute)) {
+    RevertObservedStyleAttribute(registry, handle, previousStyleAttr);
+    return false;
+  }
+  if (updated != nullptr && !SyncExpandedStylePayload(handle, *updated)) {
+    RevertObservedStyleAttribute(registry, handle, previousStyleAttr);
+    (void)budget.reserve(handle.entity(), prevAttr, Budget::Category::Attribute);
+    return false;
+  }
+  return true;
+}
+
+bool ApplyGrowingStyleUpdate(Registry& registry, const ElementAnchor& handle,
+                             const RcString& merged, const components::StyleComponent* updated,
+                             components::ParsedPayloadResourceBudget& budget, std::size_t prevAttr,
+                             std::size_t prospectiveAttrBytes) {
+  using Budget = components::ParsedPayloadResourceBudget;
+  if (updated != nullptr && !SyncExpandedStylePayload(handle, *updated)) {
+    return false;
+  }
+  if (!budget.reserve(handle.entity(), prospectiveAttrBytes, Budget::Category::Attribute)) {
+    return false;
+  }
+  if (!SetObservedStyleAttribute(registry, handle, merged)) {
+    (void)budget.reserve(handle.entity(), prevAttr, Budget::Category::Attribute);
+    return false;
+  }
+  return true;
+}
+
+bool CommitStyleUpdatePayloadAndXml(const SVGElement& element, const ElementAnchor& handle,
+                                    DocumentWriteAccess& access,
+                                    const std::optional<RcString>& previousStyleAttr,
+                                    const std::optional<RcString>& merged,
+                                    const components::StyleComponent* updated) {
+  const std::shared_ptr<Registry> registry = access.documentState().sharedRegistry();
+  if (!merged.has_value() || !HasTreeObserver(*registry)) {
+    return updated == nullptr || SyncExpandedStylePayload(handle, *updated);
+  }
+  using Budget = components::ParsedPayloadResourceBudget;
+  auto& budget = access.registry().ctx().get<Budget>();
+  const std::optional<std::size_t> prospectiveAttrBytes =
+      ProspectiveAttributePayloadBytes(element, xml::XMLQualifiedNameRef("style"), *merged);
+  const std::size_t newStyleBytes = updated != nullptr ? updated->complexPropertyBytes() : 0;
+  if (!prospectiveAttrBytes.has_value() ||
+      !FitsCombinedStyleUpdate(budget, handle.entity(), *prospectiveAttrBytes, newStyleBytes)) {
+    budget.recordRejection();
+    return false;
+  }
+  const std::size_t prevAttr = budget.reservedBytes(handle.entity(), Budget::Category::Attribute);
+  if (*prospectiveAttrBytes < prevAttr) {
+    return ApplyShrinkingStyleUpdate(*registry, handle, previousStyleAttr, *merged, updated, budget,
+                                     prevAttr, *prospectiveAttrBytes);
+  }
+  return ApplyGrowingStyleUpdate(*registry, handle, *merged, updated, budget, prevAttr,
+                                 *prospectiveAttrBytes);
+}
+
+}  // namespace
 
 void SVGElement::updateStyle(std::string_view style) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
@@ -1319,26 +1471,12 @@ void SVGElement::updateStyle(std::string_view style) {
     mutation.cancel();
     return;
   }
-  const std::optional<RcString> merged = getAttribute("style");
-  if (merged.has_value()) {
-    if (!StyleUpdateFitsBudget(*this, handle_, access, previousStyleAttr, *merged)) {
-      RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr, previousStyleComponent);
-      mutation.cancel();
-      return;
-    }
-    const std::shared_ptr<Registry> registry = access.documentState().sharedRegistry();
-    if (HasTreeObserver(*registry)) {
-      donner::components::TreeChange change =
-          donner::components::TreeChange::SetAttribute(handle_.resolve(), "style", *merged);
-      change.skipModelHook = true;
-      std::vector<donner::components::TreeChange> group{std::move(change)};
-      if (!donner::components::ExecuteTreeChanges(*registry, group).has_value()) {
-        RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr,
-                                          previousStyleComponent);
-        mutation.cancel();
-        return;
-      }
-    }
+  const auto* updated = handle_.try_get<components::StyleComponent>();
+  if (!CommitStyleUpdatePayloadAndXml(*this, handle_, access, previousStyleAttr,
+                                      getAttribute("style"), updated)) {
+    RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr, previousStyleComponent);
+    mutation.cancel();
+    return;
   }
   if (!RouteStyleEdit(handle_, "style", {})) {
     MarkFullClassOrStyleEdit(handle_);
@@ -1829,8 +1967,7 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualif
     return std::nullopt;
   }
   if (name == xml::XMLQualifiedNameRef("style")) {
-    setStyleImpl<kLiveStyle>(value);
-    return std::nullopt;
+    return setStyleImpl<kLiveStyle>(value);
   }
   if (SetCoreXMLAttribute(*this, name, value)) {
     return std::nullopt;
@@ -1921,7 +2058,7 @@ void SVGElement::removeAttributeImpl(const xml::XMLQualifiedNameRef& name) {
   } else if (name == xml::XMLQualifiedNameRef("class")) {
     setClassNameImpl<kLiveStyle>("");
   } else if (name == xml::XMLQualifiedNameRef("style")) {
-    setStyleImpl<kLiveStyle>("");
+    (void)setStyleImpl<kLiveStyle>("");
   } else if (components::IsConditionalProcessingAttribute(name)) {
     RemoveConditionalAttribute(handle_, access, name);
   } else if (RemoveTypedPresentationAttribute(handle_, name)) {

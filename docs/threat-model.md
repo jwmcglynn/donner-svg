@@ -120,10 +120,17 @@ document. Full shadow stylesheet scoping and merging host `@font-face` catalogs 
 ### Images, fonts, and filters {#ThreatModelMedia}
 
 Raster input is limited by encoded bytes, supported magic, dimensions, checked RGBA size,
-decode-amplification ratio, and aggregate document bytes. Animated GIFs additionally bound frame
-count, post-clamp duration, per-pass and per-draw decode work, LZW expansion, and retained index
-and canvas bytes under the document's decoded-image budget, and show only frame 0 in secure static
-mode. Nested SVG follows the secure subdocument path.
+decode-amplification ratio, and aggregate document bytes. Animated GIF and WebP images additionally
+bound frame count, post-clamp duration, per-pass and per-draw decode work, and retained index and
+canvas bytes under the document's decoded-image budget, and show only frame 0 in secure static
+mode. Decode work counts canvas bytes and, for WebP, a frame's encoded size. GIF also bounds LZW
+expansion. WebP decodes through libwebp. A still file whose canvas and frame sizes disagree, or an
+animated file that is truncated or has a frame outside its canvas, is refused before pixels are
+allocated. A still file that ends after its canvas size, before any frame, is admitted by that size
+and then fails to decode. The memory that libwebp holds while it decodes is limited by the
+dimensions of the image or frame, and to 128 MiB, separately from the decoded-image budget, which
+counts pixels. While it indexes an animated file, that memory has a fixed limit whatever the file
+holds. Nested SVG follows the secure subdocument path.
 
 Document fonts are untrusted. WOFF, WOFF2, sfnt, TrueType, and CFF processing uses input, output,
 table, transform, glyph-complexity, and aggregate validation-work limits. The compact text backend

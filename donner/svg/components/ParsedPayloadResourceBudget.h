@@ -6,9 +6,12 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <string_view>
 #include <unordered_map>
 
 #include "donner/base/EcsRegistry_fwd.h"
+#include "donner/base/StringUtils.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 
 namespace donner::svg::components {
@@ -21,6 +24,7 @@ public:
     Attribute,      ///< Parsed XML attribute representations.
     Stylesheet,     ///< Parsed stylesheet representations.
     ProjectedText,  ///< SVG text projected from the XML tree.
+    StylePayload,   ///< Expanded complex style property representations.
   };
 
   /// Local ceiling for all retained parsed payloads.
@@ -133,6 +137,15 @@ public:
     return true;
   }
 
+  /// Current reserved bytes for one entity in \p category, or 0 if unreserved.
+  [[nodiscard]] std::size_t reservedBytes(Entity entity, Category category) const {
+    const std::size_t index = static_cast<std::size_t>(category);
+    if (index >= reservations_.size()) {
+      return 0;
+    }
+    return reservedBytes(reservations_[index], entity);
+  }
+
   /// Release every parsed-payload reservation owned by one entity.
   void release(Entity entity) {
     for (std::size_t index = 0; index < reservations_.size(); ++index) {
@@ -161,7 +174,8 @@ public:
 
     stats_.retainedBytes += bytes;
     switch (category) {
-      case Category::Attribute: stats_.attributeBytes += bytes; break;
+      case Category::Attribute:
+      case Category::StylePayload: stats_.attributeBytes += bytes; break;
       case Category::Stylesheet: stats_.stylesheetBytes += bytes; break;
       case Category::ProjectedText: stats_.projectedTextBytes += bytes; break;
     }
@@ -181,20 +195,51 @@ public:
   /// lookup cost per element does not grow with the document.
   [[nodiscard]] std::uint64_t lookupProbesForTesting() const { return lookupProbes_; }
 
+  /// Bytes attributed per source byte of object-expanding attributes.
+  static constexpr std::size_t kAttributeBytesPerSourceByte = 64;
+  /// Bytes attributed per byte of opaque `data:` URL attribute values.
+  static constexpr std::size_t kAttributeBytesPerOpaqueDataByte = 4;
+  /// Fixed overhead attributed per parsed attribute.
+  static constexpr std::size_t kBytesPerAttribute = 128;
+
+  /// Return whether \p value begins with a `data:` URI scheme after ASCII whitespace.
+  /// @param value Attribute value text to inspect.
+  static bool isDataUrlValue(std::string_view value) {
+    constexpr std::string_view kDataPrefix = "data:";
+    return StringUtils::StartsWith<StringComparison::IgnoreCase>(StringUtils::TrimWhitespace(value),
+                                                                 kDataPrefix);
+  }
+
   /// Estimate dynamic representation bytes retained by parsed SVG attributes.
+  /// @param sourceBytes Bytes of attribute names and values that may expand into objects.
+  /// @param opaqueDataBytes Bytes of opaque `data:` URL attribute values retained linearly.
+  /// @param attributeCount Number of attributes on the element.
   static std::optional<std::size_t> estimateAttributeBytes(std::size_t sourceBytes,
+                                                           std::size_t opaqueDataBytes,
                                                            std::size_t attributeCount) {
-    constexpr std::size_t kBytesPerSourceByte = 64;
-    constexpr std::size_t kBytesPerAttribute = 128;
     constexpr std::size_t kMaximum = std::numeric_limits<std::size_t>::max();
-    if (sourceBytes > kMaximum / kBytesPerSourceByte) {
+    if (sourceBytes > kMaximum / kAttributeBytesPerSourceByte ||
+        opaqueDataBytes > kMaximum / kAttributeBytesPerOpaqueDataByte) {
       return std::nullopt;
     }
-    const std::size_t valueBytes = sourceBytes * kBytesPerSourceByte;
+    const std::size_t expandingBytes = sourceBytes * kAttributeBytesPerSourceByte;
+    const std::size_t opaqueBytes = opaqueDataBytes * kAttributeBytesPerOpaqueDataByte;
+    if (opaqueBytes > kMaximum - expandingBytes) {
+      return std::nullopt;
+    }
+    const std::size_t valueBytes = expandingBytes + opaqueBytes;
     if (attributeCount > (kMaximum - valueBytes) / kBytesPerAttribute) {
       return std::nullopt;
     }
     return valueBytes + attributeCount * kBytesPerAttribute;
+  }
+
+  /// Estimate dynamic representation bytes retained by parsed SVG attributes.
+  /// @param sourceBytes Total bytes of attribute names and values.
+  /// @param attributeCount Number of attributes on the element.
+  static std::optional<std::size_t> estimateAttributeBytes(std::size_t sourceBytes,
+                                                           std::size_t attributeCount) {
+    return estimateAttributeBytes(sourceBytes, /*opaqueDataBytes=*/0, attributeCount);
   }
 
   /// Estimate dynamic bytes retained for projected text or stylesheet source content.
@@ -277,7 +322,8 @@ private:
 
   std::size_t& categoryBytes(Category category) {
     switch (category) {
-      case Category::Attribute: return stats_.attributeBytes;
+      case Category::Attribute:
+      case Category::StylePayload: return stats_.attributeBytes;
       case Category::Stylesheet: return stats_.stylesheetBytes;
       case Category::ProjectedText: return stats_.projectedTextBytes;
     }
@@ -287,7 +333,7 @@ private:
   Limits limits_;
   SecurityStats stats_;
   std::shared_ptr<DocumentResourceFamilyBudget> family_;
-  std::array<Reservations, 3> reservations_;
+  std::array<Reservations, 4> reservations_;
   mutable std::uint64_t lookupProbes_ = 0;
 };
 

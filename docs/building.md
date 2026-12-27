@@ -239,6 +239,7 @@ for the external-consumer setup.
 | `DONNER_TEXT_WOFF2`       | `ON`          | Enable WOFF2 web font loading; requires `DONNER_TEXT`             |
 | `DONNER_FILTERS`          | `ON`          | Enable SVG filter effects                                         |
 | `DONNER_THREADING`        | `ON`          | Run the task scheduler on worker threads; `OFF` compiles it out   |
+| `DONNER_WEBP`             | `ON`          | Decode WebP images through libwebp                                |
 
 The text options, and the matching Bazel settings below, select what the Donner libraries compile;
 they do not define preprocessor macros for code that uses Donner. To branch on the text support a
@@ -316,6 +317,26 @@ buildable.
 To turn workers off at run time instead, configure the default scheduler with zero workers before
 first use, or construct a renderer with `svg::RendererThreading::Serial`; see \ref Multithreading.
 `donner-cli --threads 0` does the former.
+
+### WebP images {#BuildingDonnerWebp}
+
+`<image>` and `<feImage>` load WebP images, lossy and lossless, with alpha, next to PNG, JPEG, GIF
+and SVG. Animated WebP plays on the document clock, as animated GIF does
+(\ref GettingStartedAnimation). Color profiles and EXIF orientation are ignored, as for PNG and
+JPEG. The decoder is libwebp, and the build setting `//donner/svg/resources:webp` leaves it out.
+With the setting off, libwebp is not linked, a WebP image fails to load with a warning that the
+build has no WebP decoder, and every other format still loads. It is set:
+
+- inside this repository, with `--//donner/svg/resources:webp=false`;
+- in a consumer module, on the command line with `--@donner//donner/svg/resources:webp=false`, or
+  in its `MODULE.bazel` with `donner.configure(webp = False)`;
+- in the CMake build, with `-DDONNER_WEBP=OFF`, which also stops downloading libwebp.
+
+Donner compiles libwebp's decoder and demuxer itself, from the upstream release archive, in Bazel
+and in CMake and also when another module depends on Donner. That bounds the decoder's working
+memory by the image's dimensions, to at most 128 MiB on top of the decoded pixels; an image that
+needs more fails to load as too large. libwebp's symbols are renamed, so a program can link another
+copy of libwebp next to Donner's. On x86-64 the SSE4.1 code is used only on processors that have it.
 
 ### Using Donner from another Bazel module {#BuildingDonnerBcr}
 

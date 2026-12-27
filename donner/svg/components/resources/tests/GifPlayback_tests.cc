@@ -1,6 +1,6 @@
 /// @file
-/// Unit tests for animated GIF `<image>` timing, loop counts, truncated-frame stopping, per-draw
-/// decode budgeting, and non-latching document-family byte reservations.
+/// Unit tests for animated GIF and WebP `<image>` timing, loop counts, truncated-frame stopping,
+/// per-draw decode budgeting, and non-latching document-family byte reservations.
 
 #include "donner/svg/components/resources/GifPlayback.h"
 
@@ -20,6 +20,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/encoding/Base64.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
@@ -29,11 +30,14 @@
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/resources/GifAnimation.h"
+#include "donner/svg/resources/ImageLoader.h"
+#include "donner/svg/resources/tests/WebpTestFile.h"
 
 namespace donner::svg::components {
 namespace {
 
 using testing::DoubleEq;
+using testing::ElementsAre;
 using testing::Eq;
 using testing::Gt;
 using testing::IsFalse;
@@ -274,6 +278,44 @@ TEST(GifPlaybackTest, PerDrawDecodeBudgetCatchesUpAcrossMultipleDraws) {
   EXPECT_TRUE(AdvanceAnimatedImagesForDraw(document.registry(), 0.15, canvasBytes * 4u));
   EXPECT_THAT(loaded.gifPlayback().displayedFrame, Eq(1u));
   EXPECT_THAT(loaded.gifPlayback().caughtUp, IsTrue());
+}
+
+/// Twelve frames of 1024 encoded bytes each, which count 128 KiB, on a canvas of 256 bytes. The
+/// limit for one draw is the work of four of them.
+TEST(WebpPlaybackTest, OneDrawDecodesFourFramesWhenTheirEncodedSizeReachesItsLimit) {
+  if (!ImageLoader::IsWebpBuiltIn()) {
+    GTEST_SKIP() << "This build does not decode WebP";
+  }
+  constexpr std::size_t kFourFrames = 4u * 1024u * 128u;
+  const std::vector<uint8_t> webp = tests::MakeAnimatedWebp(
+      8, 8, 0,
+      std::vector<tests::WebpTestFrame>(
+          12, {.width = 8,
+               .height = 8,
+               .imageChunks = tests::PaddedSolidWebpChunk(8, 8, {255, 0, 0, 255}, 1024)}));
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+      "<image id='img' width='8' height='8' href='data:image/webp;base64," +
+          EncodeBase64Data(webp) + "'/></svg>",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  Renderer renderer;
+  renderer.draw(document);
+  const Entity image = document.querySelector("#img")->entityHandle().entity();
+  const auto framesShown = [&](double seconds) {
+    std::vector<std::size_t> shown;
+    for (int draw = 0; draw < 3; ++draw) {
+      AdvanceAnimatedImagesForDraw(document.registry(), seconds, kFourFrames);
+      shown.push_back(
+          document.registry().get<LoadedImageComponent>(image).gifPlayback().displayedFrame);
+    }
+    return shown;
+  };
+  EXPECT_THAT(framesShown(1.15), ElementsAre(3u, 7u, 11u));
+  // One frame back starts again at the first frame.
+  EXPECT_THAT(framesShown(1.05), ElementsAre(3u, 7u, 10u));
 }
 
 TEST(GifPlaybackTest, NonLatchingFamilyBudgetReservationsAndFullRelease) {

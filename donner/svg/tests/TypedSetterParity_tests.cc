@@ -863,8 +863,10 @@ TEST(TypedSetterParityTests, AttributePayloadBudgetRejectsOversizedEditsBeforeMu
                                        "attr_payload_budget_image_before",
                                        editor::tests::PixelmatchIdentityParams());
 
-  const std::string twoMiBDataUrl = "data:image/png;base64," + std::string(2u * 1024u * 1024u, 'A');
-  const Expected<void, DomError> err = image.setAttribute("href", twoMiBDataUrl);
+  // At the 4x linear multiplier for data URLs, 17 MiB exceeds the default 64 MiB payload budget.
+  const std::string oversizedDataUrl =
+      "data:image/png;base64," + std::string(17u * 1024u * 1024u, 'A');
+  const Expected<void, DomError> err = image.setAttribute("href", oversizedDataUrl);
   ASSERT_THAT(err, testing::Not(Succeeds()));
   EXPECT_EQ(err.error().type, DomErrorType::OperationError);
   EXPECT_EQ(view.sourceText(), sourceBefore);
@@ -874,7 +876,7 @@ TEST(TypedSetterParityTests, AttributePayloadBudgetRejectsOversizedEditsBeforeMu
                                        "attr_payload_budget_image_after_set_attribute",
                                        editor::tests::PixelmatchIdentityParams());
 
-  image.setHref(std::string_view(twoMiBDataUrl));
+  image.setHref(std::string_view(oversizedDataUrl));
   EXPECT_EQ(view.sourceText(), sourceBefore);
   EXPECT_EQ(image.getAttribute("href"), attrBefore);
   EXPECT_EQ(image.href(), hrefBefore);

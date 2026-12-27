@@ -1195,7 +1195,7 @@ private:
   template <bool kLiveStyle>
   void setClassNameImpl(std::string_view name);
   template <bool kLiveStyle>
-  void setStyleImpl(std::string_view style);
+  std::optional<ParseDiagnostic> setStyleImpl(std::string_view style);
   template <bool kLiveStyle>
   ParseResult<bool> trySetPresentationAttributeImpl(
       std::string_view name, std::string_view value,

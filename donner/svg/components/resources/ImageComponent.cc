@@ -2,7 +2,7 @@
 
 #include <utility>
 
-#include "donner/svg/resources/GifAnimation.h"
+#include "donner/svg/resources/ImageAnimation.h"
 
 namespace donner::svg::components {
 
@@ -48,7 +48,7 @@ LoadedImageComponent::LoadedImageComponent(
     playback_.familyBudget = reservation_->family();
   }
   if (image && image->animation) {
-    playback_.playableFrameCount = image->animation->frames().size();
+    playback_.playableFrameCount = image->animation->frameCount();
   }
 }
 
@@ -79,7 +79,7 @@ LoadedImageComponent::LoadedImageComponent(const LoadedImageComponent& other)
   if (image && image->animation) {
     playback_.playableFrameCount = other.playback_.playableFrameCount > 0
                                        ? other.playback_.playableFrameCount
-                                       : image->animation->frames().size();
+                                       : image->animation->frameCount();
   }
 }
 

@@ -17,33 +17,12 @@
 
 #include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
+#include "donner/svg/resources/ImageAnimation.h"
 
 namespace donner::svg {
 
-/**
- * Limits on one animated GIF. Frames are admitted in file order until one of them is reached; the
- * animation then ends at the last admitted frame. An animation whose first frame cannot be admitted
- * is not an animation at all.
- */
-struct GifAnimationLimits {
-  /// Largest accepted width or height of the logical screen, in pixels.
-  int maxDimension = 16384;
-  /// Most frames admitted.
-  std::size_t maxFrames = 4096;
-  /// Longest admitted animation, in milliseconds after the delay clamp: ten minutes.
-  std::uint64_t maxTotalDurationMs = 600'000;
-  /**
-   * Work bound for one pass through the animation, in canvas bytes: each frame is charged the full
-   * RGBA canvas it produces. The budget is the encoded size times \ref maxDecodedBytesPerInputByte,
-   * at least \ref minimumDecodedBytes, and never more than \ref maxDecodedBytesPerPass. This bounds
-   * CPU work per pass, including a restart, not memory: a decoder retains at most two canvases.
-   */
-  std::uint64_t maxDecodedBytesPerInputByte = 4096;
-  /// Floor of the per-pass work budget, so small inputs can still animate.
-  std::uint64_t minimumDecodedBytes = 1024 * 1024;
-  /// Absolute cap of the per-pass work budget: 4 GiB of canvas bytes.
-  std::uint64_t maxDecodedBytesPerPass = std::uint64_t{4} << 30;
-};
+/// Limits on one animated GIF.
+using GifAnimationLimits = ImageAnimationLimits;
 
 /// What happens to a frame's rectangle before the next frame is drawn.
 enum class GifDisposal : std::uint8_t {
@@ -103,7 +82,7 @@ std::optional<std::size_t> GifRetainedBytes(
  *
  * Immutable once parsed, so one instance can be shared between threads and decoders.
  */
-class GifAnimation {
+class GifAnimation final : public ImageAnimation {
 public:
   /**
    * Indexes \p bytes. Frames are admitted in order until a limit is reached or a block is
@@ -124,7 +103,17 @@ public:
   [[nodiscard]] const std::vector<GifFrame>& frames() const UTILS_LIFETIME_BOUND { return frames_; }
   /// Repetitions after the first play from the Netscape loop extension: 0 means forever. Absent
   /// when the file has no loop extension, in which case the animation plays once.
-  [[nodiscard]] std::optional<std::uint16_t> loopCount() const { return loopCount_; }
+  [[nodiscard]] std::optional<std::uint16_t> loopCount() const override { return loopCount_; }
+  [[nodiscard]] std::size_t frameCount() const override { return frames_.size(); }
+  [[nodiscard]] std::uint32_t frameDelayMs(std::size_t index) const override {
+    return frames_[index].delayMs;
+  }
+  /// The bytes of the canvas, for every frame.
+  [[nodiscard]] std::uint64_t frameWorkBytes(std::size_t /*index*/) const override {
+    return canvasBytes();
+  }
+  [[nodiscard]] std::unique_ptr<ImageFrameDecoder> createDecoder(
+      const std::function<bool(std::size_t)>& admission) const override;
   /// Sum of the admitted frames' delays, in milliseconds.
   [[nodiscard]] std::uint64_t totalDurationMs() const { return totalDurationMs_; }
   /// Canvas bytes one pass through the admitted frames decodes, within the work budget.
@@ -136,11 +125,15 @@ public:
    */
   [[nodiscard]] std::optional<std::size_t> retainedBytes() const;
   /// Bytes this index holds: the shared encoded file and the frame entries.
-  [[nodiscard]] std::size_t heldBytes() const;
+  [[nodiscard]] std::size_t heldBytes() const override;
   /// The encoded bytes the frame offsets refer to.
   [[nodiscard]] std::span<const std::uint8_t> bytes() const UTILS_LIFETIME_BOUND { return *bytes_; }
 
 private:
+  [[nodiscard]] std::uint64_t canvasBytes() const {
+    return std::uint64_t(size_.x) * std::uint64_t(size_.y) * 4u;
+  }
+
   GifAnimation() = default;
 
   std::shared_ptr<const std::vector<std::uint8_t>> bytes_;
@@ -153,14 +146,8 @@ private:
   std::uint64_t largestFramePixels_ = 0;
 };
 
-/**
- * Composites the frames of a \ref GifAnimation onto an RGBA canvas, one frame per call. Nothing is
- * decoded until \ref advance is called, and going back means \ref restart followed by advancing
- * again, so a caller can bound the work it does per call and continue later.
- *
- * Not thread-safe: use one decoder from one thread at a time.
- */
-class GifFrameDecoder {
+/// Composites the frames of a \ref GifAnimation. See \ref ImageFrameDecoder.
+class GifFrameDecoder final : public ImageFrameDecoder {
 public:
   /**
    * Creates a decoder after charging \ref GifAnimation::retainedBytes to \p admission, before any
@@ -174,57 +161,31 @@ public:
   static std::unique_ptr<GifFrameDecoder> Create(std::shared_ptr<const GifAnimation> animation,
                                                  const std::function<bool(std::size_t)>& admission);
 
-  /**
-   * Disposes of the current frame and draws the next one. Returns false, changing nothing, at the
-   * end of the playable frames. A frame whose pixel data is malformed or ends before all of its
-   * pixels ends the animation at the frame before it: it returns false and \ref playableFrameCount
-   * drops to the frames before it. Decoding stops at the frame's last pixel, so its LZW work is at
-   * most twice the frame's pixels plus one 4096-entry chain. Pixels whose index has no entry in the
-   * frame's color table are not drawn.
-   */
-  bool advance();
-
-  /// Returns to before the first frame: the next \ref advance draws frame 0 on a clear canvas.
-  void restart();
-
-  /// Index of the frame on the canvas, or null before the first \ref advance.
-  [[nodiscard]] std::optional<std::size_t> currentFrame() const { return currentFrame_; }
-
-  /// The composited canvas, straight-alpha RGBA, `size().x * size().y * 4` bytes, or empty after
-  /// \ref takeCanvas until the next \ref restart or \ref advance.
-  [[nodiscard]] const std::vector<std::uint8_t>& canvas() const UTILS_LIFETIME_BOUND {
-    return canvas_;
-  }
-
-  /// Moves the composited canvas out of the decoder and resets it to before the first frame.
-  [[nodiscard]] std::vector<std::uint8_t> takeCanvas();
-
-  /// Frames that can be shown: the admitted frames, fewer once one failed to decode.
-  [[nodiscard]] std::size_t playableFrameCount() const { return playableFrameCount_; }
-
-  /// Canvas bytes decoded since the last \ref restart or creation. Test accessor.
-  [[nodiscard]] std::uint64_t decodedBytesForTesting() const { return decodedBytes_; }
-
   /// LZW work of the last frame decoded: table entries walked plus pixels produced. Test accessor.
   [[nodiscard]] std::uint64_t lzwStepsForTesting() const { return lzwSteps_; }
+
+protected:
+  /**
+   * Draws the next frame. Fails when its pixel data is malformed or ends before all of its pixels.
+   * Decoding stops at the frame's last pixel, so its LZW work is at most twice the frame's pixels
+   * plus one 4096-entry chain. Pixels whose index has no entry in the frame's color table are not
+   * drawn.
+   */
+  bool drawFrame(std::size_t index, std::vector<std::uint8_t>& canvas) override;
 
 private:
   explicit GifFrameDecoder(std::shared_ptr<const GifAnimation> animation);
 
-  /// Applies the disposal of the frame now on the canvas.
-  void disposeCurrent();
+  /// Applies the disposal of \p frame, the one now on \p canvas.
+  void disposeFrame(const GifFrame& frame, std::vector<std::uint8_t>& canvas);
   /// Decodes \p frame's color indices into the scratch buffer. @return False on malformed data.
   bool decodeIndices(const GifFrame& frame);
-  /// Draws the decoded indices of \p frame onto the canvas.
-  void drawIndices(const GifFrame& frame);
+  /// Draws the decoded indices of \p frame onto \p canvas.
+  void drawIndices(const GifFrame& frame, std::vector<std::uint8_t>& canvas);
 
   std::shared_ptr<const GifAnimation> animation_;
-  std::vector<std::uint8_t> canvas_;
   std::vector<std::uint8_t> previous_;
   std::vector<std::uint8_t> indices_;
-  std::optional<std::size_t> currentFrame_;
-  std::size_t playableFrameCount_ = 0;
-  std::uint64_t decodedBytes_ = 0;
   std::uint64_t lzwSteps_ = 0;
 };
 

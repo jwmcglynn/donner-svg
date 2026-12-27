@@ -550,6 +550,30 @@ _donner_multi_transitioned_test = rule(
     } | _PRIVATE_DRIVER_CACHE_ATTRS | _TRANSITIONED_TEST_COVERAGE_ATTRS,
 )
 
+def _variant_analysis_test_impl(ctx):
+    script = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.write(script, "#!/bin/sh\nexit 0\n", is_executable = True)
+    return [DefaultInfo(executable = script)]
+
+# Passes when `dep` can be analyzed in the variant. Its outputs are not used, so nothing builds it.
+variant_analysis_test = rule(
+    implementation = _variant_analysis_test_impl,
+    test = True,
+    attrs = {
+        "dep": attr.label(mandatory = True, cfg = _multi_transition),
+        "full_text_only": attr.bool(default = False),
+        "renderer_backend": attr.string(default = "inherit", values = ["geode", "inherit"]),
+        "text": attr.string(default = "true", values = ["true", "false"]),
+        "text_full": attr.string(default = "false", values = ["true", "false"]),
+    },
+)
+
+# Variant fuzz lanes, by the fuzzer tag that selects them. Only nightly jobs build these variants.
+_FUZZER_ANALYSIS_VARIANTS = {
+    "fuzz_geode": ("geode", {"renderer_backend": "geode"}),
+    "fuzz_text_full": ("text_full", {"full_text_only": True}),
+}
+
 def _sanitizer_transition_impl(settings, attr):
     variant = SANITIZER_VARIANTS[attr.sanitizer]
     copt = "//command_line_option:copt"
@@ -696,6 +720,47 @@ def donner_threading_disabled_binary(name, dep, **kwargs):
     _donner_threading_disabled_binary(
         name = name,
         dep = dep,
+        **kwargs
+    )
+
+def _webp_disabled_transition_impl(_settings, _attr):
+    return {"//donner/svg/resources:webp": False}
+
+_webp_disabled_transition = variant_transition(
+    implementation = _webp_disabled_transition_impl,
+    inputs = [],
+    outputs = ["//donner/svg/resources:webp"],
+)
+
+_donner_webp_disabled_test = rule(
+    implementation = _donner_transitioned_executable_impl,
+    test = True,
+    attrs = {
+        "dep": attr.label(
+            mandatory = True,
+            executable = True,
+            cfg = _webp_disabled_transition,
+        ),
+        "fixed_test_env": attr.string_dict(),
+    } | _TRANSITIONED_TEST_COVERAGE_ATTRS,
+)
+
+def donner_webp_disabled_test(name, dep, **kwargs):
+    """Runs one test built with `//donner/svg/resources:webp=false`, on Linux only.
+
+    Args:
+      name: Test name.
+      dep: The `donner_cc_test` to rebuild. It must pass in both configurations.
+      **kwargs: Standard test attributes.
+    """
+    _donner_webp_disabled_test(
+        name = name,
+        dep = dep,
+        # Lets the test check that the transition did compile the decoder out.
+        fixed_test_env = {"DONNER_EXPECT_WEBP_BUILT_IN": "0"},
+        tags = [LINUX_ONLY_TAG],
+        target_compatible_with = ["@platforms//os:linux"],
+        testonly = True,
         **kwargs
     )
 
@@ -1467,6 +1532,8 @@ def donner_cc_fuzzer(
       {name}        - corpus regression test. Replays every checked-in corpus
                       input, no time budget, always on the PR gate. This is the
                       target that catches a regression.
+      {name}_{variant}_analysis_test - for the tags `fuzz_text_full` and `fuzz_geode`, analyzes
+                      the corpus test in that variant on the PR gate without building it.
       {name}_bin    - the raw fuzzer binary, for interactive fuzzing.
       {name}_soak   - exploratory mutation, tagged `fuzz_soak` so PR CI can
                       exclude it. Time budget is controlled by
@@ -1602,6 +1669,17 @@ def donner_cc_fuzzer(
             target_compatible_with = fuzzer_compatible_with(),
             **{key: kwargs[key] for key in _VARIANT_FORWARDED_ATTRS if key in kwargs and key != "target_compatible_with"}
         )
+        return
+
+    for tag, (variant, settings) in _FUZZER_ANALYSIS_VARIANTS.items():
+        if tag in common_tags:
+            variant_analysis_test(
+                name = "{}_{}_analysis_test".format(name, variant),
+                size = "small",
+                dep = ":" + name,
+                target_compatible_with = fuzzer_compatible_with(),
+                **settings
+            )
 
 def _is_compilation_outputs_empty(compilation_outputs):
     return (len(compilation_outputs.pic_objects) == 0 and
