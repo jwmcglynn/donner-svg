@@ -1925,6 +1925,160 @@ TEST_F(StyleSystemTest, InsetDetachedRootContextUsesInitialFontWithoutRecursion)
   context.rootEntity = originalRoot;
 }
 
+TEST_F(StyleSystemTest, MaskSizeAndPositionComputeFontRelativeLengthsBeforeInheritance) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g style="font-size: 20px; mask-size: 1em 1em; mask-position: 1em 0.5em">
+        <rect id="child" style="font-size: 40px; mask-size: inherit; mask-position: inherit"/>
+      </g>
+    </svg>)svg");
+  const auto element = document.querySelector("#child");
+  ASSERT_THAT(element, testing::Optional(testing::_));
+  const auto& properties = document.registry()
+                               .get<ComputedStyleComponent>(element->entityHandle().entity())
+                               .properties();
+  ASSERT_THAT(properties, NotNull());
+  const MaskSize expectedSize{MaskSize::Mode::Lengths, Lengthd(20.0, Lengthd::Unit::Px),
+                              Lengthd(20.0, Lengthd::Unit::Px)};
+  const MaskPosition expectedPosition{
+      RadialClipPath::Position{Lengthd(20.0, Lengthd::Unit::Px), false},
+      RadialClipPath::Position{Lengthd(10.0, Lengthd::Unit::Px), false},
+  };
+  EXPECT_THAT(properties->maskSize.get(), testing::Optional(ElementsAre(expectedSize)));
+  EXPECT_THAT(properties->maskPosition.get(), testing::Optional(ElementsAre(expectedPosition)));
+}
+
+TEST_F(StyleSystemTest, MaskImageComputesFontMetricLengthsBeforeInheritance) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g id="parent"
+         style="font-size: 20px;
+                mask-image: radial-gradient(circle 2ex at 1ex 2ex, white 1ex, transparent)">
+        <rect id="child" style="font-size: 40px; mask-image: inherit"/>
+      </g>
+    </svg>)svg");
+  auto resolve = [](const Registry& registry, Entity entity, const Box2d&) {
+    double fontSize = 16.0;
+    if (const auto* style = registry.try_get<ComputedStyleComponent>(entity);
+        style && style->properties()) {
+      if (const auto fs = style->properties()->fontSize.get()) {
+        fontSize = fs->value;
+      }
+    }
+    FontMetrics metrics = FontMetrics::DefaultsWithFontSize(fontSize);
+    metrics.exUnitInEm = 0.5;
+    return metrics;
+  };
+  FontMetricsProvider provider{
+      [resolve](Registry& registry, Entity entity, const Box2d& viewBox) {
+        return resolve(registry, entity, viewBox);
+      },
+      [resolve](const Registry& registry, Entity entity, const Box2d& viewBox) {
+        return resolve(registry, entity, viewBox);
+      }};
+  document.registry().ctx().insert_or_assign<FontMetricsProvider>(std::move(provider));
+  ParseWarningSink warningSink;
+  StyleSystem().computeAllStyles(document.registry(), warningSink);
+
+  const auto childEl = document.querySelector("#child");
+  ASSERT_THAT(childEl, testing::Optional(testing::_));
+  const auto& childProps = document.registry()
+                               .get<ComputedStyleComponent>(childEl->entityHandle().entity())
+                               .properties();
+  ASSERT_THAT(childProps, NotNull());
+  const auto maskImages = childProps->maskImage.get();
+  ASSERT_THAT(maskImages, testing::Optional(testing::SizeIs(1)));
+
+  const auto* childGrad = std::get_if<CssRadialGradient>(&(*maskImages)[0].value);
+  ASSERT_THAT(childGrad, NotNull());
+  EXPECT_THAT(childGrad->radiusX,
+              testing::Optional(LengthIs(testing::DoubleNear(20.0, 1e-6), Lengthd::Unit::Px)));
+  EXPECT_THAT(childGrad->center.x.offset,
+              LengthIs(testing::DoubleNear(10.0, 1e-6), Lengthd::Unit::Px));
+  EXPECT_THAT(childGrad->center.y.offset,
+              LengthIs(testing::DoubleNear(20.0, 1e-6), Lengthd::Unit::Px));
+  ASSERT_THAT(childGrad->stops, testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(childGrad->stops[0].position,
+              testing::Optional(LengthIs(testing::DoubleNear(10.0, 1e-6), Lengthd::Unit::Px)));
+}
+
+TEST_F(StyleSystemTest, MaskCalcFreezesFontMetricUnitsBeforeInheritance) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <g id="parent"
+         style="mask-size: calc(1ex + 10%) auto;
+                mask-position: calc(1ch + 20%) 0px;
+                mask-image: linear-gradient(white calc(1ex + 10%), black)">
+        <rect id="child" width="50" height="50"
+              style="mask-size: inherit; mask-position: inherit; mask-image: inherit"/>
+      </g>
+    </svg>
+  )svg");
+
+  const auto parentEl = document.querySelector("#parent");
+  ASSERT_THAT(parentEl, testing::Optional(testing::_));
+  const Entity parentEntity = parentEl->entityHandle().entity();
+  const auto resolve = [parentEntity](const Registry&, Entity entity, const Box2d&) {
+    FontMetrics metrics;
+    if (entity == parentEntity) {
+      metrics.exUnitInEm = 0.5;
+      metrics.chUnitInEm = 0.75;
+      metrics.fontSize = 20.0;  // 1ex = 10px, 1ch = 15px
+    } else {
+      metrics.exUnitInEm = 1.0;
+      metrics.chUnitInEm = 1.5;
+      metrics.fontSize = 40.0;  // 1ex = 40px, 1ch = 60px (must not leak into inherited calc)
+    }
+    return metrics;
+  };
+  FontMetricsProvider provider{
+      [resolve](const Registry& registry, Entity entity, const Box2d& viewBox) {
+        return resolve(registry, entity, viewBox);
+      },
+      [resolve](const Registry& registry, Entity entity, const Box2d& viewBox) {
+        return resolve(registry, entity, viewBox);
+      }};
+  document.registry().ctx().insert_or_assign<FontMetricsProvider>(std::move(provider));
+  ParseWarningSink warningSink;
+  StyleSystem().computeAllStyles(document.registry(), warningSink);
+
+  const auto childEl = document.querySelector("#child");
+  ASSERT_THAT(childEl, testing::Optional(testing::_));
+  const auto& childProps = document.registry()
+                               .get<ComputedStyleComponent>(childEl->entityHandle().entity())
+                               .properties();
+  ASSERT_THAT(childProps, NotNull());
+
+  const Box2d basis(Vector2d::Zero(), Vector2d(100.0, 100.0));
+  const FontMetrics childMetrics =
+      resolve(document.registry(), childEl->entityHandle().entity(), basis);
+
+  const auto maskSizes = childProps->maskSize.get();
+  ASSERT_THAT(maskSizes, testing::Optional(testing::SizeIs(1)));
+  ASSERT_THAT((*maskSizes)[0].width, testing::Optional(testing::_));
+  EXPECT_FALSE((*maskSizes)[0].width->usesFontMetricUnit());
+  EXPECT_TRUE((*maskSizes)[0].width->usesPercentage());
+  EXPECT_NEAR((*maskSizes)[0].width->toPixels(basis, childMetrics, Lengthd::Extent::X), 20.0, 1e-6);
+
+  const auto maskPositions = childProps->maskPosition.get();
+  ASSERT_THAT(maskPositions, testing::Optional(testing::SizeIs(1)));
+  EXPECT_FALSE((*maskPositions)[0].x.offset.usesFontMetricUnit());
+  EXPECT_TRUE((*maskPositions)[0].x.offset.usesPercentage());
+  EXPECT_NEAR((*maskPositions)[0].x.offset.toPixels(basis, childMetrics, Lengthd::Extent::X), 35.0,
+              1e-6);
+
+  const auto maskImages = childProps->maskImage.get();
+  ASSERT_THAT(maskImages, testing::Optional(testing::SizeIs(1)));
+  const auto* childGrad = std::get_if<CssLinearGradient>(&(*maskImages)[0].value);
+  ASSERT_THAT(childGrad, NotNull());
+  ASSERT_THAT(childGrad->stops, testing::Not(testing::IsEmpty()));
+  ASSERT_THAT(childGrad->stops[0].position, testing::Optional(testing::_));
+  EXPECT_FALSE(childGrad->stops[0].position->usesFontMetricUnit());
+  EXPECT_TRUE(childGrad->stops[0].position->usesPercentage());
+  EXPECT_NEAR(childGrad->stops[0].position->toPixels(basis, childMetrics, Lengthd::Extent::X), 20.0,
+              1e-6);
+}
+
 TEST(StyleResourceBudgetTest, SharesRetainedBytesAcrossDocumentFamily) {
   DocumentResourceFamilyBudget::Limits familyLimits;
   familyLimits.computedStyleBytes = 1024;

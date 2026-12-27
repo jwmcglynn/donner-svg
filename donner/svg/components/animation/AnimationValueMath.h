@@ -54,6 +54,10 @@ struct AnimationValueContext {
   bool linearRgb = false;  ///< Interpolate colors in linear-light RGB when requested.
   /// Map mixed-unit filter lengths to user-space pixels while keeping additive offsets origin-free.
   bool mappedLengths = false;
+  /// Emit `px` instead of unitless numbers when mixed-unit lengths resolve to pixels, for CSS-only
+  /// properties whose parsers reject nonzero unitless lengths (such as `mask-size` and
+  /// `mask-position`).
+  bool emitPxForMixedLengths = false;
   bool lengthValuesAreOffsets = false;  ///< Sample operands are displacements, not positions.
   double unitlessScale = 1;             ///< User units represented by one unitless coordinate.
   double unitlessOrigin = 0;            ///< Origin added only to unitless positions.

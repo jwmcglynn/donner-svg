@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -68,6 +69,18 @@ struct StyleComponent {
 
   /// Parsed local declarations, including presentation attributes.
   const PropertyRegistry& properties() const { return properties_; }
+
+  /// Approximate heap bytes retained by parsed complex properties in this component.
+  [[nodiscard]] std::size_t complexPropertyBytes() const {
+    std::size_t total = properties_.complexPropertyBytes();
+    if (presentationProperties_) {
+      const std::size_t extra = presentationProperties_->complexPropertyBytes();
+      total = extra > std::numeric_limits<std::size_t>::max() - total
+                  ? std::numeric_limits<std::size_t>::max()
+                  : total + extra;
+    }
+    return total;
+  }
 
   /// Hash of the exact local declaration key; oversize local keys bypass the cache.
   std::optional<std::size_t> declarationHash() const { return declarationHash_; }
