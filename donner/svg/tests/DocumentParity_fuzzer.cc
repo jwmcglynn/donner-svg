@@ -360,10 +360,86 @@ void RunStep(FuzzedDataProvider& fdp, source::SourceView& view, bool& hadArbitra
   }
 }
 
+/// Stop unless \p condition holds.
+void Require(bool condition, std::string_view label) {
+  if (!condition) {
+    std::cerr << "Source size limit: " << label << '\n';
+    std::abort();
+  }
+}
+
+/// Type a comment into the source pane behind the start tag of the root.
+source::SourceEditResult TypeComment(source::SourceView& view, std::size_t size) {
+  const std::size_t start = view.paneText().find('>') + 1;
+  return view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start,
+      .replacement = "<!--" + std::string(size - 7, 'c') + "-->",
+  });
+}
+
+/// Check that \p view has the document of a new parse of its text.
+void RequireParity(source::SourceView& view, std::uint64_t revisionBefore) {
+  DocumentParityOptions options;
+  options.checkPreparedRenderState = false;
+  options.checkRevision = false;
+  const ParityReport report = CompareEditedDocumentToFreshParse(view.document(), revisionBefore,
+                                                                view.sourceText(), options);
+  if (!report.ok()) {
+    std::cerr << report << '\n';
+    std::abort();
+  }
+}
+
+/// An edit may fill the source up to its maximum size. One more byte stays typed text that is not
+/// in the document, until bytes are removed.
+void ExerciseSourceSizeLimit(FuzzedDataProvider& fdp) {
+  const std::string_view seed =
+      kSeedDocuments[fdp.ConsumeIntegralInRange<std::size_t>(0, kSeedDocuments.size() - 1)];
+  const std::size_t space = fdp.ConsumeIntegralInRange<std::size_t>(7, 512);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView::Options options;
+  options.maximumSourceSize = seed.size() + space;
+  auto opened = source::SourceView::Open(seed, warnings, options);
+  Require(!opened.hasError(), "the seed does not open");
+  source::SourceView view = std::move(opened.result());
+  const std::uint64_t revisionBefore = view.document().handle()->revision();
+
+  Require(TypeComment(view, space).accepted, "an edit up to the limit is not accepted");
+  Require(view.sourceText().size() == options.maximumSourceSize, "the source has another size");
+  RequireParity(view, revisionBefore);
+
+  const std::string full(view.sourceText());
+  const std::size_t position = fdp.ConsumeIntegralInRange<std::size_t>(0, full.size());
+  const source::SourceEditResult over = view.applyEdit(source::SourceEdit{
+      .start = position,
+      .end = position,
+      .replacement = " ",
+  });
+  Require(!over.accepted && over.keptAsDraft && over.limitExceeded, "a byte over it is accepted");
+  Require(view.sourceText() == full, "a refused byte changed the source");
+  Require(view.paneText().size() == full.size() + 1, "the typed byte is lost");
+  Require(view.hasLimitError(), "the view reports no limit error");
+  RequireParity(view, revisionBefore);
+
+  (void)view.applyEdit(source::SourceEdit{.start = position, .end = position + 1});
+  Require(view.sourceText() == full && view.paneText() == full, "the text is not restored");
+  Require(view.hasCleanSourceProjection() && !view.hasLimitError(), "a draft is left");
+  RequireParity(view, revisionBefore);
+}
+
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   if (size < 2 || size > 4096) {
+    return 0;
+  }
+
+  constexpr std::string_view kSourceSizeMarker = "source-size-limit";
+  const std::string_view input(reinterpret_cast<const char*>(data), size);
+  if (input.starts_with(kSourceSizeMarker)) {
+    FuzzedDataProvider limitData(data + kSourceSizeMarker.size(), size - kSourceSizeMarker.size());
+    ExerciseSourceSizeLimit(limitData);
     return 0;
   }
 

@@ -7,12 +7,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
@@ -24,6 +26,7 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
+#include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/tests/SourceViewTestUtils.h"
 #include "donner/svg/tests/DocumentParityCheck.h"
@@ -418,6 +421,74 @@ INSTANTIATE_TEST_SUITE_P(
                      "begin=\"0s\" dur=\"9s\"/></path>",
                      "<path d=\"M0 0H14V9H0z\"/>"}),
     [](const testing::TestParamInfo<AnimatedCase>& info) { return info.param.name; });
+
+/// Gives the same SVG file for the URL `external.svg`, and nothing for others.
+class ExternalFileLoader final : public ResourceLoaderInterface {
+public:
+  explicit ExternalFileLoader(std::string file) : file_(std::move(file)) {}
+
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    if (url != "external.svg") {
+      return ResourceLoaderError::NotFound;
+    }
+    return std::vector<uint8_t>(file_.begin(), file_.end());
+  }
+
+private:
+  std::string file_;
+};
+
+struct ExternalUseCase {
+  std::string name;
+  std::string content;
+  std::string file;    ///< Content of `external.svg`.
+  std::string result;  ///< The same picture without another file.
+
+  friend std::ostream& operator<<(std::ostream& os, const ExternalUseCase& param) {
+    return os << param.name;
+  }
+};
+
+class ExternalUseWithASourceTest : public testing::TestWithParam<ExternalUseCase> {};
+
+/// The elements of the other file are drawn, but they are neither in the source nor in the way of
+/// later edits.
+TEST_P(ExternalUseWithASourceTest, KeepsTheSource) {
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<ExternalFileLoader>(source::InSvg(GetParam().file));
+  source::SourceView view =
+      source::OpenView(source::InSvg(GetParam().content), /*options=*/{}, std::move(settings));
+  const source::ViewState before = source::StateOf(view);
+  SVGDocument expected = ParseSvg(GetParam().result);
+
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(view.document()), RenderDocumentWithActiveBackend(expected),
+      "external-use-with-a-source-" + GetParam().name, editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(view.sourceText(), Eq(before.sourceText));
+  EXPECT_THAT(view.paneText(), Eq(before.paneText));
+  EXPECT_THAT(source::DescribeRanges(view), Eq(before.ranges));
+
+  EXPECT_THAT(source::ApplyToPane(view, {"id=\"u\"", "id=\"v\""}), source::IsAccepted());
+  EXPECT_THAT(source::DescribeRanges(view), Eq(before.ranges));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Files, ExternalUseWithASourceTest,
+    testing::Values(
+        ExternalUseCase{"InheritedFill", "<use id=\"u\" href=\"external.svg#r\" fill=\"blue\"/>",
+                        "<rect id=\"r\" width=\"9\" height=\"9\"/>",
+                        "<rect width=\"9\" height=\"9\" fill=\"blue\"/>"},
+        ExternalUseCase{"TwoUsesOfAGroup",
+                        "<use id=\"u\" href=\"external.svg#g\"/>"
+                        "<use href=\"external.svg#g\" x=\"10\"/>",
+                        "<g id=\"g\"><rect width=\"4\" height=\"9\" fill=\"lime\"/></g>",
+                        "<rect width=\"4\" height=\"9\" fill=\"lime\"/>"
+                        "<rect x=\"10\" width=\"4\" height=\"9\" fill=\"lime\"/>"},
+        ExternalUseCase{"StyledByTheFile", "<use id=\"u\" href=\"external.svg#r\"/>",
+                        "<style>rect{fill:red}</style><rect id=\"r\" width=\"9\" height=\"9\"/>",
+                        "<rect width=\"9\" height=\"9\" fill=\"red\"/>"}),
+    [](const testing::TestParamInfo<ExternalUseCase>& info) { return info.param.name; });
 
 /// Text that is removed in the source is not drawn, as with a change of the node.
 TEST(XmlNodeEdits, TextRemovedInTheSourceIsNotDrawn) {
