@@ -1143,6 +1143,7 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base:optional_test_utils",
         "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )

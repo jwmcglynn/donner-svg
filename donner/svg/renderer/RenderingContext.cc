@@ -2435,6 +2435,10 @@ void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSin
     }
     if (auto targetEntity = shadowTreeComponent.mainTargetEntity(registry)) {
       auto& shadow = registry.get_or_emplace<ComputedShadowTreeComponent>(entity);
+      // A font-metric restyle re-enters ComputeFrameStyles after Pass 1 already built the branch.
+      if (shadow.mainBranch) {
+        continue;
+      }
       createShadowTreeSystem().populateInstance(
           EntityHandle(registry, entity), shadow, ShadowBranchType::Main, targetEntity.value(),
           shadowTreeComponent.mainHref().value(), warningSink);
@@ -4054,6 +4058,13 @@ void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarnin
     ApplyAnimationPresentation(registry, AnimationPass::AfterResources);
   } else if (installedNewProvider && fallback && fallback->used) {
     fallback->used = false;
+    if (auto* animationStyle = registry.ctx().find<AnimationStyleContext>();
+        animationStyle && animationStyle->enabled) {
+      animationStyle->enabled = false;
+      StyleSystem::discardComputedStyles(registry);
+      StyleSystem().computeAllStyles(registry, warningSink,
+                                     StyleSystem::FullRestyle::ComputeMissing, scheduler);
+    }
     RestoreAnimationPresentation(registry);
     ApplyAnimationPresentation(registry, AnimationPass::AfterResources);
   }

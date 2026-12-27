@@ -21,6 +21,7 @@
 #include "donner/base/Mutex.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/VectorMap.h"
+#include "donner/base/parser/LengthParser.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLQualifiedName.h"
@@ -632,6 +633,14 @@ void ApplyAnimatedStyle(const Registry& registry, Entity dataEntity, PropertyReg
   }
 }
 
+/// Resolve the font size units of animated lengths. Elements without animated values are skipped.
+void ResolveAnimatedFontSizeUnits(const Registry& registry, Entity dataEntity,
+                                  double rootFontSizePx, PropertyRegistry& properties) {
+  if (registry.all_of<AnimatedValuesComponent>(dataEntity)) {
+    properties.resolveAnimatedFontSizeUnits(rootFontSizePx);
+  }
+}
+
 std::optional<Lengthd> ResolveFontOperand(std::string_view value, double parentSize) {
   PropertyRegistry parsed;
   const auto result = parsed.parsePresentationAttribute("font-size", value, EntityHandle(),
@@ -737,7 +746,13 @@ std::optional<Lengthd> SampleFontLength(const ContextualLengthSample& sample, Le
                            std::get_if<SetAnimationComponent>(&normalized.declaration),
                            std::get_if<AnimateValueComponent>(&normalized.declaration), nullptr,
                            underlying.toRcString().str(), AnimationValueContext());
-  return sampled ? ResolveFontOperand(sampled->second, parentSize) : std::nullopt;
+  if (!sampled) {
+    return std::nullopt;
+  }
+  const auto* value = std::get_if<AnimateValueComponent>(&sample.declaration);
+  return IsCombinedAnimationValue(value, sample.iteration, /*underlyingCombined=*/true)
+             ? ResolveFontDelta(sampled->second, parentSize)
+             : ResolveFontOperand(sampled->second, parentSize);
 }
 
 Lengthd BaseFontLength(const PropertyRegistry& properties, double parentSize) {
@@ -774,9 +789,11 @@ void ApplyContextualFontSize(const Registry& registry, AnimationResourceBudget* 
   }
   Lengthd underlying = BaseFontLength(properties, parentSize);
   const auto result = SampleContextualAnimationRecipe(
-      *recipe->second, underlying, [&](const ContextualLengthSample& sample, Lengthd lower) {
+      *recipe->second, underlying,
+      [&](const ContextualLengthSample& sample, Lengthd lower) {
         return SampleFontLength(sample, lower, parentSize);
-      });
+      },
+      [](Lengthd& size) { size.value = std::max(0.0, size.value); });
   if (result) {
     std::ignore = properties.parsePresentationAttribute(
         "font-size", result->toRcString().str(), EntityHandle(), css::Specificity::Animation());
@@ -1385,14 +1402,24 @@ private:
   }
 }
 
+std::size_t SaturatingAddBytes(std::size_t a, std::size_t b) {
+  return b > std::numeric_limits<std::size_t>::max() - a ? std::numeric_limits<std::size_t>::max()
+                                                         : a + b;
+}
+
 void RetainComputedRecord(StyleSystem::CascadePass& pass, ComputedStyle& record,
                           ComputedStyleComponent& computedStyle,
-                          const ComputedResourceOpacities& resourceOpacities) {
+                          const ComputedResourceOpacities& resourceOpacities,
+                          std::size_t pendingUnresolvedBaseBytes = 0) {
   if (pass.staging) {
     record.resourceOpacities = resourceOpacities;
     return;
   }
-  const std::size_t retainedBytes = record.properties.complexPropertyBytes();
+  const std::size_t baseBytes = record.unresolvedAnimationBases
+                                    ? record.unresolvedAnimationBases->retainedBytes()
+                                    : pendingUnresolvedBaseBytes;
+  const std::size_t retainedBytes =
+      SaturatingAddBytes(record.properties.complexPropertyBytes(), baseBytes);
   if (!pass.budget.canRetainComputedStyle(retainedBytes)) {
     pass.cache.clear();
   }
@@ -1405,6 +1432,7 @@ void RetainComputedRecord(StyleSystem::CascadePass& pass, ComputedStyle& record,
     computedStyle.externalStroke = false;
     record.properties = PropertyRegistry();
     record.customProperties.reset();
+    record.unresolvedAnimationBases.reset();
     record.resourceOpacities = ComputedResourceOpacities();
   }
 }
@@ -2525,7 +2553,7 @@ StyleSystem::PreparedBatch::PreparedBatch(Registry& registry, std::span<const En
       FEDiffuseLightingComponent, FESpecularLightingComponent, DoNotInheritFillOrStrokeTag,
       DescriptiveTextComponent, TextComponent, ProjectedNonWhitespaceTextTag,
       SelectorRawTextAuthorityTag, SelectorRejectedTextTag, ComputedStyleComponent,
-      AnimatedValuesComponent, SVGDocumentContext, AnimationStyleContext,
+      AnimatedValuesComponent, AnimateValueComponent, SVGDocumentContext, AnimationStyleContext,
       DisableMatchedPropertiesCacheForTesting, UnindexedCascadeForTesting, ExternalUseStyleContext,
       StyleResourceBudget, StyleCascadeMetrics, MatchedPropertiesCache, CascadeAncestorFilters,
       UnfilteredCascadeForTesting>();
@@ -2738,14 +2766,14 @@ bool HasBoundedStagedValue(const std::optional<T>& value) {
   }
 }
 
-std::optional<std::size_t> StagedPayloadBytes(const PropertyRegistry& properties) {
-  if (!properties.unparsedProperties.empty() ||
+std::optional<std::size_t> StagedPayloadBytes(const ComputedStyle& record) {
+  if (record.unresolvedAnimationBases || !record.properties.unparsedProperties.empty() ||
       !std::apply(
           [](const auto&... property) { return (HasBoundedStagedValue(property.value) && ...); },
-          properties.allProperties())) {
+          record.properties.allProperties())) {
     return std::nullopt;
   }
-  const auto& dashes = properties.strokeDasharray.value;
+  const auto& dashes = record.properties.strokeDasharray.value;
   if (!dashes) {
     return 0;
   }
@@ -2763,7 +2791,7 @@ std::shared_ptr<const ComputedStyle> StyleSystem::StagedRecords::retain(Computed
   const auto count = storage_ ? storage_->count : 0;
   const std::size_t available = kMaximumBytes - (storage_ ? retainedBytes() : sizeof(Storage));
   const std::size_t pageBytes = count % Storage::kPerPage == 0 ? sizeof(Storage::Page) : 0;
-  const auto payload = StagedPayloadBytes(record.properties);
+  const auto payload = StagedPayloadBytes(record);
   if (count == kMaximumRecords || !payload || pageBytes > available ||
       *payload > available - pageBytes) {
     declined_ = true;
@@ -3228,21 +3256,13 @@ void ApplyRootSizeDeclarations(const PropertyRegistry& properties, SizedElementP
     }
     const auto params =
         parser::PropertyParseFnParams::Create(property, parser::PropertyParseBehavior::Default);
-    if (property.variableFromPresentation) {
-      std::ignore = Parse(
-          params,
-          [](const parser::PropertyParseFnParams& input) {
-            return parser::ParseLengthPercentage(input.components(), input.allowUserUnits());
-          },
-          destination);
-    } else {
-      std::ignore = Parse(
-          params,
-          [](const parser::PropertyParseFnParams& input) {
-            return parser::ParseLengthPercentageOrAuto(input.components(), input.allowUserUnits());
-          },
-          destination);
-    }
+    std::ignore = Parse(
+        params,
+        [](const parser::PropertyParseFnParams& input) {
+          return parser::ParseLengthPercentageOrAuto(input.components(), input.allowUserUnits(),
+                                                     /*minClamp=*/0.0);
+        },
+        destination);
   }
 }
 
@@ -3388,7 +3408,8 @@ bool HasFontMetricInheritedLengths(const PropertyRegistry& properties) {
     return stored && stored->usesFontMetricUnit();
   };
   if (hasMetric(properties.strokeWidth) || hasMetric(properties.strokeDashoffset) ||
-      hasMetric(properties.letterSpacing) || hasMetric(properties.wordSpacing)) {
+      hasMetric(properties.letterSpacing) || hasMetric(properties.wordSpacing) ||
+      hasMetric(properties.pathLength)) {
     return true;
   }
   if (const StrokeDasharray* dashes = properties.strokeDasharray.getStoredValue()) {
@@ -3421,11 +3442,122 @@ void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontM
   resolveProp(properties.strokeDashoffset);
   resolveProp(properties.letterSpacing);
   resolveProp(properties.wordSpacing);
+  resolveProp(properties.pathLength);
   if (properties.strokeDasharray.value.has_value()) {
     for (Lengthd& dash : *properties.strokeDasharray.value) {
       dash = ResolveFontMetricLength(dash, metrics);
     }
   }
+}
+
+bool HasFontRelativeOrMathUnit(const Lengthd& length) {
+  return length.unit == Lengthd::Unit::Em || length.unit == Lengthd::Unit::Rem ||
+         length.usesFontMetricUnit() || length.hasMathExpr();
+}
+
+bool AddScalarUnresolvedBaseBytes(const PropertyRegistry& properties, std::size_t& total) {
+  bool any = false;
+  const auto add = [&](const auto& property) {
+    if (property.specificity == css::Specificity::Animation()) {
+      return;
+    }
+    if (const Lengthd* stored = property.getStoredValue();
+        stored && HasFontRelativeOrMathUnit(*stored)) {
+      any = true;
+      if (stored->mathExpr) {
+        total = SaturatingAddBytes(total, stored->mathExpr->allocatedBytes());
+      }
+    }
+  };
+  add(properties.strokeWidth);
+  add(properties.strokeDashoffset);
+  add(properties.letterSpacing);
+  add(properties.wordSpacing);
+  return any;
+}
+
+bool AddDasharrayUnresolvedBaseBytes(const PropertyRegistry& properties, std::size_t& total) {
+  if (properties.strokeDasharray.specificity == css::Specificity::Animation()) {
+    return false;
+  }
+  const StrokeDasharray* stored = properties.strokeDasharray.getStoredValue();
+  if (!stored || !std::any_of(stored->begin(), stored->end(), HasFontRelativeOrMathUnit)) {
+    return false;
+  }
+  constexpr std::size_t kMaxCount = std::numeric_limits<std::size_t>::max() / sizeof(Lengthd);
+  const std::size_t size = stored->size();
+  const std::size_t vectorBytes =
+      size > kMaxCount ? std::numeric_limits<std::size_t>::max() : size * sizeof(Lengthd);
+  total = SaturatingAddBytes(total, vectorBytes);
+  for (const Lengthd& dash : *stored) {
+    if (dash.mathExpr) {
+      total = SaturatingAddBytes(total, dash.mathExpr->allocatedBytes());
+    }
+  }
+  return true;
+}
+
+std::size_t EstimateUnresolvedAnimationBaseBytes(const PropertyRegistry& properties) {
+  std::size_t total = 0;
+  const bool anyScalar = AddScalarUnresolvedBaseBytes(properties, total);
+  const bool anyDash = AddDasharrayUnresolvedBaseBytes(properties, total);
+  return (anyScalar || anyDash) ? SaturatingAddBytes(sizeof(UnresolvedStrokeAndSpacing), total) : 0;
+}
+
+std::shared_ptr<const UnresolvedStrokeAndSpacing> CaptureUnresolvedAnimationBases(
+    const PropertyRegistry& properties) {
+  std::shared_ptr<UnresolvedStrokeAndSpacing> bases;
+  const auto ensure = [&]() -> UnresolvedStrokeAndSpacing& {
+    if (!bases) {
+      bases = std::make_shared<UnresolvedStrokeAndSpacing>();
+    }
+    return *bases;
+  };
+  const auto captureLength = [&](const auto& property,
+                                 std::optional<Lengthd> UnresolvedStrokeAndSpacing::* field) {
+    if (property.specificity == css::Specificity::Animation()) {
+      return;
+    }
+    if (const Lengthd* stored = property.getStoredValue();
+        stored && HasFontRelativeOrMathUnit(*stored)) {
+      ensure().*field = *stored;
+    }
+  };
+  captureLength(properties.strokeWidth, &UnresolvedStrokeAndSpacing::strokeWidth);
+  captureLength(properties.strokeDashoffset, &UnresolvedStrokeAndSpacing::strokeDashoffset);
+  captureLength(properties.letterSpacing, &UnresolvedStrokeAndSpacing::letterSpacing);
+  captureLength(properties.wordSpacing, &UnresolvedStrokeAndSpacing::wordSpacing);
+  if (properties.strokeDasharray.specificity != css::Specificity::Animation()) {
+    if (const StrokeDasharray* stored = properties.strokeDasharray.getStoredValue();
+        stored && std::any_of(stored->begin(), stored->end(), HasFontRelativeOrMathUnit)) {
+      ensure().strokeDasharray = *stored;
+    }
+  }
+  return bases;
+}
+
+Entity ShadowOrLightEntity(const entt::basic_handle<const Registry>& handle,
+                           const ShadowEntityComponent* shadowComponent) {
+  return shadowComponent ? shadowComponent->lightEntity : handle.entity();
+}
+
+template <typename DeclineFn>
+bool PrepareUnresolvedAnimationBases(StyleSystem::CascadePass& pass, ComputedStyle& record,
+                                     const PropertyRegistry& properties,
+                                     std::size_t& pendingBaseBytes, DeclineFn&& decline) {
+  pendingBaseBytes = EstimateUnresolvedAnimationBaseBytes(properties);
+  if (pendingBaseBytes == 0) {
+    return true;
+  }
+  if (pass.staging) {
+    decline();
+    return false;
+  }
+  if (pass.budget.canRetainComputedStyle(
+          SaturatingAddBytes(properties.complexPropertyBytes(), pendingBaseBytes))) {
+    record.unresolvedAnimationBases = CaptureUnresolvedAnimationBases(properties);
+  }
+  return true;
 }
 
 void ResolveFontMetricInheritedLengthsIfPresent(
@@ -3729,7 +3861,7 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
   ++counters.elementsCascaded;
 
   const auto* shadowComponent = handle.try_get<ShadowEntityComponent>();
-  const Entity dataEntity = shadowComponent ? shadowComponent->lightEntity : handle.entity();
+  const Entity dataEntity = ShadowOrLightEntity(handle, shadowComponent);
   const Entity parent =
       ResolveStyleInheritanceParent(registry, handle, dataEntity, shadowComponent);
   const auto* occurrence = ExternalRootContext(registry, handle.entity());
@@ -3797,10 +3929,15 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
   // Inherit from parent, then charge the dynamic bytes retained by the final computed style.
   // Charging the parent's source value alone misses large locally parsed vectors and can also
   // differ from the actual value selected by the cascade.
+  std::size_t pendingUnresolvedBaseBytes = 0;
+  if (!PrepareUnresolvedAnimationBases(pass, *record, properties, pendingUnresolvedBaseBytes,
+                                       [&] { pass.staging->declined_ = true; })) {
+    return;
+  }
   inheritComputedParent(registry, entity, parent, properties, computedStyle, late, serial);
 
   record->cachePlacement = static_cast<std::uint32_t>(entity);
-  RetainComputedRecord(pass, *record, computedStyle, resourceOpacities);
+  RetainComputedRecord(pass, *record, computedStyle, resourceOpacities, pendingUnresolvedBaseBytes);
 
   // Resolve font-size to absolute pixels. CSS spec requires the computed value of font-size to
   // always be an absolute length. Relative units (em, %, ex) resolve against the parent's computed
@@ -3810,8 +3947,11 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
   const double rootFontSizePx = ComputedRootFontSize(registry, handle.entity(), properties);
   properties.resolveTextDecorationThickness(rootFontSizePx);
   properties.resolveInsetClipLengths(rootFontSizePx);
+  ResolveAnimatedFontSizeUnits(registry, dataEntity, rootFontSizePx, properties);
   const std::shared_ptr<ComputedStyle> serialRecord = record;
   computedStyle.style = pass.staging ? pass.staging->retain(*record) : std::move(record);
+  ApplyAnimatedPathLength(registry, animationBudget, entity, dataEntity, rootFontSizePx,
+                          serialRecord->properties);
   ResolveFontMetricInheritedLengthsIfPresent(registry, entity, pass.staging == nullptr,
                                              serialRecord);
   if (!computedStyle.style) {
@@ -3921,7 +4061,7 @@ std::vector<MatchedStyleRule> StyleSystem::collectMatchedStyleRules(
   Registry& registry = *handle.registry();
 
   const auto* shadowComponent = handle.try_get<ShadowEntityComponent>();
-  const Entity dataEntity = shadowComponent ? shadowComponent->lightEntity : handle.entity();
+  const Entity dataEntity = ShadowOrLightEntity(handle, shadowComponent);
 
   std::vector<MatchedStyleRule> result;
   if (traversalBudget != nullptr && traversalBudget->rejected()) {
@@ -4113,7 +4253,7 @@ MatchedStyleSelectorResult StyleSystem::collectMatchedStyleSelectors(
     MatchedStyleDeclarationBudget& declarations) const {
   Registry& registry = *handle.registry();
   const auto* shadowComponent = handle.try_get<ShadowEntityComponent>();
-  const Entity dataEntity = shadowComponent ? shadowComponent->lightEntity : handle.entity();
+  const Entity dataEntity = ShadowOrLightEntity(handle, shadowComponent);
   if (traversalBudget.rejected()) {
     return MatchedStyleSelectorResult{.rejected = true};
   }
