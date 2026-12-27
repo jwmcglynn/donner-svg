@@ -68,6 +68,17 @@ donner_cc_library(
     hdrs = ["BitmapGlyphUtils.h"],
 )
 
+donner_cc_library(
+    name = "bitmap_glyph_silhouette",
+    srcs = ["BitmapGlyphSilhouette.cc"],
+    hdrs = ["BitmapGlyphSilhouette.h"],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = [
+        ":text_types_headers",
+        "//donner/base",
+    ],
+)
+
 # Compile against the stable font manager interface. The consuming backend supplies its
 # configured implementation, including the full tier's optional WOFF2 decoder.
 donner_cc_library(
@@ -359,6 +370,7 @@ donner_cc_library(
     ],
     deps = [
         ":bidi_types",
+        ":bitmap_glyph_silhouette",
         ":grapheme_break",
         ":open_type_variations",
         ":text_backend",
@@ -571,6 +583,16 @@ donner_cc_test(
         ":sfnt_table_test_utils",
         "//donner/base",
         "//donner/svg/resources:font_manager",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "bitmap_glyph_silhouette_tests",
+    srcs = ["tests/BitmapGlyphSilhouette_tests.cc"],
+    deps = [
+        ":bitmap_glyph_silhouette",
+        "//donner/base",
         "@com_google_gtest//:gtest_main",
     ],
 )

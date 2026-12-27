@@ -1971,6 +1971,7 @@ donner_cc_test(
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/components/style:components",
         "//donner/svg/components/text:components",
+        "//donner/svg/text:bitmap_glyph_silhouette",
         "//donner/svg/text:text_backend",
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_layout_params",

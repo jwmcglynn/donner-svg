@@ -225,7 +225,8 @@ private:
 /**
  * Clip geometry of one `<clipPath>` child, attached to the entity that owns the source geometry
  * and shared by every \ref ComputedClipPathsComponent::ClipPath built from it. A shape has one
- * path; text has one path per glyph outline. Removed together with the computed clip paths.
+ * path; text has one path per glyph, its outline or the silhouette of its bitmap. Removed together
+ * with the computed clip paths.
  */
 struct SharedClipGeometryComponent {
   /// Shared paths in source order, built when the first clip record is created from this entity.

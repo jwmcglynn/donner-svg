@@ -28,6 +28,8 @@
 
 namespace donner::svg {
 
+struct BitmapSilhouetteBudget;
+
 /// Internal, frame-owned mapping from authored text entities to one rendered instance's styles.
 /// Callers pass it synchronously; layout and draw results retain no reference to this map.
 struct TextStyleContext {
@@ -338,10 +340,14 @@ public:
   /// Return glyph outlines for the text subtree rooted at \p handle.
   std::vector<Path> computedGlyphPaths(EntityHandle handle) const;
 
-  /// Include the scalable contours behind intrinsic images for clip-path construction.
+  /// Return the region each glyph contributes to a clip path: its scalable contour, even when the
+  /// glyph paints an intrinsic image, or the silhouette of its bitmap when it has no contour.
   /// @param handle Text subtree whose glyphs define the clip.
-  /// @return Placed paths in text-local coordinates, excluding bitmap-only faces.
-  std::vector<Path> computedClipGlyphPaths(EntityHandle handle) const;
+  /// @param budget Limits shared by the bitmap silhouettes of one render preparation. A bitmap
+  ///   glyph that does not fit is left out.
+  /// @return Placed paths in text-local coordinates, one per contributing glyph.
+  std::vector<Path> computedClipGlyphPaths(EntityHandle handle,
+                                           BitmapSilhouetteBudget& budget) const;
 
   /// Return glyph outlines paired with their source entities for the subtree rooted at \p handle.
   /// The paint that colored each glyph lives on its source entity's computed style; callers that

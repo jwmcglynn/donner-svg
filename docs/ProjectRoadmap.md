@@ -357,7 +357,7 @@ Open feature gaps on the v1.0 milestone:
       ([#1252](https://github.com/jwmcglynn/donner/issues/1252)).
 - [ ] A settled contract for the at-risk SVG 2 `vector-effect` values
       ([#1232](https://github.com/jwmcglynn/donner/issues/1232)).
-- [ ] Clip silhouettes for bitmap-only glyphs
+- [x] Clip silhouettes for bitmap-only glyphs
       ([#1231](https://github.com/jwmcglynn/donner/issues/1231)).
 
 ### Security

@@ -30,6 +30,7 @@
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
+#include "donner/svg/text/BitmapGlyphSilhouette.h"
 #include "donner/svg/text/TextBackend.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/TextLayoutParams.h"
@@ -2738,6 +2739,28 @@ public:
   }
 };
 
+/// Backend whose bitmap for 'A' decodes to 4x4 opaque texels, a silhouette of four points.
+class OpaqueBitmapBackend : public BitmapOutlineBackend {
+public:
+  std::optional<BitmapGlyph> bitmapGlyph(FontHandle font, int glyphIndex, float scale,
+                                         const BitmapGlyphMetrics& admitted,
+                                         std::size_t maximumRgbaBytes) const override {
+    if (admitted != bitmapGlyphMetrics(font, glyphIndex, scale) ||
+        admitted.rgbaBytes > maximumRgbaBytes) {
+      ADD_FAILURE() << "Decoded a bitmap that was not admitted";
+      return std::nullopt;
+    }
+    auto bitmap = BitmapOutlineBackend::bitmapGlyph(font, glyphIndex, scale);
+    bitmap->rgbaPixels.assign(admitted.rgbaBytes, 255);
+    return bitmap;
+  }
+
+  std::optional<BitmapGlyph> bitmapGlyph(FontHandle font, int glyphIndex,
+                                         float scale) const override {
+    return BitmapOutlineBackend::bitmapGlyph(font, glyphIndex, scale);
+  }
+};
+
 class MixedBitmapOutlineBackend : public BitmapOutlineBackend {
 public:
   Path glyphOutline(FontHandle font, int glyphIndex, float scale) const override {
@@ -4028,6 +4051,83 @@ TEST(TextEngineScriptedTest, BitmapAndOutlineInkBoundsPreserveSourceSubtrees) {
   EXPECT_THAT(engine.computedGlyphPaths(outline), SizeIs(1));
   EXPECT_THAT(engine.computedGlyphOutlines(rootHandle), SizeIs(1));
   EXPECT_EQ(observedBackend->bitmapDecodeCalls, 0u);
+}
+
+TEST(TextEngineScriptedTest, ClipGlyphPathsUseBitmapSilhouettesOnlyForClipping) {
+  Registry registry;
+  FontManager manager(registry);
+  TextEngine engine(manager, registry, std::make_unique<OpaqueBitmapBackend>());
+  const Entity root = MakeTextRootWithSpan(registry, "AB", MakeSpan("AB"));
+  const EntityHandle handle(registry, root);
+  const auto clipBounds = [&] {
+    BitmapSilhouetteBudget budget;
+    std::vector<Box2d> bounds;
+    for (const Path& path : engine.computedClipGlyphPaths(handle, budget)) {
+      bounds.push_back(path.bounds());
+    }
+    return bounds;
+  };
+
+  // 'A' is a 4x4 bitmap at scale 0.5 with bearing (1, 2). 'B' has no pixels.
+  EXPECT_THAT(clipBounds(), ElementsAre(Box2d::FromXYWH(1.0, -2.0, 2.0, 2.0)));
+  EXPECT_THAT(engine.computedGlyphPaths(handle), IsEmpty());
+  EXPECT_THAT(engine.computedGlyphOutlines(handle), IsEmpty());
+
+  // A reported decode result rebuilds the geometry. This backend gives the geometry pass and the
+  // renderers different scales, so report the result for both.
+  const auto report = [&](TextEngine::BitmapGlyphDecodeResult result) {
+    const TextRun run = engine.ensureComputedTextGeometryComponent(handle).runs.at(0);
+    const FontHandle font = GlyphFont(run, run.glyphs.at(0));
+    for (const float scale : {engine.scaleForEmToPixels(font, run.usedFontSizePx),
+                              engine.scaleForPixelHeight(font, run.usedFontSizePx)}) {
+      const auto metrics = engine.bitmapGlyphMetrics(font, run.glyphs.at(0).glyphIndex, scale);
+      ASSERT_THAT(metrics, testing::Ne(std::nullopt));
+      engine.recordBitmapGlyphDecodeResult(*metrics, result);
+    }
+  };
+  report(TextEngine::BitmapGlyphDecodeResult::Decoded);
+  EXPECT_THAT(clipBounds(), ElementsAre(Box2d::FromXYWH(1.0, -2.0, 2.0, 2.0)));
+  EXPECT_THAT(engine.ensureComputedTextGeometryComponent(handle).intrinsicGlyphs, SizeIs(1));
+
+  // A bitmap that the renderers could not draw does not clip either.
+  report(TextEngine::BitmapGlyphDecodeResult::Unavailable);
+  EXPECT_THAT(clipBounds(), IsEmpty());
+}
+
+TEST(TextEngineScriptedTest, ClipGlyphPathsLeaveOutBitmapsOverTheBudget) {
+  Registry registry;
+  FontManager manager(registry);
+  auto backend = std::make_unique<OpaqueBitmapBackend>();
+  const auto* observedBackend = backend.get();
+  TextEngine engine(manager, registry, std::move(backend));
+  const Entity root = MakeTextRootWithSpan(registry, "AA", MakeSpan("AA"));
+  const EntityHandle handle(registry, root);
+
+  // The repeated glyph is decoded once, for twice its 64 bytes, and copied for four points each.
+  BitmapSilhouetteBudget exact;
+  exact.decodesLeft = 1;
+  exact.decodedBytesLeft = 128;
+  exact.pointsLeft = 8;
+  EXPECT_THAT(engine.computedClipGlyphPaths(handle, exact), SizeIs(2));
+  EXPECT_EQ(observedBackend->bitmapDecodeCalls, 1u);
+  EXPECT_EQ(exact.decodesLeft, 0u);
+  EXPECT_EQ(exact.decodedBytesLeft, 0u);
+  EXPECT_EQ(exact.pointsLeft, 0u);
+  // The budget spans every clip of a preparation.
+  EXPECT_THAT(engine.computedClipGlyphPaths(handle, exact), IsEmpty());
+
+  BitmapSilhouetteBudget onePointShort;
+  onePointShort.pointsLeft = 7;
+  EXPECT_THAT(engine.computedClipGlyphPaths(handle, onePointShort), SizeIs(1));
+
+  BitmapSilhouetteBudget noDecodes;
+  noDecodes.decodesLeft = 0;
+  EXPECT_THAT(engine.computedClipGlyphPaths(handle, noDecodes), IsEmpty());
+
+  BitmapSilhouetteBudget oneByteShort;
+  oneByteShort.decodedBytesLeft = 127;
+  EXPECT_THAT(engine.computedClipGlyphPaths(handle, oneByteShort), IsEmpty());
+  EXPECT_EQ(observedBackend->bitmapDecodeCalls, 2u);
 }
 
 TEST(TextEngineScriptedTest, GeometryCacheTransformsQuadraticAndCubicOutlineSegments) {

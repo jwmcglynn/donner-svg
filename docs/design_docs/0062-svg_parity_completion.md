@@ -169,7 +169,7 @@ Reducing the raw totals is useful, but correctness and classification are the ac
         resvg text-child cases in both TinyGolden and GeodeGolden modes. Keep a text child with its
         own nested clip fail-closed until the explicit clip-expression work below can preserve that
         child's grouping.
-  - [ ] Define and implement shared clip silhouettes for bitmap-only glyphs.
+  - [x] Define and implement shared clip silhouettes for bitmap-only glyphs.
   - [ ] Replace the integer nested-clip layer convention with an explicit union and intersection
         expression consumed identically by TinySkia and Geode.
   - [ ] Verify text clips, objectBoundingBox transforms, sibling unions, nested intersections, and
@@ -443,9 +443,10 @@ value must still reach an explicit driver policy that a renderer mock can observ
 ### Clip and mask
 
 - A clipPath unions sibling child geometry and intersects each child with its nested clip. Text
-  contributes placed glyph outlines. Bitmap-only color glyphs contribute their decoded alpha
-  silhouette through a shared transformed alpha-mask clip leaf consumed by both renderers.
-  Object-bounding-box clips use the rendered object's text, image, group, or path bounds.
+  contributes placed glyph outlines. A glyph that has only a bitmap contributes the silhouette of
+  its texels that are not fully transparent, traced once into a path that both renderers consume
+  like an outline. Object-bounding-box clips use the rendered object's text, image, group, or path
+  bounds.
 - Masks resolve default region, `maskUnits`, `maskContentUnits`, transforms, non-positive
   dimensions, self-reference, and nesting. `mask-type=alpha|luminance` and
   `color-interpolation=sRGB|linearRGB` reach both backend compositors.
@@ -511,10 +512,12 @@ that order. Both renderers consume the same final glyph and decoration geometry.
 ### Clip and mask expressions
 
 Represent clip content as explicit boolean groups rather than integer depth tags. A group preserves
-the required union of sibling geometry and intersection with nested clips. Vector glyphs contribute
-paths; bitmap-only color glyphs contribute a `ClipLeaf::AlphaMask` containing the shared decoded
-alpha bitmap and its host transform. Mask commands carry the full region transform, content
-transform, alpha or luminance mode, and interpolation color space.
+the required union of sibling geometry and intersection with nested clips. Every glyph contributes a
+path: its outline, or the traced silhouette of its bitmap when it has no outline. A clip path is a
+1-bit mask apart from edge antialiasing, so the silhouette needs no alpha channel and no separate
+leaf type. Tracing is bounded by decoded bytes, decoded strikes, points per glyph and points per
+render preparation; a glyph over a limit contributes nothing. Mask commands carry the full region
+transform, content transform, alpha or luminance mode, and interpolation color space.
 
 ### General-affine non-scaling strokes
 

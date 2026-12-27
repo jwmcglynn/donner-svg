@@ -509,6 +509,7 @@ donner_perf_sensitive_cc_library(
         "//donner/svg/core",
         "//donner/svg/parser:parser_core",
         "//donner/svg/properties:property_parsing",
+        "//donner/svg/text:bitmap_glyph_silhouette",
         # BoundingBoxQuery.cc measures text through TextEngine for getBBox, which text content
         # elements support in every configuration, so this dep is not conditional on text_enabled.
         "//donner/svg/text:grapheme_break",

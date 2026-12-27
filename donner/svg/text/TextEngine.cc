@@ -53,6 +53,7 @@
 #include "donner/svg/core/DominantBaseline.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/text/BidiParagraph.h"
+#include "donner/svg/text/BitmapGlyphSilhouette.h"
 #include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #ifdef DONNER_TEXT_ENABLED
@@ -5384,6 +5385,64 @@ std::optional<Box2d> BitmapGlyphExtent(
   }
   const Transform2d localFromBitmap = computeLocalFromBitmapGlyph(glyph, *bitmap);
   return localFromBitmap.transformBox(Box2d::FromXYWH(0, 0, bitmap->width, bitmap->height));
+}
+
+/// The silhouette of a bitmap strike in bitmap space, decoded at most once per \p budget. Empty if
+/// the strike has no ink, cannot be decoded, or does not fit the budget.
+const Path& BitmapStrikeSilhouette(const TextEngine& engine, Registry& registry,
+                                   const TextBackend::BitmapGlyphMetrics& metrics,
+                                   BitmapSilhouetteBudget& budget) {
+  static const Path kNoSilhouette;
+  const BitmapSilhouetteBudget::StrikeKey key(static_cast<std::uint32_t>(metrics.font.entity()),
+                                              metrics.glyphIndex,
+                                              std::bit_cast<std::uint32_t>(metrics.requestedScale));
+  if (const auto known = budget.silhouettes.find(key); known != budget.silhouettes.end()) {
+    return known->second;
+  }
+  if (metrics.rgbaBytes == 0 || metrics.rgbaBytes > budget.decodedBytesLeft / 2 ||
+      budget.decodesLeft == 0) {
+    return kNoSilhouette;
+  }
+
+  const std::size_t charge = 2 * metrics.rgbaBytes;
+  const auto family = TextPathResourceFamily(registry);
+  constexpr auto kDecodedImage = components::DocumentResourceFamilyBudget::Kind::DecodedImage;
+  if (!family->tryReserve(kDecodedImage, charge)) {
+    return kNoSilhouette;
+  }
+  budget.decodedBytesLeft -= charge;
+  --budget.decodesLeft;
+  std::optional<Path> silhouette;
+  if (const auto bitmap = engine.bitmapGlyph(metrics.font, metrics.glyphIndex,
+                                             metrics.requestedScale, metrics, metrics.rgbaBytes)) {
+    silhouette = TraceBitmapGlyphSilhouette(
+        *bitmap, std::min(BitmapSilhouetteBudget::kMaximumPointsPerGlyph, budget.pointsLeft));
+  }
+  family->release(kDecodedImage, charge);
+  return budget.silhouettes.emplace(key, std::move(silhouette).value_or(Path())).first->second;
+}
+
+/// The silhouette of a glyph's bitmap where the renderers draw it, or an empty path if the glyph
+/// has no bitmap or \p budget refuses it.
+Path PlacedBitmapSilhouette(const TextEngine& engine, Registry& registry, const TextRun& run,
+                            const TextGlyph& glyph, BitmapSilhouetteBudget& budget) {
+  const FontHandle font = GlyphFont(run, glyph);
+  if (!font) {
+    return Path();
+  }
+  const float scale = engine.scaleForPixelHeight(font, run.usedFontSizePx) * glyph.fontSizeScale;
+  const auto metrics = engine.bitmapGlyphMetrics(font, glyph.glyphIndex, scale);
+  if (!metrics || engine.bitmapGlyphDecodeResult(*metrics) ==
+                      TextEngine::BitmapGlyphDecodeResult::Unavailable) {
+    return Path();
+  }
+  const Path& silhouette = BitmapStrikeSilhouette(engine, registry, *metrics, budget);
+  const std::size_t points = silhouette.points().size();
+  if (points == 0 || points > budget.pointsLeft) {
+    return Path();
+  }
+  budget.pointsLeft -= points;
+  return transformPath(silhouette, computeLocalFromBitmapGlyph(glyph, *metrics));
 }
 
 struct ApiCharacterIndexMappings {
@@ -12645,6 +12704,16 @@ void RecordIntrinsicGlyph(components::ComputedTextGeometryComponent& cache, Enti
   }
 }
 
+/// Remembers a glyph without an outline, whose bitmap a clip query may decode. The renderers draw
+/// neither \c .notdef nor bitmaps along a stretched text path.
+void RecordOutlinelessGlyph(components::ComputedTextGeometryComponent& cache, Entity source,
+                            const TextRun& run, std::size_t runIndex, std::size_t glyphIndex,
+                            bool retainOutlines) {
+  if (retainOutlines && !run.stretchedTextPath && run.glyphs[glyphIndex].glyphIndex != 0) {
+    cache.outlinelessGlyphs.push_back({source, runIndex, glyphIndex});
+  }
+}
+
 void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fontManager,
                          Entity textRootEntity, const TextRun& run,
                          const components::ComputedTextComponent::TextSpan& span,
@@ -12694,6 +12763,8 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
     }
     addBox(cache.inkBounds, hasInkBounds, extent);
     addBox(charGeom.extent, charGeom.hasExtent, extent);
+  } else {
+    RecordOutlinelessGlyph(cache, span.sourceEntity, run, runIndex, glyphIndex, retainOutlines);
   }
 }
 
@@ -13279,7 +13350,8 @@ std::vector<Path> TextEngine::computedGlyphPaths(EntityHandle handle) const {
   return PaintedGlyphPaths(registry_, handle.entity(), ensureComputedTextGeometryComponent(handle));
 }
 
-std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle) const {
+std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle,
+                                                     BitmapSilhouetteBudget& budget) const {
   // Text clips use the union of the glyph silhouettes, independent of their paint order.
   // Decode replacement contours only for clipping. Their bounds are not painted ink.
   const auto& cache = ensureComputedTextGeometryComponent(handle);
@@ -13291,14 +13363,29 @@ std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle) const 
     const TextRun& run = cache.runs[entry.run];
     const TextGlyph& glyph = run.glyphs[entry.index];
     const FontHandle font = GlyphFont(run, glyph);
-    if (!font || !glyph.glyphIndex || isBitmapOnly(font)) {
+    if (!font || !glyph.glyphIndex) {
       continue;
     }
     const float scale = scaleForEmToPixels(font, run.usedFontSizePx) * glyph.fontSizeScale;
-    Path outline = glyphOutline(font, glyph.glyphIndex, scale, glyph.allowSyntheticOblique,
-                                run.fontVariationSettings);
-    if (!outline.empty()) {
-      paths.push_back(PlaceCachedGlyphOutline(std::move(outline), run, glyph));
+    Path outline = isBitmapOnly(font)
+                       ? Path()
+                       : glyphOutline(font, glyph.glyphIndex, scale, glyph.allowSyntheticOblique,
+                                      run.fontVariationSettings);
+    Path contour = outline.empty() ? PlacedBitmapSilhouette(*this, registry_, run, glyph, budget)
+                                   : PlaceCachedGlyphOutline(std::move(outline), run, glyph);
+    if (!contour.empty()) {
+      paths.push_back(std::move(contour));
+    }
+  }
+  for (const auto& entry : cache.outlinelessGlyphs) {
+    if (!isDescendantOf(registry_, entry.sourceEntity, handle.entity())) {
+      continue;
+    }
+    const TextRun& run = cache.runs[entry.run];
+    const TextGlyph& glyph = run.glyphs[entry.index];
+    Path silhouette = PlacedBitmapSilhouette(*this, registry_, run, glyph, budget);
+    if (!silhouette.empty()) {
+      paths.push_back(std::move(silhouette));
     }
   }
   return paths;
