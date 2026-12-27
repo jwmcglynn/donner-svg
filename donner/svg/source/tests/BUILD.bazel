@@ -1,4 +1,4 @@
-load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
 
 donner_cc_library(
     name = "source_view_test_utils",
@@ -505,5 +505,40 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "source_view_fuzzer",
+    testonly = True,
+    srcs = ["SourceView_fuzzer.cc"],
+    corpus = "source_view_corpus",
+    data = [
+        "//third_party/public-sans:public-sans_resource_files",
+    ],
+    dictionary = "source_view.dict",
+    # document_parity_check depends on the text configuration.
+    variant_neutral = False,
+    deps = [
+        "//donner/base",
+        "//donner/base:packaged_resource_test_fixture",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "//donner/svg/tests:document_parity_check",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "source_doctype_fuzzer",
+    testonly = True,
+    srcs = ["SourceDoctype_fuzzer.cc"],
+    corpus = "source_doctype_corpus",
+    dictionary = "source_view.dict",
+    deps = [
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/base/xml/components",
+        "//donner/svg/source:source_view_internal",
     ],
 )
