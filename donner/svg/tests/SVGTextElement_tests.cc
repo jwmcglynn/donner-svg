@@ -2057,9 +2057,9 @@ TEST(SVGTextElementPublicApiTests, XmlNodeRemoveTextChildClearsLayoutAndPixels) 
   ASSERT_GT(text.getComputedTextLength(), 0.0);
 
   auto xmlText = xml::XMLNode::TryCast(text.entityHandle());
-  ASSERT_TRUE(xmlText.has_value());
+  ASSERT_THAT(xmlText, Ne(std::nullopt));
   auto dataChild = xmlText->firstChild();
-  ASSERT_TRUE(dataChild.has_value());
+  ASSERT_THAT(dataChild, Ne(std::nullopt));
   ASSERT_EQ(dataChild->type(), xml::XMLNode::Type::Data);
   dataChild->remove();
 
@@ -2269,14 +2269,14 @@ TEST(SVGTextElementPublicApiTests,
         R"(<text id="t" x="4" y="24" font-size="16">A<![CDATA[B]]></text></svg>)");
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto textNode = xml::XMLNode::TryCast(text.entityHandle());
-    ASSERT_TRUE(textNode.has_value());
+    ASSERT_THAT(textNode, Ne(std::nullopt));
     auto cdataB = textNode->lastChild();
-    ASSERT_TRUE(cdataB.has_value());
+    ASSERT_THAT(cdataB, Ne(std::nullopt));
     ASSERT_EQ(cdataB->type(), xml::XMLNode::Type::CData);
 
     auto tspan = doc.querySelector("#x").value();
     auto tspanNode = xml::XMLNode::TryCast(tspan.entityHandle());
-    ASSERT_TRUE(tspanNode.has_value());
+    ASSERT_THAT(tspanNode, Ne(std::nullopt));
     textNode->insertBefore(*tspanNode, *cdataB);
 
     SVGDocument freshAxb = instantiateSubtree(
@@ -2303,7 +2303,7 @@ TEST(SVGTextElementPublicApiTests,
         R"(<text id="t" x="4" y="24" font-size="16">A<!--c--><![CDATA[B]]></text></svg>)");
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto textNode = xml::XMLNode::TryCast(text.entityHandle());
-    ASSERT_TRUE(textNode.has_value());
+    ASSERT_THAT(textNode, Ne(std::nullopt));
     std::optional<xml::XMLNode> commentNode;
     for (std::optional<xml::XMLNode> child = textNode->firstChild(); child;
          child = child->nextSibling()) {
@@ -2312,10 +2312,10 @@ TEST(SVGTextElementPublicApiTests,
         break;
       }
     }
-    ASSERT_TRUE(commentNode.has_value());
+    ASSERT_THAT(commentNode, Ne(std::nullopt));
 
     auto tspanNode = xml::XMLNode::TryCast(doc.querySelector("#x").value().entityHandle());
-    ASSERT_TRUE(tspanNode.has_value());
+    ASSERT_THAT(tspanNode, Ne(std::nullopt));
     textNode->replaceChild(*tspanNode, *commentNode);
 
     SVGDocument freshAxb = instantiateSubtree(
@@ -2334,13 +2334,13 @@ TEST(SVGTextElementPublicApiTests,
                            R"(<text id="t" x="4" y="24" font-size="16">A<!--c--></text></svg>)");
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto textNode = xml::XMLNode::TryCast(text.entityHandle());
-    ASSERT_TRUE(textNode.has_value());
+    ASSERT_THAT(textNode, Ne(std::nullopt));
     auto commentNode = textNode->lastChild();
-    ASSERT_TRUE(commentNode.has_value());
+    ASSERT_THAT(commentNode, Ne(std::nullopt));
     ASSERT_EQ(commentNode->type(), xml::XMLNode::Type::Comment);
 
     auto tspanNode = xml::XMLNode::TryCast(doc.querySelector("#x").value().entityHandle());
-    ASSERT_TRUE(tspanNode.has_value());
+    ASSERT_THAT(tspanNode, Ne(std::nullopt));
     textNode->insertBefore(*tspanNode, *commentNode);
 
     SVGDocument freshAx = instantiateSubtree(
@@ -2360,15 +2360,15 @@ TEST(SVGTextElementPublicApiTests,
         R"(<text id="t" x="4" y="24" font-size="16">A<![CDATA[B]]></text></svg>)");
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto textNode = xml::XMLNode::TryCast(text.entityHandle());
-    ASSERT_TRUE(textNode.has_value());
+    ASSERT_THAT(textNode, Ne(std::nullopt));
     auto firstData = textNode->firstChild();
     auto cdataB = textNode->lastChild();
-    ASSERT_TRUE(firstData.has_value());
-    ASSERT_TRUE(cdataB.has_value());
+    ASSERT_THAT(firstData, Ne(std::nullopt));
+    ASSERT_THAT(cdataB, Ne(std::nullopt));
 
     auto tspan = doc.querySelector("#x").value();
     auto tspanNode = xml::XMLNode::TryCast(tspan.entityHandle());
-    ASSERT_TRUE(tspanNode.has_value());
+    ASSERT_THAT(tspanNode, Ne(std::nullopt));
 
     // Insert before first text child -> XAB.
     textNode->insertBefore(*tspanNode, *firstData);
@@ -2428,8 +2428,8 @@ TEST(SVGTextElementPublicApiTests,
 
     auto parentTspanNode = xml::XMLNode::TryCast(doc.querySelector("#ts").value().entityHandle());
     auto inner1Node = xml::XMLNode::TryCast(doc.querySelector("#x1").value().entityHandle());
-    ASSERT_TRUE(parentTspanNode.has_value());
-    ASSERT_TRUE(inner1Node.has_value());
+    ASSERT_THAT(parentTspanNode, Ne(std::nullopt));
+    ASSERT_THAT(inner1Node, Ne(std::nullopt));
     inner1Node->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "X"));
     inner1Node->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "Y"));
     parentTspanNode->insertBefore(*inner1Node, *parentTspanNode->lastChild());
@@ -2437,8 +2437,8 @@ TEST(SVGTextElementPublicApiTests,
     auto parentTextPathNode =
         xml::XMLNode::TryCast(doc.querySelector("#tp").value().entityHandle());
     auto inner2Node = xml::XMLNode::TryCast(doc.querySelector("#x2").value().entityHandle());
-    ASSERT_TRUE(parentTextPathNode.has_value());
-    ASSERT_TRUE(inner2Node.has_value());
+    ASSERT_THAT(parentTextPathNode, Ne(std::nullopt));
+    ASSERT_THAT(inner2Node, Ne(std::nullopt));
     inner2Node->appendChild(xml::XMLNode::CreateDataNode(xmlDoc, "Z"));
     parentTextPathNode->insertBefore(*inner2Node, *parentTextPathNode->lastChild());
 
@@ -2462,25 +2462,28 @@ TEST(SVGTextElementPublicApiTests,
     auto tspan = doc.querySelector("#x").value();
     // Inserting an ancestor into its descendant is refused with HierarchyRequestError and must not
     // alter chunks.
-    const auto err = tspan.insertBefore(text, std::nullopt);
-    ASSERT_FALSE(err.has_value());
-    EXPECT_EQ(err.error().type, DomErrorType::HierarchyRequestError);
+    EXPECT_THAT(tspan.insertBefore(text, std::nullopt),
+                IsDomError(DomErrorType::HierarchyRequestError));
 
-    // An over-limit source edit on the text element is refused and leaves existing chunks intact.
+    // An over-limit source edit inside the text content between A and <tspan> is refused and
+    // leaves existing chunks and rendering intact.
     {
+      constexpr std::string_view kLimitedSource =
+          R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+          R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan><![CDATA[B]]></text></svg>)";
+      const std::size_t insertAt = kLimitedSource.find("<tspan");
+      ASSERT_NE(insertAt, std::string_view::npos);
       ParseWarningSink sink = ParseWarningSink::Disabled();
       parser::SVGParser::Options opts;
       opts.maximumInputSize = 512;
-      auto limited = parser::SVGParser::ParseSVG(
-          R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
-          R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan><![CDATA[B]]></text></svg>)",
-          sink, opts);
+      auto limited = parser::SVGParser::ParseSVG(kLimitedSource, sink, opts);
       ASSERT_FALSE(limited.hasError());
       SVGDocument limitedDoc = std::move(limited.result());
       const std::string huge(600, 'z');
       const xml::ApplySourceEditResult overLimit = limitedDoc.xmlDocument().applySourceEdit(
-          xml::XMLEditIntent{.range = SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)},
-                             .replacement = huge});
+          xml::XMLEditIntent{
+              .range = SourceRange{FileOffset::Offset(insertAt), FileOffset::Offset(insertAt)},
+              .replacement = huge});
       EXPECT_FALSE(overLimit.applied);
       EXPECT_TRUE(overLimit.limitExceeded);
 
