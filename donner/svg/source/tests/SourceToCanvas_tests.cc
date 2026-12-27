@@ -285,5 +285,105 @@ TEST(SourceToCanvasTests, InvalidAttributeOnTextElementStillUpdatesText) {
   EXPECT_THAT(view.verifyLengthSumsForTesting(), IsTrue());
 }
 
+TEST(SourceToCanvasTests, ChooseAbsentTagHandlesManyReservedNames) {
+  std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg">)";
+  for (int i = 0; i < 4000; ++i) {
+    svg += "<__donner_run__" + std::to_string(i) + "/>";
+  }
+  svg += R"(<rect id="r" width="1"/></svg>)";
+  SourceView view = OpenOrFail(svg);
+  const SourceEditResult res = ReplaceFirst(view, R"(width="1")", R"(width="2")");
+  EXPECT_THAT(res.accepted, IsTrue());
+  EXPECT_THAT(view.verifyLengthSumsForTesting(), IsTrue());
+}
+
+TEST(SourceToCanvasTests, TypedEntityWithElementUpdatesLengthsAndAllowsLaterDomEdit) {
+  constexpr std::string_view kSvg =
+      "<!DOCTYPE svg [<!ENTITY item '<rect id=\"e\" width=\"5\"/>'>]>"
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"></g><circle id="c" r="1"/></svg>)";
+  SourceView view = OpenOrFail(kSvg);
+  const SourceEditResult insertRes = ReplaceFirst(view, "</g>", "&item;</g>");
+  EXPECT_THAT(insertRes.accepted, IsTrue());
+  EXPECT_THAT(view.verifyLengthSumsForTesting(), IsTrue());
+  EXPECT_THAT(view.document().querySelector("#e"), Ne(std::nullopt));
+
+  const SourceEditResult removeRes = ReplaceFirst(view, "&item;", "");
+  EXPECT_THAT(removeRes.accepted, IsTrue());
+  EXPECT_THAT(view.verifyLengthSumsForTesting(), IsTrue());
+  EXPECT_THAT(view.document().querySelector("#e"), Eq(std::nullopt));
+  EXPECT_THAT(view.document().querySelector("#c")->setAttribute("r", "3").has_value(), IsTrue());
+}
+
+TEST(SourceToCanvasTests, DoctypeAfterRootLoadsAndEditsWithoutOverflow) {
+  constexpr std::string_view kLoaded =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/></svg><!DOCTYPE svg>)";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  ParseResult<SourceView> opened = SourceView::Open(kLoaded, warnings);
+  if (opened.hasResult()) {
+    SourceView loadedView = std::move(opened).result();
+    EXPECT_THAT(loadedView.document().querySelector("#r"), Ne(std::nullopt));
+  }
+
+  SourceView typed = OpenOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/></svg>)");
+  const SourceEditResult res = ReplaceFirst(typed, "</svg>", "</svg><!DOCTYPE svg>");
+  EXPECT_THAT(res.accepted || res.keptAsDraft, IsTrue());
+}
+
+TEST(SourceToCanvasTests, RootNamespaceChangeAndStyleAroundElementsStayDrafts) {
+  SourceView rootView = OpenOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)");
+  const SourceEditResult rootRes =
+      ReplaceFirst(rootView, "http://www.w3.org/2000/svg", "http://example.invalid/other");
+  EXPECT_THAT(rootRes.accepted, IsFalse());
+  EXPECT_THAT(rootRes.keptAsDraft, IsTrue());
+  EXPECT_THAT(rootView.verifyLengthSumsForTesting(), IsTrue());
+
+  SourceView styleView =
+      OpenOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/></svg>)");
+  const SourceEditResult styleRes =
+      ReplaceFirst(styleView, R"(<rect id="r"/>)", R"(<style><rect id="r"/></style>)");
+  EXPECT_THAT(styleRes.accepted, IsFalse());
+  EXPECT_THAT(styleRes.keptAsDraft, IsTrue());
+  EXPECT_THAT(styleView.verifyLengthSumsForTesting(), IsTrue());
+}
+
+TEST(SourceToCanvasTests, ScopedDraftRetrySkipsUnrelatedSiblingDrafts) {
+  std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg">)";
+  for (int i = 0; i < 60; ++i) {
+    svg += R"(<g id="d)" + std::to_string(i) + R"("><text>ok</text></g>)";
+  }
+  svg += R"(<g id="clean"><rect id="r" width="1"/></g></svg>)";
+  SourceView view = OpenOrFail(svg);
+  for (int i = 0; i < 60; ++i) {
+    const SourceEditResult draftRes = ReplaceFirst(view, ">ok<", ">a<b<", /*deferDraftRetry=*/true);
+    ASSERT_THAT(draftRes.keptAsDraft, IsTrue());
+  }
+  ASSERT_THAT(view.drafts().entries().size(), Eq(60u));
+
+  view.resetBytesReadForTesting();
+  const SourceEditResult editRes = ReplaceFirst(view, R"(width="1")", R"(width="9")");
+  EXPECT_THAT(editRes.accepted, IsTrue());
+  EXPECT_THAT(view.bytesReadForTesting(), Lt(16384u));
+  EXPECT_THAT(view.drafts().entries().size(), Eq(60u));
+}
+
+TEST(SourceToCanvasTests, CanvasMoveNextToDraftAndPrologInstructionRoundTrip) {
+  SourceView moveView = OpenOrFail(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><text>ab</text><g id="a"><rect id="r"/></g><g id="b"/></svg>)");
+  ASSERT_THAT(ReplaceFirst(moveView, "ab", "a<b").keptAsDraft, IsTrue());
+  SVGElement rect = moveView.document().querySelector("#r").value();
+  SVGElement dest = moveView.document().querySelector("#b").value();
+  EXPECT_THAT(dest.appendChild(rect).has_value(), IsTrue());
+  EXPECT_THAT(moveView.hasDrafts(), IsTrue());
+  EXPECT_THAT(moveView.verifyLengthSumsForTesting(), IsTrue());
+
+  SourceView piView = OpenOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)");
+  const SourceEditResult addPi = ReplaceFirst(piView, "<svg", "<?target data?><svg");
+  EXPECT_THAT(addPi.accepted, IsTrue());
+  EXPECT_THAT(piView.sourceText(), HasSubstr("<?target data?>"));
+  const SourceEditResult removePi = ReplaceFirst(piView, "<?target data?>", "");
+  EXPECT_THAT(removePi.accepted, IsTrue());
+  EXPECT_THAT(piView.verifyLengthSumsForTesting(), IsTrue());
+}
+
 }  // namespace
 }  // namespace donner::svg::source

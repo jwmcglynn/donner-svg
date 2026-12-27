@@ -494,9 +494,60 @@ void AddTotalBytesDelta(Registry& registry, Entity rootEntity, Entity node, std:
   }
 }
 
+namespace {
+
+std::optional<std::pair<std::size_t, bool>> SumDirectXmlChildBytes(const Registry& registry,
+                                                                   Entity parent,
+                                                                   const TreeComponent& tree) {
+  if (const auto* index = registry.try_get<ChildByteBlocks>(parent);
+      index != nullptr && !index->blocks.empty()) {
+    std::size_t sum = 0;
+    for (const ChildByteBlock& block : index->blocks) {
+      sum += block.sumBytes;
+    }
+    return std::make_pair(sum, true);
+  }
+  std::size_t sum = 0;
+  bool hasXmlChildren = false;
+  for (Entity child = tree.firstChild(); child != entt::null;
+       child = registry.get<TreeComponent>(child).nextSibling()) {
+    if (!IsXmlSourceEntity(registry, child)) {
+      continue;
+    }
+    const auto* childLengths = registry.try_get<SourceNodeLengths>(child);
+    if (childLengths == nullptr) {
+      return std::nullopt;
+    }
+    hasXmlChildren = true;
+    sum += childLengths->totalBytes;
+  }
+  return std::make_pair(sum, hasXmlChildren);
+}
+
+}  // namespace
+
 bool VerifyNodeLengthSums(const Registry& registry, Entity rootEntity) {
   return rootEntity != entt::null && registry.valid(rootEntity) &&
          VerifySubtreeLengthSums(registry, rootEntity);
+}
+
+bool VerifyDirectChildLengthSum(const Registry& registry, Entity parent) {
+  if (parent == entt::null || !registry.valid(parent)) {
+    return false;
+  }
+  const auto* lengths = registry.try_get<SourceNodeLengths>(parent);
+  const auto* tree = registry.try_get<TreeComponent>(parent);
+  if (lengths == nullptr || tree == nullptr) {
+    return false;
+  }
+  const auto sum = SumDirectXmlChildBytes(registry, parent, *tree);
+  if (!sum.has_value()) {
+    return false;
+  }
+  if (!sum->second) {
+    return lengths->totalBytes >= lengths->openingTagBytes + lengths->closingTagBytes;
+  }
+  return lengths->totalBytes == lengths->openingTagBytes + sum->first + lengths->closingTagBytes;
 }
 
 std::unordered_map<std::string, std::string> CollectNamespaceBindings(const Registry& registry,

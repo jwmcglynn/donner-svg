@@ -562,11 +562,21 @@ private:
 }  // namespace
 
 bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity,
-                                    std::string_view source) {
+                                    std::string_view source, bool* outHasEntityExpanded) {
   InvalidateChildByteBlocks(registry, rootEntity);
   std::size_t prolog = 0;
   std::size_t epilog = 0;
-  return AssignLengthsFromTokens(registry, rootEntity, source, prolog, epilog);
+  return AssignLengthsFromTokens(registry, rootEntity, source, prolog, epilog,
+                                 /*allowEntityExpanded=*/true, outHasEntityExpanded);
+}
+
+bool RegistryHasEntityExpandedNodes(const Registry& registry) {
+  for (const auto entity : registry.view<SourceNodeLengths>()) {
+    if (registry.get<SourceNodeLengths>(entity).fromEntityExpansion) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // --- SourceView::Impl ---
@@ -1138,7 +1148,7 @@ std::optional<SVGElement> SourceView::elementAtOpeningOffset(std::size_t docOffs
 
 std::optional<SVGElement> SourceView::elementAtPaneOpeningOffset(std::size_t paneOffset) const {
   const std::size_t docOffset = impl_->drafts.paneToDocumentOffset(paneOffset);
-  if (impl_->drafts.overlapsSyntaxDraft(docOffset, docOffset + 1)) {
+  if (impl_->drafts.overlaps(docOffset, docOffset + 1)) {
     return std::nullopt;
   }
   return elementAtOpeningOffset(docOffset);
@@ -1220,7 +1230,19 @@ void EnsureXmlNodesForReplacementSubtree(xml::XMLDocument& xmlDoc, const SVGElem
 
 Expected<void, DomError> SourceView::replaceElements(
     std::span<const ElementReplacement> replacements) {
-  [[maybe_unused]] DocumentWriteAccess access = impl_->document.writeAccess();
+  DocumentWriteAccess access = impl_->document.writeAccess();
+  DocumentMutationBatch batch(access.documentState(), /*commitOnScopeExit=*/true);
+  const std::uint64_t prevDomMutationCount = impl_->domMutationCount;
+  struct CancelUnchangedBatch {
+    DocumentMutationBatch& batch;
+    const SourceViewImpl& impl;
+    std::uint64_t prevCount;
+    ~CancelUnchangedBatch() {
+      if (impl.domMutationCount == prevCount) {
+        batch.cancel();
+      }
+    }
+  } cancelGuard{batch, *impl_, prevDomMutationCount};
   xml::XMLDocument xmlDoc = impl_->document.xmlDocument();
   Registry& reg = impl_->registry();
   std::unordered_set<Entity> originalEntities;

@@ -1591,58 +1591,6 @@ void ApplySvgModelContents(EntityHandle handle) {
   components::TreeMutation::InvalidateTextContentStyles(target);
 }
 
-void UpdateNamespaceMembershipForSubtree(EntityHandle root) {
-  Registry& registry = *root.registry();
-  const auto* nsCtx = registry.ctx().find<xml::components::XMLNamespaceContext>();
-  if (nsCtx == nullptr) {
-    return;
-  }
-  std::vector<Entity> stack{root.entity()};
-  while (!stack.empty()) {
-    const Entity current = stack.back();
-    stack.pop_back();
-    const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
-    if (tree == nullptr) {
-      continue;
-    }
-    if (auto* type = registry.try_get<components::ElementTypeComponent>(current)) {
-      const xml::XMLQualifiedName& tag = tree->tagName();
-      type->setInSvgNamespace(nsCtx->getNamespaceUri(registry, current, tag.namespacePrefix) ==
-                              xml::components::kSvgNamespaceUri);
-    }
-    for (Entity child = tree->firstChild(); child != entt::null;
-         child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
-      stack.push_back(child);
-    }
-  }
-}
-
-bool CanUpdateNamespaceMembership(const Registry& registry, Entity parent) {
-  const auto* docCtx = registry.ctx().find<const components::SVGDocumentContext>();
-  if (docCtx == nullptr || docCtx->suppressProjectedContentRefreshDepth > 0 ||
-      docCtx->rootEntity == entt::null || !registry.valid(docCtx->rootEntity)) {
-    return false;
-  }
-  const auto* nsCtx = registry.ctx().find<xml::components::XMLNamespaceContext>();
-  const auto* rootTree = registry.try_get<donner::components::TreeComponent>(docCtx->rootEntity);
-  if (nsCtx == nullptr || rootTree == nullptr) {
-    return false;
-  }
-  return nsCtx->getNamespaceUri(registry, docCtx->rootEntity, rootTree->tagName().namespacePrefix)
-             .has_value() &&
-         IsEntityAttachedToDocumentRoot(registry, docCtx->rootEntity, parent);
-}
-
-void UpdateInsertedElementNamespaceMembership(EntityHandle parent, EntityHandle child) {
-  if (!parent.valid() || !child.valid() || !child.all_of<components::ElementTypeComponent>()) {
-    return;
-  }
-  if (!CanUpdateNamespaceMembership(*parent.registry(), parent.entity())) {
-    return;
-  }
-  UpdateNamespaceMembershipForSubtree(child);
-}
-
 void InstallTreeModelHooks(donner::components::TreeMutationContext& treeMutations,
                            const std::weak_ptr<DocumentState>& weakState,
                            SetAttributeFromMutationFn setAttributeFromMutation,
@@ -1656,7 +1604,6 @@ void InstallTreeModelHooks(donner::components::TreeMutationContext& treeMutation
   };
   hooks.onInsert = [](EntityHandle parent, EntityHandle child, EntityHandle reference) {
     components::TreeMutation::InsertBefore(parent, child, reference);
-    UpdateInsertedElementNamespaceMembership(parent, child);
   };
   hooks.onRemove = [](EntityHandle parent, EntityHandle child) {
     components::TreeMutation::RemoveChild(parent, child);

@@ -130,6 +130,10 @@ void AddTotalBytesDelta(Registry& registry, Entity rootEntity, Entity node, std:
 /// children's `totalBytes` (debug/test invariant).
 [[nodiscard]] bool VerifyNodeLengthSums(const Registry& registry, Entity rootEntity);
 
+/// Verify that \p parent's `totalBytes` equals its own tag bytes plus the sum of its direct
+/// XML-source children's `totalBytes`.
+[[nodiscard]] bool VerifyDirectChildLengthSum(const Registry& registry, Entity parent);
+
 /// Collect all effective XML namespace prefix -> URI bindings visible at \p node.
 [[nodiscard]] std::unordered_map<std::string, std::string> CollectNamespaceBindings(
     const Registry& registry, Entity node);

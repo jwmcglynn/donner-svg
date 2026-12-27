@@ -14,6 +14,7 @@
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/base/xml/internal/XMLWriterEntity.h"
@@ -383,6 +384,133 @@ bool IsSvgElementEntity(const Registry& registry, Entity entity) {
   return registry.all_of<components::ElementTypeComponent>(entity);
 }
 
+std::optional<bool> IsInSvgNamespace(const Registry& registry, Entity entity) {
+  const auto* type = registry.try_get<components::ElementTypeComponent>(entity);
+  return type != nullptr ? std::make_optional(type->inSvgNamespace()) : std::nullopt;
+}
+
+std::string DefaultNamespaceUriFromBindings(
+    const std::unordered_map<std::string, std::string>& bindings) {
+  const auto it = bindings.find("");
+  return it != bindings.end() ? it->second : std::string();
+}
+
+bool CacheMatchesDefaultNamespace(const Registry& registry, Entity child,
+                                  const std::string& destDefaultUri) {
+  const auto* tree = registry.try_get<TreeComponent>(child);
+  const auto* type = registry.try_get<components::ElementTypeComponent>(child);
+  if (tree == nullptr || type == nullptr || !tree->tagName().namespacePrefix.empty()) {
+    return true;
+  }
+  const auto* attrs = registry.try_get<AttributesComponent>(child);
+  if (attrs != nullptr && attrs->hasAttribute("xmlns")) {
+    return true;
+  }
+  return type->inSvgNamespace() == (destDefaultUri == xml::components::kSvgNamespaceUri);
+}
+
+std::string DefaultNamespaceAtNode(
+    const Registry& registry, Entity node,
+    const std::unordered_map<Entity, std::string>& defaultOverrides) {
+  for (Entity cur = node; cur != entt::null && registry.valid(cur);
+       cur = registry.get<TreeComponent>(cur).parent()) {
+    if (const auto it = defaultOverrides.find(cur); it != defaultOverrides.end()) {
+      return it->second;
+    }
+    const auto* attrs = registry.try_get<AttributesComponent>(cur);
+    if (attrs != nullptr && attrs->hasAttribute("xmlns")) {
+      return attrs->getAttribute("xmlns").value_or(RcString()).str();
+    }
+  }
+  return {};
+}
+
+std::string ResolveNodeDefaultNamespace(
+    const Registry& registry, Entity cur, const std::string& inheritedDefault,
+    std::unordered_map<Entity, std::string>& defaultOverrides, std::vector<TreeChange>& out) {
+  if (const auto it = defaultOverrides.find(cur); it != defaultOverrides.end()) {
+    return it->second;
+  }
+  const auto* attrs = registry.try_get<AttributesComponent>(cur);
+  if (attrs != nullptr && attrs->hasAttribute("xmlns")) {
+    return attrs->getAttribute("xmlns").value_or(RcString()).str();
+  }
+  const auto* tree = registry.try_get<TreeComponent>(cur);
+  const auto* type = registry.try_get<components::ElementTypeComponent>(cur);
+  if (tree == nullptr || type == nullptr || !tree->tagName().namespacePrefix.empty()) {
+    return inheritedDefault;
+  }
+  const bool inheritsSvg = inheritedDefault == xml::components::kSvgNamespaceUri;
+  if (type->inSvgNamespace() == inheritsSvg) {
+    return inheritedDefault;
+  }
+  const std::string decl =
+      type->inSvgNamespace() ? std::string(xml::components::kSvgNamespaceUri) : std::string();
+  defaultOverrides[cur] = decl;
+  out.push_back(TreeChange::SetAttribute(EntityHandle(const_cast<Registry&>(registry), cur),
+                                         xml::XMLQualifiedNameRef("xmlns"), RcString(decl)));
+  return decl;
+}
+
+void PrependDefaultNamespaceAttrs(Registry& registry, Entity parent, Entity child,
+                                  std::unordered_map<Entity, std::string>& defaultOverrides,
+                                  std::vector<TreeChange>& out) {
+  if (!registry.valid(parent) || !registry.valid(child)) {
+    return;
+  }
+  const std::string parentDefault = DefaultNamespaceAtNode(registry, parent, defaultOverrides);
+  std::vector<std::pair<Entity, std::string>> stack{{child, parentDefault}};
+  while (!stack.empty()) {
+    auto [cur, inherited] = std::move(stack.back());
+    stack.pop_back();
+    if (!registry.valid(cur)) {
+      continue;
+    }
+    const std::string curDefault =
+        ResolveNodeDefaultNamespace(registry, cur, inherited, defaultOverrides, out);
+    const auto* tree = registry.try_get<TreeComponent>(cur);
+    if (tree == nullptr) {
+      continue;
+    }
+    for (Entity next = tree->firstChild(); next != entt::null;
+         next = registry.get<TreeComponent>(next).nextSibling()) {
+      stack.emplace_back(next, curDefault);
+    }
+  }
+}
+
+void RecordXmlnsOverride(std::unordered_map<Entity, std::string>& defaultOverrides,
+                         const TreeChange& change) {
+  if (!change.node.valid() || !change.attributeName.namespacePrefix.empty() ||
+      change.attributeName.name != "xmlns") {
+    return;
+  }
+  if (change.kind == TreeChangeKind::SetAttribute) {
+    defaultOverrides[change.node.entity()] = change.value.str();
+  } else if (change.kind == TreeChangeKind::RemoveAttribute) {
+    defaultOverrides.erase(change.node.entity());
+  }
+}
+
+void ExpandDefaultNamespaceDeclarations(SourceViewImpl& impl, std::vector<TreeChange>& group) {
+  Registry& registry = impl.registry();
+  std::unordered_map<Entity, std::string> defaultOverrides;
+  std::vector<TreeChange> expanded;
+  expanded.reserve(group.size());
+  for (TreeChange& change : group) {
+    if (change.kind == TreeChangeKind::InsertNode && change.node.valid() && change.child.valid()) {
+      PrependDefaultNamespaceAttrs(registry, change.node.entity(), change.child.entity(),
+                                   defaultOverrides, expanded);
+    } else {
+      RecordXmlnsOverride(defaultOverrides, change);
+    }
+    expanded.push_back(std::move(change));
+  }
+  if (expanded.size() != group.size()) {
+    group = std::move(expanded);
+  }
+}
+
 const RemovedNodeSourceCache* FindPendingOrStoredRemovalCache(const Registry& registry,
                                                               const Pending& pending,
                                                               Entity child) {
@@ -397,14 +525,19 @@ const RemovedNodeSourceCache* FindPendingOrStoredRemovalCache(const Registry& re
 Expected<std::string, DomError> SerializeNodeForInsert(const Registry& registry,
                                                        const Pending& pending, Entity parent,
                                                        Entity child) {
+  const auto destBindings = CollectNamespaceBindings(registry, parent);
+  const std::string destDefaultUri = DefaultNamespaceUriFromBindings(destBindings);
   if (const auto* cache = FindPendingOrStoredRemovalCache(registry, pending, child)) {
-    const auto destBindings = CollectNamespaceBindings(registry, parent);
-    if (BindingsMatch(cache->prefixBindings, destBindings)) {
+    if (BindingsMatch(cache->prefixBindings, destBindings) &&
+        CacheMatchesDefaultNamespace(registry, child, destDefaultUri)) {
       return std::string(cache->rawBytes);
     }
   }
   xml::internal::XmlEntityWriteOptions writeOpts;
   writeOpts.isElementEntity = &IsSvgElementEntity;
+  writeOpts.rootNamespaceUri = xml::components::kSvgNamespaceUri;
+  writeOpts.isInRootNamespace = &IsInSvgNamespace;
+  writeOpts.parentDefaultNamespaceUri = RcString(destDefaultUri);
   Expected<std::string, xml::WriteError> written = xml::internal::WriteXmlEntity(
       EntityHandle(const_cast<Registry&>(registry), child), writeOpts);
   if (!written.has_value()) {
@@ -1388,6 +1521,23 @@ bool ExceedsMaxSourceSize(const SourceViewImpl& impl, const Pending& pending) {
   return newTotal > impl.options.maximumSourceSize && newTotal > currentTotal;
 }
 
+std::optional<std::pair<std::size_t, std::size_t>> ComputeCanvasRetryScope(const Pending& pending,
+                                                                            std::size_t prologBytes) {
+  if (pending.removedDoctype || pending.byteDeltas.empty()) {
+    return std::nullopt;
+  }
+  std::size_t minStart = pending.byteDeltas.front().start;
+  std::size_t maxEnd = minStart + pending.byteDeltas.front().newText.size();
+  for (const SourceByteDelta& delta : pending.byteDeltas) {
+    minStart = std::min(minStart, delta.start);
+    maxEnd = std::max(maxEnd, delta.start + delta.newText.size());
+  }
+  if (minStart < prologBytes) {
+    return std::nullopt;
+  }
+  return std::make_pair(minStart, maxEnd);
+}
+
 }  // namespace
 
 Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& group) {
@@ -1398,6 +1548,7 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
     return Refuse("Direct tree edits are unavailable when entity declarations expand to markup");
   }
   ExpandWhitespaceMoves(*this, group);
+  ExpandDefaultNamespaceDeclarations(*this, group);
   const bool fastInsertRemove = CanUseFastInsertRemoveGroup(registry(), group);
   Pending pending;
   pending.workingDrafts = drafts;
@@ -1458,7 +1609,8 @@ void SourceViewImpl::commitChanges() {
     document.handle()->bumpMutationRevision();
   }
   if (!drafts.empty() && !retryingDrafts) {
-    (void)retryDraftsImpl(/*allowFullDocumentReparse=*/false);
+    (void)retryDraftsImpl(/*allowFullDocumentReparse=*/false,
+                          ComputeCanvasRetryScope(pending, prologBytes));
   }
 }
 

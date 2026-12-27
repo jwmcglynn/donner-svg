@@ -28,6 +28,9 @@ struct XmlEntityWriteOptions {
   /// and that it only inherits, so the text stands on its own. A prefix is looked up from the root
   /// element upwards and then, for an element outside of the document tree, from this entity.
   Entity inheritedNamespaceScope = entt::null;
+  /// When set, overrides the parent default namespace URI assumed while writing \p root so
+  /// unprefixed elements emit `xmlns` only when their namespace differs from the insertion site.
+  std::optional<RcString> parentDefaultNamespaceUri;
 };
 
 /**

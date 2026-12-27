@@ -63,7 +63,11 @@ struct LocatedAttribute {
 
 /// Initialize \ref SourceNodeLengths on \p rootEntity and its descendants from \p source.
 [[nodiscard]] bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity,
-                                                  std::string_view source);
+                                                  std::string_view source,
+                                                  bool* outHasEntityExpanded = nullptr);
+
+/// Return true if any attached node in \p registry carries `fromEntityExpansion`.
+[[nodiscard]] bool RegistryHasEntityExpandedNodes(const Registry& registry);
 
 /// Retained \ref SVGDocument::Settings preserved across any full-document reparse.
 struct RetainedDocumentSettings {
@@ -152,7 +156,9 @@ struct SourceViewImpl {
 
   Expected<void, DomError> checkChanges(std::vector<donner::components::TreeChange>& group);
   void commitChanges();
-  std::size_t retryDraftsImpl(bool allowFullDocumentReparse = true);
+  std::size_t retryDraftsImpl(
+      bool allowFullDocumentReparse = true,
+      std::optional<std::pair<std::size_t, std::size_t>> docScope = std::nullopt);
   std::optional<ParseDiagnostic> projectElementSubtree(
       const xml::XMLNode& node, bool contentsReparsed,
       std::span<const xml::XMLSourceDelta> deltas = {});
@@ -190,6 +196,7 @@ struct SourceViewImpl {
   std::size_t pendingByteDeltasBytes = 0;
   bool pendingByteDeltasOverflowed = false;
   std::optional<PendingCommit> pendingCommit;
+  std::optional<std::pair<std::size_t, std::size_t>> lastAcceptedRetryScope;
   std::vector<std::pair<std::size_t, std::size_t>> activeFoldedDrafts;
   std::unique_ptr<Observer> observer;
 };

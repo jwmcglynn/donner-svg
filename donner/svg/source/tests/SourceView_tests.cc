@@ -398,7 +398,8 @@ TEST(SourceViewTests, MiddleAndEdgeEditScalingUnindentedAndIndented) {
                 << " (" << srcEndB << ") |\n";
     }
   }
-  for (const std::size_t count : {std::size_t{1000}, std::size_t{8000}}) {
+  for (const std::size_t count : {std::size_t{1000}, std::size_t{8000}, std::size_t{60000}}) {
+    const int ops = count >= 60000 ? 4 : 20;
     std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="wide" opacity="0.5">)";
     for (std::size_t i = 0; i < count; ++i) {
       svg.append(R"(<rect width="1" height="1"/>)");
@@ -411,7 +412,7 @@ TEST(SourceViewTests, MiddleAndEdgeEditScalingUnindentedAndIndented) {
     ASSERT_NE(pos, std::string_view::npos);
     view.resetBytesReadForTesting();
     const auto start = std::chrono::steady_clock::now();
-    for (int i = 0; i < 20; ++i) {
+    for (int i = 0; i < ops; ++i) {
       const SourceEditResult res = view.applyEdit(SourceEdit{
           .start = pos,
           .end = pos + needleA.size(),
@@ -422,13 +423,42 @@ TEST(SourceViewTests, MiddleAndEdgeEditScalingUnindentedAndIndented) {
     const double usPerOp =
         std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start)
             .count() /
-        20.0;
-    const std::uint64_t bytesPerOp = view.bytesReadForTesting() / 20u;
+        static_cast<double>(ops);
+    const std::uint64_t bytesPerOp = view.bytesReadForTesting() / static_cast<std::uint64_t>(ops);
     EXPECT_LT(bytesPerOp, 4096u);
     EXPECT_TRUE(view.verifyLengthSumsForTesting());
     std::cout << "| wide-open-tag | " << count << " | " << usPerOp << " us/op (" << bytesPerOp
               << " B) |\n";
   }
+}
+
+TEST(SourceViewTests, ReorderedIdsDiffLinearly) {
+  constexpr std::size_t kCount = 16000;
+  std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="p">)";
+  std::string reversed;
+  for (std::size_t i = 0; i < kCount; ++i) {
+    svg.append(R"(<rect id="r)" + std::to_string(i) + R"("/>)");
+  }
+  svg.append("</g></svg>");
+  for (std::size_t i = kCount; i > 0; --i) {
+    reversed.append(R"(<rect id="r)" + std::to_string(i - 1) + R"("/>)");
+  }
+  SourceView view = OpenOrFail(svg);
+  const std::size_t start = view.sourceText().find(R"(<rect id="r0"/>)");
+  const std::size_t end = view.sourceText().find("</g>");
+  ASSERT_NE(start, std::string_view::npos);
+  ASSERT_NE(end, std::string_view::npos);
+  const auto t0 = std::chrono::steady_clock::now();
+  const SourceEditResult res = view.applyEdit(SourceEdit{
+      .start = start,
+      .end = end,
+      .replacement = reversed,
+  });
+  const double ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  EXPECT_TRUE(res.accepted);
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+  std::cout << "| reordered-ids | " << kCount << " | " << ms << " ms |\n";
 }
 
 }  // namespace

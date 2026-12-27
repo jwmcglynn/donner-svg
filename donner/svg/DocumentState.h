@@ -425,6 +425,17 @@ public:
            activeWriteDocuments_.end();
   }
 
+  /// Returns true if this thread currently holds read access to this document.
+  bool currentThreadHasReadAccess() const {
+    for (const DocumentState* documentState : activeReadDocuments_) {
+      if (documentState == this) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   /// Returns true if this thread currently holds read or write access to this document.
   bool currentThreadHasAccess() const {
     return currentThreadHasWriteAccess() || currentThreadHasReadAccess();
@@ -600,16 +611,6 @@ private:
     [[maybe_unused]] const std::uint32_t previous =
         activeDetachedCollectionDeferrals_.fetch_sub(1, std::memory_order_release);
     assert(previous > 0 && "Detached-node collection deferral underflow");
-  }
-
-  bool currentThreadHasReadAccess() const {
-    for (const DocumentState* documentState : activeReadDocuments_) {
-      if (documentState == this) {
-        return true;
-      }
-    }
-
-    return false;
   }
 
   void pushReadAccessMarker() { activeReadDocuments_.push_back(this); }

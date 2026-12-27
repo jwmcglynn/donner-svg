@@ -616,8 +616,10 @@ Expected<std::string, WriteError> WriteXmlEntity(EntityHandle root, XmlEntityWri
         WriteError{WriteErrorType::InvalidName, RcString("Cannot serialize an invalid entity")});
   }
   std::string out;
+  const RcString* parentDefaultUri =
+      options.parentDefaultNamespaceUri.has_value() ? &*options.parentDefaultNamespaceUri : nullptr;
   if (std::optional<WriteError> err =
-          WriteEntityRecursive(*root.registry(), root.entity(), options, nullptr, 0, out)) {
+          WriteEntityRecursive(*root.registry(), root.entity(), options, parentDefaultUri, 0, out)) {
     return Unexpected(std::move(*err));
   }
   return out;

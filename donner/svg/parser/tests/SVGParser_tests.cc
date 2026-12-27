@@ -456,12 +456,13 @@ TEST(SVGParser, RejectedSetStyleAttributePreservesSourceAttributeAndComputedStyl
   SVGParser::Options options;
   options.maximumParsedPayloadSize = 16 * 1024;
   ParseWarningSink warnings;
-  auto parsed = SVGParser::ParseSVG(
+  auto parsed = source::SourceView::Open(
       "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' style='fill: red'/></svg>", warnings,
-      options);
+      source::SourceView::Options{.parseOptions = options});
   ASSERT_THAT(parsed, NoParseError());
-  SVGDocument document = std::move(parsed).result();
-  const std::string sourceBefore(document.source());
+  source::SourceView view = std::move(parsed).result();
+  SVGDocument& document = view.document();
+  const std::string sourceBefore(view.sourceText());
 
   auto rect = document.querySelector("#r");
   ASSERT_THAT(rect, testing::Optional(testing::_));
@@ -474,7 +475,7 @@ TEST(SVGParser, RejectedSetStyleAttributePreservesSourceAttributeAndComputedStyl
   EXPECT_FALSE(rejectedEdit.applied);
   EXPECT_THAT(rejectedEdit.diagnostic,
               testing::Optional(ParseErrorIs(testing::HasSubstr("parsed-payload budget"))));
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(view.sourceText(), sourceBefore);
   EXPECT_THAT(rect->getAttribute("style"), testing::Optional(testing::Eq("fill: red")));
   ASSERT_THAT(rect->specifiedStyle(), testing::NotNull());
   EXPECT_THAT(rect->specifiedStyle()->maskImage.get(), testing::Eq(std::nullopt));
@@ -576,12 +577,13 @@ TEST(SVGParser, RejectedSetTransformAttributeDoesNotMutateLiveTransform) {
   SVGParser::Options options;
   options.maximumParsedPayloadSize = 4096;
   ParseWarningSink warnings;
-  auto parsed = SVGParser::ParseSVG(
+  auto parsed = source::SourceView::Open(
       "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' transform='translate(5 0)'/></svg>",
-      warnings, options);
+      warnings, source::SourceView::Options{.parseOptions = options});
   ASSERT_THAT(parsed, NoParseError());
-  SVGDocument document = std::move(parsed).result();
-  const std::string sourceBefore(document.source());
+  source::SourceView view = std::move(parsed).result();
+  SVGDocument& document = view.document();
+  const std::string sourceBefore(view.sourceText());
 
   auto rect = document.querySelector("#r");
   ASSERT_THAT(rect, testing::Optional(testing::_));
@@ -600,7 +602,7 @@ TEST(SVGParser, RejectedSetTransformAttributeDoesNotMutateLiveTransform) {
   EXPECT_FALSE(rejected.applied);
   EXPECT_THAT(rejected.diagnostic,
               testing::Optional(ParseErrorIs(testing::HasSubstr("parsed-payload budget"))));
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(view.sourceText(), sourceBefore);
   const auto* transformAfter = rect->entityHandle().try_get<components::TransformComponent>();
   ASSERT_THAT(transformAfter, testing::NotNull());
   const std::optional<CssTransform> afterCss = transformAfter->transform.get();

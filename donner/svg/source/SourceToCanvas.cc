@@ -21,6 +21,7 @@
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/TreeObserver.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DocumentMedia.h"
@@ -1542,14 +1543,124 @@ void FreeDeferredNodesIfConfigured(Registry& reg) {
   }
 }
 
-bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
-                        const xml::XMLNode& parsedRunRoot, std::size_t editDocStart,
-                        std::size_t editDocEnd, std::size_t replacementSize,
-                        SourceEditResult& outResult) {
+bool ParsedRunHasUnlocatedElement(const xml::XMLNode& parsedRunRoot, const SiblingRun& run) {
+  std::vector<xml::XMLNode> stack{parsedRunRoot};
+  while (!stack.empty()) {
+    const xml::XMLNode cur = stack.back();
+    stack.pop_back();
+    for (std::optional<xml::XMLNode> child = cur.firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      if (child->type() != xml::XMLNode::Type::Element || ParseKeepIndex(*child, run).has_value()) {
+        continue;
+      }
+      if (!child->getNodeLocation().has_value()) {
+        return true;
+      }
+      stack.push_back(*child);
+    }
+  }
+  return false;
+}
+
+bool PrecheckParsedRun(const SourceViewImpl& impl, const SiblingRun& run,
+                       const xml::XMLNode& parsedRunRoot, bool& hasUnlocatedElement,
+                       SourceEditResult& outResult) {
   if (HasInvalidStyleElementChild(parsedRunRoot, run)) {
     outResult.diagnostic = ParseDiagnostic::Error(
         "Unexpected <style> element contents",
         SourceRange{FileOffset::Offset(run.docStart), FileOffset::Offset(run.docEnd)});
+    return false;
+  }
+  if (!VerifyDirectChildLengthSum(impl.registry(), run.parent)) {
+    outResult.failureReason = SourceEditFailureReason::RequiresFullDocumentReparse;
+    outResult.diagnostic = ParseDiagnostic::Error(
+        "Parent length sum mismatch before incremental commit",
+        SourceRange{FileOffset::Offset(run.docStart), FileOffset::Offset(run.docEnd)});
+    return false;
+  }
+  hasUnlocatedElement = ParsedRunHasUnlocatedElement(parsedRunRoot, run);
+  return true;
+}
+
+std::optional<std::string_view> ParentAcceptedSlice(const SourceViewImpl& impl, Entity parent) {
+  const std::optional<SourceRange> parentRange =
+      ComputeNodeRange(impl.registry(), impl.rootEntity(), parent, impl.prologBytes);
+  if (!parentRange.has_value() || !parentRange->start.offset.has_value() ||
+      !parentRange->end.offset.has_value()) {
+    return std::nullopt;
+  }
+  const std::size_t start = *parentRange->start.offset;
+  const std::size_t end = *parentRange->end.offset;
+  if (end < start || end > impl.sourceText.size()) {
+    return std::nullopt;
+  }
+  return std::string_view(impl.sourceText).substr(start, end - start);
+}
+
+void FinalizeParentLengthsAfterRun(SourceViewImpl& impl, const SiblingRun& run,
+                                   bool hasUnlocatedElement) {
+  Registry& reg = impl.registry();
+  if (!hasUnlocatedElement && VerifyDirectChildLengthSum(reg, run.parent)) {
+    if (impl.hasEntityExpandedElements) {
+      impl.hasEntityExpandedElements = RegistryHasEntityExpandedNodes(reg);
+    }
+    return;
+  }
+  const std::optional<std::string_view> slice = ParentAcceptedSlice(impl, run.parent);
+  if (!slice.has_value()) {
+    impl.lengthsValid = false;
+    return;
+  }
+  bool subHasEntityExpanded = false;
+  const bool ok = AssignSubtreeLengthsFromSource(reg, run.parent, *slice, &subHasEntityExpanded);
+  if (!ok || !VerifyDirectChildLengthSum(reg, run.parent)) {
+    impl.lengthsValid = false;
+    return;
+  }
+  if (subHasEntityExpanded || impl.hasEntityExpandedElements) {
+    impl.hasEntityExpandedElements = subHasEntityExpanded || RegistryHasEntityExpandedNodes(reg);
+  }
+}
+
+bool RunChangesXmlnsAttribute(const PendingCommitState& state, const Registry& reg) {
+  for (const auto& [entity, _] : state.toProject) {
+    if (!reg.valid(entity)) {
+      continue;
+    }
+    const auto* attrs = reg.try_get<AttributesComponent>(entity);
+    if (attrs == nullptr) {
+      continue;
+    }
+    for (const xml::XMLQualifiedNameRef& name : attrs->attributes()) {
+      if (IsXmlnsAttribute(name)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void UpdateLastAcceptedRetryScope(SourceViewImpl& impl, const SiblingRun& run,
+                                  const PendingCommitState& state) {
+  if (run.parent == impl.rootEntity() || RunChangesXmlnsAttribute(state, impl.registry())) {
+    impl.lastAcceptedRetryScope = std::nullopt;
+    return;
+  }
+  const std::optional<SourceRange> range =
+      ComputeNodeRange(impl.registry(), impl.rootEntity(), run.parent, impl.prologBytes);
+  if (range.has_value() && range->start.offset.has_value() && range->end.offset.has_value()) {
+    impl.lastAcceptedRetryScope = std::make_pair(*range->start.offset, *range->end.offset);
+  } else {
+    impl.lastAcceptedRetryScope = std::nullopt;
+  }
+}
+
+bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
+                        const xml::XMLNode& parsedRunRoot, std::size_t editDocStart,
+                        std::size_t editDocEnd, std::size_t replacementSize,
+                        SourceEditResult& outResult) {
+  bool hasUnlocatedElement = false;
+  if (!PrecheckParsedRun(impl, run, parsedRunRoot, hasUnlocatedElement, outResult)) {
     return false;
   }
   FreeDeferredNodesIfConfigured(impl.registry());
@@ -1591,6 +1702,8 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
       static_cast<std::ptrdiff_t>(acceptedBytes.size()) - static_cast<std::ptrdiff_t>(oldLen);
   AddTotalBytesDelta(reg, impl.rootEntity(), run.parent, delta);
   impl.sourceText.replace(run.docStart, oldLen, acceptedBytes);
+  FinalizeParentLengthsAfterRun(impl, run, hasUnlocatedElement);
+  UpdateLastAcceptedRetryScope(impl, run, state);
   const std::size_t runPaneStart = impl.drafts.documentToPaneOffset(run.docStart);
   impl.appendPendingByteDelta(SourceByteDelta{.start = run.docStart,
                                               .paneStart = runPaneStart,
@@ -1689,8 +1802,8 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
                       std::size_t runDocEnd, std::size_t editDocStart, std::size_t editDocEnd,
                       std::string_view replacement, std::size_t& bytesParsedThisEdit,
                       SourceEditResult& outResult) {
-  const std::size_t maxIncrementalParseBytes = std::min<std::size_t>(
-      512u * 1024u, std::max<std::size_t>(4096u, impl.sourceText.size() * 4u));
+  const std::size_t maxIncrementalParseBytes =
+      std::max<std::size_t>(512u * 1024u, impl.sourceText.size() * 2u);
   std::optional<SiblingRun> run = BuildRunForParent(impl, parent, runDocStart, runDocEnd);
   if (!run.has_value()) {
     return false;
@@ -2592,7 +2705,51 @@ std::optional<ParseDiagnostic> SourceViewImpl::projectElementSubtree(
   return internal::ProjectXMLSubtree(document, node, contentsReparsed, deltas);
 }
 
-std::size_t SourceViewImpl::retryDraftsImpl(bool allowFullDocumentReparse) {
+bool DraftInRetryScope(const SourceDraft& draft,
+                       const std::optional<std::pair<std::size_t, std::size_t>>& docScope) {
+  if (!docScope.has_value()) {
+    return true;
+  }
+  return draft.end >= docScope->first && draft.start <= docScope->second;
+}
+
+bool TryRetryOneDraft(SourceViewImpl& impl, const SourceDraft& draft,
+                      const std::string& candidatePane, bool allowFullDocumentReparse) {
+  impl.activeFoldedDrafts.clear();
+  impl.activeFoldedDrafts.emplace_back(draft.start, draft.end);
+  SourceEditResult result;
+  const bool applied = ApplyResolvedEditCore(impl, draft.start, draft.end, draft.text,
+                                             candidatePane, allowFullDocumentReparse, result);
+  impl.activeFoldedDrafts.clear();
+  return applied;
+}
+
+bool RetryOneDraftPass(SourceViewImpl& impl, std::uint64_t startBytesRead,
+                       std::uint64_t maxRetryBytes, bool allowFullDocumentReparse,
+                       const std::optional<std::pair<std::size_t, std::size_t>>& docScope) {
+  std::string candidatePane;
+  if (allowFullDocumentReparse) {
+    candidatePane = impl.drafts.buildPaneText(impl.sourceText);
+    if (candidatePane.size() > impl.options.maximumSourceSize) {
+      return false;
+    }
+  }
+  const std::size_t count = impl.drafts.entries().size();
+  for (std::size_t i = 0; i < count && i < impl.drafts.entries().size(); ++i) {
+    if ((impl.bytesRead - startBytesRead) >= maxRetryBytes) {
+      return false;
+    }
+    const SourceDraft draft = impl.drafts.entries()[i];
+    if (DraftInRetryScope(draft, docScope) &&
+        TryRetryOneDraft(impl, draft, candidatePane, allowFullDocumentReparse)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::size_t SourceViewImpl::retryDraftsImpl(
+    bool allowFullDocumentReparse, std::optional<std::pair<std::size_t, std::size_t>> docScope) {
   if (retryingDrafts || drafts.empty()) {
     return 0;
   }
@@ -2602,34 +2759,10 @@ std::size_t SourceViewImpl::retryDraftsImpl(bool allowFullDocumentReparse) {
       256u * 1024u,
       std::max<std::uint64_t>(4096u, static_cast<std::uint64_t>(sourceText.size()) * 2u));
   std::size_t totalAccepted = 0;
-  bool madeProgress = true;
-  while (madeProgress && !drafts.empty() && (bytesRead - startBytesRead) < maxRetryBytes) {
-    madeProgress = false;
-    std::string candidatePane;
-    if (allowFullDocumentReparse) {
-      candidatePane = drafts.buildPaneText(sourceText);
-      if (candidatePane.size() > options.maximumSourceSize) {
-        break;
-      }
-    }
-    const std::size_t count = drafts.entries().size();
-    for (std::size_t i = 0; i < count && i < drafts.entries().size(); ++i) {
-      if ((bytesRead - startBytesRead) >= maxRetryBytes) {
-        break;
-      }
-      const SourceDraft draft = drafts.entries()[i];
-      activeFoldedDrafts.clear();
-      activeFoldedDrafts.emplace_back(draft.start, draft.end);
-      SourceEditResult result;
-      const bool applied = ApplyResolvedEditCore(*this, draft.start, draft.end, draft.text,
-                                                 candidatePane, allowFullDocumentReparse, result);
-      activeFoldedDrafts.clear();
-      if (applied) {
-        ++totalAccepted;
-        madeProgress = true;
-        break;
-      }
-    }
+  while (!drafts.empty() && (bytesRead - startBytesRead) < maxRetryBytes &&
+         RetryOneDraftPass(*this, startBytesRead, maxRetryBytes, allowFullDocumentReparse,
+                           docScope)) {
+    ++totalAccepted;
   }
   retryingDrafts = false;
   return totalAccepted;
@@ -2758,7 +2891,7 @@ bool TryRestoreFoldedDraftToCleanSource(SourceViewImpl& impl,
   result.limitExceeded = false;
   result.sourceVersion = impl.sourceVersion;
   if (!deferDraftRetry && !impl.drafts.empty()) {
-    (void)impl.retryDraftsImpl(allowFullDocumentReparse);
+    (void)impl.retryDraftsImpl(allowFullDocumentReparse, impl.lastAcceptedRetryScope);
   }
   return true;
 }
@@ -2807,7 +2940,7 @@ void FinalizeAcceptedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
     impl.drafts.clear();
   }
   if (!edit.deferDraftRetry && !impl.drafts.empty()) {
-    (void)impl.retryDraftsImpl(edit.allowFullDocumentReparse);
+    (void)impl.retryDraftsImpl(edit.allowFullDocumentReparse, impl.lastAcceptedRetryScope);
   }
 }
 
@@ -2926,6 +3059,7 @@ SourceEditResult SourceView::applyEdit(const SourceEdit& edit) {
   }
   const std::size_t candidateSize =
       currentPaneSize - (edit.end - edit.start) + edit.replacement.size();
+  impl_->lastAcceptedRetryScope = std::nullopt;
   SourceDraftList::ResolvedPaneEdit resolved =
       impl_->drafts.resolvePaneEdit(impl_->sourceText, edit.start, edit.end, edit.replacement);
   ApplyPreparedPaneEdit(*impl_, edit, resolved, candidateSize, result);

@@ -1555,6 +1555,9 @@ bool EditorShell::tryBufferedSelectionRedrag(const BufferedClickIntent& intent,
   if (!intent.leftMouseDown && !pendingClick.releasedDragPoint) {
     return false;
   }
+  if (documentWriteAvailable && intent.redragEligible) {
+    documentSyncController_.flushPendingTextEdits(app_, textEditor_);
+  }
   bool tookFastRedrag =
       documentWriteAvailable && intent.redragEligible &&
       selectTool_.tryStartRedragOnSelected(app_, pendingClick.documentPoint, pendingClick.modifiers,
