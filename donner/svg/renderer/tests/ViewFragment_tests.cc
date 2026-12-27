@@ -1033,9 +1033,12 @@ TEST(ViewFragmentTests, ImageSvgViewFragmentShowsOverride) {
        "viewBox=\"16 0 8 16\" preserveAspectRatio=\"none\"", true},
       {"transform_translate", "svgView(transform(translate(4,6)))",
        "viewBox=\"0 0 32 16\" transform=\"translate(4 6)\"", true},
+      // svgView(transform(...)) pivots at (0, 0), not the root CSS box center (50% 50%).
       {"combined_all",
        "svgView(viewBox(0,0,16,16);preserveAspectRatio(none);transform(scale(0.5)))",
-       "viewBox=\"0 0 16 16\" preserveAspectRatio=\"none\" transform=\"scale(0.5)\"", true},
+       "viewBox=\"0 0 16 16\" preserveAspectRatio=\"none\" transform=\"scale(0.5)\" "
+       "style=\"transform-origin: 0 0\"",
+       true},
   };
   for (const Case& test : kCases) {
     SCOPED_TRACE(test.label);
