@@ -246,6 +246,21 @@ program was linked with, call `donner::svg::BuiltTextTier()`, `IsWoff2BuiltIn()`
 queries in `donner/svg/text/TextTier.h`, and prepare the packaged fonts with
 `donner::svg::PrepareTextResources()`.
 
+#### Text backend scope (`Basic` vs `text_full`)
+
+The default (`Basic` / `tiny`) text backend (`stb_truetype`) is intentionally minimal to keep
+binary size and dependencies small. It does **not** load untrusted document `@font-face` fonts
+(it substitutes the embedded Public Sans fallback face) and does **not** provide general OpenType
+kerning/ligatures/GSUB/GPOS shaping, cursive joining, mark positioning, or `vert`/`vrt2` vertical
+glyph alternate forms. Its bounded table support is limited to trusted faces (for example cmap
+lookup, legacy `kern` and bounded GPOS PairPos pairs, explicit small caps, emoji joiner sequences
+in trusted fonts with an SVG table, `vmtx` vertical metrics, and bounded trusted TrueType
+variations).
+
+Document `@font-face` font loading, WOFF2 decoding, and full OpenType text shaping (kerning,
+ligatures, cursive joining, mark positioning, and vertical glyph forms) require the `text_full`
+backend (`--config=text-full` in Bazel, or `-DDONNER_TEXT_FULL=ON` in CMake).
+
 The CMake build does not build the Geode GPU backend or the native GPU runtime yet
 ([#1721](https://github.com/jwmcglynn/donner/issues/1721)); use Bazel for Geode.
 
