@@ -1177,6 +1177,7 @@ donner_cc_test(
     ],
     data = [
         "//:donner_splash.svg",
+        "//:geode_splash.svg",
     ],
     defines = ["DONNER_RENDER_WORKER_WALLCLOCK_TESTS"],
     tags = [
