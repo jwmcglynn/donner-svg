@@ -586,6 +586,8 @@ ToolCallResult EditorControlSession::mutateTool(const json& arguments) {
   }
 
   const std::string beforeSource = currentSourceText_;
+  const std::string beforeUndoSource =
+      app_.document().hasSourceView() ? app_.document().paneText() : beforeSource;
   const std::uint64_t beforeRevision = sourceRevision_;
   const std::string beforePath = currentSourcePath_;
   const std::size_t beforeUndoCount = app_.undoTimeline().entryCount();
@@ -613,11 +615,13 @@ ToolCallResult EditorControlSession::mutateTool(const json& arguments) {
 
   if (ctx.queuedNonStructural && app_.undoTimeline().entryCount() == beforeUndoCount) {
     app_.recordDocumentSourceUndoOnNextFlush(label, app_.document().document().svgElement(),
-                                             beforeSource, false);
+                                             beforeUndoSource, false);
   }
   app_.flushFrame();
   syncSourceTextFromDocumentIfChanged();
-  FinalizeMutateUndo(app_, label, beforeSource, currentSourceText_, beforeUndoCount);
+  const std::string afterUndoSource =
+      app_.document().hasSourceView() ? app_.document().paneText() : currentSourceText_;
+  FinalizeMutateUndo(app_, label, beforeUndoSource, afterUndoSource, beforeUndoCount);
 
   ToolCallResult out;
   out.body = json{

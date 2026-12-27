@@ -133,9 +133,9 @@ public:
   /// `std::nullopt` if there is nothing to redo.
   std::optional<UndoStep> redo();
 
-  /// Revert the most recent \ref undo or \ref redo transition when applying the returned step
-  /// failed (for example on a byte mismatch or refusal), leaving history where it was.
-  void revertFailedHistoryStep();
+  /// Discard the synthetic entry appended by the most recent \ref undo or \ref redo when applying
+  /// it failed, while keeping the history cursor moved past the mismatched step.
+  void skipFailedHistoryStep();
 
   /// Default retained byte budget across all entries in the timeline (64 MiB).
   static constexpr std::size_t kDefaultMaxHistoryBytes = 64u * 1024u * 1024u;

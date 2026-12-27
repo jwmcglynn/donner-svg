@@ -171,6 +171,14 @@ public:
     return lastEditExceededLimit_ || (sourceView_.has_value() && sourceView_->hasLimitError());
   }
 
+  /// Typed failure classification from the most recent \ref applySourceEdit call.
+  [[nodiscard]] svg::source::SourceEditFailureReason lastSourceEditFailureReason() const {
+    return lastSourceEditFailureReason_;
+  }
+
+  /// True when the most recent \ref applySourceEdit call stored a draft.
+  [[nodiscard]] bool lastSourceEditKeptAsDraft() const { return lastSourceEditKeptAsDraft_; }
+
   /// Push a command onto the per-frame queue. UI thread only.
   void applyMutation(EditorCommand command) { queue_.push(std::move(command)); }
 
@@ -377,7 +385,6 @@ private:
   void drainSourceViewDeltas(bool recordUndoChanges = true);
   void applySettleTransform(const EditorCommand& command);
   void applyUndoStep(const EditorCommand& command);
-  void materializePendingLockedLimitDraft();
 
   std::optional<svg::source::SourceView> sourceView_;
   CommandQueue queue_;
@@ -405,8 +412,11 @@ private:
   bool unmirroredSourceDeltasOverflowed_ = false;
   /// True after a refused edit hit a limit until cleared or replaced.
   bool lastEditExceededLimit_ = false;
-  /// Limit-exceeding source edit deferred while the document was locked for rendering.
-  std::optional<svg::source::SourceEdit> pendingLockedLimitDraft_;
+  /// Typed failure classification from the most recent `applySourceEdit` call.
+  svg::source::SourceEditFailureReason lastSourceEditFailureReason_ =
+      svg::source::SourceEditFailureReason::None;
+  /// True when the most recent `applySourceEdit` call kept the edit as a draft.
+  bool lastSourceEditKeptAsDraft_ = false;
 };
 
 }  // namespace donner::editor

@@ -1583,6 +1583,7 @@ void EditorShell::finishReleasedSelectionDrag(const PendingClick& click) {
 
 void EditorShell::dispatchBufferedToolPress(bool selectToolActive, bool penToolActive,
                                             bool textToolActive, bool leftMouseDown) {
+  documentSyncController_.flushPendingTextEdits(app_, textEditor_);
   const auto& pendingClick = *interactionController_.pendingClick();
   lastPostedScreenPoint_.reset();
   bool queuedMutationForNextFrame = false;
@@ -1635,6 +1636,7 @@ void EditorShell::dispatchBufferedTextPress(const PendingClick& click, bool left
 void EditorShell::dispatchIdleBufferedClick(bool selectToolActive, bool penToolActive,
                                             bool textToolActive,
                                             const BufferedClickIntent& intent) {
+  documentSyncController_.flushPendingTextEdits(app_, textEditor_);
   const auto& pendingClick = *interactionController_.pendingClick();
   const bool leftMouseDown = intent.leftMouseDown;
   const bool selectDragIntent = intent.selectDragIntent;

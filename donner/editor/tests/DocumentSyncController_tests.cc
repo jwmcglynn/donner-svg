@@ -2004,20 +2004,22 @@ TEST_F(RefusedSourceTextTest, WritebackWithoutAChangeKeepsTheTextInThePane) {
               ParseErrorIs(testing::HasSubstr("maximum node limit")));
 }
 
-// Both the document and the pane changed the same element, so the pane gets the whole source.
+// A canvas edit overlapping an over-limit draft is refused so the pasted text is preserved.
 TEST_F(RefusedSourceTextTest, ReplacedPaneTextClearsTheError) {
   Type("<rect id='r'/>", "<path/><path/><path/><path/><path/>");
   EXPECT_THAT(app_.document().lastParseError(),
               ParseErrorIs(testing::HasSubstr("maximum node limit")));
+  const std::string paneBefore = textEditor_.getText();
   const svg::SVGElement changed = document().querySelector("#r").value();
   const xml::ApplySourceEditResult removed = document().removeElementAttribute(changed, "id");
-  ASSERT_TRUE(removed.applied);
-
-  EXPECT_TRUE(controller_.mirrorSourceDeltas(app_, textEditor_, TakeSourceDeltas(app_)));
+  EXPECT_FALSE(removed.applied);
+  EXPECT_TRUE(removed.diagnostic.has_value());
 
   ExpectDocumentKept();
-  EXPECT_EQ(textEditor_.getText(), app_.document().sourceText());
-  EXPECT_THAT(app_.document().lastParseError(), testing::Eq(std::nullopt));
+  EXPECT_EQ(textEditor_.getText(), paneBefore);
+  EXPECT_EQ(app_.document().paneText(), paneBefore);
+  EXPECT_THAT(app_.document().lastParseError(),
+              ParseErrorIs(testing::HasSubstr("maximum node limit")));
 }
 
 TEST_F(DocumentSyncControllerTest, DraggingCssStyledTransformUpdatesInlineStyleAndUndoes) {

@@ -795,6 +795,11 @@ public:
   /// its own step or a cancelled empty tool session reverts its temporary element).
   void clearUnrecordedCanvasChanges() { unrecordedCanvasChanges_.clear(); }
 
+  /// Whether a deferred document-source undo entry is waiting for the next `flushFrame()`.
+  [[nodiscard]] bool hasPendingDocumentSourceUndo() const {
+    return pendingDocumentSourceUndo_.has_value();
+  }
+
   /// Whether there is an entry to undo.
   [[nodiscard]] bool canUndo() const { return undoTimeline_.canUndo(); }
 
@@ -896,6 +901,7 @@ private:
   struct PendingDocumentSourceUndo {
     std::string label;
     std::string beforeSource;
+    std::string beforePane;
     std::vector<std::size_t> selectionBefore;
     bool preserveSelection = true;
   };

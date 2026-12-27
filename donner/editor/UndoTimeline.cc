@@ -248,16 +248,20 @@ std::optional<UndoStep> UndoTimeline::redo() {
   return reappliedStep;
 }
 
-void UndoTimeline::revertFailedHistoryStep() {
+void UndoTimeline::skipFailedHistoryStep() {
   if (!lastTransitionBackup_.has_value() || entries_.empty()) {
     return;
   }
+  const bool wasUndo = redoStack_.size() > lastTransitionBackup_->redoStack.size();
   retainedBytes_ -= EntryByteSize(entries_.back());
   entries_.pop_back();
-  inUndoChain_ = lastTransitionBackup_->inUndoChain;
-  undoCursor_ = lastTransitionBackup_->undoCursor;
-  chainStart_ = lastTransitionBackup_->chainStart;
-  redoStack_ = std::move(lastTransitionBackup_->redoStack);
+  if (wasUndo) {
+    redoStack_.pop_back();
+  } else {
+    inUndoChain_ = lastTransitionBackup_->inUndoChain;
+    undoCursor_ = lastTransitionBackup_->undoCursor;
+    chainStart_ = lastTransitionBackup_->chainStart;
+  }
   lastTransitionBackup_.reset();
   ++revision_;
 }

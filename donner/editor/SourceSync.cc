@@ -207,18 +207,45 @@ bool PaneMatchesPreviousSource(const svg::source::SourceView& sourceView,
          std::string_view(pane).substr(0, previousSource.size()) == previousSource;
 }
 
+bool DoctypeInternalSubsetRequiresFullReparse(const svg::source::SourceView& view,
+                                              std::size_t offset, std::size_t removedLength,
+                                              std::string_view replacement) {
+  if (!view.document().xmlDocument().declaresDoctypeInternalSubset()) {
+    return false;
+  }
+  if (offset < view.prologBytes()) {
+    return true;
+  }
+  auto touchesSpecial = [](std::string_view text) {
+    return text.find('&') != std::string_view::npos || text.find('%') != std::string_view::npos ||
+           text.find("<!") != std::string_view::npos;
+  };
+  if (touchesSpecial(replacement)) {
+    return true;
+  }
+  const std::string_view src = view.sourceText();
+  const std::size_t docStart = view.paneToDocumentOffset(offset);
+  const std::size_t docEnd =
+      std::min(src.size(), view.paneToDocumentOffset(offset + removedLength));
+  if (docStart < docEnd && docStart < src.size()) {
+    return touchesSpecial(src.substr(docStart, docEnd - docStart));
+  }
+  return false;
+}
+
 StructuredApplyResult TryApplyStructuredSourceEdit(EditorApp& app, std::string_view previousSource,
                                                    const SourceTextEdit& edit) {
   if (!app.structuredEditingEnabled() || !app.hasDocument() || !app.document().hasSourceView()) {
     return {};
   }
-  if (app.document().document().xmlDocument().declaresDoctypeInternalSubset() ||
+  const svg::source::SourceView& sourceView = app.document().sourceView();
+  if (DoctypeInternalSubsetRequiresFullReparse(sourceView, edit.offset, edit.removedLength,
+                                               edit.replacement) ||
       ContainsCompleteDoctype(edit.replacement)) {
     return {};
   }
 
   const std::vector<SelectionRemapTarget> selectionTargets = CaptureSelectionRemapTargets(app);
-  const svg::source::SourceView& sourceView = app.document().sourceView();
   if (!PaneMatchesPreviousSource(sourceView, previousSource)) {
     return {};
   }
@@ -235,8 +262,8 @@ StructuredApplyResult TryApplyStructuredSourceEdit(EditorApp& app, std::string_v
     return StructuredApplyResult{.keptAsDraft = true, .refusedAtLimit = true};
   }
 
-  if (!result.applied && result.diagnostic.has_value() &&
-      result.diagnostic->reason == "Edit requires full document reparse") {
+  if (!result.applied && app.document().lastSourceEditFailureReason() ==
+                             svg::source::SourceEditFailureReason::RequiresFullDocumentReparse) {
     return StructuredApplyResult{.applied = false, .keptAsDraft = false};
   }
 
@@ -244,8 +271,9 @@ StructuredApplyResult TryApplyStructuredSourceEdit(EditorApp& app, std::string_v
     RemapSelectionAfterStructuredSourceEdit(app, selectionTargets);
   }
 
-  return StructuredApplyResult{.applied = result.applied,
-                               .keptAsDraft = !result.applied && sourceView.hasDrafts()};
+  return StructuredApplyResult{
+      .applied = result.applied,
+      .keptAsDraft = !result.applied && app.document().lastSourceEditKeptAsDraft()};
 }
 
 /// Apply a whole-text change as one edit through `SourceView`.
@@ -344,12 +372,23 @@ bool ApplyRefusedBatchAsOneEdit(EditorApp& app, std::string_view newSource,
 /// Apply each edit intent through `SourceView`.
 bool ApplySourceIntentBatch(EditorApp& app, const std::vector<SourceEditIntent>& intents,
                             std::string_view newSource, std::string* workingSource) {
-  if (app.hasDocument() && app.document().hasSourceView() &&
-      (app.document().document().xmlDocument().declaresDoctypeInternalSubset() ||
-       ContainsCompleteDoctype(newSource))) {
-    (void)QueueEditorSourceRecovery(app, newSource);
-    *workingSource = std::string(newSource);
-    return true;
+  if (app.hasDocument() && app.document().hasSourceView()) {
+    const svg::source::SourceView& view = app.document().sourceView();
+    if (ContainsCompleteDoctype(newSource)) {
+      (void)QueueEditorSourceRecovery(app, newSource);
+      *workingSource = std::string(newSource);
+      return true;
+    }
+    if (view.document().xmlDocument().declaresDoctypeInternalSubset()) {
+      for (const SourceEditIntent& intent : intents) {
+        if (DoctypeInternalSubsetRequiresFullReparse(view, intent.offset, intent.removedLength,
+                                                     intent.replacement)) {
+          (void)QueueEditorSourceRecovery(app, newSource);
+          *workingSource = std::string(newSource);
+          return true;
+        }
+      }
+    }
   }
   for (const SourceEditIntent& intent : intents) {
     std::optional<std::string> nextSource = ApplySourceTextEdit(*workingSource, intent);

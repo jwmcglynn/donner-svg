@@ -2037,13 +2037,22 @@ bool EditorApp::flushFrame() {
   const bool appliedCommands = document_.flushFrame();
   const auto& documentFlush = document_.lastFlushResult();
   if (documentFlush.undoStepFailed) {
-    undoTimeline_.revertFailedHistoryStep();
+    undoTimeline_.skipFailedHistoryStep();
   } else if (documentFlush.appliedUndoStep) {
     unrecordedCanvasChanges_.clear();
   } else if (!documentFlush.undoChanges.empty()) {
-    unrecordedCanvasChanges_.insert(unrecordedCanvasChanges_.end(),
-                                    documentFlush.undoChanges.begin(),
-                                    documentFlush.undoChanges.end());
+    for (const UndoTextChange& change : documentFlush.undoChanges) {
+      if (!unrecordedCanvasChanges_.empty() &&
+          unrecordedCanvasChanges_.back().offset == change.offset &&
+          unrecordedCanvasChanges_.back().newBytes == change.oldBytes) {
+        unrecordedCanvasChanges_.back().newBytes = change.newBytes;
+        if (unrecordedCanvasChanges_.back().oldBytes == unrecordedCanvasChanges_.back().newBytes) {
+          unrecordedCanvasChanges_.pop_back();
+        }
+      } else {
+        unrecordedCanvasChanges_.push_back(change);
+      }
+    }
   }
   if (!documentFlush.pasteError.empty() || !documentFlush.pastedElements.empty()) {
     pasteError_ = documentFlush.pasteError;
@@ -2189,8 +2198,7 @@ void EditorApp::consumePendingDocumentSourceUndo() {
         }
         reverted.replace(it->offset, it->newBytes.size(), it->oldBytes);
       }
-      const bool matchesBefore = document_.sourceView().hasDrafts() ||
-                                 reverted == pendingDocumentSourceUndo_->beforeSource;
+      const bool matchesBefore = reverted == pendingDocumentSourceUndo_->beforePane;
       if (reversible && matchesBefore) {
         step.changes = std::exchange(unrecordedCanvasChanges_, {});
       } else {
@@ -3373,14 +3381,23 @@ void EditorApp::recordDocumentSourceUndoOnNextFlush(std::string label,
                                                     svg::SVGElement /*anchorElement*/,
                                                     std::string beforeSource,
                                                     bool preserveSelection) {
+  if (pendingDocumentSourceUndo_.has_value() && document_.hasPendingMutations()) {
+    (void)flushFrame();
+  }
   if (!undoGesture_.has_value() && document_.hasSourceView() &&
       beforeSource == document_.sourceText()) {
     unrecordedCanvasChanges_.clear();
     (void)document_.sourceView().takePendingByteDeltas();
   }
+  std::string beforePane =
+      (document_.hasSourceView() && document_.sourceView().hasDrafts() &&
+       beforeSource == document_.sourceText())
+          ? document_.paneText()
+          : beforeSource;
   pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
       .label = std::move(label),
       .beforeSource = std::move(beforeSource),
+      .beforePane = std::move(beforePane),
       .selectionBefore = preserveSelection ? CaptureSelectionOffsets(document_, selection_)
                                            : std::vector<std::size_t>{},
       .preserveSelection = preserveSelection,
@@ -3391,10 +3408,15 @@ void EditorApp::beginUndoGesture(std::string label) {
   if (undoGesture_.has_value() || !document_.hasSourceView()) {
     return;
   }
+  unrecordedCanvasChanges_.clear();
+  (void)document_.sourceView().takePendingByteDeltas();
   ++undoGestureId_;
+  std::string beforeSource(document_.sourceText());
+  std::string beforePane = document_.paneText();
   undoGesture_ = PendingDocumentSourceUndo{
       .label = std::move(label),
-      .beforeSource = std::string(document_.sourceText()),
+      .beforeSource = std::move(beforeSource),
+      .beforePane = std::move(beforePane),
       .selectionBefore = CaptureSelectionOffsets(document_, selection_),
   };
 }
@@ -3402,6 +3424,9 @@ void EditorApp::beginUndoGesture(std::string label) {
 void EditorApp::endUndoGesture() {
   if (!undoGesture_.has_value()) {
     return;
+  }
+  if (pendingDocumentSourceUndo_.has_value() && document_.hasPendingMutations()) {
+    (void)flushFrame();
   }
   pendingDocumentSourceUndo_ = std::move(undoGesture_);
   undoGesture_.reset();
