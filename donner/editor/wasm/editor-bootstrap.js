@@ -260,9 +260,9 @@ function InstallTouchPointerBridge(targetCanvas) {
 // Do not fold the classifier's 1/ln(1.1) gain in here. That pre-multiplication
 // (K = 1049.2059) shipped briefly alongside the discriminator and gained Safari
 // pinch input twice, about 10.5x too fast in log space, with the discriminator's
-// per-event clamp flattening every gesture to a full 1.5x step. The the single-canvas architecture
-// phase 1 experiment bootstrap carried the regressed value; it does not survive
-// into the shipping bootstrap.
+// per-event clamp flattening every gesture to a full 1.5x step. An earlier
+// single-canvas bootstrap experiment carried the regressed value; it does not
+// survive into the shipping bootstrap.
 const kPinchWheelDeltaPerLnScaleFallback = 100;
 
 function PinchWheelDeltaPerLnScale() {

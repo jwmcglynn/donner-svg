@@ -1,6 +1,6 @@
 <svg viewBox="0 0 200 100" xmlns="http://www.w3.org/2000/svg"
      font-family="Noto Sans" font-size="48">
-    <!-- G1 step 5 repro: text filled with a `<pattern>` (fill="url(#patt1)").
+    <!-- Repro: text filled with a `<pattern>` (fill="url(#patt1)").
          tiny-skia clips the pattern to the glyph outlines. Geode's drawText had
          no pattern-fill path, so it (a) left the glyphs unfilled and (b) leaked
          the staged pattern slot onto the NEXT drawn shape -- the frame rect --

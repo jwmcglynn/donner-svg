@@ -102,7 +102,7 @@ struct EncodedPath {
   /// Sentinel for a grid cell with no band (no curves overlap that strip).
   static constexpr uint32_t kNoBand = 0xFFFFFFFFu;
 
-  /// Dense band-grid lookup, for the analytic dual-ray fragment shader (0041 §8.1). The
+  /// Dense band-grid lookup, for the analytic dual-ray fragment shader. The
   /// shader finds its band in O(1) from the sample position:
   ///   slot = hBandGrid[clamp(floor((y - yBase) / hStride), 0, hBandCount-1)]
   ///   if (slot != kNoBand) iterate bands[slot]'s curves for the horizontal ray.
