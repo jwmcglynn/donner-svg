@@ -85,6 +85,10 @@ class ContourTracker {
   void close();
   /// Returns true when the closed contour is simple and convex with minor extent <= \p strokeWidth.
   [[nodiscard]] bool isFilledByWideStroke(float strokeWidth) const;
+  /// Returns true while the open contour can still close as a wide-stroke-filled convex contour.
+  [[nodiscard]] bool mayBeFilledByWideStroke(float strokeWidth) const;
+  /// Returns the current winding sign (+1 CW, -1 CCW, 0 undetermined).
+  [[nodiscard]] int turnSign() const { return turnSign_; }
   /// Returns true when the contour winds clockwise in screen coordinates (+x right, +y down).
   [[nodiscard]] bool isClockwise() const { return turnSign_ > 0; }
 
@@ -175,6 +179,7 @@ class PathStroker {
   bool withinCurveTolerance(Point a, Point b, float fraction = 1.0f) const;
   Point prepareCurve(std::span<Point> points);
   std::size_t pendingPoints() const;
+  std::size_t lowerBoundPendingPoints() const;
   bool passesOutlineLimit(std::size_t emitted) const;
   bool hasOnlyMoveTo() const;
   bool isCurrentContourEmpty() const;

@@ -717,18 +717,26 @@ void ContourTracker::close() {
   }
 }
 
-bool ContourTracker::isFilledByWideStroke(float strokeWidth) const {
-  if (!convex_ || turnSign_ == 0 || !hasFirstVec_) {
+bool ContourTracker::mayBeFilledByWideStroke(float strokeWidth) const {
+  if (!convex_) {
     return false;
   }
   constexpr double kTwoPi = 6.28318530717958647692;
-  if (std::abs(totalTurn_ - kTwoPi) > 1e-2) {
+  if (totalTurn_ > kTwoPi + 1e-2) {
     return false;
   }
   const double width = static_cast<double>(max_.x) - min_.x;
   const double height = static_cast<double>(max_.y) - min_.y;
   return std::isfinite(width) && std::isfinite(height) &&
          std::min(width, height) <= static_cast<double>(strokeWidth);
+}
+
+bool ContourTracker::isFilledByWideStroke(float strokeWidth) const {
+  if (!mayBeFilledByWideStroke(strokeWidth) || turnSign_ == 0 || !hasFirstVec_) {
+    return false;
+  }
+  constexpr double kTwoPi = 6.28318530717958647692;
+  return std::abs(totalTurn_ - kTwoPi) <= 1e-2;
 }
 
 // ---------------------------------------------------------------------------
@@ -1043,6 +1051,19 @@ std::size_t PathStroker::pendingPoints() const {
   return outer_.points().size() + inner_.points().size() + cusper_.points().size();
 }
 
+// Donner addition: minimum outline points guaranteed to survive if the current convex contour
+// discards its inverted inner offset on close.
+std::size_t PathStroker::lowerBoundPendingPoints() const {
+  if (!contourTracker_.mayBeFilledByWideStroke(radius_ * 2.0f) ||
+      contourTracker_.turnSign() == 0) {
+    return pendingPoints();
+  }
+  const std::size_t keptContourPoints = contourTracker_.isClockwise()
+                                            ? outer_.points().size() - firstOuterPtIndexInContour_
+                                            : inner_.points().size();
+  return firstOuterPtIndexInContour_ + keptContourPoints + cusper_.points().size();
+}
+
 // Donner addition: whether \p emitted more points pass the caller's outline bound.
 bool PathStroker::passesOutlineLimit(std::size_t emitted) const {
   return limits_->outlinePoints > limits_->maxOutlinePoints ||
@@ -1055,8 +1076,27 @@ bool PathStroker::exceedsOutputLimit() {
   if (limits_ == nullptr) {
     return false;
   }
-  if (!limits_->exceeded && passesOutlineLimit(pendingPoints())) {
+  if (limits_->exceeded) {
+    return true;
+  }
+  if (passesOutlineLimit(lowerBoundPendingPoints())) {
     limits_->exceeded = true;
+    return true;
+  }
+  if (contourTracker_.mayBeFilledByWideStroke(radius_ * 2.0f) && contourTracker_.turnSign() != 0) {
+    // Still bound temporary points in the discardable side while allowing exact final checks
+    // after closeInnerContour removes it.
+    const std::size_t remaining = limits_->outlinePoints > limits_->maxOutlinePoints
+                                      ? 0
+                                      : limits_->maxOutlinePoints - limits_->outlinePoints;
+    constexpr std::size_t kPendingHardBoundMultiplier = 3;
+    const std::size_t hardLimit =
+        remaining > std::numeric_limits<std::size_t>::max() / kPendingHardBoundMultiplier
+            ? std::numeric_limits<std::size_t>::max()
+            : remaining * kPendingHardBoundMultiplier;
+    if (pendingPoints() > hardLimit) {
+      limits_->exceeded = true;
+    }
   }
   return limits_->exceeded;
 }
