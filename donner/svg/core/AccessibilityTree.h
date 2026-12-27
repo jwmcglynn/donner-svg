@@ -63,8 +63,9 @@ struct AccessibilityTree {
   /// has no accessible content. The first node is usually the outermost \ref xml_svg, but one that
   /// is hidden with `aria-hidden` leaves its focusable content at the top level.
   std::vector<AccessibilityNode> nodes;
-  /// False if the document exceeded a processing limit. Names, descriptions and references that
-  /// were not computed are then empty, and elements that need them to have a node may lack one.
+  /// False if the document exceeded a processing limit. Names, descriptions, references and
+  /// bounds that were not computed are then missing, and so are elements that need them to have a
+  /// node, and text in further instances of an element.
   bool complete = true;
 
   /// Equality operator.

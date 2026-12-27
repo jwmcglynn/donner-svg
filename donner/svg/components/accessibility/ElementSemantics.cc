@@ -20,39 +20,12 @@ namespace {
 using donner::components::AttributesComponent;
 using donner::components::TreeComponent;
 
-/// Order of preference between elements in different languages; the lowest rank is the best.
-using LanguageRank = std::pair<std::size_t, std::size_t>;
-
-/// Rank of an element in a language that the user does not list.
-constexpr LanguageRank kOtherLanguage = {std::numeric_limits<std::size_t>::max(), 1};
-
-/// Rank of an element that declares no language, or the empty one.
-constexpr LanguageRank kNoLanguage = {std::numeric_limits<std::size_t>::max(), 0};
+/// Most work spent on reading `title` and `desc` elements, see \ref ReadTextContent. Text inside of
+/// several of them is read once for each.
+constexpr std::size_t kMaximumDescriptiveTextWork = std::size_t{32} << 20;
 
 bool IsLanguagePrefix(std::string_view prefix, std::string_view tag) {
   return tag.size() > prefix.size() && tag[prefix.size()] == '-' && tag.starts_with(prefix);
-}
-
-/**
- * Rank a language: first by the position in the list of the user, then exact matches before more
- * specific and less specific tags.
- */
-LanguageRank RankLanguage(std::string_view language, std::span<const RcString> userLanguages) {
-  if (language.empty()) {
-    return kNoLanguage;
-  }
-  const std::string tag = StringUtils::ToLowerAscii(language);
-  for (std::size_t i = 0; i < userLanguages.size(); ++i) {
-    const std::string preferred = StringUtils::ToLowerAscii(userLanguages[i]);
-    if (tag == preferred) {
-      return {i, 0};
-    } else if (IsLanguagePrefix(preferred, tag)) {
-      return {i, 1};
-    } else if (IsLanguagePrefix(tag, preferred)) {
-      return {i, 1 + preferred.size() - tag.size()};
-    }
-  }
-  return kOtherLanguage;
 }
 
 /// The language that \p element declares itself. `xml:lang` takes precedence over `lang`.
@@ -65,58 +38,6 @@ std::optional<RcString> DeclaredLanguage(EntityHandle element) {
       attributes->getAttribute(xml::XMLQualifiedNameRef("xml", "lang"));
   return xmlLang ? xmlLang : attributes->getAttribute(xml::XMLQualifiedNameRef("lang"));
 }
-
-RcString LanguageOf(EntityHandle element) {
-  Registry& registry = *element.registry();
-  for (Entity current = element.entity(); current != entt::null;
-       current = registry.get<TreeComponent>(current).parent()) {
-    if (std::optional<RcString> language = DeclaredLanguage(EntityHandle(registry, current))) {
-      return *language;
-    }
-  }
-  return RcString();
-}
-
-/// Selects one of several sibling `title` or `desc` elements, see
-/// https://www.w3.org/TR/SVG2/struct.html#DescriptionAndTitleElements
-class DescriptiveChildSelector {
-public:
-  explicit DescriptiveChildSelector(std::span<const RcString> userLanguages)
-      : userLanguages_(userLanguages) {}
-
-  void add(EntityHandle candidate) {
-    const std::string text = FlatString(ReadTextContent(candidate));
-    if (text.empty()) {
-      return;
-    }
-    const std::optional<RcString> declared = DeclaredLanguage(candidate);
-    const LanguageRank rank =
-        RankLanguage(declared ? *declared : inheritedLanguage(candidate), userLanguages_);
-    if (element_ == entt::null || rank < rank_) {
-      element_ = candidate.entity();
-      text_ = RcString(text);
-      rank_ = rank;
-    }
-  }
-
-  Entity element() const { return element_; }
-  const RcString& text() const UTILS_LIFETIME_BOUND { return text_; }
-
-private:
-  const RcString& inheritedLanguage(EntityHandle candidate) {
-    if (!inheritedLanguage_) {
-      inheritedLanguage_ =
-          LanguageOf(EntityHandle(*candidate.registry(), candidate.get<TreeComponent>().parent()));
-    }
-    return *inheritedLanguage_;
-  }
-
-  std::span<const RcString> userLanguages_;
-  std::optional<RcString> inheritedLanguage_;
-  Entity element_ = entt::null;
-  RcString text_;
-  LanguageRank rank_ = kOtherLanguage;
-};
 
 /// Parses an integer as HTML does, which ignores what follows the digits.
 TabIndex ParseTabIndex(std::string_view value) {
@@ -199,30 +120,94 @@ bool ElementSemantics::overridesPresentationalRole() const {
          });
 }
 
-ElementSemantics ReadElementSemantics(EntityHandle element,
-                                      std::span<const RcString> userLanguages) {
+ElementSemanticsReader::ElementSemanticsReader(std::span<const RcString> userLanguages)
+    : remainingTextWork_(kMaximumDescriptiveTextWork) {
+  for (const RcString& language : userLanguages) {
+    userLanguages_.push_back(StringUtils::ToLowerAscii(language));
+  }
+}
+
+ElementSemantics ElementSemanticsReader::read(EntityHandle element) {
   ElementSemantics result;
   const auto* hyperlink = element.try_get<HyperlinkComponent>();
   result.link = hyperlink != nullptr && !hyperlink->href.empty();
   ReadAttributes(element, result);
 
-  DescriptiveChildSelector titles(userLanguages);
-  DescriptiveChildSelector descriptions(userLanguages);
+  Selection title;
+  Selection description;
   donner::components::ForAllChildren(element, [&](EntityHandle child) {
     const auto* type = child.try_get<ElementTypeComponent>();
     if (type == nullptr || child.all_of<ShadowEntityComponent>()) {
       return;
     }
     if (type->type() == ElementType::Title) {
-      titles.add(child);
+      select(child, title);
     } else if (type->type() == ElementType::Desc) {
-      descriptions.add(child);
+      select(child, description);
     }
   });
-  result.titleElement = titles.element();
-  result.title = titles.text();
-  result.description = descriptions.text();
+  result.titleElement = title.element;
+  result.title = title.text;
+  result.description = description.text;
   return result;
+}
+
+/// See https://www.w3.org/TR/SVG2/struct.html#DescriptionAndTitleElements
+void ElementSemanticsReader::select(EntityHandle candidate, Selection& selection) {
+  const std::string text = FlatString(ReadTextContent(candidate, &remainingTextWork_));
+  if (text.empty()) {
+    return;
+  }
+  const LanguageRank rank = languageRankOf(candidate);
+  if (selection.element == entt::null || rank < selection.rank) {
+    selection = Selection{.element = candidate.entity(), .text = RcString(text), .rank = rank};
+  }
+}
+
+/// Ranks the language of an element, which is that of the nearest ancestor if it declares none.
+ElementSemanticsReader::LanguageRank ElementSemanticsReader::languageRankOf(EntityHandle element) {
+  Registry& registry = *element.registry();
+  LanguageRank rank = rankLanguage("");
+  std::vector<Entity> visited;
+  for (Entity current = element.entity(); current != entt::null;
+       current = registry.get<TreeComponent>(current).parent()) {
+    if (const auto it = languageRanks_.find(current); it != languageRanks_.end()) {
+      rank = it->second;
+      break;
+    }
+    visited.push_back(current);
+    if (const std::optional<RcString> language =
+            DeclaredLanguage(EntityHandle(registry, current))) {
+      rank = rankLanguage(*language);
+      break;
+    }
+  }
+  for (const Entity entity : visited) {
+    languageRanks_.emplace(entity, rank);
+  }
+  return rank;
+}
+
+/// Ranks a language: first by the position in the list of the user, then exact matches before more
+/// specific and less specific tags. No language is better than one that the user does not list.
+ElementSemanticsReader::LanguageRank ElementSemanticsReader::rankLanguage(
+    std::string_view language) const {
+  constexpr std::size_t kNotListed = std::numeric_limits<std::size_t>::max();
+  if (language.empty()) {
+    return {kNotListed, 0};
+  }
+  const std::string tag = StringUtils::ToLowerAscii(language);
+  for (std::size_t i = 0; i < userLanguages_.size(); ++i) {
+    const std::string& preferred = userLanguages_[i];
+    if (tag == preferred) {
+      return {i, 0};
+    } else if (IsLanguagePrefix(preferred, tag)) {
+      return {i, 1};
+    } else if (IsLanguagePrefix(tag, preferred)) {
+      return {i, 1 + preferred.size() - tag.size()};
+    }
+  }
+  return {kNotListed, 1};
 }
 
 void AppendCollapsed(std::string& out, std::string_view text) {

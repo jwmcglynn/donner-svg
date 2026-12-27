@@ -189,7 +189,7 @@ std::optional<RcString> TextNodeValue(EntityHandle node) {
   return xmlNode ? xmlNode->value() : std::nullopt;
 }
 
-std::string ReadTextContent(EntityHandle element) {
+std::string ReadTextContent(EntityHandle element, std::size_t* remainingWork) {
   using donner::components::TreeComponent;
 
   Registry& registry = *element.registry();
@@ -206,7 +206,16 @@ std::string ReadTextContent(EntityHandle element) {
     if (handle.all_of<ShadowEntityComponent>()) {
       continue;
     }
-    if (const std::optional<RcString> value = TextNodeValue(handle)) {
+    const std::optional<RcString> value = TextNodeValue(handle);
+    if (remainingWork != nullptr) {
+      const std::size_t work = 1 + (value ? value->size() : 0);
+      if (work > *remainingWork) {
+        *remainingWork = 0;
+        break;
+      }
+      *remainingWork -= work;
+    }
+    if (value) {
       result.append(value->data(), value->size());
     } else if (SplitsDirectText(handle)) {
       stack.push_back(handle.get<TreeComponent>().firstChild());

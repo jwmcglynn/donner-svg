@@ -1,11 +1,13 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -64,13 +66,49 @@ struct ElementSemantics {
 };
 
 /**
- * Read the semantics of an element.
- *
- * @param element Element, not an instance in a shadow tree.
- * @param userLanguages Preferred languages of the user, best first.
+ * Reads the semantics of the elements of one document. Languages are inherited, so the reader keeps
+ * those of the ancestors that it has visited: each is visited once, whatever the order of the
+ * elements is.
  */
-ElementSemantics ReadElementSemantics(EntityHandle element,
-                                      std::span<const RcString> userLanguages);
+class ElementSemanticsReader {
+public:
+  /**
+   * Create a reader.
+   *
+   * @param userLanguages Preferred languages of the user, best first.
+   */
+  explicit ElementSemanticsReader(std::span<const RcString> userLanguages);
+
+  /**
+   * Read the semantics of an element.
+   *
+   * @param element Element, not an instance in a shadow tree.
+   */
+  ElementSemantics read(EntityHandle element);
+
+  /// False if titles or descriptions are missing, because titles inside of titles have too much
+  /// text in total.
+  bool isComplete() const { return remainingTextWork_ > 0; }
+
+private:
+  /// Order of preference between elements in different languages; the lowest rank is the best.
+  using LanguageRank = std::pair<std::size_t, std::size_t>;
+
+  /// The best of several sibling `title` or `desc` elements so far.
+  struct Selection {
+    Entity element = entt::null;
+    RcString text;
+    LanguageRank rank;
+  };
+
+  void select(EntityHandle candidate, Selection& selection);
+  LanguageRank languageRankOf(EntityHandle element);
+  LanguageRank rankLanguage(std::string_view language) const;
+
+  std::vector<std::string> userLanguages_;                  ///< In lower case.
+  std::unordered_map<Entity, LanguageRank> languageRanks_;  ///< By the element that has it.
+  std::size_t remainingTextWork_;
+};
 
 /**
  * Append \p text with each run of white space replaced by one space, and without white space at the

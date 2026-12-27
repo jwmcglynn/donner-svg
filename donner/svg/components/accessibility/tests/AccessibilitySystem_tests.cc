@@ -5,7 +5,9 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -16,7 +18,10 @@
 #include "donner/svg/SVGAccessibilityQuery.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/SVGTitleElement.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/accessibility/AriaTraits.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
@@ -52,6 +57,19 @@ std::string TreeForLanguages(std::vector<RcString> languages, std::string_view c
   SVGDocument document = instantiateSubtree(content);
   document.setUserLanguages(std::move(languages));
   return Print(ComputeAccessibilityTree(document));
+}
+
+/// Get the tokens of all roles whose characteristics match \p predicate, in alphabetical order.
+template <typename Predicate>
+std::vector<std::string_view> RolesWhere(const Predicate& predicate) {
+  std::vector<std::string_view> result;
+  for (int i = 0; i < static_cast<int>(AccessibilityRole::StaticText); ++i) {
+    const auto role = static_cast<AccessibilityRole>(i);
+    if (predicate(components::TraitsOf(role))) {
+      result.push_back(ToString(role));
+    }
+  }
+  return result;
 }
 
 std::size_t TotalTextSize(const AccessibilityTree& tree) {
@@ -975,7 +993,173 @@ TEST(AccessibilitySystemTests, ReusedLongTitlesAreBounded) {
   EXPECT_THAT(TotalTextSize(tree), Le(std::size_t{32} << 20));
 }
 
+// Built through the DOM, because the parser limits the depth.
+TEST(AccessibilitySystemTests, DeepNestingWithInheritedTitleLanguage) {
+  constexpr std::size_t kDepth = 4000;
+  SVGDocument document;
+  document.setCanvasSize(16, 16);
+  document.setUserLanguages({"nl"});
+  SVGElement parent = document.svgElement();
+  parent.setAttribute("lang", "nl");
+  for (std::size_t i = 1; i <= kDepth; ++i) {
+    SVGGElement group = SVGGElement::Create(document);
+    ASSERT_TRUE(parent.appendChild(group).has_value());
+    SVGTitleElement noLanguage = SVGTitleElement::Create(document);
+    noLanguage.setAttribute("lang", "");
+    ASSERT_TRUE(noLanguage.setTextContent("no language").has_value());
+    ASSERT_TRUE(group.appendChild(noLanguage).has_value());
+    SVGTitleElement inherited = SVGTitleElement::Create(document);
+    ASSERT_TRUE(inherited.setTextContent("inherited " + std::to_string(i)).has_value());
+    ASSERT_TRUE(group.appendChild(inherited).has_value());
+    parent = group;
+  }
+  const AccessibilityTree tree = ComputeAccessibilityTree(document);
+  EXPECT_TRUE(tree.complete);
+  ASSERT_THAT(tree.nodes, SizeIs(kDepth + 1));
+  for (std::size_t i = 1; i <= kDepth; ++i) {
+    ASSERT_THAT(tree.nodes[i].name, Eq("inherited " + std::to_string(i)));
+    ASSERT_THAT(tree.nodes[i].parent, Optional(i - 1));
+  }
+}
+
+// The instance comes before its source, so the ancestors of the source are not visited yet.
+TEST(AccessibilitySystemTests, InstanceUsesTheLanguageAroundItsSource) {
+  EXPECT_THAT(TreeForLanguages({"nl"}, R"(
+      <g lang="de"><use href="#star"/></g>
+      <defs lang="nl"><g><g id="star">
+        <title lang="">*</title>
+        <title>Ster</title>
+      </g></g></defs>)"),
+              Eq(R"(
+graphics-document ""
+  group "Ster" #star
+)"));
+}
+
+TEST(AccessibilitySystemTests, NestedTitlesAreBounded) {
+  constexpr std::size_t kDepth = 200;
+  constexpr std::size_t kTextSize = 250000;
+  std::string content;
+  for (std::size_t i = 0; i < kDepth; ++i) {
+    content += "<title>";
+  }
+  content += std::string(kTextSize, 'x');
+  for (std::size_t i = 0; i < kDepth; ++i) {
+    content += "</title>";
+  }
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  ASSERT_THAT(tree.nodes, SizeIs(1));
+  EXPECT_THAT(tree.nodes[0].name, SizeIs(kTextSize));
+}
+
+TEST(AccessibilitySystemTests, ReferencesToATitleWithManyEmptyElementsAreBounded) {
+  constexpr std::size_t kCount = 5000;
+  std::string content = R"(<title id="t">)";
+  for (std::size_t i = 0; i < kCount; ++i) {
+    content += "<b/>";
+  }
+  content += "x</title>";
+  for (std::size_t i = 0; i < kCount; ++i) {
+    content += R"(<g aria-labelledby="t"/>)";
+  }
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  ASSERT_THAT(tree.nodes, SizeIs(kCount + 1));
+  EXPECT_THAT(tree.nodes[1].name, Eq("x"));
+}
+
+TEST(AccessibilitySystemTests, TextNodesInInstancesAreBounded) {
+  constexpr std::size_t kTextNodes = 3000;
+  constexpr std::size_t kInstances = 100;
+  std::string content = R"(<text id="t">)";
+  for (std::size_t i = 0; i < kTextNodes; ++i) {
+    content += "a<!-- -->";
+  }
+  content += "</text>";
+  for (std::size_t i = 0; i < kInstances; ++i) {
+    content += R"(<use href="#t"/>)";
+  }
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  ASSERT_THAT(tree.nodes, SizeIs(kInstances + 2));
+  EXPECT_THAT(tree.nodes[2].name, SizeIs(kTextNodes));
+}
+
+TEST(AccessibilitySystemTests, LongIdsInInstancesAreBounded) {
+  constexpr std::size_t kInstances = 100;
+  std::string content =
+      R"(<defs><g id="a" role="img"><g id=")" + std::string(100000, 'x') + R"("/></g></defs>)";
+  for (std::size_t i = 0; i < kInstances; ++i) {
+    content += R"(<use href="#a"/>)";
+  }
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  EXPECT_THAT(tree.nodes, SizeIs(kInstances + 1));
+}
+
+TEST(AccessibilitySystemTests, BoundsOfManyDeepTextPartsAreBounded) {
+  constexpr std::size_t kDepth = 150;
+  std::string content = "<text>";
+  for (std::size_t i = 0; i < kDepth; ++i) {
+    content += "<tspan>";
+  }
+  for (std::size_t i = 0; i < 8000; ++i) {
+    content += "<tspan/>";
+  }
+  for (std::size_t i = 0; i < kDepth; ++i) {
+    content += "</tspan>";
+  }
+  content += "</text>";
+  const AccessibilityTree tree = ComputeAccessibilityTree(instantiateSubtree(content));
+  EXPECT_FALSE(tree.complete);
+  EXPECT_THAT(tree.nodes, SizeIs(2));
+}
+
+TEST(AccessibilitySystemTests, TextOnPathsSharesOneWorkLimit) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = instantiateSubtree(R"svg(
+      <defs>
+        <path id="short" d="M8 40 H120"/>
+        <path id="longer" d="M8 40 H64 V56"/>
+      </defs>
+      <text><textPath href="#short" method="stretch">A</textPath></text>
+      <text><textPath href="#longer" method="stretch">B</textPath></text>)svg");
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.textPathMeasurementWorkUnits = 4;
+  document.registry().ctx().get<components::DocumentResourceFamilyContext>().budget =
+      std::make_shared<components::DocumentResourceFamilyBudget>(limits);
+
+  const AccessibilityTree tree = ComputeAccessibilityTree(document);
+  EXPECT_FALSE(tree.complete);
+  ASSERT_THAT(tree.nodes, SizeIs(3));
+  EXPECT_THAT(std::ranges::count_if(
+                  tree.nodes.begin() + 1, tree.nodes.end(),
+                  [](const AccessibilityNode& node) { return node.worldBounds.has_value(); }),
+              Eq(1));
+}
+
 // Role characteristics
+
+// https://www.w3.org/TR/wai-aria-1.2/#namefromprohibited, where `presentation` is also listed.
+TEST(AccessibilitySystemTests, RolesThatCannotBeNamed) {
+  EXPECT_THAT(RolesWhere([](const components::RoleTraits& traits) {
+                return traits.nameFrom == components::NameFrom::Prohibited;
+              }),
+              ElementsAre("caption", "code", "deletion", "emphasis", "generic", "insertion",
+                          "paragraph", "strong", "subscript", "superscript"));
+}
+
+// https://www.w3.org/TR/wai-aria-1.2/#tree_exclusion and
+// https://www.w3.org/TR/graphics-aria-1.0/#graphics-symbol
+TEST(AccessibilitySystemTests, RolesWithPresentationalChildren) {
+  EXPECT_THAT(RolesWhere([](const components::RoleTraits& traits) {
+                return traits.childrenPresentational;
+              }),
+              ElementsAre("button", "checkbox", "graphics-symbol", "img", "menuitemcheckbox",
+                          "menuitemradio", "meter", "option", "progressbar", "radio", "scrollbar",
+                          "separator", "slider", "switch", "tab"));
+}
 
 TEST(AccessibilitySystemTests, AriaTraits) {
   using components::AriaAttribute;

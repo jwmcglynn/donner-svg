@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -16,6 +17,7 @@
 #include "donner/base/Utils.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
@@ -48,6 +50,14 @@ constexpr std::size_t kVisitWork = 16;
 /// Most work spent on resolving references: the bytes of each ID list whenever it is read, and one
 /// for each tree in which an ID is looked up.
 constexpr std::size_t kMaximumReferenceWork = std::size_t{8} << 20;
+
+/// Most work spent on the bounds of the parts of `text` elements: one for each ancestor of a part
+/// in the same `text`.
+constexpr std::size_t kMaximumTextBoundsWork = std::size_t{1} << 20;
+
+/// Most child nodes that instances of `text` elements read from their sources. The limits of the
+/// shadow trees do not cover them, because an instance has no text nodes of its own.
+constexpr std::size_t kMaximumInstanceTextChildren = std::size_t{1} << 18;
 
 /// Deepest nesting of elements that names and descriptions are collected from.
 constexpr std::size_t kMaximumNameDepth = 512;
@@ -152,6 +162,7 @@ struct Occurrence {
   Index end = 0;                ///< Index after the last descendant.
   std::uint32_t scope = 0;      ///< Tree whose IDs it can refer to first.
   std::uint32_t semantics = 0;  ///< Index of the \ref ElementSemantics; unused for text.
+  std::uint32_t textDepth = 0;  ///< Number of ancestors in the same `text` element.
   ElementType type = ElementType::Unknown;  ///< Element type; that of the parent for text.
   bool isText = false;                      ///< Whether this is a text node.
   bool inText = false;        ///< Whether this is a `text` element or part of its content.
@@ -168,19 +179,22 @@ struct Scope {
   std::unordered_map<RcString, Index> ids;  ///< First element with each ID.
 };
 
-/// Computes one tree. Every pass over the occurrences is linear, except for the collection of names
-/// and the resolution of references, which stop when their budget is spent.
+/// Computes one tree. Every pass over the occurrences is linear. What can take more than constant
+/// time for each of them has a budget, and stops when that is spent.
 class TreeBuilder {
 public:
   explicit TreeBuilder(Registry& registry)
-      : registry_(registry), documentContext_(registry.ctx().get<SVGDocumentContext>()) {}
+      : registry_(registry),
+        documentContext_(registry.ctx().get<SVGDocumentContext>()),
+        semanticsReader_(documentContext_.userLanguages) {}
 
   AccessibilityTree build() {
     collectOccurrences();
-    computeVisibilityAndBounds();
+    measure();
     markReferencedElements();
     createNodes();
     resolveNodeReferences();
+    tree_.complete = tree_.complete && semanticsReader_.isComplete() && remainingTextWork_ > 0;
     return std::move(tree_);
   }
 
@@ -251,6 +265,7 @@ private:
 
     const bool isTextChild = isTextContentChild(self);
     self.inText = self.type == ElementType::Text || isTextChild;
+    self.textDepth = isTextChild ? occurrences_[self.parent].textDepth + 1 : 0;
     self.rendered = isTextChild ? occurrences_[self.parent].rendered && !isTextContentHidden(self)
                                 : isRendered(self);
     const RcString* hidden = semanticsOf(self).find(AriaAttribute::Hidden);
@@ -265,7 +280,11 @@ private:
       self.scope = static_cast<std::uint32_t>(scopes_.size() - 1);
     }
     const auto* id = registry_.try_get<IdComponent>(self.source);
-    if (id != nullptr && !id->id().empty()) {
+    if (id == nullptr || id->id().empty()) {
+      return;
+    }
+    // The size of the document does not limit how often instances repeat an ID.
+    if (self.scope == 0 || Spend(remainingReferenceWork_, id->id().size(), tree_.complete)) {
       scopes_[self.scope].ids.emplace(id->id(), index);
     }
   }
@@ -280,7 +299,12 @@ private:
     const auto [it, inserted] =
         semanticsIndex_.try_emplace(source.entity(), static_cast<std::uint32_t>(semantics_.size()));
     if (inserted) {
-      semantics_.push_back(ReadElementSemantics(source, documentContext_.userLanguages));
+      semantics_.push_back(semanticsReader_.read(source));
+      hiddenInText_.push_back(
+          IsTextHidden(source, /*parentHidden=*/false,
+                       ConditionalProcessingContext{
+                           .userLanguages = documentContext_.userLanguages,
+                           .supportedExtensions = documentContext_.supportedExtensions}));
     }
     return it->second;
   }
@@ -303,15 +327,9 @@ private:
   }
 
   bool isTextContentHidden(const Occurrence& element) const {
-    const ConditionalProcessingContext conditionalContext{
-        .userLanguages = documentContext_.userLanguages,
-        .supportedExtensions = documentContext_.supportedExtensions};
-    if (IsTextHidden(EntityHandle(registry_, element.source), /*parentHidden=*/false,
-                     conditionalContext)) {
-      return true;
-    }
     const PropertyRegistry* style = styleOf(element);
-    return style != nullptr && style->display.get().value() == Display::None;
+    return hiddenInText_[element.semantics] ||
+           (style != nullptr && style->display.get().value() == Display::None);
   }
 
   const PropertyRegistry* styleOf(const Occurrence& element) const {
@@ -323,39 +341,52 @@ private:
    * Append the child elements and, in text content, the text nodes of an element. An instance does
    * not have its own text nodes, so those of its source are placed between its child elements.
    */
-  void appendChildren(Index index, std::vector<Occurrence>& children) const {
+  void appendChildren(Index index, std::vector<Occurrence>& children) {
     const Occurrence& self = occurrences_[index];
-    const auto append = [&](Entity entity, Entity source, bool isText) {
-      children.push_back(Occurrence{.entity = entity,
-                                    .source = source,
-                                    .parent = index,
-                                    .scope = self.scope,
-                                    .type = self.type,
-                                    .isText = isText,
-                                    .inText = isText,
-                                    .rendered = isText && self.rendered,
-                                    .ariaHidden = self.ariaHidden});
-    };
-
     const std::vector<Entity> instances = instancesIn(self.entity);
     auto instance = instances.begin();
-    const bool isInstance = self.entity != self.source;
-    if (!isInstance || self.inText) {
+    if (self.entity == self.source) {
+      appendSourceChildren(index, children);
+    } else if (self.inText) {
       for (Entity child = registry_.get<TreeComponent>(self.source).firstChild();
-           child != entt::null; child = registry_.get<TreeComponent>(child).nextSibling()) {
+           child != entt::null && Spend(remainingInstanceTextChildren_, 1, tree_.complete);
+           child = registry_.get<TreeComponent>(child).nextSibling()) {
         if (isTextNodeIn(self, child)) {
-          append(child, child, true);
-        } else if (!isInstance && isSourceElement(child)) {
-          append(child, child, false);
+          children.push_back(makeChild(index, child, child, true));
         } else if (instance != instances.end() && sourceOf(*instance) == child) {
-          append(*instance, child, false);
+          children.push_back(makeChild(index, *instance, child, false));
           ++instance;
         }
       }
     }
     for (; instance != instances.end(); ++instance) {
-      append(*instance, sourceOf(*instance), false);
+      children.push_back(makeChild(index, *instance, sourceOf(*instance), false));
     }
+  }
+
+  /// Appends the children of an element that is not an instance, except for its instances.
+  void appendSourceChildren(Index index, std::vector<Occurrence>& children) const {
+    const Occurrence& self = occurrences_[index];
+    for (Entity child = registry_.get<TreeComponent>(self.entity).firstChild(); child != entt::null;
+         child = registry_.get<TreeComponent>(child).nextSibling()) {
+      const bool isText = isTextNodeIn(self, child);
+      if (isText || isSourceElement(child)) {
+        children.push_back(makeChild(index, child, child, isText));
+      }
+    }
+  }
+
+  Occurrence makeChild(Index parent, Entity entity, Entity source, bool isText) const {
+    const Occurrence& self = occurrences_[parent];
+    return Occurrence{.entity = entity,
+                      .source = source,
+                      .parent = parent,
+                      .scope = self.scope,
+                      .type = self.type,
+                      .isText = isText,
+                      .inText = isText,
+                      .rendered = isText && self.rendered,
+                      .ariaHidden = self.ariaHidden};
   }
 
   /// Get the children of an element that are instances of other elements.
@@ -385,6 +416,19 @@ private:
 
   // Visibility and bounds
 
+  /// Computes the visibility and bounds as one query, so that all text on paths together has the
+  /// work limit that it has when the document is drawn.
+  void measure() {
+    const std::shared_ptr<DocumentResourceFamilyBudget> resources =
+        registry_.ctx().get<DocumentResourceFamilyContext>().budget;
+    resources->beginTextPathMeasurementWorkEpoch();
+    computeVisibilityAndBounds();
+    if (resources->securityStats().textPathMeasurementWorkRejected) {
+      tree_.complete = false;
+    }
+    resources->endTextPathMeasurementWorkEpoch();
+  }
+
   void computeVisibilityAndBounds() {
     bounds_.resize(occurrences_.size());
     for (Index i = static_cast<Index>(occurrences_.size()); i-- > 0;) {
@@ -395,17 +439,27 @@ private:
       self.styleVisible = isVisibleOrInteractive(self);
       self.perceivable = self.perceivable || self.styleVisible ||
                          (IsShape(self.type) && hasPerceivableMarker(self));
-      if (HasOwnBounds(self.type)) {
+      if (HasOwnBounds(self.type) || canMeasureTextPart(self)) {
         bounds_[i] = ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, self.entity));
       }
       if (self.parent != kNoIndex) {
         occurrences_[self.parent].perceivable |= self.perceivable;
-        if (bounds_[i]) {
-          std::optional<Box2d>& parentBounds = bounds_[self.parent];
-          parentBounds = parentBounds ? Box2d::Union(*parentBounds, *bounds_[i]) : bounds_[i];
-        }
+        addBounds(bounds_[self.parent], bounds_[i]);
       }
     }
+  }
+
+  static void addBounds(std::optional<Box2d>& total, const std::optional<Box2d>& bounds) {
+    if (bounds) {
+      total = total ? Box2d::Union(*total, *bounds) : bounds;
+    }
+  }
+
+  /// Whether an element is a part of a `text` element whose bounds are available. Finding its text
+  /// takes a step for each ancestor.
+  bool canMeasureTextPart(const Occurrence& element) {
+    return element.textDepth > 0 && element.entity == element.source &&
+           Spend(remainingTextBoundsWork_, element.textDepth, tree_.complete);
   }
 
   /// See https://www.w3.org/TR/svg-aam-1.0/#exclude_elements
@@ -456,18 +510,6 @@ private:
     }
     const RcString* hidden = semanticsOf(element).find(AriaAttribute::Hidden);
     return !element.perceivable && !(hidden != nullptr && *hidden == "false");
-  }
-
-  /// Get the bounds of a part of a `text` element.
-  std::optional<Box2d> textContentBounds(Index index) const {
-    const Occurrence& element = occurrences_[index];
-    if (element.type == ElementType::Text) {
-      return bounds_[index];
-    }
-    if (element.entity != element.source) {
-      return std::nullopt;
-    }
-    return ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, element.entity));
   }
 
   // References
@@ -594,7 +636,7 @@ private:
     AccessibilityNode node;
     node.role = AccessibilityRole::StaticText;
     node.name = std::move(text);
-    node.worldBounds = textContentBounds(self.parent);
+    node.worldBounds = bounds_[self.parent];
     addNode(index, std::move(node));
   }
 
@@ -624,7 +666,7 @@ private:
       node.elementId = id->id();
     }
     node.focusable = semantics.isFocusable();
-    node.worldBounds = self.inText ? textContentBounds(index) : bounds_[index];
+    node.worldBounds = bounds_[index];
 
     const std::size_t nodeIndex = addNode(index, std::move(node));
     nodeOf_[index] = nodeIndex;
@@ -849,7 +891,8 @@ private:
 
     if (self.type == ElementType::Title || self.type == ElementType::Desc ||
         self.type == ElementType::Metadata) {
-      appendText(ReadTextContent(EntityHandle(registry_, self.source)), out);
+      AppendCollapsed(out,
+                      ReadTextContent(EntityHandle(registry_, self.source), &remainingTextWork_));
     } else if (!appendReferencedText(index, traversal, out) &&
                !appendAuthoredText(semanticsOf(self), traversal, out)) {
       appendContent(index, traversal, out);
@@ -948,7 +991,9 @@ private:
   const SVGDocumentContext& documentContext_;
   std::vector<Occurrence> occurrences_;
   std::vector<Scope> scopes_;
+  ElementSemanticsReader semanticsReader_;
   std::vector<ElementSemantics> semantics_;
+  std::vector<bool> hiddenInText_;  ///< Whether each source is hidden as a part of a `text`.
   std::unordered_map<Entity, std::uint32_t> semanticsIndex_;
   std::vector<std::optional<Box2d>> bounds_;
   std::vector<Context> contexts_;
@@ -959,6 +1004,8 @@ private:
   std::uint32_t currentVisit_ = 0;
   std::size_t remainingTextWork_ = kMaximumTextWork;
   std::size_t remainingReferenceWork_ = kMaximumReferenceWork;
+  std::size_t remainingTextBoundsWork_ = kMaximumTextBoundsWork;
+  std::size_t remainingInstanceTextChildren_ = kMaximumInstanceTextChildren;
   AccessibilityTree tree_;
 };
 

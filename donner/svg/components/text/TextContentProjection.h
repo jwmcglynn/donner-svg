@@ -56,8 +56,10 @@ std::optional<RcString> TextNodeValue(EntityHandle node);
  * Get the text of an element and its descendants in document order.
  *
  * @param element Element to read.
+ * @param remainingWork If set, what the call can still spend: one for each node and each byte of
+ *   text. When that is not enough, it becomes zero and the text ends early.
  */
-std::string ReadTextContent(EntityHandle element);
+std::string ReadTextContent(EntityHandle element, std::size_t* remainingWork = nullptr);
 
 /**
  * Put all direct text of \p element before its child elements, so that text added next follows

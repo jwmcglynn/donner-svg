@@ -27,8 +27,8 @@ class SVGDocument;
  * again after a change. WAI-ARIA attributes have their authored values, even if an animation
  * targets them. Content that \ref xml_use refers to in another file is not included.
  *
- * Computing names stops at a fixed amount of work for a document that would otherwise take too
- * long; see \ref AccessibilityTree::complete.
+ * Names, references and the parts of texts have a fixed work limit, for a document that would
+ * otherwise take too long; see \ref AccessibilityTree::complete.
  *
  * @param document Document to read. Its styles and layout are computed if they are out of date.
  * @return A snapshot that does not refer to \p document.
