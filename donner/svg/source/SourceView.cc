@@ -227,13 +227,13 @@ struct LengthAssigner {
       ok = false;
       return;
     }
+    const Entity el = stack.back();
+    const std::size_t elStart = startOffsets.back();
     flushDataNode();
-    if (cursorNext != entt::null) {
+    if (cursorParent == el && cursorNext != entt::null) {
       ok = false;
       return;
     }
-    const Entity el = stack.back();
-    const std::size_t elStart = startOffsets.back();
     stack.pop_back();
     startOffsets.pop_back();
     auto& lengths = registry.get_or_emplace<SourceNodeLengths>(el);

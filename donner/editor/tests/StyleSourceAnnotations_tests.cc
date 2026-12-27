@@ -212,7 +212,7 @@ TEST(StyleSourceAnnotations, DetachedComputationReturnsResolvableElementTargets)
 
   ParsedSvg liveDocument = ParseSvg(kSource);
   const std::optional<svg::SVGElement> resolved =
-      liveDocument.sourceView.elementAtOpeningOffset(detached.elementOpeningOffsets.front());
+      liveDocument.view.elementAtOpeningOffset(detached.elementOpeningOffsets.front());
   ASSERT_TRUE(resolved.has_value());
   EXPECT_EQ(resolved->getAttribute("id"), "target");
 }
