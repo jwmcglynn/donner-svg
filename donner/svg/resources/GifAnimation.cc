@@ -11,8 +11,6 @@ constexpr std::uint8_t kExtensionIntroducer = 0x21;
 constexpr std::uint8_t kImageSeparator = 0x2C;
 constexpr std::uint8_t kGraphicControlLabel = 0xF9;
 constexpr std::uint8_t kApplicationLabel = 0xFF;
-constexpr std::uint32_t kMinimumDelayMs = 100;
-constexpr std::uint32_t kClampedDelayThresholdMs = 10;
 constexpr int kMaxLzwBits = 12;
 constexpr int kLzwTableSize = 1 << kMaxLzwBits;
 
@@ -79,11 +77,6 @@ struct GraphicControl {
   std::optional<std::uint8_t> transparentIndex;
   std::uint16_t delayCentiseconds = 0;
 };
-
-std::uint32_t ClampedDelayMs(std::uint16_t centiseconds) {
-  const std::uint32_t delayMs = std::uint32_t{centiseconds} * 10u;
-  return delayMs <= kClampedDelayThresholdMs ? kMinimumDelayMs : delayMs;
-}
 
 GifDisposal DisposalFromFlags(std::uint8_t flags) {
   switch ((flags >> 2) & 0x7) {
@@ -225,7 +218,7 @@ std::optional<GifFrame> ReadImage(ByteReader& reader, const std::optional<ColorT
   frame.interlaced = (descriptor->flags & 0x40) != 0;
   frame.disposal = control.disposal;
   frame.transparentIndex = control.transparentIndex;
-  frame.delayMs = ClampedDelayMs(control.delayCentiseconds);
+  frame.delayMs = ClampedFrameDelayMs(std::uint32_t{control.delayCentiseconds} * 10u);
   frame.colorTableOffset = table->offset;
   frame.colorTableSize = table->size;
   frame.imageDataOffset = reader.position();
@@ -233,15 +226,6 @@ std::optional<GifFrame> ReadImage(ByteReader& reader, const std::optional<ColorT
     return std::nullopt;
   }
   return frame;
-}
-
-std::uint64_t WorkBudget(std::size_t inputBytes, const GifAnimationLimits& limits) {
-  const std::uint64_t ratioBudget =
-      inputBytes > limits.maxDecodedBytesPerPass /
-                       std::max<std::uint64_t>(limits.maxDecodedBytesPerInputByte, 1)
-          ? limits.maxDecodedBytesPerPass
-          : inputBytes * limits.maxDecodedBytesPerInputByte;
-  return std::min(limits.maxDecodedBytesPerPass, std::max(limits.minimumDecodedBytes, ratioBudget));
 }
 
 /// Reads LZW codes of a given width from a sequence of data sub-blocks.
@@ -508,21 +492,6 @@ std::optional<Screen> ReadScreen(ByteReader& reader, std::span<const std::uint8_
   return screen;
 }
 
-/// Running totals of the admitted frames.
-struct Totals {
-  std::size_t frames = 0;
-  std::uint64_t durationMs = 0;
-  std::uint64_t decodedBytes = 0;
-};
-
-/// Whether one more frame of \p delayMs fits the limits.
-bool Admits(const Totals& totals, std::uint32_t delayMs, std::uint64_t canvasBytes,
-            std::uint64_t workBudget, const GifAnimationLimits& limits) {
-  return totals.frames < limits.maxFrames &&
-         totals.durationMs + delayMs <= limits.maxTotalDurationMs &&
-         totals.decodedBytes + canvasBytes <= workBudget;
-}
-
 }  // namespace
 
 std::optional<GifAnimation> GifAnimation::Parse(
@@ -540,11 +509,8 @@ std::optional<GifAnimation> GifAnimation::Parse(
   }
   animation.size_ = screen->size;
 
-  const std::uint64_t canvasBytes =
-      std::uint64_t(screen->size.x) * std::uint64_t(screen->size.y) * 4u;
-  const std::uint64_t workBudget = WorkBudget(animation.bytes_->size(), limits);
+  ImageFrameAdmission admission(screen->size, animation.bytes_->size(), limits);
   GraphicControl control;
-  Totals totals;
   while (const std::optional<std::uint8_t> tag = reader.u8()) {
     if (*tag == kExtensionIntroducer) {
       if (!ReadExtension(reader, control, animation.loopCount_)) {
@@ -557,19 +523,17 @@ std::optional<GifAnimation> GifAnimation::Parse(
     }
     const std::optional<GifFrame> frame = ReadImage(reader, globalTable, control, screen->size);
     control = GraphicControl();
-    if (!frame || !Admits(totals, frame->delayMs, canvasBytes, workBudget, limits)) {
+    if (!frame || !admission.admit(frame->delayMs)) {
       break;
     }
     animation.usesRestorePrevious_ |= frame->disposal == GifDisposal::RestorePrevious;
     const Vector2i visible = VisibleExtent(*frame, screen->size);
     animation.largestFramePixels_ = std::max(animation.largestFramePixels_,
                                              std::uint64_t(visible.x) * std::uint64_t(visible.y));
-    totals = Totals{totals.frames + 1, totals.durationMs + frame->delayMs,
-                    totals.decodedBytes + canvasBytes};
     animation.frames_.push_back(*frame);
   }
-  animation.totalDurationMs_ = totals.durationMs;
-  animation.decodedBytesPerPass_ = totals.decodedBytes;
+  animation.totalDurationMs_ = admission.totalDurationMs();
+  animation.decodedBytesPerPass_ = admission.decodedBytesPerPass();
   if (animation.frames_.empty()) {
     return std::nullopt;
   }
@@ -597,8 +561,15 @@ std::size_t GifAnimation::heldBytes() const {
   return bytes_->size() + frames_.size() * sizeof(GifFrame);
 }
 
+std::unique_ptr<ImageFrameDecoder> GifAnimation::createDecoder(
+    const std::function<bool(std::size_t)>& admission) const {
+  return GifFrameDecoder::Create(
+      std::static_pointer_cast<const GifAnimation>(weak_from_this().lock()), admission);
+}
+
 GifFrameDecoder::GifFrameDecoder(std::shared_ptr<const GifAnimation> animation)
-    : animation_(std::move(animation)), playableFrameCount_(animation_->frames().size()) {}
+    : ImageFrameDecoder(animation->size(), animation->frames().size()),
+      animation_(std::move(animation)) {}
 
 std::unique_ptr<GifFrameDecoder> GifFrameDecoder::Create(
     std::shared_ptr<const GifAnimation> animation,
@@ -613,55 +584,31 @@ std::unique_ptr<GifFrameDecoder> GifFrameDecoder::Create(
   return decoder;
 }
 
-void GifFrameDecoder::restart() {
-  const Vector2i size = animation_->size();
-  canvas_.assign(std::size_t(size.x) * std::size_t(size.y) * 4u, 0);
-  currentFrame_.reset();
-  decodedBytes_ = 0;
-}
-
-std::vector<std::uint8_t> GifFrameDecoder::takeCanvas() {
-  currentFrame_.reset();
-  decodedBytes_ = 0;
-  return std::move(canvas_);
-}
-
-bool GifFrameDecoder::advance() {
-  const std::size_t next = currentFrame_ ? *currentFrame_ + 1 : 0;
-  if (next >= playableFrameCount_) {
-    return false;
-  }
-  if (!currentFrame_ && canvas_.empty()) {
-    restart();
-  }
-  const GifFrame& frame = animation_->frames()[next];
+bool GifFrameDecoder::drawFrame(std::size_t index, std::vector<std::uint8_t>& canvas) {
+  const GifFrame& frame = animation_->frames()[index];
   if (!decodeIndices(frame)) {
-    playableFrameCount_ = next;
     return false;
   }
-  if (currentFrame_) {
-    disposeCurrent();
+  if (index > 0) {
+    disposeFrame(animation_->frames()[index - 1], canvas);
   }
-  if (frame.disposal == GifDisposal::RestorePrevious && next + 1 < playableFrameCount_) {
-    previous_ = canvas_;
+  if (frame.disposal == GifDisposal::RestorePrevious && index + 1 < playableFrameCount()) {
+    previous_ = canvas;
   }
-  drawIndices(frame);
-  decodedBytes_ += canvas_.size();
-  currentFrame_ = next;
+  drawIndices(frame, canvas);
   return true;
 }
 
-void GifFrameDecoder::disposeCurrent() {
-  const GifFrame& frame = animation_->frames()[*currentFrame_];
+void GifFrameDecoder::disposeFrame(const GifFrame& frame, std::vector<std::uint8_t>& canvas) {
   const Vector2i size = animation_->size();
   const ClippedRect rect = Clip(frame, size);
   if (frame.disposal == GifDisposal::RestoreBackground) {
-    FillRect(canvas_, size, rect, {0, 0, 0, 0});
+    FillRect(canvas, size, rect, {0, 0, 0, 0});
   } else if (frame.disposal == GifDisposal::RestorePrevious && !previous_.empty()) {
     for (int y = rect.top; y < rect.bottom; ++y) {
       const std::ptrdiff_t start = (static_cast<std::ptrdiff_t>(y) * size.x + rect.left) * 4;
       std::copy(previous_.begin() + start, previous_.begin() + start + (rect.right - rect.left) * 4,
-                canvas_.begin() + start);
+                canvas.begin() + start);
     }
   }
 }
@@ -682,7 +629,7 @@ bool GifFrameDecoder::decodeIndices(const GifFrame& frame) {
   return valid && sink.full();
 }
 
-void GifFrameDecoder::drawIndices(const GifFrame& frame) {
+void GifFrameDecoder::drawIndices(const GifFrame& frame, std::vector<std::uint8_t>& canvas) {
   const Vector2i size = animation_->size();
   const std::span<const std::uint8_t> bytes = animation_->bytes();
   const Vector2i visible = VisibleExtent(frame, size);
@@ -695,7 +642,7 @@ void GifFrameDecoder::drawIndices(const GifFrame& frame) {
       }
       const std::size_t color = frame.colorTableOffset + std::size_t{index} * 3u;
       std::uint8_t* pixel =
-          &canvas_[(static_cast<std::size_t>(y) * size.x + frame.left + column) * 4u];
+          &canvas[(static_cast<std::size_t>(y) * size.x + frame.left + column) * 4u];
       pixel[0] = bytes[color];
       pixel[1] = bytes[color + 1];
       pixel[2] = bytes[color + 2];

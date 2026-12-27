@@ -20,7 +20,7 @@ donner_cc_library(
         "//donner/svg/components:document_resource_family_budget",
         "//donner/svg/properties:property_parsing",
         "//donner/svg/renderer:renderer_image",
-        "//donner/svg/resources:gif_animation",
+        "//donner/svg/resources:image_animation",
         "//donner/svg/resources:image_resource",
     ],
 )
@@ -43,7 +43,7 @@ donner_cc_library(
         "//donner/svg/components:components_core",
         "//donner/svg/components:node_lifetime_component",
         "//donner/svg/core",
-        "//donner/svg/resources:gif_animation",
+        "//donner/svg/resources:image_animation",
     ],
 )
 

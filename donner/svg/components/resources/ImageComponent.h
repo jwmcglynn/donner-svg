@@ -15,7 +15,7 @@
 #include "donner/svg/resources/ImageResource.h"
 
 namespace donner::svg {
-class GifFrameDecoder;
+class ImageFrameDecoder;
 }  // namespace donner::svg
 
 namespace donner::svg::components {
@@ -122,7 +122,7 @@ struct GifPlaybackState {
 
   std::shared_ptr<DocumentResourceFamilyBudget> familyBudget;
   std::shared_ptr<DecodedImageReservation> decoderReservation;
-  std::unique_ptr<GifFrameDecoder> decoder;
+  std::unique_ptr<ImageFrameDecoder> decoder;
   std::size_t playableFrameCount = 0;
   std::size_t displayedFrame = 0;
   bool caughtUp = true;

@@ -158,6 +158,17 @@ donner_cc_library(
     srcs = ["GifAnimation.cc"],
     hdrs = ["GifAnimation.h"],
     visibility = ["//donner/svg:__subpackages__"],
+    deps = [
+        ":image_animation",
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "image_animation",
+    srcs = ["ImageAnimation.cc"],
+    hdrs = ["ImageAnimation.h"],
+    visibility = ["//donner/svg:__subpackages__"],
     deps = ["//donner/base"],
 )
 
