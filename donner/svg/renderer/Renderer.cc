@@ -89,7 +89,7 @@ private:
 };
 
 void CollectSubtreeEntities(const SVGElement& element, std::vector<Entity>& out) {
-  out.push_back(element.entityHandle().entity());
+  out.push_back(element.unsafeEntityHandle().entity());
   for (std::optional<SVGElement> child = element.firstChild(); child.has_value();
        child = child->nextSibling()) {
     CollectSubtreeEntities(*child, out);

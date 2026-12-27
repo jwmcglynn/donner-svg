@@ -25,6 +25,7 @@
 #include "donner/svg/core/TransformFunction.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/source/SourceView.h"
 
 using testing::ElementsAre;
 using testing::Eq;
@@ -284,15 +285,22 @@ TEST(SVGTransformListTests, RendersElementEdit) {
     return "<g id='t' transform='" + std::string(transform) +
            "'><rect x='8' y='12' width='16' height='8' fill='blue'/></g>";
   };
-  SVGDocument document = ParseDocument(content("rotate(30 16 16)"));
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string input =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\">" +
+      content("rotate(30 16 16)") + "</svg>";
+  auto parsed = source::SourceView::Open(input, warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  source::SourceView view = std::move(parsed.result());
+  SVGDocument& document = view.document();
   const RendererBitmap before = Draw(document);
 
-  const std::string source(document.source());
+  const std::string source(view.sourceText());
   SVGGraphicsElement element = Get<SVGGraphicsElement>(document, "#t");
   EXPECT_TRUE(element.setTransformList(
       {TransformFunction::Translate({2, 0}), TransformFunction::Rotate(70, {16, 16})}));
-  EXPECT_NE(document.source(), source);
-  EXPECT_THAT(std::string(document.source()),
+  EXPECT_NE(view.sourceText(), source);
+  EXPECT_THAT(std::string(view.sourceText()),
               ::testing::HasSubstr("transform='translate(2) rotate(70 16 16)'"));
   ExpectDrawsLike(document, before, content("translate(2 0) rotate(70 16 16)"),
                   "transform_list_element");

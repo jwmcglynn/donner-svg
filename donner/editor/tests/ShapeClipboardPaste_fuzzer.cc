@@ -43,6 +43,7 @@
 #include "donner/editor/ShapeClipboardCommands.h"
 #include "donner/editor/ShapeClipboardPayload.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGWriter.h"
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::editor {
@@ -121,7 +122,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     }
     const PasteShapesResult result = pasteShapes(*destination, *payload, placement);
     if (result.ok) {
-      CheckMergedSourceReparses(destination->source());
+      if (const auto written = svg::WriteSvg(*destination); written.has_value()) {
+        CheckMergedSourceReparses(written.value());
+      }
     }
   }
 

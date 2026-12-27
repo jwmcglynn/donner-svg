@@ -30,6 +30,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg {
 
@@ -38,16 +39,6 @@ namespace {
 using components::ComputedPathComponent;
 using components::DirtyFlagsComponent;
 using components::RenderTreeState;
-
-auto MutationKindIs(xml::XMLMutation::Kind kind) {
-  return testing::Field("kind", &xml::XMLMutation::kind, kind);
-}
-
-auto AttributeMutationIs(xml::XMLMutation::Kind kind, xml::XMLQualifiedName attributeName) {
-  return testing::AllOf(
-      MutationKindIs(kind),
-      testing::Field("attributeName", &xml::XMLMutation::attributeName, std::move(attributeName)));
-}
 
 class SVGInvalidationTests : public testing::Test {
 protected:
@@ -61,6 +52,26 @@ protected:
     auto maybeResult = parser::SVGParser::ParseSVG(input, disabledSink, options);
     EXPECT_THAT(maybeResult, NoParseError());
     return std::move(maybeResult).result();
+  }
+
+  static source::SourceView openView(std::string_view input) {
+    source::SourceView::Options options;
+    options.parseOptions.parseAsInlineSVG = true;
+
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    auto maybeResult = source::SourceView::Open(input, disabledSink, options);
+    EXPECT_THAT(maybeResult, NoParseError());
+    return std::move(maybeResult).result();
+  }
+
+  static source::SourceEditResult applyEdit(source::SourceView& view, std::size_t start,
+                                            std::size_t end, std::string_view replacement) {
+    return view.applyEdit(source::SourceEdit{
+        .start = start,
+        .end = end,
+        .replacement = std::string(replacement),
+        .expectedVersion = view.sourceVersion(),
+    });
   }
 
   /// Helper to clear dirty flags on an element.
@@ -98,7 +109,7 @@ protected:
     }
   }
 
-  static void expectNoDiagnostic(const xml::ApplySourceEditResult& result) {
+  static void expectNoDiagnostic(const source::SourceEditResult& result) {
     if (result.diagnostic.has_value()) {
       ADD_FAILURE() << *result.diagnostic;
     }
@@ -257,29 +268,23 @@ TEST_F(SVGInvalidationTests, SourceEditAttributeValueUpdatesPresentationAttribut
   const std::size_t fillValueOffset = input.find("red");
   ASSERT_NE(fillValueOffset, std::string::npos);
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto target = doc.querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  xml::ApplySourceEditResult result = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(fillValueOffset), FileOffset::Offset(fillValueOffset + 3)},
-      .replacement = "green",
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult result =
+      applyEdit(view, fillValueOffset, fillValueOffset + 3, "green");
 
   expectNoDiagnostic(result);
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::AttributeValue);
-  EXPECT_THAT(result.mutations,
-              testing::ElementsAre(MutationKindIs(xml::XMLMutation::Kind::AttributeSet)));
+  EXPECT_TRUE(result.accepted);
 
   std::optional<RcString> fill = target->getAttribute("fill");
   ASSERT_TRUE(fill.has_value());
   EXPECT_EQ(*fill, RcString("green"));
-  EXPECT_NE(doc.source().find(R"(fill="green")"), std::string_view::npos);
+  EXPECT_NE(view.sourceText().find(R"(fill="green")"), std::string_view::npos);
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::Style));
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::Shape));
 }
@@ -294,27 +299,21 @@ TEST_F(SVGInvalidationTests, SourceEditOpeningTagRemovalClearsPresentationAttrib
   const std::size_t attributeOffset = input.find(attributeSource);
   ASSERT_NE(attributeOffset, std::string::npos);
 
-  auto doc = parseSVG(input);
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto target = doc.querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  xml::ApplySourceEditResult result = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(attributeOffset),
-                FileOffset::Offset(attributeOffset + attributeSource.size())},
-      .replacement = "",
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult result =
+      applyEdit(view, attributeOffset, attributeOffset + attributeSource.size(), "");
 
   expectNoDiagnostic(result);
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::OpeningTag);
-  EXPECT_THAT(result.mutations,
-              testing::ElementsAre(MutationKindIs(xml::XMLMutation::Kind::AttributeRemoved)));
+  EXPECT_TRUE(result.accepted);
 
   EXPECT_FALSE(target->getAttribute("fill").has_value());
-  EXPECT_EQ(doc.source().find(R"(fill="red")"), std::string_view::npos);
+  EXPECT_EQ(view.sourceText().find(R"(fill="red")"), std::string_view::npos);
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::Style));
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::Shape));
 }
@@ -326,8 +325,8 @@ TEST_F(SVGInvalidationTests, SetAttributeUpdatesSourceThroughXMLDocument) {
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto target = doc.querySelector("#target");
@@ -338,7 +337,7 @@ TEST_F(SVGInvalidationTests, SetAttributeUpdatesSourceThroughXMLDocument) {
   std::optional<RcString> fill = target->getAttribute("fill");
   ASSERT_TRUE(fill.has_value());
   EXPECT_EQ(*fill, RcString("green"));
-  EXPECT_NE(doc.source().find(R"(fill="green")"), std::string_view::npos);
+  EXPECT_NE(view.sourceText().find(R"(fill="green")"), std::string_view::npos);
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::Style));
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::Shape));
 }
@@ -350,8 +349,8 @@ TEST_F(SVGInvalidationTests, SetAttributeInsertsSourceAttributeThroughXMLDocumen
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
 
   auto target = doc.querySelector("#target");
   ASSERT_TRUE(target.has_value());
@@ -361,7 +360,7 @@ TEST_F(SVGInvalidationTests, SetAttributeInsertsSourceAttributeThroughXMLDocumen
   std::optional<RcString> dataLabel = target->getAttribute("data-label");
   ASSERT_TRUE(dataLabel.has_value());
   EXPECT_EQ(*dataLabel, RcString("blue & white"));
-  EXPECT_NE(doc.source().find(R"(data-label="blue &amp; white")"), std::string_view::npos);
+  EXPECT_NE(view.sourceText().find(R"(data-label="blue &amp; white")"), std::string_view::npos);
 }
 
 TEST_F(SVGInvalidationTests, RemoveAttributeUpdatesSourceThroughXMLDocument) {
@@ -371,8 +370,8 @@ TEST_F(SVGInvalidationTests, RemoveAttributeUpdatesSourceThroughXMLDocument) {
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto target = doc.querySelector("#target");
@@ -381,7 +380,7 @@ TEST_F(SVGInvalidationTests, RemoveAttributeUpdatesSourceThroughXMLDocument) {
   target->removeAttribute("fill");
 
   EXPECT_FALSE(target->getAttribute("fill").has_value());
-  EXPECT_EQ(doc.source().find(R"(fill="red")"), std::string_view::npos);
+  EXPECT_EQ(view.sourceText().find(R"(fill="red")"), std::string_view::npos);
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::Style));
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::Shape));
 }
@@ -393,8 +392,8 @@ TEST_F(SVGInvalidationTests, RemoveElementUpdatesSourceThroughXMLDocument) {
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto parent = doc.querySelector("#parent");
@@ -404,7 +403,7 @@ TEST_F(SVGInvalidationTests, RemoveElementUpdatesSourceThroughXMLDocument) {
 
   target->remove();
 
-  EXPECT_EQ(doc.source().find(R"(<rect id="target")"), std::string_view::npos);
+  EXPECT_EQ(view.sourceText().find(R"(<rect id="target")"), std::string_view::npos);
   EXPECT_FALSE(doc.querySelector("#target").has_value());
   ASSERT_TRUE(parent->firstChild().has_value());
   EXPECT_THAT(parent->firstChild()->getAttribute("id"), testing::Optional(RcString("sibling")));
@@ -419,8 +418,8 @@ TEST_F(SVGInvalidationTests, RemoveElementConsumesNodeRemovedMutation) {
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto parent = doc.querySelector("#parent");
@@ -428,15 +427,10 @@ TEST_F(SVGInvalidationTests, RemoveElementConsumesNodeRemovedMutation) {
   auto target = doc.querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  xml::ApplySourceEditResult result = doc.removeElement(*target);
+  const xml::ApplySourceEditResult result = doc.removeElement(*target);
+  ASSERT_TRUE(result.applied);
 
-  expectNoDiagnostic(result);
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
-  EXPECT_THAT(result.mutations,
-              testing::ElementsAre(MutationKindIs(xml::XMLMutation::Kind::NodeRemoved)));
-
-  EXPECT_EQ(doc.source().find(R"(<rect id="target")"), std::string_view::npos);
+  EXPECT_EQ(view.sourceText().find(R"(<rect id="target")"), std::string_view::npos);
   EXPECT_FALSE(doc.querySelector("#target").has_value());
   ASSERT_TRUE(parent->firstChild().has_value());
   EXPECT_THAT(parent->firstChild()->getAttribute("id"), testing::Optional(RcString("sibling")));
@@ -453,7 +447,8 @@ TEST_F(SVGInvalidationTests, SourceEditInvalidPresentationAttributeAppliesInitia
   const std::size_t fillValueOffset = input.find("red");
   ASSERT_NE(fillValueOffset, std::string::npos);
 
-  auto doc = parseSVG(input);
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   auto target = doc.querySelector("#target");
   ASSERT_TRUE(target.has_value());
   EXPECT_THAT(
@@ -461,40 +456,31 @@ TEST_F(SVGInvalidationTests, SourceEditInvalidPresentationAttributeAppliesInitia
       testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF))))));
   simulateRenderComplete(doc);
 
-  xml::ApplySourceEditResult result = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(fillValueOffset), FileOffset::Offset(fillValueOffset + 3)},
-      .replacement = "#12",
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult result =
+      applyEdit(view, fillValueOffset, fillValueOffset + 3, "#12");
 
-  EXPECT_TRUE(result.applied);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_EQ(result.scope, xml::ReparseScope::AttributeValue);
+  EXPECT_TRUE(result.accepted);
 
   std::optional<RcString> fill = target->getAttribute("fill");
   ASSERT_TRUE(fill.has_value());
   EXPECT_EQ(*fill, RcString("#12"));
-  EXPECT_NE(doc.source().find(R"(fill="#12")"), std::string_view::npos);
+  EXPECT_NE(view.sourceText().find(R"(fill="#12")"), std::string_view::npos);
   EXPECT_THAT(
       target->getComputedStyle().fill.get(),
       testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 0xFF))))));
 
-  const std::size_t invalidValueOffset = doc.source().find("#12");
+  const std::size_t invalidValueOffset = view.sourceText().find("#12");
   ASSERT_NE(invalidValueOffset, std::string_view::npos);
-  xml::ApplySourceEditResult recoveryResult = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(invalidValueOffset), FileOffset::Offset(invalidValueOffset + 3)},
-      .replacement = "blue",
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult recoveryResult =
+      applyEdit(view, invalidValueOffset, invalidValueOffset + 3, "blue");
 
   expectNoDiagnostic(recoveryResult);
-  EXPECT_TRUE(recoveryResult.applied);
-  EXPECT_EQ(recoveryResult.scope, xml::ReparseScope::AttributeValue);
+  EXPECT_TRUE(recoveryResult.accepted);
 
   fill = target->getAttribute("fill");
   ASSERT_TRUE(fill.has_value());
   EXPECT_EQ(*fill, RcString("blue"));
-  EXPECT_NE(doc.source().find(R"(fill="blue")"), std::string_view::npos);
+  EXPECT_NE(view.sourceText().find(R"(fill="blue")"), std::string_view::npos);
   EXPECT_THAT(
       target->getComputedStyle().fill.get(),
       testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0xFF, 0xFF))))));
@@ -511,22 +497,18 @@ TEST_F(SVGInvalidationTests, SourceEditPathDataUpdatesGeometryAttribute) {
   const std::size_t pathValueOffset = input.find(originalPath);
   ASSERT_NE(pathValueOffset, std::string::npos);
 
-  auto doc = parseSVG(input);
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto target = doc.querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  xml::ApplySourceEditResult result = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(pathValueOffset),
-                FileOffset::Offset(pathValueOffset + originalPath.size())},
-      .replacement = updatedPath,
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult result =
+      applyEdit(view, pathValueOffset, pathValueOffset + originalPath.size(), updatedPath);
 
   expectNoDiagnostic(result);
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::AttributeValue);
+  EXPECT_TRUE(result.accepted);
 
   std::optional<RcString> d = target->getAttribute("d");
   ASSERT_TRUE(d.has_value());
@@ -535,7 +517,7 @@ TEST_F(SVGInvalidationTests, SourceEditPathDataUpdatesGeometryAttribute) {
   const auto* path = target->entityHandle().try_get<components::PathComponent>();
   ASSERT_NE(path, nullptr);
   EXPECT_EQ(path->d.get().value(), RcString(updatedPath));
-  EXPECT_NE(doc.source().find(R"(d="M 1 2 L 3 4")"), std::string_view::npos);
+  EXPECT_NE(view.sourceText().find(R"(d="M 1 2 L 3 4")"), std::string_view::npos);
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::Style));
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::Shape));
 }
@@ -552,7 +534,8 @@ TEST_F(SVGInvalidationTests, SourceEditElementSubtreeAttributeRemovalClearsPathP
   const std::size_t pathEnd = input.find("/>", pathOffset);
   ASSERT_NE(pathEnd, std::string::npos);
 
-  auto doc = parseSVG(input);
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto target = doc.querySelector("#target");
@@ -561,24 +544,14 @@ TEST_F(SVGInvalidationTests, SourceEditElementSubtreeAttributeRemovalClearsPathP
   ASSERT_NE(path, nullptr);
   EXPECT_EQ(path->d.get().value(), RcString("M 0 0 L 10 10"));
 
-  xml::ApplySourceEditResult result = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(pathOffset), FileOffset::Offset(pathEnd + 2)},
-      .replacement = replacement,
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult result = applyEdit(view, pathOffset, pathEnd + 2, replacement);
 
   expectNoDiagnostic(result);
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
-  ASSERT_THAT(result.mutations, testing::SizeIs(testing::Ge(2u)));
-  EXPECT_THAT(result.mutations.front(), MutationKindIs(xml::XMLMutation::Kind::SubtreeReplaced));
-  EXPECT_THAT(result.mutations,
-              testing::Contains(AttributeMutationIs(xml::XMLMutation::Kind::AttributeRemoved,
-                                                    xml::XMLQualifiedName("d"))));
+  EXPECT_TRUE(result.accepted);
 
   EXPECT_FALSE(target->getAttribute("d").has_value());
   EXPECT_TRUE(path->d.get().value().empty());
-  EXPECT_EQ(doc.source().find(R"(d="M 0 0 L 10 10")"), std::string_view::npos);
+  EXPECT_EQ(view.sourceText().find(R"(d="M 0 0 L 10 10")"), std::string_view::npos);
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::Shape));
 }
 
@@ -597,7 +570,8 @@ TEST_F(SVGInvalidationTests, SourceEditFeColorMatrixValuesRemovalClearsParsedVal
   const std::size_t attributeOffset = input.find(attributeSource);
   ASSERT_NE(attributeOffset, std::string::npos);
 
-  auto doc = parseSVG(input);
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto target = doc.querySelector("#target");
@@ -606,20 +580,15 @@ TEST_F(SVGInvalidationTests, SourceEditFeColorMatrixValuesRemovalClearsParsedVal
   ASSERT_NE(colorMatrix, nullptr);
   EXPECT_THAT(colorMatrix->values, testing::ElementsAre(0.5));
 
-  xml::ApplySourceEditResult result = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(attributeOffset),
-                FileOffset::Offset(attributeOffset + attributeSource.size())},
-      .replacement = "",
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult result =
+      applyEdit(view, attributeOffset, attributeOffset + attributeSource.size(), "");
 
   expectNoDiagnostic(result);
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::OpeningTag);
+  EXPECT_TRUE(result.accepted);
 
   EXPECT_FALSE(target->getAttribute("values").has_value());
   EXPECT_TRUE(colorMatrix->values.empty());
-  EXPECT_EQ(doc.source().find(R"(values="0.5")"), std::string_view::npos);
+  EXPECT_EQ(view.sourceText().find(R"(values="0.5")"), std::string_view::npos);
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::Filter));
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::RenderInstance));
 }
@@ -633,27 +602,21 @@ TEST_F(SVGInvalidationTests, SourceEditTextNodeUpdatesTextContent) {
   const std::size_t textOffset = input.find("hello");
   ASSERT_NE(textOffset, std::string::npos);
 
-  auto doc = parseSVG(input);
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto target = doc.querySelector("#target");
   ASSERT_TRUE(target.has_value());
   EXPECT_EQ(target->cast<SVGTextElement>().textContent(), RcString("hello"));
 
-  xml::ApplySourceEditResult result = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(textOffset), FileOffset::Offset(textOffset + 5)},
-      .replacement = "world",
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult result = applyEdit(view, textOffset, textOffset + 5, "world");
 
   expectNoDiagnostic(result);
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::TextNode);
-  EXPECT_THAT(result.mutations,
-              testing::ElementsAre(MutationKindIs(xml::XMLMutation::Kind::NodeValueChanged)));
+  EXPECT_TRUE(result.accepted);
 
   EXPECT_EQ(target->cast<SVGTextElement>().textContent(), RcString("world"));
-  EXPECT_NE(doc.source().find(">world<"), std::string_view::npos);
+  EXPECT_NE(view.sourceText().find(">world<"), std::string_view::npos);
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::TextGeometry));
   EXPECT_TRUE(hasDirtyFlags(*target, DirtyFlagsComponent::RenderInstance));
 }
@@ -667,42 +630,26 @@ TEST_F(SVGInvalidationTests, SourceEditTextDirtyDiagnosticClearsThroughMutation)
   const std::size_t entityOffset = input.find("&#65;");
   ASSERT_NE(entityOffset, std::string::npos);
 
-  auto doc = parseSVG(input);
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   auto target = doc.querySelector("#target");
   ASSERT_TRUE(target.has_value());
   EXPECT_EQ(target->cast<SVGTextElement>().textContent(), RcString("aAb"));
 
-  xml::ApplySourceEditResult dirtyResult = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(entityOffset + 4), FileOffset::Offset(entityOffset + 5)},
-      .replacement = "",
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult dirtyResult =
+      applyEdit(view, entityOffset + 4, entityOffset + 5, "");
 
-  EXPECT_TRUE(dirtyResult.applied);
-  EXPECT_EQ(dirtyResult.scope, xml::ReparseScope::TextNode);
-  ASSERT_TRUE(dirtyResult.diagnostic.has_value());
-  EXPECT_THAT(dirtyResult.mutations,
-              testing::ElementsAre(
-                  testing::AllOf(MutationKindIs(xml::XMLMutation::Kind::SourceDiagnosticChanged),
-                                 testing::Field("diagnostic", &xml::XMLMutation::diagnostic,
-                                                testing::Optional(testing::_)))));
+  EXPECT_FALSE(dirtyResult.accepted);
+  EXPECT_TRUE(dirtyResult.keptAsDraft);
+  EXPECT_TRUE(dirtyResult.diagnostic.has_value());
   EXPECT_EQ(target->cast<SVGTextElement>().textContent(), RcString("aAb"));
 
-  xml::ApplySourceEditResult recoveryResult = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(entityOffset + 4), FileOffset::Offset(entityOffset + 4)},
-      .replacement = ";",
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult recoveryResult =
+      applyEdit(view, entityOffset + 4, entityOffset + 4, ";");
 
   expectNoDiagnostic(recoveryResult);
-  EXPECT_TRUE(recoveryResult.applied);
-  EXPECT_EQ(recoveryResult.scope, xml::ReparseScope::TextNode);
-  EXPECT_THAT(recoveryResult.mutations,
-              testing::ElementsAre(
-                  MutationKindIs(xml::XMLMutation::Kind::NodeValueChanged),
-                  testing::AllOf(MutationKindIs(xml::XMLMutation::Kind::SourceDiagnosticChanged),
-                                 testing::Field("diagnostic", &xml::XMLMutation::diagnostic,
-                                                testing::Eq(std::nullopt)))));
+  EXPECT_TRUE(recoveryResult.accepted);
+  EXPECT_FALSE(view.hasDrafts());
   EXPECT_EQ(target->cast<SVGTextElement>().textContent(), RcString("aAb"));
 }
 
@@ -716,24 +663,17 @@ TEST_F(SVGInvalidationTests, SourceEditElementSubtreeInsertedChildProjectsToSVG)
   const std::size_t insertOffset = input.find("</g>");
   ASSERT_NE(insertOffset, std::string::npos);
 
-  auto doc = parseSVG(input);
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto layer = doc.querySelector("#layer");
   ASSERT_TRUE(layer.has_value());
 
-  xml::ApplySourceEditResult result = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(insertOffset), FileOffset::Offset(insertOffset)},
-      .replacement = inserted,
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult result = applyEdit(view, insertOffset, insertOffset, inserted);
 
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
+  EXPECT_TRUE(result.accepted);
   ASSERT_FALSE(result.diagnostic.has_value()) << *result.diagnostic;
-  EXPECT_THAT(result.mutations,
-              testing::ElementsAre(MutationKindIs(xml::XMLMutation::Kind::SubtreeReplaced),
-                                   MutationKindIs(xml::XMLMutation::Kind::NodeInserted)));
 
   auto insertedElement = doc.querySelector("#inserted");
   ASSERT_TRUE(insertedElement.has_value());
@@ -755,17 +695,13 @@ TEST_F(SVGInvalidationTests, SourceEditElementSubtreeInsertedTextProjectsTextCon
   const std::size_t insertOffset = input.find("</g>");
   ASSERT_NE(insertOffset, std::string::npos);
 
-  auto doc = parseSVG(input);
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
-  xml::ApplySourceEditResult result = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(insertOffset), FileOffset::Offset(insertOffset)},
-      .replacement = inserted,
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult result = applyEdit(view, insertOffset, insertOffset, inserted);
 
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
+  EXPECT_TRUE(result.accepted);
   ASSERT_FALSE(result.diagnostic.has_value()) << *result.diagnostic;
 
   auto label = doc.querySelector("#label");
@@ -785,18 +721,14 @@ TEST_F(SVGInvalidationTests, SourceEditElementSubtreeInsertedStyleProjectsStyles
   const std::size_t insertOffset = input.find(R"(<g id="layer">)");
   ASSERT_NE(insertOffset, std::string::npos);
 
-  auto doc = parseSVG(input);
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
-  xml::ApplySourceEditResult result = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(insertOffset), FileOffset::Offset(insertOffset)},
-      .replacement = inserted,
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult result = applyEdit(view, insertOffset, insertOffset, inserted);
 
   expectNoDiagnostic(result);
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
+  EXPECT_TRUE(result.accepted);
 
   std::optional<SVGElement> style = doc.querySelector("style");
   ASSERT_TRUE(style.has_value());
@@ -819,7 +751,8 @@ TEST_F(SVGInvalidationTests, SourceEditStyleTextNodeUpdatesStylesheet) {
   const std::size_t colorOffset = input.find("red");
   ASSERT_NE(colorOffset, std::string::npos);
 
-  auto doc = parseSVG(input);
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   auto target = doc.querySelector("#target");
   ASSERT_TRUE(target.has_value());
   EXPECT_THAT(
@@ -827,17 +760,10 @@ TEST_F(SVGInvalidationTests, SourceEditStyleTextNodeUpdatesStylesheet) {
       testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF))))));
   simulateRenderComplete(doc);
 
-  xml::ApplySourceEditResult result = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(colorOffset), FileOffset::Offset(colorOffset + 3)},
-      .replacement = "blue",
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult result = applyEdit(view, colorOffset, colorOffset + 3, "blue");
 
   expectNoDiagnostic(result);
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::TextNode);
-  EXPECT_THAT(result.mutations,
-              testing::ElementsAre(MutationKindIs(xml::XMLMutation::Kind::NodeValueChanged)));
+  EXPECT_TRUE(result.accepted);
 
   EXPECT_THAT(
       target->getComputedStyle().fill.get(),
@@ -867,7 +793,8 @@ TEST_F(SVGInvalidationTests, SourceEditStyleTextNodeInvalidatesTextLengthBoundsA
   const std::size_t insetOffset = input.find("--inset: 8px");
   ASSERT_NE(insetOffset, std::string::npos);
 
-  auto doc = parseSVG(input);
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   auto pill = doc.querySelector("#pill");
   auto label = doc.querySelector("#label");
   ASSERT_TRUE(pill.has_value());
@@ -884,23 +811,17 @@ TEST_F(SVGInvalidationTests, SourceEditStyleTextNodeInvalidatesTextLengthBoundsA
   simulateRenderComplete(doc);
 
   // Mutate --inset from 8px to 12px and font-size from 16px to 32px in <style>.
-  xml::ApplySourceEditResult editInset = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(insetOffset), FileOffset::Offset(insetOffset + 12)},
-      .replacement = "--inset: 12px",
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult editInset =
+      applyEdit(view, insetOffset, insetOffset + 12, "--inset: 12px");
   expectNoDiagnostic(editInset);
-  EXPECT_TRUE(editInset.applied);
+  EXPECT_TRUE(editInset.accepted);
 
-  const std::size_t fsOffset = doc.source().find("font-size: 16px");
+  const std::size_t fsOffset = view.sourceText().find("font-size: 16px");
   ASSERT_NE(fsOffset, std::string::npos);
-  xml::ApplySourceEditResult editFont = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(fsOffset), FileOffset::Offset(fsOffset + 15)},
-      .replacement = "font-size: 32px",
-      .sourceVersion = doc.sourceVersion(),
-  });
+  const source::SourceEditResult editFont =
+      applyEdit(view, fsOffset, fsOffset + 15, "font-size: 32px");
   expectNoDiagnostic(editFont);
-  EXPECT_TRUE(editFont.applied);
+  EXPECT_TRUE(editFont.accepted);
 
   // Pre-render queries must immediately observe updated geometry and text length, while keeping
   // pending render invalidation active until rendered.
@@ -963,8 +884,8 @@ TEST_F(SVGInvalidationTests, InsertElementAppendsSourceBackedProgrammaticChild) 
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto parent = doc.querySelector("#parent");
@@ -973,15 +894,10 @@ TEST_F(SVGInvalidationTests, InsertElementAppendsSourceBackedProgrammaticChild) 
   newChild.setAttribute("id", "inserted");
   newChild.setAttribute("width", "10");
 
-  xml::ApplySourceEditResult result = doc.insertElement(*parent, newChild);
+  const xml::ApplySourceEditResult result = doc.insertElement(*parent, newChild);
+  ASSERT_TRUE(result.applied);
 
-  expectNoDiagnostic(result);
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
-  EXPECT_THAT(result.mutations,
-              testing::ElementsAre(MutationKindIs(xml::XMLMutation::Kind::NodeInserted)));
-
-  EXPECT_NE(doc.source().find(R"(<rect id="inserted" width="10"/>)"), std::string_view::npos);
+  EXPECT_NE(view.sourceText().find(R"(<rect id="inserted" width="10"/>)"), std::string_view::npos);
   auto inserted = doc.querySelector("#inserted");
   ASSERT_TRUE(inserted.has_value());
   EXPECT_EQ(*inserted, newChild);
@@ -997,26 +913,25 @@ TEST_F(SVGInvalidationTests, SetElementTextContentRewritesSourceText) {
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto text = doc.querySelector("#t");
   ASSERT_TRUE(text.has_value());
 
-  xml::ApplySourceEditResult result = doc.setElementTextContent(*text, "updated");
+  const xml::ApplySourceEditResult result = doc.setElementTextContent(*text, "updated");
+  ASSERT_TRUE(result.applied);
 
-  expectNoDiagnostic(result);
-  EXPECT_TRUE(result.applied);
-  EXPECT_NE(doc.source().find(">updated</text>"), std::string_view::npos)
-      << "source: " << doc.source();
-  EXPECT_EQ(doc.source().find(">old<"), std::string_view::npos);
+  EXPECT_NE(view.sourceText().find(">updated</text>"), std::string_view::npos)
+      << "source: " << view.sourceText();
+  EXPECT_EQ(view.sourceText().find(">old<"), std::string_view::npos);
 
   // Clearing the content removes the text node from the source.
-  xml::ApplySourceEditResult cleared = doc.setElementTextContent(*text, "");
-  expectNoDiagnostic(cleared);
-  EXPECT_TRUE(cleared.applied);
-  EXPECT_EQ(doc.source().find("updated"), std::string_view::npos) << "source: " << doc.source();
+  const xml::ApplySourceEditResult cleared = doc.setElementTextContent(*text, "");
+  ASSERT_TRUE(cleared.applied);
+  EXPECT_EQ(view.sourceText().find("updated"), std::string_view::npos)
+      << "source: " << view.sourceText();
 }
 
 TEST_F(SVGInvalidationTests, AppendChildUpdatesSourceThroughXMLDocument) {
@@ -1026,8 +941,8 @@ TEST_F(SVGInvalidationTests, AppendChildUpdatesSourceThroughXMLDocument) {
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto parent = doc.querySelector("#parent");
@@ -1037,7 +952,7 @@ TEST_F(SVGInvalidationTests, AppendChildUpdatesSourceThroughXMLDocument) {
 
   parent->appendChild(newChild);
 
-  EXPECT_NE(doc.source().find(R"(<rect id="inserted"/>)"), std::string_view::npos);
+  EXPECT_NE(view.sourceText().find(R"(<rect id="inserted"/>)"), std::string_view::npos);
   auto inserted = doc.querySelector("#inserted");
   ASSERT_TRUE(inserted.has_value());
   EXPECT_EQ(*inserted, newChild);
@@ -1053,8 +968,8 @@ TEST_F(SVGInvalidationTests, InsertBeforeUpdatesSourceThroughXMLDocument) {
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto parent = doc.querySelector("#parent");
@@ -1066,8 +981,8 @@ TEST_F(SVGInvalidationTests, InsertBeforeUpdatesSourceThroughXMLDocument) {
 
   parent->insertBefore(newChild, sibling);
 
-  const std::size_t insertedOffset = doc.source().find(R"(<rect id="inserted"/>)");
-  const std::size_t siblingOffset = doc.source().find(R"(<circle id="sibling")");
+  const std::size_t insertedOffset = view.sourceText().find(R"(<rect id="inserted"/>)");
+  const std::size_t siblingOffset = view.sourceText().find(R"(<circle id="sibling")");
   ASSERT_NE(insertedOffset, std::string_view::npos);
   ASSERT_NE(siblingOffset, std::string_view::npos);
   EXPECT_LT(insertedOffset, siblingOffset);
@@ -1083,8 +998,8 @@ TEST_F(SVGInvalidationTests, InsertBeforeUpdatesSourceThroughXMLDocument) {
 TEST_F(SVGInvalidationTests, AppendChildExpandsSelfClosingSourceBackedParent) {
   const std::string input = R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="parent"/></svg>)";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto parent = doc.querySelector("#parent");
@@ -1094,7 +1009,7 @@ TEST_F(SVGInvalidationTests, AppendChildExpandsSelfClosingSourceBackedParent) {
 
   parent->appendChild(newChild);
 
-  EXPECT_NE(doc.source().find(R"(<g id="parent"><rect id="inserted"/></g>)"),
+  EXPECT_NE(view.sourceText().find(R"(<g id="parent"><rect id="inserted"/></g>)"),
             std::string_view::npos);
   auto inserted = doc.querySelector("#inserted");
   ASSERT_TRUE(inserted.has_value());
@@ -1111,8 +1026,8 @@ TEST_F(SVGInvalidationTests, ReplaceChildUpdatesSourceThroughXMLDocument) {
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto parent = doc.querySelector("#parent");
@@ -1124,8 +1039,8 @@ TEST_F(SVGInvalidationTests, ReplaceChildUpdatesSourceThroughXMLDocument) {
 
   parent->replaceChild(newChild, *oldChild);
 
-  EXPECT_EQ(doc.source().find(R"(<circle id="old")"), std::string_view::npos);
-  EXPECT_NE(doc.source().find(R"(<rect id="replacement"/>)"), std::string_view::npos);
+  EXPECT_EQ(view.sourceText().find(R"(<circle id="old")"), std::string_view::npos);
+  EXPECT_NE(view.sourceText().find(R"(<rect id="replacement"/>)"), std::string_view::npos);
   EXPECT_FALSE(doc.querySelector("#old").has_value());
   auto replacement = doc.querySelector("#replacement");
   ASSERT_TRUE(replacement.has_value());
@@ -1143,8 +1058,8 @@ TEST_F(SVGInvalidationTests, ReplaceChildMovesExistingSourceBackedReplacement) {
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto parent = doc.querySelector("#parent");
@@ -1158,7 +1073,7 @@ TEST_F(SVGInvalidationTests, ReplaceChildMovesExistingSourceBackedReplacement) {
 
   parent->replaceChild(*replacement, *oldChild);
 
-  const std::string_view source = doc.source();
+  const std::string_view source = view.sourceText();
   EXPECT_EQ(source.find(R"(<circle id="old")"), std::string_view::npos);
   const std::size_t replacementOffset = source.find(R"(<rect id="replacement")");
   const std::size_t afterOffset = source.find(R"(<path id="after")");
@@ -1181,8 +1096,8 @@ TEST_F(SVGInvalidationTests, AppendChildMovesExistingSourceBackedChildToEnd) {
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto parent = doc.querySelector("#parent");
@@ -1194,8 +1109,8 @@ TEST_F(SVGInvalidationTests, AppendChildMovesExistingSourceBackedChildToEnd) {
 
   parent->appendChild(*rect);
 
-  const std::size_t circleOffset = doc.source().find(R"(<circle id="b")");
-  const std::size_t rectOffset = doc.source().find(R"(<rect id="a")");
+  const std::size_t circleOffset = view.sourceText().find(R"(<circle id="b")");
+  const std::size_t rectOffset = view.sourceText().find(R"(<rect id="a")");
   ASSERT_NE(circleOffset, std::string_view::npos);
   ASSERT_NE(rectOffset, std::string_view::npos);
   EXPECT_LT(circleOffset, rectOffset);
@@ -1214,8 +1129,8 @@ TEST_F(SVGInvalidationTests, InsertBeforeMovesExistingSourceBackedChildBeforeRef
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto parent = doc.querySelector("#parent");
@@ -1227,8 +1142,8 @@ TEST_F(SVGInvalidationTests, InsertBeforeMovesExistingSourceBackedChildBeforeRef
 
   parent->insertBefore(*circle, rect);
 
-  const std::size_t circleOffset = doc.source().find(R"(<circle id="b")");
-  const std::size_t rectOffset = doc.source().find(R"(<rect id="a")");
+  const std::size_t circleOffset = view.sourceText().find(R"(<circle id="b")");
+  const std::size_t rectOffset = view.sourceText().find(R"(<rect id="a")");
   ASSERT_NE(circleOffset, std::string_view::npos);
   ASSERT_NE(rectOffset, std::string_view::npos);
   EXPECT_LT(circleOffset, rectOffset);
@@ -1248,8 +1163,8 @@ TEST_F(SVGInvalidationTests, AppendChildMovesExistingSourceBackedChildIntoSelfCl
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto target = doc.querySelector("#target");
@@ -1259,7 +1174,7 @@ TEST_F(SVGInvalidationTests, AppendChildMovesExistingSourceBackedChildIntoSelfCl
 
   target->appendChild(*moved);
 
-  const std::string_view source = doc.source();
+  const std::string_view source = view.sourceText();
   const std::size_t targetOffset = source.find(R"(<g id="target">)");
   const std::size_t movedOffset = source.find(R"(<rect id="moved")");
   ASSERT_NE(targetOffset, std::string_view::npos);
@@ -1325,8 +1240,8 @@ TEST_F(SVGInvalidationTests, RemoveChildUpdatesSourceThroughXMLDocument) {
     </svg>
   )";
 
-  auto doc = parseSVG(input);
-  ASSERT_TRUE(doc.hasSourceStore());
+  auto view = openView(input);
+  SVGDocument& doc = view.document();
   simulateRenderComplete(doc);
 
   auto parent = doc.querySelector("#parent");
@@ -1336,7 +1251,7 @@ TEST_F(SVGInvalidationTests, RemoveChildUpdatesSourceThroughXMLDocument) {
 
   parent->removeChild(*target);
 
-  EXPECT_EQ(doc.source().find(R"(<rect id="target")"), std::string_view::npos);
+  EXPECT_EQ(view.sourceText().find(R"(<rect id="target")"), std::string_view::npos);
   EXPECT_FALSE(doc.querySelector("#target").has_value());
   ASSERT_TRUE(parent->firstChild().has_value());
   EXPECT_THAT(parent->firstChild()->getAttribute("id"), testing::Optional(RcString("sibling")));

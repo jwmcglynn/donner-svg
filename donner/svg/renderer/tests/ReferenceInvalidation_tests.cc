@@ -32,6 +32,7 @@
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg::components {
@@ -150,10 +151,10 @@ private:
   /// Changes an id in the source text, deletes an element from it, or takes the last such edit
   /// back.
   void editSource() {
-    const std::string source(document_.source());
+    const std::string source(view_.sourceText());
     const std::size_t kind = pick(3);
     if (kind == 0) {
-      if (undo_ && undo_->sourceVersion == document_.sourceVersion()) {
+      if (undo_ && undo_->sourceVersion == view_.sourceVersion()) {
         replaceSource(undo_->start, undo_->length, undo_->text);
       }
       return;
@@ -179,12 +180,15 @@ private:
 
   /// Replaces \p length bytes of the source from \p start with \p text, and records the way back.
   void replaceSource(std::size_t start, std::size_t length, const std::string& text) {
-    const std::string before(document_.source().substr(start, length));
-    const xml::ApplySourceEditResult result = document_.applySourceEdit(xml::XMLEditIntent{
-        SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + length)}, text,
-        document_.sourceVersion()});
-    EXPECT_TRUE(result.applied) << "\"" << before << "\" to \"" << text << "\"";
-    undo_ = SourceEdit{start, text.size(), before, document_.sourceVersion()};
+    const std::string before(view_.sourceText().substr(start, length));
+    const source::SourceEditResult result = view_.applyEdit(source::SourceEdit{
+        .start = start,
+        .end = start + length,
+        .replacement = text,
+        .expectedVersion = view_.sourceVersion(),
+    });
+    EXPECT_TRUE(result.accepted) << "\"" << before << "\" to \"" << text << "\"";
+    undo_ = SourceEdit{start, text.size(), before, view_.sourceVersion()};
   }
 
   std::size_t pick(std::size_t count) { return random_() % count; }
@@ -204,10 +208,19 @@ private:
     }
   }
 
+  static source::SourceView OpenInitial() {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = source::SourceView::Open(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">)"
+        R"svg(<use href="#a"/><use href="#b"/><rect id="c" width="8" height="8"/></svg>)svg",
+        warnings);
+    EXPECT_FALSE(parsed.hasError()) << parsed.error().reason;
+    return std::move(parsed.result());
+  }
+
   std::mt19937 random_{3314};
-  SVGDocument document_ = instantiateSubtree(
-      R"svg(<use href="#a"/><use href="#b"/><rect id="c" width="8" height="8"/>)svg", {},
-      kCanvasSize);
+  source::SourceView view_ = OpenInitial();
+  SVGDocument& document_ = view_.document();
   std::vector<SVGElement> groups_;
   std::vector<SVGElement> rects_;
 

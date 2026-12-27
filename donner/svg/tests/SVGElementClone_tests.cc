@@ -24,6 +24,7 @@
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGWriter.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
@@ -35,6 +36,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::Contains;
@@ -380,17 +382,27 @@ TEST(SVGElementClone, KeepsUnknownForeignAndPrefixedNames) {
                           Pair("f:rect", ElementType::Unknown), Pair("s:rect", ElementType::Rect)));
 }
 
+source::SourceView OpenSubtree(std::string_view content) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string svg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg">)" + std::string(content) + "</svg>";
+  auto parsed = source::SourceView::Open(svg, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  return std::move(parsed).result();
+}
+
 TEST(SVGElementClone, InsertsIntoAParsedDocument) {
-  auto document = instantiateSubtree(
+  source::SourceView view = OpenSubtree(
       R"svg(<g id="from"><rect x="1" fill="red"/><path d="M 0 0 h 2"/></g><g id="to"/>)svg");
+  SVGDocument& document = view.document();
   document.querySelector("#to")->appendChild(document.querySelector("#from")->cloneNode(true));
   EXPECT_THAT(document.querySelector("#to rect")->cast<SVGRectElement>().x(), Eq(Lengthd(1)));
-  EXPECT_THAT(document.source(), HasSubstr(R"(<g id="to"><g id="from">)"));
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(<g id="to"><g id="from">)"));
   EXPECT_THAT(document.svgElement().querySelectorAll("path").size(), Eq(2u));
 }
 
 TEST(SVGElementClone, KeepsItsTextWhenInsertedIntoAParsedDocument) {
-  auto document = instantiateSubtree(R"svg(
+  source::SourceView view = OpenSubtree(R"svg(
     <g id="from">
       <text>One<tspan>two</tspan>three</text>
       <title>A &lt; B</title>
@@ -399,11 +411,12 @@ TEST(SVGElementClone, KeepsItsTextWhenInsertedIntoAParsedDocument) {
     </g>
     <g id="to"/>
   )svg");
+  SVGDocument& document = view.document();
   // An element keeps its text when its type changes to another language.
   document.querySelector(".other")->cast<SVGStyleElement>().setType("text/plain");
   document.querySelector("#to")->appendChild(document.querySelector("#from")->cloneNode(true));
 
-  const std::string source(document.source());
+  const std::string source(view.sourceText());
   const std::string copy = source.substr(source.find(R"(<g id="to">)"));
   EXPECT_THAT(copy, HasSubstr("One<tspan>two</tspan>three"));
   EXPECT_THAT(copy, HasSubstr("A &lt; B"));
@@ -419,32 +432,34 @@ TEST(SVGElementClone, KeepsItsTextWhenInsertedIntoAParsedDocument) {
               Eq("rect { opacity: 0.5 }"));
 }
 
-/// Replace the only occurrence of \p before in the source of \p document, as an editor does.
-void EditSource(SVGDocument& document, std::string_view before, std::string_view after) {
-  const std::string source(document.source());
+/// Replace the only occurrence of \p before in the source of \p view, as an editor does.
+void EditSource(source::SourceView& view, std::string_view before, std::string_view after) {
+  const std::string source(view.sourceText());
   const std::size_t start = source.find(before);
   ASSERT_THAT(start, Ne(std::string::npos));
   ASSERT_THAT(source.find(before, start + 1), Eq(std::string::npos));
-  const xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + before.size())},
-      .replacement = after,
-      .sourceVersion = document.sourceVersion()});
+  const source::SourceEditResult result =
+      view.applyEdit(source::SourceEdit{.start = start,
+                                        .end = start + before.size(),
+                                        .replacement = std::string(after),
+                                        .expectedVersion = view.sourceVersion()});
   ASSERT_THAT(result.diagnostic, Eq(std::nullopt));
 }
 
-/// Insert a deep copy of \p selector at the end of \p document and return its source.
-std::string SourceOfInsertedClone(SVGDocument& document, std::string_view selector) {
+/// Insert a deep copy of \p selector at the end of \p view and return its source.
+std::string SourceOfInsertedClone(source::SourceView& view, std::string_view selector) {
+  SVGDocument& document = view.document();
   document.svgElement().appendChild(document.querySelector(selector)->cloneNode(true));
-  const std::string source(document.source());
+  const std::string source(view.sourceText());
   const std::string openingTag = "<" + document.querySelector(selector)->tagName().toString();
   const std::size_t start = source.rfind(openingTag);
   return source.substr(start, source.rfind("</svg>") - start);
 }
 
 TEST(SVGElementClone, InsertsTextThatIsNeverDrawnButNoComments) {
-  auto document = instantiateSubtree(
+  source::SourceView view = OpenSubtree(
       R"svg(<g id="g">one<!-- comment --> &amp; two<rect/><![CDATA[<three>]]><?target data?></g>)svg");
-  EXPECT_THAT(SourceOfInsertedClone(document, "#g"),
+  EXPECT_THAT(SourceOfInsertedClone(view, "#g"),
               testing::StartsWith(R"(<g id="g">one &amp; two<rect/><![CDATA[<three>]]></g>)"));
 }
 
@@ -457,10 +472,11 @@ TEST(SVGElementClone, CopyOfACopyHasTheText) {
   };
   for (const std::string_view content : kContents) {
     SCOPED_TRACE(content);
-    auto document = instantiateSubtree(content);
+    source::SourceView view = OpenSubtree(content);
+    SVGDocument& document = view.document();
     const SVGElement copy = document.querySelector("#a")->cloneNode(true);
     document.svgElement().appendChild(copy.cloneNode(true));
-    const std::string_view source = document.source();
+    const std::string_view source = view.sourceText();
     EXPECT_THAT(source.substr(source.find(content) + content.size()), HasSubstr(content));
   }
 }
@@ -507,49 +523,50 @@ TEST(SVGElementClone, StyleKeepsItsMediaCondition) {
 }
 
 TEST(SVGElementClone, StyleOfAnotherTypeHasItsChangedText) {
-  auto document = instantiateSubtree(R"(<style id="s">old</style>)");
-  auto style = document.querySelector("#s")->cast<SVGStyleElement>();
+  auto view = OpenSubtree(R"(<style id="s">old</style>)");
+  auto style = view.document().querySelector("#s")->cast<SVGStyleElement>();
   style.setContents("new");
   style.setType("text/plain");
-  EXPECT_THAT(SourceOfInsertedClone(document, "#s"), HasSubstr(">new</style>"));
+  EXPECT_THAT(SourceOfInsertedClone(view, "#s"), HasSubstr(">new</style>"));
 }
 
 // The copy must have the text from when it was made, not the text from the parse.
 TEST(SVGElementClone, HasTextChangedSinceTheParse) {
   constexpr std::string_view kSource = R"svg(<rect/><g id="g">old<circle/>tail</g>
     <text id="t">old text<tspan>span</tspan>end</text><title id="title">old title</title>)svg";
-  const auto check = [](SVGDocument& document) {
-    EXPECT_THAT(SourceOfInsertedClone(document, "#g"),
+  const auto check = [](source::SourceView& view) {
+    EXPECT_THAT(SourceOfInsertedClone(view, "#g"),
                 testing::StartsWith(R"(<g id="g">new<circle/>tail</g>)"));
-    EXPECT_THAT(SourceOfInsertedClone(document, "#t"),
+    EXPECT_THAT(SourceOfInsertedClone(view, "#t"),
                 testing::StartsWith(R"(<text id="t">new text<tspan>span</tspan>end</text>)"));
-    EXPECT_THAT(SourceOfInsertedClone(document, "#title"),
+    EXPECT_THAT(SourceOfInsertedClone(view, "#title"),
                 testing::StartsWith(R"(<title id="title">new title</title>)"));
   };
   {
     SCOPED_TRACE("source edits");
-    auto document = instantiateSubtree(kSource);
+    auto view = OpenSubtree(kSource);
     // Text behind an edit moves in the source.
-    ASSERT_NO_FATAL_FAILURE(EditSource(document, "<rect/>", R"(<rect width="100"/>)"));
-    ASSERT_NO_FATAL_FAILURE(EditSource(document, ">old<", ">new<"));
-    ASSERT_NO_FATAL_FAILURE(EditSource(document, "old text", "new text"));
-    ASSERT_NO_FATAL_FAILURE(EditSource(document, "old title", "new title"));
-    check(document);
+    ASSERT_NO_FATAL_FAILURE(EditSource(view, "<rect/>", R"(<rect width="100"/>)"));
+    ASSERT_NO_FATAL_FAILURE(EditSource(view, ">old<", ">new<"));
+    ASSERT_NO_FATAL_FAILURE(EditSource(view, "old text", "new text"));
+    ASSERT_NO_FATAL_FAILURE(EditSource(view, "old title", "new title"));
+    check(view);
   }
   {
     SCOPED_TRACE("inserted child");
-    auto document = instantiateSubtree(R"svg(<g id="g">a<rect/>b</g>)svg");
+    auto view = OpenSubtree(R"svg(<g id="g">a<rect/>b</g>)svg");
+    SVGDocument& document = view.document();
     SVGElement group = document.querySelector("#g").value();
     group.insertBefore(SVGCircleElement::Create(document), group.firstChild());
     group.firstChild()->nextSibling()->remove();
-    EXPECT_THAT(SourceOfInsertedClone(document, "#g"),
+    EXPECT_THAT(SourceOfInsertedClone(view, "#g"),
                 testing::StartsWith(R"(<g id="g">a<circle/>b</g>)"));
   }
   {
     SCOPED_TRACE("typed setters");
-    auto document = instantiateSubtree(R"svg(<title id="title">old title</title>)svg");
-    document.querySelector("#title")->cast<SVGTitleElement>().setTextContent("new title");
-    EXPECT_THAT(SourceOfInsertedClone(document, "#title"),
+    auto view = OpenSubtree(R"svg(<title id="title">old title</title>)svg");
+    view.document().querySelector("#title")->cast<SVGTitleElement>().setTextContent("new title");
+    EXPECT_THAT(SourceOfInsertedClone(view, "#title"),
                 testing::StartsWith(R"(<title id="title">new title</title>)"));
   }
 }
@@ -557,8 +574,9 @@ TEST(SVGElementClone, HasTextChangedSinceTheParse) {
 TEST(SVGElementClone, HasTheContentThatSetTextContentLeaves) {
   for (const bool removed : {false, true}) {
     SCOPED_TRACE(removed ? "removed" : "in the source");
-    auto document = instantiateSubtree(
+    source::SourceView view = OpenSubtree(
         R"svg(<text id="text">a<tspan>b</tspan>c</text><g id="g">a<rect/>b</g><g id="to"/>)svg");
+    SVGDocument& document = view.document();
     SVGElement text = document.querySelector("#text").value();
     SVGElement group = document.querySelector("#g").value();
     if (removed) {
@@ -572,7 +590,7 @@ TEST(SVGElementClone, HasTheContentThatSetTextContentLeaves) {
     target.appendChild(text.cloneNode(true));
     target.appendChild(group.cloneNode(true));
 
-    const std::string source(document.source());
+    const std::string source(view.sourceText());
     const std::string copies = source.substr(source.find(R"(<g id="to">)"));
     EXPECT_THAT(copies, HasSubstr(R"(<text id="text">new</text>)"));
     EXPECT_THAT(copies, testing::Not(HasSubstr("<rect")));
@@ -583,14 +601,15 @@ TEST(SVGElementClone, HasTheContentThatSetTextContentLeaves) {
 TEST(SVGElementClone, WritesTextAppendedToTheCopy) {
   struct Case {
     std::string_view name;
-    void (*change)(SVGDocument&);
+    void (*change)(source::SourceView&);
   };
   constexpr Case kCases[] = {
-      {"parsed", [](SVGDocument&) {}},
+      {"parsed", [](source::SourceView&) {}},
       {"edited in the source",
-       [](SVGDocument& document) { EditSource(document, ">old<", ">new<"); }},
+       [](source::SourceView& view) { EditSource(view, ">old<", ">new<"); }},
       {"inserted again",
-       [](SVGDocument& document) {
+       [](source::SourceView& view) {
+         SVGDocument& document = view.document();
          SVGElement text = document.querySelector("#text").value();
          text.remove();
          document.svgElement().appendChild(text);
@@ -598,9 +617,10 @@ TEST(SVGElementClone, WritesTextAppendedToTheCopy) {
   };
   for (const Case& test : kCases) {
     SCOPED_TRACE(test.name);
-    auto document = instantiateSubtree(R"svg(
-      <text id="text">old<tspan>b</tspan>c</text><g id="to"/>)svg");
-    ASSERT_NO_FATAL_FAILURE(test.change(document));
+    source::SourceView view =
+        OpenSubtree(R"svg(<text id="text">old<tspan>b</tspan>c</text><g id="to"/>)svg");
+    SVGDocument& document = view.document();
+    ASSERT_NO_FATAL_FAILURE(test.change(view));
     const std::string before =
         document.querySelector("#text")->cast<SVGTextElement>().textContent().str();
     auto copy = document.querySelector("#text")->cloneNode(true).cast<SVGTextElement>();
@@ -609,7 +629,7 @@ TEST(SVGElementClone, WritesTextAppendedToTheCopy) {
     document.querySelector("#to")->appendChild(copy);
 
     EXPECT_THAT(copy.textContent(), Eq(before + "!"));
-    const std::string source(document.source());
+    const std::string source(view.sourceText());
     EXPECT_THAT(source.substr(source.find(R"(<g id="to">)")),
                 HasSubstr("<tspan>b</tspan>c!</text>"));
   }
@@ -617,20 +637,21 @@ TEST(SVGElementClone, WritesTextAppendedToTheCopy) {
 
 // The element stores its text as one string, which does not say where the child was.
 TEST(SVGElementClone, KeepsTextAroundAChildOfATitle) {
-  auto document = instantiateSubtree(R"svg(<title id="title">a<text>b</text>c</title>)svg");
-  EXPECT_THAT(SourceOfInsertedClone(document, "#title"),
+  source::SourceView view = OpenSubtree(R"svg(<title id="title">a<text>b</text>c</title>)svg");
+  EXPECT_THAT(SourceOfInsertedClone(view, "#title"),
               testing::StartsWith(R"(<title id="title">a<text>b</text>c</title>)"));
 }
 
 TEST(SVGElementClone, RefusesTextThatXmlCannotRepresent) {
-  auto document = instantiateSubtree(R"svg(<g id="to"/>)svg");
+  source::SourceView view = OpenSubtree(R"svg(<g id="to"/>)svg");
+  SVGDocument& document = view.document();
   auto group = SVGGElement::Create(document);
   auto text = SVGTextElement::Create(document);
   text.setTextContent("a\x01");
   group.appendChild(text);
   group.appendChild(SVGRectElement::Create(document));
   SVGElement target = document.querySelector("#to").value();
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(view.sourceText());
 
   const auto textResult = target.appendChild(text.cloneNode(true));
   const auto groupResult = target.appendChild(group.cloneNode(true));
@@ -639,16 +660,17 @@ TEST(SVGElementClone, RefusesTextThatXmlCannotRepresent) {
   EXPECT_EQ(textResult.error().type, DomErrorType::OperationError);
   EXPECT_THAT(groupResult, testing::Not(Succeeds()));
   EXPECT_EQ(groupResult.error().type, DomErrorType::OperationError);
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(view.sourceText(), sourceBefore);
 }
 
 TEST(SVGElementClone, DoesNotWriteCopiedTextThatWasReplaced) {
-  auto document = instantiateSubtree(R"svg(<title id="title">old</title><g id="to"/>)svg");
+  source::SourceView view = OpenSubtree(R"svg(<title id="title">old</title><g id="to"/>)svg");
+  SVGDocument& document = view.document();
   auto clone = document.querySelector("#title")->cloneNode(true).cast<SVGTitleElement>();
   clone.setTextContent("new");
   EXPECT_THAT(clone.textContent(), Eq("new"));
   document.querySelector("#to")->appendChild(clone);
-  EXPECT_THAT(document.source(), HasSubstr(R"(<title id="title">new</title></g>)"));
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(<title id="title">new</title></g>)"));
 }
 
 // In a document with entities, the element still stores text that was deleted in the source.
@@ -658,32 +680,35 @@ TEST(SVGElementClone, HasNoTextAfterItsDeletionInTheSource) {
       SCOPED_TRACE(testing::Message() << doctype << tag);
       const std::string start = "<" + std::string(tag) + " id=\"e\"";
       ParseWarningSink disabled = ParseWarningSink::Disabled();
-      auto parsed = parser::SVGParser::ParseSVG(
+      auto parsed = source::SourceView::Open(
           std::string(doctype) + "<svg xmlns='http://www.w3.org/2000/svg'>" + start + ">old</" +
               std::string(tag) + "><g id='to'/></svg>",
           disabled);
       ASSERT_THAT(parsed, NoParseError());
-      SVGDocument document = std::move(parsed).result();
-      const std::size_t offset = document.source().find("old");
-      const xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-          .range = SourceRange{FileOffset::Offset(offset), FileOffset::Offset(offset + 3)},
-          .replacement = "",
-          .sourceVersion = document.sourceVersion()});
-      ASSERT_THAT(result.applied, Eq(true));
+      source::SourceView view = std::move(parsed).result();
+      SVGDocument& document = view.document();
+      const std::size_t offset = view.sourceText().find("old");
+      const source::SourceEditResult result =
+          view.applyEdit(source::SourceEdit{.start = offset,
+                                            .end = offset + 3,
+                                            .replacement = "",
+                                            .expectedVersion = view.sourceVersion()});
+      ASSERT_THAT(result.accepted, Eq(true));
 
       document.querySelector("#to")->appendChild(document.querySelector("#e")->cloneNode(true));
 
-      EXPECT_THAT(document.source(), HasSubstr(start + "/></g>"));
+      EXPECT_THAT(view.sourceText(), HasSubstr(start + "/></g>"));
     }
   }
 }
 
 TEST(SVGElementClone, KeepsTextOfAnElementThatIsNotInTheSource) {
-  auto document = instantiateSubtree(R"svg(<g id="to"/>)svg");
+  source::SourceView view = OpenSubtree(R"svg(<g id="to"/>)svg");
+  SVGDocument& document = view.document();
   auto text = SVGTextElement::Create(document);
   text.setTextContent("a < b");
   document.querySelector("#to")->appendChild(text.cloneNode(true));
-  EXPECT_THAT(document.source(), HasSubstr("<text>a &lt; b</text>"));
+  EXPECT_THAT(view.sourceText(), HasSubstr("<text>a &lt; b</text>"));
 }
 
 // A copy that is not in the tree must not restyle the document, even if its rules would then apply
@@ -904,9 +929,9 @@ xml::XMLNode XmlNode(const SVGElement& element) {
   return xml::XMLNode::TryCast(element.entityHandle()).value();
 }
 
-/// Append `<g id="added"><rect width="9"/><text>a &lt; b</text></g>` to \p parent, in the tree
-/// only.
-SVGElement AddOutsideSource(SVGDocument& document, const SVGElement& parent) {
+/// Append `<g id="added"><rect width="9"/><text>a &lt; b</text></g>` to \p parent, through the
+/// XML API.
+SVGElement AddThroughXml(SVGDocument& document, const SVGElement& parent) {
   xml::XMLDocument xmlDocument = document.xmlDocument();
   xml::XMLNode group = xml::XMLNode::CreateElementNode(xmlDocument, "g");
   group.setAttribute("id", "added");
@@ -920,38 +945,41 @@ SVGElement AddOutsideSource(SVGDocument& document, const SVGElement& parent) {
   return document.querySelector("#added").value();
 }
 
-TEST(SVGElementClone, CopiesAnElementThatIsOnlyInTheTree) {
-  auto document = instantiateSubtree(R"svg(<g id="from"/><g id="to"/>)svg");
-  const std::string source(document.source());
-  const SVGElement added = AddOutsideSource(document, document.querySelector("#from").value());
+TEST(SVGElementClone, CopiesAnElementAddedThroughXml) {
+  source::SourceView view = OpenSubtree(R"svg(<g id="from"/><g id="to"/>)svg");
+  SVGDocument& document = view.document();
+  const SVGElement added = AddThroughXml(document, document.querySelector("#from").value());
+  const std::string_view addedText = R"(<g id="added"><rect width="9"/><text>a &lt; b</text></g>)";
+  const std::string from = R"(<g id="from">)" + std::string(addedText) + "</g>";
+  EXPECT_THAT(view.sourceText(), HasSubstr(from + R"(<g id="to"/>)"));
+  const std::string source(view.sourceText());
 
   const SVGElement copy = added.cloneNode(true);
   EXPECT_THAT(copy.parentElement(), Eq(std::nullopt));
   EXPECT_THAT(copy.firstChild()->cast<SVGRectElement>().width(), Eq(Lengthd(9)));
   EXPECT_THAT(copy.lastChild()->cast<SVGTextElement>().textContent(), Eq("a < b"));
-  EXPECT_THAT(document.source(), Eq(source));
+  EXPECT_THAT(view.sourceText(), Eq(source));
 
   document.querySelector("#to")->appendChild(copy);
-  EXPECT_THAT(
-      document.source(),
-      HasSubstr(R"(<g id="to"><g id="added"><rect width="9"/><text>a &lt; b</text></g></g>)"));
-  EXPECT_THAT(document.source(), HasSubstr(R"(<g id="from"/>)"));
+  EXPECT_THAT(view.sourceText(),
+              HasSubstr(from + R"(<g id="to">)" + std::string(addedText) + "</g>"));
   EXPECT_THAT(document.querySelector("#from > #added"), Optional(Eq(added)));
 }
 
-TEST(SVGElementClone, InsertsBelowAnElementThatIsOnlyInTheTree) {
-  auto document = instantiateSubtree(R"svg(<title id="title">One</title><g id="to"/>)svg");
-  const std::string source(document.source());
-  SVGElement added = AddOutsideSource(document, document.querySelector("#to").value());
+TEST(SVGElementClone, InsertsBelowAnElementAddedThroughXml) {
+  source::SourceView view = OpenSubtree(R"svg(<title id="title">One</title><g id="to"/>)svg");
+  SVGDocument& document = view.document();
+  SVGElement added = AddThroughXml(document, document.querySelector("#to").value());
 
   const SVGElement copy = document.querySelector("#title")->cloneNode(true);
   added.insertBefore(copy, added.firstChild());
   EXPECT_THAT(added.firstChild(), Optional(Eq(copy)));
   EXPECT_THAT(document.querySelector("#added > title"), Optional(Eq(copy)));
-  EXPECT_THAT(document.source(), Eq(source));
+  const std::string_view addedStart = R"(<g id="added"><title id="title">One</title><rect )";
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(<g id="to">)" + std::string(addedStart)));
 
   document.svgElement().appendChild(added);
-  EXPECT_THAT(document.source(), HasSubstr(R"(<g id="added"><title id="title">One</title><rect )"));
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(<g id="to"></g>)" + std::string(addedStart)));
 }
 
 /// Add `<rect/>` before the last child element of \p element and at the end, through the XML API.
@@ -964,18 +992,20 @@ void AddXmlRects(SVGDocument& document, const SVGElement& element) {
 }
 
 TEST(SVGElementClone, KeepsStoredTextAroundAChildThatIsNotCopied) {
-  auto document =
-      instantiateSubtree(R"svg(<text id="from">one<a/>two<a/>three</text><g id="to"/>)svg");
+  source::SourceView view =
+      OpenSubtree(R"svg(<text id="from">one<a/>two<a/>three</text><g id="to"/>)svg");
+  SVGDocument& document = view.document();
   SVGElement from = document.querySelector("#from").value();
   from.remove();
   AddXmlRects(document, from);
 
   document.querySelector("#to")->appendChild(from.cloneNode(true));
-  EXPECT_THAT(document.source(), HasSubstr(R"(<text id="from">one<a/>two<a/>three</text>)"));
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(<text id="from">one<a/>two<a/>three</text>)"));
 }
 
 TEST(SVGElementClone, KeepsTextNodesAroundAChildThatIsNotCopied) {
-  auto document = instantiateSubtree(R"svg(<g id="from"><a/><a/></g><g id="to"/>)svg");
+  source::SourceView view = OpenSubtree(R"svg(<g id="from"><a/><a/></g><g id="to"/>)svg");
+  SVGDocument& document = view.document();
   SVGElement from = document.querySelector("#from").value();
   from.remove();
   xml::XMLDocument xmlDocument = document.xmlDocument();
@@ -988,11 +1018,12 @@ TEST(SVGElementClone, KeepsTextNodesAroundAChildThatIsNotCopied) {
   AddXmlRects(document, from);
 
   document.querySelector("#to")->appendChild(from.cloneNode(true));
-  EXPECT_THAT(document.source(), HasSubstr(R"(<g id="from">one<a/>two<a/>three</g>)"));
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(<g id="from">one<a/>two<a/>three</g>)"));
 }
 
 TEST(SVGElementClone, KeepsTextInOrderNextToAChildThatIsOnlyInTheTree) {
-  auto document = instantiateSubtree(R"svg(<g id="from">one<rect/>two</g><g id="to"/>)svg");
+  source::SourceView view = OpenSubtree(R"svg(<g id="from">one<rect/>two</g><g id="to"/>)svg");
+  SVGDocument& document = view.document();
   const SVGElement from = document.querySelector("#from").value();
   xml::XMLDocument xmlDocument = document.xmlDocument();
   XmlNode(from).insertBefore(xml::XMLNode::CreateElementNode(xmlDocument, "path"),
@@ -1000,7 +1031,7 @@ TEST(SVGElementClone, KeepsTextInOrderNextToAChildThatIsOnlyInTheTree) {
   XmlNode(from).appendChild(xml::XMLNode::CreateElementNode(xmlDocument, "line"));
 
   document.querySelector("#to")->appendChild(from.cloneNode(true));
-  EXPECT_THAT(document.source(),
+  EXPECT_THAT(view.sourceText(),
               HasSubstr(R"(<g id="to"><g id="from">one<path/><rect/>two<line/></g></g>)"));
 }
 
@@ -1038,7 +1069,7 @@ TEST(SVGElementClone, OverBudgetStyleCloneOmitsRawTextAndRules) {
   originalStyle.remove();
   document.svgElement().appendChild(clone);
   EXPECT_THAT(document.querySelector("#r")->getComputedStyle().opacity.get(), Optional(1.0));
-  EXPECT_THAT(document.source(), Not(HasSubstr("opacity: 0.25")));
+  EXPECT_THAT(WriteSvg(document).value(), Not(HasSubstr("opacity: 0.25")));
 }
 
 TEST(SVGElementClone, InBudgetStyleCloneKeepsCDataCssCommentsAndRules) {
@@ -1047,9 +1078,10 @@ TEST(SVGElementClone, InBudgetStyleCloneKeepsCDataCssCommentsAndRules) {
       R"(<style id="s">/* keep */<![CDATA[rect { opacity: 0.5; }]]></style>)"
       R"(<rect id="r" width="10" height="10"/></svg>)";
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(kSvg, sink);
+  auto parsed = source::SourceView::Open(kSvg, sink);
   ASSERT_FALSE(parsed.hasError()) << parsed.error();
-  SVGDocument document = std::move(parsed.result());
+  source::SourceView view = std::move(parsed.result());
+  SVGDocument& document = view.document();
 
   auto originalStyle = document.querySelector("#s")->cast<SVGStyleElement>();
   SVGElement clone = originalStyle.cloneNode(true);
@@ -1060,8 +1092,8 @@ TEST(SVGElementClone, InBudgetStyleCloneKeepsCDataCssCommentsAndRules) {
   originalStyle.remove();
   document.svgElement().appendChild(clone);
   EXPECT_THAT(document.querySelector("#r")->getComputedStyle().opacity.get(), Optional(0.5));
-  EXPECT_THAT(document.source(), HasSubstr("/* keep */"));
-  EXPECT_THAT(document.source(), HasSubstr("<![CDATA[rect { opacity: 0.5; }]]>"));
+  EXPECT_THAT(view.sourceText(), HasSubstr("/* keep */"));
+  EXPECT_THAT(view.sourceText(), HasSubstr("<![CDATA[rect { opacity: 0.5; }]]>"));
 }
 
 TEST(SVGElementClone, NonCssStyleCloneRespectsBudget) {
@@ -1073,22 +1105,24 @@ TEST(SVGElementClone, NonCssStyleCloneRespectsBudget) {
 
   // Within budget: non-CSS style keeps its text in textContent and source.
   {
-    auto parsed = parser::SVGParser::ParseSVG(svg, sink);
+    auto parsed = source::SourceView::Open(svg, sink);
     ASSERT_FALSE(parsed.hasError()) << parsed.error();
-    SVGDocument document = std::move(parsed.result());
+    source::SourceView view = std::move(parsed.result());
+    SVGDocument& document = view.document();
     SVGElement clone = document.querySelector("#s")->cloneNode(true);
     EXPECT_THAT(clone.textContent(), Eq(RcString(payload)));
     document.querySelector("#s")->remove();
     document.svgElement().appendChild(clone);
-    EXPECT_THAT(document.source(), HasSubstr(payload));
+    EXPECT_THAT(view.sourceText(), HasSubstr(payload));
   }
 
   // Over budget: non-CSS style clone populated via setContents omits raw text when refused.
   {
-    auto parsed = parser::SVGParser::ParseSVG(
+    auto parsed = source::SourceView::Open(
         R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s" type="text/plain"/></svg>)", sink);
     ASSERT_FALSE(parsed.hasError()) << parsed.error();
-    SVGDocument document = std::move(parsed.result());
+    source::SourceView view = std::move(parsed.result());
+    SVGDocument& document = view.document();
     document.querySelector("#s")->cast<SVGStyleElement>().setContents(payload);
     auto& registry = document.registry();
     registry.ctx().erase<components::ParsedPayloadResourceBudget>();
@@ -1098,7 +1132,7 @@ TEST(SVGElementClone, NonCssStyleCloneRespectsBudget) {
     EXPECT_THAT(clone.textContent(), Eq(RcString()));
     document.querySelector("#s")->remove();
     document.svgElement().appendChild(clone);
-    EXPECT_THAT(document.source(), Not(HasSubstr(payload)));
+    EXPECT_THAT(view.sourceText(), Not(HasSubstr(payload)));
   }
 }
 

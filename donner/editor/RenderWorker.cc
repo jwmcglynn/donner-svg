@@ -30,6 +30,7 @@
 #endif
 #include "donner/editor/TracyWrapper.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGWriter.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/internal/PresentedRootViewport.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -384,18 +385,19 @@ std::string BuildOutlinedFontPreview(svg::SVGDocument& document) {
     return {};
   }
   const auto inserted = document.insertElement(*parent, *outlines.outlineGroup, *text);
-  if (inserted.diagnostic) {
+  if (!inserted.applied) {
     return {};
   }
   for (auto& path : outlines.outlinePaths) {
-    if (document.insertElement(*outlines.outlineGroup, path).diagnostic) {
+    if (!document.insertElement(*outlines.outlineGroup, path).applied) {
       return {};
     }
   }
-  if (document.removeElement(*text).diagnostic) {
+  if (!document.removeElement(*text).applied) {
     return {};
   }
-  return std::string(document.source());
+  const auto written = svg::WriteSvg(document);
+  return written.has_value() ? std::move(written.value()) : std::string();
 }
 #endif
 

@@ -11,6 +11,7 @@
 #include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::Eq;
@@ -85,7 +86,12 @@ TEST(SVGElementCreate, RefusesInvalidNames) {
 }
 
 TEST(SVGElementCreate, InsertsIntoAParsedDocument) {
-  auto document = instantiateSubtree(R"(<g id="target"/>)");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="target"/></svg>)", warnings);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+  source::SourceView view = std::move(parsed).result();
+  SVGDocument& document = view.document();
   Expected<SVGElement, DomError> circle = SVGElement::CreateElement(document, "circle");
   ASSERT_THAT(circle, HoldsValue(testing::_));
   circle->setAttribute("r", "4");
@@ -93,7 +99,7 @@ TEST(SVGElementCreate, InsertsIntoAParsedDocument) {
 
   EXPECT_THAT(document.querySelector("#target > circle"), Optional(Eq(*circle)));
   EXPECT_THAT(circle->cast<SVGCircleElement>().r(), Eq(Lengthd(4)));
-  EXPECT_THAT(document.source(), HasSubstr(R"(<circle r="4"/>)"));
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(<circle r="4"/>)"));
 }
 
 TEST(SVGElementCreate, WorksWithConcurrentDom) {

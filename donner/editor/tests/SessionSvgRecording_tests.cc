@@ -15,6 +15,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/text/TextTier.h"
 
 namespace donner::editor {
@@ -522,14 +523,14 @@ TEST(SessionSvgRecordingTest, AuthoredPathSelectorsExcludeGeneratedGlyphs) {
   const Box2d bounds = Box2d::FromXYWH(0, 0, 128, 64);
   const auto renderCapture = [&](std::string_view selector) {
     auto warnings = ParseWarningSink::Disabled();
-    auto parsed = svg::parser::SVGParser::ParseSVG(
+    auto parsed = svg::source::SourceView::Open(
         std::format(
             R"(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="64"><style>path::before {{color:green}} {} /*keep*/ {{fill:blue!important}}</style><path id="authored" data-donner-recording-glyph="authored" d="M0 0h8v8h-8z"/><text id="label" x="12" y="48" font-size="40" fill="red">SVG</text></svg>)",
             selector),
         warnings);
-    auto document = std::move(parsed).result();
-    const auto access = document.writeAccess();
-    const auto art = SerializeSessionArtwork(document, bounds, {}, nullptr);
+    auto view = std::move(parsed).result();
+    const auto access = view.document().writeAccess();
+    const auto art = SerializeSessionArtwork(view, bounds, {}, nullptr);
     EXPECT_THAT(art, HasSubstr("path::before {color:green}"));
     SessionSvgRecording recording;
     EXPECT_TRUE(
@@ -553,7 +554,7 @@ TEST(SessionSvgRecordingTest, OutlinedTextKeepsItsOwnSelectorMatchesAndClipping)
   const Box2d bounds = Box2d::FromXYWH(0, 0, 128, 64);
   const auto capture = [&](std::string_view rules, std::string_view attributes) {
     auto warnings = ParseWarningSink::Disabled();
-    auto parsed = svg::parser::SVGParser::ParseSVG(
+    auto parsed = svg::source::SourceView::Open(
         std::format(
             R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="64">
           <style>{}</style>
@@ -564,10 +565,10 @@ TEST(SessionSvgRecordingTest, OutlinedTextKeepsItsOwnSelectorMatchesAndClipping)
         </svg>)svg",
             rules, attributes),
         warnings);
-    auto document = std::move(parsed).result();
-    const auto access = document.writeAccess();
+    auto view = std::move(parsed).result();
+    const auto access = view.document().writeAccess();
     auto art =
-        std::make_shared<const std::string>(SerializeSessionArtwork(document, bounds, {}, nullptr));
+        std::make_shared<const std::string>(SerializeSessionArtwork(view, bounds, {}, nullptr));
     SessionSvgRecording recording;
     EXPECT_TRUE(recording.appendFrame(Time(0), Sample(bounds, art)));
     auto output = svg::parser::SVGParser::ParseSVG(recording.toSvg(Time(100)), warnings);
@@ -650,17 +651,17 @@ TEST(SessionSvgRecordingTest, SerializesPresentedPoseWithoutChangingTheAuthoredS
       </g>
     </svg>)svg";
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto result = svg::parser::SVGParser::ParseSVG(source, warnings);
+  auto result = svg::source::SourceView::Open(source, warnings);
   ASSERT_FALSE(result.hasError());
-  svg::SVGDocument document = std::move(result).result();
+  svg::source::SourceView view = std::move(result).result();
+  svg::SVGDocument& document = view.document();
   const auto access = document.writeAccess();
   const auto element = document.querySelector("#shape");
   ASSERT_TRUE(element);
   const PresentationPose pose{.entity = element->entity(),
                               .documentFromElement = Transform2d::Translate(Vector2d(18, 4))};
   const Box2d bounds = Box2d::FromXYWH(0, 0, 32, 24);
-  const std::string capture =
-      SerializeSessionArtwork(document, bounds, std::span(&pose, 1), nullptr);
+  const std::string capture = SerializeSessionArtwork(view, bounds, std::span(&pose, 1), nullptr);
   EXPECT_THAT(capture, HasSubstr("matrix(1,0,0,1,14,4)"));
   EXPECT_THAT(capture, HasSubstr("url(#paint)"));
   const auto glyphs =
@@ -675,7 +676,7 @@ TEST(SessionSvgRecordingTest, SerializesPresentedPoseWithoutChangingTheAuthoredS
     }
   }
   EXPECT_THAT(capture, Not(HasSubstr("<animate ")));
-  EXPECT_EQ(document.source(), source);
+  EXPECT_EQ(view.sourceText(), source);
 
   auto exported = svg::parser::SVGParser::ParseSVG(capture, warnings);
   ASSERT_FALSE(exported.hasError());
@@ -693,9 +694,10 @@ TEST(SessionSvgRecordingTest, RecordedSvgLabelUsesLiveInkBounds) {
   constexpr auto source =
       R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 120"><style>text { transform:translate(4px,3px) }</style><rect width="260" height="120" fill="#0e111d"/><text id="label" x="21" y="89" font-size="72" fill="#ffcc00">SVG</text></svg>)";
   auto warnings = ParseWarningSink::Disabled();
-  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings);
+  auto parsed = svg::source::SourceView::Open(source, warnings);
   ASSERT_FALSE(parsed.hasError());
-  auto document = std::move(parsed).result();
+  auto view = std::move(parsed).result();
+  svg::SVGDocument& document = view.document();
   auto access = document.writeAccess();
   auto text = document.querySelector("#label")->cast<svg::SVGTextElement>();
   const Box2d expected = text.elementFromWorld().transformBox(text.inkBoundingBox());
@@ -703,7 +705,7 @@ TEST(SessionSvgRecordingTest, RecordedSvgLabelUsesLiveInkBounds) {
   const Box2d bounds = Box2d::FromXYWH(0, 0, 260, 120);
   SessionSvgRecording recording;
   auto art =
-      std::make_shared<const std::string>(SerializeSessionArtwork(document, bounds, {}, nullptr));
+      std::make_shared<const std::string>(SerializeSessionArtwork(view, bounds, {}, nullptr));
   const std::array<svg::SVGElement, 1> selection{text};
   auto chrome = OverlayRenderer::captureChromeSnapshot(selection, {}, Transform2d(), {}, {}, {},
                                                        SelectionChromeDetail::CombinedBoundsOnly);
@@ -743,9 +745,10 @@ TEST(SessionSvgRecordingTest, ReusesArtworkPreparationAcrossDragSamples) {
   }
   source += "</svg>";
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings);
+  auto parsed = svg::source::SourceView::Open(source, warnings);
   ASSERT_FALSE(parsed.hasError());
-  auto document = std::move(parsed).result();
+  auto view = std::move(parsed).result();
+  svg::SVGDocument& document = view.document();
   auto access = document.writeAccess();
   auto element = document.querySelector("#label");
   ASSERT_TRUE(element);
@@ -755,12 +758,12 @@ TEST(SessionSvgRecordingTest, ReusesArtworkPreparationAcrossDragSamples) {
   const auto start = std::chrono::steady_clock::now();
   for (int i = 0; i < 40; ++i) {
     const PresentationPose pose{element->entity(), Transform2d::Translate(Vector2d(i, 0))};
-    expected.push_back(SerializeSessionArtwork(document, bounds, std::span(&pose, 1), nullptr));
+    expected.push_back(SerializeSessionArtwork(view, bounds, std::span(&pose, 1), nullptr));
   }
   const auto cold = std::chrono::steady_clock::now();
   for (int i = 0; i < 40; ++i) {
     const PresentationPose pose{element->entity(), Transform2d::Translate(Vector2d(i, 0))};
-    ASSERT_EQ(cached.capture(document, bounds, std::span(&pose, 1), nullptr, 0), expected[i]);
+    ASSERT_EQ(cached.capture(view, bounds, std::span(&pose, 1), nullptr, 0), expected[i]);
   }
   const auto done = std::chrono::steady_clock::now();
   RecordProperty("fresh_preparation_us",

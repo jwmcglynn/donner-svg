@@ -17,6 +17,7 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg {
 namespace {
@@ -159,34 +160,39 @@ TEST(RequiredExtensionsTests, EmptyAndWhitespaceRequiredExtensionsEvaluateToFals
 }
 
 TEST(RequiredExtensionsTests, ChangingDeclarationChangesNextRenderAndKeepsTheTree) {
-  std::optional<SVGDocument> document = Parse(SwitchRequiring(kRenderTargetExtension));
-  ASSERT_THAT(document, testing::Ne(std::nullopt));
-  const std::optional<SVGElement> group = document->querySelector("g");
+  const std::string input = "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>" +
+                            SwitchRequiring(kRenderTargetExtension) + "</svg>";
+  ParseWarningSink warnings;
+  auto parsed = source::SourceView::Open(input, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  source::SourceView view = std::move(parsed).result();
+  SVGDocument& document = view.document();
+  const std::optional<SVGElement> group = document.querySelector("g");
   ASSERT_THAT(group, testing::Ne(std::nullopt));
   const Entity groupEntity = group->entityHandle().entity();
-  const RcString source(document->source());
+  const RcString source(view.sourceText());
 
   Renderer renderer;
-  renderer.draw(*document);
+  renderer.draw(document);
   CompareBitmapToBitmap(renderer.takeSnapshot(), Render(kGreen), "required_extensions_before",
                         PixelmatchIdentityParams());
 
-  document->setSupportedExtensions({RcString(kRenderTargetExtension)});
-  renderer.draw(*document);
+  document.setSupportedExtensions({RcString(kRenderTargetExtension)});
+  renderer.draw(document);
   CompareBitmapToBitmap(renderer.takeSnapshot(), Render(kBlue), "required_extensions_after",
                         PixelmatchIdentityParams());
 
-  document->setSupportedExtensions({});
-  renderer.draw(*document);
+  document.setSupportedExtensions({});
+  renderer.draw(document);
   CompareBitmapToBitmap(renderer.takeSnapshot(), Render(kGreen), "required_extensions_cleared",
                         PixelmatchIdentityParams());
 
   // The element keeps its entity and the source is unchanged. The invalidation comparison in
   // SVGDocument_tests shows the change takes the same render-tree rebuild as a language change.
-  const std::optional<SVGElement> groupAfter = document->querySelector("g");
+  const std::optional<SVGElement> groupAfter = document.querySelector("g");
   ASSERT_THAT(groupAfter, testing::Ne(std::nullopt));
   EXPECT_THAT(groupAfter->entityHandle().entity(), testing::Eq(groupEntity));
-  EXPECT_THAT(document->source(), testing::Eq(std::string_view(source)));
+  EXPECT_THAT(view.sourceText(), testing::Eq(std::string_view(source)));
 }
 
 }  // namespace

@@ -102,7 +102,6 @@ TEST(RendererAnimationStyleBase, PaintContextUsesSampledInstanceStyles) {
         instantiateSubtree(item.animated, parser::SVGParser::Options(), Vector2i(24, 16));
     auto expected =
         instantiateSubtree(item.expected, parser::SVGParser::Options(), Vector2i(24, 16));
-    const std::string source(document.source());
     document.setTime(1);
     editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
                                          RenderDocumentWithActiveBackend(expected), item.name,
@@ -113,7 +112,6 @@ TEST(RendererAnimationStyleBase, PaintContextUsesSampledInstanceStyles) {
     editor::tests::CompareBitmapToBitmap(
         RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
         std::string(item.name) + "-resampled", editor::tests::PixelmatchIdentityParams());
-    EXPECT_EQ(document.source(), source);
   }
 }
 
@@ -210,7 +208,6 @@ TEST(RendererAnimationStyleBase, ResourcePaintPreservesComponentBasesAndTypedPri
                               : target.get<components::StopComponent>().properties.stopColor;
           color.set(css::Color(css::RGBA::RGB(255, 255, 0)), css::Specificity::Override());
         }
-        const std::string sourceBefore(document.source());
         for (const double time : {1.0, 3.0, 1.0}) {
           SCOPED_TRACE(time);
           const bool active = time < 2;
@@ -225,7 +222,6 @@ TEST(RendererAnimationStyleBase, ResourcePaintPreservesComponentBasesAndTypedPri
           editor::tests::CompareBitmapToBitmap(
               RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
               "resource-paint-cascade", editor::tests::PixelmatchIdentityParams());
-          EXPECT_EQ(document.source(), sourceBefore);
         }
       }
     }
@@ -302,7 +298,6 @@ TEST(RendererAnimationStyleBase, LightingColorRespectsContextPriorityAndStyleRem
                           : target.get<components::FESpecularLightingComponent>().lightingColor;
         color.set(css::Color(css::RGBA::RGB(255, 255, 0)), css::Specificity::Override());
       }
-      const std::string source(document.source());
       for (const double time : {1.0, 3.0, 1.0}) {
         SCOPED_TRACE(time);
         auto expected =
@@ -313,7 +308,6 @@ TEST(RendererAnimationStyleBase, LightingColorRespectsContextPriorityAndStyleRem
         editor::tests::CompareBitmapToBitmap(
             RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
             "lighting-cascade", editor::tests::PixelmatchIdentityParams());
-        EXPECT_EQ(document.source(), source);
       }
       if (std::string_view(item.name) == "important") {
         document.querySelector("#r")->removeAttribute("style");

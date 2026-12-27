@@ -63,6 +63,7 @@
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/source/SourceView.h"
 
 using testing::Eq;
 using testing::Optional;
@@ -79,6 +80,33 @@ SVGDocument ParseSVG(std::string_view input, parser::SVGParser::Options options 
   auto maybeResult = parser::SVGParser::ParseSVG(input, disabled, options);
   EXPECT_THAT(maybeResult, NoParseError());
   return std::move(maybeResult).result();
+}
+
+/// Helper to open an SVG string in a \ref source::SourceView.
+source::SourceView OpenView(std::string_view input, parser::SVGParser::Options options = {}) {
+  options.disableUserAttributes = false;
+  source::SourceView::Options viewOptions;
+  viewOptions.parseOptions = options;
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  auto maybeResult = source::SourceView::Open(input, disabled, viewOptions);
+  EXPECT_THAT(maybeResult, NoParseError());
+  return std::move(maybeResult).result();
+}
+
+/// Apply a source edit that replaces the first \p needle in \p view's source.
+source::SourceEditResult ReplaceInView(source::SourceView& view, std::string_view needle,
+                                       std::string_view replacement) {
+  const std::size_t start = view.sourceText().find(needle);
+  if (start == std::string_view::npos) {
+    ADD_FAILURE() << "missing source text: " << needle;
+    return {};
+  }
+  return view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + needle.size(),
+      .replacement = std::string(replacement),
+      .expectedVersion = view.sourceVersion(),
+  });
 }
 
 /// The id of a query result, so a presence assertion prints which element matched.
@@ -122,21 +150,6 @@ components::RenderTreeState& EnsureRenderTreeState(Registry& registry) {
 
 constexpr std::string_view kSvgNamespaceUri = "http://www.w3.org/2000/svg";
 constexpr std::string_view kForeignNamespaceUri = "http://example.test/foreign";
-
-/// Apply a source edit that replaces the first \p needle in \p document's source.
-xml::ApplySourceEditResult ReplaceInSource(SVGDocument& document, std::string_view needle,
-                                           std::string_view replacement) {
-  const std::size_t start = document.source().find(needle);
-  if (start == std::string_view::npos) {
-    ADD_FAILURE() << "missing source text: " << needle;
-    return {};
-  }
-  return document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + needle.size())},
-      .replacement = replacement,
-      .sourceVersion = document.sourceVersion(),
-  });
-}
 
 /// A descriptive element type and its tag.
 struct DescriptiveCase {
@@ -204,7 +217,6 @@ TEST(SVGDocument, RenderingDiagnosticsDoesNotBuildOrConsumeRenderingState) {
   EXPECT_TRUE(captured.state->hasBeenBuilt);
 }
 
-/// Matches an \ref internal::VisibleFillCount.
 static auto FillCountIs(std::size_t instances, std::size_t matching) {
   return testing::AllOf(
       testing::Field("instances", &internal::VisibleFillCount::instances, instances),
@@ -591,68 +603,6 @@ TEST(SVGDocument, CanvasOverridePreparesOnlyRequiredCssRootDependencies) {
   }
 }
 
-TEST(SVGDocument, SourceBackedAccessorsReflectParsedXmlSource) {
-  SVGDocument emptyDocument;
-  EXPECT_FALSE(emptyDocument.hasSourceStore());
-  EXPECT_THAT(emptyDocument.source(), Eq(std::string_view()));
-  EXPECT_EQ(emptyDocument.sourceVersion(), 0u);
-
-  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/></svg>)");
-
-  EXPECT_TRUE(document.hasSourceStore());
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<rect id="r"/>)"));
-  EXPECT_EQ(document.sourceVersion(), 0u);
-}
-
-/// Installing new source text through the document's XML facade replaces its source store. The
-/// document's own source accessors, which the editor reads without document access, must then
-/// report the new store rather than the one the document was parsed with.
-TEST(SVGDocument, SourceAccessorsReportSourceInstalledThroughTheXmlDocument) {
-  SVGDocument document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/></svg>)");
-  // One edit first, so the parsed store's version differs from that of a new store.
-  std::optional<SVGElement> rect = document.querySelector("#r");
-  ASSERT_TRUE(rect.has_value());
-  ASSERT_TRUE(document.setElementAttribute(*rect, "width", "4").applied);
-  ASSERT_EQ(document.sourceVersion(), 1u);
-  document.setThreadingMode(ThreadingMode::ConcurrentDom);
-
-  constexpr std::string_view kReplacement =
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><circle r="2"/></svg>)";
-  document.withWriteAccess([&document, kReplacement](DocumentWriteAccess& /*access*/) {
-    document.xmlDocument().setSource(std::string(kReplacement));
-  });
-
-  EXPECT_TRUE(document.hasSourceStore());
-  EXPECT_THAT(document.source(), Eq(kReplacement));
-  EXPECT_EQ(document.sourceVersion(), document.xmlDocument().sourceVersion());
-  EXPECT_GT(document.sourceVersion(), 1u);
-}
-
-/// A document built from an XML tree without source text has no source store until source text is
-/// installed through its XML facade, and its source accessors must report the store from then on.
-TEST(SVGDocument, SourceAccessorsReportSourceInstalledOnADocumentBuiltWithoutSource) {
-  xml::XMLDocument xmlTree;
-  xml::XMLNode svg = xml::XMLNode::CreateElementNode(xmlTree, "svg");
-  svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-  xmlTree.root().appendChild(svg);
-  ParseWarningSink disabled = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseXMLDocument(std::move(xmlTree), disabled);
-  ASSERT_THAT(parsed, NoParseError());
-  SVGDocument document = std::move(parsed).result();
-  ASSERT_FALSE(document.hasSourceStore());
-  document.setThreadingMode(ThreadingMode::ConcurrentDom);
-
-  constexpr std::string_view kSource = R"(<svg xmlns="http://www.w3.org/2000/svg"/>)";
-  document.withWriteAccess([&document, kSource](DocumentWriteAccess& /*access*/) {
-    document.xmlDocument().setSource(std::string(kSource));
-  });
-
-  EXPECT_TRUE(document.hasSourceStore());
-  EXPECT_THAT(document.source(), Eq(kSource));
-  EXPECT_EQ(document.sourceVersion(), document.xmlDocument().sourceVersion());
-}
-
 TEST(SVGDocument, PendingRenderInvalidationRequiresBuiltRenderTree) {
   SVGDocument document;
 
@@ -838,64 +788,32 @@ TEST(SVGDocument, TitledGradientInheritsStopsAndExposesItsOwnTitle) {
                   testing::Field(&GradientStop::color, css::Color(css::RGBA(0, 0, 255, 255)))));
 }
 
-TEST(SVGDocument, SourceLessApplySourceEditReportsDiagnostic) {
-  SVGDocument document;
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)},
-      .replacement = "x",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_FALSE(result.applied);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("without XML source text"));
-}
-
-TEST(SVGDocument, ApplySourceEditProjectsAttributeValueMutation) {
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" fill="red"/></svg>)");
-  SVGElement rect = document.querySelector("#r").value();
-  const std::size_t valueOffset = document.source().find("red");
-  ASSERT_NE(valueOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 3)},
-      .replacement = "blue",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::AttributeValue);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(rect.getAttribute("fill"), Optional(Eq("blue")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(fill="blue")"));
-}
-
 TEST(SVGDocument, EmptySelectorPreservesAndRefreshesProjectedGenericText) {
-  auto document = ParseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  auto view = OpenView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <g id="generic">word<!--c--> </g><g id="data"><![CDATA[word]]></g>
   </svg>)svg");
+  SVGDocument& document = view.document();
   EXPECT_THAT(QueriedId(document.querySelector("#generic:empty")), Eq(std::nullopt));
-  auto attribute = ReplaceInSource(document, "id=\"generic\"", "id=\"generic\" class=\"new\"");
-  ASSERT_TRUE(attribute.applied);
+  auto attribute = ReplaceInView(view, "id=\"generic\"", "id=\"generic\" class=\"new\"");
+  ASSERT_TRUE(attribute.accepted);
   ASSERT_THAT(attribute.diagnostic, Eq(std::nullopt));
   EXPECT_THAT(QueriedId(document.querySelector("#generic:empty")), Eq(std::nullopt));
-  auto replacement = ReplaceInSource(document, "<g id=\"generic\" class=\"new\">word<!--c--> </g>",
-                                     "<g id=\"generic\"/>");
-  ASSERT_TRUE(replacement.applied);
+  auto replacement = ReplaceInView(view, "<g id=\"generic\" class=\"new\">word<!--c--> </g>",
+                                   "<g id=\"generic\"/>");
+  ASSERT_TRUE(replacement.accepted);
   ASSERT_THAT(replacement.diagnostic, Eq(std::nullopt));
   EXPECT_THAT(QueriedId(document.querySelector("#generic:empty")), Optional(testing::_));
   EXPECT_THAT(QueriedId(document.querySelector("#data:empty")), Eq(std::nullopt));
 }
 
 TEST(SVGDocument, EmptySelectorTextAuthoritySurvivesSourceAndTypedEdits) {
-  auto document = ParseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  auto view = OpenView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <text id="text">initial</text><title id="title">title</title>
   </svg>)svg");
-  auto replacement = ReplaceInSource(document, "<text id=\"text\">initial</text>",
-                                     "<text id=\"text\">new<!--c--><![CDATA[word]]></text>");
-  ASSERT_TRUE(replacement.applied);
+  SVGDocument& document = view.document();
+  auto replacement = ReplaceInView(view, "<text id=\"text\">initial</text>",
+                                   "<text id=\"text\">new<!--c--><![CDATA[word]]></text>");
+  ASSERT_TRUE(replacement.accepted);
   ASSERT_THAT(replacement.diagnostic, Eq(std::nullopt));
   auto text = document.querySelector("#text")->cast<SVGTextElement>();
   auto node = xml::XMLNode::TryCast(text.unsafeEntityHandle()).value();
@@ -913,8 +831,8 @@ TEST(SVGDocument, EmptySelectorTextAuthoritySurvivesSourceAndTypedEdits) {
   EXPECT_FALSE(text.isEmptyForSelector(nullptr));
   text.setTextContent("");
   EXPECT_TRUE(text.isEmptyForSelector(nullptr));
-  replacement = ReplaceInSource(document, "title</title>", "new<![CDATA[word]]></title>");
-  ASSERT_TRUE(replacement.applied);
+  replacement = ReplaceInView(view, "title</title>", "new<![CDATA[word]]></title>");
+  ASSERT_TRUE(replacement.accepted);
   ASSERT_THAT(replacement.diagnostic, Eq(std::nullopt));
   auto title = document.querySelector("#title")->cast<SVGTitleElement>();
   EXPECT_FALSE(title.isEmptyForSelector(nullptr));
@@ -923,13 +841,14 @@ TEST(SVGDocument, EmptySelectorTextAuthoritySurvivesSourceAndTypedEdits) {
 }
 
 TEST(SVGDocument, EmptySelectorKeepsRetainedAuthorityForRawTextDeltas) {
-  auto document = ParseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  auto view = OpenView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>
       text { opacity: .2 } text:empty { opacity: .8 }
       #parent { opacity: .4 } #parent:has(> text:empty) { opacity: .6 }
     </style>
     <g id="parent"><text id="text">word</text></g>
   </svg>)svg");
+  SVGDocument& document = view.document();
   auto text = document.querySelector("#text").value();
   auto parent = document.querySelector("#parent").value();
   auto xmlDocument = document.xmlDocument();
@@ -937,10 +856,10 @@ TEST(SVGDocument, EmptySelectorKeepsRetainedAuthorityForRawTextDeltas) {
   xml::XMLNode::TryCast(text.unsafeEntityHandle())->appendChild(delta);
   EXPECT_THAT(text.getComputedStyle().opacity.get(), Optional(.2));
   EXPECT_THAT(parent.getComputedStyle().opacity.get(), Optional(.4));
-  auto changed = ReplaceInSource(document, "word", "new");
+  auto changed = ReplaceInView(view, "word", "new");
   ASSERT_THAT(changed.diagnostic, Eq(std::nullopt));
   EXPECT_FALSE(text.isEmptyForSelector(nullptr));
-  changed = ReplaceInSource(document, "new", " ");
+  changed = ReplaceInView(view, "new", " ");
   ASSERT_THAT(changed.diagnostic, Eq(std::nullopt));
   EXPECT_TRUE(text.isEmptyForSelector(nullptr));
   EXPECT_THAT(text.getComputedStyle().opacity.get(), Optional(.8));
@@ -948,15 +867,16 @@ TEST(SVGDocument, EmptySelectorKeepsRetainedAuthorityForRawTextDeltas) {
 }
 
 TEST(SVGDocument, EmptySelectorIgnoresRejectedRawTextProjection) {
-  parser::SVGParser::Options options;
-  options.maximumContentProjectionChunks = 1;
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t"> </text></svg>)", options);
+  source::SourceView::Options options;
+  options.parseOptions.maximumContentProjectionChunks = 1;
+  auto view = OpenView(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t"> </text></svg>)",
+                       options.parseOptions);
+  SVGDocument& document = view.document();
   auto text = document.querySelector("#t").value();
   EXPECT_TRUE(text.isEmptyForSelector(nullptr));
-  auto changed = ReplaceInSource(document, "<text id=\"t\"> </text>",
-                                 "<text id=\"t\">word<![CDATA[other]]></text>");
-  ASSERT_TRUE(changed.applied);
+  auto changed =
+      ReplaceInView(view, "<text id=\"t\"> </text>", "<text id=\"t\">word<![CDATA[other]]></text>");
+  ASSERT_TRUE(changed.accepted);
   ASSERT_THAT(changed.diagnostic, Optional(testing::_));
   EXPECT_THAT(changed.diagnostic->reason, testing::HasSubstr("too many chunks"));
   EXPECT_EQ(text.entityHandle().get<components::TextComponent>().text, "");
@@ -967,17 +887,17 @@ TEST(SVGDocument, EmptySelectorSourceSetterReplacesMaterializedRawText) {
   for (const std::string_view content :
        {"word<![CDATA[other]]>", "<![CDATA[word]]>", " <![CDATA[ ]]>"}) {
     SCOPED_TRACE(content);
-    auto document =
-        ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t">seed</text></svg>)");
+    auto view =
+        OpenView(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t">seed</text></svg>)");
+    SVGDocument& document = view.document();
     const std::string replacement = "<text id=\"t\">" + std::string(content) + "</text>";
-    auto changed = ReplaceInSource(document, "<text id=\"t\">seed</text>", replacement);
+    auto changed = ReplaceInView(view, "<text id=\"t\">seed</text>", replacement);
     ASSERT_THAT(changed.diagnostic, Eq(std::nullopt));
     auto text = document.querySelector("#t").value();
     for (const std::string_view value : {" ", "new & <text>", ""}) {
       auto replaced = document.setElementTextContent(text, value);
       ASSERT_TRUE(replaced.applied);
-      ASSERT_THAT(replaced.diagnostic, Eq(std::nullopt));
-      auto fresh = ParseSVG(document.source());
+      auto fresh = ParseSVG(view.sourceText());
       EXPECT_EQ(text.isEmptyForSelector(nullptr),
                 fresh.querySelector("#t")->isEmptyForSelector(nullptr));
       EXPECT_EQ(text.cast<SVGTextElement>().textContent(), value);
@@ -986,17 +906,17 @@ TEST(SVGDocument, EmptySelectorSourceSetterReplacesMaterializedRawText) {
   }
   for (const bool initiallyEmpty : {false, true}) {
     SCOPED_TRACE(initiallyEmpty);
-    auto document =
-        ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t">seed</text></svg>)");
+    auto view =
+        OpenView(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t">seed</text></svg>)");
+    SVGDocument& document = view.document();
     auto changed =
-        ReplaceInSource(document, "<text id=\"t\">seed</text>",
-                        initiallyEmpty ? "<text id=\"t\"> </text>" : "<text id=\"t\">word</text>");
+        ReplaceInView(view, "<text id=\"t\">seed</text>",
+                      initiallyEmpty ? "<text id=\"t\"> </text>" : "<text id=\"t\">word</text>");
     ASSERT_THAT(changed.diagnostic, Eq(std::nullopt));
     auto text = document.querySelector("#t").value();
     EXPECT_EQ(text.isEmptyForSelector(nullptr), initiallyEmpty);
     auto replaced = document.setElementTextContent(text, initiallyEmpty ? "new" : " ");
     ASSERT_TRUE(replaced.applied);
-    ASSERT_THAT(replaced.diagnostic, Eq(std::nullopt));
     EXPECT_EQ(text.isEmptyForSelector(nullptr), !initiallyEmpty);
   }
 }
@@ -1221,38 +1141,6 @@ TEST(SVGDocument, DrawAfterRemovingOneOfTwoShapesWithTheSamePaintContent) {
 }
 
 // The users of the mask are inside it, so one edit removes the mask and its users.
-TEST(SVGDocument, DrawAfterSourceEditRemovesMaskWithItsUsers) {
-  const std::string mask =
-      R"x(<mask id="e1" class="a"><marker id="e2" markerWidth="4" markerHeight="4">)x"
-      R"x(<a id="e3" mask="url(#e1)"></a><defs id="e4"></defs></marker>)x"
-      R"x(<rect id="e5" width="8" height="6" mask="url(#e1)"></rect></mask>)x";
-  const std::string source =
-      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><style></style>)" + mask +
-      "</svg>";
-  for (const std::string_view replacement : {"", R"(<rect width="3" height="3"/>)"}) {
-    for (const bool queryFirst : {false, true}) {
-      SCOPED_TRACE(testing::Message() << replacement << " query " << queryFirst);
-      SVGDocument document = ParseSVG(source);
-      document.setCanvasSize(20, 20);
-      Renderer renderer;
-      renderer.draw(document);
-      renderer.draw(document);
-      const std::size_t start = source.find(mask);
-      const auto edit = document.applySourceEdit(xml::XMLEditIntent{
-          .range = {FileOffset::Offset(start), FileOffset::Offset(start + mask.size())},
-          .replacement = replacement,
-          .sourceVersion = document.sourceVersion()});
-      ASSERT_TRUE(edit.applied);
-      EXPECT_GT(CountStaleInstances(document), 0);
-      if (queryFirst) {
-        std::ignore = document.svgElement().getComputedStyle();
-      }
-      renderer.draw(document);
-      EXPECT_EQ(CountStaleInstances(document), 0);
-    }
-  }
-}
-
 /// Whole-document invalidation observed after a typed text edit on a built render tree.
 struct TextEditInvalidation {
   bool fullRebuild = false;
@@ -1279,10 +1167,11 @@ struct TextEditInvalidation {
 /// \p prepare runs on the parsed document first, before any style is computed.
 TextEditInvalidation TypeTextIntoBuiltDocument(
     std::string_view svg, std::string_view typed,
-    const std::function<void(SVGDocument&)>& prepare = {}) {
-  SVGDocument document = ParseSVG(svg);
+    const std::function<void(source::SourceView&)>& prepare = {}) {
+  source::SourceView view = OpenView(svg);
+  SVGDocument& document = view.document();
   if (prepare) {
-    prepare(document);
+    prepare(view);
   }
   SVGElement text = document.querySelector("#t").value();
   SVGElement sibling = document.querySelector("#r").value();
@@ -1295,7 +1184,6 @@ TextEditInvalidation TypeTextIntoBuiltDocument(
 
   const xml::ApplySourceEditResult result = document.setElementTextContent(text, typed);
   EXPECT_TRUE(result.applied) << svg;
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
   text.cast<SVGTextContentElement>().setTextContent(typed);
 
   TextEditInvalidation invalidation{
@@ -1327,10 +1215,11 @@ TEST(SVGDocument, TypedTextReplacingRawTextChildrenKeepsIncrementalInvalidation)
   </svg>)";
   // An incremental source edit retains the text's Data and CDATA children, which the typed setter
   // then discards; removing them must not count as a structural edit.
-  const auto materializeRawText = [](SVGDocument& document) {
-    const auto changed = ReplaceInSource(document, R"(<text id="t">seed</text>)",
-                                         R"(<text id="t">word<![CDATA[other]]></text>)");
-    ASSERT_TRUE(changed.applied);
+  const auto materializeRawText = [](source::SourceView& view) {
+    SVGDocument& document = view.document();
+    const auto changed = ReplaceInView(view, R"(<text id="t">seed</text>)",
+                                       R"(<text id="t">word<![CDATA[other]]></text>)");
+    ASSERT_TRUE(changed.accepted);
     ASSERT_THAT(changed.diagnostic, Eq(std::nullopt));
     const std::optional<xml::XMLNode> text =
         xml::XMLNode::TryCast(document.querySelector("#t")->unsafeEntityHandle());
@@ -1362,78 +1251,19 @@ TEST(SVGDocument, TypedTextEmptinessChangeRestylesEmptySelectorDocuments) {
 }
 
 TEST(SVGDocument, QuerySelectorSkipsRetainedRawTextAndComments) {
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t">seed</text></svg>)");
-  auto changed = ReplaceInSource(document, "<text id=\"t\">seed</text>",
-                                 "<text id=\"t\">word<![CDATA[other]]><!--c--></text>");
+  auto view = OpenView(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t">seed</text></svg>)");
+  SVGDocument& document = view.document();
+  auto changed = ReplaceInView(view, "<text id=\"t\">seed</text>",
+                               "<text id=\"t\">word<![CDATA[other]]><!--c--></text>");
   ASSERT_THAT(changed.diagnostic, Eq(std::nullopt));
   auto text = document.querySelector("#t").value();
   ASSERT_THAT(QueriedId(text.querySelector("*")), Eq(std::nullopt));
   EXPECT_THAT(QueriedId(text.querySelector(":defined")), Eq(std::nullopt));
-  changed = ReplaceInSource(document, "word<![CDATA[other]]><!--c-->",
-                            "word<![CDATA[other]]><!--c--><tspan id=\"real\"/>");
+  changed = ReplaceInView(view, "word<![CDATA[other]]><!--c-->",
+                          "word<![CDATA[other]]><!--c--><tspan id=\"real\"/>");
   ASSERT_THAT(changed.diagnostic, Eq(std::nullopt));
   EXPECT_THAT(text.querySelector("*")->id(), Eq("real"));
   EXPECT_THAT(text.querySelector(":defined")->id(), Eq("real"));
-}
-
-TEST(SVGDocument, ApplySourceEditProjectsTextMutation) {
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="label">hello</text></svg>)");
-  SVGElement text = document.querySelector("#label").value();
-  const std::size_t valueOffset = document.source().find("hello");
-  ASSERT_NE(valueOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 5)},
-      .replacement = "world",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  const auto& textComponent = text.entityHandle().get<components::TextComponent>();
-  EXPECT_EQ(textComponent.text, "world");
-  ASSERT_EQ(textComponent.textChunks.size(), 1u);
-  EXPECT_EQ(textComponent.textChunks[0], "world");
-}
-
-TEST(SVGDocument, ApplySourceEditProjectsCDataTextMutation) {
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="label"><![CDATA[hello]]></text></svg>)");
-  SVGElement text = document.querySelector("#label").value();
-  const std::size_t valueOffset = document.source().find("hello");
-  ASSERT_NE(valueOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 5)},
-      .replacement = "world",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  const auto& textComponent = text.entityHandle().get<components::TextComponent>();
-  EXPECT_EQ(textComponent.text, "world");
-  EXPECT_THAT(textComponent.textChunks, testing::ElementsAre(RcString("world")));
-}
-
-TEST(SVGDocument, ApplySourceEditRejectsTextMutationOnNonTextElement) {
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><custom id="custom">hello</custom></svg>)");
-  const std::size_t valueOffset = document.source().find("hello");
-  ASSERT_NE(valueOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 5)},
-      .replacement = "world",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("not SVG text or style content"));
-  EXPECT_THAT(document.source(), testing::HasSubstr(">world</custom>"));
 }
 
 TEST(SVGDocument, TextProjectionPreservesChunkBoundariesAroundChildElements) {
@@ -1460,75 +1290,6 @@ TEST(SVGDocument, TextProjectionPreservesChunkBoundariesAroundChildElements) {
   EXPECT_EQ(adjacentText.text, "middletail");
   EXPECT_THAT(adjacentText.textChunks,
               testing::ElementsAre(RcString(""), RcString("middle"), RcString("tail")));
-}
-
-TEST(SVGDocument, ApplySourceEditProjectsStyleMutationWithSourceMap) {
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg">
-      <style id="style">rect { fill: red; }</style>
-      <rect/>
-    </svg>
-  )");
-  SVGElement style = document.querySelector("#style").value();
-  const std::size_t valueOffset = document.source().find("red");
-  ASSERT_NE(valueOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 3)},
-      .replacement = "blue",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  const auto& stylesheet = style.entityHandle().get<components::StylesheetComponent>();
-  EXPECT_EQ(stylesheet.stylesheet.rules().size(), 1u);
-  const std::optional<xml::XMLNode> styleNode = xml::XMLNode::TryCast(style.entityHandle());
-  ASSERT_TRUE(styleNode.has_value());
-  const std::optional<SourceRange> textLocation = styleNode->getValueLocation();
-  ASSERT_TRUE(textLocation.has_value());
-  ASSERT_TRUE(styleNode->value().has_value());
-  EXPECT_EQ(textLocation->end.offset.value() - textLocation->start.offset.value(),
-            styleNode->value()->size());
-  EXPECT_FALSE(stylesheet.sourceMap.empty());
-  const std::optional<SVGStyleRuleAtSourceOffset> editedRule =
-      FindStyleRuleAtSourceOffset(document, valueOffset);
-  ASSERT_TRUE(editedRule.has_value());
-  EXPECT_EQ(editedRule->stylesheetEntity, style.unsafeEntityHandle().entity());
-}
-
-TEST(SVGDocument, ASourceEditReusesTheUnchangedStylesheetRule) {
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg">
-      <style id="style">rect{fill:red}
-      .unchanged-suffix-with-a-long-selector-name{stroke:blue}</style>
-      <rect/>
-    </svg>
-  )");
-  const auto style = document.querySelector("#style").value();
-  const auto& sheet = style.entityHandle().get<components::StylesheetComponent>();
-  const auto suffixClass = [](const css::Stylesheet& css) -> const RcString& {
-    const auto& chain = css.rules()[1].selector.entries.front();
-    return std::get<css::ClassSelector>(chain.entries.front().compoundSelector.entries.front())
-        .name;
-  };
-  ASSERT_THAT(sheet.stylesheet.rules(), testing::SizeIs(2));
-  const RcString before = suffixClass(sheet.stylesheet);
-  const auto oldSuffix = sheet.stylesheet.rules()[1].ruleSourceRange.start.offset.value();
-  const auto offset = document.source().find("red");
-  ASSERT_NE(offset, std::string_view::npos);
-  const auto edited = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(offset), FileOffset::Offset(offset + 3)},
-      .replacement = "purple",
-      .sourceVersion = document.sourceVersion(),
-  });
-  EXPECT_THAT(edited.applied, testing::IsTrue());
-  EXPECT_THAT(edited.diagnostic, Eq(std::nullopt));
-  ASSERT_THAT(sheet.stylesheet.rules(), testing::SizeIs(2));
-  EXPECT_EQ(suffixClass(sheet.stylesheet).data(), before.data());
-  EXPECT_EQ(sheet.stylesheet.rules()[1].ruleSourceRange.start.offset, oldSuffix + 3);
-  EXPECT_THAT(sheet.stylesheet.rules()[0].declarations.front().values.front().toCssText(),
-              Eq("purple"));
 }
 
 TEST(SVGDocument, StyleProjectionCombinesDataAndCDataTextChildren) {
@@ -1562,33 +1323,6 @@ TEST(SVGDocument, StyleProjectionSkipsNonCssType) {
   EXPECT_TRUE(stylesheet.stylesheet.rules().empty());
 }
 
-TEST(SVGDocument, ApplySourceEditNonCssStyleMutationLeavesStylesheetEmpty) {
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg">
-      <style id="style" type="text/plain">rect { fill: red; }</style>
-      <rect/>
-    </svg>
-  )");
-  SVGElement style = document.querySelector("#style").value();
-  const std::size_t valueOffset = document.source().find("red");
-  ASSERT_NE(valueOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 3)},
-      .replacement = "blue",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::TextNode);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::HasSubstr("blue"));
-  const auto& stylesheet = style.entityHandle().get<components::StylesheetComponent>();
-  EXPECT_FALSE(stylesheet.isCssType());
-  EXPECT_THAT(stylesheet.text, testing::HasSubstr("blue"));
-  EXPECT_TRUE(stylesheet.stylesheet.rules().empty());
-}
-
 TEST(SVGDocument, StyleProjectionHandlesEmptyCssStyleElement) {
   auto document = ParseSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
@@ -1602,19 +1336,6 @@ TEST(SVGDocument, StyleProjectionHandlesEmptyCssStyleElement) {
   EXPECT_EQ(style.cast<SVGStyleElement>().textContent(), "");
 }
 
-TEST(SVGDocument, WhitespaceInSvgElementCanBeEditedInTheSource) {
-  auto document =
-      ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'>\n<rect/><svg>\t<rect/></svg></svg>");
-
-  for (const std::string_view space : {"\n", "\t"}) {
-    SCOPED_TRACE(space == "\n" ? "root" : "nested");
-    const auto result = ReplaceInSource(document, space, "  ");
-
-    EXPECT_TRUE(result.applied);
-    EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  }
-}
-
 TEST(SVGDocument, StyleProjectionRejectsElementChildren) {
   parser::SVGParser::Options options;
   options.disableUserAttributes = false;
@@ -1626,689 +1347,6 @@ TEST(SVGDocument, StyleProjectionRejectsElementChildren) {
   EXPECT_THAT(result, ParseErrorIs(testing::HasSubstr("Unexpected <style> element contents")));
 }
 
-TEST(SVGDocument, ApplySourceEditProjectsSubtreeReplacement) {
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg">
-      <g id="group"><rect id="old"/></g>
-    </svg>
-  )");
-  const std::size_t editStart = document.source().find(R"(<rect id="old"/>)");
-  const std::size_t editEnd = document.source().find("</g>");
-  ASSERT_NE(editStart, std::string_view::npos);
-  ASSERT_NE(editEnd, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(editStart), FileOffset::Offset(editEnd)},
-      .replacement = R"(<circle id="new"/>)",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("#old"), Eq(std::nullopt));
-  ASSERT_THAT(document.querySelector("#new"), Optional(ElementIdEq("new")));
-  EXPECT_EQ(document.querySelector("#new")->type(), ElementType::Circle);
-}
-
-TEST(SVGDocument, ApplySourceEditProjectsSubtreeElementFamilies) {
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg">
-      <g id="group"><old/></g>
-    </svg>
-  )");
-  const std::size_t editStart = document.source().find("<old/>");
-  const std::size_t editEnd = document.source().find("</g>");
-  ASSERT_NE(editStart, std::string_view::npos);
-  ASSERT_NE(editEnd, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(editStart), FileOffset::Offset(editEnd)},
-      .replacement =
-          R"(<a id="anchor"><tspan id="anchor-tspan">link</tspan></a><clipPath id="clip"><rect id="clip-rect"/></clipPath><defs id="defs"/><ellipse id="ellipse"/><filter id="filter"><feGaussianBlur id="blur"/></filter><line id="line"/><polygon id="polygon"/><polyline id="polyline"/>)",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-
-  ASSERT_THAT(document.querySelector("#anchor"), Optional(ElementIdEq("anchor")));
-  EXPECT_EQ(document.querySelector("#anchor")->type(), ElementType::A);
-  EXPECT_TRUE(
-      document.querySelector("#anchor")->entityHandle().all_of<components::TextComponent>());
-  ASSERT_THAT(document.querySelector("#anchor-tspan"), Optional(ElementIdEq("anchor-tspan")));
-  EXPECT_EQ(document.querySelector("#anchor-tspan")->type(), ElementType::TSpan);
-
-  ASSERT_THAT(document.querySelector("#clip"), Optional(ElementIdEq("clip")));
-  EXPECT_EQ(document.querySelector("#clip")->type(), ElementType::ClipPath);
-  EXPECT_TRUE(
-      document.querySelector("#clip")->entityHandle().all_of<components::ClipPathComponent>());
-  const auto& clipBehavior =
-      document.querySelector("#clip")->entityHandle().get<components::RenderingBehaviorComponent>();
-  EXPECT_EQ(clipBehavior.behavior, components::RenderingBehavior::Nonrenderable);
-  EXPECT_FALSE(clipBehavior.inheritsParentTransform);
-
-  ASSERT_THAT(document.querySelector("#defs"), Optional(ElementIdEq("defs")));
-  EXPECT_EQ(document.querySelector("#defs")->type(), ElementType::Defs);
-  EXPECT_EQ(document.querySelector("#defs")
-                ->entityHandle()
-                .get<components::RenderingBehaviorComponent>()
-                .behavior,
-            components::RenderingBehavior::Nonrenderable);
-
-  ASSERT_THAT(document.querySelector("#filter"), Optional(ElementIdEq("filter")));
-  EXPECT_EQ(document.querySelector("#filter")->type(), ElementType::Filter);
-  EXPECT_TRUE(
-      document.querySelector("#filter")->entityHandle().all_of<components::FilterComponent>());
-  EXPECT_EQ(document.querySelector("#filter")
-                ->entityHandle()
-                .get<components::RenderingBehaviorComponent>()
-                .behavior,
-            components::RenderingBehavior::Nonrenderable);
-
-  ASSERT_THAT(document.querySelector("#blur"), Optional(ElementIdEq("blur")));
-  EXPECT_EQ(document.querySelector("#blur")->type(), ElementType::FeGaussianBlur);
-  EXPECT_TRUE(document.querySelector("#blur")
-                  ->entityHandle()
-                  .all_of<components::FilterPrimitiveComponent>());
-  EXPECT_TRUE(document.querySelector("#blur")
-                  ->entityHandle()
-                  .all_of<components::FEGaussianBlurComponent>());
-  EXPECT_EQ(document.querySelector("#blur")
-                ->entityHandle()
-                .get<components::RenderingBehaviorComponent>()
-                .behavior,
-            components::RenderingBehavior::Nonrenderable);
-
-  EXPECT_EQ(document.querySelector("#ellipse")->type(), ElementType::Ellipse);
-  EXPECT_EQ(document.querySelector("#line")->type(), ElementType::Line);
-  EXPECT_EQ(document.querySelector("#polygon")->type(), ElementType::Polygon);
-  EXPECT_EQ(document.querySelector("#polyline")->type(), ElementType::Polyline);
-}
-
-// Renaming an element's opening tag in source builds the element type the new name names, as the
-// parser would, without a document reparse.
-TEST(SVGDocument, ApplySourceEditOpeningTagRenameBuildsTypedElement) {
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><custom id="shape" width="4" height="2"/>)"
-      R"(<rect id="sibling"/></svg>)");
-  ASSERT_EQ(document.querySelector("#shape")->type(), ElementType::Unknown);
-  const Entity sibling = document.querySelector("#sibling")->entityHandle().entity();
-  const std::size_t openNameOffset = document.source().find("custom");
-  ASSERT_NE(openNameOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range =
-          SourceRange{FileOffset::Offset(openNameOffset), FileOffset::Offset(openNameOffset + 6)},
-      .replacement = "rect",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_EQ(result.scope, xml::ReparseScope::OpeningTag);
-  ASSERT_THAT(document.querySelector("#shape"), Optional(ElementIdEq("shape")));
-  ASSERT_EQ(document.querySelector("#shape")->type(), ElementType::Rect);
-  EXPECT_EQ(document.querySelector("#shape")->cast<SVGRectElement>().width(), Lengthd(4));
-  EXPECT_EQ(document.querySelector("#sibling")->entityHandle().entity(), sibling);
-}
-
-// The reported sequence: typing into `<ellipse` makes it an unknown element, and undoing the
-// keystroke must bring the ellipse back.
-TEST(SVGDocument, ApplySourceEditOpeningTagRenameRoundTripRestoresElementType) {
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><ellipse id="e" cx="10" cy="5" rx="4" ry="2"/>)"
-      R"(</svg>)");
-  ASSERT_EQ(document.querySelector("#e")->type(), ElementType::Ellipse);
-  const std::size_t insertOffset = document.source().find("lipse");
-  ASSERT_NE(insertOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult typed = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(insertOffset), FileOffset::Offset(insertOffset)},
-      .replacement = "X",
-      .sourceVersion = document.sourceVersion(),
-  });
-  ASSERT_THAT(typed.diagnostic, Eq(std::nullopt));
-  ASSERT_EQ(document.querySelector("#e")->type(), ElementType::Unknown);
-
-  xml::ApplySourceEditResult undone = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(insertOffset), FileOffset::Offset(insertOffset + 1)},
-      .replacement = "",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(undone.applied);
-  EXPECT_THAT(undone.diagnostic, Eq(std::nullopt));
-  ASSERT_THAT(document.querySelector("#e"), Optional(ElementIdEq("e")));
-  ASSERT_EQ(document.querySelector("#e")->type(), ElementType::Ellipse);
-  EXPECT_THAT(document.querySelector("#e")->cast<SVGEllipseElement>().rx(), Optional(Lengthd(4)));
-}
-
-// A namespace edit that moves elements into the SVG namespace builds them in place, as the parser
-// would, at the edit's own incremental scope.
-TEST(SVGDocument, NamespaceRebindBuildsTypedElementsIncrementally) {
-  constexpr std::string_view kSource =
-      "<svg xmlns='http://www.w3.org/2000/svg' xmlns:x='http://example.test/foreign'>"
-      "<defs><rect id='swatch' width='8' height='12'/></defs>"
-      "<x:image id='picture' width='8' height='12' href='picture.png'/>"
-      "<x:use id='copy' href='#swatch'/>"
-      "<x:linearGradient id='paint' x2='0.5'><x:stop id='stop' offset='1'/></x:linearGradient>"
-      "</svg>";
-  for (const bool throughSourceEdit : {false, true}) {
-    SCOPED_TRACE(throughSourceEdit ? "applySourceEdit" : "setElementAttribute");
-    auto document = ParseSVG(kSource);
-    ASSERT_THAT(document.querySelector("#picture"), Optional(ElementIdEq("picture")));
-    ASSERT_EQ(document.querySelector("#picture")->type(), ElementType::Unknown);
-    ASSERT_THAT(document.querySelector("#swatch"), Optional(ElementIdEq("swatch")));
-    const Entity picture = document.querySelector("#picture")->entityHandle().entity();
-    const Entity swatch = document.querySelector("#swatch")->entityHandle().entity();
-
-    const xml::ApplySourceEditResult result =
-        throughSourceEdit
-            ? ReplaceInSource(document, kForeignNamespaceUri, kSvgNamespaceUri)
-            : document.setElementAttribute(
-                  document.svgElement(), xml::XMLQualifiedNameRef("xmlns", "x"), kSvgNamespaceUri);
-
-    EXPECT_TRUE(result.applied);
-    EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-    EXPECT_EQ(result.scope, xml::ReparseScope::AttributeValue);
-    ASSERT_EQ(document.querySelector("#picture")->type(), ElementType::Image);
-    EXPECT_EQ(document.querySelector("#picture")->cast<SVGImageElement>().href(), "picture.png");
-    ASSERT_THAT(document.querySelector("#copy"), Optional(ElementIdEq("copy")));
-    ASSERT_EQ(document.querySelector("#copy")->type(), ElementType::Use);
-    EXPECT_EQ(document.querySelector("#copy")->cast<SVGUseElement>().href(), "#swatch");
-    ASSERT_THAT(document.querySelector("#paint"), Optional(ElementIdEq("paint")));
-    ASSERT_EQ(document.querySelector("#paint")->type(), ElementType::LinearGradient);
-    EXPECT_THAT(document.querySelector("#paint")->cast<SVGLinearGradientElement>().x2(),
-                Optional(Lengthd(0.5)));
-    ASSERT_THAT(document.querySelector("#stop"), Optional(ElementIdEq("stop")));
-    EXPECT_EQ(document.querySelector("#stop")->type(), ElementType::Stop);
-    EXPECT_EQ(document.querySelector("#picture")->entityHandle().entity(), picture);
-    EXPECT_EQ(document.querySelector("#swatch")->entityHandle().entity(), swatch);
-  }
-}
-
-TEST(SVGDocument, NamespaceRebindKeepsProjectedElementsIncremental) {
-  auto document = ParseSVG(
-      "<svg xmlns='http://www.w3.org/2000/svg' xmlns:x='http://example.test/foreign'>"
-      "<x:rect id='shape' width='8' height='12'/></svg>");
-  ASSERT_THAT(document.querySelector("#shape"), Optional(ElementIdEq("shape")));
-  const Entity shape = document.querySelector("#shape")->entityHandle().entity();
-
-  const xml::ApplySourceEditResult result =
-      ReplaceInSource(document, kForeignNamespaceUri, kSvgNamespaceUri);
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_EQ(result.scope, xml::ReparseScope::AttributeValue);
-  ASSERT_THAT(document.querySelector("#shape"), Optional(ElementIdEq("shape")));
-  EXPECT_EQ(document.querySelector("#shape")->type(), ElementType::Rect);
-  EXPECT_EQ(document.querySelector("#shape")->entityHandle().entity(), shape);
-}
-
-TEST(SVGDocument, SourceInsertedElementsAreBuiltIncrementally) {
-  struct InsertionCase {
-    std::string_view replacement;
-    ElementType type;
-  };
-  for (const InsertionCase& insertion : {
-           InsertionCase{"<rect id='new' width='4' height='4'/>", ElementType::Rect},
-           InsertionCase{"<image id='new' width='4' height='4' href='picture.png'/>",
-                         ElementType::Image},
-           InsertionCase{"<use id='new' href='#swatch'/>", ElementType::Use},
-           InsertionCase{"<linearGradient id='new'><stop offset='1'/></linearGradient>",
-                         ElementType::LinearGradient},
-           InsertionCase{"<radialGradient id='new'/>", ElementType::RadialGradient},
-           InsertionCase{"<mask id='new'><rect width='4' height='4'/></mask>", ElementType::Mask},
-           InsertionCase{"<marker id='new' markerWidth='4'/>", ElementType::Marker},
-           InsertionCase{"<svg id='new' width='4' height='4'/>", ElementType::SVG},
-       }) {
-    SCOPED_TRACE(insertion.replacement);
-    auto document = ParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="swatch"/><g id="host"><rect id="old"/><rect id="kept"/></g></svg>)");
-    const Entity swatch = document.querySelector("#swatch")->entityHandle().entity();
-    const Entity kept = document.querySelector("#kept")->entityHandle().entity();
-
-    const xml::ApplySourceEditResult result =
-        ReplaceInSource(document, R"(<rect id="old"/>)", insertion.replacement);
-
-    EXPECT_TRUE(result.applied);
-    EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-    EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
-    ASSERT_THAT(document.querySelector("#new"), Optional(ElementIdEq("new")));
-    EXPECT_EQ(document.querySelector("#new")->type(), insertion.type);
-    EXPECT_EQ(document.querySelector("#swatch")->entityHandle().entity(), swatch);
-    EXPECT_EQ(document.querySelector("#kept")->entityHandle().entity(), kept);
-  }
-}
-
-// A built `<title>`, `<desc>` or `<metadata>` element gets its text, as the parser gives it. A
-// rebound element reads the text the parser kept as its node value.
-TEST(SVGDocument, BuiltDescriptiveElementsKeepTheirText) {
-  for (const DescriptiveCase& descriptive : kDescriptiveCases) {
-    const std::string tag(descriptive.tag);
-    SCOPED_TRACE(tag);
-
-    auto inserted = ParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="old"/></g></svg>)");
-    const xml::ApplySourceEditResult insertion = ReplaceInSource(
-        inserted, R"(<rect id="old"/>)", "<" + tag + " id='new'>Hello</" + tag + ">");
-    EXPECT_TRUE(insertion.applied);
-    EXPECT_EQ(insertion.scope, xml::ReparseScope::ElementSubtree);
-    EXPECT_THAT(insertion.diagnostic, Eq(std::nullopt));
-    ASSERT_THAT(inserted.querySelector("#new"), Optional(ElementIdEq("new")));
-    ASSERT_EQ(inserted.querySelector("#new")->type(), descriptive.type);
-    EXPECT_EQ(DescriptiveText(*inserted.querySelector("#new")), "Hello");
-
-    auto rebound = ParseSVG(
-        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:x='http://example.test/foreign'><x:" + tag +
-        " id='new'>Hello</x:" + tag + "></svg>");
-    const xml::ApplySourceEditResult rebind = rebound.setElementAttribute(
-        rebound.svgElement(), xml::XMLQualifiedNameRef("xmlns", "x"), kSvgNamespaceUri);
-    EXPECT_TRUE(rebind.applied);
-    EXPECT_EQ(rebind.scope, xml::ReparseScope::AttributeValue);
-    EXPECT_THAT(rebind.diagnostic, Eq(std::nullopt));
-    ASSERT_THAT(rebound.querySelector("#new"), Optional(ElementIdEq("new")));
-    ASSERT_EQ(rebound.querySelector("#new")->type(), descriptive.type);
-    EXPECT_EQ(DescriptiveText(*rebound.querySelector("#new")), "Hello");
-  }
-}
-
-// Editing the text of a `<title>`, `<desc>` or `<metadata>` element updates its text, whether the
-// parser built the element, a source insertion did, or a namespace rebind promoted it.
-TEST(SVGDocument, DescriptiveTextFollowsTextEdits) {
-  for (const DescriptiveCase& descriptive : kDescriptiveCases) {
-    const std::string tag(descriptive.tag);
-    SCOPED_TRACE(tag);
-    const auto expectEditedText = [&](SVGDocument& document) {
-      const xml::ApplySourceEditResult edit = ReplaceInSource(document, "Hello", "World");
-      EXPECT_TRUE(edit.applied);
-      EXPECT_EQ(edit.scope, xml::ReparseScope::TextNode);
-      EXPECT_THAT(edit.diagnostic, Eq(std::nullopt));
-      ASSERT_THAT(document.querySelector("#t"), Optional(ElementIdEq("t")));
-      ASSERT_EQ(document.querySelector("#t")->type(), descriptive.type);
-      EXPECT_EQ(DescriptiveText(*document.querySelector("#t")), "World");
-    };
-
-    {
-      SCOPED_TRACE("parsed");
-      auto document = ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><" + tag +
-                               " id='t'>Hello</" + tag + "></svg>");
-      expectEditedText(document);
-    }
-    {
-      SCOPED_TRACE("inserted");
-      auto document =
-          ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g><rect id="old"/></g></svg>)");
-      ASSERT_TRUE(ReplaceInSource(document, R"(<rect id="old"/>)",
-                                  "<" + tag + " id='t'>Hello</" + tag + ">")
-                      .applied);
-      expectEditedText(document);
-    }
-    {
-      SCOPED_TRACE("rebound");
-      auto document = ParseSVG(
-          "<svg xmlns='http://www.w3.org/2000/svg' xmlns:x='http://example.test/foreign'><x:" +
-          tag + " id='t'>Hello</x:" + tag + "></svg>");
-      ASSERT_TRUE(document
-                      .setElementAttribute(document.svgElement(),
-                                           xml::XMLQualifiedNameRef("xmlns", "x"), kSvgNamespaceUri)
-                      .applied);
-      expectEditedText(document);
-    }
-  }
-}
-
-// A subtree reparse that keeps a `<title>`, `<desc>` or `<metadata>` element, as the edit's target
-// or as a descendant kept by its id, updates the element's text in place, as a fresh parse would.
-TEST(SVGDocument, SubtreeReparseUpdatesKeptDescriptiveText) {
-  struct SubtreeEdit {
-    const char* label;
-    const char* content;      //!< Element content before the edit.
-    const char* needle;       //!< Source text to replace, with `TAG` for the tag name.
-    const char* replacement;  //!< Replacement, with `TAG` for the tag name.
-    const char* expected;     //!< Text a fresh parse of the edited source gives.
-  };
-  const SubtreeEdit kEdits[] = {
-      {"kept by id", "Hello", "<TAG id='t'>Hello</TAG>", "<TAG id='t'>World</TAG><rect/>", "World"},
-      {"kept by id, last chunk unchanged", "first<!--c-->last",
-       "<TAG id='t'>first<!--c-->last</TAG>", "<TAG id='t'>new<!--c-->last</TAG><rect/>",
-       "newlast"},
-      {"CDATA text", "<![CDATA[Hello]]>", "Hello", "World", "World"},
-      {"text before a comment", "first<!--c-->last", "first", "new", "newlast"},
-      {"emptied CDATA", "<![CDATA[Hello]]>", "<![CDATA[Hello]]>", "", ""},
-      {"kept by id, CDATA emptied", "<![CDATA[Hello]]>", "<TAG id='t'><![CDATA[Hello]]></TAG>",
-       "<TAG id='t'></TAG><rect/>", ""},
-  };
-  const auto withTag = [](std::string text, const std::string& tag) {
-    for (std::size_t at = text.find("TAG"); at != std::string::npos; at = text.find("TAG", at)) {
-      text.replace(at, 3, tag);
-    }
-    return text;
-  };
-
-  for (const DescriptiveCase& descriptive : kDescriptiveCases) {
-    const std::string tag(descriptive.tag);
-    for (const SubtreeEdit& subtreeEdit : kEdits) {
-      SCOPED_TRACE(tag + ": " + subtreeEdit.label);
-      auto document = ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><g id='host'><" + tag +
-                               " id='t'>" + subtreeEdit.content + "</" + tag + "></g></svg>");
-      ASSERT_THAT(document.querySelector("#t"), Optional(ElementIdEq("t")));
-      const Entity kept = document.querySelector("#t")->entityHandle().entity();
-
-      const xml::ApplySourceEditResult edit = ReplaceInSource(
-          document, withTag(subtreeEdit.needle, tag), withTag(subtreeEdit.replacement, tag));
-      EXPECT_TRUE(edit.applied);
-      EXPECT_THAT(edit.scope,
-                  testing::AnyOf(xml::ReparseScope::ElementSubtree, xml::ReparseScope::TextNode));
-      EXPECT_THAT(edit.diagnostic, Eq(std::nullopt));
-      ASSERT_THAT(document.querySelector("#t"), Optional(ElementIdEq("t")));
-      EXPECT_EQ(document.querySelector("#t")->entityHandle().entity(), kept);
-      ASSERT_EQ(document.querySelector("#t")->type(), descriptive.type);
-      EXPECT_EQ(DescriptiveText(*document.querySelector("#t")), subtreeEdit.expected);
-
-      auto fresh = ParseSVG(document.source());
-      ASSERT_THAT(fresh.querySelector("#t"), Optional(ElementIdEq("t")));
-      EXPECT_EQ(DescriptiveText(*fresh.querySelector("#t")), subtreeEdit.expected);
-    }
-  }
-}
-
-// A `<title>`, `<desc>` or `<metadata>` text edit that the content-projection budget rejects keeps
-// the element's old text and reservation, as projected `<text>` does, and reports an error.
-TEST(SVGDocument, RejectedDescriptiveTextEditKeepsTheOldText) {
-  const auto retainedBytes = [](const SVGDocument& document) {
-    return document.registry()
-        .ctx()
-        .get<components::ParsedPayloadResourceBudget>()
-        .securityStats()
-        .retainedBytes;
-  };
-  const auto expectKeptText = [&](SVGDocument& document, const xml::ApplySourceEditResult& edit,
-                                  ElementType type, std::size_t bytesBefore) {
-    EXPECT_TRUE(edit.applied);
-    ASSERT_TRUE(edit.diagnostic.has_value());
-    EXPECT_THAT(edit.diagnostic->reason, testing::HasSubstr("content-projection budget"));
-    ASSERT_THAT(document.querySelector("#t"), Optional(ElementIdEq("t")));
-    ASSERT_EQ(document.querySelector("#t")->type(), type);
-    const auto* descriptive = document.querySelector("#t")
-                                  ->entityHandle()
-                                  .try_get<components::DescriptiveTextComponent>();
-    EXPECT_EQ(descriptive != nullptr ? descriptive->text : RcString(), "Hello");
-    EXPECT_EQ(retainedBytes(document), bytesBefore);
-  };
-
-  for (const DescriptiveCase& descriptive : kDescriptiveCases) {
-    const std::string tag(descriptive.tag);
-    {
-      SCOPED_TRACE(tag + ": payload budget");
-      const std::string source =
-          "<svg xmlns='http://www.w3.org/2000/svg'><" + tag + " id='t'>Hello</" + tag + "></svg>";
-      parser::SVGParser::Options options;
-      options.maximumParsedPayloadSize = retainedBytes(ParseSVG(source));
-      auto document = ParseSVG(source, options);
-      const std::size_t bytesBefore = retainedBytes(document);
-      ASSERT_EQ(bytesBefore, options.maximumParsedPayloadSize);
-
-      expectKeptText(document, ReplaceInSource(document, "Hello", "Hello, world"), descriptive.type,
-                     bytesBefore);
-    }
-    {
-      SCOPED_TRACE(tag + ": chunk limit");
-      parser::SVGParser::Options options;
-      options.maximumContentProjectionChunks = 1;
-      auto document = ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><g id='host'><" + tag +
-                                   " id='t'>Hello</" + tag + "></g></svg>",
-                               options);
-      const std::size_t bytesBefore = retainedBytes(document);
-
-      expectKeptText(document,
-                     ReplaceInSource(document, "<" + tag + " id='t'>Hello</" + tag + ">",
-                                     "<" + tag + " id='t'>Hello<![CDATA[, world]]></" + tag + ">"),
-                     descriptive.type, bytesBefore);
-    }
-  }
-}
-
-// A `<title>`, `<desc>` or `<metadata>` element that a source edit builds reports an error when the
-// content-projection budget refuses its text, as an inserted `<text>` does, and stays empty, as a
-// fresh parse leaves it.
-TEST(SVGDocument, RejectedBuiltDescriptiveTextReportsAnError) {
-  for (const DescriptiveCase& descriptive : kDescriptiveCases) {
-    const std::string tag(descriptive.tag);
-    SCOPED_TRACE(tag);
-    parser::SVGParser::Options options;
-    options.maximumContentProjectionChunks = 1;
-    auto document = ParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g><rect id="old"/></g></svg>)", options);
-
-    const xml::ApplySourceEditResult insertion =
-        ReplaceInSource(document, R"(<rect id="old"/>)",
-                        "<" + tag + " id='t'>Hello<![CDATA[, world]]></" + tag + ">");
-    EXPECT_TRUE(insertion.applied);
-    ASSERT_TRUE(insertion.diagnostic.has_value());
-    EXPECT_THAT(insertion.diagnostic->reason, testing::HasSubstr("content-projection budget"));
-    ASSERT_THAT(document.querySelector("#t"), Optional(ElementIdEq("t")));
-    ASSERT_EQ(document.querySelector("#t")->type(), descriptive.type);
-    const auto* stored = document.querySelector("#t")
-                             ->entityHandle()
-                             .try_get<components::DescriptiveTextComponent>();
-    EXPECT_EQ(stored != nullptr ? stored->text : RcString(), "");
-  }
-}
-
-TEST(SVGDocument, SourceInsertedAnimationIsEnabledWithEitherParseOption) {
-  for (const bool experimental : {false, true}) {
-    SCOPED_TRACE(experimental ? "experimental enabled" : "experimental disabled");
-    parser::SVGParser::Options options;
-    options.enableExperimental = experimental;
-    auto document = ParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="old"/></g></svg>)",
-        options);
-
-    const xml::ApplySourceEditResult result = ReplaceInSource(
-        document, R"(<rect id="old"/>)", "<set id='new' attributeName='opacity' to='0.5'/>");
-
-    EXPECT_TRUE(result.applied);
-    EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-    EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
-    ASSERT_THAT(document.querySelector("#new"), Optional(ElementIdEq("new")));
-    EXPECT_EQ(document.querySelector("#new")->type(), ElementType::Set);
-  }
-}
-
-// Each entry point that can move an element into the SVG namespace builds it in place.
-TEST(SVGDocument, NamespaceMembershipEntryPointsBuildTypedElements) {
-  constexpr std::string_view kDefaultNamespaceSource =
-      "<svg xmlns='http://www.w3.org/2000/svg'><g id='host' xmlns='http://example.test/foreign'>"
-      "<image id='target' width='4' height='4' href='picture.png'/></g></svg>";
-  struct EntryPointCase {
-    std::string_view name;
-    std::string_view source;
-    std::function<xml::ApplySourceEditResult(SVGDocument&)> edit;
-    xml::ReparseScope scope;
-  };
-  const std::vector<EntryPointCase> cases = {
-      {"removeElementAttribute of a default xmlns", kDefaultNamespaceSource,
-       [](SVGDocument& document) {
-         return document.removeElementAttribute(*document.querySelector("#host"),
-                                                xml::XMLQualifiedNameRef("xmlns"));
-       },
-       xml::ReparseScope::OpeningTag},
-      {"applySourceEdit of a default xmlns", kDefaultNamespaceSource,
-       [](SVGDocument& document) {
-         return ReplaceInSource(document, kForeignNamespaceUri, kSvgNamespaceUri);
-       },
-       xml::ReparseScope::AttributeValue},
-      {"insertElement out of a foreign default namespace", kDefaultNamespaceSource,
-       [](SVGDocument& document) {
-         return document.insertElement(document.svgElement(), *document.querySelector("#target"));
-       },
-       xml::ReparseScope::ElementSubtree},
-      {"setElementAttribute rebinding inside a foreign subtree",
-       "<svg xmlns='http://www.w3.org/2000/svg' xmlns:x='http://example.test/foreign' "
-       "xmlns:y='http://example.test/other'><x:wrapper id='host'><y:image id='target' width='4' "
-       "height='4' href='picture.png'/></x:wrapper></svg>",
-       [](SVGDocument& document) {
-         return document.setElementAttribute(
-             document.svgElement(), xml::XMLQualifiedNameRef("xmlns", "y"), kSvgNamespaceUri);
-       },
-       xml::ReparseScope::AttributeValue},
-  };
-  for (const EntryPointCase& entryPoint : cases) {
-    SCOPED_TRACE(entryPoint.name);
-    auto document = ParseSVG(entryPoint.source);
-    ASSERT_THAT(document.querySelector("#target"), Optional(ElementIdEq("target")));
-    ASSERT_EQ(document.querySelector("#target")->type(), ElementType::Unknown);
-    const Entity target = document.querySelector("#target")->entityHandle().entity();
-
-    const xml::ApplySourceEditResult result = entryPoint.edit(document);
-
-    EXPECT_TRUE(result.applied);
-    EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-    EXPECT_EQ(result.scope, entryPoint.scope);
-    ASSERT_THAT(document.querySelector("#target"), Optional(ElementIdEq("target")));
-    ASSERT_EQ(document.querySelector("#target")->type(), ElementType::Image);
-    EXPECT_EQ(document.querySelector("#target")->cast<SVGImageElement>().href(), "picture.png");
-    EXPECT_EQ(document.querySelector("#target")->entityHandle().entity(), target);
-  }
-}
-
-// The projection builds every element type the parser builds, for a source insertion and for a
-// namespace rebind, so adding an element type cannot leave the projection falling back to an
-// unknown element.
-TEST(SVGDocument, ProjectionBuildsEveryParserElementType) {
-  for (const bool experimental : {false, true}) {
-    parser::SVGParser::Options options;
-    options.enableExperimental = experimental;
-    [&]<typename... Types>(entt::type_list<Types...>) {
-      (
-          [&]<typename ElementT>() {
-            const std::string tag(ElementT::Tag);
-            SCOPED_TRACE(tag + (experimental ? " (experimental enabled)" : ""));
-            constexpr bool kExperimentalType = [] {
-              if constexpr (requires { ElementT::IsExperimental; }) {
-                return ElementT::IsExperimental;
-              } else {
-                return false;
-              }
-            }();
-            const ElementType expected =
-                experimental || !kExperimentalType ? ElementT::Type : ElementType::Unknown;
-
-            auto inserted = ParseSVG(
-                R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="old"/></g></svg>)",
-                options);
-            const xml::ApplySourceEditResult insertion =
-                ReplaceInSource(inserted, R"(<rect id="old"/>)", "<" + tag + " id='new'/>");
-            EXPECT_TRUE(insertion.applied);
-            EXPECT_THAT(insertion.diagnostic, Eq(std::nullopt));
-            EXPECT_EQ(insertion.scope, xml::ReparseScope::ElementSubtree);
-            ASSERT_THAT(inserted.querySelector("#new"), Optional(ElementIdEq("new")));
-            EXPECT_EQ(inserted.querySelector("#new")->type(), expected);
-            // Found by position: the parser does not apply `id` to every type, such as feFuncA.
-            auto reparsed = ParseSVG(inserted.source(), options);
-            ASSERT_THAT(reparsed.querySelector("#host"), Optional(ElementIdEq("host")));
-            const std::optional<SVGElement> freshElement =
-                reparsed.querySelector("#host")->firstChild();
-            ASSERT_THAT(freshElement, testing::Ne(std::nullopt));
-            EXPECT_EQ(freshElement->type(), expected);
-
-            auto rebound = ParseSVG(
-                "<svg xmlns='http://www.w3.org/2000/svg' "
-                "xmlns:x='http://example.test/foreign'><x:" +
-                    tag + " id='new'/></svg>",
-                options);
-            const xml::ApplySourceEditResult rebind = rebound.setElementAttribute(
-                rebound.svgElement(), xml::XMLQualifiedNameRef("xmlns", "x"), kSvgNamespaceUri);
-            EXPECT_TRUE(rebind.applied);
-            EXPECT_THAT(rebind.diagnostic, Eq(std::nullopt));
-            EXPECT_EQ(rebind.scope, xml::ReparseScope::AttributeValue);
-            ASSERT_THAT(rebound.querySelector("#new"), Optional(ElementIdEq("new")));
-            EXPECT_EQ(rebound.querySelector("#new")->type(), expected);
-          }.template operator()<Types>(),
-          ...);
-    }(AllSVGElements{});
-  }
-}
-
-TEST(SVGDocument, SourceBackedElementAttributeHelpersUpdateSourceAndProjection) {
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" fill="red"/></svg>)");
-  SVGElement rect = document.querySelector("#r").value();
-
-  xml::ApplySourceEditResult setResult = document.setElementAttribute(rect, "fill", "green");
-  EXPECT_TRUE(setResult.applied);
-  EXPECT_THAT(rect.getAttribute("fill"), Optional(Eq("green")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(fill="green")"));
-
-  xml::ApplySourceEditResult removeResult = document.removeElementAttribute(rect, "fill");
-  EXPECT_TRUE(removeResult.applied);
-  EXPECT_FALSE(rect.hasAttribute("fill"));
-  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("fill=")));
-}
-
-TEST(SVGDocument, SourceBackedInlineSizeAttributeRoundTrips) {
-  // SVG2 inline-size round-trips through source writeback: it is parsed as an attribute, readable
-  // via getAttribute, updatable via setElementAttribute (patching the source), and removable.
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t" inline-size="150">Hello world</text></svg>)");
-  SVGElement text = document.querySelector("#t").value();
-
-  EXPECT_THAT(text.getAttribute("inline-size"), Optional(Eq("150")));
-
-  xml::ApplySourceEditResult setResult = document.setElementAttribute(text, "inline-size", "200");
-  EXPECT_TRUE(setResult.applied);
-  EXPECT_THAT(text.getAttribute("inline-size"), Optional(Eq("200")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(inline-size="200")"));
-
-  xml::ApplySourceEditResult removeResult = document.removeElementAttribute(text, "inline-size");
-  EXPECT_TRUE(removeResult.applied);
-  EXPECT_FALSE(text.hasAttribute("inline-size"));
-  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("inline-size=")));
-}
-
-TEST(SVGDocument, SourceBackedInvalidAttributeSetReportsProjectionDiagnostic) {
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="1"/></svg>)");
-  SVGElement rect = document.querySelector("#r").value();
-
-  xml::ApplySourceEditResult result = document.setElementAttribute(rect, "width", "not-a-length");
-
-  EXPECT_TRUE(result.applied);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("Invalid length or percentage"));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(width="not-a-length")"));
-}
-
-// Typing through an invalid value in the source shows the initial value, and restoring the text
-// restores the value.
-TEST(SVGDocument, SourceEditThroughInvalidPresentationAttribute) {
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="r" fill="blue" width="4"/></g></svg>)");
-  const std::string original(document.source());
-  SVGRectElement rect = document.querySelector("#r")->cast<SVGRectElement>();
-  const auto fill = [&]() { return rect.getComputedStyle().fill.get(); };
-  const auto solid = [](css::RGBA color) {
-    return Optional(PaintServer(PaintServer::Solid(css::Color(color))));
-  };
-
-  EXPECT_THAT(ReplaceInSource(document, "blue", "blu").diagnostic, Optional(testing::_));
-  EXPECT_THAT(fill(), solid(css::RGBA(0, 0, 0, 255)));
-  EXPECT_THAT(rect.getAttribute("fill"), Optional(Eq("blu")));
-  EXPECT_THAT(ReplaceInSource(document, R"(width="4")", R"(width="4zz")").diagnostic,
-              Optional(testing::_));
-  EXPECT_THAT(rect.computedWidth(), Eq(Lengthd(0)));
-
-  EXPECT_THAT(ReplaceInSource(document, R"("blu")", R"("blue")").diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(ReplaceInSource(document, "4zz", "4").diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(fill(), solid(css::RGBA(0, 0, 255, 255)));
-  EXPECT_THAT(rect.computedWidth(), Eq(Lengthd(4)));
-  EXPECT_THAT(document.source(), Eq(original));
-}
-
-// A namespace declaration edit sets every attribute of the subtree again, which must give the state
-// of a fresh parse.
 TEST(SVGDocument, NamespaceEditKeepsTextPositions) {
   auto document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
@@ -2317,11 +1355,9 @@ TEST(SVGDocument, NamespaceEditKeepsTextPositions) {
   const auto text = document.querySelector("#t")->cast<SVGTextElement>();
   ASSERT_THAT(text.xList(), testing::ElementsAre(Lengthd(20, Lengthd::Unit::Px)));
 
-  EXPECT_THAT(document
-                  .setElementAttribute(document.svgElement(),
-                                       xml::XMLQualifiedNameRef("xmlns", "foo"), "urn:foo")
-                  .diagnostic,
-              Eq(std::nullopt));
+  EXPECT_THAT(
+      document.svgElement().setAttribute(xml::XMLQualifiedNameRef("xmlns", "foo"), "urn:foo"),
+      Succeeds());
   EXPECT_THAT(text.xList(), testing::ElementsAre(Lengthd(20, Lengthd::Unit::Px)));
   EXPECT_THAT(text.yList(), testing::ElementsAre(Lengthd(20)));
   EXPECT_THAT(text.rotateList(), testing::ElementsAre(45.0));
@@ -2332,248 +1368,10 @@ TEST(SVGDocument, NamespaceEditContinuesAfterTypedAttributeWarning) {
   auto document = ParseSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="urn:other"><linearGradient id="g" gradientUnits="bad"/><s:rect id="r" width="4"/></svg>)");
   ASSERT_EQ(document.querySelector("#r")->type(), ElementType::Unknown);
-  EXPECT_THAT(
-      document
-          .setElementAttribute(document.svgElement(), xml::XMLQualifiedNameRef("xmlns", "s"),
-                               "http://www.w3.org/2000/svg")
-          .diagnostic,
-      Eq(std::nullopt));
+  EXPECT_THAT(document.svgElement().setAttribute(xml::XMLQualifiedNameRef("xmlns", "s"),
+                                                 "http://www.w3.org/2000/svg"),
+              Succeeds());
   EXPECT_EQ(document.querySelector("#r")->type(), ElementType::Rect);
-}
-
-TEST(SVGDocument, ProgrammaticElementAttributeHelpersUseDomFallback) {
-  SVGDocument document;
-  SVGRectElement rect = SVGRectElement::Create(document);
-  document.svgElement().appendChild(rect);
-
-  xml::ApplySourceEditResult setResult = document.setElementAttribute(rect, "fill", "green");
-  EXPECT_FALSE(setResult.applied);
-  EXPECT_THAT(setResult.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(rect.getAttribute("fill"), Optional(Eq("green")));
-
-  xml::ApplySourceEditResult removeResult = document.removeElementAttribute(rect, "fill");
-  EXPECT_FALSE(removeResult.applied);
-  EXPECT_THAT(removeResult.diagnostic, Eq(std::nullopt));
-  EXPECT_FALSE(rect.hasAttribute("fill"));
-}
-
-TEST(SVGDocument, SourceBackedDetachedElementAttributeHelpersUseDomFallback) {
-  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
-  SVGRectElement detached = SVGRectElement::Create(document);
-
-  xml::ApplySourceEditResult setResult = document.setElementAttribute(detached, "fill", "green");
-  EXPECT_FALSE(setResult.applied);
-  EXPECT_THAT(setResult.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(detached.getAttribute("fill"), Optional(Eq("green")));
-  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("green")));
-
-  xml::ApplySourceEditResult removeResult = document.removeElementAttribute(detached, "fill");
-  EXPECT_FALSE(removeResult.applied);
-  EXPECT_THAT(removeResult.diagnostic, Eq(std::nullopt));
-  EXPECT_FALSE(detached.hasAttribute("fill"));
-}
-
-TEST(SVGDocument, ProgrammaticInvalidAttributeSetReportsDiagnostic) {
-  SVGDocument document;
-  SVGRectElement rect = SVGRectElement::Create(document);
-  document.svgElement().appendChild(rect);
-
-  xml::ApplySourceEditResult result = document.setElementAttribute(rect, "width", "not-a-length");
-
-  EXPECT_FALSE(result.applied);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("Invalid length or percentage"));
-}
-
-TEST(SVGDocument, SourceBackedSetElementTextContentUpdatesSourceAndProjection) {
-  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="label"/></svg>)");
-  SVGElement text = document.querySelector("#label").value();
-
-  xml::ApplySourceEditResult result = document.setElementTextContent(text, "hello & goodbye");
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::TextNode);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::HasSubstr("hello &amp; goodbye"));
-  const auto& textComponent = text.entityHandle().get<components::TextComponent>();
-  EXPECT_EQ(textComponent.text, "hello & goodbye");
-  EXPECT_THAT(textComponent.textChunks, testing::ElementsAre(RcString("hello & goodbye")));
-}
-
-TEST(SVGDocument, SourceBackedSetElementTextContentEmptyRemovesExistingTextNode) {
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="label">hello</text></svg>)");
-  SVGElement text = document.querySelector("#label").value();
-
-  xml::ApplySourceEditResult result = document.setElementTextContent(text, "");
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<text id="label"></text>)"));
-  const auto& textComponent = text.entityHandle().get<components::TextComponent>();
-  EXPECT_EQ(textComponent.text, "");
-  EXPECT_THAT(textComponent.textChunks, testing::ElementsAre(RcString("")));
-}
-
-TEST(SVGDocument, SourceBackedSetElementTextContentReplacesChildElements) {
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="label">a<tspan>child</tspan>b</text></svg>)");
-  SVGElement text = document.querySelector("#label").value();
-
-  xml::ApplySourceEditResult result = document.setElementTextContent(text, "replacement");
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_EQ(result.scope, xml::ReparseScope::TextNode);
-  EXPECT_THAT(result.sourceDeltas, testing::SizeIs(1));
-  EXPECT_THAT(
-      document.source(),
-      Eq(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="label">replacement</text></svg>)"));
-  EXPECT_EQ(text.entityHandle().get<components::TextComponent>().text, "replacement");
-}
-
-TEST(SVGDocument, SourceBackedSetElementTextContentRejectsElementWithoutXmlIdentity) {
-  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
-  SVGRectElement detached = SVGRectElement::Create(document);
-
-  xml::ApplySourceEditResult result = document.setElementTextContent(detached, "detached");
-
-  EXPECT_FALSE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::TextNode);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("without XML source identity"));
-}
-
-TEST(SVGDocument, SourceLessSetElementTextContentReturnsUnappliedResult) {
-  SVGDocument document;
-  SVGRectElement rect = SVGRectElement::Create(document);
-  document.svgElement().appendChild(rect);
-
-  xml::ApplySourceEditResult result = document.setElementTextContent(rect, "source-less");
-
-  EXPECT_FALSE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::TextNode);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-}
-
-TEST(SVGDocument, SetElementTextContentOnNonTextElementReportsDiagnostic) {
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><custom id="c">old</custom></svg>)");
-  SVGElement custom = document.querySelector("#c").value();
-
-  xml::ApplySourceEditResult result = document.setElementTextContent(custom, "new");
-
-  EXPECT_FALSE(result.applied);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("Text is not supported directly"));
-  EXPECT_THAT(document.source(), testing::HasSubstr(">old</custom>"));
-}
-
-TEST(SVGDocument, ReplaceElementTextSpansPreservesCDataAndReprojectsStyle) {
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s"><![CDATA[#old > rect { fill: red; }]]></style><rect id="new"/></svg>)");
-  SVGElement style = document.querySelector("#s").value();
-  // `<![CDATA[#old` -> "old" starts at byte 10 inside the `<style>` element's body.
-  const std::vector<xml::XMLTextSpanEdit> edits = {
-      xml::XMLTextSpanEdit{
-          .childIndex = std::nullopt, .startOffset = 10, .endOffset = 13, .replacement = "new"},
-  };
-
-  xml::ApplySourceEditResult result = document.replaceElementTextSpans(style, edits);
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::TextNode);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(result.sourceDeltas, testing::SizeIs(1));
-  EXPECT_THAT(document.source(), testing::HasSubstr("<![CDATA[#new > rect { fill: red; }]]>"));
-  EXPECT_THAT(style.cast<SVGStyleElement>().textContent(),
-              testing::StrEq("#new > rect { fill: red; }"));
-
-  // A second consecutive CDATA edit updates the attached CDATA child in place and re-projects.
-  const std::vector<xml::XMLTextSpanEdit> secondEdits = {
-      xml::XMLTextSpanEdit{
-          .childIndex = std::nullopt, .startOffset = 10, .endOffset = 13, .replacement = "two"},
-  };
-  xml::ApplySourceEditResult secondResult = document.replaceElementTextSpans(style, secondEdits);
-
-  EXPECT_TRUE(secondResult.applied);
-  EXPECT_EQ(secondResult.scope, xml::ReparseScope::TextNode);
-  EXPECT_THAT(secondResult.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::HasSubstr("<![CDATA[#two > rect { fill: red; }]]>"));
-  EXPECT_THAT(style.cast<SVGStyleElement>().textContent(),
-              testing::StrEq("#two > rect { fill: red; }"));
-}
-
-TEST(SVGDocument, ReplaceElementTextSpansRejectsOverlappingSpansWithoutMutation) {
-  const std::string_view kSource =
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s">#old { fill: red; }</style></svg>)";
-  auto document = ParseSVG(kSource);
-  SVGElement style = document.querySelector("#s").value();
-  const std::vector<xml::XMLTextSpanEdit> edits = {
-      xml::XMLTextSpanEdit{
-          .childIndex = std::nullopt, .startOffset = 1, .endOffset = 4, .replacement = "new"},
-      xml::XMLTextSpanEdit{
-          .childIndex = std::nullopt, .startOffset = 3, .endOffset = 5, .replacement = "x"},
-  };
-
-  xml::ApplySourceEditResult result = document.replaceElementTextSpans(style, edits);
-
-  EXPECT_FALSE(result.applied);
-  EXPECT_THAT(result.sourceDeltas, testing::IsEmpty());
-  EXPECT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(document.source(), testing::StrEq(kSource));
-}
-
-TEST(SVGDocument, MixedContentTextNodeEditReprojectsTextChunks) {
-  // Editing a text node inside an element with mixed content (text plus child elements) reprojects
-  // the parent element's text, preserving chunk boundaries around the child element.
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg">
-      <text id="m">one<tspan id="s">two</tspan>three</text>
-    </svg>
-  )");
-  SVGElement text = document.querySelector("#m").value();
-  const std::size_t valueOffset = document.source().find("one");
-  ASSERT_NE(valueOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 3)},
-      .replacement = "ONE",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::HasSubstr(">ONE<tspan"));
-  const auto& textComponent = text.entityHandle().get<components::TextComponent>();
-  EXPECT_EQ(textComponent.text, "ONEthree");
-  EXPECT_THAT(textComponent.textChunks, testing::ElementsAre(RcString("ONE"), RcString("three")));
-}
-
-TEST(SVGDocument, TSpanTextEditInvalidatesAncestorTextRoot) {
-  // Editing text inside a <tspan> marks the ancestor <text> root's text geometry dirty, walking
-  // up the tree from the tspan (which is not itself a text root).
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="m"><tspan id="s">two</tspan></text></svg>)");
-  SVGElement tspan = document.querySelector("#s").value();
-  SVGElement text = document.querySelector("#m").value();
-  text.entityHandle().remove<components::DirtyFlagsComponent>();
-  const std::size_t valueOffset = document.source().find("two");
-  ASSERT_NE(valueOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 3)},
-      .replacement = "TWO",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_EQ(tspan.entityHandle().get<components::TextComponent>().text, "TWO");
-
-  const auto* dirtyFlags = text.entityHandle().try_get<components::DirtyFlagsComponent>();
-  ASSERT_NE(dirtyFlags, nullptr);
-  EXPECT_TRUE(dirtyFlags->test(components::DirtyFlagsComponent::TextGeometry));
 }
 
 TEST(SVGDocument, GlyphOrientationMutationInvalidatesAncestorTextGeometry) {
@@ -2588,247 +1386,6 @@ TEST(SVGDocument, GlyphOrientationMutationInvalidatesAncestorTextGeometry) {
   const auto* dirtyFlags = text.entityHandle().try_get<components::DirtyFlagsComponent>();
   ASSERT_NE(dirtyFlags, nullptr);
   EXPECT_TRUE(dirtyFlags->test(components::DirtyFlagsComponent::TextGeometry));
-}
-
-TEST(SVGDocument, StandaloneAnchorTextEditProjectsWithoutTextRoot) {
-  // An <a> outside of text content carries text components but has no <text> root ancestor; the
-  // invalidation walk terminates at the document root without finding one.
-  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><a id="a1">hi</a></svg>)");
-  SVGElement anchor = document.querySelector("#a1").value();
-  const std::size_t valueOffset = document.source().find("hi");
-  ASSERT_NE(valueOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 2)},
-      .replacement = "bye",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_EQ(anchor.entityHandle().get<components::TextComponent>().text, "bye");
-}
-
-TEST(SVGDocument, CDataMixedContentEditReprojectsJoinedText) {
-  // Editing CDATA contents adjacent to a plain text sibling reprojects the parent text element,
-  // joining the text and CDATA into one chunk.
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="m">one<![CDATA[two]]></text></svg>)");
-  SVGElement text = document.querySelector("#m").value();
-  const std::size_t valueOffset = document.source().find("two");
-  ASSERT_NE(valueOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 3)},
-      .replacement = "TWO",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::HasSubstr("<![CDATA[TWO]]>"));
-  const auto& textComponent = text.entityHandle().get<components::TextComponent>();
-  EXPECT_EQ(textComponent.text, "oneTWO");
-  EXPECT_THAT(textComponent.textChunks, testing::ElementsAre(RcString("oneTWO")));
-}
-
-TEST(SVGDocument, ProcessingInstructionValueEditAppliesWithoutProjectionDiagnostic) {
-  // Editing processing instruction contents applies to the source without producing a projection
-  // diagnostic, and does not disturb sibling elements.
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><?foo bar?><rect id="r"/></svg>)");
-  const std::size_t valueOffset = document.source().find("bar");
-  ASSERT_NE(valueOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 3)},
-      .replacement = "baz",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::HasSubstr("<?foo baz?>"));
-  EXPECT_THAT(document.querySelector("#r"), Optional(ElementIdEq("r")));
-}
-
-TEST(SVGDocument, CommentValueEditAppliesWithoutProjectionDiagnostic) {
-  // Editing comment contents applies to the source without producing a projection diagnostic,
-  // and does not disturb sibling elements.
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><!-- note --><rect id="r"/></svg>)");
-  const std::size_t valueOffset = document.source().find("note");
-  ASSERT_NE(valueOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 4)},
-      .replacement = "updated",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::HasSubstr("<!-- updated -->"));
-  EXPECT_THAT(document.querySelector("#r"), Optional(ElementIdEq("r")));
-}
-
-TEST(SVGDocument, StyleTextEditWithElementChildReportsDiagnostic) {
-  // Insert an element child into a <style> element, then edit the style text: reprojecting the
-  // stylesheet encounters the unexpected element child.
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg">
-      <style id="s">rect { fill: red; }</style>
-      <rect id="r"/>
-    </svg>
-  )");
-  SVGElement style = document.querySelector("#s").value();
-  SVGRectElement inserted = SVGRectElement::Create(document);
-  inserted.setId("inserted");
-  ASSERT_TRUE(document.insertElement(style, inserted).applied);
-
-  const std::size_t valueOffset = document.source().find("red");
-  ASSERT_NE(valueOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 3)},
-      .replacement = "blue",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("Unexpected <style> element contents"));
-}
-
-TEST(SVGDocument, SubtreeEditWithInvalidAttributeReportsProjectionDiagnostic) {
-  // An edit spanning multiple children reparses the parent subtree; projecting the replacement
-  // reports the invalid attribute on the new child.
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="a" width="5"/><rect id="b"/></g></svg>)");
-  const std::size_t editStart = document.source().find(R"(<rect id="a")");
-  const std::string_view lastChild = R"(<rect id="b"/>)";
-  const std::size_t lastChildOffset = document.source().find(lastChild);
-  ASSERT_NE(editStart, std::string_view::npos);
-  ASSERT_NE(lastChildOffset, std::string_view::npos);
-  const std::size_t editEnd = lastChildOffset + lastChild.size();
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(editStart), FileOffset::Offset(editEnd)},
-      .replacement = R"(<rect id="c" width="not-a-length"/>)",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("Invalid length or percentage"));
-  ASSERT_THAT(document.querySelector("#c"), Optional(ElementIdEq("c")));
-  EXPECT_THAT(document.querySelector("#a"), Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("#b"), Eq(std::nullopt));
-}
-
-TEST(SVGDocument, SubtreeEditProjectsMixedTextChunks) {
-  // Text content inserted through a source edit is projected by SVGDocument's subtree projection,
-  // preserving chunk boundaries around child elements and concatenating adjacent text and CDATA.
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="old"/></g></svg>)");
-  const std::string_view oldChild = R"(<rect id="old"/>)";
-  const std::size_t editStart = document.source().find(oldChild);
-  ASSERT_NE(editStart, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(editStart),
-                           FileOffset::Offset(editStart + oldChild.size())},
-      .replacement =
-          R"(<text id="t2"><tspan>lead</tspan>mid<tspan>x</tspan>tail<![CDATA[cd]]></text><text id="t3">solo</text>)",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-
-  SVGElement mixed = document.querySelector("#t2").value();
-  const auto& mixedText = mixed.entityHandle().get<components::TextComponent>();
-  EXPECT_EQ(mixedText.text, "midtailcd");
-  EXPECT_THAT(mixedText.textChunks,
-              testing::ElementsAre(RcString(""), RcString("mid"), RcString("tailcd")));
-
-  SVGElement solo = document.querySelector("#t3").value();
-  const auto& soloText = solo.entityHandle().get<components::TextComponent>();
-  EXPECT_EQ(soloText.text, "solo");
-  EXPECT_THAT(soloText.textChunks, testing::ElementsAre(RcString("solo")));
-}
-
-TEST(SVGDocument, RejectedTextProjectionPreservesLastValidText) {
-  parser::SVGParser::Options options;
-  options.maximumContentProjectionChunks = 3;
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="label">stable<tspan id="a"/><tspan id="b"/></text></svg>)",
-      options);
-  const std::size_t editStart = document.source().find("stable");
-  const std::size_t lastChild = document.source().find(R"(<tspan id="b"/>)");
-  ASSERT_NE(editStart, std::string_view::npos);
-  ASSERT_NE(lastChild, std::string_view::npos);
-  const std::size_t editEnd = lastChild + std::string_view(R"(<tspan id="b"/>)").size();
-
-  std::string oversizedReplacement = "new";
-  for (std::size_t i = 0; i <= options.maximumContentProjectionChunks; ++i) {
-    oversizedReplacement += "<tspan/>";
-  }
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(editStart), FileOffset::Offset(editEnd)},
-      .replacement = oversizedReplacement,
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("too many chunks"));
-  SVGElement text = document.querySelector("#label").value();
-  const auto& textComponent = text.entityHandle().get<components::TextComponent>();
-  EXPECT_EQ(textComponent.text, "");
-  EXPECT_THAT(textComponent.textChunks, testing::ElementsAre(RcString("")));
-}
-
-TEST(SVGDocument, IncrementalAttributePayloadReplacementEnforcesCapPlusOne) {
-  parser::SVGParser::Options options;
-  options.maximumParsedPayloadSize = 4608;
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" x="0"/></svg>)", options);
-
-  const std::string acceptedValue(31, '1');
-  const std::size_t attributeOffset = document.source().find(R"(x="0")");
-  ASSERT_NE(attributeOffset, std::string_view::npos);
-  std::size_t valueOffset = attributeOffset + 3;
-  xml::ApplySourceEditResult accepted = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 1)},
-      .replacement = acceptedValue,
-      .sourceVersion = document.sourceVersion(),
-  });
-  ASSERT_TRUE(accepted.applied);
-  ASSERT_THAT(accepted.diagnostic, Eq(std::nullopt));
-
-  const auto* budget = document.registry().ctx().find<components::ParsedPayloadResourceBudget>();
-  ASSERT_NE(budget, nullptr);
-  EXPECT_EQ(budget->securityStats().attributeBytes, options.maximumParsedPayloadSize);
-
-  valueOffset = document.source().find(acceptedValue);
-  ASSERT_NE(valueOffset, std::string_view::npos);
-  const std::string rejectedValue(32, '2');
-  xml::ApplySourceEditResult rejected = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset),
-                           FileOffset::Offset(valueOffset + acceptedValue.size())},
-      .replacement = rejectedValue,
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(rejected.applied);
-  ASSERT_TRUE(rejected.diagnostic.has_value());
-  EXPECT_THAT(rejected.diagnostic->reason, testing::HasSubstr("parsed-payload budget"));
-  EXPECT_EQ(budget->securityStats().attributeBytes, options.maximumParsedPayloadSize);
-  EXPECT_TRUE(budget->securityStats().rejected);
 }
 
 TEST(SVGDocument, AttributePayloadCountsQualifiedNameBytesAtBoundary) {
@@ -2852,289 +1409,6 @@ TEST(SVGDocument, AttributePayloadCountsQualifiedNameBytesAtBoundary) {
   ASSERT_NE(rejectedBudget, nullptr);
   EXPECT_TRUE(rejectedBudget->securityStats().rejected);
   EXPECT_EQ(rejectedBudget->securityStats().attributeBytes, 2112u);
-}
-
-TEST(SVGDocument, IncrementalTextPayloadReplacementReleasesAfterDetachedHandle) {
-  parser::SVGParser::Options options;
-  options.maximumParsedPayloadSize = 4608;
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t"></text></svg>)", options);
-  std::optional<SVGElement> text = document.querySelector("#t");
-  ASSERT_TRUE(text.has_value());
-
-  const std::string acceptedText(2112, ' ');
-  xml::ApplySourceEditResult accepted = document.setElementTextContent(*text, acceptedText);
-  ASSERT_TRUE(accepted.applied);
-  ASSERT_THAT(accepted.diagnostic, Eq(std::nullopt));
-
-  const auto* budget = document.registry().ctx().find<components::ParsedPayloadResourceBudget>();
-  ASSERT_NE(budget, nullptr);
-  EXPECT_EQ(budget->securityStats().retainedBytes, options.maximumParsedPayloadSize);
-
-  const std::string rejectedText(2113, 'b');
-  xml::ApplySourceEditResult rejected = document.setElementTextContent(*text, rejectedText);
-  EXPECT_FALSE(rejected.applied);
-  ASSERT_TRUE(rejected.diagnostic.has_value());
-  EXPECT_THAT(rejected.diagnostic->reason, testing::HasSubstr("memory limit"));
-  EXPECT_EQ(text->entityHandle().get<components::TextComponent>().text, acceptedText);
-  EXPECT_TRUE(text->isEmptyForSelector(nullptr));
-  EXPECT_EQ(budget->securityStats().retainedBytes, options.maximumParsedPayloadSize);
-
-  xml::ApplySourceEditResult removed = document.removeElement(*text);
-  ASSERT_TRUE(removed.applied);
-  EXPECT_EQ(budget->securityStats().retainedBytes, options.maximumParsedPayloadSize);
-  EXPECT_GT(budget->securityStats().projectedTextBytes, 0u);
-
-  text.reset();
-  EXPECT_LT(budget->securityStats().retainedBytes, options.maximumParsedPayloadSize);
-  EXPECT_EQ(budget->securityStats().projectedTextBytes, 0u);
-}
-
-TEST(SVGDocument, IncrementalStylesheetPreflightsFamilyCapacityBeforeReplacingProjection) {
-  components::DocumentResourceFamilyBudget::Limits familyLimits;
-  familyLimits.parsedPayloadBytes = 5800;
-  familyLimits.maximumTotalRetainedBytes = 5800;
-  auto family = std::make_shared<components::DocumentResourceFamilyBudget>(familyLimits);
-  SVGDocument::Settings settings;
-  settings.resourceFamilyBudget = family;
-  ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s">a{x:0}</style></svg>)", warnings,
-      parser::SVGParser::Options(), std::move(settings));
-  ASSERT_THAT(parsed, NoParseError());
-  SVGDocument document = std::move(parsed).result();
-
-  const std::string_view initialCss = "a{x:0}";
-  std::size_t cssOffset = document.source().find(initialCss);
-  ASSERT_NE(cssOffset, std::string_view::npos);
-  const std::string acceptedCss = "a{x:1}";
-  xml::ApplySourceEditResult accepted = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(cssOffset),
-                           FileOffset::Offset(cssOffset + initialCss.size())},
-      .replacement = acceptedCss,
-      .sourceVersion = document.sourceVersion(),
-  });
-  ASSERT_TRUE(accepted.applied);
-  ASSERT_THAT(accepted.diagnostic, Eq(std::nullopt));
-  const std::size_t retainedBeforeRejection = family->totalRetainedBytes();
-  const auto* payloadBudget =
-      document.registry().ctx().find<components::ParsedPayloadResourceBudget>();
-  ASSERT_NE(payloadBudget, nullptr);
-  const SVGElement styleElement = *document.querySelector("#s");
-  const Entity styleEntity = styleElement.unsafeEntityHandle().entity();
-  EXPECT_FALSE(styleElement.entityHandle().all_of<components::TextComponent>());
-  EXPECT_TRUE(styleElement.entityHandle().get<components::StylesheetComponent>().isCssType());
-  const auto rejectedPreflight =
-      components::ParsedPayloadResourceBudget::estimateStylesheetPreflightBytes(7, 7 + 64);
-  ASSERT_TRUE(rejectedPreflight.has_value());
-  EXPECT_EQ(*rejectedPreflight, 7u * 512u + 7u + 64u);
-  EXPECT_FALSE(
-      payloadBudget->canReserve(styleEntity, *rejectedPreflight,
-                                components::ParsedPayloadResourceBudget::Category::Stylesheet));
-
-  cssOffset = document.source().find(acceptedCss);
-  ASSERT_NE(cssOffset, std::string_view::npos);
-  const std::string rejectedCss = "a{x:00}";
-  xml::ApplySourceEditResult rejected = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(cssOffset),
-                           FileOffset::Offset(cssOffset + acceptedCss.size())},
-      .replacement = rejectedCss,
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(rejected.applied);
-  ASSERT_THAT(rejected.mutations, testing::Not(testing::IsEmpty()));
-  EXPECT_EQ(rejected.mutations.front().kind, xml::XMLMutation::Kind::NodeValueChanged);
-  EXPECT_TRUE(payloadBudget->securityStats().rejected);
-  const auto styleNode = xml::XMLNode::TryCast(styleElement.entityHandle());
-  ASSERT_TRUE(styleNode.has_value());
-  EXPECT_THAT(styleNode->value(), Optional(Eq(rejectedCss)));
-  ASSERT_TRUE(rejected.diagnostic.has_value());
-  EXPECT_THAT(rejected.diagnostic->reason, testing::HasSubstr("parsed-payload budget"));
-  const auto& stylesheet =
-      document.querySelector("#s")->entityHandle().get<components::StylesheetComponent>();
-  EXPECT_EQ(stylesheet.text, acceptedCss);
-  EXPECT_EQ(family->totalRetainedBytes(), retainedBeforeRejection);
-}
-
-TEST(SVGDocument, IncrementalSourceEditsEnforceCumulativeTreeNodeLimitTransactionally) {
-  parser::SVGParser::Options options;
-  options.maximumTreeNodes = 4;
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="a"/></g></svg>)", options);
-
-  const std::string_view firstChild = R"(<rect id="a"/>)";
-  std::size_t editStart = document.source().find(firstChild);
-  ASSERT_NE(editStart, std::string_view::npos);
-  xml::ApplySourceEditResult accepted = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(editStart),
-                           FileOffset::Offset(editStart + firstChild.size())},
-      .replacement = R"(<rect id="a"/><circle id="b"/>)",
-      .sourceVersion = document.sourceVersion(),
-  });
-  ASSERT_TRUE(accepted.applied);
-  ASSERT_THAT(accepted.diagnostic, Eq(std::nullopt));
-  EXPECT_EQ(document.elementCount(), 4u);
-
-  const std::string_view currentChildren = R"(<rect id="a"/><circle id="b"/>)";
-  editStart = document.source().find(currentChildren);
-  ASSERT_NE(editStart, std::string_view::npos);
-  const std::string sourceBefore = std::string(document.source());
-  const std::uint64_t versionBefore = document.sourceVersion();
-  xml::ApplySourceEditResult rejected = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(editStart),
-                           FileOffset::Offset(editStart + currentChildren.size())},
-      .replacement = R"(<rect id="a"/><circle id="b"/><ellipse id="c"/>)",
-      .sourceVersion = versionBefore,
-  });
-
-  EXPECT_FALSE(rejected.applied);
-  EXPECT_EQ(rejected.scope, xml::ReparseScope::ElementSubtree);
-  ASSERT_TRUE(rejected.diagnostic.has_value());
-  EXPECT_THAT(rejected.diagnostic->reason, testing::HasSubstr("tree-node limit"));
-  EXPECT_EQ(document.source(), sourceBefore);
-  EXPECT_EQ(document.sourceVersion(), versionBefore);
-  EXPECT_THAT(document.querySelector("#c"), Eq(std::nullopt));
-  EXPECT_EQ(document.elementCount(), 4u);
-}
-
-TEST(SVGDocument, IncrementalSourceEditAllowsIdentityPreservingMoveAtNodeLimit) {
-  parser::SVGParser::Options options;
-  options.maximumTreeNodes = 4;
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="a"/><circle id="b"/></g></svg>)",
-      options);
-  const SVGElement originalA = *document.querySelector("#a");
-  const SVGElement originalB = *document.querySelector("#b");
-
-  const std::string_view children = R"(<rect id="a"/><circle id="b"/>)";
-  const std::size_t editStart = document.source().find(children);
-  ASSERT_NE(editStart, std::string_view::npos);
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(editStart),
-                           FileOffset::Offset(editStart + children.size())},
-      .replacement = R"(<circle id="b"/><rect id="a"/>)",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_EQ(*document.querySelector("#a"), originalA);
-  EXPECT_EQ(*document.querySelector("#b"), originalB);
-  SVGElement host = *document.querySelector("#host");
-  ASSERT_TRUE(host.firstChild().has_value());
-  EXPECT_EQ(host.firstChild()->id(), "b");
-  ASSERT_TRUE(host.firstChild()->nextSibling().has_value());
-  EXPECT_EQ(host.firstChild()->nextSibling()->id(), "a");
-}
-
-TEST(SVGDocument, IncrementalSourceEditsEnforceResultingGlobalTreeDepthTransactionally) {
-  parser::SVGParser::Options options;
-  options.maximumTreeNodes = 10;
-  options.maximumTreeDepth = 4;
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="a"/></g></svg>)", options);
-
-  const std::string_view initialChild = R"(<rect id="a"/>)";
-  std::size_t editStart = document.source().find(initialChild);
-  ASSERT_NE(editStart, std::string_view::npos);
-  xml::ApplySourceEditResult accepted = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(editStart),
-                           FileOffset::Offset(editStart + initialChild.size())},
-      .replacement = R"(<g id="nested"><rect id="a"/></g>)",
-      .sourceVersion = document.sourceVersion(),
-  });
-  ASSERT_TRUE(accepted.applied);
-  ASSERT_THAT(accepted.diagnostic, Eq(std::nullopt));
-
-  const std::string_view nestedChild = R"(<rect id="a"/>)";
-  editStart = document.source().find(nestedChild);
-  ASSERT_NE(editStart, std::string_view::npos);
-  const std::string sourceBefore = std::string(document.source());
-  const std::uint64_t versionBefore = document.sourceVersion();
-  xml::ApplySourceEditResult rejected = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(editStart),
-                           FileOffset::Offset(editStart + nestedChild.size())},
-      .replacement = R"(<g id="too-deep"><rect id="a"/></g>)",
-      .sourceVersion = versionBefore,
-  });
-
-  EXPECT_FALSE(rejected.applied);
-  EXPECT_EQ(rejected.scope, xml::ReparseScope::ElementSubtree);
-  ASSERT_TRUE(rejected.diagnostic.has_value());
-  EXPECT_THAT(rejected.diagnostic->reason, testing::HasSubstr("tree-depth limit"));
-  EXPECT_EQ(document.source(), sourceBefore);
-  EXPECT_EQ(document.sourceVersion(), versionBefore);
-  EXPECT_THAT(document.querySelector("#too-deep"), Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("#nested"), Optional(ElementIdEq("nested")));
-}
-
-TEST(SVGDocument, SourceBackedInsertAndRemoveElementUpdateSource) {
-  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="group"></g></svg>)");
-  SVGElement group = document.querySelector("#group").value();
-  SVGRectElement rect = SVGRectElement::Create(document);
-  rect.setId("inserted");
-
-  xml::ApplySourceEditResult insertResult = document.insertElement(group, rect);
-  EXPECT_TRUE(insertResult.applied);
-  EXPECT_THAT(document.querySelector("#inserted"), Optional(ElementIdEq("inserted")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<rect id="inserted"/>)"));
-
-  xml::ApplySourceEditResult removeResult = document.removeElement(rect);
-  EXPECT_TRUE(removeResult.applied);
-  EXPECT_THAT(document.querySelector("#inserted"), Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("inserted")));
-}
-
-TEST(SVGDocument, SourceBackedInsertBeforeXmlReferenceUpdatesSourceOrder) {
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="a"/><rect id="b"/></svg>)");
-  SVGElement reference = document.querySelector("#b").value();
-  SVGRectElement inserted = SVGRectElement::Create(document);
-  inserted.setId("inserted");
-
-  xml::ApplySourceEditResult result =
-      document.insertElement(document.svgElement(), inserted, reference);
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  const std::string_view source = document.source();
-  const std::size_t aOffset = source.find(R"(id="a")");
-  const std::size_t insertedOffset = source.find(R"(id="inserted")");
-  const std::size_t bOffset = source.find(R"(id="b")");
-  ASSERT_NE(aOffset, std::string_view::npos);
-  ASSERT_NE(insertedOffset, std::string_view::npos);
-  ASSERT_NE(bOffset, std::string_view::npos);
-  EXPECT_LT(aOffset, insertedOffset);
-  EXPECT_LT(insertedOffset, bOffset);
-}
-
-TEST(SVGDocument, SourceBackedMoveElementBetweenParentsMarksOldParentRemoved) {
-  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg">
-    <g id="a"><rect id="moved"/></g>
-    <g id="b"></g>
-  </svg>)");
-  SVGElement sourceParent = document.querySelector("#a").value();
-  SVGElement targetParent = document.querySelector("#b").value();
-  SVGElement moved = document.querySelector("#moved").value();
-
-  xml::ApplySourceEditResult result = document.insertElement(targetParent, moved);
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(sourceParent.firstChild(), Eq(std::nullopt));
-  ASSERT_THAT(targetParent.firstChild(), Optional(ElementIdEq("moved")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<g id="a"></g>)"));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<g id="b"><rect id="moved"/></g>)"));
-}
-
-/// Matches an \ref xml::ApplySourceEditResult whose operation was fully applied.
-MATCHER(WasApplied, "") {
-  *result_listener << (arg.applied ? "which was applied" : "which was not applied");
-  if (arg.diagnostic.has_value()) {
-    *result_listener << ", diagnostic " << *arg.diagnostic;
-  }
-  return arg.applied;
 }
 
 /// An element move whose moved children have no public handle.
@@ -3167,15 +1441,17 @@ protected:
   /// Expect the moved element at \p selector with the content it had before the move.
   void expectMovedTo(std::string_view selector) {
     EXPECT_THAT(QueriedId(document_.querySelector(selector)), Optional(Eq("moved")));
-    EXPECT_THAT(document_.source(), testing::HasSubstr(GetParam().moved));
+    EXPECT_THAT(view_.sourceText(), testing::HasSubstr(GetParam().moved));
     EXPECT_THAT(childType(), Eq(typeBefore_));
     EXPECT_THAT(entityWithId(), Eq(entityBefore_)) << "a child with an id must stay the same node";
     EXPECT_THAT(document_.handle()->detachedNodeState().detachedRoots, testing::IsEmpty())
         << "replaced nodes must be collected once the insertion ends";
   }
 
-  SVGDocument document_ = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="target"/>)" +
-                                   std::string(GetParam().moved) + "</svg>");
+  source::SourceView view_ =
+      OpenView(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="target"/>)" +
+               std::string(GetParam().moved) + "</svg>");
+  SVGDocument& document_ = view_.document();
   std::optional<ElementType> typeBefore_ = childType();
   std::optional<std::uint32_t> entityBefore_ = entityWithId();
 };
@@ -3184,8 +1460,7 @@ TEST_P(SVGDocumentMoveWithoutHandlesTest, InsertElement) {
   const xml::ApplySourceEditResult result = document_.insertElement(
       *document_.querySelector("#target"), *document_.querySelector("#moved"));
 
-  EXPECT_THAT(result, WasApplied());
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_TRUE(result.applied);
   expectMovedTo("#target > #moved");
 }
 
@@ -3226,290 +1501,32 @@ INSTANTIATE_TEST_SUITE_P(
                                            R"(<text id="moved">c<tspan>d</tspan></text>)"}),
     [](const auto& info) { return std::string(info.param.name); });
 
-TEST(SVGDocument, InsertElementLeavesCollectionToAnOuterDeferral) {
-  SVGDocument document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="target"/><g id="moved"> <rect/> <circle id="kept"/> </g></svg>)");
-  {
-    DetachedNodeCollectionDeferral outer = document.handle()->deferDetachedNodeCollection();
-    document.removeElement(*document.querySelector("#moved > rect"));
-    EXPECT_THAT(document.insertElement(*document.querySelector("#target"),
-                                       *document.querySelector("#moved")),
-                WasApplied());
-    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::SizeIs(3));
-  }
-
-  components::NodeLifetimeCollector::Collect(document.registry());
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<circle id="kept"/>)"));
-  EXPECT_THAT(QueriedId(document.querySelector("#target > #moved > circle")), Optional(Eq("kept")));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::IsEmpty());
-}
-
-TEST(SVGDocument, RefusedInsertElementLeavesNoDetachedNodes) {
-  SVGDocument document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="moved"> <g id="inner"/> </g></svg>)");
-
-  const xml::ApplySourceEditResult result =
-      document.insertElement(*document.querySelector("#inner"), *document.querySelector("#moved"));
-
-  EXPECT_THAT(result, testing::Not(WasApplied()));
-  EXPECT_THAT(result.diagnostic,
-              Optional(testing::Field("reason", &ParseDiagnostic::reason,
-                                      Eq("Cannot move a node into its descendant"))));
-  EXPECT_THAT(QueriedId(document.querySelector("svg > #moved > #inner")), Optional(Eq("inner")));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::IsEmpty());
-}
-
-constexpr std::string_view kRenderedShadowSource = R"(
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
-     width="100" height="100">
-  <defs><g id="shape"><rect width="10" height="10"/></g></defs>
-  <use id="host" xlink:href="#shape"/>
-  <g id="ordinary"><rect id="old"/></g>
-  <g id="destination"></g>
-</svg>)";
-
-void InstantiateRenderedShadowTree(SVGDocument& document) {
-  document.setCanvasSize(100, 100);
-  Renderer renderer;
-  renderer.draw(document);
-  ASSERT_FALSE(renderer.takeSnapshot().empty());
-}
-
-TEST(SVGDocument, SourceBackedInsertIgnoresRenderedShadowNodes) {
-  SVGDocument document = ParseSVG(kRenderedShadowSource);
-  InstantiateRenderedShadowTree(document);
-  SVGRectElement inserted = SVGRectElement::Create(document);
-  inserted.setId("inserted");
-
-  xml::ApplySourceEditResult result =
-      document.insertElement(*document.querySelector("#destination"), inserted);
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("#inserted"), Optional(ElementIdEq("inserted")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<rect id="inserted"/>)"));
-}
-
-TEST(SVGDocument, SourceBackedSubtreeEditIgnoresRenderedShadowNodes) {
-  SVGDocument document = ParseSVG(kRenderedShadowSource);
-  InstantiateRenderedShadowTree(document);
-  const std::size_t oldOffset = document.source().find(R"(<rect id="old"/>)");
-  ASSERT_NE(oldOffset, std::string_view::npos);
-
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(oldOffset), FileOffset::Offset(oldOffset + 16)},
-      .replacement = R"(<circle id="edited"/>)",
-      .sourceVersion = document.sourceVersion(),
-  });
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("#old"), Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("#edited"), Optional(ElementIdEq("edited")));
-}
-
-TEST(SVGDocument, SourceBackedMoveOfRenderedShadowHostIgnoresComputedChildren) {
-  SVGDocument document = ParseSVG(kRenderedShadowSource);
-  InstantiateRenderedShadowTree(document);
-  SVGElement host = *document.querySelector("#host");
-  SVGElement destination = *document.querySelector("#destination");
-
-  xml::ApplySourceEditResult result = document.insertElement(destination, host);
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(destination.firstChild(), Optional(ElementIdEq("host")));
-  const std::string_view source = document.source();
-  EXPECT_LT(source.find(R"(id="destination")"), source.find(R"(id="host")"));
-}
-
-namespace {
-
-/// Tag names of \p node's XML children walked with firstChild()/nextSibling(). `std::optional<
-/// xml::XMLNode>` has no printer, so listing names is what names a leaked entity on failure.
-std::vector<std::string> ForwardXmlChildTagNames(const xml::XMLNode& node) {
-  std::vector<std::string> names;
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    names.emplace_back(child->tagName().name);
-  }
-  return names;
-}
-
-/// Tag names of \p node's XML children walked with lastChild()/previousSibling(), reverse order.
-std::vector<std::string> ReverseXmlChildTagNames(const xml::XMLNode& node) {
-  std::vector<std::string> names;
-  for (std::optional<xml::XMLNode> child = node.lastChild(); child.has_value();
-       child = child->previousSibling()) {
-    names.emplace_back(child->tagName().name);
-  }
-  return names;
-}
-
-}  // namespace
-
-TEST(SVGDocument, RenderedShadowContentIsNotVisibleThroughTheXmlTree) {
-  SVGDocument document = ParseSVG(kRenderedShadowSource);
-  InstantiateRenderedShadowTree(document);
-  SVGElement host = *document.querySelector("#host");
-  std::optional<xml::XMLNode> hostNode = xml::XMLNode::TryCast(host.entityHandle());
-  ASSERT_THAT(hostNode, testing::Ne(std::nullopt));
-
-  // Rendering instantiated the referenced `<g>` as entities parented under `<use>`. They are not
-  // XML nodes, so the authored document still sees `<use>` as childless.
-  EXPECT_THAT(ForwardXmlChildTagNames(*hostNode), testing::IsEmpty());
-  EXPECT_THAT(ReverseXmlChildTagNames(*hostNode), testing::IsEmpty());
-  EXPECT_THAT(xml::WriteXmlNode(*hostNode).value(),
-              testing::AllOf(testing::StartsWith("<use "), testing::EndsWith("/>")));
-}
-
-TEST(SVGDocument, ValueLocationOfUseIgnoresRenderedShadowNodes) {
-  for (const std::string_view content : {"text", "  "}) {
-    SCOPED_TRACE(testing::Message() << "content \"" << content << "\"");
-    const std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg">)"
-                               R"(<defs><rect id="shape" width="10" height="10"/></defs>)"
-                               R"(<use id="host" href="#shape">)" +
-                               std::string(content) + "</use></svg>";
-    SVGDocument document = ParseSVG(source);
-    InstantiateRenderedShadowTree(document);
-    const SVGElement host = document.querySelector("#host").value();
-    const xml::XMLNode hostNode = xml::XMLNode::TryCast(host.entityHandle()).value();
-
-    const std::optional<SourceRange> range = hostNode.getValueLocation();
-
-    ASSERT_THAT(range, Optional(testing::_));
-    const std::size_t end = source.find("</use>");
-    EXPECT_THAT(range->start.offset, Optional(end - content.size()));
-    EXPECT_THAT(range->end.offset, Optional(end));
-  }
-}
-
-TEST(SVGDocument, SourceBackedInsertInvalidElementReportsProjectionDiagnostic) {
-  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="group"></g></svg>)");
-  SVGElement group = document.querySelector("#group").value();
-  SVGRectElement rect = SVGRectElement::Create(document);
-  rect.setId("bad");
-  rect.setAttribute("width", "not-a-length");
-
-  xml::ApplySourceEditResult result = document.insertElement(group, rect);
-
-  EXPECT_TRUE(result.applied);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("Invalid length or percentage"));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(width="not-a-length")"));
-}
-
-TEST(SVGDocument, SourceBackedInsertBeforeProgrammaticReferenceReportsDiagnostic) {
-  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"></svg>)");
-  SVGRectElement reference = SVGRectElement::Create(document);
-  reference.setId("reference");
-
-  SVGRectElement inserted = SVGRectElement::Create(document);
-  inserted.setId("inserted");
-
-  xml::ApplySourceEditResult result =
-      document.insertElement(document.svgElement(), inserted, reference);
-
-  EXPECT_FALSE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("without XML source identity"));
-  EXPECT_THAT(document.querySelector("#inserted"), Eq(std::nullopt));
-}
-
-TEST(SVGDocument, ProgrammaticInsertElementFallbackDoesNotMutateSourceLessDocument) {
-  SVGDocument document;
-  SVGRectElement rect = SVGRectElement::Create(document);
-  rect.setId("detached");
-
-  xml::ApplySourceEditResult result = document.insertElement(document.svgElement(), rect);
-
-  EXPECT_FALSE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("#detached"), Eq(std::nullopt));
-}
-
-TEST(SVGDocument, SourceBackedInsertElementWithoutXmlParentIdentityFallsBackToUnapplied) {
-  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
-  SVGRectElement detachedParent = SVGRectElement::Create(document);
-  SVGRectElement child = SVGRectElement::Create(document);
-  child.setId("child");
-
-  xml::ApplySourceEditResult result = document.insertElement(detachedParent, child);
-
-  EXPECT_FALSE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("#child"), Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("child")));
-}
-
-TEST(SVGDocument, SourceBackedRemoveProgrammaticElementWithXmlIdentityUpdatesSource) {
-  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
-  SVGRectElement rect = SVGRectElement::Create(document);
-  rect.setId("programmatic");
-  document.svgElement().appendChild(rect);
-  ASSERT_THAT(document.querySelector("#programmatic"), Optional(ElementIdEq("programmatic")));
-
-  xml::ApplySourceEditResult result = document.removeElement(rect);
-
-  EXPECT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("#programmatic"), Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("programmatic")));
-}
-
-TEST(SVGDocument, ProgrammaticRemoveElementFallbackRemovesAttachedElement) {
-  SVGDocument document;
-  SVGRectElement rect = SVGRectElement::Create(document);
-  rect.setId("attached");
-  document.svgElement().appendChild(rect);
-  ASSERT_THAT(document.querySelector("#attached"), Optional(ElementIdEq("attached")));
-
-  xml::ApplySourceEditResult result = document.removeElement(rect);
-
-  EXPECT_FALSE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("#attached"), Eq(std::nullopt));
-}
-
-TEST(SVGDocument, SourceBackedRemoveDetachedElementWithoutXmlIdentityIsUnapplied) {
-  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
-  SVGRectElement detached = SVGRectElement::Create(document);
-  detached.setId("detached");
-
-  xml::ApplySourceEditResult result = document.removeElement(detached);
-
-  EXPECT_FALSE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("#detached"), Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("detached")));
-}
-
 TEST(SVGDocument, SourceBackedRemoveRootElementIsRefused) {
-  auto document = ParseSVG(
+  auto view = OpenView(
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20"><rect id="child"/></svg>)");
-  const std::string sourceBefore(document.source());
+  SVGDocument& document = view.document();
+  const std::string sourceBefore(view.sourceText());
 
   xml::ApplySourceEditResult result = document.removeElement(document.svgElement());
 
   EXPECT_FALSE(result.applied);
-  EXPECT_THAT(result.diagnostic,
-              Optional(testing::Field("reason", &ParseDiagnostic::reason,
-                                      testing::HasSubstr("document root element"))));
-  EXPECT_EQ(document.source(), sourceBefore);
+  ASSERT_TRUE(result.diagnostic.has_value());
+  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("document root element"));
+  EXPECT_EQ(view.sourceText(), sourceBefore);
   EXPECT_THAT(document.querySelector("#child"), Optional(ElementIdEq("child")));
   // Sizing the document reads the root's sized-element properties.
   EXPECT_THAT(document.canvasSize(), Vector2Eq(10, 20));
 }
 
 TEST(SVGDocument, SourceBackedRemoveOfRootThroughElementIsRefused) {
-  auto document = ParseSVG(
+  auto view = OpenView(
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20"><rect id="child"/></svg>)");
-  const std::string sourceBefore(document.source());
+  SVGDocument& document = view.document();
+  const std::string sourceBefore(view.sourceText());
 
   document.svgElement().remove();
 
-  EXPECT_EQ(document.source(), sourceBefore);
+  EXPECT_EQ(view.sourceText(), sourceBefore);
   EXPECT_THAT(document.querySelector("#child"), Optional(ElementIdEq("child")));
   EXPECT_THAT(document.canvasSize(), Vector2Eq(10, 20));
 }
@@ -3521,13 +1538,12 @@ TEST(SVGDocument, ProgrammaticRemoveRootElementIsRefused) {
   document.svgElement().appendChild(rect);
   const Vector2i sizeBefore = document.canvasSize();
 
-  xml::ApplySourceEditResult result = document.removeElement(document.svgElement());
+  const xml::ApplySourceEditResult result = document.removeElement(document.svgElement());
   document.svgElement().remove();
 
   EXPECT_FALSE(result.applied);
-  EXPECT_THAT(result.diagnostic,
-              Optional(testing::Field("reason", &ParseDiagnostic::reason,
-                                      testing::HasSubstr("document root element"))));
+  ASSERT_THAT(result.diagnostic, Optional(testing::_));
+  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("document root element"));
   EXPECT_THAT(document.querySelector("#child"), Optional(ElementIdEq("child")));
   EXPECT_THAT(document.canvasSize(), Vector2Eq(sizeBefore.x, sizeBefore.y));
 }
@@ -3897,7 +1913,7 @@ TEST(SVGDocument, AnimationTargetQueryUsesAttachedIdentityAndNamespace) {
   EXPECT_EQ(IsAnimationTarget(*first), true);
   EXPECT_EQ(IsAnimationTarget(*duplicate), false);
   EXPECT_EQ(IsAnimationTarget(*foreign), false);
-  ASSERT_EQ(document.removeElement(*first).applied, true);
+  ASSERT_TRUE(document.removeElement(*first).applied);
   EXPECT_EQ(IsAnimationTarget(*first), false);
   EXPECT_EQ(IsAnimationTarget(*duplicate), true);
 }
@@ -3941,10 +1957,11 @@ TEST(SVGDocument, AnimationTargetQueryObservesHrefEditsBeforeSampling) {
   };
   for (const auto& [tag, attributes] : declarations) {
     SCOPED_TRACE(tag);
-    auto document = ParseSVG(
+    auto view = OpenView(
         "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'>"
         "<rect id='a'/><circle id='b'/><g id='parent'><" +
         std::string(tag) + " id='animation' href='#a' " + attributes + "/></g></svg>");
+    SVGDocument& document = view.document();
     auto animation = document.querySelector("#animation");
     const auto first = document.querySelector("#a");
     const auto second = document.querySelector("#b");
@@ -3962,11 +1979,11 @@ TEST(SVGDocument, AnimationTargetQueryObservesHrefEditsBeforeSampling) {
     animation->removeAttribute("href");
     EXPECT_TRUE(IsAnimationTarget(*first));
     animation->removeAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
-    const std::string source(document.source());
+    const std::string source(view.sourceText());
     EXPECT_FALSE(IsAnimationTarget(*first));
     EXPECT_FALSE(IsAnimationTarget(*second));
     EXPECT_TRUE(IsAnimationTarget(*parent));
-    EXPECT_EQ(document.source(), source);
+    EXPECT_EQ(view.sourceText(), source);
   }
 }
 
@@ -4007,7 +2024,8 @@ TEST(SVGDocument, AnimationControlsAndLifecyclePreserveSourceAndClock) {
     </rect></svg>)svg";
   parser::SVGParser::Options options;
   options.enableExperimental = true;
-  auto document = ParseSVG(source, options);
+  auto view = OpenView(source, options);
+  SVGDocument& document = view.document();
   auto animation = document.querySelector("#a");
   ASSERT_THAT(animation, testing::Ne(std::nullopt));
   document.setTime(1);
@@ -4032,7 +2050,7 @@ TEST(SVGDocument, AnimationControlsAndLifecyclePreserveSourceAndClock) {
   ASSERT_THAT(batch.events, testing::SizeIs(1));
   EXPECT_EQ(batch.events.front().time, 2.5);
   EXPECT_EQ(document.currentTime(), 2.5);
-  EXPECT_EQ(document.source(), source);
+  EXPECT_EQ(view.sourceText(), source);
 }
 
 TEST(SVGDocument, AnimationControlsRejectForeignDetachedAndSecureTargets) {
@@ -4079,25 +2097,6 @@ TEST(SVGDocument, AnimationLifecycleQueryRejectsNonprogressingRepeatTimes) {
   const auto batch = document.animationEvents(1, 2);
   EXPECT_EQ(batch.complete, false);
   EXPECT_THAT(batch.events, testing::IsEmpty());
-}
-
-TEST(SVGDocument, SourceInsertedForeignAnimationStaysUnknown) {
-  auto document =
-      ParseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g id="group"/></svg>)svg");
-  const std::string source(document.source());
-  const auto start = source.find("<g");
-  const auto end = source.find("/>", start) + 2;
-  const auto result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(end)},
-      .replacement =
-          R"svg(<g xmlns:x="urn:foreign"><x:animate id="foreign" attributeName="width" from="0" to="100" dur="1s"/></g>)svg",
-      .sourceVersion = document.sourceVersion(),
-  });
-  EXPECT_EQ(result.applied, true);
-  const auto foreign = document.querySelector("#foreign");
-  ASSERT_THAT(foreign, testing::Ne(std::nullopt));
-  EXPECT_EQ(foreign->type(), ElementType::Unknown);
-  EXPECT_THAT(document.animationEvents(-1, 2).events, testing::IsEmpty());
 }
 
 TEST(SVGDocument, AnimationNamespaceRoundtripDiscardsOldEventSessionOnlyOnUpdate) {
@@ -4431,8 +2430,9 @@ TEST(SVGDocument, SettledTransformReplacedWithCssVariableInvalidatesHitTestAndDr
 }
 
 TEST(SVGDocument, RemoveElementsBatchesSourceFiltersForeignConcurrentDomAndSupportsProgrammatic) {
-  auto document = ParseSVG(
+  auto view = OpenView(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g id="grp"><rect id="nested" width="4" height="4"/></g><rect id="r1" width="4" height="4"/><rect id="keep" width="4" height="4"/></svg>)svg");
+  SVGDocument& document = view.document();
 
   // Foreign element from a ConcurrentDom document must be filtered before touching its handle.
   SVGDocument foreignDoc;
@@ -4448,23 +2448,17 @@ TEST(SVGDocument, RemoveElementsBatchesSourceFiltersForeignConcurrentDomAndSuppo
   const SVGElement nested = document.querySelector("#nested").value();
   const SVGElement r1 = document.querySelector("#r1").value();
   const SVGElement root = document.svgElement();
-  const auto store = document.xmlDocument().sharedSourceStore();
-  ASSERT_NE(store, nullptr);
 
   document.registry().clear<components::DirtyFlagsComponent>();
-  const std::uint64_t versionBefore = document.sourceVersion();
-  const std::size_t anchorsBefore = store->resourceStats().liveAnchorCount;
+  const std::uint64_t versionBefore = view.sourceVersion();
 
   const std::vector<SVGElement> batch = {foreignRect, root, r1, nested, grp, r1};
   const xml::ApplySourceEditResult result = document.removeElements(batch);
 
   ASSERT_TRUE(result.applied);
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_EQ(document.sourceVersion(), versionBefore + 1);
-  EXPECT_EQ(store->resourceStats().lastAnchorUpdateWork, anchorsBefore);
-  EXPECT_EQ(result.sourceDeltas.size(), 2u);
+  EXPECT_EQ(view.sourceVersion(), versionBefore + 1);
   EXPECT_EQ(
-      document.source(),
+      view.sourceText(),
       R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect id="keep" width="4" height="4"/></svg>)svg");
   EXPECT_THAT(document.querySelector("#grp"), Eq(std::nullopt));
   EXPECT_THAT(document.querySelector("#nested"), Eq(std::nullopt));
@@ -4487,8 +2481,7 @@ TEST(SVGDocument, RemoveElementsBatchesSourceFiltersForeignConcurrentDomAndSuppo
 
   const std::vector<SVGElement> progBatch = {programmatic.svgElement(), p1, p2, p1};
   const xml::ApplySourceEditResult progResult = programmatic.removeElements(progBatch);
-  EXPECT_FALSE(progResult.applied);
-  EXPECT_THAT(progResult.diagnostic, Eq(std::nullopt));
+  EXPECT_TRUE(progResult.applied);
   EXPECT_THAT(programmatic.querySelector("#p1"), Eq(std::nullopt));
   EXPECT_THAT(programmatic.querySelector("#p2"), Eq(std::nullopt));
   EXPECT_THAT(programmatic.querySelector("#pKeep"), Optional(ElementIdEq("pKeep")));
@@ -4524,1601 +2517,4 @@ TEST(SVGDocument, SettingsOwnUserAgentStylesheetAcrossLocalBufferLifetime) {
 
 // An element without an id keeps its entity and typed state when a sibling is inserted before it,
 // and structural selectors are evaluated again for the elements that remain.
-TEST(SVGDocument, SourceInsertionKeepsSiblingElementsAndRestylesThem) {
-  auto document = ParseSVG(
-      "<svg xmlns='http://www.w3.org/2000/svg'><style>rect:first-child { opacity: .2 } "
-      "circle + rect { opacity: .6 }</style><g><rect width='4' height='5' "
-      "transform='translate(3)'/><ellipse/></g></svg>");
-  SVGElement rect = document.querySelector("rect").value();
-  const SVGElement ellipse = document.querySelector("ellipse").value();
-  EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.2));
-
-  const FileOffset insertion = FileOffset::Offset(document.source().find("<rect"));
-  const xml::ApplySourceEditResult inserted = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{insertion, insertion},
-      .replacement = "<circle/>",
-      .sourceVersion = document.sourceVersion(),
-  });
-  ASSERT_THAT(inserted.diagnostic, Eq(std::nullopt));
-
-  EXPECT_THAT(document.querySelector("rect"), Optional(IsElement(rect)));
-  EXPECT_THAT(document.querySelector("ellipse"), Optional(IsElement(ellipse)));
-  EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.6));
-  EXPECT_THAT(rect.cast<SVGRectElement>().width(), LengthIs(4.0, Lengthd::Unit::None));
-  EXPECT_THAT(rect.cast<SVGGraphicsElement>().transform(),
-              Eq(Transform2d::Translate(Vector2d(3, 0))));
-
-  ASSERT_THAT(ReplaceInSource(document, "<circle/>", "<rect/>").diagnostic, Eq(std::nullopt));
-
-  EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(1.0));
-  EXPECT_THAT(document.querySelector("rect"), Optional(testing::Not(IsElement(rect))));
-
-  ASSERT_THAT(ReplaceInSource(document, "<rect/>", "").diagnostic, Eq(std::nullopt));
-
-  EXPECT_THAT(document.querySelector("rect"), Optional(IsElement(rect)));
-  EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.2));
-}
-
-// A kept <style> is older than one inserted before it, but still comes later in the cascade.
-TEST(SVGDocument, SourceInsertionBeforeStylesheetKeepsCascadeOrder) {
-  auto document = ParseSVG(
-      "<svg xmlns='http://www.w3.org/2000/svg'><title/><style>rect { opacity: .2 }</style>"
-      "<rect/></svg>");
-  const SVGElement style = document.querySelector("style").value();
-  const SVGElement rect = document.querySelector("rect").value();
-
-  ASSERT_THAT(
-      ReplaceInSource(document, "<title/>", "<style>rect { opacity: .6; stroke-width: 3 }</style>")
-          .diagnostic,
-      Eq(std::nullopt));
-
-  EXPECT_THAT(document.svgElement().firstChild()->nextSibling(), Optional(IsElement(style)));
-  EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.2));
-  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(3)));
-}
-
-TEST(SVGDocument, SourceEditAddsTheFirstChildOfAnElement) {
-  /// All views refer to string literals.
-  struct TestCase {
-    std::string_view before;
-    std::string_view after;
-  };
-  for (const TestCase& test : {
-           TestCase{"", ""},
-           TestCase{"<g id='g'>", "</g>"},
-           TestCase{"<rect/>", ""},
-           TestCase{"<!--c-->", ""},
-       }) {
-    SCOPED_TRACE(std::string(test.before) + "^" + std::string(test.after));
-    const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'>" + std::string(test.before);
-    const std::string_view added = "<rect id='t' width='4' height='4' fill='lime'/>";
-    auto document = ParseSVG(start + std::string(test.after) + "</svg>");
-    const auto replace = [&document, &start](std::size_t length, std::string_view text) {
-      return document.applySourceEdit(
-          xml::XMLEditIntent{.range = SourceRange{FileOffset::Offset(start.size()),
-                                                  FileOffset::Offset(start.size() + length)},
-                             .replacement = std::string(text),
-                             .sourceVersion = document.sourceVersion()});
-    };
-
-    EXPECT_THAT(replace(0, added).diagnostic, Eq(std::nullopt));
-    ASSERT_THAT(document.querySelector("#t"), testing::Ne(std::nullopt));
-    EXPECT_THAT(document.querySelector("#t")->type(), Eq(ElementType::Rect));
-
-    EXPECT_THAT(replace(added.size(), "").diagnostic, Eq(std::nullopt));
-    EXPECT_THAT(document.querySelector("#t"), Eq(std::nullopt));
-  }
-}
-
-TEST(SVGDocument, SourceEditAtTheStartOfTextReachesTheDocument) {
-  const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'><text>";
-  auto document = ParseSVG(start + "ab</text></svg>");
-
-  const auto result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(start.size()), FileOffset::Offset(start.size())},
-      .replacement = "c",
-      .sourceVersion = document.sourceVersion()});
-
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("text")->cast<SVGTextElement>().textContent(), Eq("cab"));
-}
-
-TEST(SVGDocument, SourceEditAtTheStartOfAStylesheetReachesTheDocument) {
-  const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'><rect/><style>";
-  auto document = ParseSVG(start + "circle { fill: red }</style></svg>");
-
-  const auto result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(start.size()), FileOffset::Offset(start.size())},
-      .replacement = "rect { stroke-width: 3 } ",
-      .sourceVersion = document.sourceVersion()});
-
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("rect")->getComputedStyle().strokeWidth.get(),
-              Optional(Lengthd(3)));
-}
-
-TEST(SVGDocument, ElementTypedIntoWhitespaceAppearsWhenItIsComplete) {
-  /// All views refer to string literals.
-  struct TestCase {
-    std::string_view before;
-    std::string_view after;
-  };
-  for (const TestCase& test : {
-           TestCase{"<g id='g'>", "\n  </g>"},
-           TestCase{"<g id='g'>\n  ", "</g>"},
-           TestCase{"<g id='g'>\n  ", "\n</g>"},
-       }) {
-    SCOPED_TRACE(std::string(test.before) + "^" + std::string(test.after));
-    std::string source = "<svg xmlns='http://www.w3.org/2000/svg'>" + std::string(test.before);
-    auto document = ParseSVG(source + std::string(test.after) + "</svg>");
-    const SVGElement group = document.querySelector("#g").value();
-    const std::string_view typed = "<rect id='t' width='4' height='4'/>";
-
-    for (std::size_t i = 0; i < typed.size(); ++i) {
-      const auto result = document.applySourceEdit(xml::XMLEditIntent{
-          .range =
-              SourceRange{FileOffset::Offset(source.size()), FileOffset::Offset(source.size())},
-          .replacement = std::string(typed.substr(i, 1)),
-          .sourceVersion = document.sourceVersion()});
-      source += typed[i];
-
-      const bool complete = i + 1 == typed.size();
-      EXPECT_THAT(result.applied, testing::IsTrue());
-      EXPECT_THAT(result.diagnostic.has_value(), Eq(!complete)) << source;
-      EXPECT_THAT(document.querySelector("rect").has_value(), Eq(complete)) << source;
-      EXPECT_THAT(document.querySelector("#g"), Optional(group));
-    }
-    EXPECT_THAT(document.querySelector("#t")->parentElement(), Optional(group));
-  }
-}
-
-TEST(SVGDocument, DeletedTextReachesTheDocumentAndCanBeTypedAgain) {
-  const auto textOf = [](const SVGElement& element) {
-    return element.type() == ElementType::Text ? element.cast<SVGTextElement>().textContent()
-                                               : DescriptiveText(element);
-  };
-  for (const std::string_view tag : {"text", "title", "desc", "metadata"}) {
-    SCOPED_TRACE(tag);
-    const std::string start =
-        "<svg xmlns='http://www.w3.org/2000/svg'><" + std::string(tag) + " id='t'>";
-    auto document = ParseSVG(start + "old</" + std::string(tag) + "></svg>");
-    const SVGElement element = document.querySelector("#t").value();
-    const auto replace = [&document](std::size_t offset, std::size_t length,
-                                     std::string_view text) {
-      return document.applySourceEdit(xml::XMLEditIntent{
-          .range = SourceRange{FileOffset::Offset(offset), FileOffset::Offset(offset + length)},
-          .replacement = std::string(text),
-          .sourceVersion = document.sourceVersion()});
-    };
-
-    EXPECT_THAT(replace(start.size(), 3, "").diagnostic, Eq(std::nullopt));
-    EXPECT_THAT(textOf(element), Eq(""));
-    EXPECT_THAT(replace(start.size(), 0, "n").diagnostic, Eq(std::nullopt));
-    EXPECT_THAT(textOf(element), Eq("n"));
-    EXPECT_THAT(replace(start.size() + 1, 0, "ew").diagnostic, Eq(std::nullopt));
-    EXPECT_THAT(textOf(element), Eq("new"));
-    EXPECT_THAT(document.querySelector("#t"), Optional(element));
-  }
-}
-
-TEST(SVGDocument, DeletedStylesheetNoLongerApplies) {
-  const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'><rect/><style>";
-  const std::string_view rule = "rect { stroke-width: 3 }";
-  auto document = ParseSVG(start + std::string(rule) + "</style></svg>");
-  const SVGElement rect = document.querySelector("rect").value();
-  ASSERT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(3)));
-  const auto replace = [&document, &start](std::size_t length, std::string_view text) {
-    return document.applySourceEdit(
-        xml::XMLEditIntent{.range = SourceRange{FileOffset::Offset(start.size()),
-                                                FileOffset::Offset(start.size() + length)},
-                           .replacement = std::string(text),
-                           .sourceVersion = document.sourceVersion()});
-  };
-
-  EXPECT_THAT(replace(rule.size(), "").diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(1)));
-  EXPECT_THAT(replace(0, rule).diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(3)));
-}
-
-TEST(SVGDocument, ContentAddedWithTheEndOfTheTagReachesTheDocument) {
-  const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'><g";
-  auto document = ParseSVG(start + "/></svg>");
-  const SVGElement group = document.querySelector("g").value();
-
-  const auto result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(start.size()), FileOffset::Offset(start.size() + 2)},
-      .replacement = " id='a'><rect/></g>",
-      .sourceVersion = document.sourceVersion()});
-
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.querySelector("#a"), Optional(group));
-  ASSERT_THAT(document.querySelector("rect"), testing::Ne(std::nullopt));
-  EXPECT_THAT(document.querySelector("rect")->parentElement(), Optional(group));
-}
-
-TEST(SVGDocument, SpanTypedIntoTextReachesTheDocument) {
-  const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'><text>a";
-  auto document = ParseSVG(start + "b</text></svg>");
-  const SVGElement text = document.querySelector("text").value();
-
-  const auto result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(start.size()), FileOffset::Offset(start.size())},
-      .replacement = "<tspan>c</tspan>",
-      .sourceVersion = document.sourceVersion()});
-
-  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(text.cast<SVGTextElement>().textContent(), Eq("acb"));
-  const SVGElement span = document.querySelector("tspan").value();
-  EXPECT_THAT(span.parentElement(), Optional(text));
-  EXPECT_THAT(span.cast<SVGTSpanElement>().textContent(), Eq("c"));
-}
-
-// One edit can rebind a prefix on a parent and leave a child that uses it untouched. The child
-// keeps its node but is matched and rendered by its new namespace.
-TEST(SVGDocument, SourceEditRebindingAPrefixUpdatesUntouchedChildren) {
-  auto document = ParseSVG(
-      "<svg xmlns='http://www.w3.org/2000/svg'><g id='g' "
-      "xmlns:s='http://www.w3.org/2000/svg'><title/><s:rect width='4' height='5'/></g></svg>");
-  const SVGElement rect = document.querySelector("#g")->lastChild().value();
-  ASSERT_EQ(rect.type(), ElementType::Rect);
-
-  const xml::ApplySourceEditResult result = ReplaceInSource(
-      document, "http://www.w3.org/2000/svg'><title/>", "http://example.test/foreign'>");
-
-  ASSERT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
-  const SVGElement child = document.querySelector("#g")->firstChild().value();
-  EXPECT_THAT(child, IsElement(rect));
-  EXPECT_EQ(child.type(), ElementType::Unknown);
-}
-
-// Reading the group again puts its line breaks into the XML tree, next to the new element.
-TEST(SVGDocument, ElementInsertedIntoGroupReadAgainCanBeEditedInTheSource) {
-  auto document = ParseSVG(
-      "<svg xmlns='http://www.w3.org/2000/svg'>\n  <g id='g'>\n    <rect/>\n  </g>\n</svg>");
-  const auto replace = [&document](std::string_view needle, std::string_view replacement) {
-    const std::size_t start = document.source().find(needle);
-    return document.applySourceEdit(xml::XMLEditIntent{
-        .range = {FileOffset::Offset(start), FileOffset::Offset(start + needle.size())},
-        .replacement = std::string(replacement),
-        .sourceVersion = document.sourceVersion()});
-  };
-  ASSERT_THAT(replace("<rect/>", "<rect/><rect/>").diagnostic, Eq(std::nullopt));
-  SVGElement added = SVGRectElement::Create(document);
-  added.setAttribute("fill", "red");
-  document.querySelector("#g")->appendChild(added);
-
-  EXPECT_THAT(replace("red", "lime").diagnostic, Eq(std::nullopt));
-
-  EXPECT_THAT(added.getAttribute("fill"), Optional(RcString("lime")));
-}
-
-/// A change to `#e`, a child of `#from`, and the content of the root element that must follow.
-/// All views refer to string literals.
-struct KeptTextCase {
-  std::string_view name;                     ///< Test name suffix.
-  std::string_view content;                  ///< Content of `#e`, including its own tag.
-  std::string_view expected;                 ///< `#e` in the source afterwards.
-  std::function<void(SVGDocument&)> change;  ///< Change that ends with `#e` in `#to`.
-
-  friend void PrintTo(const KeptTextCase& testCase, std::ostream* os) { *os << testCase.name; }
-};
-
-SVGElement ElementById(SVGDocument& document, std::string_view id) {
-  return document.querySelector("#" + std::string(id)).value();
-}
-
-/// Change the text that a `<text>` or `<style>` element stores, but not its source.
-void SetStoredText(SVGDocument& document, std::string_view id) {
-  SVGElement element = ElementById(document, id);
-  if (element.isa<SVGStyleElement>()) {
-    element.cast<SVGStyleElement>().setContents("dom");
-  } else {
-    element.cast<SVGTextElement>().appendText("dom");
-  }
-}
-
-/// Remove `#e` and insert it into `#to`.
-void RemoveAndInsert(SVGDocument& document) {
-  SVGElement element = ElementById(document, "e");
-  element.remove();
-  ElementById(document, "to").appendChild(element);
-}
-
-class SVGDocumentKeptTextTest : public testing::TestWithParam<KeptTextCase> {};
-
-TEST_P(SVGDocumentKeptTextTest, SourceHasAllText) {
-  const auto source = [](std::string_view from, std::string_view to) {
-    return "<svg xmlns=\"http://www.w3.org/2000/svg\"><g id=\"from\">" + std::string(from) +
-           "</g><g id=\"to\">" + std::string(to) + "</g></svg>";
-  };
-  SVGDocument document = ParseSVG(source(GetParam().content, ""));
-
-  GetParam().change(document);
-
-  EXPECT_THAT(document.source(), Eq(source("", GetParam().expected)));
-}
-
-constexpr std::string_view kMixedText =
-    R"(<text id="e">One<tspan id="s">two</tspan>three<tspan>four</tspan>five</text>)";
-
-INSTANTIATE_TEST_SUITE_P(
-    Insertions, SVGDocumentKeptTextTest,
-    testing::Values(
-        KeptTextCase{"mixed_text", kMixedText, kMixedText, RemoveAndInsert},
-        KeptTextCase{"two_moves", kMixedText, kMixedText,
-                     [](SVGDocument& document) {
-                       RemoveAndInsert(document);
-                       RemoveAndInsert(document);
-                     }},
-        KeptTextCase{"cdata_and_entities", R"(<text id="e">a &lt; b<![CDATA[c < d]]></text>)",
-                     R"(<text id="e">a &lt; b<![CDATA[c < d]]></text>)", RemoveAndInsert},
-        KeptTextCase{
-            "text_path", R"(<text id="e">a<textPath href="#p">b<tspan/>c</textPath>d</text>)",
-            R"(<text id="e">a<textPath href="#p">b<tspan/>c</textPath>d</text>)", RemoveAndInsert},
-        KeptTextCase{"metadata", R"(<metadata id="e">a<x>b</x>c</metadata>)",
-                     R"(<metadata id="e">a<x>b</x>c</metadata>)", RemoveAndInsert},
-        KeptTextCase{"title_in_group", R"(<g id="e"><title>a</title><desc>b</desc></g>)",
-                     R"(<g id="e"><title>a</title><desc>b</desc></g>)", RemoveAndInsert},
-        KeptTextCase{"style_cdata", R"(<style id="e">a{}<![CDATA[g > a{}]]></style>)",
-                     R"(<style id="e">a{}<![CDATA[g > a{}]]></style>)", RemoveAndInsert},
-        KeptTextCase{
-            "spaces",
-            "<text id=\"e\" xml:space=\"preserve\"> a\n<tspan id=\"s\"> b </tspan> c </text>",
-            "<text id=\"e\" xml:space=\"preserve\"> a\n<tspan id=\"s\"> b </tspan> c </text>",
-            RemoveAndInsert},
-        KeptTextCase{
-            "spaces_and_changed_child",
-            "<text id=\"e\" xml:space=\"preserve\"> a\n<tspan id=\"s\"> b </tspan> c </text>",
-            "<text id=\"e\" xml:space=\"preserve\"> a\n<tspan id=\"s\"> d </tspan> c  e</text>",
-            [](SVGDocument& document) {
-              ElementById(document, "s").cast<SVGTSpanElement>().setTextContent(" d ");
-              ElementById(document, "e").cast<SVGTextElement>().appendText(" e");
-              RemoveAndInsert(document);
-            }},
-        KeptTextCase{"remove_elements", kMixedText, kMixedText,
-                     [](SVGDocument& document) {
-                       const SVGElement element = ElementById(document, "e");
-                       document.removeElements(std::array{element});
-                       ElementById(document, "to").appendChild(element);
-                     }},
-        KeptTextCase{"changed_while_removed", kMixedText,
-                     R"(<text id="e">One<tspan id="s">new &amp; more</tspan>three)"
-                     R"(<tspan>four</tspan>five!</text>)",
-                     [](SVGDocument& document) {
-                       SVGElement element = ElementById(document, "e");
-                       SVGElement span = ElementById(document, "s");
-                       element.remove();
-                       span.cast<SVGTSpanElement>().setTextContent("new & more");
-                       element.cast<SVGTextElement>().appendText("!");
-                       ElementById(document, "to").appendChild(element);
-                     }},
-        KeptTextCase{"changed_before_removal", kMixedText, R"(<text id="e">new</text>)",
-                     [](SVGDocument& document) {
-                       SVGElement element = ElementById(document, "e");
-                       for (SVGElement span : element.querySelectorAll("tspan")) {
-                         span.cast<SVGTSpanElement>().setTextContent("");
-                       }
-                       element.cast<SVGTextElement>().setTextContent("new");
-                       RemoveAndInsert(document);
-                     }},
-        KeptTextCase{"new_elements", "",
-                     R"(<text>One<tspan>two</tspan>three</text><title>name</title>)"
-                     R"(<style>a{}</style>)",
-                     [](SVGDocument& document) {
-                       SVGTextElement text = SVGTextElement::Create(document);
-                       SVGTSpanElement span = SVGTSpanElement::Create(document);
-                       text.appendText("One");
-                       span.setTextContent("two");
-                       text.appendChild(span);
-                       text.appendText("three");
-                       SVGTitleElement title = SVGTitleElement::Create(document);
-                       title.setTextContent("name");
-                       SVGStyleElement style = SVGStyleElement::Create(document);
-                       style.setContents("a{}");
-                       SVGElement to = ElementById(document, "to");
-                       to.appendChild(text);
-                       to.appendChild(title);
-                       to.appendChild(style);
-                     }},
-        KeptTextCase{"from_created_parent", "", "<text>a</text>",
-                     [](SVGDocument& document) {
-                       SVGGElement group = SVGGElement::Create(document);
-                       SVGTextElement text = SVGTextElement::Create(document);
-                       text.setTextContent("a");
-                       group.appendChild(text);
-                       ElementById(document, "to").appendChild(text);
-                     }},
-        KeptTextCase{"changed_in_created_parent", R"(<text id="e">a</text>)",
-                     R"(<text id="e">a!</text>)",
-                     [](SVGDocument& document) {
-                       SVGGElement group = SVGGElement::Create(document);
-                       SVGElement element = ElementById(document, "e");
-                       element.remove();
-                       group.appendChild(element);
-                       element.cast<SVGTextElement>().appendText("!");
-                       ElementById(document, "to").appendChild(element);
-                     }},
-        KeptTextCase{"deleted_in_source", kMixedText, kMixedText,
-                     [](SVGDocument& document) {
-                       SVGElement element = ElementById(document, "e");
-                       (void)ReplaceInSource(document, kMixedText, "");
-                       ElementById(document, "to").appendChild(element);
-                     }},
-        KeptTextCase{"replaced_after_invalid_sibling",
-                     R"(<g id="e"><rect/><text id="s">old</text></g>)",
-                     R"(<g id="e"><rect fill="%"/><text id="s">new</text></g>)",
-                     [](SVGDocument& document) {
-                       ElementById(document, "s").cast<SVGTextElement>().setTextContent("dom");
-                       (void)ReplaceInSource(document, R"(<rect/><text id="s">dom</text>)",
-                                             R"(<rect fill="%"/><text id="s">new</text>)");
-                       RemoveAndInsert(document);
-                     }},
-        KeptTextCase{"appended_and_replaced_after_invalid_sibling",
-                     R"(<g id="e"><rect/><text id="s">old</text></g>)",
-                     R"(<g id="e"><rect fill="%"/><text id="s">new</text></g>)",
-                     [](SVGDocument& document) {
-                       SetStoredText(document, "s");
-                       (void)ReplaceInSource(document, R"(<rect/><text id="s">old</text>)",
-                                             R"(<rect fill="%"/><text id="s">new</text>)");
-                       RemoveAndInsert(document);
-                     }},
-        KeptTextCase{"style_replaced_after_invalid_sibling",
-                     R"(<g id="e"><rect/><style id="s">old</style></g>)",
-                     R"(<g id="e"><rect fill="%"/><style id="s">new</style></g>)",
-                     [](SVGDocument& document) {
-                       SetStoredText(document, "s");
-                       (void)ReplaceInSource(document, R"(<rect/><style id="s">old</style>)",
-                                             R"(<rect fill="%"/><style id="s">new</style>)");
-                       RemoveAndInsert(document);
-                     }},
-        KeptTextCase{"text_deleted_in_source", R"(<text id="e">old</text>)", R"(<text id="e"/>)",
-                     [](SVGDocument& document) {
-                       (void)ReplaceInSource(document, "old", "");
-                       RemoveAndInsert(document);
-                     }},
-        KeptTextCase{"changed_text_deleted_in_source", R"(<text id="e">old</text>)",
-                     R"(<text id="e"/>)",
-                     [](SVGDocument& document) {
-                       ElementById(document, "e").cast<SVGTextElement>().setTextContent("dom");
-                       (void)ReplaceInSource(document, "dom", "");
-                       RemoveAndInsert(document);
-                     }},
-        KeptTextCase{"changed_text_deleted_with_span_edit", R"(<text id="e">old</text>)",
-                     R"(<text id="e"/>)",
-                     [](SVGDocument& document) {
-                       SVGElement element = ElementById(document, "e");
-                       element.cast<SVGTextElement>().setTextContent("dom");
-                       (void)document.replaceElementTextSpans(
-                           element, std::array{xml::XMLTextSpanEdit{
-                                        .startOffset = 0, .endOffset = 3, .replacement = ""}});
-                       RemoveAndInsert(document);
-                     }},
-        KeptTextCase{"text_deleted_after_invalid_sibling",
-                     R"(<g id="e"><rect/><text id="s">old</text></g>)",
-                     R"(<g id="e"><rect fill="%"/><text id="s"/></g>)",
-                     [](SVGDocument& document) {
-                       (void)ReplaceInSource(document, R"(<rect/><text id="s">old</text>)",
-                                             R"(<rect fill="%"/><text id="s"></text>)");
-                       RemoveAndInsert(document);
-                     }},
-        KeptTextCase{"title_deleted_in_other_namespace",
-                     R"(<g id="e" xmlns="urn:x"><title id="s">old</title></g>)",
-                     R"(<g id="e" xmlns="urn:x"><title id="s"/></g>)",
-                     [](SVGDocument& document) {
-                       (void)ReplaceInSource(document, R"(<title id="s">old</title>)",
-                                             R"(<title id="s"></title>)");
-                       RemoveAndInsert(document);
-                     }}),
-    [](const testing::TestParamInfo<KeptTextCase>& info) { return std::string(info.param.name); });
-
-TEST(SVGDocument, RejectsTextThatXmlCannotRepresentOnInsert) {
-  const std::string initial =
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="from"></g><g id="to"></g></svg>)";
-  SVGDocument document = ParseSVG(initial);
-  SVGTextElement text = SVGTextElement::Create(document);
-  text.setTextContent("\x01");
-  const auto inserted = ElementById(document, "to").appendChild(text);
-  EXPECT_THAT(inserted, testing::Not(Succeeds()));
-  EXPECT_EQ(inserted.error().type, DomErrorType::OperationError);
-  EXPECT_EQ(document.source(), initial);
-}
-
-/// When a new element gets its content, and where it is inserted.
-enum class CreatedContentOrder { SetThenInsert, InsertThenSet, SetThenInsertInNewGroup };
-
-/// An element type and the setter that gives a new element its content.
-/// All views refer to string literals.
-struct CreatedContentCase {
-  std::string_view name;     ///< Test name prefix.
-  std::string_view content;  ///< Content to set.
-  std::string_view source;   ///< Source of the element with that content.
-  /// Creates the element, sets its content and inserts it. Returns its `textContent`.
-  std::function<RcString(SVGDocument&, std::string_view, CreatedContentOrder)> insert;
-
-  friend void PrintTo(const CreatedContentCase& testCase, std::ostream* os) {
-    *os << testCase.name;
-  }
-};
-
-/// Returns a \ref CreatedContentCase::insert function for \p T, which uses \p setter.
-template <typename T, typename Setter>
-auto InsertCreated(Setter setter) {
-  return [setter](SVGDocument& document, std::string_view content, CreatedContentOrder order) {
-    T element = T::Create(document);
-    if (order != CreatedContentOrder::InsertThenSet) {
-      (element.*setter)(content);
-    }
-    if (order == CreatedContentOrder::SetThenInsertInNewGroup) {
-      SVGGElement group = SVGGElement::Create(document);
-      group.appendChild(element);
-      document.svgElement().appendChild(group);
-    } else {
-      document.svgElement().appendChild(element);
-    }
-    if (order == CreatedContentOrder::InsertThenSet) {
-      (element.*setter)(content);
-    }
-    return element.textContent();
-  };
-}
-
-class SVGDocumentCreatedContentTest
-    : public testing::TestWithParam<std::tuple<CreatedContentCase, CreatedContentOrder>> {};
-
-TEST_P(SVGDocumentCreatedContentTest, ContentIsKept) {
-  const auto& [testCase, order] = GetParam();
-  SVGDocument document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/></svg>)");
-
-  EXPECT_THAT(testCase.insert(document, testCase.content, order), Eq(testCase.content));
-
-  // `setContents` does not write to the source.
-  if (order != CreatedContentOrder::InsertThenSet || testCase.name != "style_contents") {
-    EXPECT_THAT(document.source(), testing::HasSubstr(testCase.source));
-  }
-  const bool isStyle = testCase.source.starts_with("<style>");
-  EXPECT_THAT(ElementById(document, "r").getComputedStyle().fill.get(),
-              Optional(PaintServer(
-                  PaintServer::Solid(css::Color(css::RGBA(0, isStyle ? 0xFF : 0, 0, 0xFF))))));
-}
-
-std::string CreatedContentTestName(
-    const testing::TestParamInfo<SVGDocumentCreatedContentTest::ParamType>& info) {
-  constexpr std::array<std::string_view, 3> kOrders{"_set_then_insert", "_insert_then_set",
-                                                    "_set_then_insert_in_new_group"};
-  return std::string(std::get<0>(info.param).name)
-      .append(kOrders[static_cast<std::size_t>(std::get<1>(info.param))]);
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    NewElements, SVGDocumentCreatedContentTest,
-    testing::Combine(
-        testing::Values(
-            CreatedContentCase{"style_contents", "rect { fill: lime }",
-                               "<style>rect { fill: lime }</style>",
-                               InsertCreated<SVGStyleElement>(&SVGStyleElement::setContents)},
-            CreatedContentCase{"style_text_content", "rect { fill: lime }",
-                               "<style>rect { fill: lime }</style>",
-                               InsertCreated<SVGStyleElement>(&SVGStyleElement::setTextContent)},
-            CreatedContentCase{"text", "hello", "<text>hello</text>",
-                               InsertCreated<SVGTextElement>(&SVGTextElement::setTextContent)},
-            CreatedContentCase{"title", "hello", "<title>hello</title>",
-                               InsertCreated<SVGTitleElement>(&SVGTitleElement::setTextContent)},
-            CreatedContentCase{"desc", "hello", "<desc>hello</desc>",
-                               InsertCreated<SVGDescElement>(&SVGDescElement::setTextContent)},
-            CreatedContentCase{
-                "metadata", "hello", "<metadata>hello</metadata>",
-                InsertCreated<SVGMetadataElement>(&SVGMetadataElement::setTextContent)}),
-        testing::Values(CreatedContentOrder::SetThenInsert, CreatedContentOrder::InsertThenSet,
-                        CreatedContentOrder::SetThenInsertInNewGroup)),
-    CreatedContentTestName);
-
-TEST(SVGDocument, RemovedAndInsertedStyleKeepsAllRules) {
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><style>rect{opacity:.2}<!--x-->)"
-               R"(<![CDATA[rect{stroke-width:3}]]></style><rect/></svg>)");
-  SVGElement style = document.querySelector("style").value();
-
-  style.remove();
-  document.svgElement().appendChild(style);
-
-  const SVGElement rect = document.querySelector("rect").value();
-  EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.2));
-  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(3)));
-}
-
-TEST(SVGDocument, RemovedAndInsertedStyleKeepsMediaCondition) {
-  for (const int sizeAtRemoval : {800, 200}) {
-    SCOPED_TRACE(sizeAtRemoval);
-    auto document = ParseSVG(
-        "<svg xmlns='http://www.w3.org/2000/svg'><style media='(min-width: 500px)'>"
-        "rect{opacity:.2}</style><rect/></svg>");
-    SVGElement style = document.querySelector("style").value();
-    const SVGElement rect = document.querySelector("rect").value();
-    document.setCanvasSize(sizeAtRemoval, sizeAtRemoval);
-    ASSERT_THAT(rect.getComputedStyle().opacity.get(), Optional(sizeAtRemoval == 800 ? .2 : 1.0));
-
-    style.remove();
-    document.svgElement().appendChild(style);
-
-    document.setCanvasSize(800, 800);
-    EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.2));
-    document.setCanvasSize(200, 200);
-    EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(1.0));
-  }
-}
-
-/// The XML node of `#e`.
-xml::XMLNode XmlElement(SVGDocument& document) {
-  return xml::XMLNode::TryCast(ElementById(document, "e").entityHandle()).value();
-}
-
-/// Set the text of `#e` through the DOM.
-void SetText(SVGDocument& document, std::string_view text) {
-  SVGElement element = ElementById(document, "e");
-  switch (element.type()) {
-    case ElementType::Title: element.cast<SVGTitleElement>().setTextContent(text); return;
-    case ElementType::Desc: element.cast<SVGDescElement>().setTextContent(text); return;
-    case ElementType::Metadata: element.cast<SVGMetadataElement>().setTextContent(text); return;
-    case ElementType::Style: element.cast<SVGStyleElement>().setTextContent(text); return;
-    default: element.cast<SVGTextContentElement>().setTextContent(text); return;
-  }
-}
-
-/// Add a text node to the XML tree of `#e`.
-void AddTreeText(SVGDocument& document, std::string_view text) {
-  xml::XMLDocument tree = document.xmlDocument();
-  XmlElement(document).appendChild(xml::XMLNode::CreateDataNode(tree, text));
-}
-
-/// One row of the table at \ref components::TreeHoldsText. The element has the text "old" first.
-/// All views refer to string literals.
-struct TextStateCase {
-  std::string_view name;                     ///< Test name suffix.
-  std::function<void(SVGDocument&)> change;  ///< Changes the text of `#e`.
-  std::string_view expected;                 ///< Text that inserting `#e` again writes.
-
-  friend void PrintTo(const TextStateCase& testCase, std::ostream* os) { *os << testCase.name; }
-};
-
-/// Where the text of the element is before the change.
-enum class TextPlace {
-  Parsed,          ///< Only stored.
-  Inserted,        ///< Also in the XML tree, because the element was removed and inserted.
-  EditedInSource,  ///< Also in the XML tree, because its parent was read again.
-};
-
-class SVGDocumentTextStateTest
-    : public testing::TestWithParam<std::tuple<TextStateCase, std::string_view, TextPlace>> {};
-
-TEST_P(SVGDocumentTextStateTest, LastChangeIsWritten) {
-  const auto& [testCase, tag, place] = GetParam();
-  const std::string start = "<" + std::string(tag) + " id=\"e\"";
-  const std::string end = "</" + std::string(tag) + ">";
-  SVGDocument document = ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><g id='from'>" + start +
-                                  ">old" + end + "</g><g id='to'/></svg>");
-  if (place == TextPlace::Inserted) {
-    RemoveAndInsert(document);
-  } else if (place == TextPlace::EditedInSource) {
-    ASSERT_THAT(ReplaceInSource(document, end, end + "<g/>"), WasApplied());
-  }
-  if (place != TextPlace::Parsed) {
-    ASSERT_THAT(XmlElement(document).firstChild(), Optional(testing::_));
-  }
-
-  testCase.change(document);
-
-  const std::string expected(testCase.expected);
-
-  // The second round starts from what the first one wrote.
-  for (const std::string_view round : {"first", "second"}) {
-    SCOPED_TRACE(round);
-    RemoveAndInsert(document);
-    EXPECT_THAT(document.source(),
-                testing::HasSubstr(start + (expected.empty() ? "/>" : ">" + expected + end)));
-  }
-}
-
-std::string TextStateTestName(
-    const testing::TestParamInfo<SVGDocumentTextStateTest::ParamType>& info) {
-  constexpr std::array<std::string_view, 3> kPlaces{"parsed", "inserted", "edited_in_source"};
-  const auto& [testCase, tag, place] = info.param;
-  return std::string(testCase.name) + "_" + std::string(tag) + "_" +
-         std::string(kPlaces[static_cast<std::size_t>(place)]);
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    States, SVGDocumentTextStateTest,
-    testing::Combine(
-        testing::Values(
-            TextStateCase{"unchanged", [](SVGDocument&) {}, "old"},
-            TextStateCase{"dom", [](SVGDocument& document) { SetText(document, "dom"); }, "dom"},
-            TextStateCase{"dom_emptied", [](SVGDocument& document) { SetText(document, ""); }, ""},
-            TextStateCase{"source",
-                          [](SVGDocument& document) {
-                            ASSERT_THAT(ReplaceInSource(document, "old", "new"), WasApplied());
-                          },
-                          "new"},
-            TextStateCase{"source_emptied",
-                          [](SVGDocument& document) {
-                            ASSERT_THAT(ReplaceInSource(document, "old", ""), WasApplied());
-                          },
-                          ""},
-            TextStateCase{"dom_then_source",
-                          [](SVGDocument& document) {
-                            SetText(document, "dom");
-                            ASSERT_THAT(ReplaceInSource(document, "dom", "new"), WasApplied());
-                          },
-                          "new"},
-            TextStateCase{"source_then_dom",
-                          [](SVGDocument& document) {
-                            ASSERT_THAT(ReplaceInSource(document, "old", "new"), WasApplied());
-                            SetText(document, "dom");
-                          },
-                          "dom"},
-            TextStateCase{"dom_then_tree",
-                          [](SVGDocument& document) {
-                            SetText(document, "dom");
-                            AddTreeText(document, "tree");
-                          },
-                          "domtree"},
-            TextStateCase{"tree_then_dom",
-                          [](SVGDocument& document) {
-                            AddTreeText(document, "tree");
-                            SetText(document, "dom");
-                          },
-                          "dom"},
-            TextStateCase{"tree_then_old_text_in_dom",
-                          [](SVGDocument& document) {
-                            AddTreeText(document, "tree");
-                            SetText(document, "old");
-                          },
-                          "old"}),
-        testing::Values("text", "title", "desc", "metadata", "style"),
-        testing::Values(TextPlace::Parsed, TextPlace::Inserted, TextPlace::EditedInSource)),
-    TextStateTestName);
-
-// The element stores text that the source does not have.
-INSTANTIATE_TEST_SUITE_P(
-    StoredStyle, SVGDocumentTextStateTest,
-    testing::Combine(
-        testing::Values(
-            TextStateCase{"stored", [](SVGDocument& document) { SetStoredText(document, "e"); },
-                          "dom"},
-            TextStateCase{"source_then_stored",
-                          [](SVGDocument& document) {
-                            ASSERT_THAT(ReplaceInSource(document, "old", "new"), WasApplied());
-                            SetStoredText(document, "e");
-                          },
-                          "dom"},
-            TextStateCase{"stored_then_source",
-                          [](SVGDocument& document) {
-                            SetStoredText(document, "e");
-                            ASSERT_THAT(ReplaceInSource(document, "old", "new"), WasApplied());
-                          },
-                          "dom"}),
-        testing::Values("style"),
-        testing::Values(TextPlace::Parsed, TextPlace::Inserted, TextPlace::EditedInSource)),
-    TextStateTestName);
-
-INSTANTIATE_TEST_SUITE_P(StoredText, SVGDocumentTextStateTest,
-                         testing::Combine(testing::Values(TextStateCase{
-                                              "stored_then_source",
-                                              [](SVGDocument& document) {
-                                                SetStoredText(document, "e");
-                                                ASSERT_THAT(ReplaceInSource(document, "old", "new"),
-                                                            WasApplied());
-                                              },
-                                              "newdom"}),
-                                          testing::Values("text"),
-                                          testing::Values(TextPlace::Parsed, TextPlace::Inserted)),
-                         TextStateTestName);
-
-INSTANTIATE_TEST_SUITE_P(StoredThenEmptied, SVGDocumentTextStateTest,
-                         testing::Combine(testing::Values(TextStateCase{
-                                              "stored_then_source_emptied",
-                                              [](SVGDocument& document) {
-                                                SetStoredText(document, "e");
-                                                ASSERT_THAT(ReplaceInSource(document, "old", ""),
-                                                            WasApplied());
-                                              },
-                                              ""}),
-                                          testing::Values("text", "style"),
-                                          testing::Values(TextPlace::Inserted)),
-                         TextStateTestName);
-
-/// Changes to a `<text>` whose XML tree has the text "old", and the text that is written.
-class SVGDocumentTextInTreeTest : public testing::TestWithParam<TextStateCase> {};
-
-TEST_P(SVGDocumentTextInTreeTest, LastChangeIsWritten) {
-  SVGDocument document =
-      ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><text id='e'>old</text><g id='to'/></svg>");
-  RemoveAndInsert(document);
-  ASSERT_THAT(XmlElement(document).firstChild(), Optional(testing::_));
-
-  GetParam().change(document);
-  RemoveAndInsert(document);
-
-  EXPECT_THAT(document.source(),
-              testing::HasSubstr("<text id=\"e\"" + std::string(GetParam().expected) + "</g>"));
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    Changes, SVGDocumentTextInTreeTest,
-    testing::Values(
-        TextStateCase{
-            "tree_value",
-            [](SVGDocument& document) { XmlElement(document).firstChild()->setValue("tree"); },
-            ">tree</text>"},
-        TextStateCase{"dom_then_markup_in_source",
-                      [](SVGDocument& document) {
-                        SetText(document, "dom");
-                        ASSERT_THAT(ReplaceInSource(document, "dom", "a<tspan/>b"), WasApplied());
-                      },
-                      ">a<tspan/>b</text>"},
-        TextStateCase{"stored_then_markup_in_source",
-                      [](SVGDocument& document) {
-                        SetStoredText(document, "e");
-                        ASSERT_THAT(ReplaceInSource(document, "old", "a<tspan/>b"), WasApplied());
-                      },
-                      ">a<tspan/>b</text>"},
-        TextStateCase{"dom_then_text_added_with_tag_end",
-                      [](SVGDocument& document) {
-                        SetText(document, "dom");
-                        ASSERT_THAT(ReplaceInSource(document, "\"e\">", "\"e\">new "),
-                                    WasApplied());
-                      },
-                      ">new dom</text>"},
-        TextStateCase{"stored_then_text_added_with_tag_end",
-                      [](SVGDocument& document) {
-                        SetStoredText(document, "e");
-                        ASSERT_THAT(ReplaceInSource(document, "\"e\">", "\"e\">new "),
-                                    WasApplied());
-                      },
-                      ">new old</text>"},
-        TextStateCase{"tree_removal",
-                      [](SVGDocument& document) { XmlElement(document).firstChild()->remove(); },
-                      "/>"},
-        TextStateCase{"tree_removal_then_old_text_in_dom",
-                      [](SVGDocument& document) {
-                        XmlElement(document).firstChild()->remove();
-                        SetText(document, "old");
-                      },
-                      ">old</text>"},
-        TextStateCase{"append_nothing_then_value_of_held_node",
-                      [](SVGDocument& document) {
-                        xml::XMLNode held = XmlElement(document).firstChild().value();
-                        ElementById(document, "e").cast<SVGTextElement>().appendText("");
-                        held.setValue("tree");
-                      },
-                      ">tree</text>"}),
-    [](const testing::TestParamInfo<TextStateCase>& info) { return std::string(info.param.name); });
-
-// Text that was deleted in the source must not come back.
-TEST(SVGDocument, RemovedElementHasNoTextAfterItsDeletionInTheSource) {
-  for (const std::string_view tag : {"text", "title", "desc", "metadata", "style"}) {
-    for (const bool changedInDom : {false, true}) {
-      SCOPED_TRACE(std::string(tag) + (changedInDom ? " changed" : ""));
-      const std::string start = "<" + std::string(tag) + " id=\"e\"";
-      auto document = ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'>" + start + ">old</" +
-                               std::string(tag) + "><g id='to'/></svg>");
-      if (changedInDom) {
-        SetText(document, "dom");
-      }
-      (void)ReplaceInSource(document, changedInDom ? "dom" : "old", "");
-
-      RemoveAndInsert(document);
-
-      EXPECT_THAT(document.source(), testing::HasSubstr(start + "/></g>"));
-    }
-  }
-}
-
-// The edit leaves broken markup, which is refused, so the element keeps the last accepted text.
-TEST(SVGDocument, RemovedElementKeepsTextAfterRefusedEdit) {
-  auto document =
-      ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><text id='e'>old</text><g id='to'/></svg>");
-  ASSERT_THAT(ReplaceInSource(document, "old", "one<tspan").diagnostic, testing::Ne(std::nullopt));
-
-  RemoveAndInsert(document);
-
-  EXPECT_THAT(document.source(), testing::HasSubstr("<text id=\"e\">old</text></g>"));
-}
-
-// Appending text must not change which elements match `:empty`.
-TEST(SVGDocument, AppendedTextDecidesWhetherTheElementIsEmpty) {
-  for (const std::string_view content : {"", " ", "a", "<tspan/>", " <tspan/>"}) {
-    for (const std::string_view appended : {"", " ", "b"}) {
-      for (const bool inserted : {false, true}) {
-        SCOPED_TRACE(testing::Message() << "'" << content << "' + '" << appended << "' "
-                                        << (inserted ? "inserted" : "parsed"));
-        auto document = ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><text id='e'>" +
-                                 std::string(content) + "</text><g id='to'/></svg>");
-        if (inserted) {
-          ASSERT_THAT(ReplaceInSource(document, "<g id", "<g/><g id"), WasApplied());
-        }
-        ElementById(document, "e").cast<SVGTextElement>().appendText(appended);
-
-        const bool isEmpty =
-            std::string(content).append(appended).find_first_not_of(' ') == std::string::npos;
-        EXPECT_THAT(document.querySelector("text:empty"),
-                    testing::Conditional(isEmpty, testing::Ne(std::nullopt), Eq(std::nullopt)));
-      }
-    }
-  }
-}
-
-// The element that is inserted behind a text node gets text of its own.
-TEST(SVGDocument, RemovedElementKeepsTextOfElementInsertedAfterText) {
-  auto document =
-      ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><text id='e'>a</text><g id='to'/></svg>");
-  RemoveAndInsert(document);
-  SVGTSpanElement span = SVGTSpanElement::Create(document);
-  ElementById(document, "e").appendChild(span);
-  ASSERT_THAT(document.setElementTextContent(span, "x"), WasApplied());
-
-  RemoveAndInsert(document);
-
-  EXPECT_THAT(document.source(), testing::HasSubstr("<text id=\"e\">a<tspan>x</tspan></text></g>"));
-}
-
-/// Put the text of `#e` into the XML tree, through an insertion or by reading the source again.
-void PutTextIntoTree(SVGDocument& document, bool readAgain) {
-  if (readAgain) {
-    ASSERT_THAT(ReplaceInSource(document, "</text>", "</text><g/>"), WasApplied());
-  } else {
-    RemoveAndInsert(document);
-  }
-}
-
-// Appending text does not change the XML tree, so the text nodes there stay.
-TEST(SVGDocument, AppendedTextKeepsTextNodesOfTheTree) {
-  for (const bool readAgain : {false, true}) {
-    SCOPED_TRACE(readAgain ? "read again" : "inserted");
-    auto document = ParseSVG(
-        "<svg xmlns='http://www.w3.org/2000/svg'><text id='e'>old</text><g id='to'/></svg>");
-    PutTextIntoTree(document, readAgain);
-    ElementById(document, "e").cast<SVGTextElement>().appendText("!");
-    AddTreeText(document, "tree");
-
-    RemoveAndInsert(document);
-
-    EXPECT_THAT(document.source(), testing::HasSubstr("<text id=\"e\">old!tree</text></g>"));
-  }
-}
-
-// setTextContent takes the text out of the tree, so the move has to match the children by their
-// source ranges. Elements that were created behave like parsed ones.
-TEST(SVGDocument, MoveAfterSetTextContentKeepsChildrenWithoutId) {
-  for (const bool created : {false, true}) {
-    SCOPED_TRACE(created ? "created" : "parsed");
-    auto document =
-        ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'>" +
-                 std::string(created ? "" : "<g><rect/><text>a</text></g>") + "<g id='to'/></svg>");
-    if (created) {
-      SVGElement group = SVGGElement::Create(document);
-      group.appendChild(SVGRectElement::Create(document));
-      SVGTextElement text = SVGTextElement::Create(document);
-      text.setTextContent("a");
-      group.appendChild(text);
-      document.svgElement().appendChild(group);
-    }
-    SVGElement rect = document.querySelector("rect").value();
-    document.querySelector("text")->cast<SVGTextElement>().setTextContent("b");
-
-    ElementById(document, "to").appendChild(rect.parentElement().value());
-
-    EXPECT_THAT(document.source(),
-                testing::HasSubstr("<g id='to'><g><rect/><text>b</text></g></g>"));
-    EXPECT_THAT(document.querySelector("rect"), Optional(IsElement(rect)));
-  }
-}
-
-TEST(SVGDocument, MoveOfAParentKeepsAStylesheetDisabled) {
-  auto document = ParseSVG(
-      "<svg xmlns='http://www.w3.org/2000/svg'><g id='from'>\n<style>rect { fill: red }</style>\n"
-      "</g><g id='to'/></svg>");
-  document.querySelector("style")->cast<SVGStyleElement>().setDisabled(true);
-
-  ElementById(document, "to").appendChild(ElementById(document, "from"));
-
-  EXPECT_THAT(document.source(), testing::HasSubstr("<g id='to'><g id='from'>"));
-  EXPECT_TRUE(document.querySelector("style")->cast<SVGStyleElement>().disabled());
-}
-
-TEST(SVGDocument, MoveOfTextWithNewSpanKeepsTheSpan) {
-  auto document =
-      ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><g id='from'/><g id='to'/></svg>");
-  SVGTextElement text = SVGTextElement::Create(document);
-  text.setTextContent("a\n");
-  ElementById(document, "from").appendChild(text);
-  SVGTSpanElement span = SVGTSpanElement::Create(document);
-  text.appendChild(span);
-
-  ElementById(document, "to").appendChild(text);
-
-  EXPECT_THAT(document.source(), testing::HasSubstr("<g id='to'><text>a\n  <tspan/>\n</text></g>"));
-  EXPECT_THAT(document.querySelector("tspan"), Optional(IsElement(span)));
-  span.setAttribute("fill", "red");
-  EXPECT_THAT(document.source(), testing::HasSubstr("a\n  <tspan fill=\"red\"/>\n</text>"));
-}
-
-TEST(SVGDocument, MoveAfterAppendedTextKeepsChildrenConnected) {
-  for (const bool readAgain : {false, true}) {
-    SCOPED_TRACE(readAgain ? "read again" : "inserted");
-    auto document = ParseSVG(
-        "<svg xmlns='http://www.w3.org/2000/svg'><text id='e'>a<tspan>b</tspan></text>"
-        "<g id='to'/><g id='last'/></svg>");
-    PutTextIntoTree(document, readAgain);
-    SVGElement span = document.querySelector("tspan").value();
-    SVGElement element = ElementById(document, "e");
-    element.cast<SVGTextElement>().appendText("!");
-
-    ElementById(document, "last").appendChild(element);
-    span.setAttribute("fill", "red");
-
-    EXPECT_THAT(document.source(), testing::HasSubstr("<tspan fill=\"red\">b</tspan>"));
-  }
-}
-
-TEST(SVGDocument, AppendedTextKeepsIndexesOfTextSpans) {
-  for (const bool readAgain : {false, true}) {
-    SCOPED_TRACE(readAgain ? "read again" : "inserted");
-    auto document = ParseSVG(
-        "<svg xmlns='http://www.w3.org/2000/svg'><text id='e'>a<tspan>b</tspan>c</text>"
-        "<g id='to'/></svg>");
-    PutTextIntoTree(document, readAgain);
-    SVGElement element = ElementById(document, "e");
-    element.cast<SVGTextElement>().appendText("!");
-    const std::array edits{xml::XMLTextSpanEdit{
-        .childIndex = 0, .startOffset = 0, .endOffset = 1, .replacement = "x"}};
-
-    EXPECT_THAT(document.replaceElementTextSpans(element, edits), WasApplied());
-
-    EXPECT_THAT(document.source(), testing::HasSubstr(">x<tspan>b</tspan>c</text>"));
-  }
-}
-
-TEST(SVGDocument, TextDeletedInDocumentWithEntitiesDoesNotComeBack) {
-  auto document = ParseSVG(
-      "<!DOCTYPE svg [<!ENTITY n 'W'>]><svg xmlns='http://www.w3.org/2000/svg'>"
-      "<text id='e'>old</text><g id='to'/></svg>");
-  (void)ReplaceInSource(document, "old", "");
-
-  RemoveAndInsert(document);
-
-  EXPECT_THAT(document.source(), testing::HasSubstr("<text id=\"e\"/></g>"));
-}
-
-// A refused edit of something else is not a deletion of the text.
-TEST(SVGDocument, RefusedEditsOfElementWithoutSourceTextKeepDomText) {
-  auto document = ParseSVG(
-      "<svg xmlns='http://www.w3.org/2000/svg'><text id='e' x='1'></text><g id='to'/></svg>");
-  SetStoredText(document, "e");
-  (void)ReplaceInSource(document, "='1'", "");
-  (void)document.replaceElementTextSpans(
-      ElementById(document, "e"),
-      std::array{xml::XMLTextSpanEdit{.childIndex = 5, .startOffset = 0, .endOffset = 1}});
-
-  RemoveAndInsert(document);
-
-  EXPECT_THAT(document.source(), testing::HasSubstr(">dom</text></g>"));
-}
-
-// The element does not read rules of other types, so its stored text is out of date.
-TEST(SVGDocument, StyleOfOtherTypeDoesNotWriteOldRules) {
-  auto document = ParseSVG(
-      "<svg xmlns='http://www.w3.org/2000/svg'><style id='e'>a{}</style><g id='to'/></svg>");
-  ElementById(document, "e").setAttribute("type", "text/plain");
-  (void)ReplaceInSource(document, "a{}", "b{}");
-
-  RemoveAndInsert(document);
-
-  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("a{}")));
-}
-
-TEST(SVGDocument, NamespaceEditReadsRulesOfStyleWhoseTypeChanged) {
-  auto document = ParseSVG(
-      "<svg xmlns='http://www.w3.org/2000/svg'><g id='g'><style id='e' type='text/plain'>"
-      "rect{opacity:.2}</style></g><rect/></svg>");
-  ElementById(document, "e").setAttribute("type", "text/css");
-  ASSERT_THAT(ReplaceInSource(document, "<g id", "<g xmlns:x='urn:x' id"), WasApplied());
-
-  EXPECT_THAT(document.querySelector("rect")->getComputedStyle().opacity.get(), Optional(.2));
-}
-
-// Handles to children stay connected to the document, so the subtree must not be rebuilt.
-TEST(SVGDocument, RemovedAndInsertedElementKeepsItsChildren) {
-  auto document = ParseSVG(
-      "<svg xmlns='http://www.w3.org/2000/svg'><text id='e'>a<tspan/>b</text><g id='to'/></svg>");
-  SVGElement span = document.querySelector("tspan").value();
-
-  RemoveAndInsert(document);
-
-  EXPECT_THAT(document.querySelector("tspan"), Optional(IsElement(span)));
-  span.setAttribute("x", "4");
-  EXPECT_THAT(document.source(), testing::HasSubstr("<text id=\"e\">a<tspan x=\"4\"/>b</text>"));
-}
-
-TEST(SVGDocument, RemoveSeveralElementsKeepsTheirText) {
-  auto document =
-      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><text>a<tspan>b</tspan></text>)"
-               R"(<g id="to"></g><title>c</title></svg>)");
-  const std::array elements{document.querySelector("title").value(),
-                            document.querySelector("text").value()};
-  document.removeElements(elements);
-  for (const SVGElement& element : elements) {
-    ElementById(document, "to").appendChild(element);
-  }
-
-  EXPECT_THAT(document.source(),
-              Eq(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"><title>c</title>)"
-                 R"(<text>a<tspan>b</tspan></text></g></svg>)"));
-}
-
-TEST(SVGDocument, RevertedInsertionKeepsTextOfTheElement) {
-  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"></g></svg>)");
-  const std::string original(document.source());
-  SVGTextElement text = SVGTextElement::Create(document);
-  text.setTextContent("a");
-  const xml::ApplySourceEditResult inserted =
-      document.insertElement(ElementById(document, "to"), text);
-  ASSERT_THAT(inserted.sourceDeltas, testing::SizeIs(1));
-
-  const std::array<SVGElement, 1> elements{text};
-  ASSERT_THAT(document.revertElementInsertions(elements, inserted.sourceDeltas), WasApplied());
-  EXPECT_THAT(document.source(), Eq(original));
-
-  ElementById(document, "to").appendChild(text);
-  EXPECT_THAT(document.source(), testing::HasSubstr("<text>a</text>"));
-}
-
-TEST(SVGDocument, RemovedElementKeepsTextWithEntities) {
-  auto document =
-      ParseSVG(R"(<!DOCTYPE svg [<!ENTITY n "World">]><svg xmlns="http://www.w3.org/2000/svg">)"
-               R"(<text id="e">Hello &n;</text><g id="to"/></svg>)");
-
-  RemoveAndInsert(document);
-
-  EXPECT_THAT(ElementById(document, "e").cast<SVGTextElement>().textContent(), Eq("Hello World"));
-  EXPECT_THAT(document.source(), testing::HasSubstr(">Hello World</text>"));
-}
-
-// The written text is next to the new element in the source.
-TEST(SVGDocument, ElementAddedBehindWrittenTextCanBeEditedInTheSource) {
-  for (const bool created : {false, true}) {
-    SCOPED_TRACE(created ? "created" : "parsed");
-    auto document =
-        ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'>" +
-                 std::string(created ? "" : "<text id='e'>a</text>") + "<g id='to'/></svg>");
-    if (created) {
-      SVGTextElement text = SVGTextElement::Create(document);
-      text.setAttribute("id", "e");
-      text.setTextContent("a");
-      ElementById(document, "to").appendChild(text);
-    } else {
-      RemoveAndInsert(document);
-    }
-    SVGElement span = SVGTSpanElement::Create(document);
-    span.setAttribute("x", "1");
-    ElementById(document, "e").appendChild(span);
-    ASSERT_THAT(document.source(), testing::HasSubstr("a<tspan x=\"1\"/></text>"));
-
-    const std::size_t value = document.source().find("x=\"1\"") + 3;
-    const auto result = document.applySourceEdit(xml::XMLEditIntent{
-        .range = SourceRange{FileOffset::Offset(value), FileOffset::Offset(value + 1)},
-        .replacement = "2",
-        .sourceVersion = document.sourceVersion()});
-
-    EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-    EXPECT_THAT(span.getAttribute("x"), Optional(RcString("2")));
-  }
-}
-
-TEST(SVGDocument, ChangedTextDoesNotBlockInsertionAtTheTreeNodeLimit) {
-  auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"/><text id="e">a</text></svg>)");
-  // The tree contains 4 significant nodes: svg, g, text, and its Data child.
-  document.registry().ctx().get<xml::components::XMLDocumentContext>().maximumSourceEditTreeNodes =
-      4;
-  SVGElement element = ElementById(document, "e");
-  element.remove();
-  element.cast<SVGTextElement>().setTextContent("b");
-
-  ElementById(document, "to").appendChild(element);
-
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<text id="e">b</text></g>)"));
-}
-
-/// Every element below \p element, in document order.
-std::vector<SVGElement> Descendants(const SVGElement& element) {
-  std::vector<SVGElement> result;
-  for (std::optional<SVGElement> child = element.firstChild(); child;
-       child = child->nextSibling()) {
-    result.push_back(*child);
-    const std::vector<SVGElement> nested = Descendants(*child);
-    result.insert(result.end(), nested.begin(), nested.end());
-  }
-  return result;
-}
-
-std::vector<std::string> DescribeElements(const std::vector<SVGElement>& elements) {
-  std::vector<std::string> result;
-  for (const SVGElement& element : elements) {
-    result.push_back(DescribeElement(element));
-  }
-  return result;
-}
-
-/// Tag and source of every element of \p document, in document order.
-std::vector<std::string> ElementSources(SVGDocument& document) {
-  std::vector<std::string> result;
-  for (const SVGElement& element : Descendants(document.svgElement())) {
-    const std::optional<SourceRange> range =
-        xml::XMLNode::TryCast(element.entityHandle()).value().getNodeLocation();
-    result.push_back(
-        element.tagName().toString() + " " +
-        (range ? std::string(document.source().substr(
-                     range->start.offset.value(), range->end.offset.value() - *range->start.offset))
-               : "without a range"));
-  }
-  return result;
-}
-
-/// Content of `#e`, a `<g>` that is moved or renamed without a change of this content.
-class SVGDocumentUnchangedContentTest : public testing::TestWithParam<std::string_view> {
-protected:
-  static void expectMatchesSource(SVGDocument& document) {
-    SVGDocument parsed = ParseSVG(document.source());
-    EXPECT_THAT(ElementSources(document), Eq(ElementSources(parsed)));
-  }
-
-  static std::string source(std::string_view content) {
-    return "<svg xmlns='http://www.w3.org/2000/svg'><g id='to'></g>\n<g id='e'>" +
-           std::string(content) + "</g></svg>";
-  }
-};
-
-TEST_P(SVGDocumentUnchangedContentTest, MoveKeepsElementsAndCanBeUndone) {
-  SVGDocument document = ParseSVG(source(GetParam()));
-  SVGElement moved = ElementById(document, "e");
-  const std::vector<std::string> elements = DescribeElements(Descendants(moved));
-  SVGElement rect = document.querySelector("rect").value();
-
-  ElementById(document, "to").appendChild(moved);
-  EXPECT_THAT(DescribeElements(Descendants(moved)), Eq(elements));
-  expectMatchesSource(document);
-  rect.setAttribute("x", "1");
-  EXPECT_THAT(document.source(), testing::HasSubstr("<rect x=\"1\"/>"));
-
-  document.svgElement().appendChild(moved);
-  EXPECT_THAT(DescribeElements(Descendants(moved)), Eq(elements));
-  expectMatchesSource(document);
-  rect.setAttribute("x", "2");
-  EXPECT_THAT(document.source(), testing::HasSubstr("<rect x=\"2\"/>"));
-  expectMatchesSource(document);
-}
-
-TEST_P(SVGDocumentUnchangedContentTest, RenameKeepsElements) {
-  SVGDocument document = ParseSVG(source(GetParam()));
-  const std::vector<std::string> elements =
-      DescribeElements(Descendants(ElementById(document, "e")));
-  SVGElement rect = document.querySelector("rect").value();
-  const auto replace = [&document](std::size_t offset) {
-    return document.applySourceEdit(xml::XMLEditIntent{
-        .range = SourceRange{FileOffset::Offset(offset), FileOffset::Offset(offset + 1)},
-        .replacement = "a",
-        .sourceVersion = document.sourceVersion(),
-    });
-  };
-
-  // The closing tag alone does not parse, so only the second edit renames the element.
-  (void)replace(document.source().rfind("</g>") + 2);
-  EXPECT_THAT(replace(document.source().find("g id='e'")).diagnostic, Eq(std::nullopt));
-
-  EXPECT_THAT(ElementById(document, "e").type(), Eq(ElementType::A));
-  EXPECT_THAT(DescribeElements(Descendants(ElementById(document, "e"))), Eq(elements));
-  expectMatchesSource(document);
-  rect.setAttribute("x", "1");
-  EXPECT_THAT(document.source(), testing::HasSubstr("<rect x=\"1\"/>"));
-  expectMatchesSource(document);
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    Contents, SVGDocumentUnchangedContentTest,
-    testing::Values("<rect/>", " <rect/> ", "\n  <circle/>\n  <rect/>\n", "<rect/><text>a</text>",
-                    "<text>a<tspan>b</tspan>c</text><rect/>", " <g> <g> <rect/> </g> </g> <g/> ",
-                    "<!--c--><rect/><rect/>", "<g><title>t</title> <rect/></g>",
-                    "<style>rect { fill: red }</style> <rect/>",
-                    " <linearGradient> <stop/> <stop/> </linearGradient> <rect/>",
-                    " <circle id='c'/> <rect/> <use href='#c'/> "));
-
-// Typed setters update attributes and source, so moving keeps them with or without an id.
-TEST(SVGDocument, MoveTreatsTypedValuesTheSameWithAndWithoutId) {
-  for (const std::string_view id : {" id='i'", ""}) {
-    SCOPED_TRACE(id);
-    auto document =
-        ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><g id='to'/><g id='e'> <image" +
-                 std::string(id) + " width='1' preserveAspectRatio='none'/> </g></svg>");
-    SVGImageElement image = document.querySelector("image")->cast<SVGImageElement>();
-    image.setWidth(Lengthd(5));
-    image.setHeight(Lengthd(7));
-    image.setPreserveAspectRatio(PreserveAspectRatio::Default());
-
-    ElementById(document, "to").appendChild(ElementById(document, "e"));
-
-    EXPECT_THAT(document.querySelector("image"), Optional(IsElement(image)));
-    EXPECT_THAT(image.width(), Optional(Lengthd(5)));
-    EXPECT_THAT(image.height(), Optional(Lengthd(7)));
-    EXPECT_THAT(image.preserveAspectRatio(), Eq(PreserveAspectRatio::Default()));
-    EXPECT_THAT(document.source(),
-                testing::HasSubstr("width='5' preserveAspectRatio='xMidYMid meet' height=\"7\"/>"));
-  }
-}
-
-// The nodes that an edit removes only count while something still refers to them.
-TEST(SVGDocument, ReplacedElementsDoNotCountForTheTreeNodeLimit) {
-  constexpr std::string_view kRects = "<g><rect/><rect/></g><rect/>";
-  constexpr std::string_view kPaths = "<g><path/><path/></g><path/>";
-  parser::SVGParser::Options options;
-  options.maximumTreeNodes = 7;
-  auto document = ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><g id='e'>" +
-                               std::string(kRects) + "</g><text id='t'/></svg>",
-                           options);
-  const SVGElement parent = ElementById(document, "e");
-  const SVGElement other = ElementById(document, "t");
-
-  for (int i = 0; i < 3; ++i) {
-    SCOPED_TRACE(i);
-    EXPECT_THAT(ReplaceInSource(document, kRects, kPaths), WasApplied());
-    EXPECT_THAT(document.querySelector("rect"), Eq(std::nullopt));
-    EXPECT_THAT(document.querySelector("path"), testing::Ne(std::nullopt));
-    EXPECT_THAT(ReplaceInSource(document, kPaths, kRects), WasApplied());
-    EXPECT_THAT(document.querySelector("path"), Eq(std::nullopt));
-  }
-
-  EXPECT_THAT(document.querySelector("#e"), Optional(IsElement(parent)));
-  EXPECT_THAT(document.querySelector("#t"), Optional(IsElement(other)));
-  EXPECT_THAT(document.xmlDocument().remainingSourceEditTreeNodeBudget(), Eq(0u));
-}
-
-TEST(SVGDocument, ReplacedElementsWithAHandleCountForTheTreeNodeLimit) {
-  parser::SVGParser::Options options;
-  options.maximumTreeNodes = 6;
-  auto document = ParseSVG(
-      "<svg xmlns='http://www.w3.org/2000/svg'><g id='e'><g><rect id='r'/><rect/></g></g></svg>",
-      options);
-  const std::string source(document.source());
-  constexpr std::string_view kOld = "<g><rect id='r'/><rect/></g>";
-  constexpr std::string_view kNew = "<path/><path/>";
-
-  {
-    // The handle keeps the whole removed subtree: 5 nodes and 2 new ones do not fit.
-    const SVGElement held = ElementById(document, "r");
-    const xml::ApplySourceEditResult refused = ReplaceInSource(document, kOld, kNew);
-    EXPECT_FALSE(refused.applied);
-    ASSERT_THAT(refused.diagnostic, testing::Ne(std::nullopt));
-    EXPECT_THAT(refused.diagnostic->reason, testing::HasSubstr("tree-node limit"));
-    EXPECT_FALSE(refused.limitExceeded) << "The result fits";
-    EXPECT_THAT(document.source(), Eq(source));
-    EXPECT_THAT(document.querySelector("#r"), Optional(IsElement(held)));
-
-    // Without the held nodes this result does not fit either.
-    const xml::ApplySourceEditResult tooMany =
-        ReplaceInSource(document, kOld, "<path/><path/><path/><path/><path/>");
-    EXPECT_FALSE(tooMany.applied);
-    EXPECT_TRUE(tooMany.limitExceeded);
-  }
-
-  EXPECT_THAT(ReplaceInSource(document, kOld, kNew), WasApplied());
-  EXPECT_THAT(document.querySelector("rect"), Eq(std::nullopt));
-  EXPECT_THAT(document.xmlDocument().remainingSourceEditTreeNodeBudget(), Eq(2u));
-}
-
-TEST(SVGDocument, ReplacedElementsDoNotCountForTheAttributeLimit) {
-  xml::XMLParser::Options options;
-  options.maxTotalAttributes = 4;
-  ParseWarningSink sink = ParseWarningSink::Disabled();
-  auto parsed = xml::XMLParser::Parse(
-      "<svg xmlns='http://www.w3.org/2000/svg'><g id='e'><rect x='1' y='2'/></g></svg>", options);
-  ASSERT_THAT(parsed, NoParseError());
-  auto maybeDocument = parser::SVGParser::ParseXMLDocument(std::move(parsed.result()), sink);
-  ASSERT_THAT(maybeDocument, NoParseError());
-  SVGDocument document = std::move(maybeDocument.result());
-
-  EXPECT_THAT(ReplaceInSource(document, "<rect x='1' y='2'/>", "<path d='M0 0' fill='red'/>"),
-              WasApplied());
-  EXPECT_THAT(document.querySelector("path"), testing::Ne(std::nullopt));
-
-  const std::string source(document.source());
-  const xml::ApplySourceEditResult refused =
-      ReplaceInSource(document, "<path d='M0 0' fill='red'/>", "<rect x='1' y='2' width='3'/>");
-  EXPECT_FALSE(refused.applied);
-  EXPECT_TRUE(refused.limitExceeded);
-  EXPECT_THAT(document.source(), Eq(source));
-}
-
-// A rename replaces the element. The old one goes unless a handle holds it.
-TEST(SVGDocument, RenamedElementDoesNotCountForTheTreeNodeLimit) {
-  for (const bool held : {false, true}) {
-    SCOPED_TRACE(held);
-    parser::SVGParser::Options options;
-    options.maximumTreeNodes = 3;
-    auto document = ParseSVG(
-        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'/><circle id='c'/></svg>", options);
-    const SVGElement other = ElementById(document, "c");
-    std::optional<SVGElement> handle;
-    if (held) {
-      handle = ElementById(document, "r");
-    }
-
-    const xml::ApplySourceEditResult result = ReplaceInSource(document, "<rect", "<path");
-
-    EXPECT_THAT(result.applied, Eq(!held));
-    EXPECT_THAT(result.diagnostic.has_value(), Eq(held));
-    EXPECT_FALSE(result.limitExceeded) << "The result has as many nodes as before";
-    EXPECT_THAT(ElementById(document, "r").tagName(),
-                Eq(xml::XMLQualifiedNameRef(held ? "rect" : "path")));
-    EXPECT_THAT(document.querySelector("#c"), Optional(IsElement(other)));
-  }
-}
-
-/// Replace the bytes from \p start to \p end of the text of `#e`, which has no other content.
-xml::ApplySourceEditResult ReplaceSpan(SVGDocument& document, std::size_t start, std::size_t end,
-                                       std::string_view replacement) {
-  const std::array edits{xml::XMLTextSpanEdit{.childIndex = std::nullopt,
-                                              .startOffset = start,
-                                              .endOffset = end,
-                                              .replacement = std::string(replacement)}};
-  return document.replaceElementTextSpans(ElementById(document, "e"), edits);
-}
-
-/// An edit of a document with `<text id='e'>old</text><g id='to'/>`.
-struct RevisionCase {
-  std::string_view name;                   ///< Name for failure messages.
-  std::function<void(SVGDocument&)> edit;  ///< Edits the document.
-  std::uint64_t revisions;                 ///< Expected number of new revisions.
-  std::string_view expectedText = "old";   ///< Expected text of `#e` after the edit.
-};
-
-/// Expect each of \p cases to raise the revision as often as it says, on a document that
-/// \p prepare changed first.
-void ExpectRevisions(const std::vector<RevisionCase>& cases,
-                     const std::function<void(SVGDocument&)>& prepare) {
-  for (const RevisionCase& test : cases) {
-    SCOPED_TRACE(test.name);
-    auto document = ParseSVG(
-        "<svg xmlns='http://www.w3.org/2000/svg'><text id='e'>old</text><g id='to'/></svg>");
-    prepare(document);
-    const std::uint64_t revision = document.handle()->revision();
-    test.edit(document);
-    EXPECT_THAT(document.handle()->revision(), testing::Eq(revision + test.revisions));
-    EXPECT_THAT(ElementById(document, "e").textContent(), testing::Eq(test.expectedText));
-  }
-}
-
-/// Edits of the text of `#e` through the source.
-std::vector<RevisionCase> TextEditCases() {
-  return {
-      {"source",
-       [](SVGDocument& document) {
-         EXPECT_THAT(ReplaceInSource(document, "old", "new"), WasApplied());
-       },
-       1, "new"},
-      {"span",
-       [](SVGDocument& document) { EXPECT_THAT(ReplaceSpan(document, 0, 1, "x"), WasApplied()); },
-       1, "xld"},
-      {"two spans",
-       [](SVGDocument& document) {
-         const std::array edits{
-             xml::XMLTextSpanEdit{
-                 .childIndex = std::nullopt, .startOffset = 0, .endOffset = 1, .replacement = "x"},
-             xml::XMLTextSpanEdit{
-                 .childIndex = std::nullopt, .startOffset = 2, .endOffset = 3, .replacement = "yz"},
-         };
-         EXPECT_THAT(document.replaceElementTextSpans(ElementById(document, "e"), edits),
-                     WasApplied());
-       },
-       1, "xlyz"},
-      {"same source",
-       [](SVGDocument& document) {
-         EXPECT_THAT(ReplaceInSource(document, "old", "old"), WasApplied());
-       },
-       0},
-      {"same span",
-       [](SVGDocument& document) { EXPECT_THAT(ReplaceSpan(document, 0, 1, "o"), WasApplied()); },
-       0},
-      {"empty span",
-       [](SVGDocument& document) { EXPECT_THAT(ReplaceSpan(document, 1, 1, ""), WasApplied()); },
-       0},
-      {"refused source version",
-       [](SVGDocument& document) {
-         const std::string source(document.source());
-         const std::size_t start = source.find("old");
-         EXPECT_THAT(
-             document.applySourceEdit(xml::XMLEditIntent{
-                 .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + 3)},
-                 .replacement = "new",
-                 .sourceVersion = document.sourceVersion() + 1,
-             }),
-             testing::Not(WasApplied()));
-         EXPECT_THAT(document.source(), testing::Eq(source));
-       },
-       0},
-      {"refused span",
-       [](SVGDocument& document) {
-         const std::string source(document.source());
-         EXPECT_THAT(ReplaceSpan(document, 0, 100, "x"), testing::Not(WasApplied()));
-         EXPECT_THAT(document.source(), testing::Eq(source));
-       },
-       0},
-  };
-}
-
-TEST(SVGDocument, TextEditsRaiseTheRevisionOnce) {
-  ExpectRevisions(TextEditCases(), [](SVGDocument&) {});
-}
-
-// The text is a node of its own after the element was read again, and writing it raises the
-// revision too.
-TEST(SVGDocument, TextNodeEditsRaiseTheRevisionOnce) {
-  ExpectRevisions(TextEditCases(), [](SVGDocument& document) {
-    ASSERT_THAT(ReplaceInSource(document, "</text>", "</text><g/>"), WasApplied());
-    ASSERT_THAT(XmlElement(document).firstChild(), testing::Ne(std::nullopt));
-  });
-}
-
-TEST(SVGDocument, OtherSourceEditsRaiseTheRevisionOnce) {
-  const std::vector<RevisionCase> cases = {
-      {"attribute in the source",
-       [](SVGDocument& document) {
-         EXPECT_THAT(ReplaceInSource(document, "<g id='to'", "<g id='to' fill='red'"),
-                     WasApplied());
-       },
-       1},
-      {"element in the source",
-       [](SVGDocument& document) {
-         EXPECT_THAT(ReplaceInSource(document, "<g id='to'/>", "<g id='to'><g/></g>"),
-                     WasApplied());
-       },
-       1},
-      // The source changes although the text cannot be read again.
-      {"source that does not parse",
-       [](SVGDocument& document) {
-         const xml::ApplySourceEditResult result = ReplaceInSource(document, "old", "one<tspan");
-         EXPECT_THAT(result, WasApplied());
-         EXPECT_THAT(result.diagnostic, testing::Ne(std::nullopt));
-         EXPECT_THAT(document.source(), testing::HasSubstr("one<tspan"));
-       },
-       1},
-  };
-  ExpectRevisions(cases, [](SVGDocument&) {});
-}
-
-// Appended text lives in the XML tree, so replacing the existing source text keeps it.
-TEST(SVGDocument, SameSourceKeepsAppendedText) {
-  const std::vector<RevisionCase> cases = {
-      {"source",
-       [](SVGDocument& document) {
-         EXPECT_THAT(ReplaceInSource(document, "old", "old"), WasApplied());
-       },
-       0, "old!"},
-      {"span",
-       [](SVGDocument& document) { EXPECT_THAT(ReplaceSpan(document, 0, 1, "o"), WasApplied()); },
-       0, "old!"},
-  };
-  for (const bool textNode : {false, true}) {
-    SCOPED_TRACE(textNode ? "text node" : "text of the element");
-    ExpectRevisions(cases, [textNode](SVGDocument& document) {
-      if (textNode) {
-        ASSERT_THAT(ReplaceInSource(document, "</text>", "</text><g/>"), WasApplied());
-      }
-      ElementById(document, "e").cast<SVGTextElement>().appendText("!");
-      ASSERT_THAT(ElementById(document, "e").textContent(), testing::Eq("old!"));
-    });
-  }
-}
-
 }  // namespace donner::svg

@@ -49,7 +49,7 @@ class ShapeToolTest : public ::testing::Test {
 protected:
   void SetUp() override { ASSERT_TRUE(app.loadFromString(kEmptySvg)); }
 
-  std::string source() { return std::string(app.document().document().source()); }
+  std::string source() { return std::string(app.document().sourceText()); }
 
   /// Press at `from`, drag to `to` in a few steps and release, all with `modifiers`.
   void Drag(ShapeTool& tool, const Vector2d& from, const Vector2d& to,

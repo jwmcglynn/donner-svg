@@ -883,6 +883,14 @@ shipped_product(
     tags = ["manual"],
 )
 
+shipped_product(
+    name = "shipped_svg_tree_interaction",
+    testonly = True,
+    linkopts = _SHIPPED_LINKOPTS,
+    product = "//examples:svg_tree_interaction",
+    tags = ["manual"],
+)
+
 # The released `donner-cli` CLI. It links the CPU renderer under every configuration, so the
 # shipped configuration uses the release build's `-c opt --copt=-Os` and linker-GC optimization.
 shipped_product(
@@ -973,30 +981,33 @@ py_test(
     args = [
         "--product=donner_svg=$(rootpath :shipped_donner_svg)",
         "--product=svg_to_png=$(rootpath :shipped_svg_to_png)",
-        "--forbid-in=svg_to_png=11SVGDocument19setElementAttribute",
-        "--forbid-in=svg_to_png=11SVGDocument22removeElementAttribute",
-        "--forbid-in=svg_to_png=3xml11XMLDocument12setAttribute",
-        "--forbid=11SVGDocument13querySelector",
-        "--forbid-in=svg_to_png=3xml11XMLDocument10insertNode",
+        "--product=svg_tree_interaction=$(rootpath :shipped_svg_tree_interaction)",
+        "--forbid=11SVGDocument19setElementAttribute",
+        "--forbid=11SVGDocument22removeElementAttribute",
+        "--forbid=3xml11XMLDocument12setAttribute",
+        "--forbid-in=donner_svg=11SVGDocument13querySelector",
+        "--forbid-in=svg_to_png=11SVGDocument13querySelector",
+        "--forbid=3xml11XMLDocument10insertNode",
         "--forbid-in=svg_to_png=10components20ApplyLiveStyleUpdate",
-        "--forbid-in=svg_to_png=11StyleSystem25invalidateStylesheetRules",
-        "--forbid-in=svg_to_png=14WriteXmlEntity",
-        "--forbid-in=svg_to_png=12WriteXmlNode",
-        "--forbid-in=svg_to_png=16WriteXmlDocument",
+        "--forbid=11StyleSystem25invalidateStylesheetRules",
+        "--forbid=14WriteXmlEntity",
+        "--forbid=12WriteXmlNode",
+        "--forbid=16WriteXmlDocument",
         "--forbid=8WriteSvg",
-        "--forbid-in=svg_to_png=11SVGDocument25projectXMLSubtreeContents",
-        "--forbid-in=svg_to_png=3xml8internal20GetNodeInsertionPlan",
+        "--forbid=11SVGDocument25projectXMLSubtreeContents",
+        "--forbid=3xml8internal20GetNodeInsertionPlan",
         "--forbid-in=svg_to_png=11ShapeSystem20recomputeStyledPaths",
-        "--forbid-in=svg_to_png=16StylesheetParser18TryReparseTextEdit",
+        "--forbid=16StylesheetParser18TryReparseTextEdit",
         "--forbid-in=svg_to_png=16ShadowTreeSystem22appendStyleOccurrences",
-        "--forbid-in=svg_to_png=20ProjectStyleContents",
-        "--forbid-in=svg_to_png=3svg12_GLOBAL__N_121ReapplyTypedAttribute",
+        "--forbid=20ProjectStyleContents",
+        "--forbid=3svg12_GLOBAL__N_121ReapplyTypedAttribute",
         "--forbid-in=svg_to_png=11StyleSystem18retainedStyleOrder",
-        "--forbid-in=svg_to_png=11SVGDocument13insertElement",
+        "--forbid=11SVGDocument13insertElement",
     ],
     data = [
         ":shipped_donner_svg",
         ":shipped_svg_to_png",
+        ":shipped_svg_tree_interaction",
     ],
     main = "native_linked_symbols.py",
     tags = [

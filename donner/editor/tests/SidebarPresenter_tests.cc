@@ -999,7 +999,7 @@ TEST(SidebarTransformEditTest, DegenerateAndNonFiniteSizesLeaveTheDocumentAndHis
   EditorApp app;
   SidebarPresenter presenter;
   ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kInspectorSvg));
-  const std::string originalSource(app.document().document().source());
+  const std::string originalSource(app.document().sourceText());
   for (const auto field :
        {SidebarPresenter::TransformField::Width, SidebarPresenter::TransformField::Height}) {
     SCOPED_TRACE(static_cast<unsigned>(field));
@@ -1016,7 +1016,7 @@ TEST(SidebarTransformEditTest, DegenerateAndNonFiniteSizesLeaveTheDocumentAndHis
     EXPECT_THAT(presenter.hasTransformEditForTesting(), testing::IsFalse());
     EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
   }
-  EXPECT_THAT(app.document().document().source(), testing::Eq(originalSource));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(originalSource));
   presenter.refreshSnapshot(app);
   EXPECT_THAT(presenter.inspectorBoundsForTesting(),
               testing::Optional(testing::Eq(Box2d::FromXYWH(10, 20, 100, 50))));
@@ -1069,20 +1069,20 @@ TEST(SidebarTransformEditTest, ReloadDiscardsThePreviousDocumentsPendingEdit) {
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
   EXPECT_THAT(presenter.inspectorBoundsForTesting(),
               testing::Optional(testing::Eq(Box2d::FromXYWH(2, 3, 7, 11))));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(replacement));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(replacement));
 }
 
 TEST(SidebarPresenterTest, DashSubmissionRejectsNegativeLengthsAndAdditionalDeclarations) {
   EditorApp app;
   SidebarPresenter presenter;
   ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kInspectorSvg));
-  const std::string originalSource(app.document().document().source());
+  const std::string originalSource(app.document().sourceText());
   for (const std::string_view pattern : {"-1 2", "4; fill: blue", "4; stroke: black"}) {
     SCOPED_TRACE(pattern);
     EXPECT_THAT(presenter.submitDashPatternForTesting(app, pattern), testing::IsFalse());
     EXPECT_THAT(app.document().queue().size(), testing::Eq(0u));
     EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
-    EXPECT_THAT(app.document().document().source(), testing::Eq(originalSource));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(originalSource));
   }
 }
 
@@ -1114,14 +1114,14 @@ TEST(SidebarPresenterTest, SignedDashOffsetsKeepPercentageUnitsAndRejectNonFinit
   ASSERT_THAT(app.flushFrame(), testing::IsTrue());
   EXPECT_THAT(target->getAttribute("style"),
               testing::Optional(testing::Eq(RcString("stroke-dashoffset: -12.5%"))));
-  const std::string editedSource(app.document().document().source());
+  const std::string editedSource(app.document().sourceText());
   for (double value :
        {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
         -std::numeric_limits<double>::infinity()}) {
     SCOPED_TRACE(value);
     EXPECT_THAT(presenter.setStrokeDashOffsetForTesting(app, value), testing::IsFalse());
     EXPECT_THAT(app.document().queue().size(), testing::Eq(0u));
-    EXPECT_THAT(app.document().document().source(), testing::Eq(editedSource));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(editedSource));
   }
 }
 
@@ -1473,7 +1473,7 @@ TEST_F(SidebarPresenterImGuiTest, TreeRowClickReplacesSelectionAndConsumesTheScr
   EXPECT_THAT(state.selectionChangedInTree, testing::IsTrue());
   EXPECT_THAT(state.pendingScroll, testing::IsFalse());
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(kTreeClickSvg));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(kTreeClickSvg));
 }
 
 TEST_F(SidebarPresenterImGuiTest, TreeControlAndSuperClicksToggleMembershipWithoutSourceChanges) {
@@ -1504,7 +1504,7 @@ TEST_F(SidebarPresenterImGuiTest, TreeControlAndSuperClicksToggleMembershipWitho
     EXPECT_THAT(app.selectedElements(), ElementsAre(*peer));
     EXPECT_THAT(state.selectionChangedInTree, testing::IsTrue());
     EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
-    EXPECT_THAT(app.document().document().source(), testing::Eq(kTreeClickSvg));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(kTreeClickSvg));
     RenderLastTreeRowFrame(presenter, &app, state, windowName, ImVec2(-1.0f, -1.0f));
   }
 }
@@ -1530,7 +1530,7 @@ TEST_F(SidebarPresenterImGuiTest, ReadOnlyTreeDropsClicksAndKeepsTheScrollReques
   EXPECT_THAT(state.selectionChangedInTree, testing::IsFalse());
   EXPECT_THAT(state.pendingScroll, testing::IsTrue());
   EXPECT_THAT(app.document().queue().size(), testing::Eq(0u));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(kTreeClickSvg));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(kTreeClickSvg));
 }
 
 TEST_F(SidebarPresenterImGuiTest, ScrollRevealExpandsOnlyTheTargetAncestors) {
@@ -2213,7 +2213,7 @@ TEST_F(SidebarPresenterImGuiTest, MultiFrameWidthTypingRecordsOneUndoEntry) {
   RenderInspectorFrame(presenter, &app, kWindowName, outside, true);
   RenderInspectorFrame(presenter, &app, kWindowName, outside, false);
   app.flushFrame();
-  const std::string afterTyping(app.document().document().source());
+  const std::string afterTyping(app.document().sourceText());
   EXPECT_EQ(target->getAttribute("style"), "stroke-width: 34");
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
   app.undo();
@@ -2222,7 +2222,7 @@ TEST_F(SidebarPresenterImGuiTest, MultiFrameWidthTypingRecordsOneUndoEntry) {
             std::nullopt);
   app.redo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(std::string(app.document().document().source()), afterTyping);
+  EXPECT_EQ(std::string(app.document().sourceText()), afterTyping);
 }
 
 TEST_F(SidebarPresenterImGuiTest, DashOffsetEditPreservesEmUnit) {
@@ -2820,7 +2820,7 @@ TEST_F(SidebarPresenterImGuiTest, MarkerPresetPickerInsertsArrowIntoDocument) {
   EXPECT_TRUE(app.document().document().querySelector("#donner-marker-filled-arrow").has_value());
   presenter.refreshSnapshot(app);
   EXPECT_THAT(presenter.markerIdsForTesting(), IsEmpty());
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               HasSubstr("marker-end: url(#donner-marker-filled-arrow)"));
 }
 
@@ -3381,7 +3381,7 @@ TEST_F(SidebarPresenterImGuiTest, TransformFieldHandoffKeepsRollbackAndAcceptedU
     }
     EXPECT_NO_FATAL_FAILURE(ExpectInspectorBounds(presenter, 25.5, 20.0, 100.0, 50.0));
     EXPECT_THAT(text.getText(), testing::Eq(source));
-    EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
     EXPECT_THAT(app.canUndo(), testing::IsFalse());
     if (!scenario.reject) {
       app.redo();
@@ -4039,11 +4039,11 @@ TEST_F(SidebarPresenterImGuiTest, StrokeWidthStartedWhileBusyCannotMoveToAnother
     ASSERT_THAT(peer, testing::Optional(testing::_));
     app.setSelection(*peer);
     presenter.refreshSnapshot(app);
-    const std::string before(app.document().document().source());
+    const std::string before(app.document().sourceText());
     RenderInspectorFrame(presenter, &app, kWindow, ImVec2(-1.0f, -1.0f), false, kHeight);
     (void)app.flushFrame();
     EXPECT_THAT(peer->getAttribute("style"), testing::Eq(std::nullopt));
-    EXPECT_THAT(app.document().document().source(), testing::Eq(before));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(before));
     EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
   }
 }
@@ -4086,7 +4086,7 @@ TEST_F(SidebarPresenterImGuiTest, PendingStrokeEditsCannotCrossDocumentReplaceme
     EXPECT_THAT(app.activePaintStyle().strokeWidth, testing::Eq(Lengthd(17.0)));
     (void)app.flushFrame();
     EXPECT_FALSE(app.canUndo());
-    EXPECT_EQ(app.document().document().source(), kReplacement);
+    EXPECT_EQ(app.document().sourceText(), kReplacement);
   }
 }
 
@@ -4732,7 +4732,7 @@ TEST_F(SidebarPresenterImGuiTest, MiterTypingRejectsSmallValuesAndRecoversOneUnd
   ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kInspectorSvg));
   const auto target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   constexpr char kWindow[] = "##miter_validation_recovery";
   constexpr float kHeight = 900.0f;
   RenderInspectorFrame(presenter, &app, kWindow, ImVec2(-1, -1), false, kHeight);
@@ -4750,7 +4750,7 @@ TEST_F(SidebarPresenterImGuiTest, MiterTypingRejectsSmallValuesAndRecoversOneUnd
   ASSERT_THAT(capture.text, HasSubstr("STROKE"));
   EXPECT_THAT(capture.text, HasSubstr("Limit must be at least 1"));
   EXPECT_EQ(app.document().queue().size(), 0u);
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
   EXPECT_FALSE(app.canUndo());
   EXPECT_TRUE(ReplaceFocusedInput(presenter, &app, kWindow, "3", center, kHeight));
   RenderInspectorFrame(presenter, &app, kWindow, ImVec2(-1, -1), false, kHeight, {}, &capture);
@@ -4763,13 +4763,13 @@ TEST_F(SidebarPresenterImGuiTest, MiterTypingRejectsSmallValuesAndRecoversOneUnd
   RenderInspectorFrame(presenter, &app, kWindow, ImVec2(20, 20), false, kHeight);
   app.flushFrame();
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
-  const std::string after(app.document().document().source());
+  const std::string after(app.document().sourceText());
   app.undo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
   app.redo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), after);
+  EXPECT_EQ(app.document().sourceText(), after);
 }
 
 TEST_F(SidebarPresenterImGuiTest, CustomDashTypingRejectsInvalidPatternThenClearsTheError) {
@@ -4799,7 +4799,7 @@ TEST_F(SidebarPresenterImGuiTest, CustomDashTypingRejectsInvalidPatternThenClear
   RenderInspectorFrame(presenter, &app, kWindow, input, true, kHeight);
   RenderInspectorFrame(presenter, &app, kWindow, input, false, kHeight);
   ASSERT_TRUE(ImGui::GetIO().WantTextInput);
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   EXPECT_FALSE(ReplaceFocusedInput(presenter, &app, kWindow, "4 -2", input, kHeight));
   ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
   EXPECT_FALSE(RenderInspectorFrame(presenter, &app, kWindow, input, false, kHeight, {}, &capture));
@@ -4807,7 +4807,7 @@ TEST_F(SidebarPresenterImGuiTest, CustomDashTypingRejectsInvalidPatternThenClear
   ASSERT_THAT(capture.text, HasSubstr("Pattern"));
   EXPECT_THAT(capture.text, HasSubstr("Use nonnegative dash and gap lengths"));
   EXPECT_EQ(app.document().queue().size(), 0u);
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
   EXPECT_FALSE(app.canUndo());
   ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
   RenderInspectorFrame(presenter, &app, kWindow, input, false, kHeight);
@@ -4826,7 +4826,7 @@ TEST_F(SidebarPresenterImGuiTest, CustomDashTypingRejectsInvalidPatternThenClear
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
   app.undo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
 }
 
 TEST_F(SidebarPresenterImGuiTest, CustomEditorPreservesLongAuthoredDashPatternsReadOnly) {
@@ -4855,7 +4855,7 @@ TEST_F(SidebarPresenterImGuiTest, CustomEditorPreservesLongAuthoredDashPatternsR
   EXPECT_THAT(capture.text, HasSubstr("Long pattern - edit in SVG source"));
   EXPECT_FALSE(presenter.dashPatternEditableForTesting());
   EXPECT_EQ(app.document().queue().size(), 0u);
-  EXPECT_EQ(app.document().document().source(), source);
+  EXPECT_EQ(app.document().sourceText(), source);
   EXPECT_FALSE(app.canUndo());
   EXPECT_EQ(app.document().document().querySelector("#target")->getAttribute("stroke-dasharray"),
             pattern);
@@ -5101,10 +5101,10 @@ TEST_F(SidebarPresenterImGuiTest, ExcludeButtonMutatesOnlyWithLiveAccessAndKeeps
   InspectorFrameCapture capture;
   RenderInspectorFrame(presenter, &app, kWindow, ImVec2(-1, -1), false, kHeight, {}, &capture);
   const ImVec2 button = RectCenter(capture.lastItem);
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   EXPECT_FALSE(RenderInspectorFrame(presenter, nullptr, kWindow, button, true, kHeight));
   EXPECT_FALSE(RenderInspectorFrame(presenter, nullptr, kWindow, button, false, kHeight));
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
   EXPECT_EQ(app.selectedElements().size(), 2u);
   EXPECT_FALSE(app.canUndo());
   RenderInspectorFrame(presenter, &app, kWindow, button, false, kHeight);
@@ -5123,7 +5123,7 @@ TEST_F(SidebarPresenterImGuiTest, ExcludeButtonMutatesOnlyWithLiveAccessAndKeeps
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
   app.undo();
   app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
 }
 
 TEST_F(SidebarPresenterImGuiTest, TreeChevronTextureUsesValidUvsAndDisclosureDoesNotSelect) {
@@ -5170,7 +5170,7 @@ TEST_F(SidebarPresenterImGuiTest, TreeChevronTextureUsesValidUvsAndDisclosureDoe
   EXPECT_FALSE(state.selectionChangedInTree);
   EXPECT_FALSE(app.hasSelection());
   EXPECT_FALSE(app.canUndo());
-  EXPECT_EQ(app.document().document().source(), kInspectorSvg);
+  EXPECT_EQ(app.document().sourceText(), kInspectorSvg);
 }
 
 TEST_F(SidebarPresenterImGuiTest, WidthSpriteProviderMapsOnlyItsValidTextureAreaIntoPresetRows) {
@@ -5239,7 +5239,7 @@ TEST_F(SidebarPresenterImGuiTest, StrokeJoinButtonsApplyTheirOwnKeyword) {
     constexpr char kWindow[] = "##authored_join_buttons";
     constexpr float kHeight = 900.0f;
     EXPECT_FALSE(RenderInspectorFrame(presenter, &app, kWindow, ImVec2(-1, -1), false, kHeight));
-    EXPECT_EQ(app.document().document().source(), source);
+    EXPECT_EQ(app.document().sourceText(), source);
     EXPECT_FALSE(app.canUndo());
     EXPECT_EQ(presenter.strokeMiterLimitVisibleForTesting(),
               std::string_view(test.authored) == "miter");
@@ -5262,7 +5262,7 @@ TEST_F(SidebarPresenterImGuiTest, StrokeJoinButtonsApplyTheirOwnKeyword) {
     EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
     app.undo();
     app.flushFrame();
-    EXPECT_EQ(app.document().document().source(), source);
+    EXPECT_EQ(app.document().sourceText(), source);
   }
 }
 
@@ -5284,7 +5284,7 @@ TEST_F(SidebarPresenterImGuiTest, InvalidJoinShowsMiterWithoutACompatibilityNoti
     EXPECT_THAT(capture.text, Not(HasSubstr("Arcs")));
     EXPECT_THAT(capture.text, Not(HasSubstr("Miter clip")));
     EXPECT_TRUE(presenter.strokeMiterLimitVisibleForTesting());
-    EXPECT_EQ(app.document().document().source(), source);
+    EXPECT_EQ(app.document().sourceText(), source);
   }
 }
 

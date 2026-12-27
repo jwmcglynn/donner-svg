@@ -1507,7 +1507,7 @@ struct StyleRawBody {
   std::string_view raw;
 };
 
-std::optional<StyleRawBody> ResolveStyleRawBody(const svg::SVGDocument& doc,
+std::optional<StyleRawBody> ResolveStyleRawBody(std::string_view liveSource,
                                                 const xml::XMLNode& styleNode) {
   const std::optional<SourceRange> opening = styleNode.getOpeningTagLocation();
   const std::optional<SourceRange> closing = styleNode.getClosingTagLocation();
@@ -1517,25 +1517,24 @@ std::optional<StyleRawBody> ResolveStyleRawBody(const svg::SVGDocument& doc,
   }
   const std::size_t start = *opening->end.offset;
   const std::size_t end = *closing->start.offset;
-  const std::string_view source = doc.source();
-  if (end < start || end > source.size()) {
+  if (end < start || end > liveSource.size()) {
     return std::nullopt;
   }
-  return StyleRawBody{.start = start, .raw = source.substr(start, end - start)};
+  return StyleRawBody{.start = start, .raw = liveSource.substr(start, end - start)};
 }
 
 std::optional<std::vector<EditorCommand::TextSpanEdit>> BuildStyleSpanEdits(
-    const svg::SVGDocument& doc, const svg::SVGStyleElement& style,
+    std::string_view liveSource, const svg::SVGStyleElement& style,
     std::string_view decodedStyleText,
     const std::vector<CssIdReferenceRewriter::Replacement>& replacements) {
-  if (!doc.hasSourceStore() || replacements.empty() || style.firstChild().has_value()) {
+  if (replacements.empty() || style.firstChild().has_value()) {
     return std::nullopt;
   }
   const std::optional<xml::XMLNode> styleNode = xml::XMLNode::TryCast(style.entityHandle());
   if (!styleNode.has_value()) {
     return std::nullopt;
   }
-  const std::optional<StyleRawBody> body = ResolveStyleRawBody(doc, *styleNode);
+  const std::optional<StyleRawBody> body = ResolveStyleRawBody(liveSource, *styleNode);
   const std::optional<xml::XMLDecodedTextSourceMap> sourceMap =
       styleNode->decodedTextSourceMap(decodedStyleText);
   if (!body.has_value() || !sourceMap.has_value()) {
@@ -2188,8 +2187,8 @@ void EditorApp::consumePendingDocumentSourceUndo() {
     pendingDocumentSourceUndo_.reset();
     return;
   }
-  if (document_.hasDocument() && document_.document().hasSourceStore()) {
-    std::string sourceAfter(document_.document().source());
+  if (document_.hasSourceView()) {
+    std::string sourceAfter(document_.sourceText());
     if (sourceAfter != pendingDocumentSourceUndo_->before.documentSource) {
       UndoSnapshot after =
           captureDocumentSourceSnapshot(pendingDocumentSourceUndo_->before.element, sourceAfter);
@@ -2258,10 +2257,10 @@ bool EditorApp::deleteSelectionWithUndo() {
   const std::size_t deletedObjectCount = partition.deletable.size();
   std::vector<svg::SVGElement> selected = WithEmptiedGroups(
       std::move(partition.deletable), editingScope_.value_or(document_.document().svgElement()));
-  if (document_.document().hasSourceStore()) {
+  if (document_.hasSourceView()) {
     const char* label = deletedObjectCount == 1u ? "Delete element" : "Delete elements";
     recordDocumentSourceUndoOnNextFlush(label, selected.front(),
-                                        std::string(document_.document().source()),
+                                        std::string(document_.sourceText()),
                                         /*preserveSelection=*/true);
   }
 
@@ -2294,7 +2293,7 @@ ElementDependents EditorApp::deletionDependents(const DependentScanLimits& limit
 
 std::optional<svg::SVGElement> EditorApp::addLayer(const DependentScanLimits& referenceScanLimits,
                                                    std::string* refusalReason) {
-  if (!document_.hasDocument() || !document_.document().hasSourceStore()) {
+  if (!document_.hasSourceView()) {
     return std::nullopt;
   }
   svg::SVGDocument& document = document_.document();
@@ -2321,7 +2320,7 @@ std::optional<svg::SVGElement> EditorApp::addLayer(const DependentScanLimits& re
     return std::nullopt;
   }
   svg::SVGGElement layer = svg::SVGGElement::Create(document);
-  recordDocumentSourceUndoOnNextFlush("New layer", scopeRoot, std::string(document.source()),
+  recordDocumentSourceUndoOnNextFlush("New layer", scopeRoot, std::string(document_.sourceText()),
                                       /*preserveSelection=*/true);
   applyMutation(EditorCommand::InsertElementCommand(scopeRoot, layer, referenceElement));
   applyMutation(EditorCommand::SetAttributeCommand(layer, "id", *layerId));
@@ -2378,7 +2377,7 @@ std::optional<InsertionTarget> EditorApp::insertionTarget() const {
 
 bool EditorApp::duplicateSelection(const DependentScanLimits& referenceScanLimits,
                                    std::string* refusalReason) {
-  if (selection_.empty() || !document_.hasDocument() || !document_.document().hasSourceStore()) {
+  if (selection_.empty() || !document_.hasSourceView()) {
     return false;
   }
   svg::SVGDocument& document = document_.document();
@@ -2397,7 +2396,7 @@ bool EditorApp::duplicateSelection(const DependentScanLimits& referenceScanLimit
   }
 
   const char* label = originals.size() == 1u ? "Duplicate element" : "Duplicate elements";
-  recordDocumentSourceUndoOnNextFlush(label, originals.front(), std::string(document.source()),
+  recordDocumentSourceUndoOnNextFlush(label, originals.front(), std::string(document_.sourceText()),
                                       /*preserveSelection=*/true);
   for (std::size_t i = 0; i < originals.size(); ++i) {
     applyMutation(EditorCommand::InsertElementCommand(*originals[i].parentElement(), copies[i],
@@ -2544,7 +2543,7 @@ GroupOperationAvailability EditorApp::groupSelectionAvailability() const {
   if (document_.hasPendingMutations()) {
     return {.reason = "Document edits are still applying"};
   }
-  if (!document_.document().hasSourceStore()) {
+  if (!document_.hasSourceView()) {
     return {.reason = "Grouping requires source-backed elements"};
   }
   if (selection_.size() < 2u) {
@@ -2605,7 +2604,7 @@ bool EditorApp::groupSelection() {
 
   svg::SVGGElement group = svg::SVGGElement::Create(document);
   recordDocumentSourceUndoOnNextFlush("Group", orderedSelection.front(),
-                                      std::string(document.source()));
+                                      std::string(document_.sourceText()));
   applyMutation(EditorCommand::InsertElementCommand(parent, group, orderedSelection.front()));
   for (const svg::SVGElement& element : orderedSelection) {
     applyMutation(EditorCommand::InsertElementCommand(group, element));
@@ -2621,7 +2620,7 @@ GroupOperationAvailability EditorApp::ungroupSelectionAvailability() const {
   if (document_.hasPendingMutations()) {
     return {.reason = "Document edits are still applying"};
   }
-  if (!document_.document().hasSourceStore()) {
+  if (!document_.hasSourceView()) {
     return {.reason = "Ungrouping requires a source-backed group"};
   }
   if (selection_.size() != 1u || selection_.front().tryType() != svg::ElementType::G) {
@@ -2647,7 +2646,6 @@ bool EditorApp::ungroupSelection() {
     return false;
   }
 
-  svg::SVGDocument& document = document_.document();
   const svg::SVGElement group = selection_.front();
   const svg::SVGElement parent = *group.parentElement();
   std::vector<svg::SVGElement> children;
@@ -2659,7 +2657,7 @@ bool EditorApp::ungroupSelection() {
     return false;
   }
 
-  recordDocumentSourceUndoOnNextFlush("Ungroup", group, std::string(document.source()));
+  recordDocumentSourceUndoOnNextFlush("Ungroup", group, std::string(document_.sourceText()));
   for (const svg::SVGElement& child : children) {
     applyMutation(EditorCommand::InsertElementCommand(parent, child, group));
   }
@@ -2671,9 +2669,8 @@ bool EditorApp::ungroupSelection() {
 bool EditorApp::applyElementMove(svg::SVGElement element, svg::SVGElement parent,
                                  std::optional<svg::SVGElement> referenceElement,
                                  std::string_view undoLabel) {
-  svg::SVGDocument& doc = document_.document();
-  if (doc.hasSourceStore()) {
-    UndoSnapshot before = captureDocumentSourceSnapshot(element, doc.source());
+  if (document_.hasSourceView()) {
+    UndoSnapshot before = captureDocumentSourceSnapshot(element, document_.sourceText());
     before.selectionTargets = CaptureSelectionTargets(selection_);
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = std::string(undoLabel),
@@ -2741,9 +2738,9 @@ bool CollectCandidateAttrRenameUpdates(const svg::SVGElement& candidate, std::st
   return true;
 }
 
-bool CollectCandidateRenameUpdates(const svg::SVGDocument& doc, const svg::SVGElement& candidate,
-                                   std::string_view oldId, std::string_view newId,
-                                   RenameReferenceBudget& budget,
+bool CollectCandidateRenameUpdates(const svg::SVGDocument& doc, std::string_view liveSource,
+                                   const svg::SVGElement& candidate, std::string_view oldId,
+                                   std::string_view newId, RenameReferenceBudget& budget,
                                    std::vector<PendingRenameAttr>& referenceUpdates,
                                    std::vector<PendingRenameStyle>& styleUpdates) {
   if (!CollectCandidateAttrRenameUpdates(candidate, oldId, newId, budget, referenceUpdates)) {
@@ -2762,8 +2759,8 @@ bool CollectCandidateRenameUpdates(const svg::SVGDocument& doc, const svg::SVGEl
   }
   if (rewritten.has_value()) {
     std::vector<EditorCommand::TextSpanEdit> spanEdits;
-    if (auto built =
-            BuildStyleSpanEdits(doc, style, std::string_view(styleText), rewriter.replacements())) {
+    if (auto built = BuildStyleSpanEdits(liveSource, style, std::string_view(styleText),
+                                         rewriter.replacements())) {
       spanEdits = std::move(*built);
     } else if (style.firstChild().has_value()) {
       return false;  // Replacing the whole text would remove the child elements.
@@ -2797,14 +2794,14 @@ bool EditorApp::renameSelectedElement(std::string_view newId) {
     std::vector<svg::SVGElement> all;
     CollectElements(doc.svgElement(), all);
     for (const svg::SVGElement& candidate : all) {
-      if (!CollectCandidateRenameUpdates(doc, candidate, oldId, newIdStr, budget, referenceUpdates,
-                                         styleUpdates)) {
+      if (!CollectCandidateRenameUpdates(doc, document_.sourceText(), candidate, oldId, newIdStr,
+                                         budget, referenceUpdates, styleUpdates)) {
         return false;
       }
     }
   }
-  if (doc.hasSourceStore()) {
-    UndoSnapshot before = captureDocumentSourceSnapshot(element, doc.source());
+  if (document_.hasSourceView()) {
+    UndoSnapshot before = captureDocumentSourceSnapshot(element, document_.sourceText());
     before.selectionTargets = CaptureSelectionTargets(selection_);
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = "Rename element",
@@ -3229,8 +3226,8 @@ bool EditorApp::applyPathOperation(PathOperationKind operation) {
   resultPath.setAttribute("d", std::string_view(resultPathData));
   CopyPathOperationStyle(baseElement, resultPath);
 
-  if (document.hasSourceStore()) {
-    UndoSnapshot before = captureDocumentSourceSnapshot(baseElement, document.source());
+  if (document_.hasSourceView()) {
+    UndoSnapshot before = captureDocumentSourceSnapshot(baseElement, document_.sourceText());
     before.selectionTargets = CaptureSelectionTargets(selected);
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = "Path operation",
@@ -3316,8 +3313,8 @@ bool EditorApp::unbundleCompoundPath(std::optional<svg::SVGElement> target) {
   std::vector<svg::SVGElement> replacementSelection;
   replacementSelection.reserve(split.components.size());
 
-  if (document.hasSourceStore()) {
-    UndoSnapshot before = captureDocumentSourceSnapshot(sourcePath, document.source());
+  if (document_.hasSourceView()) {
+    UndoSnapshot before = captureDocumentSourceSnapshot(sourcePath, document_.sourceText());
     const std::array<svg::SVGElement, 1> sourceSelection = {sourcePath};
     before.selectionTargets = CaptureSelectionTargets(sourceSelection);
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
@@ -3354,15 +3351,14 @@ void EditorApp::recordDocumentSourceUndoOnNextFlush(std::string label,
 }
 
 void EditorApp::beginUndoGesture(std::string label) {
-  if (undoGesture_.has_value() || !document_.hasDocument() ||
-      !document_.document().hasSourceStore()) {
+  if (undoGesture_.has_value() || !document_.hasSourceView()) {
     return;
   }
   svg::SVGDocument& document = document_.document();
   ++undoGestureId_;
   undoGesture_ = PendingDocumentSourceUndo{
       .label = std::move(label),
-      .before = captureDocumentSourceSnapshot(document.svgElement(), document.source()),
+      .before = captureDocumentSourceSnapshot(document.svgElement(), document_.sourceText()),
   };
   undoGesture_->before.selectionTargets = CaptureSelectionTargets(selection_);
 }
@@ -3425,15 +3421,15 @@ void EditorApp::recordOpenUndoGestureBeforeDrawing() {
 bool EditorApp::finishDraftsBeforeUndo(const std::function<void()>& finishDrafts) {
   // Record an open gesture first, as undo() would, so the draft's edits never merge into it.
   recordOpenUndoGesture();
-  const bool hasSource = hasDocument() && document_.document().hasSourceStore();
-  const std::string sourceBefore = hasSource ? std::string(document_.document().source()) : "";
+  const bool hasSource = document_.hasSourceView();
+  const std::string sourceBefore = hasSource ? std::string(document_.sourceText()) : "";
   const std::uint64_t revision = undoTimeline_.revision();
   finishDrafts();
   if (document_.hasPendingMutations()) {
     (void)flushFrame();
   }
   return !(hasSource && undoTimeline_.revision() == revision &&
-           document_.document().source() != sourceBefore);
+           document_.sourceText() != sourceBefore);
 }
 
 bool EditorApp::applyHistoryAction(bool undo, bool draftLive,

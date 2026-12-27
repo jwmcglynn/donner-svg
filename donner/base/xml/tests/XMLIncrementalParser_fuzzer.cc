@@ -1,6 +1,6 @@
 /**
  * A libFuzzer target for donner::xml::XMLIncrementalParser, the entry points used by
- * structured editing (see XMLDocument::applySourceEdit). Each entry point wraps a raw
+ * fragment parsing. Each entry point wraps a raw
  * source-edit fragment with synthetic markup before delegating to XMLParser::Parse, so the
  * wrapping logic itself (string concatenation, the ParseOpeningTag self-closing-tag
  * rewrite) is exercised here in addition to the underlying parser. These fragments

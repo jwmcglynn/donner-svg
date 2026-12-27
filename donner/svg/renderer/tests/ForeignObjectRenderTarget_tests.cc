@@ -28,6 +28,7 @@
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
+#include "donner/svg/source/SourceView.h"
 
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
 #include "donner/svg/renderer/geode/GeodeResourceBudget.h"
@@ -349,20 +350,23 @@ TEST(ForeignObjectRenderTargetTests, TextureFramePaintsNothingAndIsCounted) {
 
 TEST(ForeignObjectRenderTargetTests, SourceAndReparsedDocumentCarryNoBinding) {
   const std::string source = Source(kElement);
-  std::optional<SVGDocument> document = ParseSource(source);
-  ASSERT_THAT(document.has_value(), IsTrue());
-  const std::uint64_t sourceVersion = document->sourceVersion();
-  const std::uint64_t revision = document->handle()->revision();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(source, warnings);
+  ASSERT_THAT(parsed.hasError(), IsFalse());
+  source::SourceView view = std::move(parsed).result();
+  SVGDocument& document = view.document();
+  const std::uint64_t sourceVersion = view.sourceVersion();
+  const std::uint64_t revision = document.handle()->revision();
 
-  ASSERT_THAT(ForeignObject(*document).setRenderTarget(RendererImage(PatternFrame(kFrameSize))),
+  ASSERT_THAT(ForeignObject(document).setRenderTarget(RendererImage(PatternFrame(kFrameSize))),
               IsTrue());
-  EXPECT_THAT(document->handle()->revision(), Ne(revision))
+  EXPECT_THAT(document.handle()->revision(), Ne(revision))
       << "binding is a document change that a render scheduler must see";
-  EXPECT_THAT(document->sourceVersion(), Eq(sourceVersion));
-  EXPECT_THAT(std::string(document->source()), Eq(source))
+  EXPECT_THAT(view.sourceVersion(), Eq(sourceVersion));
+  EXPECT_THAT(std::string(view.sourceText()), Eq(source))
       << "a binding is never serialized into the source";
 
-  std::optional<SVGDocument> reparsed = ParseSource(document->source());
+  std::optional<SVGDocument> reparsed = ParseSource(view.sourceText());
   ASSERT_THAT(reparsed.has_value(), IsTrue());
   EXPECT_THAT(ForeignObject(*reparsed).hasRenderTarget(), IsFalse());
   CompareBitmapToBitmap(RenderDocument(*reparsed), Render(""), "foreign_object_reparsed",

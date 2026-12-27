@@ -25,7 +25,7 @@
 #endif
 
 namespace donner::xml::components {
-struct XMLSourceStoreHolder;
+class XMLDocumentContext;
 }  // namespace donner::xml::components
 
 namespace donner::svg {
@@ -330,33 +330,6 @@ public:
 
   /// Get the shared registry retained by this state.
   std::shared_ptr<Registry> sharedRegistry() const { return registry_; }
-
-  /**
-   * The holder of the XML source store of a document built on an XML tree, or null for one built
-   * without an XML tree. The holder's store is null while the document has no source text.
-   *
-   * The holder's own home is the registry context, but finding it there reads the context's map,
-   * which a thread holding the document's write access, a render worker preparing a frame, can
-   * be reshaping at the same moment. This copy lives outside the registry, so a thread that only
-   * reads the source can reach the store without document access. It is the holder rather than
-   * the store because \ref xml::XMLDocument::setSource replaces the store inside the holder.
-   */
-  const std::shared_ptr<xml::components::XMLSourceStoreHolder>& sourceStoreHolder() const
-      UTILS_LIFETIME_BOUND {
-    return sourceStoreHolder_;
-  }
-
-  /**
-   * Records the holder of the document's source store. Called once, while the document is being
-   * built and before any other thread can reach it. The holder itself is never replaced
-   * afterwards.
-   *
-   * @param sourceStoreHolder Holder from the document's XML context, or null.
-   */
-  void setSourceStoreHolder(
-      std::shared_ptr<xml::components::XMLSourceStoreHolder> sourceStoreHolder) {
-    sourceStoreHolder_ = std::move(sourceStoreHolder);
-  }
 
   /// Return the reader/writer lock guarding this document for Thread Safety Analysis annotations.
   const DocumentAccessLock& accessLock() const noexcept UTILS_LIFETIME_BOUND
@@ -692,8 +665,7 @@ private:
   inline static thread_local bool activeMutationBatchMutated_ = false;
 
   std::shared_ptr<Registry> registry_;
-  /// See \ref sourceStoreHolder.
-  std::shared_ptr<xml::components::XMLSourceStoreHolder> sourceStoreHolder_;
+
   std::atomic<std::uint64_t> revision_ = 0;
   std::atomic<std::uint64_t> readAccesses_ = 0;
   std::atomic<std::uint64_t> writeAccesses_ = 0;

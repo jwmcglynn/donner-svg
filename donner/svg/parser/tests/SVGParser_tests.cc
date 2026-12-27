@@ -15,7 +15,6 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
-#include "donner/base/xml/XMLSourceStore.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/SVGAElement.h"
@@ -35,6 +34,7 @@
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/renderer/RendererUtils.h"
+#include "donner/svg/source/SourceView.h"
 
 using testing::AllOf;
 using testing::ElementsAre;
@@ -743,26 +743,28 @@ TEST(SVGParser, UnknownElementInSvgNamespace) {
 
 TEST(SVGParser, ForeignNamespaceElementsAreRetainedAsUnknown) {
   ParseWarningSink warnings;
-  auto result = SVGParser::ParseSVG(
+  auto result = source::SourceView::Open(
       R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:other="http://example.test/other">)"
       R"(<other:group id="foreign" custom="kept"><rect id="inner" width="10" height="10"/>))"
       R"(</other:group></svg>)",
       warnings);
   ASSERT_THAT(result, NoParseError());
+  source::SourceView view = std::move(result).result();
+  SVGDocument& document = view.document();
 
   // Retained and selectable, like unknown SVG-namespace elements.
-  auto foreign = result.result().querySelector("#foreign");
+  auto foreign = document.querySelector("#foreign");
   ASSERT_TRUE(foreign.has_value());
   EXPECT_EQ(foreign->type(), ElementType::Unknown);
 
   // SVG-namespace children inside the foreign wrapper project normally.
-  auto inner = result.result().querySelector("#inner");
+  auto inner = document.querySelector("#inner");
   ASSERT_TRUE(inner.has_value());
   EXPECT_EQ(inner->type(), ElementType::Rect);
   EXPECT_THAT(inner->getAttribute("width"), testing::Optional(RcString("10")));
 
   // The shared XML tree keeps the foreign element with attributes and source locations.
-  xml::XMLDocument xmlDoc = result.result().xmlDocument();
+  xml::XMLDocument xmlDoc = document.xmlDocument();
   std::optional<xml::XMLNode> svgNode = xmlDoc.root().firstChild();
   ASSERT_TRUE(svgNode.has_value());
   std::optional<xml::XMLNode> foreignNode = svgNode->firstChild();
@@ -773,7 +775,7 @@ TEST(SVGParser, ForeignNamespaceElementsAreRetainedAsUnknown) {
   ASSERT_TRUE(location.has_value());
   ASSERT_TRUE(location->start.offset.has_value());
   ASSERT_TRUE(location->end.offset.has_value());
-  const std::string_view source = result.result().source();
+  const std::string_view source = view.sourceText();
   EXPECT_THAT(
       source.substr(*location->start.offset, *location->end.offset - *location->start.offset),
       testing::StartsWith("<other:group"));
@@ -790,9 +792,10 @@ TEST(SVGParser, BrowserActiveMarkupIsInertInProjectionButRetainedInSource) {
       values="JavaScript:marker()"/></a>
 </svg>)svg";
   ParseWarningSink warnings;
-  auto result = SVGParser::ParseSVG(source, warnings);
+  auto result = source::SourceView::Open(source, warnings);
   ASSERT_THAT(result, NoParseError());
-  SVGDocument& document = result.result();
+  source::SourceView view = std::move(result).result();
+  SVGDocument& document = view.document();
 
   for (const char* id : {"html-frame", "html-iframe", "script"}) {
     SCOPED_TRACE(id);
@@ -809,8 +812,8 @@ TEST(SVGParser, BrowserActiveMarkupIsInertInProjectionButRetainedInSource) {
   const auto animatedHref = document.querySelector("#animated-href");
   ASSERT_THAT(animatedHref, testing::Ne(std::nullopt));
   EXPECT_THAT(animatedHref->type(), testing::Eq(ElementType::Animate));
-  EXPECT_THAT(document.source(), testing::Eq(source));
-  EXPECT_THAT(document.source(), testing::HasSubstr("onload="));
+  EXPECT_THAT(view.sourceText(), testing::Eq(source));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("onload="));
 }
 
 TEST(SVGParser, XmlStylesheetInstructionIsParsedAsProcessingInstruction) {
@@ -1261,13 +1264,7 @@ namespace {
 /// character data.
 struct ProjectedTextRemovalWork {
   double namespaceScopeMaintenancePerNode = 0;  //!< XMLNamespaceContext invalidation/destroy work.
-  double anchorRetirementWorkPerNode = 0;       //!< XMLSourceStore::invalidateAnchor work.
 };
-
-std::ostream& operator<<(std::ostream& os, const ProjectedTextRemovalWork& work) {
-  return os << "{namespaceScopeMaintenancePerNode=" << work.namespaceScopeMaintenancePerNode
-            << ", anchorRetirementWorkPerNode=" << work.anchorRetirementWorkPerNode << "}";
-}
 
 ProjectedTextRemovalWork CountProjectedTextRemovalWork(std::string_view childTagName,
                                                        int childCount) {
@@ -1291,13 +1288,6 @@ ProjectedTextRemovalWork CountProjectedTextRemovalWork(std::string_view childTag
   }
 
   const Registry& registry = result.result().registry();
-  const auto& sourceStore =
-      registry.ctx().get<xml::components::XMLDocumentContext>().sourceStoreHolder->store;
-  EXPECT_NE(sourceStore, nullptr);
-  if (sourceStore == nullptr) {
-    return {};
-  }
-
   const double removedNodes = static_cast<double>(childCount);
   return {
       .namespaceScopeMaintenancePerNode =
@@ -1305,15 +1295,13 @@ ProjectedTextRemovalWork CountProjectedTextRemovalWork(std::string_view childTag
                                   .get<xml::components::XMLNamespaceContext>()
                                   .scopeMaintenanceWorkForTesting()) /
           removedNodes,
-      .anchorRetirementWorkPerNode =
-          static_cast<double>(sourceStore->anchorRetirementWorkForTesting()) / removedNodes,
   };
 }
 
 }  // namespace
 
 // Removing each projected character-data child inside `<text>` must not scan the namespace-scope
-// cache or shift the tail of the source-anchor vector.
+// cache.
 TEST(SVGParser, ProjectedTextRemovalWorkDoesNotGrowWithTheDocument) {
   constexpr double kMaximumWorkPerRemovedTextNode = 8;
   for (const std::string_view childTagName : {std::string_view("tspan"), std::string_view("g")}) {
@@ -1323,15 +1311,8 @@ TEST(SVGParser, ProjectedTextRemovalWorkDoesNotGrowWithTheDocument) {
       const std::string prefix = std::string(childTagName) + "_" + std::to_string(childCount) + "_";
       RecordProperty(prefix + "namespaceScopeMaintenancePerNode",
                      std::to_string(work.namespaceScopeMaintenancePerNode));
-      RecordProperty(prefix + "anchorRetirementWorkPerNode",
-                     std::to_string(work.anchorRetirementWorkPerNode));
-      EXPECT_THAT(work,
-                  AllOf(testing::Field("namespaceScopeMaintenancePerNode",
-                                       &ProjectedTextRemovalWork::namespaceScopeMaintenancePerNode,
-                                       testing::Le(kMaximumWorkPerRemovedTextNode)),
-                        testing::Field("anchorRetirementWorkPerNode",
-                                       &ProjectedTextRemovalWork::anchorRetirementWorkPerNode,
-                                       testing::Le(kMaximumWorkPerRemovedTextNode))));
+      EXPECT_THAT(work.namespaceScopeMaintenancePerNode,
+                  testing::Le(kMaximumWorkPerRemovedTextNode));
     }
   }
 }
@@ -1821,7 +1802,7 @@ TEST(SVGParser, XLinkHrefMatchesByNamespaceUri) {
 
 TEST(SVGParser, NamespaceEditReconcilesComponentBackedHrefs) {
   ParseWarningSink warnings;
-  auto documentResult = SVGParser::ParseSVG(
+  auto viewResult = source::SourceView::Open(
       R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink">
            <defs>
              <rect id="target" width="4" height="4"/>
@@ -1834,8 +1815,9 @@ TEST(SVGParser, NamespaceEditReconcilesComponentBackedHrefs) {
            <use id="u" xl:href="#target"/>
          </svg>)",
       warnings);
-  ASSERT_THAT(documentResult, NoParseError());
-  SVGDocument document = std::move(documentResult).result();
+  ASSERT_THAT(viewResult, NoParseError());
+  source::SourceView view = std::move(viewResult).result();
+  SVGDocument& document = view.document();
 
   const auto img = document.querySelector("#img")->cast<SVGImageElement>();
   const auto plainImg = document.querySelector("#plain-img")->cast<SVGImageElement>();
@@ -1853,12 +1835,13 @@ TEST(SVGParser, NamespaceEditReconcilesComponentBackedHrefs) {
   EXPECT_EQ(feHandle.get<components::ImageComponent>().href, RcString("fx.png"));
 
   const auto replaceNamespaceDecl = [&](std::string_view current, std::string_view replacement) {
-    const std::size_t pos = document.source().find(current);
+    const std::size_t pos = view.sourceText().find(current);
     ASSERT_NE(pos, std::string_view::npos) << current;
-    const xml::ApplySourceEditResult edit = document.applySourceEdit(xml::XMLEditIntent{
-        .range = SourceRange{FileOffset::Offset(pos), FileOffset::Offset(pos + current.size())},
+    const source::SourceEditResult edit = view.applyEdit(source::SourceEdit{
+        .start = pos,
+        .end = pos + current.size(),
         .replacement = std::string(replacement),
-        .sourceVersion = document.sourceVersion(),
+        .expectedVersion = view.sourceVersion(),
     });
     ASSERT_EQ(edit.diagnostic, std::nullopt);
   };
@@ -1877,12 +1860,13 @@ TEST(SVGParser, NamespaceEditReconcilesComponentBackedHrefs) {
 
   // Rebinding xmlns:xl back to the XLink URI restores every component-backed href.
   {
-    const std::size_t insertPos = document.source().find('>');
+    const std::size_t insertPos = view.sourceText().find('>');
     ASSERT_NE(insertPos, std::string_view::npos);
-    const xml::ApplySourceEditResult restore = document.applySourceEdit(xml::XMLEditIntent{
-        .range = SourceRange{FileOffset::Offset(insertPos), FileOffset::Offset(insertPos)},
+    const source::SourceEditResult restore = view.applyEdit(source::SourceEdit{
+        .start = insertPos,
+        .end = insertPos,
         .replacement = std::string(" ") + std::string(kXLinkDecl),
-        .sourceVersion = document.sourceVersion(),
+        .expectedVersion = view.sourceVersion(),
     });
     ASSERT_EQ(restore.diagnostic, std::nullopt);
   }

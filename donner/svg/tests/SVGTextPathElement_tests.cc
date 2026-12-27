@@ -7,6 +7,7 @@
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/components/text/TextPathComponent.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::Eq;
@@ -254,22 +255,42 @@ TEST(SVGTextPathElementTests, KeywordSettersUpdateValueAndContentAttribute) {
   EXPECT_THAT(textPath.getAttribute("side"), Optional(ToStringIs("left")));
 }
 
+source::SourceView makeTextPathView(std::string_view textPathAttrs = R"(href="#myPath")",
+                                    std::string_view textContent = "Text on path") {
+  const std::string svg = std::string(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs><path id="myPath" d="M 10 80 Q 95 10 180 80" /></defs>
+      <text font-family="fallback-font" font-size="16px">
+        <textPath )") + std::string(textPathAttrs) +
+                          ">" + std::string(textContent) +
+                          R"(</textPath>
+      </text>
+    </svg>
+  )";
+  source::SourceView::Options options;
+  options.parseOptions = kExperimentalOptions;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(svg, warnings, options);
+  EXPECT_FALSE(parsed.hasError()) << parsed.error().reason;
+  return std::move(parsed.result());
+}
+
 TEST(SVGTextPathElementTests, KeywordSettersUpdateSourceText) {
   // `method` is authored and the other two are not.
-  auto doc = makeTextPathDocument(R"(href="#myPath" method="align")");
-  auto textPath = queryTextPath(doc);
-  ASSERT_THAT(doc.source(), testing::HasSubstr("method=\"align\""));
+  source::SourceView view = makeTextPathView(R"(href="#myPath" method="align")");
+  auto textPath = queryTextPath(view.document());
+  ASSERT_THAT(view.sourceText(), testing::HasSubstr("method=\"align\""));
 
   textPath.setMethod(TextPathMethod::Stretch);
   textPath.setSpacing(TextPathSpacing::Auto);
   textPath.setSide(TextPathSide::Right);
-  EXPECT_THAT(doc.source(), testing::HasSubstr("method=\"stretch\""));
-  EXPECT_THAT(doc.source(), testing::HasSubstr("spacing=\"auto\""));
-  EXPECT_THAT(doc.source(), testing::HasSubstr("side=\"right\""));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("method=\"stretch\""));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("spacing=\"auto\""));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("side=\"right\""));
 
   // An edit to another attribute does not revert the typed values.
   textPath.setAttribute("startOffset", "5");
-  EXPECT_THAT(doc.source(), testing::HasSubstr("startOffset=\"5\""));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("startOffset=\"5\""));
   EXPECT_THAT(textPath,
               KeywordsAre(TextPathMethod::Stretch, TextPathSpacing::Auto, TextPathSide::Right));
 }
@@ -308,7 +329,8 @@ TEST(SVGTextPathElementTests, KeywordAccessorsAcceptCommentsAndEscapes) {
 
 TEST(SVGTextPathElementTests, KeywordSettersWorkOnCreatedElement) {
   // The document keeps source text, but the created element has none yet.
-  SVGDocument document = makeTextPathDocument();
+  source::SourceView view = makeTextPathView();
+  SVGDocument& document = view.document();
   SVGTextPathElement textPath = SVGTextPathElement::Create(document);
 
   textPath.setMethod(TextPathMethod::Stretch);
@@ -323,13 +345,13 @@ TEST(SVGTextPathElementTests, KeywordSettersWorkOnCreatedElement) {
   // Inserting it writes the attributes to the source, and later setter calls update it too.
   document.querySelector("text")->appendChild(textPath);
   EXPECT_THAT(
-      std::string(document.source()),
+      std::string(view.sourceText()),
       testing::AllOf(testing::HasSubstr("method=\"stretch\""),
                      testing::HasSubstr("spacing=\"auto\""), testing::HasSubstr("side=\"right\"")));
   textPath.setMethod(TextPathMethod::Align);
   EXPECT_THAT(textPath.method(), Eq(TextPathMethod::Align));
   EXPECT_THAT(textPath.getAttribute("method"), Optional(ToStringIs("align")));
-  EXPECT_THAT(std::string(document.source()), testing::HasSubstr("method=\"align\""));
+  EXPECT_THAT(std::string(view.sourceText()), testing::HasSubstr("method=\"align\""));
 }
 
 }  // namespace

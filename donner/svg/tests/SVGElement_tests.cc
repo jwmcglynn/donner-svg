@@ -33,6 +33,7 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/source/SourceView.h"
 
 using testing::ElementsAre;
 using testing::ElementsAreArray;
@@ -83,6 +84,16 @@ protected:
     }
 
     return result;
+  }
+
+  source::SourceView openSourceView(std::string_view input) {
+    source::SourceView::Options options;
+    options.parseOptions.parseAsInlineSVG = true;
+
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    auto maybeResult = source::SourceView::Open(input, disabled, options);
+    EXPECT_THAT(maybeResult, NoParseError());
+    return std::move(maybeResult).result();
   }
 
   SVGDocument parseSVG(std::string_view input) {
@@ -1184,12 +1195,13 @@ TEST_F(SVGElementTests, PresentationProbeRetainsGeometryFallbackAndDirtyFlags) {
 }
 
 TEST_F(SVGElementTests, PresentationAttributeOnlyInTheDomIsWrittenToSource) {
-  auto document = parseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)");
+  auto view = openSourceView(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)");
+  SVGDocument& document = view.document();
   SVGElement rect = document.querySelector("rect").value();
   xml::XMLNode::TryCast(rect.entityHandle())->setAttribute("fill", "red");
   EXPECT_THAT(rect.trySetPresentationAttribute("fill", "blue"), ParseResultIs(true));
   EXPECT_THAT(rect.getAttribute("fill"), Optional(RcString("blue")));
-  EXPECT_EQ(document.source(),
+  EXPECT_EQ(view.sourceText(),
             R"(<svg xmlns="http://www.w3.org/2000/svg"><rect fill="blue"/></svg>)");
 }
 
@@ -1381,11 +1393,12 @@ TEST_F(SVGElementTests, TrySetPresentationAttribute) {
 
 TEST_F(SVGElementTests, RemoveAttributeUndoesTrySetPresentationAttributeOnParsedDocument) {
   ParseWarningSink warnings;
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto parsed = source::SourceView::Open(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t" fill="blue"/></g></svg>)",
       warnings);
   ASSERT_THAT(parsed, NoParseError());
-  SVGDocument document = std::move(parsed.result());
+  source::SourceView view = std::move(parsed.result());
+  SVGDocument& document = view.document();
   std::optional<SVGElement> maybeRect = document.querySelector("#t");
   ASSERT_TRUE(maybeRect.has_value());
   SVGElement rect = *maybeRect;
@@ -1402,7 +1415,7 @@ TEST_F(SVGElementTests, RemoveAttributeUndoesTrySetPresentationAttributeOnParsed
   rect.removeAttribute("fill");
   EXPECT_THAT(computedFill(), Optional(kRed));
   EXPECT_EQ(rect.getAttribute("fill"), std::nullopt);
-  EXPECT_EQ(document.source(),
+  EXPECT_EQ(view.sourceText(),
             R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t"/></g></svg>)");
 
   // 2) Re-set fill with trySetPresentationAttribute -> updates both computed style and source.
@@ -1410,38 +1423,38 @@ TEST_F(SVGElementTests, RemoveAttributeUndoesTrySetPresentationAttributeOnParsed
   EXPECT_THAT(computedFill(), Optional(kBlue));
   EXPECT_THAT(rect.getAttribute("fill"), Optional(RcString("blue")));
   EXPECT_EQ(
-      document.source(),
+      view.sourceText(),
       R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t" fill="blue"/></g></svg>)");
 
   // 3) Second removeAttribute must undo trySetPresentationAttribute and inherit red again.
   rect.removeAttribute("fill");
   EXPECT_THAT(computedFill(), Optional(kRed));
   EXPECT_EQ(rect.getAttribute("fill"), std::nullopt);
-  EXPECT_EQ(document.source(),
+  EXPECT_EQ(view.sourceText(),
             R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t"/></g></svg>)");
 
   // 4) Setting a presentation attribute never present in source, updating it, rejecting an invalid
   //    value cleanly, and removing it all keep source and DOM coherent.
   EXPECT_THAT(rect.trySetPresentationAttribute("stroke", "lime"), ParseResultIs(true));
   EXPECT_THAT(rect.getAttribute("stroke"), Optional(RcString("lime")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(stroke="lime")"));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr(R"(stroke="lime")"));
 
   EXPECT_THAT(rect.trySetPresentationAttribute("stroke", "green"), ParseResultIs(true));
   EXPECT_THAT(rect.getAttribute("stroke"), Optional(RcString("green")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(stroke="green")"));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr(R"(stroke="green")"));
 
   EXPECT_THAT(rect.trySetPresentationAttribute("stroke", "not-a-color"),
               ParseErrorIs("Invalid paint server"));
   EXPECT_THAT(rect.getAttribute("stroke"), Optional(RcString("green")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(stroke="green")"));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr(R"(stroke="green")"));
 
   EXPECT_THAT(rect.trySetPresentationAttribute("unknown-attr", "12"), ParseResultIs(false));
   EXPECT_EQ(rect.getAttribute("unknown-attr"), std::nullopt);
-  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("unknown-attr")));
+  EXPECT_THAT(view.sourceText(), testing::Not(testing::HasSubstr("unknown-attr")));
 
   rect.removeAttribute("stroke");
   EXPECT_EQ(rect.getAttribute("stroke"), std::nullopt);
-  EXPECT_EQ(document.source(),
+  EXPECT_EQ(view.sourceText(),
             R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="t"/></g></svg>)");
 }
 

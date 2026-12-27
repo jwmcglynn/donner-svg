@@ -1174,8 +1174,8 @@ void SidebarPresenter::captureTreeNode(const donner::svg::SVGElement& element,
 
 void SidebarPresenter::refreshMarkerCache(const EditorApp& app) {
   const svg::SVGElement rootElement = app.document().document().svgElement();
-  const std::uint64_t sourceVersion = app.document().document().sourceVersion();
-  const std::string_view sourceText = app.document().document().source();
+  const std::uint64_t sourceVersion = app.document().sourceVersion();
+  const std::string_view sourceText = app.document().sourceText();
   const bool sourceChanged = sourceVersion == 0 ? markerCacheSourceText_ != sourceText
                                                 : markerCacheSourceVersion_ != sourceVersion;
   if (!markerCacheRoot_.has_value() || *markerCacheRoot_ != rootElement || sourceChanged ||
@@ -1880,7 +1880,7 @@ void SidebarPresenter::startStrokeScalarEdit(EditorApp& app, StrokeScalarField f
       .field = field,
       .selection = app.selectedElements(),
       .beforeSource = beforeSource.has_value() ? std::move(*beforeSource)
-                                               : std::string(app.document().document().source()),
+                                               : std::string(app.document().sourceText()),
   };
 }
 
@@ -2453,7 +2453,7 @@ bool SidebarPresenter::applyStyleProperty(EditorApp& liveApp, std::string_view p
   if (!liveApp.hasSelection() || !liveApp.document().hasDocument()) {
     return false;
   }
-  const std::string before(liveApp.document().document().source());
+  const std::string before(liveApp.document().sourceText());
   const bool queued = liveApp.setStylePropertyOnSelection(property, value);
   if (queued) {
     liveApp.recordDocumentSourceUndoOnNextFlush(std::string(undoLabel),

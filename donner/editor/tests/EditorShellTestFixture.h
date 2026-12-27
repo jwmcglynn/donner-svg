@@ -298,6 +298,9 @@ public:
   }
 
   static TextEditor& Source(EditorShell& shell) { return shell.textEditor_; }
+  static DocumentSyncController& SyncController(EditorShell& shell) {
+    return shell.documentSyncController_;
+  }
   static bool SourceTextSyncPending(const EditorShell& shell) {
     return shell.textEditor_.isTextChanged() ||
            shell.documentSyncController_.hasPendingSourceTextSync();
@@ -610,7 +613,7 @@ public:
   static void ResetFileDialogInput(EditorShell& shell) { shell.resetFileDialogInput(); }
 
   static void StageBrowserSave(EditorShell& shell) {
-    shell.browserSavedSource_ = std::string(shell.app_.document().document().source());
+    shell.browserSavedSource_ = std::string(shell.app_.document().sourceText());
     shell.browserSaveSessionId_ = shell.documentSessionId_;
     shell.browserSavedFrameVersion_ = shell.app_.document().currentFrameVersion();
   }
@@ -732,8 +735,7 @@ public:
     shell.styleSourceAnnotationsFuture_ = promise.get_future();
     shell.styleSourceAnnotationPendingDocumentGeneration_ =
         shell.app_.document().documentGeneration();
-    shell.styleSourceAnnotationPendingSourceVersion_ =
-        shell.app_.document().document().sourceVersion();
+    shell.styleSourceAnnotationPendingSourceVersion_ = shell.app_.document().sourceVersion();
     shell.styleSourceDecorationsValid_ = false;
   }
 

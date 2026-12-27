@@ -31,6 +31,7 @@
 #include "donner/editor/ShapeClipboardPayload.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -58,12 +59,12 @@ xml::XMLNode InlineRecordingArtwork(xml::XMLDocument& destination, std::string_v
 /// Class/type-only properties remain stylesheet-driven. For in-editor elements with no source
 /// mapping, the element is skipped; if no element can be serialized, returns std::nullopt.
 ///
-/// @param document Source document (provides `source()` and bounds).
+/// @param sourceView Source view (provides `sourceText()` and the owning document).
 /// @param selection Elements owned by the source document, in serialization order.
 /// A selection containing a foreign element is rejected before reading its contents.
 /// @returns Payload, or std::nullopt if the selection is empty / unserializable.
 [[nodiscard]] std::optional<ShapeClipboardPayload> copySelectionToPayload(
-    const svg::SVGDocument& document, const std::vector<svg::SVGElement>& selection);
+    const svg::source::SourceView& sourceView, const std::vector<svg::SVGElement>& selection);
 
 /// Where a paste should insert its fragment.
 enum class PastePlacement : std::uint8_t {

@@ -1,6 +1,6 @@
 /// @file
 /// Fuzzer running random sequences of structured DOM and incremental source edits on SVG documents
-/// and checking parity against a fresh parse of the resulting source text.
+/// through SourceView and checking parity against a fresh parse of the resulting source text.
 
 #include <fuzzer/FuzzedDataProvider.h>
 
@@ -21,21 +21,20 @@
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/DocumentParityCheck.h"
 
 namespace donner::svg::tests {
 namespace {
 
-// Switchable edit-kind gates; paths with known open parity defects stay disabled until fixed.
 constexpr bool kEnableStructuredAttrEdits = true;
 constexpr bool kEnableStructuredTreeEdits = true;
 constexpr bool kEnableStructuredTextEdits = true;
 constexpr bool kEnableArbitrarySourceEdits = true;
-constexpr bool kEnableParityAfterArbitrarySourceEdits =
-    false;  // Blocked on #3273, #3296, #3409, #3494, #3631, #3703, #3706.
+constexpr bool kEnableParityAfterArbitrarySourceEdits = true;
 constexpr bool kEnableElementMovesWithTrivia = true;
 constexpr bool kEnableTypedSetters = true;
-constexpr bool kEnableRawXmlNodeEdits = false;  // Blocked on #3429, #3500.
+constexpr bool kEnableRawXmlNodeEdits = true;
 
 constexpr std::size_t kMaxSteps = 12;
 constexpr std::size_t kMaxSourceBytes = 4096;
@@ -151,24 +150,25 @@ StepOutcome FuzzSetText(FuzzedDataProvider& fdp, SVGElement target) {
                      .expectRevisionBump = res.has_value() && changed};
 }
 
-StepOutcome FuzzArbitrarySourceEdit(FuzzedDataProvider& fdp, SVGDocument& doc,
+StepOutcome FuzzArbitrarySourceEdit(FuzzedDataProvider& fdp, source::SourceView& view,
                                     bool& hadArbitrarySourceEdit) {
-  if (!kEnableArbitrarySourceEdits || doc.source().empty()) {
+  if (!kEnableArbitrarySourceEdits || view.sourceText().empty()) {
     return {};
   }
-  const std::size_t len = doc.source().size();
+  const std::string pane = view.paneText();
+  const std::size_t len = pane.size();
   const std::size_t start = fdp.ConsumeIntegralInRange<std::size_t>(0, len);
   const std::size_t maxEnd = std::min(len, start + 24);
   const std::size_t end = fdp.ConsumeIntegralInRange<std::size_t>(start, maxEnd);
   const std::string_view rep =
       kSourceSnippets[fdp.ConsumeIntegralInRange<std::size_t>(0, kSourceSnippets.size() - 1)];
-  const auto res = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(end)},
-      .replacement = rep,
-      .sourceVersion = doc.sourceVersion(),
+  const auto res = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = end,
+      .replacement = std::string(rep),
   });
   hadArbitrarySourceEdit = true;
-  const bool ok = res.applied && !res.diagnostic.has_value();
+  const bool ok = res.accepted && !res.diagnostic.has_value() && view.hasCleanSourceProjection();
   return StepOutcome{.appliedWithoutDiagnostic = ok, .expectRevisionBump = ok};
 }
 
@@ -205,8 +205,8 @@ bool ApplyFuzzTypedGeometrySetter(FuzzedDataProvider& fdp, SVGElement target, ui
   }
 }
 
-StepOutcome FuzzTypedSetter(FuzzedDataProvider& fdp, SVGElement target) {
-  const std::string sourceBefore(target.ownerDocument().source());
+StepOutcome FuzzTypedSetter(FuzzedDataProvider& fdp, source::SourceView& view, SVGElement target) {
+  const std::string sourceBefore(view.sourceText());
   const uint8_t choice = fdp.ConsumeIntegralInRange<uint8_t>(0, 6);
   if (choice <= 3) {
     if (!ApplyFuzzTypedGeometrySetter(fdp, target, choice)) {
@@ -223,21 +223,23 @@ StepOutcome FuzzTypedSetter(FuzzedDataProvider& fdp, SVGElement target) {
   } else {
     target.setStyle(fdp.ConsumeBool() ? "opacity: 0.5" : "fill: blue");
   }
-  const bool changed = target.ownerDocument().source() != sourceBefore;
+  const bool changed = view.sourceText() != sourceBefore;
   return StepOutcome{.appliedWithoutDiagnostic = true, .expectRevisionBump = changed};
 }
 
-StepOutcome FuzzOptionalGates(FuzzedDataProvider& fdp, SVGDocument& doc, SVGElement target) {
+StepOutcome FuzzOptionalGates(FuzzedDataProvider& fdp, source::SourceView& view,
+                              SVGElement target) {
+  SVGDocument& doc = view.document();
   if (kEnableElementMovesWithTrivia && target != doc.svgElement() && fdp.ConsumeBool()) {
-    const std::string sourceBefore(doc.source());
+    const std::string sourceBefore(view.sourceText());
     const bool alreadyLast =
         target.parentElement() == doc.svgElement() && !target.nextSibling().has_value();
-    doc.svgElement().appendChild(target);
-    const bool changed = !alreadyLast || doc.source() != sourceBefore;
+    (void)doc.svgElement().appendChild(target);
+    const bool changed = !alreadyLast || view.sourceText() != sourceBefore;
     return StepOutcome{.appliedWithoutDiagnostic = true, .expectRevisionBump = changed};
   }
   if (kEnableTypedSetters && fdp.ConsumeBool()) {
-    return FuzzTypedSetter(fdp, target);
+    return FuzzTypedSetter(fdp, view, target);
   }
   if (kEnableRawXmlNodeEdits) {
     if (auto node = doc.xmlDocument().root().firstChild()) {
@@ -248,19 +250,20 @@ StepOutcome FuzzOptionalGates(FuzzedDataProvider& fdp, SVGDocument& doc, SVGElem
   return {};
 }
 
-void AssertRefusedDomEditUnchanged(SVGDocument& doc, const std::string& sourceBefore,
-                                   std::uint64_t revisionBefore,
+void AssertRefusedDomEditUnchanged(SVGDocument& doc, std::string_view currentSource,
+                                   const std::string& sourceBefore, std::uint64_t revisionBefore,
                                    const std::vector<SVGElement>& elementsBefore,
                                    std::string_view label) {
-  if (doc.source() != sourceBefore || doc.handle()->revision() != revisionBefore ||
+  if (currentSource != sourceBefore || doc.handle()->revision() != revisionBefore ||
       CollectElements(doc) != elementsBefore) {
     std::cerr << "Refused DOM edit mutated state: " << label << '\n';
     std::abort();
   }
 }
 
-void FuzzRefusedDomEdits(FuzzedDataProvider& fdp, SVGDocument& doc, SVGElement target) {
-  const std::string sourceBefore(doc.source());
+void FuzzRefusedDomEdits(FuzzedDataProvider& fdp, source::SourceView& view, SVGElement target) {
+  SVGDocument& doc = view.document();
+  const std::string sourceBefore(view.sourceText());
   const std::uint64_t revisionBefore = doc.handle()->revision();
   const std::vector<SVGElement> elementsBefore = CollectElements(doc);
   const uint8_t kind = fdp.ConsumeIntegralInRange<uint8_t>(0, 3);
@@ -269,62 +272,60 @@ void FuzzRefusedDomEdits(FuzzedDataProvider& fdp, SVGDocument& doc, SVGElement t
     if (created.has_value()) {
       std::abort();
     }
-    AssertRefusedDomEditUnchanged(doc, sourceBefore, revisionBefore, elementsBefore,
-                                  "CreateElement");
+    AssertRefusedDomEditUnchanged(doc, view.sourceText(), sourceBefore, revisionBefore,
+                                  elementsBefore, "CreateElement");
   } else if (kind == 1) {
     const auto cycle = target.appendChild(doc.svgElement());
     if (cycle.has_value()) {
       std::abort();
     }
-    AssertRefusedDomEditUnchanged(doc, sourceBefore, revisionBefore, elementsBefore,
-                                  "appendChild(root)");
+    AssertRefusedDomEditUnchanged(doc, view.sourceText(), sourceBefore, revisionBefore,
+                                  elementsBefore, "appendChild(root)");
   } else if (kind == 2) {
     SVGDocument other;
     SVGElement foreign = SVGRectElement::Create(other);
-    const std::string otherSourceBefore(other.source());
     const std::uint64_t otherRevisionBefore = other.handle()->revision();
     const std::vector<SVGElement> otherElementsBefore = CollectElements(other);
     const auto wrongDoc = target.appendChild(foreign);
     if (wrongDoc.has_value()) {
       std::abort();
     }
-    AssertRefusedDomEditUnchanged(doc, sourceBefore, revisionBefore, elementsBefore,
-                                  "appendChild(foreign)");
-    AssertRefusedDomEditUnchanged(other, otherSourceBefore, otherRevisionBefore,
-                                  otherElementsBefore, "appendChild(foreign:other)");
+    AssertRefusedDomEditUnchanged(doc, view.sourceText(), sourceBefore, revisionBefore,
+                                  elementsBefore, "appendChild(foreign)");
+    AssertRefusedDomEditUnchanged(other, "", "", otherRevisionBefore, otherElementsBefore,
+                                  "appendChild(foreign:other)");
   } else {
     SVGElement detached = SVGRectElement::Create(doc);
-    const std::string detachedSourceBefore(doc.source());
-    const std::uint64_t detachedRevisionBefore = doc.handle()->revision();
-    const std::vector<SVGElement> detachedElementsBefore = CollectElements(doc);
     const auto missing = target.removeChild(detached);
     if (missing.has_value()) {
       std::abort();
     }
-    AssertRefusedDomEditUnchanged(doc, detachedSourceBefore, detachedRevisionBefore,
-                                  detachedElementsBefore, "removeChild(detached)");
+    AssertRefusedDomEditUnchanged(doc, view.sourceText(), sourceBefore, revisionBefore,
+                                  elementsBefore, "removeChild(detached)");
   }
 }
 
-StepOutcome DispatchFuzzOp(uint8_t op, FuzzedDataProvider& fdp, SVGDocument& doc, SVGElement target,
-                           bool& hadArbitrarySourceEdit) {
+StepOutcome DispatchFuzzOp(uint8_t op, FuzzedDataProvider& fdp, source::SourceView& view,
+                           SVGElement target, bool& hadArbitrarySourceEdit) {
+  SVGDocument& doc = view.document();
   switch (op) {
     case 0: return FuzzSetAttr(fdp, doc, target);
     case 1: return FuzzRemoveAttr(fdp, doc, target);
     case 2: return FuzzInsertChild(doc, target);
     case 3: return FuzzRemoveChild(doc, target);
     case 4: return FuzzSetText(fdp, target);
-    case 5: return FuzzArbitrarySourceEdit(fdp, doc, hadArbitrarySourceEdit);
-    case 6: FuzzRefusedDomEdits(fdp, doc, target); return {};
-    default: return FuzzOptionalGates(fdp, doc, target);
+    case 5: return FuzzArbitrarySourceEdit(fdp, view, hadArbitrarySourceEdit);
+    case 6: FuzzRefusedDomEdits(fdp, view, target); return {};
+    default: return FuzzOptionalGates(fdp, view, target);
   }
 }
 
-void RunStep(FuzzedDataProvider& fdp, SVGDocument& doc, bool& hadArbitrarySourceEdit) {
-  if (doc.source().size() > kMaxSourceBytes) {
+void RunStep(FuzzedDataProvider& fdp, source::SourceView& view, bool& hadArbitrarySourceEdit) {
+  if (view.sourceText().size() > kMaxSourceBytes) {
     return;
   }
 
+  SVGDocument& doc = view.document();
   const std::vector<SVGElement> elements = CollectElements(doc);
   if (elements.empty()) {
     return;
@@ -333,9 +334,9 @@ void RunStep(FuzzedDataProvider& fdp, SVGDocument& doc, bool& hadArbitrarySource
   const uint8_t op = fdp.ConsumeIntegralInRange<uint8_t>(0, 7);
   SVGElement target = elements[fdp.ConsumeIntegralInRange<std::size_t>(0, elements.size() - 1)];
   const std::uint64_t beforeRevision = doc.handle()->revision();
-  const StepOutcome outcome = DispatchFuzzOp(op, fdp, doc, target, hadArbitrarySourceEdit);
+  const StepOutcome outcome = DispatchFuzzOp(op, fdp, view, target, hadArbitrarySourceEdit);
 
-  if (!outcome.appliedWithoutDiagnostic || doc.xmlDocument().sourceDiagnostic().has_value()) {
+  if (!outcome.appliedWithoutDiagnostic || !view.hasCleanSourceProjection()) {
     return;
   }
   if (hadArbitrarySourceEdit && !kEnableParityAfterArbitrarySourceEdits) {
@@ -345,7 +346,8 @@ void RunStep(FuzzedDataProvider& fdp, SVGDocument& doc, bool& hadArbitrarySource
   DocumentParityOptions opts;
   opts.checkPreparedRenderState = false;  // Keep per-step fuzz throughput high.
   opts.checkRevision = outcome.expectRevisionBump;
-  const ParityReport report = CompareEditedDocumentToFreshParse(doc, beforeRevision, opts);
+  const ParityReport report =
+      CompareEditedDocumentToFreshParse(doc, beforeRevision, view.sourceText(), opts);
   if (!report.ok()) {
     std::cerr << report << '\n';
     std::abort();
@@ -364,21 +366,21 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       kSeedDocuments[fdp.ConsumeIntegralInRange<std::size_t>(0, kSeedDocuments.size() - 1)];
 
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  parser::SVGParser::Options parseOpts;
-  parseOpts.maximumTreeNodes = 256;
-  parseOpts.maximumTreeDepth = 32;
-  auto parsed = parser::SVGParser::ParseSVG(seed, warnings, parseOpts);
-  if (parsed.hasError()) {
+  source::SourceView::Options viewOpts;
+  viewOpts.parseOptions.maximumTreeNodes = 256;
+  viewOpts.parseOptions.maximumTreeDepth = 32;
+  auto opened = source::SourceView::Open(seed, warnings, viewOpts);
+  if (opened.hasError()) {
     return 0;
   }
 
-  SVGDocument doc = std::move(parsed.result());
-  doc.setCanvasSize(16, 16);
+  source::SourceView view = std::move(opened.result());
+  view.document().setCanvasSize(16, 16);
 
   const std::size_t steps = fdp.ConsumeIntegralInRange<std::size_t>(1, kMaxSteps);
   bool hadArbitrarySourceEdit = false;
   for (std::size_t i = 0; i < steps && fdp.remaining_bytes() > 0; ++i) {
-    RunStep(fdp, doc, hadArbitrarySourceEdit);
+    RunStep(fdp, view, hadArbitrarySourceEdit);
   }
   return 0;
 }

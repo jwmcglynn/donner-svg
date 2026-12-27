@@ -20,7 +20,6 @@ namespace donner::xml {
 
 // Forward declaration, #include "donner/base/xml/XMLDocument.h"
 class XMLDocument;
-class XMLSourceStore;
 namespace internal {
 XMLDocument EnsureXMLDocumentFromRegistry(std::shared_ptr<Registry> registry);
 }  // namespace internal
@@ -431,8 +430,10 @@ public:
   /**
    * Set the value of an XML attribute, adding the attribute if it does not exist.
    *
-   * This API only stores the name and value strings, and does not parse them. To parse
-   * presentation attributes, use the upper-layer API: \ref donner::svg::SVGElement::setAttribute.
+   * When this node belongs to a higher-level document model (such as \ref donner::svg::SVGDocument)
+   * with model hooks installed, changing the attribute also updates the document's derived state
+   * (such as styles, selectors, and geometry). In a plain \ref XMLDocument, only the name and value
+   * strings are stored.
    *
    * @param name Name of the attribute to set.
    * @param value New value to set.
@@ -566,6 +567,15 @@ public:
 
   /// \ref replaceChild without a report, see \ref insertBeforeWithoutReport.
   void replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& oldChild);
+
+  /// \ref setAttribute without notifying the document observer or model hooks.
+  void setAttributeWithoutReport(const XMLQualifiedNameRef& name, std::string_view value);
+
+  /// \ref removeAttribute without notifying the document observer or model hooks.
+  void removeAttributeWithoutReport(const XMLQualifiedNameRef& name);
+
+  /// \ref setValue without notifying the document observer or model hooks.
+  void setValueWithoutReport(const RcStringOrRef& value);
 
   /// Owning value and current source span for one deliberately projected-out text child.
   struct ProjectedTextChild {
@@ -706,8 +716,6 @@ protected:
   /// The underlying ECS Entity for this element, which holds all data.
   std::optional<XMLDecodedTextSourceMap> attachedDecodedTextSourceMap(
       std::string_view source, std::string_view decodedText) const;
-  std::optional<XMLDecodedTextSourceMap> projectedDecodedTextSourceMap(
-      const XMLSourceStore& store, std::string_view decodedText) const;
 
   EntityHandle handle_;
 };

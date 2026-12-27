@@ -388,3 +388,23 @@ donner_cc_library(
         "//donner/svg/properties:property_parsing",
     ],
 )
+
+[
+    configured_dependency_audit_test(
+        name = ("" if tier == "basic" else tier + "_") + "svg_excludes_source_view_audit_test",
+        size = "small",
+        forbidden = [
+            "//donner/svg/source:source_view",
+        ],
+        required = [
+            "//donner/svg:svg_core",
+        ],
+        target = ":svg",
+        text_configuration = tier,
+    )
+    for tier in [
+        "none",
+        "basic",
+        "full",
+    ]
+]

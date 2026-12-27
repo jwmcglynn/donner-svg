@@ -48,6 +48,7 @@
 #include "donner/svg/renderer/tests/ExternalUseSpriteScene.h"
 #include "donner/svg/renderer/tests/OrderedSnapshotMatcher.h"
 #include "donner/svg/renderer/tests/SvgCorpus.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg::components {
 namespace {
@@ -1309,9 +1310,18 @@ TEST(StyleIndexDifferential, StylesheetEditsRebuildTheIndex) {
       <rect id="r" class="b" width="8" height="8"/>
       <circle class="a" r="2"/>
     </svg>)svg";
-  SVGDocument indexed = ParseSource(kSource);
-  SVGDocument unindexed = ParseSource(kSource);
-  SVGDocument cacheDisabled = ParseSource(kSource);
+  auto openView = [](std::string_view svg) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = source::SourceView::Open(svg, warnings);
+    EXPECT_FALSE(parsed.hasError());
+    return std::move(parsed.result());
+  };
+  source::SourceView indexedView = openView(kSource);
+  source::SourceView unindexedView = openView(kSource);
+  source::SourceView cacheDisabledView = openView(kSource);
+  SVGDocument& indexed = indexedView.document();
+  SVGDocument& unindexed = unindexedView.document();
+  SVGDocument& cacheDisabled = cacheDisabledView.document();
   unindexed.registry().ctx().emplace<UnindexedCascadeForTesting>();
   unindexed.registry().ctx().emplace<UnfilteredCascadeForTesting>();
   cacheDisabled.registry().ctx().emplace<DisableMatchedPropertiesCacheForTesting>();
@@ -1329,19 +1339,20 @@ TEST(StyleIndexDifferential, StylesheetEditsRebuildTheIndex) {
   EXPECT_THAT(fillOf(indexed), ::testing::Optional(solid(0, 0, 0)));
 
   // `.a` becomes `.b`, which the rect carries.
-  for (SVGDocument* document : {&indexed, &unindexed, &cacheDisabled}) {
+  for (source::SourceView* view : {&indexedView, &unindexedView, &cacheDisabledView}) {
+    SVGDocument* document = &view->document();
     const auto rect = document->querySelector("#r")->unsafeEntityHandle();
     const std::weak_ptr<const ComputedStyle> oldRecord = rect.get<ComputedStyleComponent>().style;
     ASSERT_THAT(oldRecord.expired(), ::testing::Eq(false));
-    const std::string source(document->source());
+    const std::string source(view->sourceText());
     const std::size_t at = source.find(".a {") + 1;
-    ASSERT_THAT(document
-                    ->applySourceEdit(xml::XMLEditIntent{
-                        .range = {FileOffset::Offset(at), FileOffset::Offset(at + 1)},
-                        .replacement = "b",
-                        .sourceVersion = document->sourceVersion(),
-                    })
-                    .applied,
+    ASSERT_THAT(view->applyEdit(source::SourceEdit{
+                                    .start = at,
+                                    .end = at + 1,
+                                    .replacement = "b",
+                                    .expectedVersion = view->sourceVersion(),
+                                })
+                    .accepted,
                 ::testing::Eq(true))
         << "keystroke not applied";
     // A later full render also clears styles. Check the stylesheet invalidation itself.
@@ -1394,7 +1405,9 @@ TEST(StyleIndexDifferential, SourceRuleEditMatchesOldAndNewSubtreesAndUseInstanc
       <use href="#template" x="10"/>
       <rect id="untouched" class="control" x="20" width="5" height="5"/>
     </svg>)svg";
-  auto actual = ParseSource(kSource);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView actualView = std::move(source::SourceView::Open(kSource, warnings).result());
+  SVGDocument& actual = actualView.document();
   Renderer renderer;
   renderer.draw(actual);
   const auto control = actual.querySelector("#untouched");
@@ -1405,14 +1418,15 @@ TEST(StyleIndexDifferential, SourceRuleEditMatchesOldAndNewSubtreesAndUseInstanc
   const auto before = Counters(actual);
   const std::size_t start = kSource.find(".old");
   ASSERT_THAT(start, testing::Ne(std::string_view::npos));
-  const auto edit = actual.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + 4)},
+  const source::SourceEditResult edit = actualView.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + 4,
       .replacement = ".new",
-      .sourceVersion = actual.sourceVersion(),
+      .expectedVersion = actualView.sourceVersion(),
   });
-  ASSERT_THAT(edit.applied, testing::IsTrue());
+  ASSERT_THAT(edit.accepted, testing::IsTrue());
 
-  auto expected = ParseSource(actual.source());
+  auto expected = ParseSource(actualView.sourceText());
   Renderer reference;
   reference.draw(expected);
   renderer.draw(actual);
@@ -1436,20 +1450,24 @@ TEST(StyleIndexDifferential, WholeRuleInsertionAndDeletionMatchFreshCascade) {
       <rect id="target" class="base added"/>
     </svg>)svg";
   constexpr std::string_view insertedRule = ".added { stroke: blue; }";
-  auto actual = ParseSource(source);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView actualView = std::move(source::SourceView::Open(source, warnings).result());
+  SVGDocument& actual = actualView.document();
   std::ignore = PrepareFirstFrameWithDiagnostics(actual);
 
-  const auto applyAndCompare = [&](SourceRange range, std::string_view replacement) {
+  const auto applyAndCompare = [&](std::size_t start, std::size_t end,
+                                   std::string_view replacement) {
     const auto before = Counters(actual);
-    const auto edit = actual.applySourceEdit(xml::XMLEditIntent{
-        .range = range,
-        .replacement = replacement,
-        .sourceVersion = actual.sourceVersion(),
+    const source::SourceEditResult edit = actualView.applyEdit(source::SourceEdit{
+        .start = start,
+        .end = end,
+        .replacement = std::string(replacement),
+        .expectedVersion = actualView.sourceVersion(),
     });
-    ASSERT_THAT(edit.applied, testing::IsTrue());
+    ASSERT_THAT(edit.accepted, testing::IsTrue());
     EXPECT_THAT(actual.registry().ctx().get<RenderTreeState>().needsFullStyleRecompute,
                 testing::IsFalse());
-    auto expected = ParseSource(actual.source());
+    auto expected = ParseSource(actualView.sourceText());
     const auto actualPass = PrepareFirstFrameWithDiagnostics(actual);
     const auto expectedPass = PrepareFirstFrameWithDiagnostics(expected);
     EXPECT_THAT((Counters(actual) - before).fullClears, testing::Eq(0u));
@@ -1458,14 +1476,13 @@ TEST(StyleIndexDifferential, WholeRuleInsertionAndDeletionMatchFreshCascade) {
     ExpectSameStyleOutputs(actual, expected);
   };
 
-  const std::size_t insertion = std::string_view(actual.source()).find("</style>");
+  const std::size_t insertion = actualView.sourceText().find("</style>");
   ASSERT_THAT(insertion, testing::Ne(std::string_view::npos));
-  applyAndCompare({FileOffset::Offset(insertion), FileOffset::Offset(insertion)}, insertedRule);
+  applyAndCompare(insertion, insertion, insertedRule);
 
-  const std::size_t removal = std::string_view(actual.source()).find(insertedRule);
+  const std::size_t removal = actualView.sourceText().find(insertedRule);
   ASSERT_THAT(removal, testing::Ne(std::string_view::npos));
-  applyAndCompare({FileOffset::Offset(removal), FileOffset::Offset(removal + insertedRule.size())},
-                  "");
+  applyAndCompare(removal, removal + insertedRule.size(), "");
 }
 
 TEST(StyleIndexDifferential, StylesheetRuleScanBudgetFallsBackToFreshCascade) {
@@ -1481,8 +1498,11 @@ TEST(StyleIndexDifferential, StylesheetRuleScanBudgetFallsBackToFreshCascade) {
   ASSERT_THAT(selectorOffset, testing::Ne(std::string::npos));
   editedSource.replace(selectorOffset, oldSelector.size(), newSelector);
 
-  auto unlimited = ParseSource(source);
-  auto limited = ParseSource(source);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView unlimitedView = std::move(source::SourceView::Open(source, warnings).result());
+  source::SourceView limitedView = std::move(source::SourceView::Open(source, warnings).result());
+  SVGDocument& unlimited = unlimitedView.document();
+  SVGDocument& limited = limitedView.document();
   auto expected = ParseSource(editedSource);
   const auto removeUserAgentStylesheet = [](SVGDocument& document) {
     auto& registry = document.registry();
@@ -1509,18 +1529,17 @@ TEST(StyleIndexDifferential, StylesheetRuleScanBudgetFallsBackToFreshCascade) {
   limitedRegistry.ctx().emplace<StylesheetEditScanLimitsForTesting>(
       expectedPass.counters.rulesTested);
 
-  const SourceRange range{FileOffset::Offset(selectorOffset),
-                          FileOffset::Offset(selectorOffset + oldSelector.size())};
-  const auto apply = [&](SVGDocument& document) {
-    const auto edit = document.applySourceEdit(xml::XMLEditIntent{
-        .range = range,
-        .replacement = newSelector,
-        .sourceVersion = document.sourceVersion(),
+  const auto apply = [&](source::SourceView& view) {
+    const source::SourceEditResult edit = view.applyEdit(source::SourceEdit{
+        .start = selectorOffset,
+        .end = selectorOffset + oldSelector.size(),
+        .replacement = std::string(newSelector),
+        .expectedVersion = view.sourceVersion(),
     });
-    ASSERT_THAT(edit.applied, testing::IsTrue());
+    ASSERT_THAT(edit.accepted, testing::IsTrue());
   };
-  apply(unlimited);
-  apply(limited);
+  apply(unlimitedView);
+  apply(limitedView);
   EXPECT_THAT(unlimited.registry().ctx().get<RenderTreeState>().needsFullStyleRecompute,
               testing::IsFalse());
   EXPECT_THAT(limitedRegistry.ctx().get<RenderTreeState>().needsFullStyleRecompute,
@@ -1542,7 +1561,9 @@ TEST(StyleIndexDifferential, SourceCustomPropertyEditSelectivelyRestylesItsConsu
       <g class="hot"><rect id="edited" width="8" height="8"/></g>
       <rect id="clean" x="8" width="8" height="8"/>
     </svg>)svg";
-  auto actual = ParseSource(source);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView actualView = std::move(source::SourceView::Open(source, warnings).result());
+  SVGDocument& actual = actualView.document();
   Renderer renderer;
   renderer.draw(actual);
   const auto control = actual.querySelector("#clean");
@@ -1552,13 +1573,14 @@ TEST(StyleIndexDifferential, SourceCustomPropertyEditSelectivelyRestylesItsConsu
   const auto before = Counters(actual);
   const auto start = source.find("#f00");
   ASSERT_THAT(start, testing::Ne(std::string_view::npos));
-  const auto edit = actual.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + 4)},
+  const source::SourceEditResult edit = actualView.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + 4,
       .replacement = "#00f",
-      .sourceVersion = actual.sourceVersion(),
+      .expectedVersion = actualView.sourceVersion(),
   });
-  ASSERT_THAT(edit.applied, testing::IsTrue());
-  auto expected = ParseSource(actual.source());
+  ASSERT_THAT(edit.accepted, testing::IsTrue());
+  auto expected = ParseSource(actualView.sourceText());
   Renderer reference;
   reference.draw(expected);
   renderer.draw(actual);
@@ -1583,19 +1605,22 @@ TEST(StyleIndexDifferential, SourceRuleEditPreservesShiftedCustomTokenOffsets) {
       <style>.old { fill: red; } .spacer { fill: blue; } #r { --tone: rgb(0, 0, 255); fill: var(--tone); }</style>
       <rect id="r" width="8" height="8"/>
     </svg>)svg";
-  auto actual = ParseSource(kSource);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView actualView = std::move(source::SourceView::Open(kSource, warnings).result());
+  SVGDocument& actual = actualView.document();
   Renderer renderer;
   renderer.draw(actual);
   const auto before = Counters(actual);
   const std::size_t start = kSource.find(".old");
   ASSERT_THAT(start, testing::Ne(std::string_view::npos));
-  const auto edit = actual.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start + 4), FileOffset::Offset(start + 4)},
+  const source::SourceEditResult edit = actualView.applyEdit(source::SourceEdit{
+      .start = start + 4,
+      .end = start + 4,
       .replacement = "er",
-      .sourceVersion = actual.sourceVersion(),
+      .expectedVersion = actualView.sourceVersion(),
   });
-  ASSERT_THAT(edit.applied, testing::IsTrue());
-  auto expected = ParseSource(actual.source());
+  ASSERT_THAT(edit.accepted, testing::IsTrue());
+  auto expected = ParseSource(actualView.sourceText());
   Renderer reference;
   reference.draw(expected);
   renderer.draw(actual);
@@ -1630,7 +1655,9 @@ TEST(StyleIndexDifferential, SourceRuleEditMarksPendingOpacityTargetForGeometryR
       <style>#r { width: 4px; height: 8px; fill: red; }</style>
       <rect id="r" />
     </svg>)svg";
-  auto actual = ParseSource(source);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView actualView = std::move(source::SourceView::Open(source, warnings).result());
+  SVGDocument& actual = actualView.document();
   Renderer renderer;
   renderer.draw(actual);
   auto target = actual.querySelector("#r");
@@ -1643,17 +1670,18 @@ TEST(StyleIndexDifferential, SourceRuleEditMarksPendingOpacityTargetForGeometryR
   };
   ASSERT_THAT(paintDirty(), testing::IsFalse());
 
-  const auto start = std::string_view(actual.source()).find("4px");
+  const auto start = actualView.sourceText().find("4px");
   ASSERT_THAT(start, testing::Ne(std::string_view::npos));
-  const auto edit = actual.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + 1)},
+  const source::SourceEditResult edit = actualView.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + 1,
       .replacement = "8",
-      .sourceVersion = actual.sourceVersion(),
+      .expectedVersion = actualView.sourceVersion(),
   });
-  ASSERT_THAT(edit.applied, testing::IsTrue());
+  ASSERT_THAT(edit.accepted, testing::IsTrue());
   EXPECT_THAT(paintDirty(), testing::IsTrue());
 
-  auto expected = ParseSource(actual.source());
+  auto expected = ParseSource(actualView.sourceText());
   auto referenceTarget = expected.querySelector("#r");
   ASSERT_THAT(referenceTarget, testing::Optional(testing::_));
   referenceTarget->setAttribute("opacity", "0.5");
@@ -1676,20 +1704,23 @@ TEST(StyleIndexDifferential, SourceRuleEditLayerOrderUsesCanonicalFrame) {
       </style>
       <rect id="r" width="8" height="8"/>
     </svg>)svg";
-  auto actual = ParseSource(kSource);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView actualView = std::move(source::SourceView::Open(kSource, warnings).result());
+  SVGDocument& actual = actualView.document();
   Renderer renderer;
   renderer.draw(actual);
   const auto before = Counters(actual);
   constexpr std::string_view order = "base, theme";
   const auto start = kSource.find(order);
   ASSERT_THAT(start, testing::Ne(std::string_view::npos));
-  const auto edit = actual.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + order.size())},
+  const source::SourceEditResult edit = actualView.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + order.size(),
       .replacement = "theme, base",
-      .sourceVersion = actual.sourceVersion(),
+      .expectedVersion = actualView.sourceVersion(),
   });
-  ASSERT_THAT(edit.applied, testing::IsTrue());
-  auto expected = ParseSource(actual.source());
+  ASSERT_THAT(edit.accepted, testing::IsTrue());
+  auto expected = ParseSource(actualView.sourceText());
   Renderer reference;
   reference.draw(expected);
   renderer.draw(actual);
@@ -1710,20 +1741,23 @@ TEST(StyleIndexDifferential, SourceRuleHasEditFallsBackToCanonicalFrame) {
       <style>g:has(.old) { fill: red; }</style>
       <g><rect class="new" width="8" height="8"/></g>
     </svg>)svg";
-  auto actual = ParseSource(kSource);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView actualView = std::move(source::SourceView::Open(kSource, warnings).result());
+  SVGDocument& actual = actualView.document();
   Renderer renderer;
   renderer.draw(actual);
   const auto before = Counters(actual);
   const std::size_t start = kSource.find(".old");
   ASSERT_THAT(start, testing::Ne(std::string_view::npos));
-  const auto edit = actual.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + 4)},
+  const source::SourceEditResult edit = actualView.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + 4,
       .replacement = ".new",
-      .sourceVersion = actual.sourceVersion(),
+      .expectedVersion = actualView.sourceVersion(),
   });
-  ASSERT_THAT(edit.applied, testing::IsTrue());
+  ASSERT_THAT(edit.accepted, testing::IsTrue());
 
-  auto expected = ParseSource(actual.source());
+  auto expected = ParseSource(actualView.sourceText());
   Renderer reference;
   reference.draw(expected);
   renderer.draw(actual);
@@ -1740,20 +1774,23 @@ TEST(StyleIndexDifferential, SourceRuleEditPreservesShiftedDeferredValueOffsets)
       <style>.old { fill: red; } .spacer { fill: blue; } #r { width: 8px; }</style>
       <rect id="r" class="new" height="8"/>
     </svg>)svg";
-  auto actual = ParseSource(kSource);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView actualView = std::move(source::SourceView::Open(kSource, warnings).result());
+  SVGDocument& actual = actualView.document();
   Renderer renderer;
   renderer.draw(actual);
   const auto before = Counters(actual);
   const std::size_t start = kSource.find(".old");
   ASSERT_THAT(start, testing::Ne(std::string_view::npos));
-  const auto edit = actual.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start + 4), FileOffset::Offset(start + 4)},
+  const source::SourceEditResult edit = actualView.applyEdit(source::SourceEdit{
+      .start = start + 4,
+      .end = start + 4,
       .replacement = "er",
-      .sourceVersion = actual.sourceVersion(),
+      .expectedVersion = actualView.sourceVersion(),
   });
-  ASSERT_THAT(edit.applied, testing::IsTrue());
+  ASSERT_THAT(edit.accepted, testing::IsTrue());
 
-  auto expected = ParseSource(actual.source());
+  auto expected = ParseSource(actualView.sourceText());
   Renderer reference;
   reference.draw(expected);
   renderer.draw(actual);
@@ -1771,7 +1808,9 @@ TEST(StyleIndexDifferential, SourceRuleEditAfterRefusalReplaysCanonicalFrame) {
       <rect class="old" width="4" height="4"/>
       <rect class="control" x="8" width="4" height="4"/>
     </svg>)svg";
-  auto actual = ParseSource(kSource);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView actualView = std::move(source::SourceView::Open(kSource, warnings).result());
+  SVGDocument& actual = actualView.document();
   StyleResourceBudget::Limits initialLimits;
   initialLimits.ruleElementMatches = 1;
   auto& ctx = actual.registry().ctx();
@@ -1783,14 +1822,15 @@ TEST(StyleIndexDifferential, SourceRuleEditAfterRefusalReplaysCanonicalFrame) {
 
   const std::size_t start = kSource.find(".old");
   ASSERT_THAT(start, testing::Ne(std::string_view::npos));
-  const auto edit = actual.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + 4)},
+  const source::SourceEditResult edit = actualView.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + 4,
       .replacement = ".new",
-      .sourceVersion = actual.sourceVersion(),
+      .expectedVersion = actualView.sourceVersion(),
   });
-  ASSERT_THAT(edit.applied, testing::IsTrue());
+  ASSERT_THAT(edit.accepted, testing::IsTrue());
 
-  auto expected = ParseSource(actual.source());
+  auto expected = ParseSource(actualView.sourceText());
   const auto fresh = PrepareFirstFrameWithDiagnostics(expected);
   const auto replayed = PrepareFirstFrameWithDiagnostics(actual);
   EXPECT_THAT(replayed.counters.fullClears, testing::Eq(1u));
@@ -1807,8 +1847,12 @@ TEST(StyleIndexDifferential, StylesheetEditsReplaceAncestorHashes) {
       <style>.bad #r { fill: red; }</style>
       <g class="hit"><rect id="r" width="1" height="1"/></g>
     </svg>)svg";
-  SVGDocument filtered = ParseSource(kSource);
-  SVGDocument unfiltered = ParseSource(kSource);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView filteredView = std::move(source::SourceView::Open(kSource, warnings).result());
+  source::SourceView unfilteredView =
+      std::move(source::SourceView::Open(kSource, warnings).result());
+  SVGDocument& filtered = filteredView.document();
+  SVGDocument& unfiltered = unfilteredView.document();
   unfiltered.registry().ctx().emplace<UnfilteredCascadeForTesting>();
 
   const auto check = [&](std::uint64_t rejections, const css::RGBA& rgba) {
@@ -1823,15 +1867,16 @@ TEST(StyleIndexDifferential, StylesheetEditsReplaceAncestorHashes) {
   check(1, css::RGBA(0, 0, 0, 0xFF));
 
   // Keep the same number of rules and the same subject key while making the ancestor match.
-  for (SVGDocument* document : {&filtered, &unfiltered}) {
-    const std::size_t start = std::string_view(document->source()).find(".bad");
+  for (source::SourceView* view : {&filteredView, &unfilteredView}) {
+    const std::size_t start = view->sourceText().find(".bad");
     ASSERT_NE(start, std::string_view::npos);
-    const auto edit = document->applySourceEdit(xml::XMLEditIntent{
-        .range = {FileOffset::Offset(start + 1), FileOffset::Offset(start + 4)},
+    const source::SourceEditResult edit = view->applyEdit(source::SourceEdit{
+        .start = start + 1,
+        .end = start + 4,
         .replacement = "hit",
-        .sourceVersion = document->sourceVersion(),
+        .expectedVersion = view->sourceVersion(),
     });
-    ASSERT_TRUE(edit.applied);
+    ASSERT_TRUE(edit.accepted);
   }
   check(0, css::RGBA(0xFF, 0, 0, 0xFF));
 

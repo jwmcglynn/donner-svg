@@ -1,0 +1,317 @@
+#include "donner/svg/source/SourceView.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <string>
+#include <string_view>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/xml/XMLNode.h"
+#include "donner/svg/AllSVGElements.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/parser/SVGParser.h"
+
+namespace donner::svg::source {
+namespace {
+
+using testing::Eq;
+using testing::HasSubstr;
+using testing::Not;
+
+SourceView OpenOrFail(std::string_view text) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  ParseResult<SourceView> opened = SourceView::Open(text, warnings);
+  EXPECT_FALSE(opened.hasError()) << (opened.hasError() ? opened.error().reason.str() : "");
+  return std::move(opened).result();
+}
+
+TEST(SourceViewTests, OpenAndVerifyLengthSums) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80">)"
+      R"(<rect id="r" x="1" y="2" width="10" height="20"/>)"
+      R"(<g id="g"><circle id="c" r="5"/></g></svg>)";
+  SourceView view = OpenOrFail(kSvg);
+  EXPECT_THAT(view.sourceText(), Eq(kSvg));
+  EXPECT_TRUE(view.hasCleanSourceProjection());
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+}
+
+TEST(SourceViewTests, SetAndRemoveAttributeUpdateOnlyTouchedBytesAndPreserveLengths) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="10" height="20"/></svg>)";
+  SourceView view = OpenOrFail(kSvg);
+  SVGElement rect = view.document().querySelector("#r").value();
+
+  ASSERT_TRUE(rect.setAttribute("width", "250").has_value());
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(width="250")"));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+
+  ASSERT_TRUE(rect.setAttribute("fill", "red").has_value());
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(fill="red")"));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+
+  rect.removeAttribute("height");
+  EXPECT_THAT(view.sourceText(), Not(HasSubstr("height=")));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+}
+
+TEST(SourceViewTests, InsertIntoSelfClosingElementExpandsClosingTag) {
+  constexpr std::string_view kSvg = R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/></svg>)";
+  SourceView view = OpenOrFail(kSvg);
+  SVGElement group = view.document().querySelector("#g").value();
+  SVGRectElement rect = SVGRectElement::Create(view.document());
+  ASSERT_TRUE(rect.setAttribute("width", "5").has_value());
+
+  ASSERT_TRUE(group.appendChild(rect).has_value());
+  EXPECT_THAT(
+      view.sourceText(),
+      Eq(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><rect width="5"/></g></svg>)"));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+}
+
+TEST(SourceViewTests, MovePreservesCachedRawBytesAndDropsCacheOnDetachedEdit) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="a"><rect id="r" width='10'/></g>)"
+      R"(<g id="b"/></svg>)";
+  SourceView view = OpenOrFail(kSvg);
+  SVGElement rect = view.document().querySelector("#r").value();
+  SVGElement target = view.document().querySelector("#b").value();
+
+  // Removing and re-inserting unchanged keeps exact original single-quoted bytes.
+  rect.remove();
+  ASSERT_TRUE(target.appendChild(rect).has_value());
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(<rect id="r" width='10'/>)"));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+
+  // Editing while detached invalidates the raw-byte cache so re-insertion re-serializes.
+  rect.remove();
+  ASSERT_TRUE(rect.setAttribute("width", "99").has_value());
+  ASSERT_TRUE(target.appendChild(rect).has_value());
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(width="99")"));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+}
+
+TEST(SourceViewTests, AttachFromEmbeddedDocumentPreservesLiveHandles) {
+  SVGDocument doc;
+  SVGRectElement rect = SVGRectElement::Create(doc);
+  ASSERT_TRUE(rect.setAttribute("id", "live").has_value());
+  ASSERT_TRUE(rect.setAttribute("width", "12").has_value());
+  ASSERT_TRUE(doc.svgElement().appendChild(rect).has_value());
+
+  Expected<SourceView, DomError> attached = SourceView::Attach(std::move(doc));
+  ASSERT_TRUE(attached.has_value()) << attached.error();
+  EXPECT_THAT(attached->sourceText(), HasSubstr(R"(id="live")"));
+  EXPECT_TRUE(attached->verifyLengthSumsForTesting());
+
+  ASSERT_TRUE(rect.setAttribute("width", "34").has_value());
+  EXPECT_THAT(attached->sourceText(), HasSubstr(R"(width="34")"));
+  EXPECT_TRUE(attached->verifyLengthSumsForTesting());
+}
+
+TEST(SourceViewTests, MovePreservesObserverRegistration) {
+  SourceView first = OpenOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/></svg>)");
+  SourceView moved = std::move(first);
+  SVGElement rect = moved.document().querySelector("#r").value();
+  ASSERT_TRUE(rect.setAttribute("fill", "blue").has_value());
+  EXPECT_THAT(moved.sourceText(), HasSubstr(R"(fill="blue")"));
+}
+
+TEST(SourceViewTests, MoveCarriesIndentOutsideTextAndPreservesInsideText) {
+  SourceView view = OpenOrFail(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\">\n"
+      "  <a/>\n"
+      "  <b/>\n"
+      "  <c/>\n"
+      "</svg>");
+  SVGElement svg = view.document().svgElement();
+  SVGElement a = svg.firstChild().value();
+  ASSERT_TRUE(svg.appendChild(a).has_value());
+  EXPECT_THAT(view.sourceText(), Eq("<svg xmlns=\"http://www.w3.org/2000/svg\">\n"
+                                    "  <b/>\n"
+                                    "  <c/>\n"
+                                    "  <a/>\n"
+                                    "</svg>"));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+
+  SourceView textView = OpenOrFail(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\"><text id=\"t\" x=\"10\" y=\"40\">Hel\n"
+      "  <tspan id=\"b\">x</tspan>you</text><text id=\"o\"/></svg>");
+  SVGElement tspan = textView.document().querySelector("#b").value();
+  SVGElement other = textView.document().querySelector("#o").value();
+  ASSERT_TRUE(other.appendChild(tspan).has_value());
+  EXPECT_THAT(textView.sourceText(), HasSubstr("Hel\n  you"));
+  EXPECT_TRUE(textView.verifyLengthSumsForTesting());
+}
+
+TEST(SourceViewTests, OpenWithProcessingInstructionPreservesLengths) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><?target data?><rect id="r" width="5"/></svg>)";
+  SourceView view = OpenOrFail(kSvg);
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+  SVGElement rect = view.document().querySelector("#r").value();
+  ASSERT_TRUE(rect.setAttribute("width", "15").has_value());
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(width="15")"));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+}
+
+TEST(SourceViewTests, MapStylesheetRangeTranslatesLocalOffsetsToFileBytes) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style>rect { fill: red; }</style><rect/></svg>)";
+  SourceView view = OpenOrFail(kSvg);
+  SVGStyleElement style = view.document().querySelector("style")->cast<SVGStyleElement>();
+  const std::optional<SourceRange> mapped =
+      view.mapStylesheetRange(style, SourceRange{FileOffset::Offset(7), FileOffset::Offset(11)});
+  ASSERT_TRUE(mapped.has_value());
+  const std::size_t start = *mapped->start.offset;
+  const std::size_t end = *mapped->end.offset;
+  EXPECT_THAT(view.sourceText().substr(start, end - start), Eq("fill"));
+}
+
+TEST(SourceViewTests, MovingElementPreservesChildReplacedAfterXmlNodeAppend) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/><g id="dest"/></svg>)";
+  SourceView view = OpenOrFail(kSvg);
+  SVGDocument& document = view.document();
+  SVGElement g = document.querySelector("#g").value();
+  SVGElement dest = document.querySelector("#dest").value();
+
+  SVGElement second = SVGCircleElement::Create(document);
+  second.setAttribute("id", "second").value();
+
+  xml::XMLDocument xmlDoc = document.xmlDocument();
+  xml::XMLNode gNode = xml::XMLNode::TryCast(g.entityHandle()).value();
+  xml::XMLNode firstNode = xml::XMLNode::CreateElementNode(xmlDoc, "rect");
+  firstNode.setAttribute("id", "first");
+  gNode.appendChild(firstNode);
+  SVGElement first = document.querySelector("#first").value();
+
+  ASSERT_TRUE(g.replaceChild(second, first).has_value());
+  ASSERT_TRUE(dest.insertBefore(g, std::nullopt).has_value());
+
+  ASSERT_TRUE(g.firstChild().has_value());
+  EXPECT_THAT(g.firstChild()->id(), Eq("second"));
+  EXPECT_THAT(second.parentElement(), testing::Optional(Eq(g)));
+  EXPECT_THAT(g.parentElement(), testing::Optional(Eq(dest)));
+  EXPECT_THAT(view.sourceText(), Eq(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="dest">)"
+                                    R"(<g id="g"><circle id="second"/></g></g></svg>)"));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+}
+
+TEST(SourceViewTests, MoveExistingElementsIntoDetachedGroupAndInsertUndo) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="a"/><rect id="b"/><circle id="c"/></svg>)";
+  SourceView view = OpenOrFail(kSvg);
+  SVGDocument& document = view.document();
+  const std::string initialSource(view.sourceText());
+  (void)view.takePendingByteDeltas();
+
+  SVGElement root = document.svgElement();
+  SVGElement a = document.querySelector("#a").value();
+  SVGElement b = document.querySelector("#b").value();
+  SVGElement c = document.querySelector("#c").value();
+
+  SVGGElement group = SVGGElement::Create(document);
+  ASSERT_TRUE(group.setAttribute("id", "g").has_value());
+  ASSERT_TRUE(group.appendChild(b).has_value());
+  ASSERT_TRUE(group.insertBefore(a, b).has_value());
+  ASSERT_TRUE(root.insertBefore(group, c).has_value());
+
+  const std::vector<SourceByteDelta> deltas = view.takePendingByteDeltas();
+  ASSERT_FALSE(deltas.empty());
+
+  EXPECT_THAT(group.parentElement(), testing::Optional(Eq(root)));
+  EXPECT_THAT(a.parentElement(), testing::Optional(Eq(group)));
+  EXPECT_THAT(b.parentElement(), testing::Optional(Eq(group)));
+  EXPECT_THAT(c.parentElement(), testing::Optional(Eq(root)));
+  EXPECT_THAT(group.firstChild(), testing::Optional(Eq(a)));
+  EXPECT_THAT(a.nextSibling(), testing::Optional(Eq(b)));
+  EXPECT_THAT(group.nextSibling(), testing::Optional(Eq(c)));
+  EXPECT_THAT(view.sourceText(),
+              Eq(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                 R"(<g id="g"><rect id="a"/><rect id="b"/></g><circle id="c"/></svg>)"));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+
+  // Undo by replacing the document text with the initial source restores source and tree.
+  std::string beforeUndo(view.sourceText());
+  const SourceEditResult undone = view.applyEdit(SourceEdit{
+      .start = 0,
+      .end = view.sourceText().size(),
+      .replacement = initialSource,
+  });
+  ASSERT_TRUE(undone.accepted) << (undone.diagnostic ? undone.diagnostic->reason.str() : "");
+  const SVGElement restoredRoot = document.svgElement();
+  EXPECT_THAT(view.sourceText(), Eq(initialSource));
+  EXPECT_THAT(document.querySelector("#a").value().parentElement(),
+              testing::Optional(Eq(restoredRoot)));
+  EXPECT_THAT(document.querySelector("#b").value().parentElement(),
+              testing::Optional(Eq(restoredRoot)));
+  EXPECT_THAT(document.querySelector("#c").value().parentElement(),
+              testing::Optional(Eq(restoredRoot)));
+  EXPECT_THAT(document.querySelector("#g"), Eq(std::nullopt));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+  EXPECT_NE(beforeUndo, initialSource);
+}
+
+TEST(SourceViewTests, MoveExistingElementsIntoNestedDetachedGroupsAndInsertUndo) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="a"/><rect id="b"/><circle id="c"/></svg>)";
+  SourceView view = OpenOrFail(kSvg);
+  SVGDocument& document = view.document();
+  const std::string initialSource(view.sourceText());
+  (void)view.takePendingByteDeltas();
+
+  SVGElement root = document.svgElement();
+  SVGElement a = document.querySelector("#a").value();
+  SVGElement b = document.querySelector("#b").value();
+  SVGElement c = document.querySelector("#c").value();
+
+  SVGGElement outer = SVGGElement::Create(document);
+  ASSERT_TRUE(outer.setAttribute("id", "outer").has_value());
+  SVGGElement inner = SVGGElement::Create(document);
+  ASSERT_TRUE(inner.setAttribute("id", "inner").has_value());
+
+  ASSERT_TRUE(inner.appendChild(b).has_value());
+  ASSERT_TRUE(inner.insertBefore(a, b).has_value());
+  ASSERT_TRUE(outer.appendChild(inner).has_value());
+  ASSERT_TRUE(outer.appendChild(c).has_value());
+  ASSERT_TRUE(root.appendChild(outer).has_value());
+
+  const std::vector<SourceByteDelta> deltas = view.takePendingByteDeltas();
+  ASSERT_FALSE(deltas.empty());
+
+  EXPECT_THAT(outer.parentElement(), testing::Optional(Eq(root)));
+  EXPECT_THAT(inner.parentElement(), testing::Optional(Eq(outer)));
+  EXPECT_THAT(a.parentElement(), testing::Optional(Eq(inner)));
+  EXPECT_THAT(b.parentElement(), testing::Optional(Eq(inner)));
+  EXPECT_THAT(c.parentElement(), testing::Optional(Eq(outer)));
+  EXPECT_THAT(inner.firstChild(), testing::Optional(Eq(a)));
+  EXPECT_THAT(a.nextSibling(), testing::Optional(Eq(b)));
+  EXPECT_THAT(inner.nextSibling(), testing::Optional(Eq(c)));
+  EXPECT_THAT(view.sourceText(),
+              Eq(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                 R"(<g id="outer"><g id="inner"><rect id="a"/><rect id="b"/></g>)"
+                 R"(<circle id="c"/></g></svg>)"));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+
+  const SourceEditResult undone = view.applyEdit(SourceEdit{
+      .start = 0,
+      .end = view.sourceText().size(),
+      .replacement = initialSource,
+  });
+  ASSERT_TRUE(undone.accepted) << (undone.diagnostic ? undone.diagnostic->reason.str() : "");
+  const SVGElement restoredRoot = document.svgElement();
+  EXPECT_THAT(view.sourceText(), Eq(initialSource));
+  EXPECT_THAT(document.querySelector("#a").value().parentElement(),
+              testing::Optional(Eq(restoredRoot)));
+  EXPECT_THAT(document.querySelector("#b").value().parentElement(),
+              testing::Optional(Eq(restoredRoot)));
+  EXPECT_THAT(document.querySelector("#c").value().parentElement(),
+              testing::Optional(Eq(restoredRoot)));
+  EXPECT_THAT(document.querySelector("#outer"), Eq(std::nullopt));
+  EXPECT_THAT(document.querySelector("#inner"), Eq(std::nullopt));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+}
+
+}  // namespace
+}  // namespace donner::svg::source

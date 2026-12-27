@@ -902,7 +902,7 @@ const MotionLayer* EditorShell::activeMotionLayer() {
   syncMotionSelection();
   auto& doc = app_.document().document();
   if (auto access = doc.tryReadAccess(); access && !app_.document().hasPendingMutations()) {
-    const auto version = doc.sourceVersion();
+    const auto version = app_.document().sourceVersion();
     discardStaleMotionGesture(version);
     if (app_.selectedElement() != motionCanvasSelection_) {
       leaveMotionTarget();
@@ -1366,13 +1366,13 @@ void EditorShell::applyPendingMotionKey() {
   }
   auto edit = std::move(*pendingMotionKey_);
   pendingMotionKey_.reset();
-  if (doc.sourceVersion() != edit.sourceVersion) {
+  if (app_.document().sourceVersion() != edit.sourceVersion) {
     motionEditNotice_ = "Artwork changed. Select the pose again.";
     clearMotionGesture();
     return;
   }
   app_.recordDocumentSourceUndoOnNextFlush("Edit motion keys", edit.layer.target,
-                                           std::string(doc.source()), true);
+                                           std::string(app_.document().sourceText()), true);
   ApplyPendingMotionUpdates(app_, edit);
   if (motionGesture_ && motionGesture_->moved) {
     const auto version = PostReleaseSettleTargetVersion(app_.document().currentFrameVersion(),

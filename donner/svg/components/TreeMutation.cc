@@ -434,16 +434,9 @@ bool IsDescriptiveElement(EntityHandle parent) {
   return type == ElementType::Title || type == ElementType::Desc || type == ElementType::Metadata;
 }
 
-bool StyleTracksDirectXmlText(EntityHandle parent, const xml::XMLNode& parentNode) {
+bool StyleTracksDirectXmlText(EntityHandle parent, const xml::XMLNode& /*parentNode*/) {
   const auto* elementType = parent.try_get<components::ElementTypeComponent>();
-  if (elementType == nullptr || elementType->type() != ElementType::Style) {
-    return false;
-  }
-  const auto* xmlContext =
-      parent.registry()->ctx().find<const xml::components::XMLDocumentContext>();
-  const bool hasSourceStore = xmlContext != nullptr && xmlContext->sourceStoreHolder != nullptr &&
-                              xmlContext->sourceStoreHolder->store != nullptr;
-  return !hasSourceStore || parentNode.getNodeLocation().has_value();
+  return elementType != nullptr && elementType->type() == ElementType::Style;
 }
 
 void ResetOverLimitDescriptiveText(EntityHandle parent) {
@@ -737,6 +730,44 @@ void TreeMutation::Remove(EntityHandle entity) {
   BumpMutationRevision(parent);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
   NodeLifetimeCollector::Collect(*parent.registry());
+}
+
+void TreeMutation::ReplaceElementKeepingChildren(EntityHandle oldElement, EntityHandle newElement) {
+  CheckValid(oldElement, "oldElement is invalid");
+  CheckValid(newElement, "newElement is invalid");
+  CheckSameRegistry(oldElement, newElement);
+  UTILS_RELEASE_ASSERT_MSG(oldElement.entity() != newElement.entity(),
+                           "Cannot replace an element with itself");
+  [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(oldElement);
+
+  Registry& reg = *oldElement.registry();
+  auto& oldTree = oldElement.get<donner::components::TreeComponent>();
+  auto& newTree = newElement.get<donner::components::TreeComponent>();
+  const Entity parentEntity = oldTree.parent();
+  const Entity nextSibling = oldTree.nextSibling();
+
+  while (oldTree.firstChild() != entt::null) {
+    const Entity child = oldTree.firstChild();
+    oldTree.removeChild(reg, child);
+    newTree.appendChild(reg, child);
+  }
+
+  if (parentEntity != entt::null) {
+    EntityHandle parent(reg, parentEntity);
+    auto& parentTree = parent.get<donner::components::TreeComponent>();
+    parentTree.insertBefore(reg, newElement.entity(), nextSibling);
+    parentTree.removeChild(reg, oldElement.entity());
+    AdoptParentLifetime(parent, newElement);
+    MarkNeedsFullRebuild(parent);
+    MarkDirty(parent, components::DirtyFlagsComponent::All);
+  } else {
+    MarkNeedsFullRebuild(newElement);
+  }
+
+  MarkDirtySubtree(newElement, components::DirtyFlagsComponent::All);
+  MarkDetachedSubtree(oldElement);
+  components::NodeLifetimeCollector::Collect(reg);
+  BumpMutationRevision(newElement);
 }
 
 }  // namespace donner::svg::components

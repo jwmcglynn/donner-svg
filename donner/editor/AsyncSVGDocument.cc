@@ -24,6 +24,39 @@ namespace {
 
 constexpr std::size_t kMaxPublishedParseDiagnostics = 256;
 
+svg::source::SourceView::Options EditorSourceViewOptions() {
+  svg::source::SourceView::Options options;
+  options.parseOptions = EditorParseOptions();
+  options.maximumSourceSize = options.parseOptions.maximumInputSize;
+  return options;
+}
+
+std::vector<xml::XMLSourceDelta> ConvertByteDeltas(
+    const std::vector<svg::source::SourceByteDelta>& deltas) {
+  std::vector<xml::XMLSourceDelta> out;
+  out.reserve(deltas.size());
+  for (const svg::source::SourceByteDelta& delta : deltas) {
+    out.push_back(xml::XMLSourceDelta{
+        .offset = delta.start,
+        .removedLength = delta.oldLength,
+        .insertedLength = delta.newText.size(),
+    });
+  }
+  return out;
+}
+
+svg::source::SourceView AttachOrFallback(svg::SVGDocument document) {
+  auto attached = svg::source::SourceView::Attach(document, EditorSourceViewOptions());
+  if (attached.has_value()) {
+    return std::move(*attached);
+  }
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto empty = svg::source::SourceView::Open(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)", sink,
+                                             EditorSourceViewOptions());
+  UTILS_RELEASE_ASSERT_MSG(empty.hasResult(), "Failed to open fallback SourceView");
+  return std::move(empty.result());
+}
+
 std::vector<ParseDiagnostic> CopyWarnings(const ParseWarningSink& sink) {
   const auto& warnings = sink.warnings();
   const std::size_t count = std::min(warnings.size(), kMaxPublishedParseDiagnostics);
@@ -55,13 +88,12 @@ bool ExceedsReplacementBatchNodeLimit(svg::SVGDocument& document, const EditorCo
 
 // Removing each original must not be refused once its replacement is staged, so check every
 // condition removal depends on before staging anything.
-bool OriginalsAreRemovable(const EditorCommand& command) {
+bool OriginalsAreRemovable(const EditorCommand& command,
+                           const svg::source::SourceView& sourceView) {
   std::vector<Entity> originals;
   originals.reserve(command.replacements.size());
   for (const EditorCommand::ElementReplacement& replacement : command.replacements) {
-    const std::optional<xml::XMLNode> node =
-        xml::XMLNode::TryCast(replacement.original.entityHandle());
-    if (!node.has_value() || !node->getNodeLocation().has_value() ||
+    if (!sourceView.nodeRange(replacement.original).has_value() ||
         replacement.original.parentElement() != std::optional(replacement.parent)) {
       return false;
     }
@@ -91,102 +123,72 @@ struct ReplacementBatchEdits {
   std::vector<xml::XMLSourceDelta> sourceDeltas;
 };
 
-/// Staged replacement subtrees with the single source insertion each one made, oldest first.
-struct StagedReplacements {
-  std::vector<svg::SVGElement> elements;
-  std::vector<xml::XMLSourceDelta> insertions;
-  /// False when an insertion's source edit cannot be reverted exactly.
-  bool revertible = true;
-};
-
-void AppendReplacementDeltas(ReplacementBatchEdits& edits,
-                             const xml::ApplySourceEditResult& result) {
-  edits.sourceDeltas.insert(edits.sourceDeltas.end(), result.sourceDeltas.begin(),
-                            result.sourceDeltas.end());
+void AppendConvertedDeltas(ReplacementBatchEdits& edits,
+                           const std::vector<svg::source::SourceByteDelta>& deltas) {
+  std::vector<xml::XMLSourceDelta> converted = ConvertByteDeltas(deltas);
+  edits.sourceDeltas.insert(edits.sourceDeltas.end(), converted.begin(), converted.end());
 }
 
-void StageReplacementSubtrees(svg::SVGDocument& document, const EditorCommand& command,
-                              ReplacementBatchEdits& edits, StagedReplacements& staged) {
-  for (const EditorCommand::ElementReplacement& replacement : command.replacements) {
-    xml::ApplySourceEditResult inserted =
-        document.insertElement(replacement.parent, replacement.replacement, replacement.original);
-    AppendReplacementDeltas(edits, inserted);
-    if (inserted.applied && inserted.sourceDeltas.size() == 1) {
-      staged.elements.push_back(replacement.replacement);
-      staged.insertions.push_back(inserted.sourceDeltas.front());
-    } else if (!inserted.sourceDeltas.empty()) {
-      staged.revertible = false;
+void EnsureXmlElementSubtree(svg::SVGDocument& document, svg::SVGElement root) {
+  xml::XMLDocument xmlDoc = document.xmlDocument();
+  std::vector<svg::SVGElement> stack{root};
+  while (!stack.empty()) {
+    svg::SVGElement cur = stack.back();
+    stack.pop_back();
+    EntityHandle handle = cur.entityHandle();
+    if (!xml::XMLNode::TryCast(handle).has_value()) {
+      (void)xml::XMLNode::CreateElementNodeOn(xmlDoc, handle, cur.tagName());
     }
-    if (!inserted.applied || inserted.diagnostic.has_value()) {
-      edits.failure = std::move(inserted.diagnostic);
-      edits.failed = true;
-      return;
+    for (std::optional<svg::SVGElement> child = cur.firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      stack.push_back(*child);
     }
   }
 }
 
-void RemoveReplacementOriginals(svg::SVGDocument& document, const EditorCommand& command,
-                                ReplacementBatchEdits& edits) {
-  for (const EditorCommand::ElementReplacement& replacement : command.replacements) {
-    xml::ApplySourceEditResult removed = document.removeElement(replacement.original);
-    AppendReplacementDeltas(edits, removed);
-    if (!removed.applied || removed.diagnostic.has_value()) {
-      edits.failure = std::move(removed.diagnostic);
-      edits.failed = true;
-      return;
-    }
-  }
-}
-
-// Reverting the exact insertion deltas also removes the indentation each insertion added, so a
-// refusal leaves byte-identical source and needs no document replacement.
-void RollbackStagedReplacements(svg::SVGDocument& document, const StagedReplacements& staged,
-                                ReplacementBatchEdits& edits) {
-  if (staged.elements.empty() || !staged.revertible) {
-    return;
-  }
-  const xml::ApplySourceEditResult reverted =
-      document.revertElementInsertions(staged.elements, staged.insertions);
-  AppendReplacementDeltas(edits, reverted);
-}
-
-ReplacementBatchEdits ApplyReplacementBatchEdits(svg::SVGDocument& document,
+ReplacementBatchEdits ApplyReplacementBatchEdits(svg::source::SourceView& sourceView,
                                                  const EditorCommand& command,
                                                  std::string_view sourceBefore) {
   ReplacementBatchEdits edits;
-  StagedReplacements staged;
-  staged.elements.reserve(command.replacements.size());
-  staged.insertions.reserve(command.replacements.size());
+  svg::SVGDocument& document = sourceView.document();
   // Nested DOM setters reuse this scope; no reader can observe a partial batch.
   [[maybe_unused]] svg::DocumentWriteAccess access = document.writeAccess();
-  if (document.source() != sourceBefore) {
+  if (sourceView.sourceText() != sourceBefore) {
     edits.failed = true;
     edits.sourceRestored = true;
     return edits;
   }
-  if (!OriginalsAreRemovable(command)) {
+  if (!OriginalsAreRemovable(command, sourceView)) {
     edits.failure = ParseDiagnostic::Warning(
         "Text-to-outline selection no longer matches the document", FileOffset::Offset(0));
     edits.failed = true;
-  } else if (ExceedsReplacementBatchNodeLimit(document, command)) {
+    edits.sourceRestored = true;
+    return edits;
+  }
+  if (ExceedsReplacementBatchNodeLimit(document, command)) {
     edits.failure = ParseDiagnostic::Warning(
         "Text-to-outline selection exceeds the tree-node limit", FileOffset::Offset(0));
     edits.failed = true;
+    edits.sourceRestored = true;
+    return edits;
   }
-  if (!edits.failed) {
-    StageReplacementSubtrees(document, command, edits, staged);
+
+  std::vector<svg::source::SourceView::ElementReplacement> batch;
+  batch.reserve(command.replacements.size());
+  for (const EditorCommand::ElementReplacement& replacement : command.replacements) {
+    batch.push_back(svg::source::SourceView::ElementReplacement{
+        .parent = replacement.parent,
+        .original = replacement.original,
+        .replacement = replacement.replacement,
+    });
   }
-  if (!edits.failed) {
-    RemoveReplacementOriginals(document, command, edits);
+  if (const Expected<void, DomError> ok = sourceView.replaceElements(batch); !ok.has_value()) {
+    edits.failure = ParseDiagnostic::Warning(ok.error().message, FileOffset::Offset(0));
+    edits.failed = true;
+    edits.sourceRestored = sourceView.sourceText() == sourceBefore;
+    return edits;
   }
-  if (edits.failed) {
-    RollbackStagedReplacements(document, staged, edits);
-    edits.sourceRestored = document.source() == sourceBefore &&
-                           std::all_of(command.replacements.begin(), command.replacements.end(),
-                                       [](const EditorCommand::ElementReplacement& replacement) {
-                                         return replacement.original.parentElement().has_value();
-                                       });
-  }
+  AppendConvertedDeltas(edits, sourceView.takePendingByteDeltas());
   return edits;
 }
 
@@ -240,56 +242,18 @@ void AsyncSVGDocument::publishParseDiagnostics(std::vector<ParseDiagnostic> warn
   ++parseDiagnosticsRevision_;
 }
 
-void AsyncSVGDocument::captureSourceRecoveryPolicy() {
-  document_->withReadAccess([&](svg::DocumentReadAccess&) {
-    const auto store = document_->xmlDocument().sharedSourceStore();
-    const auto resources = document_->resourcePolicySnapshot();
-    if (!store || !resources) {
-      sourceRecoveryPolicy_.reset();
-      return;
-    }
-    sourceRecoveryPolicy_ = SourceRecoveryPolicy{
-        .parserOptions = *xml::XMLParser::SourceOptions(document_->xmlDocument()),
-        .sourceLimits = store->resourceLimits(),
-        .sourceStore = store,
-        .resources = *resources,
-    };
-  });
-}
-
-bool AsyncSVGDocument::SourceRecoveryPolicy::matchesSource(const xml::XMLDocument& document) const {
-  const auto* store = document.sourceStore();
-  if (!store || sourceStore.lock().get() != store) {
-    return false;
+void AsyncSVGDocument::drainSourceViewDeltas() {
+  if (!sourceView_.has_value()) {
+    return;
   }
-  const auto& limits = store->resourceLimits();
-  return xml::XMLParser::SourceOptions(document) == parserOptions &&
-         limits.maximumSourceSize == sourceLimits.maximumSourceSize &&
-         limits.maximumLiveAnchorCount == sourceLimits.maximumLiveAnchorCount &&
-         limits.maximumAnchorUpdateWorkPerEdit == sourceLimits.maximumAnchorUpdateWorkPerEdit;
+  const std::vector<xml::XMLSourceDelta> converted =
+      ConvertByteDeltas(sourceView_->takePendingByteDeltas());
+  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(), converted.begin(),
+                                       converted.end());
 }
 
-bool AsyncSVGDocument::usesEditorParserForSourceRecovery() const {
-  return sourceRecoveryState().has_value();
-}
-
-std::optional<EditorCommand::SourceRecoveryState> AsyncSVGDocument::sourceRecoveryState() const {
-  if (!document_ || !sourceRecoveryPolicy_) {
-    return std::nullopt;
-  }
-  return document_->withReadAccess(
-      [&](svg::DocumentReadAccess&) -> std::optional<EditorCommand::SourceRecoveryState> {
-        if (!sourceRecoveryPolicy_->matchesSource(document_->xmlDocument()) ||
-            document_->resourcePolicySnapshot() != sourceRecoveryPolicy_->resources) {
-          return std::nullopt;
-        }
-        return EditorCommand::SourceRecoveryState{documentGeneration(), document_->sourceVersion()};
-      });
-}
-
-void AsyncSVGDocument::setDocument(svg::SVGDocument document) {
-  document_ = std::move(document);
-  sourceRecoveryPolicy_.reset();
+void AsyncSVGDocument::setDocument(svg::source::SourceView sourceView) {
+  sourceView_.emplace(std::move(sourceView));
   queue_.clear();
   unmirroredSourceDeltas_.clear();
   unmirroredSourceDeltasOverflowed_ = false;
@@ -300,34 +264,26 @@ void AsyncSVGDocument::setDocument(svg::SVGDocument document) {
   ++nonTransformRevision_;
 }
 
+void AsyncSVGDocument::setDocument(svg::SVGDocument document) {
+  setDocument(AttachOrFallback(std::move(document)));
+}
+
 AsyncSVGDocument::ReplaceKind AsyncSVGDocument::setDocumentMaybeStructural(
-    svg::SVGDocument newDocument) {
-  sourceRecoveryPolicy_.reset();
-  // If there's no current document, a structural remap isn't meaningful -
-  // just install the new one like a regular `setDocument`.
-  if (!document_.has_value()) {
-    setDocument(std::move(newDocument));
+    svg::source::SourceView newSourceView) {
+  if (!sourceView_.has_value()) {
+    setDocument(std::move(newSourceView));
     return ReplaceKind::FullReplace;
   }
-  const std::optional<Vector2i> preservedCanvasSize = document_->canvasSizeOverride();
+  const std::optional<Vector2i> preservedCanvasSize = sourceView_->document().canvasSizeOverride();
 
-  // Build the remap BEFORE the swap. The walker needs both documents'
-  // XML trees live; once we move `newDocument` into `document_`, the
-  // old document is gone. Note this runs on the UI thread with no
-  // locking - consistent with the existing `setDocument` contract that
-  // only the UI thread touches the document outside a render.
-  auto remap = svg::compositor::BuildStructuralEntityRemap(*document_, newDocument);
+  auto remap = svg::compositor::BuildStructuralEntityRemap(sourceView_->document(),
+                                                           newSourceView.document());
   const bool structural = !remap.empty();
   if (structural && preservedCanvasSize.has_value()) {
-    // Preserve only an explicit canvas constraint, including its original aspect-fit bounds.
-    // Copying the derived canvasSize() would freeze automatic SVG sizing across source edits.
-    newDocument.setCanvasSize(preservedCanvasSize->x, preservedCanvasSize->y);
+    newSourceView.document().setCanvasSize(preservedCanvasSize->x, preservedCanvasSize->y);
   }
 
-  // Swap the document. We can't call `setDocument` directly because it
-  // clears `pendingStructuralRemap_` - we want to populate it right
-  // after.
-  document_ = std::move(newDocument);
+  sourceView_.emplace(std::move(newSourceView));
   queue_.clear();
   unmirroredSourceDeltas_.clear();
   unmirroredSourceDeltasOverflowed_ = false;
@@ -342,6 +298,11 @@ AsyncSVGDocument::ReplaceKind AsyncSVGDocument::setDocumentMaybeStructural(
   }
   pendingStructuralRemap_.clear();
   return ReplaceKind::FullReplace;
+}
+
+AsyncSVGDocument::ReplaceKind AsyncSVGDocument::setDocumentMaybeStructural(
+    svg::SVGDocument newDocument) {
+  return setDocumentMaybeStructural(AttachOrFallback(std::move(newDocument)));
 }
 
 void AsyncSVGDocument::appendUnmirroredSourceDeltas(
@@ -367,7 +328,6 @@ bool AsyncSVGDocument::flushFrame() {
     return false;
   }
 
-  queue_.discardStaleSourceRecoveries(sourceRecoveryState());
   auto queueFlush = queue_.flush();
   if (queueFlush.effectiveCommands.empty()) {
     return false;
@@ -433,7 +393,7 @@ bool AsyncSVGDocument::applyQueuedCommand(
 
 std::size_t AsyncSVGDocument::countContiguousDeleteBatch(
     std::span<const EditorCommand> remaining) const {
-  if (!document_.has_value() || !document_->hasSourceStore()) {
+  if (!sourceView_.has_value()) {
     return 0;
   }
   std::size_t count = 0;
@@ -464,11 +424,11 @@ void AsyncSVGDocument::applyDeleteBatch(
     return;
   }
 
-  xml::ApplySourceEditResult result = elements.size() == 1
-                                          ? document_->removeElement(elements.front())
-                                          : document_->removeElements(elements);
-  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                       result.sourceDeltas.begin(), result.sourceDeltas.end());
+  {
+    [[maybe_unused]] svg::DocumentWriteAccess access = sourceView_->document().writeAccess();
+    sourceView_->document().removeElements(elements);
+  }
+  drainSourceViewDeltas();
 }
 
 void AsyncSVGDocument::recordAppliedCommand(const EditorCommand& cmd) {
@@ -484,11 +444,12 @@ void AsyncSVGDocument::recordAppliedCommand(const EditorCommand& cmd) {
 
 bool AsyncSVGDocument::dispatchMouseEvent(svg::EventType type, const svg::SVGElement& target,
                                           std::span<const svg::SVGElement> instancePath) {
-  if (!document_) {
+  if (!sourceView_.has_value()) {
     return false;
   }
-  const auto access = document_->tryWriteAccess();
-  if (!access.has_value() || !document_->dispatchMouseEvent(type, target, instancePath)) {
+  const auto access = sourceView_->document().tryWriteAccess();
+  if (!access.has_value() ||
+      !sourceView_->document().dispatchMouseEvent(type, target, instancePath)) {
     return false;
   }
   frameVersion_.fetch_add(1, std::memory_order_release);
@@ -497,24 +458,24 @@ bool AsyncSVGDocument::dispatchMouseEvent(svg::EventType type, const svg::SVGEle
 }
 
 bool AsyncSVGDocument::restartAnimations() {
-  if (!document_) {
+  if (!sourceView_.has_value()) {
     return false;
   }
-  const auto access = document_->tryWriteAccess();
+  const auto access = sourceView_->document().tryWriteAccess();
   if (!access.has_value()) {
     return false;
   }
-  document_->restartAnimations();
+  sourceView_->document().restartAnimations();
   frameVersion_.fetch_add(1, std::memory_order_release);
   ++nonTransformRevision_;
   return true;
 }
 
 std::optional<AsyncSVGDocument::PreviewRange> AsyncSVGDocument::previewRange() {
-  if (!document_) {
+  if (!sourceView_.has_value()) {
     return std::nullopt;
   }
-  const auto access = document_->tryWriteAccess();
+  const auto access = sourceView_->document().tryWriteAccess();
   if (!access) {
     return std::nullopt;
   }
@@ -523,37 +484,37 @@ std::optional<AsyncSVGDocument::PreviewRange> AsyncSVGDocument::previewRange() {
 }
 
 AsyncSVGDocument::AnimationFrameSchedule AsyncSVGDocument::nextAnimationFrameSchedule() {
-  if (!document_) {
+  if (!sourceView_.has_value()) {
     return {};
   }
-  const auto access = document_->tryWriteAccess();
+  const auto access = sourceView_->document().tryWriteAccess();
   if (!access.has_value()) {
     return {};
   }
   Registry& registry = access->registry();
   return AnimationFrameSchedule{
       .available = true,
-      .currentTime = document_->currentTime(),
+      .currentTime = sourceView_->document().currentTime(),
       .nextFrameTime = svg::internal::NextAnimationFrameTime(registry),
   };
 }
 
 bool AsyncSVGDocument::setAnimationTime(double seconds) {
-  if (!document_ || !std::isfinite(seconds)) {
+  if (!sourceView_.has_value() || !std::isfinite(seconds)) {
     return false;
   }
-  const auto access = document_->tryWriteAccess();
-  if (!access.has_value() || document_->currentTime() == seconds) {
+  const auto access = sourceView_->document().tryWriteAccess();
+  if (!access.has_value() || sourceView_->document().currentTime() == seconds) {
     return false;
   }
-  document_->setTime(seconds);
+  sourceView_->document().setTime(seconds);
   frameVersion_.fetch_add(1, std::memory_order_release);
   ++nonTransformRevision_;
   return true;
 }
 
 bool AsyncSVGDocument::refreshFontResources() {
-  if (!document_ || !document_->refreshFontResources()) {
+  if (!sourceView_.has_value() || !sourceView_->document().refreshFontResources()) {
     return false;
   }
   ++fontResourceRevision_;
@@ -564,11 +525,11 @@ bool AsyncSVGDocument::refreshFontResources() {
 
 void AsyncSVGDocument::remapCommandTargets(EditorCommand* command,
                                            const std::unordered_map<Entity, Entity>& remap) {
-  if (!document_.has_value() || command == nullptr) {
+  if (!sourceView_.has_value() || command == nullptr) {
     return;
   }
 
-  Registry& registry = document_->unsafeRegistry();
+  Registry& registry = sourceView_->document().unsafeRegistry();
   auto remapElement = [&](std::optional<svg::SVGElement>* element) {
     if (element == nullptr || !element->has_value()) {
       return;
@@ -597,19 +558,24 @@ void AsyncSVGDocument::remapCommandTargets(EditorCommand* command,
   }
 }
 
-xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const xml::XMLEditIntent& intent) {
-  if (!document_.has_value()) {
-    xml::ApplySourceEditResult result;
-    result.diagnostic =
-        ParseDiagnostic::Error("Cannot apply source edit without a loaded document", intent.range);
+xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::SourceEdit& edit) {
+  xml::ApplySourceEditResult result;
+  if (!sourceView_.has_value()) {
+    result.diagnostic = ParseDiagnostic::Error("Cannot apply source edit without a loaded document",
+                                               FileOffset::Offset(edit.start));
     publishParseDiagnostics({}, result.diagnostic);
     return result;
   }
 
-  xml::ApplySourceEditResult result = document_->applySourceEdit(intent);
-  publishParseDiagnostics({}, result.diagnostic);
+  const svg::source::SourceEditResult editResult = sourceView_->applyEdit(edit);
+  result.applied = editResult.accepted;
+  result.limitExceeded = editResult.limitExceeded;
+  result.diagnostic = editResult.diagnostic;
+  result.sourceDeltas = ConvertByteDeltas(sourceView_->takePendingByteDeltas());
+  publishParseDiagnostics(
+      {}, sourceView_->hasDrafts() ? sourceView_->latestDiagnostic() : result.diagnostic);
 
-  if (result.applied || !result.mutations.empty()) {
+  if (result.applied || editResult.keptAsDraft) {
     frameVersion_.fetch_add(1, std::memory_order_release);
     ++nonTransformRevision_;
   }
@@ -618,40 +584,32 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const xml::XMLEditI
 }
 
 void AsyncSVGDocument::discardRefusedEditDiagnostic() {
-  if (document_.has_value()) {
-    publishParseDiagnostics({}, document_->withReadAccess([this](svg::DocumentReadAccess&) {
-      return document_->xmlDocument().sourceDiagnostic();
-    }));
+  if (sourceView_.has_value()) {
+    sourceView_->clearLimitDrafts();
+    publishParseDiagnostics({}, sourceView_->latestDiagnostic());
   }
 }
 
 bool AsyncSVGDocument::loadFromString(std::string_view svgBytes) {
   ParseWarningSink sink;
-  auto result = svg::parser::SVGParser::ParseSVG(svgBytes, sink, EditorParseOptions());
+  auto result = svg::source::SourceView::Open(svgBytes, sink, EditorSourceViewOptions());
   if (result.hasError()) {
-    // Stash the diagnostic so the source pane can show a line marker.
-    // Leave the existing document in place - the user can keep editing
-    // until the source parses again. We deliberately do NOT bump the
-    // frame version: the renderer's view of the document is unchanged,
-    // and the source pane polls `lastParseError()` directly.
     publishParseDiagnostics(CopyWarnings(sink), std::move(result.error()));
     return false;
   }
   setDocument(std::move(result.result()));
-  captureSourceRecoveryPolicy();
   publishParseDiagnostics(CopyWarnings(sink), std::nullopt);
   return true;
 }
 
 void AsyncSVGDocument::applyReplacementBatch(const EditorCommand& command) {
-  if (command.replacements.empty()) {
+  if (command.replacements.empty() || !sourceView_.has_value()) {
     return;
   }
 
-  const std::string sourceBefore = document_->withReadAccess(
-      [this](svg::DocumentReadAccess&) { return std::string(document_->source()); });
+  const std::string sourceBefore(sourceView_->sourceText());
   const bool priorApplied = lastFlushResult_.appliedCommands;
-  ReplacementBatchEdits edits = ApplyReplacementBatchEdits(*document_, command, sourceBefore);
+  ReplacementBatchEdits edits = ApplyReplacementBatchEdits(*sourceView_, command, sourceBefore);
   if (!edits.failed) {
     lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
                                          edits.sourceDeltas.begin(), edits.sourceDeltas.end());
@@ -661,17 +619,14 @@ void AsyncSVGDocument::applyReplacementBatch(const EditorCommand& command) {
   }
 
   if (!edits.sourceRestored) {
-    // Fail-safe for a broken edit invariant: removal of a checked original or the exact revert of
-    // its own insertions was refused. Earlier edits in this flush are incorporated in sourceBefore.
     ParseWarningSink rollbackSink;
     auto rollbackParsed =
-        svg::parser::SVGParser::ParseSVG(sourceBefore, rollbackSink, EditorParseOptions());
+        svg::source::SourceView::Open(sourceBefore, rollbackSink, EditorSourceViewOptions());
     if (rollbackParsed.hasError()) {
       publishParseDiagnostics(CopyWarnings(rollbackSink), std::move(rollbackParsed.error()));
       return;
     }
     (void)setDocumentMaybeStructural(std::move(rollbackParsed).result());
-    captureSourceRecoveryPolicy();
     lastFlushResult_.sourceDeltas.clear();
     recordAppliedCommand(command);
     lastFlushResult_.replacedDocument = true;
@@ -685,128 +640,201 @@ void AsyncSVGDocument::applyReplacementBatch(const EditorCommand& command) {
 }
 
 void AsyncSVGDocument::applyInsertText(const EditorCommand& command) {
-  if (!command.parentElement.has_value() || !command.element.has_value()) {
+  if (!command.parentElement.has_value() || !command.element.has_value() ||
+      !sourceView_.has_value()) {
     return;
   }
-  // Insert before setting text: projection initially serializes an empty element.
+  [[maybe_unused]] svg::DocumentWriteAccess access = sourceView_->document().writeAccess();
+  svg::SVGElement parent = *command.parentElement;
   svg::SVGElement textElement = *command.element;
-  xml::ApplySourceEditResult result =
-      document_->insertElement(*command.parentElement, textElement, command.referenceElement);
-  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                       result.sourceDeltas.begin(), result.sourceDeltas.end());
-  if (result.diagnostic.has_value()) {
-    publishParseDiagnostics({}, std::move(result.diagnostic));
+  EnsureXmlElementSubtree(sourceView_->document(), textElement);
+  if (const Expected<void, DomError> inserted =
+          parent.insertBefore(textElement, command.referenceElement);
+      !inserted.has_value()) {
+    publishParseDiagnostics(
+        {}, ParseDiagnostic::Error(inserted.error().message, FileOffset::Offset(0)));
   }
-  if (textElement.isa<svg::SVGTextContentElement>()) {
-    if (!command.textContent.empty()) {
-      xml::ApplySourceEditResult textResult =
-          document_->setElementTextContent(textElement, command.textContent);
-      lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                           textResult.sourceDeltas.begin(),
-                                           textResult.sourceDeltas.end());
-      if (textResult.diagnostic.has_value() && !lastParseError_.has_value()) {
-        publishParseDiagnostics({}, std::move(textResult.diagnostic));
-      }
+  if (textElement.isa<svg::SVGTextContentElement>() && !command.textContent.empty()) {
+    if (const Expected<void, DomError> set = textElement.setTextContent(command.textContent);
+        !set.has_value() && !lastParseError_.has_value()) {
+      publishParseDiagnostics({},
+                              ParseDiagnostic::Error(set.error().message, FileOffset::Offset(0)));
     }
-    textElement.cast<svg::SVGTextContentElement>().setTextContent(command.textContent);
   }
+  drainSourceViewDeltas();
 }
 
 void AsyncSVGDocument::applyPasteShapes(const EditorCommand& command) {
-  if (!document_.has_value()) {
+  if (!sourceView_.has_value()) {
     return;
   }
   const PastePlacement placement =
       command.pasteInFront ? PastePlacement::InFrontNoOffset : PastePlacement::EndOfRootOffset;
   PasteShapesResult pasteResult =
-      pasteShapes(*document_, command.pastePayload, placement, command.parentElement);
+      pasteShapes(sourceView_->document(), command.pastePayload, placement, command.parentElement);
   if (!pasteResult.ok) {
     lastFlushResult_.pasteError = std::move(pasteResult.error);
     return;
   }
   recordAppliedCommand(command);
-  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                       pasteResult.sourceDeltas.begin(),
-                                       pasteResult.sourceDeltas.end());
+  drainSourceViewDeltas();
+  if (lastFlushResult_.sourceDeltas.empty()) {
+    lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
+                                         pasteResult.sourceDeltas.begin(),
+                                         pasteResult.sourceDeltas.end());
+  }
   lastFlushResult_.pastedElements = std::move(pasteResult.pastedElements);
 }
 
 void AsyncSVGDocument::applyReplaceDocument(const EditorCommand& command) {
   ParseWarningSink sink;
-  auto result = svg::parser::SVGParser::ParseSVG(command.bytes, sink, EditorParseOptions());
+  auto result = svg::source::SourceView::Open(command.bytes, sink, EditorSourceViewOptions());
   if (result.hasError()) {
     publishParseDiagnostics(CopyWarnings(sink), std::move(result.error()));
     return;
   }
   (void)setDocumentMaybeStructural(std::move(result).result());
-  captureSourceRecoveryPolicy();
   publishParseDiagnostics(CopyWarnings(sink), std::nullopt);
 }
 
+std::optional<ParseDiagnostic> InsertElementAndProjectIfDetached(
+    svg::SVGDocument& document, svg::SVGElement parent, svg::SVGElement element,
+    const std::optional<svg::SVGElement>& referenceElement) {
+  EnsureXmlElementSubtree(document, element);
+  if (const Expected<void, DomError> inserted = parent.insertBefore(element, referenceElement);
+      !inserted.has_value()) {
+    return ParseDiagnostic::Error(inserted.error().message, FileOffset::Offset(0));
+  }
+  if (const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element.entityHandle())) {
+    return svg::internal::ProjectXMLSubtree(document, *node, /*contentsReparsed=*/true);
+  }
+  return std::nullopt;
+}
+
 void AsyncSVGDocument::applyElementMutation(const EditorCommand& command) {
-  if (!command.element.has_value()) {
+  if (!command.element.has_value() || !sourceView_.has_value()) {
     return;
   }
+  [[maybe_unused]] svg::DocumentWriteAccess access = sourceView_->document().writeAccess();
   svg::SVGElement element = *command.element;
   if (command.kind == EditorCommand::Kind::SetTransform) {
-    // Per-frame drag previews update the transient layout transform without mutating document
-    // source text; mouse-up writes back the final attribute using the pre-drag source offsets.
     svg::internal::SetTransientElementTransform(element, command.transform);
     return;
   }
-  xml::ApplySourceEditResult result;
   if (command.kind == EditorCommand::Kind::SetAttribute) {
-    result = document_->setElementAttribute(
-        element,
+    (void)element.setAttribute(
         xml::XMLQualifiedNameRef(std::string_view(command.attributeNamespacePrefix),
                                  std::string_view(command.attributeName)),
         command.attributeValue);
   } else if (command.kind == EditorCommand::Kind::RemoveAttribute) {
-    result =
-        document_->removeElementAttribute(element, xml::XMLQualifiedNameRef(command.attributeName));
+    element.removeAttribute(xml::XMLQualifiedNameRef(command.attributeName));
   } else if (command.kind == EditorCommand::Kind::InsertElement &&
              command.parentElement.has_value()) {
-    result = document_->insertElement(*command.parentElement, element, command.referenceElement);
+    if (std::optional<ParseDiagnostic> diag = InsertElementAndProjectIfDetached(
+            sourceView_->document(), *command.parentElement, element, command.referenceElement);
+        diag.has_value()) {
+      publishParseDiagnostics({}, std::move(*diag));
+    }
   } else if (command.kind == EditorCommand::Kind::DeleteElement) {
-    result = document_->removeElement(element);
+    element.remove();
   }
-  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                       result.sourceDeltas.begin(), result.sourceDeltas.end());
-  if (command.kind == EditorCommand::Kind::InsertElement && result.diagnostic.has_value()) {
-    publishParseDiagnostics({}, std::move(result.diagnostic));
-  }
+  drainSourceViewDeltas();
 }
 
+namespace {
+
+struct ResolvedTextSpanEdit {
+  std::size_t docStart = 0;
+  std::size_t docEnd = 0;
+  std::string replacement;
+};
+
+std::optional<SourceRange> ResolveSpanTargetRange(const svg::source::SourceView& sourceView,
+                                                  const std::optional<SourceRange>& elementRange,
+                                                  const std::vector<xml::XMLNode>& xmlChildren,
+                                                  const EditorCommand::TextSpanEdit& edit) {
+  if (!edit.childIndex.has_value()) {
+    return elementRange;
+  }
+  if (*edit.childIndex >= xmlChildren.size()) {
+    return std::nullopt;
+  }
+  const xml::XMLNode& childNode = xmlChildren[*edit.childIndex];
+  std::optional<SourceRange> range = sourceView.valueRange(childNode);
+  return range.has_value() ? range : sourceView.nodeRange(childNode);
+}
+
+std::vector<ResolvedTextSpanEdit> ResolveTextSpanEdits(
+    const svg::source::SourceView& sourceView, svg::SVGElement textElement,
+    std::span<const EditorCommand::TextSpanEdit> edits) {
+  std::vector<xml::XMLNode> xmlChildren;
+  if (const std::optional<xml::XMLNode> parentXml =
+          xml::XMLNode::TryCast(textElement.entityHandle());
+      parentXml.has_value()) {
+    for (std::optional<xml::XMLNode> child = parentXml->firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      xmlChildren.push_back(*child);
+    }
+  }
+  std::vector<ResolvedTextSpanEdit> resolved;
+  resolved.reserve(edits.size());
+  const std::optional<SourceRange> elementRange = sourceView.valueRange(textElement);
+  for (const EditorCommand::TextSpanEdit& edit : edits) {
+    const std::optional<SourceRange> range =
+        ResolveSpanTargetRange(sourceView, elementRange, xmlChildren, edit);
+    if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
+      return {};
+    }
+    const std::size_t base = *range->start.offset;
+    const std::size_t length = *range->end.offset - base;
+    if (edit.startOffset > edit.endOffset || edit.endOffset > length) {
+      return {};
+    }
+    resolved.push_back(ResolvedTextSpanEdit{
+        .docStart = base + edit.startOffset,
+        .docEnd = base + edit.endOffset,
+        .replacement = edit.replacement,
+    });
+  }
+  return resolved;
+}
+
+}  // namespace
+
 void AsyncSVGDocument::applySetTextContent(const EditorCommand& command) {
-  if (!command.element.has_value()) {
+  if (!command.element.has_value() || !sourceView_.has_value()) {
     return;
   }
+  [[maybe_unused]] svg::DocumentWriteAccess access = sourceView_->document().writeAccess();
   svg::SVGElement textElement = *command.element;
   if (!command.textSpanEdits.empty()) {
-    xml::ApplySourceEditResult spanResult =
-        document_->replaceElementTextSpans(textElement, command.textSpanEdits);
-    if (spanResult.applied || !spanResult.sourceDeltas.empty()) {
-      lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                           spanResult.sourceDeltas.begin(),
-                                           spanResult.sourceDeltas.end());
-      if (spanResult.diagnostic.has_value() && !lastParseError_.has_value()) {
-        publishParseDiagnostics({}, std::move(spanResult.diagnostic));
+    std::vector<ResolvedTextSpanEdit> resolved =
+        ResolveTextSpanEdits(*sourceView_, textElement, command.textSpanEdits);
+    if (!resolved.empty()) {
+      std::sort(resolved.begin(), resolved.end(),
+                [](const ResolvedTextSpanEdit& a, const ResolvedTextSpanEdit& b) {
+                  return a.docStart > b.docStart;
+                });
+      for (const ResolvedTextSpanEdit& edit : resolved) {
+        (void)sourceView_->applyEdit(svg::source::SourceEdit{
+            .start = edit.docStart,
+            .end = edit.docEnd,
+            .replacement = edit.replacement,
+        });
+      }
+      drainSourceViewDeltas();
+      if (const std::optional<ParseDiagnostic> diag = sourceView_->latestDiagnostic();
+          diag.has_value() && !lastParseError_.has_value()) {
+        publishParseDiagnostics({}, diag);
       }
       return;
     }
   }
-  xml::ApplySourceEditResult result =
-      document_->setElementTextContent(textElement, command.textContent);
-  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                       result.sourceDeltas.begin(), result.sourceDeltas.end());
-  if (result.diagnostic.has_value() && !lastParseError_.has_value()) {
-    publishParseDiagnostics({}, std::move(result.diagnostic));
+  if (const Expected<void, DomError> set = textElement.setTextContent(command.textContent);
+      !set.has_value() && !lastParseError_.has_value()) {
+    publishParseDiagnostics({}, ParseDiagnostic::Error(set.error().message, FileOffset::Offset(0)));
   }
-  if (textElement.isa<svg::SVGTextContentElement>()) {
-    textElement.cast<svg::SVGTextContentElement>().setTextContent(command.textContent);
-  } else if (textElement.isa<svg::SVGStyleElement>()) {
-    textElement.cast<svg::SVGStyleElement>().setTextContent(command.textContent);
-  }
+  drainSourceViewDeltas();
 }
 
 void AsyncSVGDocument::applyOne(const EditorCommand& command) {

@@ -26,6 +26,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/source/SourceView.h"
 
 using testing::Eq;
 using testing::HasSubstr;
@@ -305,18 +306,24 @@ TEST(CssConditionalRulesTests, EditingTextInsideAConditionalRuleRestyles) {
 }
 
 TEST(CssConditionalRulesTests, SourceEditsKeepTheMediaAttribute) {
-  SVGDocument document =
-      Parse(RectFile("<style>rect { fill: green }</style>"
-                     "<style media='print'>rect { fill: red }</style>"));
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed =
+      source::SourceView::Open(RectFile("<style>rect { fill: green }</style>"
+                                        "<style media='print'>rect { fill: red }</style>"),
+                               warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  source::SourceView view = std::move(parsed.result());
+  SVGDocument& document = view.document();
   const auto replaceInSource = [&](std::string_view needle, std::string_view replacement) {
-    const std::size_t start = document.source().find(needle);
+    const std::size_t start = view.sourceText().find(needle);
     ASSERT_NE(start, std::string_view::npos) << needle;
-    const auto result = document.applySourceEdit(xml::XMLEditIntent{
-        .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + needle.size())},
-        .replacement = replacement,
-        .sourceVersion = document.sourceVersion(),
+    const source::SourceEditResult result = view.applyEdit(source::SourceEdit{
+        .start = start,
+        .end = start + needle.size(),
+        .replacement = std::string(replacement),
+        .expectedVersion = view.sourceVersion(),
     });
-    EXPECT_TRUE(result.applied);
+    EXPECT_TRUE(result.accepted);
   };
   EXPECT_THAT(Fill(document), FillIs(kGreen));
 

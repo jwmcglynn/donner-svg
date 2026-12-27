@@ -152,6 +152,12 @@ public:
      * (CSS cascade, renderers) from unbounded stacks.
      */
     int maxNestingDepth = kDefaultMaximumNestingDepth;
+
+    /**
+     * Retain parse-time byte ranges on parsed XML nodes. Callers that do not inspect node source
+     * positions (such as lean \ref donner::svg::parser::SVGParser::ParseSVG) set this to false.
+     */
+    bool trackSourceOffsets = true;
   };
 
   /**
@@ -188,10 +194,16 @@ public:
   static ParseResult<XMLDocument> Parse(std::string_view str, ParseWarningSink& warningSink,
                                         const Options& options = Options());
 
-  /// Original source parser policy with any subsequently tightened document ceilings.
-  /// Returns nullopt after source replacement or when the original policy is unavailable.
-  /// @param document Source-backed document whose owner may need a full reparse.
-  static std::optional<Options> SourceOptions(const XMLDocument& document);
+  /**
+   * Detect UTF-16 input and transcode it to validated UTF-8.
+   *
+   * @param str Raw XML input bytes.
+   * @param maximumInputSize Maximum input bytes accepted.
+   * @return `std::nullopt` when \p str is already valid UTF-8, the transcoded UTF-8 string for
+   *   UTF-16 inputs, or a parse diagnostic on invalid encoding or size overflow.
+   */
+  static ParseResult<std::optional<std::string>> TranscodeToUtf8(std::string_view str,
+                                                                 std::size_t maximumInputSize);
 
   /**
    * Parse the XML attributes and get the source location of a specific attribute.

@@ -616,7 +616,7 @@ TEST_P(PaintSwapFallbackTest, ToolbarSwapPreservesPaintAndSourceRoundTrip) {
                                tests::PixelmatchIdentityParams());
 
   EditorApp roundTrip;
-  ASSERT_EQ(roundTrip.loadFromString(document.source()), true);
+  ASSERT_EQ(roundTrip.loadFromString(app.document().sourceText()), true);
   const auto reparsed = roundTrip.document().document().querySelector("#target");
   ASSERT_THAT(reparsed, testing::Ne(std::nullopt));
   EXPECT_THAT(reparsed->getComputedStyle().fill.get(), testing::Optional(initialStroke));
@@ -950,7 +950,7 @@ TEST(EditorShellTest, ToolPaletteSelectCommitsOpenPenPath) {
 
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
   EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
-  EXPECT_NE(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+  EXPECT_NE(EditorShellTestAccess::App(shell).document().sourceText().find("<path"),
             std::string_view::npos);
 }
 
@@ -1369,12 +1369,12 @@ TEST(EditorShellTest, ConvertSelectedTextToOutlinesGuardsNonTextSelection) {
   auto target = EditorShellTestAccess::App(shell).document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
   EditorShellTestAccess::App(shell).setSelection(*target);
-  const std::string sourceBefore(EditorShellTestAccess::App(shell).document().document().source());
+  const std::string sourceBefore(EditorShellTestAccess::App(shell).document().sourceText());
 
   EditorShellTestAccess::ConvertSelectedTextToOutlines(shell);
   (void)EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell);
 
-  EXPECT_EQ(EditorShellTestAccess::App(shell).document().document().source(), sourceBefore);
+  EXPECT_EQ(EditorShellTestAccess::App(shell).document().sourceText(), sourceBefore);
   EXPECT_TRUE(EditorShellTestAccess::LastConvertTextError(shell).empty());
   EXPECT_TRUE(EditorShellTestAccess::App(shell).document().document().querySelector("#target"));
 }
@@ -1399,7 +1399,9 @@ TEST(EditorShellTest, ConvertSelectedTextToOutlinesReplacesTextWithPathGroup) {
   EXPECT_FALSE(document.querySelector("#label").has_value());
   ASSERT_TRUE(document.querySelector("#label_outlines").has_value());
   EXPECT_TRUE(document.querySelector("#label_outlines_0").has_value());
-  EXPECT_NE(document.source().find(R"(id="label_outlines")"), std::string_view::npos);
+  EXPECT_NE(
+      EditorShellTestAccess::App(shell).document().sourceText().find(R"(id="label_outlines")"),
+      std::string_view::npos);
   EXPECT_EQ(EditorShellTestAccess::App(shell).selectedElements().size(), 1u);
   EXPECT_EQ(EditorShellTestAccess::App(shell).selectedElements().front().id(), "label_outlines");
   EXPECT_TRUE(EditorShellTestAccess::LastConvertTextError(shell).empty());
@@ -1418,13 +1420,13 @@ TEST(EditorShellTest, ConvertSelectedTextToOutlinesCapacityRefusalPreservesText)
   const auto label = document.querySelector("#label");
   ASSERT_THAT(label, testing::Ne(std::nullopt));
   app.setSelection(*label);
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
   document.xmlDocument().setSourceEditTreeLimits(0, 128);
 
   EditorShellTestAccess::ConvertSelectedTextToOutlines(shell);
   (void)EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell);
 
-  EXPECT_THAT(document.source(), testing::Eq(sourceBefore));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(sourceBefore));
   EXPECT_THAT(document.querySelector("#label"), testing::Optional(testing::Eq(*label)));
   EXPECT_THAT(document.querySelector("#label_outlines"), testing::Eq(std::nullopt));
   EXPECT_THAT(app.selectedElements(), testing::ElementsAre(*label));
@@ -1450,7 +1452,7 @@ TEST(EditorShellTest, ConvertMultipleTextElementsToOutlinesUsesOneUndoEntry) {
   svg::Renderer renderer;
   renderer.draw(document);
   app.setSelection({*document.querySelector("#first"), *document.querySelector("#second")});
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
 
   EditorShellTestAccess::ConvertSelectedTextToOutlines(shell);
   ASSERT_THAT(EditorShellTestAccess::LastConvertTextError(shell), testing::IsEmpty());
@@ -1463,7 +1465,7 @@ TEST(EditorShellTest, ConvertMultipleTextElementsToOutlinesUsesOneUndoEntry) {
 
   app.undo();
   ASSERT_EQ(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell), true);
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_EQ(app.canUndo(), false);
 }
 
@@ -1485,13 +1487,13 @@ TEST(EditorShellTest, ConvertMultipleTextOutlinesCapacityRefusalRollsBackSelecti
   ASSERT_THAT(first, testing::Ne(std::nullopt));
   ASSERT_THAT(second, testing::Ne(std::nullopt));
   app.setSelection({*first, *second});
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app.document().sourceText());
   document.xmlDocument().setSourceEditTreeLimits(10, 128);
 
   EditorShellTestAccess::ConvertSelectedTextToOutlines(shell);
   (void)EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell);
 
-  EXPECT_THAT(document.source(), testing::Eq(sourceBefore));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(sourceBefore));
   EXPECT_THAT(document.querySelector("#first"), testing::Optional(testing::Eq(*first)));
   EXPECT_THAT(document.querySelector("#second"), testing::Optional(testing::Eq(*second)));
   EXPECT_THAT(document.querySelector("#first_outlines"), testing::Eq(std::nullopt));
@@ -1563,7 +1565,7 @@ TEST(EditorShellTest, RenderPaneTextToolPlainClickCreatesNothing) {
   EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
   ASSERT_TRUE(shell.valid());
   EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
-  const std::string sourceBefore(EditorShellTestAccess::App(shell).document().document().source());
+  const std::string sourceBefore(EditorShellTestAccess::App(shell).document().sourceText());
 
   DriveGlobalShortcut(shell, {ImGuiKey_T});
   ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsText(shell));
@@ -1574,7 +1576,7 @@ TEST(EditorShellTest, RenderPaneTextToolPlainClickCreatesNothing) {
 
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsText(shell));
   EXPECT_FALSE(EditorShellTestAccess::App(shell).selectedElement().has_value());
-  EXPECT_EQ(EditorShellTestAccess::App(shell).document().document().source(), sourceBefore);
+  EXPECT_EQ(EditorShellTestAccess::App(shell).document().sourceText(), sourceBefore);
 }
 
 TEST(EditorShellTest, RenderPaneTextToolDoubleClickCreatesTextSession) {
@@ -1600,7 +1602,7 @@ TEST(EditorShellTest, RenderPaneTextToolDoubleClickCreatesTextSession) {
   (void)EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell);
 
   ASSERT_TRUE(EditorShellTestAccess::App(shell).selectedElement().has_value());
-  const std::string_view source = EditorShellTestAccess::App(shell).document().document().source();
+  const std::string_view source = EditorShellTestAccess::App(shell).document().sourceText();
   EXPECT_NE(source.find(R"(x="24")"), std::string_view::npos);
   EXPECT_NE(source.find(R"(y="34")"), std::string_view::npos);
   EXPECT_NE(source.find(R"(<text)"), std::string_view::npos);
@@ -1635,7 +1637,7 @@ TEST(EditorShellTest, RenderPanePenToolClickDragAndCommitOpenPath) {
   DriveGlobalShortcut(shell, {ImGuiKey_Enter});
   EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
   (void)EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell);
-  EXPECT_NE(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+  EXPECT_NE(EditorShellTestAccess::App(shell).document().sourceText().find("<path"),
             std::string_view::npos);
 }
 
@@ -1674,7 +1676,7 @@ TEST(EditorShellTest, RenderPanePenToolDragsAnchorAndCommitsOnDoubleClick) {
                        /*shift=*/false, /*option=*/false, /*command=*/false,
                        /*doubleClick=*/true);
   EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
-  EXPECT_NE(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+  EXPECT_NE(EditorShellTestAccess::App(shell).document().sourceText().find("<path"),
             std::string_view::npos);
 }
 
@@ -1843,7 +1845,7 @@ rect { fill:blue; }
 
   auto& app = EditorShellTestAccess::App(shell);
   EXPECT_FALSE(EditorShellTestAccess::SourcePaneVisible(shell));
-  ASSERT_EQ(app.document().document().source(), source.getText());
+  ASSERT_EQ(app.document().sourceText(), source.getText());
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
   EXPECT_THAT(target->getComputedStyle().fill.get(),
@@ -1856,7 +1858,7 @@ rect { fill:blue; }
 
   EditorShellTestAccess::UndoStructuredCss(shell);
   EXPECT_EQ(source.getText(), original);
-  EXPECT_EQ(app.document().document().source(), original);
+  EXPECT_EQ(app.document().sourceText(), original);
   EXPECT_FALSE(source.canUndo());
   const auto restored = app.document().document().querySelector("#target");
   ASSERT_THAT(restored, testing::Optional(testing::_));
@@ -2224,7 +2226,7 @@ TEST(EditorShellTest, EditingScopeBreadcrumbMouseClicksExitOneNestedLevelAtATime
   EXPECT_THAT(app.selectedElement(), testing::Optional(*outer));
   EXPECT_FALSE(RenderEditingScopeBreadcrumbFrame(window, shell, "unused").has_value());
   EXPECT_EQ(EditorShellTestAccess::Source(shell).getText(), originalSource);
-  EXPECT_EQ(app.document().document().source(), originalSource);
+  EXPECT_EQ(app.document().sourceText(), originalSource);
   EXPECT_EQ(app.document().documentGeneration(), generation);
   EXPECT_THAT(inner->parentElement(), testing::Optional(*outer));
   EXPECT_THAT(leaf->parentElement(), testing::Optional(*inner));
@@ -2263,7 +2265,7 @@ TEST(EditorShellTest, EditingScopeBreadcrumbAnonymousGroupUsesClickableFallbackL
   EXPECT_FALSE(app.editingScope().has_value());
   EXPECT_THAT(app.selectedElement(), testing::Optional(*group));
   EXPECT_EQ(EditorShellTestAccess::Source(shell).getText(), originalSource);
-  EXPECT_EQ(app.document().document().source(), originalSource);
+  EXPECT_EQ(app.document().sourceText(), originalSource);
   EXPECT_THAT(leaf->parentElement(), testing::Optional(*group));
 }
 
@@ -2302,7 +2304,7 @@ TEST(EditorShellTest, EditingScopeBreadcrumbOutsideClickPreservesScopeAndSelecti
   EXPECT_THAT(app.editingScope(), testing::Optional(*scope));
   EXPECT_THAT(app.selectedElement(), testing::Optional(*leaf));
   EXPECT_EQ(EditorShellTestAccess::Source(shell).getText(), originalSource);
-  EXPECT_EQ(app.document().document().source(), originalSource);
+  EXPECT_EQ(app.document().sourceText(), originalSource);
 }
 
 TEST(EditorShellTest, GlobalShortcutsRouteFileDialogsSaveAndQuit) {
@@ -2357,12 +2359,12 @@ TEST(EditorShellTest, GlobalShortcutsRouteCanvasSelectionAndShapeClipboard) {
 
   DriveGlobalShortcut(shell, {ImGuiKey_V}, /*ctrl=*/true);
   EXPECT_TRUE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
-  EXPECT_NE(EditorShellTestAccess::App(shell).document().document().source().find("target_pasted"),
+  EXPECT_NE(EditorShellTestAccess::App(shell).document().sourceText().find("target_pasted"),
             std::string_view::npos);
 
   DriveGlobalShortcut(shell, {ImGuiKey_F}, /*ctrl=*/true);
   EXPECT_TRUE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
-  EXPECT_NE(EditorShellTestAccess::App(shell).document().document().source().find("target_pasted2"),
+  EXPECT_NE(EditorShellTestAccess::App(shell).document().sourceText().find("target_pasted2"),
             std::string_view::npos);
 
   auto pasted =

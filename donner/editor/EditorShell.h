@@ -569,6 +569,10 @@ private:
   void renderPasteError();
   /// Asks for a frame at once when the message for a refused paste can be shown but is not yet.
   [[nodiscard]] std::optional<float> nextPasteErrorWake() const;
+  /// Shows a non-fatal warning after saving malformed SVG drafts verbatim.
+  void renderSaveWarning();
+  /// Asks for a frame at once when a save warning can be shown but is not yet.
+  [[nodiscard]] std::optional<float> nextSaveWarningWake() const;
   void renderSessionRecordingToolbar(float menuBottom);
   void renderSessionRecordingControls();
   void advanceSessionCountdown();
@@ -1613,6 +1617,8 @@ private:
   std::string sessionRecordingNotice_;
   /// True in the first frame of the paste message, which ImGui uses only to measure it.
   bool pasteErrorAppearing_ = false;
+  /// True in the first frame of the save warning message, which ImGui uses only to measure it.
+  bool saveWarningAppearing_ = false;
   /// Chosen native save path awaiting a render/font readiness retry.
   std::optional<std::string> pendingNativeSavePath_;
   /// The document selected in the native panel; a later document must not inherit its path.
@@ -1742,6 +1748,7 @@ private:
   std::uint64_t browserSavedFrameVersion_ = 0;
   std::chrono::steady_clock::time_point browserSaveDeadline_;
   std::optional<std::string> browserSavedSource_;
+  bool browserSaveHadDrafts_ = false;
   /// Owns where this frame's document pixels land. Constructed once for the
   /// session's presentation target, so the per-frame path carries no platform
   /// fork. Never null after construction.

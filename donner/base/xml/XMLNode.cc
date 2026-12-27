@@ -40,305 +40,25 @@ using donner::components::TreeComponent;
 
 namespace {
 
-// TODO: Move to its own header
-struct SourceOffsetComponent {
+struct ParsedNodeLocation {
   std::optional<FileOffset> startOffset;
   std::optional<FileOffset> endOffset;
-  std::optional<SourceAnchorSpan> anchorSpan;
-  std::optional<SourceAnchorSpan> openingTagSpan;
-  std::optional<SourceAnchorSpan> closingTagSpan;
-  std::optional<SourceAnchorSpan> valueSpan;
-  std::uint64_t anchorSourceVersion = 0;
+  std::optional<SourceRange> openingTagRange;
+  std::optional<SourceRange> closingTagRange;
+  std::optional<SourceRange> valueRange;
 };
 
-struct ProjectionRecordBudget {
-  std::size_t liveRecords = 0;
-  std::size_t liveBytes = 0;
+struct ResolvedSourceSpan {
+  std::size_t start = 0;
+  std::size_t end = 0;
 };
-
-/// Owns an existing source span after its projected XML node can be collected.
-struct ProjectedTextRecord {
-  std::shared_ptr<XMLSourceStore> store;
-  std::shared_ptr<ProjectionRecordBudget> budget;
-  SourceAnchorSpan span;
-  std::optional<SourceAnchorSpan> valueSpan;
-  ResolvedSourceSpan range;
-  std::size_t prefixEnd = 0;
-  Entity originalNode;
-  XMLNode::Type type;
-  RcString value;
-
-  ProjectedTextRecord(std::shared_ptr<XMLSourceStore> sourceStore,
-                      std::shared_ptr<ProjectionRecordBudget> recordBudget,
-                      SourceAnchorSpan sourceSpan, std::optional<SourceAnchorSpan> payloadSpan,
-                      ResolvedSourceSpan sourceRange, Entity node, XMLNode::Type nodeType,
-                      RcString text)
-      : store(std::move(sourceStore)),
-        budget(std::move(recordBudget)),
-        span(sourceSpan),
-        valueSpan(payloadSpan),
-        range(sourceRange),
-        originalNode(node),
-        type(nodeType),
-        value(std::move(text)) {
-    ++budget->liveRecords;
-    budget->liveBytes += value.size();
-  }
-  ProjectedTextRecord(const ProjectedTextRecord&) = delete;
-  ProjectedTextRecord& operator=(const ProjectedTextRecord&) = delete;
-  ProjectedTextRecord(ProjectedTextRecord&&) noexcept = default;
-  ProjectedTextRecord& operator=(ProjectedTextRecord&& other) noexcept {
-    std::swap(store, other.store);
-    std::swap(budget, other.budget);
-    std::swap(span, other.span);
-    std::swap(valueSpan, other.valueSpan);
-    std::swap(range, other.range);
-    std::swap(prefixEnd, other.prefixEnd);
-    std::swap(originalNode, other.originalNode);
-    std::swap(type, other.type);
-    std::swap(value, other.value);
-    return *this;
-  }
-  ~ProjectedTextRecord() {
-    if (store) {
-      store->invalidateAnchor(span.start);
-      store->invalidateAnchor(span.end);
-      if (valueSpan) {
-        store->invalidateAnchor(valueSpan->start);
-        store->invalidateAnchor(valueSpan->end);
-      }
-    }
-    if (budget) {
-      --budget->liveRecords;
-      budget->liveBytes -= value.size();
-    }
-  }
-};
-static_assert(!std::is_copy_constructible_v<ProjectedTextRecord>);
-static_assert(std::is_nothrow_move_constructible_v<ProjectedTextRecord>);
-static_assert(std::is_nothrow_move_assignable_v<ProjectedTextRecord>);
-
-struct ProjectedTextRecordsComponent {
-  ProjectedTextRecordsComponent() = default;
-  ProjectedTextRecordsComponent(const ProjectedTextRecordsComponent&) = delete;
-  ProjectedTextRecordsComponent& operator=(const ProjectedTextRecordsComponent&) = delete;
-  ProjectedTextRecordsComponent(ProjectedTextRecordsComponent&&) noexcept = default;
-  ProjectedTextRecordsComponent& operator=(ProjectedTextRecordsComponent&&) noexcept = default;
-  std::vector<ProjectedTextRecord> records;
-  std::uint64_t spanResolutions = 0;
-  XMLSourceStore* indexedStore = nullptr;
-  std::optional<std::uint64_t> indexedVersion;
-};
-static_assert(!std::is_copy_constructible_v<ProjectedTextRecordsComponent>);
-static_assert(std::is_nothrow_move_constructible_v<ProjectedTextRecordsComponent>);
-static_assert(std::is_nothrow_move_assignable_v<ProjectedTextRecordsComponent>);
-
-/// Maintain the interval index after insertion or erasure; chronological capture appends once.
-void UpdateProjectionPrefix(ProjectedTextRecordsComponent& component, std::size_t start) {
-  std::size_t end = start == 0 ? 0 : component.records[start - 1].prefixEnd;
-  for (std::size_t i = start; i < component.records.size(); ++i) {
-    end = std::max(end, component.records[i].range.end);
-    component.records[i].prefixEnd = end;
-  }
-}
-
-/// Only a surviving raw XML handle needs this link to invalidate its parent-owned record.
-struct ProjectedTextParentComponent {
-  Entity parent;
-};
-
-void ClearTextProjectionProvenance(EntityHandle handle) {
-  if (const auto* link = handle.try_get<ProjectedTextParentComponent>();
-      link && handle.registry()->valid(link->parent)) {
-    if (auto* records = handle.registry()->try_get<ProjectedTextRecordsComponent>(link->parent)) {
-      const Entity original = handle.entity();
-      if (std::erase_if(records->records, [original](const auto& record) {
-            return record.originalNode == original;
-          }) != 0) {
-        UpdateProjectionPrefix(*records, 0);
-      }
-    }
-  }
-  handle.remove<ProjectedTextParentComponent>();
-}
-
-XMLSourceStore* GetSourceStore(EntityHandle handle) {
-  return handle.registry()->ctx().get<XMLDocumentContext>().sourceStoreHolder->store.get();
-}
-
-void InvalidateAnchors(XMLSourceStore& sourceStore, SourceAnchorSpan span) {
-  sourceStore.invalidateAnchor(span.start);
-  sourceStore.invalidateAnchor(span.end);
-}
-
-void InvalidateOptionalAnchors(XMLSourceStore& sourceStore, std::optional<SourceAnchorSpan>& span) {
-  if (span.has_value()) {
-    InvalidateAnchors(sourceStore, *span);
-    span = std::nullopt;
-  }
-}
-
-SourceAnchorId ToAnchorId(std::uint32_t value) {
-  return SourceAnchorId{value};
-}
-
-SourceAnchorSpan FullSpan(const AttributesComponent::AttributeSourceAnchors& anchors) {
-  return SourceAnchorSpan{
-      .start = ToAnchorId(anchors.fullStartAnchorId),
-      .end = ToAnchorId(anchors.fullEndAnchorId),
-  };
-}
-
-SourceAnchorSpan ValueSpan(const AttributesComponent::AttributeSourceAnchors& anchors) {
-  return SourceAnchorSpan{
-      .start = ToAnchorId(anchors.valueStartAnchorId),
-      .end = ToAnchorId(anchors.valueEndAnchorId),
-  };
-}
-
-void InvalidateAttributeAnchors(XMLSourceStore& sourceStore,
-                                const AttributesComponent::AttributeSourceAnchors& anchors) {
-  sourceStore.invalidateAnchor(ToAnchorId(anchors.fullStartAnchorId));
-  sourceStore.invalidateAnchor(ToAnchorId(anchors.fullEndAnchorId));
-  sourceStore.invalidateAnchor(ToAnchorId(anchors.valueStartAnchorId));
-  sourceStore.invalidateAnchor(ToAnchorId(anchors.valueEndAnchorId));
-}
-
-std::optional<SourceRange> ResolveSourceRange(XMLSourceStore& sourceStore, SourceAnchorSpan span) {
-  std::optional<ResolvedSourceSpan> resolved = sourceStore.resolveSpan(span);
-  if (!resolved.has_value()) {
-    return std::nullopt;
-  }
-
-  return SourceRange{
-      FileOffset::Offset(resolved->start),
-      FileOffset::Offset(resolved->end),
-  };
-}
-
-std::optional<SourceRange> ResolveAuxiliarySourceRange(
-    EntityHandle handle, const std::optional<SourceAnchorSpan>& span) {
-  XMLSourceStore* sourceStore = GetSourceStore(handle);
-  if (sourceStore == nullptr || !span.has_value()) {
-    return std::nullopt;
-  }
-
-  return ResolveSourceRange(*sourceStore, *span);
-}
-
-void SetAuxiliarySourceAnchorSpan(EntityHandle handle, std::optional<SourceAnchorSpan>& target,
-                                  SourceRange range, SourceAnchorBias startBias,
-                                  SourceAnchorBias endBias) {
-  XMLSourceStore* sourceStore = GetSourceStore(handle);
-  if (sourceStore == nullptr || !range.start.offset.has_value() || !range.end.offset.has_value() ||
-      *range.end.offset < *range.start.offset) {
-    if (sourceStore != nullptr) {
-      InvalidateOptionalAnchors(*sourceStore, target);
-    }
-    target = std::nullopt;
-    return;
-  }
-
-  InvalidateOptionalAnchors(*sourceStore, target);
-  target = sourceStore->createSpan(*range.start.offset, *range.end.offset, startBias, endBias);
-}
-
-void UpdateSourceAnchorSpan(EntityHandle handle, SourceOffsetComponent& offset) {
-  XMLSourceStore* sourceStore = GetSourceStore(handle);
-  if (sourceStore == nullptr || !offset.startOffset.has_value() || !offset.endOffset.has_value() ||
-      !offset.startOffset->offset.has_value() || !offset.endOffset->offset.has_value()) {
-    return;
-  }
-
-  if (offset.anchorSpan.has_value()) {
-    InvalidateAnchors(*sourceStore, *offset.anchorSpan);
-    offset.anchorSpan = std::nullopt;
-  }
-
-  const XMLNode::Type nodeType = handle.get<XMLNodeTypeComponent>().type();
-  const SourceAnchorBias startBias =
-      nodeType == XMLNode::Type::Data ? SourceAnchorBias::Before : SourceAnchorBias::After;
-  const SourceAnchorBias endBias =
-      nodeType == XMLNode::Type::Data ? SourceAnchorBias::After : SourceAnchorBias::Before;
-  offset.anchorSpan = sourceStore->createSpan(offset.startOffset->offset.value(),
-                                              offset.endOffset->offset.value(), startBias, endBias);
-  if (offset.anchorSpan.has_value()) {
-    offset.anchorSourceVersion = sourceStore->sourceVersion();
-  }
-}
-
-/**
- * Replace the stored offsets with the node's current position if the source has changed since they
- * were stored, so that setting one endpoint keeps the other where it is now. An endpoint whose text
- * was deleted is cleared.
- */
-void MoveStoredOffsetsToCurrentSource(EntityHandle handle, SourceOffsetComponent& offset) {
-  XMLSourceStore* sourceStore = GetSourceStore(handle);
-  if (sourceStore == nullptr || !offset.anchorSpan.has_value() ||
-      sourceStore->sourceVersion() == offset.anchorSourceVersion) {
-    return;
-  }
-
-  const auto resolve = [sourceStore](SourceAnchorId anchor) {
-    const std::optional<std::size_t> resolved = sourceStore->resolveAnchor(anchor);
-    return resolved.has_value() ? std::make_optional(FileOffset::Offset(*resolved)) : std::nullopt;
-  };
-  offset.startOffset = resolve(offset.anchorSpan->start);
-  offset.endOffset = resolve(offset.anchorSpan->end);
-  InvalidateAnchors(*sourceStore, *offset.anchorSpan);
-  offset.anchorSpan = std::nullopt;
-}
-
-/// Attach line and column numbers to a node offset recorded by the parser. The parser stores
-/// plain byte offsets because resolving line numbers for every node costs more than the rest of
-/// the parse; node offsets are the ones surfaced in diagnostics, so they are resolved on read.
-std::optional<FileOffset> AddLineInfo(std::optional<FileOffset> offset,
-                                      XMLSourceStore* sourceStore) {
-  if (sourceStore == nullptr || !offset.has_value()) {
-    return offset;
-  }
-
-  return sourceStore->resolveLineInfo(*offset);
-}
-
-std::optional<FileOffset> ResolveStartOffset(const SourceOffsetComponent& offset,
-                                             XMLSourceStore* sourceStore) {
-  if (sourceStore != nullptr && offset.anchorSpan.has_value() &&
-      sourceStore->sourceVersion() != offset.anchorSourceVersion) {
-    std::optional<std::size_t> resolved = sourceStore->resolveAnchor(offset.anchorSpan->start);
-    if (!resolved.has_value()) {
-      return std::nullopt;
-    }
-
-    return FileOffset::Offset(*resolved);
-  }
-
-  return AddLineInfo(offset.startOffset, sourceStore);
-}
-
-std::optional<FileOffset> ResolveEndOffset(const SourceOffsetComponent& offset,
-                                           XMLSourceStore* sourceStore) {
-  if (sourceStore != nullptr && offset.anchorSpan.has_value() &&
-      sourceStore->sourceVersion() != offset.anchorSourceVersion) {
-    std::optional<std::size_t> resolved = sourceStore->resolveAnchor(offset.anchorSpan->end);
-    if (!resolved.has_value()) {
-      return std::nullopt;
-    }
-
-    return FileOffset::Offset(*resolved);
-  }
-
-  return AddLineInfo(offset.endOffset, sourceStore);
-}
 
 }  // namespace
 
 namespace internal {
 
-/// Actual source-span resolutions performed by this parent's projection bookkeeping.
-std::uint64_t ProjectedTextSpanResolutionCountForTesting(const XMLNode& parent) {
-  const auto* records = parent.entityHandle().try_get<ProjectedTextRecordsComponent>();
-  return records ? records->spanResolutions : 0;
+std::uint64_t ProjectedTextSpanResolutionCountForTesting(const XMLNode& /*parent*/) {
+  return 0;
 }
 
 }  // namespace internal
@@ -364,17 +84,12 @@ bool IsXmlNodeEntity(const Registry& registry, Entity entity) {
 }
 
 std::optional<ResolvedSourceSpan> ResolvedNodeSpan(EntityHandle node) {
-  const auto* source = node.try_get<SourceOffsetComponent>();
-  if (source == nullptr) {
+  const auto* loc = node.try_get<ParsedNodeLocation>();
+  if (loc == nullptr || !loc->startOffset || !loc->endOffset || !loc->startOffset->offset ||
+      !loc->endOffset->offset || *loc->startOffset->offset >= *loc->endOffset->offset) {
     return std::nullopt;
   }
-  XMLSourceStore* store = GetSourceStore(node);
-  const auto start = ResolveStartOffset(*source, store);
-  const auto end = ResolveEndOffset(*source, store);
-  if (!start || !end || !start->offset || !end->offset || *start->offset >= *end->offset) {
-    return std::nullopt;
-  }
-  return ResolvedSourceSpan{*start->offset, *end->offset};
+  return ResolvedSourceSpan{*loc->startOffset->offset, *loc->endOffset->offset};
 }
 
 bool ContainsSpan(const ResolvedSourceSpan& outer, const ResolvedSourceSpan& inner) {
@@ -475,115 +190,6 @@ SourceRange TextRangeWithoutChildren(EntityHandle parent, const SourceRange& tex
   const ResolvedSourceSpan result =
       TextSpanWithoutChildren(span, NonTextChildSpans(parent, span.start));
   return SourceRange{FileOffset::Offset(result.start), FileOffset::Offset(result.end)};
-}
-
-void PruneProjectedTextRecords(ProjectedTextRecordsComponent& component, XMLSourceStore* store) {
-  const std::uint64_t version = store ? store->sourceVersion() : 0;
-  if (component.indexedStore == store && component.indexedVersion == version) {
-    return;
-  }
-  std::erase_if(component.records, [store, &component](auto& record) {
-    if (record.store.get() != store) {
-      return true;
-    }
-    ++component.spanResolutions;
-    const auto span = store->resolveSpan(record.span);
-    if (!span.has_value() || span->start >= span->end) {
-      return true;
-    }
-    record.range = *span;
-    return false;
-  });
-  donner::CompactSort(
-      component.records.begin(), component.records.end(),
-      [](const auto& left, const auto& right) { return left.range.start < right.range.start; });
-  UpdateProjectionPrefix(component, 0);
-  component.indexedStore = store;
-  component.indexedVersion = version;
-}
-
-void EraseOverlappingProjections(ProjectedTextRecordsComponent& component,
-                                 const ResolvedSourceSpan& span) {
-  const auto first = std::lower_bound(
-      component.records.begin(), component.records.end(), span.start,
-      [](const auto& record, std::size_t start) { return record.prefixEnd <= start; });
-  const auto last = std::lower_bound(
-      first, component.records.end(), span.end,
-      [](const auto& record, std::size_t end) { return record.range.start < end; });
-  const std::size_t index = std::distance(component.records.begin(), first);
-  const auto retainedEnd = std::remove_if(first, last, [&](const auto& record) {
-    return record.range.start < span.end && span.start < record.range.end;
-  });
-  if (retainedEnd != last) {
-    component.records.erase(retainedEnd, last);
-    UpdateProjectionPrefix(component, index);
-  }
-}
-
-/// A retained incarnation supersedes any older projected text overlapping its source span.
-void ClearOverlappingTextProjection(EntityHandle child, Entity parent) {
-  if (parent == entt::null || !child.registry()->valid(parent) ||
-      !child.all_of<XMLNodeTypeComponent>()) {
-    return;
-  }
-  const XMLNode::Type type = child.get<XMLNodeTypeComponent>().type();
-  if (type != XMLNode::Type::Data && type != XMLNode::Type::CData) {
-    return;
-  }
-  auto* records = child.registry()->try_get<ProjectedTextRecordsComponent>(parent);
-  if (records == nullptr) {
-    return;
-  }
-  XMLSourceStore* store = GetSourceStore(child);
-  PruneProjectedTextRecords(*records, store);
-  if (const auto span = ResolvedNodeSpan(child); span.has_value()) {
-    EraseOverlappingProjections(*records, *span);
-  }
-}
-
-std::shared_ptr<ProjectionRecordBudget> GetProjectionRecordBudget(Registry& registry) {
-  using Budget = std::shared_ptr<ProjectionRecordBudget>;
-  if (!registry.ctx().contains<Budget>()) {
-    registry.ctx().emplace<Budget>(std::make_shared<ProjectionRecordBudget>());
-  }
-  return registry.ctx().get<Budget>();
-}
-
-void CaptureProjectedText(EntityHandle child, EntityHandle parent) {
-  auto& context = child.registry()->ctx().get<XMLDocumentContext>();
-  const auto store = context.sourceStoreHolder->store;
-  auto* source = child.try_get<SourceOffsetComponent>();
-  if (!store || !source || !source->anchorSpan) {
-    return;
-  }
-  auto& records = parent.get_or_emplace<ProjectedTextRecordsComponent>();
-  ++records.spanResolutions;
-  const auto span = store->resolveSpan(*source->anchorSpan);
-  if (!span || span->start >= span->end) {
-    return;
-  }
-  PruneProjectedTextRecords(records, store.get());
-  const auto budget = GetProjectionRecordBudget(*child.registry());
-  if (budget->liveRecords >= context.maximumSourceEditTreeNodes) {
-    return;
-  }
-  const RcString& value = child.get<components::XMLValueComponent>().value;
-  const std::size_t maximumBytes = store->resourceLimits().maximumSourceSize;
-  if (budget->liveBytes > maximumBytes || value.size() > maximumBytes - budget->liveBytes) {
-    return;
-  }
-  // The record takes ownership before clearing the child's source metadata.
-  const SourceAnchorSpan anchors = *std::exchange(source->anchorSpan, std::nullopt);
-  const auto type = child.get<XMLNodeTypeComponent>().type();
-  const auto valueAnchors =
-      type == XMLNode::Type::CData ? std::exchange(source->valueSpan, std::nullopt) : std::nullopt;
-  const auto position = std::lower_bound(
-      records.records.begin(), records.records.end(), span->start,
-      [](const auto& record, std::size_t start) { return record.range.start < start; });
-  const std::size_t index = std::distance(records.records.begin(), position);
-  records.records.emplace(position, store, budget, anchors, valueAnchors, *span, child.entity(),
-                          type, value);
-  UpdateProjectionPrefix(records, index);
 }
 
 }  // namespace
@@ -698,10 +304,33 @@ std::optional<RcString> XMLNode::value() const {
   }
 }
 
+void XMLNode::setValueWithoutReport(const RcStringOrRef& value) {
+  const EntityHandle handle = liveHandle();
+  auto& ctx = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
+  ctx.setValue(handle, value);
+}
+
 void XMLNode::setValue(const RcStringOrRef& value) {
   const EntityHandle handle = liveHandle();
-  ClearTextProjectionProvenance(handle);
-  handle.registry()->ctx().get<donner::components::TreeMutationContext>().setValue(handle, value);
+  auto& ctx = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
+  if (ctx.observer != nullptr) {
+    std::vector<donner::components::TreeChange> group{
+        donner::components::TreeChange::ReplaceText(handle, RcString(value))};
+    (void)ExecuteTreeChanges(*handle.registry(), group);
+    return;
+  }
+  std::shared_ptr<void> writeBatch =
+      ctx.modelHooks.acquireWriteBatch ? ctx.modelHooks.acquireWriteBatch() : nullptr;
+  ctx.setValue(handle, value);
+  if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
+    xmlCtx->attachedCountsValid = false;
+  }
+  if (ctx.modelHooks.applyContents) {
+    ctx.modelHooks.applyContents(handle);
+  }
+  if (ctx.modelHooks.bumpRevision) {
+    ctx.modelHooks.bumpRevision(handle);
+  }
 }
 
 bool XMLNode::hasAttribute(const XMLQualifiedNameRef& name) const {
@@ -714,54 +343,64 @@ std::optional<RcString> XMLNode::getAttribute(const XMLQualifiedNameRef& name) c
   return attributes != nullptr ? attributes->getAttribute(name) : std::nullopt;
 }
 
+const donner::components::TreeObserver* GetTreeObserver(EntityHandle handle) {
+  const auto* ctx = handle.registry()->ctx().find<donner::components::TreeMutationContext>();
+  return ctx != nullptr ? ctx->observer : nullptr;
+}
+
 std::optional<SourceRange> XMLNode::getNodeLocation() const {
   const EntityHandle handle = liveHandle();
-  if (const auto* offset = handle.try_get<SourceOffsetComponent>()) {
-    std::optional<FileOffset> start = ResolveStartOffset(*offset, GetSourceStore(handle));
-    std::optional<FileOffset> end = ResolveEndOffset(*offset, GetSourceStore(handle));
-    if (start.has_value() && end.has_value()) {
-      const SourceRange range{*start, *end};
+  if (const auto* observer = GetTreeObserver(handle)) {
+    return observer->nodeRange(handle);
+  }
+  if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
+    if (loc->startOffset.has_value() && loc->endOffset.has_value()) {
+      const SourceRange range{*loc->startOffset, *loc->endOffset};
       return type() == Type::Data ? TextRangeWithoutSiblings(handle, range) : range;
     }
   }
-
   return std::nullopt;
 }
 
 std::optional<SourceRange> XMLNode::getOpeningTagLocation() const {
   const EntityHandle handle = liveHandle();
-  if (const auto* offset = handle.try_get<SourceOffsetComponent>()) {
-    return ResolveAuxiliarySourceRange(handle, offset->openingTagSpan);
+  if (const auto* observer = GetTreeObserver(handle)) {
+    return observer->openingTagRange(handle);
   }
-
+  if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
+    return loc->openingTagRange;
+  }
   return std::nullopt;
 }
 
 std::optional<SourceRange> XMLNode::getClosingTagLocation() const {
   const EntityHandle handle = liveHandle();
-  if (const auto* offset = handle.try_get<SourceOffsetComponent>()) {
-    return ResolveAuxiliarySourceRange(handle, offset->closingTagSpan);
+  if (const auto* observer = GetTreeObserver(handle)) {
+    return observer->closingTagRange(handle);
   }
-
+  if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
+    return loc->closingTagRange;
+  }
   return std::nullopt;
 }
 
 std::optional<SourceRange> XMLNode::getValueLocation() const {
   const EntityHandle handle = liveHandle();
-  if (const auto* offset = handle.try_get<SourceOffsetComponent>()) {
-    const std::optional<SourceRange> range = ResolveAuxiliarySourceRange(handle, offset->valueSpan);
-    if (!range) {
+  if (const auto* observer = GetTreeObserver(handle)) {
+    return observer->valueRange(handle);
+  }
+  if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
+    if (!loc->valueRange.has_value()) {
       return std::nullopt;
     }
     if (type() == Type::Data) {
-      return TextRangeWithoutSiblings(handle, *range);
+      return TextRangeWithoutSiblings(handle, *loc->valueRange);
     }
     if (type() == Type::Element) {
-      return TextRangeWithoutChildren(handle, *range);
+      return TextRangeWithoutChildren(handle, *loc->valueRange);
     }
-    return range;
+    return loc->valueRange;
   }
-
   return std::nullopt;
 }
 
@@ -772,44 +411,36 @@ std::optional<SourceRange> XMLNode::getAttributeLocation(std::string_view xmlInp
     return sourceLocation->fullRange;
   }
 
-  if (const auto* offset = handle.try_get<SourceOffsetComponent>()) {
-    std::optional<FileOffset> start = ResolveStartOffset(*offset, GetSourceStore(handle));
-    if (start.has_value()) {
-      if (auto maybeLocation = XMLParser::GetAttributeLocation(xmlInput, start.value(), name)) {
-        return maybeLocation;
-      }
+  if (const auto* loc = handle.try_get<ParsedNodeLocation>(); loc && loc->startOffset.has_value()) {
+    if (auto maybeLocation = XMLParser::GetAttributeLocation(xmlInput, *loc->startOffset, name)) {
+      return maybeLocation;
     }
   }
 
   return std::nullopt;
 }
 
+std::optional<XMLAttributeSourceLocation> ObserverAttributeSourceLocation(
+    const donner::components::TreeObserver& observer, EntityHandle handle,
+    const XMLQualifiedNameRef& name) {
+  const std::optional<SourceRange> fullRange = observer.attributeRange(handle, name);
+  const std::optional<SourceRange> valueRange = observer.attributeValueRange(handle, name);
+  if (!fullRange.has_value() || !valueRange.has_value() || !valueRange->start.offset.has_value()) {
+    return std::nullopt;
+  }
+  const std::string_view source = observer.sourceText();
+  const std::size_t quotePos = *valueRange->start.offset;
+  const char quote = (quotePos > 0 && quotePos <= source.size()) ? source[quotePos - 1] : '"';
+  return XMLAttributeSourceLocation{*fullRange, *valueRange, quote};
+}
+
 std::optional<XMLAttributeSourceLocation> XMLNode::getAttributeSourceLocation(
     const XMLQualifiedNameRef& name) const {
   const EntityHandle handle = liveHandle();
-  const auto* attributes = handle.try_get<AttributesComponent>();
-  if (attributes == nullptr) {
-    return std::nullopt;
+  if (const auto* observer = GetTreeObserver(handle)) {
+    return ObserverAttributeSourceLocation(*observer, handle, name);
   }
-
-  std::optional<AttributesComponent::AttributeSourceAnchors> anchors =
-      attributes->getAttributeSourceAnchors(name);
-  XMLSourceStore* sourceStore = GetSourceStore(handle);
-  if (!anchors.has_value() || !anchors->isValid() || sourceStore == nullptr) {
-    return std::nullopt;
-  }
-
-  std::optional<SourceRange> fullRange = ResolveSourceRange(*sourceStore, FullSpan(*anchors));
-  std::optional<SourceRange> valueRange = ResolveSourceRange(*sourceStore, ValueSpan(*anchors));
-  if (!fullRange.has_value() || !valueRange.has_value()) {
-    return std::nullopt;
-  }
-
-  return XMLAttributeSourceLocation{
-      .fullRange = *fullRange,
-      .valueRange = *valueRange,
-      .quote = anchors->quote,
-  };
+  return std::nullopt;
 }
 
 namespace {
@@ -927,66 +558,21 @@ std::optional<SourceRange> MapDecodedRange(std::string_view source, const Source
                                 rawStart);
 }
 
-std::optional<SourceRange> ProjectedRecordValueRange(std::string_view source,
-                                                     const XMLSourceStore& store,
-                                                     const ProjectedTextRecord& record) {
-  if (record.store.get() != &store) {
-    return std::nullopt;
-  }
-  if (record.type == XMLNode::Type::CData && !record.valueSpan) {
-    return std::nullopt;
-  }
-  const auto span = store.resolveSpan(record.valueSpan.value_or(record.span));
-  if (!span || span->start > span->end || span->end > source.size()) {
-    return std::nullopt;
-  }
-  return SourceRange{FileOffset::Offset(span->start), FileOffset::Offset(span->end)};
-}
-
-std::optional<SourceRange> MapProjectedRecords(EntityHandle parent, const XMLSourceStore& store,
-                                               std::string_view decoded, std::size_t start,
-                                               std::size_t end) {
-  const auto& records = parent.get<ProjectedTextRecordsComponent>();
-  const std::string_view source = store.source();
-  std::size_t position = 0;
-  std::optional<SourceRange> result;
-  for (const auto& record : records.records) {
-    const std::string_view value(record.value);
-    if (!decoded.substr(position).starts_with(value)) {
-      return std::nullopt;
-    }
-    if (start >= position && end - position <= value.size()) {
-      auto authored = ProjectedRecordValueRange(source, store, record);
-      if (!authored) {
-        return std::nullopt;
-      }
-      if (record.type == XMLNode::Type::Data) {
-        authored = TextRangeWithoutChildren(parent, *authored);
-      }
-      result = MapDecodedRange(
-          source, *authored, value,
-          {FileOffset::Offset(start - position), FileOffset::Offset(end - position)});
-    }
-    position += value.size();
-  }
-  return position == decoded.size() ? result : std::nullopt;
-}
-
 }  // namespace
 
 std::optional<SourceRange> XMLNode::mapDecodedAttributeRange(
     const XMLQualifiedNameRef& name, const SourceRange& decodedRange) const {
+  const auto* observer = GetTreeObserver(liveHandle());
   const auto decoded = getAttribute(name);
   const auto location = getAttributeSourceLocation(name);
-  const auto* store = GetSourceStore(liveHandle());
-  return decoded && location && store
-             ? MapDecodedRange(store->source(), location->valueRange, *decoded, decodedRange)
+  return observer && decoded && location
+             ? MapDecodedRange(observer->sourceText(), location->valueRange, *decoded, decodedRange)
              : std::nullopt;
 }
 
 std::optional<SourceRange> XMLNode::mapDecodedTextRange(const SourceRange& decodedRange) const {
-  const auto* store = GetSourceStore(liveHandle());
-  if (!store || (type() != Type::Data && type() != Type::CData)) {
+  const auto* observer = GetTreeObserver(liveHandle());
+  if (!observer || (type() != Type::Data && type() != Type::CData)) {
     return std::nullopt;
   }
   auto location = getValueLocation();
@@ -994,27 +580,25 @@ std::optional<SourceRange> XMLNode::mapDecodedTextRange(const SourceRange& decod
     location = getNodeLocation();
   }
   const auto decoded = value();
-  return decoded && location ? MapDecodedRange(store->source(), *location, *decoded, decodedRange)
-                             : std::nullopt;
+  return decoded && location
+             ? MapDecodedRange(observer->sourceText(), *location, *decoded, decodedRange)
+             : std::nullopt;
 }
 
 std::optional<SourceRange> XMLNode::mapProjectedTextRange(std::string_view decodedText,
                                                           const SourceRange& decodedRange) const {
-  const EntityHandle handle = liveHandle();
-  const auto* store = GetSourceStore(handle);
+  const auto* observer = GetTreeObserver(liveHandle());
   const auto start = decodedRange.start.offset;
   const auto end = decodedRange.end.offset;
-  if (!store || !start || !end || *start >= *end || *end > decodedText.size()) {
+  if (!observer || !start || !end || *start >= *end || *end > decodedText.size()) {
     return std::nullopt;
   }
   const auto valueRange = getValueLocation();
   if (const auto decoded = value();
       valueRange && decoded && std::string_view(*decoded) == decodedText) {
-    return MapDecodedRange(store->source(), *valueRange, decodedText, decodedRange);
+    return MapDecodedRange(observer->sourceText(), *valueRange, decodedText, decodedRange);
   }
-  return handle.all_of<ProjectedTextRecordsComponent>()
-             ? MapProjectedRecords(handle, *store, decodedText, *start, *end)
-             : std::nullopt;
+  return std::nullopt;
 }
 
 void XMLDecodedTextSourceMap::addChunk(std::string_view source,
@@ -1152,35 +736,38 @@ std::optional<std::size_t> XMLNode::decodedAttributeSourceWork(
 
 std::optional<XMLDecodedTextSourceMap> XMLNode::decodedAttributeSourceMap(
     const XMLQualifiedNameRef& name) const {
-  const auto* store = GetSourceStore(liveHandle());
+  const EntityHandle handle = liveHandle();
+  const auto* observer = GetTreeObserver(handle);
   const auto decoded = getAttribute(name);
   const auto authored = getAttributeSourceLocation(name);
-  if (!store || !decoded || !authored) {
+  if (!observer || !decoded || !authored) {
     return std::nullopt;
   }
   XMLDecodedTextSourceMap mapping;
-  mapping.addChunk(store->source(), authored->valueRange, *decoded, 0);
+  mapping.addChunk(observer->sourceText(), authored->valueRange, *decoded, 0);
   return mapping;
 }
 
 std::optional<XMLDecodedTextSourceMap> XMLNode::decodedTextSourceMap(
     std::string_view decodedText) const {
-  const auto* store = GetSourceStore(liveHandle());
-  if (!store) {
+  const EntityHandle handle = liveHandle();
+  const auto* observer = GetTreeObserver(handle);
+  if (!observer) {
     return std::nullopt;
   }
+  const std::string_view source = observer->sourceText();
   if (firstChild()) {
-    return attachedDecodedTextSourceMap(store->source(), decodedText);
+    return attachedDecodedTextSourceMap(source, decodedText);
   }
 
   const auto valueRange = getValueLocation();
   if (const auto decoded = value();
       valueRange && decoded && std::string_view(*decoded) == decodedText) {
     XMLDecodedTextSourceMap mapping;
-    mapping.addChunk(store->source(), valueRange, decodedText, 0);
+    mapping.addChunk(source, valueRange, decodedText, 0);
     return mapping;
   }
-  return projectedDecodedTextSourceMap(*store, decodedText);
+  return std::nullopt;
 }
 
 std::optional<XMLDecodedTextSourceMap> XMLNode::attachedDecodedTextSourceMap(
@@ -1208,111 +795,14 @@ std::optional<XMLDecodedTextSourceMap> XMLNode::attachedDecodedTextSourceMap(
   return offset == decodedText.size() ? std::optional(std::move(mapping)) : std::nullopt;
 }
 
-std::optional<XMLDecodedTextSourceMap> XMLNode::projectedDecodedTextSourceMap(
-    const XMLSourceStore& store, std::string_view decodedText) const {
-  XMLDecodedTextSourceMap mapping;
-  const auto source = store.source();
-  std::size_t offset = 0;
-  const auto* records = liveHandle().try_get<ProjectedTextRecordsComponent>();
-  if (!records) {
-    return std::nullopt;
-  }
-  for (const auto& record : records->records) {
-    const std::string_view decoded(record.value);
-    if (!decodedText.substr(offset).starts_with(decoded)) {
-      return std::nullopt;
-    }
-    mapping.addChunk(source, ProjectedRecordValueRange(source, store, record), decoded, offset);
-    offset += decoded.size();
-  }
-  return offset == decodedText.size() ? std::optional(std::move(mapping)) : std::nullopt;
-}
-
-void XMLNode::setAttributeSourceLocation(const XMLQualifiedNameRef& name, SourceRange fullRange,
-                                         SourceRange valueRange, char quote) {
-  const EntityHandle handle = liveHandle();
-  auto& attributes = handle.get_or_emplace<AttributesComponent>();
-
-  // Every step below - the existence check, the read of the previous anchors, the write of the new
-  // ones, and the clear on each failure path - concerns the same attribute. Resolve it once; the
-  // attribute set is not modified in between, so the slot stays valid for the whole function.
-  std::optional<AttributesComponent::AttributeSourceAnchors>* anchorSlot =
-      attributes.attributeSourceAnchorsSlot(name);
-  if (anchorSlot == nullptr) {
-    return;
-  }
-
-  XMLSourceStore* sourceStore = GetSourceStore(handle);
-
-  // Drop whatever anchors the attribute currently has, releasing them from the source store.
-  const auto clearAnchors = [sourceStore, anchorSlot]() {
-    if (sourceStore != nullptr && anchorSlot->has_value()) {
-      InvalidateAttributeAnchors(*sourceStore, **anchorSlot);
-    }
-    anchorSlot->reset();
-  };
-
-  if (sourceStore == nullptr || !fullRange.start.offset.has_value() ||
-      !fullRange.end.offset.has_value() || !valueRange.start.offset.has_value() ||
-      !valueRange.end.offset.has_value()) {
-    clearAnchors();
-    return;
-  }
-
-  const std::size_t fullStart = *fullRange.start.offset;
-  const std::size_t fullEnd = *fullRange.end.offset;
-  const std::size_t valueStart = *valueRange.start.offset;
-  const std::size_t valueEnd = *valueRange.end.offset;
-  if (fullEnd < fullStart || valueEnd < valueStart || valueStart < fullStart ||
-      valueEnd > fullEnd) {
-    clearAnchors();
-    return;
-  }
-
-  std::optional<SourceAnchorSpan> fullSpan = sourceStore->createSpan(
-      fullStart, fullEnd, SourceAnchorBias::After, SourceAnchorBias::Before);
-  if (!fullSpan.has_value()) {
-    clearAnchors();
-    return;
-  }
-
-  std::optional<SourceAnchorSpan> valueSpan = sourceStore->createSpan(
-      valueStart, valueEnd, SourceAnchorBias::Before, SourceAnchorBias::After);
-  if (!valueSpan.has_value()) {
-    InvalidateAnchors(*sourceStore, *fullSpan);
-    clearAnchors();
-    return;
-  }
-
-  if (anchorSlot->has_value()) {
-    InvalidateAttributeAnchors(*sourceStore, **anchorSlot);
-  }
-
-  *anchorSlot = AttributesComponent::AttributeSourceAnchors{
-      .fullStartAnchorId = fullSpan->start.value,
-      .fullEndAnchorId = fullSpan->end.value,
-      .valueStartAnchorId = valueSpan->start.value,
-      .valueEndAnchorId = valueSpan->end.value,
-      .quote = (quote == '\'' || quote == '"') ? quote : '"',
-  };
-}
+void XMLNode::setAttributeSourceLocation(const XMLQualifiedNameRef& /*name*/,
+                                         SourceRange /*fullRange*/, SourceRange /*valueRange*/,
+                                         char /*quote*/) {}
 
 void XMLNode::clearAttributeSourceLocation(const XMLQualifiedNameRef& name) {
-  const EntityHandle handle = liveHandle();
-  auto* attributes = handle.try_get<AttributesComponent>();
-  if (attributes == nullptr) {
-    return;
+  if (auto* attributes = liveHandle().try_get<AttributesComponent>()) {
+    attributes->clearAttributeSourceAnchors(name);
   }
-
-  XMLSourceStore* sourceStore = GetSourceStore(handle);
-  if (sourceStore != nullptr) {
-    if (std::optional<AttributesComponent::AttributeSourceAnchors> anchors =
-            attributes->getAttributeSourceAnchors(name)) {
-      InvalidateAttributeAnchors(*sourceStore, *anchors);
-    }
-  }
-
-  attributes->clearAttributeSourceAnchors(name);
 }
 
 SmallVector<XMLQualifiedNameRef, 10> XMLNode::attributes() const {
@@ -1326,16 +816,64 @@ std::optional<RcString> XMLNode::getNamespaceUri(const RcString& prefix) const {
       *handle.registry(), handle.entity(), prefix);
 }
 
+void XMLNode::setAttributeWithoutReport(const XMLQualifiedNameRef& name, std::string_view value) {
+  const EntityHandle handle = liveHandle();
+  handle.get_or_emplace<AttributesComponent>().setAttribute(*handle.registry(), name,
+                                                            RcString(value));
+}
+
+void XMLNode::removeAttributeWithoutReport(const XMLQualifiedNameRef& name) {
+  const EntityHandle handle = liveHandle();
+  clearAttributeSourceLocation(name);
+  handle.get_or_emplace<AttributesComponent>().removeAttribute(*handle.registry(), name);
+}
+
 void XMLNode::setAttribute(const XMLQualifiedNameRef& name, std::string_view value) {
   const EntityHandle handle = liveHandle();
-  return handle.get_or_emplace<AttributesComponent>().setAttribute(*handle.registry(), name,
-                                                                   RcString(value));
+  auto& ctx = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
+  if (ctx.observer != nullptr) {
+    std::vector<donner::components::TreeChange> group{
+        donner::components::TreeChange::SetAttribute(handle, name, RcString(value))};
+    (void)donner::components::ExecuteTreeChanges(*handle.registry(), group);
+    return;
+  }
+  std::shared_ptr<void> writeBatch =
+      ctx.modelHooks.acquireWriteBatch ? ctx.modelHooks.acquireWriteBatch() : nullptr;
+  handle.get_or_emplace<AttributesComponent>().setAttribute(*handle.registry(), name,
+                                                            RcString(value));
+  if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
+    xmlCtx->attachedCountsValid = false;
+  }
+  if (ctx.modelHooks.applyAttribute) {
+    ctx.modelHooks.applyAttribute(handle, name, false, true);
+  }
+  if (ctx.modelHooks.bumpRevision) {
+    ctx.modelHooks.bumpRevision(handle);
+  }
 }
 
 void XMLNode::removeAttribute(const XMLQualifiedNameRef& name) {
   const EntityHandle handle = liveHandle();
+  auto& ctx = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
+  if (ctx.observer != nullptr) {
+    std::vector<donner::components::TreeChange> group{
+        donner::components::TreeChange::RemoveAttribute(handle, name)};
+    (void)donner::components::ExecuteTreeChanges(*handle.registry(), group);
+    return;
+  }
+  std::shared_ptr<void> writeBatch =
+      ctx.modelHooks.acquireWriteBatch ? ctx.modelHooks.acquireWriteBatch() : nullptr;
   clearAttributeSourceLocation(name);
   handle.get_or_emplace<AttributesComponent>().removeAttribute(*handle.registry(), name);
+  if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
+    xmlCtx->attachedCountsValid = false;
+  }
+  if (ctx.modelHooks.applyAttribute) {
+    ctx.modelHooks.applyAttribute(handle, name, true, true);
+  }
+  if (ctx.modelHooks.bumpRevision) {
+    ctx.modelHooks.bumpRevision(handle);
+  }
 }
 
 namespace {
@@ -1442,10 +980,23 @@ void XMLNode::insertBeforeWithoutReport(const XMLNode& newNode,
       newHandle.entity() == refHandle.entity()) {
     return;
   }
-  ClearTextProjectionProvenance(newHandle);
-  ClearOverlappingTextProjection(newHandle, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
+  if (mutations.observer != nullptr) {
+    std::vector<donner::components::TreeChange> group{
+        donner::components::TreeChange::InsertNode(handle, newHandle, refHandle)};
+    (void)ExecuteTreeChanges(*handle.registry(), group);
+    return;
+  }
   mutations.insertBefore(handle, newHandle, refHandle);
+  if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
+    xmlCtx->attachedCountsValid = false;
+  }
+  if (mutations.modelHooks.applyContents) {
+    mutations.modelHooks.applyContents(handle);
+    if (newHandle.valid()) {
+      mutations.modelHooks.applyContents(newHandle);
+    }
+  }
 }
 
 void XMLNode::appendChildWithoutReport(const XMLNode& child) {
@@ -1454,10 +1005,23 @@ void XMLNode::appendChildWithoutReport(const XMLNode& child) {
   if (!CanInsertXmlChild(handle, childHandle, EntityHandle())) {
     return;
   }
-  ClearTextProjectionProvenance(childHandle);
-  ClearOverlappingTextProjection(childHandle, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
+  if (mutations.observer != nullptr) {
+    std::vector<donner::components::TreeChange> group{
+        donner::components::TreeChange::InsertNode(handle, childHandle)};
+    (void)ExecuteTreeChanges(*handle.registry(), group);
+    return;
+  }
   mutations.appendChild(handle, childHandle);
+  if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
+    xmlCtx->attachedCountsValid = false;
+  }
+  if (mutations.modelHooks.applyContents) {
+    mutations.modelHooks.applyContents(handle);
+    if (childHandle.valid()) {
+      mutations.modelHooks.applyContents(childHandle);
+    }
+  }
 }
 
 void XMLNode::replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& oldChild) {
@@ -1468,12 +1032,30 @@ void XMLNode::replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& 
       newHandle.entity() == oldHandle.entity()) {
     return;
   }
-  ClearTextProjectionProvenance(newHandle);
-  ClearTextProjectionProvenance(oldHandle);
-  ClearOverlappingTextProjection(newHandle, handle.entity());
-  ClearOverlappingTextProjection(oldHandle, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
+  if (mutations.observer != nullptr) {
+    Entity next = oldHandle.get<TreeComponent>().nextSibling();
+    if (next == newHandle.entity()) {
+      next = newHandle.get<TreeComponent>().nextSibling();
+    }
+    const EntityHandle nextHandle =
+        next == entt::null ? EntityHandle() : EntityHandle(*handle.registry(), next);
+    std::vector<donner::components::TreeChange> group{
+        donner::components::TreeChange::RemoveNode(handle, oldHandle),
+        donner::components::TreeChange::InsertNode(handle, newHandle, nextHandle)};
+    (void)ExecuteTreeChanges(*handle.registry(), group);
+    return;
+  }
   mutations.replaceChild(handle, newHandle, oldHandle);
+  if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
+    xmlCtx->attachedCountsValid = false;
+  }
+  if (mutations.modelHooks.applyContents) {
+    mutations.modelHooks.applyContents(handle);
+    if (newHandle.valid()) {
+      mutations.modelHooks.applyContents(newHandle);
+    }
+  }
 }
 
 namespace {
@@ -1487,9 +1069,7 @@ void ReportInsertion(const XMLNode& inserted, const std::function<void()>& chang
   const auto* mutations =
       registry ? &registry->ctx().get<donner::components::TreeMutationContext>() : nullptr;
   if (mutations && mutations->directChange) {
-    mutations->directChange(change, XMLMutation{.kind = XMLMutation::Kind::NodeInserted,
-                                                .node = inserted,
-                                                .attributeName = XMLQualifiedName("")});
+    mutations->directChange(change, inserted.entityHandle());
   } else {
     change();
   }
@@ -1528,59 +1108,55 @@ void XMLNode::removeChild(const XMLNode& child) {
       childHandle.get<TreeComponent>().parent() != handle.entity()) {
     return;
   }
-  ClearTextProjectionProvenance(childHandle);
-  ClearOverlappingTextProjection(childHandle, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
+  if (mutations.observer != nullptr) {
+    std::vector<donner::components::TreeChange> group{
+        donner::components::TreeChange::RemoveNode(handle, childHandle)};
+    (void)ExecuteTreeChanges(*handle.registry(), group);
+    return;
+  }
   mutations.removeChild(handle, childHandle);
+  if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
+    xmlCtx->attachedCountsValid = false;
+  }
+  if (mutations.modelHooks.applyContents) {
+    mutations.modelHooks.applyContents(handle);
+    if (childHandle.valid()) {
+      mutations.modelHooks.applyContents(childHandle);
+    }
+  }
 }
 
 void XMLNode::remove() {
   const EntityHandle handle = liveHandle();
-  ClearTextProjectionProvenance(handle);
-  ClearOverlappingTextProjection(handle, handle.get<TreeComponent>().parent());
+  const Entity parent = handle.get<TreeComponent>().parent();
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
+  if (mutations.observer != nullptr && parent != entt::null) {
+    const EntityHandle parentHandle(*handle.registry(), parent);
+    std::vector<donner::components::TreeChange> group{
+        donner::components::TreeChange::RemoveNode(parentHandle, handle)};
+    (void)ExecuteTreeChanges(*handle.registry(), group);
+    return;
+  }
   mutations.remove(handle);
+  if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
+    xmlCtx->attachedCountsValid = false;
+  }
+  if (mutations.modelHooks.applyContents && parent != entt::null &&
+      handle.registry()->valid(parent)) {
+    mutations.modelHooks.applyContents(EntityHandle(*handle.registry(), parent));
+  }
 }
 
 void XMLNode::removeForProjection() {
   const EntityHandle handle = liveHandle();
-  const bool isText = type() == Type::Data || type() == Type::CData;
-  const auto parent = parentElement();
-  ClearTextProjectionProvenance(handle);
-  ClearOverlappingTextProjection(handle, handle.get<TreeComponent>().parent());
-  if (isText && parent.has_value()) {
-    CaptureProjectedText(handle, parent->liveHandle());
-  }
-  // The SVG mutation callback can collect this node synchronously. Do not access it afterward.
   clearSourceLocation();
-  if (isText && parent.has_value()) {
-    handle.emplace_or_replace<ProjectedTextParentComponent>(parent->liveHandle().entity());
-  }
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.remove(handle);
 }
 
 std::vector<XMLNode::ProjectedTextChild> XMLNode::projectedTextChildren() const {
-  const EntityHandle handle = liveHandle();
-  std::vector<ProjectedTextChild> result;
-  auto* records = handle.try_get<ProjectedTextRecordsComponent>();
-  if (records == nullptr) {
-    return result;
-  }
-  XMLSourceStore* store = GetSourceStore(handle);
-  PruneProjectedTextRecords(*records, store);
-  if (records->records.empty()) {
-    return result;
-  }
-  result.reserve(records->records.size());
-  const std::vector<ResolvedSourceSpan> children =
-      NonTextChildSpans(handle, records->records.front().range.start);
-  for (const auto& record : records->records) {
-    const ResolvedSourceSpan range =
-        record.type == Type::Data ? TextSpanWithoutChildren(record.range, children) : record.range;
-    result.push_back(ProjectedTextChild{record.type, record.value, range.start, range.end});
-  }
-  return result;
+  return {};
 }
 
 std::vector<XMLNode> XMLNode::replaceDirectText(std::span<const DirectTextPiece> pieces) {
@@ -1616,23 +1192,23 @@ std::vector<XMLNode> XMLNode::replaceDirectText(std::span<const DirectTextPiece>
 
 std::optional<FileOffset> XMLNode::sourceStartOffset() const {
   const EntityHandle handle = liveHandle();
-  if (const std::optional<SourceRange> location = getNodeLocation()) {
+  const std::optional<SourceRange> location = getNodeLocation();
+  if (const auto* loc = handle.try_get<ParsedNodeLocation>();
+      loc != nullptr && loc->startOffset.has_value()) {
+    if (!location.has_value() ||
+        (!location->start.lineInfo.has_value() && loc->startOffset->lineInfo.has_value() &&
+         location->start.offset == loc->startOffset->offset)) {
+      return loc->startOffset;
+    }
+  }
+  if (location.has_value()) {
     return location->start;
   }
-  if (const auto* offset = handle.try_get<SourceOffsetComponent>()) {
-    return ResolveStartOffset(*offset, GetSourceStore(handle));
-  } else {
-    return std::nullopt;
-  }
+  return std::nullopt;
 }
 
 void XMLNode::setSourceStartOffset(FileOffset offset) {
-  const EntityHandle handle = liveHandle();
-  auto& sourceOffset = handle.get_or_emplace<SourceOffsetComponent>();
-  MoveStoredOffsetsToCurrentSource(handle, sourceOffset);
-  sourceOffset.startOffset = offset;
-  UpdateSourceAnchorSpan(handle, sourceOffset);
-  ClearOverlappingTextProjection(handle, handle.get<TreeComponent>().parent());
+  liveHandle().get_or_emplace<ParsedNodeLocation>().startOffset = offset;
 }
 
 std::optional<FileOffset> XMLNode::sourceEndOffset() const {
@@ -1640,101 +1216,55 @@ std::optional<FileOffset> XMLNode::sourceEndOffset() const {
   if (const std::optional<SourceRange> location = getNodeLocation()) {
     return location->end;
   }
-  if (const auto* offset = handle.try_get<SourceOffsetComponent>()) {
-    return ResolveEndOffset(*offset, GetSourceStore(handle));
-  } else {
-    return std::nullopt;
+  if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
+    return loc->endOffset;
   }
+  return std::nullopt;
 }
 
 void XMLNode::setSourceEndOffset(FileOffset offset) {
-  const EntityHandle handle = liveHandle();
-  auto& sourceOffset = handle.get_or_emplace<SourceOffsetComponent>();
-  MoveStoredOffsetsToCurrentSource(handle, sourceOffset);
-  sourceOffset.endOffset = offset;
-  UpdateSourceAnchorSpan(handle, sourceOffset);
-  ClearOverlappingTextProjection(handle, handle.get<TreeComponent>().parent());
+  liveHandle().get_or_emplace<ParsedNodeLocation>().endOffset = offset;
 }
 
 void XMLNode::setOpeningTagLocation(SourceRange range) {
-  const EntityHandle handle = liveHandle();
-  auto& sourceOffset = handle.get_or_emplace<SourceOffsetComponent>();
-  SetAuxiliarySourceAnchorSpan(handle, sourceOffset.openingTagSpan, range, SourceAnchorBias::After,
-                               SourceAnchorBias::Before);
+  liveHandle().get_or_emplace<ParsedNodeLocation>().openingTagRange = range;
 }
 
 void XMLNode::clearOpeningTagLocation() {
-  const EntityHandle handle = liveHandle();
-  auto* sourceOffset = handle.try_get<SourceOffsetComponent>();
-  XMLSourceStore* sourceStore = GetSourceStore(handle);
-  if (sourceOffset != nullptr && sourceStore != nullptr) {
-    InvalidateOptionalAnchors(*sourceStore, sourceOffset->openingTagSpan);
-  } else if (sourceOffset != nullptr) {
-    sourceOffset->openingTagSpan = std::nullopt;
+  if (auto* loc = liveHandle().try_get<ParsedNodeLocation>()) {
+    loc->openingTagRange = std::nullopt;
   }
 }
 
 void XMLNode::setClosingTagLocation(SourceRange range) {
-  const EntityHandle handle = liveHandle();
-  auto& sourceOffset = handle.get_or_emplace<SourceOffsetComponent>();
-  SetAuxiliarySourceAnchorSpan(handle, sourceOffset.closingTagSpan, range, SourceAnchorBias::After,
-                               SourceAnchorBias::Before);
+  liveHandle().get_or_emplace<ParsedNodeLocation>().closingTagRange = range;
 }
 
 void XMLNode::clearClosingTagLocation() {
-  const EntityHandle handle = liveHandle();
-  auto* sourceOffset = handle.try_get<SourceOffsetComponent>();
-  XMLSourceStore* sourceStore = GetSourceStore(handle);
-  if (sourceOffset != nullptr && sourceStore != nullptr) {
-    InvalidateOptionalAnchors(*sourceStore, sourceOffset->closingTagSpan);
-  } else if (sourceOffset != nullptr) {
-    sourceOffset->closingTagSpan = std::nullopt;
+  if (auto* loc = liveHandle().try_get<ParsedNodeLocation>()) {
+    loc->closingTagRange = std::nullopt;
   }
 }
 
 void XMLNode::setValueLocation(SourceRange range) {
-  const EntityHandle handle = liveHandle();
-  auto& sourceOffset = handle.get_or_emplace<SourceOffsetComponent>();
-  SetAuxiliarySourceAnchorSpan(handle, sourceOffset.valueSpan, range, SourceAnchorBias::Before,
-                               SourceAnchorBias::After);
+  liveHandle().get_or_emplace<ParsedNodeLocation>().valueRange = range;
 }
 
 void XMLNode::clearValueLocation() {
-  const EntityHandle handle = liveHandle();
-  auto* sourceOffset = handle.try_get<SourceOffsetComponent>();
-  XMLSourceStore* sourceStore = GetSourceStore(handle);
-  if (sourceOffset != nullptr && sourceStore != nullptr) {
-    InvalidateOptionalAnchors(*sourceStore, sourceOffset->valueSpan);
-  } else if (sourceOffset != nullptr) {
-    sourceOffset->valueSpan = std::nullopt;
+  if (auto* loc = liveHandle().try_get<ParsedNodeLocation>()) {
+    loc->valueRange = std::nullopt;
   }
 }
 
 void XMLNode::clearSourceLocation() {
   const EntityHandle handle = liveHandle();
-  ClearTextProjectionProvenance(handle);
-  handle.remove<ProjectedTextRecordsComponent>();
   if (auto* attributes = handle.try_get<AttributesComponent>()) {
     SmallVector<XMLQualifiedNameRef, 10> names = attributes->attributes();
     for (const XMLQualifiedNameRef& name : names) {
       clearAttributeSourceLocation(name);
     }
   }
-
-  auto* sourceOffset = handle.try_get<SourceOffsetComponent>();
-  if (sourceOffset == nullptr) {
-    return;
-  }
-
-  XMLSourceStore* sourceStore = GetSourceStore(handle);
-  if (sourceStore != nullptr) {
-    InvalidateOptionalAnchors(*sourceStore, sourceOffset->anchorSpan);
-    InvalidateOptionalAnchors(*sourceStore, sourceOffset->openingTagSpan);
-    InvalidateOptionalAnchors(*sourceStore, sourceOffset->closingTagSpan);
-    InvalidateOptionalAnchors(*sourceStore, sourceOffset->valueSpan);
-  }
-
-  handle.remove<SourceOffsetComponent>();
+  handle.remove<ParsedNodeLocation>();
 }
 
 Entity XMLNode::CreateEntity(Registry& registry, Type type, const XMLQualifiedNameRef& tagName) {

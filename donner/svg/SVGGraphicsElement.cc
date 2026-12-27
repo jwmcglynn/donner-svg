@@ -318,7 +318,8 @@ std::optional<Transform2d> SVGGraphicsElement::localTransformForDocumentPose(
     return std::nullopt;
   }
   components::LayoutSystem layout;
-  const Transform2d documentFromParent = layout.getEntityFromWorldTransform(parent->entityHandle());
+  const Transform2d documentFromParent =
+      layout.getEntityFromWorldTransform(parent->unsafeEntityHandle());
   const Transform2d elementFromContent = layout.getEntityContentFromEntityTransform(handle_);
   if (documentFromParent.determinant() == 0.0 || elementFromContent.determinant() == 0.0) {
     return std::nullopt;

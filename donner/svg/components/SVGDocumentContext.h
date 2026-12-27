@@ -6,6 +6,7 @@
 #include <functional>
 #include <optional>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
@@ -176,6 +177,14 @@ public:
   /// content once after XML tree changes complete, suppressing per-child refreshes in
   /// \ref TreeMutation.
   std::uint32_t suppressProjectedContentRefreshDepth = 0;
+
+  /// First diagnostic produced by a model hook (e.g., parsed-payload budget exceeded) during an
+  /// accepted incremental source edit.
+  std::optional<ParseDiagnostic> lastModelHookDiagnostic;
+
+  /// Entities whose typed/presentation attributes were cleared because their attribute payload
+  /// exceeded the document parsed-payload budget.
+  std::unordered_set<Entity> overAttributeBudgetEntities;
 
   /**
    * Get the entity with the given ID, using the internal id-to-entity mapping.

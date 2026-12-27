@@ -56,7 +56,7 @@ std::ostream& operator<<(std::ostream& os, const ParityReport& report);
 
 /// Configuration controlling which parity dimensions are checked.
 struct DocumentParityOptions {
-  parser::SVGParser::Options parseOptions{};  ///< Options used when reparsing `edited.source()`.
+  parser::SVGParser::Options parseOptions{};  ///< Options used when reparsing the source text.
   bool checkTree = true;                      ///< Compare XML/SVG tree structure and attributes.
   bool checkText = true;                      ///< Compare node text and SVG text projections.
   bool checkTypedState = true;                ///< Compare typed getters and prepared render state.
@@ -87,6 +87,7 @@ ParityReport CompareDocumentsParity(SVGDocument& edited, SVGDocument& fresh,
  * @param options Parser options and parity checks to run.
  */
 ParityReport CompareEditedDocumentToFreshParse(SVGDocument& edited, std::uint64_t beforeRevision,
+                                               std::string_view sourceText,
                                                const DocumentParityOptions& options = {});
 
 }  // namespace donner::svg::tests

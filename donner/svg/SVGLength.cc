@@ -54,7 +54,7 @@ Expected<LengthBasis, DomError> ResolveLengthBasis(const SVGElement& element,
   // SVGElement::withWriteAccess() is for edits: it takes the animated values off the element.
   const SVGDocument document = SVGElement(element).ownerDocument();
   const DocumentWriteAccess access(*document.handle());
-  const EntityHandle handle = element.entityHandle();
+  const EntityHandle handle = element.unsafeEntityHandle();
   Registry& registry = *handle.registry();
   if (!IsInDocumentTree(registry, handle.entity())) {
     return Unexpected(DomError{DomErrorType::NotSupportedError,

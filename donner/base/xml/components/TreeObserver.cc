@@ -1,0 +1,822 @@
+#include "donner/base/xml/components/TreeObserver.h"
+
+#include <algorithm>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+
+#include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
+#include "donner/base/xml/components/XMLDocumentContext.h"
+#include "donner/base/xml/components/XMLValueComponent.h"
+
+namespace donner::components {
+
+TreeChange TreeChange::SetAttribute(EntityHandle node, const xml::XMLQualifiedNameRef& name,
+                                    const RcString& value, bool markSettledTransformPaint) {
+  return TreeChange{
+      .kind = TreeChangeKind::SetAttribute,
+      .node = node,
+      .attributeName = xml::XMLQualifiedName(RcString(name.namespacePrefix), RcString(name.name)),
+      .value = value,
+      .markSettledTransformPaint = markSettledTransformPaint,
+  };
+}
+
+TreeChange TreeChange::RemoveAttribute(EntityHandle node, const xml::XMLQualifiedNameRef& name) {
+  return TreeChange{
+      .kind = TreeChangeKind::RemoveAttribute,
+      .node = node,
+      .attributeName = xml::XMLQualifiedName(RcString(name.namespacePrefix), RcString(name.name)),
+  };
+}
+
+TreeChange TreeChange::InsertNode(EntityHandle parent, EntityHandle child, EntityHandle reference) {
+  return TreeChange{
+      .kind = TreeChangeKind::InsertNode,
+      .node = parent,
+      .child = child,
+      .reference = reference,
+  };
+}
+
+TreeChange TreeChange::RemoveNode(EntityHandle parent, EntityHandle child) {
+  return TreeChange{
+      .kind = TreeChangeKind::RemoveNode,
+      .node = parent,
+      .child = child,
+  };
+}
+
+TreeChange TreeChange::ReplaceText(EntityHandle node, const RcString& value) {
+  return TreeChange{
+      .kind = TreeChangeKind::ReplaceText,
+      .node = node,
+      .value = value,
+  };
+}
+
+TreeChange TreeChange::ReplaceElementKeepingChildren(EntityHandle oldElement,
+                                                     EntityHandle newElement) {
+  return TreeChange{
+      .kind = TreeChangeKind::ReplaceElementKeepingChildren,
+      .node = oldElement,
+      .child = newElement,
+  };
+}
+
+namespace {
+
+Unexpected<DomError> MakeDomError(DomErrorType type, std::string_view message) {
+  return Unexpected(DomError{type, RcString(message)});
+}
+
+bool DecodeUtf8LeadByte(unsigned char b0, std::size_t& len, std::uint32_t& cp,
+                        std::uint32_t& minCp) {
+  if ((b0 & 0xE0) == 0xC0) {
+    len = 2;
+    cp = b0 & 0x1F;
+    minCp = 0x80;
+    return true;
+  }
+  if ((b0 & 0xF0) == 0xE0) {
+    len = 3;
+    cp = b0 & 0x0F;
+    minCp = 0x800;
+    return true;
+  }
+  if ((b0 & 0xF8) == 0xF0) {
+    len = 4;
+    cp = b0 & 0x07;
+    minCp = 0x10000;
+    return true;
+  }
+  return false;
+}
+
+bool DecodeUtf8Codepoint(std::string_view text, std::size_t& pos, std::uint32_t& out) {
+  if (pos >= text.size()) {
+    return false;
+  }
+  const auto b0 = static_cast<unsigned char>(text[pos]);
+  if (b0 < 0x80) {
+    out = b0;
+    ++pos;
+    return true;
+  }
+  std::size_t len = 0;
+  std::uint32_t cp = 0;
+  std::uint32_t minCp = 0;
+  if (!DecodeUtf8LeadByte(b0, len, cp, minCp) || pos + len > text.size()) {
+    return false;
+  }
+  for (std::size_t i = 1; i < len; ++i) {
+    const auto bx = static_cast<unsigned char>(text[pos + i]);
+    if ((bx & 0xC0) != 0x80) {
+      return false;
+    }
+    cp = (cp << 6) | (bx & 0x3F);
+  }
+  if (cp < minCp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+    return false;
+  }
+  pos += len;
+  out = cp;
+  return true;
+}
+
+bool IsXmlNameStartCharNoColon(std::uint32_t cp) {
+  static constexpr std::pair<std::uint32_t, std::uint32_t> kRanges[] = {
+      {'A', 'Z'},       {'_', '_'},       {'a', 'z'},       {0xC0, 0xD6},     {0xD8, 0xF6},
+      {0xF8, 0x2FF},    {0x370, 0x37D},   {0x37F, 0x1FFF},  {0x200C, 0x200D}, {0x2070, 0x218F},
+      {0x2C00, 0x2FEF}, {0x3001, 0xD7FF}, {0xF900, 0xFDCF}, {0xFDF0, 0xFFFD}, {0x10000, 0xEFFFF},
+  };
+  for (const auto [lo, hi] : kRanges) {
+    if (cp >= lo && cp <= hi) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool IsXmlNameCharNoColon(std::uint32_t cp) {
+  return IsXmlNameStartCharNoColon(cp) || cp == '-' || cp == '.' || (cp >= '0' && cp <= '9') ||
+         cp == 0xB7 || (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x203F && cp <= 0x2040);
+}
+
+bool IsValidNameToken(std::string_view name) {
+  if (name.empty()) {
+    return false;
+  }
+  std::size_t pos = 0;
+  std::uint32_t cp = 0;
+  if (!DecodeUtf8Codepoint(name, pos, cp) || !IsXmlNameStartCharNoColon(cp)) {
+    return false;
+  }
+  while (pos < name.size()) {
+    if (!DecodeUtf8Codepoint(name, pos, cp) || !IsXmlNameCharNoColon(cp)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValidXmlAttributeName(const xml::XMLQualifiedNameRef& attributeName) {
+  const std::string name = attributeName.toString();
+  const std::string_view view = name;
+  const std::size_t colon = view.find(':');
+  if (colon == std::string_view::npos) {
+    return IsValidNameToken(view);
+  }
+  const std::string_view prefix = view.substr(0, colon);
+  const std::string_view localName = view.substr(colon + 1);
+  return localName.find(':') == std::string_view::npos && IsValidNameToken(prefix) &&
+         IsValidNameToken(localName);
+}
+
+struct SimulatedTreeState {
+  const Registry& registry;
+  Entity rootEntity = entt::null;
+  std::unordered_map<Entity, Entity> parentOverrides;
+  std::unordered_map<Entity, std::unordered_set<std::string>> addedAttrs;
+  std::unordered_map<Entity, std::unordered_set<std::string>> removedAttrs;
+  std::unordered_map<Entity, RcString> textOverrides;
+
+  explicit SimulatedTreeState(const Registry& reg) : registry(reg) {
+    if (const auto* xmlCtx = reg.ctx().find<xml::components::XMLDocumentContext>()) {
+      rootEntity = xmlCtx->rootEntity;
+    }
+  }
+
+  Entity originalParentOf(Entity entity) const {
+    const auto* tree = registry.try_get<TreeComponent>(entity);
+    return tree != nullptr ? tree->parent() : entt::null;
+  }
+
+  Entity parentOf(Entity entity) const {
+    if (const auto it = parentOverrides.find(entity); it != parentOverrides.end()) {
+      return it->second;
+    }
+    return originalParentOf(entity);
+  }
+
+  bool isAncestorOrSelf(Entity candidate, Entity target) const {
+    for (Entity cursor = target; cursor != entt::null; cursor = parentOf(cursor)) {
+      if (cursor == candidate) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool wasAttached(Entity entity) const {
+    if (rootEntity == entt::null || entity == entt::null) {
+      return false;
+    }
+    for (Entity cursor = entity; cursor != entt::null; cursor = originalParentOf(cursor)) {
+      if (cursor == rootEntity) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool isAttachedAfter(Entity entity) const {
+    if (rootEntity == entt::null || entity == entt::null) {
+      return false;
+    }
+    for (Entity cursor = entity; cursor != entt::null; cursor = parentOf(cursor)) {
+      if (cursor == rootEntity) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool isValidInRegistry(EntityHandle handle) const {
+    return handle && handle.registry() == &registry && registry.valid(handle.entity());
+  }
+};
+
+Expected<void, DomError> ValidateAttributeChange(SimulatedTreeState& state,
+                                                 const TreeChange& change) {
+  if (!state.isValidInRegistry(change.node)) {
+    return MakeDomError(DomErrorType::NotFoundError, "Target node is invalid");
+  }
+  if (!IsValidXmlAttributeName(change.attributeName)) {
+    return MakeDomError(DomErrorType::InvalidCharacterError, "Invalid attribute name");
+  }
+  const Entity entity = change.node.entity();
+  const auto* attrs = state.registry.try_get<AttributesComponent>(entity);
+  const bool origHas = attrs != nullptr && attrs->hasAttribute(change.attributeName);
+  const std::string key = change.attributeName.toString();
+  if (change.kind == TreeChangeKind::SetAttribute) {
+    if (state.removedAttrs[entity].erase(key) == 0 && !origHas) {
+      state.addedAttrs[entity].insert(key);
+    }
+  } else if (state.addedAttrs[entity].erase(key) == 0 && origHas) {
+    state.removedAttrs[entity].insert(key);
+  }
+  return {};
+}
+
+Expected<void, DomError> ValidateInsertChange(SimulatedTreeState& state, const TreeChange& change) {
+  if (!state.isValidInRegistry(change.node) || !state.isValidInRegistry(change.child)) {
+    return MakeDomError(DomErrorType::WrongDocumentError,
+                        "Inserted node or parent does not belong to this document");
+  }
+  if (state.rootEntity != entt::null && change.child.entity() == state.rootEntity) {
+    return MakeDomError(DomErrorType::HierarchyRequestError, "Cannot insert document root");
+  }
+  if (state.isAncestorOrSelf(change.child.entity(), change.node.entity())) {
+    return MakeDomError(DomErrorType::HierarchyRequestError,
+                        "Cannot insert a node into itself or its descendant");
+  }
+  if (change.reference) {
+    if (!state.isValidInRegistry(change.reference) ||
+        state.parentOf(change.reference.entity()) != change.node.entity()) {
+      return MakeDomError(DomErrorType::NotFoundError,
+                          "Reference node is not a child of the target parent");
+    }
+  }
+  state.parentOverrides[change.child.entity()] = change.node.entity();
+  return {};
+}
+
+Expected<void, DomError> ValidateRemoveChange(SimulatedTreeState& state, const TreeChange& change) {
+  if (!state.isValidInRegistry(change.node) || !state.isValidInRegistry(change.child)) {
+    return MakeDomError(DomErrorType::WrongDocumentError,
+                        "Removed node or parent does not belong to this document");
+  }
+  if (state.parentOf(change.child.entity()) != change.node.entity()) {
+    return MakeDomError(DomErrorType::NotFoundError, "Node is not a child of the target parent");
+  }
+  state.parentOverrides[change.child.entity()] = entt::null;
+  return {};
+}
+
+Expected<void, DomError> ValidateReplaceElementChange(SimulatedTreeState& state,
+                                                      const TreeChange& change) {
+  if (!state.isValidInRegistry(change.node) || !state.isValidInRegistry(change.child)) {
+    return MakeDomError(DomErrorType::WrongDocumentError,
+                        "Element replacement does not belong to this document");
+  }
+  if (change.node.entity() == change.child.entity()) {
+    return MakeDomError(DomErrorType::HierarchyRequestError,
+                        "Cannot replace an element with itself");
+  }
+  const Entity parent = state.parentOf(change.node.entity());
+  state.parentOverrides[change.child.entity()] = parent;
+  state.parentOverrides[change.node.entity()] = entt::null;
+  if (const auto* oldTree = state.registry.try_get<TreeComponent>(change.node.entity())) {
+    for (Entity child = oldTree->firstChild(); child != entt::null;
+         child = state.registry.get<TreeComponent>(child).nextSibling()) {
+      if (state.parentOf(child) == change.node.entity()) {
+        state.parentOverrides[child] = change.child.entity();
+      }
+    }
+  }
+  return {};
+}
+
+Expected<void, DomError> ValidateOneChange(SimulatedTreeState& state, const TreeChange& change) {
+  switch (change.kind) {
+    case TreeChangeKind::SetAttribute:
+    case TreeChangeKind::RemoveAttribute: return ValidateAttributeChange(state, change);
+    case TreeChangeKind::InsertNode: return ValidateInsertChange(state, change);
+    case TreeChangeKind::RemoveNode: return ValidateRemoveChange(state, change);
+    case TreeChangeKind::ReplaceText:
+      if (!state.isValidInRegistry(change.node)) {
+        return MakeDomError(DomErrorType::NotFoundError, "Text node is invalid");
+      }
+      state.textOverrides[change.node.entity()] = change.value;
+      return {};
+    case TreeChangeKind::ReplaceElementKeepingChildren:
+      return ValidateReplaceElementChange(state, change);
+  }
+  return MakeDomError(DomErrorType::InvalidStateError, "Unknown tree change kind");
+}
+
+struct AttachedStatsDelta {
+  std::int64_t nodeDelta = 0;
+  std::int64_t attributeDelta = 0;
+};
+
+bool IsElementEntity(const Registry& registry, Entity entity) {
+  return !registry.all_of<xml::components::XMLValueComponent>(entity);
+}
+
+bool IsSignificantText(std::string_view text) {
+  return text.find_first_not_of(" \t\r\n") != std::string_view::npos;
+}
+
+bool IsSignificantTreeEntity(const Registry& registry, Entity entity) {
+  const auto* value = registry.try_get<xml::components::XMLValueComponent>(entity);
+  return value == nullptr || IsSignificantText(value->value);
+}
+
+void InitializeAttachedCounts(const Registry& registry,
+                              xml::components::XMLDocumentContext& xmlCtx) {
+  std::uint64_t nodes = 0;
+  std::uint64_t attrs = 0;
+  std::vector<Entity> stack{xmlCtx.rootEntity};
+  while (!stack.empty()) {
+    const Entity cur = stack.back();
+    stack.pop_back();
+    if (cur != xmlCtx.rootEntity && IsSignificantTreeEntity(registry, cur)) {
+      ++nodes;
+    }
+    if (const auto* attrComp = registry.try_get<AttributesComponent>(cur)) {
+      attrs += attrComp->attributeCount();
+    }
+    if (const auto* tree = registry.try_get<TreeComponent>(cur)) {
+      for (Entity child = tree->firstChild(); child != entt::null;
+           child = registry.get<TreeComponent>(child).nextSibling()) {
+        stack.push_back(child);
+      }
+    }
+  }
+  xmlCtx.attachedSignificantNodes = nodes;
+  xmlCtx.attachedTotalAttributes = attrs;
+  xmlCtx.attachedCountsValid = true;
+}
+
+int SimulatedElementDepth(const Registry& registry, const SimulatedTreeState& state,
+                          Entity entity) {
+  if (entity == entt::null || entity == state.rootEntity) {
+    return 0;
+  }
+  int depth = IsElementEntity(registry, entity) ? 1 : 0;
+  // Every non-root ancestor in the tree is an element, even if it also carries XMLValueComponent.
+  for (Entity cur = state.parentOf(entity); cur != entt::null && cur != state.rootEntity;
+       cur = state.parentOf(cur)) {
+    ++depth;
+  }
+  return depth;
+}
+
+void AccumulateDetachedSubtreeDelta(const Registry& registry, const SimulatedTreeState& state,
+                                    Entity root, std::unordered_set<Entity>& counted,
+                                    AttachedStatsDelta& delta) {
+  std::vector<Entity> stack{root};
+  while (!stack.empty()) {
+    const Entity cur = stack.back();
+    stack.pop_back();
+    if (cur == entt::null || !counted.insert(cur).second) {
+      continue;
+    }
+    if (cur != state.rootEntity && IsSignificantTreeEntity(registry, cur)) {
+      --delta.nodeDelta;
+    }
+    if (const auto* attrComp = registry.try_get<AttributesComponent>(cur)) {
+      delta.attributeDelta -= static_cast<std::int64_t>(attrComp->attributeCount());
+    }
+    if (const auto* tree = registry.try_get<TreeComponent>(cur)) {
+      for (Entity child = tree->firstChild(); child != entt::null;
+           child = registry.get<TreeComponent>(child).nextSibling()) {
+        if (state.parentOf(child) == cur) {
+          stack.push_back(child);
+        }
+      }
+    }
+  }
+}
+
+void AccumulateAttachedSubtreeDelta(const Registry& registry, const SimulatedTreeState& state,
+                                    Entity root, std::unordered_set<Entity>& counted,
+                                    AttachedStatsDelta& delta) {
+  std::vector<Entity> stack{root};
+  while (!stack.empty()) {
+    const Entity cur = stack.back();
+    stack.pop_back();
+    if (cur == entt::null || !counted.insert(cur).second) {
+      continue;
+    }
+    if (cur != state.rootEntity && IsSignificantTreeEntity(registry, cur)) {
+      ++delta.nodeDelta;
+    }
+    if (const auto* attrComp = registry.try_get<AttributesComponent>(cur)) {
+      delta.attributeDelta += static_cast<std::int64_t>(attrComp->attributeCount());
+    }
+    if (const auto* tree = registry.try_get<TreeComponent>(cur)) {
+      for (Entity child = tree->firstChild(); child != entt::null;
+           child = registry.get<TreeComponent>(child).nextSibling()) {
+        if (state.parentOf(child) == cur) {
+          stack.push_back(child);
+        }
+      }
+    }
+  }
+}
+
+int MaxSubtreeElementDepth(const Registry& registry, const SimulatedTreeState& state, Entity root,
+                           int rootDepth) {
+  int maxDepth = IsElementEntity(registry, root) ? rootDepth : 0;
+  std::vector<std::pair<Entity, int>> stack{{root, rootDepth}};
+  while (!stack.empty()) {
+    const auto [cur, depth] = stack.back();
+    stack.pop_back();
+    const auto* tree = registry.try_get<TreeComponent>(cur);
+    if (tree == nullptr) {
+      continue;
+    }
+    for (Entity child = tree->firstChild(); child != entt::null;
+         child = registry.get<TreeComponent>(child).nextSibling()) {
+      if (state.parentOf(child) != cur) {
+        continue;
+      }
+      const int childDepth = IsElementEntity(registry, child) ? depth + 1 : depth;
+      maxDepth = std::max(maxDepth, childDepth);
+      stack.emplace_back(child, childDepth);
+    }
+  }
+  return maxDepth;
+}
+
+Expected<void, DomError> CheckAttributeDeltas(const Registry& registry,
+                                              const SimulatedTreeState& state,
+                                              const xml::components::XMLDocumentContext& xmlCtx,
+                                              AttachedStatsDelta& delta) {
+  std::unordered_set<Entity> touched;
+  for (const auto& [entity, _] : state.addedAttrs) {
+    touched.insert(entity);
+  }
+  for (const auto& [entity, _] : state.removedAttrs) {
+    touched.insert(entity);
+  }
+  for (const Entity entity : touched) {
+    if (!state.isAttachedAfter(entity)) {
+      continue;
+    }
+    const auto* attrs = registry.try_get<AttributesComponent>(entity);
+    const std::size_t origCount = attrs != nullptr ? attrs->attributeCount() : 0;
+    const auto addIt = state.addedAttrs.find(entity);
+    const auto remIt = state.removedAttrs.find(entity);
+    const std::size_t added = addIt != state.addedAttrs.end() ? addIt->second.size() : 0;
+    const std::size_t removed = remIt != state.removedAttrs.end() ? remIt->second.size() : 0;
+    const std::uint64_t finalCount = origCount + added - removed;
+    if (finalCount > xmlCtx.maximumSourceEditAttributesPerElement) {
+      return MakeDomError(DomErrorType::OperationError,
+                          "Element exceeds maximum attributes-per-element limit");
+    }
+    delta.attributeDelta += static_cast<std::int64_t>(added) - static_cast<std::int64_t>(removed);
+  }
+  return {};
+}
+
+void AccumulateTextSignificanceDeltas(const Registry& registry, const SimulatedTreeState& state,
+                                      AttachedStatsDelta& delta) {
+  for (const auto& [entity, newValue] : state.textOverrides) {
+    if (!state.isAttachedAfter(entity)) {
+      continue;
+    }
+    const bool wasSig = IsSignificantTreeEntity(registry, entity);
+    const bool nowSig = IsSignificantText(newValue);
+    if (!wasSig && nowSig) {
+      ++delta.nodeDelta;
+    } else if (wasSig && !nowSig) {
+      --delta.nodeDelta;
+    }
+  }
+}
+
+Expected<void, DomError> AccumulateStructureDeltas(
+    const Registry& registry, const SimulatedTreeState& state,
+    const xml::components::XMLDocumentContext& xmlCtx, AttachedStatsDelta& delta) {
+  std::unordered_set<Entity> countedDetached;
+  std::unordered_set<Entity> countedAttached;
+  for (const auto& [entity, newParent] : state.parentOverrides) {
+    const bool before = state.wasAttached(entity);
+    const bool after = state.isAttachedAfter(entity);
+    if (before && !after) {
+      AccumulateDetachedSubtreeDelta(registry, state, entity, countedDetached, delta);
+    } else if (!before && after) {
+      AccumulateAttachedSubtreeDelta(registry, state, entity, countedAttached, delta);
+    }
+    if (after && newParent != entt::null) {
+      const int rootDepth = SimulatedElementDepth(registry, state, entity);
+      if (MaxSubtreeElementDepth(registry, state, entity, rootDepth) >
+          xmlCtx.maximumSourceEditTreeDepth) {
+        return MakeDomError(DomErrorType::OperationError, "Tree exceeds maximum depth limit");
+      }
+    }
+  }
+  return {};
+}
+
+Expected<AttachedStatsDelta, DomError> CheckAttachedLimits(Registry& registry,
+                                                           const SimulatedTreeState& state) {
+  auto* xmlCtx = registry.ctx().find<xml::components::XMLDocumentContext>();
+  if (xmlCtx == nullptr || state.rootEntity == entt::null) {
+    return AttachedStatsDelta{};
+  }
+  if (!xmlCtx->attachedCountsValid) {
+    InitializeAttachedCounts(registry, *xmlCtx);
+  }
+  AttachedStatsDelta delta;
+  if (auto ok = AccumulateStructureDeltas(registry, state, *xmlCtx, delta); !ok) {
+    return Unexpected(ok.error());
+  }
+  if (auto ok = CheckAttributeDeltas(registry, state, *xmlCtx, delta); !ok) {
+    return Unexpected(ok.error());
+  }
+  AccumulateTextSignificanceDeltas(registry, state, delta);
+  const std::int64_t finalNodes =
+      static_cast<std::int64_t>(xmlCtx->attachedSignificantNodes) + delta.nodeDelta;
+  if (finalNodes > static_cast<std::int64_t>(xmlCtx->maximumSourceEditTreeNodes)) {
+    return MakeDomError(DomErrorType::OperationError, "Tree exceeds maximum node limit");
+  }
+  const std::int64_t finalAttrs =
+      static_cast<std::int64_t>(xmlCtx->attachedTotalAttributes) + delta.attributeDelta;
+  if (finalAttrs > static_cast<std::int64_t>(xmlCtx->maximumSourceEditTotalAttributes)) {
+    return MakeDomError(DomErrorType::OperationError, "Tree exceeds maximum attribute limit");
+  }
+  return delta;
+}
+
+Expected<AttachedStatsDelta, DomError> ValidateGroup(Registry& registry,
+                                                     const std::vector<TreeChange>& group) {
+  SimulatedTreeState state(registry);
+  for (const TreeChange& change : group) {
+    if (auto ok = ValidateOneChange(state, change); !ok) {
+      return Unexpected(ok.error());
+    }
+  }
+  return CheckAttachedLimits(registry, state);
+}
+
+void ApplyReplaceElementDefault(Registry& registry, EntityHandle oldElement,
+                                EntityHandle newElement) {
+  auto& oldTree = oldElement.get<TreeComponent>();
+  const Entity parent = oldTree.parent();
+  const Entity next = oldTree.nextSibling();
+  std::vector<Entity> children;
+  for (Entity child = oldTree.firstChild(); child != entt::null;
+       child = registry.get<TreeComponent>(child).nextSibling()) {
+    children.push_back(child);
+  }
+  for (const Entity child : children) {
+    newElement.get<TreeComponent>().appendChild(registry, child);
+  }
+  if (parent != entt::null) {
+    registry.get<TreeComponent>(parent).insertBefore(registry, newElement.entity(), next);
+    registry.get<TreeComponent>(parent).removeChild(registry, oldElement.entity());
+  }
+}
+
+void ApplyNodeStructureChange(Registry& registry, const TreeModelHooks& hooks,
+                              const TreeChange& change) {
+  if (change.kind == TreeChangeKind::InsertNode) {
+    if (hooks.onInsert) {
+      hooks.onInsert(change.node, change.child, change.reference);
+    } else {
+      TreeMutationContext::DefaultInsertBefore(change.node, change.child, change.reference);
+    }
+    if (hooks.applyContents) {
+      hooks.applyContents(change.node);
+      if (change.child.valid()) {
+        hooks.applyContents(change.child);
+      }
+    }
+    return;
+  }
+  if (change.kind == TreeChangeKind::RemoveNode) {
+    if (hooks.onRemove) {
+      hooks.onRemove(change.node, change.child);
+    } else {
+      TreeMutationContext::DefaultRemoveChild(change.node, change.child);
+    }
+    if (hooks.applyContents) {
+      hooks.applyContents(change.node);
+      if (change.child.valid()) {
+        hooks.applyContents(change.child);
+      }
+    }
+    return;
+  }
+  if (hooks.onReplaceElement) {
+    hooks.onReplaceElement(change.node, change.child);
+  } else {
+    ApplyReplaceElementDefault(registry, change.node, change.child);
+  }
+}
+
+void ApplyAttributeChange(Registry& registry, const TreeModelHooks& hooks,
+                          const TreeChange& change) {
+  auto& attributes = change.node.get_or_emplace<AttributesComponent>();
+  const bool removed = change.kind == TreeChangeKind::RemoveAttribute;
+  if (removed) {
+    attributes.removeAttribute(registry, change.attributeName);
+  } else {
+    attributes.setAttribute(registry, change.attributeName, change.value);
+  }
+  if (hooks.applyAttribute && !change.skipModelHook) {
+    hooks.applyAttribute(change.node, change.attributeName, removed,
+                         removed || change.markSettledTransformPaint);
+  }
+}
+
+void ApplyOneChange(Registry& registry, const TreeModelHooks& hooks, const TreeChange& change) {
+  switch (change.kind) {
+    case TreeChangeKind::SetAttribute:
+    case TreeChangeKind::RemoveAttribute: ApplyAttributeChange(registry, hooks, change); return;
+    case TreeChangeKind::ReplaceText:
+      TreeMutationContext::DefaultSetValue(change.node, change.value);
+      if (hooks.applyContents) {
+        hooks.applyContents(change.node);
+      }
+      return;
+    case TreeChangeKind::InsertNode:
+    case TreeChangeKind::RemoveNode:
+    case TreeChangeKind::ReplaceElementKeepingChildren:
+      ApplyNodeStructureChange(registry, hooks, change);
+      return;
+  }
+}
+
+Entity CurrentSimulatedParent(const Registry& registry,
+                              const std::unordered_map<Entity, Entity>& overrides, Entity entity) {
+  if (const auto it = overrides.find(entity); it != overrides.end()) {
+    return it->second;
+  }
+  if (!registry.valid(entity)) {
+    return entt::null;
+  }
+  const auto* tree = registry.try_get<TreeComponent>(entity);
+  return tree != nullptr ? tree->parent() : entt::null;
+}
+
+Entity NextObservedSiblingInTree(Registry& registry, const TreeObserver* observer, Entity entity) {
+  for (Entity cur = registry.get<TreeComponent>(entity).nextSibling(); cur != entt::null;
+       cur = registry.get<TreeComponent>(cur).nextSibling()) {
+    if (observer == nullptr || observer->nodeRange(EntityHandle(registry, cur)).has_value()) {
+      return cur;
+    }
+  }
+  return entt::null;
+}
+
+bool IsNoOpSamePositionMove(Registry& registry, const TreeObserver* observer, Entity oldParent,
+                            const std::unordered_map<Entity, Entity>& parentOverrides,
+                            const TreeChange& change) {
+  if (oldParent != change.node.entity()) {
+    return false;
+  }
+  if (change.reference == change.child) {
+    return true;
+  }
+  if (!parentOverrides.empty()) {
+    return false;
+  }
+  const Entity nextXml = NextObservedSiblingInTree(registry, observer, change.child.entity());
+  return (!change.reference.valid() && nextXml == entt::null) ||
+         (change.reference.valid() && nextXml == change.reference.entity());
+}
+
+void AppendNormalizedChange(Registry& registry, const TreeObserver* observer,
+                            std::unordered_map<Entity, Entity>& parentOverrides,
+                            std::vector<TreeChange>& normalized, TreeChange& change) {
+  if (change.kind == TreeChangeKind::RemoveNode && change.child.valid()) {
+    parentOverrides[change.child.entity()] = entt::null;
+  } else if (change.kind == TreeChangeKind::ReplaceElementKeepingChildren && change.node.valid() &&
+             change.child.valid()) {
+    parentOverrides[change.child.entity()] =
+        CurrentSimulatedParent(registry, parentOverrides, change.node.entity());
+    parentOverrides[change.node.entity()] = entt::null;
+  } else if (change.kind == TreeChangeKind::InsertNode && change.child.valid()) {
+    const Entity oldParent =
+        CurrentSimulatedParent(registry, parentOverrides, change.child.entity());
+    if (oldParent != entt::null) {
+      if (IsNoOpSamePositionMove(registry, observer, oldParent, parentOverrides, change)) {
+        return;
+      }
+      normalized.push_back(TreeChange::RemoveNode(EntityHandle(registry, oldParent), change.child));
+    }
+    parentOverrides[change.child.entity()] = change.node.entity();
+  }
+  normalized.push_back(std::move(change));
+}
+
+void NormalizeMoveChanges(Registry& registry, const TreeObserver* observer,
+                          std::vector<TreeChange>& group) {
+  std::unordered_map<Entity, Entity> parentOverrides;
+  std::vector<TreeChange> normalized;
+  normalized.reserve(group.size());
+  for (TreeChange& change : group) {
+    AppendNormalizedChange(registry, observer, parentOverrides, normalized, change);
+  }
+  group = std::move(normalized);
+}
+
+Expected<AttachedStatsDelta, DomError> CheckObserverAndRevalidate(Registry& registry,
+                                                                  TreeObserver* observer,
+                                                                  std::vector<TreeChange>& group,
+                                                                  AttachedStatsDelta initialDelta) {
+  if (observer == nullptr) {
+    return initialDelta;
+  }
+  const std::size_t originalSize = group.size();
+  if (auto ok = observer->check(group); !ok) {
+    return Unexpected(ok.error());
+  }
+  if (!group.empty() && group.size() != originalSize) {
+    return ValidateGroup(registry, group);
+  }
+  return initialDelta;
+}
+
+void ApplyAttachedCountDelta(Registry& registry, const AttachedStatsDelta& delta) {
+  auto* xmlCtx = registry.ctx().find<xml::components::XMLDocumentContext>();
+  if (xmlCtx == nullptr || !xmlCtx->attachedCountsValid) {
+    return;
+  }
+  const std::int64_t nextNodes =
+      static_cast<std::int64_t>(xmlCtx->attachedSignificantNodes) + delta.nodeDelta;
+  const std::int64_t nextAttrs =
+      static_cast<std::int64_t>(xmlCtx->attachedTotalAttributes) + delta.attributeDelta;
+  xmlCtx->attachedSignificantNodes = nextNodes > 0 ? static_cast<std::uint64_t>(nextNodes) : 0;
+  xmlCtx->attachedTotalAttributes = nextAttrs > 0 ? static_cast<std::uint64_t>(nextAttrs) : 0;
+}
+
+}  // namespace
+
+Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<TreeChange>& group) {
+  if (group.empty()) {
+    return {};
+  }
+  auto& ctx = registry.ctx().get<TreeMutationContext>();
+  std::shared_ptr<void> writeBatch =
+      ctx.modelHooks.acquireWriteBatch ? ctx.modelHooks.acquireWriteBatch() : nullptr;
+
+  NormalizeMoveChanges(registry, ctx.observer, group);
+  if (group.empty()) {
+    return {};
+  }
+  Expected<AttachedStatsDelta, DomError> delta = ValidateGroup(registry, group);
+  if (!delta) {
+    return Unexpected(delta.error());
+  }
+  delta = CheckObserverAndRevalidate(registry, ctx.observer, group, *delta);
+  if (!delta) {
+    return Unexpected(delta.error());
+  }
+  if (group.empty()) {
+    return {};
+  }
+  for (const TreeChange& change : group) {
+    ApplyOneChange(registry, ctx.modelHooks, change);
+  }
+  ApplyAttachedCountDelta(registry, *delta);
+  if (ctx.observer != nullptr) {
+    ctx.observer->commit();
+  }
+  if (ctx.modelHooks.bumpRevision) {
+    ctx.modelHooks.bumpRevision(group.front().node);
+  }
+  return {};
+}
+
+}  // namespace donner::components

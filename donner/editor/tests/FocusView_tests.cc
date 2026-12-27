@@ -20,6 +20,8 @@
 #include "donner/svg/DocumentState.h"
 #include "donner/svg/SVGUnknownElement.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/source/NodeLengths.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -429,7 +431,7 @@ TEST(FocusViewTest, CssRopesUseExactWinningDeclarationAndFragmentId) {
   const auto target = app.document().document().querySelector("#selection");
   ASSERT_THAT(target, testing::Optional(testing::_));
   std::ignore = target->getComputedStyle();
-  const auto partition = ComputeFocusPartition(app.document().document(), *target);
+  const auto partition = ComputeFocusPartition(app.document().sourceView(), *target);
   EXPECT_THAT(partition.referenceLinks,
               testing::Contains(ReferenceLinkIs(PointForNeedleAfter(source, "--Ink", "var("),
                                                 PointForNeedle(source, "--Ink: #224466"))));
@@ -457,7 +459,7 @@ TEST(FocusViewTest, RepeatedVariableUsesConnectToTheWinnerForEachSelectedElement
   std::ignore = first->getComputedStyle();
   std::ignore = second->getComputedStyle();
   const std::array selection{*first, *second};
-  const auto partition = ComputeFocusPartition(document, selection);
+  const auto partition = ComputeFocusPartition(app.document().sourceView(), selection);
   EXPECT_FALSE(partition.resourceLimitExceeded);
   for (const auto property : {"fill:var(", "stroke:var("}) {
     const auto use = PointForNeedleAfter(source, "--paint", property);
@@ -475,7 +477,7 @@ TEST(FocusViewTest, UrlUnderCaretResolvesWithoutAnyMatchingShape) {
 </svg>)SVG";
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(source));
-  const auto focus = ComputeStyleFocusAtSourceOffset(app.document().document(),
+  const auto focus = ComputeStyleFocusAtSourceOffset(app.document().sourceView(),
                                                      OffsetForNeedle(source, "#spectrum") + 3);
   ASSERT_THAT(focus, testing::Optional(testing::_));
   EXPECT_THAT(focus->impactedElements, IsEmpty());
@@ -490,7 +492,7 @@ TEST(FocusViewTest, ShowsSelectedElementAndAncestorTagsOnly) {
   std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *target);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *target);
 
   EXPECT_THAT(partition.fullColor, ElementsAre(LineRangeIs(3, 4)));
   EXPECT_THAT(partition.dimmed, ElementsAre(LineRangeIs(0, 3), LineRangeIs(5, 8)));
@@ -502,35 +504,23 @@ TEST(FocusViewTest, EmptySelectionsAndNoSourceDocumentsReturnEmptyResults) {
   ASSERT_TRUE(app.loadFromString(kNestedSvg));
 
   const std::vector<svg::SVGElement> emptySelection;
-  EXPECT_TRUE(ComputeFocusPartition(app.document().document(), emptySelection).empty());
+  EXPECT_TRUE(ComputeFocusPartition(app.document().sourceView(), emptySelection).empty());
   EXPECT_EQ(
-      ComputeReferenceHighlightSummary(app.document().document(), emptySelection).totalCount(), 0u);
-
-  svg::SVGDocument document;
-  svg::SVGSVGElement root = document.svgElement();
-  svg::SVGElement child = svg::SVGUnknownElement::Create(document, "g");
-  root.appendChild(child);
-
-  EXPECT_TRUE(ComputeFocusPartition(document, child).empty());
-  EXPECT_TRUE(ComputeFocusPartition(document, std::span<const svg::SVGElement>(&child, 1)).empty());
-  EXPECT_FALSE(ComputeStyleFocusAtSourceOffset(document, 0).has_value());
-  EXPECT_FALSE(ComputeStyleFocusPartitionAtSourceOffset(document, 0).has_value());
-  EXPECT_EQ(ComputeReferenceHighlightSummary(document, std::span<const svg::SVGElement>(&child, 1))
-                .totalCount(),
-            0u);
+      ComputeReferenceHighlightSummary(app.document().sourceView(), emptySelection).totalCount(),
+      0u);
 }
 
 TEST(FocusViewTest, StyleFocusRejectsOutOfRangeAndNonStyleOffsets) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kCssReferencedSvg));
-  const std::string_view source = app.document().document().source();
+  const std::string_view source = app.document().sourceText();
 
   EXPECT_FALSE(
-      ComputeStyleFocusAtSourceOffset(app.document().document(), source.size()).has_value());
-  EXPECT_FALSE(ComputeStyleFocusPartitionAtSourceOffset(app.document().document(), source.size())
+      ComputeStyleFocusAtSourceOffset(app.document().sourceView(), source.size()).has_value());
+  EXPECT_FALSE(ComputeStyleFocusPartitionAtSourceOffset(app.document().sourceView(), source.size())
                    .has_value());
   EXPECT_FALSE(
-      ComputeStyleFocusAtSourceOffset(app.document().document(),
+      ComputeStyleFocusAtSourceOffset(app.document().sourceView(),
                                       OffsetForNeedle(kCssReferencedSvg, R"(<rect id="sibling")"))
           .has_value());
 }
@@ -541,7 +531,7 @@ TEST(FocusViewTest, IncludesReferencedPaintAndCompositingElements) {
   std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *target);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *target);
 
   EXPECT_THAT(partition.fullColor, ElementsAre(LineRangeIs(11, 14)));
   EXPECT_THAT(partition.referenceColor, ElementsAre(LineRangeIs(2, 10)));
@@ -566,7 +556,7 @@ TEST(FocusViewTest, ParsesQuotedUrlReferencesAndWhitespaceTrimmedHref) {
   std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *target);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *target);
 
   EXPECT_TRUE(ContainsLine(partition.fullColor,
                            PointForNeedle(kLooseReferenceSyntaxSvg, R"(<use id="target")").line));
@@ -609,7 +599,7 @@ TEST(FocusViewTest, ReferenceSummaryHandlesLooseReferenceSyntax) {
   ASSERT_TRUE(ignored.has_value());
 
   const ReferenceHighlightSummary targetSummary = ComputeReferenceHighlightSummary(
-      app.document().document(), std::span<const svg::SVGElement>(&*target, 1));
+      app.document().sourceView(), std::span<const svg::SVGElement>(&*target, 1));
   EXPECT_TRUE(ContainsElement(targetSummary.referencedElements,
                               app.document().document().querySelector("#paint")));
   EXPECT_TRUE(ContainsElement(targetSummary.referencedElements,
@@ -617,7 +607,7 @@ TEST(FocusViewTest, ReferenceSummaryHandlesLooseReferenceSyntax) {
   EXPECT_TRUE(targetSummary.referencingElements.empty());
 
   const ReferenceHighlightSummary ignoredSummary = ComputeReferenceHighlightSummary(
-      app.document().document(), std::span<const svg::SVGElement>(&*ignored, 1));
+      app.document().sourceView(), std::span<const svg::SVGElement>(&*ignored, 1));
   EXPECT_EQ(ignoredSummary.totalCount(), 0u);
 }
 
@@ -627,7 +617,7 @@ TEST(FocusViewTest, ParsesSingleQuotedAndUnquotedUrlReferenceBoundaries) {
   std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *target);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *target);
 
   EXPECT_TRUE(ContainsLine(
       partition.referenceColor,
@@ -652,7 +642,7 @@ TEST(FocusViewTest, ParsesUrlReferenceWithWhitespaceAfterOpeningQuote) {
   std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *target);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *target);
 
   EXPECT_TRUE(ContainsLine(
       partition.referenceColor,
@@ -669,13 +659,13 @@ TEST(FocusViewTest, MissingReferencesDoNotCreateSourceLinksOrSummaryEntries) {
   std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *target);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *target);
 
   EXPECT_TRUE(partition.referenceColor.empty());
   EXPECT_TRUE(partition.referenceLinks.empty());
 
   const ReferenceHighlightSummary summary = ComputeReferenceHighlightSummary(
-      app.document().document(), std::span<const svg::SVGElement>(&*target, 1));
+      app.document().sourceView(), std::span<const svg::SVGElement>(&*target, 1));
   EXPECT_EQ(summary.totalCount(), 0u);
 }
 
@@ -684,7 +674,7 @@ TEST(FocusViewTest, StyleFocusIgnoresUnknownElementTargets) {
   ASSERT_TRUE(app.loadFromString(kUnknownStyleTargetSvg));
 
   const std::optional<StyleFocus> focus = ComputeStyleFocusAtSourceOffset(
-      app.document().document(), OffsetForNeedle(kUnknownStyleTargetSvg, ".decorated"));
+      app.document().sourceView(), OffsetForNeedle(kUnknownStyleTargetSvg, ".decorated"));
   ASSERT_TRUE(focus.has_value());
 
   EXPECT_TRUE(focus->impactedElements.empty());
@@ -704,14 +694,10 @@ TEST(FocusViewTest, SourceLocationLossDropsFocusRatherThanGuessingRanges) {
   ASSERT_TRUE(target.has_value());
   ASSERT_TRUE(paint.has_value());
 
-  {
-    std::optional<xml::XMLNode> paintNode = xml::XMLNode::TryCast(paint->entityHandle());
-    ASSERT_TRUE(paintNode.has_value());
-    paintNode->clearSourceLocation();
-  }
+  { paint->entityHandle().remove<svg::source::SourceNodeLengths>(); }
 
   const FocusPartition partitionWithMissingReferenceRange =
-      ComputeFocusPartition(app.document().document(), *target);
+      ComputeFocusPartition(app.document().sourceView(), *target);
   EXPECT_THAT(
       partitionWithMissingReferenceRange.referenceLinks,
       testing::Not(testing::Contains(ReferenceLinkIs(
@@ -719,13 +705,9 @@ TEST(FocusViewTest, SourceLocationLossDropsFocusRatherThanGuessingRanges) {
   EXPECT_FALSE(ContainsLine(partitionWithMissingReferenceRange.referenceColor,
                             PointForNeedle(kReferencedSvg, R"(<linearGradient id="paint")").line));
 
-  {
-    std::optional<xml::XMLNode> targetNode = xml::XMLNode::TryCast(target->entityHandle());
-    ASSERT_TRUE(targetNode.has_value());
-    targetNode->clearSourceLocation();
-  }
+  { target->entityHandle().remove<svg::source::SourceNodeLengths>(); }
 
-  EXPECT_TRUE(ComputeFocusPartition(app.document().document(), *target).empty());
+  EXPECT_TRUE(ComputeFocusPartition(app.document().sourceView(), *target).empty());
 }
 
 TEST(FocusViewTest, UrlUsesAuthoredIdWhenOpeningTagLocationIsMissing) {
@@ -740,7 +722,7 @@ TEST(FocusViewTest, UrlUsesAuthoredIdWhenOpeningTagLocationIsMissing) {
   ASSERT_TRUE(paintNode.has_value());
   paintNode->clearOpeningTagLocation();
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *target);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *target);
 
   EXPECT_THAT(partition.referenceLinks,
               testing::Contains(ReferenceLinkIs(PointForNeedle(kReferencedSvg, "#paint"),
@@ -755,25 +737,9 @@ TEST(FocusViewTest, MissingSelectedAncestorSourceRangeReturnsEmptyPartition) {
   ASSERT_TRUE(target.has_value());
   ASSERT_TRUE(inner.has_value());
 
-  std::optional<xml::XMLNode> innerNode = xml::XMLNode::TryCast(inner->entityHandle());
-  ASSERT_TRUE(innerNode.has_value());
-  innerNode->clearSourceLocation();
+  inner->entityHandle().remove<svg::source::SourceNodeLengths>();
 
-  EXPECT_TRUE(ComputeFocusPartition(app.document().document(), *target).empty());
-}
-
-TEST(FocusViewTest, ReversedSelectedSourceRangeReturnsEmptyPartition) {
-  EditorApp app;
-  ASSERT_TRUE(app.loadFromString(kNestedSvg));
-  std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
-  ASSERT_TRUE(target.has_value());
-
-  std::optional<xml::XMLNode> targetNode = xml::XMLNode::TryCast(target->entityHandle());
-  ASSERT_TRUE(targetNode.has_value());
-  targetNode->setSourceStartOffset(FileOffset::Offset(app.document().document().source().size()));
-  targetNode->setSourceEndOffset(FileOffset::Offset(0));
-
-  EXPECT_TRUE(ComputeFocusPartition(app.document().document(), *target).empty());
+  EXPECT_TRUE(ComputeFocusPartition(app.document().sourceView(), *target).empty());
 }
 
 TEST(FocusViewTest, MalformedAncestorTagRangeUsesWholeRange) {
@@ -790,7 +756,7 @@ TEST(FocusViewTest, MalformedAncestorTagRangeUsesWholeRange) {
   innerNode->setSourceStartOffset(FileOffset::Offset(innerOffset));
   innerNode->setSourceEndOffset(FileOffset::Offset(innerOffset + 2));
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *target);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *target);
 
   EXPECT_FALSE(partition.empty());
   EXPECT_TRUE(ContainsLine(partition.dimmed, PointForNeedle(kNestedSvg, R"(<g id="inner")").line));
@@ -803,7 +769,7 @@ TEST(FocusViewTest, ReferenceHighlightSummaryCountsForwardReferences) {
   ASSERT_TRUE(target.has_value());
 
   const ReferenceHighlightSummary summary = ComputeReferenceHighlightSummary(
-      app.document().document(), std::span<const svg::SVGElement>(&*target, 1));
+      app.document().sourceView(), std::span<const svg::SVGElement>(&*target, 1));
 
   EXPECT_EQ(summary.referencedElements.size(), 3u);
   EXPECT_TRUE(ContainsElement(summary.referencedElements,
@@ -824,7 +790,7 @@ TEST(FocusViewTest, ReferenceHighlightSummaryAllowsConcurrentDom) {
   ASSERT_TRUE(target.has_value());
 
   const ReferenceHighlightSummary summary = ComputeReferenceHighlightSummary(
-      app.document().document(), std::span<const svg::SVGElement>(&*target, 1));
+      app.document().sourceView(), std::span<const svg::SVGElement>(&*target, 1));
 
   EXPECT_EQ(summary.referencedElements.size(), 3u);
   EXPECT_TRUE(summary.referencingElements.empty());
@@ -836,7 +802,7 @@ TEST(FocusViewTest, GroupSelectionDrawsOnlyOwnReferenceArrows) {
   std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *target);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *target);
 
   EXPECT_THAT(partition.fullColor, ElementsAre(LineRangeIs(5, 8)));
   EXPECT_THAT(partition.referenceColor, ElementsAre(LineRangeIs(2, 4)));
@@ -852,7 +818,7 @@ TEST(FocusViewTest, IncludesMatchedCssRulesAndCssDeclarationReferences) {
   std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *target);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *target);
 
   EXPECT_TRUE(
       ContainsLine(partition.referenceColor, PointForNeedle(kCssReferencedSvg, ".cls-92").line));
@@ -884,7 +850,7 @@ TEST(FocusViewTest, StyleOffsetFocusIncludesImpactedElementsAndCssDeclarationRef
   ASSERT_TRUE(app.loadFromString(kCssReferencedSvg));
 
   const std::optional<FocusPartition> partition = ComputeStyleFocusPartitionAtSourceOffset(
-      app.document().document(), OffsetForNeedle(kCssReferencedSvg, ".cls-92"));
+      app.document().sourceView(), OffsetForNeedle(kCssReferencedSvg, ".cls-92"));
   ASSERT_TRUE(partition.has_value());
 
   EXPECT_TRUE(
@@ -919,7 +885,7 @@ TEST(FocusViewTest, StyleOffsetFocusUsesSelectorListBranchUnderCursor) {
   ASSERT_TRUE(app.loadFromString(kSelectorListSvg));
 
   const std::optional<FocusPartition> hitPartition = ComputeStyleFocusPartitionAtSourceOffset(
-      app.document().document(), OffsetForNeedle(kSelectorListSvg, ".hit"));
+      app.document().sourceView(), OffsetForNeedle(kSelectorListSvg, ".hit"));
   ASSERT_TRUE(hitPartition.has_value());
   EXPECT_TRUE(ContainsLine(hitPartition->referenceColor,
                            PointForNeedle(kSelectorListSvg, R"(<rect id="hit")").line));
@@ -927,7 +893,7 @@ TEST(FocusViewTest, StyleOffsetFocusUsesSelectorListBranchUnderCursor) {
                            PointForNeedle(kSelectorListSvg, R"(<rect id="miss")").line));
 
   const std::optional<FocusPartition> blockPartition = ComputeStyleFocusPartitionAtSourceOffset(
-      app.document().document(), OffsetForNeedle(kSelectorListSvg, "opacity"));
+      app.document().sourceView(), OffsetForNeedle(kSelectorListSvg, "opacity"));
   ASSERT_TRUE(blockPartition.has_value());
   EXPECT_TRUE(ContainsLine(blockPartition->referenceColor,
                            PointForNeedle(kSelectorListSvg, R"(<rect id="hit")").line));
@@ -940,7 +906,7 @@ TEST(FocusViewTest, StyleOffsetFocusShowsStyleElementAncestors) {
   ASSERT_TRUE(app.loadFromString(kStyleInDefsSvg));
 
   const std::optional<FocusPartition> partition = ComputeStyleFocusPartitionAtSourceOffset(
-      app.document().document(), OffsetForNeedle(kStyleInDefsSvg, ".hit"));
+      app.document().sourceView(), OffsetForNeedle(kStyleInDefsSvg, ".hit"));
   ASSERT_TRUE(partition.has_value());
 
   EXPECT_TRUE(ContainsLine(partition->dimmed, PointForNeedle(kStyleInDefsSvg, "<svg").line));
@@ -958,13 +924,13 @@ TEST(FocusViewTest, StyleFocusReportsImpactedElementsForCanvasSelection) {
   ASSERT_TRUE(app.loadFromString(kSelectorListSvg));
 
   const std::optional<StyleFocus> hitFocus = ComputeStyleFocusAtSourceOffset(
-      app.document().document(), OffsetForNeedle(kSelectorListSvg, ".hit"));
+      app.document().sourceView(), OffsetForNeedle(kSelectorListSvg, ".hit"));
   ASSERT_TRUE(hitFocus.has_value());
   ASSERT_EQ(hitFocus->impactedElements.size(), 1u);
   EXPECT_EQ(hitFocus->impactedElements[0].id(), "hit");
 
   const std::optional<StyleFocus> blockFocus = ComputeStyleFocusAtSourceOffset(
-      app.document().document(), OffsetForNeedle(kSelectorListSvg, "opacity"));
+      app.document().sourceView(), OffsetForNeedle(kSelectorListSvg, "opacity"));
   ASSERT_TRUE(blockFocus.has_value());
   ASSERT_EQ(blockFocus->impactedElements.size(), 2u);
   EXPECT_EQ(blockFocus->impactedElements[0].id(), "hit");
@@ -1031,7 +997,7 @@ TEST(FocusViewTest, StyleOffsetFocusSurvivesStructuredSourceTypingMutations) {
 
     const std::string editedSource = textEditor.getText();
     const std::optional<StyleFocus> focus = ComputeStyleFocusAtSourceOffset(
-        app.document().document(), OffsetForNeedle(editedSource, ".hit"));
+        app.document().sourceView(), OffsetForNeedle(editedSource, ".hit"));
     if (!mutationCase.expectParseError) {
       ASSERT_TRUE(focus.has_value());
       EXPECT_FALSE(focus->impactedElements.empty());
@@ -1048,7 +1014,7 @@ TEST(FocusViewTest, SelectingGroupShowsDescendantCssRulesWithoutDescendantLinks)
       app.document().document().querySelector("#Lightning\\ Glow\\ Bright");
   ASSERT_TRUE(group.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *group);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *group);
 
   EXPECT_TRUE(
       ContainsLine(partition.referenceColor, PointForNeedle(kGroupedCssChildrenSvg, ".glow").line));
@@ -1070,7 +1036,7 @@ TEST(FocusViewTest, SelectingGroupStillDrawsOwnCssRuleLink) {
   std::optional<svg::SVGElement> group = app.document().document().querySelector("#group");
   ASSERT_TRUE(group.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *group);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *group);
 
   EXPECT_TRUE(ContainsLine(partition.referenceColor,
                            PointForNeedle(kGroupOwnAndChildCssSvg, ".outer").line));
@@ -1091,7 +1057,7 @@ TEST(FocusViewTest, SelectingMultipleElementsIncludesCssRuleLinksForEachSelectio
   ASSERT_TRUE(boltB.has_value());
 
   const std::vector<svg::SVGElement> selection{*boltA, *boltB};
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), selection);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), selection);
 
   EXPECT_TRUE(ContainsLine(partition.fullColor,
                            PointForNeedle(kGroupedCssChildrenSvg, R"(<path id="boltA")").line));
@@ -1117,7 +1083,7 @@ TEST(FocusViewTest, SelectingReferencedResourceIncludesReferringElementsAndCssRu
   std::optional<svg::SVGElement> paint = app.document().document().querySelector("#paint");
   ASSERT_TRUE(paint.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *paint);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *paint);
 
   EXPECT_TRUE(
       ContainsLine(partition.fullColor,
@@ -1165,7 +1131,7 @@ TEST(FocusViewTest, ReferenceHighlightSummaryCountsReverseReferences) {
   ASSERT_TRUE(paint.has_value());
 
   const ReferenceHighlightSummary summary = ComputeReferenceHighlightSummary(
-      app.document().document(), std::span<const svg::SVGElement>(&*paint, 1));
+      app.document().sourceView(), std::span<const svg::SVGElement>(&*paint, 1));
 
   EXPECT_TRUE(summary.referencedElements.empty());
   EXPECT_EQ(summary.referencingElements.size(), 3u);
@@ -1185,7 +1151,7 @@ TEST(FocusViewTest, ReferenceSummaryForNoIdSelectionStillReportsForwardReference
   ASSERT_TRUE(rect.has_value());
 
   const ReferenceHighlightSummary summary = ComputeReferenceHighlightSummary(
-      app.document().document(), std::span<const svg::SVGElement>(&*rect, 1));
+      app.document().sourceView(), std::span<const svg::SVGElement>(&*rect, 1));
 
   EXPECT_TRUE(ContainsElement(summary.referencedElements,
                               app.document().document().querySelector("#paint")));
@@ -1203,7 +1169,7 @@ TEST(FocusViewTest, ReferenceHighlightSummaryHandlesNestedMultiSelectionOnce) {
 
   const std::vector<svg::SVGElement> selection{*group, *child};
   const ReferenceHighlightSummary summary =
-      ComputeReferenceHighlightSummary(app.document().document(), selection);
+      ComputeReferenceHighlightSummary(app.document().sourceView(), selection);
 
   EXPECT_EQ(summary.referencedElements.size(), 1u);
   EXPECT_TRUE(ContainsElement(summary.referencedElements,
@@ -1222,7 +1188,7 @@ TEST(FocusViewTest, ReferenceHighlightSummaryExcludesSelectedReverseReferences) 
 
   const std::vector<svg::SVGElement> selection{*paint, *chained};
   const ReferenceHighlightSummary summary =
-      ComputeReferenceHighlightSummary(app.document().document(), selection);
+      ComputeReferenceHighlightSummary(app.document().sourceView(), selection);
 
   EXPECT_EQ(summary.referencingElements.size(), 3u);
   EXPECT_TRUE(ContainsElement(summary.referencingElements,
@@ -1240,7 +1206,7 @@ TEST(FocusViewTest, SuppressesReverseReferenceExpansionAfterFiveRefs) {
   std::optional<svg::SVGElement> paint = app.document().document().querySelector("#paint");
   ASSERT_TRUE(paint.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *paint);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *paint);
 
   EXPECT_TRUE(ContainsLine(
       partition.fullColor,
@@ -1259,7 +1225,7 @@ TEST(FocusViewTest, StyleFocusSuppressesUniversalSelectorExpansionAfterFiveRefs)
   ASSERT_TRUE(app.loadFromString(kDenseUniversalStyleSvg));
 
   const std::optional<StyleFocus> focus = ComputeStyleFocusAtSourceOffset(
-      app.document().document(), OffsetForNeedle(kDenseUniversalStyleSvg, "stroke-width"));
+      app.document().sourceView(), OffsetForNeedle(kDenseUniversalStyleSvg, "stroke-width"));
   ASSERT_TRUE(focus.has_value());
 
   EXPECT_TRUE(focus->reverseReferenceExpansionSuppressed);
@@ -1279,7 +1245,7 @@ TEST(FocusViewTest, ForwardFilterDependencyDoesNotReverseExpandOtherFilterReferr
   std::optional<svg::SVGElement> letterD = app.document().document().querySelector("#letterD");
   ASSERT_TRUE(letterD.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *letterD);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *letterD);
 
   EXPECT_TRUE(ContainsLine(partition.fullColor,
                            PointForNeedle(kFilterFanoutSvg, R"(<path id="letterD")").line));
@@ -1310,7 +1276,7 @@ TEST(FocusViewTest, SelectingFilterResourceStillIncludesTransitiveReferrers) {
   std::optional<svg::SVGElement> glow = app.document().document().querySelector("#glow");
   ASSERT_TRUE(glow.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *glow);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *glow);
 
   EXPECT_TRUE(ContainsLine(partition.fullColor,
                            PointForNeedle(kFilterFanoutSvg, R"(<filter id="glow")").line));
@@ -1336,7 +1302,7 @@ TEST(FocusViewTest, ReferencedGradientOmitsCssRulesMatchedOnlyByStopDescendants)
   std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *target);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *target);
 
   EXPECT_TRUE(
       ContainsLine(partition.referenceColor,
@@ -1355,7 +1321,7 @@ TEST(FocusViewTest, SelectingStopOmitsUniversalSelectorProvenance) {
   std::optional<svg::SVGElement> stop = app.document().document().querySelector("#paintStop");
   ASSERT_TRUE(stop.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *stop);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *stop);
 
   EXPECT_TRUE(ContainsLine(partition.fullColor,
                            PointForNeedle(kUniversalStopStyleSvg, R"(<stop id="paintStop")").line));
@@ -1363,15 +1329,6 @@ TEST(FocusViewTest, SelectingStopOmitsUniversalSelectorProvenance) {
       ContainsLine(partition.fullColor, PointForNeedle(kUniversalStopStyleSvg, "* {").line));
   EXPECT_FALSE(
       ContainsLine(partition.referenceColor, PointForNeedle(kUniversalStopStyleSvg, "* {").line));
-}
-
-TEST(FocusViewTest, ReturnsEmptyPartitionWithoutSourceLocations) {
-  svg::SVGDocument document;
-  svg::SVGSVGElement root = document.svgElement();
-  svg::SVGElement child = svg::SVGUnknownElement::Create(document, "g");
-  root.appendChild(child);
-
-  EXPECT_TRUE(ComputeFocusPartition(document, child).empty());
 }
 
 TEST(FocusViewTest, BoundsLongForwardReferenceChains) {
@@ -1386,15 +1343,15 @@ TEST(FocusViewTest, BoundsLongForwardReferenceChains) {
   source += "</defs><rect id='target' fill='url(#g0)'/></svg>";
 
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  svg::parser::SVGParser::Options options;
-  options.maximumTreeDepth = kMaximumFocusTraversalDepth + 8u;
-  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings, options);
+  svg::source::SourceView::Options options;
+  options.parseOptions.maximumTreeDepth = kMaximumFocusTraversalDepth + 8u;
+  auto parsed = svg::source::SourceView::Open(source, warnings, options);
   ASSERT_FALSE(parsed.hasError());
-  svg::SVGDocument document = std::move(parsed.result());
-  const std::optional<svg::SVGElement> target = document.querySelector("#target");
+  svg::source::SourceView view = std::move(parsed.result());
+  const std::optional<svg::SVGElement> target = view.document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(document, *target);
+  const FocusPartition partition = ComputeFocusPartition(view, *target);
   EXPECT_FALSE(partition.empty());
   EXPECT_LE(partition.referenceLinks.size(), kMaximumFocusReferenceLinks);
   EXPECT_TRUE(partition.resourceLimitExceeded);
@@ -1417,21 +1374,21 @@ TEST(FocusViewTest, BoundsSharedTraversalAcrossWideReferenceChain) {
   source += "</svg>";
 
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  svg::parser::SVGParser::Options options;
-  options.maximumTreeDepth = kMaximumFocusTraversalDepth + 8u;
-  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings, options);
+  svg::source::SourceView::Options options;
+  options.parseOptions.maximumTreeDepth = kMaximumFocusTraversalDepth + 8u;
+  auto parsed = svg::source::SourceView::Open(source, warnings, options);
   ASSERT_FALSE(parsed.hasError());
-  svg::SVGDocument document = std::move(parsed.result());
+  svg::source::SourceView view = std::move(parsed.result());
   std::vector<svg::SVGElement> selected;
   selected.reserve(kGradientCount);
   for (std::size_t i = 0; i < kGradientCount; ++i) {
     const std::optional<svg::SVGElement> gradient =
-        document.querySelector("#wide" + std::to_string(i));
+        view.document().querySelector("#wide" + std::to_string(i));
     ASSERT_TRUE(gradient.has_value());
     selected.push_back(*gradient);
   }
 
-  const FocusPartition partition = ComputeFocusPartition(document, selected);
+  const FocusPartition partition = ComputeFocusPartition(view, selected);
   EXPECT_TRUE(partition.resourceLimitExceeded);
   EXPECT_EQ(partition.traversalWork, kMaximumFocusTraversalWork);
 }
@@ -1448,15 +1405,15 @@ TEST(FocusViewTest, BoundsDeepReferencedSubtreeTraversal) {
   source += "</linearGradient></defs><rect id='target' fill='url(#deep)'/></svg>";
 
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  svg::parser::SVGParser::Options options;
-  options.maximumTreeDepth = kMaximumFocusTraversalDepth + 8u;
-  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings, options);
+  svg::source::SourceView::Options options;
+  options.parseOptions.maximumTreeDepth = kMaximumFocusTraversalDepth + 8u;
+  auto parsed = svg::source::SourceView::Open(source, warnings, options);
   ASSERT_FALSE(parsed.hasError());
-  svg::SVGDocument document = std::move(parsed.result());
-  const std::optional<svg::SVGElement> target = document.querySelector("#target");
+  svg::source::SourceView view = std::move(parsed.result());
+  const std::optional<svg::SVGElement> target = view.document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  const FocusPartition partition = ComputeFocusPartition(document, *target);
+  const FocusPartition partition = ComputeFocusPartition(view, *target);
   EXPECT_TRUE(partition.resourceLimitExceeded);
   EXPECT_GT(partition.traversalWork, 0u);
   EXPECT_LE(partition.traversalWork, kMaximumFocusTraversalWork);
@@ -1470,18 +1427,18 @@ TEST(FocusViewTest, BoundsLineIndexBeforeRetainingNewlineOffsets) {
   source += "</svg>";
 
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings);
+  auto parsed = svg::source::SourceView::Open(source, warnings);
   ASSERT_FALSE(parsed.hasError());
-  svg::SVGDocument document = std::move(parsed.result());
-  const std::optional<svg::SVGElement> target = document.querySelector("#target");
+  svg::source::SourceView view = std::move(parsed.result());
+  const std::optional<svg::SVGElement> target = view.document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  const FocusPartition elementFocus = ComputeFocusPartition(document, *target);
+  const FocusPartition elementFocus = ComputeFocusPartition(view, *target);
   EXPECT_TRUE(elementFocus.resourceLimitExceeded);
   EXPECT_LE(elementFocus.traversalWork, kMaximumFocusTraversalWork);
 
   const std::optional<StyleFocus> styleFocus =
-      ComputeStyleFocusAtSourceOffset(document, source.find("#target"));
+      ComputeStyleFocusAtSourceOffset(view, source.find("#target"));
   ASSERT_TRUE(styleFocus.has_value());
   EXPECT_TRUE(styleFocus->partition.resourceLimitExceeded);
   EXPECT_LE(styleFocus->partition.traversalWork, kMaximumFocusTraversalWork);
@@ -1496,19 +1453,19 @@ TEST(FocusViewTest, ReportsFocusLineRangeTruncation) {
   source += "</svg>";
 
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings);
+  auto parsed = svg::source::SourceView::Open(source, warnings);
   ASSERT_FALSE(parsed.hasError());
-  svg::SVGDocument document = std::move(parsed.result());
+  svg::source::SourceView view = std::move(parsed.result());
   std::vector<svg::SVGElement> selection;
   selection.reserve(kSelectionCount);
   for (std::size_t i = 0; i < kSelectionCount; ++i) {
     const std::optional<svg::SVGElement> element =
-        document.querySelector("#selected" + std::to_string(i));
+        view.document().querySelector("#selected" + std::to_string(i));
     ASSERT_TRUE(element.has_value());
     selection.push_back(*element);
   }
 
-  const FocusPartition partition = ComputeFocusPartition(document, selection);
+  const FocusPartition partition = ComputeFocusPartition(view, selection);
   EXPECT_TRUE(partition.resourceLimitExceeded);
   EXPECT_LE(partition.dimmed.size(), kMaximumFocusLineRanges);
 }
@@ -1532,7 +1489,7 @@ TEST(FocusViewTest, BoundsSelectAllReferenceSummaryTraversal) {
   ASSERT_EQ(selection.size(), kSelectionCount);
 
   const ReferenceHighlightSummary summary =
-      ComputeReferenceHighlightSummary(app.document().document(), selection);
+      ComputeReferenceHighlightSummary(app.document().sourceView(), selection);
   EXPECT_TRUE(summary.resourceLimitExceeded);
   EXPECT_GT(summary.traversalWork, 0u);
   EXPECT_LE(summary.traversalWork, kMaximumFocusTraversalWork);
@@ -1547,11 +1504,11 @@ std::vector<std::string> FocusElementIds(std::span<const svg::SVGElement> elemen
   return ids;
 }
 
-std::optional<svg::SVGDocument> ParseDeepFocusSvg(std::string_view source) {
+std::optional<svg::source::SourceView> ParseDeepFocusSvg(std::string_view source) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  svg::parser::SVGParser::Options options;
-  options.maximumTreeDepth = kMaximumFocusTraversalDepth + 8u;
-  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings, options);
+  svg::source::SourceView::Options options;
+  options.parseOptions.maximumTreeDepth = kMaximumFocusTraversalDepth + 8u;
+  auto parsed = svg::source::SourceView::Open(source, warnings, options);
   if (parsed.hasError()) {
     ADD_FAILURE() << parsed.error();
     return std::nullopt;
@@ -1583,7 +1540,7 @@ TEST(FocusViewTest, CrLfSourceKeepsHalfOpenRangesAndExactReferenceCoordinates) {
   ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *target);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *target);
   EXPECT_THAT(partition.fullColor, ElementsAre(LineRangeIs(2, 4)));
   EXPECT_THAT(partition.referenceColor, ElementsAre(LineRangeIs(1, 2)));
   EXPECT_THAT(partition.dimmed, ElementsAre(LineRangeIs(0, 1), LineRangeIs(4, 5)));
@@ -1591,7 +1548,7 @@ TEST(FocusViewTest, CrLfSourceKeepsHalfOpenRangesAndExactReferenceCoordinates) {
   EXPECT_THAT(partition.referenceLinks,
               ElementsAre(ReferenceLinkIs(SourcePoint{3, 13}, SourcePoint{1, 2})));
   EXPECT_THAT(partition.resourceLimitExceeded, testing::IsFalse());
-  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
 }
 
@@ -1607,13 +1564,13 @@ TEST(FocusViewTest, DuplicateSelectionsAndRepeatedReferencesKeepDistinctSummaryM
   ASSERT_THAT(target, testing::Optional(testing::_));
   const std::vector<svg::SVGElement> selection{*target, *target, *target};
   const ReferenceHighlightSummary summary =
-      ComputeReferenceHighlightSummary(app.document().document(), selection);
+      ComputeReferenceHighlightSummary(app.document().sourceView(), selection);
   EXPECT_THAT(FocusElementIds(summary.referencedElements), ElementsAre("paint"));
   EXPECT_THAT(summary.referencingElements, IsEmpty());
   EXPECT_THAT(summary.totalCount(), testing::Eq(1u));
   EXPECT_THAT(summary.resourceLimitExceeded, testing::IsFalse());
-  const FocusPartition once = ComputeFocusPartition(app.document().document(), *target);
-  const FocusPartition repeated = ComputeFocusPartition(app.document().document(), selection);
+  const FocusPartition once = ComputeFocusPartition(app.document().sourceView(), *target);
+  const FocusPartition repeated = ComputeFocusPartition(app.document().sourceView(), selection);
   EXPECT_THAT(repeated.fullColor, testing::ElementsAreArray(once.fullColor));
   EXPECT_THAT(repeated.referenceColor, testing::ElementsAreArray(once.referenceColor));
   EXPECT_THAT(repeated.dimmed, testing::ElementsAreArray(once.dimmed));
@@ -1635,7 +1592,7 @@ TEST(FocusViewTest, CyclicResourceContextTerminatesWhileSummaryRemainsDirect) {
   ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), *target);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), *target);
   EXPECT_THAT(partition.fullColor, ElementsAre(LineRangeIs(5, 6)));
   EXPECT_THAT(partition.referenceColor, ElementsAre(LineRangeIs(2, 4)));
   EXPECT_THAT(partition.referenceLinks,
@@ -1648,7 +1605,7 @@ TEST(FocusViewTest, CyclicResourceContextTerminatesWhileSummaryRemainsDirect) {
                                   PointForAuthoredId(source, "first"))));
   const std::vector<svg::SVGElement> selection{*target};
   const ReferenceHighlightSummary summary =
-      ComputeReferenceHighlightSummary(app.document().document(), selection);
+      ComputeReferenceHighlightSummary(app.document().sourceView(), selection);
   EXPECT_THAT(FocusElementIds(summary.referencedElements), ElementsAre("first"));
   EXPECT_THAT(summary.referencingElements, IsEmpty());
   EXPECT_THAT(partition.resourceLimitExceeded, testing::IsFalse());
@@ -1659,14 +1616,14 @@ TEST(FocusViewTest, DeclarationFocusMatchesTheWholeSelectorListAndWrapperPreserv
   EditorApp app;
   ASSERT_THAT(app.loadFromString(kSelectorListSvg), testing::IsTrue());
   const std::size_t offset = OffsetForNeedle(kSelectorListSvg, "opacity");
-  const auto focus = ComputeStyleFocusAtSourceOffset(app.document().document(), offset);
+  const auto focus = ComputeStyleFocusAtSourceOffset(app.document().sourceView(), offset);
   ASSERT_THAT(focus, testing::Optional(testing::_));
   EXPECT_THAT(FocusElementIds(focus->impactedElements),
               testing::UnorderedElementsAre("hit", "miss"));
   EXPECT_THAT(focus->reverseReferenceExpansionSuppressed, testing::IsFalse());
   EXPECT_THAT(focus->partition.fullColor, ElementsAre(LineRangeIs(2, 3)));
   const auto partition =
-      ComputeStyleFocusPartitionAtSourceOffset(app.document().document(), offset);
+      ComputeStyleFocusPartitionAtSourceOffset(app.document().sourceView(), offset);
   ASSERT_THAT(partition, testing::Optional(testing::_));
   EXPECT_THAT(partition->fullColor, testing::ElementsAreArray(focus->partition.fullColor));
   EXPECT_THAT(partition->referenceColor,
@@ -1676,7 +1633,7 @@ TEST(FocusViewTest, DeclarationFocusMatchesTheWholeSelectorListAndWrapperPreserv
   EXPECT_THAT(partition->referenceLinks,
               testing::UnorderedElementsAreArray(focus->partition.referenceLinks));
   EXPECT_THAT(partition->resourceLimitExceeded, testing::IsFalse());
-  EXPECT_THAT(app.document().document().source(), testing::Eq(kSelectorListSvg));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(kSelectorListSvg));
 }
 
 TEST(FocusViewTest, UnmatchedRuleFocusKeepsOnlyItsRuleAndAncestorContext) {
@@ -1689,7 +1646,7 @@ TEST(FocusViewTest, UnmatchedRuleFocusKeepsOnlyItsRuleAndAncestorContext) {
 </svg>)";
   EditorApp app;
   ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
-  const auto focus = ComputeStyleFocusAtSourceOffset(app.document().document(),
+  const auto focus = ComputeStyleFocusAtSourceOffset(app.document().sourceView(),
                                                      OffsetForNeedle(source, "opacity"));
   ASSERT_THAT(focus, testing::Optional(testing::_));
   EXPECT_THAT(focus->impactedElements, IsEmpty());
@@ -1726,7 +1683,7 @@ TEST(FocusViewTest, StyleFocusIdentifiesEachRenderedSvgElementKind) {
     source += "</svg>";
     EditorApp app;
     ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
-    const auto focus = ComputeStyleFocusAtSourceOffset(app.document().document(),
+    const auto focus = ComputeStyleFocusAtSourceOffset(app.document().sourceView(),
                                                        OffsetForNeedle(source, "opacity"));
     ASSERT_THAT(focus, testing::Optional(testing::_));
     EXPECT_THAT(FocusElementIds(focus->impactedElements), ElementsAre("target"));
@@ -1747,7 +1704,7 @@ TEST(FocusViewTest, DefinitionSubtreesDoNotBecomeCanvasSelectionFromStyleFocus) 
     source += "></svg>";
     EditorApp app;
     ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
-    const auto focus = ComputeStyleFocusAtSourceOffset(app.document().document(),
+    const auto focus = ComputeStyleFocusAtSourceOffset(app.document().sourceView(),
                                                        OffsetForNeedle(source, "opacity"));
     ASSERT_THAT(focus, testing::Optional(testing::_));
     EXPECT_THAT(focus->impactedElements, IsEmpty());
@@ -1774,10 +1731,10 @@ TEST(FocusViewTest, UnrelatedStylesheetResourcesDoNotEnterTheSelectionSummary) {
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
   const std::vector<svg::SVGElement> selected{*target};
-  const auto summary = ComputeReferenceHighlightSummary(app.document().document(), selected);
+  const auto summary = ComputeReferenceHighlightSummary(app.document().sourceView(), selected);
   EXPECT_THAT(FocusElementIds(summary.referencedElements), ElementsAre("paint"));
   EXPECT_THAT(summary.referencingElements, IsEmpty());
-  const auto partition = ComputeFocusPartition(app.document().document(), *target);
+  const auto partition = ComputeFocusPartition(app.document().sourceView(), *target);
   EXPECT_THAT(partition.fullColor, ElementsAre(LineRangeIs(7, 8)));
   EXPECT_THAT(partition.referenceColor, ElementsAre(LineRangeIs(1, 2), LineRangeIs(4, 5)));
   EXPECT_THAT(
@@ -1808,12 +1765,12 @@ TEST(FocusViewTest, ReverseCssFanoutExpandsFiveAndSummarizesSixWithoutLosingTheC
     const auto paint = app.document().document().querySelector("#paint");
     ASSERT_THAT(paint, testing::Optional(testing::_));
     const std::vector<svg::SVGElement> selected{*paint};
-    const auto summary = ComputeReferenceHighlightSummary(app.document().document(), selected);
+    const auto summary = ComputeReferenceHighlightSummary(app.document().sourceView(), selected);
     EXPECT_THAT(FocusElementIds(summary.referencingElements),
                 testing::UnorderedElementsAreArray(expectedIds));
     EXPECT_THAT(summary.referencedElements, IsEmpty());
     EXPECT_THAT(summary.totalCount(), testing::Eq(count));
-    const auto partition = ComputeFocusPartition(app.document().document(), *paint);
+    const auto partition = ComputeFocusPartition(app.document().sourceView(), *paint);
     EXPECT_THAT(partition.resourceLimitExceeded, testing::IsFalse());
     if (count == 5u) {
       EXPECT_THAT(partition.referenceColor, ElementsAre(LineRangeIs(1, 2), LineRangeIs(3, 8)));
@@ -1838,13 +1795,13 @@ TEST(FocusViewTest, WideDocumentSummaryReportsIndexTruncationAndKeepsItsLimits) 
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
   const std::vector<svg::SVGElement> selected{*target};
-  const auto summary = ComputeReferenceHighlightSummary(app.document().document(), selected);
+  const auto summary = ComputeReferenceHighlightSummary(app.document().sourceView(), selected);
   EXPECT_THAT(summary.resourceLimitExceeded, testing::IsTrue());
   EXPECT_THAT(summary.traversalWork,
               testing::AllOf(testing::Gt(0u), testing::Le(kMaximumFocusTraversalWork)));
   EXPECT_THAT(summary.referencedElements, testing::SizeIs(testing::Le(kMaximumFocusElements)));
   EXPECT_THAT(summary.referencingElements, testing::SizeIs(testing::Le(kMaximumFocusElements)));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
 }
 
 TEST(FocusViewTest, ExcessMatchedRulesBoundTheConnectorsAndReportTruncation) {
@@ -1857,7 +1814,7 @@ TEST(FocusViewTest, ExcessMatchedRulesBoundTheConnectorsAndReportTruncation) {
   ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
-  const auto partition = ComputeFocusPartition(app.document().document(), *target);
+  const auto partition = ComputeFocusPartition(app.document().sourceView(), *target);
   EXPECT_THAT(partition.resourceLimitExceeded, testing::IsTrue());
   EXPECT_THAT(partition.fullColor,
               ElementsAre(LineRangeIs(static_cast<int>(kMaximumFocusElements + 4u),
@@ -1865,14 +1822,14 @@ TEST(FocusViewTest, ExcessMatchedRulesBoundTheConnectorsAndReportTruncation) {
   EXPECT_THAT(partition.referenceLinks, testing::SizeIs(testing::Le(kMaximumFocusReferenceLinks)));
   EXPECT_THAT(partition.referenceColor, testing::Not(IsEmpty()));
   EXPECT_THAT(partition.traversalWork, testing::Le(kMaximumFocusTraversalWork));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
 }
 
 TEST(FocusViewTest, DeepSelectedGroupReportsDepthTruncationWithoutChangingItsSource) {
   const std::string source = DeepFocusGroupSvg();
   auto document = ParseDeepFocusSvg(source);
   ASSERT_THAT(document, testing::Optional(testing::_));
-  const auto target = document->querySelector("#target");
+  const auto target = document->document().querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
   const auto partition = ComputeFocusPartition(*document, *target);
   EXPECT_THAT(partition.resourceLimitExceeded, testing::IsTrue());
@@ -1880,14 +1837,14 @@ TEST(FocusViewTest, DeepSelectedGroupReportsDepthTruncationWithoutChangingItsSou
   EXPECT_THAT(partition.traversalWork,
               testing::AllOf(testing::Gt(0u), testing::Le(kMaximumFocusTraversalWork)));
   EXPECT_THAT(partition.referenceLinks, IsEmpty());
-  EXPECT_THAT(document->source(), testing::Eq(source));
+  EXPECT_THAT(document->sourceText(), testing::Eq(source));
 }
 
 TEST(FocusViewTest, DeepSelectedGroupSummaryReportsDepthTruncation) {
   const std::string source = DeepFocusGroupSvg();
   auto document = ParseDeepFocusSvg(source);
   ASSERT_THAT(document, testing::Optional(testing::_));
-  const auto target = document->querySelector("#target");
+  const auto target = document->document().querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
   const std::vector<svg::SVGElement> selected{*target};
   const auto summary = ComputeReferenceHighlightSummary(*document, selected);
@@ -1896,7 +1853,7 @@ TEST(FocusViewTest, DeepSelectedGroupSummaryReportsDepthTruncation) {
               testing::AllOf(testing::Gt(0u), testing::Le(kMaximumFocusTraversalWork)));
   EXPECT_THAT(summary.referencedElements, IsEmpty());
   EXPECT_THAT(summary.referencingElements, IsEmpty());
-  EXPECT_THAT(document->source(), testing::Eq(source));
+  EXPECT_THAT(document->sourceText(), testing::Eq(source));
 }
 
 TEST(FocusViewTest, LargestSupportedLineIndexStillProducesTheExactFocusPartition) {
@@ -1907,7 +1864,7 @@ TEST(FocusViewTest, LargestSupportedLineIndexStillProducesTheExactFocusPartition
   ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
-  const auto partition = ComputeFocusPartition(app.document().document(), *target);
+  const auto partition = ComputeFocusPartition(app.document().sourceView(), *target);
   EXPECT_THAT(partition.resourceLimitExceeded, testing::IsFalse());
   EXPECT_THAT(partition.fullColor, ElementsAre(LineRangeIs(1, 2)));
   EXPECT_THAT(
@@ -1930,16 +1887,16 @@ TEST(FocusViewTest, DomAttributeReflectionUpdatesTheReferenceSummaryAndConnector
   ASSERT_THAT(target, testing::Optional(testing::_));
   const std::vector<svg::SVGElement> selected{*target};
   EXPECT_THAT(
-      FocusElementIds(
-          ComputeReferenceHighlightSummary(app.document().document(), selected).referencedElements),
+      FocusElementIds(ComputeReferenceHighlightSummary(app.document().sourceView(), selected)
+                          .referencedElements),
       ElementsAre("paint"));
   target->setAttribute("fill", "url(#accent)");
-  const auto summary = ComputeReferenceHighlightSummary(app.document().document(), selected);
+  const auto summary = ComputeReferenceHighlightSummary(app.document().sourceView(), selected);
   EXPECT_THAT(FocusElementIds(summary.referencedElements), ElementsAre("accent"));
   EXPECT_THAT(summary.referencingElements, IsEmpty());
-  const std::string_view reflected = app.document().document().source();
+  const std::string_view reflected = app.document().sourceText();
   EXPECT_THAT(reflected, testing::HasSubstr("fill=\"url(#accent)\""));
-  const auto partition = ComputeFocusPartition(app.document().document(), *target);
+  const auto partition = ComputeFocusPartition(app.document().sourceView(), *target);
   EXPECT_THAT(partition.referenceLinks,
               ElementsAre(ReferenceLinkIs(PointForNeedle(reflected, "#accent"),
                                           PointForAuthoredId(reflected, "accent"))));
@@ -1953,17 +1910,17 @@ TEST(FocusViewTest, ElementAndStyleFocusRespectReentrantConcurrentDocumentReadAc
   const auto access = document.readAccess();
   const auto target = document.querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
-  const auto elementFocus = ComputeFocusPartition(document, *target);
+  const auto& view = app.document().sourceView();
+  const auto elementFocus = ComputeFocusPartition(view, *target);
   EXPECT_THAT(elementFocus.fullColor, ElementsAre(LineRangeIs(8, 9)));
   const auto styleFocus =
-      ComputeStyleFocusAtSourceOffset(document, OffsetForNeedle(kCssReferencedSvg, "fill"));
+      ComputeStyleFocusAtSourceOffset(view, OffsetForNeedle(kCssReferencedSvg, "fill"));
   ASSERT_THAT(styleFocus, testing::Optional(testing::_));
   EXPECT_THAT(FocusElementIds(styleFocus->impactedElements), ElementsAre("target"));
   const std::vector<svg::SVGElement> selected{*target};
-  EXPECT_THAT(
-      FocusElementIds(ComputeReferenceHighlightSummary(document, selected).referencedElements),
-      ElementsAre("paint"));
-  EXPECT_THAT(document.source(), testing::Eq(kCssReferencedSvg));
+  EXPECT_THAT(FocusElementIds(ComputeReferenceHighlightSummary(view, selected).referencedElements),
+              ElementsAre("paint"));
+  EXPECT_THAT(view.sourceText(), testing::Eq(kCssReferencedSvg));
 }
 
 TEST(FocusViewTest, OversizedSelectionReportsElementTruncationAndRetainsBoundedSourceFocus) {
@@ -1981,13 +1938,13 @@ TEST(FocusViewTest, OversizedSelectionReportsElementTruncationAndRetainsBoundedS
     selection.push_back(*child);
   }
   ASSERT_THAT(selection, testing::SizeIs(kSelectionCount));
-  const FocusPartition partition = ComputeFocusPartition(app.document().document(), selection);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), selection);
   EXPECT_THAT(partition.resourceLimitExceeded, testing::IsTrue());
   EXPECT_THAT(partition.fullColor, testing::Not(IsEmpty()));
   EXPECT_THAT(partition.fullColor, testing::SizeIs(testing::Le(kMaximumFocusLineRanges)));
   EXPECT_THAT(partition.referenceLinks, IsEmpty());
   EXPECT_THAT(partition.traversalWork, testing::Le(kMaximumFocusTraversalWork));
-  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(source));
 }
 
 }  // namespace
@@ -2009,7 +1966,7 @@ TEST(FocusViewTest, RepeatedRuleMatchesReuseParsingAndChargeCopiedUrlNames) {
       return std::size_t{};
     }
     const std::array selected{*group};
-    const auto summary = ComputeReferenceHighlightSummary(document, selected);
+    const auto summary = ComputeReferenceHighlightSummary(app.document().sourceView(), selected);
     EXPECT_FALSE(summary.resourceLimitExceeded);
     EXPECT_THAT(summary.referencedElements, IsEmpty());
     return summary.traversalWork;
@@ -2040,7 +1997,7 @@ TEST(FocusViewTest, ReverseAttributeScansChargeBytesBeforeParsing) {
     if (!paint) {
       return std::size_t{};
     }
-    const auto partition = ComputeFocusPartition(document, *paint);
+    const auto partition = ComputeFocusPartition(app.document().sourceView(), *paint);
     EXPECT_FALSE(partition.resourceLimitExceeded);
     EXPECT_THAT(partition.referenceLinks,
                 ElementsAre(ReferenceLinkIs(PointForNeedle(source, "#paint"),
@@ -2083,7 +2040,7 @@ TEST(FocusViewTest, CachedFallbackLookupsChargeNameBytesForEachSubject) {
       std::ignore = child->getComputedStyle();
     }
     const std::array selection{*group};
-    const auto summary = ComputeReferenceHighlightSummary(document, selection);
+    const auto summary = ComputeReferenceHighlightSummary(app.document().sourceView(), selection);
     EXPECT_THAT(summary.resourceLimitExceeded, testing::IsFalse());
     EXPECT_THAT(FocusElementIds(summary.referencedElements), ElementsAre("paint"));
     return summary.traversalWork;
@@ -2106,6 +2063,7 @@ TEST(FocusViewTest, IndexedFallbacksUseEachSubjectAndRefreshOnSourceEdit) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(source));
   auto& document = app.document().document();
+  auto& view = app.document().sourceView();
   const auto set = document.querySelector("#set");
   const auto missing = document.querySelector("#missing");
   const auto paint = document.querySelector("#paint");
@@ -2115,27 +2073,25 @@ TEST(FocusViewTest, IndexedFallbacksUseEachSubjectAndRefreshOnSourceEdit) {
   std::ignore = set->getComputedStyle();
   std::ignore = missing->getComputedStyle();
   const std::array chosen{*set, *missing};
-  EXPECT_THAT(
-      FocusElementIds(ComputeReferenceHighlightSummary(document, chosen).referencedElements),
-      ElementsAre("paint"));
+  EXPECT_THAT(FocusElementIds(ComputeReferenceHighlightSummary(view, chosen).referencedElements),
+              ElementsAre("paint"));
   const std::array reverse{*paint};
-  EXPECT_THAT(
-      FocusElementIds(ComputeReferenceHighlightSummary(document, reverse).referencingElements),
-      ElementsAre("missing"));
+  EXPECT_THAT(FocusElementIds(ComputeReferenceHighlightSummary(view, reverse).referencingElements),
+              ElementsAre("missing"));
 
   const auto start = source.find("#paint");
-  const auto edit = document.applySourceEdit({
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + 6)},
+  const auto edit = view.applyEdit({
+      .start = start,
+      .end = start + 6,
       .replacement = "#alternate",
-      .sourceVersion = document.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted);
   std::ignore = set->getComputedStyle();
   std::ignore = missing->getComputedStyle();
-  EXPECT_THAT(
-      FocusElementIds(ComputeReferenceHighlightSummary(document, chosen).referencedElements),
-      ElementsAre("alternate"));
-  EXPECT_THAT(ComputeReferenceHighlightSummary(document, reverse).referencingElements, IsEmpty());
+  EXPECT_THAT(FocusElementIds(ComputeReferenceHighlightSummary(view, chosen).referencedElements),
+              ElementsAre("alternate"));
+  EXPECT_THAT(ComputeReferenceHighlightSummary(view, reverse).referencingElements, IsEmpty());
 }
 
 TEST(FocusViewTest, ReferencesFollowTheDecodedIdNextToTheLiteralOne) {
@@ -2155,6 +2111,7 @@ TEST(FocusViewTest, ReferencesFollowTheDecodedIdNextToTheLiteralOne) {
   EditorApp app;
   ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
   auto& document = app.document().document();
+  auto& view = app.document().sourceView();
   for (const auto& [selector, id] :
        std::vector<std::pair<std::string_view, std::string_view>>{{"#href", "a b"},
                                                                   {"#attribute", "a b"},
@@ -2167,25 +2124,23 @@ TEST(FocusViewTest, ReferencesFollowTheDecodedIdNextToTheLiteralOne) {
     ASSERT_THAT(target, testing::Optional(testing::_));
     std::ignore = target->getComputedStyle();
     const std::array chosen{*target};
-    EXPECT_THAT(
-        FocusElementIds(ComputeReferenceHighlightSummary(document, chosen).referencedElements),
-        ElementsAre(id));
+    EXPECT_THAT(FocusElementIds(ComputeReferenceHighlightSummary(view, chosen).referencedElements),
+                ElementsAre(id));
     // A link from an href ends after the tag of the element, one from CSS at its id.
     const SourcePoint to =
         target->hasAttribute("href")
             ? PointForOpeningTagEnd(source, "<linearGradient id=\"" + std::string(id) + "\"")
             : PointForAuthoredId(source, id);
-    EXPECT_THAT(ComputeFocusPartition(document, *target).referenceLinks,
+    EXPECT_THAT(ComputeFocusPartition(view, *target).referenceLinks,
                 testing::Contains(Field("to", &FocusReferenceLink::to, SourcePointIs(to))));
   }
 
   const std::array spaced{*document.querySelector("linearGradient")};
-  EXPECT_THAT(
-      FocusElementIds(ComputeReferenceHighlightSummary(document, spaced).referencingElements),
-      testing::UnorderedElementsAre("href", "attribute", "style", "rule"));
+  EXPECT_THAT(FocusElementIds(ComputeReferenceHighlightSummary(view, spaced).referencingElements),
+              testing::UnorderedElementsAre("href", "attribute", "style", "rule"));
 
   // The link starts at the reference as it is written.
-  EXPECT_THAT(ComputeFocusPartition(document, *document.querySelector("#href")).referenceLinks,
+  EXPECT_THAT(ComputeFocusPartition(view, *document.querySelector("#href")).referenceLinks,
               testing::Contains(
                   ReferenceLinkIs(PointForNeedleAfter(source, "#a%20b", "href=\""),
                                   PointForOpeningTagEnd(source, "<linearGradient id=\"a b\""))));
@@ -2206,22 +2161,22 @@ TEST(FocusViewTest, AnimatedHrefValuesLinkToTheirElements) {
   EditorApp app;
   ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
   auto& document = app.document().document();
-  const auto referencedBy = [&document](std::string_view selector) {
+  auto& view = app.document().sourceView();
+  const auto referencedBy = [&document, &view](std::string_view selector) {
     const std::array chosen{*document.querySelector(selector)};
-    return FocusElementIds(ComputeReferenceHighlightSummary(document, chosen).referencedElements);
+    return FocusElementIds(ComputeReferenceHighlightSummary(view, chosen).referencedElements);
   };
   EXPECT_THAT(referencedBy("#list"), testing::UnorderedElementsAre("a", "b"));
   EXPECT_THAT(referencedBy("#set"), ElementsAre("b"));
   EXPECT_THAT(referencedBy("#color"), IsEmpty());
 
   const std::array drawing{*document.querySelector("#b")};
-  EXPECT_THAT(
-      FocusElementIds(ComputeReferenceHighlightSummary(document, drawing).referencingElements),
-      testing::UnorderedElementsAre("list", "set"));
+  EXPECT_THAT(FocusElementIds(ComputeReferenceHighlightSummary(view, drawing).referencingElements),
+              testing::UnorderedElementsAre("list", "set"));
 
   // Each link starts at the reference as it is written.
   EXPECT_THAT(
-      ComputeFocusPartition(document, *document.querySelector("#list")).referenceLinks,
+      ComputeFocusPartition(view, *document.querySelector("#list")).referenceLinks,
       testing::IsSupersetOf({ReferenceLinkIs(PointForNeedleAfter(source, "#a", "values=\""),
                                              PointForOpeningTagEnd(source, "<g id=\"a\"")),
                              ReferenceLinkIs(PointForNeedleAfter(source, "&#35;b", "values=\""),
@@ -2240,7 +2195,8 @@ TEST(FocusViewTest, AnAnimatedHrefTrackLinksOnceToEachElement) {
   EditorApp app;
   ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
   auto& document = app.document().document();
-  EXPECT_THAT(ComputeFocusPartition(document, *document.querySelector("#b")).referenceLinks,
+  EXPECT_THAT(ComputeFocusPartition(app.document().sourceView(), *document.querySelector("#b"))
+                  .referenceLinks,
               ElementsAre(ReferenceLinkIs(PointForNeedleAfter(source, "#b", "values=\""),
                                           PointForOpeningTagEnd(source, "<g id=\"b\""))));
 }
@@ -2257,9 +2213,9 @@ TEST(FocusViewTest, AnimatedDataUrlsDoNotUseUpTheTraversalWork) {
   ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
   auto& document = app.document().document();
   const std::array drawing{*document.querySelector("#b")};
-  EXPECT_THAT(
-      FocusElementIds(ComputeReferenceHighlightSummary(document, drawing).referencingElements),
-      ElementsAre("u"));
+  EXPECT_THAT(FocusElementIds(ComputeReferenceHighlightSummary(app.document().sourceView(), drawing)
+                                  .referencingElements),
+              ElementsAre("u"));
 }
 
 TEST(FocusViewTest, EncodedInlineReferencesPreserveAuthoredRopeEndpoints) {
@@ -2272,7 +2228,7 @@ TEST(FocusViewTest, EncodedInlineReferencesPreserveAuthoredRopeEndpoints) {
   auto& document = app.document().document();
   const auto target = document.querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
-  const auto partition = ComputeFocusPartition(document, *target);
+  const auto partition = ComputeFocusPartition(app.document().sourceView(), *target);
   EXPECT_FALSE(partition.resourceLimitExceeded);
   const auto destination = PointForAuthoredId(source, "paint");
   for (const auto prefix : {"fill:url(", "stroke:url("}) {
@@ -2303,7 +2259,7 @@ TEST(FocusViewTest, HiddenLineRangesEmitExactGapsAcrossThousandsOfDisjointSelect
     selected.push_back(*elem);
   }
 
-  const FocusPartition partition = ComputeFocusPartition(document, selected);
+  const FocusPartition partition = ComputeFocusPartition(app.document().sourceView(), selected);
   EXPECT_FALSE(partition.resourceLimitExceeded);
   EXPECT_EQ(partition.fullColor.size(), static_cast<std::size_t>(kSelectedCount));
   EXPECT_EQ(partition.hidden.size(), static_cast<std::size_t>(kSelectedCount));
@@ -2337,8 +2293,8 @@ TEST(FocusViewTest, StyleFocusSharesQueryBudgetAcrossElementsAndSetsResourceLimi
   ASSERT_TRUE(app.loadFromString(source));
   auto& document = app.document().document();
 
-  const std::optional<StyleFocus> focus =
-      ComputeStyleFocusAtSourceOffset(document, OffsetForNeedle(source, "#target"));
+  const std::optional<StyleFocus> focus = ComputeStyleFocusAtSourceOffset(
+      app.document().sourceView(), OffsetForNeedle(source, "#target"));
   ASSERT_THAT(focus, testing::Optional(testing::_));
   EXPECT_THAT(focus->partition.resourceLimitExceeded, testing::IsTrue());
   EXPECT_THAT(focus->reverseReferenceExpansionSuppressed, testing::IsTrue());
@@ -2358,14 +2314,14 @@ TEST(FocusViewTest, StyleFocusRespectsTraversalDepthLimitWhenScanningImpactedEle
   source += "\n</svg>";
 
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  svg::parser::SVGParser::Options options;
-  options.maximumTreeDepth = kMaximumFocusTraversalDepth + 8u;
-  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings, options);
+  svg::source::SourceView::Options options;
+  options.parseOptions.maximumTreeDepth = kMaximumFocusTraversalDepth + 8u;
+  auto parsed = svg::source::SourceView::Open(source, warnings, options);
   ASSERT_FALSE(parsed.hasError());
-  svg::SVGDocument document = std::move(parsed.result());
+  svg::source::SourceView view = std::move(parsed.result());
 
   const std::optional<StyleFocus> focus =
-      ComputeStyleFocusAtSourceOffset(document, OffsetForNeedle(source, "rect {"));
+      ComputeStyleFocusAtSourceOffset(view, OffsetForNeedle(source, "rect {"));
   ASSERT_THAT(focus, testing::Optional(testing::_));
   EXPECT_THAT(focus->partition.resourceLimitExceeded, testing::IsTrue());
   EXPECT_THAT(focus->reverseReferenceExpansionSuppressed, testing::IsTrue());
@@ -2403,16 +2359,16 @@ FocusGraphProbeRatios MeasureFocusGraphProbeRatios(int itemCount) {
   source += "</svg>";
 
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings);
+  auto parsed = svg::source::SourceView::Open(source, warnings);
   EXPECT_FALSE(parsed.hasError());
   if (parsed.hasError()) {
     return {};
   }
-  svg::SVGDocument document = std::move(parsed.result());
+  svg::source::SourceView view = std::move(parsed.result());
   std::vector<svg::SVGElement> selected;
   selected.reserve(static_cast<std::size_t>(itemCount));
-  for (std::optional<svg::SVGElement> child = document.svgElement().firstChild(); child.has_value();
-       child = child->nextSibling()) {
+  for (std::optional<svg::SVGElement> child = view.document().svgElement().firstChild();
+       child.has_value(); child = child->nextSibling()) {
     if (child->tagName().name == "rect") {
       selected.push_back(*child);
     }
@@ -2420,7 +2376,7 @@ FocusGraphProbeRatios MeasureFocusGraphProbeRatios(int itemCount) {
   EXPECT_EQ(selected.size(), static_cast<std::size_t>(itemCount));
 
   ResetFocusLookupProbesForTesting();
-  const FocusPartition partition = ComputeFocusPartition(document, selected);
+  const FocusPartition partition = ComputeFocusPartition(view, selected);
   EXPECT_THAT(partition.resourceLimitExceeded, testing::IsFalse());
 
   const FocusLookupProbes probes = FocusLookupProbesForTesting();
@@ -2442,22 +2398,22 @@ double MeasureFocusVariableGroupProbesPerElement(int elementCount) {
   source += "</svg>";
 
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings);
+  auto parsed = svg::source::SourceView::Open(source, warnings);
   EXPECT_FALSE(parsed.hasError());
   if (parsed.hasError()) {
     return 0;
   }
-  svg::SVGDocument document = std::move(parsed.result());
+  svg::source::SourceView view = std::move(parsed.result());
   std::vector<svg::SVGElement> selected;
   selected.reserve(static_cast<std::size_t>(elementCount));
-  for (std::optional<svg::SVGElement> child = document.svgElement().firstChild(); child.has_value();
-       child = child->nextSibling()) {
+  for (std::optional<svg::SVGElement> child = view.document().svgElement().firstChild();
+       child.has_value(); child = child->nextSibling()) {
     selected.push_back(*child);
   }
   EXPECT_EQ(selected.size(), static_cast<std::size_t>(elementCount));
 
   ResetFocusLookupProbesForTesting();
-  const FocusPartition partition = ComputeFocusPartition(document, selected);
+  const FocusPartition partition = ComputeFocusPartition(view, selected);
   EXPECT_THAT(partition.resourceLimitExceeded, testing::IsFalse());
   return static_cast<double>(FocusLookupProbesForTesting().variableGroupIndices) /
          static_cast<double>(elementCount);

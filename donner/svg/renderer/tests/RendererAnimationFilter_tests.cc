@@ -251,7 +251,6 @@ TEST_P(RendererAnimationNumericFilter, InterpolationSeekRestorationAndAuthoredEd
   auto document = FilterDocument(
       NumericFilterPrimitive(item, item.base),
       "<animate href='#p' attributeName='" + item.attribute + "' to='" + item.to + "' dur='2s'/>");
-  const std::string authoredSource(document.source());
   for (const double time : {1.0, 3.0, 1.0}) {
     SCOPED_TRACE(time);
     document.setTime(time);
@@ -261,13 +260,11 @@ TEST_P(RendererAnimationNumericFilter, InterpolationSeekRestorationAndAuthoredEd
                                          RenderDocumentWithActiveBackend(expected),
                                          item.name + (time == 1.0 ? "-midpoint" : "-restored"),
                                          editor::tests::PixelmatchIdentityParams());
-    EXPECT_EQ(document.source(), authoredSource);
   }
 
   auto target = document.querySelector("#p");
   ASSERT_THAT(target, testing::Ne(std::nullopt));
   target->setAttribute(xml::XMLQualifiedNameRef(item.attribute), item.to);
-  const std::string editedSource(document.source());
   for (const double time : {1.0, 3.0}) {
     SCOPED_TRACE(time);
     document.setTime(time);
@@ -275,7 +272,6 @@ TEST_P(RendererAnimationNumericFilter, InterpolationSeekRestorationAndAuthoredEd
     editor::tests::CompareBitmapToBitmap(
         RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
         item.name + "-authored-edit", editor::tests::PixelmatchIdentityParams());
-    EXPECT_EQ(document.source(), editedSource);
   }
 }
 

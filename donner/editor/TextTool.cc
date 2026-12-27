@@ -1478,7 +1478,7 @@ bool TextTool::commit(EditorApp& editor) {
     }
     editor.flushFrame();
   } else if (sessionText_.has_value() && sessionBeforeSource_.has_value() &&
-             editor.document().document().source() != *sessionBeforeSource_) {
+             editor.document().sourceText() != *sessionBeforeSource_) {
     // Skip the undo entry when the session changed nothing (e.g. the user
     // clicked into existing text and clicked away without typing).
     editor.recordDocumentSourceUndoOnNextFlush(createdBySession_ ? "Insert text" : "Edit text",
@@ -1753,8 +1753,8 @@ void TextTool::beginSessionUndo(EditorApp& editor) {
   if (sessionBeforeSource_.has_value()) {
     return;
   }
-  if (editor.document().hasDocument() && editor.document().document().hasSourceStore()) {
-    sessionBeforeSource_ = std::string(editor.document().document().source());
+  if (editor.document().hasSourceView()) {
+    sessionBeforeSource_ = std::string(editor.document().sourceText());
   }
 }
 

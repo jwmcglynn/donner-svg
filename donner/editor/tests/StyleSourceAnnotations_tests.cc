@@ -10,18 +10,38 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/svg/DocumentState.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/source/NodeLengths.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 namespace {
 
-svg::SVGDocument ParseSvg(std::string_view source) {
+struct ParsedSvg {
+  svg::source::SourceView view;
+  operator svg::SVGDocument&() { return view.document(); }
+  svg::SVGDocument& document() { return view.document(); }
+  svg::SVGElement svgElement() { return view.document().svgElement(); }
+  std::optional<svg::SVGElement> querySelector(std::string_view sel) {
+    return view.document().querySelector(sel);
+  }
+  Registry& registry() { return view.document().registry(); }
+  void setThreadingMode(svg::ThreadingMode mode) { view.document().setThreadingMode(mode); }
+  svg::DocumentReadAccess readAccess() const { return view.document().readAccess(); }
+  template <typename Fn>
+  decltype(auto) withWriteAccess(Fn&& fn) {
+    return view.document().withWriteAccess(std::forward<Fn>(fn));
+  }
+};
+
+ParsedSvg ParseSvg(std::string_view source) {
   ParseWarningSink sink;
-  auto result = svg::parser::SVGParser::ParseSVG(source, sink);
+  auto result = svg::source::SourceView::Open(source, sink);
   EXPECT_FALSE(result.hasError());
-  return std::move(result).result();
+  return ParsedSvg{std::move(result).result()};
 }
 
 std::string_view SourceForContribution(std::string_view source,
@@ -129,7 +149,7 @@ TEST(StyleSourceAnnotations, StylesheetRuleReportsSelectorMatchedElementChipCoun
   <circle class="hit"/>
   <path/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -146,7 +166,7 @@ TEST(StyleSourceAnnotations, EmptySourceReturnsNoAnnotations) {
   <style>.hit { fill: red; }</style>
   <rect class="hit"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, "");
 
@@ -158,7 +178,7 @@ TEST(StyleSourceAnnotations, ComputeAllowsConcurrentDom) {
   <style>.hit { fill: red; }</style>
   <rect class="hit"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
   document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
@@ -190,7 +210,7 @@ TEST(StyleSourceAnnotations, DetachedComputationReturnsResolvableElementTargets)
   ASSERT_EQ(contributionIter->matchedElementTargetIndices.size(), 1u);
   ASSERT_EQ(detached.elementTargets.size(), 1u);
 
-  svg::SVGDocument liveDocument = ParseSvg(kSource);
+  ParsedSvg liveDocument = ParseSvg(kSource);
   const std::optional<svg::SVGElement> resolved =
       resolveAttributeWritebackTarget(liveDocument, detached.elementTargets.front());
   ASSERT_TRUE(resolved.has_value());
@@ -207,7 +227,7 @@ TEST(StyleSourceAnnotations, StylesheetChipAnchorsToSelectorRange) {
   </style>
   <rect class="hit"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -232,7 +252,7 @@ TEST(StyleSourceAnnotations, OverriddenStylesheetDeclarationKeepsOverrideTooltip
   </style>
   <rect class="hit"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -257,7 +277,7 @@ TEST(StyleSourceAnnotations, StylesheetChipMarksOverflowWhenSelectorMatchesTooMa
   <rect/>
   <rect/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -282,7 +302,7 @@ TEST(StyleSourceAnnotations, ReferenceResourceElementsShowReferenceCountAndUnuse
   <use href="#shape"/>
   <rect class="hit"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -324,7 +344,7 @@ TEST(StyleSourceAnnotations, ReferenceResourceElementMarksOverflowWhenTooManyRev
   <rect fill="url(#paint)"/>
   <rect fill="url(#paint)"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -348,7 +368,7 @@ TEST(StyleSourceAnnotations, ReferenceResourceClassificationSkipsNonResourceDefi
   <use href="#symbol"/>
   <rect fill="url(#paint)"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -386,7 +406,7 @@ TEST(StyleSourceAnnotations, ReferenceResourceKindsAreAnnotated) {
     <use href="#shape"/>
   </g>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -413,7 +433,7 @@ TEST(StyleSourceAnnotations, EmptyFragmentReferencesDoNotIncrementResourceCounts
   <use href="#"/>
   <rect fill="url(#)"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -438,7 +458,7 @@ TEST(StyleSourceAnnotations, ResourceCountsFollowTheDecodedId) {
   <rect class="spaced" fill="url(#a%20b)"/>
   <rect class="escaped" style="stroke: url(' #a%2520b ')"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -463,7 +483,7 @@ TEST(StyleSourceAnnotations, ResourceCountsIncludeAnimatedHrefValues) {
     <animate attributeName="fill" values="#b;#c"/>
   </use>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -478,7 +498,7 @@ TEST(StyleSourceAnnotations, AnAnimatedHrefTrackCountsEachElementOnce) {
   <defs><g id="b"/></defs>
   <use><animate attributeName="href" values="#b;#a;#b;#b;#%62;#b;#b"/></use>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -502,7 +522,7 @@ TEST(StyleSourceAnnotations, CssUrlReferencesHandleSingleQuotesAndUnquotedWhites
   </defs>
   <rect class="quoted external"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -525,7 +545,7 @@ TEST(StyleSourceAnnotations, InlineStyleDeclarationDoesNotShowSelectorChip) {
   constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <rect style="fill: red; stroke: blue"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -541,7 +561,7 @@ TEST(StyleSourceAnnotations, PresentationAttributeDimsWhenOverriddenByInlineStyl
   constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <rect fill="red" style="fill: blue"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -562,7 +582,7 @@ TEST(StyleSourceAnnotations, PresentationStrokeWidthDimsWhenOverriddenByStyleshe
   <style>.wide { stroke-width: 3; }</style>
   <rect class="wide" stroke-width="1"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -585,7 +605,7 @@ TEST(StyleSourceAnnotations, PresentationAttributeStaysActiveWithoutOverride) {
   constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <rect fill="red"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -599,13 +619,11 @@ TEST(StyleSourceAnnotations, PresentationAttributeWithoutSourceLocationIsSkipped
   constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <rect id="target" fill="red"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
   document.withWriteAccess([&document](svg::DocumentWriteAccess&) {
     std::optional<svg::SVGElement> target = document.querySelector("#target");
     ASSERT_TRUE(target.has_value());
-    std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(target->entityHandle());
-    ASSERT_TRUE(xmlNode.has_value());
-    xmlNode->clearAttributeSourceLocation("fill");
+    target->entityHandle().remove<svg::source::SourceNodeLengths>();
   });
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
@@ -621,7 +639,7 @@ TEST(StyleSourceAnnotations, StaleNonEmptySourceRangesAreSkipped) {
   <defs><linearGradient id="paint"><stop offset="1"/></linearGradient></defs>
   <rect class="hit" fill="url(#paint)"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, "<svg");
 
@@ -632,7 +650,7 @@ TEST(StyleSourceAnnotations, LaterInlineDeclarationWinsEqualSpecificityTie) {
   constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <rect style="fill: red; fill: blue"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -653,7 +671,7 @@ TEST(StyleSourceAnnotations, StylesheetDeclarationStaysActiveIfItWinsForAnyMatch
   <rect class="hit" style="fill: blue"/>
   <circle class="hit"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -669,7 +687,7 @@ TEST(StyleSourceAnnotations, ImportantStylesheetDeclarationOverridesInlineStyle)
   <style>rect { fill: red !important; }</style>
   <rect style="fill: blue"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -690,7 +708,7 @@ TEST(StyleSourceAnnotations, InvalidLocalDeclarationsRemainIneffective) {
   constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <rect fill="not-a-color" style="fill: also-not-a-color"/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -720,7 +738,7 @@ TEST(StyleSourceAnnotations, LooseUrlAndHrefReferencesContributeResourceCounts) 
   <use href=" #shape "/>
   <use href=" not-a-fragment "/>
 </svg>)svg";
-  svg::SVGDocument document = ParseSvg(kSource);
+  ParsedSvg document = ParseSvg(kSource);
 
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
 
@@ -757,7 +775,7 @@ TEST(StyleSourceAnnotations, OverflowContributionsDoNotRetainUnboundedMatchedEle
   }
   source += "</svg>";
 
-  svg::SVGDocument document = ParseSvg(source);
+  ParsedSvg document = ParseSvg(source);
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, source);
 
   const StyleSourceContribution* fill =
@@ -798,7 +816,7 @@ TEST(StyleSourceAnnotations, BoundsAggregateFanoutForPathologicalStylesheet) {
   }
   source += "</svg>";
 
-  svg::SVGDocument document = ParseSvg(source);
+  ParsedSvg document = ParseSvg(source);
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, source);
 
   EXPECT_TRUE(annotations.truncated);
@@ -822,7 +840,7 @@ TEST(StyleSourceAnnotations, BoundsAggregateFanoutForEmptyStylesheetRules) {
   }
   source += "</svg>";
 
-  svg::SVGDocument document = ParseSvg(source);
+  ParsedSvg document = ParseSvg(source);
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, source);
   EXPECT_TRUE(annotations.truncated);
   EXPECT_THAT(annotations.contributions, testing::IsEmpty());
@@ -837,7 +855,7 @@ TEST(StyleSourceAnnotations, ElementLimitTruncationSuppressesUnverifiedContribut
   }
   source += "</svg>";
 
-  svg::SVGDocument document = ParseSvg(source);
+  ParsedSvg document = ParseSvg(source);
   const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, source);
   EXPECT_TRUE(annotations.truncated);
   EXPECT_THAT(annotations.contributions, testing::IsEmpty());

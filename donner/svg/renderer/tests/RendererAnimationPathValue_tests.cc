@@ -46,7 +46,6 @@ TEST(RendererAnimationPathValue, CompositionUsesPathParametersAndPreservesIncomp
         "fill='freeze' " +
             std::string(item.operands) + "/></path>",
         parser::SVGParser::Options(), Vector2i(32, 32));
-    const std::string source(document.source());
     for (const double time : {item.sampleTime, item.endTime, item.sampleTime}) {
       SCOPED_TRACE(time);
       const int size = time == item.endTime ? item.frozenSize : item.sampledSize;
@@ -59,7 +58,6 @@ TEST(RendererAnimationPathValue, CompositionUsesPathParametersAndPreservesIncomp
       editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
                                            RenderDocumentWithActiveBackend(expected), item.name,
                                            editor::tests::PixelmatchIdentityParams());
-      EXPECT_EQ(document.source(), source);
     }
   }
 }
@@ -108,7 +106,6 @@ TEST(RendererAnimationPathValue, EmptyPathSuppressesAndRestoresGeometry) {
   auto document = instantiateSubtree(
       "<path d='M2 2L6 2L6 6L2 6Z'><set attributeName='d' to='' dur='2s'/></path>",
       parser::SVGParser::Options(), Vector2i(16, 16));
-  const std::string source(document.source());
   for (const double time : {1.0, 3.0, 1.0}) {
     auto expected = instantiateSubtree(
         time < 2 ? "<rect width='0' height='0'/>" : "<rect x='2' y='2' width='4' height='4'/>",
@@ -117,7 +114,6 @@ TEST(RendererAnimationPathValue, EmptyPathSuppressesAndRestoresGeometry) {
     editor::tests::CompareBitmapToBitmap(
         RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
         "empty-animated-path", editor::tests::PixelmatchIdentityParams());
-    EXPECT_EQ(document.source(), source);
   }
 }
 
@@ -213,7 +209,6 @@ TEST(RendererAnimationPathValue, ToOnlyUsesTheCurrentLowerLayerAndRestores) {
       "<animate attributeName='d' from='M0 0L4 0L4 4L0 4Z' to='M0 0L8 0L8 8L0 8Z' dur='4s'/>"
       "<animate attributeName='d' to='M0 0L12 0L12 12L0 12Z' dur='2s' additive='sum'/></path>",
       parser::SVGParser::Options(), Vector2i(16, 16));
-  const std::string source(document.source());
   for (const double time : {1.0, 3.0, 1.0}) {
     auto expected = instantiateSubtree(
         time == 1 ? "<rect width='8.5' height='8.5'/>" : "<rect width='7' height='7'/>",
@@ -222,7 +217,6 @@ TEST(RendererAnimationPathValue, ToOnlyUsesTheCurrentLowerLayerAndRestores) {
     editor::tests::CompareBitmapToBitmap(
         RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
         "to-only-path-lower-stack", editor::tests::PixelmatchIdentityParams());
-    EXPECT_EQ(document.source(), source);
   }
 }
 
@@ -264,7 +258,6 @@ TEST(RendererAnimationPathValue, ToOnlyUsesTypedAndStylesheetPathBases) {
       builder.moveTo({0, 0}).lineTo({8, 0}).lineTo({8, 8}).lineTo({0, 8}).closePath();
       path.setSpline(builder.build());
     }
-    const std::string sourceBefore(document.source());
     for (const double time : {1.0, 3.0, 1.0}) {
       SCOPED_TRACE(time);
       const int size = base == "important"   ? 8
@@ -277,7 +270,6 @@ TEST(RendererAnimationPathValue, ToOnlyUsesTypedAndStylesheetPathBases) {
       editor::tests::CompareBitmapToBitmap(
           RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
           "typed-cascaded-path-base", editor::tests::PixelmatchIdentityParams());
-      EXPECT_EQ(document.source(), sourceBefore);
     }
   }
 }

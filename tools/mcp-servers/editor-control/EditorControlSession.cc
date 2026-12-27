@@ -865,11 +865,11 @@ bool EditorControlSession::syncCanvasSize(const ViewportState& viewport) {
 }
 
 void EditorControlSession::syncSourceTextFromDocumentIfChanged() {
-  if (!app_.hasDocument() || !app_.document().document().hasSourceStore()) {
+  if (!app_.hasDocument() || !app_.document().hasSourceView()) {
     return;
   }
 
-  const std::string sourceAfter(app_.document().document().source());
+  const std::string sourceAfter = app_.document().paneText();
   if (sourceAfter == currentSourceText_) {
     return;
   }

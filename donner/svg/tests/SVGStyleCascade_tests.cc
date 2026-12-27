@@ -38,6 +38,7 @@
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::Eq;
@@ -589,8 +590,18 @@ TEST(SVGStyleCascadeTests, RootPseudoClassMatchesOnlyTheRootOfEachDocument) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+source::SourceView OpenSubtree(std::string_view content) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string svg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg">)" + std::string(content) + "</svg>";
+  auto parsed = source::SourceView::Open(svg, warnings);
+  EXPECT_FALSE(parsed.hasError()) << (parsed.hasError() ? parsed.error().reason.str() : "");
+  return std::move(parsed).result();
+}
+
 TEST(SVGStyleCascadeTests, StylesheetEditDoesNotMatchTheDocumentNode) {
-  SVGDocument document = instantiateSubtree("<style>.missing { stroke-width: 7 }</style><rect/>");
+  source::SourceView view = OpenSubtree("<style>.missing { stroke-width: 7 }</style><rect/>");
+  SVGDocument& document = view.document();
   Renderer renderer;
   renderer.draw(document);
   const components::StyleCascadeMetrics& metrics =
@@ -598,13 +609,14 @@ TEST(SVGStyleCascadeTests, StylesheetEditDoesNotMatchTheDocumentNode) {
   const std::uint64_t cascadedBefore = metrics.counters.elementsCascaded;
 
   const std::string_view oldSelector = ".missing";
-  const std::size_t start = document.source().find(oldSelector);
-  const auto result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + oldSelector.size())},
+  const std::size_t start = view.sourceText().find(oldSelector);
+  const source::SourceEditResult result = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + oldSelector.size(),
       .replacement = ":not(svg):not(style):not(rect)",
-      .sourceVersion = document.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  ASSERT_TRUE(result.applied);
+  ASSERT_TRUE(result.accepted);
   renderer.draw(document);
   EXPECT_THAT(metrics.counters.elementsCascaded - cascadedBefore, testing::Eq(0u));
   EXPECT_THAT(RootAndRectStrokeWidth(document), testing::Each(Optional(kInitialWidth)));
@@ -807,7 +819,7 @@ TEST(SVGStyleCascadeTests, ReportsAuthorRulesOutsideTheStylesheetQueries) {
 }
 
 TEST(SVGStyleCascadeTests, CustomPropertySourceUsesNormalAndImportantLayerWinners) {
-  auto doc = instantiateSubtree(R"svg(
+  source::SourceView view = OpenSubtree(R"svg(
     <style><![CDATA[
       @layer base, theme;
       @layer base { #parent { --normal: red; --priority: green !important; } }
@@ -818,6 +830,7 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceUsesNormalAndImportantLayerWinner
     ]]></style>
     <g id="parent"><rect id="target"/></g>
   )svg");
+  SVGDocument& doc = view.document();
   const auto target = doc.querySelector("#target");
   ASSERT_THAT(target, Optional(testing::_));
 
@@ -825,44 +838,46 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceUsesNormalAndImportantLayerWinner
   std::ignore = target->getComputedStyle();
   const auto normal = FindCustomPropertyDeclaration(*target, "--normal");
   ASSERT_THAT(normal, Optional(testing::_));
-  EXPECT_EQ(normal->start, FileOffset::Offset(doc.source().find(R"(--n\6frmal)")));
-  EXPECT_EQ(normal->end, FileOffset::Offset(doc.source().find(R"(--n\6frmal)") + 10));
+  EXPECT_EQ(normal->start, FileOffset::Offset(view.sourceText().find(R"(--n\6frmal)")));
+  EXPECT_EQ(normal->end, FileOffset::Offset(view.sourceText().find(R"(--n\6frmal)") + 10));
   const auto priority = FindCustomPropertyDeclaration(*target, "--priority");
   ASSERT_THAT(priority, Optional(testing::_));
-  EXPECT_EQ(priority->start, FileOffset::Offset(doc.source().find("--priority: green")));
-  EXPECT_EQ(priority->end, FileOffset::Offset(doc.source().find("--priority: green") + 10));
+  EXPECT_EQ(priority->start, FileOffset::Offset(view.sourceText().find("--priority: green")));
+  EXPECT_EQ(priority->end, FileOffset::Offset(view.sourceText().find("--priority: green") + 10));
   EXPECT_THAT(FindCustomPropertyDeclaration(*target, "--Normal"), testing::Eq(std::nullopt));
 }
 
 TEST(SVGStyleCascadeTests, CustomPropertySourceMapsInlineXmlReferencesAndLiveEdits) {
-  auto doc = instantiateSubtree(R"svg(
+  source::SourceView view = OpenSubtree(R"svg(
     <style>rect { --t&#111;ne: red; --blocked: blue; --cycle: red; }</style>
     <rect id="target" style="--other: &amp;; --t&#111;n&#x65;: blue; --blocked: initial;
         --cycle: var(--cycle); fill: var(--tone)" />
   )svg");
+  SVGDocument& doc = view.document();
   const auto target = doc.querySelector("#target");
   ASSERT_THAT(target, Optional(testing::_));
   std::ignore = target->getComputedStyle();
   constexpr std::string_view authoredName = "--t&#111;n&#x65;";
   const auto before = FindCustomPropertyDeclaration(*target, "--tone");
   ASSERT_THAT(before, Optional(testing::_));
-  const auto start = doc.source().find(authoredName);
+  const auto start = view.sourceText().find(authoredName);
   EXPECT_EQ(before->start, FileOffset::Offset(start));
   EXPECT_EQ(before->end, FileOffset::Offset(start + authoredName.size()));
   EXPECT_THAT(FindCustomPropertyDeclaration(*target, "--blocked"), testing::Eq(std::nullopt));
   EXPECT_THAT(FindCustomPropertyDeclaration(*target, "--cycle"), testing::Eq(std::nullopt));
 
-  const auto result = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + authoredName.size())},
+  const source::SourceEditResult result = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + authoredName.size(),
       .replacement = "--Tone",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  ASSERT_TRUE(result.applied);
+  ASSERT_TRUE(result.accepted);
   std::ignore = target->getComputedStyle();
   const auto after = FindCustomPropertyDeclaration(*target, "--tone");
   ASSERT_THAT(after, Optional(testing::_));
-  EXPECT_EQ(after->start, FileOffset::Offset(doc.source().find("--t&#111;ne: red")));
-  EXPECT_EQ(after->end, FileOffset::Offset(doc.source().find("--t&#111;ne: red") + 11));
+  EXPECT_EQ(after->start, FileOffset::Offset(view.sourceText().find("--t&#111;ne: red")));
+  EXPECT_EQ(after->end, FileOffset::Offset(view.sourceText().find("--t&#111;ne: red") + 11));
   const auto sheet = doc.querySelector("style");
   ASSERT_THAT(sheet, Optional(testing::_));
   const auto stylesheet = sheet->tryCast<SVGStyleElement>();
@@ -875,15 +890,16 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceMapsInlineXmlReferencesAndLiveEdi
                   testing::Field("end", &SourceRange::end, testing::Eq(after->end)))));
   const auto uppercase = FindCustomPropertyDeclaration(*target, "--Tone");
   ASSERT_THAT(uppercase, Optional(testing::_));
-  EXPECT_EQ(uppercase->start, FileOffset::Offset(doc.source().find("--Tone: blue")));
-  EXPECT_EQ(uppercase->end, FileOffset::Offset(doc.source().find("--Tone: blue") + 6));
+  EXPECT_EQ(uppercase->start, FileOffset::Offset(view.sourceText().find("--Tone: blue")));
+  EXPECT_EQ(uppercase->end, FileOffset::Offset(view.sourceText().find("--Tone: blue") + 6));
 }
 
 TEST(SVGStyleCascadeTests, CustomPropertySourceTracksCompleteMergedInlineStyle) {
-  auto doc = instantiateSubtree(R"svg(
+  source::SourceView view = OpenSubtree(R"svg(
     <rect id="target" style="fill: red; --Tone: blue !important; --tone: green" />
     <rect id="escaped" style="--T\6fne: purple" />
   )svg");
+  SVGDocument& doc = view.document();
   auto target = doc.querySelector("#target");
   const auto escapedTarget = doc.querySelector("#escaped");
   ASSERT_THAT(target, Optional(testing::_));
@@ -894,8 +910,9 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceTracksCompleteMergedInlineStyle) 
   constexpr std::string_view escapedName = R"(--T\6fne)";
   const auto escaped = FindCustomPropertyDeclaration(*escapedTarget, "--Tone");
   ASSERT_THAT(escaped, Optional(testing::_));
-  EXPECT_EQ(escaped->start, FileOffset::Offset(doc.source().find(escapedName)));
-  EXPECT_EQ(escaped->end, FileOffset::Offset(doc.source().find(escapedName) + escapedName.size()));
+  EXPECT_EQ(escaped->start, FileOffset::Offset(view.sourceText().find(escapedName)));
+  EXPECT_EQ(escaped->end,
+            FileOffset::Offset(view.sourceText().find(escapedName) + escapedName.size()));
   EXPECT_THAT(FindCustomPropertyDeclaration(*escapedTarget, "--tone"), testing::Eq(std::nullopt));
 
   // This semantically and textually identical update leaves both the attribute and source intact.
@@ -905,12 +922,12 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceTracksCompleteMergedInlineStyle) 
   std::ignore = target->getComputedStyle();
   const auto unchanged = FindCustomPropertyDeclaration(*target, "--tone");
   ASSERT_THAT(unchanged, Optional(testing::_));
-  const auto unchangedStart = doc.source().find("--tone: green");
+  const auto unchangedStart = view.sourceText().find("--tone: green");
   EXPECT_EQ(unchanged->start, FileOffset::Offset(unchangedStart));
   EXPECT_EQ(unchanged->end, FileOffset::Offset(unchangedStart + 6));
   const auto important = FindCustomPropertyDeclaration(*target, "--Tone");
   ASSERT_THAT(important, Optional(testing::_));
-  const auto importantStart = doc.source().find("--Tone: blue !important");
+  const auto importantStart = view.sourceText().find("--Tone: blue !important");
   EXPECT_EQ(important->start, FileOffset::Offset(importantStart));
   EXPECT_EQ(important->end, FileOffset::Offset(importantStart + 6));
 
@@ -919,20 +936,21 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceTracksCompleteMergedInlineStyle) 
   const auto updated = FindCustomPropertyDeclaration(*target, "--tone");
   ASSERT_THAT(updated, Optional(testing::_))
       << "updateStyle updates the source attribute and refreshes declaration offsets";
-  const auto updatedStart = doc.source().find("--tone: gold !important");
+  const auto updatedStart = view.sourceText().find("--tone: gold !important");
   ASSERT_NE(updatedStart, std::string_view::npos);
   EXPECT_EQ(updated->start, FileOffset::Offset(updatedStart));
   EXPECT_EQ(updated->end, FileOffset::Offset(updatedStart + 6));
   const auto merged = target->getAttribute("style");
   ASSERT_THAT(merged, Optional(testing::_));
-  auto reparsed = instantiateSubtree(R"(<rect id="target" style=")" +
-                                     std::string(std::string_view(*merged)) + R"("/>)");
+  source::SourceView reparsedView = OpenSubtree(R"(<rect id="target" style=")" +
+                                                std::string(std::string_view(*merged)) + R"("/>)");
+  SVGDocument& reparsed = reparsedView.document();
   const auto reparsedTarget = reparsed.querySelector("#target");
   ASSERT_THAT(reparsedTarget, Optional(testing::_));
   std::ignore = reparsedTarget->getComputedStyle();
   const auto changed = FindCustomPropertyDeclaration(*reparsedTarget, "--tone");
   ASSERT_THAT(changed, Optional(testing::_));
-  const auto changedStart = reparsed.source().find("--tone: gold !important");
+  const auto changedStart = reparsedView.sourceText().find("--tone: gold !important");
   EXPECT_EQ(changed->start, FileOffset::Offset(changedStart));
   EXPECT_EQ(changed->end, FileOffset::Offset(changedStart + 6));
 }
@@ -950,10 +968,11 @@ TEST(SVGStyleCascadeTests, UpdatingAnInlineStyleKeepsTheLastValidPaint) {
 }
 
 TEST(SVGStyleCascadeTests, InlineSourceRefreshKeepsAcceptedShorthandAndLonghandUpdates) {
-  auto doc = instantiateSubtree(R"svg(
+  source::SourceView view = OpenSubtree(R"svg(
     <text id="font" style="font: 10px serif; --Tone: blue !important; --tone: green"/>
     <path id="marker" style="marker: url(#original)"/>
   )svg");
+  SVGDocument& doc = view.document();
   auto text = doc.querySelector("#font");
   auto path = doc.querySelector("#marker");
   ASSERT_THAT(text, Optional(testing::_));
@@ -963,7 +982,7 @@ TEST(SVGStyleCascadeTests, InlineSourceRefreshKeepsAcceptedShorthandAndLonghandU
   const auto verifySourceName = [&](std::string_view name, std::string_view authored) {
     const auto range = FindCustomPropertyDeclaration(*text, name);
     ASSERT_THAT(range, Optional(testing::_));
-    const auto start = doc.source().find(authored);
+    const auto start = view.sourceText().find(authored);
     ASSERT_NE(start, std::string_view::npos);
     EXPECT_THAT(range->start, testing::Eq(FileOffset::Offset(start)));
     EXPECT_THAT(range->end, testing::Eq(FileOffset::Offset(start + name.size())));
@@ -975,7 +994,7 @@ TEST(SVGStyleCascadeTests, InlineSourceRefreshKeepsAcceptedShorthandAndLonghandU
   EXPECT_THAT(text->getComputedStyle().fontSize.get(), Optional(Lengthd(30, Lengthd::Unit::Px)));
   const auto refreshedTone = FindCustomPropertyDeclaration(*text, "--tone");
   ASSERT_THAT(refreshedTone, Optional(testing::_));
-  const auto refreshedToneStart = doc.source().find("--tone: green");
+  const auto refreshedToneStart = view.sourceText().find("--tone: green");
   ASSERT_NE(refreshedToneStart, std::string_view::npos);
   EXPECT_THAT(refreshedTone->start, testing::Eq(FileOffset::Offset(refreshedToneStart)));
   EXPECT_THAT(refreshedTone->end, testing::Eq(FileOffset::Offset(refreshedToneStart + 6)));
@@ -1022,16 +1041,17 @@ TEST(SVGStyleCascadeTests, UnrelatedInlineUpdatePreservesEscapedCustomPropertySp
               testing::Eq(R"(--a\:b: red; fill: var(--a\:b); opacity: 0.5)"));
   EXPECT_THAT(target->getComputedStyle().fill.get(),
               Optional(PaintServer::Solid(Color(RGBA(255, 0, 0, 255)))));
-  auto reparsed = instantiateSubtree(R"(<rect id="target" style=")" +
-                                     std::string(std::string_view(*merged)) + R"("/>)");
+  source::SourceView reparsedView = OpenSubtree(R"(<rect id="target" style=")" +
+                                                std::string(std::string_view(*merged)) + R"("/>)");
+  SVGDocument& reparsed = reparsedView.document();
   const auto again = reparsed.querySelector("#target");
   ASSERT_THAT(again, Optional(testing::_));
   EXPECT_THAT(again->getComputedStyle().fill.get(),
               Optional(PaintServer::Solid(Color(RGBA(255, 0, 0, 255)))));
   const auto range = FindCustomPropertyDeclaration(*again, "--a:b");
   ASSERT_THAT(range, Optional(testing::_));
-  EXPECT_EQ(range->start, FileOffset::Offset(reparsed.source().find(R"(--a\:b)")));
-  EXPECT_EQ(range->end, FileOffset::Offset(reparsed.source().find(R"(--a\:b)") + 6));
+  EXPECT_EQ(range->start, FileOffset::Offset(reparsedView.sourceText().find(R"(--a\:b)")));
+  EXPECT_EQ(range->end, FileOffset::Offset(reparsedView.sourceText().find(R"(--a\:b)") + 6));
 }
 
 TEST(SVGStyleCascadeTests, LayerPrecedenceComputesCustomValuesBeforeInheritance) {
@@ -1940,7 +1960,7 @@ auto OptionalAuthoredSourceRangeIs(std::size_t start, std::size_t end) {
 }
 
 TEST(SVGStyleCascadeTests, CustomPropertySourceBatchSharesCascadeAndPreservesRequestOrder) {
-  auto doc = instantiateSubtree(R"svg(
+  source::SourceView view = OpenSubtree(R"svg(
     <style><![CDATA[
       @layer base, theme;
       @layer base { g { --tone: red; --priority: green !important; } }
@@ -1951,6 +1971,7 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceBatchSharesCascadeAndPreservesReq
     ]]></style>
     <g id="parent"><rect id="target" style="--local: gold"/></g>
   )svg");
+  SVGDocument& doc = view.document();
   const auto target = doc.querySelector("#target");
   ASSERT_THAT(target, Optional(testing::_));
   std::ignore = target->getComputedStyle();
@@ -1961,7 +1982,7 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceBatchSharesCascadeAndPreservesReq
   ASSERT_TRUE(batch.complete);
   EXPECT_FALSE(batch.budgetExceeded);
   const auto atName = [&](std::string_view authored) {
-    const auto start = doc.source().find(authored);
+    const auto start = view.sourceText().find(authored);
     return OptionalAuthoredSourceRangeIs(start, start + authored.size());
   };
   const auto missing = testing::Eq(std::nullopt);
@@ -2173,7 +2194,8 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceChargesEncodedInlineOwnerOnlyOnce
         --three:green; --label:'A &amp; B'; /*)svg";
     body += comment;
     body += R"svg(*/"/>)svg";
-    auto document = instantiateSubtree(body);
+    source::SourceView view = OpenSubtree(body);
+    SVGDocument& document = view.document();
     const auto target = document.querySelector("#target");
     EXPECT_THAT(target, Optional(testing::_));
     if (!target) {
@@ -2185,7 +2207,7 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceChargesEncodedInlineOwnerOnlyOnce
     EXPECT_TRUE(batch.complete);
     EXPECT_FALSE(batch.budgetExceeded);
     EXPECT_THAT(batch.declarations, testing::SizeIs(names.size()));
-    const auto offset = document.source().find(encodedName);
+    const auto offset = view.sourceText().find(encodedName);
     if (!batch.declarations.empty()) {
       EXPECT_THAT(batch.declarations.front(),
                   OptionalAuthoredSourceRangeIs(offset, offset + encodedName.size()));
@@ -2259,10 +2281,11 @@ TEST(SVGStyleCascadeTests, DisabledStylesheetDoesNotOrderLayers) {
 }
 
 TEST(SVGStyleCascadeTests, InactiveStylesheetHasNoMatchedRules) {
-  auto doc = instantiateSubtree(R"(
+  source::SourceView view = OpenSubtree(R"(
     <style id="s">rect { fill: red; }</style>
     <rect id="r" width="10" height="10" />
   )");
+  SVGDocument& doc = view.document();
   const SVGElement rect = doc.querySelector("#r").value();
   const auto authorRules = [&rect] {
     auto rules = CollectMatchedStyleRules(rect);
@@ -2276,14 +2299,14 @@ TEST(SVGStyleCascadeTests, InactiveStylesheetHasNoMatchedRules) {
   EXPECT_THAT(authorRules(), testing::IsEmpty());
 
   // The rule still exists, so an editor can show the one at a source position.
-  EXPECT_THAT(FindStyleRuleAtSourceOffset(doc, doc.source().find("red")),
+  EXPECT_THAT(FindStyleRuleAtSourceOffset(doc, view.sourceText().find("red")),
               testing::Ne(std::nullopt));
 
   // The same applies to a stylesheet whose media do not match.
   style.setDisabled(false);
   style.setMedia("print");
   EXPECT_THAT(authorRules(), testing::IsEmpty());
-  EXPECT_THAT(FindStyleRuleAtSourceOffset(doc, doc.source().find("red")),
+  EXPECT_THAT(FindStyleRuleAtSourceOffset(doc, view.sourceText().find("red")),
               testing::Ne(std::nullopt));
 }
 
@@ -2316,13 +2339,21 @@ TEST(SVGStyleCascadeTests, SourceLookupFindsRulesInNonMatchingMediaAndDisabledSt
     }
   };
 
+  const auto openSubtree = [](std::string_view inner) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    const std::string full =
+        R"(<svg xmlns="http://www.w3.org/2000/svg">)" + std::string(inner) + "</svg>";
+    return source::SourceView::Open(full, warnings).result();
+  };
+
   // Non-matching media attribute without XML entities: Find, Collect, and Visit all succeed.
   {
-    auto doc = instantiateSubtree(R"(
+    auto view = openSubtree(R"(
       <style media="print">svg > rect { fill: red; }</style>
       <rect id="r" width="10" height="10" />
     )");
-    const std::size_t offset = doc.source().find("fill: red");
+    SVGDocument& doc = view.document();
+    const std::size_t offset = view.sourceText().find("fill: red");
     ASSERT_NE(offset, std::string_view::npos);
     EXPECT_THAT(FindStyleRuleAtSourceOffset(doc, offset), testing::Optional(testing::_));
     verifyCollectedAndVisited(doc, offset, "fill");
@@ -2330,11 +2361,12 @@ TEST(SVGStyleCascadeTests, SourceLookupFindsRulesInNonMatchingMediaAndDisabledSt
 
   // Non-matching media attribute with XML entity: Collect and Visit succeed.
   {
-    auto doc = instantiateSubtree(R"(
+    auto view = openSubtree(R"(
       <style media="print">svg &gt; rect { fill: red; }</style>
       <rect id="r" width="10" height="10" />
     )");
-    const std::size_t offset = doc.source().find("fill: red");
+    SVGDocument& doc = view.document();
+    const std::size_t offset = view.sourceText().find("fill: red");
     ASSERT_NE(offset, std::string_view::npos);
     verifyCollectedAndVisited(doc, offset, "fill");
   }
@@ -2342,12 +2374,13 @@ TEST(SVGStyleCascadeTests, SourceLookupFindsRulesInNonMatchingMediaAndDisabledSt
   // Non-matching @media rule before an active rule: both are found, and the active rule's
   // ruleIndex matches CollectMatchedStyleRules and CollectStylesheetRules.
   {
-    auto doc = instantiateSubtree(R"(
+    auto view = openSubtree(R"(
       <style>@media print { svg > rect { fill: red; } } rect { fill: blue; }</style>
       <rect id="r" width="10" height="10" />
     )");
-    const std::size_t printOffset = doc.source().find("fill: red");
-    const std::size_t activeOffset = doc.source().find("fill: blue");
+    SVGDocument& doc = view.document();
+    const std::size_t printOffset = view.sourceText().find("fill: red");
+    const std::size_t activeOffset = view.sourceText().find("fill: blue");
     ASSERT_NE(printOffset, std::string_view::npos);
     ASSERT_NE(activeOffset, std::string_view::npos);
 
@@ -2378,23 +2411,25 @@ TEST(SVGStyleCascadeTests, SourceLookupFindsRulesInNonMatchingMediaAndDisabledSt
 
   // Non-matching @media rule with XML entity: Collect and Visit succeed.
   {
-    auto doc = instantiateSubtree(R"(
+    auto view = openSubtree(R"(
       <style>@media print { svg &gt; rect { fill: red; } }</style>
       <rect id="r" width="10" height="10" />
     )");
-    const std::size_t offset = doc.source().find("fill: red");
+    SVGDocument& doc = view.document();
+    const std::size_t offset = view.sourceText().find("fill: red");
     ASSERT_NE(offset, std::string_view::npos);
     verifyCollectedAndVisited(doc, offset, "fill");
   }
 
   // Disabled stylesheet: Find, Collect, and Visit still succeed.
   {
-    auto doc = instantiateSubtree(R"(
+    auto view = openSubtree(R"(
       <style id="s">svg &gt; rect { fill: red; }</style>
       <rect id="r" width="10" height="10" />
     )");
+    SVGDocument& doc = view.document();
     doc.querySelector("#s")->cast<SVGStyleElement>().setDisabled(true);
-    const std::size_t offset = doc.source().find("fill: red");
+    const std::size_t offset = view.sourceText().find("fill: red");
     ASSERT_NE(offset, std::string_view::npos);
     verifyCollectedAndVisited(doc, offset, "fill");
   }
@@ -2422,11 +2457,12 @@ TEST(SVGStyleCascadeTests, NewContentsEnableAStylesheet) {
 /// A source edit inside one rule restyles only what that rule can match. It also enables the sheet,
 /// so the rules it did not touch apply again too.
 TEST(SVGStyleCascadeTests, SourceEditOfADisabledStylesheetBringsBackEveryRule) {
-  auto doc = instantiateSubtree(R"(
+  source::SourceView view = OpenSubtree(R"(
     <style id="s">.a { fill: red; } .b { fill: blue; }</style>
     <rect id="a" class="a" width="10" height="10" />
     <rect id="b" class="b" width="10" height="10" />
   )");
+  SVGDocument& doc = view.document();
   const SVGElement a = doc.querySelector("#a").value();
   const SVGElement b = doc.querySelector("#b").value();
   SVGStyleElement style = doc.querySelector("#s")->cast<SVGStyleElement>();
@@ -2437,14 +2473,15 @@ TEST(SVGStyleCascadeTests, SourceEditOfADisabledStylesheetBringsBackEveryRule) {
   ASSERT_THAT(a, FillIs(RGBA(0, 0, 0, 255)));
   ASSERT_THAT(b, FillIs(RGBA(0, 0, 0, 255)));
 
-  const std::size_t start = doc.source().find("red");
+  const std::size_t start = view.sourceText().find("red");
   ASSERT_NE(start, std::string_view::npos);
-  const auto edited = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + 3)},
+  const source::SourceEditResult edited = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + 3,
       .replacement = "lime",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  ASSERT_TRUE(edited.applied);
+  ASSERT_TRUE(edited.accepted);
 
   EXPECT_FALSE(style.disabled());
   EXPECT_THAT(a, FillIs(kLime));
@@ -2452,23 +2489,25 @@ TEST(SVGStyleCascadeTests, SourceEditOfADisabledStylesheetBringsBackEveryRule) {
 }
 
 TEST(SVGStyleCascadeTests, SourceEditElsewhereKeepsAStylesheetDisabled) {
-  auto doc = instantiateSubtree(R"(
+  source::SourceView view = OpenSubtree(R"(
     <g id="g"><style id="s">rect { fill: red; }</style></g>
     <rect id="r" width="10" height="10" />
   )");
+  SVGDocument& doc = view.document();
   const SVGElement rect = doc.querySelector("#r").value();
   const SVGStyleElement style = doc.querySelector("#s")->cast<SVGStyleElement>();
   doc.querySelector("#s")->cast<SVGStyleElement>().setDisabled(true);
 
   // A namespace declaration reads the contents of the elements in its scope again.
-  const std::size_t offset = doc.source().find(" id=\"g\"");
+  const std::size_t offset = view.sourceText().find(" id=\"g\"");
   ASSERT_NE(offset, std::string_view::npos);
-  const auto edited = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(offset), FileOffset::Offset(offset)},
+  const source::SourceEditResult edited = view.applyEdit(source::SourceEdit{
+      .start = offset,
+      .end = offset,
       .replacement = " xmlns:x=\"http://example.test/x\"",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  ASSERT_TRUE(edited.applied);
+  ASSERT_TRUE(edited.accepted);
   EXPECT_TRUE(style.disabled());
   EXPECT_THAT(rect, FillIs(RGBA(0, 0, 0, 255)));
 }

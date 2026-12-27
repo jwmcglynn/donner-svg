@@ -1,0 +1,46 @@
+load("//build_defs:rules.bzl", "donner_cc_test")
+
+donner_cc_test(
+    name = "source_view_tests",
+    size = "small",
+    srcs = [
+        "SourceView_tests.cc",
+    ],
+    deps = [
+        "//donner/base:base_test_utils",
+        "//donner/base:optional_test_utils",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_view_failure_tests",
+    size = "small",
+    srcs = [
+        "SourceViewFailure_tests.cc",
+    ],
+    deps = [
+        "//donner/base:base_test_utils",
+        "//donner/base:optional_test_utils",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "source_to_canvas_tests",
+    size = "small",
+    srcs = [
+        "SourceToCanvas_tests.cc",
+    ],
+    deps = [
+        "//donner/base:base_test_utils",
+        "//donner/base:optional_test_utils",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)

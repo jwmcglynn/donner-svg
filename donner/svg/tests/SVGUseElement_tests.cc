@@ -19,6 +19,7 @@
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::AllOf;
@@ -219,47 +220,59 @@ TEST(SVGUseElementTests, SetEmptyHrefOverridesXlinkHref) {
   EXPECT_THAT(use.entityHandle().all_of<components::ShadowTreeComponent>(), testing::IsFalse());
 }
 
+/// Open a `SourceView` whose only `<use>` element carries \p useAttributes.
+source::SourceView OpenUseView(std::string_view useAttributes) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string svg =
+      std::string(
+          R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">)") +
+      std::string(kTwoTargets) + "<use " + std::string(useAttributes) + "/></svg>";
+  auto parsed = source::SourceView::Open(svg, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  return std::move(parsed.result());
+}
+
 /// Like the other typed setters, `setHref` updates the attribute and the source text.
 TEST(SVGUseElementTests, SetHrefUpdatesSourceText) {
-  SVGDocument document;
-  SVGUseElement use = ParseUse(document, R"(href="#a")");
+  source::SourceView view = OpenUseView(R"(href="#a")");
+  SVGUseElement use = view.document().querySelector("use")->cast<SVGUseElement>();
   use.setHref(RcString("#b"));
   EXPECT_THAT(use, HrefEq(RcString("#b")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(href="#b")"));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr(R"(href="#b")"));
 }
 
 /// An attribute that `setHref` added to the DOM can then be edited through the attribute API, which
 /// brings the source text back in step.
 TEST(SVGUseElementTests, SetAttributeReplacesHrefFromSetHref) {
-  SVGDocument document;
-  SVGUseElement use = ParseUse(document, "");
+  source::SourceView view = OpenUseView("");
+  SVGUseElement use = view.document().querySelector("use")->cast<SVGUseElement>();
   use.setHref(RcString("#a"));
   use.setAttribute("href", "#b");
   EXPECT_THAT(use, HrefEq(RcString("#b")));
   EXPECT_THAT(use.getAttribute("href"), Optional(RcString("#b")));
-  EXPECT_THAT(document.source(), testing::HasSubstr("href=\"#b\""));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("href=\"#b\""));
 }
 
 TEST(SVGUseElementTests, RemoveAttributeRemovesHrefFromSetHref) {
-  SVGDocument document;
-  SVGUseElement use = ParseUse(document, R"(xlink:href="#b")");
-  const std::string source(document.source());
+  source::SourceView view = OpenUseView(R"(xlink:href="#b")");
+  SVGUseElement use = view.document().querySelector("use")->cast<SVGUseElement>();
+  const std::string source(view.sourceText());
   use.setHref(RcString("#a"));
   use.removeAttribute("href");
   EXPECT_THAT(use, HrefEq(RcString("#b")));
   EXPECT_THAT(use.getAttribute("href"), Eq(std::nullopt));
-  EXPECT_EQ(document.source(), source);
+  EXPECT_EQ(view.sourceText(), source);
 }
 
 /// `xlink:href` is a different attribute from the `href` that `setHref` writes.
 TEST(SVGUseElementTests, SetXlinkHrefAfterSetHref) {
-  SVGDocument document;
-  SVGUseElement use = ParseUse(document, "");
+  source::SourceView view = OpenUseView("");
+  SVGUseElement use = view.document().querySelector("use")->cast<SVGUseElement>();
   use.setHref(RcString("#a"));
   const xml::XMLQualifiedNameRef xlinkHref("xlink", "href");
   use.setAttribute(xlinkHref, "#b");
   EXPECT_THAT(use, HrefEq(RcString("#a")));
-  EXPECT_THAT(document.source(), testing::HasSubstr("xlink:href=\"#b\""));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("xlink:href=\"#b\""));
   use.removeAttribute("href");
   EXPECT_THAT(use, HrefEq(RcString("#b")));
 }

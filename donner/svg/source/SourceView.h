@@ -1,0 +1,267 @@
+#pragma once
+/// @file
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
+#include "donner/base/FileOffset.h"
+#include "donner/base/ParseDiagnostic.h"
+#include "donner/base/ParseResult.h"
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGElement.h"
+#include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/source/SourceDraft.h"
+
+namespace donner::xml {
+class XMLNode;
+}
+
+namespace donner::svg {
+class SVGElement;
+class SVGStyleElement;
+}  // namespace donner::svg
+
+namespace donner::svg::source {
+
+/// One source-pane text edit expressed in pane-space byte coordinates.
+struct SourceEdit {
+  /// Inclusive start offset in pane text bytes.
+  std::size_t start = 0;
+  /// Exclusive end offset in pane text bytes.
+  std::size_t end = 0;
+  /// Replacement text bytes.
+  std::string replacement;
+  /// Optional expected source version (`std::nullopt` skips the optimistic check).
+  std::optional<std::uint64_t> expectedVersion;
+  /// When true, record a rejected edit as a draft without immediately retrying other drafts.
+  bool deferDraftRetry = false;
+  /// When false, refuse retained-detached budget overflows instead of reparsing the whole document.
+  bool allowFullDocumentReparse = true;
+};
+
+/// Result of applying a \ref SourceEdit through \ref SourceView.
+struct SourceEditResult {
+  /// True when the edit was accepted into the live document tree.
+  bool accepted = false;
+  /// True when the edit was stored as a draft rather than applied to the tree.
+  bool keptAsDraft = false;
+  /// True when the edit exceeded a resource limit (blocks saving until fixed).
+  bool limitExceeded = false;
+  /// True when a stale version or invalid range caused the edit to be ignored.
+  bool refused = false;
+  /// Diagnostic explaining refusal or why the edit stayed a draft.
+  std::optional<ParseDiagnostic> diagnostic;
+  /// Resulting source version.
+  std::uint64_t sourceVersion = 0;
+};
+
+/// One accepted byte replacement delta in document-space coordinates.
+struct SourceByteDelta {
+  /// Inclusive start offset in document bytes before the replacement.
+  std::size_t start = 0;
+  /// Number of bytes replaced starting at \ref start.
+  std::size_t oldLength = 0;
+  /// New bytes inserted at \ref start.
+  std::string newText;
+  /// Bytes removed starting at \ref start.
+  std::string oldText;
+};
+
+/// Internal implementation state of \ref SourceView.
+struct SourceViewImpl;
+
+/**
+ * Owns the live source-text projection attached to an \ref SVGDocument.
+ *
+ * The document text always matches the live tree. Canvas mutations route through an internal
+ * observer to update only the touched byte spans and ancestor lengths; unaccepted source-pane
+ * edits stay in \ref SourceDraftList until repaired.
+ *
+ * Moving a \ref SourceView preserves its observer registration and every live DOM handle.
+ */
+class SourceView {
+public:
+  /// Construction and resource options for a \ref SourceView.
+  struct Options {
+    /// Default options.
+    constexpr Options() {}
+
+    /// Parser options used for initial load and incremental reparses.
+    parser::SVGParser::Options parseOptions;
+    /// Whether to preserve XML comments in the tree and source text.
+    bool preserveComments = true;
+    /// Whether to preserve processing instructions in the tree and source text.
+    bool preserveProcessingInstructions = true;
+    /// Maximum accepted source text size in bytes.
+    std::size_t maximumSourceSize = parser::SVGParser::kDefaultMaximumInputSize;
+    /// Maximum custom entity substitutions allowed per parse.
+    std::uint64_t maxEntitySubstitutions = 1'000;
+  };
+
+  /// Destructor detaches the internal observer from the owned document registry.
+  ~SourceView();
+
+  SourceView(const SourceView&) = delete;
+  SourceView& operator=(const SourceView&) = delete;
+  /// Move-construct preserving the live observer registration.
+  SourceView(SourceView&& other) noexcept;
+  /// Move-assign preserving the live observer registration.
+  SourceView& operator=(SourceView&& other) noexcept;
+
+  /**
+   * Parse \p text into an \ref SVGDocument and attach a \ref SourceView preserving exact bytes,
+   * prolog/epilog pieces, comments, processing instructions, and doctype.
+   */
+  static ParseResult<SourceView> Open(std::string_view text, ParseWarningSink& warningSink,
+                                      const Options& options = {},
+                                      SVGDocument::Settings settings = {});
+
+  /**
+   * Serialize an existing embedded \ref SVGDocument with \ref WriteSvg and attach a
+   * \ref SourceView while keeping every existing live element handle intact.
+   */
+  static Expected<SourceView, DomError> Attach(SVGDocument document, const Options& options = {});
+
+  /// Access the owned SVG document.
+  [[nodiscard]] SVGDocument& document();
+  /// Access the owned SVG document.
+  [[nodiscard]] const SVGDocument& document() const;
+
+  /// Accepted document text that matches the live tree byte-for-byte.
+  [[nodiscard]] std::string_view sourceText() const;
+
+  /// Source-pane text with every pending draft substituted into \ref sourceText.
+  [[nodiscard]] std::string paneText() const;
+
+  /// Monotonic version raised on every accepted canvas or source edit.
+  [[nodiscard]] std::uint64_t sourceVersion() const;
+
+  /// Configured maximum source size in bytes.
+  [[nodiscard]] std::size_t maximumSourceSize() const;
+
+  /// True when no unaccepted drafts are pending.
+  [[nodiscard]] bool hasCleanSourceProjection() const;
+
+  /// True when at least one draft is pending.
+  [[nodiscard]] bool hasDrafts() const;
+
+  /// True when any pending draft exceeded a resource limit (blocks saving).
+  [[nodiscard]] bool hasLimitError() const;
+
+  /// Current pending drafts in document order.
+  [[nodiscard]] const SourceDraftList& drafts() const;
+
+  /// Most recent draft diagnostic, if any draft is pending.
+  [[nodiscard]] std::optional<ParseDiagnostic> latestDiagnostic() const;
+
+  /// Byte lengths before and after the root element (prolog and epilog).
+  [[nodiscard]] std::size_t prologBytes() const;
+  /// Byte length after the root element (epilog).
+  [[nodiscard]] std::size_t epilogBytes() const;
+
+  /// Apply a source-pane edit using the bounded run algorithm and draft tracking.
+  SourceEditResult applyEdit(const SourceEdit& edit);
+
+  /// Apply a known-valid byte edit directly to the accepted document text without touching
+  /// unrelated drafts, shifting draft offsets accordingly.
+  SourceEditResult applyAcceptedDocumentEdit(std::size_t docStart, std::size_t docEnd,
+                                             std::string_view replacement);
+
+  /// Retry pending drafts until none is accepted; returns the count accepted.
+  std::size_t retryDrafts();
+
+  /// Discard any pending drafts that were refused for exceeding a resource limit.
+  void clearLimitDrafts();
+
+  /// Map an accepted document byte offset to the corresponding pane-text byte offset.
+  [[nodiscard]] std::size_t documentToPaneOffset(std::size_t docOffset) const;
+
+  /// Map a pane-text byte offset to the corresponding accepted document byte offset.
+  [[nodiscard]] std::size_t paneToDocumentOffset(std::size_t paneOffset) const;
+
+  /// Locate the SVG element whose opening tag begins at \p docOffset in accepted document bytes.
+  [[nodiscard]] std::optional<SVGElement> elementAtOpeningOffset(std::size_t docOffset) const;
+
+  /// Locate the SVG element whose opening tag begins at \p paneOffset in pane text bytes.
+  [[nodiscard]] std::optional<SVGElement> elementAtPaneOpeningOffset(std::size_t paneOffset) const;
+
+  /// Compute the document-space byte delta that setting or removing attribute \p name on
+  /// \p element would produce, without mutating the tree or source text.
+  [[nodiscard]] std::optional<SourceByteDelta> planAttributeChange(
+      const SVGElement& element, const xml::XMLQualifiedNameRef& name,
+      std::optional<std::string_view> newValue) const;
+
+  /// Compute the byte delta for setting or removing attribute \p name inside \p openingTagBytes
+  /// starting at \p baseOffset, without touching the document or ECS registry.
+  [[nodiscard]] static std::optional<SourceByteDelta> PlanOpeningTagAttributeChange(
+      std::string_view openingTagBytes, std::size_t baseOffset,
+      const xml::XMLQualifiedNameRef& name, std::optional<std::string_view> newValue);
+
+  /// One element replacement inside an atomic \ref replaceElements batch.
+  struct ElementReplacement {
+    /// Parent element containing \ref original.
+    SVGElement parent;
+    /// Existing child element to remove.
+    SVGElement original;
+    /// New element inserted before \ref original.
+    SVGElement replacement;
+  };
+
+  /// Atomically insert every replacement before its original and remove all originals in one
+  /// validated transaction.
+  Expected<void, DomError> replaceElements(std::span<const ElementReplacement> replacements);
+
+  /// Byte range of \p node in the accepted document text.
+  [[nodiscard]] std::optional<SourceRange> nodeRange(const xml::XMLNode& node) const;
+  /// Byte range of \p element in the accepted document text.
+  [[nodiscard]] std::optional<SourceRange> nodeRange(const SVGElement& element) const;
+  /// Opening-tag byte range of \p node.
+  [[nodiscard]] std::optional<SourceRange> openingTagRange(const xml::XMLNode& node) const;
+  /// Opening-tag byte range of \p element.
+  [[nodiscard]] std::optional<SourceRange> openingTagRange(const SVGElement& element) const;
+  /// Closing-tag byte range of \p node, if not self-closing.
+  [[nodiscard]] std::optional<SourceRange> closingTagRange(const xml::XMLNode& node) const;
+  /// Closing-tag byte range of \p element, if not self-closing.
+  [[nodiscard]] std::optional<SourceRange> closingTagRange(const SVGElement& element) const;
+  /// Inner content/value byte range of \p node.
+  [[nodiscard]] std::optional<SourceRange> valueRange(const xml::XMLNode& node) const;
+  /// Inner content/value byte range of \p element.
+  [[nodiscard]] std::optional<SourceRange> valueRange(const SVGElement& element) const;
+  /// Full byte range of attribute \p name on \p element.
+  [[nodiscard]] std::optional<SourceRange> attributeRange(
+      const SVGElement& element, const xml::XMLQualifiedNameRef& name) const;
+  /// Unquoted value byte range of attribute \p name on \p element.
+  [[nodiscard]] std::optional<SourceRange> attributeValueRange(
+      const SVGElement& element, const xml::XMLQualifiedNameRef& name) const;
+
+  /// Map a local CSS byte range inside a `<style>` element's text to document bytes.
+  [[nodiscard]] std::optional<SourceRange> mapStylesheetRange(const SVGStyleElement& styleElement,
+                                                              const SourceRange& cssRange) const;
+
+  /// Drain accepted byte deltas produced since the previous call (used by undo/sync).
+  std::vector<SourceByteDelta> takePendingByteDeltas();
+
+  /// Testing/benchmark helper: cumulative bytes inspected by source-to-canvas parses.
+  [[nodiscard]] std::uint64_t bytesReadForTesting() const;
+  /// Testing helper: reset the bytes-read counter.
+  void resetBytesReadForTesting();
+  /// Testing helper: verify every attached node's length matches tags + children sum.
+  [[nodiscard]] bool verifyLengthSumsForTesting() const;
+
+private:
+  explicit SourceView(std::unique_ptr<SourceViewImpl> impl);
+
+  std::unique_ptr<SourceViewImpl> impl_;
+};
+
+}  // namespace donner::svg::source

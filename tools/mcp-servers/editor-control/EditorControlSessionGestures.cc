@@ -281,8 +281,8 @@ ToolCallResult EditorControlSession::clickLayerButton(const json& arguments) {
   const bool mutationQueued = layersPanel.consumeQueuedMutation();
   if (mutationQueued) {
     app_.flushFrame();
-    if (app_.document().document().hasSourceStore()) {
-      const std::string sourceAfter(app_.document().document().source());
+    if (app_.document().hasSourceView()) {
+      const std::string sourceAfter = app_.document().paneText();
       if (sourceAfter != currentSourceText_) {
         currentSourceText_ = sourceAfter;
         ++sourceRevision_;

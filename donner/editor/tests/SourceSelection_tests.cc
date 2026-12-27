@@ -51,7 +51,7 @@ TEST(SourceSelectionTest, HighlightsElementRangeResolvedFromSourceStoreOffset) {
   ASSERT_TRUE(range->end.offset.has_value());
   EXPECT_FALSE(range->start.lineInfo.has_value());
 
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   const std::string expectedSelectedSource =
       source.substr(*range->start.offset, *range->end.offset - *range->start.offset);
 
@@ -67,7 +67,7 @@ TEST(SourceSelectionTest, HighlightsElementRangeResolvedFromSourceStoreOffset) {
 TEST(SourceSelectionTest, FindsDeepestElementAtSourceOffset) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
 
   const std::size_t rectOffset = source.find("id=\"target\"");
   ASSERT_NE(rectOffset, std::string::npos);
@@ -88,7 +88,7 @@ TEST(SourceSelectionTest, FindsElementAtSourceOffsetAllowsConcurrentDom) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));
   app.document().document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
 
   const std::size_t rectOffset = source.find("id=\"target\"");
   ASSERT_NE(rectOffset, std::string::npos);
@@ -106,7 +106,7 @@ TEST(SourceSelectionTest, FindsElementAtSourceOffsetAllowsConcurrentDom) {
 TEST(SourceSelectionTest, ReturnsElementSourceByteRange) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
 
   auto rect = app.document().document().querySelector("#target");
   ASSERT_TRUE(rect.has_value());
@@ -135,7 +135,7 @@ TEST(SourceSelectionTest, ReturnsEntitySourceByteRangeForReferencedPaintServer) 
   auto paint = app.document().document().querySelector("#paint");
   ASSERT_TRUE(paint.has_value());
 
-  const std::string currentSource(app.document().document().source());
+  const std::string currentSource(app.document().sourceText());
   const std::optional<SourceByteRange> range =
       EntitySourceByteRange(paint->entityHandle(), currentSource);
   ASSERT_TRUE(range.has_value());
@@ -239,7 +239,7 @@ TEST(SourceSelectionTest, ExcludeDocumentRootSourceHoverElementNoOpsForEmptyInpu
 TEST(SourceSelectionTest, RootSvgStillResolvesAtSourceOffsetForExplicitSelection) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
 
   const std::size_t rootOffset = source.find("<svg");
   ASSERT_NE(rootOffset, std::string::npos);
@@ -256,7 +256,7 @@ TEST(SourceSelectionTest, CaretAfterRootClosingTagSelectsNothing) {
     SCOPED_TRACE(testing::Message() << "trailing=\"" << trailing << "\"");
     EditorApp app;
     ASSERT_TRUE(app.loadFromString(std::string(kSvg) + std::string(trailing)));
-    const std::string source(app.document().document().source());
+    const std::string source(app.document().sourceText());
     const std::size_t rootEnd = source.rfind("</svg>") + std::string_view("</svg>").size();
 
     TextEditor textEditor;
@@ -275,7 +275,7 @@ TEST(SourceSelectionTest, CaretAfterRootClosingTagSelectsNothing) {
 TEST(SourceSelectionTest, CaretInsideRootClosingTagStillSelectsRoot) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   const std::size_t closingTag = source.rfind("</svg>");
   ASSERT_NE(closingTag, std::string::npos);
 
@@ -287,7 +287,7 @@ TEST(SourceSelectionTest, CaretInsideRootClosingTagStillSelectsRoot) {
 TEST(SourceSelectionTest, SourceOffsetFindersRejectDocumentEndAndEmptySource) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
 
   EXPECT_EQ(FindElementAtSourceOffset(app.document().document(), source, source.size()),
             std::nullopt);
@@ -299,7 +299,7 @@ TEST(SourceSelectionTest, SourceOffsetFindersRejectDocumentEndAndEmptySource) {
 TEST(SourceSelectionTest, FindElementNearSourceOffsetAtStartReturnsContainingRoot) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
 
   std::optional<svg::SVGElement> root =
       FindElementNearSourceOffset(app.document().document(), source, 0);
@@ -314,7 +314,7 @@ TEST(SourceSelectionTest, FindElementNearSourceOffsetAtLeadingWhitespaceReturnsE
 
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(source));
-  const std::string currentSource(app.document().document().source());
+  const std::string currentSource(app.document().sourceText());
 
   EXPECT_EQ(FindElementNearSourceOffset(app.document().document(), currentSource, 0), std::nullopt);
 
@@ -332,7 +332,7 @@ TEST(SourceSelectionTest, FindsPreviousElementWhenCursorLeavesChildForAncestor) 
 
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(source));
-  const std::string currentSource(app.document().document().source());
+  const std::string currentSource(app.document().sourceText());
 
   const std::size_t afterRect = currentSource.find("</g>");
   ASSERT_NE(afterRect, std::string::npos);
@@ -350,7 +350,7 @@ TEST(SourceSelectionTest, FindsCurrentElementWhenPreviousSiblingIsNotAncestor) {
 
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(source));
-  const std::string currentSource(app.document().document().source());
+  const std::string currentSource(app.document().sourceText());
 
   const std::size_t circleOffset = currentSource.find("<circle");
   ASSERT_NE(circleOffset, std::string::npos);
@@ -364,7 +364,7 @@ TEST(SourceSelectionTest, FindsCurrentElementWhenPreviousSiblingIsNotAncestor) {
 TEST(SourceSelectionTest, FindsElementAtTextEditorCursor) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
 
   TextEditor textEditor;
   textEditor.setText(source);
@@ -385,7 +385,7 @@ TEST(SourceSelectionTest, CursorImmediatelyAfterGroupOpeningTagSelectsGroup) {
 
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(source));
-  const std::string currentSource(app.document().document().source());
+  const std::string currentSource(app.document().sourceText());
 
   TextEditor textEditor;
   textEditor.setText(currentSource);
@@ -406,7 +406,7 @@ TEST(SourceSelectionTest, FindsElementNearSourceOffsetAfterGroupOpeningTag) {
 
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(source));
-  const std::string currentSource(app.document().document().source());
+  const std::string currentSource(app.document().sourceText());
 
   const std::size_t childStart = currentSource.find("<rect");
   ASSERT_NE(childStart, std::string::npos);
@@ -420,7 +420,7 @@ TEST(SourceSelectionTest, FindsElementNearSourceOffsetAfterGroupOpeningTag) {
 TEST(SourceSelectionTest, CursorImmediatelyAfterGroupClosingTagSelectsGroup) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
 
   TextEditor textEditor;
   textEditor.setText(source);
@@ -443,7 +443,7 @@ TEST(SourceSelectionTest, HighlightsEachDonnerSplashLetterNode) {
 
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(source));
-  ASSERT_EQ(app.document().document().sourceVersion(), 0u);
+  ASSERT_EQ(app.document().sourceVersion(), 0u);
   auto donner = app.document().document().querySelector("#Donner");
   ASSERT_TRUE(donner.has_value());
 

@@ -302,10 +302,106 @@ bool PrepareInlineDeclarationInsertion(const css::Declaration& last, std::string
   return true;
 }
 
+bool RangeContainsOffset(const std::optional<SourceRange>& range, std::size_t offset) {
+  return range.has_value() && range->start.offset.has_value() && range->end.offset.has_value() &&
+         offset >= *range->start.offset && offset < *range->end.offset;
+}
+
+std::optional<xml::XMLNode> FindNodeAtSourceOffset(const xml::XMLNode& root, std::size_t offset) {
+  std::optional<xml::XMLNode> match;
+  if (RangeContainsOffset(root.getNodeLocation(), offset)) {
+    match = root;
+  }
+  for (std::optional<xml::XMLNode> child = root.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (const std::optional<xml::XMLNode> nested = FindNodeAtSourceOffset(*child, offset)) {
+      return nested;
+    }
+  }
+  return match;
+}
+
+struct LocatedSourceAttribute {
+  xml::XMLNode node;
+  xml::XMLQualifiedName name;
+  SourceRange valueLocation;
+  char quote = '"';
+};
+
+xml::XMLQualifiedName SplitAttributeName(std::string_view raw) {
+  const std::size_t colon = raw.find(':');
+  if (colon == std::string_view::npos) {
+    return xml::XMLQualifiedName(RcString(raw));
+  }
+  return xml::XMLQualifiedName(RcString(raw.substr(0, colon)), RcString(raw.substr(colon + 1)));
+}
+
+std::optional<LocatedSourceAttribute> MakeLocatedAttribute(
+    const xml::XMLNode& node, std::string_view source, std::size_t tagStart,
+    std::string_view attrName, const xml::XMLToken& token, std::size_t offset) {
+  const std::size_t absStart = tagStart + *token.range.start.offset;
+  const std::size_t absEnd = tagStart + *token.range.end.offset;
+  if (attrName.empty() || absEnd < absStart + 2 || offset < absStart || offset >= absEnd) {
+    return std::nullopt;
+  }
+  return LocatedSourceAttribute{
+      .node = node,
+      .name = SplitAttributeName(attrName),
+      .valueLocation =
+          SourceRange{FileOffset::Offset(absStart + 1), FileOffset::Offset(absEnd - 1)},
+      .quote = source[absStart],
+  };
+}
+
+std::optional<std::pair<std::size_t, std::size_t>> ValidOpeningTagBounds(const xml::XMLNode& node,
+                                                                         std::size_t sourceSize) {
+  const std::optional<SourceRange> opening = node.getOpeningTagLocation();
+  if (!opening.has_value() || !opening->start.offset.has_value() ||
+      !opening->end.offset.has_value()) {
+    return std::nullopt;
+  }
+  const std::size_t tagStart = *opening->start.offset;
+  const std::size_t tagEnd = *opening->end.offset;
+  if (tagEnd <= tagStart || tagEnd > sourceSize) {
+    return std::nullopt;
+  }
+  return std::pair{tagStart, tagEnd};
+}
+
+std::optional<LocatedSourceAttribute> FindAttributeAtSourceOffset(
+    const xml::XMLDocument& xmlDocument, std::string_view source, std::size_t offset) {
+  const std::optional<xml::XMLNode> node = FindNodeAtSourceOffset(xmlDocument.root(), offset);
+  if (!node.has_value() || node->type() != xml::XMLNode::Type::Element) {
+    return std::nullopt;
+  }
+  const auto bounds = ValidOpeningTagBounds(*node, source.size());
+  if (!bounds.has_value()) {
+    return std::nullopt;
+  }
+  const auto [tagStart, tagEnd] = *bounds;
+  const std::string_view tagSlice = source.substr(tagStart, tagEnd - tagStart);
+  std::optional<LocatedSourceAttribute> found;
+  std::string_view currentAttrName;
+  xml::Tokenize(tagSlice, [&](const xml::XMLToken& token) {
+    if (found.has_value() || !token.range.start.offset.has_value() ||
+        !token.range.end.offset.has_value()) {
+      return;
+    }
+    if (token.type == xml::XMLTokenType::AttributeName) {
+      currentAttrName = token.text(tagSlice);
+    } else if (token.type == xml::XMLTokenType::AttributeValue) {
+      found = MakeLocatedAttribute(*node, source, tagStart, currentAttrName, token, offset);
+    }
+  });
+  return found;
+}
+
 std::optional<StructuredCssTarget> FindInlineTarget(const svg::SVGDocument& document,
                                                     std::string_view source, std::size_t offset,
-                                                    std::uint64_t generation) {
-  const auto attribute = document.xmlDocument().attributeAtSourceOffset(offset);
+                                                    std::uint64_t generation,
+                                                    std::uint64_t sourceVersion) {
+  const std::optional<LocatedSourceAttribute> attribute =
+      FindAttributeAtSourceOffset(document.xmlDocument(), source, offset);
   if (!attribute || attribute->name != xml::XMLQualifiedNameRef("style")) {
     return std::nullopt;
   }
@@ -328,7 +424,7 @@ std::optional<StructuredCssTarget> FindInlineTarget(const svg::SVGDocument& docu
                              .inlineStyle = true,
                              .selectionOffset = offset,
                              .generation = generation,
-                             .sourceVersion = document.sourceVersion()};
+                             .sourceVersion = sourceVersion};
   const auto map = [&](const std::optional<SourceRange>& range) -> std::optional<SourceByteRange> {
     return range ? ByteRange(attribute->node.mapDecodedAttributeRange(attribute->name, *range),
                              source.size())
@@ -505,13 +601,13 @@ bool ApplyReplacements(EditorApp& app, DocumentSyncController& sync, TextEditor&
     return false;
   }
   const auto& document = app.document().document();
-  auto before = captureDocumentSourceSnapshot(document.svgElement(), document.source());
+  auto before = captureDocumentSourceSnapshot(document.svgElement(), app.document().sourceText());
   const auto deltas = CommitStructuredSourceEdits(app, *intents, sourceVersion);
   if (!deltas) {
     return false;
   }
   const auto& committed = app.document().document();
-  auto after = captureDocumentSourceSnapshot(committed.svgElement(), committed.source());
+  auto after = captureDocumentSourceSnapshot(committed.svgElement(), app.document().sourceText());
   app.undoTimeline().record("Edit CSS", std::move(before), std::move(after));
   std::ignore = sync.mirrorSourceDeltas(app, editor, *deltas);
   return true;
@@ -601,7 +697,8 @@ CssReplacement SwapAdjacent(std::string_view source, SourceByteRange item, Sourc
 std::optional<SourceByteRange> EnclosingElementRangeIfWholeTextRemoved(
     const svg::SVGDocument& document, std::string_view source, SourceByteRange from) {
   return document.withReadAccess([&](svg::DocumentReadAccess&) -> std::optional<SourceByteRange> {
-    const std::optional<xml::XMLNode> node = document.xmlDocument().nodeAtSourceOffset(from.start);
+    const std::optional<xml::XMLNode> node =
+        FindNodeAtSourceOffset(document.xmlDocument().root(), from.start);
     if (!node.has_value()) {
       return std::nullopt;
     }
@@ -740,15 +837,16 @@ std::optional<StructuredCssTarget> FindStructuredCssTargetInternal(EditorApp& ap
   }
   const auto& document = app.document().document();
   const auto access = document.tryReadAccess();
-  if (!access || !MatchesDocumentSource(source, document.source())) {
+  if (!access || !MatchesDocumentSource(source, app.document().sourceText())) {
     return std::nullopt;
   }
   const auto generation = app.document().documentGeneration();
+  const auto sourceVersion = app.document().sourceVersion();
   const auto stylesheetRule = svg::CollectStylesheetRuleAtSourceOffset(document, offset);
   if (!stylesheetRule) {
-    return FindInlineTarget(document, source, offset, generation);
+    return FindInlineTarget(document, source, offset, generation, sourceVersion);
   }
-  return MakeEmbeddedTarget(*stylesheetRule, source, offset, generation, document.sourceVersion(),
+  return MakeEmbeddedTarget(*stylesheetRule, source, offset, generation, sourceVersion,
                             prepareInsertion);
 }
 

@@ -85,7 +85,7 @@ TEST(AsyncSVGDocumentTest, LoadFromStringSucceedsAndBumpsVersion) {
 TEST(AsyncSVGDocumentTest, AnimationClockPreservesSourceIdentityAndCommands) {
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
-  const std::string source(doc.document().source());
+  const std::string source(doc.sourceText());
   const auto handle = doc.document().handle();
   const std::uint64_t generation = doc.documentGeneration();
   const std::uint64_t version = doc.currentFrameVersion();
@@ -95,7 +95,7 @@ TEST(AsyncSVGDocumentTest, AnimationClockPreservesSourceIdentityAndCommands) {
   EXPECT_EQ(doc.currentFrameVersion(), version + 1);
   EXPECT_EQ(doc.documentGeneration(), generation);
   EXPECT_EQ(doc.document().handle(), handle);
-  EXPECT_EQ(doc.document().source(), source);
+  EXPECT_EQ(doc.sourceText(), source);
   EXPECT_FALSE(doc.hasPendingMutations());
   EXPECT_FALSE(doc.hasUnmirroredSourceDeltas());
   EXPECT_FALSE(doc.setAnimationTime(0.5));
@@ -218,7 +218,7 @@ TEST(AsyncSVGDocumentTest, NewPlaybackSessionRestartsNeverAnimation) {
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(kAnimation));
   const auto handle = doc.document().handle();
-  const std::string source(doc.document().source());
+  const std::string source(doc.sourceText());
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(0, 0, 0, 0));
   EXPECT_TRUE(doc.setAnimationTime(2.0));
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(255, 0, 0, 255));
@@ -228,7 +228,7 @@ TEST(AsyncSVGDocumentTest, NewPlaybackSessionRestartsNeverAnimation) {
   EXPECT_TRUE(doc.setAnimationTime(2.0));
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(255, 0, 0, 255));
   EXPECT_EQ(doc.document().handle(), handle);
-  EXPECT_EQ(doc.document().source(), source);
+  EXPECT_EQ(doc.sourceText(), source);
 }
 
 TEST(AsyncSVGDocumentTest, MouseHoverAndPressEffectsPreserveAuthoredSource) {
@@ -252,7 +252,7 @@ TEST(AsyncSVGDocumentTest, MouseHoverAndPressEffectsPreserveAuthoredSource) {
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(0, 0, 255, 255));
   EXPECT_TRUE(doc.dispatchMouseEvent(svg::EventType::MouseOut, *target));
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(255, 0, 0, 255));
-  EXPECT_EQ(doc.document().source(), source);
+  EXPECT_EQ(doc.sourceText(), source);
   EXPECT_FALSE(doc.hasUnmirroredSourceDeltas());
 }
 
@@ -275,7 +275,7 @@ TEST(AsyncSVGDocumentTest, MouseClickBubblesToNamedAnimationSourceAndRestarts) {
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(255, 0, 0, 255));
   EXPECT_TRUE(doc.dispatchMouseEvent(svg::EventType::Click, *target));
   EXPECT_THAT(PixelAt(RenderDocument(doc.document()), 8, 8), Rgba(0, 0, 0, 0));
-  EXPECT_EQ(doc.document().source(), source);
+  EXPECT_EQ(doc.sourceText(), source);
 }
 
 TEST(AsyncSVGDocumentTest, MouseEndDoesNotRetargetAnAlreadyFrozenInterval) {
@@ -663,7 +663,7 @@ TEST(AsyncSVGDocumentTest,
       {EditorCommand::TextSpanEdit{
           .childIndex = std::nullopt, .startOffset = 10u, .endOffset = 11u, .replacement = "b"}}));
   ASSERT_TRUE(doc.flushFrame());
-  EXPECT_THAT(std::string(doc.document().source()),
+  EXPECT_THAT(std::string(doc.sourceText()),
               ::testing::HasSubstr("<![CDATA[#b > .c { fill: red; }]]>"));
 
   // A multi-span batch with one out-of-range edit must reject before applying any span edit,
@@ -677,8 +677,7 @@ TEST(AsyncSVGDocumentTest,
                                    .endOffset = 10000u,
                                    .replacement = "bad"}}));
   ASSERT_TRUE(doc.flushFrame());
-  EXPECT_THAT(std::string(doc.document().source()),
-              ::testing::HasSubstr("#fallback { fill: blue; }"));
+  EXPECT_THAT(std::string(doc.sourceText()), ::testing::HasSubstr("#fallback { fill: blue; }"));
 }
 
 TEST(AsyncSVGDocumentTest, FlushFrameBatchesConsecutiveDeleteElementsIntoSingleSourcePass) {
@@ -693,12 +692,8 @@ TEST(AsyncSVGDocumentTest, FlushFrameBatchesConsecutiveDeleteElementsIntoSingleS
 
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(svg));
-  const std::string originalSource(doc.document().source());
-  const std::uint64_t versionBefore = doc.document().sourceVersion();
-  const auto store = doc.document().xmlDocument().sharedSourceStore();
-  ASSERT_NE(store, nullptr);
-  const std::uint64_t workBefore = store->resourceStats().totalAnchorUpdateWork;
-  const std::size_t liveAnchorsBefore = store->resourceStats().liveAnchorCount;
+  const std::string originalSource(doc.sourceText());
+  const std::uint64_t versionBefore = doc.sourceVersion();
 
   // Queue contiguous DeleteElement commands including a group and its nested child.
   auto grp = doc.document().querySelector("#grp");
@@ -718,9 +713,9 @@ TEST(AsyncSVGDocumentTest, FlushFrameBatchesConsecutiveDeleteElementsIntoSingleS
   EXPECT_TRUE(doc.lastFlushResult().removedElements);
   EXPECT_FALSE(doc.lastFlushResult().onlyTransformCommands);
 
-  // Entire multi-element delete executed in one single XMLSourceStore pass.
-  EXPECT_EQ(doc.document().sourceVersion(), versionBefore + 1);
-  EXPECT_EQ(store->resourceStats().totalAnchorUpdateWork - workBefore, liveAnchorsBefore);
+  // Entire multi-element delete executed in one single SourceView update pass.
+  EXPECT_EQ(doc.sourceVersion(), versionBefore + 1);
+  EXPECT_TRUE(doc.sourceView().verifyLengthSumsForTesting());
 
   // Surviving element remains; deleted elements and nested child are gone.
   EXPECT_THAT(doc.document().querySelector("#keep"), ::testing::Optional(::testing::_));
@@ -739,7 +734,7 @@ TEST(AsyncSVGDocumentTest, FlushFrameBatchesConsecutiveDeleteElementsIntoSingleS
     EXPECT_EQ(delta.insertedLength, 0u);
     replayed.erase(delta.offset, delta.removedLength);
   }
-  EXPECT_EQ(replayed, doc.document().source());
+  EXPECT_EQ(replayed, doc.sourceText());
 }
 
 TEST(AsyncSVGDocumentTest, FlushFrameBatchedDeleteSkipsLockedElements) {
@@ -753,7 +748,7 @@ TEST(AsyncSVGDocumentTest, FlushFrameBatchedDeleteSkipsLockedElements) {
 
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(std::string(kLockedSvg)));
-  const std::uint64_t versionBefore = doc.document().sourceVersion();
+  const std::uint64_t versionBefore = doc.sourceVersion();
 
   auto a = doc.document().querySelector("#a");
   auto locked = doc.document().querySelector("#locked");
@@ -769,7 +764,7 @@ TEST(AsyncSVGDocumentTest, FlushFrameBatchedDeleteSkipsLockedElements) {
   doc.applyMutation(EditorCommand::DeleteElementCommand(*b));
 
   ASSERT_TRUE(doc.flushFrame());
-  EXPECT_EQ(doc.document().sourceVersion(), versionBefore + 1);
+  EXPECT_EQ(doc.sourceVersion(), versionBefore + 1);
   EXPECT_THAT(doc.document().querySelector("#a"), ::testing::Eq(std::nullopt));
   EXPECT_THAT(doc.document().querySelector("#locked"), ::testing::Optional(::testing::_));
   EXPECT_THAT(doc.document().querySelector("#b"), ::testing::Eq(std::nullopt));

@@ -223,12 +223,12 @@ TEST(EditorAppTest, UndoGestureMergesEveryFlushedEditIntoOneEntry) {
   const auto selected = app.document().document().querySelector("#r1");
   ASSERT_THAT(selected, testing::Optional(testing::_));
   app.setSelection(*selected);
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
 
   app.beginUndoGesture("Drag color");
   EXPECT_THAT(app.undoGestureOpen(), testing::IsTrue());
   for (const std::string_view color : {"#101010", "#202020", "#303030"}) {
-    const std::string sourceBefore(app.document().document().source());
+    const std::string sourceBefore(app.document().sourceText());
     ASSERT_TRUE(app.setStylePropertyOnSelection("fill", color));
     app.recordDocumentSourceUndoOnNextFlush("Fill color", *selected, sourceBefore);
     ASSERT_TRUE(app.flushFrame());
@@ -237,7 +237,7 @@ TEST(EditorAppTest, UndoGestureMergesEveryFlushedEditIntoOneEntry) {
   app.endUndoGesture();
   EXPECT_THAT(app.undoGestureOpen(), testing::IsFalse());
   (void)app.flushFrame();
-  const std::string after(app.document().document().source());
+  const std::string after(app.document().sourceText());
   EXPECT_THAT(after, testing::HasSubstr("fill: #303030"));
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
   EXPECT_THAT(app.undoTimeline().nextUndoLabel(), testing::Optional(testing::Eq("Drag color")));
@@ -245,10 +245,10 @@ TEST(EditorAppTest, UndoGestureMergesEveryFlushedEditIntoOneEntry) {
 
   app.undo();
   (void)app.flushFrame();
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before));
   app.redo();
   (void)app.flushFrame();
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(after));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(after));
 }
 
 // An invalid value applies the initial value, and undo and redo go back and forth between it and
@@ -272,7 +272,7 @@ TEST(EditorAppTest, UndoOfInvalidPresentationAttributeRestoresEarlierValue) {
     const auto selected = app.document().document().querySelector("#target");
     ASSERT_THAT(selected, testing::Optional(testing::_));
     app.setSelection(*selected);
-    const std::string before(app.document().document().source());
+    const std::string before(app.document().sourceText());
     const Lengthd original(authored.empty() ? 5 : 7);
     ASSERT_THAT(strokeWidth(), testing::Optional(original));
 
@@ -283,7 +283,7 @@ TEST(EditorAppTest, UndoOfInvalidPresentationAttributeRestoresEarlierValue) {
 
     app.undo();
     ASSERT_TRUE(app.flushFrame());
-    EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+    EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before));
     EXPECT_THAT(strokeWidth(), testing::Optional(original));
 
     app.redo();
@@ -322,13 +322,13 @@ void OpenFillGesture(EditorApp& app) {
 TEST(EditorAppTest, UndoWithAnOpenGestureAndALiveDraftKeepsThemApart) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTrivialSvg));
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   OpenFillGesture(app);
-  const std::string afterGesture(app.document().document().source());
+  const std::string afterGesture(app.document().sourceText());
 
   // Finishing the draft records its own step, which is what this undo removes.
   const bool applied = app.applyHistoryAction(/*undo=*/true, /*draftLive=*/true, [&app] {
-    const std::string sourceBefore(app.document().document().source());
+    const std::string sourceBefore(app.document().sourceText());
     ASSERT_TRUE(app.setStylePropertyOnSelection("stroke", "#202020"));
     app.recordDocumentSourceUndoOnNextFlush("Draw", app.document().document().svgElement(),
                                             sourceBefore);
@@ -336,20 +336,20 @@ TEST(EditorAppTest, UndoWithAnOpenGestureAndALiveDraftKeepsThemApart) {
   (void)app.flushFrame();
   EXPECT_TRUE(applied);
   EXPECT_FALSE(app.undoGestureOpen());
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(afterGesture));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(afterGesture));
 
   ASSERT_TRUE(app.canUndo());
   EXPECT_THAT(app.undoTimeline().nextUndoLabel(), testing::Optional(testing::Eq("Drag color")));
   app.undo();
   (void)app.flushFrame();
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before));
 }
 
 TEST(EditorAppTest, UndoThatDiscardsADraftKeepsAnOpenGestureRecorded) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTrivialSvg));
   OpenFillGesture(app);
-  const std::string afterGesture(app.document().document().source());
+  const std::string afterGesture(app.document().sourceText());
 
   // A discarded draft changes the source without a step; the undo is spent on it.
   const bool applied = app.applyHistoryAction(/*undo=*/true, /*draftLive=*/true, [&app] {
@@ -360,7 +360,7 @@ TEST(EditorAppTest, UndoThatDiscardsADraftKeepsAnOpenGestureRecorded) {
   EXPECT_FALSE(app.undoGestureOpen());
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
   EXPECT_THAT(app.undoTimeline().nextUndoLabel(), testing::Optional(testing::Eq("Drag color")));
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Ne(afterGesture));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Ne(afterGesture));
 }
 
 TEST(EditorAppTest, UndoGestureWithoutChangesRecordsNothing) {
@@ -555,7 +555,7 @@ TEST(EditorAppTest, EditingHitTestIgnoresPointerEventsWithoutChangingSvgInteract
   const auto scoped = app.hitTest(Vector2d(40, 100));
   ASSERT_THAT(scoped, testing::Ne(std::nullopt));
   EXPECT_THAT(scoped->id(), testing::Eq("label"));
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(source));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(source));
 }
 
 TEST(EditorAppTest, HitTestPicksTextByGlyphInkBounds) {
@@ -806,8 +806,7 @@ TEST(EditorAppTest, LockingTheSelectedElementDoesNotReadTheVacatedSelectionSlot)
   ASSERT_TRUE(app.flushFrame());
 
   EXPECT_TRUE(app.selectedElements().empty());
-  EXPECT_THAT(std::string(app.document().document().source()),
-              ::testing::HasSubstr(kLockedAttributeName));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::HasSubstr(kLockedAttributeName));
 }
 
 TEST(EditorAppTest, DeleteSelectionWithUndoKeepsLockedElementsSelected) {
@@ -861,14 +860,14 @@ TEST(EditorAppTest, DeleteSelectionWithUndoRefusesAllLockedSelection) {
 TEST(EditorAppTest, DeleteSelectionWithUndoRefusesDocumentRoot) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTrivialSvg));
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
 
   app.setSelection(app.document().document().svgElement());
   EXPECT_FALSE(app.deleteSelectionWithUndo());
   EXPECT_FALSE(app.flushFrame());
 
   EXPECT_THAT(app.consumeElementRemoveWritebacks(), ::testing::IsEmpty());
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("r1", "r2"));
   EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
   EXPECT_THAT(app.document().document().canvasSize(), Vector2Eq(100, 100));
@@ -877,7 +876,7 @@ TEST(EditorAppTest, DeleteSelectionWithUndoRefusesDocumentRoot) {
 TEST(EditorAppTest, UndoOfDeleteRestoresDeletedElementsAndSelection) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTrivialSvg));
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   auto r1 = app.document().document().querySelector("#r1");
   auto r2 = app.document().document().querySelector("#r2");
   ASSERT_TRUE(r1.has_value());
@@ -891,7 +890,7 @@ TEST(EditorAppTest, UndoOfDeleteRestoresDeletedElementsAndSelection) {
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::ElementsAre("r1", "r2"))
       << "one undo restores the deleted elements and the selection they had";
 
@@ -935,7 +934,7 @@ TEST(EditorAppTest, UndoOfDeletedTspanKeepsTextOrder) {
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(app.document().document().source(), ::testing::Eq(original));
+  EXPECT_THAT(app.document().sourceText(), ::testing::Eq(original));
   EXPECT_THAT(TextCharacterStarts(app.document().document()),
               ::testing::ElementsAreArray(expectedStarts(original)));
 
@@ -957,19 +956,19 @@ TEST(EditorAppTest, UndoAndRedoOfInsertedTextKeepText) {
   svg::SVGElement text = document.querySelector("#t").value();
   text.remove();
   document.querySelector("#a")->appendChild(text);
-  ASSERT_THAT(document.source(), ::testing::Eq(source(kText, "")));
+  ASSERT_THAT(app.document().sourceText(), ::testing::Eq(source(kText, "")));
 
   ASSERT_TRUE(app.moveElementBefore(text, *document.querySelector("#b"), std::nullopt, "Move"));
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(app.document().document().source(), ::testing::Eq(source("", kText)));
+  EXPECT_THAT(app.document().sourceText(), ::testing::Eq(source("", kText)));
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(app.document().document().source(), ::testing::Eq(source(kText, "")));
+  EXPECT_THAT(app.document().sourceText(), ::testing::Eq(source(kText, "")));
 
   app.redo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(app.document().document().source(), ::testing::Eq(source("", kText)));
+  EXPECT_THAT(app.document().sourceText(), ::testing::Eq(source("", kText)));
 }
 
 TEST(EditorAppTest, DeleteSelectionWithUndoKeepsDocumentRootAndDeletesTheRest) {
@@ -989,7 +988,7 @@ TEST(EditorAppTest, DeleteSelectionWithUndoKeepsDocumentRootAndDeletesTheRest) {
   EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("r1"));
   EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::ElementsAre("root"));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               ::testing::HasSubstr(R"(<svg xmlns="http://www.w3.org/2000/svg" id="root")"));
   EXPECT_THAT(app.document().document().canvasSize(), Vector2Eq(100, 100));
 }
@@ -1234,7 +1233,7 @@ TEST(EditorAppTest, HiddenElementDisplayCacheClearsOnSourceReparse) {
   // Reparse the post-hide source: the fallback when a source-pane change
   // cannot be applied incrementally.
   app.applyMutation(
-      EditorCommand::ReplaceDocumentCommand(std::string(app.document().document().source())));
+      EditorCommand::ReplaceDocumentCommand(std::string(app.document().sourceText())));
   ASSERT_TRUE(app.flushFrame());
   EXPECT_EQ(app.hiddenElementAuthorDisplayCountForTesting(), 0u)
       << "a reparsed document must not inherit hidden-display entries from the previous document";
@@ -1272,7 +1271,7 @@ TEST(EditorAppTest, HiddenElementDisplayCachePrunesStructuredSourceEditDelete) {
   ASSERT_TRUE(app.flushFrame());
   ASSERT_EQ(app.hiddenElementAuthorDisplayCountForTesting(), 1u);
 
-  const std::string hiddenSource(app.document().document().source());
+  const std::string hiddenSource(app.document().sourceText());
   const std::size_t start = hiddenSource.find("<rect id=\"a\"");
   ASSERT_NE(start, std::string::npos);
   const std::size_t end = hiddenSource.find("/>", start);
@@ -1446,11 +1445,11 @@ TEST(EditorAppTest, RelatedStylePropertiesRejectInvalidBatchBeforeQueueing) {
   auto target = app.document().document().querySelector("#r1");
   ASSERT_THAT(target, testing::Ne(std::nullopt));
   app.setSelection(*target);
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   EXPECT_EQ(app.setStylePropertiesOnSelection({}), false);
   EXPECT_EQ(app.setStylePropertiesOnSelection(paints), false);
   EXPECT_EQ(app.document().queue().size(), 0u);
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
 }
 
 TEST(EditorAppTest, SetStrokeWidthOnSelectionClampsNegativeValues) {
@@ -1759,8 +1758,8 @@ TEST(EditorAppTest, UnbundleCompoundPathReplacesExplicitTargetAndRestoresUndoSel
   const std::vector<svg::SVGPathElement> paths = RootPathChildren(app);
   EXPECT_THAT(PathData(paths), ::testing::ElementsAre("M 10 10 L 30 10 L 30 30 L 10 30 Z",
                                                       "M 50 50 L 70 50 L 70 70 L 50 70 Z"));
-  EXPECT_NE(app.document().document().source().find("M 10 10 L 30 10"), std::string_view::npos);
-  EXPECT_EQ(app.document().document().source().find(R"(id="compound")"), std::string_view::npos);
+  EXPECT_NE(app.document().sourceText().find("M 10 10 L 30 10"), std::string_view::npos);
+  EXPECT_EQ(app.document().sourceText().find(R"(id="compound")"), std::string_view::npos);
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
@@ -1849,7 +1848,7 @@ TEST(EditorAppTest, PathUnionReplacesSelectionWithBooleanPath) {
   ASSERT_TRUE(result->isa<svg::SVGPathElement>());
   EXPECT_EQ(std::string_view(result->cast<svg::SVGPathElement>().d()),
             "M 10 10 L 30 10 L 30 30 L 10 30 Z M 50 50 L 70 50 L 70 70 L 50 70 Z");
-  EXPECT_NE(app.document().document().source().find(R"(<path d="M 10 10 L 30 10)"),
+  EXPECT_NE(app.document().sourceText().find(R"(<path d="M 10 10 L 30 10)"),
             std::string_view::npos);
 }
 
@@ -1948,10 +1947,10 @@ TEST(EditorAppTest, PathIntersectUnavailableWhenBoundsDoNotOverlap) {
   ASSERT_TRUE(r2.has_value());
   app.setSelection(std::vector<svg::SVGElement>{*r1, *r2});
 
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   EXPECT_FALSE(app.pathOperationAvailability(PathOperationKind::Intersect).canApply);
   EXPECT_FALSE(app.applyPathOperation(PathOperationKind::Intersect));
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_EQ(app.document().queue().size(), 0u);
   EXPECT_EQ(app.selectedElements().size(), 2u);
   EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
@@ -1974,10 +1973,10 @@ TEST(EditorAppTest, EmptyPathIntersectLeavesDocumentUnchanged) {
   ASSERT_TRUE(insideHole.has_value());
   app.setSelection(std::vector<svg::SVGElement>{*donut, *insideHole});
 
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   EXPECT_TRUE(app.pathOperationAvailability(PathOperationKind::Intersect).canApply);
   EXPECT_FALSE(app.applyPathOperation(PathOperationKind::Intersect));
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_EQ(app.document().queue().size(), 0u);
   EXPECT_EQ(app.selectedElements().size(), 2u);
   EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
@@ -2219,7 +2218,7 @@ TEST(EditorAppTest, PathOperationConvertsDocumentResultToTransformedParentSpace)
   EXPECT_TRUE(spline->isInside({15, 15}));
   EXPECT_FALSE(spline->isInside({35, 25}));
 
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   const std::size_t groupOpen = source.find(R"(<g id="layer")");
   const std::size_t pathOffset = source.find("<path");
   const std::size_t groupClose = source.find("</g>");
@@ -2909,14 +2908,14 @@ TEST(EditorAppReorderTest, ReorderIsOneUndoEntryAndUndoRestoresExactSourceBytes)
       "</svg>";
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(std::string(kIndentedThreeRects)));
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   EXPECT_FALSE(app.canUndo());
 
   SelectById(app, "r1");
   EXPECT_TRUE(app.reorderSelectedElement(EditorApp::ZOrder::BringToFront));
   ASSERT_TRUE(app.flushFrame());
 
-  EXPECT_EQ(std::string(app.document().document().source()),
+  EXPECT_EQ(std::string(app.document().sourceText()),
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"
             "  <rect id=\"r2\" x=\"10\" y=\"0\" width=\"10\" height=\"10\"/>\n"
             "  <rect id=\"r3\" x=\"20\" y=\"0\" width=\"10\" height=\"10\"/>\n"
@@ -2927,7 +2926,7 @@ TEST(EditorAppReorderTest, ReorderIsOneUndoEntryAndUndoRestoresExactSourceBytes)
   app.undo();
   ASSERT_TRUE(app.flushFrame());
 
-  EXPECT_EQ(std::string(app.document().document().source()), before);
+  EXPECT_EQ(std::string(app.document().sourceText()), before);
   EXPECT_FALSE(app.canUndo()) << "a reorder must be a single undo entry";
   EXPECT_TRUE(app.canRedo());
 }
@@ -2940,7 +2939,7 @@ TEST(EditorAppReorderTest, ReflectsTheMoveIntoTheSourceText) {
   ASSERT_TRUE(app.flushFrame());
   // The DOM move is reflected back into the source by structured editing - the
   // source order must match the new DOM order (no source-string surgery).
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   const std::size_t r1 = source.find("id=\"r1\"");
   const std::size_t r2 = source.find("id=\"r2\"");
   const std::size_t r3 = source.find("id=\"r3\"");
@@ -2973,7 +2972,7 @@ void ExpectUndoRestores(EditorApp& app, std::string_view before) {
   ASSERT_TRUE(app.canUndo());
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
 }
 
 TEST(EditorAppReorderTest, MovesIndentedGroupWithItsChildren) {
@@ -3040,7 +3039,7 @@ TEST(EditorAppLayerToggleUndoTest, HideIsOneUndoStepThatLeavesEarlierEditsApplie
   app.undo();
   ASSERT_TRUE(app.flushFrame());
   EXPECT_THAT(AttributeOf(app, "r2", "display"), ::testing::Eq(std::nullopt));
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               ::testing::Not(::testing::HasSubstr("display=")));
   EXPECT_THAT(ChildIds(app), ::testing::ElementsAre("r2", "r3", "r1"))
       << "undoing the hide must not also undo the earlier reorder";
@@ -3209,7 +3208,7 @@ TEST(EditorAppLayerToggleUndoTest, LockAndUnlockAreEachOneUndoStep) {
 TEST(EditorAppGroupTest, GroupsAdjacentElementsAndUndoRestoresExactSource) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(std::string(kThreeRects)));
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   const auto r1 = app.document().document().querySelector("#r1");
   const auto r2 = app.document().document().querySelector("#r2");
   ASSERT_TRUE(r1.has_value());
@@ -3236,7 +3235,7 @@ TEST(EditorAppGroupTest, GroupsAdjacentElementsAndUndoRestoresExactSource) {
   ASSERT_TRUE(app.canUndo());
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(std::string(app.document().document().source()), sourceBefore);
+  EXPECT_EQ(std::string(app.document().sourceText()), sourceBefore);
   EXPECT_FALSE(app.canUndo());
 }
 
@@ -3675,7 +3674,7 @@ TEST(EditorAppRenameTest, RenameRepointsXlinkHrefAndKeepsItsPrefix) {
   EXPECT_THAT(both->getAttribute("href"), ::testing::Optional(RcString("#rect2")));
   EXPECT_THAT(both->getAttribute(xlinkHref), ::testing::Optional(RcString("#rect2")));
 
-  const std::string_view source = app.document().document().source();
+  const std::string_view source = app.document().sourceText();
   EXPECT_THAT(std::string(source),
               ::testing::HasSubstr(R"(<use id="legacy" xlink:href="#rect2"/>)"));
   EXPECT_THAT(std::string(source),
@@ -3696,16 +3695,16 @@ TEST(EditorAppRenameTest, RenameUndoRedoRestoresXlinkHrefSource) {
   SelectById(app, "r");
   EXPECT_TRUE(app.renameSelectedElement("rect2"));
   ASSERT_TRUE(app.flushFrame());
-  const std::string renamed(app.document().document().source());
+  const std::string renamed(app.document().sourceText());
   ASSERT_THAT(renamed, ::testing::HasSubstr(R"(<use id="legacy" xlink:href="#rect2"/>)"));
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kXlinkDoc));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kXlinkDoc));
 
   app.redo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(renamed));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(renamed));
 }
 
 // Only `href` (with or without a prefix) holds a bare `#id` reference. Elsewhere a whole value of
@@ -3805,13 +3804,13 @@ TEST(EditorAppRenameTest, RenameDoesNotRemoveChildElementsOfStyleBlock) {
   // The parser refuses a `<style>` with child elements, but scripts can add one.
   svg::SVGDocument& document = app.document().document();
   document.querySelector("style")->appendChild(svg::SVGTitleElement::Create(document));
-  const std::string source(document.source());
+  const std::string source(app.document().sourceText());
   SelectById(app, "grad");
 
   EXPECT_FALSE(app.renameSelectedElement("g2"));
   (void)app.flushFrame();
 
-  EXPECT_THAT(app.document().document().source(), ::testing::Eq(source));
+  EXPECT_THAT(app.document().sourceText(), ::testing::Eq(source));
   EXPECT_THAT(app.document().document().querySelector("style > title"),
               ::testing::Ne(std::nullopt));
 }
@@ -4265,11 +4264,11 @@ TEST(EditorAppRenameTest, RenameRejectsIdsThatCannotBeWrittenAsXml) {
   for (const std::string_view badId : {"a\001b", "a\377b"}) {
     EditorApp app;
     ASSERT_TRUE(app.loadFromString(std::string(kRejectDoc)));
-    const std::string before(app.document().document().source());
+    const std::string before(app.document().sourceText());
     SelectById(app, "grad");
     EXPECT_FALSE(app.renameSelectedElement(badId));
     (void)app.flushFrame();
-    EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(before));
+    EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(before));
   }
 }
 
@@ -4299,11 +4298,11 @@ TEST(EditorAppRenameTest, RenameRejectsIdsContainingAsciiWhitespace) {
     SCOPED_TRACE(badId);
     EditorApp app;
     ASSERT_TRUE(app.loadFromString(std::string(kDoc)));
-    const std::string before(app.document().document().source());
+    const std::string before(app.document().sourceText());
     SelectById(app, "a");
     EXPECT_FALSE(app.renameSelectedElement(badId));
     (void)app.flushFrame();
-    EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(before));
+    EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(before));
     EXPECT_FALSE(app.canUndo());
   }
 }
@@ -4328,15 +4327,15 @@ TEST(EditorAppRenameTest, RenamePreservesCdataWrapperAndChildCombinatorsInStyle)
   SelectById(app, "a");
   ASSERT_TRUE(app.renameSelectedElement("b"));
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kExpected));
   ASSERT_TRUE(app.canUndo());
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kBefore));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kBefore));
   ASSERT_TRUE(app.canRedo());
   app.redo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kExpected));
 }
 
 TEST(EditorAppRenameTest, RenamePreservesUnescapedChildCombinatorInPlainStyle) {
@@ -4355,15 +4354,15 @@ TEST(EditorAppRenameTest, RenamePreservesUnescapedChildCombinatorInPlainStyle) {
   SelectById(app, "a");
   ASSERT_TRUE(app.renameSelectedElement("b"));
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kExpected));
   ASSERT_TRUE(app.canUndo());
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kBefore));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kBefore));
   ASSERT_TRUE(app.canRedo());
   app.redo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kExpected));
 }
 
 TEST(EditorAppRenameTest, RenameRewritesSmilTimingIdrefListsAndWhitespaceHref) {
@@ -4392,15 +4391,15 @@ TEST(EditorAppRenameTest, RenameRewritesSmilTimingIdrefListsAndWhitespaceHref) {
   SelectById(app, "a");
   ASSERT_TRUE(app.renameSelectedElement("renamed"));
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kExpected));
   ASSERT_TRUE(app.canUndo());
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kBefore));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kBefore));
   ASSERT_TRUE(app.canRedo());
   app.redo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kExpected));
 }
 
 TEST(EditorAppRenameTest, RenameRepointsAnimatedHrefValues) {
@@ -4431,19 +4430,19 @@ TEST(EditorAppRenameTest, RenameRepointsAnimatedHrefValues) {
   SelectById(app, "b");
   ASSERT_THAT(app.renameSelectedElement("d;e"), ::testing::IsTrue());
   ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kExpected));
 
   // Every reference still names the element, so another rename finds all of them.
   ASSERT_THAT(app.renameSelectedElement("b"), ::testing::IsTrue());
   ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               ::testing::HasSubstr("values=\"#c; #b ;#b;other.svg#b\""));
 
   for (const std::string_view source : {kExpected, kBefore}) {
     ASSERT_THAT(app.canUndo(), ::testing::IsTrue());
     app.undo();
     ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
-    EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(source));
+    EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(source));
   }
 }
 
@@ -4475,15 +4474,15 @@ TEST(EditorAppRenameTest, RenameRewritesCssNestingScopeDeclsSupportsSelectorAttr
   SelectById(app, "a");
   ASSERT_TRUE(app.renameSelectedElement("z"));
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kExpected));
   ASSERT_TRUE(app.canUndo());
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kBefore));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kBefore));
   ASSERT_TRUE(app.canRedo());
   app.redo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kExpected));
 }
 
 TEST(EditorAppRenameTest, RenamePreservesPaddedCDataMultiCDataCommentSplitAndCrLfStyle) {
@@ -4515,7 +4514,7 @@ TEST(EditorAppRenameTest, RenamePreservesPaddedCDataMultiCDataCommentSplitAndCrL
   SelectById(app, "a");
   ASSERT_TRUE(app.renameSelectedElement("renamed"));
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kExpected));
   const auto firstStyle = app.document().document().querySelector("style");
   ASSERT_TRUE(firstStyle.has_value());
   EXPECT_THAT(std::string(firstStyle->cast<svg::SVGStyleElement>().textContent().str()),
@@ -4528,11 +4527,11 @@ TEST(EditorAppRenameTest, RenamePreservesPaddedCDataMultiCDataCommentSplitAndCrL
   ASSERT_TRUE(app.canUndo());
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kBefore));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kBefore));
   ASSERT_TRUE(app.canRedo());
   app.redo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kExpected));
 }
 
 TEST(EditorAppRenameTest, RenameHandlesHyphenatedSmilIdsScientificOffsetsAndDigitClockValues) {
@@ -4602,8 +4601,7 @@ TEST(EditorAppRenameTest, RenamePreservesNamespacedCssIdAttributeSelectors) {
   EXPECT_THAT(css, ::testing::HasSubstr(R"([|id="b"])"));
   EXPECT_THAT(css, ::testing::HasSubstr(R"([*|id="b"])"));
   EXPECT_THAT(css, ::testing::HasSubstr(R"([xlink|href="#b"])"));
-  EXPECT_THAT(std::string(app.document().document().source()),
-              ::testing::HasSubstr(R"(foo:id="a")"));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::HasSubstr(R"(foo:id="a")"));
 }
 
 TEST(EditorAppRenameTest,
@@ -4621,13 +4619,13 @@ TEST(EditorAppRenameTest,
 
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(svg));
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   SelectById(app, "a");
 
   EXPECT_FALSE(app.renameSelectedElement("renamed"));
   EXPECT_FALSE(app.flushFrame());
   EXPECT_FALSE(app.canUndo());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(sourceBefore));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(sourceBefore));
   EXPECT_TRUE(app.document().document().querySelector("#a").has_value());
 }
 
@@ -4651,13 +4649,13 @@ TEST(EditorAppRenameTest,
 
     EditorApp app;
     ASSERT_TRUE(app.loadFromString(svg));
-    const std::string sourceBefore(app.document().document().source());
+    const std::string sourceBefore(app.document().sourceText());
     SelectById(app, "a");
 
     EXPECT_THAT(app.renameSelectedElement(longNewId), ::testing::IsFalse());
     EXPECT_THAT(app.flushFrame(), ::testing::IsFalse());
     EXPECT_THAT(app.canUndo(), ::testing::IsFalse());
-    EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(sourceBefore));
+    EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(sourceBefore));
     EXPECT_THAT(app.document().document().querySelector("#a"), ::testing::Optional(::testing::_));
   }
 
@@ -4677,13 +4675,13 @@ TEST(EditorAppRenameTest,
 
     EditorApp app;
     ASSERT_TRUE(app.loadFromString(svg));
-    const std::string sourceBefore(app.document().document().source());
+    const std::string sourceBefore(app.document().sourceText());
     SelectById(app, "a");
 
     EXPECT_THAT(app.renameSelectedElement(longNewId), ::testing::IsFalse());
     EXPECT_THAT(app.flushFrame(), ::testing::IsFalse());
     EXPECT_THAT(app.canUndo(), ::testing::IsFalse());
-    EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(sourceBefore));
+    EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(sourceBefore));
     EXPECT_THAT(app.document().document().querySelector("#a"), ::testing::Optional(::testing::_));
   }
 }
@@ -4701,16 +4699,16 @@ TEST(EditorAppRenameTest, RenameUndoRestoresUrlAndStyleTextBytes) {
   SelectById(app, "grad");
   EXPECT_TRUE(app.renameSelectedElement("g.2"));
   ASSERT_TRUE(app.flushFrame());
-  const std::string renamed(app.document().document().source());
+  const std::string renamed(app.document().sourceText());
   EXPECT_THAT(renamed, ::testing::HasSubstr(R"(#g\.2 { fill: red } .a { fill: URL(  '#g.2'  ) })"));
   EXPECT_THAT(renamed, ::testing::HasSubstr(R"svg(fill="url(  #g.2 )")svg"));
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kUndoDoc));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(kUndoDoc));
   app.redo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(renamed));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::Eq(renamed));
 }
 
 TEST(EditorAppRenameTest, RenameRepointsIdSelectorFollowedByPseudoClass) {
@@ -5075,21 +5073,20 @@ TEST(EditorAppTest, SelectableElementsAndHitTestRectIncludeImages) {
 TEST(EditorAppTest, AddLayerGoesOnTopWhenNothingIsSelected) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTrivialSvg));
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
 
   ASSERT_TRUE(app.addLayer().has_value());
   ASSERT_TRUE(app.flushFrame());
 
   EXPECT_THAT(RootChildIds(app), ::testing::ElementsAre("r1", "r2", "layer-1"));
   EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::ElementsAre("layer-1"));
-  EXPECT_THAT(std::string(app.document().document().source()),
-              ::testing::HasSubstr(R"(<g id="layer-1")"));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::HasSubstr(R"(<g id="layer-1")"));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
   EXPECT_THAT(app.undoTimeline().nextUndoLabel(), ::testing::Optional(std::string("New layer")));
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::IsEmpty());
 
   app.redo();
@@ -5135,14 +5132,14 @@ TEST(EditorAppTest, AddLayerIsRefusedWhenTheReferenceScanIsIncomplete) {
       <rect width="1" height="1"/><rect width="1" height="1"/>
       <rect width="1" height="1"/><rect width="1" height="1"/>
     </svg>)svg"));
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
 
   std::string reason;
   EXPECT_FALSE(app.addLayer({.maxElements = 3}, &reason).has_value())
       << "an unscanned reference could capture any new id";
   EXPECT_THAT(reason, ::testing::HasSubstr("too large"));
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(std::string(app.document().document().source()), sourceBefore);
+  EXPECT_EQ(std::string(app.document().sourceText()), sourceBefore);
 }
 
 TEST(EditorAppTest, AddLayerChargesSelectorIdsToTheReferenceScan) {
@@ -5262,7 +5259,7 @@ TEST(EditorAppTest, DuplicateCopiesAboveTheOriginalAndRepointsInternalReferences
       </g>
       <rect id="top" width="10" height="10"/>
     </svg>)svg"));
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   const std::optional<svg::SVGElement> art = app.document().document().querySelector("#art");
   ASSERT_TRUE(art.has_value());
   app.setSelection(*art);
@@ -5288,7 +5285,7 @@ TEST(EditorAppTest, DuplicateCopiesAboveTheOriginalAndRepointsInternalReferences
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::ElementsAre("art"));
 }
 
@@ -5344,7 +5341,7 @@ TEST(EditorAppTest, DuplicateRefusesLockedElementsAndTheRoot) {
   ASSERT_TRUE(app.flushFrame());
   r1 = app.document().document().querySelector("#r1");
   ASSERT_TRUE(r1.has_value());
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
 
   app.setSelection(*r1);
   EXPECT_FALSE(app.duplicateSelection());
@@ -5352,7 +5349,7 @@ TEST(EditorAppTest, DuplicateRefusesLockedElementsAndTheRoot) {
   EXPECT_FALSE(app.duplicateSelection());
 
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
 }
 
 TEST(EditorAppTest, DeletionDependentsCountsReferencesToTheDeletableSelection) {

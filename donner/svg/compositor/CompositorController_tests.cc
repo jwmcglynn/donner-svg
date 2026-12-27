@@ -23,6 +23,7 @@
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/tests/MockRendererInterface.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
@@ -483,21 +484,27 @@ TEST_F(CompositorControllerTest, PromoteSameEntityWithInteractionGateDisabledSta
 }
 
 TEST_F(CompositorControllerTest, PromoteRootAfterSourceElementBecomesTextUsesCurrentTree) {
-  SVGDocument document = makeDocument(R"svg(
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
   <rect id="first" width="10" height="10"/>
   <ellipse id="last" cx="20" cy="20" rx="5" ry="5"/>
-)svg");
+</svg>)svg",
+      warnings);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+  source::SourceView view = std::move(parsed).result();
+  SVGDocument& document = view.document();
   CompositorController compositor(document, renderer_);
   compositor.renderFrame(RenderViewport{Vector2i(100, 100)});
-  const std::string source(document.source());
+  const std::string source(view.sourceText());
   const std::size_t offset = source.find("  <ellipse");
   ASSERT_THAT(offset, testing::Ne(std::string::npos));
-  const auto edit = document.applySourceEdit(xml::XMLEditIntent{
-      .range =
-          SourceRange{FileOffset::Offset(offset), FileOffset::Offset(source.find("\n", offset))},
-      .replacement = "x",
-      .sourceVersion = document.sourceVersion()});
-  ASSERT_THAT(edit.applied, testing::IsTrue());
+  const source::SourceEditResult edit =
+      view.applyEdit(source::SourceEdit{.start = offset,
+                                        .end = source.find("\n", offset),
+                                        .replacement = "x",
+                                        .expectedVersion = view.sourceVersion()});
+  ASSERT_THAT(edit.accepted, testing::IsTrue());
   ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
   ASSERT_THAT(document.querySelector("#last"), testing::Eq(std::nullopt));
   const Entity root = document.svgElement().unsafeEntityHandle().entity();

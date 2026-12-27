@@ -42,6 +42,10 @@ class CapturedPresentation;
 
 }  // namespace donner::editor
 
+namespace donner::svg::source {
+class SourceView;
+}  // namespace donner::svg::source
+
 namespace donner::svg {
 
 // Forward declaration, #include "donner/svg/SVGDocument.h"
@@ -271,6 +275,7 @@ class SVGElement {
   friend class DonnerController;
   friend class SVGUseElement;
   friend class SVGDocument;
+  friend class source::SourceView;
   friend std::optional<ParseDiagnostic> ApplyLoadedCommonAttribute(
       SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
       bool* consumedAsPresentationAttribute);
@@ -395,10 +400,7 @@ public:
 
   /// Get the underlying \ref donner::EntityHandle, for advanced use-cases that require direct
   /// access to the ECS.
-  EntityHandle entityHandle() const {
-    handle_.assertScopedEntityHandleAccessAllowed();
-    return unsafeEntityHandle();
-  }
+  EntityHandle entityHandle() const;
 
   /**
    * Run a callback with scoped read access to this element's document and resolved entity handle.

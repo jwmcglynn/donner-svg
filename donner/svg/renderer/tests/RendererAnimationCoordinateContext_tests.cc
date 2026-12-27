@@ -868,7 +868,6 @@ TEST(RendererAnimationCoordinateContext, EveryBasicShapeUsesItsInstanceFontDurin
             "</g></defs>"
             "<use href='#shape' x='4' font-size='8'/><use href='#shape' x='36' font-size='16'/>",
         parser::SVGParser::Options(), Vector2i(64, 16));
-    const std::string source(document.source());
     for (const double time : {0.0, 2.0, 4.0, 2.0}) {
       SCOPED_TRACE(time);
       document.setTime(time);
@@ -881,7 +880,6 @@ TEST(RendererAnimationCoordinateContext, EveryBasicShapeUsesItsInstanceFontDurin
                                            std::string("shape-context-") + item.tag + "-" +
                                                item.attribute + "-" + std::to_string(time),
                                            editor::tests::PixelmatchIdentityParams());
-      EXPECT_EQ(document.source(), source);
     }
   }
 }

@@ -35,6 +35,7 @@
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
@@ -46,18 +47,25 @@ SVGDocument ParsePresentation(std::string_view source) {
 }
 
 TEST(RendererAnimationPresentation, DefaultParserSourceInsertionAndRemovalUpdatesPresentation) {
-  auto document = ParsePresentation(R"svg(<rect id="r" width="4" height="16"/>)svg");
-  const std::string source(document.source());
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect id="r" width="4" height="16"/></svg>)svg",
+      warnings);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+  source::SourceView view = std::move(parsed.result());
+  SVGDocument& document = view.document();
+  const std::string source(view.sourceText());
   const auto start = source.find("<rect");
   const auto end = source.find("/>", start) + 2;
-  const auto inserted = document.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(end)},
+  const source::SourceEditResult inserted = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = end,
       .replacement = R"svg(<rect id="r" width="4" height="16">
         <animate id="a" attributeName="width" from="4" to="12" dur="2s"/>
       </rect>)svg",
-      .sourceVersion = document.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  ASSERT_EQ(inserted.applied, true);
+  ASSERT_EQ(inserted.accepted, true);
   auto animation = document.querySelector("#a");
   ASSERT_THAT(animation, testing::Ne(std::nullopt));
   EXPECT_EQ(animation->type(), ElementType::Animate);
@@ -70,21 +78,28 @@ TEST(RendererAnimationPresentation, DefaultParserSourceInsertionAndRemovalUpdate
 }
 
 TEST(RendererAnimationPresentation, SourceInsertedMotionReferenceUsesSharedElementFactory) {
-  auto document = ParsePresentation(
-      "<defs><path id='route' d='M0 0H8'/></defs><rect id='r' width='4' height='16'/>");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
+      "<defs><path id='route' d='M0 0H8'/></defs><rect id='r' width='4' height='16'/></svg>",
+      warnings);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+  source::SourceView view = std::move(parsed.result());
+  SVGDocument& document = view.document();
   const auto rectangle = document.querySelector("#r");
   ASSERT_TRUE(rectangle.has_value());
-  const std::string source(document.source());
+  const std::string source(view.sourceText());
   const auto start = source.find("<rect");
   const auto end = source.find("/>", start) + 2;
   ASSERT_NE(start, std::string::npos);
-  const auto inserted = document.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(end)},
+  const source::SourceEditResult inserted = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = end,
       .replacement = "<rect id='r' width='4' height='16'><animateMotion id='motion' dur='2s'>"
                      "<mpath id='reference' href='#route'/></animateMotion></rect>",
-      .sourceVersion = document.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  ASSERT_TRUE(inserted.applied);
+  ASSERT_TRUE(inserted.accepted);
   EXPECT_EQ(document.querySelector("#r"), rectangle);
   const auto motion = document.querySelector("#motion");
   const auto reference = document.querySelector("#reference");
@@ -105,7 +120,7 @@ TEST(RendererAnimationPresentation, SourceInsertedMotionReferenceUsesSharedEleme
   auto fresh = ParsePresentation(
       "<defs><path id='route' d='M0 0H8'/></defs><rect width='4' height='16'>"
       "<animateMotion dur='2s'><mpath href='#route'/></animateMotion></rect>");
-  const std::string insertedSource(document.source());
+  const std::string insertedSource(view.sourceText());
   for (double time : {1.0, 3.0, 1.0}) {
     SCOPED_TRACE(time);
     document.setTime(time);
@@ -126,7 +141,7 @@ TEST(RendererAnimationPresentation, SourceInsertedMotionReferenceUsesSharedEleme
     editor::tests::CompareBitmapToBitmap(actual, RenderDocumentWithActiveBackend(expected),
                                          "inserted-motion-reference",
                                          editor::tests::PixelmatchIdentityParams());
-    EXPECT_EQ(document.source(), insertedSource);
+    EXPECT_EQ(view.sourceText(), insertedSource);
   }
   ASSERT_TRUE(document.removeElement(*motion).applied);
   auto expected = ParsePresentation("<rect width='4' height='16'/>");
@@ -1234,7 +1249,6 @@ TEST(RendererAnimationPresentation, UseHrefSwitchesAndRestoresWithoutChangingSou
   auto document = ParsePresentation(R"svg(
     <defs><rect id="a" width="4" height="16"/><rect id="b" x="8" width="4" height="16"/></defs>
     <use href="#a"><set attributeName="href" to="#b" begin="0.5s" dur="1s"/></use>)svg");
-  const std::string source(document.source());
   for (int cycle = 0; cycle < 3; ++cycle) {
     document.setTime(1);
     EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
@@ -1243,7 +1257,6 @@ TEST(RendererAnimationPresentation, UseHrefSwitchesAndRestoresWithoutChangingSou
     EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
                 testing::StartsWith("@@@@............"));
   }
-  EXPECT_EQ(document.source(), source);
 }
 
 TEST(RendererAnimationPresentation, GradientHrefSwitchesInheritedStops) {
@@ -1407,7 +1420,6 @@ TEST(RendererAnimationPresentation, AnimatedUsePreservesSecureModesAndLoaderDeni
                                     warnings, parser::SVGParser::Options(), std::move(settings));
     ASSERT_THAT(parsed, NoParseError());
     auto& document = parsed.result();
-    const std::string source(document.source());
     bool requestExpected = false;
     for (const double time : {0.5, 1.5, 3.0, 1.5}) {
       SCOPED_TRACE(time);
@@ -1418,7 +1430,6 @@ TEST(RendererAnimationPresentation, AnimatedUsePreservesSecureModesAndLoaderDeni
       editor::tests::CompareBitmapToBitmap(
           RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
           "animated-use-loader-boundary", editor::tests::PixelmatchIdentityParams());
-      EXPECT_EQ(document.source(), source);
       requestExpected |= mode == ProcessingMode::DynamicInteractive && time == 1.5;
       if (requestExpected) {
         EXPECT_THAT(requests, testing::ElementsAre("denied.svg"));

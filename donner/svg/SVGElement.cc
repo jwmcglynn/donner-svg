@@ -18,8 +18,10 @@
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
+#include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
 #include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementClone.h"
@@ -71,6 +73,11 @@
 namespace donner::svg {
 
 namespace {
+
+bool HasTreeObserver(const Registry& registry) {
+  const auto* treeCtx = registry.ctx().find<donner::components::TreeMutationContext>();
+  return treeCtx != nullptr && treeCtx->observer != nullptr;
+}
 
 /// Mark an entity with dirty flags for incremental invalidation.
 void markDirty(EntityHandle handle, uint16_t flags) {
@@ -150,15 +157,16 @@ bool IsUseGeometryAttribute(std::string_view name) {
 
 bool SetCoreXMLAttribute(SVGElement& element, const xml::XMLQualifiedNameRef& name,
                          std::string_view value) {
-  if (IsUseHrefAttribute(element.entityHandle(), name)) {
+  if (IsUseHrefAttribute(element.unsafeEntityHandle(), name)) {
     // The stored attribute feeds `[href]` selectors; retargeting itself needs no restyle.
     if (components::StyleSystem().anyStylesheetUsesAttributeInSelector(
-            *element.entityHandle().registry(), name.name)) {
-      markNeedsFullStyleRecompute(element.entityHandle());
+            *element.unsafeEntityHandle().registry(), name.name)) {
+      markNeedsFullStyleRecompute(element.unsafeEntityHandle());
     }
-    element.entityHandle().get_or_emplace<donner::components::AttributesComponent>().setAttribute(
-        *element.entityHandle().registry(), name, RcString(value));
-    RetargetUseFromAttributes(element.entityHandle());
+    element.unsafeEntityHandle()
+        .get_or_emplace<donner::components::AttributesComponent>()
+        .setAttribute(*element.unsafeEntityHandle().registry(), name, RcString(value));
+    RetargetUseFromAttributes(element.unsafeEntityHandle());
     return true;
   }
   return false;
@@ -973,6 +981,11 @@ bool SVGElement::isKnownType() const {
   return type() != ElementType::Unknown;
 }
 
+EntityHandle SVGElement::entityHandle() const {
+  handle_.assertScopedEntityHandleAccessAllowed();
+  return unsafeEntityHandle();
+}
+
 RcString SVGElement::id() const {
   if (!handle_) {
     return "";
@@ -1307,25 +1320,23 @@ void SVGElement::updateStyle(std::string_view style) {
     return;
   }
   const std::optional<RcString> merged = getAttribute("style");
-  if (const std::shared_ptr<Registry> registry = access.documentState().sharedRegistry();
-      merged.has_value() && registry->ctx().contains<xml::components::XMLDocumentContext>()) {
-    xml::XMLDocument xmlDocument = xml::XMLDocument::CreateFromRegistry(registry);
-    if (xmlDocument.hasSourceStore()) {
-      if (const std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(handle_.resolve())) {
-        if (!StyleUpdateFitsBudget(*this, handle_, access, previousStyleAttr, *merged)) {
-          RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr,
-                                            previousStyleComponent);
-          mutation.cancel();
-          return;
-        }
-        const xml::ApplySourceEditResult sourceEdit =
-            xmlDocument.setAttribute(*xmlNode, xml::XMLQualifiedNameRef("style"), *merged);
-        if (!sourceEdit.applied) {
-          RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr,
-                                            previousStyleComponent);
-          mutation.cancel();
-          return;
-        }
+  if (merged.has_value()) {
+    if (!StyleUpdateFitsBudget(*this, handle_, access, previousStyleAttr, *merged)) {
+      RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr, previousStyleComponent);
+      mutation.cancel();
+      return;
+    }
+    const std::shared_ptr<Registry> registry = access.documentState().sharedRegistry();
+    if (HasTreeObserver(*registry)) {
+      donner::components::TreeChange change =
+          donner::components::TreeChange::SetAttribute(handle_.resolve(), "style", *merged);
+      change.skipModelHook = true;
+      std::vector<donner::components::TreeChange> group{std::move(change)};
+      if (!donner::components::ExecuteTreeChanges(*registry, group).has_value()) {
+        RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr,
+                                          previousStyleComponent);
+        mutation.cancel();
+        return;
       }
     }
   }
@@ -1341,17 +1352,13 @@ ParseResult<bool> SVGElement::trySetPresentationAttribute(std::string_view name,
       [](const ElementAnchor& handle, DocumentWriteAccess& access, std::string_view attrName,
          std::string_view attrValue) {
         const std::shared_ptr<Registry> registry = access.documentState().sharedRegistry();
-        if (registry->ctx().contains<xml::components::XMLDocumentContext>()) {
-          xml::XMLDocument xmlDocument = xml::XMLDocument::CreateFromRegistry(registry);
-          if (xmlDocument.hasSourceStore()) {
-            if (std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(handle.resolve())) {
-              const xml::ApplySourceEditResult sourceEdit =
-                  xmlDocument.setAttribute(*xmlNode, xml::XMLQualifiedNameRef(attrName), attrValue);
-              if (sourceEdit.applied) {
-                return;
-              }
-            }
-          }
+        if (HasTreeObserver(*registry)) {
+          donner::components::TreeChange change = donner::components::TreeChange::SetAttribute(
+              handle.resolve(), xml::XMLQualifiedNameRef(attrName), RcString(attrValue));
+          change.skipModelHook = true;
+          std::vector<donner::components::TreeChange> group{std::move(change)};
+          (void)donner::components::ExecuteTreeChanges(*registry, group);
+          return;
         }
         handle.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
             *handle.registry(), xml::XMLQualifiedName(RcString(attrName)), RcString(attrValue));
@@ -1536,12 +1543,11 @@ Expected<void, DomError> SVGElement::setAttribute(const xml::XMLQualifiedNameRef
     return Unexpected(DomError{DomErrorType::InvalidCharacterError, "Invalid attribute name"});
   }
 
+  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   SVGDocument document = ownerDocument();
   const xml::ApplySourceEditResult result =
       document.setElementAttributeImpl(*this, name, value, /*markSettledTransformPaint=*/true);
-  // Only an edit of the source text selects a smaller scope than the document. Without one, the
-  // value is stored, and a diagnostic means that it does not parse, which is not an error.
-  if (result.diagnostic && !result.applied && result.scope != xml::ReparseScope::Document) {
+  if (!result.applied && result.diagnostic.has_value()) {
     return Unexpected(DomError{DomErrorType::OperationError, result.diagnostic->reason});
   }
   return {};
@@ -1576,7 +1582,14 @@ void SVGElement::setAttributeWithoutSettledTransformPaint(const xml::XMLQualifie
     return;
   }
 
+  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   SVGDocument document = ownerDocument();
+  if (HasTreeObserver(*document.handle()->sharedRegistry())) {
+    std::vector<donner::components::TreeChange> group{donner::components::TreeChange::SetAttribute(
+        handle_.resolve(), name, RcString(value), /*markSettledTransformPaint=*/false)};
+    (void)donner::components::ExecuteTreeChanges(*document.handle()->sharedRegistry(), group);
+    return;
+  }
   (void)document.setElementAttributeImpl(*this, name, value, /*markSettledTransformPaint=*/false);
 }
 
@@ -1850,7 +1863,14 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualif
 }
 
 void SVGElement::removeAttribute(const xml::XMLQualifiedNameRef& name) {
+  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   SVGDocument document = ownerDocument();
+  if (HasTreeObserver(*document.handle()->sharedRegistry())) {
+    std::vector<donner::components::TreeChange> group{
+        donner::components::TreeChange::RemoveAttribute(handle_.resolve(), name)};
+    (void)donner::components::ExecuteTreeChanges(*document.handle()->sharedRegistry(), group);
+    return;
+  }
   (void)document.removeElementAttribute(*this, name);
 }
 
@@ -2092,25 +2112,6 @@ SVGElement SVGElement::cloneNode(bool deep) const {
   return result;
 }
 
-namespace {
-
-DomError OperationErrorFromEditResult(const xml::ApplySourceEditResult& result,
-                                      std::string_view fallback) {
-  return DomError{DomErrorType::OperationError,
-                  result.diagnostic ? result.diagnostic->reason : RcString(fallback)};
-}
-
-std::optional<DomError> RemoveElementCheckingSource(SVGDocument& document, const SVGElement& child,
-                                                    bool wasInSource, std::string_view fallback) {
-  const xml::ApplySourceEditResult res = document.removeElement(child);
-  if (!res.applied && (wasInSource || res.diagnostic.has_value())) {
-    return OperationErrorFromEditResult(res, fallback);
-  }
-  return std::nullopt;
-}
-
-}  // namespace
-
 Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
                                                   std::optional<SVGElement> referenceNode) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
@@ -2121,18 +2122,13 @@ Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
     return {};
   }
   SVGDocument document = ownerDocument();
-  if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
-    const xml::ApplySourceEditResult res = document.insertElement(*this, newNode, referenceNode);
-    if (!res.applied) {
-      return Unexpected(OperationErrorFromEditResult(res, "Insertion was refused"));
-    }
-    return {};
+  if (HasTreeObserver(*handle_.registry())) {
+    document.buildInsertedXMLElements(newNode.unsafeEntityHandle());
+    std::vector<donner::components::TreeChange> group{donner::components::TreeChange::InsertNode(
+        handle_.resolve(), newNode.handle_.resolve(),
+        referenceNode ? referenceNode->handle_.resolve() : EntityHandle())};
+    return donner::components::ExecuteTreeChanges(*handle_.registry(), group);
   }
-  if (!document.prepareInsertionOutsideSource(*this, newNode, referenceNode)) {
-    return Unexpected(
-        DomError{DomErrorType::OperationError, RcString("Insertion outside source was refused")});
-  }
-
   components::TreeMutation::InsertBefore(handle_, newNode.handle_,
                                          referenceNode ? referenceNode->handle_ : EntityHandle());
   document.buildInsertedXMLElements(newNode.unsafeEntityHandle());
@@ -2145,22 +2141,41 @@ Expected<void, DomError> SVGElement::appendChild(const SVGElement& child) {
     return Unexpected(std::move(*error));
   }
   SVGDocument document = ownerDocument();
-  if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
-    const xml::ApplySourceEditResult res = document.insertElement(*this, child, std::nullopt);
-    if (!res.applied) {
-      return Unexpected(OperationErrorFromEditResult(res, "Insertion was refused"));
-    }
-    return {};
+  if (HasTreeObserver(*handle_.registry())) {
+    document.buildInsertedXMLElements(child.unsafeEntityHandle());
+    std::vector<donner::components::TreeChange> group{
+        donner::components::TreeChange::InsertNode(handle_.resolve(), child.handle_.resolve())};
+    return donner::components::ExecuteTreeChanges(*handle_.registry(), group);
   }
-  if (!document.prepareInsertionOutsideSource(*this, child, std::nullopt)) {
-    return Unexpected(
-        DomError{DomErrorType::OperationError, RcString("Insertion outside source was refused")});
-  }
-
   components::TreeMutation::AppendChild(handle_, child.handle_);
   document.buildInsertedXMLElements(child.unsafeEntityHandle());
   return {};
 }
+
+namespace {
+
+Expected<void, DomError> ReplaceChildWithObserver(SVGDocument& document, EntityHandle parent,
+                                                  const SVGElement& newChild,
+                                                  const SVGElement& oldChild) {
+  if (oldChild == document.svgElement()) {
+    return Unexpected(
+        DomError{DomErrorType::HierarchyRequestError, RcString("Cannot replace document root")});
+  }
+  const EntityHandle oldHandle = oldChild.unsafeEntityHandle();
+  const EntityHandle newHandle = newChild.unsafeEntityHandle();
+  Entity next = oldHandle.get<donner::components::TreeComponent>().nextSibling();
+  if (next == newHandle.entity()) {
+    next = newHandle.get<donner::components::TreeComponent>().nextSibling();
+  }
+  const EntityHandle nextHandle =
+      next == entt::null ? EntityHandle() : EntityHandle(*parent.registry(), next);
+  std::vector<donner::components::TreeChange> group{
+      donner::components::TreeChange::RemoveNode(parent, oldHandle),
+      donner::components::TreeChange::InsertNode(parent, newHandle, nextHandle)};
+  return donner::components::ExecuteTreeChanges(*parent.registry(), group);
+}
+
+}  // namespace
 
 Expected<void, DomError> SVGElement::replaceChild(const SVGElement& newChild,
                                                   const SVGElement& oldChild) {
@@ -2172,32 +2187,10 @@ Expected<void, DomError> SVGElement::replaceChild(const SVGElement& newChild,
     return {};
   }
   SVGDocument document = ownerDocument();
-  if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
-    if (oldChild == document.svgElement()) {
-      return Unexpected(
-          DomError{DomErrorType::HierarchyRequestError, RcString("Cannot replace document root")});
-    }
-    const bool newChildWasInSource = SVGDocument::IsInSource(newChild.handle_);
-    const xml::ApplySourceEditResult insertResult =
-        document.insertElement(*this, newChild, oldChild);
-    if (!insertResult.applied) {
-      return Unexpected(OperationErrorFromEditResult(insertResult, "Replacement was refused"));
-    }
-    if (std::optional<DomError> removeError = RemoveElementCheckingSource(
-            document, oldChild, SVGDocument::IsInSource(oldChild.handle_),
-            "Replacement was refused")) {
-      if (!newChildWasInSource) {
-        (void)document.removeElement(newChild);
-      }
-      return Unexpected(std::move(*removeError));
-    }
-    return {};
+  if (HasTreeObserver(*handle_.registry())) {
+    document.buildInsertedXMLElements(newChild.unsafeEntityHandle());
+    return ReplaceChildWithObserver(document, handle_.resolve(), newChild, oldChild);
   }
-  if (!document.prepareInsertionOutsideSource(*this, newChild, oldChild)) {
-    return Unexpected(
-        DomError{DomErrorType::OperationError, RcString("Replacement outside source was refused")});
-  }
-
   components::TreeMutation::ReplaceChild(handle_, newChild.handle_, oldChild.handle_);
   document.buildInsertedXMLElements(newChild.unsafeEntityHandle());
   return {};
@@ -2209,14 +2202,11 @@ Expected<void, DomError> SVGElement::removeChild(const SVGElement& child) {
     return Unexpected(std::move(*error));
   }
   SVGDocument document = ownerDocument();
-  if (document.hasSourceStore()) {
-    if (std::optional<DomError> removeError = RemoveElementCheckingSource(
-            document, child, SVGDocument::IsInSource(child.handle_), "Removal was refused")) {
-      return Unexpected(std::move(*removeError));
-    }
-    return {};
+  if (HasTreeObserver(*handle_.registry())) {
+    std::vector<donner::components::TreeChange> group{
+        donner::components::TreeChange::RemoveNode(handle_.resolve(), child.handle_.resolve())};
+    return donner::components::ExecuteTreeChanges(*handle_.registry(), group);
   }
-
   components::TreeMutation::RemoveChild(handle_, child.handle_);
   return {};
 }
@@ -2229,33 +2219,21 @@ void SVGElement::remove() {
   if (*this == document.svgElement()) {
     return;
   }
-  if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
-    (void)document.removeElement(*this);
+  if (HasTreeObserver(*handle_.registry())) {
+    const EntityHandle self = handle_.resolve();
+    const Entity parent = self.get<donner::components::TreeComponent>().parent();
+    if (parent != entt::null) {
+      const EntityHandle parentHandle(*handle_.registry(), parent);
+      std::vector<donner::components::TreeChange> group{
+          donner::components::TreeChange::RemoveNode(parentHandle, self)};
+      (void)donner::components::ExecuteTreeChanges(*handle_.registry(), group);
+    }
     return;
   }
-
   components::TreeMutation::Remove(handle_);
 }
 
 namespace {
-
-/// Whether the source between the tags of \p node is \p text and nothing else.
-bool SourceContentIsText(const xml::XMLNode& node, std::string_view source, std::string_view text) {
-  const std::optional<SourceRange> opening = node.getOpeningTagLocation();
-  const std::optional<SourceRange> closing = node.getClosingTagLocation();
-  if (!closing.has_value()) {
-    return text.empty();
-  }
-  if (!opening.has_value() || !opening->end.offset.has_value() ||
-      !closing->start.offset.has_value() || *opening->end.offset > *closing->start.offset ||
-      *closing->start.offset > source.size()) {
-    return false;
-  }
-  const std::size_t start = *opening->end.offset;
-  const std::optional<RcString> escaped = xml::EscapeTextContent(text);
-  return escaped.has_value() &&
-         source.substr(start, *closing->start.offset - start) == std::string_view(*escaped);
-}
 
 /// Whether the tree content of \p element is \p text and nothing else.
 bool TreeContentIsText(EntityHandle element, const RcString& text) {
@@ -2266,6 +2244,30 @@ bool TreeContentIsText(EntityHandle element, const RcString& text) {
   const auto node = xml::XMLNode::TryCast(EntityHandle(*element.registry(), child));
   return node.has_value() && node->type() == xml::XMLNode::Type::Data && node->value() == text &&
          !node->nextSibling().has_value();
+}
+
+Expected<void, DomError> ReplaceTextWithObserver(EntityHandle element, const RcString& newText) {
+  std::vector<donner::components::TreeChange> group;
+  Registry& registry = *element.registry();
+  for (Entity child = element.get<donner::components::TreeComponent>().firstChild();
+       child != entt::null;
+       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+    if (!registry.all_of<components::ShadowEntityComponent>(child)) {
+      group.push_back(
+          donner::components::TreeChange::RemoveNode(element, EntityHandle(registry, child)));
+    }
+  }
+  if (!newText.empty()) {
+    xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
+        registry.ctx().get<components::SVGDocumentContext>().sharedRegistry());
+    xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, newText);
+    group.push_back(donner::components::TreeChange::InsertNode(element, data.entityHandle()));
+  }
+  Expected<void, DomError> result = donner::components::ExecuteTreeChanges(registry, group);
+  if (result) {
+    components::RestoreAnimationPresentationForMutation(registry, element.entity());
+  }
+  return result;
 }
 
 }  // namespace
@@ -2286,16 +2288,11 @@ Expected<void, DomError> SVGElement::setTextContent(std::string_view text) {
 
   // The text can refer to the source or to text that this call replaces.
   const RcString newText(text);
-  const bool inSource = document.hasSourceStore() && SVGDocument::IsInSource(handle_);
-  if (inSource) {
-    const xml::XMLNode node = xml::XMLNode::TryCast(handle_).value();
-    if (!SourceContentIsText(node, document.source(), newText)) {
-      const xml::ApplySourceEditResult result = document.setElementTextContent(*this, newText);
-      if (result.diagnostic.has_value()) {
-        return Unexpected(DomError{DomErrorType::OperationError, result.diagnostic->reason});
-      }
-      components::RestoreAnimationPresentationForMutation(*element.registry(), element.entity());
+  if (HasTreeObserver(*element.registry())) {
+    if (TreeContentIsText(element, newText) && textContent() == newText) {
+      return {};
     }
+    return ReplaceTextWithObserver(element, newText);
   }
   if (TreeContentIsText(element, newText) && textContent() == newText) {
     return {};
@@ -2480,7 +2477,7 @@ DocumentWriteAccess SVGElement::CreateElementWriteAccess(SVGDocument& document) 
 }
 
 DocumentMutationBatch SVGElement::CreateElementMutationBatch(SVGDocument& document) {
-  return DocumentMutationBatch(*document.handle(), true);
+  return DocumentMutationBatch(*document.handle(), false);
 }
 
 EntityHandle SVGElement::CreateEmptyEntity(SVGDocument& document) {

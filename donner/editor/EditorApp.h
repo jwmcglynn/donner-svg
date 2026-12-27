@@ -263,6 +263,16 @@ public:
   /// Forget the refused paste once the user has seen its reason.
   void clearPasteError() { pasteError_.clear(); }
 
+  /// Non-fatal warning message produced by the last successful save (for example, saving
+  /// malformed SVG drafts verbatim). Empty when there is none.
+  [[nodiscard]] const std::string& saveWarning() const { return saveWarning_; }
+
+  /// Record a non-fatal warning from a completed save.
+  void setSaveWarning(std::string warning) { saveWarning_ = std::move(warning); }
+
+  /// Clear the save warning once the user has dismissed it.
+  void clearSaveWarning() { saveWarning_.clear(); }
+
   /**
    * Delete the current selection and record one source-level undo entry. Undo restores the
    * deleted elements and the selection they had; redo deletes them again.
@@ -1011,6 +1021,7 @@ private:
   std::string cleanSourceText_;
   bool isDirty_ = false;
   std::string pasteError_;
+  std::string saveWarning_;
   ActivePaintStyle activePaintStyle_;
 };
 

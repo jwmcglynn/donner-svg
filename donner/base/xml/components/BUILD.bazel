@@ -5,12 +5,14 @@ donner_cc_library(
     srcs = [
         "AttributesComponent.cc",
         "TreeComponent.cc",
+        "TreeObserver.cc",
     ],
     hdrs = [
         "AttributesComponent.h",
         "EntityDeclarationsContext.h",
         "TreeComponent.h",
         "TreeMutationContext.h",
+        "TreeObserver.h",
         "XMLDocumentContext.h",
         "XMLNamespaceContext.h",
         "XMLValueComponent.h",
@@ -31,6 +33,7 @@ donner_cc_test(
     srcs = [
         "tests/AttributesComponent_tests.cc",
         "tests/TreeComponent_tests.cc",
+        "tests/TreeObserver_tests.cc",
     ],
     deps = [
         ":components",

@@ -2696,18 +2696,15 @@ TEST(LayersPanelEditTest, SelectionActionsFollowTheSelection) {
   EXPECT_TRUE(actions.duplicate.canApply);
 }
 
-TEST(LayersPanelEditTest, NewLayerIsUnavailableWithAReasonWithoutAnEditableSource) {
+TEST(LayersPanelEditTest, NewLayerIsUnavailableWithoutDocumentAndAvailableWithSourceView) {
   EditorApp app;
   EXPECT_FALSE(LayersPanel::addLayerAvailability(app).canApply);
   EXPECT_THAT(LayersPanel::addLayerAvailability(app).reason, ::testing::HasSubstr("Open"));
 
   app.document().setDocument(svg::SVGDocument());
   ASSERT_TRUE(app.hasDocument());
-  ASSERT_FALSE(app.document().document().hasSourceStore());
-  const LayersPanel::ActionAvailability availability = LayersPanel::addLayerAvailability(app);
-  EXPECT_FALSE(availability.canApply);
-  EXPECT_THAT(availability.reason, ::testing::HasSubstr("no editable source"))
-      << "the footer button's tooltip explains why it is disabled";
+  ASSERT_TRUE(app.document().hasSourceView());
+  EXPECT_TRUE(LayersPanel::addLayerAvailability(app).canApply);
 
   ASSERT_TRUE(app.loadFromString(kSvg));
   EXPECT_TRUE(LayersPanel::addLayerAvailability(app).canApply);
@@ -2866,7 +2863,7 @@ TEST(LayersPanelEditTest, DeleteRemovesSelectedRowsAsOneUndoStepThatRestoresTheS
   ASSERT_TRUE(app.loadFromString(kSvg));
   LayersPanel panel;
   panel.refreshSnapshot(app);
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   ClickRow(panel, app, "rectTop");
   ClickRow(panel, app, "leaf", {.ctrl = true});
   ASSERT_THAT(SelectedIds(app), ElementsAre("rectTop", "leaf"));
@@ -2882,7 +2879,7 @@ TEST(LayersPanelEditTest, DeleteRemovesSelectedRowsAsOneUndoStepThatRestoresTheS
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_THAT(SelectedIds(app), ElementsAre("rectTop", "leaf"));
 
   app.redo();
@@ -2898,7 +2895,7 @@ TEST(LayersPanelEditTest, DeleteRefusesWhenAnySelectedRowIsLockedAndRequestsTheF
   LayersPanel panel;
   panel.refreshSnapshot(app);
   LockRow(panel, app, "leaf");
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   ClickRow(panel, app, "rectTop");
   ClickRow(panel, app, "leaf", {.ctrl = true});
 
@@ -2909,7 +2906,7 @@ TEST(LayersPanelEditTest, DeleteRefusesWhenAnySelectedRowIsLockedAndRequestsTheF
   EXPECT_FALSE(panel.consumeLockedRejectionRequest().has_value()) << "the request is consumed";
   EXPECT_FALSE(panel.consumeQueuedMutation());
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_THAT(SelectedIds(app), ElementsAre("rectTop", "leaf"));
 }
 
@@ -2933,7 +2930,7 @@ TEST(LayersPanelEditTest, DeleteOfAReferencedElementAsksFirstAndCancelKeepsEvery
   ASSERT_TRUE(app.loadFromString(kReferencedSvg));
   LayersPanel panel;
   panel.refreshSnapshot(app);
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   ClickRow(panel, app, "target");
 
   EXPECT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::NeedsConfirmation);
@@ -2947,7 +2944,7 @@ TEST(LayersPanelEditTest, DeleteOfAReferencedElementAsksFirstAndCancelKeepsEvery
   panel.cancelPendingDelete();
   EXPECT_FALSE(panel.pendingDeletePrompt().has_value());
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
 }
 
 TEST(LayersPanelEditTest, ConfirmingTheDependentPromptDeletesAsOneUndoStep) {
@@ -2955,7 +2952,7 @@ TEST(LayersPanelEditTest, ConfirmingTheDependentPromptDeletesAsOneUndoStep) {
   ASSERT_TRUE(app.loadFromString(kReferencedSvg));
   LayersPanel panel;
   panel.refreshSnapshot(app);
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   ClickRow(panel, app, "target");
   ASSERT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::NeedsConfirmation);
 
@@ -2968,7 +2965,7 @@ TEST(LayersPanelEditTest, ConfirmingTheDependentPromptDeletesAsOneUndoStep) {
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_THAT(SelectedIds(app), ElementsAre("target"));
 }
 
@@ -2988,7 +2985,7 @@ TEST(LayersPanelEditTest, ConfirmDoesNothingWhenTheSelectionChangedSinceThePromp
   ASSERT_TRUE(app.loadFromString(kReferencedSvg));
   LayersPanel panel;
   panel.refreshSnapshot(app);
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   ClickRow(panel, app, "target");
   ASSERT_EQ(panel.requestDeleteSelection(app), LayersPanel::DeleteRequestResult::NeedsConfirmation);
   ClickRow(panel, app, "free");
@@ -2996,7 +2993,7 @@ TEST(LayersPanelEditTest, ConfirmDoesNothingWhenTheSelectionChangedSinceThePromp
   EXPECT_FALSE(panel.confirmPendingDelete(app));
   EXPECT_FALSE(panel.pendingDeletePrompt().has_value());
   EXPECT_FALSE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
 }
 
 TEST(LayersPanelEditTest, DependentPromptSaysWhenTheCountCouldNotFinish) {
@@ -3031,7 +3028,7 @@ TEST(LayersPanelEditTest, NewLayerGoesAboveTheSelectedLayerIsSelectedAndStartsRe
   ASSERT_TRUE(app.loadFromString(kSvg));
   LayersPanel panel;
   panel.refreshSnapshot(app);
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   ClickRow(panel, app, "rectTop");
 
   ASSERT_TRUE(panel.handleAddLayer(app));
@@ -3050,7 +3047,7 @@ TEST(LayersPanelEditTest, NewLayerGoesAboveTheSelectedLayerIsSelectedAndStartsRe
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_THAT(SelectedIds(app), ElementsAre("rectTop"));
 }
 
@@ -3074,7 +3071,7 @@ TEST(LayersPanelEditTest, DuplicateCopiesTheSelectedRowAboveItselfAsOneUndoStep)
   ASSERT_TRUE(app.loadFromString(kSvg));
   LayersPanel panel;
   panel.refreshSnapshot(app);
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   ClickRow(panel, app, "groupA");
 
   ASSERT_TRUE(panel.handleDuplicateSelection(app));
@@ -3090,7 +3087,7 @@ TEST(LayersPanelEditTest, DuplicateCopiesTheSelectedRowAboveItselfAsOneUndoStep)
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
   EXPECT_THAT(SelectedIds(app), ElementsAre("groupA"));
 }
 
@@ -3117,7 +3114,7 @@ TEST(LayersPanelEditTest, GroupAndUngroupRouteThroughTheEditorCommands) {
   </svg>)"));
   LayersPanel panel;
   panel.refreshSnapshot(app);
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
 
   ClickRow(panel, app, "a");
   EXPECT_FALSE(LayersPanel::selectionActions(app).group.canApply) << "one element is not groupable";
@@ -3141,7 +3138,7 @@ TEST(LayersPanelEditTest, GroupAndUngroupRouteThroughTheEditorCommands) {
   ASSERT_TRUE(app.flushFrame());
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), sourceBefore);
+  EXPECT_EQ(app.document().sourceText(), sourceBefore);
 }
 
 TEST_F(LayersPanelImGuiTest, DeleteAndBackspaceDeleteTheSelectionWhenThePanelHasFocus) {

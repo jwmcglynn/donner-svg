@@ -194,7 +194,7 @@ TEST(EditorShellTest, SampledFillChangesSelectedStylesInOneUndoAndDefaultsNewTex
   ASSERT_THAT(first, testing::Optional(testing::_));
   ASSERT_THAT(second, testing::Optional(testing::_));
   app.setSelection(std::vector<svg::SVGElement>{*first, *second});
-  const std::string before(document.source());
+  const std::string before(app.document().sourceText());
 
   EditorShellTestAccess::ApplySampledColor(shell, /*stroke=*/false, css::RGBA(51, 102, 153, 128));
   EXPECT_THAT(app.activePaintStyle().fill, testing::Eq("#33669980"));
@@ -205,7 +205,7 @@ TEST(EditorShellTest, SampledFillChangesSelectedStylesInOneUndoAndDefaultsNewTex
   EXPECT_THAT(*app.undoTimeline().nextUndoLabel(), testing::Eq("Sample document color"));
   app.undo();
   app.flushFrame();
-  EXPECT_THAT(std::string(document.source()), testing::Eq(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before));
   ASSERT_THAT(app.selectedElements(), testing::SizeIs(2));
   EXPECT_THAT(std::string(app.selectedElements()[0].id()), testing::Eq("first"));
   EXPECT_THAT(std::string(app.selectedElements()[1].id()), testing::Eq("second"));
@@ -388,7 +388,7 @@ void ExpectFocusShowsSelectedElement(EditorShell& shell, std::string_view conten
   EditorApp& app = EditorShellTestAccess::App(shell);
   const TextEditor& source = EditorShellTestAccess::Source(shell);
   const std::string text = source.getText();
-  ASSERT_EQ(text, internal::CanonicalizeForTextEditor(app.document().document().source()))
+  ASSERT_EQ(text, internal::CanonicalizeForTextEditor(app.document().sourceText()))
       << "the source pane must mirror the document before focus is checked";
   ASSERT_TRUE(EditorShellTestAccess::SourceFocusMode(shell));
   ASSERT_TRUE(source.hasFocusPartition()) << DescribeFocusLines(source);
@@ -644,11 +644,11 @@ TEST(EditorShellTest, SourceFocusFollowsSelectedElementMovedByDocumentEdit) {
       ExpectFocusShowsSelectedElement(shell, "id=\"filler-3\"", "/>");
     }
 
-    const std::string sourceBefore(app.document().document().source());
+    const std::string sourceBefore(app.document().sourceText());
     edit.apply(shell);
     SettleShellFrames(window, shell);
 
-    ASSERT_NE(std::string(app.document().document().source()), sourceBefore);
+    ASSERT_NE(std::string(app.document().sourceText()), sourceBefore);
     ASSERT_THAT(app.selectedElements(), testing::ElementsAre(*target));
     ExpectFocusShowsSelectedElement(shell, "id=\"filler-3\"", "/>");
     EXPECT_THAT(
@@ -1174,7 +1174,7 @@ TEST(EditorShellTest, TwoKeyPositionWorkflowScrubsPlaysUndoesSavesAndReopens) {
     EXPECT_THAT(redoneHandles.front().capturedDocumentFromElement.translation().y,
                 testing::DoubleNear(72.0, 2.0));
 
-    savedSvg = std::string(EditorShellTestAccess::App(shell).document().document().source());
+    savedSvg = std::string(EditorShellTestAccess::App(shell).document().sourceText());
     EXPECT_THAT(savedSvg, testing::HasSubstr("transform=\"translate(24 32)\""));
     EXPECT_THAT(savedSvg, testing::HasSubstr("<animateTransform"));
     EXPECT_THAT(savedSvg, testing::HasSubstr("data-donner-motion=\"position\""));
@@ -1318,7 +1318,7 @@ TEST(EditorShellTest, SkeletalIkChainDragsWristCommitsKeysUndoesSavesAndReopens)
 
     EditorShellTestAccess::RequestRedo(shell);
     RunIdleFramesToQuiescence(window, shell, 6);
-    savedSvg = std::string(EditorShellTestAccess::App(shell).document().document().source());
+    savedSvg = std::string(EditorShellTestAccess::App(shell).document().sourceText());
   }
 
   auto reopenOptions = OptionsWithSource(savedSvg, "two-bone-ik-reopened.svg");
@@ -1561,7 +1561,7 @@ TEST(EditorShellTest, BoneToolRigsUnriggedSvgPosesWithIkSavesAndReopens) {
     EditorShellTestAccess::RequestRedo(shell);
     RunIdleFramesToQuiescence(window, shell, 6);
 
-    savedSvg = std::string(EditorShellTestAccess::App(shell).document().document().source());
+    savedSvg = std::string(EditorShellTestAccess::App(shell).document().sourceText());
   }
 
   auto reopenOptions = OptionsWithSource(savedSvg, "rigged-character-reopened.svg");

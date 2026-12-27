@@ -34,6 +34,7 @@
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
@@ -2266,6 +2267,14 @@ TEST(SVGTextElementPublicApiTests,
     return instantiateSubtree(source, parser::SVGParser::Options(), Vector2i(180, 60));
   };
 
+  // Only a source view keeps comments.
+  const auto openFullSize = [](std::string_view source) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    source::SourceView view = source::SourceView::Open(source, warnings).result();
+    view.document().setCanvasSize(180, 60);
+    return view;
+  };
+
   // 1. Insert <tspan>X</tspan> between Data("A") and CData("B"), then remove it.
   {
     SVGDocument doc =
@@ -2302,10 +2311,11 @@ TEST(SVGTextElementPublicApiTests,
 
   // 2. Replace a comment between Data("A") and CData("B") with <tspan>X</tspan>.
   {
-    SVGDocument doc = parseFullSize(
+    source::SourceView view = openFullSize(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<defs><tspan id="x">X</tspan></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<!--c--><![CDATA[B]]></text></svg>)");
+    SVGDocument& doc = view.document();
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto textNode = xml::XMLNode::TryCast(text.entityHandle());
     ASSERT_THAT(textNode, Ne(std::nullopt));
@@ -2327,16 +2337,17 @@ TEST(SVGTextElementPublicApiTests,
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<defs></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)");
-    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
               RendererTestUtils::renderToAsciiImage(std::move(freshAxb)).generated);
   }
 
   // 3. Insert <tspan>X</tspan> before a trailing comment after Data("A").
   {
-    SVGDocument doc =
-        parseFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
-                      R"(<defs><tspan id="x">X</tspan></defs>)"
-                      R"(<text id="t" x="4" y="24" font-size="16">A<!--c--></text></svg>)");
+    source::SourceView view =
+        openFullSize(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
+                     R"(<defs><tspan id="x">X</tspan></defs>)"
+                     R"(<text id="t" x="4" y="24" font-size="16">A<!--c--></text></svg>)");
+    SVGDocument& doc = view.document();
     auto text = doc.querySelector("#t").value().cast<SVGTextElement>();
     auto textNode = xml::XMLNode::TryCast(text.entityHandle());
     ASSERT_THAT(textNode, Ne(std::nullopt));
@@ -2352,7 +2363,7 @@ TEST(SVGTextElementPublicApiTests,
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
         R"(<defs></defs>)"
         R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan></text></svg>)");
-    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(doc)).generated,
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(doc).generated,
               RendererTestUtils::renderToAsciiImage(std::move(freshAx)).generated);
   }
 
@@ -2479,28 +2490,31 @@ TEST(SVGTextElementPublicApiTests,
       const std::size_t insertAt = kLimitedSource.find("<tspan");
       ASSERT_NE(insertAt, std::string_view::npos);
       ParseWarningSink sink = ParseWarningSink::Disabled();
-      parser::SVGParser::Options opts;
-      opts.maximumInputSize = 512;
-      auto limited = parser::SVGParser::ParseSVG(kLimitedSource, sink, opts);
+      source::SourceView::Options viewOpts;
+      viewOpts.maximumSourceSize = 512;
+      viewOpts.parseOptions.maximumInputSize = 512;
+      auto limited = source::SourceView::Open(kLimitedSource, sink, viewOpts);
       ASSERT_FALSE(limited.hasError());
-      SVGDocument limitedDoc = std::move(limited.result());
+      source::SourceView limitedView = std::move(limited.result());
+      SVGDocument& limitedDoc = limitedView.document();
       limitedDoc.setCanvasSize(180, 60);
       const std::string huge(600, 'z');
-      const xml::ApplySourceEditResult overLimit =
-          limitedDoc.xmlDocument().applySourceEdit(xml::XMLEditIntent{
-              .range = SourceRange{FileOffset::Offset(insertAt), FileOffset::Offset(insertAt)},
-              .replacement = huge});
-      EXPECT_FALSE(overLimit.applied);
+      const source::SourceEditResult overLimit = limitedView.applyEdit(source::SourceEdit{
+          .start = insertAt,
+          .end = insertAt,
+          .replacement = huge,
+      });
+      EXPECT_FALSE(overLimit.accepted);
       EXPECT_TRUE(overLimit.limitExceeded);
 
       auto freshAxbLimited = parser::SVGParser::ParseSVG(
           R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">)"
           R"(<text id="t" x="4" y="24" font-size="16">A<tspan id="x">X</tspan>B</text></svg>)",
-          sink, opts);
+          sink, viewOpts.parseOptions);
       ASSERT_FALSE(freshAxbLimited.hasError());
       SVGDocument freshAxbLimitedDoc = std::move(freshAxbLimited.result());
       freshAxbLimitedDoc.setCanvasSize(180, 60);
-      EXPECT_EQ(RendererTestUtils::renderToAsciiImage(std::move(limitedDoc)).generated,
+      EXPECT_EQ(RendererTestUtils::renderToAsciiImage(SVGDocument(limitedDoc)).generated,
                 RendererTestUtils::renderToAsciiImage(std::move(freshAxbLimitedDoc)).generated);
     }
 

@@ -361,7 +361,7 @@ LayersPanel::RefusalContext LayersPanel::CurrentRefusalContext(
   // version advances only for those.
   return RefusalContext{
       .documentGeneration = app.document().documentGeneration(),
-      .sourceVersion = app.hasDocument() ? app.document().document().sourceVersion() : 0u,
+      .sourceVersion = app.hasDocument() ? app.document().sourceVersion() : 0u,
       .selectionStableIds = std::move(selectionStableIds),
   };
 }
@@ -818,7 +818,7 @@ LayersPanel::ActionAvailability LayersPanel::addLayerAvailability(const EditorAp
   if (!app.hasDocument()) {
     return {.canApply = false, .reason = "Open a document to add layers."};
   }
-  if (!app.document().document().hasSourceStore()) {
+  if (!app.document().hasSourceView()) {
     return {.canApply = false, .reason = "This document has no editable source."};
   }
   return {.canApply = true};

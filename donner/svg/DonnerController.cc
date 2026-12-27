@@ -254,7 +254,7 @@ std::vector<SVGGraphicsElement> DonnerController::findAllIntersecting(const Vect
   std::unordered_set<Entity> reported;
   for (const Entity entity : entities) {
     std::optional<SVGGraphicsElement> target = HitTarget(registry, entity);
-    if (target && reported.insert(target->entityHandle().entity()).second) {
+    if (target && reported.insert(target->unsafeEntityHandle().entity()).second) {
       results.push_back(std::move(*target));
     }
   }
@@ -313,7 +313,7 @@ std::vector<SVGGraphicsElement> DonnerController::hitTestUseContentRect(
   Registry& registry = access.registry();
   return ScopedInstanceTargets(registry,
                                components::RenderingContext(registry).findUseIntersections(
-                                   use.entityHandle().entity(), rect),
+                                   use.unsafeEntityHandle().entity(), rect),
                                scope);
 }
 
@@ -337,7 +337,7 @@ std::vector<SVGGraphicsElement> DonnerController::ScopedInstanceTargets(
     for (const auto& light : AttachedInstancePath(registry, hit)) {
       if (const auto target = light.tryCast<SVGGraphicsElement>();
           target && IsWithinScope(*target, scope)) {
-        if (seen.insert(light.entityHandle().entity()).second) {
+        if (seen.insert(light.unsafeEntityHandle().entity()).second) {
           result.push_back(*target);
         }
         break;
@@ -352,17 +352,17 @@ std::optional<DonnerController::TextOccurrenceGeometry> DonnerController::textOc
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
   components::RenderingContext context(registry);
-  if (!context.useReference(use.entityHandle().entity()) ||
+  if (!context.useReference(use.unsafeEntityHandle().entity()) ||
       !registry.ctx().contains<TextEngine>()) {
     return std::nullopt;
   }
-  const Entity source = text.entityHandle().entity();
+  const Entity source = text.unsafeEntityHandle().entity();
   std::optional<Entity> occurrenceEntity;
   for (const Entity entity : registry.view<const components::RenderingInstanceComponent>()) {
     const auto& instance = registry.get<const components::RenderingInstanceComponent>(entity);
     if ((instance.dataEntity != source && instance.textSpanRoot != source) ||
         components::RenderingContext::EventTargetEntity(registry, entity) !=
-            use.entityHandle().entity()) {
+            use.unsafeEntityHandle().entity()) {
       continue;
     }
     occurrenceEntity = entity;
@@ -404,15 +404,15 @@ DonnerController::occurrenceComputedStyles(const SVGGraphicsElement& use,
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
   std::vector<std::optional<OccurrenceComputedStyle>> result(elements.size());
-  if (use.entityHandle().registry() != &registry ||
-      !components::RenderingContext(registry).useReference(use.entityHandle().entity())) {
+  if (use.unsafeEntityHandle().registry() != &registry ||
+      !components::RenderingContext(registry).useReference(use.unsafeEntityHandle().entity())) {
     return result;
   }
   std::unordered_map<Entity, std::size_t> requested;
   requested.reserve(elements.size());
   for (std::size_t i = 0; i < elements.size(); ++i) {
-    if (elements[i].entityHandle().registry() == &registry) {
-      requested.emplace(elements[i].entityHandle().entity(), i);
+    if (elements[i].unsafeEntityHandle().registry() == &registry) {
+      requested.emplace(elements[i].unsafeEntityHandle().entity(), i);
     }
   }
   for (const Entity entity : registry.view<const components::RenderingInstanceComponent>()) {
@@ -420,7 +420,7 @@ DonnerController::occurrenceComputedStyles(const SVGGraphicsElement& use,
     const auto found = requested.find(instance.dataEntity);
     if (found == requested.end() || result[found->second].has_value() ||
         components::RenderingContext::EventTargetEntity(registry, entity) !=
-            use.entityHandle().entity()) {
+            use.unsafeEntityHandle().entity()) {
       continue;
     }
     result[found->second] = ReadOccurrenceStrokeStyle(instance.styleHandle(registry));
@@ -434,24 +434,25 @@ DonnerController::occurrenceGeometries(const SVGGraphicsElement& use,
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
   std::vector<std::vector<OccurrenceGeometry>> result(elements.size());
-  if (use.entityHandle().registry() != &registry) {
+  if (use.unsafeEntityHandle().registry() != &registry) {
     return result;
   }
   const auto reference =
-      components::RenderingContext(registry).useReference(use.entityHandle().entity());
+      components::RenderingContext(registry).useReference(use.unsafeEntityHandle().entity());
   if (!reference) {
     return result;
   }
   const auto* tree =
-      registry.try_get<components::ComputedShadowTreeComponent>(use.entityHandle().entity());
+      registry.try_get<components::ComputedShadowTreeComponent>(use.unsafeEntityHandle().entity());
   if (tree == nullptr || !tree->mainBranch || tree->mainBranch->shadowRoot() == entt::null) {
     return result;
   }
 
   const auto occurrences = CollectUseOccurrenceGeometries(registry, tree->mainBranch->shadowRoot());
   for (std::size_t i = 0; i < elements.size(); ++i) {
-    if (elements[i].entityHandle().registry() == &registry) {
-      result[i] = SelectOccurrenceGeometries(occurrences, elements[i].entityHandle().entity());
+    if (elements[i].unsafeEntityHandle().registry() == &registry) {
+      result[i] =
+          SelectOccurrenceGeometries(occurrences, elements[i].unsafeEntityHandle().entity());
     }
   }
   return result;
@@ -461,36 +462,36 @@ std::vector<std::optional<Box2d>> DonnerController::occurrenceWorldBounds(
     const SVGGraphicsElement& use, std::span<const SVGElement> elements) {
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
-  if (use.entityHandle().registry() != &registry) {
+  if (use.unsafeEntityHandle().registry() != &registry) {
     return std::vector<std::optional<Box2d>>(elements.size());
   }
   std::vector<Entity> lightEntities;
   lightEntities.reserve(elements.size());
   for (const SVGElement& element : elements) {
-    lightEntities.push_back(element.entityHandle().registry() == &registry
-                                ? element.entityHandle().entity()
+    lightEntities.push_back(element.unsafeEntityHandle().registry() == &registry
+                                ? element.unsafeEntityHandle().entity()
                                 : Entity(entt::null));
   }
-  return components::RenderingContext(registry).useContentWorldBounds(use.entityHandle().entity(),
-                                                                      lightEntities);
+  return components::RenderingContext(registry).useContentWorldBounds(
+      use.unsafeEntityHandle().entity(), lightEntities);
 }
 
 std::vector<std::optional<Box2d>> DonnerController::sharedOccurrenceWorldBounds(
     const SVGGraphicsElement& use, std::span<const SVGElement> elements) {
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
-  if (use.entityHandle().registry() != &registry) {
+  if (use.unsafeEntityHandle().registry() != &registry) {
     return {};
   }
   std::vector<Entity> lightEntities;
   lightEntities.reserve(elements.size());
   for (const SVGElement& element : elements) {
-    lightEntities.push_back(element.entityHandle().registry() == &registry
-                                ? element.entityHandle().entity()
+    lightEntities.push_back(element.unsafeEntityHandle().registry() == &registry
+                                ? element.unsafeEntityHandle().entity()
                                 : Entity(entt::null));
   }
   return components::RenderingContext(registry).sharedUseContentWorldBounds(
-      use.entityHandle().entity(), lightEntities);
+      use.unsafeEntityHandle().entity(), lightEntities);
 }
 
 std::optional<DonnerController::LinkHit> DonnerController::hitTestLink(const Vector2d& point) {

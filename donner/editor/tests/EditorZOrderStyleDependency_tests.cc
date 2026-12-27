@@ -119,7 +119,7 @@ TEST(EditorZOrderStyleDependencyTest, BringToFrontKeepsAStylesheetScopedChildIns
 
   EXPECT_THAT(DocumentOutline(app),
               ElementsAre("style", "g#layer", "  circle#c1", "  rect#r1", "rect#top"));
-  EXPECT_EQ(std::string(app.document().document().source()),
+  EXPECT_EQ(std::string(app.document().sourceText()),
             std::string(kScopedSelectorDocumentFrontInParent));
   EXPECT_THAT(ComputedFill(app, "r1"), Optional(SolidPaint(Color(RGBA(0, 0, 0xFF, 0xFF)))))
       << "leaving #layer would drop the `#layer rect` match";
@@ -138,7 +138,7 @@ TEST(EditorZOrderStyleDependencyTest, SendToBackKeepsAStylesheetScopedChildInsid
 
   EXPECT_THAT(DocumentOutline(app),
               ElementsAre("style", "g#layer", "  rect#r1", "  circle#c1", "rect#top"));
-  EXPECT_EQ(std::string(app.document().document().source()), std::string(kScopedSelectorDocument));
+  EXPECT_EQ(std::string(app.document().sourceText()), std::string(kScopedSelectorDocument));
   EXPECT_THAT(ComputedFill(app, "r1"), Optional(SolidPaint(Color(RGBA(0, 0, 0xFF, 0xFF)))));
   tests::CompareBitmapToBitmap(RenderApp(app), RenderSource(kScopedSelectorDocument),
                                "zorder_scoped_selector_send_to_back",
@@ -148,7 +148,7 @@ TEST(EditorZOrderStyleDependencyTest, SendToBackKeepsAStylesheetScopedChildInsid
 TEST(EditorZOrderStyleDependencyTest, UndoAndRedoRestoreTheRestrictedArrange) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(std::string(kScopedSelectorDocument)));
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   const svg::RendererBitmap bitmapBefore = RenderApp(app);
 
   SelectById(app, "r1");
@@ -159,7 +159,7 @@ TEST(EditorZOrderStyleDependencyTest, UndoAndRedoRestoreTheRestrictedArrange) {
   ASSERT_TRUE(app.canUndo());
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(std::string(app.document().document().source()), sourceBefore);
+  EXPECT_EQ(std::string(app.document().sourceText()), sourceBefore);
   EXPECT_THAT(DocumentOutline(app),
               ElementsAre("style", "g#layer", "  rect#r1", "  circle#c1", "rect#top"));
   tests::CompareBitmapToBitmap(RenderApp(app), bitmapBefore, "zorder_scoped_selector_undo",
@@ -168,7 +168,7 @@ TEST(EditorZOrderStyleDependencyTest, UndoAndRedoRestoreTheRestrictedArrange) {
   ASSERT_TRUE(app.canRedo());
   app.redo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(std::string(app.document().document().source()),
+  EXPECT_EQ(std::string(app.document().sourceText()),
             std::string(kScopedSelectorDocumentFrontInParent));
   EXPECT_THAT(ComputedFill(app, "r1"), Optional(SolidPaint(Color(RGBA(0, 0, 0xFF, 0xFF)))));
   tests::CompareBitmapToBitmap(RenderApp(app), bitmapAfter, "zorder_scoped_selector_redo",
@@ -206,7 +206,7 @@ TEST(EditorZOrderStyleDependencyTest, BringToFrontKeepsAChildInsideAStylesheetSt
 
   EXPECT_THAT(DocumentOutline(app),
               ElementsAre("style", "g#layer", "  circle#c1", "  rect#r1", "rect#top"));
-  EXPECT_EQ(std::string(app.document().document().source()),
+  EXPECT_EQ(std::string(app.document().sourceText()),
             std::string(kInheritedStyleDocumentFrontInParent));
   EXPECT_THAT(ComputedFill(app, "r1"), Optional(SolidPaint(Color(RGBA(0x80, 0, 0x80, 0xFF)))))
       << "leaving #layer would drop the inherited fill";
@@ -244,7 +244,7 @@ TEST(EditorZOrderStyleDependencyTest, BringToFrontKeepsAChildInsideAReferencedGr
   ASSERT_TRUE(app.flushFrame());
 
   EXPECT_THAT(DocumentOutline(app), ElementsAre("g#layer", "  circle#c1", "  rect#r1", "use#copy"));
-  EXPECT_EQ(std::string(app.document().document().source()),
+  EXPECT_EQ(std::string(app.document().sourceText()),
             std::string(kReferencedGroupDocumentFrontInParent));
   tests::CompareBitmapToBitmap(RenderApp(app), RenderSource(kReferencedGroupDocumentFrontInParent),
                                "zorder_referenced_group_bring_to_front",
@@ -283,7 +283,7 @@ TEST(EditorZOrderStyleDependencyTest, BringToFrontKeepsAChildInsideAnAnimatedGro
 
   EXPECT_THAT(DocumentOutline(app),
               ElementsAre("g#layer", "  circle#c1", "  set", "  rect#r1", "rect#top"));
-  EXPECT_EQ(std::string(app.document().document().source()),
+  EXPECT_EQ(std::string(app.document().sourceText()),
             std::string(kAnimatedGroupDocumentFrontInParent));
   tests::CompareBitmapToBitmap(RenderApp(app), RenderSource(kAnimatedGroupDocumentFrontInParent),
                                "zorder_animated_group_bring_to_front",
@@ -300,7 +300,7 @@ TEST(EditorZOrderStyleDependencyTest, BringToFrontIsANoOpForAnElementAlreadyLast
   EXPECT_FALSE(app.reorderSelectedElement(EditorApp::ZOrder::BringToFront));
   EXPECT_FALSE(app.flushFrame()) << "no move was queued";
 
-  EXPECT_EQ(std::string(app.document().document().source()),
+  EXPECT_EQ(std::string(app.document().sourceText()),
             std::string(kScopedSelectorDocumentFrontInParent));
   EXPECT_FALSE(app.canUndo());
 }
@@ -325,7 +325,7 @@ TEST(EditorZOrderStyleDependencyTest, SendToBackIsANoOpForAnElementAlreadyFirstI
   EXPECT_FALSE(app.reorderSelectedElement(EditorApp::ZOrder::SendToBack));
   EXPECT_FALSE(app.flushFrame()) << "no move was queued";
 
-  EXPECT_EQ(std::string(app.document().document().source()),
+  EXPECT_EQ(std::string(app.document().sourceText()),
             std::string(kScopedSelectorDocumentWithEarlierSibling));
   EXPECT_FALSE(app.canUndo());
 }
@@ -362,7 +362,7 @@ TEST(EditorZOrderStyleDependencyTest, BringToFrontStillLiftsWhenNothingDependsOn
 
   EXPECT_THAT(DocumentOutline(app),
               ElementsAre("style", "g#layer", "  circle#c1", "rect#top", "rect#r1"));
-  EXPECT_EQ(std::string(app.document().document().source()),
+  EXPECT_EQ(std::string(app.document().sourceText()),
             std::string(kIndependentStylesheetDocumentLifted));
   tests::CompareBitmapToBitmap(RenderApp(app), RenderSource(kIndependentStylesheetDocumentLifted),
                                "zorder_independent_stylesheet_bring_to_front",

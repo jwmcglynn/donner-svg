@@ -319,9 +319,9 @@ std::optional<std::string> EditorControlSession::sourcePaneDispatchError(
   if (!edits) {
     return "dispatch 'source_pane' requires edits";
   }
-  // Keystrokes continue from the document's source bytes, which a failed keystroke still updates.
-  if (!app_.hasDocument() || !app_.document().document().hasSourceStore() ||
-      app_.document().document().source() != currentSourceText_) {
+  // Keystrokes continue from the document's pane bytes, which a draft keystroke still updates.
+  if (!app_.hasDocument() || !app_.document().hasSourceView() ||
+      app_.document().paneText() != currentSourceText_) {
     return "dispatch 'source_pane' requires a document whose source matches the draft";
   }
   return std::nullopt;
@@ -385,10 +385,11 @@ ToolCallResult EditorControlSession::dispatchSourcePaneEdits(
   ++sourceRevision_;
   applyCanvasOptions(options);
 
-  svg::SVGDocument& document = app_.document().document();
   const bool documentMatchesDraft =
-      document.hasSourceStore() && document.source() == currentSourceText_;
-  const std::optional<ParseDiagnostic> sourceDiagnostic = document.xmlDocument().sourceDiagnostic();
+      app_.document().hasSourceView() && app_.document().paneText() == currentSourceText_;
+  const std::optional<ParseDiagnostic> sourceDiagnostic =
+      app_.document().hasSourceView() ? app_.document().sourceView().latestDiagnostic()
+                                      : std::nullopt;
   const std::optional<ParseDiagnostic> parseDiagnostic = app_.document().lastParseError();
   recordSourcePanePreviewState(documentMatchesDraft, sourceDiagnostic, parseDiagnostic);
   ToolCallResult out;

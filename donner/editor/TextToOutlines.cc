@@ -628,8 +628,7 @@ ConvertTextsToOutlinesResult convertTextsToOutlines(svg::SVGDocument& document,
     prepared.push_back(PreparedTarget{.element = element, .glyphs = std::move(glyphs)});
   }
 
-  if (document.hasSourceStore() &&
-      totalRequiredNodes > document.xmlDocument().remainingSourceEditTreeNodeBudget()) {
+  if (totalRequiredNodes > document.xmlDocument().remainingSourceEditTreeNodeBudget()) {
     batch.error = "Convert to outlines failed: document element capacity limit would be exceeded.";
     return batch;
   }

@@ -11,6 +11,7 @@
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLParser.h"
+#include "donner/base/xml/XMLTokenizer.h"
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/EditorParseOptions.h"
@@ -28,10 +29,8 @@ struct SourceTextEdit {
 
 struct StructuredApplyResult {
   bool applied = false;
+  bool keptAsDraft = false;
   bool refusedAtLimit = false;
-  bool needsDocumentReplace = false;
-  bool recoveryBlocked = false;
-  bool preserveUndoOnRecovery = false;
 };
 
 struct SelectionRemapTarget {
@@ -172,163 +171,88 @@ std::optional<std::string> ApplySourceTextEdit(std::string_view source,
   return result;
 }
 
-/// Default editor recovery must not broaden a source document's recorded parser policy or limits.
-bool CanRecoverWithEditorParser(const std::optional<xml::XMLParser::Options>& sourceOptions) {
-  const auto editorOptions = EditorParseOptions();
-  xml::XMLParser::Options expected;
-  expected.parseComments = true;
-  expected.parseCustomEntities = true;
-  expected.parseProcessingInstructions = true;
-  expected.maximumInputSize = editorOptions.maximumInputSize;
-  expected.maxElements = editorOptions.maximumTreeNodes;
-  expected.maxNestingDepth = static_cast<int>(std::min(
-      editorOptions.maximumTreeDepth, static_cast<std::size_t>(std::numeric_limits<int>::max())));
-  return sourceOptions == expected;
-}
-
-/// Record document recovery only when the editor can preserve the admitted source policy.
-StructuredApplyResult SourceEditRecoveryResult(svg::SVGDocument& document,
-                                               xml::ReparseScope scope) {
-  if (scope != xml::ReparseScope::Document) {
-    return StructuredApplyResult{.applied = true};
-  }
-  return document.withReadAccess([&](svg::DocumentReadAccess&) {
-    const auto sourceOptions = xml::XMLParser::SourceOptions(document.xmlDocument());
-    return StructuredApplyResult{.applied = true,
-                                 .needsDocumentReplace = true,
-                                 .recoveryBlocked = !CanRecoverWithEditorParser(sourceOptions),
-                                 .preserveUndoOnRecovery = true};
-  });
-}
-
-/// Keep the last valid projection when a default editor parse would broaden the original policy.
 bool QueueEditorSourceRecovery(EditorApp& app, std::string_view source, bool preserveUndo = true) {
-  if (app.hasDocument() && !app.document().usesEditorParserForSourceRecovery()) {
-    return false;
-  }
-  if (app.hasDocument() && !app.document().document().withReadAccess([&](svg::DocumentReadAccess&) {
-        return CanRecoverWithEditorParser(
-            xml::XMLParser::SourceOptions(app.document().document().xmlDocument()));
-      })) {
-    return false;
-  }
-  auto command = EditorCommand::ReplaceDocumentCommand(std::string(source), preserveUndo);
-  if (app.hasDocument()) {
-    command.sourceRecoveryState = app.document().sourceRecoveryState();
-    if (!command.sourceRecoveryState) {
-      return false;
-    }
-  }
-  app.applyMutation(std::move(command));
+  app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(source), preserveUndo));
   return true;
+}
+
+bool ContainsCompleteDoctype(std::string_view text) {
+  bool found = false;
+  xml::detail::XMLTokenizerImpl tokenizer(text);
+  tokenizer.run([&](const xml::XMLToken& token) {
+    if (!found && token.type == xml::XMLTokenType::Doctype) {
+      const std::string_view tok = token.text(text);
+      if (tok.size() >= 2 && tok.back() == '>' && tok[tok.size() - 2] == ']') {
+        found = true;
+      }
+    }
+  });
+  return found;
+}
+
+bool PaneMatchesPreviousSource(const svg::source::SourceView& sourceView,
+                               std::string_view previousSource) {
+  const std::string pane = sourceView.paneText();
+  if (pane == previousSource) {
+    return true;
+  }
+  // Allow trailing-newline omission by the editor text buffer.
+  return pane.size() == previousSource.size() + 1 && pane.back() == '\n' &&
+         std::string_view(pane).substr(0, previousSource.size()) == previousSource;
 }
 
 StructuredApplyResult TryApplyStructuredSourceEdit(EditorApp& app, std::string_view previousSource,
                                                    const SourceTextEdit& edit) {
-  if (!app.structuredEditingEnabled() || !app.hasDocument()) {
+  if (!app.structuredEditingEnabled() || !app.hasDocument() || !app.document().hasSourceView()) {
+    return {};
+  }
+  if (app.document().document().xmlDocument().declaresDoctypeInternalSubset() ||
+      ContainsCompleteDoctype(edit.replacement)) {
     return {};
   }
 
   const std::vector<SelectionRemapTarget> selectionTargets = CaptureSelectionRemapTargets(app);
-
-  svg::SVGDocument& document = app.document().document();
-  if (!document.hasSourceStore() || document.source() != previousSource) {
+  const svg::source::SourceView& sourceView = app.document().sourceView();
+  if (!PaneMatchesPreviousSource(sourceView, previousSource)) {
     return {};
   }
 
-  xml::ApplySourceEditResult result = app.document().applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(edit.offset),
-                           FileOffset::Offset(edit.offset + edit.removedLength)},
-      .replacement = edit.replacement,
-      .sourceVersion = document.sourceVersion(),
+  const xml::ApplySourceEditResult result = app.document().applySourceEdit(svg::source::SourceEdit{
+      .start = edit.offset,
+      .end = edit.offset + edit.removedLength,
+      .replacement = std::string(edit.replacement),
+      .expectedVersion = sourceView.sourceVersion(),
+      .allowFullDocumentReparse = false,
   });
 
-  if (!result.applied) {
-    return StructuredApplyResult{.refusedAtLimit = result.limitExceeded};
+  if (result.limitExceeded) {
+    return StructuredApplyResult{.keptAsDraft = true, .refusedAtLimit = true};
   }
 
-  if (!result.diagnostic.has_value()) {
+  if (result.applied && !result.diagnostic.has_value()) {
     RemapSelectionAfterStructuredSourceEdit(app, selectionTargets);
   }
 
-  return SourceEditRecoveryResult(document, result.scope);
+  return StructuredApplyResult{.applied = result.applied,
+                               .keptAsDraft = !result.applied && sourceView.hasDrafts()};
 }
 
-/// Append a structural fingerprint of \p element to \p out: a pre-order
-/// `tag#id(children)` string. It is intentionally robust to formatting,
-/// whitespace, and attribute *values* but sensitive to element
-/// insert/delete/reorder/rename - exactly the desync an ambiguous whole-text
-/// diff can introduce when it misclassifies a structural change as an attribute
-/// edit.
-void AppendStructuralFingerprint(const svg::SVGElement& element, std::string* out) {
-  out->append(std::string(std::string_view(element.tagName().name)));
-  out->push_back('#');
-  if (std::optional<RcString> id = element.getAttribute(xml::XMLQualifiedNameRef("id"));
-      id.has_value()) {
-    out->append(id->str());
-  }
-  out->push_back('(');
-  for (std::optional<svg::SVGElement> child = element.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    AppendStructuralFingerprint(*child, out);
-  }
-  out->push_back(')');
-}
-
-std::string StructuralFingerprint(const svg::SVGElement& root) {
-  std::string fingerprint;
-  AppendStructuralFingerprint(root, &fingerprint);
-  return fingerprint;
-}
-
-/// Validate ambiguous whole-text changes only under the admitted editor parser policy.
-/// Well-formed bytes may still leave stale tree shape or an unreconciled source span.
-void ReconcileWholeTextSource(EditorApp& app, std::string_view newSource) {
-  if (!app.document().usesEditorParserForSourceRecovery()) {
-    return;
-  }
-  if (!app.document().document().withReadAccess([&](svg::DocumentReadAccess&) {
-        return CanRecoverWithEditorParser(
-            xml::XMLParser::SourceOptions(app.document().document().xmlDocument()));
-      })) {
-    return;
-  }
-  ParseWarningSink warningSink;
-  ParseResult<svg::SVGDocument> freshParse =
-      svg::parser::SVGParser::ParseSVG(newSource, warningSink, EditorParseOptions());
-  if (freshParse.hasResult()) {
-    const bool treeStale = app.document().document().xmlDocument().sourceDiagnostic().has_value() ||
-                           StructuralFingerprint(app.document().document().svgElement()) !=
-                               StructuralFingerprint(freshParse.result().svgElement());
-    if (treeStale) {
-      // A remount here is reconciliation for an ordinary keystroke, not a document load, so it
-      // keeps the undo timeline the same way the writeback reparse below does.
-      (void)QueueEditorSourceRecovery(app, newSource, /*preserveUndo=*/true);
-    }
-  }
-}
-
-/// Apply a whole-text change as one edit. The caller handles a result that is not applied.
+/// Apply a whole-text change as one edit through `SourceView`.
 StructuredApplyResult TryApplyStructuredSourceChange(EditorApp& app,
                                                      std::string_view previousSource,
                                                      std::string_view newSource) {
-  std::optional<SourceTextEdit> edit = BuildSingleSourceTextEdit(previousSource, newSource);
+  std::string paneBaseline;
+  std::string_view baseline = previousSource;
+  if (app.hasDocument() && app.document().hasSourceView() &&
+      app.document().sourceView().hasDrafts()) {
+    paneBaseline = app.document().sourceView().paneText();
+    baseline = paneBaseline;
+  }
+  std::optional<SourceTextEdit> edit = BuildSingleSourceTextEdit(baseline, newSource);
   if (!edit.has_value()) {
     return {};
   }
-
-  const StructuredApplyResult result = TryApplyStructuredSourceEdit(app, previousSource, *edit);
-  if (!result.applied || result.recoveryBlocked ||
-      (result.needsDocumentReplace && !app.document().usesEditorParserForSourceRecovery())) {
-    return result;
-  }
-  if (result.needsDocumentReplace || app.document().document().source() != newSource) {
-    (void)QueueEditorSourceRecovery(app, newSource, result.preserveUndoOnRecovery);
-    return result;
-  }
-
-  ReconcileWholeTextSource(app, newSource);
-  return result;
+  return TryApplyStructuredSourceEdit(app, baseline, *edit);
 }
 
 }  // namespace
@@ -366,7 +290,7 @@ DispatchSourceTextChangeResult DispatchSourceTextChange(
     return DispatchSourceTextChangeResult{.refusedAtLimit = true};
   }
 
-  if (!result.applied) {
+  if (!result.applied && !result.keptAsDraft) {
     (void)QueueEditorSourceRecovery(app, newSource);
   }
 
@@ -386,27 +310,32 @@ DispatchSourceTextChangeResult DispatchSourceTextChange(
 /// @return False if a limit refuses this edit too.
 bool ApplyRefusedBatchAsOneEdit(EditorApp& app, std::string_view newSource,
                                 std::string* workingSource) {
+  app.document().discardRefusedEditDiagnostic();
   const std::optional<SourceTextEdit> edit = BuildSingleSourceTextEdit(*workingSource, newSource);
   if (!edit.has_value()) {
-    app.document().discardRefusedEditDiagnostic();
     return true;
   }
   const StructuredApplyResult result = TryApplyStructuredSourceEdit(app, *workingSource, *edit);
   if (result.refusedAtLimit) {
     return false;
   }
-  if (!result.recoveryBlocked && (!result.applied || result.needsDocumentReplace)) {
-    (void)QueueEditorSourceRecovery(app, newSource, result.preserveUndoOnRecovery);
+  if (!result.applied && !result.keptAsDraft) {
+    (void)QueueEditorSourceRecovery(app, newSource);
   }
   *workingSource = std::string(newSource);
   return true;
 }
 
-/// Each source batch requests at most one full recovery; a blocked policy keeps its raw edits.
-///
-/// @return False if a limit refused the batch. \p workingSource is then the source of the document.
+/// Apply each edit intent through `SourceView`.
 bool ApplySourceIntentBatch(EditorApp& app, const std::vector<SourceEditIntent>& intents,
                             std::string_view newSource, std::string* workingSource) {
+  if (app.hasDocument() && app.document().hasSourceView() &&
+      (app.document().document().xmlDocument().declaresDoctypeInternalSubset() ||
+       ContainsCompleteDoctype(newSource))) {
+    (void)QueueEditorSourceRecovery(app, newSource);
+    *workingSource = std::string(newSource);
+    return true;
+  }
   for (const SourceEditIntent& intent : intents) {
     std::optional<std::string> nextSource = ApplySourceTextEdit(*workingSource, intent);
     if (!nextSource.has_value()) {
@@ -424,23 +353,11 @@ bool ApplySourceIntentBatch(EditorApp& app, const std::vector<SourceEditIntent>&
     if (result.refusedAtLimit) {
       return intents.size() > 1 && ApplyRefusedBatchAsOneEdit(app, newSource, workingSource);
     }
-    if (result.recoveryBlocked ||
-        (result.needsDocumentReplace && !app.document().usesEditorParserForSourceRecovery())) {
-      *workingSource = std::move(*nextSource);
-      continue;
-    }
-    if (!result.applied || result.needsDocumentReplace) {
-      (void)QueueEditorSourceRecovery(app, newSource, result.preserveUndoOnRecovery);
-      *workingSource = std::string(newSource);
-      return true;
-    }
-
-    if (app.document().document().source() != *nextSource) {
+    if (!result.applied && !result.keptAsDraft) {
       (void)QueueEditorSourceRecovery(app, newSource);
       *workingSource = std::string(newSource);
       return true;
     }
-
     *workingSource = std::move(*nextSource);
   }
   return true;
@@ -491,31 +408,16 @@ DispatchSourceTextChangeResult DispatchSourceEditIntents(
 namespace {
 
 bool CanCommitDocumentSourceEdit(EditorApp& app, const SourceEditIntent& edit) {
-  if (!app.structuredEditingEnabled() || !app.hasDocument() ||
-      app.document().hasPendingMutations() || app.document().lastParseError()) {
+  if (!app.structuredEditingEnabled() || !app.hasDocument() || !app.document().hasSourceView() ||
+      app.document().hasPendingMutations() || app.document().hasDrafts()) {
     return false;
   }
-  if (!app.document().usesEditorParserForSourceRecovery()) {
-    return false;
-  }
-  auto& document = app.document().document();
-  return document.withReadAccess([&](svg::DocumentReadAccess&) {
-    const auto size = document.source().size();
-    return edit.offset <= size && edit.removedLength <= size - edit.offset &&
-           CanRecoverWithEditorParser(xml::XMLParser::SourceOptions(document.xmlDocument()));
-  });
+  const std::size_t size = app.document().sourceText().size();
+  return edit.offset <= size && edit.removedLength <= size - edit.offset;
 }
 
 bool ProjectCommittedSource(EditorApp& app, const xml::ApplySourceEditResult& result,
                             const std::vector<SelectionRemapTarget>& beforeSelection) {
-  if (result.scope == xml::ReparseScope::Document) {
-    const auto source = std::string(app.document().document().source());
-    if (!QueueEditorSourceRecovery(app, source)) {
-      return false;
-    }
-    std::ignore = app.flushFrame();
-    return !app.document().hasPendingMutations() && !app.document().lastParseError();
-  }
   if (result.diagnostic) {
     return false;
   }
@@ -552,24 +454,21 @@ struct CommittedSourceStepResult {
 
 CommittedSourceStepResult ApplyCommittedSourceEditStep(
     EditorApp& app, const SourceEditIntent& edit, std::ptrdiff_t offsetShift,
-    std::uint64_t expectedVersion, bool multiEdit, bool hasAppliedDeltas,
+    std::uint64_t expectedVersion, bool hasAppliedDeltas,
     const std::vector<SelectionRemapTarget>& selection) {
   const std::size_t shiftedOffset =
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(edit.offset) + offsetShift);
-  auto result = app.document().applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(shiftedOffset),
-                FileOffset::Offset(shiftedOffset + edit.removedLength)},
-      .replacement = edit.replacement,
-      .sourceVersion = expectedVersion,
+  auto result = app.document().applySourceEdit(svg::source::SourceEdit{
+      .start = shiftedOffset,
+      .end = shiftedOffset + edit.removedLength,
+      .replacement = std::string(edit.replacement),
+      .expectedVersion = expectedVersion > 0 ? std::make_optional(expectedVersion) : std::nullopt,
   });
   if (!result.applied || result.sourceDeltas.size() != 1) {
     return CommittedSourceStepResult{
         .ok = false,
         .needsRollback = hasAppliedDeltas || result.applied,
     };
-  }
-  if (multiEdit && result.scope == xml::ReparseScope::Document) {
-    return CommittedSourceStepResult{.ok = false, .needsRollback = true};
   }
   if (!ProjectCommittedSource(app, result, selection)) {
     return CommittedSourceStepResult{.ok = false, .needsRollback = true};
@@ -589,17 +488,16 @@ std::optional<std::vector<xml::XMLSourceDelta>> CommitStructuredSourceEdits(
     return std::nullopt;
   }
 
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   const auto selection = CaptureSelectionRemapTargets(app);
   std::vector<xml::XMLSourceDelta> deltas;
   deltas.reserve(edits.size());
 
   std::ptrdiff_t offsetShift = 0;
   std::uint64_t expectedVersion = sourceVersion;
-  const bool multiEdit = edits.size() > 1;
   for (const SourceEditIntent& edit : edits) {
     const CommittedSourceStepResult step = ApplyCommittedSourceEditStep(
-        app, edit, offsetShift, expectedVersion, multiEdit, !deltas.empty(), selection);
+        app, edit, offsetShift, expectedVersion, !deltas.empty(), selection);
     if (!step.ok) {
       if (step.needsRollback) {
         RollbackCommittedSource(app, before);
@@ -608,7 +506,7 @@ std::optional<std::vector<xml::XMLSourceDelta>> CommitStructuredSourceEdits(
     }
     offsetShift += static_cast<std::ptrdiff_t>(step.delta.insertedLength) -
                    static_cast<std::ptrdiff_t>(step.delta.removedLength);
-    expectedVersion = app.document().document().sourceVersion();
+    expectedVersion = app.document().sourceView().sourceVersion();
     deltas.push_back(step.delta);
   }
   return deltas;

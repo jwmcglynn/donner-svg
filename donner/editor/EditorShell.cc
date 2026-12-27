@@ -976,6 +976,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   // INVARIANT: Compare the canonicalized TextBuffer contents. Raw file line endings otherwise
   // make a newly opened file appear edited.
   app_.setCleanSourceText(textEditor_.getText());
+  documentSyncController_.resetForLoadedDocument(textEditor_.getText());
   renderCoordinator_.refreshSelectionBoundsCache(app_);
   if (app_.hasDocument()) {
     svg::SVGDocument& document = app_.document().document();
@@ -1162,6 +1163,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
   }
   includeWake(nextSessionRecordingWake());
   includeWake(nextPasteErrorWake());
+  includeWake(nextSaveWarningWake());
   includeWake(nextSessionCountdownWake());
   includeWake(selectionFlyoutWakeSeconds_);
   includeWake(nextAnimationPreviewWakeSeconds());
@@ -1261,7 +1263,7 @@ void EditorShell::queueScrollEventForReplayForTesting(RenderPaneScrollEvent even
 repro::ReplaySemanticActionCost EditorShell::estimateReplayActionCostForTesting(
     const repro::ReproAction& action) const {
   const std::size_t documentSourceBytes =
-      app_.hasDocument() ? app_.document().document().source().size() : 0;
+      app_.hasDocument() ? app_.document().sourceText().size() : 0;
   return repro::EstimateReplaySemanticActionCost(action, documentSourceBytes,
                                                  app_.selectedElements().size());
 }
@@ -1269,7 +1271,7 @@ repro::ReplaySemanticActionCost EditorShell::estimateReplayActionCostForTesting(
 repro::ReplayInputFrameCost EditorShell::estimateReplayInputCostForTesting(
     const repro::ReproFrame& frame, std::size_t heldRepeatSourceRewriteUnits) const {
   const std::size_t documentSourceBytes =
-      app_.hasDocument() ? app_.document().document().source().size() : 0;
+      app_.hasDocument() ? app_.document().sourceText().size() : 0;
   const std::size_t selectedElementCount = app_.selectedElements().size();
   const std::size_t potentialDocumentElementCount =
       app_.hasDocument() ? app_.document().document().elementCount() : 0;
@@ -1318,10 +1320,10 @@ std::optional<std::string> EditorShell::selectedElementLabelForReadback() const 
 }
 
 std::optional<std::string> EditorShell::documentSourceForReadback() const {
-  if (!app_.hasDocument() || !app_.document().document().hasSourceStore()) {
+  if (!app_.document().hasSourceView()) {
     return std::nullopt;
   }
-  return std::string(app_.document().document().source());
+  return std::string(app_.document().sourceText());
 }
 
 LayerInspectorStatusReadback EditorShell::layerInspectorStatusForReadback() const {
@@ -3646,7 +3648,7 @@ void EditorShell::syncSelectionFromSourceCursorIfNeeded() {
     return;
   }
 
-  const std::string documentSource = CanonicalizeForTextEditor(app_.document().document().source());
+  const std::string documentSource = CanonicalizeForTextEditor(app_.document().sourceText());
   if (textEditor_.getText() != documentSource) {
     return;
   }
@@ -3824,6 +3826,7 @@ void EditorShell::renderMenuBarAndDialogs(bool compactUi) {
       [this](std::string_view path, std::string* error) { return trySaveDialogPath(path, error); });
   renderSessionRecordingNotice();
   renderPasteError();
+  renderSaveWarning();
 }
 
 bool EditorShell::hasPendingMutationIdleWake() {

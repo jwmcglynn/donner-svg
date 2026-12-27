@@ -335,8 +335,8 @@ bool ShapeTool::createElement(EditorApp& editor) {
     return false;
   }
   svg::SVGDocument& document = editor.document().document();
-  if (document.hasSourceStore()) {
-    sourceBefore_ = std::string(document.source());
+  if (editor.document().hasSourceView()) {
+    sourceBefore_ = std::string(editor.document().sourceText());
     historyRevision_ = editor.undoTimeline().revision();
   }
   editor.rememberSelectionPaint();
@@ -436,7 +436,7 @@ void ShapeTool::keepLostShape(EditorApp& editor) {
   // already accounts for the document as it is.
   if (sourceBefore_.has_value() && editor.undoTimeline().revision() == historyRevision_) {
     svg::SVGDocument& document = editor.document().document();
-    if (document.source() != *sourceBefore_) {
+    if (editor.document().sourceText() != *sourceBefore_) {
       editor.recordDocumentSourceUndoOnNextFlush(std::string(UndoLabel(kind_)),
                                                  document.svgElement(), *sourceBefore_);
     }

@@ -445,14 +445,14 @@ private:
 
     const std::size_t offset = ConsumeOffset(provider_, source);
     if (std::optional<StyleFocus> focus =
-            ComputeStyleFocusAtSourceOffset(app_.document().document(), offset)) {
+            ComputeStyleFocusAtSourceOffset(app_.document().sourceView(), offset)) {
       CheckElements(focus->impactedElements);
       CheckPartition(focus->partition);
     }
 
     if (!app_.selectedElements().empty()) {
       FocusPartition partition =
-          ComputeFocusPartition(app_.document().document(), app_.selectedElements());
+          ComputeFocusPartition(app_.document().sourceView(), app_.selectedElements());
       CheckPartition(partition);
     }
   }
@@ -510,7 +510,7 @@ private:
       return;
     }
 
-    const std::string source = std::string(app_.document().document().source());
+    const std::string source = std::string(app_.document().sourceText());
     if (source == textEditor_.getText()) {
       return;
     }
@@ -555,15 +555,15 @@ private:
   bool HasSynchronizedSource() const {
     return app_.hasDocument() && !textEditor_.isTextChanged() &&
            !app_.document().hasPendingMutations() &&
-           textEditor_.getText() == app_.document().document().source();
+           textEditor_.getText() == app_.document().sourceText();
   }
 
   std::string CurrentDocumentSource() const {
-    if (!app_.hasDocument() || !app_.document().document().hasSourceStore()) {
+    if (!app_.hasDocument() || !app_.document().hasSourceView()) {
       return {};
     }
 
-    return std::string(app_.document().document().source());
+    return std::string(app_.document().sourceText());
   }
 
   void CheckInvariants() {
@@ -573,7 +573,7 @@ private:
 
     CheckElements(app_.selectedElements());
     if (HasSynchronizedSource()) {
-      UTILS_RELEASE_ASSERT(textEditor_.getText() == app_.document().document().source());
+      UTILS_RELEASE_ASSERT(textEditor_.getText() == app_.document().sourceText());
     }
   }
 

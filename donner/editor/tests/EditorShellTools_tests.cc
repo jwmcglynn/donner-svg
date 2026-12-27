@@ -1061,7 +1061,7 @@ TEST(EditorShellTest, SelectToolFormattingShortcutRecordsUndo) {
   const auto label = app.document().document().querySelector("#label");
   ASSERT_TRUE(label.has_value());
   app.setSelection(*label);
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
 
   DriveGlobalShortcut(shell, {ImGuiKey_B}, /*ctrl=*/false, /*shift=*/false, /*super=*/true);
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
@@ -1069,7 +1069,7 @@ TEST(EditorShellTest, SelectToolFormattingShortcutRecordsUndo) {
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
   EXPECT_TRUE(app.hasSelection());
   app.redo();
   ASSERT_TRUE(app.flushFrame());
@@ -1103,7 +1103,7 @@ TEST(EditorShellTest, TextToolFamilyChangeUsesOneSessionUndo) {
   });
   EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
   ASSERT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell));
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   const FormatBarState state = EditorShellTestAccess::ComputeFormatBarState(shell);
   FormatBarActions actions;
   actions.setFontFamily = true;
@@ -1115,7 +1115,7 @@ TEST(EditorShellTest, TextToolFamilyChangeUsesOneSessionUndo) {
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
   app.undo();
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
   app.redo();
   ASSERT_TRUE(app.flushFrame());
   EXPECT_EQ(app.document().document().querySelector("#label")->getAttribute("font-family"),
@@ -1130,7 +1130,7 @@ TEST(EditorShellTest, DocumentSpaceReplayInputRoutesTextToolPlainClickCreatesNot
 
   EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
   ASSERT_TRUE(shell.valid());
-  const std::string sourceBefore(EditorShellTestAccess::App(shell).document().document().source());
+  const std::string sourceBefore(EditorShellTestAccess::App(shell).document().sourceText());
 
   DriveGlobalShortcut(shell, {ImGuiKey_T});
   ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsText(shell));
@@ -1149,7 +1149,7 @@ TEST(EditorShellTest, DocumentSpaceReplayInputRoutesTextToolPlainClickCreatesNot
 
   EXPECT_FALSE(EditorShellTestAccess::App(shell).selectedElement().has_value());
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsText(shell));
-  EXPECT_EQ(EditorShellTestAccess::App(shell).document().document().source(), sourceBefore);
+  EXPECT_EQ(EditorShellTestAccess::App(shell).document().sourceText(), sourceBefore);
 }
 
 TEST(EditorShellTest, DocumentSpaceReplayInputRoutesTextToolDoubleClick) {
@@ -1186,7 +1186,7 @@ TEST(EditorShellTest, DocumentSpaceReplayInputRoutesTextToolDoubleClick) {
   ASSERT_TRUE(selected.getAttribute("y").has_value());
   EXPECT_EQ(*selected.getAttribute("y"), "40");
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsText(shell));
-  EXPECT_NE(EditorShellTestAccess::App(shell).document().document().source().find(R"(<text)"),
+  EXPECT_NE(EditorShellTestAccess::App(shell).document().sourceText().find(R"(<text)"),
             std::string_view::npos);
 }
 
@@ -1231,7 +1231,7 @@ TEST(EditorShellTest, DocumentSpaceReplayInputRoutesPenPressReleaseAndHover) {
   EXPECT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell));
   EXPECT_FALSE(EditorShellTestAccess::PenToolIsDraggingAnchor(shell));
   EXPECT_FALSE(EditorShellTestAccess::PenToolActivePathData(shell).empty());
-  EXPECT_NE(EditorShellTestAccess::App(shell).document().document().source().find("<path"),
+  EXPECT_NE(EditorShellTestAccess::App(shell).document().sourceText().find("<path"),
             std::string_view::npos);
 
   shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
@@ -1411,7 +1411,7 @@ TEST(EditorShellTest, DeferredExistingPenEditsSettleBeforeTheNextPressAndKeepSep
       break;
     }
   }
-  const std::string firstSource(app.document().document().source());
+  const std::string firstSource(app.document().sourceText());
   EXPECT_THAT(app.document().document().querySelector("#p")->getAttribute("d"),
               testing::Optional(testing::Eq(RcString("M 30 20 L 50 20"))));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
@@ -1425,23 +1425,23 @@ TEST(EditorShellTest, DeferredExistingPenEditsSettleBeforeTheNextPressAndKeepSep
       break;
     }
   }
-  const std::string finalSource(app.document().document().source());
+  const std::string finalSource(app.document().sourceText());
   EXPECT_THAT(app.document().document().querySelector("#p")->getAttribute("d"),
               testing::Optional(testing::Eq(RcString("M 30 20 L 80 20"))));
   EXPECT_EQ(app.undoTimeline().entryCount(), 2u);
   app.undo();
   (void)app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), firstSource);
+  EXPECT_EQ(app.document().sourceText(), firstSource);
   app.undo();
   (void)app.flushFrame();
   EXPECT_THAT(app.document().document().querySelector("#p")->getAttribute("d"),
               testing::Optional(testing::Eq(RcString("M10 20 L50 20"))));
   app.redo();
   (void)app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), firstSource);
+  EXPECT_EQ(app.document().sourceText(), firstSource);
   app.redo();
   (void)app.flushFrame();
-  EXPECT_EQ(app.document().document().source(), finalSource);
+  EXPECT_EQ(app.document().sourceText(), finalSource);
 }
 
 TEST(EditorShellTest, SourcePaneVisibilityRevealAndHoverRangesUseCurrentDocumentSource) {
@@ -1951,7 +1951,7 @@ TEST(EditorShellTest, AnimationPreviewDefersSidebarWorkUntilEditIsRestored) {
   ASSERT_TRUE(shell.valid());
   ASSERT_FALSE(EditorShellTestAccess::RendererBusy(shell));
   auto& document = EditorShellTestAccess::App(shell).document();
-  const std::string source(document.document().source());
+  const std::string source(document.sourceText());
   window.beginFrame();
   EditorShellTestAccess::RenderSidebars(shell);
   window.endFrame();
@@ -1997,7 +1997,7 @@ TEST(EditorShellTest, AnimationPreviewDefersSidebarWorkUntilEditIsRestored) {
   EXPECT_GT(EditorShellTestAccess::LayerThumbnailCacheInspections(shell), inspections);
   EXPECT_GT(EditorShellTestAccess::LayerThumbnailRefreshCount(shell), refreshCount);
   window.endFrame();
-  EXPECT_EQ(document.document().source(), source);
+  EXPECT_EQ(document.sourceText(), source);
 }
 
 }  // namespace donner::editor

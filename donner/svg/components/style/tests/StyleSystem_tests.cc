@@ -27,7 +27,6 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
-#include "donner/base/xml/XMLSourceStore.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/css/CSS.h"
 #include "donner/css/parser/DeclarationListParser.h"
@@ -58,6 +57,7 @@
 #include "donner/svg/components/style/tests/StyleSystemTest.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/source/SourceView.h"
 
 using testing::NotNull;
 
@@ -287,14 +287,23 @@ TEST_F(StyleSystemTest, ContextualScopeRestoresPreviousBindingsAfterAdvanceAndEa
   EXPECT_EQ(registry.ctx().get<AnimationResourceBudget>().contextualWorkBudget(), previousBudget);
 }
 
+source::SourceView OpenSVG(std::string_view source,
+                           const source::SourceView::Options& options = {}) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(source, warnings, options);
+  EXPECT_FALSE(parsed.hasError()) << (parsed.hasError() ? parsed.error().reason.str() : "");
+  return std::move(parsed).result();
+}
+
 TEST_F(StyleSystemTest, ExhaustedPaintWorkPreservesBaseAndRecoversOnTheNextSample) {
-  auto document = ParseSVG(
+  source::SourceView view = OpenSVG(
       "<svg xmlns='http://www.w3.org/2000/svg' color='lime'>"
       "<rect id='r' fill='red'><set attributeName='fill' to='blue'/>"
       "<set attributeName='color' to='red'/></rect></svg>");
+  SVGDocument& document = view.document();
   auto& registry = document.registry();
   const auto target = document.querySelector("#r")->entityHandle();
-  const std::string source(document.source());
+  const std::string source(view.sourceText());
   AnimationSystem().advance(registry, 1);
   registry.ctx().emplace<AnimationStyleContext>().enabled = true;
   auto& budget = registry.ctx().get<AnimationResourceBudget>();
@@ -318,7 +327,7 @@ TEST_F(StyleSystemTest, ExhaustedPaintWorkPreservesBaseAndRecoversOnTheNextSampl
               PaintServer(PaintServer::Solid(css::Color(css::RGBA::RGB(0, 0, 255)))));
     EXPECT_EQ(properties.color.get(), css::Color(css::RGBA::RGB(255, 0, 0)));
   }
-  EXPECT_EQ(document.source(), source);
+  EXPECT_EQ(view.sourceText(), source);
 }
 
 TEST_F(StyleSystemTest, MidStackPaintWorkRefusalDiscardsPartialLowerAnimation) {
@@ -504,7 +513,7 @@ TEST_F(StyleSystemTest, IdSelectorStyleApplied) {
 }
 
 TEST_F(StyleSystemTest, StylesheetSourceMapMapsRuleBackToSvgSource) {
-  auto document = ParseSVG(R"(
+  source::SourceView view = OpenSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
       <style>
         .cls { fill: red; }
@@ -512,6 +521,7 @@ TEST_F(StyleSystemTest, StylesheetSourceMapMapsRuleBackToSvgSource) {
       <rect class="cls"/>
     </svg>
   )");
+  SVGDocument& document = view.document();
 
   auto styleElement = document.querySelector("style");
   ASSERT_TRUE(styleElement.has_value());
@@ -523,7 +533,7 @@ TEST_F(StyleSystemTest, StylesheetSourceMapMapsRuleBackToSvgSource) {
   const std::optional<SourceRange> mappedRule =
       stylesheet.sourceMap.mapToDocumentSource(rule.ruleSourceRange);
   ASSERT_TRUE(mappedRule.has_value());
-  EXPECT_EQ(SourceSlice(document.source(), *mappedRule), ".cls { fill: red; }");
+  EXPECT_EQ(SourceSlice(view.sourceText(), *mappedRule), ".cls { fill: red; }");
 }
 
 TEST_F(StyleSystemTest, StylesheetSourceIndexBuildsOnceForManyAnnotatedRanges) {
@@ -533,7 +543,8 @@ TEST_F(StyleSystemTest, StylesheetSourceIndexBuildsOnceForManyAnnotatedRanges) {
     source += "rect { fill: red; stroke: blue; --raw: 'text'; }\n";
   }
   source += "</style></svg>";
-  auto document = ParseSVG(source);
+  source::SourceView view = OpenSVG(source);
+  SVGDocument& document = view.document();
   const auto starts = StyleSystem::StylesheetSourceIndexBuildsForTesting();
   const auto rules = CollectStylesheetRules(document);
   ASSERT_THAT(rules, testing::SizeIs(kRules));
@@ -541,15 +552,16 @@ TEST_F(StyleSystemTest, StylesheetSourceIndexBuildsOnceForManyAnnotatedRanges) {
 
   const auto oldRange = rules.back().ruleSourceRange;
   ASSERT_THAT(oldRange, testing::Optional(testing::_));
-  EXPECT_EQ(SourceSlice(document.source(), *oldRange),
+  EXPECT_EQ(SourceSlice(view.sourceText(), *oldRange),
             "rect { fill: red; stroke: blue; --raw: 'text'; }");
   const std::size_t idOffset = source.find("id='x'") + std::string_view("id='").size();
-  const auto delta = document.applySourceEdit({
-      .range = {FileOffset::Offset(idOffset), FileOffset::Offset(idOffset + 1)},
+  const source::SourceEditResult delta = view.applyEdit(source::SourceEdit{
+      .start = idOffset,
+      .end = idOffset + 1,
       .replacement = "shifted",
-      .sourceVersion = document.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  ASSERT_TRUE(delta.applied);
+  ASSERT_TRUE(delta.accepted);
   const auto shifted = CollectStylesheetRules(document);
   ASSERT_THAT(shifted, testing::SizeIs(kRules));
   ASSERT_THAT(shifted.back().ruleSourceRange, testing::Optional(testing::_));
@@ -558,7 +570,7 @@ TEST_F(StyleSystemTest, StylesheetSourceIndexBuildsOnceForManyAnnotatedRanges) {
 }
 
 TEST_F(StyleSystemTest, StylesheetSourceIndexCachesEverySheetAcrossElementAnnotations) {
-  auto document = ParseSVG(R"(
+  source::SourceView view = OpenSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
       <style>.hit { fill: red; }</style>
       <style>.hit { stroke: blue; }</style>
@@ -566,6 +578,7 @@ TEST_F(StyleSystemTest, StylesheetSourceIndexCachesEverySheetAcrossElementAnnota
       <rect id="second" class="hit"/>
     </svg>
   )");
+  SVGDocument& document = view.document();
   auto first = document.querySelector("#first");
   auto second = document.querySelector("#second");
   ASSERT_THAT(first, testing::Optional(testing::_));
@@ -579,7 +592,7 @@ TEST_F(StyleSystemTest, StylesheetSourceIndexCachesEverySheetAcrossElementAnnota
         authored.push_back(match);
       }
     }
-    return AuthoredMatchedRuleSummaries(document.source(), authored);
+    return AuthoredMatchedRuleSummaries(view.sourceText(), authored);
   };
   const auto expected = ElementsAre(
       AuthoredMatchedRuleIs(0u, css::Specificity::FromABC(0, 1, 0), ".hit", ".hit { fill: red; }"),
@@ -604,12 +617,10 @@ TEST_F(StyleSystemTest, StylesheetSourceIndexBudgetKeepsStandaloneMappingExact) 
                              firstRule + "</style><style id='second-sheet'>" + secondRule +
                              "</style><rect id='first' class='hit'/><rect id='second' "
                              "class='hit'/></svg>";
-  auto document = ParseSVG(source);
-  auto* context = document.registry().ctx().find<xml::components::XMLDocumentContext>();
-  ASSERT_THAT(context, NotNull());
-  auto limits = context->sourceStoreHolder->store->resourceLimits();
-  limits.maximumSourceSize = source.size();
-  ASSERT_TRUE(context->sourceStoreHolder->store->setResourceLimits(limits));
+  source::SourceView::Options viewOptions;
+  viewOptions.maximumSourceSize = source.size();
+  source::SourceView view = OpenSVG(source, viewOptions);
+  SVGDocument& document = view.document();
 
   auto first = document.querySelector("#first");
   auto second = document.querySelector("#second");
@@ -636,7 +647,7 @@ TEST_F(StyleSystemTest, StylesheetSourceIndexBudgetKeepsStandaloneMappingExact) 
   const auto mapRule = [&](const SVGStyleElement& sheet, const SourceRange& range) {
     const auto mapped = MapStylesheetSourceRange(sheet, range);
     EXPECT_THAT(mapped, testing::Optional(testing::_));
-    return mapped ? std::string(SourceSlice(document.source(), *mapped)) : std::string();
+    return mapped ? std::string(SourceSlice(view.sourceText(), *mapped)) : std::string();
   };
   EXPECT_EQ(mapRule(*firstSheet, firstRange), firstRule);
   EXPECT_EQ(StyleSystem::StylesheetSourceIndexBuildsForTesting(), starts + 1)
@@ -667,17 +678,18 @@ TEST_F(StyleSystemTest, StylesheetSourceIndexBudgetKeepsStandaloneMappingExact) 
 }
 
 TEST_F(StyleSystemTest, StylesheetSourceIndexKeepsEncodedAndCDataChunksDistinct) {
-  auto document = ParseSVG(R"svg(<svg xmlns='http://www.w3.org/2000/svg'>
+  source::SourceView view = OpenSVG(R"svg(<svg xmlns='http://www.w3.org/2000/svg'>
 <style>rect { --x: '&amp;'; fill: red; }<![CDATA[circle { --x: '<raw&>'; stroke: blue; }]]></style>
 </svg>)svg");
+  SVGDocument& document = view.document();
   const auto starts = StyleSystem::StylesheetSourceIndexBuildsForTesting();
   const auto rules = CollectStylesheetRules(document);
   ASSERT_THAT(rules, testing::SizeIs(2));
   ASSERT_THAT(rules[0].ruleSourceRange, testing::Optional(testing::_));
   ASSERT_THAT(rules[1].ruleSourceRange, testing::Optional(testing::_));
-  EXPECT_EQ(SourceSlice(document.source(), *rules[0].ruleSourceRange),
+  EXPECT_EQ(SourceSlice(view.sourceText(), *rules[0].ruleSourceRange),
             "rect { --x: '&amp;'; fill: red; }");
-  EXPECT_EQ(SourceSlice(document.source(), *rules[1].ruleSourceRange),
+  EXPECT_EQ(SourceSlice(view.sourceText(), *rules[1].ruleSourceRange),
             "circle { --x: '<raw&>'; stroke: blue; }");
   ASSERT_THAT(rules[0].stylesheetElement, testing::Optional(testing::_));
   ASSERT_THAT(rules[0].ruleCssRange, testing::Optional(testing::_));
@@ -739,18 +751,19 @@ TEST_F(StyleSystemTest, StylesheetQueryIncludesUserAgentRulesOnlyWhenRequested) 
 }
 
 TEST_F(StyleSystemTest, NonCssStyleRulesAreHiddenFromQueries) {
-  auto document = ParseSVG(R"(
+  source::SourceView view = OpenSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
       <style id="sheet">rect:first-child[data-k] { fill: red; }</style>
       <rect/>
     </svg>
   )");
+  SVGDocument& document = view.document();
   const auto element = document.querySelector("#sheet");
   ASSERT_THAT(element, testing::Optional(testing::_));
   auto style = element->cast<SVGStyleElement>();
 
   style.setType("text/plain");
-  const std::size_t plainOffset = std::string_view(document.source()).find("rect:first-child");
+  const std::size_t plainOffset = view.sourceText().find("rect:first-child");
   ASSERT_NE(plainOffset, std::string_view::npos);
   EXPECT_THAT(CollectStylesheetRules(document), testing::IsEmpty());
   EXPECT_THAT(FindStyleRuleAtSourceOffset(document, plainOffset), Eq(std::nullopt));
@@ -759,7 +772,7 @@ TEST_F(StyleSystemTest, NonCssStyleRulesAreHiddenFromQueries) {
               testing::IsFalse());
 
   style.setType("TEXT/CSS");
-  const std::size_t cssOffset = std::string_view(document.source()).find("rect:first-child");
+  const std::size_t cssOffset = view.sourceText().find("rect:first-child");
   ASSERT_NE(cssOffset, std::string_view::npos);
   EXPECT_THAT(CollectStylesheetRules(document), testing::SizeIs(1));
   EXPECT_THAT(FindStyleRuleAtSourceOffset(document, cssOffset), testing::Optional(testing::_));
@@ -951,7 +964,7 @@ TEST_F(StyleSystemTest, FilteredNthDependenciesCoverChangedSiblingMatches) {
 }
 
 TEST_F(StyleSystemTest, CollectMatchedStyleRulesReportsSelectorBranchAndSourceRanges) {
-  auto document = ParseSVG(R"(
+  source::SourceView view = OpenSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
       <style>
         .cls-92, #other { fill: red; }
@@ -960,6 +973,7 @@ TEST_F(StyleSystemTest, CollectMatchedStyleRulesReportsSelectorBranchAndSourceRa
       <rect id="target" class="cls-92"/>
     </svg>
   )");
+  SVGDocument& document = view.document();
 
   auto element = document.querySelector("#target");
   ASSERT_TRUE(element.has_value());
@@ -978,7 +992,7 @@ TEST_F(StyleSystemTest, CollectMatchedStyleRulesReportsSelectorBranchAndSourceRa
   }
 
   EXPECT_TRUE(sawUserAgentWithoutSource);
-  EXPECT_THAT(AuthoredMatchedRuleSummaries(document.source(), authoredMatches),
+  EXPECT_THAT(AuthoredMatchedRuleSummaries(view.sourceText(), authoredMatches),
               ElementsAre(AuthoredMatchedRuleIs(0u, css::Specificity::FromABC(0, 1, 0), ".cls-92",
                                                 ".cls-92, #other { fill: red; }"),
                           AuthoredMatchedRuleIs(0u, css::Specificity::FromABC(0, 1, 0), "[class]",
@@ -986,7 +1000,7 @@ TEST_F(StyleSystemTest, CollectMatchedStyleRulesReportsSelectorBranchAndSourceRa
 }
 
 TEST_F(StyleSystemTest, FindsStyleRuleAtSourceOffsetAndSelectorBranch) {
-  auto document = ParseSVG(R"(
+  source::SourceView view = OpenSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
       <style>
         .hit, .miss { opacity: 0.5; }
@@ -995,8 +1009,9 @@ TEST_F(StyleSystemTest, FindsStyleRuleAtSourceOffsetAndSelectorBranch) {
       <rect id="miss" class="miss"/>
     </svg>
   )");
+  SVGDocument& document = view.document();
 
-  const std::string_view source = document.source();
+  const std::string_view source = view.sourceText();
   const std::size_t hitOffset = source.find(".hit");
   const std::size_t opacityOffset = source.find("opacity");
   ASSERT_NE(hitOffset, std::string_view::npos);
@@ -3621,7 +3636,10 @@ TEST(SelectorCacheCharge, StylesheetChargeIncludesItsRuleIndex) {
   // stylesheet estimate is equal; the first files its rules under two class keys and the second
   // under one, so only their selector caches differ in size.
   SVGDocument twoKeys = ParseStyleDocument(".a { fill: red } .b { fill: red }");
-  SVGDocument oneKey = ParseStyleDocument(".a { fill: red } .a { fill: red }");
+  source::SourceView oneKeyView = OpenSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'><style>.a { fill: red } .a { fill: red }"
+      "</style><rect/></svg>");
+  SVGDocument& oneKey = oneKeyView.document();
   const auto cacheBytes = [](SVGDocument& document) {
     return StyleOf(document).selectorCacheBytes();
   };
@@ -3631,15 +3649,16 @@ TEST(SelectorCacheCharge, StylesheetChargeIncludesItsRuleIndex) {
 
   // A keystroke that turns the second `.a` into `.b` reparses the stylesheet and recharges it,
   // caches included.
-  const std::string source(oneKey.source());
+  const std::string source(oneKeyView.sourceText());
   const std::size_t at = source.rfind(".a") + 1;
-  ASSERT_THAT(oneKey
-                  .applySourceEdit(xml::XMLEditIntent{
-                      .range = {FileOffset::Offset(at), FileOffset::Offset(at + 1)},
+  ASSERT_THAT(oneKeyView
+                  .applyEdit(source::SourceEdit{
+                      .start = at,
+                      .end = at + 1,
                       .replacement = "b",
-                      .sourceVersion = oneKey.sourceVersion(),
+                      .expectedVersion = oneKeyView.sourceVersion(),
                   })
-                  .applied,
+                  .accepted,
               testing::Eq(true));
   EXPECT_EQ(cacheBytes(oneKey), cacheBytes(twoKeys));
   EXPECT_EQ(StylesheetCharge(oneKey), StylesheetCharge(twoKeys));
@@ -3998,7 +4017,7 @@ TEST_F(StyleSystemTest, SelectorListCascadeUsesHighestMatchingSpecificityInUserA
 }
 
 TEST_F(StyleSystemTest, SelectorListCascadeUsesHighestMatchingSpecificityInShadowTree) {
-  auto document = ParseSVG(R"svg(
+  source::SourceView view = OpenSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <style>
         rect, #target { fill: rgb(0, 128, 0); }
@@ -4009,6 +4028,7 @@ TEST_F(StyleSystemTest, SelectorListCascadeUsesHighestMatchingSpecificityInShado
       </defs>
       <use id="inst" href="#target"/>
     </svg>)svg");
+  SVGDocument& document = view.document();
 
   const auto useElement = document.querySelector("#inst");
   ASSERT_THAT(useElement, testing::Optional(testing::_));
@@ -4041,7 +4061,7 @@ TEST_F(StyleSystemTest, SelectorListCascadeUsesHighestMatchingSpecificityInShado
     }
   }
   EXPECT_THAT(authoredMatches, testing::SizeIs(2));
-  EXPECT_THAT(AuthoredMatchedRuleSummaries(document.source(), authoredMatches),
+  EXPECT_THAT(AuthoredMatchedRuleSummaries(view.sourceText(), authoredMatches),
               ElementsAre(AuthoredMatchedRuleIs(1u, css::Specificity::FromABC(1, 0, 0), "#target",
                                                 "rect, #target { fill: rgb(0, 128, 0); }"),
                           AuthoredMatchedRuleIs(0u, css::Specificity::FromABC(0, 1, 0), ".cls",
@@ -4049,7 +4069,7 @@ TEST_F(StyleSystemTest, SelectorListCascadeUsesHighestMatchingSpecificityInShado
 }
 
 TEST_F(StyleSystemTest, CollectMatchedStyleRulesReportsHighestSpecificitySelectorEntry) {
-  auto document = ParseSVG(R"svg(
+  source::SourceView view = OpenSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
       <style>
         rect, .cls, #target { fill: rgb(0, 128, 0); }
@@ -4057,6 +4077,7 @@ TEST_F(StyleSystemTest, CollectMatchedStyleRulesReportsHighestSpecificitySelecto
       </style>
       <rect id="target" class="cls" data-k="1" width="10" height="10"/>
     </svg>)svg");
+  SVGDocument& document = view.document();
 
   const auto target = document.querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
@@ -4069,13 +4090,13 @@ TEST_F(StyleSystemTest, CollectMatchedStyleRulesReportsHighestSpecificitySelecto
   EXPECT_EQ(authoredMatches[0].selectorEntryIndex, 2u);
   EXPECT_EQ(authoredMatches[0].specificity, css::Specificity::FromABC(1, 0, 0));
   ASSERT_THAT(authoredMatches[0].selectorSourceRange, testing::Optional(testing::_));
-  EXPECT_EQ(SourceSlice(document.source(), *authoredMatches[0].selectorSourceRange), "#target");
+  EXPECT_EQ(SourceSlice(view.sourceText(), *authoredMatches[0].selectorSourceRange), "#target");
 
   EXPECT_EQ(authoredMatches[1].ruleIndex, 1u);
   EXPECT_EQ(authoredMatches[1].selectorEntryIndex, 0u);
   EXPECT_EQ(authoredMatches[1].specificity, css::Specificity::FromABC(0, 1, 0));
   ASSERT_THAT(authoredMatches[1].selectorSourceRange, testing::Optional(testing::_));
-  EXPECT_EQ(SourceSlice(document.source(), *authoredMatches[1].selectorSourceRange), ".cls");
+  EXPECT_EQ(SourceSlice(view.sourceText(), *authoredMatches[1].selectorSourceRange), ".cls");
 }
 
 TEST_F(StyleSystemTest, SelectorListEvaluationRespectsTraversalAndRuleElementBudgets) {

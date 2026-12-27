@@ -425,13 +425,13 @@ void CascadeEditor::apply(int repetition) {
   }
 }
 
-std::optional<xml::XMLEditIntent> MakeCascadeKeystroke(const SVGDocument& document,
-                                                       CascadeKeystroke keystroke, int repetition,
-                                                       std::string& replacementStorage) {
+std::optional<svg::source::SourceEdit> MakeCascadeKeystroke(const svg::source::SourceView& view,
+                                                            CascadeKeystroke keystroke,
+                                                            int repetition) {
   const KeystrokeSpec& spec = kKeystrokeSpecs[static_cast<std::size_t>(keystroke)];
   const KeystrokeStep& step = repetition % 2 == 0 ? spec.forward : spec.undo;
   // Fixed literals of the splash fixture, located after a fixed anchor in its current source.
-  const std::string_view source = document.source();
+  const std::string_view source = view.sourceText();
   const std::size_t anchorAt = source.find(spec.anchor);
   const std::size_t needleAt =
       anchorAt == std::string_view::npos ? anchorAt : source.find(step.needle, anchorAt);
@@ -439,11 +439,11 @@ std::optional<xml::XMLEditIntent> MakeCascadeKeystroke(const SVGDocument& docume
     return std::nullopt;
   }
   const std::size_t at = needleAt + step.offset;
-  replacementStorage = std::string(step.replacement);
-  return xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(at), FileOffset::Offset(at + step.replacedLength)},
-      .replacement = replacementStorage,
-      .sourceVersion = document.sourceVersion(),
+  return svg::source::SourceEdit{
+      .start = at,
+      .end = at + step.replacedLength,
+      .replacement = std::string(step.replacement),
+      .expectedVersion = view.sourceVersion(),
   };
 }
 
@@ -674,28 +674,63 @@ std::optional<CascadeMeasurement> MeasureCascadeEdit(std::string_view source,
       repetitions, withRenderer, disableCache);
 }
 
+bool RunCascadeKeystrokePass(std::string_view source, CascadeKeystroke keystroke, bool useRenderer,
+                             RepetitionLog& log) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto opened = svg::source::SourceView::Open(source, warnings);
+  if (opened.hasError()) {
+    return false;
+  }
+  svg::source::SourceView view = std::move(opened.result());
+  SVGDocument& document = view.document();
+  std::unique_ptr<svg::RendererInterface> ownedRenderer;
+  if (useRenderer) {
+    ownedRenderer = std::make_unique<svg::Renderer>(
+        svg::RendererOptions{.threading = svg::RendererThreading::Serial});
+  }
+  NullRenderer nullRenderer;
+  svg::RendererInterface& renderer = ownedRenderer != nullptr
+                                         ? *ownedRenderer
+                                         : static_cast<svg::RendererInterface&>(nullRenderer);
+  renderer.draw(document);
+  for (int repetition = 0; repetition < log.total(); ++repetition) {
+    bool missingTarget = false;
+    const Repetition sample = TimeStepAndFrame(
+        document, renderer,
+        [&view, keystroke, repetition, &missingTarget] {
+          const std::optional<svg::source::SourceEdit> edit =
+              MakeCascadeKeystroke(view, keystroke, repetition);
+          if (!edit || !view.applyEdit(*edit).accepted) {
+            missingTarget = true;
+          }
+        },
+        /*frameOnly=*/false);
+    if (missingTarget) {
+      return false;
+    }
+    if (useRenderer) {
+      log.recordRendererFrame(repetition, sample.frameMs);
+    } else {
+      log.record(repetition, sample);
+    }
+  }
+  return true;
+}
+
 std::optional<CascadeMeasurement> MeasureCascadeKeystroke(std::string_view source,
                                                           CascadeKeystroke keystroke,
                                                           CascadeRepetitions repetitions,
                                                           bool withRenderer) {
-  bool missingTarget = false;
-  std::optional<CascadeMeasurement> result = MeasureFramesAfterStep(
-      source,
-      [&](SVGDocument& document) -> std::optional<std::function<void(int)>> {
-        return [&document, keystroke, &missingTarget](int repetition) {
-          std::string replacement;
-          const std::optional<xml::XMLEditIntent> intent =
-              MakeCascadeKeystroke(document, keystroke, repetition, replacement);
-          if (!intent || !document.applySourceEdit(*intent).applied) {
-            missingTarget = true;
-          }
-        };
-      },
-      repetitions, withRenderer, false);
-  if (missingTarget) {
-    return std::nullopt;
+  RepetitionLog log(repetitions);
+  for (const bool useRenderer : {false, true}) {
+    if (useRenderer && !withRenderer) {
+      break;
+    }
+    if (!RunCascadeKeystrokePass(source, keystroke, useRenderer, log)) {
+      return std::nullopt;
+    }
   }
-  return result;
+  return log.summarize();
 }
 
 }  // namespace donner::benchmarks

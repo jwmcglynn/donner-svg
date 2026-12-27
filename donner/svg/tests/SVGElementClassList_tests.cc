@@ -17,6 +17,7 @@
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::ElementsAre;
@@ -133,11 +134,16 @@ TEST_F(SVGElementClassListTests, InvalidNamesChangeNothing) {
 }
 
 TEST_F(SVGElementClassListTests, ParsedDocumentUpdatesSelectorsStyleAndSource) {
-  auto document = instantiateSubtree(R"svg(
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>.on { opacity: 0.25 } .on + rect { opacity: 0.5 }</style>
     <rect id="a" class="base"/>
     <rect id="b"/>
-  )svg");
+  </svg>)svg",
+                                         warnings);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
+  source::SourceView view = std::move(parsed).result();
+  SVGDocument& document = view.document();
   SVGElement a = document.querySelector("#a").value();
   SVGElement b = document.querySelector("#b").value();
   ASSERT_THAT(a.getComputedStyle().opacity.get(), Optional(1.0));
@@ -146,13 +152,13 @@ TEST_F(SVGElementClassListTests, ParsedDocumentUpdatesSelectorsStyleAndSource) {
   EXPECT_THAT(document.querySelector(".base.on"), Optional(Eq(a)));
   EXPECT_THAT(a.getComputedStyle().opacity.get(), Optional(0.25));
   EXPECT_THAT(b.getComputedStyle().opacity.get(), Optional(0.5));
-  EXPECT_THAT(document.source(), HasSubstr(R"(<rect id="a" class="base on"/>)"));
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(<rect id="a" class="base on"/>)"));
 
   EXPECT_THAT(a.toggleClass("on"), HoldsValue(false));
   EXPECT_THAT(document.querySelector(".on"), Eq(std::nullopt));
   EXPECT_THAT(a.getComputedStyle().opacity.get(), Optional(1.0));
   EXPECT_THAT(b.getComputedStyle().opacity.get(), Optional(1.0));
-  EXPECT_THAT(document.source(), HasSubstr(R"(<rect id="a" class="base"/>)"));
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(<rect id="a" class="base"/>)"));
 }
 
 TEST_F(SVGElementClassListTests, WorksWithConcurrentDom) {

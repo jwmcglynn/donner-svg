@@ -11,6 +11,7 @@
 /// boundaries. Incremental source-pane edits use the separate guarded
 /// `AsyncSVGDocument::applySourceEdit()` seam; see \ref EditorArchitecture.
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -135,18 +136,6 @@ struct EditorCommand {
   /// document baseline.
   bool preserveUndoOnReparse = false;
 
-  /// Source-pane recovery admission, rechecked before queue coalescing.
-  struct SourceRecoveryState {
-    std::uint64_t documentGeneration = 0;  ///< Document incarnation admitted at queue time.
-    std::uint64_t sourceVersion = 0;       ///< Raw draft revision admitted at queue time.
-
-    /// Whether both states admit recovery for the same document incarnation and source revision.
-    bool operator==(const SourceRecoveryState&) const = default;
-  };
-
-  /// Present only for a source-pane recovery tied to the current draft and parser policy.
-  std::optional<SourceRecoveryState> sourceRecoveryState;
-
   /// Recheck layer locks at flush because the app could not read them while queueing geometry.
   bool deferLayerLockCheck = false;
 
@@ -161,9 +150,13 @@ struct EditorCommand {
   std::string attributeValue;
 
   /// One source-preserving byte-span edit relative to an element's text/CDATA child (or element
-  /// body range when `childIndex` is unset). Applied through
-  /// `SVGDocument::replaceElementTextSpans`.
-  using TextSpanEdit = xml::XMLTextSpanEdit;
+  /// body range when `childIndex` is unset).
+  struct TextSpanEdit {
+    std::optional<std::size_t> childIndex;  //!< Index among `Data`/`CData` children, or nullopt.
+    std::size_t startOffset = 0;            //!< Byte offset from target node's value start.
+    std::size_t endOffset = 0;              //!< End byte offset from target node's value start.
+    std::string replacement;  //!< Raw replacement bytes to splice into `[start, end)`.
+  };
 
   /// InsertText / SetTextContent payload: the text content to apply. Stored
   /// by value because the source string (default content or inspector

@@ -171,9 +171,10 @@ struct SessionArtworkCapture::State {
   Node root;
   Elements elements;
 
-  bool matches(const svg::SVGDocument& svg, const Box2d& layoutBounds,
+  bool matches(const svg::source::SourceView& view, const Box2d& layoutBounds,
                std::uint64_t revision) const {
-    return document == svg.handle() && sourceVersion == svg.sourceVersion() &&
+    const svg::SVGDocument& svg = view.document();
+    return document == svg.handle() && sourceVersion == view.sourceVersion() &&
            geometryRevision == revision && fontRevision == svg.fontResourceRevision() &&
            bounds == layoutBounds;
   }
@@ -207,15 +208,13 @@ struct SessionArtworkCapture::State {
     }
   }
   Box2d bounds;
-  static std::unique_ptr<State> build(const svg::SVGDocument& document, const Box2d& bounds,
+  static std::unique_ptr<State> build(const svg::source::SourceView& view, const Box2d& bounds,
                                       std::uint64_t geometryRevision) {
-    const xml::XMLDocument authored = document.xmlDocument();
-    if (authored.sourceDiagnostic()) {
+    const svg::SVGDocument& document = view.document();
+    if (view.latestDiagnostic().has_value()) {
       return {};
     }
-    auto parsed = xml::XMLParser::Parse(
-        authored.source(),
-        xml::XMLParser::SourceOptions(authored).value_or(xml::XMLParser::Options()));
+    auto parsed = xml::XMLParser::Parse(view.sourceText(), xml::XMLParser::Options::ParseAll());
     if (parsed.hasError()) {
       return {};
     }
@@ -224,7 +223,7 @@ struct SessionArtworkCapture::State {
       return {};
     }
     auto state = std::make_unique<State>(State{document.handle(),
-                                               document.sourceVersion(),
+                                               view.sourceVersion(),
                                                geometryRevision,
                                                document.fontResourceRevision(),
                                                std::move(parsed).result(),
@@ -246,12 +245,12 @@ void SessionArtworkCapture::clear() {
   state_.reset();
 }
 
-std::string SessionArtworkCapture::capture(const svg::SVGDocument& document, const Box2d& bounds,
+std::string SessionArtworkCapture::capture(const svg::source::SourceView& view, const Box2d& bounds,
                                            std::span<const PresentationPose> poses,
                                            const SelectionChromeSnapshot::LivePathPreview* livePath,
                                            std::uint64_t geometryRevision) {
-  if (!state_ || !state_->matches(document, bounds, geometryRevision)) {
-    state_ = State::build(document, bounds, geometryRevision);
+  if (!state_ || !state_->matches(view, bounds, geometryRevision)) {
+    state_ = State::build(view, bounds, geometryRevision);
     if (!state_) {
       return {};
     }
@@ -280,10 +279,10 @@ std::string SessionArtworkCapture::capture(const svg::SVGDocument& document, con
   return result;
 }
 
-std::string SerializeSessionArtwork(const svg::SVGDocument& document, const Box2d& bounds,
+std::string SerializeSessionArtwork(const svg::source::SourceView& view, const Box2d& bounds,
                                     std::span<const PresentationPose> poses,
                                     const SelectionChromeSnapshot::LivePathPreview* livePath) {
-  return SessionArtworkCapture().capture(document, bounds, poses, livePath, 0);
+  return SessionArtworkCapture().capture(view, bounds, poses, livePath, 0);
 }
 
 Box2d SessionSvgRecording::CaptureRegion(const ViewportState& viewport,

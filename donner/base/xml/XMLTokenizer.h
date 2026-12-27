@@ -188,6 +188,27 @@ private:
     return next == '?' && pos_ + 6 < size_ && source_[pos_ + 6] == '>';
   }
 
+  /// Scan forward from pos_ looking for `?>` while skipping single- and double-quoted attribute
+  /// values inside an XML declaration (`<?xml ...?>`).
+  bool scanXmlDeclarationEnd() {
+    while (pos_ + 2 <= size_) {
+      if (source_[pos_] == '"' || source_[pos_] == '\'') {
+        if (!consumeQuotedValue()) {
+          pos_ = size_;
+          return false;
+        }
+        continue;
+      }
+      if (source_[pos_] == '?' && source_[pos_ + 1] == '>') {
+        pos_ += 2;
+        return true;
+      }
+      ++pos_;
+    }
+    pos_ = size_;
+    return false;
+  }
+
   /// Scan forward from pos_ looking for a terminator string (e.g. "-->").
   /// Returns true if found (pos_ is past the terminator), false if not found
   /// (pos_ is at end of input).
@@ -270,7 +291,7 @@ private:
     // XML declaration: <?xml (any ASCII case) followed by XML whitespace or ?>
     if (isXmlDeclarationStart()) {
       pos_ += 5;
-      const bool found = scanUntil("?>");
+      const bool found = scanXmlDeclarationEnd();
       emit(fn, found ? T::XmlDeclaration : T::ErrorRecovery, tagStart, pos_);
       return;
     }

@@ -48,6 +48,7 @@
 #include "donner/editor/ViewportSvgExport.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 namespace {
@@ -96,20 +97,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   const std::string_view source(reinterpret_cast<const char*>(remaining.data()), remaining.size());
 
   ParseWarningSink warningSink = ParseWarningSink::Disabled();
-  ParseResult<SVGDocument> parseResult = SVGParser::ParseSVG(source, warningSink);
+  ParseResult<svg::source::SourceView> parseResult =
+      svg::source::SourceView::Open(source, warningSink);
   if (parseResult.hasError()) {
     // Malformed input is expected; never assert on the first parse failing.
     return 0;
   }
 
-  const SVGDocument doc = std::move(parseResult).result();
-  if (!doc.hasSourceStore()) {
-    return 0;
-  }
+  const svg::source::SourceView view = std::move(parseResult).result();
 
   const ViewportState viewport = FixedViewport();
   const Result<std::string, std::string> exportResult =
-      ExportViewportAsSvg(doc, viewport, RenderPaneRect(), options);
+      ExportViewportAsSvg(view, viewport, RenderPaneRect(), options);
   if (!exportResult.ok()) {
     // Expected refusal (e.g. external href/xlink:href reference) - not a bug.
     return 0;

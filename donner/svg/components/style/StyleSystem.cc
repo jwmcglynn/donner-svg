@@ -25,9 +25,9 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLQualifiedName.h"
-#include "donner/base/xml/XMLSourceStore.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
@@ -4515,7 +4515,7 @@ struct StylesheetSourceIndexEntry {
 };
 
 struct StylesheetSourceIndexCache {
-  std::weak_ptr<xml::XMLSourceStore> source;
+  const void* observer = nullptr;
   std::uint64_t sourceVersion = 0;
   std::unordered_map<Entity, StylesheetSourceIndexEntry> entries;
   std::size_t retainedBytes = 0;
@@ -4532,9 +4532,9 @@ struct StylesheetSourceIndexCache {
     }
   }
 
-  void reset(const std::shared_ptr<xml::XMLSourceStore>& newSource, std::uint64_t newSourceVersion,
+  void reset(const void* newObserver, std::uint64_t newSourceVersion,
              std::size_t newMaximumRetainedBytes) {
-    source = newSource;
+    observer = newObserver;
     sourceVersion = newSourceVersion;
     entries.clear();
     retainedBytes = 0;
@@ -4622,24 +4622,17 @@ StylesheetSourceIndexCache& SourceIndexCache() {
   return cache;
 }
 
-const xml::XMLDecodedTextSourceMap* MapForStylesheet(Registry& registry, Entity entity,
-                                                     const StylesheetComponent& sheet,
-                                                     StylesheetSourceMapMode mode) {
-  const auto* document = registry.ctx().find<xml::components::XMLDocumentContext>();
-  if (!document || !document->sourceStoreHolder->store) {
-    return nullptr;
-  }
-  const auto& source = document->sourceStoreHolder->store;
+const xml::XMLDecodedTextSourceMap* MapForStylesheetWithObserver(
+    Registry& registry, Entity entity, const StylesheetComponent& sheet,
+    StylesheetSourceMapMode mode, const donner::components::TreeObserver& observer) {
   auto& cache = SourceIndexCache();
-  const auto version = source->sourceVersion();
-  const std::size_t maximumRetainedBytes = std::min(kMaximumStylesheetSourceIndexRetainedBytes,
-                                                    source->resourceLimits().maximumSourceSize);
-  if (cache.source.lock() != source || cache.sourceVersion != version) {
-    cache.reset(source, version, maximumRetainedBytes);
-  } else if (cache.maximumRetainedBytes != maximumRetainedBytes) {
-    cache.reset(source, version, maximumRetainedBytes);
+  const auto version = observer.sourceVersion();
+  const std::size_t maximumRetainedBytes =
+      std::min(kMaximumStylesheetSourceIndexRetainedBytes, observer.maximumSourceSize());
+  if (cache.observer != &observer || cache.sourceVersion != version ||
+      cache.maximumRetainedBytes != maximumRetainedBytes) {
+    cache.reset(&observer, version, maximumRetainedBytes);
   }
-
   const auto build = [&]() {
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
     return node ? node->decodedTextSourceMap(sheet.text) : std::nullopt;
@@ -4647,10 +4640,20 @@ const xml::XMLDecodedTextSourceMap* MapForStylesheet(Registry& registry, Entity 
   return cache.get(entity, sheet.contentRevision(), mode, build);
 }
 
+const xml::XMLDecodedTextSourceMap* MapForStylesheet(Registry& registry, Entity entity,
+                                                     const StylesheetComponent& sheet,
+                                                     StylesheetSourceMapMode mode) {
+  const auto* treeCtx = registry.ctx().find<donner::components::TreeMutationContext>();
+  if (treeCtx == nullptr || treeCtx->observer == nullptr) {
+    return nullptr;
+  }
+  return MapForStylesheetWithObserver(registry, entity, sheet, mode, *treeCtx->observer);
+}
+
 bool HasCurrentSourceProjection(const Registry& registry) {
-  const auto* document = registry.ctx().find<xml::components::XMLDocumentContext>();
-  return document && document->sourceStoreHolder->store &&
-         !document->sourceRequiresDocumentReparse && document->unreparsedSpans.empty();
+  const auto* treeCtx = registry.ctx().find<donner::components::TreeMutationContext>();
+  return treeCtx == nullptr || treeCtx->observer == nullptr ||
+         treeCtx->observer->hasCleanSourceProjection();
 }
 
 std::optional<SourceRange> MapEmbeddedStylesheetRange(Registry& registry, Entity stylesheetEntity,
@@ -4665,8 +4668,10 @@ std::optional<SourceRange> MapEmbeddedStylesheetRange(Registry& registry, Entity
   if (!start || !end || *end < *start || *end > sheet->text.size()) {
     return std::nullopt;
   }
-  const auto* mapping = MapForStylesheet(registry, stylesheetEntity, *sheet, mode);
-  return mapping ? mapping->mapRange(cssRange) : std::nullopt;
+  if (const auto* mapping = MapForStylesheet(registry, stylesheetEntity, *sheet, mode)) {
+    return mapping->mapRange(cssRange);
+  }
+  return sheet->sourceMap.mapToDocumentSource(cssRange);
 }
 
 std::optional<SourceRange> MapCustomPropertyWinner(Registry& registry,

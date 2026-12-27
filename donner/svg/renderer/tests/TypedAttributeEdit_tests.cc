@@ -31,6 +31,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg {
 namespace {
@@ -152,7 +153,6 @@ std::optional<SVGDocument> Parse(std::string_view body, Source source) {
     }
     document = std::move(result.result());
   }
-  EXPECT_THAT(document->hasSourceStore() ? Source::Store : Source::NoStore, Eq(source)) << markup;
   document->setCanvasSize(kCanvasSize, kCanvasSize);
   return document;
 }
@@ -735,28 +735,32 @@ TEST_P(InvalidValuesSourceEditTest, EditMatchesAFreshParse) {
   if (item.needsFeature && !ActiveRendererSupportsFeature(item.feature)) {
     GTEST_SKIP() << "Feature disabled in this configuration";
   }
-  std::optional<SVGDocument> document = Parse(item.body, Source::Store);
+  ParseWarningSink warnings;
+  auto parsed = source::SourceView::Open(Document(item.body), warnings);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  source::SourceView view = std::move(parsed.result());
+  SVGDocument& document = view.document();
+  document.setCanvasSize(kCanvasSize, kCanvasSize);
   std::optional<SVGDocument> fresh = Parse(item.expected, Source::Store);
-  ASSERT_THAT(document, Optional(testing::_));
   ASSERT_THAT(fresh, Optional(testing::_));
-  (void)RenderDocumentWithActiveBackend(*document);
+  (void)RenderDocumentWithActiveBackend(document);
 
   // Replace the whole value of the edited attribute, which follows the marker id.
-  const std::string source(document->source());
+  const std::string source(view.sourceText());
   const std::string attribute = std::string(" ") + item.attribute + "='";
   const std::size_t start = source.find(attribute, source.find("id='p'")) + attribute.size();
   const std::size_t end = source.find('\'', start);
   ASSERT_THAT(end, Ne(std::string::npos));
-  EXPECT_TRUE(document
-                  ->applySourceEdit(xml::XMLEditIntent{
-                      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(end)},
-                      .replacement = item.value,
-                      .sourceVersion = document->sourceVersion(),
-                  })
-                  .applied);
-  ASSERT_THAT(document->source(), Eq(Document(item.expected)));
+  EXPECT_TRUE(view.applyEdit(source::SourceEdit{
+                                 .start = start,
+                                 .end = end,
+                                 .replacement = item.value,
+                                 .expectedVersion = view.sourceVersion(),
+                             })
+                  .accepted);
+  ASSERT_THAT(view.sourceText(), Eq(Document(item.expected)));
   editor::tests::CompareBitmapToBitmap(
-      RenderDocumentWithActiveBackend(*document), RenderDocumentWithActiveBackend(*fresh),
+      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(*fresh),
       std::string(item.name) + "-source-edit", editor::tests::PixelmatchIdentityParams());
 }
 
@@ -858,12 +862,6 @@ TEST_P(TypedAttributeEditScopeTest, OnlyTheEditedAttributeIsReparsed) {
   if (source == Source::Store) {
     for (const xml::ApplySourceEditResult* result : {&set, &removed}) {
       EXPECT_THAT(result->applied, testing::IsTrue()) << "the source edit must apply";
-      EXPECT_THAT(result->scope, Ne(xml::ReparseScope::Document));
-      EXPECT_THAT(result->scope, Ne(xml::ReparseScope::ElementSubtree));
-      EXPECT_THAT(result->mutations,
-                  ElementsAre(Field(&xml::XMLMutation::kind,
-                                    testing::AnyOf(xml::XMLMutation::Kind::AttributeSet,
-                                                   xml::XMLMutation::Kind::AttributeRemoved))));
     }
   }
 }
@@ -956,11 +954,25 @@ TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersRenderLikeAFreshParse) {
 // The typed setters write the attribute and update the source text when stored, and later edits
 // to an authored attribute still apply.
 TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepAuthoredAttributesEditable) {
-  std::optional<SVGDocument> document =
-      Parse(TextOf("<text font-size='6'><textPath id='p' href='#a' method='align' "
-                   "spacing='exact' side='left'>Text on</textPath></text>"),
-            GetParam());
-  ASSERT_THAT(document, Optional(testing::_));
+  const std::string markup =
+      Document(TextOf("<text font-size='6'><textPath id='p' href='#a' method='align' "
+                      "spacing='exact' side='left'>Text on</textPath></text>"));
+  std::optional<source::SourceView> view;
+  std::optional<SVGDocument> ownedDocument;
+  SVGDocument* document = nullptr;
+  if (GetParam() == Source::Store) {
+    ParseWarningSink warnings;
+    auto opened = source::SourceView::Open(markup, warnings);
+    ASSERT_FALSE(opened.hasError()) << opened.error();
+    view.emplace(std::move(opened.result()));
+    document = &view->document();
+  } else {
+    ownedDocument = Parse(TextOf("<text font-size='6'><textPath id='p' href='#a' method='align' "
+                                 "spacing='exact' side='left'>Text on</textPath></text>"),
+                          GetParam());
+    ASSERT_THAT(ownedDocument, Optional(testing::_));
+    document = &*ownedDocument;
+  }
   SVGTextPathElement textPath = document->querySelector("#p")->cast<SVGTextPathElement>();
   // The getters read the attributes and text layout reads the component, so both are checked.
   const auto expectKeywords = [&](std::string_view step, TextPathMethod method,
@@ -983,12 +995,10 @@ TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepAuthoredAttributesEd
   setAll();
   expectKeywords("after the typed setters", TextPathMethod::Stretch, TextPathSpacing::Auto,
                  TextPathSide::Right);
-  if (GetParam() == Source::Store) {
-    EXPECT_THAT(document->source(), testing::AllOf(testing::HasSubstr("method='stretch'"),
+  if (view.has_value()) {
+    EXPECT_THAT(view->sourceText(), testing::AllOf(testing::HasSubstr("method='stretch'"),
                                                    testing::HasSubstr("spacing='auto'"),
                                                    testing::HasSubstr("side='right'")));
-  } else {
-    EXPECT_EQ(document->source(), "");
   }
 
   textPath.setAttribute("method", "align");

@@ -217,14 +217,14 @@ bool EditorShell::applyDeferredSourceFocusIfReady() {
 
 bool EditorShell::refreshSourceFocusAfterDocumentEdit(bool preserveSourceEditCursor) {
   if (!app_.hasDocument() || sourceFocusOriginatedInStyle_ ||
-      app_.document().document().sourceVersion() == sourceFocusSourceVersion_ ||
+      app_.document().sourceVersion() == sourceFocusSourceVersion_ ||
       sourcePaneTextAheadOfDocument() ||
-      textEditor_.getText() != CanonicalizeForTextEditor(app_.document().document().source())) {
+      textEditor_.getText() != CanonicalizeForTextEditor(app_.document().sourceText())) {
     return false;
   }
 
   if (app_.selectedElements().empty()) {
-    sourceFocusSourceVersion_ = app_.document().document().sourceVersion();
+    sourceFocusSourceVersion_ = app_.document().sourceVersion();
     return false;
   }
 
@@ -254,10 +254,13 @@ std::optional<int> EditorShell::selectedElementSourceLine() const {
 }
 
 std::optional<StyleFocus> EditorShell::styleFocusAtSourceOffset(std::size_t sourceOffset) const {
+  if (!app_.document().hasSourceView()) {
+    return std::nullopt;
+  }
   std::optional<StyleFocus> styleFocus = ComputeStyleFocusAtSourceOffset(
-      app_.document().document(), sourceOffset, app_.selectedElements());
+      app_.document().sourceView(), sourceOffset, app_.selectedElements());
   if (!styleFocus.has_value() && sourceOffset > 0) {
-    styleFocus = ComputeStyleFocusAtSourceOffset(app_.document().document(), sourceOffset - 1,
+    styleFocus = ComputeStyleFocusAtSourceOffset(app_.document().sourceView(), sourceOffset - 1,
                                                  app_.selectedElements());
   }
 
@@ -274,7 +277,7 @@ std::vector<svg::SVGElement> EditorShell::sourceHoverElements() const {
     return {};
   }
 
-  const std::string documentSource = CanonicalizeForTextEditor(app_.document().document().source());
+  const std::string documentSource = CanonicalizeForTextEditor(app_.document().sourceText());
   const std::string editorSource = textEditor_.getText();
   if (editorSource != documentSource) {
     return {};
@@ -305,7 +308,7 @@ std::vector<SourceByteRange> EditorShell::sourceHoverRangesForElements(
     return {};
   }
 
-  const std::string documentSource = CanonicalizeForTextEditor(app_.document().document().source());
+  const std::string documentSource = CanonicalizeForTextEditor(app_.document().sourceText());
   if (textEditor_.getText() != documentSource) {
     return {};
   }
@@ -414,7 +417,7 @@ void EditorShell::beginSourceStructuralDrag(std::string_view source, int started
     textEditor_.cancelSourceGutterDrag();
     return;
   }
-  const std::string documentSource = CanonicalizeForTextEditor(app_.document().document().source());
+  const std::string documentSource = CanonicalizeForTextEditor(app_.document().sourceText());
   if (source != documentSource) {
     clearSourceStructuralDrag();
     textEditor_.cancelSourceGutterDrag();
@@ -552,8 +555,11 @@ void EditorShell::refreshReferenceHighlightSummaryIfNeeded() {
   }
 
   lastReferenceHighlightSelection_ = selection;
-  referenceHighlightSummary_ = ComputeReferenceHighlightSummary(
-      app_.document().document(), std::span<const svg::SVGElement>(selection));
+  referenceHighlightSummary_ =
+      app_.document().hasSourceView()
+          ? ComputeReferenceHighlightSummary(app_.document().sourceView(),
+                                             std::span<const svg::SVGElement>(selection))
+          : ReferenceHighlightSummary{};
 }
 
 void EditorShell::applyReferenceHighlightPreview() {
@@ -951,7 +957,7 @@ std::optional<StyleFocus> EditorShell::styleFocusAtSourceCursor() {
   if (!app_.hasDocument() || textEditor_.isTextChanged() || app_.document().hasPendingMutations()) {
     return std::nullopt;
   }
-  const std::string documentSource = CanonicalizeForTextEditor(app_.document().document().source());
+  const std::string documentSource = CanonicalizeForTextEditor(app_.document().sourceText());
   if (textEditor_.getText() != documentSource) {
     return std::nullopt;
   }
@@ -1014,9 +1020,9 @@ void EditorShell::updateSourceFocusView(bool scrollToSelection) {
   if (app_.focusedUse()) {
     AddUniqueElements(&focusElements, std::span<const svg::SVGElement>(&*app_.focusedUse(), 1));
   }
-  sourceFocusSourceVersion_ = app_.document().document().sourceVersion();
+  sourceFocusSourceVersion_ = app_.document().sourceVersion();
   sourceFocusSelectionLine_ = selectedElementSourceLine();
-  applySourcePartition(ComputeFocusPartition(app_.document().document(), focusElements));
+  applySourcePartition(ComputeFocusPartition(app_.document().sourceView(), focusElements));
   const svg::SVGElement& selected =
       app_.selectedElement() ? focusElements.front() : *app_.editingScope();
   if (scrollToSelection) {
@@ -1087,14 +1093,14 @@ void EditorShell::updateSourceStyleDecorations() {
   }
 
   const std::uint64_t documentGeneration = app_.document().documentGeneration();
-  const std::uint64_t sourceVersion = app_.document().document().sourceVersion();
+  const std::uint64_t sourceVersion = app_.document().sourceVersion();
   if (styleSourceDecorationsValid_ &&
       styleSourceDecorationDocumentGeneration_ == documentGeneration &&
       styleSourceDecorationSourceVersion_ == sourceVersion) {
     return;
   }
 
-  const std::string documentSource = CanonicalizeForTextEditor(app_.document().document().source());
+  const std::string documentSource = CanonicalizeForTextEditor(app_.document().sourceText());
   if (documentSource.empty() || textEditor_.getText() != documentSource) {
     clearSourceStyleDecorations(false);
     return;
@@ -1122,7 +1128,7 @@ void EditorShell::adoptReadySourceStyleAnnotations() {
   }
 
   const std::uint64_t documentGeneration = app_.document().documentGeneration();
-  const std::uint64_t sourceVersion = app_.document().document().sourceVersion();
+  const std::uint64_t sourceVersion = app_.document().sourceVersion();
   DetachedStyleSourceAnnotations detached = takeReadyStyleSourceAnnotations();
   if (styleSourceAnnotationPendingDocumentGeneration_ != documentGeneration ||
       styleSourceAnnotationPendingSourceVersion_ != sourceVersion) {

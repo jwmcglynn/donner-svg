@@ -177,6 +177,7 @@ donner_cc_test(
         "//donner/svg/components/animation:value_sampler",
         "//donner/svg/components/text:text_content_projection",
         "//donner/svg/renderer:renderer_utils",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )

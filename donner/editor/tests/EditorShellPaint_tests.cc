@@ -31,7 +31,7 @@ TEST(EditorShellTest, ShapeDragCreatesOneUndoableElementAndEscapeCancels) {
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
   EditorApp& app = EditorShellTestAccess::App(shell);
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
 
   DriveGlobalShortcut(shell, {ImGuiKey_M});
   ApplyReplayPointer(
@@ -41,7 +41,7 @@ TEST(EditorShellTest, ShapeDragCreatesOneUndoableElementAndEscapeCancels) {
   }
   ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
 
-  const std::string drawn(app.document().document().source());
+  const std::string drawn(app.document().sourceText());
   EXPECT_THAT(
       drawn,
       testing::AllOf(testing::HasSubstr(R"( x="60")"), testing::HasSubstr(R"( y="20")"),
@@ -56,12 +56,12 @@ TEST(EditorShellTest, ShapeDragCreatesOneUndoableElementAndEscapeCancels) {
   ApplyReplayPointer(shell, {.documentPoint = Vector2d(40, 40), .leftMouseReleased = true});
   // Removing the element leaves the blank line its insertion indented, as every element delete
   // does, so compare the source without whitespace.
-  EXPECT_EQ(WithoutWhitespace(app.document().document().source()), WithoutWhitespace(drawn));
+  EXPECT_EQ(WithoutWhitespace(app.document().sourceText()), WithoutWhitespace(drawn));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
 
   app.undo();
   app.flushFrame();
-  EXPECT_EQ(std::string(app.document().document().source()), before);
+  EXPECT_EQ(std::string(app.document().sourceText()), before);
 }
 
 /// Press the rectangle tool at document (60, 20) and drag it to (100, 50) with replayed input.
@@ -83,7 +83,7 @@ TEST(EditorShellTest, UndoDuringAShapeDragUndoesTheFinishedShape) {
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
   EditorApp& app = EditorShellTestAccess::App(shell);
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
 
   BeginReplayedRectangleDrag(shell);
   DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
@@ -92,12 +92,12 @@ TEST(EditorShellTest, UndoDuringAShapeDragUndoesTheFinishedShape) {
   ApplyReplayPointer(shell, {.documentPoint = Vector2d(110, 70), .leftMouseReleased = true});
   app.flushFrame();
 
-  EXPECT_EQ(std::string(app.document().document().source()), before);
+  EXPECT_EQ(std::string(app.document().sourceText()), before);
   ASSERT_TRUE(app.canRedo());
   app.redo();
   app.flushFrame();
   EXPECT_THAT(
-      std::string(app.document().document().source()),
+      std::string(app.document().sourceText()),
       testing::AllOf(testing::HasSubstr(R"( width="40")"), testing::HasSubstr(R"( height="30")")));
 }
 
@@ -112,7 +112,7 @@ TEST(EditorShellTest, CutDuringAShapeDragCutsTheFinishedShape) {
   ASSERT_TRUE(shell.valid());
   EditorShellTestAccess::UseInMemoryShapeClipboard(shell);
   EditorApp& app = EditorShellTestAccess::App(shell);
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
 
   BeginReplayedRectangleDrag(shell);
   DriveGlobalShortcut(shell, {ImGuiKey_X}, /*ctrl=*/true);
@@ -123,7 +123,7 @@ TEST(EditorShellTest, CutDuringAShapeDragCutsTheFinishedShape) {
   ApplyReplayPointer(shell, {.documentPoint = Vector2d(110, 70), .leftMouseReleased = true});
   app.flushFrame();
 
-  EXPECT_EQ(WithoutWhitespace(app.document().document().source()), WithoutWhitespace(before));
+  EXPECT_EQ(WithoutWhitespace(app.document().sourceText()), WithoutWhitespace(before));
   EXPECT_EQ(app.undoTimeline().entryCount(), 2u) << "the shape, then the cut";
 }
 
@@ -141,7 +141,7 @@ TEST(EditorShellTest, UndoWhileThePenDraftsAResumedPathUndoesTheWholeSession) {
                         R"(<path id="p" d="M 10 20 L 50 20" fill="none" stroke="black"/></svg>)"));
   ASSERT_TRUE(shell.valid());
   EditorApp& app = EditorShellTestAccess::App(shell);
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   app.setSelection(*app.document().document().querySelector("#p"));
   DriveGlobalShortcut(shell, {ImGuiKey_P});
   const auto click = [&shell](const Vector2d& point) {
@@ -158,7 +158,7 @@ TEST(EditorShellTest, UndoWhileThePenDraftsAResumedPathUndoesTheWholeSession) {
   app.flushFrame();
 
   EXPECT_FALSE(EditorShellTestAccess::PenIsDrafting(shell));
-  EXPECT_EQ(std::string(app.document().document().source()), before);
+  EXPECT_EQ(std::string(app.document().sourceText()), before);
   ASSERT_TRUE(app.canRedo()) << "the session is one undone step";
   app.redo();
   app.flushFrame();
@@ -238,7 +238,7 @@ TEST(EditorShellTest, UndoWithAOneAnchorPenDraftOnlyDiscardsTheDraft) {
   BeginReplayedRectangleDrag(shell);
   ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
   app.flushFrame();
-  const std::string drawn(app.document().document().source());
+  const std::string drawn(app.document().sourceText());
 
   DriveGlobalShortcut(shell, {ImGuiKey_P});
   ApplyReplayPointer(
@@ -250,7 +250,7 @@ TEST(EditorShellTest, UndoWithAOneAnchorPenDraftOnlyDiscardsTheDraft) {
 
   EXPECT_FALSE(EditorShellTestAccess::PenIsDrafting(shell));
   // Removing the path leaves the blank line its insertion indented, as every element delete does.
-  EXPECT_EQ(WithoutWhitespace(app.document().document().source()), WithoutWhitespace(drawn));
+  EXPECT_EQ(WithoutWhitespace(app.document().sourceText()), WithoutWhitespace(drawn));
   EXPECT_FALSE(app.canRedo());
 }
 
@@ -293,7 +293,7 @@ TEST(EditorShellTest, ShapeDragInACrlfTabbedDocumentFollowsThePointerToTheEnd) {
 
   EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
   EXPECT_EQ(app.document().documentGeneration(), generation) << "no reparse during the drag";
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   EXPECT_THAT(
       source,
       testing::AllOf(testing::HasSubstr(R"( x="60")"), testing::HasSubstr(R"( y="20")"),
@@ -333,12 +333,12 @@ TEST(EditorShellTest, ShapeDragAppliesHeldBackSourceTextFirst) {
   BeginReplayedRectangleDrag(shell);
   ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
   RunIdleFramesToQuiescence(window, shell, 2);
-  ASSERT_THAT(std::string(app.document().document().source()),
+  ASSERT_THAT(std::string(app.document().sourceText()),
               testing::AllOf(testing::HasSubstr("#aa0000"), testing::HasSubstr(R"( height="30")")));
 
   DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
   RunIdleFramesToQuiescence(window, shell, 2);
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   EXPECT_THAT(source, testing::HasSubstr("#aa0000")) << "the text edit survives the undo";
   EXPECT_THAT(source, testing::Not(testing::HasSubstr(R"( height="30")")));
 }
@@ -362,12 +362,12 @@ TEST(EditorShellTest, PenPathAppliesHeldBackSourceTextFirst) {
   }
   DriveGlobalShortcut(shell, {ImGuiKey_Enter});
   RunIdleFramesToQuiescence(window, shell, 2);
-  ASSERT_THAT(std::string(app.document().document().source()),
+  ASSERT_THAT(std::string(app.document().sourceText()),
               testing::AllOf(testing::HasSubstr("#aa0000"), testing::HasSubstr("<path")));
 
   DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
   RunIdleFramesToQuiescence(window, shell, 2);
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   EXPECT_THAT(source, testing::HasSubstr("#aa0000")) << "the text edit survives the undo";
   EXPECT_THAT(source, testing::Not(testing::HasSubstr("<path")));
 }
@@ -414,11 +414,10 @@ TEST(EditorShellTest, ShapeDragDuringADeferredPaintGestureIsItsOwnUndoStep) {
   EXPECT_FALSE(app.undoGestureOpen());
   ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
   RunIdleFramesToQuiescence(window, shell, 2);
-  ASSERT_THAT(std::string(app.document().document().source()),
-              testing::HasSubstr(R"( height="30")"));
+  ASSERT_THAT(std::string(app.document().sourceText()), testing::HasSubstr(R"( height="30")"));
 
   UndoOnce(window, shell);
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               testing::Not(testing::HasSubstr(R"( height="30")")));
   EXPECT_TRUE(TargetHasGestureFill(app)) << "the paint change is a separate step";
   UndoOnce(window, shell);
@@ -445,11 +444,10 @@ TEST(EditorShellTest, PenPathDuringADeferredPaintGestureIsItsOwnUndoStep) {
   EXPECT_FALSE(app.undoGestureOpen());
   DriveGlobalShortcut(shell, {ImGuiKey_Enter});
   RunIdleFramesToQuiescence(window, shell, 2);
-  ASSERT_THAT(std::string(app.document().document().source()), testing::HasSubstr("<path"));
+  ASSERT_THAT(std::string(app.document().sourceText()), testing::HasSubstr("<path"));
 
   UndoOnce(window, shell);
-  EXPECT_THAT(std::string(app.document().document().source()),
-              testing::Not(testing::HasSubstr("<path")));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Not(testing::HasSubstr("<path")));
   EXPECT_TRUE(TargetHasGestureFill(app)) << "the paint change is a separate step";
   UndoOnce(window, shell);
   EXPECT_FALSE(TargetHasGestureFill(app));
@@ -560,7 +558,7 @@ TEST(EditorShellTest, ShapeDragReleasedBeforeThePressIsDeliveredKeepsItsEnd) {
   RunIdleFramesToQuiescence(window, shell, 2);
 
   EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               testing::ContainsRegex(R"re(<rect height="40" [^>]*width="40" x="60" )re"))
       << "a 40 by 30 drag with Shift held at the release draws a 40 square";
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
@@ -595,7 +593,7 @@ TEST(EditorShellTest, ShapeDragReleasedWithShiftInOneFrameUsesTheReleaseFrameKey
   RunIdleFramesToQuiescence(window, shell, 2);
 
   EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               testing::ContainsRegex(R"re(<rect height="30" [^>]*width="40" x="60" )re"))
       << "the release frame has no Shift, so the drag ends as a 40 by 30 rectangle";
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
@@ -619,14 +617,14 @@ TEST(EditorShellTest, ReplayedShapeReleaseUsesTheReleaseFrameModifiers) {
   ApplyReplayPointer(
       shell, {.documentPoint = Vector2d(100, 50), .leftMouseDown = true, .modifiers = shift});
   (void)app.flushFrame();
-  ASSERT_THAT(std::string(app.document().document().source()),
+  ASSERT_THAT(std::string(app.document().sourceText()),
               testing::ContainsRegex(R"re(<rect height="40" [^>]*width="40" x="60" )re"))
       << "Shift held during the drag draws a square";
 
   ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
   RunIdleFramesToQuiescence(window, shell, 2);
 
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               testing::ContainsRegex(R"re(<rect height="30" [^>]*width="40" x="60" )re"))
       << "the release frame has no Shift, so the drag ends as a 40 by 30 rectangle";
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
@@ -705,7 +703,7 @@ TEST(EditorShellTest, DrawingToolPressWithNoInsertionTargetFlashesTheLock) {
 </svg>)svg"));
     ASSERT_TRUE(shell.valid());
     EditorApp& app = EditorShellTestAccess::App(shell);
-    const std::string before(app.document().document().source());
+    const std::string before(app.document().sourceText());
 
     DriveGlobalShortcut(shell, {toolKey});
     ApplyReplayPointer(
@@ -716,7 +714,7 @@ TEST(EditorShellTest, DrawingToolPressWithNoInsertionTargetFlashesTheLock) {
     const std::optional<svg::SVGElement> flashed =
         EditorShellTestAccess::LockedRejectionFlashElement(shell);
     EXPECT_THAT(flashed, testing::Optional(app.document().document().svgElement()));
-    EXPECT_EQ(std::string(app.document().document().source()), before);
+    EXPECT_EQ(std::string(app.document().sourceText()), before);
   }
 }
 
@@ -842,7 +840,7 @@ TEST(EditorShellTest, ActivePaintSwatchRoutesToolbarAndShortcutWithoutChangingSo
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
   app.setSelection(*target);
-  const std::string sourceBefore(app.document().document().source());
+  const std::string sourceBefore(app.document().sourceText());
   constexpr ImVec2 kWidgetCursor(20.0f, 40.0f);
   constexpr ImVec2 kStrokeOnly(57.0f, 76.0f);
   constexpr ImVec2 kFillOnly(28.0f, 48.0f);
@@ -851,7 +849,7 @@ TEST(EditorShellTest, ActivePaintSwatchRoutesToolbarAndShortcutWithoutChangingSo
   ClickToolbar(window, shell, kWidgetCursor, kStrokeOnly);
   EXPECT_THAT(EditorShellTestAccess::ActivePaintTargetIsStroke(shell), testing::Eq(true));
   EXPECT_THAT(CurrentPopupFirstButtonCenter(), testing::Eq(std::nullopt));
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(sourceBefore));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(sourceBefore));
   EXPECT_THAT(app.canUndo(), testing::Eq(false));
 
   const ImVec2 paneOrigin(0.0f, 0.0f);
@@ -868,7 +866,7 @@ TEST(EditorShellTest, ActivePaintSwatchRoutesToolbarAndShortcutWithoutChangingSo
   EXPECT_THAT(EditorShellTestAccess::ActivePaintTargetIsStroke(shell), testing::Eq(false));
   EXPECT_THAT(EditorShellTestAccess::ActiveToolIsEyedropper(shell), testing::Eq(false));
   EXPECT_THAT(EditorShellTestAccess::EyedropperCaptureEnabled(shell), testing::Eq(false));
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(sourceBefore));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(sourceBefore));
   EXPECT_THAT(app.canUndo(), testing::Eq(false));
 
   DriveGlobalShortcut(shell, {ImGuiKey_I});
@@ -897,7 +895,7 @@ TEST(EditorShellTest, SingleNoneControlClearsActiveSelectedStrokeWithOneUndo) {
   ASSERT_THAT(first, testing::Optional(testing::_));
   ASSERT_THAT(second, testing::Optional(testing::_));
   app.setSelection(std::vector<svg::SVGElement>{*first, *second});
-  const std::string before(document.source());
+  const std::string before(app.document().sourceText());
   const std::string fillBefore = app.activePaintStyle().fill;
   constexpr ImVec2 kWidgetCursor(20.0f, 40.0f);
   ClickToolbar(window, shell, kWidgetCursor, ImVec2(57.0f, 76.0f));
@@ -906,20 +904,20 @@ TEST(EditorShellTest, SingleNoneControlClearsActiveSelectedStrokeWithOneUndo) {
   EXPECT_THAT(app.activePaintStyle().stroke, testing::Eq("none"));
   EXPECT_THAT(app.activePaintStyle().fill, testing::Eq(fillBefore));
   EXPECT_THAT(app.selectedElements(), testing::SizeIs(2));
-  EXPECT_THAT(std::string(document.source()), testing::Ne(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Ne(before));
   EXPECT_THAT(std::string(*first->getAttribute("style")), testing::HasSubstr("stroke: none"));
   EXPECT_THAT(std::string(*second->getAttribute("style")), testing::HasSubstr("stroke: none"));
   ASSERT_THAT(app.undoTimeline().nextUndoLabel(),
               testing::Optional(testing::Eq("Set stroke to none")));
   app.undo();
   app.flushFrame();
-  EXPECT_THAT(std::string(document.source()), testing::Eq(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before));
   ASSERT_THAT(app.selectedElements(), testing::SizeIs(2));
   EXPECT_THAT(std::string(app.selectedElements()[0].id()), testing::Eq("first"));
   EXPECT_THAT(std::string(app.selectedElements()[1].id()), testing::Eq("second"));
   app.redo();
   app.flushFrame();
-  EXPECT_THAT(std::string(document.source()), testing::Ne(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Ne(before));
   EXPECT_THAT(EditorShellTestAccess::ActivePaintTargetIsStroke(shell), testing::Eq(true));
 }
 
@@ -954,7 +952,7 @@ TEST(EditorShellTest, SolidColorPickerDragIsOneUndoStep) {
   const auto target = document.querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
   app.setSelection(*target);
-  const std::string before(document.source());
+  const std::string before(app.document().sourceText());
   constexpr ImVec2 kWidgetCursor(20.0f, 40.0f);
   constexpr ImVec2 kFillSwatch(28.0f, 48.0f);
   ClickToolbar(window, shell, kWidgetCursor, kFillSwatch);
@@ -973,13 +971,13 @@ TEST(EditorShellTest, SolidColorPickerDragIsOneUndoStep) {
   RenderToolbarFrame(window, shell, kWidgetCursor, end, /*mouseDown=*/false);
   RenderToolbarFrame(window, shell, kWidgetCursor, end, /*mouseDown=*/false);
 
-  EXPECT_THAT(std::string(document.source()), testing::Ne(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Ne(before));
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
   EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
               testing::Optional(testing::Eq("Change fill color")));
   app.undo();
   app.flushFrame();
-  EXPECT_THAT(std::string(document.source()), testing::Eq(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before));
 }
 
 /// Center of paint type button @p index (None, Solid, Linear, Radial) in the open paint popup.
@@ -1047,7 +1045,7 @@ TEST(EditorShellTest, PaintPopupEditsAGradientWithOneUndoStepPerGesture) {
   const auto target = document.querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
   app.setSelection(*target);
-  const std::string before(document.source());
+  const std::string before(app.document().sourceText());
   constexpr ImVec2 kWidgetCursor(20.0f, 40.0f);
   constexpr ImVec2 kFillSwatch(28.0f, 48.0f);
   ClickToolbar(window, shell, kWidgetCursor, kFillSwatch);
@@ -1088,13 +1086,14 @@ TEST(EditorShellTest, PaintPopupEditsAGradientWithOneUndoStepPerGesture) {
   ClickToolbar(window, shell, kWidgetCursor, *solid);
   EXPECT_THAT(undoCount(), testing::Eq(5u));
   EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).kind(), testing::Eq(PaintKind::Solid));
-  EXPECT_THAT(std::string(document.source()), testing::Not(testing::HasSubstr("Gradient")));
+  EXPECT_THAT(std::string(app.document().sourceText()),
+              testing::Not(testing::HasSubstr("Gradient")));
 
   for (int step = 0; step < 5; ++step) {
     app.undo();
     app.flushFrame();
   }
-  EXPECT_THAT(std::string(document.source()), testing::Eq(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before));
 }
 
 TEST(EditorShellTest, PaintPopupMixedSelectionAppliesTheChosenTypeToAll) {
@@ -1149,7 +1148,7 @@ TEST(EditorShellTest, PaintKeysSwitchSwapDefaultAndClearPaint) {
   const auto target = document.querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
   app.setSelection(*target);
-  const std::string before(document.source());
+  const std::string before(app.document().sourceText());
 
   DriveGlobalShortcut(shell, {ImGuiKey_X});
   EXPECT_THAT(EditorShellTestAccess::ActivePaintTargetIsStroke(shell), testing::Eq(true));
@@ -1182,7 +1181,7 @@ TEST(EditorShellTest, PaintKeysSwitchSwapDefaultAndClearPaint) {
     app.undo();
     app.flushFrame();
   }
-  EXPECT_THAT(std::string(document.source()), testing::Eq(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before));
 }
 
 bool DrawDataContainsTexture(ImTextureID texture) {
@@ -1255,13 +1254,13 @@ TEST(EditorShellTest, PaintPopupDefersEditsWhileTheRendererOwnsTheDocument) {
   ASSERT_THAT(shell.valid(), testing::Eq(true));
   EditorApp& app = EditorShellTestAccess::App(shell);
   RenderWorker& renderer = OpenFillPopupBehindAHeldRender(window, shell);
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   const std::optional<ImVec2> radial = PaintTypeButtonCenter(3);
   ASSERT_THAT(radial, testing::Ne(std::nullopt));
 
   ClickToolbar(window, shell, kPaintWidgetCursor, *radial);
   ASSERT_TRUE(renderer.isBusy()) << "the click must land while the renderer owns the document";
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before));
   EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).kind(),
               testing::Eq(PaintKind::LinearGradient));
 
@@ -1339,7 +1338,7 @@ TEST(EditorShellTest, PaintPopupDropsADeferredEditWhenTheSelectionChanges) {
   ASSERT_THAT(shell.valid(), testing::Eq(true));
   EditorApp& app = EditorShellTestAccess::App(shell);
   RenderWorker& renderer = OpenFillPopupBehindAHeldRender(window, shell);
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   const std::optional<ImVec2> radial = PaintTypeButtonCenter(3);
   ASSERT_THAT(radial, testing::Ne(std::nullopt));
   ClickToolbar(window, shell, kPaintWidgetCursor, *radial);
@@ -1350,7 +1349,7 @@ TEST(EditorShellTest, PaintPopupDropsADeferredEditWhenTheSelectionChanges) {
   ReleaseHeldRender(renderer);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
   app.flushFrame();
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before));
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
 }
 
@@ -1363,7 +1362,7 @@ TEST(EditorShellTest, PaintPopupDropsADeferredEditWhenItCloses) {
   ASSERT_THAT(shell.valid(), testing::Eq(true));
   EditorApp& app = EditorShellTestAccess::App(shell);
   RenderWorker& renderer = OpenFillPopupBehindAHeldRender(window, shell);
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   const std::optional<ImVec2> radial = PaintTypeButtonCenter(3);
   ASSERT_THAT(radial, testing::Ne(std::nullopt));
   ClickToolbar(window, shell, kPaintWidgetCursor, *radial);
@@ -1375,7 +1374,7 @@ TEST(EditorShellTest, PaintPopupDropsADeferredEditWhenItCloses) {
   ReleaseHeldRender(renderer);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
   app.flushFrame();
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before));
 }
 
 TEST(EditorShellTest, PaintPopupRunsEveryDeferredDiscreteEdit) {
@@ -1428,7 +1427,7 @@ TEST(EditorShellTest, PaintPopupDeferredStopDragReadsTheCurrentStops) {
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, RampPoint(shell, 0.9, true), true);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, RampPoint(shell, 0.9, true), false);
   app.flushFrame();
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   EXPECT_THAT(source, testing::ContainsRegex(R"(offset="0\.3[0-9]*" stop-color=)"));
   EXPECT_THAT(source, testing::ContainsRegex(R"(offset="0\.9[0-9]*" stop-color="red")"));
 }
@@ -1457,7 +1456,7 @@ TEST(EditorShellTest, PaintPopupQueuesStopMovesBehindADeferredRampPress) {
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
   app.flushFrame();
 
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               testing::ContainsRegex(R"(offset="0\.8[0-9]*" stop-color="red")"));
   EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).draggingStop(), testing::IsFalse());
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
@@ -1499,7 +1498,7 @@ TEST(EditorShellTest, PaintPopupKeepsDeferredEditsQueuedWhenTheRendererTurnsBusy
 
 /// Number of gradient stops in the document source.
 std::size_t SourceStopCount(EditorApp& app) {
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   std::size_t count = 0;
   for (std::size_t at = source.find("<stop"); at != std::string::npos;
        at = source.find("<stop", at + 1)) {
@@ -1560,12 +1559,11 @@ TEST(EditorShellTest, ShapePressFinishesADeferredStopRemovalFirst) {
   ApplyReplayPointer(shell, {.documentPoint = Vector2d(60, 30), .leftMouseReleased = true});
   RunIdleFramesToQuiescence(window, shell, 2);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
-  ASSERT_THAT(std::string(app.document().document().source()),
-              testing::HasSubstr(R"( height="24")"));
+  ASSERT_THAT(std::string(app.document().sourceText()), testing::HasSubstr(R"( height="24")"));
   EXPECT_THAT(SourceStopCount(app), testing::Eq(2u)) << "the stop dragged off is removed";
 
   UndoOnce(window, shell);
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               testing::Not(testing::HasSubstr(R"( height="24")")));
   EXPECT_THAT(SourceStopCount(app), testing::Eq(2u)) << "the removal is not the shape's step";
   UndoOnce(window, shell);
@@ -1622,13 +1620,12 @@ TEST(EditorShellTest, ShapePressDropsPopupWorkThatCannotRunWithANotice) {
   RunIdleFramesToQuiescence(window, shell, 2);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
   EXPECT_FALSE(EditorShellTestAccess::PaintPopup(shell).draggingStop());
-  ASSERT_THAT(std::string(app.document().document().source()),
-              testing::HasSubstr(R"( height="24")"));
+  ASSERT_THAT(std::string(app.document().sourceText()), testing::HasSubstr(R"( height="24")"));
   EXPECT_THAT(SourceStopCount(app), testing::Eq(3u))
       << "the dropped removal edits neither the target nor the drawn shape";
 
   UndoOnce(window, shell);
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               testing::Not(testing::HasSubstr(R"( height="24")")))
       << "the shape is its own step";
   EXPECT_THAT(SourceStopCount(app), testing::Eq(3u));
@@ -1716,7 +1713,7 @@ TEST(EditorShellTest, PaintPopupDeferredPickerColorAfterASwitchToAGradientDoesNo
   app.flushFrame();
   EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).kind(),
               testing::Eq(PaintKind::LinearGradient));
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               testing::HasSubstr("fill: url(#target-fill)"));
 }
 
@@ -1807,13 +1804,14 @@ TEST(EditorShellTest, PaintKeysRefuseReadOnlyPaintWithoutChangingAnything) {
   svg::SVGDocument& document = app.document().document();
   app.setSelection(*document.querySelector("#locked"));
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
-  const std::string before(document.source());
+  const std::string before(app.document().sourceText());
   const ActivePaintStyle paintBefore = app.activePaintStyle();
 
   for (const ImGuiKey key : {ImGuiKey_D, ImGuiKey_Slash}) {
     DriveGlobalShortcut(shell, {key});
     app.flushFrame();
-    EXPECT_THAT(std::string(document.source()), testing::Eq(before)) << ImGui::GetKeyName(key);
+    EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before))
+        << ImGui::GetKeyName(key);
     EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u)) << ImGui::GetKeyName(key);
     EXPECT_THAT(app.activePaintStyle().fill, testing::Eq(paintBefore.fill))
         << ImGui::GetKeyName(key);

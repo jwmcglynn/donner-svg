@@ -2275,7 +2275,7 @@ TEST(RenderWorkerTest, SelectedPathStyleChangePublishesFreshPromotedLayerPixels)
 
   ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#ff0000"));
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(std::string(app.document().document().source()), ::testing::HasSubstr("#ff0000"));
+  EXPECT_THAT(std::string(app.document().sourceText()), ::testing::HasSubstr("#ff0000"));
 
   const std::optional<RenderResult> after = postSelectedPrewarm(/*version=*/2);
   ASSERT_TRUE(after.has_value());
@@ -2349,20 +2349,18 @@ TEST(RenderWorkerTest, SelectedSplashStylesheetSourceEditMatchesFreshCompositorP
   ASSERT_NE(redLayer, red->compositedPreview->tiles.end());
   const auto countersBefore = renderWorker.compositorFastPathCountersForTesting();
 
-  const std::size_t greenEditOffset =
-      app.document().document().source().find("fill: red;", ruleOffset);
+  const std::size_t greenEditOffset = app.document().sourceText().find("fill: red;", ruleOffset);
   ASSERT_NE(greenEditOffset, std::string_view::npos);
-  const xml::ApplySourceEditResult edit =
-      app.document().document().applySourceEdit(xml::XMLEditIntent{
-          .range = SourceRange{FileOffset::Offset(greenEditOffset + 6),
-                               FileOffset::Offset(greenEditOffset + 9)},
-          .replacement = "green",
-          .sourceVersion = app.document().document().sourceVersion(),
-      });
-  ASSERT_TRUE(edit.applied);
+  const svg::source::SourceEditResult edit = app.document().sourceView().applyEdit({
+      .start = greenEditOffset + 6,
+      .end = greenEditOffset + 9,
+      .replacement = "green",
+      .expectedVersion = app.document().sourceVersion(),
+  });
+  ASSERT_TRUE(edit.accepted);
   ASSERT_FALSE(edit.diagnostic.has_value());
   EXPECT_TRUE(app.document().document().hasPendingRenderInvalidation());
-  EXPECT_THAT(std::string(app.document().document().source()),
+  EXPECT_THAT(std::string(app.document().sourceText()),
               ::testing::HasSubstr(".cls-5 {\n      fill: green;"));
 
   const std::optional<RenderResult> green = renderSelected(2);
@@ -2380,7 +2378,7 @@ TEST(RenderWorkerTest, SelectedSplashStylesheetSourceEditMatchesFreshCompositorP
       << app.document().document().hasPendingRenderInvalidation();
 
   svg::Renderer freshRenderer;
-  svg::SVGDocument referenceDocument = ParseFullSvgDocument(app.document().document().source());
+  svg::SVGDocument referenceDocument = ParseFullSvgDocument(app.document().sourceText());
   referenceDocument.setCanvasSize(892, 512);
   const auto referenceSelected = referenceDocument.querySelector("#Donner_D");
   ASSERT_TRUE(referenceSelected.has_value());

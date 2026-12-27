@@ -315,7 +315,7 @@ protected:
 
     std::string source;
     if (app_.hasDocument()) {
-      source = std::string(app_.document().document().source());
+      source = std::string(app_.document().sourceText());
       WriteTextArtifact(outputDir / ("structured_editing_" + label + "_source.svg"), source);
     }
     WriteTextArtifact(outputDir / ("structured_editing_" + label + "_editor_text.svg"),
@@ -377,7 +377,7 @@ protected:
 
     manifest << "document_generation: " << app_.document().documentGeneration() << '\n';
     manifest << "frame_version: " << app_.document().currentFrameVersion() << '\n';
-    manifest << "document_source_size: " << app_.document().document().source().size() << '\n';
+    manifest << "document_source_size: " << app_.document().sourceText().size() << '\n';
     manifest << "command_queue_size: " << app_.document().queue().size() << '\n';
     if (const auto& parseError = app_.document().lastParseError(); parseError.has_value()) {
       manifest << "parse_error: " << parseError->severity << ": " << parseError->reason << '\n';
@@ -431,7 +431,7 @@ protected:
     const bool hadFailureAtStart = ::testing::Test::HasFailure();
 
     ASSERT_TRUE(app_.hasDocument()) << phase;
-    EXPECT_EQ(textEditor_.getText(), app_.document().document().source()) << phase;
+    EXPECT_EQ(textEditor_.getText(), app_.document().paneText()) << phase;
     EXPECT_FALSE(textEditor_.isTextChanged()) << phase;
     EXPECT_TRUE(app_.document().queue().empty()) << phase;
     EXPECT_EQ(app_.document().documentGeneration(), expectedDocumentGeneration_)
@@ -440,7 +440,7 @@ protected:
     ExpectLiveSourceLocations(phase);
 
     svg::RendererBitmap referenceBitmap =
-        RenderReference(app_.document().document().source(), canvasSize_);
+        RenderReference(app_.document().sourceText(), canvasSize_);
     RenderResult asyncResult = RenderAsyncPhase(phase);
     tests::CompareBitmapToBitmap(asyncResult.bitmap, referenceBitmap, phase);
 
@@ -479,7 +479,7 @@ protected:
     controller_->handleTextEdits(app_, textEditor_, /*deltaSeconds=*/0.2f);
 
     ASSERT_TRUE(app_.hasDocument()) << phase;
-    EXPECT_EQ(textEditor_.getText(), app_.document().document().source()) << phase;
+    EXPECT_EQ(textEditor_.getText(), app_.document().paneText()) << phase;
     EXPECT_FALSE(textEditor_.isTextChanged()) << phase;
     EXPECT_TRUE(app_.document().queue().empty()) << phase;
     EXPECT_EQ(app_.document().documentGeneration(), expectedDocumentGeneration_)
@@ -507,7 +507,7 @@ protected:
       return;
     }
 
-    const std::string source(app_.document().document().source());
+    const std::string source(app_.document().sourceText());
     // §concurrent-dom: hold a scoped read access for the XML/source inspection below - the call
     // chain (XMLNode::TryCast → entity resolution → getNodeLocation) hits guarded EntityHandle
     // accessors that assert under ConcurrentDom without a scoped access guard.
@@ -539,7 +539,7 @@ protected:
       return;
     }
 
-    const std::string source(app_.document().document().source());
+    const std::string source(app_.document().sourceText());
     std::optional<SourceRange> attributeLocation =
         xmlNode.getAttributeLocation(source, xml::XMLQualifiedNameRef(attrName));
     ASSERT_TRUE(attributeLocation.has_value())

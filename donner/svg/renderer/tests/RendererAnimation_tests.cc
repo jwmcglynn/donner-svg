@@ -1324,7 +1324,6 @@ TEST(RendererAnimation, SetNoneClearsStrokeDashesAndRestoresAfterSeeking) {
           stroke-dasharray="4 4">
       <set attributeName="stroke-dasharray" to="none" begin="1s" dur="1s"/>
     </line>)svg");
-  const std::string source(document.source());
   document.setTime(0);
   const auto dashed = RendererTestUtils::renderToAsciiImage(document).generated;
   EXPECT_THAT(dashed, testing::HasSubstr("@@@@....@@@@...."));
@@ -1336,7 +1335,6 @@ TEST(RendererAnimation, SetNoneClearsStrokeDashesAndRestoresAfterSeeking) {
     document.setTime(time);
     EXPECT_EQ(RendererTestUtils::renderToAsciiImage(document).generated, dashed);
   }
-  EXPECT_EQ(document.source(), source);
 }
 
 TEST(RendererAnimation, FractionalDurationFreezeRetainsEndpointAcrossSeeks) {

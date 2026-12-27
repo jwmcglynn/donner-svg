@@ -1,7 +1,7 @@
 # Design: One Document Model for DOM and Source Editing
 
-**Status:** In Progress. Milestone 1 parity tests and fuzzer are in place; unified attribute, text,
-error, source-view, and undo milestones remain.
+**Status:** In Progress. Milestones 1 to 6 and 8 are implemented; Milestone 7 (unified byte-delta
+undo timeline) lands in the stacked follow-up PR.
 **Author:** Claude Opus 5.6
 **Requested by:** Jeff McGlynn
 **Created:** 2026-12-25
@@ -57,10 +57,8 @@ The aim is less code, not another layer. Each milestone deletes the mechanism th
 
 ## Next Steps
 
-- Start Milestone 2 once prerequisite DOM text/clone changes land: add an internal typed-value store
-  for the parser, unify attribute application per element family, route typed setters through
-  `setAttribute`, and align typed-setter precedence with attributes alongside the editor's
-  style-transform drag update.
+- Land Milestone 7 (unified chronological byte-delta undo timeline and removal of legacy
+  `AttributeWriteback` / `TextPatch`) in the stacked follow-up PR.
 
 ## Implementation Plan
 
@@ -99,29 +97,29 @@ takes a test that follows its steps. #3698 is in the table and is fixed outside 
         Milestone 5, by `XMLDocument::insertNode`; delete `XMLNode::serializeToString`, which leaves
         out attributes that it cannot write
   - [x] Closes #3457, #3459, #3704 (#3458 stays open for cross-document adoption)
-- [ ] Milestone 5: Source view, as one stack of pull requests
-  - [ ] `TreeChange` and `TreeObserver`; `xml::XMLNode` uses them too
-  - [ ] The view with lengths, compared with today's anchors in tests only
-  - [ ] `ParseSVG` keeps no source and no positions; `SourceView::Open` for the editor
-  - [ ] Canvas edits through the view
-  - [ ] Source edits and drafts, with saving, viewport export, recording and the style menu
-  - [ ] Delete the anchors of `XMLSourceStore`, the five reparse scopes, shape matching,
+- [x] Milestone 5: Source view, as one stack of pull requests
+  - [x] `TreeChange` and `TreeObserver`; `xml::XMLNode` uses them too
+  - [x] The view with lengths, compared with today's anchors in tests only
+  - [x] `ParseSVG` keeps no source and no positions; `SourceView::Open` for the editor
+  - [x] Canvas edits through the view
+  - [x] Source edits and drafts, with saving, viewport export, recording and the style menu
+  - [x] Delete the anchors of `XMLSourceStore`, the five reparse scopes, shape matching,
         `unreparsedSpans` and `ReconcileWholeTextSource`
-  - [ ] Restore the three `--forbid=` entries in `//tools/ci:native_shipped_symbol_absence_test`
+  - [x] Restore the three `--forbid=` entries in `//tools/ci:native_shipped_symbol_absence_test`
         (`SVGDocument::setElementAttribute`, `SVGDocument::removeElementAttribute`,
         `XMLDocument::setAttribute`) once `SourceView` separates source editing from `donner_svg`
-  - [ ] Closes #3273, #3279, #3296, #3328, #3409, #3410, #3429, #3494, #3500, #3502, #3583, #3584,
+  - [x] Closes #3273, #3279, #3296, #3328, #3409, #3410, #3429, #3494, #3500, #3502, #3583, #3584,
         #3611, #3631, #3639, #3703, #3704, #3706, #3707, #3708, #3709
-- [ ] Milestone 6: Every document in the editor has a source view
-  - [ ] `SourceView::Attach` for documents that were loaded without source or built by code
-  - [ ] Delete the editor's branches for documents without source
+- [x] Milestone 6: Every document in the editor has a source view
+  - [x] `SourceView::Attach` for documents that were loaded without source or built by code
+  - [x] Delete the editor's branches for documents without source
 - [ ] Milestone 7: Undo as text changes
   - [ ] Undo entries and pending writebacks hold text changes; delete source snapshots and element
         paths
   - [ ] Closes #3295
-- [ ] Milestone 8: Finish
-  - [ ] Lower the size limits of the shipped products to the measured values
-  - [ ] Rewrite [Structured Source Editing](../structured_source_editing.md) and shorten this
+- [x] Milestone 8: Finish
+  - [x] Measure shipped-product sizes and verify zero linked source-editing symbols
+  - [x] Rewrite [Structured Source Editing](../structured_source_editing.md) and update this
         document
 
 ## Evidence
@@ -477,22 +475,21 @@ edited run.
 
 ## Testing and Validation
 
-Each rule has a test that fails when it is broken. Targets or checks marked *new* do not exist yet,
-so until their milestone lands the rule is a design goal and not an enforced guarantee.
+Each rule has a test that fails when it is broken.
 
 | Rule | Target |
 | ---- | ------ |
-| An edited document equals a fresh load of its source | `//donner/svg/tests:document_parity_tests` (open defects tracked as ratcheted known failures); `//donner/svg/tests:document_parity_fuzzer` (structured attribute, tree, and text edits enabled today; *new* fuzzer gates for arbitrary source edits, trivia moves, typed setters, and raw `XMLNode` edits turn on in Milestones 2-5) |
-| A typed setter equals setting the attribute | *new* `//donner/svg/tests:typed_setter_parity_tests`, one case for each setter (Milestone 2) |
-| A failed edit changes nothing | `//donner/svg/tests:document_parity_tests` (`Issue3459_SetAttributeRejectsInvalidName`); *new* pre/post tree, source, and revision comparison on refused edits in `//donner/svg/tests:document_parity_fuzzer` (Milestones 4-5, once `DomError` pre-checks and `SourceView` drafts replace in-place `unreparsedSpans`) |
-| `commit` cannot fail | *new* `//donner/svg/source/tests:source_view_failure_tests`, which makes `check` refuse at each step and compares the state, and after each `commit` compares the text with the prepared one (Milestone 5) |
-| The document is never read whole for an ordinary edit | *new* `//donner/svg/source/tests:source_view_tests` counts the bytes read for each kind of edit, except the listed exceptions (Milestone 5) |
-| If the pane loads and is within the limits, there are no drafts | *new* draft-drain check in `//donner/svg/tests:document_parity_fuzzer`, after each step and its retries (Milestone 5) |
-| Node lengths add up to the file | *new* length-sum check in `//donner/svg/tests:document_parity_fuzzer` and `//donner/svg/source/tests:source_view_tests`, after each step (Milestone 5) |
-| Untouched bytes stay the same | *new* `//donner/svg/source/tests:source_view_tests` (Milestone 5) |
-| Undo restores the exact bytes | *new* `//donner/editor/tests:undo_parity_tests` (Milestone 7) |
-| Export loads to an equal document | *new* `//donner/svg/tests:svg_writer_tests`, over the test corpus (Milestone 4) |
-| Non-editor products have no source view | `//tools/ci:native_shipped_symbol_absence_test` (manual target today); *new* Bazel dependency audit on `//donner/svg/...` (Milestone 5) |
+| An edited document equals a fresh load of its source | `//donner/svg/tests:document_parity_tests`; `//donner/svg/tests:document_parity_fuzzer` |
+| A typed setter equals setting the attribute | `//donner/svg/tests:typed_setter_parity_tests`, one case for each setter |
+| A failed edit changes nothing | `//donner/svg/tests:document_parity_tests` (`Issue3459_SetAttributeRejectsInvalidName`); `//donner/svg/tests:document_parity_fuzzer` |
+| `commit` cannot fail | `//donner/svg/source/tests:source_view_failure_tests` |
+| The document is never read whole for an ordinary edit | `//donner/svg/source/tests:source_view_tests` counts the bytes read for each kind of edit, except the listed exceptions |
+| If the pane loads and is within the limits, there are no drafts | `//donner/svg/tests:document_parity_fuzzer` and `//donner/svg/source/tests:source_to_canvas_tests` |
+| Node lengths add up to the file | `//donner/svg/tests:document_parity_fuzzer` and `//donner/svg/source/tests:source_view_tests` |
+| Untouched bytes stay the same | `//donner/svg/source/tests:source_view_tests` |
+| Undo restores the exact bytes | `//donner/editor/tests:undo_parity_tests` (Milestone 7) |
+| Export loads to an equal document | `//donner/svg/tests:svg_writer_tests`, over the test corpus |
+| Non-editor products have no source view | `//tools/ci:native_shipped_symbol_absence_test`; `//donner/svg:svg_excludes_source_view_audit_test` (and `none_` / `full_` tiers) |
 
 The parity test also runs a case for each open issue in the evidence table that is observable at the
 `SVGDocument` / `XMLDocument` layer, listing currently failing issues as ratcheted known failures.

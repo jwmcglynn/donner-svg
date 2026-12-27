@@ -961,8 +961,8 @@ void PenTool::beginPenSession(EditorApp& editor) {
   if (sessionBeforeSource_.has_value()) {
     return;  // Session already open - keep the original baseline.
   }
-  if (editor.document().hasDocument() && editor.document().document().hasSourceStore()) {
-    sessionBeforeSource_ = std::string(editor.document().document().source());
+  if (editor.document().hasSourceView()) {
+    sessionBeforeSource_ = std::string(editor.document().sourceText());
   }
 }
 

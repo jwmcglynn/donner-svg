@@ -567,7 +567,7 @@ TEST(EditorControlSessionTest, GestureReleaseWaitsForAHeldDocument) {
   EXPECT_TRUE(writerWaited) << "the release waited for the reader";
   EXPECT_TRUE(releasedInCall) << "nothing would retry a release left pending";
   EXPECT_THAT(
-      std::string(document.source()),
+      std::string(app.document().sourceText()),
       testing::AllOf(testing::HasSubstr(R"( width="30")"), testing::HasSubstr(R"( height="20")")));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
 }
@@ -592,14 +592,14 @@ TEST(EditorControlSessionTest, ReplayedShapeReleaseUsesTheReleaseFrameModifiers)
                                                   MouseModifiers{.shift = true});
   (void)app.flushFrame();
   ASSERT_THAT(
-      std::string(app.document().document().source()),
+      std::string(app.document().sourceText()),
       testing::AllOf(testing::HasSubstr(R"( width="30")"), testing::HasSubstr(R"( height="30")")))
       << "Shift held during the drag draws a square";
   EditorControlSessionTestAccess::replayMouseUp(session, Vector2d(40, 30), MouseModifiers{});
   (void)app.flushFrame();
 
   EXPECT_THAT(
-      std::string(app.document().document().source()),
+      std::string(app.document().sourceText()),
       testing::AllOf(testing::HasSubstr(R"( width="30")"), testing::HasSubstr(R"( height="20")")))
       << "the release frame has no Shift, so the drag ends as a 30 by 20 rectangle";
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));

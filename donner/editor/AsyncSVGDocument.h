@@ -26,9 +26,9 @@
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLParser.h"
-#include "donner/base/xml/XMLSourceStore.h"
 #include "donner/editor/CommandQueue.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -72,15 +72,13 @@ public:
   AsyncSVGDocument(AsyncSVGDocument&&) = delete;
   AsyncSVGDocument& operator=(AsyncSVGDocument&&) = delete;
 
-  /// Replace the inner document. Clears any pending commands - they would
-  /// reference now-invalid entities. Bumps the frame version.
+  /// Replace the inner document by attaching a \ref svg::source::SourceView.
+  /// Clears any pending commands - they would reference now-invalid entities.
+  /// Bumps the frame version.
   void setDocument(svg::SVGDocument document);
 
-  /// Whether this document was loaded or fully reparsed with the editor's established policy.
-  [[nodiscard]] bool usesEditorParserForSourceRecovery() const;
-
-  /// Current source-pane recovery identity, available only while the original policy is intact.
-  [[nodiscard]] std::optional<EditorCommand::SourceRecoveryState> sourceRecoveryState() const;
+  /// Replace the inner document with an already-opened \ref svg::source::SourceView.
+  void setDocument(svg::source::SourceView sourceView);
 
   /// Outcome of `setDocumentMaybeStructural`. `FullReplace` means the new
   /// doc differs structurally from the current one (or there was no
@@ -105,6 +103,9 @@ public:
   /// and we fall back to the standard `setDocument` path.
   ReplaceKind setDocumentMaybeStructural(svg::SVGDocument newDocument);
 
+  /// Structural-replace overload accepting an already-opened \ref svg::source::SourceView.
+  ReplaceKind setDocumentMaybeStructural(svg::source::SourceView newSourceView);
+
   /// Take ownership of the pending structural remap produced by the
   /// most recent `setDocumentMaybeStructural(Structural)` call. Returns
   /// an empty map if the last replacement was a `FullReplace` or nothing
@@ -115,14 +116,48 @@ public:
   }
 
   /// Whether a document has been loaded yet.
-  [[nodiscard]] bool hasDocument() const { return document_.has_value(); }
+  [[nodiscard]] bool hasDocument() const { return sourceView_.has_value(); }
 
   /// Direct access to the inner document. UI thread only. The render thread
   /// should hold the snapshot returned by `acquireRenderSnapshot()` instead.
-  [[nodiscard]] svg::SVGDocument& document() { return *document_; }
+  [[nodiscard]] svg::SVGDocument& document() { return sourceView_->document(); }
 
   /// Return the current parsed SVG document under the caller's document-access policy.
-  [[nodiscard]] const svg::SVGDocument& document() const { return *document_; }
+  [[nodiscard]] const svg::SVGDocument& document() const { return sourceView_->document(); }
+
+  /// Whether a live \ref svg::source::SourceView is attached (always true when `hasDocument()`).
+  [[nodiscard]] bool hasSourceView() const { return sourceView_.has_value(); }
+
+  /// Mutable access to the owned \ref svg::source::SourceView. UI thread only.
+  [[nodiscard]] svg::source::SourceView& sourceView() { return *sourceView_; }
+
+  /// Const access to the owned \ref svg::source::SourceView. UI thread only.
+  [[nodiscard]] const svg::source::SourceView& sourceView() const { return *sourceView_; }
+
+  /// Accepted source text matching the live document tree byte-for-byte.
+  [[nodiscard]] std::string_view sourceText() const {
+    return sourceView_.has_value() ? sourceView_->sourceText() : std::string_view();
+  }
+
+  /// Monotonic source revision maintained by \ref svg::source::SourceView.
+  [[nodiscard]] std::uint64_t sourceVersion() const {
+    return sourceView_.has_value() ? sourceView_->sourceVersion() : 0u;
+  }
+
+  /// Source-pane text including any unaccepted drafts and preserved trailing newline.
+  [[nodiscard]] std::string paneText() const {
+    return sourceView_.has_value() ? sourceView_->paneText() : std::string();
+  }
+
+  /// True when at least one malformed source draft is pending.
+  [[nodiscard]] bool hasDrafts() const {
+    return sourceView_.has_value() && sourceView_->hasDrafts();
+  }
+
+  /// True when any pending source draft exceeded a resource limit (blocks saving).
+  [[nodiscard]] bool hasLimitError() const {
+    return sourceView_.has_value() && sourceView_->hasLimitError();
+  }
 
   /// Push a command onto the per-frame queue. UI thread only.
   void applyMutation(EditorCommand command) { queue_.push(std::move(command)); }
@@ -131,12 +166,11 @@ public:
    * Apply an incremental source edit directly to the current document.
    *
    * Unlike \ref EditorCommand::Kind::ReplaceDocument, this preserves document identity and routes
-   * the edit through `donner/base/xml` so the XML source store owns both source bytes and emitted
-   * SVG mutations.
+   * the edit through \ref svg::source::SourceView.
    *
-   * @param intent Source edit request.
+   * @param edit Source edit request.
    */
-  xml::ApplySourceEditResult applySourceEdit(const xml::XMLEditIntent& intent);
+  xml::ApplySourceEditResult applySourceEdit(const svg::source::SourceEdit& edit);
 
   /// Publish the diagnostic of the document's own source in place of the last one, which is about
   /// an edit that was refused and that the user has taken back.
@@ -327,17 +361,10 @@ private:
   void publishParseDiagnostics(std::vector<ParseDiagnostic> warnings,
                                std::optional<ParseDiagnostic> fatalError);
 
-  std::optional<svg::SVGDocument> document_;
-  struct SourceRecoveryPolicy {
-    xml::XMLParser::Options parserOptions;
-    xml::XMLSourceStore::ResourceLimits sourceLimits;
-    std::weak_ptr<const xml::XMLSourceStore> sourceStore;
-    svg::SVGDocument::ResourcePolicySnapshot resources;
-    bool matchesSource(const xml::XMLDocument& document) const;
-  };
-  /// Capture only after an editor-owned parse; foreign installations clear this binding.
-  void captureSourceRecoveryPolicy();
-  std::optional<SourceRecoveryPolicy> sourceRecoveryPolicy_;
+  /// Drain pending byte deltas from `sourceView_` into `lastFlushResult_.sourceDeltas`.
+  void drainSourceViewDeltas();
+
+  std::optional<svg::source::SourceView> sourceView_;
   CommandQueue queue_;
   std::atomic<std::uint64_t> frameVersion_{0};
   std::atomic<std::uint64_t> documentGeneration_{0};

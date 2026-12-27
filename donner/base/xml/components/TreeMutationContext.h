@@ -7,14 +7,8 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcStringOrRef.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/TreeObserver.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
-
-namespace donner::xml {
-
-// Forward declaration
-struct XMLMutation;
-
-}  // namespace donner::xml
 
 namespace donner::components {
 
@@ -78,13 +72,10 @@ struct TreeMutationContext {
    * \ref donner::xml::XMLNode::replaceChild. Empty by default.
    *
    * The callback must call `change` once, which makes the change. It can then update what it
-   * derives from the tree, in the same lock if it uses one. `mutation` has the kind `NodeInserted`
-   * and the root of the inserted subtree. The change can destroy nodes that it removes.
-   *
-   * Edits through \ref donner::xml::XMLDocument return their mutations and do not call this.
+   * derives from the tree, in the same lock if it uses one. `insertedNode` is the root of the
+   * inserted subtree (or an invalid handle when not an insertion).
    */
-  std::function<void(const std::function<void()>& change, const donner::xml::XMLMutation& mutation)>
-      directChange;
+  std::function<void(const std::function<void()>& change, EntityHandle insertedNode)> directChange;
 
   /// The basic XML model never frees removed nodes, so there is nothing to retain.
   static std::shared_ptr<void> DefaultRetainRemovedNodes() { return nullptr; }
@@ -103,6 +94,12 @@ struct TreeMutationContext {
   static void DefaultSetValue(EntityHandle node, const RcStringOrRef& value) {
     node.get_or_emplace<donner::xml::components::XMLValueComponent>().value = RcString(value);
   }
+
+  /// Optional observer (for example a source view) kept in sync via \ref ExecuteTreeChanges.
+  TreeObserver* observer = nullptr;
+
+  /// Optional document-layer hooks invoked by \ref ExecuteTreeChanges.
+  TreeModelHooks modelHooks;
 
   /// Basic XML defaults - operate on \ref TreeComponent directly.
   static void DefaultInsertBefore(EntityHandle parent, EntityHandle newNode,

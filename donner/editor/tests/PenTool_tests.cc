@@ -448,7 +448,7 @@ TEST_F(PenToolTest, FirstClickInsertsSelectedPath) {
   EXPECT_EQ(inserted.d(), "M 10 20");
   ASSERT_EQ(app.selectedElements().size(), 1u);
   EXPECT_EQ(app.selectedElements().front(), inserted);
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   const std::size_t pathOffset = source.find(R"(<path d="M 10 20")");
   const std::size_t svgCloseOffset = source.find("</svg>");
   ASSERT_NE(pathOffset, std::string::npos);
@@ -540,7 +540,7 @@ TEST_F(PenToolTest, FirstClickExpandsSelfClosingSvgRoot) {
   tool.onMouseDown(app, Vector2d(10.0, 20.0), MouseModifiers{});
   ASSERT_TRUE(app.flushFrame());
 
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   const std::size_t pathOffset = source.find(R"(<path d="M 10 20")");
   const std::size_t svgCloseOffset = source.find("</svg>");
   ASSERT_NE(pathOffset, std::string::npos);
@@ -555,7 +555,7 @@ TEST_F(PenToolTest, FirstClickInsertsInsideSvgWithXmlDeclaration) {
   tool.onMouseDown(app, Vector2d(10.0, 20.0), MouseModifiers{});
   ASSERT_TRUE(app.flushFrame());
 
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   const std::size_t pathOffset = source.find(R"(<path d="M 10 20")");
   const std::size_t svgCloseOffset = source.find("</svg>");
   ASSERT_NE(pathOffset, std::string::npos);
@@ -590,7 +590,7 @@ TEST_F(PenToolTest, ClosedPathInATransformedLayerUndoesAndRedoesAsOneStep) {
       app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
       <g id="layer" transform="translate(10 20) scale(2)"/>
     </svg>)svg"));
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   for (const Vector2d& point : {Vector2d(30, 40), Vector2d(50, 40), Vector2d(50, 60)}) {
     tool.onMouseDown(app, point, MouseModifiers{});
     tool.onMouseUp(app, point);
@@ -605,7 +605,7 @@ TEST_F(PenToolTest, ClosedPathInATransformedLayerUndoesAndRedoesAsOneStep) {
 
   app.undo();
   (void)app.flushFrame();
-  EXPECT_EQ(std::string(app.document().document().source()), before);
+  EXPECT_EQ(std::string(app.document().sourceText()), before);
   app.redo();
   (void)app.flushFrame();
   EXPECT_EQ(path().d(), "M 10 10 L 20 10 L 20 20 Z");
@@ -667,7 +667,7 @@ TEST_F(PenToolTest, FirstClickInsertsInsideDonnerSplashRoot) {
   tool.onMouseDown(app, Vector2d(10.0, 20.0), MouseModifiers{});
   ASSERT_TRUE(app.flushFrame());
 
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   const std::size_t pathOffset = source.find(R"(<path d="M 10 20")");
   const std::size_t svgCloseOffset = source.rfind("</svg>");
   ASSERT_NE(pathOffset, std::string::npos);
@@ -752,13 +752,13 @@ TEST_F(PenToolTest, CancelCreatedDraftRemovesPathAndSelection) {
 }
 
 TEST_F(PenToolTest, CancelWithoutDraftIsNoOp) {
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
 
   tool.cancel(app);
 
   EXPECT_FALSE(app.flushFrame());
   EXPECT_FALSE(tool.isDrafting());
-  EXPECT_EQ(app.document().document().source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
 }
 
 TEST_F(PenToolTest, RemoveLastAnchorIsNoOpDuringDrag) {
@@ -799,7 +799,7 @@ TEST_F(PenToolTest, ConsecutiveClicksBeforeFlushStayInsideSvgRoot) {
   ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, selectTool, textEditor);
 
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
+  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
   const std::size_t pathOffset = textEditor.getText().find(R"(d="M 10 20 L 30 40")");
   const std::size_t svgCloseOffset = textEditor.getText().find("</svg>");
   ASSERT_NE(pathOffset, std::string::npos);
@@ -879,7 +879,7 @@ TEST_F(PenToolTest, FinalizedPenPathStaysInsideSvgRootSource) {
   ASSERT_TRUE(app.flushFrame());
   EXPECT_FALSE(tool.isDrafting());
 
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   const std::size_t pathOffset = source.find("<path");
   const std::size_t svgCloseOffset = source.rfind("</svg>");
   ASSERT_NE(pathOffset, std::string::npos) << source;
@@ -1278,13 +1278,13 @@ TEST_F(PenToolTest, CommandClickWithNonEditableSelectionDoesNotStartDraft) {
     app.setSelection(std::move(selection));
 
     PenTool localTool;
-    const std::string before(app.document().document().source());
+    const std::string before(app.document().sourceText());
     localTool.onMouseDown(app, Vector2d(50.0, 50.0), command);
     localTool.onMouseUp(app, Vector2d(50.0, 50.0));
 
     EXPECT_FALSE(localTool.isDrafting()) << scenario.svg;
     EXPECT_FALSE(app.flushFrame()) << scenario.svg;
-    EXPECT_EQ(app.document().document().source(), before) << scenario.svg;
+    EXPECT_EQ(app.document().sourceText(), before) << scenario.svg;
   }
 }
 
@@ -1671,7 +1671,7 @@ TEST_F(PenToolTest, GenericSourceDeltasMirrorPenChangesIntoTextPane) {
   ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, selectTool, textEditor);
 
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
+  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
   const std::size_t pathOffset = textEditor.getText().find(R"(<path d="M 10 20")");
   const std::size_t svgCloseOffset = textEditor.getText().find("</svg>");
   ASSERT_NE(pathOffset, std::string::npos);
@@ -1682,7 +1682,7 @@ TEST_F(PenToolTest, GenericSourceDeltasMirrorPenChangesIntoTextPane) {
   ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, selectTool, textEditor);
 
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
+  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
   EXPECT_NE(textEditor.getText().find(R"(d="M 10 20 L 30 40")"), std::string::npos);
 }
 
@@ -1715,7 +1715,7 @@ TEST_F(PenToolTest, FirstClickInDirtyTextPaneStaysInsideCurrentSvgRoot) {
   ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, selectTool, textEditor);
 
-  EXPECT_EQ(textEditor.getText(), app.document().document().source());
+  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
   EXPECT_FALSE(app.document().document().querySelector("#old").has_value());
   EXPECT_TRUE(app.document().document().querySelector("path").has_value());
 }
@@ -1822,7 +1822,7 @@ TEST_F(PenToolLiveSyncTest, FinalizedPenPathRendersThroughLiveSourceSync) {
   ASSERT_TRUE(tool.commitOpenPath(app));
   Settle();
 
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   const std::size_t pathOffset = source.find("<path");
   const std::size_t svgCloseOffset = source.rfind("</svg>");
   ASSERT_NE(pathOffset, std::string::npos)
@@ -1876,7 +1876,7 @@ TEST_F(PenToolLiveSyncTest, FillChangeOnNewPathUpdatesRenderedPixels) {
   ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#ff0000"));
   Settle();
 
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   EXPECT_NE(source.find("fill: #ff0000"), std::string::npos)
       << "The source pane update must include the selected path fill change:\n"
       << source;
@@ -1922,7 +1922,7 @@ TEST_F(PenToolLiveSyncTest, FillChangeOnClosedNewPathUpdatesRenderedPixels) {
   ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#ff0000"));
   Settle();
 
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   EXPECT_NE(source.find("fill: #ff0000"), std::string::npos)
       << "The source pane update must include the selected closed-path fill change:\n"
       << source;
@@ -1970,7 +1970,7 @@ TEST_F(PenToolLiveSyncTest, FillChangeOnDraftPathUpdatesRenderedPixels) {
   ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#ff0000"));
   Settle();
 
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   EXPECT_NE(source.find("fill: #ff0000"), std::string::npos)
       << "The source pane update must include the selected draft path fill change:\n"
       << source;
@@ -2746,7 +2746,7 @@ TEST_F(PenToolTest, UneditedResumeLeavesAnotherQueuedUndoInPlace) {
   ASSERT_THAT(tool.isDrafting(), ::testing::IsTrue());
 
   // Another edit queues its own undo for the same flush while the pen draft is open.
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
   app.applyMutation(EditorCommand::SetAttributeCommand(*rect, "width", "7"));
   app.recordDocumentSourceUndoOnNextFlush("Resize rect", *rect, before);
   tool.onKeyDown(app, ToolKey::Enter);

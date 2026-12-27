@@ -23,6 +23,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg {
 namespace {
@@ -147,10 +148,11 @@ TEST(MixedContentText, AppendTextTwiceDrawsBoth) {
 struct ChangeCase {
   std::string name;
   std::string source;
-  void (*change)(SVGDocument& document);
+  void (*change)(SVGDocument& document) = nullptr;
   std::string expected;
   /// False for text set through the DOM, which the source does not record.
   bool inSource = true;
+  void (*viewChange)(source::SourceView& view) = nullptr;
 
   friend void PrintTo(const ChangeCase& testCase, std::ostream* os) { *os << testCase.name; }
 };
@@ -159,13 +161,22 @@ class MixedContentTextChange : public testing::TestWithParam<ChangeCase> {};
 
 TEST_P(MixedContentTextChange, DrawsLikeNewParse) {
   const ChangeCase& testCase = GetParam();
-  SVGDocument document = Parse(Svg(testCase.source));
-  testCase.change(document);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  source::SourceView view =
+      std::move(source::SourceView::Open(Svg(testCase.source), warnings).result());
+  SVGDocument& document = view.document();
+  RegisterFontsFromDirectoryForTesting(
+      document, Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts"));
+  if (testCase.viewChange) {
+    testCase.viewChange(view);
+  } else {
+    testCase.change(document);
+  }
   SVGDocument reference = Parse(Svg(testCase.expected));
   EXPECT_THAT(TextBetweenChildren(document), ElementsAreArray(TextBetweenChildren(reference)));
   ExpectDrawsLike(document, Svg(testCase.expected), testCase.name + "_expected");
   if (testCase.inSource) {
-    ExpectDrawsLike(document, document.source(), testCase.name + "_source");
+    ExpectDrawsLike(document, view.sourceText(), testCase.name + "_source");
   }
 }
 
@@ -319,64 +330,64 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<ChangeCase>& info) { return info.param.name; });
 
 /// Replaces the first occurrence of \p from in the source.
-void EditSource(SVGDocument& document, std::string_view from, std::string_view to) {
-  const std::size_t start = document.source().find(from);
-  const xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + from.size())},
-      .replacement = to,
-      .sourceVersion = document.sourceVersion(),
+void EditSource(source::SourceView& view, std::string_view from, std::string_view to) {
+  const std::size_t start = view.sourceText().find(from);
+  const source::SourceEditResult result = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + from.size(),
+      .replacement = std::string(to),
+      .expectedVersion = view.sourceVersion(),
   });
-  EXPECT_THAT(result.applied, testing::IsTrue());
+  EXPECT_THAT(result.accepted, testing::IsTrue());
   EXPECT_THAT(result.diagnostic, testing::Eq(std::nullopt));
 }
 
 INSTANTIATE_TEST_SUITE_P(
     SourceEdits, MixedContentTextChange,
     testing::Values(
-        ChangeCase{"edit", std::string(kMixedText),
-                   [](SVGDocument& document) { EditSource(document, "you", "yes"); },
-                   Text(R"(Hel<tspan fill="red">lo</tspan> yes)")},
-        ChangeCase{"second_edit", std::string(kMixedText),
-                   [](SVGDocument& document) {
-                     EditSource(document, "you", "yes");
-                     EditSource(document, "yes", "yet");
-                   },
-                   Text(R"(Hel<tspan fill="red">lo</tspan> yet)")},
-        ChangeCase{"edit_after_comment", Text("Hel<!-- c -->lo"),
-                   [](SVGDocument& document) { EditSource(document, "lo<", "p<"); }, Text("Help")},
-        ChangeCase{"edit_before_cdata", Text("Hel<![CDATA[lo]]>"),
-                   [](SVGDocument& document) { EditSource(document, "Hel", "Jel"); },
-                   Text("Jello")},
-        ChangeCase{"second_edit_after_comment", Text("Hel<!-- c -->lo"),
-                   [](SVGDocument& document) {
-                     EditSource(document, "lo<", "p<");
-                     EditSource(document, "p<", "m<");
-                   },
-                   Text("Helm")},
-        ChangeCase{"edit_into_comment_only", Text("<!-- c -->"),
-                   [](SVGDocument& document) { EditSource(document, "-->", "-->ab"); }, Text("ab")},
-        ChangeCase{"edit_nested_span_twice", kNestedSpans,
-                   [](SVGDocument& document) {
-                     EditSource(document, ">b<", ">x<");
-                     EditSource(document, ">x<", ">y<");
-                   },
-                   Text(R"(a<tspan fill="red">y<tspan fill="blue">c</tspan>d</tspan>e)")},
+        ChangeCase{"edit", std::string(kMixedText), nullptr,
+                   Text(R"(Hel<tspan fill="red">lo</tspan> yes)"), true,
+                   [](source::SourceView& view) { EditSource(view, "you", "yes"); }},
+        ChangeCase{"second_edit", std::string(kMixedText), nullptr,
+                   Text(R"(Hel<tspan fill="red">lo</tspan> yet)"), true,
+                   [](source::SourceView& view) {
+                     EditSource(view, "you", "yes");
+                     EditSource(view, "yes", "yet");
+                   }},
+        ChangeCase{"edit_after_comment", Text("Hel<!-- c -->lo"), nullptr, Text("Help"), true,
+                   [](source::SourceView& view) { EditSource(view, "lo<", "p<"); }},
+        ChangeCase{"edit_before_cdata", Text("Hel<![CDATA[lo]]>"), nullptr, Text("Jello"), true,
+                   [](source::SourceView& view) { EditSource(view, "Hel", "Jel"); }},
+        ChangeCase{"second_edit_after_comment", Text("Hel<!-- c -->lo"), nullptr, Text("Helm"),
+                   true,
+                   [](source::SourceView& view) {
+                     EditSource(view, "lo<", "p<");
+                     EditSource(view, "p<", "m<");
+                   }},
+        ChangeCase{"edit_into_comment_only", Text("<!-- c -->"), nullptr, Text("ab"), true,
+                   [](source::SourceView& view) { EditSource(view, "-->", "-->ab"); }},
+        ChangeCase{"edit_nested_span_twice", kNestedSpans, nullptr,
+                   Text(R"(a<tspan fill="red">y<tspan fill="blue">c</tspan>d</tspan>e)"), true,
+                   [](source::SourceView& view) {
+                     EditSource(view, ">b<", ">x<");
+                     EditSource(view, ">x<", ">y<");
+                   }},
         ChangeCase{"set_namespace", std::string(kMixedText),
                    [](SVGDocument& document) {
                      document.svgElement().setAttribute(xml::XMLQualifiedNameRef("xmlns", "x"),
                                                         "urn:x");
                    },
                    std::string(kMixedText)},
-        ChangeCase{"edit_in_namespace", std::string(kMixedText),
-                   [](SVGDocument& document) {
-                     EditSource(document, "<text ", R"(<text xmlns:x="urn:x" )");
-                   },
-                   std::string(kMixedText)},
-        ChangeCase{"edit_in_namespace_after_comment", Text("Hel<!-- c -->lo"),
-                   [](SVGDocument& document) {
-                     EditSource(document, "<text ", R"(<text xmlns:x="urn:x" )");
-                   },
-                   Text("Hello")},
+        ChangeCase{"edit_in_namespace", std::string(kMixedText), nullptr, std::string(kMixedText),
+                   true,
+                   [](source::SourceView& view) {
+                     EditSource(view, "<text ", R"(<text xmlns:x="urn:x" )");
+                   }},
+        ChangeCase{"edit_in_namespace_after_comment", Text("Hel<!-- c -->lo"), nullptr,
+                   Text("Hello"), true,
+                   [](source::SourceView& view) {
+                     EditSource(view, "<text ", R"(<text xmlns:x="urn:x" )");
+                   }},
         ChangeCase{"set_text_then_namespace", kTwoSpans,
                    [](SVGDocument& document) {
                      SVGTextElement text = Get(document, "#t").cast<SVGTextElement>();
@@ -384,12 +395,12 @@ INSTANTIATE_TEST_SUITE_P(
                      text.setAttribute(xml::XMLQualifiedNameRef("xmlns", "x"), "urn:x");
                    },
                    Text("x"), false},
-        ChangeCase{"delete_child_after_edit", std::string(kMixedText),
-                   [](SVGDocument& document) {
-                     EditSource(document, "you", "yes");
-                     document.removeElement(Get(document, "tspan"));
-                   },
-                   Text("Hel yes")}),
+        ChangeCase{"delete_child_after_edit", std::string(kMixedText), nullptr, Text("Hel yes"),
+                   true,
+                   [](source::SourceView& view) {
+                     EditSource(view, "you", "yes");
+                     view.document().removeElement(Get(view.document(), "tspan"));
+                   }}),
     [](const testing::TestParamInfo<ChangeCase>& info) { return info.param.name; });
 
 TEST(MixedContentText, KeepsOrderAfterMove) {
@@ -446,19 +457,21 @@ TEST(MixedContentText, RepeatedAppendAndRemoveKeepsChunksBounded) {
 }
 
 TEST(MixedContentText, RepeatedRejectedEditsKeepChunksBounded) {
-  parser::SVGParser::Options options;
-  options.maximumContentProjectionChunks = 5;
+  source::SourceView::Options options;
+  options.parseOptions.maximumContentProjectionChunks = 5;
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(Svg(Text("a<tspan/>b<tspan/>c")), warnings, options);
+  auto parsed = source::SourceView::Open(Svg(Text("a<tspan/>b<tspan/>c")), warnings, options);
   ASSERT_THAT(parsed, NoParseError());
-  SVGDocument document = std::move(parsed).result();
+  source::SourceView view = std::move(parsed).result();
+  SVGDocument& document = view.document();
 
-  const auto replace = [&document](std::string_view from, std::string_view to) {
-    const std::size_t start = document.source().find(from);
-    return document.applySourceEdit(xml::XMLEditIntent{
-        .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + from.size())},
-        .replacement = to,
-        .sourceVersion = document.sourceVersion(),
+  const auto replace = [&view](std::string_view from, std::string_view to) {
+    const std::size_t start = view.sourceText().find(from);
+    return view.applyEdit(source::SourceEdit{
+        .start = start,
+        .end = start + from.size(),
+        .replacement = std::string(to),
+        .expectedVersion = view.sourceVersion(),
     });
   };
   for (int i = 0; i < 20; ++i) {

@@ -12,8 +12,8 @@
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/CustomPropertyMap.h"
 #include "donner/svg/components/style/ExternalUseStyleContext.h"
-#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg::components {
 namespace {
@@ -83,7 +83,7 @@ TEST(CustomPropertyRetentionTest, BatchedProvenanceKeepsLocalWinnerAtExternalUse
   auto parsedHost = parser::SVGParser::ParseSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><use id="host" style="--host: red"/></svg>)",
       warnings);
-  auto parsedExternal = parser::SVGParser::ParseSVG(
+  auto parsedExternal = source::SourceView::Open(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g id="occurrence">
         <rect id="leaf" style="--local: blue; fill: var(--host)"/>
       </g></svg>)svg",
@@ -91,7 +91,8 @@ TEST(CustomPropertyRetentionTest, BatchedProvenanceKeepsLocalWinnerAtExternalUse
   ASSERT_THAT(parsedHost, NoParseError());
   ASSERT_THAT(parsedExternal, NoParseError());
   auto host = std::move(parsedHost).result();
-  auto external = std::move(parsedExternal).result();
+  source::SourceView externalView = std::move(parsedExternal).result();
+  SVGDocument& external = externalView.document();
   const auto use = host.querySelector("#host");
   const auto occurrence = external.querySelector("#occurrence");
   const auto leaf = external.querySelector("#leaf");
@@ -110,7 +111,7 @@ TEST(CustomPropertyRetentionTest, BatchedProvenanceKeepsLocalWinnerAtExternalUse
   EXPECT_THAT(leaf->getComputedStyle().fill.get(),
               Optional(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)))));
 
-  const auto offset = external.source().find("--local:");
+  const auto offset = externalView.sourceText().find("--local:");
   ASSERT_NE(offset, std::string_view::npos);
   const auto localRange = Optional(
       testing::AllOf(testing::Field("start", &SourceRange::start, FileOffset::Offset(offset)),

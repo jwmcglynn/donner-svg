@@ -636,7 +636,7 @@ public:
       : app_(app),
         document_(app.document().document()),
         access_(document_.writeAccess()),
-        before_(document_.source()),
+        before_(app.document().sourceText()),
         index_(document_),
         target_(std::move(target)),
         members_(target_),

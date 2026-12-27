@@ -1001,7 +1001,7 @@ void EditorShell::copySelectedShapesToClipboard() {
     return;
   }
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(app_.document().document(), app_.selectedElements());
+      copySelectionToPayload(app_.document().sourceView(), app_.selectedElements());
   if (!payload.has_value()) {
     return;
   }
@@ -1020,7 +1020,7 @@ void EditorShell::cutSelectedShapesToClipboard() {
   }
   // INVARIANT: Delete only after serialization succeeds. A failed Cut must preserve the artwork.
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(app_.document().document(), app_.selectedElements());
+      copySelectionToPayload(app_.document().sourceView(), app_.selectedElements());
   if (!payload.has_value()) {
     return;
   }
@@ -1039,7 +1039,7 @@ void EditorShell::pasteShapesFromClipboard(bool inFront) {
   }
 
   svg::SVGDocument& document = app_.document().document();
-  if (!document.hasSourceStore()) {
+  if (!app_.document().hasSourceView()) {
     return;
   }
 
@@ -1052,7 +1052,7 @@ void EditorShell::pasteShapesFromClipboard(bool inFront) {
     }
   }
 
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app_.document().sourceText());
   app_.recordDocumentSourceUndoOnNextFlush("Paste shapes", document.svgElement(), sourceBefore);
   app_.applyMutation(
       EditorCommand::PasteShapesCommand(std::move(*payload), inFront, std::move(selectedGroup)));

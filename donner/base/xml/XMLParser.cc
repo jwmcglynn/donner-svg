@@ -31,12 +31,6 @@
 
 namespace donner::xml {
 
-/// Source policy owns no document or source store, so it cannot retain an obsolete registry.
-struct XMLSourceParseOptions {
-  XMLParser::Options options;
-  std::weak_ptr<const XMLSourceStore> sourceStore;
-};
-
 using donner::ParseDiagnostic;
 using donner::ParseResult;
 
@@ -477,19 +471,11 @@ public:
         maxEntityDeclarationBytes_(options.maxEntityDeclarationBytes),
         maxNestingDepth_(options.maxNestingDepth),
         warningSink_(warningSink) {
-    document_.setSource(std::string(text), options.maximumInputSize);
     auto& documentContext = document_.registry().ctx().get<components::XMLDocumentContext>();
     documentContext.maximumSourceEditTreeNodes = options.maxElements;
     documentContext.maximumSourceEditTreeDepth = options.maxNestingDepth;
     documentContext.maximumSourceEditTotalAttributes = options.maxTotalAttributes;
-    const XMLParser::Options defaults;
-    documentContext.sourceRequiresDocumentEntityParser =
-        options.disableEntityTranslation || options.maxEntityDepth != defaults.maxEntityDepth ||
-        options.maxEntitySubstitutions != defaults.maxEntitySubstitutions ||
-        options.maxEntityDeclarations != defaults.maxEntityDeclarations ||
-        options.maxEntityDeclarationBytes != defaults.maxEntityDeclarationBytes;
-    documentContext.sourceParserOptions = std::make_shared<const XMLSourceParseOptions>(
-        XMLSourceParseOptions{options, documentContext.sourceStoreHolder->store});
+    documentContext.maximumSourceEditAttributesPerElement = options.maxAttributesPerElement;
   }
 
   bool isWhitespace(char ch) const {
@@ -1489,7 +1475,9 @@ private:
     }
     // Create declaration
     XMLNode declaration = XMLNode::CreateXMLDeclarationNode(document_);
-    declaration.setSourceStartOffset(startOffset);
+    if (options_.trackSourceOffsets) {
+      declaration.setSourceStartOffset(startOffset);
+    }
 
     // Skip whitespace before attributes or ?>
     skipWhitespace(remaining_);
@@ -1513,8 +1501,10 @@ private:
     }
 
     const FileOffset endOffset = currentOffset(remaining_);
-    declaration.setSourceEndOffset(endOffset);
-    declaration.setOpeningTagLocation(SourceRange{startOffset, endOffset});
+    if (options_.trackSourceOffsets) {
+      declaration.setSourceEndOffset(endOffset);
+      declaration.setOpeningTagLocation(SourceRange{startOffset, endOffset});
+    }
     return declaration;
   }
 
@@ -1533,6 +1523,41 @@ private:
     }
   }
 
+  void recordDelimitedNodeLocations(XMLNode& node, FileOffset startOffset, std::size_t openLen,
+                                    std::size_t closeLen,
+                                    std::optional<FileOffset> valueStartOverride = std::nullopt) {
+    if (!options_.trackSourceOffsets) {
+      return;
+    }
+    node.setSourceStartOffset(startOffset);
+    const FileOffset endOffset = currentOffset(remaining_);
+    node.setSourceEndOffset(endOffset);
+    if (std::optional<SourceRange> openingRange =
+            MakeTrimmedRange(startOffset, endOffset, 0, closeLen);
+        openingRange.has_value() && openingRange->start.offset.has_value() &&
+        openingRange->end.offset.has_value() &&
+        *openingRange->end.offset >= *openingRange->start.offset + openLen) {
+      node.setOpeningTagLocation(SourceRange{
+          openingRange->start,
+          FileOffset::Offset(*openingRange->start.offset + openLen),
+      });
+    }
+    if (std::optional<SourceRange> closingRange =
+            MakeTrimmedRange(startOffset, endOffset, openLen, 0);
+        closingRange.has_value() && closingRange->end.offset.has_value() &&
+        *closingRange->end.offset >= closeLen) {
+      node.setClosingTagLocation(SourceRange{
+          FileOffset::Offset(*closingRange->end.offset - closeLen),
+          closingRange->end,
+      });
+    }
+    const std::size_t trimStart = valueStartOverride.has_value() ? 0 : openLen;
+    if (std::optional<SourceRange> valueRange = MakeTrimmedRange(
+            valueStartOverride.value_or(startOffset), endOffset, trimStart, closeLen)) {
+      node.setValueLocation(*valueRange);
+    }
+  }
+
   // Parse XML comment (<!--...)
   ParseResult<std::optional<XMLNode>> parseComment(FileOffset startOffset) {
     const FileOffset valueStartOffset = currentOffset(remaining_);
@@ -1544,40 +1569,15 @@ private:
     const RcString commentBody = materializeCommentBody(maybeComment.value());
     warnIfCommentContainsDoubleHyphen(commentBody, startOffset);
 
-    // If Comment nodes are enabled
-    if (options_.parseComments) {
-      if (auto maybeError = countTreeNode(startOffset)) {
-        return std::move(maybeError.value());
-      }
-      XMLNode commentNode = XMLNode::CreateCommentNode(document_, commentBody);
-      commentNode.setSourceStartOffset(startOffset);
-      const FileOffset endOffset = currentOffset(remaining_);
-      commentNode.setSourceEndOffset(endOffset);
-      if (std::optional<SourceRange> openingRange = MakeTrimmedRange(startOffset, endOffset, 0, 3);
-          openingRange.has_value() && openingRange->start.offset.has_value() &&
-          openingRange->end.offset.has_value() &&
-          *openingRange->end.offset >= *openingRange->start.offset + 4) {
-        commentNode.setOpeningTagLocation(SourceRange{
-            openingRange->start,
-            FileOffset::Offset(*openingRange->start.offset + 4),
-        });
-      }
-      if (std::optional<SourceRange> closingRange = MakeTrimmedRange(startOffset, endOffset, 4, 0);
-          closingRange.has_value() && closingRange->end.offset.has_value() &&
-          *closingRange->end.offset >= 3) {
-        commentNode.setClosingTagLocation(SourceRange{
-            FileOffset::Offset(*closingRange->end.offset - 3),
-            closingRange->end,
-        });
-      }
-      if (std::optional<SourceRange> valueRange =
-              MakeTrimmedRange(valueStartOffset, endOffset, 0, 3)) {
-        commentNode.setValueLocation(*valueRange);
-      }
-      return std::make_optional(commentNode);
-    } else {
+    if (!options_.parseComments) {
       return std::optional<XMLNode>(std::nullopt);
     }
+    if (auto maybeError = countTreeNode(startOffset)) {
+      return std::move(maybeError.value());
+    }
+    XMLNode commentNode = XMLNode::CreateCommentNode(document_, commentBody);
+    recordDelimitedNodeLocations(commentNode, startOffset, 4, 3, valueStartOffset);
+    return std::make_optional(commentNode);
   }
 
   /**
@@ -1594,6 +1594,57 @@ private:
     return (ch == '"' || ch == '\'') ? ch : '\0';
   }
 
+  std::optional<ParseDiagnostic> parseDoctypeEntityAt(size_t& i) {
+    const size_t closePos = FindEntityDeclEnd(remaining_, i + 8);
+    if (closePos == std::string_view::npos) {
+      return createParseError("Unterminated <!ENTITY declaration in DOCTYPE");
+    }
+    ChunkedString entityDecl = remaining_.substr(i, closePos - i + 1);
+    if (auto maybeErr = parseEntityDeclInDoctype(entityDecl)) {
+      return maybeErr;
+    }
+    i = closePos;
+    return std::nullopt;
+  }
+
+  bool startsEntityDeclAt(size_t i, bool inInternalSubset) const {
+    return options_.parseCustomEntities && inInternalSubset && i + 8 < remaining_.size() &&
+           remaining_.substr(i, 8) == std::string_view("<!ENTITY");
+  }
+
+  ParseResult<size_t> scanDoctypeEnd() {
+    int bracketLevel = 0;
+    bool inInternalSubset = false;
+    char literalQuote = '\0';
+    const CharScanner chars(remaining_);
+    for (size_t i = 0; i < remaining_.size(); ++i) {
+      const char c = chars[i];
+      if (c == '\0') {
+        return createParseError("Unexpected end of data, found embedded null character");
+      }
+      literalQuote = NextDoctypeLiteralQuote(literalQuote, c);
+      if (c == '[') {
+        ++bracketLevel;
+        inInternalSubset = true;
+        document_.registry()
+            .ctx()
+            .get<components::XMLDocumentContext>()
+            .declaredDoctypeInternalSubset |= (literalQuote == '\0');
+      } else if (c == ']') {
+        bracketLevel = std::max(0, bracketLevel - 1);
+        inInternalSubset = bracketLevel > 0;
+      } else if (c == '>' && bracketLevel == 0) {
+        return i;
+      } else if (startsEntityDeclAt(i, inInternalSubset)) {
+        if (auto maybeErr = parseDoctypeEntityAt(i)) {
+          return std::move(*maybeErr);
+        }
+      }
+    }
+    return createParseError(inInternalSubset ? "Doctype node missing closing ']'"
+                                             : "Doctype node missing closing '>'");
+  }
+
   /**
    * Parse DOCTYPE, e.g. `<!DOCTYPE root [ ... ]>`
    *
@@ -1602,87 +1653,24 @@ private:
    */
   ParseResult<std::optional<XMLNode>> parseDoctype(FileOffset startOffset) {
     const FileOffset valueStartOffset = currentOffset(remaining_);
-
-    // We read until the first '>' at nesting level 0, while also handling the internal subset
-    // `[...]`
-    int bracketLevel = 0;
-    bool foundEnd = false;
-    bool inInternalSubset = false;
-
-    size_t i = 0;
-    // Quote state tracked only to decide whether a '[' opens the internal subset for the
-    // document-level flag below. A '[' inside a quoted external identifier, as in
-    // `<!DOCTYPE svg SYSTEM "schema[v2].dtd">`, declares nothing.
-    char literalQuote = '\0';
-    const CharScanner chars(remaining_);  // remaining_ is only read, never modified, in this loop.
-    while (i < remaining_.size()) {
-      char c = chars[i];
-      if (c == '\0') {
-        return createParseError("Unexpected end of data, found embedded null character");
-      }
-      literalQuote = NextDoctypeLiteralQuote(literalQuote, c);
-      if (c == '[') {
-        bracketLevel++;
-        inInternalSubset = true;
-        // Only an unquoted '[' opens the internal subset. Recorded even when `parseDoctype` is
-        // off: the declarations are resolved and expanded either way, so consumers that
-        // reproduce the document from the tree must know. Accumulated with `|=` so a later
-        // quoted bracket cannot clear a subset already seen.
-        document_.registry()
-            .ctx()
-            .get<components::XMLDocumentContext>()
-            .declaredDoctypeInternalSubset |= (literalQuote == '\0');
-      } else if (c == ']') {
-        bracketLevel--;
-        if (bracketLevel < 0) {
-          bracketLevel = 0;  // Malformed but we won't crash
-        }
-        if (bracketLevel == 0) {
-          inInternalSubset = false;
-        }
-      } else if (c == '>' && bracketLevel == 0) {
-        // Doctype ends here
-        foundEnd = true;
-        break;
-      } else if (options_.parseCustomEntities && inInternalSubset && i + 8 < remaining_.size() &&
-                 remaining_.substr(i, 8) == std::string_view("<!ENTITY")) {
-        // Find the matching '>' that is not inside quotes
-        const size_t closePos = FindEntityDeclEnd(remaining_, i + 8);
-        if (closePos == std::string_view::npos) {
-          return createParseError("Unterminated <!ENTITY declaration in DOCTYPE");
-        }
-
-        // Grab the entire substring <!...>
-        ChunkedString entityDecl = remaining_.substr(i, closePos - i + 1);
-
-        if (auto maybeErr = parseEntityDeclInDoctype(entityDecl)) {
-          return maybeErr.value();
-        }
-
-        // Advance i to the '>' so the outer for-loop can continue
-        i = closePos;
-      }
-
-      i++;
+    auto maybeEndIndex = scanDoctypeEnd();
+    if (maybeEndIndex.hasError()) {
+      return std::move(maybeEndIndex.error());
     }
-
-    if (!foundEnd) {
-      if (inInternalSubset) {
-        return createParseError("Doctype node missing closing ']'");
-      } else {
-        return createParseError("Doctype node missing closing '>'");
-      }
-    }
+    const size_t i = maybeEndIndex.result();
 
     // The substring includes everything up to `i`
     ChunkedString doctypeStr = remaining_.substr(0, i);
     remaining_.remove_prefix(i + 1);  // consume the '>' as well
 
-    if (options_.parseDoctype) {
-      if (auto maybeError = countTreeNode(startOffset)) {
-        return std::move(maybeError.value());
-      }
-      XMLNode docNode = XMLNode::CreateDocTypeNode(document_, doctypeStr.toSingleRcString());
+    if (!options_.parseDoctype) {
+      return std::optional<XMLNode>(std::nullopt);
+    }
+    if (auto maybeError = countTreeNode(startOffset)) {
+      return std::move(maybeError.value());
+    }
+    XMLNode docNode = XMLNode::CreateDocTypeNode(document_, doctypeStr.toSingleRcString());
+    if (options_.trackSourceOffsets) {
       docNode.setSourceStartOffset(startOffset);
       const FileOffset endOffset = currentOffset(remaining_);
       docNode.setSourceEndOffset(endOffset);
@@ -1691,10 +1679,8 @@ private:
               MakeTrimmedRange(valueStartOffset, endOffset, 0, 1)) {
         docNode.setValueLocation(*valueRange);
       }
-      return std::optional<XMLNode>(docNode);
-    } else {
-      return std::optional<XMLNode>(std::nullopt);
     }
+    return std::optional<XMLNode>(docNode);
   }
 
   // Parse PI nodes, e.g. `<?php ... ?>`
@@ -1727,13 +1713,15 @@ private:
       }
       XMLNode pi = XMLNode::CreateProcessingInstructionNode(document_, piName.toSingleRcString(),
                                                             piValue.toSingleRcString());
-      pi.setSourceStartOffset(startOffset);
-      const FileOffset endOffset = currentOffset(remaining_);
-      pi.setSourceEndOffset(endOffset);
-      pi.setOpeningTagLocation(SourceRange{startOffset, endOffset});
-      if (std::optional<SourceRange> valueRange =
-              MakeTrimmedRange(valueStartOffset, endOffset, 0, 2)) {
-        pi.setValueLocation(*valueRange);
+      if (options_.trackSourceOffsets) {
+        pi.setSourceStartOffset(startOffset);
+        const FileOffset endOffset = currentOffset(remaining_);
+        pi.setSourceEndOffset(endOffset);
+        pi.setOpeningTagLocation(SourceRange{startOffset, endOffset});
+        if (std::optional<SourceRange> valueRange =
+                MakeTrimmedRange(valueStartOffset, endOffset, 0, 2)) {
+          pi.setValueLocation(*valueRange);
+        }
       }
       return std::make_optional(pi);
     } else {
@@ -1784,14 +1772,19 @@ private:
 
       // Create new data node
       XMLNode data = XMLNode::CreateDataNode(document_, dataStrAllocated);
-      data.setSourceStartOffset(startOffset);
-      data.setSourceEndOffset(endOffset);
-      data.setValueLocation(SourceRange{startOffset, endOffset});
-      node.appendChild(data);
+      if (options_.trackSourceOffsets) {
+        data.setSourceStartOffset(startOffset);
+        data.setSourceEndOffset(endOffset);
+        data.setValueLocation(SourceRange{startOffset, endOffset});
+        node.appendChild(data);
 
-      // Add data to parent node as well
-      node.setValue(dataStrAllocated);
-      node.setValueLocation(SourceRange{startOffset, endOffset});
+        // Add data to parent node as well
+        node.setValue(dataStrAllocated);
+        node.setValueLocation(SourceRange{startOffset, endOffset});
+      } else {
+        node.appendChild(data);
+        node.setValue(dataStrAllocated);
+      }
     }
 
     // Return character that ends data
@@ -1814,29 +1807,7 @@ private:
     const ChunkedString& cdataStr = maybeCData.value();
 
     XMLNode cdata = XMLNode::CreateCDataNode(document_, cdataStr.toSingleRcString());
-    cdata.setSourceStartOffset(startOffset);
-    const FileOffset endOffset = currentOffset(remaining_);
-    cdata.setSourceEndOffset(endOffset);
-    if (std::optional<SourceRange> openingRange = MakeTrimmedRange(startOffset, endOffset, 0, 3);
-        openingRange.has_value() && openingRange->start.offset.has_value() &&
-        openingRange->end.offset.has_value() &&
-        *openingRange->end.offset >= *openingRange->start.offset + 9) {
-      cdata.setOpeningTagLocation(SourceRange{
-          openingRange->start,
-          FileOffset::Offset(*openingRange->start.offset + 9),
-      });
-    }
-    if (std::optional<SourceRange> closingRange = MakeTrimmedRange(startOffset, endOffset, 9, 0);
-        closingRange.has_value() && closingRange->end.offset.has_value() &&
-        *closingRange->end.offset >= 3) {
-      cdata.setClosingTagLocation(SourceRange{
-          FileOffset::Offset(*closingRange->end.offset - 3),
-          closingRange->end,
-      });
-    }
-    if (std::optional<SourceRange> valueRange = MakeTrimmedRange(startOffset, endOffset, 9, 3)) {
-      cdata.setValueLocation(*valueRange);
-    }
+    recordDelimitedNodeLocations(cdata, startOffset, 9, 3);
     return cdata;
   }
 
@@ -1944,6 +1915,12 @@ private:
     return std::nullopt;
   }
 
+  void recordOpeningTagLocation(XMLNode& element, FileOffset startOffset) {
+    if (options_.trackSourceOffsets) {
+      element.setOpeningTagLocation(SourceRange{startOffset, currentOffset(remaining_)});
+    }
+  }
+
   /**
    * Parsing an element of form `<tag ...>` or `<tag .../>`.
    */
@@ -1962,7 +1939,9 @@ private:
 
     // Create element node
     XMLNode element = XMLNode::CreateElementNode(document_, maybeName.result());
-    element.setSourceStartOffset(startOffset);
+    if (options_.trackSourceOffsets) {
+      element.setSourceStartOffset(startOffset);
+    }
 
     // Skip whitespace between element name and attributes or >
     skipWhitespace(remaining_);
@@ -1974,7 +1953,7 @@ private:
 
     // Determine ending type
     if (tryConsume(remaining_, ">")) {
-      element.setOpeningTagLocation(SourceRange{startOffset, currentOffset(remaining_)});
+      recordOpeningTagLocation(element, startOffset);
       // Enter the element - bump nesting depth before recursing, restore on exit.
       if (nestingDepth_ >= maxNestingDepth_) {
         return createParseError("Maximum element nesting depth exceeded", startOffset);
@@ -1985,15 +1964,15 @@ private:
       if (maybeError) {
         return std::move(maybeError.value());
       }
-
     } else if (tryConsume(remaining_, "/>")) {
-      // Self-closing tag
-      element.setOpeningTagLocation(SourceRange{startOffset, currentOffset(remaining_)});
+      recordOpeningTagLocation(element, startOffset);
     } else {
       return createParseError("Node not closed with '>' or '/>'");
     }
 
-    element.setSourceEndOffset(currentOffset(remaining_));
+    if (options_.trackSourceOffsets) {
+      element.setSourceEndOffset(currentOffset(remaining_));
+    }
     return element;
   }
 
@@ -2185,7 +2164,9 @@ private:
             return createParseError("Expected '>' for closing tag");
           }
 
-          node.setClosingTagLocation(SourceRange{closingTagOpenStart, currentOffset(remaining_)});
+          if (options_.trackSourceOffsets) {
+            node.setClosingTagLocation(SourceRange{closingTagOpenStart, currentOffset(remaining_)});
+          }
           return std::nullopt;  // Node closed, finished parsing contents
         } else {
           FileOffset startOffset = currentOffset(remaining_);
@@ -2344,8 +2325,10 @@ private:
           checkNamespaceDeclarationWarning(attribute);
         }
         node.setAttribute(attribute.name, attribute.value);
-        node.setAttributeSourceLocation(attribute.name, attribute.fullRange, attribute.valueRange,
-                                        attribute.quote);
+        if (options_.trackSourceOffsets) {
+          node.setAttributeSourceLocation(attribute.name, attribute.fullRange, attribute.valueRange,
+                                          attribute.quote);
+        }
         requireWhitespaceBeforeNext = true;
         hadWhitespaceBeforeCurrent = hadTrailingWhitespace;
       } else {
@@ -2500,21 +2483,23 @@ std::uint64_t PublicParseInvocationCountForTesting() {
 }
 }  // namespace internal
 
-std::optional<XMLParser::Options> XMLParser::SourceOptions(const XMLDocument& document) {
-  const auto& context = document.sharedRegistry()->ctx().get<components::XMLDocumentContext>();
-  const auto& captured = context.sourceParserOptions;
-  const XMLSourceStore* store = document.sourceStore();
-  if (!store || !captured || captured->sourceStore.lock().get() != store) {
-    return std::nullopt;
+ParseResult<std::optional<std::string>> XMLParser::TranscodeToUtf8(std::string_view str,
+                                                                   std::size_t maximumInputSize) {
+  if (str.size() > maximumInputSize) {
+    return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0));
   }
-  Options options = captured->options;
-  options.maximumInputSize =
-      std::min(options.maximumInputSize, store->resourceLimits().maximumSourceSize);
-  options.maxElements = std::min(options.maxElements, context.maximumSourceEditTreeNodes);
-  options.maxNestingDepth = std::min(options.maxNestingDepth, context.maximumSourceEditTreeDepth);
-  options.maxTotalAttributes =
-      std::min(options.maxTotalAttributes, context.maximumSourceEditTotalAttributes);
-  return options;
+  const DetectedInputEncoding detectedEncoding = DetectInputEncoding(str);
+  if (detectedEncoding != DetectedInputEncoding::Utf8) {
+    auto maybeTranscoded = TranscodeUtf16ToUtf8(str, detectedEncoding, maximumInputSize);
+    if (maybeTranscoded.hasError()) {
+      return std::move(maybeTranscoded.error());
+    }
+    return std::optional<std::string>(std::move(maybeTranscoded.result()));
+  }
+  if (auto diagnostic = ValidateXmlSource(str)) {
+    return std::move(*diagnostic);
+  }
+  return std::optional<std::string>(std::nullopt);
 }
 
 std::optional<SourceRange> XMLParser::GetAttributeLocation(

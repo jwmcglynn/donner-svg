@@ -27,11 +27,11 @@
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/resources/StylesheetImportLoader.h"
-#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/resources/UrlLoader.h"
+#include "donner/svg/source/SourceView.h"
 
 using testing::Contains;
 using testing::ElementsAre;
@@ -215,10 +215,19 @@ TEST_F(CssImportTest, DisabledSheetTakesItsImportsOutOfTheCascade) {
 
 TEST_F(CssImportTest, ImportedCustomPropertyWinnerHasNoDocumentLocation) {
   respond("theme.css", "rect { --tone: green !important; --local: green; }");
-  SVGDocument document = parse(R"svg(
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  auto parsed = source::SourceView::Open(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>@import 'theme.css'; rect { --tone: red; --local: red; }</style>
     <rect id="r" style="fill: var(--tone); stroke: var(--local)" />
-  )svg");
+  </svg>)svg",
+      warnings, {}, std::move(settings));
+  ASSERT_FALSE(parsed.hasError());
+  source::SourceView view = std::move(parsed.result());
+  SVGDocument& document = view.document();
   prepare(document);
   const auto element = document.querySelector("#r");
   ASSERT_THAT(element, Optional(testing::_));
@@ -228,7 +237,7 @@ TEST_F(CssImportTest, ImportedCustomPropertyWinnerHasNoDocumentLocation) {
   const auto batch = FindCustomPropertyDeclarations(*element, names, 1024 * 1024);
   ASSERT_TRUE(batch.complete);
   EXPECT_FALSE(batch.budgetExceeded);
-  const auto start = document.source().find("--local: red");
+  const auto start = view.sourceText().find("--local: red");
   const auto local = Optional(
       testing::AllOf(testing::Field("start", &SourceRange::start, FileOffset::Offset(start)),
                      testing::Field("end", &SourceRange::end, FileOffset::Offset(start + 7))));
@@ -1107,26 +1116,28 @@ TEST_F(CssImportTest, XmlStylesheetRefreshesAfterIncrementalSourceEdits) {
   settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
   settings.processingMode = ProcessingMode::DynamicInteractive;
   ParseWarningSink parseWarnings;
-  auto result = parser::SVGParser::ParseSVG(
+  auto result = source::SourceView::Open(
       "<?xml-stylesheet type='text/css' media='all' href='a.css'?>"
       "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
       "<rect id='r' width='10' height='10' fill='green'/></svg>",
-      parseWarnings, parser::SVGParser::Options(), std::move(settings));
+      parseWarnings, {}, std::move(settings));
   ASSERT_FALSE(result.hasError());
 
-  SVGDocument doc = std::move(result.result());
+  source::SourceView view = std::move(result.result());
+  SVGDocument& doc = view.document();
   prepare(doc);
   EXPECT_THAT(fill(doc), Optional(kRed));
 
   auto replaceSubstring = [&](std::string_view needle, std::string_view replacement) {
-    const std::size_t pos = doc.source().find(needle);
+    const std::size_t pos = view.sourceText().find(needle);
     ASSERT_NE(pos, std::string_view::npos);
-    const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-        .range = SourceRange{FileOffset::Offset(pos), FileOffset::Offset(pos + needle.size())},
+    const source::SourceEditResult edit = view.applyEdit(source::SourceEdit{
+        .start = pos,
+        .end = pos + needle.size(),
         .replacement = std::string(replacement),
-        .sourceVersion = doc.sourceVersion(),
+        .expectedVersion = view.sourceVersion(),
     });
-    ASSERT_TRUE(edit.applied);
+    ASSERT_TRUE(edit.accepted);
     ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
   };
 
@@ -1212,27 +1223,29 @@ TEST_F(CssImportTest, PrologXmlStylesheetWithCommentsIgnoresEpilogAndUpdatesOnSo
   settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
   settings.processingMode = ProcessingMode::DynamicInteractive;
   ParseWarningSink parseWarnings;
-  auto result = parser::SVGParser::ParseSVG(
+  auto result = source::SourceView::Open(
       "<!-- before --><?xml-stylesheet type='text/css' href='a.css'?><!-- after -->"
       "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
       "<rect id='r' width='10' height='10' fill='green'/></svg>"
       "<?xml-stylesheet type='text/css' href='b.css'?>",
-      parseWarnings, parser::SVGParser::Options(), std::move(settings));
+      parseWarnings, {}, std::move(settings));
   ASSERT_FALSE(result.hasError());
 
-  SVGDocument doc = std::move(result.result());
+  source::SourceView view = std::move(result.result());
+  SVGDocument& doc = view.document();
   prepare(doc);
   EXPECT_THAT(fill(doc), Optional(kRed));
   EXPECT_THAT(state_->requests, ElementsAre("a.css"));
 
-  const std::size_t pos = doc.source().find("a.css");
+  const std::size_t pos = view.sourceText().find("a.css");
   ASSERT_NE(pos, std::string_view::npos);
-  const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(pos), FileOffset::Offset(pos + 5)},
+  const source::SourceEditResult edit = view.applyEdit(source::SourceEdit{
+      .start = pos,
+      .end = pos + 5,
       .replacement = "b.css",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  ASSERT_TRUE(edit.applied);
+  ASSERT_TRUE(edit.accepted);
   ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
 
   prepare(doc);

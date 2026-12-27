@@ -194,7 +194,7 @@ protected:
     app_.flushFrame();
   }
 
-  std::string source() { return std::string(app_.document().document().source()); }
+  std::string source() { return std::string(app_.document().sourceText()); }
 
   svg::SVGElement textElement() { return *app_.document().document().querySelector("#t"); }
 

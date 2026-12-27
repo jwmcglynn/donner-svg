@@ -34,6 +34,7 @@
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererUtils.h"
+#include "donner/svg/source/SourceView.h"
 
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
 #include "donner/svg/renderer/RendererGeode.h"
@@ -170,11 +171,18 @@ testing::Matcher<const PreparationWork&> SameWork(const PreparationWork& expecte
       Field("instanceRebuilds", &PreparationWork::instanceRebuilds, Eq(expected.instanceRebuilds)));
 }
 
-PreparationWork CaptureWork(SVGDocument& document, const LayoutWork& layout) {
-  Registry& registry = document.registry();
+source::SourceView OpenOrDie(std::string_view source, SVGDocument::Settings settings = {}) {
+  ParseWarningSink warnings;
+  auto parsed = source::SourceView::Open(source, warnings, {}, std::move(settings));
+  EXPECT_FALSE(parsed.hasError());
+  return std::move(parsed.result());
+}
+
+PreparationWork CaptureWork(const source::SourceView& view, const LayoutWork& layout) {
+  const Registry& registry = view.document().registry();
   const auto& render = registry.ctx().get<components::RenderTreeState>();
   return PreparationWork{
-      .sourceVersion = document.sourceVersion(),
+      .sourceVersion = view.sourceVersion(),
       .rootEntity = registry.ctx().get<components::SVGDocumentContext>().rootEntity,
       .elementsCascaded =
           registry.ctx().get<components::StyleCascadeMetrics>().counters.elementsCascaded,
@@ -195,11 +203,12 @@ TEST(GifInvalidationTest, MultiFrameGifAdvancesSeekAndRestartsWithoutPreparation
       "<image id=\"gif\" x=\"0\" y=\"0\" width=\"8\" height=\"8\" href=\"" +
       dataUri + "\"/></svg>";
 
-  SVGDocument document = ParseOrDie(svg);
+  source::SourceView view = OpenOrDie(svg);
+  SVGDocument& document = view.document();
   Renderer renderer;
   renderer.draw(document);
   LayoutWork layout(document.registry());
-  const PreparationWork before = CaptureWork(document, layout);
+  const PreparationWork before = CaptureWork(view, layout);
   ASSERT_THAT(before.elementsCascaded, Gt(0u));
 
   const Entity gifEntity = document.querySelector("#gif")->entityHandle().entity();
@@ -217,7 +226,7 @@ TEST(GifInvalidationTest, MultiFrameGifAdvancesSeekAndRestartsWithoutPreparation
 
   renderer.draw(document);
   EXPECT_THAT(document.hasPendingRenderInvalidation(), IsFalse());
-  EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+  EXPECT_THAT(CaptureWork(view, layout), SameWork(before));
 
   // Coalesced setTime calls and large modular loop jump (100 cycles + 0.25s -> frame 2).
   document.setTime(0.25);
@@ -225,7 +234,7 @@ TEST(GifInvalidationTest, MultiFrameGifAdvancesSeekAndRestartsWithoutPreparation
   document.setTime(30.25);
   EXPECT_THAT(document.hasPendingRenderInvalidation(), IsTrue());
   renderer.draw(document);
-  EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+  EXPECT_THAT(CaptureWork(view, layout), SameWork(before));
   EXPECT_THAT(document.registry()
                   .get<components::LoadedImageComponent>(gifEntity)
                   .gifPlayback()
@@ -238,9 +247,9 @@ TEST(GifInvalidationTest, MultiFrameGifAdvancesSeekAndRestartsWithoutPreparation
   DonnerController hitTester(document);
   std::ignore = hitTester.findIntersecting(Vector2d(4, 4));
   EXPECT_THAT(document.hasPendingRenderInvalidation(), IsTrue());
-  EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+  EXPECT_THAT(CaptureWork(view, layout), SameWork(before));
   renderer.draw(document);
-  EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+  EXPECT_THAT(CaptureWork(view, layout), SameWork(before));
   EXPECT_THAT(document.registry()
                   .get<components::LoadedImageComponent>(gifEntity)
                   .gifPlayback()
@@ -253,7 +262,7 @@ TEST(GifInvalidationTest, MultiFrameGifAdvancesSeekAndRestartsWithoutPreparation
   document.restartAnimations();
   EXPECT_THAT(document.hasPendingRenderInvalidation(), IsTrue());
   renderer.draw(document);
-  EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+  EXPECT_THAT(CaptureWork(view, layout), SameWork(before));
   EXPECT_THAT(document.registry()
                   .get<components::LoadedImageComponent>(gifEntity)
                   .gifPlayback()
@@ -574,30 +583,31 @@ TEST(GifInvalidationTest, BlurredGifRerendersAcrossFramesWithoutPreparationWork)
 
   for (size_t i = 0; i < variants.size(); ++i) {
     SCOPED_TRACE(i == 0 ? "direct_image_blur" : "group_blur");
-    SVGDocument document = ParseOrDie(variants[i]);
+    source::SourceView view = OpenOrDie(variants[i]);
+    SVGDocument& document = view.document();
     Renderer renderer;
     renderer.draw(document);
     CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "blurred_gif_frame0",
                           PixelmatchIdentityParams());
 
     LayoutWork layout(document.registry());
-    const PreparationWork before = CaptureWork(document, layout);
+    const PreparationWork before = CaptureWork(view, layout);
 
     document.setTime(0.15);
     renderer.draw(document);
-    EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+    EXPECT_THAT(CaptureWork(view, layout), SameWork(before));
     CompareBitmapToBitmap(renderer.takeSnapshot(), expectedGreen, "blurred_gif_frame1",
                           PixelmatchIdentityParams());
 
     document.setTime(0.25);
     renderer.draw(document);
-    EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+    EXPECT_THAT(CaptureWork(view, layout), SameWork(before));
     CompareBitmapToBitmap(renderer.takeSnapshot(), expectedBlue, "blurred_gif_frame2",
                           PixelmatchIdentityParams());
 
     document.restartAnimations();
     renderer.draw(document);
-    EXPECT_THAT(CaptureWork(document, layout), SameWork(before));
+    EXPECT_THAT(CaptureWork(view, layout), SameWork(before));
     CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "blurred_gif_restarted",
                           PixelmatchIdentityParams());
   }

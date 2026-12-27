@@ -32,6 +32,7 @@
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/SVGWriter.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -42,6 +43,7 @@
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/common/RenderingInstanceView.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg::compositor {
 
@@ -2855,12 +2857,12 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
 
   struct StylePathEditCase {
     const char* name;
-    void (*apply)(SVGDocument& document);
+    void (*apply)(source::SourceView& view);
   };
   const std::array<StylePathEditCase, 3> cases = {{
       {"style_text_content_edit",
-       [](SVGDocument& d) {
-         auto style = d.querySelector("#s");
+       [](source::SourceView& view) {
+         auto style = view.document().querySelector("#s");
          ASSERT_THAT(style, testing::Optional(testing::_));
          style->cast<SVGStyleElement>().setTextContent(R"(
            #tp { d: "M 10 80 Q 100 10 190 80"; }
@@ -2868,47 +2870,55 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
          )");
        }},
       {"style_xml_source_edit_narrowed",
-       [](SVGDocument& d) {
-         const std::string source(d.source());
+       [](source::SourceView& view) {
+         const std::string source(view.sourceText());
          constexpr std::string_view kOldRules =
              "#tp { d: \"M 10 80 L 190 80\"; }\n        #plain { d: \"M 10 20 L 190 20\"; }";
          const std::size_t start = source.find(kOldRules);
          ASSERT_THAT(start, testing::Ne(std::string::npos));
-         const auto edit = d.applySourceEdit(xml::XMLEditIntent{
-             .range = SourceRange{FileOffset::Offset(start),
-                                  FileOffset::Offset(start + kOldRules.size())},
+         const source::SourceEditResult edit = view.applyEdit(source::SourceEdit{
+             .start = start,
+             .end = start + kOldRules.size(),
              .replacement = "#tp { d: \"M 10 80 Q 100 10 190 80\"; }\n        "
                             "#plain { d: \"M 10 40 L 190 10\"; }",
-             .sourceVersion = d.sourceVersion(),
+             .expectedVersion = view.sourceVersion(),
          });
-         ASSERT_THAT(edit.applied, testing::IsTrue());
+         ASSERT_THAT(edit.accepted, testing::IsTrue());
          ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
        }},
       {"style_xml_source_edit_full_rebuild",
-       [](SVGDocument& d) {
-         const std::string source(d.source());
+       [](source::SourceView& view) {
+         const std::string source(view.sourceText());
          constexpr std::string_view kOldRules =
              "#tp { d: \"M 10 80 L 190 80\"; }\n        #plain { d: \"M 10 20 L 190 20\"; }";
          const std::size_t start = source.find(kOldRules);
          ASSERT_THAT(start, testing::Ne(std::string::npos));
-         const auto edit = d.applySourceEdit(xml::XMLEditIntent{
-             .range = SourceRange{FileOffset::Offset(start),
-                                  FileOffset::Offset(start + kOldRules.size())},
+         const source::SourceEditResult edit = view.applyEdit(source::SourceEdit{
+             .start = start,
+             .end = start + kOldRules.size(),
              .replacement = "text { letter-spacing: 0px; }\n        "
                             "#tp { d: \"M 10 80 Q 100 10 190 80\"; }\n        "
                             "#plain { d: \"M 10 40 L 190 10\"; }",
-             .sourceVersion = d.sourceVersion(),
+             .expectedVersion = view.sourceVersion(),
          });
-         ASSERT_THAT(edit.applied, testing::IsTrue());
+         ASSERT_THAT(edit.accepted, testing::IsTrue());
          ASSERT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
        }},
   }};
+
+  const auto openView = [](std::string_view svg) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = source::SourceView::Open(svg, warnings);
+    EXPECT_FALSE(parsed.hasError()) << (parsed.hasError() ? parsed.error().reason.str() : "");
+    return std::move(parsed).result();
+  };
 
   for (const StylePathEditCase& testCase : cases) {
     SCOPED_TRACE(testCase.name);
     // 1. Retained plain renderer with cached text geometry warmed before the edit.
     {
-      SVGDocument document = parseDocument(kInitialSource);
+      source::SourceView view = openView(kInitialSource);
+      SVGDocument& document = view.document();
       RendererDriver driver(renderer_);
       driver.draw(document);
       const RendererBitmap before = renderer_.takeSnapshot();
@@ -2917,12 +2927,13 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
       EXPECT_THAT(labelBefore->cast<SVGTextContentElement>().getComputedTextLength(),
                   testing::Gt(0.0));
 
-      testCase.apply(document);
+      testCase.apply(view);
       driver.draw(document);
       const RendererBitmap updated = renderer_.takeSnapshot();
 
-      SVGDocument freshDocument = parseDocument(kInitialSource);
-      testCase.apply(freshDocument);
+      source::SourceView freshView = openView(kInitialSource);
+      SVGDocument& freshDocument = freshView.document();
+      testCase.apply(freshView);
       RendererDriver freshDriver(renderer_);
       freshDriver.draw(freshDocument);
       const RendererBitmap reference = renderer_.takeSnapshot();
@@ -2949,7 +2960,8 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
     }
     // 2. Compositor with another element promoted and cached text geometry warmed before the edit.
     {
-      SVGDocument document = parseDocument(kInitialSource);
+      source::SourceView view = openView(kInitialSource);
+      SVGDocument& document = view.document();
       CompositorController compositor(document, renderer_);
       auto other = document.querySelector("#other");
       ASSERT_THAT(other, testing::Optional(testing::_));
@@ -2963,12 +2975,13 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
       EXPECT_THAT(labelBefore->cast<SVGTextContentElement>().getComputedTextLength(),
                   testing::Gt(0.0));
 
-      testCase.apply(document);
+      testCase.apply(view);
       compositor.renderFrame(viewport_);
       const RendererBitmap composited = renderer_.takeSnapshot();
 
-      SVGDocument freshDocument = parseDocument(kInitialSource);
-      testCase.apply(freshDocument);
+      source::SourceView freshView = openView(kInitialSource);
+      SVGDocument& freshDocument = freshView.document();
+      testCase.apply(freshView);
       CompositorController freshCompositor(freshDocument, renderer_);
       auto freshOther = freshDocument.querySelector("#other");
       ASSERT_THAT(freshOther, testing::Optional(testing::_));
@@ -9867,7 +9880,7 @@ TEST_F(CompositorGoldenTest, CachedLayerChildScaleViaSetAttributeMatchesFreshRen
   compositor.renderFrame(viewport);
   const RendererBitmap composited = renderer_.takeSnapshot();
 
-  SVGDocument fresh = parseDocument(document.source());
+  SVGDocument fresh = parseDocument(WriteSvg(document).value());
   fresh.setCanvasSize(48, 48);
   svg::Renderer referenceRenderer;
   RendererDriver(referenceRenderer).draw(fresh, viewport, Transform2d());
@@ -9929,7 +9942,7 @@ TEST_F(CompositorGoldenTest, SettledFractionalTranslationMatchesFreshRender) {
     compositor.renderFrame(viewport);
     const RendererBitmap composited = caseRenderer.takeSnapshot();
 
-    SVGDocument fresh = parseDocument(document.source());
+    SVGDocument fresh = parseDocument(WriteSvg(document).value());
     fresh.setCanvasSize(48, 48);
     svg::Renderer referenceRenderer;
     RendererDriver(referenceRenderer).draw(fresh, viewport, Transform2d());
@@ -9963,7 +9976,7 @@ TEST_F(CompositorGoldenTest, SettledFractionalTranslationMatchesFreshRender) {
     EXPECT_GT(compositor.fastPathCountersForTesting().fastPathFrames, fastBefore);
     const RendererBitmap composited = caseRenderer.takeSnapshot();
 
-    SVGDocument fresh = parseDocument(document.source());
+    SVGDocument fresh = parseDocument(WriteSvg(document).value());
     fresh.setCanvasSize(48, 48);
     svg::Renderer referenceRenderer;
     RendererDriver(referenceRenderer).draw(fresh, viewport, Transform2d());

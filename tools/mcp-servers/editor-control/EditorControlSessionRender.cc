@@ -400,7 +400,7 @@ bool EditorControlSession::drainPendingWritebacks() {
   }
 
   bool changed = false;
-  if (app_.hasDocument() && app_.document().document().hasSourceStore()) {
+  if (app_.hasDocument() && app_.document().hasSourceView()) {
     svg::SVGDocument& document = app_.document().document();
     for (const EditorApp::CompletedTransformWriteback& writeback : transformWritebacks) {
       std::optional<svg::SVGElement> element =
@@ -411,22 +411,22 @@ bool EditorControlSession::drainPendingWritebacks() {
 
       if (writeback.restoreSourceTransformAttributeValue) {
         if (writeback.sourceTransformAttributeValue.has_value()) {
-          (void)document.setElementAttribute(*element, "transform",
-                                             *writeback.sourceTransformAttributeValue);
+          (void)element->setAttribute("transform", *writeback.sourceTransformAttributeValue);
         } else {
-          (void)document.removeElementAttribute(*element, "transform");
+          element->removeAttribute("transform");
         }
       } else {
         const RcString serialized = serializeTransformForWriteback(
             writeback.sourceTransformAttributeValue, writeback.transform);
         if (std::string_view(serialized).empty()) {
-          (void)document.removeElementAttribute(*element, "transform");
+          element->removeAttribute("transform");
         } else {
-          (void)document.setElementAttribute(*element, "transform", serialized);
+          (void)element->setAttribute("transform", serialized);
         }
       }
       changed = true;
     }
+    (void)app_.document().sourceView().takePendingByteDeltas();
   }
 
   const std::vector<EditorApp::CompletedElementRemoveWriteback> elementRemoveWritebacks =

@@ -129,7 +129,7 @@ bool TextInspectorPanel::commitPendingContent(EditorApp& liveApp) {
   if (!IsContentEditable(*trackedElement_) || ReadContent(*trackedElement_) == content_.text) {
     return false;
   }
-  const std::string beforeSource(liveApp.document().document().source());
+  const std::string beforeSource(liveApp.document().sourceText());
   liveApp.applyMutation(EditorCommand::SetTextContentCommand(*trackedElement_, content_.text));
   liveApp.recordDocumentSourceUndoOnNextFlush("Edit text", *trackedElement_, beforeSource,
                                               /*preserveSelection=*/true);
@@ -166,7 +166,7 @@ bool ApplyTrackedAttribute(EditorApp& liveApp, const std::optional<svg::SVGEleme
   if (!liveApp.document().hasDocument()) {
     return false;
   }
-  const std::string beforeSource(liveApp.document().document().source());
+  const std::string beforeSource(liveApp.document().sourceText());
   if (!liveApp.setAttributeOnSelection(attrName, attrValue)) {
     return false;
   }
@@ -185,7 +185,7 @@ bool RenderTrackedColorField(EditorApp& liveApp,
   bool mutated = false;
   if (ImGui::ColorEdit4(title, color.data()) && liveApp.document().hasDocument()) {
     if (!dragBeforeSource.has_value()) {
-      dragBeforeSource = std::string(liveApp.document().document().source());
+      dragBeforeSource = std::string(liveApp.document().sourceText());
     }
     mutated = liveApp.setAttributeOnSelection(attrName, FormatColor(color));
   }

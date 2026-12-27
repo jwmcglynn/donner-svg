@@ -1,0 +1,298 @@
+#include "donner/svg/source/SourceDraft.h"
+
+#include <algorithm>
+#include <string>
+
+namespace donner::svg::source {
+namespace {
+
+bool CanMergeDrafts(const SourceDraft& left, const SourceDraft& right) {
+  return left.end >= right.start;
+}
+
+SourceDraft MergeTwoDrafts(std::string_view documentText, const SourceDraft& left,
+                           const SourceDraft& right) {
+  SourceDraft merged;
+  merged.start = std::min(left.start, right.start);
+  merged.end = std::max(left.end, right.end);
+  merged.text = left.text;
+  if (right.start > left.end && right.start <= documentText.size()) {
+    merged.text.append(documentText.substr(left.end, right.start - left.end));
+  }
+  merged.text.append(right.text);
+  merged.diagnostic = right.diagnostic;
+  merged.limitExceeded = left.limitExceeded || right.limitExceeded;
+  return merged;
+}
+
+std::string_view SafeSlice(std::string_view text, std::size_t start, std::size_t end) {
+  if (start >= text.size() || end <= start) {
+    return {};
+  }
+  return text.substr(start, std::min(end, text.size()) - start);
+}
+
+SourceDraft MergeOverlapping(std::string_view documentText, SourceDraft acc, SourceDraft draft) {
+  // When `draft` comes from `resolvePaneEdit`, it already spans `[draft.start, draft.end)` with
+  // any overlapped existing draft text folded into `draft.text`. Only append `acc` when `draft`
+  // strictly touches `acc` on one side without covering it.
+  if (draft.start <= acc.start && draft.end >= acc.end) {
+    draft.limitExceeded = acc.limitExceeded || draft.limitExceeded;
+    return draft;
+  }
+  if (draft.end <= acc.start) {
+    return MergeTwoDrafts(documentText, draft, acc);
+  }
+  if (draft.start >= acc.end) {
+    return MergeTwoDrafts(documentText, acc, draft);
+  }
+  acc.start = std::min(draft.start, acc.start);
+  acc.end = std::max(draft.end, acc.end);
+  acc.text = std::move(draft.text);
+  acc.diagnostic = std::move(draft.diagnostic);
+  acc.limitExceeded = acc.limitExceeded || draft.limitExceeded;
+  return acc;
+}
+
+}  // namespace
+
+void SourceDraftList::insertOrMerge(std::string_view documentText, SourceDraft draft) {
+  if (draft.text == SafeSlice(documentText, draft.start, draft.end)) {
+    eraseWithin(draft.start, draft.end);
+    return;
+  }
+  auto it = std::ranges::lower_bound(drafts_, draft.start, {},
+                                     [](const SourceDraft& entry) { return entry.end; });
+  if (it != drafts_.end() && CanMergeDrafts(draft, *it)) {
+    const std::size_t incomingStart = draft.start;
+    const std::size_t incomingEnd = draft.end;
+    *it = MergeOverlapping(documentText, std::move(*it), std::move(draft));
+    auto next = std::next(it);
+    while (next != drafts_.end() && CanMergeDrafts(*it, *next)) {
+      if (incomingStart <= next->start && incomingEnd >= next->end) {
+        it->limitExceeded = it->limitExceeded || next->limitExceeded;
+      } else {
+        *it = MergeTwoDrafts(documentText, *it, *next);
+      }
+      next = drafts_.erase(next);
+    }
+    if (it->text == SafeSlice(documentText, it->start, it->end)) {
+      drafts_.erase(it);
+    }
+  } else {
+    auto insertPos = std::ranges::lower_bound(drafts_, draft.start, {},
+                                              [](const SourceDraft& entry) { return entry.start; });
+    drafts_.insert(insertPos, std::move(draft));
+  }
+  coalesceAdjacentIfOverCap(documentText);
+}
+
+void SourceDraftList::shiftAfterDocumentEdit(std::size_t offset, std::size_t oldLen,
+                                             std::size_t newLen) {
+  const std::ptrdiff_t delta =
+      static_cast<std::ptrdiff_t>(newLen) - static_cast<std::ptrdiff_t>(oldLen);
+  const std::size_t editEnd = offset + oldLen;
+  for (SourceDraft& draft : drafts_) {
+    // An insertion exactly at a draft's start goes behind it.
+    if (draft.start >= editEnd || (oldLen == 0 && draft.start == offset)) {
+      draft.start = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(draft.start) + delta);
+      draft.end = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(draft.end) + delta);
+    }
+  }
+}
+
+std::string SourceDraftList::buildPaneText(std::string_view documentText) const {
+  if (drafts_.empty()) {
+    return std::string(documentText);
+  }
+  std::string out;
+  out.reserve(documentText.size());
+  std::size_t cursor = 0;
+  for (const SourceDraft& draft : drafts_) {
+    if (draft.start > cursor) {
+      out.append(SafeSlice(documentText, cursor, draft.start));
+    }
+    out.append(draft.text);
+    cursor = std::max(cursor, draft.end);
+  }
+  if (cursor < documentText.size()) {
+    out.append(documentText.substr(cursor));
+  }
+  return out;
+}
+
+std::size_t SourceDraftList::paneToDocumentOffset(std::size_t paneOffset) const {
+  std::size_t paneCursor = 0;
+  std::size_t docCursor = 0;
+  for (const SourceDraft& draft : drafts_) {
+    const std::size_t cleanLen = draft.start > docCursor ? draft.start - docCursor : 0;
+    if (paneOffset <= paneCursor + cleanLen) {
+      return docCursor + (paneOffset - paneCursor);
+    }
+    paneCursor += cleanLen;
+    docCursor = draft.end;
+    if (paneOffset < paneCursor + draft.text.size()) {
+      return draft.start;
+    }
+    paneCursor += draft.text.size();
+  }
+  return docCursor + (paneOffset - paneCursor);
+}
+
+std::size_t SourceDraftList::documentToPaneOffset(std::size_t docOffset) const {
+  std::ptrdiff_t shift = 0;
+  for (const SourceDraft& draft : drafts_) {
+    if (draft.end <= docOffset) {
+      shift += static_cast<std::ptrdiff_t>(draft.text.size()) -
+               static_cast<std::ptrdiff_t>(draft.end - draft.start);
+    }
+  }
+  return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(docOffset) + shift);
+}
+
+namespace {
+
+struct PaneSpanMap {
+  std::size_t paneStart = 0;
+  std::size_t paneEnd = 0;
+  std::size_t firstDoc = 0;
+  std::size_t lastDoc = 0;
+  std::size_t firstPane = 0;
+  std::size_t lastPane = 0;
+  bool foundStart = false;
+  bool foundEnd = false;
+
+  void mapClean(std::size_t cleanPaneStart, std::size_t cleanDocStart, std::size_t cleanLen) {
+    if (!foundStart && paneStart <= cleanPaneStart + cleanLen) {
+      firstPane = paneStart;
+      firstDoc = cleanDocStart + (paneStart - cleanPaneStart);
+      foundStart = true;
+    }
+    if (!foundEnd && paneEnd <= cleanPaneStart + cleanLen) {
+      lastPane = paneEnd;
+      lastDoc = cleanDocStart + (paneEnd - cleanPaneStart);
+      foundEnd = true;
+    }
+  }
+
+  void mapDraft(std::size_t dPaneStart, std::size_t dPaneEnd, const SourceDraft& draft) {
+    if (!foundStart && paneStart <= dPaneEnd) {
+      firstPane = dPaneStart;
+      firstDoc = draft.start;
+      foundStart = true;
+    }
+    if (!foundEnd && paneEnd <= dPaneEnd) {
+      lastPane = (paneEnd == dPaneStart) ? dPaneStart : dPaneEnd;
+      lastDoc = (paneEnd == dPaneStart) ? draft.start : draft.end;
+      foundEnd = true;
+    }
+  }
+};
+
+std::vector<std::pair<std::size_t, std::size_t>> CollectFoldedDrafts(
+    const std::vector<SourceDraft>& drafts, std::size_t firstPane, std::size_t lastPane,
+    std::size_t firstDoc, std::size_t lastDoc) {
+  std::vector<std::pair<std::size_t, std::size_t>> folded;
+  std::size_t scanPane = 0;
+  std::size_t scanDoc = 0;
+  for (const SourceDraft& draft : drafts) {
+    const std::size_t cleanLen = draft.start > scanDoc ? draft.start - scanDoc : 0;
+    scanPane += cleanLen;
+    const std::size_t dPaneEnd = scanPane + draft.text.size();
+    if (scanPane >= firstPane && dPaneEnd <= lastPane && draft.start >= firstDoc &&
+        draft.end <= lastDoc) {
+      folded.emplace_back(draft.start, draft.end);
+    }
+    scanPane = dPaneEnd;
+    scanDoc = draft.end;
+  }
+  return folded;
+}
+
+}  // namespace
+
+SourceDraftList::ResolvedPaneEdit SourceDraftList::resolvePaneEdit(
+    std::string_view documentText, std::size_t paneStart, std::size_t paneEnd,
+    std::string_view replacement) const {
+  if (drafts_.empty()) {
+    return ResolvedPaneEdit{
+        .docStart = paneStart,
+        .docEnd = paneEnd,
+        .replacement = std::string(replacement),
+    };
+  }
+  PaneSpanMap map{.paneStart = paneStart, .paneEnd = paneEnd};
+  std::size_t paneCursor = 0;
+  std::size_t docCursor = 0;
+  for (const SourceDraft& draft : drafts_) {
+    const std::size_t cleanLen = draft.start > docCursor ? draft.start - docCursor : 0;
+    map.mapClean(paneCursor, docCursor, cleanLen);
+    paneCursor += cleanLen;
+    map.mapDraft(paneCursor, paneCursor + draft.text.size(), draft);
+    paneCursor += draft.text.size();
+    docCursor = draft.end;
+  }
+  map.mapClean(paneCursor, docCursor,
+               documentText.size() > docCursor ? documentText.size() - docCursor : 0);
+  const std::string fullPane = buildPaneText(documentText);
+  const std::size_t firstPane =
+      map.foundStart ? std::min(map.firstPane, fullPane.size()) : paneStart;
+  const std::size_t lastPane =
+      map.foundEnd ? std::min(std::max(map.lastPane, firstPane), fullPane.size()) : paneEnd;
+  std::string merged = fullPane.substr(firstPane, lastPane - firstPane);
+  const std::size_t relStart = std::min(paneStart - firstPane, merged.size());
+  const std::size_t relEnd = std::min(paneEnd - firstPane, merged.size());
+  merged.replace(relStart, relEnd - relStart, replacement);
+  const std::size_t firstDoc = map.foundStart ? map.firstDoc : documentText.size();
+  const std::size_t lastDoc = map.foundEnd ? map.lastDoc : documentText.size();
+  return ResolvedPaneEdit{
+      .docStart = firstDoc,
+      .docEnd = lastDoc,
+      .replacement = std::move(merged),
+      .foldedDraftRanges = CollectFoldedDrafts(drafts_, firstPane, lastPane, firstDoc, lastDoc),
+  };
+}
+
+void SourceDraftList::eraseWithin(std::size_t rangeStart, std::size_t rangeEnd) {
+  std::erase_if(drafts_, [rangeStart, rangeEnd](const SourceDraft& draft) {
+    if (draft.start == draft.end) {
+      return rangeStart == rangeEnd ? (draft.start == rangeStart)
+                                    : (draft.start > rangeStart && draft.start < rangeEnd);
+    }
+    return draft.start >= rangeStart && draft.end <= rangeEnd;
+  });
+}
+
+void SourceDraftList::eraseDraftExact(std::size_t start, std::size_t end) {
+  std::erase_if(drafts_, [start, end](const SourceDraft& draft) {
+    return draft.start == start && draft.end == end;
+  });
+}
+
+std::optional<std::size_t> SourceDraftList::findCovering(std::size_t docStart,
+                                                         std::size_t docEnd) const {
+  for (std::size_t i = 0; i < drafts_.size(); ++i) {
+    if (drafts_[i].overlapsRange(docStart, docEnd)) {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
+void SourceDraftList::coalesceAdjacentIfOverCap(std::string_view documentText) {
+  while (drafts_.size() > kMaxDrafts) {
+    std::size_t bestIndex = 0;
+    std::size_t bestGap = drafts_[1].start - drafts_[0].end;
+    for (std::size_t i = 1; i + 1 < drafts_.size(); ++i) {
+      const std::size_t gap = drafts_[i + 1].start - drafts_[i].end;
+      if (gap < bestGap) {
+        bestGap = gap;
+        bestIndex = i;
+      }
+    }
+    drafts_[bestIndex] = MergeTwoDrafts(documentText, drafts_[bestIndex], drafts_[bestIndex + 1]);
+    drafts_.erase(drafts_.begin() + static_cast<std::ptrdiff_t>(bestIndex + 1));
+  }
+}
+
+}  // namespace donner::svg::source

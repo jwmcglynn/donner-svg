@@ -50,7 +50,7 @@ TEST(SourceStructuralMove, BuildsRevisionBoundCrossParentPlanAndCommitsThroughDo
   b = RequiredElement(app, "#b");
   EXPECT_EQ(r1.parentElement(), std::optional<svg::SVGElement>(b));
   EXPECT_EQ(b.firstChild(), std::optional<svg::SVGElement>(r1));
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   EXPECT_LT(source.find("id=\"r1\"", source.find("id=\"b\"")), source.find("id=\"c\""));
 }
 
@@ -75,9 +75,8 @@ TEST(SourceStructuralMove, RejectsRootCycleLockedAndNoOpMoves) {
   r1 = RequiredElement(app, "#r1");
   a = RequiredElement(app, "#a");
   r2 = RequiredElement(app, "#r2");
-  EXPECT_EQ(
-      BuildSourceStructuralMovePlan(app, app.document().document().source(), r1, a, r2).status,
-      SourceStructuralMoveStatus::Locked);
+  EXPECT_EQ(BuildSourceStructuralMovePlan(app, app.document().sourceText(), r1, a, r2).status,
+            SourceStructuralMoveStatus::Locked);
 }
 
 TEST(SourceStructuralMove, RejectsPlanAfterDocumentAdvances) {

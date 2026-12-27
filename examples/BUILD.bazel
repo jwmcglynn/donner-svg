@@ -123,6 +123,7 @@ native_test(
 donner_cc_binary(
     name = "svg_tree_interaction",
     srcs = ["svg_tree_interaction.cc"],
+    visibility = ["//tools/ci:__pkg__"],
     deps = [
         "@donner",
     ],

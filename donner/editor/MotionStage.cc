@@ -574,7 +574,7 @@ void EditorShell::beginMotionGesture(Vector2d point) {
   }
   MotionStageGesture gesture =
       CreateMotionGestureState(*handle, *active, previous, point, isIkTip, motionFrame_,
-                               selectTool_.reserveMotionGesture(), doc.sourceVersion());
+                               selectTool_.reserveMotionGesture(), app_.document().sourceVersion());
   if (isIkTip) {
     PopulateIkChain(gesture, motionHandles_, motionLayers_, motionFrame_);
   }

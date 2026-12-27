@@ -15,6 +15,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/internal/RenderingDiagnostics.h"
 #include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::tasks {
 class TaskScheduler;
@@ -222,9 +223,9 @@ enum class CascadeKeystroke {
  * @param replacementStorage Storage the returned intent's replacement points into.
  * @return The intent, or \c std::nullopt when the target text is missing.
  */
-std::optional<xml::XMLEditIntent> MakeCascadeKeystroke(const svg::SVGDocument& document,
-                                                       CascadeKeystroke keystroke, int repetition,
-                                                       std::string& replacementStorage);
+std::optional<svg::source::SourceEdit> MakeCascadeKeystroke(const svg::source::SourceView& view,
+                                                            CascadeKeystroke keystroke,
+                                                            int repetition);
 
 /// Median, minimum and maximum of a set of samples, in milliseconds.
 struct TimingSummary {

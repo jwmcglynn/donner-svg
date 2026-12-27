@@ -254,7 +254,7 @@ bool ApplyStrokeMarkerPrefab(EditorApp& app, std::string_view property, StrokeMa
   if (!id.has_value()) {
     return false;
   }
-  const std::string before(document.source());
+  const std::string before(app.document().sourceText());
   const std::string reference = "url(#" + *id + ")";
   // The reference resolves during style application, so its definition must enter the DOM first.
   if (!existingId.has_value()) {

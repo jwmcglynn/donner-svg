@@ -1571,11 +1571,12 @@ bool SelectionBelongsToDocument(const svg::SVGDocument& document,
 }
 
 std::optional<ShapeClipboardPayload> copySelectionToPayload(
-    const svg::SVGDocument& document, const std::vector<svg::SVGElement>& selection) {
+    const svg::source::SourceView& sourceView, const std::vector<svg::SVGElement>& selection) {
   if (selection.empty()) {
     return std::nullopt;
   }
 
+  const svg::SVGDocument& document = sourceView.document();
   // Keep the style, XML and bounds snapshots on the same document revision. Geometry queries
   // can populate computed paths, so acquire write access before traversing the selection.
   [[maybe_unused]] const svg::DocumentWriteAccess access = document.writeAccess();
@@ -1588,7 +1589,7 @@ std::optional<ShapeClipboardPayload> copySelectionToPayload(
     return std::nullopt;
   }
 
-  const std::string_view source = document.source();
+  const std::string_view source = sourceView.sourceText();
   xml::XMLDocument snapshotDocument;
 
   ShapeClipboardPayload payload;
@@ -1641,8 +1642,8 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
                               const std::optional<svg::SVGElement>& selectedGroup) {
   PasteShapesResult result;
 
-  if (!document.hasSourceStore() || document.source().empty()) {
-    result.error = "Paste failed: destination document has no source text.";
+  if (document.svgElement().unsafeEntityHandle().registry() == nullptr) {
+    result.error = "Paste failed: destination document has no registry.";
     return result;
   }
 
@@ -1696,18 +1697,18 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
   svg::SVGGElement wrapper =
       buildPasteWrapperElement(document, fragment->rootNode, placement, wrapperId, renames);
 
-  xml::ApplySourceEditResult insertResult = document.insertElement(parent, wrapper);
-  if (!insertResult.applied || insertResult.diagnostic.has_value()) {
-    result.error =
-        insertResult.diagnostic.has_value()
-            ? "Paste failed: " + std::string(insertResult.diagnostic->reason)
-            : "Paste failed: could not insert pasted elements into destination document.";
+  svg::SVGElement mutableParent = parent;
+  if (const Expected<void, DomError> appended = mutableParent.appendChild(wrapper);
+      !appended.has_value()) {
+    result.error = "Paste failed: " + std::string(appended.error().message);
     return result;
   }
-
+  if (const std::optional<xml::XMLNode> wrapperNode =
+          xml::XMLNode::TryCast(wrapper.entityHandle())) {
+    (void)svg::internal::ProjectXMLSubtree(document, *wrapperNode, /*contentsReparsed=*/true);
+  }
   result.ok = true;
   result.wrapperElement = wrapper;
-  result.sourceDeltas = std::move(insertResult.sourceDeltas);
   result.pastedElements = collectPastedElements(wrapper, result.pastedElementIds);
   return result;
 }

@@ -2961,7 +2961,7 @@ TEST(EditorWindowTest, WgpuPenFillLiveSourceSyncPublishesFilledLayerTile) {
   ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#36c317"));
   settle();
 
-  const std::string source(app.document().document().source());
+  const std::string source(app.document().sourceText());
   EXPECT_NE(source.find("fill: #36c317"), std::string::npos)
       << "The live source-sync path should mirror the selected path fill into source:\n"
       << source;

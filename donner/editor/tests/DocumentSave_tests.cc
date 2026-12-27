@@ -78,9 +78,9 @@ svg::RendererBitmap Render(EditorApp& app) {
 
 void SaveCurrentDocument(EditorApp& app, const std::filesystem::path& path) {
   ASSERT_TRUE(app.hasDocument());
-  ASSERT_TRUE(app.document().document().hasSourceStore());
+  ASSERT_TRUE(app.document().hasSourceView());
 
-  const DocumentSaveResult result = SaveSourceToPath(path, app.document().document().source());
+  const DocumentSaveResult result = SaveSourceToPath(path, app.document().paneText());
   ASSERT_TRUE(result.ok()) << result.message;
 }
 
@@ -135,8 +135,8 @@ TEST_F(DocumentSaveRoundTripTest, CanvasDragSaveReloadPreservesRenderedDocument)
   controller.applyPendingWritebacks(app, selectTool, textEditor);
   controller.handleTextEdits(app, textEditor, /*deltaSeconds=*/1.0f);
   EXPECT_FALSE(app.flushFrame());
-  ASSERT_EQ(textEditor.getText(), app.document().document().source());
-  EXPECT_NE(app.document().document().source().find("translate("), std::string_view::npos);
+  ASSERT_EQ(textEditor.getText(), app.document().sourceText());
+  EXPECT_NE(app.document().sourceText().find("translate("), std::string_view::npos);
 
   ExpectSavedRoundTripMatchesLive(app, UniqueTestPath("canvas_drag.svg"), "canvas_drag_roundtrip");
 }
@@ -161,8 +161,8 @@ TEST_F(DocumentSaveRoundTripTest, TextEditSaveReloadPreservesRenderedDocument) {
   controller.handleTextEdits(app, textEditor, /*deltaSeconds=*/1.0f);
   EXPECT_TRUE(app.document().queue().empty());
   EXPECT_FALSE(app.flushFrame());
-  ASSERT_EQ(textEditor.getText(), app.document().document().source());
-  EXPECT_NE(app.document().document().source().find("#2a9d8f"), std::string_view::npos);
+  ASSERT_EQ(textEditor.getText(), app.document().sourceText());
+  EXPECT_NE(app.document().sourceText().find("#2a9d8f"), std::string_view::npos);
 
   ExpectSavedRoundTripMatchesLive(app, UniqueTestPath("text_edit.svg"), "text_edit_roundtrip");
 }

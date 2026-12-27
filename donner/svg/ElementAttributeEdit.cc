@@ -74,8 +74,8 @@ bool IsLineCoordinate(const SVGElement& element, const XMLQualifiedNameRef& name
 
 bool IsHrefAttribute(const SVGElement& element, const XMLQualifiedNameRef& name) {
   return name == XMLQualifiedNameRef("href") ||
-         xml::components::IsXLinkAttribute(*element.entityHandle().registry(),
-                                           element.entityHandle().entity(), name, "href");
+         xml::components::IsXLinkAttribute(*element.unsafeEntityHandle().registry(),
+                                           element.unsafeEntityHandle().entity(), name, "href");
 }
 
 bool IsSeparatedViewBoxElementType(ElementType type) {
@@ -208,7 +208,7 @@ bool UsesSeparatedAnimationGeometry(const SVGElement& element, const XMLQualifie
   if (!name.namespacePrefix.empty()) {
     return false;
   }
-  const EntityHandle handle = element.entityHandle();
+  const EntityHandle handle = element.unsafeEntityHandle();
   return IsSeparatedViewportOrGeometryAttribute(element.type(), handle, name.name) ||
          IsSeparatedGradientOrPaintAttribute(handle, name.name) ||
          IsSeparatedContainerOrMarkerAttribute(handle, name.name) ||
@@ -231,7 +231,8 @@ bool HasTypedStateToReapply(const SVGElement& element, const XMLQualifiedNameRef
       IsTextPathGeometryAttribute(element, name)) {
     return true;
   }
-  const auto* animated = element.entityHandle().try_get<components::AnimatedValuesComponent>();
+  const auto* animated =
+      element.unsafeEntityHandle().try_get<components::AnimatedValuesComponent>();
   return animated == nullptr || !animated->overrides.contains(name.toString());
 }
 
@@ -247,9 +248,10 @@ void ReapplyRemainingLink(AttributeParseContext& context, SVGElement& element,
   std::optional<xml::XMLQualifiedName> xlinkName;
   std::optional<RcString> xlinkValue;
   if (const auto* attributes =
-          element.entityHandle().try_get<donner::components::AttributesComponent>()) {
-    xlinkName = xml::components::FindXLinkAttributeName(
-        *element.entityHandle().registry(), element.entityHandle().entity(), *attributes, "href");
+          element.unsafeEntityHandle().try_get<donner::components::AttributesComponent>()) {
+    xlinkName = xml::components::FindXLinkAttributeName(*element.unsafeEntityHandle().registry(),
+                                                        element.unsafeEntityHandle().entity(),
+                                                        *attributes, "href");
     if (xlinkName) {
       xlinkValue = attributes->getAttribute(*xlinkName);
     }
@@ -408,8 +410,8 @@ void InvalidateEditedElement(EntityHandle handle, ElementType type,
 void ClearRemovedAndReapplyLink(AttributeParseContext& context, SVGElement& element,
                                 const XMLQualifiedNameRef& name, bool removed) {
   if (removed) {
-    ClearRemovedPaintServerAttribute(element.entityHandle(), name);
-    ClearRemovedViewAttribute(element.entityHandle(), name);
+    ClearRemovedPaintServerAttribute(element.unsafeEntityHandle(), name);
+    ClearRemovedViewAttribute(element.unsafeEntityHandle(), name);
   }
   if (IsHrefAttribute(element, name)) {
     ReapplyRemainingLink(context, element, name);
@@ -424,7 +426,7 @@ std::optional<ParseDiagnostic> ApplyEditedTypedAttribute(const SVGElement& eleme
     return std::nullopt;
   }
 
-  const EntityHandle handle = element.entityHandle();
+  const EntityHandle handle = element.unsafeEntityHandle();
   const ElementType type = element.type();
   const std::optional<RcString> editedValue = element.getAttribute(name);
   if (IsRemovedUseSizeAttribute(element, name, editedValue)) {

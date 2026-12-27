@@ -89,6 +89,15 @@ public:
    *   child.
    */
   static void UndoRemove(EntityHandle parent, EntityHandle node, EntityHandle nextSibling);
+
+  /**
+   * Replace \p oldElement with \p newElement in place while keeping all children of \p oldElement
+   * attached to \p newElement in their original order without splitting adjacent text nodes.
+   *
+   * @param oldElement Existing element to replace and detach.
+   * @param newElement Replacement element receiving \p oldElement's children.
+   */
+  static void ReplaceElementKeepingChildren(EntityHandle oldElement, EntityHandle newElement);
 };
 
 }  // namespace donner::svg::components

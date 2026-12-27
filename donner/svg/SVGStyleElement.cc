@@ -1,6 +1,7 @@
 #include "donner/svg/SVGStyleElement.h"
 
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DocumentMedia.h"
@@ -94,6 +95,40 @@ void AppendStyleDataNode(EntityHandle handle, std::string_view style) {
   components::TreeMutation::AppendChild(handle, data.entityHandle());
 }
 
+bool ReplaceStyleDataNodes(EntityHandle handle, std::string_view style) {
+  const auto* treeCtx = handle.registry()->ctx().find<donner::components::TreeMutationContext>();
+  if (treeCtx == nullptr || treeCtx->observer == nullptr) {
+    components::ResetSelectorTextContent(handle);
+    AppendStyleDataNode(handle, style);
+    return true;
+  }
+  std::vector<donner::components::TreeChange> group;
+  if (const std::optional<xml::XMLNode> elementNode = xml::XMLNode::TryCast(handle)) {
+    for (std::optional<xml::XMLNode> child = elementNode->firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
+        group.push_back(donner::components::TreeChange::RemoveNode(handle, child->entityHandle()));
+      }
+    }
+  }
+  if (!style.empty()) {
+    xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
+        handle.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
+    xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, style);
+    group.push_back(donner::components::TreeChange::InsertNode(handle, data.entityHandle()));
+  }
+  if (!donner::components::ExecuteTreeChanges(*handle.registry(), group)) {
+    return false;
+  }
+  return true;
+}
+
+void ReserveZeroStylesheetBudget(Registry& registry, Entity entity) {
+  if (auto* budget = registry.ctx().find<components::ParsedPayloadResourceBudget>()) {
+    (void)budget->reserve(entity, 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
+  }
+}
+
 void SVGStyleElement::setContents(std::string_view style) {
   DocumentWriteAccess contentsAccess = handle_.writeAccess();
   DocumentMutationBatch mutation(contentsAccess.documentState(), true);
@@ -101,12 +136,11 @@ void SVGStyleElement::setContents(std::string_view style) {
   auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
   components::ScopedSuppressProjectedContentRefresh suppressRefresh(*handle_.registry());
   if (!stylesheetComponent.isCssType()) {
-    if (!TryReserveNonCssStyleText(budget, handle_.entity(), style)) {
+    if (!TryReserveNonCssStyleText(budget, handle_.entity(), style) ||
+        !ReplaceStyleDataNodes(unsafeEntityHandle(), style)) {
       mutation.cancel();
       return;
     }
-    components::ResetSelectorTextContent(unsafeEntityHandle());
-    AppendStyleDataNode(unsafeEntityHandle(), style);
     stylesheetComponent = stylesheetComponent.withoutContents();
     stylesheetComponent.text = RcString(style);
     components::RenderingContext(*handle_.registry()).invalidateRenderTree();
@@ -114,17 +148,16 @@ void SVGStyleElement::setContents(std::string_view style) {
   }
 
   if (style.empty()) {
-    components::ResetSelectorTextContent(unsafeEntityHandle());
+    if (!ReplaceStyleDataNodes(unsafeEntityHandle(), style)) {
+      mutation.cancel();
+      return;
+    }
     stylesheetComponent.parseStylesheet(style);
     stylesheetComponent.disabled = false;
-    if (budget != nullptr) {
-      (void)budget->reserve(handle_.entity(), 0,
-                            components::ParsedPayloadResourceBudget::Category::Stylesheet);
-    }
+    ReserveZeroStylesheetBudget(*handle_.registry(), handle_.entity());
     components::RenderingContext(*handle_.registry()).invalidateRenderTree();
     return;
   }
-
   const std::optional<std::size_t> projectedSourceBytes =
       components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(style.size(), 1);
   if (budget != nullptr &&
@@ -142,8 +175,10 @@ void SVGStyleElement::setContents(std::string_view style) {
     return;
   }
 
-  components::ResetSelectorTextContent(unsafeEntityHandle());
-  AppendStyleDataNode(unsafeEntityHandle(), style);
+  if (!ReplaceStyleDataNodes(unsafeEntityHandle(), style)) {
+    mutation.cancel();
+    return;
+  }
   stylesheetComponent = std::move(projected);
   components::RenderingContext(*handle_.registry()).invalidateRenderTree();
 }

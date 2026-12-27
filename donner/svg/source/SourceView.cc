@@ -1,0 +1,1158 @@
+#include "donner/svg/source/SourceView.h"
+
+#include <algorithm>
+#include <limits>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "donner/base/encoding/Decompress.h"
+#include "donner/base/xml/XMLEscape.h"
+#include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLParser.h"
+#include "donner/base/xml/XMLTokenizer.h"
+#include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
+#include "donner/base/xml/components/XMLDocumentContext.h"
+#include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGStyleElement.h"
+#include "donner/svg/SVGWriter.h"
+#include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/source/SourceViewInternal.h"
+
+namespace donner::svg::source {
+namespace {
+
+using donner::components::TreeComponent;
+using donner::components::TreeMutationContext;
+using xml::XMLToken;
+using xml::XMLTokenType;
+
+bool IsCharRefEntity(std::string_view tokenText) {
+  return tokenText.starts_with("&#");
+}
+
+bool IsPredefinedEntity(std::string_view tokenText) {
+  return tokenText == "&amp;" || tokenText == "&lt;" || tokenText == "&gt;" ||
+         tokenText == "&quot;" || tokenText == "&apos;";
+}
+
+bool IsContentToken(XMLTokenType type) {
+  return type == XMLTokenType::TextContent || type == XMLTokenType::EntityRef ||
+         type == XMLTokenType::CData || type == XMLTokenType::Comment ||
+         type == XMLTokenType::ProcessingInstruction;
+}
+
+struct LengthAssigner {
+  Registry& registry;
+  Entity rootEntity;
+  std::string_view source;
+  std::vector<Entity> stack;
+  std::vector<std::size_t> startOffsets;
+  Entity cursorParent = entt::null;
+  Entity cursorNext = entt::null;
+  bool inOpeningTag = false;
+  bool inClosingTag = false;
+  bool inDataNode = false;
+  std::size_t tagStart = 0;
+  std::optional<std::size_t> rootStart;
+  std::optional<std::size_t> rootEnd;
+  bool ok = true;
+
+  Entity firstXmlChild(Entity parent) const {
+    for (Entity cur = registry.get<TreeComponent>(parent).firstChild(); cur != entt::null;
+         cur = registry.get<TreeComponent>(cur).nextSibling()) {
+      if (IsXmlSourceEntity(registry, cur)) {
+        return cur;
+      }
+    }
+    return entt::null;
+  }
+
+  Entity nextXmlSibling(Entity entity) const {
+    for (Entity cur = registry.get<TreeComponent>(entity).nextSibling(); cur != entt::null;
+         cur = registry.get<TreeComponent>(cur).nextSibling()) {
+      if (IsXmlSourceEntity(registry, cur)) {
+        return cur;
+      }
+    }
+    return entt::null;
+  }
+
+  bool isDataNode(Entity entity) const {
+    const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
+    return node.has_value() && node->type() == xml::XMLNode::Type::Data;
+  }
+
+  void assignDataRunBytes(std::size_t runBytes) {
+    std::vector<Entity> dataRun;
+    for (Entity cur = cursorNext; cur != entt::null && isDataNode(cur); cur = nextXmlSibling(cur)) {
+      dataRun.push_back(cur);
+    }
+    if (dataRun.empty()) {
+      return;
+    }
+    std::size_t remaining = runBytes;
+    for (std::size_t i = 0; i + 1 < dataRun.size(); ++i) {
+      std::size_t pieceBytes = 0;
+      const auto node = xml::XMLNode::TryCast(EntityHandle(registry, dataRun[i]));
+      if (node.has_value()) {
+        if (const std::optional<RcString> val = node->value(); val.has_value() && !val->empty()) {
+          const std::optional<RcString> escaped = xml::EscapeTextContent(*val);
+          pieceBytes = std::min(remaining, escaped.has_value() ? escaped->size() : val->size());
+        }
+      }
+      registry.emplace_or_replace<SourceNodeLengths>(dataRun[i],
+                                                     SourceNodeLengths{.totalBytes = pieceBytes});
+      remaining -= pieceBytes;
+    }
+    registry.emplace_or_replace<SourceNodeLengths>(dataRun.back(),
+                                                   SourceNodeLengths{.totalBytes = remaining});
+    cursorNext = nextXmlSibling(dataRun.back());
+    popToNextSibling();
+  }
+
+  void skipEmptyDataNodes() {
+    while (cursorNext != entt::null && isDataNode(cursorNext)) {
+      const auto node = xml::XMLNode::TryCast(EntityHandle(registry, cursorNext));
+      if (node.has_value() && node->value().has_value() && !node->value()->empty()) {
+        break;
+      }
+      registry.emplace_or_replace<SourceNodeLengths>(cursorNext,
+                                                     SourceNodeLengths{.totalBytes = 0});
+      cursorNext = nextXmlSibling(cursorNext);
+    }
+  }
+
+  void flushDataNode() {
+    if (!inDataNode) {
+      skipEmptyDataNodes();
+      return;
+    }
+    inDataNode = false;
+    const std::size_t runBytes = pendingDataBytes;
+    pendingDataBytes = 0;
+    assignDataRunBytes(runBytes);
+  }
+
+  std::size_t pendingDataBytes = 0;
+
+  void popToNextSibling() {
+    while (cursorNext == entt::null && cursorParent != entt::null && cursorParent != rootEntity) {
+      const auto& pTree = registry.get<TreeComponent>(cursorParent);
+      cursorNext = nextXmlSibling(cursorParent);
+      cursorParent = pTree.parent();
+    }
+  }
+
+  void finishElement(Entity el, std::size_t elEnd) {
+    if (stack.empty()) {
+      rootEnd = elEnd;
+      return;
+    }
+    cursorParent = registry.get<TreeComponent>(el).parent();
+    cursorNext = nextXmlSibling(el);
+    popToNextSibling();
+  }
+
+  void onTagOpen(std::size_t start, std::string_view text) {
+    flushDataNode();
+    if (text == "</") {
+      inClosingTag = true;
+      tagStart = start;
+      return;
+    }
+    if (stack.empty()) {
+      if (rootStart.has_value()) {
+        return;
+      }
+      rootStart = start;
+      cursorNext = rootEntity;
+      cursorParent = entt::null;
+    } else if (cursorNext == entt::null) {
+      ok = false;
+      return;
+    }
+    inOpeningTag = true;
+    tagStart = start;
+    stack.push_back(cursorNext);
+    startOffsets.push_back(start);
+  }
+
+  void onOpeningTagToken(XMLTokenType type, std::size_t end) {
+    if (type == XMLTokenType::TagSelfClose) {
+      const Entity el = stack.back();
+      stack.pop_back();
+      startOffsets.pop_back();
+      const std::size_t len = end - tagStart;
+      registry.emplace_or_replace<SourceNodeLengths>(
+          el, SourceNodeLengths{.totalBytes = len, .openingTagBytes = len, .closingTagBytes = 0});
+      inOpeningTag = false;
+      finishElement(el, end);
+      return;
+    }
+    if (type == XMLTokenType::TagClose) {
+      const Entity el = stack.back();
+      registry.emplace_or_replace<SourceNodeLengths>(
+          el, SourceNodeLengths{.openingTagBytes = end - tagStart});
+      inOpeningTag = false;
+      cursorParent = el;
+      cursorNext = firstXmlChild(el);
+    }
+  }
+
+  void onClosingTagToken(XMLTokenType type, std::size_t end) {
+    if (type != XMLTokenType::TagClose) {
+      return;
+    }
+    inClosingTag = false;
+    if (stack.empty()) {
+      ok = false;
+      return;
+    }
+    const Entity el = stack.back();
+    const std::size_t elStart = startOffsets.back();
+    stack.pop_back();
+    startOffsets.pop_back();
+    auto& lengths = registry.get_or_emplace<SourceNodeLengths>(el);
+    lengths.closingTagBytes = end - tagStart;
+    lengths.totalBytes = end - elStart;
+    finishElement(el, end);
+  }
+
+  void onContentToken(XMLTokenType type, std::size_t start, std::size_t end) {
+    if (stack.empty() || cursorNext == entt::null) {
+      return;
+    }
+    const auto node = xml::XMLNode::TryCast(EntityHandle(registry, cursorNext));
+    if (!node.has_value() || node->type() == xml::XMLNode::Type::Element) {
+      return;
+    }
+    if (node->type() == xml::XMLNode::Type::Data &&
+        (type == XMLTokenType::TextContent || type == XMLTokenType::EntityRef)) {
+      inDataNode = true;
+      pendingDataBytes += (end - start);
+      return;
+    }
+    flushDataNode();
+    if (cursorNext == entt::null) {
+      return;
+    }
+    registry.emplace_or_replace<SourceNodeLengths>(cursorNext,
+                                                   SourceNodeLengths{.totalBytes = end - start});
+    cursorNext = nextXmlSibling(cursorNext);
+    popToNextSibling();
+  }
+
+  void onToken(const XMLToken& token) {
+    if (!ok || !token.range.start.offset.has_value() || !token.range.end.offset.has_value()) {
+      return;
+    }
+    const std::size_t start = *token.range.start.offset;
+    const std::size_t end = *token.range.end.offset;
+    if (token.type == XMLTokenType::TagOpen) {
+      onTagOpen(start, token.text(source));
+    } else if (inOpeningTag) {
+      onOpeningTagToken(token.type, end);
+    } else if (inClosingTag) {
+      onClosingTagToken(token.type, end);
+    } else if (IsContentToken(token.type)) {
+      onContentToken(token.type, start, end);
+    }
+  }
+};
+
+bool AssignLengthsFromTokens(Registry& registry, Entity rootEntity, std::string_view source,
+                             std::size_t& outPrologBytes, std::size_t& outEpilogBytes) {
+  LengthAssigner assigner{registry, rootEntity, source};
+  xml::detail::XMLTokenizerImpl tokenizer(source);
+  tokenizer.run([&](const XMLToken& token) { assigner.onToken(token); });
+  if (!assigner.ok || !assigner.rootStart.has_value() || !assigner.rootEnd.has_value() ||
+      !assigner.stack.empty()) {
+    return false;
+  }
+  outPrologBytes = *assigner.rootStart;
+  outEpilogBytes = source.size() - *assigner.rootEnd;
+  return true;
+}
+
+struct AttrScanner {
+  std::string_view fullSource;
+  std::string_view tag;
+  std::size_t tagStart;
+  std::string_view targetName;
+  std::optional<LocatedAttribute> found;
+  std::size_t wsStart = 0;
+  std::optional<std::size_t> pendingAttrStart;
+  bool matched = false;
+
+  void onToken(const XMLToken& token) {
+    if (found.has_value() || !token.range.start.offset.has_value() ||
+        !token.range.end.offset.has_value()) {
+      return;
+    }
+    const std::size_t s = tagStart + *token.range.start.offset;
+    const std::size_t e = tagStart + *token.range.end.offset;
+    if (token.type == XMLTokenType::Whitespace && !pendingAttrStart.has_value()) {
+      wsStart = s;
+    } else if (token.type == XMLTokenType::AttributeName) {
+      pendingAttrStart = s;
+      matched = (token.text(tag) == targetName);
+      wsStart = wsStart == 0 ? s : wsStart;
+    } else if (token.type == XMLTokenType::AttributeValue && pendingAttrStart.has_value()) {
+      finishValue(s, e);
+    }
+  }
+
+  void finishValue(std::size_t s, std::size_t e) {
+    if (matched && e >= s + 2) {
+      found = LocatedAttribute{
+          .fullRange = SourceRange{FileOffset::Offset(*pendingAttrStart), FileOffset::Offset(e)},
+          .valueRange = SourceRange{FileOffset::Offset(s + 1), FileOffset::Offset(e - 1)},
+          .quote = fullSource[s],
+          .leadingWhitespaceStart = wsStart,
+      };
+    }
+    pendingAttrStart.reset();
+    matched = false;
+    wsStart = 0;
+  }
+};
+
+}  // namespace
+
+std::optional<LocatedAttribute> FindAttributeInOpeningTag(std::string_view source,
+                                                          std::size_t tagStart, std::size_t tagEnd,
+                                                          const xml::XMLQualifiedNameRef& name) {
+  if (tagStart >= tagEnd || tagEnd > source.size()) {
+    return std::nullopt;
+  }
+  const std::string targetName = name.toString();
+  const std::string_view tag = source.substr(tagStart, tagEnd - tagStart);
+  AttrScanner scanner{source, tag, tagStart, targetName};
+  xml::detail::XMLTokenizerImpl tokenizer(tag);
+  tokenizer.run([&](const XMLToken& token) { scanner.onToken(token); });
+  return scanner.found;
+}
+
+std::optional<std::size_t> FindOpeningTagInsertOffset(std::string_view source, std::size_t tagStart,
+                                                      std::size_t tagEnd) {
+  if (tagStart >= tagEnd || tagEnd > source.size()) {
+    return std::nullopt;
+  }
+  const std::string_view tag = source.substr(tagStart, tagEnd - tagStart);
+  std::optional<std::size_t> insertOffset;
+  xml::detail::XMLTokenizerImpl tokenizer(tag);
+  tokenizer.run([&](const XMLToken& token) {
+    if (!token.range.start.offset.has_value()) {
+      return;
+    }
+    if (token.type == XMLTokenType::TagClose || token.type == XMLTokenType::TagSelfClose) {
+      insertOffset = tagStart + *token.range.start.offset;
+    }
+  });
+  return insertOffset;
+}
+
+bool ContainsCustomEntityInText(std::string_view text) {
+  std::size_t pos = 0;
+  while (pos < text.size()) {
+    const std::size_t amp = text.find('&', pos);
+    if (amp == std::string_view::npos) {
+      return false;
+    }
+    const std::size_t semi = text.find(';', amp + 1);
+    if (semi == std::string_view::npos) {
+      return false;
+    }
+    const std::string_view candidate = text.substr(amp, semi - amp + 1);
+    if (!IsCharRefEntity(candidate) && !IsPredefinedEntity(candidate)) {
+      return true;
+    }
+    pos = semi + 1;
+  }
+  return false;
+}
+
+bool ContainsEntityReference(std::string_view fragment) {
+  bool found = false;
+  xml::detail::XMLTokenizerImpl tokenizer(fragment);
+  tokenizer.run([&](const XMLToken& token) {
+    if (found) {
+      return;
+    }
+    if (token.type == XMLTokenType::EntityRef) {
+      const std::string_view text = token.text(fragment);
+      if (!IsCharRefEntity(text) && !IsPredefinedEntity(text)) {
+        found = true;
+      }
+    } else if (token.type == XMLTokenType::AttributeValue) {
+      if (ContainsCustomEntityInText(token.text(fragment))) {
+        found = true;
+      }
+    }
+  });
+  return found;
+}
+
+std::optional<std::size_t> FindDoctypeStartOffset(std::string_view text) {
+  std::optional<std::size_t> start;
+  xml::detail::XMLTokenizerImpl tokenizer(text);
+  tokenizer.run([&](const XMLToken& token) {
+    if (!start.has_value() && token.type == XMLTokenType::Doctype &&
+        token.range.start.offset.has_value()) {
+      start = *token.range.start.offset;
+    }
+  });
+  return start;
+}
+
+bool AdvanceDoctypeScanChar(char c, int& bracketDepth, char& quote) {
+  if (quote != '\0') {
+    if (c == quote) {
+      quote = '\0';
+    }
+    return false;
+  }
+  if (c == '"' || c == '\'') {
+    quote = c;
+    return false;
+  }
+  if (c == '[') {
+    ++bracketDepth;
+    return false;
+  }
+  if (c == ']' && bracketDepth > 0) {
+    --bracketDepth;
+    return false;
+  }
+  return c == '>' && bracketDepth == 0;
+}
+
+bool StartsXmlCommentAt(std::string_view text, std::size_t i) {
+  return i + 3 < text.size() && text[i] == '<' && text[i + 1] == '!' && text[i + 2] == '-' &&
+         text[i + 3] == '-';
+}
+
+bool EndsXmlCommentAt(std::string_view text, std::size_t i) {
+  return i + 2 < text.size() && text[i] == '-' && text[i + 1] == '-' && text[i + 2] == '>';
+}
+
+std::optional<SourceRange> FindDoctypeRange(std::string_view text) {
+  const std::optional<std::size_t> start = FindDoctypeStartOffset(text);
+  if (!start.has_value()) {
+    return std::nullopt;
+  }
+  int bracketDepth = 0;
+  char quote = '\0';
+  bool inComment = false;
+  for (std::size_t i = *start; i < text.size(); ++i) {
+    if (inComment) {
+      if (EndsXmlCommentAt(text, i)) {
+        inComment = false;
+        i += 2;
+      }
+      continue;
+    }
+    if (quote == '\0' && StartsXmlCommentAt(text, i)) {
+      inComment = true;
+      i += 3;
+      continue;
+    }
+    if (AdvanceDoctypeScanChar(text[i], bracketDepth, quote)) {
+      return SourceRange{FileOffset::Offset(*start), FileOffset::Offset(i + 1)};
+    }
+  }
+  return std::nullopt;
+}
+
+bool ContainsDoctype(std::string_view source) {
+  return FindDoctypeRange(source).has_value();
+}
+
+std::string ExtractDoctypeDeclaration(std::string_view prolog) {
+  const std::optional<SourceRange> range = FindDoctypeRange(prolog);
+  if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
+    return {};
+  }
+  return std::string(
+      prolog.substr(*range->start.offset, *range->end.offset - *range->start.offset));
+}
+
+namespace {
+
+class ForwardingResourceLoader final : public ResourceLoaderInterface {
+public:
+  explicit ForwardingResourceLoader(std::shared_ptr<ResourceLoaderInterface> target)
+      : target_(std::move(target)) {}
+
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    return target_->fetchExternalResource(url);
+  }
+
+private:
+  std::shared_ptr<ResourceLoaderInterface> target_;
+};
+
+}  // namespace
+
+bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity,
+                                    std::string_view source) {
+  std::size_t prolog = 0;
+  std::size_t epilog = 0;
+  return AssignLengthsFromTokens(registry, rootEntity, source, prolog, epilog);
+}
+
+// --- SourceView::Impl ---
+
+SourceViewImpl::SourceViewImpl(SVGDocument doc, std::string text, std::size_t prolog,
+                               std::size_t epilog, const SourceView::Options& opts,
+                               RetainedDocumentSettings docSettings)
+    : document(std::move(doc)),
+      sourceText(std::move(text)),
+      prologBytes(prolog),
+      epilogBytes(epilog),
+      options(opts),
+      documentSettings(std::move(docSettings)),
+      hasDoctypeOrEntities(ContainsDoctype(sourceText)),
+      doctypeDeclaration(ExtractDoctypeDeclaration(sourceText)),
+      observer(std::make_unique<Observer>(*this)) {
+  attachObserver();
+}
+
+SVGDocument::Settings SourceViewImpl::buildDocumentSettings() const {
+  SVGDocument::Settings settings;
+  settings.processingMode = documentSettings.processingMode;
+  if (documentSettings.resourceLoader != nullptr) {
+    settings.resourceLoader =
+        std::make_unique<ForwardingResourceLoader>(documentSettings.resourceLoader);
+  }
+  settings.resourceFamilyBudget = documentSettings.resourceFamilyBudget;
+  settings.userAgentStylesheet = documentSettings.userAgentStylesheet;
+  return settings;
+}
+
+SourceViewImpl::~SourceViewImpl() {
+  detachObserver();
+}
+
+Registry& SourceViewImpl::registry() {
+  return document.handle()->registry();
+}
+
+const Registry& SourceViewImpl::registry() const {
+  return document.handle()->registry();
+}
+
+Entity SourceViewImpl::rootEntity() const {
+  return document.svgElement().unsafeEntityHandle().entity();
+}
+
+void SourceViewImpl::shiftStylesheetSourceMaps(std::size_t offset, std::size_t removedLength,
+                                               std::size_t insertedLength,
+                                               const std::unordered_set<Entity>* skipEntities) {
+  Registry& reg = registry();
+  for (auto view = reg.view<components::StylesheetComponent>(); auto entity : view) {
+    if (skipEntities != nullptr && skipEntities->contains(entity)) {
+      continue;
+    }
+    view.get<components::StylesheetComponent>(entity).sourceMap.shiftSourceOffsets(
+        offset, removedLength, insertedLength);
+  }
+}
+
+void SourceViewImpl::attachObserver() {
+  Registry& reg = registry();
+  if (!reg.ctx().contains<TreeMutationContext>()) {
+    reg.ctx().emplace<TreeMutationContext>();
+  }
+  internal::UpgradeSvgTreeModelHooksForLiveEditing(reg);
+  reg.ctx().get<TreeMutationContext>().observer = observer.get();
+}
+
+void SourceViewImpl::detachObserver() {
+  if (!document.handle()) {
+    return;
+  }
+  Registry& reg = registry();
+  if (auto* ctx = reg.ctx().find<TreeMutationContext>();
+      ctx != nullptr && ctx->observer == observer.get()) {
+    ctx->observer = nullptr;
+  }
+}
+
+bool SourceViewImpl::initializeLengthsFromSource() {
+  const bool ok =
+      AssignLengthsFromTokens(registry(), rootEntity(), sourceText, prologBytes, epilogBytes);
+  if (ok) {
+    doctypeDeclaration =
+        ExtractDoctypeDeclaration(std::string_view(sourceText).substr(0, prologBytes));
+    hasDoctypeOrEntities = !doctypeDeclaration.empty();
+  }
+  return ok;
+}
+
+std::optional<SourceRange> FindNthTokenRange(std::string_view slice, std::size_t baseOffset,
+                                             XMLTokenType wantedType, std::size_t targetIndex) {
+  if (wantedType == XMLTokenType::Doctype && targetIndex == 0) {
+    const std::optional<SourceRange> dt = FindDoctypeRange(slice);
+    if (dt.has_value() && dt->start.offset.has_value() && dt->end.offset.has_value()) {
+      return SourceRange{FileOffset::Offset(baseOffset + *dt->start.offset),
+                         FileOffset::Offset(baseOffset + *dt->end.offset)};
+    }
+    return std::nullopt;
+  }
+  std::size_t seen = 0;
+  std::optional<SourceRange> found;
+  xml::detail::XMLTokenizerImpl tokenizer(slice);
+  tokenizer.run([&](const XMLToken& token) {
+    if (found.has_value() || token.type != wantedType || !token.range.start.offset.has_value() ||
+        !token.range.end.offset.has_value()) {
+      return;
+    }
+    if (seen == targetIndex) {
+      found = SourceRange{FileOffset::Offset(baseOffset + *token.range.start.offset),
+                          FileOffset::Offset(baseOffset + *token.range.end.offset)};
+    }
+    ++seen;
+  });
+  return found;
+}
+
+std::optional<XMLTokenType> TokenTypeForOutsideRootNode(xml::XMLNode::Type type) {
+  switch (type) {
+    case xml::XMLNode::Type::DocType: return XMLTokenType::Doctype;
+    case xml::XMLNode::Type::Comment: return XMLTokenType::Comment;
+    case xml::XMLNode::Type::ProcessingInstruction: return XMLTokenType::ProcessingInstruction;
+    default: return std::nullopt;
+  }
+}
+
+struct OutsideRootSlot {
+  bool inEpilog = false;
+  std::size_t index = 0;
+};
+
+std::optional<OutsideRootSlot> LocateOutsideRootSlot(const Registry& reg, Entity docRoot,
+                                                     Entity svgRoot, Entity target,
+                                                     xml::XMLNode::Type targetType) {
+  OutsideRootSlot slot;
+  for (Entity cur = reg.get<TreeComponent>(docRoot).firstChild(); cur != entt::null;
+       cur = reg.get<TreeComponent>(cur).nextSibling()) {
+    if (cur == svgRoot) {
+      slot.inEpilog = true;
+      slot.index = 0;
+      continue;
+    }
+    if (cur == target) {
+      return slot;
+    }
+    const auto sibNode = xml::XMLNode::TryCast(EntityHandle(const_cast<Registry&>(reg), cur));
+    if (sibNode.has_value() && sibNode->type() == targetType) {
+      ++slot.index;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<SourceRange> ComputeOutsideRootNodeRange(const SourceViewImpl& impl, Entity entity) {
+  const Registry& reg = impl.registry();
+  const auto* tree = reg.try_get<TreeComponent>(entity);
+  const auto* xmlCtx = reg.ctx().find<xml::components::XMLDocumentContext>();
+  if (tree == nullptr || xmlCtx == nullptr || tree->parent() != xmlCtx->rootEntity) {
+    return std::nullopt;
+  }
+  const auto xmlNode = xml::XMLNode::TryCast(EntityHandle(const_cast<Registry&>(reg), entity));
+  const std::optional<XMLTokenType> wantedType =
+      xmlNode.has_value() ? TokenTypeForOutsideRootNode(xmlNode->type()) : std::nullopt;
+  if (!wantedType.has_value()) {
+    return std::nullopt;
+  }
+  const std::optional<OutsideRootSlot> slot =
+      LocateOutsideRootSlot(reg, xmlCtx->rootEntity, impl.rootEntity(), entity, xmlNode->type());
+  if (!slot.has_value()) {
+    return std::nullopt;
+  }
+  const std::size_t base = slot->inEpilog ? (impl.sourceText.size() - impl.epilogBytes) : 0;
+  const std::size_t len = slot->inEpilog ? impl.epilogBytes : impl.prologBytes;
+  return FindNthTokenRange(std::string_view(impl.sourceText).substr(base, len), base, *wantedType,
+                           slot->index);
+}
+
+std::optional<SourceRange> SourceViewImpl::nodeRange(Entity entity) const {
+  if (const auto range = ComputeNodeRange(registry(), rootEntity(), entity, prologBytes)) {
+    return range;
+  }
+  return ComputeOutsideRootNodeRange(*this, entity);
+}
+
+std::optional<SourceRange> SourceViewImpl::openingTagRange(Entity entity) const {
+  return ComputeOpeningTagRange(registry(), rootEntity(), entity, prologBytes);
+}
+
+std::optional<SourceRange> SourceViewImpl::closingTagRange(Entity entity) const {
+  return ComputeClosingTagRange(registry(), rootEntity(), entity, prologBytes);
+}
+
+std::optional<SourceRange> SourceViewImpl::valueRange(Entity entity) const {
+  return ComputeValueRange(registry(), rootEntity(), entity, prologBytes);
+}
+
+std::optional<SourceRange> SourceViewImpl::attributeRange(
+    Entity entity, const xml::XMLQualifiedNameRef& name) const {
+  const std::optional<SourceRange> open = openingTagRange(entity);
+  if (!open.has_value() || !open->start.offset.has_value() || !open->end.offset.has_value()) {
+    return std::nullopt;
+  }
+  const std::optional<LocatedAttribute> attr =
+      FindAttributeInOpeningTag(sourceText, *open->start.offset, *open->end.offset, name);
+  return attr.has_value() ? std::optional<SourceRange>(attr->fullRange) : std::nullopt;
+}
+
+std::optional<SourceRange> SourceViewImpl::attributeValueRange(
+    Entity entity, const xml::XMLQualifiedNameRef& name) const {
+  const std::optional<SourceRange> open = openingTagRange(entity);
+  if (!open.has_value() || !open->start.offset.has_value() || !open->end.offset.has_value()) {
+    return std::nullopt;
+  }
+  const std::optional<LocatedAttribute> attr =
+      FindAttributeInOpeningTag(sourceText, *open->start.offset, *open->end.offset, name);
+  return attr.has_value() ? std::optional<SourceRange>(attr->valueRange) : std::nullopt;
+}
+
+// --- SourceViewImpl::Observer ---
+
+std::optional<SourceRange> SourceViewImpl::Observer::nodeRange(EntityHandle node) const {
+  return node.valid() ? owner_.nodeRange(node.entity()) : std::nullopt;
+}
+
+std::optional<SourceRange> SourceViewImpl::Observer::openingTagRange(EntityHandle node) const {
+  return node.valid() ? owner_.openingTagRange(node.entity()) : std::nullopt;
+}
+
+std::optional<SourceRange> SourceViewImpl::Observer::closingTagRange(EntityHandle node) const {
+  return node.valid() ? owner_.closingTagRange(node.entity()) : std::nullopt;
+}
+
+std::optional<SourceRange> SourceViewImpl::Observer::valueRange(EntityHandle node) const {
+  return node.valid() ? owner_.valueRange(node.entity()) : std::nullopt;
+}
+
+std::optional<SourceRange> SourceViewImpl::Observer::attributeRange(
+    EntityHandle node, const xml::XMLQualifiedNameRef& name) const {
+  return node.valid() ? owner_.attributeRange(node.entity(), name) : std::nullopt;
+}
+
+std::optional<SourceRange> SourceViewImpl::Observer::attributeValueRange(
+    EntityHandle node, const xml::XMLQualifiedNameRef& name) const {
+  return node.valid() ? owner_.attributeValueRange(node.entity(), name) : std::nullopt;
+}
+
+// --- SourceView public API ---
+
+SourceView::SourceView(std::unique_ptr<SourceViewImpl> impl) : impl_(std::move(impl)) {}
+SourceView::~SourceView() = default;
+SourceView::SourceView(SourceView&& other) noexcept = default;
+SourceView& SourceView::operator=(SourceView&& other) noexcept = default;
+
+namespace {
+
+bool IsGzipHeader(std::string_view text) {
+  return text.size() >= 2 && static_cast<unsigned char>(text[0]) == 0x1F &&
+         static_cast<unsigned char>(text[1]) == 0x8B;
+}
+
+xml::XMLParser::Options BuildSourceXmlOptions(const SourceView::Options& options) {
+  xml::XMLParser::Options xmlOptions;
+  xmlOptions.parseComments = true;
+  xmlOptions.parseProcessingInstructions = true;
+  xmlOptions.parseDoctype = true;
+  xmlOptions.parseCustomEntities = true;
+  xmlOptions.trackSourceOffsets = true;
+  xmlOptions.maximumInputSize = options.maximumSourceSize;
+  xmlOptions.maxElements = options.parseOptions.maximumTreeNodes;
+  xmlOptions.maxEntitySubstitutions = options.maxEntitySubstitutions;
+  xmlOptions.maxNestingDepth =
+      static_cast<int>(std::min(options.parseOptions.maximumTreeDepth,
+                                static_cast<std::size_t>(std::numeric_limits<int>::max())));
+  return xmlOptions;
+}
+
+}  // namespace
+
+ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink& warningSink,
+                                         const Options& options, SVGDocument::Settings settings) {
+  if (text.size() > options.maximumSourceSize) {
+    return ParseDiagnostic::Error("Source text exceeds maximum configured size",
+                                  SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
+  }
+  std::vector<std::uint8_t> decompressed;
+  std::string_view effectiveText = text;
+  if (IsGzipHeader(text)) {
+    auto inflated = Decompress::Gzip(text, options.maximumSourceSize);
+    if (inflated.hasError()) {
+      return std::move(inflated.error());
+    }
+    decompressed = std::move(inflated.result());
+    effectiveText =
+        std::string_view(reinterpret_cast<const char*>(decompressed.data()), decompressed.size());
+  }
+  auto transcoded = xml::XMLParser::TranscodeToUtf8(effectiveText, options.maximumSourceSize);
+  if (transcoded.hasError()) {
+    return std::move(transcoded.error());
+  }
+  std::string ownedSource = transcoded.result().has_value() ? std::move(*transcoded.result())
+                                                            : std::string(effectiveText);
+  auto xmlParsed = xml::XMLParser::Parse(ownedSource, BuildSourceXmlOptions(options));
+  if (xmlParsed.hasError()) {
+    return std::move(xmlParsed.error());
+  }
+  xml::XMLDocument xmlDoc = std::move(xmlParsed.result());
+  parser::SVGParser::Options parseOpts = options.parseOptions;
+  parseOpts.maximumInputSize = options.maximumSourceSize;
+  RetainedDocumentSettings retainedSettings;
+  retainedSettings.processingMode = settings.processingMode;
+  if (settings.resourceLoader != nullptr) {
+    retainedSettings.resourceLoader =
+        std::shared_ptr<ResourceLoaderInterface>(std::move(settings.resourceLoader));
+    settings.resourceLoader =
+        std::make_unique<ForwardingResourceLoader>(retainedSettings.resourceLoader);
+  }
+  retainedSettings.resourceFamilyBudget = settings.resourceFamilyBudget;
+  retainedSettings.userAgentStylesheet = settings.userAgentStylesheet;
+  ParseResult<SVGDocument> parsed = parser::SVGParser::ParseXMLDocument(
+      std::move(xmlDoc), warningSink, parseOpts, std::move(settings));
+  if (parsed.hasError()) {
+    return std::move(parsed.error());
+  }
+  auto impl = std::make_unique<SourceViewImpl>(std::move(parsed.result()), std::move(ownedSource),
+                                               0, 0, options, std::move(retainedSettings));
+  (void)impl->initializeLengthsFromSource();
+  return SourceView(std::move(impl));
+}
+
+Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Options& options) {
+  Expected<std::string, xml::WriteError> written = WriteSvg(document);
+  if (!written.has_value()) {
+    return Unexpected(DomError{DomErrorType::OperationError, written.error().message});
+  }
+  if (written->size() > options.maximumSourceSize) {
+    return Unexpected(DomError{DomErrorType::OperationError,
+                               RcString("Serialized SVG exceeds maximum configured source size")});
+  }
+  auto impl =
+      std::make_unique<SourceViewImpl>(std::move(document), std::move(*written), 0, 0, options);
+  (void)impl->initializeLengthsFromSource();
+  return SourceView(std::move(impl));
+}
+
+SVGDocument& SourceView::document() {
+  return impl_->document;
+}
+
+const SVGDocument& SourceView::document() const {
+  return impl_->document;
+}
+
+std::string_view SourceView::sourceText() const {
+  return impl_->sourceText;
+}
+
+std::string SourceView::paneText() const {
+  return impl_->drafts.buildPaneText(impl_->sourceText);
+}
+
+std::uint64_t SourceView::sourceVersion() const {
+  return impl_->sourceVersion;
+}
+
+std::size_t SourceView::maximumSourceSize() const {
+  return impl_->options.maximumSourceSize;
+}
+
+bool SourceView::hasCleanSourceProjection() const {
+  return impl_->drafts.empty();
+}
+
+bool SourceView::hasDrafts() const {
+  return !impl_->drafts.empty();
+}
+
+bool SourceView::hasLimitError() const {
+  return impl_->drafts.hasLimitError();
+}
+
+const SourceDraftList& SourceView::drafts() const {
+  return impl_->drafts;
+}
+
+std::optional<ParseDiagnostic> SourceView::latestDiagnostic() const {
+  if (impl_->drafts.empty()) {
+    return std::nullopt;
+  }
+  return impl_->drafts.entries().back().diagnostic;
+}
+
+void SourceView::clearLimitDrafts() {
+  impl_->drafts.eraseLimitDrafts();
+}
+
+std::size_t SourceView::documentToPaneOffset(std::size_t docOffset) const {
+  return impl_->drafts.documentToPaneOffset(docOffset);
+}
+
+std::size_t SourceView::paneToDocumentOffset(std::size_t paneOffset) const {
+  return impl_->drafts.paneToDocumentOffset(paneOffset);
+}
+
+namespace {
+
+Entity DescendChildAtOffset(const Registry& registry, Entity parent, std::size_t& curStart,
+                            std::size_t openingTagBytes, std::size_t docOffset) {
+  std::size_t childStart = curStart + openingTagBytes;
+  for (Entity child = registry.get<TreeComponent>(parent).firstChild(); child != entt::null;
+       child = registry.get<TreeComponent>(child).nextSibling()) {
+    if (!IsXmlSourceEntity(registry, child)) {
+      continue;
+    }
+    const auto* childLengths = registry.try_get<SourceNodeLengths>(child);
+    if (childLengths == nullptr) {
+      return entt::null;
+    }
+    if (docOffset >= childStart && docOffset < childStart + childLengths->totalBytes) {
+      curStart = childStart;
+      return child;
+    }
+    childStart += childLengths->totalBytes;
+  }
+  return entt::null;
+}
+
+std::optional<SourceByteDelta> PlanReplaceOrInsertAttribute(
+    std::string_view sourceText, std::size_t tagStart, std::size_t tagEnd,
+    const xml::XMLQualifiedNameRef& name, std::string_view newValue,
+    const std::optional<LocatedAttribute>& existing) {
+  if (existing.has_value()) {
+    const std::size_t vStart = *existing->valueRange.start.offset;
+    const std::size_t vEnd = *existing->valueRange.end.offset;
+    const std::optional<RcString> escaped = xml::EscapeAttributeValue(newValue, existing->quote);
+    if (!escaped.has_value()) {
+      return std::nullopt;
+    }
+    return SourceByteDelta{
+        .start = vStart,
+        .oldLength = vEnd - vStart,
+        .newText = std::string(*escaped),
+        .oldText = std::string(sourceText.substr(vStart, vEnd - vStart)),
+    };
+  }
+  const std::optional<RcString> escaped = xml::EscapeAttributeValue(newValue, '"');
+  const std::optional<std::size_t> insertPos =
+      FindOpeningTagInsertOffset(sourceText, tagStart, tagEnd);
+  if (!escaped.has_value() || !insertPos.has_value()) {
+    return std::nullopt;
+  }
+  std::string addition = " ";
+  addition.append(name.toString());
+  addition.append("=\"");
+  addition.append(*escaped);
+  addition.push_back('"');
+  return SourceByteDelta{
+      .start = *insertPos,
+      .oldLength = 0,
+      .newText = std::move(addition),
+      .oldText = {},
+  };
+}
+
+}  // namespace
+
+std::optional<SVGElement> SourceView::elementAtOpeningOffset(std::size_t docOffset) const {
+  Registry& registry = impl_->registry();
+  Entity cur = impl_->rootEntity();
+  std::size_t curStart = impl_->prologBytes;
+  while (cur != entt::null && registry.valid(cur)) {
+    const auto* lengths = registry.try_get<SourceNodeLengths>(cur);
+    if (lengths == nullptr || docOffset < curStart || docOffset >= curStart + lengths->totalBytes) {
+      return std::nullopt;
+    }
+    if (docOffset == curStart && lengths->openingTagBytes > 0) {
+      return registry.all_of<components::ElementTypeComponent>(cur)
+                 ? std::optional<SVGElement>(
+                       SVGElement::CreateFromEntityHandle(EntityHandle(registry, cur)))
+                 : std::nullopt;
+    }
+    cur = DescendChildAtOffset(registry, cur, curStart, lengths->openingTagBytes, docOffset);
+  }
+  return std::nullopt;
+}
+
+std::optional<SVGElement> SourceView::elementAtPaneOpeningOffset(std::size_t paneOffset) const {
+  const std::size_t docOffset = impl_->drafts.paneToDocumentOffset(paneOffset);
+  if (impl_->drafts.overlapsSyntaxDraft(docOffset, docOffset + 1)) {
+    return std::nullopt;
+  }
+  return elementAtOpeningOffset(docOffset);
+}
+
+std::optional<SourceByteDelta> SourceView::PlanOpeningTagAttributeChange(
+    std::string_view openingTagBytes, std::size_t baseOffset, const xml::XMLQualifiedNameRef& name,
+    std::optional<std::string_view> newValue) {
+  if (openingTagBytes.empty()) {
+    return std::nullopt;
+  }
+  const std::optional<LocatedAttribute> existing =
+      FindAttributeInOpeningTag(openingTagBytes, 0, openingTagBytes.size(), name);
+  std::optional<SourceByteDelta> delta;
+  if (!newValue.has_value()) {
+    if (!existing.has_value()) {
+      return std::nullopt;
+    }
+    const std::size_t rmStart = existing->leadingWhitespaceStart;
+    const std::size_t rmEnd = *existing->fullRange.end.offset;
+    delta = SourceByteDelta{
+        .start = rmStart,
+        .oldLength = rmEnd - rmStart,
+        .newText = {},
+        .oldText = std::string(openingTagBytes.substr(rmStart, rmEnd - rmStart)),
+    };
+  } else {
+    delta = PlanReplaceOrInsertAttribute(openingTagBytes, 0, openingTagBytes.size(), name,
+                                         *newValue, existing);
+  }
+  if (delta.has_value()) {
+    delta->start += baseOffset;
+  }
+  return delta;
+}
+
+std::optional<SourceByteDelta> SourceView::planAttributeChange(
+    const SVGElement& element, const xml::XMLQualifiedNameRef& name,
+    std::optional<std::string_view> newValue) const {
+  const std::optional<SourceRange> open = openingTagRange(element);
+  if (!open.has_value() || !open->start.offset.has_value() || !open->end.offset.has_value()) {
+    return std::nullopt;
+  }
+  const std::size_t tagStart = *open->start.offset;
+  const std::size_t tagEnd = *open->end.offset;
+  if (tagStart >= tagEnd || tagEnd > impl_->sourceText.size()) {
+    return std::nullopt;
+  }
+  return PlanOpeningTagAttributeChange(
+      std::string_view(impl_->sourceText).substr(tagStart, tagEnd - tagStart), tagStart, name,
+      newValue);
+}
+
+Expected<void, DomError> SourceView::replaceElements(
+    std::span<const ElementReplacement> replacements) {
+  [[maybe_unused]] DocumentWriteAccess access = impl_->document.writeAccess();
+  xml::XMLDocument xmlDoc = impl_->document.xmlDocument();
+  std::vector<donner::components::TreeChange> group;
+  group.reserve(replacements.size() * 2u);
+  for (const ElementReplacement& entry : replacements) {
+    std::vector<SVGElement> stack{entry.replacement};
+    while (!stack.empty()) {
+      SVGElement cur = stack.back();
+      stack.pop_back();
+      EntityHandle handle = cur.entityHandle();
+      if (!xml::XMLNode::TryCast(handle).has_value()) {
+        (void)xml::XMLNode::CreateElementNodeOn(xmlDoc, handle, cur.tagName());
+      }
+      for (std::optional<SVGElement> child = cur.firstChild(); child.has_value();
+           child = child->nextSibling()) {
+        stack.push_back(*child);
+      }
+    }
+    group.push_back(donner::components::TreeChange::InsertNode(entry.parent.entityHandle(),
+                                                               entry.replacement.entityHandle(),
+                                                               entry.original.entityHandle()));
+  }
+  for (const ElementReplacement& entry : replacements) {
+    group.push_back(donner::components::TreeChange::RemoveNode(entry.parent.entityHandle(),
+                                                               entry.original.entityHandle()));
+  }
+  if (Expected<void, DomError> ok =
+          donner::components::ExecuteTreeChanges(impl_->registry(), group);
+      !ok.has_value()) {
+    return ok;
+  }
+  for (const ElementReplacement& entry : replacements) {
+    if (const std::optional<xml::XMLNode> node =
+            xml::XMLNode::TryCast(entry.replacement.entityHandle())) {
+      (void)internal::ProjectXMLSubtree(impl_->document, *node, /*contentsReparsed=*/true);
+    }
+  }
+  return {};
+}
+
+std::size_t SourceView::prologBytes() const {
+  return impl_->prologBytes;
+}
+
+std::size_t SourceView::epilogBytes() const {
+  return impl_->epilogBytes;
+}
+
+std::optional<SourceRange> SourceView::nodeRange(const xml::XMLNode& node) const {
+  return impl_->nodeRange(node.entityHandle().entity());
+}
+
+std::optional<SourceRange> SourceView::nodeRange(const SVGElement& element) const {
+  return impl_->nodeRange(element.unsafeEntityHandle().entity());
+}
+
+std::optional<SourceRange> SourceView::openingTagRange(const xml::XMLNode& node) const {
+  return impl_->openingTagRange(node.entityHandle().entity());
+}
+
+std::optional<SourceRange> SourceView::openingTagRange(const SVGElement& element) const {
+  return impl_->openingTagRange(element.unsafeEntityHandle().entity());
+}
+
+std::optional<SourceRange> SourceView::closingTagRange(const xml::XMLNode& node) const {
+  return impl_->closingTagRange(node.entityHandle().entity());
+}
+
+std::optional<SourceRange> SourceView::closingTagRange(const SVGElement& element) const {
+  return impl_->closingTagRange(element.unsafeEntityHandle().entity());
+}
+
+std::optional<SourceRange> SourceView::valueRange(const xml::XMLNode& node) const {
+  return impl_->valueRange(node.entityHandle().entity());
+}
+
+std::optional<SourceRange> SourceView::valueRange(const SVGElement& element) const {
+  return impl_->valueRange(element.unsafeEntityHandle().entity());
+}
+
+std::optional<SourceRange> SourceView::attributeRange(const SVGElement& element,
+                                                      const xml::XMLQualifiedNameRef& name) const {
+  return impl_->attributeRange(element.unsafeEntityHandle().entity(), name);
+}
+
+std::optional<SourceRange> SourceView::attributeValueRange(
+    const SVGElement& element, const xml::XMLQualifiedNameRef& name) const {
+  return impl_->attributeValueRange(element.unsafeEntityHandle().entity(), name);
+}
+
+std::vector<SourceByteDelta> SourceView::takePendingByteDeltas() {
+  std::vector<SourceByteDelta> out;
+  out.swap(impl_->pendingByteDeltas);
+  return out;
+}
+
+std::uint64_t SourceView::bytesReadForTesting() const {
+  return impl_->bytesRead;
+}
+
+void SourceView::resetBytesReadForTesting() {
+  impl_->bytesRead = 0;
+}
+
+bool SourceView::verifyLengthSumsForTesting() const {
+  return VerifyNodeLengthSums(impl_->registry(), impl_->rootEntity());
+}
+
+}  // namespace donner::svg::source

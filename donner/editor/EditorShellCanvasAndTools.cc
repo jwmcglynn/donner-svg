@@ -284,7 +284,7 @@ void EditorShell::applyFormatBarActions(const FormatBarState& state,
 
   std::optional<std::string> sourceBeforeSelectionEdit;
   if (!editing && HasSelectionFormattingAction(actions)) {
-    sourceBeforeSelectionEdit = std::string(app_.document().document().source());
+    sourceBeforeSelectionEdit = std::string(app_.document().sourceText());
   }
   const bool selectionChanged =
       ApplyFormatBarActionsToSelection(actions, state, /*routeTogglesToSelection=*/!editing, app_);
@@ -341,13 +341,13 @@ void EditorShell::convertSelectedTextToOutlines() {
   }
 
   svg::SVGDocument& document = app_.document().document();
-  if (!document.hasSourceStore()) {
+  if (!app_.document().hasSourceView()) {
     return;
   }
   if (!requireCatalogFontsForSelection()) {
     return;
   }
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(app_.document().sourceText());
 
   const auto selectedElements = app_.selectedElements();
   auto batch = convertTextsToOutlines(document, selectedElements);
@@ -903,7 +903,7 @@ void EditorShell::applyPaintColor(PaintTarget target, const css::RGBA& color, bo
   }
   if (app_.hasSelection()) {
     const std::string sourceBefore =
-        recordUndo ? std::string(app_.document().document().source()) : std::string();
+        recordUndo ? std::string(app_.document().sourceText()) : std::string();
     if (app_.setStylePropertyOnSelection(property, svgColor)) {
       if (recordUndo) {
         app_.recordDocumentSourceUndoOnNextFlush("Sample document color",
@@ -1039,7 +1039,7 @@ ToolbarPaintState EditorShell::toolbarPaintStateForFrame(bool rendererBusy, bool
   std::optional<std::string_view> sourceForRanges;
   if (*canEditPaint) {
     editorSource = textEditor_.getText();
-    documentSource = CanonicalizeForTextEditor(app_.document().document().source());
+    documentSource = CanonicalizeForTextEditor(app_.document().sourceText());
     if (editorSource == documentSource) {
       sourceForRanges = std::string_view(editorSource);
     }
@@ -1068,7 +1068,7 @@ void EditorShell::swapToolbarPaint(const ToolbarPaintState& paintState, bool can
     if (toolbarPaintSnapshot_ != nullptr) {
       std::swap(toolbarPaintSnapshot_->fill, toolbarPaintSnapshot_->stroke);
     }
-    const std::string sourceBefore(app_.document().document().source());
+    const std::string sourceBefore(app_.document().sourceText());
     const std::pair<std::string_view, std::string_view> paints[] = {{"fill", strokeStr},
                                                                     {"stroke", fillStr}};
     if (app_.setStylePropertiesOnSelection(paints)) {
@@ -1109,7 +1109,7 @@ bool EditorShell::clearSelectionPaint(bool fill) {
   std::string label = fill ? "Set fill to none" : "Set stroke to none";
   if (app_.document().hasPendingMutations()) {
     // INVARIANT: Queued edits make the current paint classification stale.
-    std::string sourceBefore(app_.document().document().source());
+    std::string sourceBefore(app_.document().sourceText());
     if (app_.setStylePropertyOnSelection(fill ? "fill" : "stroke", "none")) {
       app_.recordDocumentSourceUndoOnNextFlush(std::move(label), app_.selectedElements().front(),
                                                std::move(sourceBefore),
@@ -2626,7 +2626,7 @@ const IsolationTrail& EditorShell::isolationTrail() {
   }
   const auto& doc = app_.document().document();
   if (const auto access = doc.tryReadAccess()) {
-    const auto version = doc.sourceVersion();
+    const auto version = app_.document().sourceVersion();
     if (cachedTrail_.subject.empty() || trailSourceVersion_ != version) {
       cachedTrail_ = EditingScopeTrail(app_);
       trailSourceVersion_ = version;

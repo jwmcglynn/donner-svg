@@ -9,6 +9,7 @@
 
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -106,30 +107,30 @@ struct ReferenceHighlightSummary {
  * @param selected Element whose source should remain fully visible.
  * @return Line partition for the source view, or an empty partition if source locations are absent.
  */
-[[nodiscard]] FocusPartition ComputeFocusPartition(const svg::SVGDocument& document,
+[[nodiscard]] FocusPartition ComputeFocusPartition(const svg::source::SourceView& view,
                                                    const svg::SVGElement& selected);
 
 /**
  * Compute the source-pane focus partition for \p selectedElements.
  *
- * @param document Source-backed SVG document containing \p selectedElements.
+ * @param view Source view containing \p selectedElements.
  * @param selectedElements Elements whose source should remain fully visible.
  * @return Line partition for the source view, or an empty partition if source locations are absent.
  */
 [[nodiscard]] FocusPartition ComputeFocusPartition(
-    const svg::SVGDocument& document, std::span<const svg::SVGElement> selectedElements);
+    const svg::source::SourceView& view, std::span<const svg::SVGElement> selectedElements);
 
 /**
  * Compute source-pane and canvas focus information for a stylesheet rule under \p sourceOffset.
  *
- * @param document Source-backed SVG document to inspect.
- * @param sourceOffset Byte offset in \p document source.
+ * @param view Source view to inspect.
+ * @param sourceOffset Byte offset in \p view source.
  * @param selection Current editor selection for element-dependent custom properties.
  * @return Style focus information, or \c std::nullopt when \p sourceOffset is not inside a
  * source-backed stylesheet rule.
  */
 [[nodiscard]] std::optional<StyleFocus> ComputeStyleFocusAtSourceOffset(
-    const svg::SVGDocument& document, std::size_t sourceOffset,
+    const svg::source::SourceView& view, std::size_t sourceOffset,
     std::span<const svg::SVGElement> selection = {});
 
 /**
@@ -140,11 +141,11 @@ struct ReferenceHighlightSummary {
  * referenced by the rule. Returns \c std::nullopt when the offset is not inside a source-backed
  * stylesheet rule.
  *
- * @param document Source-backed SVG document to inspect.
- * @param sourceOffset Byte offset in \p document source.
+ * @param view Source view to inspect.
+ * @param sourceOffset Byte offset in \p view source.
  */
 [[nodiscard]] std::optional<FocusPartition> ComputeStyleFocusPartitionAtSourceOffset(
-    const svg::SVGDocument& document, std::size_t sourceOffset);
+    const svg::source::SourceView& view, std::size_t sourceOffset);
 
 /**
  * Compute direct forward and reverse reference elements for \p selectedElements.
@@ -152,11 +153,11 @@ struct ReferenceHighlightSummary {
  * Forward references are same-document URL/href/CSS declaration refs from the selected elements.
  * Reverse references are elements whose URL/href/CSS declaration refs point at a selected resource.
  *
- * @param document Source-backed SVG document containing \p selectedElements.
+ * @param view Source view containing \p selectedElements.
  * @param selectedElements Elements whose related refs should be summarized.
  */
 [[nodiscard]] ReferenceHighlightSummary ComputeReferenceHighlightSummary(
-    const svg::SVGDocument& document, std::span<const svg::SVGElement> selectedElements);
+    const svg::source::SourceView& view, std::span<const svg::SVGElement> selectedElements);
 
 /// Per-table lookup probe counts recorded during focus queries on the calling thread, for tests
 /// verifying that per-element table lookups do not grow linearly with the document.

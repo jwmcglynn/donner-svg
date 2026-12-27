@@ -30,6 +30,7 @@
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -49,6 +50,14 @@ svg::SVGDocument Parse(std::string_view svg) {
   auto result = svg::parser::SVGParser::ParseSVG(svg, sink);
   EXPECT_FALSE(result.hasError()) << "parse failed for: " << svg;
   return result.result();
+}
+
+/// Parse \p svg into a \ref svg::source::SourceView, asserting success.
+svg::source::SourceView ParseView(std::string_view svg) {
+  ParseWarningSink sink;
+  auto result = svg::source::SourceView::Open(svg, sink);
+  EXPECT_FALSE(result.hasError()) << "parse failed for: " << svg;
+  return std::move(result).result();
 }
 
 void PrepareStyledDocument(svg::SVGDocument& document) {
@@ -210,10 +219,11 @@ ids: first\
 }
 
 TEST(ShapeClipboardCommands, CopySerializesStableFragment) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
   std::vector<svg::SVGElement> selection = Select(document, {"a"});
 
-  std::optional<ShapeClipboardPayload> payload = copySelectionToPayload(document, selection);
+  std::optional<ShapeClipboardPayload> payload = copySelectionToPayload(documentView, selection);
   ASSERT_TRUE(payload.has_value());
   // The fragment is the source-store substring, so the id and geometry survive
   // verbatim.
@@ -223,20 +233,21 @@ TEST(ShapeClipboardCommands, CopySerializesStableFragment) {
 
   // Copy is deterministic: copying the same selection twice yields identical
   // fragment bytes.
-  std::optional<ShapeClipboardPayload> payload2 = copySelectionToPayload(document, selection);
+  std::optional<ShapeClipboardPayload> payload2 = copySelectionToPayload(documentView, selection);
   ASSERT_TRUE(payload2.has_value());
   EXPECT_EQ(payload2->svgFragment, payload->svgFragment);
 }
 
 TEST(ShapeClipboardCommands, CrossDocumentPasteKeepsIdSelectorAppearance) {
-  svg::SVGDocument source = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView sourceView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>@import url("data:text/css,%23r%7Bfill:red%7D");</style>
     <rect id="r" width="10" height="10"/>
   </svg>)svg");
+  svg::SVGDocument& source = sourceView.document();
   PrepareStyledDocument(source);
   const auto original = source.querySelector("#r");
   ASSERT_TRUE(original);
-  const auto payload = copySelectionToPayload(source, Select(source, {"r"}));
+  const auto payload = copySelectionToPayload(sourceView, Select(source, {"r"}));
   ASSERT_TRUE(payload);
   EXPECT_THAT(payload->svgFragment, HasSubstr("fill: red"));
 
@@ -252,10 +263,11 @@ TEST(ShapeClipboardCommands, CrossDocumentPasteKeepsIdSelectorAppearance) {
 }
 
 TEST(ShapeClipboardCommands, CopyEscapesMatchedStringsIdentifiersAndTokenBoundaries) {
-  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>#r { font-family: 'A"B', 'C\\D', Two\ Words, One/**/Two; }</style>
     <rect id="r" width="5" height="5"/>
   </svg>)svg");
+  svg::SVGDocument& document = documentView.document();
   PrepareStyledDocument(document);
   const auto original = document.querySelector("#r");
   ASSERT_TRUE(original);
@@ -263,10 +275,10 @@ TEST(ShapeClipboardCommands, CopyEscapesMatchedStringsIdentifiersAndTokenBoundar
   ASSERT_THAT(families, Optional(ElementsAre(RcString("A\"B"), RcString("C\\D"),
                                              RcString("Two Words"), RcString("One Two"))));
 
-  const auto payload = copySelectionToPayload(document, {*original});
+  const auto payload = copySelectionToPayload(documentView, {*original});
   ASSERT_TRUE(payload);
   ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::InFrontNoOffset), PasteSucceeded());
-  svg::SVGDocument reparsed = Parse(document.source());
+  svg::SVGDocument reparsed = Parse(documentView.sourceText());
   const auto copy = reparsed.querySelector("#r_pasted");
   ASSERT_TRUE(copy);
   EXPECT_THAT(copy->getComputedStyle().fontFamily.get(),
@@ -274,7 +286,7 @@ TEST(ShapeClipboardCommands, CopyEscapesMatchedStringsIdentifiersAndTokenBoundar
 }
 
 TEST(ShapeClipboardCommands, CopyEscapesRenamedUrlsInMatchedDeclarations) {
-  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>#r { fill: url(#paint\)); stroke: url("#a\"b") }</style>
     <g id="art">
       <linearGradient id="paint)"/>
@@ -282,11 +294,12 @@ TEST(ShapeClipboardCommands, CopyEscapesRenamedUrlsInMatchedDeclarations) {
       <rect id="r" width="5" height="5"/>
     </g>
   </svg>)svg");
+  svg::SVGDocument& document = documentView.document();
   PrepareStyledDocument(document);
-  const auto payload = copySelectionToPayload(document, Select(document, {"art"}));
+  const auto payload = copySelectionToPayload(documentView, Select(document, {"art"}));
   ASSERT_TRUE(payload);
   ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::InFrontNoOffset), PasteSucceeded());
-  svg::SVGDocument reparsed = Parse(document.source());
+  svg::SVGDocument reparsed = Parse(documentView.sourceText());
   const auto copy = reparsed.querySelector("#r_pasted");
   ASSERT_TRUE(copy);
   EXPECT_THAT(copy->getAttribute("style"), Optional(HasSubstr(R"css(url(#paint\29 _pasted))css")));
@@ -304,13 +317,14 @@ TEST(ShapeClipboardCommands, ClassOnlyMatchesShareTheCopyQueryBudget) {
     source += R"svg(<rect class="tone" width="1" height="1"/>)svg";
   }
   source += "</g></svg>";
-  svg::SVGDocument document = Parse(source);
+  svg::source::SourceView documentView = ParseView(source);
+  svg::SVGDocument& document = documentView.document();
   PrepareStyledDocument(document);
   const auto group = Select(document, {"group"});
   ASSERT_THAT(group, testing::SizeIs(1));
   Registry& registry = *document.svgElement().entityHandle().registry();
   const auto entitiesBefore = registry.storage<Entity>().size();
-  EXPECT_FALSE(copySelectionToPayload(document, group));
+  EXPECT_FALSE(copySelectionToPayload(documentView, group));
   EXPECT_THAT(CloneElementsWithUniqueIds(document, group), IsEmpty());
   EXPECT_EQ(registry.storage<Entity>().size(), entitiesBefore);
 }
@@ -341,25 +355,18 @@ TEST(ShapeClipboardCommands, ClassOnlyStyleStaysLiveOnDuplicate) {
 }
 
 TEST(ShapeClipboardCommands, CopyEmptySelectionReturnsNullopt) {
-  svg::SVGDocument document = Parse(kTwoRects);
-  EXPECT_FALSE(copySelectionToPayload(document, {}).has_value());
-}
-
-TEST(ShapeClipboardCommands, CopyProgrammaticElementWithoutSourceMappingReturnsNullopt) {
-  svg::SVGDocument document;
-  svg::SVGRectElement rect = svg::SVGRectElement::Create(document);
-  document.svgElement().appendChild(rect);
-
-  EXPECT_FALSE(copySelectionToPayload(document, {rect}).has_value());
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  EXPECT_FALSE(copySelectionToPayload(documentView, {}).has_value());
 }
 
 TEST(ShapeClipboardCommands, CopySkipsProgrammaticSiblingsButKeepsSourceBackedSelection) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
   std::vector<svg::SVGElement> selection = Select(document, {"a"});
   svg::SVGRectElement programmatic = svg::SVGRectElement::Create(document);
   selection.push_back(programmatic);
 
-  std::optional<ShapeClipboardPayload> payload = copySelectionToPayload(document, selection);
+  std::optional<ShapeClipboardPayload> payload = copySelectionToPayload(documentView, selection);
 
   ASSERT_TRUE(payload.has_value());
   EXPECT_THAT(payload->svgFragment, HasSubstr("id=\"a\""));
@@ -369,37 +376,17 @@ TEST(ShapeClipboardCommands, CopySkipsProgrammaticSiblingsButKeepsSourceBackedSe
   ASSERT_TRUE(payload->documentBounds.has_value());
 }
 
-TEST(ShapeClipboardCommands, CopySkipsSelectionWithClearedSourceLocation) {
-  svg::SVGDocument document = Parse(kTwoRects);
-  std::vector<svg::SVGElement> selection = Select(document, {"a", "b"});
-  selection.front().withWriteAccess([](svg::DocumentWriteAccess&, EntityHandle handle) {
-    std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(handle);
-    ASSERT_TRUE(xmlNode.has_value());
-    xmlNode->clearSourceLocation();
-  });
+TEST(ShapeClipboardCommands, CopySkipsDetachedSelectionWithoutSourceLocation) {
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
+  svg::SVGRectElement detached = svg::SVGRectElement::Create(document);
+  detached.setId("a_detached");
+  std::vector<svg::SVGElement> selection = {detached, *document.querySelector("#b")};
 
-  std::optional<ShapeClipboardPayload> payload = copySelectionToPayload(document, selection);
+  std::optional<ShapeClipboardPayload> payload = copySelectionToPayload(documentView, selection);
 
   ASSERT_TRUE(payload.has_value());
-  EXPECT_THAT(payload->svgFragment, Not(HasSubstr("id=\"a\"")));
-  EXPECT_THAT(payload->svgFragment, HasSubstr("id=\"b\""));
-  EXPECT_THAT(payload->sourceElementIds, ElementsAre("b"));
-}
-
-TEST(ShapeClipboardCommands, CopySkipsSelectionWithInvertedSourceRange) {
-  svg::SVGDocument document = Parse(kTwoRects);
-  std::vector<svg::SVGElement> selection = Select(document, {"a", "b"});
-  selection.front().withWriteAccess([](svg::DocumentWriteAccess&, EntityHandle handle) {
-    std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(handle);
-    ASSERT_TRUE(xmlNode.has_value());
-    xmlNode->setSourceStartOffset(FileOffset::Offset(10));
-    xmlNode->setSourceEndOffset(FileOffset::Offset(5));
-  });
-
-  std::optional<ShapeClipboardPayload> payload = copySelectionToPayload(document, selection);
-
-  ASSERT_TRUE(payload.has_value());
-  EXPECT_THAT(payload->svgFragment, Not(HasSubstr("id=\"a\"")));
+  EXPECT_THAT(payload->svgFragment, Not(HasSubstr("id=\"a_detached\"")));
   EXPECT_THAT(payload->svgFragment, HasSubstr("id=\"b\""));
   EXPECT_THAT(payload->sourceElementIds, ElementsAre("b"));
 }
@@ -409,9 +396,10 @@ TEST(ShapeClipboardCommands, CopyGroupSelectionMarksPayloadAsGroupSelection) {
       R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
 <g id="group"><rect id="inside" x="0" y="0" width="10" height="10"/></g>
 </svg>)";
-  svg::SVGDocument document = Parse(kGrouped);
+  svg::source::SourceView documentView = ParseView(kGrouped);
+  svg::SVGDocument& document = documentView.document();
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"group"}));
+      copySelectionToPayload(documentView, Select(document, {"group"}));
 
   ASSERT_TRUE(payload.has_value());
   EXPECT_TRUE(payload->wasGroupSelection);
@@ -422,15 +410,16 @@ TEST(ShapeClipboardCommands, CopyGroupSelectionMarksPayloadAsGroupSelection) {
 }
 
 TEST(ShapeClipboardCommands, PasteInsertsInsideRootAndOffsets) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"a"}));
+      copySelectionToPayload(documentView, Select(document, {"a"}));
   ASSERT_TRUE(payload.has_value());
 
   PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::string source(document.source());
+  const std::string source(documentView.sourceText());
   const std::size_t close = source.rfind("</svg>");
   ASSERT_NE(close, std::string::npos);
   EXPECT_THAT(source.substr(0, close), HasSubstr("translate(20,20)"));
@@ -450,12 +439,13 @@ TEST(ShapeClipboardCommands, PasteInsertsInsideRootAndOffsets) {
 }
 
 TEST(ShapeClipboardCommands, PasteSkipsIdsThatADanglingReferenceNames) {
-  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <rect id="a" width="10" height="10"/>
   <use id="u" href="#a_pasted"/>
 </svg>)svg");
+  svg::SVGDocument& document = documentView.document();
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"a"}));
+      copySelectionToPayload(documentView, Select(document, {"a"}));
   ASSERT_TRUE(payload.has_value());
 
   PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::EndOfRootOffset);
@@ -465,7 +455,8 @@ TEST(ShapeClipboardCommands, PasteSkipsIdsThatADanglingReferenceNames) {
 }
 
 TEST(ShapeClipboardCommands, PasteWithoutIdSelectsGeneratedWrapper) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
   ShapeClipboardPayload payload;
   payload.svgFragment = R"(<circle cx="5" cy="6" r="4"/>)";
 
@@ -474,14 +465,16 @@ TEST(ShapeClipboardCommands, PasteWithoutIdSelectsGeneratedWrapper) {
 
   ASSERT_EQ(result.pastedElementIds.size(), 1u);
   EXPECT_EQ(result.pastedElementIds[0], "donner-paste_pasted");
-  EXPECT_THAT(std::string(document.source()), HasSubstr("id=\"donner-paste_pasted\""));
+  EXPECT_THAT(std::string(documentView.sourceText()), HasSubstr("id=\"donner-paste_pasted\""));
 }
 
 TEST(ShapeClipboardCommands, PasteRegeneratesIdsDeterministically) {
-  svg::SVGDocument doc1 = Parse(kTwoRects);
-  svg::SVGDocument doc2 = Parse(kTwoRects);
+  svg::source::SourceView doc1View = ParseView(kTwoRects);
+  svg::SVGDocument& doc1 = doc1View.document();
+  svg::source::SourceView doc2View = ParseView(kTwoRects);
+  svg::SVGDocument& doc2 = doc2View.document();
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(doc1, Select(doc1, {"a", "b"}));
+      copySelectionToPayload(doc1View, Select(doc1, {"a", "b"}));
   ASSERT_TRUE(payload.has_value());
 
   PasteShapesResult first = pasteShapes(doc1, *payload, PastePlacement::EndOfRootOffset);
@@ -490,12 +483,13 @@ TEST(ShapeClipboardCommands, PasteRegeneratesIdsDeterministically) {
   ASSERT_TRUE(second.ok);
   // Same inputs produce identical id assignment and source output.
   EXPECT_EQ(first.pastedElementIds, second.pastedElementIds);
-  EXPECT_EQ(std::string(doc1.source()), std::string(doc2.source()));
+  EXPECT_EQ(std::string(doc1View.sourceText()), std::string(doc2View.sourceText()));
   EXPECT_THAT(first.pastedElementIds, ElementsAre("a_pasted", "b_pasted"));
 }
 
 TEST(ShapeClipboardCommands, PasteUniqueIdsKeepsFragmentIdsAndIgnoresIdSubstrings) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
   ShapeClipboardPayload payload;
   payload.svgFragment =
       R"(<rect gradientid="ignored" id='fresh' x="1" y="2" width="3" height="4"/>)";
@@ -504,7 +498,7 @@ TEST(ShapeClipboardCommands, PasteUniqueIdsKeepsFragmentIdsAndIgnoresIdSubstring
   PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::string source(document.source());
+  const std::string source(documentView.sourceText());
   EXPECT_THAT(result.pastedElementIds, ::testing::ElementsAre("fresh"));
   EXPECT_THAT(source, HasSubstr("gradientid=\"ignored\""));
   EXPECT_THAT(source, HasSubstr("id=\"fresh\""));
@@ -512,7 +506,8 @@ TEST(ShapeClipboardCommands, PasteUniqueIdsKeepsFragmentIdsAndIgnoresIdSubstring
 }
 
 TEST(ShapeClipboardCommands, PasteIdRepairIgnoresNonReferenceAndEmptyReferenceTokens) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
   ShapeClipboardPayload payload;
   payload.svgFragment =
       R"SVG(<rect data-id="ignored" id="a" fill="url(#)" href="not-a-fragment" x="1" y="2" width="3" height="4"/>)SVG";
@@ -521,7 +516,7 @@ TEST(ShapeClipboardCommands, PasteIdRepairIgnoresNonReferenceAndEmptyReferenceTo
   PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::string source(document.source());
+  const std::string source(documentView.sourceText());
   EXPECT_THAT(result.pastedElementIds, ::testing::ElementsAre("a_pasted"));
   EXPECT_THAT(source, HasSubstr("data-id=\"ignored\""));
   EXPECT_THAT(source, HasSubstr("id=\"a_pasted\""));
@@ -535,7 +530,8 @@ TEST(ShapeClipboardCommands, PasteRepairsUrlAndHrefReferencesToRenamedIds) {
 <defs><linearGradient id="grad"/></defs>
 <rect id="shape" x="0" y="0" width="10" height="10"/>
 </svg>)";
-  svg::SVGDocument document = Parse(kDestination);
+  svg::source::SourceView documentView = ParseView(kDestination);
+  svg::SVGDocument& document = documentView.document();
   ShapeClipboardPayload payload;
   payload.svgFragment =
       R"SVG(<defs><linearGradient id='grad'><stop offset="0" stop-color="red"/></linearGradient></defs>
@@ -546,7 +542,7 @@ TEST(ShapeClipboardCommands, PasteRepairsUrlAndHrefReferencesToRenamedIds) {
   PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::string source(document.source());
+  const std::string source(documentView.sourceText());
   EXPECT_THAT(result.pastedElementIds, ::testing::ElementsAre("shape_pasted"));
   EXPECT_THAT(source, HasSubstr("id=\"grad_pasted\""));
   EXPECT_THAT(source, HasSubstr("fill=\"url(#grad_pasted)\""));
@@ -554,10 +550,11 @@ TEST(ShapeClipboardCommands, PasteRepairsUrlAndHrefReferencesToRenamedIds) {
 }
 
 TEST(ShapeClipboardCommands, PasteRepairsEncodedAndPaddedReferences) {
-  svg::SVGDocument document = Parse(R"(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"(<svg xmlns="http://www.w3.org/2000/svg">
 <defs><linearGradient id="a b"/><linearGradient id="a%20b"/></defs>
 <rect id="shape" width="10" height="10"/>
 </svg>)");
+  svg::SVGDocument& document = documentView.document();
   ShapeClipboardPayload payload;
   payload.svgFragment =
       R"SVG(<linearGradient id="a b"/><linearGradient id="a%20b"/>
@@ -568,7 +565,7 @@ TEST(ShapeClipboardCommands, PasteRepairsEncodedAndPaddedReferences) {
   const PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::string source(document.source());
+  const std::string source(documentView.sourceText());
   EXPECT_THAT(source, HasSubstr("id=\"a b_pasted\""));
   EXPECT_THAT(source, HasSubstr("id=\"a%20b_pasted\""));
   EXPECT_THAT(source, HasSubstr("stroke=\"url('#a%2520b_pasted')\""));
@@ -582,15 +579,16 @@ TEST(ShapeClipboardCommands, PasteRepairsEncodedAndPaddedReferences) {
 }
 
 TEST(ShapeClipboardCommands, PasteFindsEncodedReferencesInTheDestination) {
-  svg::SVGDocument document = Parse(R"(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"(<svg xmlns="http://www.w3.org/2000/svg">
 <linearGradient id="a b"/><rect id="r" width="1" height="1"/></svg>)");
+  svg::SVGDocument& document = documentView.document();
   ShapeClipboardPayload payload;
   payload.svgFragment = R"SVG(<rect id="shape" width="10" height="10" fill="url(#a%20b)"/>)SVG";
   payload.sourceElementIds = {"shape"};
 
   const PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
-  EXPECT_THAT(std::string(document.source()), HasSubstr("fill=\"url(#a%20b)\""));
+  EXPECT_THAT(std::string(documentView.sourceText()), HasSubstr("fill=\"url(#a%20b)\""));
 }
 
 TEST(ShapeClipboardCommands, PasteRepairsReferencesWithIdTokenCharacters) {
@@ -599,7 +597,8 @@ TEST(ShapeClipboardCommands, PasteRepairsReferencesWithIdTokenCharacters) {
 <defs><linearGradient id="a:b.c_d-1"/></defs>
 <rect id="shape" x="0" y="0" width="10" height="10"/>
 </svg>)";
-  svg::SVGDocument document = Parse(kDestination);
+  svg::source::SourceView documentView = ParseView(kDestination);
+  svg::SVGDocument& document = documentView.document();
   ShapeClipboardPayload payload;
   payload.svgFragment =
       R"SVG(<defs><linearGradient id="a:b.c_d-1"/></defs>
@@ -610,7 +609,7 @@ TEST(ShapeClipboardCommands, PasteRepairsReferencesWithIdTokenCharacters) {
   PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::string source(document.source());
+  const std::string source(documentView.sourceText());
   EXPECT_THAT(result.pastedElementIds, ::testing::ElementsAre("shape_pasted"));
   EXPECT_THAT(source, HasSubstr("id=\"a:b.c_d-1_pasted\""));
   EXPECT_THAT(source, HasSubstr("fill=\"url(#a:b.c_d-1_pasted)\""));
@@ -619,7 +618,7 @@ TEST(ShapeClipboardCommands, PasteRepairsReferencesWithIdTokenCharacters) {
 }
 
 TEST(ShapeClipboardCommands, PasteRepairsInternalAnimationTimingReferences) {
-  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <rect id="outside"/>
   <g id="art">
     <rect id="r&amp;x" begin="r&amp;x.click"/>
@@ -628,8 +627,9 @@ TEST(ShapeClipboardCommands, PasteRepairsInternalAnimationTimingReferences) {
       end="outside.click; r&amp;x.end + 4s" dur="1s"/>
   </g>
 </svg>)svg");
+  svg::SVGDocument& document = documentView.document();
   const std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"art"}));
+      copySelectionToPayload(documentView, Select(document, {"art"}));
   ASSERT_TRUE(payload.has_value());
 
   const PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::EndOfRootOffset);
@@ -650,11 +650,11 @@ TEST(ShapeClipboardCommands, PasteRepairsInternalAnimationTimingReferences) {
       << "a begin-shaped attribute on a non-animation element is not SMIL timing";
   EXPECT_THAT(document.dispatchAnimationEvent("click", *pastedRect), ::testing::IsTrue())
       << "the copied eventbase resolves to the copied rect";
-  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(id="r&amp;x_pasted")"));
+  EXPECT_THAT(std::string(documentView.sourceText()), HasSubstr(R"(id="r&amp;x_pasted")"));
 }
 
 TEST(ShapeClipboardCommands, PasteRepairsAnimatedHrefValues) {
-  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <g id="outside"/>
   <g id="art">
     <g id="b"/>
@@ -666,8 +666,9 @@ TEST(ShapeClipboardCommands, PasteRepairsAnimatedHrefValues) {
     </use>
   </g>
 </svg>)svg");
+  svg::SVGDocument& document = documentView.document();
   const std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"art"}));
+      copySelectionToPayload(documentView, Select(document, {"art"}));
   ASSERT_THAT(payload.has_value(), ::testing::IsTrue());
   ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::EndOfRootOffset), PasteSucceeded());
 
@@ -769,12 +770,13 @@ TEST(ShapeClipboardCommands, PasteChecksExternalTimingSourcesBeforeInsertingAnyt
         missing == "trigger"
             ? R"svg(<svg xmlns="http://www.w3.org/2000/svg"><set id="earlier"/></svg>)svg"
             : R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect id="trigger"/></svg>)svg";
-    svg::SVGDocument document = Parse(source);
+    svg::source::SourceView documentView = ParseView(source);
+    svg::SVGDocument& document = documentView.document();
     const PasteShapesResult result =
         pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
     EXPECT_FALSE(result.ok);
     EXPECT_THAT(result.error, HasSubstr("#" + std::string(missing)));
-    EXPECT_EQ(document.source(), source);
+    EXPECT_EQ(documentView.sourceText(), source);
     EXPECT_EQ(document.querySelector("#art"), std::nullopt);
   }
 
@@ -790,7 +792,7 @@ TEST(ShapeClipboardCommands, PasteChecksExternalTimingSourcesBeforeInsertingAnyt
 }
 
 TEST(ShapeClipboardCommands, PasteRetainsForeignTimingAndSerializesNestedAnimation) {
-  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <g id="art">
     <rect id="r" width="40" height="40">
       <animate id="fade" attributeName="opacity" from="1" to="0" dur="1s" begin="r.click"/>
@@ -798,10 +800,11 @@ TEST(ShapeClipboardCommands, PasteRetainsForeignTimingAndSerializesNestedAnimati
     <animate xmlns="urn:foreign" begin="r.click"/>
   </g>
 </svg>)svg");
-  const auto payload = copySelectionToPayload(document, Select(document, {"art"}));
+  svg::SVGDocument& document = documentView.document();
+  const auto payload = copySelectionToPayload(documentView, Select(document, {"art"}));
   ASSERT_TRUE(payload.has_value());
   ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::EndOfRootOffset), PasteSucceeded());
-  svg::SVGDocument reparsed = Parse(document.source());
+  svg::SVGDocument reparsed = Parse(documentView.sourceText());
   const auto copied = reparsed.querySelector("#fade_pasted");
   ASSERT_TRUE(copied.has_value());
   EXPECT_THAT(copied->getAttribute("begin"), Optional(RcString("r_pasted.click")));
@@ -816,7 +819,7 @@ TEST(ShapeClipboardCommands, PasteRetainsForeignTimingAndSerializesNestedAnimati
 }
 
 TEST(ShapeClipboardCommands, SelectorsOnRenamedReferencesKeepTheirMatchedProperties) {
-  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>
       [href="#shape"] { opacity: 0.5 }
       [fill="url(#paint)"] { stroke: red }
@@ -829,10 +832,11 @@ TEST(ShapeClipboardCommands, SelectorsOnRenamedReferencesKeepTheirMatchedPropert
       <animate id="fade" attributeName="opacity" from="1" to="0" dur="1s" begin="shape.click"/>
     </g>
   </svg>)svg");
-  const auto payload = copySelectionToPayload(document, Select(document, {"art"}));
+  svg::SVGDocument& document = documentView.document();
+  const auto payload = copySelectionToPayload(documentView, Select(document, {"art"}));
   ASSERT_TRUE(payload);
   ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::InFrontNoOffset), PasteSucceeded());
-  auto reparsed = Parse(document.source());
+  auto reparsed = Parse(documentView.sourceText());
   const auto instance = reparsed.querySelector("#instance_pasted");
   const auto shape = reparsed.querySelector("#shape_pasted");
   const auto animation = reparsed.querySelector("#fade_pasted");
@@ -844,7 +848,7 @@ TEST(ShapeClipboardCommands, SelectorsOnRenamedReferencesKeepTheirMatchedPropert
 }
 
 TEST(ShapeClipboardCommands, PasteKeepsBothAncestorStyleAndNestedEventTarget) {
-  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <style>#art > rect { fill: red }</style>
   <g id="art">
     <rect id="r" width="40" height="40">
@@ -852,10 +856,11 @@ TEST(ShapeClipboardCommands, PasteKeepsBothAncestorStyleAndNestedEventTarget) {
     </rect>
   </g>
 </svg>)svg");
-  const auto payload = copySelectionToPayload(document, Select(document, {"art"}));
+  svg::SVGDocument& document = documentView.document();
+  const auto payload = copySelectionToPayload(documentView, Select(document, {"art"}));
   ASSERT_TRUE(payload.has_value());
   ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::InFrontNoOffset), PasteSucceeded());
-  svg::SVGDocument reparsed = Parse(document.source());
+  svg::SVGDocument reparsed = Parse(documentView.sourceText());
   const auto original = reparsed.querySelector("#r");
   const auto copy = reparsed.querySelector("#r_pasted");
   const auto animation = reparsed.querySelector("#fade_pasted");
@@ -871,7 +876,8 @@ TEST(ShapeClipboardCommands, PasteRepairsReferencesToNonAsciiIds) {
   const std::string destination =
       R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id=")" +
       id + R"("/></defs><rect id="shape" x="0" y="0" width="10" height="10"/></svg>)";
-  svg::SVGDocument document = Parse(destination);
+  svg::source::SourceView documentView = ParseView(destination);
+  svg::SVGDocument& document = documentView.document();
   ShapeClipboardPayload payload;
   payload.svgFragment = R"svg(<defs><linearGradient id=")svg" + id + R"svg("/></defs>)svg" +
                         R"svg(<rect id="shape" width="10" height="10" fill="url(#)svg" + id +
@@ -879,8 +885,9 @@ TEST(ShapeClipboardCommands, PasteRepairsReferencesToNonAsciiIds) {
   payload.sourceElementIds = {"shape"};
 
   EXPECT_THAT(pasteShapes(document, payload, PastePlacement::EndOfRootOffset), PasteSucceeded());
-  EXPECT_THAT(std::string(document.source()), AllOf(HasSubstr("id=\"" + id + "_pasted\""),
-                                                    HasSubstr("fill=\"url(#" + id + "_pasted)\"")));
+  EXPECT_THAT(
+      std::string(documentView.sourceText()),
+      AllOf(HasSubstr("id=\"" + id + "_pasted\""), HasSubstr("fill=\"url(#" + id + "_pasted)\"")));
 }
 
 TEST(ShapeClipboardCommands, PasteIdRepairSkipsAlreadyTakenGeneratedIds) {
@@ -889,7 +896,8 @@ TEST(ShapeClipboardCommands, PasteIdRepairSkipsAlreadyTakenGeneratedIds) {
 <rect id="shape" x="0" y="0" width="10" height="10"/>
 <rect id="shape_pasted" x="20" y="0" width="10" height="10"/>
 </svg>)";
-  svg::SVGDocument document = Parse(kDestination);
+  svg::source::SourceView documentView = ParseView(kDestination);
+  svg::SVGDocument& document = documentView.document();
   ShapeClipboardPayload payload;
   payload.svgFragment = R"(<rect id="shape" x="1" y="1" width="10" height="10"/>)";
   payload.sourceElementIds = {"shape"};
@@ -898,18 +906,19 @@ TEST(ShapeClipboardCommands, PasteIdRepairSkipsAlreadyTakenGeneratedIds) {
   ASSERT_TRUE(result.ok) << result.error;
 
   EXPECT_THAT(result.pastedElementIds, ::testing::ElementsAre("shape_pasted2"));
-  EXPECT_THAT(std::string(document.source()), HasSubstr("id=\"shape_pasted2\""));
+  EXPECT_THAT(std::string(documentView.sourceText()), HasSubstr("id=\"shape_pasted2\""));
 }
 
 TEST(ShapeClipboardCommands, PasteInFrontHasNoOffsetAndPaintsAfterSource) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"a"}));
+      copySelectionToPayload(documentView, Select(document, {"a"}));
   ASSERT_TRUE(payload.has_value());
 
   PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::InFrontNoOffset);
   ASSERT_TRUE(result.ok) << result.error;
-  const std::string source(document.source());
+  const std::string source(documentView.sourceText());
   EXPECT_THAT(source, Not(HasSubstr("translate(20,20)")));
 
   // The pasted copy is the last child of the root -> painted in front. Its id
@@ -927,9 +936,10 @@ TEST(ShapeClipboardCommands, PasteIntoSelectedGroupLandsInsideGroup) {
 <g id="grp"><rect id="inside" x="0" y="0" width="4" height="4"/></g>
 <rect id="loose" x="50" y="50" width="4" height="4"/>
 </svg>)";
-  svg::SVGDocument document = Parse(kGrouped);
+  svg::source::SourceView documentView = ParseView(kGrouped);
+  svg::SVGDocument& document = documentView.document();
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"loose"}));
+      copySelectionToPayload(documentView, Select(document, {"loose"}));
   ASSERT_TRUE(payload.has_value());
 
   std::optional<svg::SVGElement> group = document.querySelector("#grp");
@@ -938,7 +948,7 @@ TEST(ShapeClipboardCommands, PasteIntoSelectedGroupLandsInsideGroup) {
       pasteShapes(document, *payload, PastePlacement::EndOfRootOffset, group);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::string source(document.source());
+  const std::string source(documentView.sourceText());
   const std::size_t wrapperPos = source.find("loose_pasted");
   const std::size_t groupClose = source.find("</g>");
   ASSERT_NE(wrapperPos, std::string::npos);
@@ -952,9 +962,10 @@ TEST(ShapeClipboardCommands, PasteIntoNestedSelectedGroupUsesMatchingCloseTag) {
 <g id="outer"><g id="inner"><rect id="inside" x="0" y="0" width="4" height="4"/></g></g>
 <rect id="loose" x="50" y="50" width="4" height="4"/>
 </svg>)";
-  svg::SVGDocument document = Parse(kNested);
+  svg::source::SourceView documentView = ParseView(kNested);
+  svg::SVGDocument& document = documentView.document();
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"loose"}));
+      copySelectionToPayload(documentView, Select(document, {"loose"}));
   ASSERT_TRUE(payload.has_value());
 
   std::optional<svg::SVGElement> outer = document.querySelector("#outer");
@@ -983,9 +994,10 @@ TEST(ShapeClipboardCommands, PasteIntoSelectedGroupHandlesTabAndNewlineAfterTagN
 
   for (std::string_view source : {kTabGrouped, kNewlineGrouped}) {
     SCOPED_TRACE(source);
-    svg::SVGDocument document = Parse(source);
+    svg::source::SourceView documentView = ParseView(source);
+    svg::SVGDocument& document = documentView.document();
     std::optional<ShapeClipboardPayload> payload =
-        copySelectionToPayload(document, Select(document, {"loose"}));
+        copySelectionToPayload(documentView, Select(document, {"loose"}));
     ASSERT_TRUE(payload.has_value());
 
     std::optional<svg::SVGElement> group = document.querySelector("#grp");
@@ -1002,9 +1014,10 @@ TEST(ShapeClipboardCommands, PasteIntoSelectedGroupHandlesTabAndNewlineAfterTagN
 }
 
 TEST(ShapeClipboardCommands, PasteWithNonGroupSelectedElementFallsBackToRoot) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"b"}));
+      copySelectionToPayload(documentView, Select(document, {"b"}));
   ASSERT_TRUE(payload.has_value());
 
   std::optional<svg::SVGElement> rect = document.querySelector("#a");
@@ -1012,7 +1025,7 @@ TEST(ShapeClipboardCommands, PasteWithNonGroupSelectedElementFallsBackToRoot) {
   PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::EndOfRootOffset, rect);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::string source(document.source());
+  const std::string source(documentView.sourceText());
   const std::size_t rectClose = source.find("/>", source.find("id=\"a\""));
   const std::size_t wrapperPos = source.find("b_pasted");
   const std::size_t rootClose = source.rfind("</svg>");
@@ -1024,9 +1037,10 @@ TEST(ShapeClipboardCommands, PasteWithNonGroupSelectedElementFallsBackToRoot) {
 }
 
 TEST(ShapeClipboardCommands, PasteWithSelectedGroupFromAnotherDocumentFallsBackToRoot) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"b"}));
+      copySelectionToPayload(documentView, Select(document, {"b"}));
   ASSERT_TRUE(payload.has_value());
 
   svg::SVGDocument otherDocument =
@@ -1038,7 +1052,7 @@ TEST(ShapeClipboardCommands, PasteWithSelectedGroupFromAnotherDocumentFallsBackT
       pasteShapes(document, *payload, PastePlacement::EndOfRootOffset, otherGroup);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::string source(document.source());
+  const std::string source(documentView.sourceText());
   const std::size_t wrapperPos = source.find("b_pasted");
   const std::size_t rootClose = source.rfind("</svg>");
   ASSERT_NE(wrapperPos, std::string::npos);
@@ -1047,35 +1061,23 @@ TEST(ShapeClipboardCommands, PasteWithSelectedGroupFromAnotherDocumentFallsBackT
 }
 
 TEST(ShapeClipboardCommands, FailedPasteLeavesDocumentUnchanged) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
 
   ShapeClipboardPayload payload;
   payload.svgFragment =
       R"SVG(<rect id="needs-ref" x="0" y="0" width="5" height="5" fill="url(#missing-grad)"/>)SVG";
   payload.sourceElementIds = {"needs-ref"};
 
-  const std::string sourceBefore(document.source());
+  const std::string sourceBefore(documentView.sourceText());
   PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   EXPECT_FALSE(result.ok);
   EXPECT_THAT(result.error, HasSubstr("missing-grad"));
-  EXPECT_EQ(std::string(document.source()), sourceBefore);
+  EXPECT_EQ(std::string(documentView.sourceText()), sourceBefore);
 }
 
-TEST(ShapeClipboardCommands, FailedPasteWithoutDestinationSourceText) {
+TEST(ShapeClipboardCommands, PasteSucceedsOnDocumentWithoutSourceText) {
   svg::SVGDocument document;
-  ShapeClipboardPayload payload;
-  payload.svgFragment = R"(<rect id="shape" x="0" y="0" width="5" height="5"/>)";
-  payload.sourceElementIds = {"shape"};
-
-  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
-
-  EXPECT_FALSE(result.ok);
-  EXPECT_THAT(result.error, HasSubstr("no source text"));
-}
-
-TEST(ShapeClipboardCommands, PasteIntoSelfClosingRootExpandsRootElement) {
-  svg::SVGDocument document =
-      Parse(R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"/>)");
   ShapeClipboardPayload payload;
   payload.svgFragment = R"(<rect id="shape" x="0" y="0" width="5" height="5"/>)";
   payload.sourceElementIds = {"shape"};
@@ -1084,23 +1086,39 @@ TEST(ShapeClipboardCommands, PasteIntoSelfClosingRootExpandsRootElement) {
 
   ASSERT_TRUE(result.ok) << result.error;
   EXPECT_TRUE(document.querySelector("#shape").has_value());
-  EXPECT_THAT(std::string(document.source()), HasSubstr("</svg>"));
+}
+
+TEST(ShapeClipboardCommands, PasteIntoSelfClosingRootExpandsRootElement) {
+  svg::source::SourceView documentView =
+      ParseView(R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"/>)");
+  svg::SVGDocument& document = documentView.document();
+  ShapeClipboardPayload payload;
+  payload.svgFragment = R"(<rect id="shape" x="0" y="0" width="5" height="5"/>)";
+  payload.sourceElementIds = {"shape"};
+
+  PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
+
+  ASSERT_TRUE(result.ok) << result.error;
+  EXPECT_TRUE(document.querySelector("#shape").has_value());
+  EXPECT_THAT(std::string(documentView.sourceText()), HasSubstr("</svg>"));
 }
 
 TEST(ShapeClipboardCommands, FailedPasteOnMalformedFragment) {
-  svg::SVGDocument document = Parse(kTwoRects);
-  const std::string sourceBefore(document.source());
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
+  const std::string sourceBefore(documentView.sourceText());
   ShapeClipboardPayload payload;
   payload.svgFragment = "<rect <<< not valid";
   PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   EXPECT_FALSE(result.ok);
-  EXPECT_EQ(std::string(document.source()), sourceBefore);
+  EXPECT_EQ(std::string(documentView.sourceText()), sourceBefore);
 }
 
 TEST(ShapeClipboardCommands, CopyModifyPasteRoundTripPreservesGeometryAtOffset) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"a"}));
+      copySelectionToPayload(documentView, Select(document, {"a"}));
   ASSERT_TRUE(payload.has_value());
   const std::string copiedFragment = payload->svgFragment;
 
@@ -1110,7 +1128,7 @@ TEST(ShapeClipboardCommands, CopyModifyPasteRoundTripPreservesGeometryAtOffset) 
   std::optional<svg::SVGElement> pastedRect = document.querySelector("#a_pasted");
   ASSERT_TRUE(pastedRect.has_value());
   EXPECT_THAT(copiedFragment, HasSubstr("width=\"10\""));
-  EXPECT_THAT(std::string(document.source()), HasSubstr("translate(20,20)"));
+  EXPECT_THAT(std::string(documentView.sourceText()), HasSubstr("translate(20,20)"));
 }
 
 TEST(ShapeClipboardCommands, PasteIntoSelectedGroupContainingSelfClosingChildGroup) {
@@ -1119,9 +1137,10 @@ TEST(ShapeClipboardCommands, PasteIntoSelectedGroupContainingSelfClosingChildGro
 <g id="outer"><g id="empty"/><rect id="inside" x="0" y="0" width="4" height="4"/></g>
 <rect id="loose" x="50" y="50" width="4" height="4"/>
 </svg>)";
-  svg::SVGDocument document = Parse(kWithSelfClosingChild);
+  svg::source::SourceView documentView = ParseView(kWithSelfClosingChild);
+  svg::SVGDocument& document = documentView.document();
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"loose"}));
+      copySelectionToPayload(documentView, Select(document, {"loose"}));
   ASSERT_TRUE(payload.has_value());
 
   std::optional<svg::SVGElement> outer = document.querySelector("#outer");
@@ -1138,7 +1157,8 @@ TEST(ShapeClipboardCommands, PasteIntoSelectedGroupContainingSelfClosingChildGro
 }
 
 TEST(ShapeClipboardCommands, PasteDoesNotCorruptTextOrCommentContentOnIdCollision) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
   ShapeClipboardPayload payload;
   payload.svgFragment =
       R"SVG(<rect id="a" x="1" y="2" width="3" height="4"/>
@@ -1149,7 +1169,7 @@ TEST(ShapeClipboardCommands, PasteDoesNotCorruptTextOrCommentContentOnIdCollisio
   PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::string source(document.source());
+  const std::string source(documentView.sourceText());
   EXPECT_THAT(result.pastedElementIds, ElementsAre("a_pasted", "label"));
   EXPECT_THAT(source, HasSubstr(R"(id="a_pasted")"));
   EXPECT_THAT(source, HasSubstr(R"(<!-- id="a" url(#a) -->)"));
@@ -1167,7 +1187,8 @@ TEST(ShapeClipboardCommands, PasteRepairsQuotedUrlAndStyleIdSelectorReferences) 
 <defs><linearGradient id="grad"/></defs>
 <rect id="box" x="0" y="0" width="10" height="10"/>
 </svg>)";
-  svg::SVGDocument document = Parse(kDestination);
+  svg::source::SourceView documentView = ParseView(kDestination);
+  svg::SVGDocument& document = documentView.document();
   ShapeClipboardPayload payload;
   payload.svgFragment =
       R"SVG(<defs><linearGradient id="grad"/></defs>
@@ -1178,7 +1199,7 @@ TEST(ShapeClipboardCommands, PasteRepairsQuotedUrlAndStyleIdSelectorReferences) 
   PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
   ASSERT_TRUE(result.ok) << result.error;
 
-  const std::string source(document.source());
+  const std::string source(documentView.sourceText());
   EXPECT_THAT(result.pastedElementIds, ElementsAre("box_pasted"));
   EXPECT_THAT(source, HasSubstr(R"(#box_pasted)"));
   EXPECT_THAT(source, HasSubstr(R"(url("#grad_pasted"))"));
@@ -1186,14 +1207,15 @@ TEST(ShapeClipboardCommands, PasteRepairsQuotedUrlAndStyleIdSelectorReferences) 
 }
 
 TEST(ShapeClipboardCommands, CopyCapturesStyleAndBoundsUnderConcurrentDomThreadingMode) {
-  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>#a { fill: red }</style>
     <rect id="a" width="10" height="20"/>
   </svg>)svg");
+  svg::SVGDocument& document = documentView.document();
   PrepareStyledDocument(document);
   document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
 
-  const auto payload = copySelectionToPayload(document, Select(document, {"a"}));
+  const auto payload = copySelectionToPayload(documentView, Select(document, {"a"}));
   ASSERT_TRUE(payload);
   EXPECT_THAT(payload->svgFragment, HasSubstr("fill: red"));
   ASSERT_TRUE(payload->documentBounds);
@@ -1202,23 +1224,26 @@ TEST(ShapeClipboardCommands, CopyCapturesStyleAndBoundsUnderConcurrentDomThreadi
 }
 
 TEST(ShapeClipboardCommands, CopyAndDuplicateRefuseForeignElementsBeforeReadingTheirStyles) {
-  svg::SVGDocument document = Parse(kTwoRects);
-  svg::SVGDocument other = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
+  svg::source::SourceView otherView = ParseView(kTwoRects);
+  svg::SVGDocument& other = otherView.document();
   document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
   other.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
   std::vector<svg::SVGElement> selection = Select(document, {"a"});
   selection.push_back(Select(other, {"b"}).front());
 
-  EXPECT_FALSE(copySelectionToPayload(document, selection));
+  EXPECT_FALSE(copySelectionToPayload(documentView, selection));
   EXPECT_THAT(CloneElementsWithUniqueIds(document, selection), IsEmpty());
-  EXPECT_EQ(document.source(), kTwoRects);
-  EXPECT_EQ(other.source(), kTwoRects);
+  EXPECT_EQ(documentView.sourceText(), kTwoRects);
+  EXPECT_EQ(otherView.sourceText(), kTwoRects);
 }
 
 TEST(ShapeClipboardCommands, PasteSucceedsUnderConcurrentDomThreadingMode) {
-  svg::SVGDocument document = Parse(kTwoRects);
+  svg::source::SourceView documentView = ParseView(kTwoRects);
+  svg::SVGDocument& document = documentView.document();
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(document, Select(document, {"a"}));
+      copySelectionToPayload(documentView, Select(document, {"a"}));
   ASSERT_TRUE(payload.has_value());
 
   svg::SVGDocument otherDocument = Parse(R"(
@@ -1238,10 +1263,11 @@ TEST(ShapeClipboardCommands, PasteSucceedsUnderConcurrentDomThreadingMode) {
 }
 
 TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsInsertsCopiesThatFollowTheirOwnReferences) {
-  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <defs><linearGradient id="outside"/></defs>
   <g id="art"><linearGradient id="inside"/><rect id="r" fill="url(#inside)" stroke="url(#outside)"/></g>
 </svg>)svg");
+  svg::SVGDocument& document = documentView.document();
   const std::vector<svg::SVGElement> originals = Select(document, {"art"});
   const std::vector<svg::SVGElement> copies = CloneElementsWithUniqueIds(document, originals);
   ASSERT_EQ(copies.size(), 1u);
@@ -1251,8 +1277,9 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsInsertsCopiesThatFollowTheirO
       document.insertElement(document.svgElement(), copies.front());
   ASSERT_TRUE(inserted.applied);
 
-  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<g id="art_copy">)"));
-  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<linearGradient id="inside_copy")"));
+  EXPECT_THAT(std::string(documentView.sourceText()), HasSubstr(R"(<g id="art_copy">)"));
+  EXPECT_THAT(std::string(documentView.sourceText()),
+              HasSubstr(R"(<linearGradient id="inside_copy")"));
   const std::optional<svg::SVGElement> copiedRect = document.querySelector("#r_copy");
   ASSERT_TRUE(copiedRect.has_value());
   EXPECT_EQ(copiedRect->type(), svg::ElementType::Rect);
@@ -1263,7 +1290,7 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsInsertsCopiesThatFollowTheirO
 }
 
 TEST(ShapeClipboardTest, DuplicateRepairsInternalAnimationTimingReferences) {
-  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <rect id="outside"/>
   <g id="art">
     <rect id="r&amp;x" begin="r&amp;x.click"/>
@@ -1272,6 +1299,7 @@ TEST(ShapeClipboardTest, DuplicateRepairsInternalAnimationTimingReferences) {
       end="outside.end - 2s; r&amp;x.repeat(2) + 3s" dur="1s"/>
   </g>
 </svg>)svg");
+  svg::SVGDocument& document = documentView.document();
   const std::vector<svg::SVGElement> copies =
       CloneElementsWithUniqueIds(document, Select(document, {"art"}));
   ASSERT_THAT(copies, ::testing::SizeIs(1u));
@@ -1293,7 +1321,7 @@ TEST(ShapeClipboardTest, DuplicateRepairsInternalAnimationTimingReferences) {
       << "non-animation attributes keep their authored target";
   EXPECT_THAT(document.dispatchAnimationEvent("click", *copiedRect), ::testing::IsTrue())
       << "the duplicated eventbase resolves to the duplicated rect";
-  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(id="r&amp;x_copy")"));
+  EXPECT_THAT(std::string(documentView.sourceText()), HasSubstr(R"(id="r&amp;x_copy")"));
 }
 
 TEST(ShapeClipboardTest, OnlyResolvedSvgTimingIsRewrittenWithoutDefaultNamespace) {
@@ -1386,17 +1414,18 @@ TEST(ShapeClipboardTest, CanCloneElementTakesItsOwnReadAccessOnAConcurrentDocume
 }
 
 TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsSkipsIdsThatReferencesOrSelectorsName) {
-  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <style>#r_copy2 { fill: red }</style>
   <rect id="r" width="10" height="10"/>
   <use id="u" href="#r_copy"/>
 </svg>)svg");
+  svg::SVGDocument& document = documentView.document();
   const std::vector<svg::SVGElement> copies =
       CloneElementsWithUniqueIds(document, Select(document, {"r"}));
   ASSERT_EQ(copies.size(), 1u);
   ASSERT_TRUE(document.insertElement(document.svgElement(), copies.front()).applied);
 
-  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(id="r_copy3")"))
+  EXPECT_THAT(std::string(documentView.sourceText()), HasSubstr(R"(id="r_copy3")"))
       << "the dangling <use> and the #r_copy2 rule would otherwise capture the copy";
 }
 
@@ -1433,7 +1462,8 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsChargesSelectorIdsToTheRefere
   svg += "</svg>";
 
   {
-    svg::SVGDocument document = Parse(svg);
+    svg::source::SourceView documentView = ParseView(svg);
+    svg::SVGDocument& document = documentView.document();
     std::string reason;
     EXPECT_THAT(CloneElementsWithUniqueIds(document, Select(document, {"r"}),
                                            {.maxCssComponents = 100}, &reason),
@@ -1441,12 +1471,13 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsChargesSelectorIdsToTheRefere
     EXPECT_THAT(reason, HasSubstr("too large"));
   }
   {
-    svg::SVGDocument document = Parse(svg);
+    svg::source::SourceView documentView = ParseView(svg);
+    svg::SVGDocument& document = documentView.document();
     const std::vector<svg::SVGElement> copies =
         CloneElementsWithUniqueIds(document, Select(document, {"r"}));
     ASSERT_EQ(copies.size(), 1u);
     ASSERT_TRUE(document.insertElement(document.svgElement(), copies.front()).applied);
-    EXPECT_THAT(std::string(document.source()), HasSubstr(R"(id="r_copy301")"));
+    EXPECT_THAT(std::string(documentView.sourceText()), HasSubstr(R"(id="r_copy301")"));
   }
 }
 
@@ -1525,10 +1556,11 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsParsesTheCopiedRootLikeItsSou
 }
 
 TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsNeverGivesTwoCopiesTheSameId) {
-  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  svg::source::SourceView documentView = ParseView(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <g id="first"><rect id="dup"/></g>
   <g id="second"><rect id="dup"/></g>
 </svg>)svg");
+  svg::SVGDocument& document = documentView.document();
   const std::vector<svg::SVGElement> copies =
       CloneElementsWithUniqueIds(document, Select(document, {"first", "second"}));
   ASSERT_EQ(copies.size(), 2u);
@@ -1536,8 +1568,8 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsNeverGivesTwoCopiesTheSameId)
     ASSERT_TRUE(document.insertElement(document.svgElement(), copy).applied);
   }
 
-  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<rect id="dup_copy"/>)"));
-  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(<rect id="dup_copy2"/>)"))
+  EXPECT_THAT(std::string(documentView.sourceText()), HasSubstr(R"(<rect id="dup_copy"/>)"));
+  EXPECT_THAT(std::string(documentView.sourceText()), HasSubstr(R"(<rect id="dup_copy2"/>)"))
       << "copies made together share one set of taken ids";
 }
 

@@ -404,7 +404,7 @@ std::optional<SourceRange> FindCustomPropertyDeclaration(const SVGElement& eleme
 std::optional<SVGStyleRuleAtSourceOffset> FindStyleRuleAtSourceOffset(
     const SVGDocument& document, std::size_t documentSourceOffset) {
   return document.withReadAccess([&document, documentSourceOffset](DocumentReadAccess&) {
-    EntityHandle rootHandle = document.svgElement().entityHandle();
+    EntityHandle rootHandle = document.svgElement().unsafeEntityHandle();
     if (!rootHandle) {
       return std::optional<SVGStyleRuleAtSourceOffset>();
     }

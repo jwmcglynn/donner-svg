@@ -311,8 +311,8 @@ std::vector<SVGGraphicsElement> SVGSVGElement::elementsMatchingRect(
   }
   components::RenderingContext context(*handle_.registry());
   components::StrokeHitBudget budget = components::StrokeHitBudget::ForRectQuery();
-  VisitRectQueryElements(root.entityHandle(), [&](EntityHandle handle) {
-    if (handle.entity() != root.entityHandle().entity() &&
+  VisitRectQueryElements(root.unsafeEntityHandle(), [&](EntityHandle handle) {
+    if (handle.entity() != root.unsafeEntityHandle().entity() &&
         context.matchesRect(handle.entity(), rect, *rectFromDocument, match, budget)) {
       result.push_back(CreateFromEntityHandle(handle).cast<SVGGraphicsElement>());
     }
@@ -335,7 +335,7 @@ bool SVGSVGElement::allContentMatchesRect(const SVGElement& element, const Box2d
   components::StrokeHitBudget budget = components::StrokeHitBudget::ForRectQuery();
   bool foundAny = false;
   bool allMatch = true;
-  VisitRectQueryElements(element.entityHandle(), [&](EntityHandle handle) {
+  VisitRectQueryElements(element.unsafeEntityHandle(), [&](EntityHandle handle) {
     foundAny = true;
     allMatch = context.matchesRect(handle.entity(), rect, *rectFromDocument, match, budget);
     return allMatch;
@@ -363,7 +363,7 @@ std::optional<Transform2d> SVGSVGElement::prepareRectQuery(const Box2d& rect) co
     return std::nullopt;
   }
   const Transform2d documentFromParent =
-      layoutSystem.getEntityFromWorldTransform(parent->entityHandle());
+      layoutSystem.getEntityFromWorldTransform(parent->unsafeEntityHandle());
   if (documentFromParent.determinant() == 0.0) {
     return std::nullopt;
   }

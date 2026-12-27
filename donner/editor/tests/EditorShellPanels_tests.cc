@@ -26,15 +26,15 @@ TEST(EditorShellTest, GlobalShortcutsDeleteUndoRedoAndReorderSelection) {
   ASSERT_TRUE(middle.has_value());
   EditorShellTestAccess::App(shell).setSelection(*middle);
 
-  const std::string beforeForward(EditorShellTestAccess::App(shell).document().document().source());
+  const std::string beforeForward(EditorShellTestAccess::App(shell).document().sourceText());
   DriveGlobalShortcut(shell, {ImGuiKey_RightBracket}, /*ctrl=*/true);
   EXPECT_TRUE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
-  const std::string afterForward(EditorShellTestAccess::App(shell).document().document().source());
+  const std::string afterForward(EditorShellTestAccess::App(shell).document().sourceText());
   EXPECT_NE(afterForward, beforeForward);
 
   DriveGlobalShortcut(shell, {ImGuiKey_LeftBracket}, /*ctrl=*/true);
   EXPECT_TRUE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
-  const std::string afterBackward(EditorShellTestAccess::App(shell).document().document().source());
+  const std::string afterBackward(EditorShellTestAccess::App(shell).document().sourceText());
   EXPECT_NE(afterBackward, afterForward);
 
   DriveGlobalShortcut(shell, {ImGuiKey_RightBracket}, /*ctrl=*/true, /*shift=*/true);
@@ -253,7 +253,7 @@ TEST(EditorShellTest, ShapeClipboardCopyCutAndPasteUseCanvasSelection) {
 
   EditorShellTestAccess::PasteShapesFromClipboard(shell, /*inFront=*/false);
   EXPECT_TRUE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
-  EXPECT_NE(EditorShellTestAccess::App(shell).document().document().source().find("target_pasted"),
+  EXPECT_NE(EditorShellTestAccess::App(shell).document().sourceText().find("target_pasted"),
             std::string_view::npos);
 
   auto pasted =
@@ -263,17 +263,17 @@ TEST(EditorShellTest, ShapeClipboardCopyCutAndPasteUseCanvasSelection) {
   EditorShellTestAccess::CutSelectedShapesToClipboard(shell);
   EXPECT_TRUE(EditorShellTestAccess::ShapeClipboardHasText(shell));
   EXPECT_TRUE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
-  EXPECT_EQ(EditorShellTestAccess::App(shell).document().document().source().find("target_pasted"),
+  EXPECT_EQ(EditorShellTestAccess::App(shell).document().sourceText().find("target_pasted"),
             std::string_view::npos);
 
   EditorShellTestAccess::ClearShapeClipboard(shell);
   const std::string_view sourceBeforeNullClipboardPaste =
-      EditorShellTestAccess::App(shell).document().document().source();
+      EditorShellTestAccess::App(shell).document().sourceText();
   EditorShellTestAccess::CopySelectedShapesToClipboard(shell);
   EXPECT_FALSE(EditorShellTestAccess::ShapeClipboardHasText(shell));
   EditorShellTestAccess::PasteShapesFromClipboard(shell, /*inFront=*/true);
   (void)EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell);
-  EXPECT_EQ(EditorShellTestAccess::App(shell).document().document().source(),
+  EXPECT_EQ(EditorShellTestAccess::App(shell).document().sourceText(),
             sourceBeforeNullClipboardPaste);
 }
 
@@ -295,11 +295,10 @@ TEST(EditorShellTest, ShapeClipboardRejectsMalformedAndPastesIntoSelectedGroup) 
 
   EditorShellTestAccess::SetShapeClipboardText(shell, "<rect");
   const std::string_view sourceBeforeMalformedPaste =
-      EditorShellTestAccess::App(shell).document().document().source();
+      EditorShellTestAccess::App(shell).document().sourceText();
   EditorShellTestAccess::PasteShapesFromClipboard(shell, /*inFront=*/false);
   (void)EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell);
-  EXPECT_EQ(EditorShellTestAccess::App(shell).document().document().source(),
-            sourceBeforeMalformedPaste);
+  EXPECT_EQ(EditorShellTestAccess::App(shell).document().sourceText(), sourceBeforeMalformedPaste);
 
   auto target = EditorShellTestAccess::App(shell).document().document().querySelector("#target");
   auto group = EditorShellTestAccess::App(shell).document().document().querySelector("#group");
@@ -313,7 +312,7 @@ TEST(EditorShellTest, ShapeClipboardRejectsMalformedAndPastesIntoSelectedGroup) 
   EditorShellTestAccess::App(shell).setSelection(*group);
   EditorShellTestAccess::PasteShapesFromClipboard(shell, /*inFront=*/false);
   EXPECT_TRUE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
-  const std::string_view source = EditorShellTestAccess::App(shell).document().document().source();
+  const std::string_view source = EditorShellTestAccess::App(shell).document().sourceText();
   const std::size_t groupOffset = source.find(R"(id="group")");
   const std::size_t pastedOffset = source.find(R"(id="target_pasted")");
   const std::size_t groupCloseOffset = source.find("</g>");
@@ -1094,7 +1093,7 @@ TEST_P(EditorShellPenFocusChangeTest, BreadcrumbFinishesDraftBeforeLeavingFocuse
   ASSERT_TRUE(app.enterUseEdit(*instance));
   DriveGlobalShortcut(shell, {ImGuiKey_P});
   ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsPen(shell));
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
 
   if (GetParam() == PenFocusDraftKind::Fresh) {
     ClickPenAnchor(shell, Vector2d(70.0, 40.0));
@@ -1120,7 +1119,7 @@ TEST_P(EditorShellPenFocusChangeTest, BreadcrumbFinishesDraftBeforeLeavingFocuse
   EXPECT_THAT(std::string(committed->cast<svg::SVGPathElement>().d()),
               testing::Eq(GetParam() == PenFocusDraftKind::Fresh ? "M 10 10 L 30 10"
                                                                  : "M 10 10 L 20 10 L 20 30"));
-  const std::string afterFocusChange(app.document().document().source());
+  const std::string afterFocusChange(app.document().sourceText());
 
   ClickPenAnchor(shell, Vector2d(5.0, 5.0));
   ClickPenAnchor(shell, Vector2d(25.0, 5.0));
@@ -1135,10 +1134,10 @@ TEST_P(EditorShellPenFocusChangeTest, BreadcrumbFinishesDraftBeforeLeavingFocuse
 
   app.undo();
   (void)app.flushFrame();
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(afterFocusChange));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(afterFocusChange));
   app.undo();
   (void)app.flushFrame();
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before));
 }
 
 TEST_P(EditorShellPenFocusChangeTest, PaintDefinitionFinishesDraftBeforeEnteringFocusedInstance) {
@@ -1151,7 +1150,7 @@ TEST_P(EditorShellPenFocusChangeTest, PaintDefinitionFinishesDraftBeforeEntering
   EditorApp& app = EditorShellTestAccess::App(shell);
   DriveGlobalShortcut(shell, {ImGuiKey_P});
   ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsPen(shell));
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
 
   if (GetParam() == PenFocusDraftKind::Fresh) {
     ClickPenAnchor(shell, Vector2d(10.0, 70.0));
@@ -1185,7 +1184,7 @@ TEST_P(EditorShellPenFocusChangeTest, PaintDefinitionFinishesDraftBeforeEntering
   EXPECT_THAT(std::string(committed->cast<svg::SVGPathElement>().d()),
               testing::Eq(GetParam() == PenFocusDraftKind::Fresh ? "M 10 70 L 30 70"
                                                                  : "M 10 70 L 20 70 L 40 70"));
-  const std::string afterFocusChange(app.document().document().source());
+  const std::string afterFocusChange(app.document().sourceText());
 
   ClickPenAnchor(shell, Vector2d(70.0, 40.0));
   ClickPenAnchor(shell, Vector2d(90.0, 40.0));
@@ -1201,10 +1200,10 @@ TEST_P(EditorShellPenFocusChangeTest, PaintDefinitionFinishesDraftBeforeEntering
 
   app.undo();
   (void)app.flushFrame();
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(afterFocusChange));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(afterFocusChange));
   app.undo();
   (void)app.flushFrame();
-  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+  EXPECT_THAT(std::string(app.document().sourceText()), testing::Eq(before));
 }
 
 INSTANTIATE_TEST_SUITE_P(DraftKinds, EditorShellPenFocusChangeTest,
@@ -1302,7 +1301,7 @@ TEST(EditorShellTest, BackspaceInATextSessionWithTheLayersPanelFocusedOnlyEditsT
   BeginTextSessionOnLabel(shell);
   RunIdleFramesToQuiescence(window, shell, 2);
   ASSERT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell));
-  const std::string before(app.document().document().source());
+  const std::string before(app.document().sourceText());
 
   EXPECT_TRUE(PressKeyWithLayersPanelFocused(window, shell, ImGuiKey_Backspace))
       << "the scenario needs the Layers panel to hold keyboard focus";
@@ -1311,8 +1310,7 @@ TEST(EditorShellTest, BackspaceInATextSessionWithTheLayersPanelFocusedOnlyEditsT
   EXPECT_TRUE(app.document().document().querySelector("#label").has_value())
       << "Backspace belongs to the text session; the panel must not delete the element under edit";
   EXPECT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell));
-  EXPECT_NE(std::string(app.document().document().source()), before)
-      << "the text session handles the key";
+  EXPECT_NE(std::string(app.document().sourceText()), before) << "the text session handles the key";
 }
 
 TEST(EditorShellTest, BackspaceInAPenDraftWithTheLayersPanelFocusedOnlyRemovesTheLastAnchor) {
@@ -1838,7 +1836,7 @@ TEST(EditorShellTest, ToolbarSwapUpdatesEverySelectedElementInOneUndoStep) {
   ASSERT_THAT(app.selectedElements(), testing::SizeIs(2));
   const svg::PaintServer firstFill = first->getComputedStyle().fill.get().value();
   const svg::PaintServer firstStroke = first->getComputedStyle().stroke.get().value();
-  const std::string before(document.source());
+  const std::string before(app.document().sourceText());
 
   constexpr ImVec2 kCursor(20.0f, 40.0f);
   const auto layout = internal::ComputeFillStrokeWidgetLayout(kCursor, ImVec2(138.0f, 70.0f));
@@ -1853,7 +1851,7 @@ TEST(EditorShellTest, ToolbarSwapUpdatesEverySelectedElementInOneUndoStep) {
   const auto firstStyle = first->getAttribute("style");
   ASSERT_TRUE(firstStyle.has_value());
   EXPECT_THAT(std::string(*firstStyle), testing::HasSubstr("opacity: 0.5"));
-  const std::string afterFirstSwap(document.source());
+  const std::string afterFirstSwap(app.document().sourceText());
   EXPECT_NE(afterFirstSwap, before);
   ASSERT_TRUE(app.canUndo());
   ASSERT_TRUE(app.undoTimeline().nextUndoLabel().has_value());
@@ -1864,21 +1862,21 @@ TEST(EditorShellTest, ToolbarSwapUpdatesEverySelectedElementInOneUndoStep) {
     EXPECT_THAT(element.getComputedStyle().fill.get(), testing::Optional(firstFill));
     EXPECT_THAT(element.getComputedStyle().stroke.get(), testing::Optional(firstStroke));
   }
-  const std::string afterSecondSwap(document.source());
+  const std::string afterSecondSwap(app.document().sourceText());
   EXPECT_NE(afterSecondSwap, afterFirstSwap);
 
   app.undo();
   app.flushFrame();
-  EXPECT_EQ(document.source(), afterFirstSwap);
+  EXPECT_EQ(app.document().sourceText(), afterFirstSwap);
   app.undo();
   app.flushFrame();
-  EXPECT_EQ(document.source(), before);
+  EXPECT_EQ(app.document().sourceText(), before);
   app.redo();
   app.flushFrame();
-  EXPECT_EQ(document.source(), afterFirstSwap);
+  EXPECT_EQ(app.document().sourceText(), afterFirstSwap);
   app.redo();
   app.flushFrame();
-  EXPECT_EQ(document.source(), afterSecondSwap);
+  EXPECT_EQ(app.document().sourceText(), afterSecondSwap);
 }
 
 TEST(EditorShellTest, EyedropperShortcutRespectsTextInputAndRestoresPreviousTool) {

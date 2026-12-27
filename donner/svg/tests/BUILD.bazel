@@ -26,6 +26,7 @@ donner_cc_test(
         "//donner/base/encoding:base64",
         "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -83,6 +84,7 @@ donner_cc_test(
         ":parser_test_utils",
         "//donner/base:base_test_utils",
         "//donner/svg",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -112,6 +114,7 @@ donner_cc_test(
         ":parser_test_utils",
         "//donner/base:base_test_utils",
         "//donner/svg",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -159,6 +162,7 @@ donner_cc_test(
         "//donner/svg/core/tests:core_test_utils",
         "//donner/svg/properties:property_parsing",
         "//donner/svg/renderer:renderer_utils",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -204,6 +208,7 @@ donner_cc_test(
         "//donner/svg/properties:property_parsing",
         "//donner/svg/renderer:renderer_image",
         "//donner/svg/renderer:rendering_context",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -235,6 +240,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/renderer/tests:renderer_test_utils",
         "//donner/svg/resources:font_manager",
+        "//donner/svg/source:source_view",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
@@ -296,6 +302,7 @@ donner_cc_test(
         "//donner/svg/properties:property_parsing",
         "//donner/svg/renderer",
         "//donner/svg/renderer/tests:renderer_test_utils",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -346,6 +353,7 @@ donner_cc_test(
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer:renderer_utils",
         "//donner/svg/renderer/tests:renderer_test_utils",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -420,25 +428,12 @@ donner_cc_library(
 )
 
 donner_cc_library(
-    name = "source_recovery_policy_test_utils",
-    testonly = True,
-    srcs = ["SourceRecoveryPolicyTestUtils.cc"],
-    hdrs = ["SourceRecoveryPolicyTestUtils.h"],
-    visibility = ["//donner/editor/tests:__pkg__"],
-    deps = [
-        "//donner/svg",
-        "//donner/svg/components:components_core",
-        "//donner/svg/components/resources:resource_manager_context",
-        "@com_google_gtest//:gtest",
-    ],
-)
-
-donner_cc_library(
     name = "document_parity_check",
     testonly = True,
     srcs = ["DocumentParityCheck.cc"],
     hdrs = ["DocumentParityCheck.h"],
     variant_neutral = False,
+    visibility = ["//donner/svg/source/tests:__pkg__"],
     deps = [
         "//donner/base",
         "//donner/base/xml",
@@ -478,6 +473,7 @@ donner_cc_test(
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer/tests:renderer_test_utils",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -497,6 +493,7 @@ donner_cc_fuzzer(
         "//donner/base/xml",
         "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -521,6 +518,7 @@ donner_cc_test(
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer/tests:renderer_test_utils",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )

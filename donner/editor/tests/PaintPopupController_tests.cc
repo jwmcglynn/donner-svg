@@ -63,7 +63,7 @@ class PaintPopupControllerTest : public ::testing::Test {
 protected:
   void load(std::string_view source) { ASSERT_TRUE(app_.loadFromString(source)); }
 
-  std::string source() const { return std::string(app_.document().document().source()); }
+  std::string source() const { return std::string(app_.document().sourceText()); }
 
   std::optional<svg::SVGElement> find(std::string_view id) {
     return app_.document().document().querySelector("#" + std::string(id));

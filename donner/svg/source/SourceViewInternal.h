@@ -1,0 +1,178 @@
+#pragma once
+/// @file
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <vector>
+
+#include "donner/base/DomError.h"
+#include "donner/base/EcsRegistry.h"
+#include "donner/base/Expected.h"
+#include "donner/base/FileOffset.h"
+#include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/base/xml/components/TreeObserver.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/source/NodeLengths.h"
+#include "donner/svg/source/SourceView.h"
+
+namespace donner::svg::source {
+
+/// Located attribute span inside an opening tag.
+struct LocatedAttribute {
+  /// Full attribute range including name, `=`, and quoted value (document bytes).
+  SourceRange fullRange;
+  /// Unquoted value range (document bytes).
+  SourceRange valueRange;
+  /// Quote character (`"` or `'`).
+  char quote = '"';
+  /// Leading whitespace byte offset before the attribute name (document bytes).
+  std::size_t leadingWhitespaceStart = 0;
+};
+
+/// Locate attribute \p name inside an opening tag occupying `[tagStart, tagEnd)` in \p source.
+[[nodiscard]] std::optional<LocatedAttribute> FindAttributeInOpeningTag(
+    std::string_view source, std::size_t tagStart, std::size_t tagEnd,
+    const xml::XMLQualifiedNameRef& name);
+
+/// Return the insertion offset right before the closing `>` or `/>` of an opening tag.
+[[nodiscard]] std::optional<std::size_t> FindOpeningTagInsertOffset(std::string_view source,
+                                                                    std::size_t tagStart,
+                                                                    std::size_t tagEnd);
+
+/// Return true if \p fragment contains any non-character XML entity reference token.
+[[nodiscard]] bool ContainsEntityReference(std::string_view fragment);
+
+/// Return true if \p source contains a `<!DOCTYPE` token.
+[[nodiscard]] bool ContainsDoctype(std::string_view source);
+
+/// Extract the first `<!DOCTYPE ...>` token bytes from \p prolog, or empty string if none.
+[[nodiscard]] std::string ExtractDoctypeDeclaration(std::string_view prolog);
+
+/// Initialize \ref SourceNodeLengths on \p rootEntity and its descendants from \p source.
+[[nodiscard]] bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity,
+                                                  std::string_view source);
+
+/// Retained \ref SVGDocument::Settings preserved across any full-document reparse.
+struct RetainedDocumentSettings {
+  ProcessingMode processingMode = ProcessingMode::DynamicInteractive;
+  std::shared_ptr<ResourceLoaderInterface> resourceLoader;
+  std::shared_ptr<components::DocumentResourceFamilyBudget> resourceFamilyBudget;
+  RcString userAgentStylesheet;
+};
+
+/// Internal state of \ref SourceView, heap-allocated so moving \ref SourceView keeps the
+/// registered \ref donner::components::TreeObserver pointer valid.
+struct SourceViewImpl {
+  struct PreparedLengthUpdate {
+    Entity entity = entt::null;
+    Entity parent = entt::null;
+    SourceNodeLengths lengths;
+    bool erase = false;
+    std::optional<std::string> initSubtreeFromBytes;
+  };
+
+  struct PreparedRemovalCache {
+    Entity entity = entt::null;
+    std::optional<RemovedNodeSourceCache> cache;
+  };
+
+  struct PendingCommit {
+    std::string nextSourceText;
+    std::vector<SourceByteDelta> byteDeltas;
+    std::vector<PreparedLengthUpdate> lengthUpdates;
+    std::vector<PreparedRemovalCache> removalCaches;
+    std::vector<Entity> droppedRemovalCaches;
+    std::unordered_map<Entity, SourceNodeLengths> workingLengths;
+    std::unordered_map<Entity, Entity> workingParents;
+    std::unordered_map<Entity, std::vector<Entity>> workingChildren;
+    std::vector<Entity> erasedLengths;
+    std::unordered_map<Entity, std::optional<std::string>> initSubtreeBytes;
+    std::size_t projectedSourceSize = 0;
+    bool trackWorkingChildren = false;
+    bool useInPlaceDeltas = false;
+  };
+
+  class Observer final : public donner::components::TreeObserver {
+  public:
+    explicit Observer(SourceViewImpl& owner) : owner_(owner) {}
+
+    Expected<void, DomError> check(std::vector<donner::components::TreeChange>& group) override;
+    void commit() override;
+
+    [[nodiscard]] std::string_view sourceText() const override { return owner_.sourceText; }
+    [[nodiscard]] std::uint64_t sourceVersion() const override { return owner_.sourceVersion; }
+    [[nodiscard]] std::size_t maximumSourceSize() const override {
+      return owner_.options.maximumSourceSize;
+    }
+    [[nodiscard]] bool hasCleanSourceProjection() const override { return owner_.drafts.empty(); }
+    [[nodiscard]] std::optional<SourceRange> nodeRange(EntityHandle node) const override;
+    [[nodiscard]] std::optional<SourceRange> openingTagRange(EntityHandle node) const override;
+    [[nodiscard]] std::optional<SourceRange> closingTagRange(EntityHandle node) const override;
+    [[nodiscard]] std::optional<SourceRange> valueRange(EntityHandle node) const override;
+    [[nodiscard]] std::optional<SourceRange> attributeRange(
+        EntityHandle node, const xml::XMLQualifiedNameRef& name) const override;
+    [[nodiscard]] std::optional<SourceRange> attributeValueRange(
+        EntityHandle node, const xml::XMLQualifiedNameRef& name) const override;
+
+  private:
+    SourceViewImpl& owner_;
+  };
+
+  SourceViewImpl(SVGDocument doc, std::string text, std::size_t prolog, std::size_t epilog,
+                 const SourceView::Options& opts, RetainedDocumentSettings docSettings = {});
+  ~SourceViewImpl();
+
+  Registry& registry();
+  const Registry& registry() const;
+  Entity rootEntity() const;
+
+  void attachObserver();
+  void detachObserver();
+  bool initializeLengthsFromSource();
+  [[nodiscard]] SVGDocument::Settings buildDocumentSettings() const;
+
+  Expected<void, DomError> checkChanges(std::vector<donner::components::TreeChange>& group);
+  void commitChanges();
+  std::size_t retryDraftsImpl(bool allowFullDocumentReparse = true);
+  std::optional<ParseDiagnostic> projectElementSubtree(
+      const xml::XMLNode& node, bool contentsReparsed,
+      std::span<const xml::XMLSourceDelta> deltas = {});
+  void shiftStylesheetSourceMaps(std::size_t offset, std::size_t removedLength,
+                                 std::size_t insertedLength,
+                                 const std::unordered_set<Entity>* skipEntities = nullptr);
+
+  [[nodiscard]] std::optional<SourceRange> nodeRange(Entity entity) const;
+  [[nodiscard]] std::optional<SourceRange> openingTagRange(Entity entity) const;
+  [[nodiscard]] std::optional<SourceRange> closingTagRange(Entity entity) const;
+  [[nodiscard]] std::optional<SourceRange> valueRange(Entity entity) const;
+  [[nodiscard]] std::optional<SourceRange> attributeRange(
+      Entity entity, const xml::XMLQualifiedNameRef& name) const;
+  [[nodiscard]] std::optional<SourceRange> attributeValueRange(
+      Entity entity, const xml::XMLQualifiedNameRef& name) const;
+
+  SVGDocument document;
+  std::string sourceText;
+  std::size_t prologBytes = 0;
+  std::size_t epilogBytes = 0;
+  SourceView::Options options;
+  RetainedDocumentSettings documentSettings;
+  std::uint64_t sourceVersion = 0;
+  std::uint64_t bytesRead = 0;
+  bool hasDoctypeOrEntities = false;
+  std::string doctypeDeclaration;
+  bool suppressObserver = false;
+  bool retryingDrafts = false;
+  SourceDraftList drafts;
+  std::vector<SourceByteDelta> pendingByteDeltas;
+  std::optional<PendingCommit> pendingCommit;
+  std::vector<std::pair<std::size_t, std::size_t>> activeFoldedDrafts;
+  std::unique_ptr<Observer> observer;
+};
+
+}  // namespace donner::svg::source
