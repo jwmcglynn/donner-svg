@@ -3891,6 +3891,42 @@ TEST(EditorControlAgentToolsTest, MutateTransformIsSavedInTheSourceAndUndoable) 
   EXPECT_EQ(SessionSource(session), before);
 }
 
+TEST(EditorControlAgentToolsTest, MutateTransformOfAnimatedElementBuildsOnItsRestPose) {
+  // `#hinge` has a transform attribute and `#lid` a CSS transform. Neither animation has begun when
+  // the source is loaded again, so its bounds there are the rest pose.
+  constexpr std::string_view kAnimatedScene =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <rect id="hinge" x="60" y="10" width="20" height="20" transform="translate(4 6)">
+    <animateTransform attributeName="transform" type="rotate" from="0" to="90" begin="1s" dur="2s"/>
+  </rect>
+  <rect id="lid" x="10" y="70" width="20" height="20" style="transform: translate(2px, 3px)">
+    <animateTransform attributeName="transform" type="rotate" from="0" to="90" begin="1s" dur="2s"/>
+  </rect>
+</svg>)svg";
+  EditorControlSession session;
+  ASSERT_FALSE(session
+                   .handleToolCall("document", json{{"op", "load_svg"},
+                                                    {"svg_source", kAnimatedScene},
+                                                    {"render_after_load", false}})
+                   .isError);
+  ASSERT_FALSE(
+      session.handleToolCall("render", json{{"time_seconds", 1.5}, {"include_image", false}})
+          .isError);
+
+  const ToolCallResult moved = session.handleToolCall(
+      "mutate",
+      json{{"ops",
+            json::array({{{"op", "transform"}, {"selector", "#hinge"}, {"translate_x", 10.0}},
+                         {{"op", "transform"}, {"selector", "#hinge"}, {"translate_y", 20.0}},
+                         {{"op", "transform"}, {"selector", "#lid"}, {"translate_x", 30.0}}})}});
+  ASSERT_FALSE(moved.isError) << moved.body.dump(2);
+
+  EXPECT_THAT(ReloadedWorldBounds(session, "hinge"), BoundsNear(74, 36, 94, 56))
+      << SessionSource(session);
+  EXPECT_THAT(ReloadedWorldBounds(session, "lid"), BoundsNear(42, 73, 62, 93))
+      << SessionSource(session);
+}
+
 TEST(EditorControlAgentToolsTest, MutateTransformRejectsNonFiniteResult) {
   EditorControlSession session;
   LoadMutateBatchScene(session);
