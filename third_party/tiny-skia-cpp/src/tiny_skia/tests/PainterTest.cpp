@@ -1432,6 +1432,9 @@ Transform rotatedScale(float x, float y) {
   return Transform::fromRow(kCos30, kSin30, -kSin30, kCos30, 0.0f, 0.0f).preScale(x, y);
 }
 
+// Has no inverse either, but keeps a horizontal line horizontal.
+constexpr Transform kSkewedScale = Transform::fromRow(1e-7f, 0.0f, 5e-8f, 1e-7f, 0.0f, 0.0f);
+
 TEST(LostPathTest, ShaderWithATransformThatCannotBeInvertedIsCounted) {
   const auto gradient = tiny_skia::LinearGradient::create(
       Point{0.0f, 0.0f}, Point{1e8f, 0.0f},
@@ -1494,11 +1497,13 @@ TEST(LostPathTest, ShaderWithATransformThatCannotBeInvertedIsCounted) {
        .shader = gradientShader,
        .rect = Rect::fromLTRB(0.0f, 0.0f, 1e5f, 1e5f).value(),
        .hairlineWidth = 1e5f},
-      {.label = "gradient on a hairline too thin to see",
+      {.label = "gradient on a line too thin to see",
        .shader = gradientShader,
-       .rect = Rect::fromLTRB(0.0f, 0.0f, 1e8f, 1e3f).value(),
+       .transform = kSkewedScale,
+       .rect = Rect::fromLTRB(0.0f, 0.0f, 1e8f, 1e4f).value(),
        .hairlineWidth = 1e3f},
   };
+  ASSERT_THAT(kSkewedScale.invert(), ::testing::Eq(std::nullopt));
   for (const Case& c : cases) {
     SCOPED_TRACE(c.label);
     std::uint64_t lost = 0;
@@ -1526,6 +1531,55 @@ TEST(LostPathTest, ShaderWithATransformThatCannotBeInvertedIsCounted) {
     stroke.width = c.hairlineWidth;
     tiny_skia::Painter::strokePath(view, line, paint, stroke, c.transform);
     EXPECT_EQ(lost, c.lost ? 1u : 0u) << "hairline";
+  }
+}
+
+// The width of a hairline becomes its opacity, which does not depend on its direction. Blend modes
+// that cannot use an opacity draw it one pixel wide.
+TEST(LostPathTest, HairlineWithALostShaderIsCountedByItsCoverage) {
+  const auto gradient = tiny_skia::LinearGradient::create(
+      Point{0.0f, 0.0f}, Point{1e8f, 0.0f},
+      {tiny_skia::GradientStop::create(0.0f, tiny_skia::Color::black),
+       tiny_skia::GradientStop::create(1.0f, tiny_skia::Color::white)},
+      tiny_skia::SpreadMode::Pad, Transform::identity());
+  ASSERT_THAT(gradient,
+              ::testing::Optional(::testing::VariantWith<tiny_skia::LinearGradient>(::testing::_)));
+  struct Case {
+    std::string_view label;
+    float width = 0.0f;
+    tiny_skia::BlendMode blendMode = tiny_skia::BlendMode::SourceOver;
+    std::uint64_t lost = 0;
+  };
+  const Case cases[] = {
+      {.label = "half a pixel", .width = 4e6f, .lost = 1},
+      {.label = "too thin to see", .width = 1e3f},
+      {.label = "too thin for a float", .width = 1e-40f},
+      {.label = "drawn one pixel wide",
+       .width = 1e3f,
+       .blendMode = tiny_skia::BlendMode::Source,
+       .lost = 1},
+  };
+  const std::pair<std::string_view, Transform> transforms[] = {
+      {"slanted", rotatedScale(1e-7f, 1e-7f)}, {"horizontal", kSkewedScale}};
+  for (const auto& [direction, transform] : transforms) {
+    for (const Case& c : cases) {
+      SCOPED_TRACE(::testing::Message() << direction << ", " << c.label);
+      std::uint64_t lost = 0;
+      tiny_skia::LinearPathBudget budget;
+      budget.countLostPathsIn(&lost);
+      auto pixmap = Pixmap::fromSize(10, 10);
+      ASSERT_THAT(pixmap, ::testing::Optional(::testing::_));
+      auto view = pixmap->mutableView(&budget);
+      Paint paint;
+      paint.shader = std::get<tiny_skia::LinearGradient>(*gradient);
+      paint.blendMode = c.blendMode;
+      Stroke stroke;
+      stroke.width = c.width;
+
+      tiny_skia::Painter::strokePath(view, linePath({0.0f, 1e7f}, {1e8f, 1e7f}), paint, stroke,
+                                     transform);
+      EXPECT_EQ(lost, c.lost);
+    }
   }
 }
 
