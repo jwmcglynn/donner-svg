@@ -356,6 +356,7 @@ donner_cc_test(
         "SVGDocument_tests.cc",
         "SVGElementClassList_tests.cc",
         "SVGElementClone_tests.cc",
+        "SVGElementRef_tests.cc",
         "SVGInsertedXmlElement_tests.cc",
         "SVGMetadataElement_tests.cc",
         "SVGQuerySelector_tests.cc",

@@ -98,6 +98,44 @@ protected:
   SVGDocument document_;
 };
 
+TEST_F(SVGElementTests, NamespaceUriOfParsedElements) {
+  auto document = parseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg"
+              xmlns:o="urn:other">
+           <s:g id="a"/><o:g id="b"/><g id="c" xmlns=""/><g id="d" xmlns="urn:other"/></svg>)");
+  const auto namespaceOf = [&](std::string_view selector) {
+    return document.querySelector(selector)->namespaceUri();
+  };
+  EXPECT_THAT(document.svgElement().namespaceUri(),
+              Optional(testing::Eq("http://www.w3.org/2000/svg")));
+  EXPECT_THAT(namespaceOf("#a"), Optional(testing::Eq("http://www.w3.org/2000/svg")));
+  EXPECT_THAT(namespaceOf("#b"), Optional(testing::Eq("urn:other")));
+  EXPECT_THAT(namespaceOf("#c"), testing::Eq(std::nullopt));
+  EXPECT_THAT(namespaceOf("#d"), Optional(testing::Eq("urn:other")));
+}
+
+/// A new element has no declaration above it.
+TEST_F(SVGElementTests, NamespaceUriOfNewElement) {
+  SVGDocument document;
+  EXPECT_THAT(SVGGElement::Create(document).namespaceUri(),
+              Optional(testing::Eq("http://www.w3.org/2000/svg")));
+}
+
+TEST_F(SVGElementTests, LookupNamespaceUri) {
+  auto document = parseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:o="urn:outer">
+           <g id="a" xmlns:o="urn:inner"><g id="b"/></g></svg>)");
+  const SVGElement b = document.querySelector("#b").value();
+  EXPECT_THAT(b.lookupNamespaceUri("o"), Optional(testing::Eq("urn:inner")));
+  EXPECT_THAT(document.svgElement().lookupNamespaceUri("o"), Optional(testing::Eq("urn:outer")));
+  EXPECT_THAT(b.lookupNamespaceUri(""), Optional(testing::Eq("http://www.w3.org/2000/svg")));
+  EXPECT_THAT(b.lookupNamespaceUri("xml"),
+              Optional(testing::Eq("http://www.w3.org/XML/1998/namespace")));
+  EXPECT_THAT(b.lookupNamespaceUri("xmlns"),
+              Optional(testing::Eq("http://www.w3.org/2000/xmlns/")));
+  EXPECT_THAT(b.lookupNamespaceUri("missing"), testing::Eq(std::nullopt));
+}
+
 TEST_F(SVGElementTests, EmptySelectorIncludesTextAndCDataContent) {
   auto doc = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <text id="word">hello</text>
@@ -250,6 +288,27 @@ TEST_F(SVGElementTests, SelectorTraversalChargesSkippedRawNodes) {
     options.traversalBudget = &enough;
     EXPECT_TRUE(parsed.result().matches(target, options).matched);
   }
+}
+
+/// A selector that is matched directly compares namespaces, and not prefixes.
+TEST_F(SVGElementTests, SelectorComparesNamespaces) {
+  auto document = parseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg"
+              xmlns:o="urn:other"><g/><s:g id="a"/><o:g id="b"/></svg>)");
+  auto selector = css::parser::SelectorParser::Parse(":first-of-type");
+  ASSERT_THAT(selector, NoParseError());
+  EXPECT_FALSE(selector.result().matches(document.querySelector("#a").value()).matched);
+  EXPECT_TRUE(selector.result().matches(document.querySelector("#b").value()).matched);
+}
+
+TEST_F(SVGElementTests, NamespaceUriOfRemovedElement) {
+  auto document = parseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:o="urn:other"><o:g id="b"/></svg>)");
+  SVGElement element = document.querySelector("#b").value();
+  const SVGElement clone = element.cloneNode(true);
+  element.remove();
+  EXPECT_THAT(element.namespaceUri(), Optional(testing::Eq("urn:other")));
+  EXPECT_THAT(clone.namespaceUri(), Optional(testing::Eq("urn:other")));
 }
 
 TEST_F(SVGElementTests, QuerySelectorSharesTraversalBudgetAcrossCandidates) {

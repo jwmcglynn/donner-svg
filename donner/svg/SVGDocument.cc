@@ -2160,6 +2160,29 @@ std::size_t SVGDocument::elementCount() const {
   });
 }
 
+std::size_t SVGDocument::nodeCount() const {
+  return withReadAccess([](DocumentReadAccess& access) {
+    // INVARIANT: Other nodes than elements have a value, and elements can have one too. The
+    // entities that Donner creates for the instances of <use> have neither component.
+    const Registry& registry = access.registry();
+    std::size_t count = registry.view<const components::ElementTypeComponent>().size();
+    for (const Entity entity : registry.view<const xml::components::XMLValueComponent>()) {
+      count += registry.all_of<components::ElementTypeComponent>(entity) ? 0 : 1;
+    }
+    return count;
+  });
+}
+
+std::size_t SVGDocument::maximumTreeDepth() const {
+  return withReadAccess([](DocumentReadAccess& access) {
+    using xml::components::XMLDocumentContext;
+    const auto* context = access.registry().ctx().find<XMLDocumentContext>();
+    const int depth = context != nullptr ? context->maximumSourceEditTreeDepth
+                                         : XMLDocumentContext::kDefaultMaximumSourceEditTreeDepth;
+    return static_cast<std::size_t>(std::max(depth, 0));
+  });
+}
+
 namespace {
 
 static_assert(components::kMaximumFontChildDocuments ==

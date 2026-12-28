@@ -3006,6 +3006,14 @@ TEST(SVGDocument, IncrementalSourceEditsEnforceCumulativeTreeNodeLimitTransactio
   EXPECT_EQ(document.elementCount(), 4u);
 }
 
+TEST(SVGDocument, MaximumTreeDepthIsThatOfTheParser) {
+  parser::SVGParser::Options options;
+  options.maximumTreeDepth = 7;
+  EXPECT_EQ(ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)", options).maximumTreeDepth(),
+            7u);
+  EXPECT_GT(SVGDocument().maximumTreeDepth(), 7u);
+}
+
 TEST(SVGDocument, IncrementalSourceEditAllowsIdentityPreservingMoveAtNodeLimit) {
   parser::SVGParser::Options options;
   options.maximumTreeNodes = 4;

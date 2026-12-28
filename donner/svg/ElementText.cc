@@ -145,8 +145,8 @@ void ReplaceContentWithText(EntityHandle element, const RcString& text) {
     components::ResetSelectorTextContent(element);
     ApplyElementContents(element, text);
     if (!text.empty() && StorageOf(element) != TextStorage::None) {
-      // Stylesheet CSS path may already have replaced direct text nodes; ensure exactly one Data
-      // node.
+      // INVARIANT: For a stylesheet, ApplyElementContents can already have replaced the text nodes.
+      // There must be only one afterwards.
       bool hasDataChild = false;
       for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;
            child = registry.get<TreeComponent>(child).nextSibling()) {
