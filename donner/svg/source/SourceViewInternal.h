@@ -15,6 +15,7 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Expected.h"
 #include "donner/base/FileOffset.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/TreeObserver.h"
@@ -61,6 +62,10 @@ struct LocatedAttribute {
 
 /// Conservative check for whether an unparsed snippet might introduce a DOCTYPE declaration.
 [[nodiscard]] bool MightMentionDoctype(std::string_view fragment);
+
+/// Whether the parser found the start of \p node in the value of an entity. Then the node has no
+/// position of its own in the source.
+[[nodiscard]] bool StartsInsideEntity(const xml::XMLNode& node);
 
 /// Initialize \ref SourceNodeLengths on \p rootEntity and its descendants from \p source.
 [[nodiscard]] bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity,

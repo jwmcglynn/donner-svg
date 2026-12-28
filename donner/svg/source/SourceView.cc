@@ -17,11 +17,13 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
+#include "donner/base/xml/components/XMLValueComponent.h"
 #include "donner/base/xml/internal/XMLWriterEntity.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGWriter.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/source/SourceViewInternal.h"
@@ -57,6 +59,7 @@ struct LengthAssigner {
   std::vector<std::size_t> startOffsets;
   Entity cursorParent = entt::null;
   Entity cursorNext = entt::null;
+  Entity emptyReference = entt::null;
   bool inOpeningTag = false;
   bool checkOpeningTagName = false;
   bool inClosingTag = false;
@@ -90,6 +93,9 @@ struct LengthAssigner {
   }
 
   bool isDataNode(Entity entity) const {
+    if (entity == entt::null) {
+      return false;
+    }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
     return node.has_value() && node->type() == xml::XMLNode::Type::Data;
   }
@@ -102,11 +108,16 @@ struct LengthAssigner {
       return len->fromEntityExpansion;
     }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
-    if (!node.has_value() || node->type() == xml::XMLNode::Type::Data) {
-      return false;
-    }
-    const std::optional<FileOffset> startOffset = node->sourceStartOffset();
-    return !startOffset.has_value() || !startOffset->offset.has_value();
+    return node.has_value() && StartsInsideEntity(*node);
+  }
+
+  /// The next node if it is in the innermost open element. Behind the last child of that element,
+  /// the cursor is already at a node of an outer element.
+  Entity nextInOpenElement() const {
+    return cursorNext != entt::null &&
+                   registry.get<TreeComponent>(cursorNext).parent() == stack.back()
+               ? cursorNext
+               : Entity(entt::null);
   }
 
   void zeroLengthsRecursive(Entity root, bool fromEntityExpansion = false) {
@@ -123,22 +134,57 @@ struct LengthAssigner {
     }
   }
 
-  void assignEntityExpandedRunBytes(std::size_t runBytes) {
-    if (cursorNext == entt::null) {
+  /// Give the nodes from references at the cursor no bytes, and go behind them.
+  void passEntityExpandedNodes() {
+    while (cursorNext != entt::null && isEntityExpandedNode(cursorNext)) {
+      hasEntityExpandedElements = true;
+      zeroLengthsRecursive(cursorNext, /*fromEntityExpansion=*/true);
+      cursorNext = nextXmlSibling(cursorNext);
+    }
+  }
+
+  /// Give \p runBytes, the bytes of references, to the nodes from them. If \p textFollows, text of
+  /// the source continues the last node, which then belongs to that text.
+  void assignEntityExpandedRunBytes(std::size_t runBytes, bool textFollows) {
+    const Entity first = cursorNext;
+    if (first == entt::null) {
       return;
     }
-    bool first = true;
-    while (cursorNext != entt::null && isEntityExpandedNode(cursorNext)) {
-      const Entity cur = cursorNext;
-      zeroLengthsRecursive(cur, /*fromEntityExpansion=*/true);
-      if (first) {
-        registry.emplace_or_replace<SourceNodeLengths>(
-            cur, SourceNodeLengths{.totalBytes = runBytes, .fromEntityExpansion = true});
-        first = false;
-      }
-      cursorNext = nextXmlSibling(cur);
+    Entity last = first;
+    for (Entity cur = nextXmlSibling(first); isEntityExpandedNode(cur); cur = nextXmlSibling(cur)) {
+      last = cur;
+    }
+    passEntityExpandedNodes();
+    registry.emplace_or_replace<SourceNodeLengths>(
+        first, SourceNodeLengths{.totalBytes = runBytes, .fromEntityExpansion = true});
+    if (textFollows && last != first && isDataNode(last)) {
+      cursorNext = last;
     }
     popToNextSibling();
+  }
+
+  /// Give \p bytes, those of a reference to an empty entity, to a text without characters, because
+  /// the parser makes no node for it. References next to each other share one.
+  void addEmptyReference(std::size_t bytes) {
+    const Entity parent = stack.back();
+    const Entity next = nextInOpenElement();
+    const Entity previous = next != entt::null ? registry.get<TreeComponent>(next).previousSibling()
+                                               : registry.get<TreeComponent>(parent).lastChild();
+    if (previous == entt::null || previous != emptyReference) {
+      emptyReference = registry.create();
+      registry.emplace<TreeComponent>(emptyReference, xml::XMLQualifiedNameRef(""));
+      registry.emplace<xml::components::XMLNodeTypeComponent>(emptyReference,
+                                                              xml::XMLNode::Type::Data);
+      registry.emplace<xml::components::XMLValueComponent>(emptyReference);
+      registry.emplace<SourceNodeLengths>(emptyReference);
+      InvalidateChildByteBlocks(registry, parent);
+      components::ScopedSuppressProjectedContentRefresh suppressRefresh(registry);
+      const EntityHandle place = next != entt::null ? EntityHandle(registry, next) : EntityHandle();
+      const EntityHandle target(registry, parent);
+      const EntityHandle node(registry, emptyReference);
+      registry.ctx().get<TreeMutationContext>().insertBefore(target, node, place);
+    }
+    registry.get<SourceNodeLengths>(emptyReference).totalBytes += bytes;
   }
 
   void assignDataRunBytes(std::size_t runBytes) {
@@ -166,6 +212,8 @@ struct LengthAssigner {
     registry.emplace_or_replace<SourceNodeLengths>(dataRun.back(),
                                                    SourceNodeLengths{.totalBytes = remaining});
     cursorNext = nextXmlSibling(dataRun.back());
+    // INVARIANT: References next to text belong to the text, so the nodes from them have no bytes.
+    passEntityExpandedNodes();
     popToNextSibling();
   }
 
@@ -181,12 +229,14 @@ struct LengthAssigner {
     }
   }
 
-  void flushDataNode() {
+  /// Give the bytes read since the last markup to their nodes. \p textFollows says whether the next
+  /// token is text.
+  void flushDataNode(bool textFollows = false) {
     if (inEntityExpandedRun) {
       inEntityExpandedRun = false;
       const std::size_t runBytes = pendingDataBytes;
       pendingDataBytes = 0;
-      assignEntityExpandedRunBytes(runBytes);
+      assignEntityExpandedRunBytes(runBytes, textFollows);
       return;
     }
     if (!inDataNode) {
@@ -312,34 +362,41 @@ struct LengthAssigner {
   }
 
   bool tryAccumulateEntityOrData(XMLTokenType type, std::size_t start, std::size_t end) {
-    if (type == XMLTokenType::EntityRef &&
-        (inEntityExpandedRun || isEntityExpandedNode(cursorNext))) {
+    if (type == XMLTokenType::EntityRef && !inDataNode &&
+        (inEntityExpandedRun || isEntityExpandedNode(nextInOpenElement()))) {
       inEntityExpandedRun = true;
       hasEntityExpandedElements = true;
       pendingDataBytes += (end - start);
       return true;
     }
     if (inEntityExpandedRun) {
-      flushDataNode();
+      flushDataNode(/*textFollows=*/type == XMLTokenType::TextContent);
     }
     return false;
   }
 
+  void onTextToken(XMLTokenType type, std::size_t bytes) {
+    if (isDataNode(nextInOpenElement())) {
+      inDataNode = true;
+      pendingDataBytes += bytes;
+    } else if (type == XMLTokenType::EntityRef && allowEntityExpanded) {
+      addEmptyReference(bytes);
+    }
+  }
+
   void onContentToken(XMLTokenType type, std::size_t start, std::size_t end) {
-    if (stack.empty() || cursorNext == entt::null) {
+    if (stack.empty() || tryAccumulateEntityOrData(type, start, end)) {
       return;
     }
-    if (tryAccumulateEntityOrData(type, start, end) || cursorNext == entt::null) {
+    if (type == XMLTokenType::TextContent || type == XMLTokenType::EntityRef) {
+      onTextToken(type, end - start);
+      return;
+    }
+    if (cursorNext == entt::null) {
       return;
     }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, cursorNext));
     if (!node.has_value() || node->type() == xml::XMLNode::Type::Element) {
-      return;
-    }
-    if (node->type() == xml::XMLNode::Type::Data &&
-        (type == XMLTokenType::TextContent || type == XMLTokenType::EntityRef)) {
-      inDataNode = true;
-      pendingDataBytes += (end - start);
       return;
     }
     flushDataNode();
@@ -503,6 +560,11 @@ bool ContainsEntityReference(std::string_view fragment) {
     }
   });
   return found;
+}
+
+bool StartsInsideEntity(const xml::XMLNode& node) {
+  const std::optional<FileOffset> start = node.sourceStartOffset();
+  return start.has_value() ? !start->offset.has_value() : node.type() != xml::XMLNode::Type::Data;
 }
 
 std::string ExtractParsedDoctypeDeclarations(const Registry& reg, std::string_view source) {

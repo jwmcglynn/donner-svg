@@ -330,6 +330,13 @@ bool IsEntityExpandedNode(const Registry& reg, Entity entity) {
   return lengths != nullptr && lengths->fromEntityExpansion;
 }
 
+/// Whether \p entity can have content from the same reference as \p neighbor, a node that is next
+/// to it and comes from an entity.
+bool SharesReferenceWith(const Registry& reg, Entity entity, Entity neighbor) {
+  return IsEntityExpandedNode(reg, neighbor) &&
+         (IsEntityExpandedNode(reg, entity) || IsDataNode(reg, entity));
+}
+
 bool ShouldExpandRunLeft(const Registry& reg, const SiblingRun& run) {
   if (run.firstIndex == 0) {
     return false;
@@ -339,7 +346,7 @@ bool ShouldExpandRunLeft(const Registry& reg, const SiblingRun& run) {
     return true;
   }
   return run.firstIndex < run.lastIndex &&
-         IsEntityExpandedNode(reg, run.children[run.firstIndex]) && IsEntityExpandedNode(reg, left);
+         SharesReferenceWith(reg, run.children[run.firstIndex], left);
 }
 
 bool ShouldExpandRunRight(const Registry& reg, const SiblingRun& run) {
@@ -351,8 +358,7 @@ bool ShouldExpandRunRight(const Registry& reg, const SiblingRun& run) {
     return true;
   }
   return run.firstIndex < run.lastIndex &&
-         IsEntityExpandedNode(reg, run.children[run.lastIndex - 1]) &&
-         IsEntityExpandedNode(reg, right);
+         SharesReferenceWith(reg, run.children[run.lastIndex - 1], right);
 }
 
 void ExtendRunOverAdjacentTextAndDrafts(const Registry& reg, const SourceDraftList& drafts,
@@ -925,7 +931,7 @@ SourceNodeLengths LengthsForParsedNode(const xml::XMLNode& parsed, const Sibling
   const auto nodeLoc = parsed.getNodeLocation();
   if (!nodeLoc.has_value() || !nodeLoc->start.offset.has_value() ||
       !nodeLoc->end.offset.has_value()) {
-    return SourceNodeLengths{.fromEntityExpansion = true};
+    return SourceNodeLengths{.fromEntityExpansion = StartsInsideEntity(parsed)};
   }
   const std::size_t wStart = *nodeLoc->start.offset;
   const std::size_t wEnd = *nodeLoc->end.offset;
