@@ -4089,6 +4089,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     MixBlendMode blendMode = MixBlendMode::Normal;
     /// Index into \ref layerComposites for this layer's composite.
     size_t compositeIndex = kNoComposite;
+    bool allocationRejected = false;
   };
   static_assert(!std::is_copy_constructible_v<LayerStackFrame>,
                 "A copyable layer stack frame would let vector growth copy its texture handles.");
@@ -4476,6 +4477,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     // Only rejected region admission remains active while capturing, to fail closed immediately.
     bool hasRegionClip = false;
     ColorInterpolation maskColorInterpolation = ColorInterpolation::SRGB;
+    bool allocationRejected = false;
   };
   static_assert(!std::is_copy_constructible_v<MaskStackFrame>,
                 "A copyable mask stack frame would let vector growth copy its texture handles.");
@@ -4622,7 +4624,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                 "A copyable filter stack frame would let vector growth copy its clip entries.");
   std::vector<ClipStackEntry> clipStack;
   std::vector<FilterStackFrame> filterStack;
-  std::size_t rejectedFilterDepth = 0;
+  std::size_t rejectedScopeDepth = 0;
 
   /// The target beneath one open isolated, mask or filter layer, and the filter-stack depth at its
   /// push. A filter stage that reads the backdrop skips the filtered element's own layers through
@@ -5329,7 +5331,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   bool initializeClipEntry(const ResolvedClip& clip, ClipStackEntry& entry) {
-    if (rejectedFilterDepth != 0) {
+    if (rejectedScopeDepth != 0) {
       pushClipEntry(std::move(entry));
       return false;
     }
@@ -5375,16 +5377,41 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return device && pipeline && gradientPipeline && imagePipeline && encoder;
   }
 
-  void pushRejectedFilterFrame() {
-    FilterStackFrame frame;
+  template <typename Frame>
+  void beginRejectedScope(Frame& frame) {
     frame.savedEncoder = std::move(encoder);
     frame.savedTarget = aliasOf(target);
     frame.allocationRejected = true;
+    ++rejectedScopeDepth;
+  }
+
+  template <typename Frame>
+  void endRejectedScope(Frame& frame) {
+    if (rejectedScopeDepth != 0) {
+      --rejectedScopeDepth;
+    }
+    if (frame.savedEncoder) {
+      target = aliasOf(frame.savedTarget);
+      replaceActiveEncoder(std::move(frame.savedEncoder));
+      updateEncoderScissor();
+    }
+  }
+
+  template <typename Frame>
+  void retireSavedEncoder(Frame& frame) {
+    if (frame.savedEncoder && frame.allocationRejected) {
+      frame.savedEncoder->finish();
+    }
+    retireFinishedEncoder(std::move(frame.savedEncoder));
+  }
+
+  void pushRejectedFilterFrame() {
+    FilterStackFrame frame;
+    beginRejectedScope(frame);
     // The pop restores the clip stack from the frame, so the frame must hold it.
     frame.savedClipStack = std::move(clipStack);
     clipStack.clear();
     filterStack.push_back(std::move(frame));
-    ++rejectedFilterDepth;
   }
 
   /// Returns the referenced pattern entity when \p server points to a valid pattern, else null.
@@ -10051,7 +10078,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   void retireOpenLayerStack(bool submitRecordedWork) {
     for (LayerStackFrame& frame : layerStack) {
       if (submitRecordedWork) {
-        retireFinishedEncoder(std::move(frame.savedEncoder));
+        retireSavedEncoder(frame);
       }
       releaseTextureAtFrameEnd(std::move(frame.layerTexture), frame.layerDesc);
     }
@@ -10060,11 +10087,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   void retireOpenFilterStack(bool submitRecordedWork) {
     for (FilterStackFrame& frame : filterStack) {
-      if (submitRecordedWork && frame.savedEncoder) {
-        if (frame.allocationRejected) {
-          frame.savedEncoder->finish();
-        }
-        retireFinishedEncoder(std::move(frame.savedEncoder));
+      if (submitRecordedWork) {
+        retireSavedEncoder(frame);
       }
       releaseTextureAtFrameEnd(std::move(frame.layerTexture), frame.layerDesc);
       releaseTextureAtFrameEnd(std::move(frame.backdropTexture), frame.backdropDesc);
@@ -10074,13 +10098,13 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       filterExecutionBudget->release(frame.filterReservation);
     }
     filterStack.clear();
-    rejectedFilterDepth = 0;
+    rejectedScopeDepth = 0;
   }
 
   void retireOpenMaskStack(bool submitRecordedWork) {
     for (MaskStackFrame& frame : maskStack) {
       if (submitRecordedWork) {
-        retireFinishedEncoder(std::move(frame.savedEncoder));
+        retireSavedEncoder(frame);
       }
       releaseTextureAtFrameEnd(std::move(frame.maskTexture), frame.maskDesc);
       releaseTextureAtFrameEnd(std::move(frame.contentTexture), frame.contentDesc);
@@ -10184,7 +10208,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       drainPendingReleases();
     }
     geometryDebugEdges.clear();
-    rejectedFilterDepth = 0;
+    rejectedScopeDepth = 0;
     frameRecordingAbandoned = false;
     frameArenaWriteFailed = false;
     if (frameResourceScopeDepth == 0) {
@@ -11198,7 +11222,9 @@ void RendererGeode::pushIsolatedLayer(double opacity, MixBlendMode blendMode) {
                                       gpu::TextureUsage::CopySrc};
   gpu::Texture layerTexture = impl_->acquireTexture(td);
   if (!layerTexture.isValid()) {
-    impl_->layerStack.push_back({});
+    Impl::LayerStackFrame rejected;
+    impl_->beginRejectedScope(rejected);
+    impl_->layerStack.push_back(std::move(rejected));
     return;
   }
   const size_t compositeIndex = impl_->layerComposites.claim();
@@ -11239,6 +11265,10 @@ void RendererGeode::popIsolatedLayer() {
   Impl::LayerStackFrame frame = std::move(impl_->layerStack.back());
   impl_->layerStack.pop_back();
 
+  if (frame.allocationRejected) {
+    impl_->endRejectedScope(frame);
+    return;
+  }
   if (!frame.layerTexture.isValid()) {
     return;  // Placeholder frame from the headless/error path.
   }
@@ -11349,7 +11379,7 @@ void RendererGeode::pushFilterLayer(const components::FilterGraph& filterGraph,
                                     const std::optional<Box2d>& filterRegion) {
   impl_->flushPendingBatch();  // Flush any pending `<use>` batch.
   impl_->pushLayerBackdropRecord();
-  if (impl_->rejectedFilterDepth != 0) {
+  if (impl_->rejectedScopeDepth != 0) {
     impl_->pushRejectedFilterFrame();
     return;
   }
@@ -11412,14 +11442,7 @@ void RendererGeode::popFilterLayer() {
   impl_->restoreFilterCaptureTransform(frame);
 
   if (frame.allocationRejected) {
-    if (impl_->rejectedFilterDepth != 0) {
-      --impl_->rejectedFilterDepth;
-    }
-    if (frame.savedEncoder) {
-      impl_->target = Impl::aliasOf(frame.savedTarget);
-      impl_->replaceActiveEncoder(std::move(frame.savedEncoder));
-      impl_->updateEncoderScissor();
-    }
+    impl_->endRejectedScope(frame);
     return;
   }
 
@@ -11518,7 +11541,11 @@ void RendererGeode::pushMask(const std::optional<Box2d>& maskBounds, MaskType ma
   allocTexture("RendererGeodeMaskCapture", frame.maskTexture, frame.maskDesc);
   allocTexture("RendererGeodeMaskContent", frame.contentTexture, frame.contentDesc);
   if (!frame.maskTexture.isValid() || !frame.contentTexture.isValid()) {
-    impl_->maskStack.push_back({});
+    impl_->releaseTextureWithinFrame(std::move(frame.maskTexture), frame.maskDesc);
+    impl_->releaseTextureWithinFrame(std::move(frame.contentTexture), frame.contentDesc);
+    Impl::MaskStackFrame rejected;
+    impl_->beginRejectedScope(rejected);
+    impl_->maskStack.push_back(std::move(rejected));
     return;
   }
   frame.maskBounds = maskBounds;
@@ -11607,6 +11634,10 @@ void RendererGeode::popMask() {
   Impl::MaskStackFrame frame = std::move(impl_->maskStack.back());
   impl_->maskStack.pop_back();
 
+  if (frame.allocationRejected) {
+    impl_->endRejectedScope(frame);
+    return;
+  }
   if (!frame.savedEncoder) {
     // Placeholder frame from the headless path - nothing to do.
     return;
@@ -11679,7 +11710,7 @@ bool RendererGeode::beginPatternWindow(const Box2d& windowRect, const Transform2
 bool RendererGeode::beginPatternRaster(const Box2d& tileRect, const Transform2d& targetFromPattern,
                                        const std::optional<Vector2i>& rasterSize) {
   if (impl_->frameRecordingAbandoned || impl_->frameGpuEncoder == nullptr ||
-      impl_->rejectedFilterDepth != 0 || !impl_->device || !impl_->pipeline) {
+      impl_->rejectedScopeDepth != 0 || !impl_->device || !impl_->pipeline) {
     return false;
   }
 
