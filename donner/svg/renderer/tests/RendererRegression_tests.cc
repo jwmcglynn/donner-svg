@@ -16566,6 +16566,50 @@ TEST_F(RendererRegressionTests, MaskLayerWithARefusedFilterDoesNotShowWhatItHide
   }
 }
 
+/// A mask that lost a black shape because its geometry cannot be drawn must not show the content
+/// that the shape hides. The second frame draws from what the renderer kept of the first.
+TEST_F(RendererRegressionTests, MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatItHides) {
+  struct ShapeCase {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr ShapeCase kCases[] = {
+      {"dash_does_not_advance",
+       R"svg(<path d="M0 32H200" stroke="black" stroke-width="64" stroke-dasharray="100 1e-15"/>)svg"},
+      {"too_many_dashes",
+       R"svg(<path d="M0 32H3e6" stroke="black" stroke-width="64" stroke-dasharray="1 1e-9"/>)svg"},
+      {"stroke_width_past_float",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e300"/>)svg"},
+      {"stroke_width_past_float_round_cap",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e300" stroke-linecap="round"/>)svg"},
+      {"stroke_width_near_the_largest_float",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e38"/>)svg"},
+      {"stroke_width_past_integers",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e12"/>)svg"},
+      {"text_stroke_width_past_float",
+       R"svg(<text y="48" font-size="40" stroke="black" stroke-width="1e300">MM</text>)svg"},
+      {"fill_past_float", R"svg(<path d="M-1e300 -1e300H1e300V1e300H-1e300Z"/>)svg"},
+      {"fill_past_integers", R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/>)svg"},
+  };
+  for (const ShapeCase& shapeCase : kCases) {
+    SCOPED_TRACE(shapeCase.label);
+    SVGDocument document = ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <rect width="64" height="64" fill="white"/>)svg" +
+        std::string(shapeCase.element) + R"svg(
+          </mask>
+          <rect width="64" height="64" fill="#008000" mask="url(#m)"/></svg>)svg");
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    for (int frame = 0; frame < 3; ++frame) {
+      SCOPED_TRACE(testing::Message() << "frame=" << frame);
+      renderer->draw(document);
+      EXPECT_THAT(PixelAt(renderer->takeSnapshot(), 32, 32), testing::ElementsAre(0, 0, 0, 0));
+    }
+  }
+}
+
 /// A mask that lost a group to the surface limit must not show the content that the group hides.
 TEST_F(RendererRegressionTests, MaskWithAGroupPastTheSurfaceLimitHidesTheContent) {
   const auto draw = [](RendererInterface& renderer) {
