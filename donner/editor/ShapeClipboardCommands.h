@@ -143,9 +143,8 @@ struct PasteShapesResult {
     const DependentScanLimits& referenceScanLimits = {}, std::string* refusalReason = nullptr);
 
 /// Whether \ref CloneElementsWithUniqueIds can copy \p element: it has an XML node and its tag
-/// names an SVG element type with a standalone factory. Filter primitives and animation elements
-/// have none (they only exist inside their parent effect or target), so they cannot be duplicated
-/// on their own.
+/// names an SVG element type with a standalone factory. Types without one, such as `<feFlood>`,
+/// cannot be duplicated on their own.
 [[nodiscard]] bool CanCloneElement(const svg::SVGElement& element);
 
 }  // namespace donner::editor
