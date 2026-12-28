@@ -100,12 +100,12 @@ bool AttributeSelectorReferencesCopiedId(const css::AttributeSelector& attribute
     return false;
   }
   if (attribute.name.name.name != "id") {
-    // The copier also rewrites href, url(...) and SMIL timing references. A selector
-    // matching the original value can stop styling the copy even without an ID selector.
+    // INVARIANT: A copy also has other href, url(...) and SMIL timing references. A selector that
+    // matches an old value stops styling the copy.
     return scope.changedAttributes.contains(attribute.name.name.name.str());
   }
-  // Exact case-sensitive selectors can be attributed to one copied id. Other id-value matchers
-  // are conservatively at risk; a bare `[id]` remains true after a rename.
+  // INVARIANT: Only a case-sensitive `=` names one id. Assume that any other matcher can match a
+  // copied id, or the copy could lose its style. A bare `[id]` still matches after a rename.
   return attribute.matcher->op != css::AttrMatcher::Eq || attribute.matcher->caseInsensitive ||
          scope.ids.contains(attribute.matcher->value.str());
 }
@@ -228,8 +228,8 @@ VectorSet<RcString> InitiallyAffectedProperties(
 
 void ExpandAffectedProperties(const std::vector<svg::SVGMatchedStyleSelector>& matches,
                               VectorSet<RcString>& affected) {
-  // A shorthand and its longhands must move together so competing declarations still reconstruct
-  // the same cascade after the snapshot becomes inline style.
+  // INVARIANT: A shorthand and its longhands move together. If only one of them became inline
+  // style, it would win over a declaration that won the cascade before.
   bool changed = true;
   while (changed) {
     changed = false;
@@ -272,8 +272,8 @@ std::vector<RankedStyleDeclaration> CollectAffectedDeclarations(
   return declarations;
 }
 
-// Preserve parsed tokens even when the rule came from an import with no local source range.
-// Token::toCssText() alone would concatenate decoded identifier and string contents verbatim.
+/// Write \p token so that it parses as the same token. This works for a rule from an import, which
+/// has no range in the source. Token::toCssText() does not escape names and strings.
 std::string SerializeSnapshotToken(const css::Token& token) {
   if (const auto* value = token.tryGet<css::Token::String>()) {
     return "\"" + css::SerializeStringContents(value->value, '"') + "\"";
@@ -285,8 +285,8 @@ std::string SerializeSnapshotToken(const css::Token& token) {
     return css::SerializeIdentifier(value->value);
   }
   if (const auto* value = token.tryGet<css::Token::Hash>()) {
-    // A color such as #123 is an unrestricted hash, not an ID. Escape the body as the
-    // continuation of an identifier to preserve an unescaped leading digit in that case.
+    // SPEC: CSS Syntax 3, section 9 (Serialization): an unrestricted hash, such as the color #123,
+    // needs less escaping than an ID. After the "_", a leading digit is not escaped.
     if (value->type == css::Token::Hash::Type::Unrestricted) {
       return "#" + css::SerializeIdentifier("_" + value->name.str()).substr(1);
     }
@@ -297,7 +297,8 @@ std::string SerializeSnapshotToken(const css::Token& token) {
   }
   if (const auto* value = token.tryGet<css::Token::Dimension>()) {
     std::string unit = css::SerializeIdentifier(value->suffixString);
-    // A decoded unit beginning with e and a digit must not extend the number's exponent.
+    // SPEC: CSS Syntax 3, section 9 (Serialization): a unit can need an escape, because `e` and a
+    // digit after a number read as its exponent.
     if (unit.starts_with('e') || unit.starts_with('E')) {
       unit.replace(0, 1, unit.front() == 'e' ? "\\65 " : "\\45 ");
     }
@@ -312,7 +313,8 @@ void AppendSnapshotComponents(std::string& text, std::span<const css::ComponentV
     const bool separate =
         !value.isToken<css::Token::Whitespace>() && !value.isToken<css::Token::Comma>();
     if (adjacent && separate) {
-      // A comment prevents merging adjacent tokens without introducing whitespace.
+      // SPEC: CSS Syntax 3, section 9 (Serialization): a comment has to separate tokens that would
+      // parse as one. Whitespace in its place could change the meaning.
       text += "/**/";
     }
     adjacent = separate;
@@ -749,7 +751,8 @@ void collectElementAttributeIdsAndRefs(const xml::XMLNode& node,
         definedIds.emplace_back(sv);
       }
     } else if (!IsAnimatedHrefAttribute(node, attrName)) {
-      // An animation may name a missing element; its other values still apply.
+      // INVARIANT: An animation may name a missing element, because its other values still apply.
+      // Paste refuses the references that are collected here if their target is missing.
       collectAttributeReferences(node, attrName, sv, referencedIds);
     }
   }
@@ -938,7 +941,7 @@ std::string makePastedId(const std::string& base, IdSet& taken,
     }
   }
   UTILS_RELEASE_ASSERT_MSG(false, "more distinct candidates than taken ids");
-  return root;  // Unreachable; the assert may compile out, and the function must return a value.
+  return root;
 }
 
 /// Resolve the paste container element DOM-first. Falls back to the root `<svg>` if
@@ -1394,8 +1397,8 @@ struct RecordingTextRuleMatches {
         matched = true;
       }
     }
-    // The original selector contributes its specificity. Its match on the original text is
-    // recorded in the zero-specificity attribute condition; :where(*) always matches.
+    // INVARIANT: The original selector is only there for its specificity, because `:where(*)`
+    // always matches. The attribute has no specificity and tells if the original text matched.
     return matched
                ? std::format(", :where([{}~=\"{}\"]):is(:where(*), {})", attribute, rule, original)
                : std::string();
@@ -1413,7 +1416,9 @@ void AppendOutlineSelector(std::string_view text, const SourceRange& range,
   if (std::ranges::any_of(subject.entries, [](const auto& part) {
         return std::holds_alternative<css::PseudoElementSelector>(part);
       })) {
-    return;  // A pseudo-element rule cannot style the glyph path itself.
+    // INVARIANT: The outline is the text itself, not one of its pseudo-elements. Without this
+    // return, a rule for a pseudo-element would style the outline.
+    return;
   }
   const auto start = *range.start.offset;
   const auto tokens = tokenizeCss(text.substr(start, *range.end.offset - start));
@@ -1423,7 +1428,8 @@ void AppendOutlineSelector(std::string_view text, const SourceRange& range,
   if (last != tokens.rend()) {
     const auto end = start + last->end;
     const auto rangeEnd = *range.end.offset;
-    // Keep trailing selector comments separate from the generated functional pseudo-class.
+    // INVARIANT: What follows the selector, such as a comment, goes in front of it. The new
+    // selector text has to start directly after the last token.
     if (end < rangeEnd) {
       replacements.push_back(
           {.start = start, .end = start, .bytes = std::string(text.substr(end, rangeEnd - end))});
@@ -1576,8 +1582,8 @@ std::optional<ShapeClipboardPayload> copySelectionToPayload(
     return std::nullopt;
   }
 
-  // Keep the style, XML and bounds snapshots on the same document revision. Geometry queries
-  // can populate computed paths, so acquire write access before traversing the selection.
+  // INVARIANT: Hold one access, so that the style, XML and bounds are from the same revision. It
+  // has to be write access, because geometry queries can store computed paths.
   [[maybe_unused]] const svg::DocumentWriteAccess access = document.writeAccess();
   if (!SelectionBelongsToDocument(document, selection)) {
     return std::nullopt;
@@ -1646,14 +1652,14 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
     return result;
   }
 
-  // Parse the fragment inside a synthetic root once; malformed clipboard never mutates destination.
+  // INVARIANT: Parse the fragment before the document changes, so that a malformed clipboard leaves
+  // the document as it is.
   std::optional<ParsedClipboardFragment> fragment = parseClipboardFragment(payload.svgFragment);
   if (!fragment.has_value()) {
     result.error = "Paste failed: clipboard does not contain valid SVG.";
     return result;
   }
 
-  // Enumerate ids defined in the fragment and ids referenced by the fragment from the parsed DOM.
   std::vector<std::string> fragmentIds;
   VectorSet<std::string> referencedIds;
   for (auto child = fragment->rootNode.firstChild(); child.has_value();
@@ -1666,13 +1672,12 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
     fragmentIdSet.insert(id);
   }
 
-  // Collect ids already present in the destination document and perform the DOM insertion under a
-  // single write-access guard so ConcurrentDom documents do not race with background render reads.
+  // INVARIANT: Read the ids and insert the elements under one write access. Otherwise another
+  // thread could use a new id before the insertion.
   [[maybe_unused]] svg::DocumentWriteAccess writeAccess = document.writeAccess();
   IdSet existingIds;
   collectIds(document.svgElement(), existingIds);
 
-  // Reject unrepairable dangling references without mutating the destination document.
   if (const std::optional<std::string> missingRef =
           findMissingReference(referencedIds, fragmentIdSet, existingIds)) {
     result.error =
@@ -1680,11 +1685,12 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
     return result;
   }
 
-  // Rename colliding fragment ids deterministically, skipping ids that a reference or selector
-  // already names so a pasted element never captures a dangling reference. A scan that stops at
-  // its limits only reserves what it saw; Paste keeps working on very large documents.
+  // INVARIANT: Skip new ids that a reference or selector already names, or a pasted element would
+  // become its target. A scan that stops at its limits reserves only what it saw, so that Paste
+  // still works in very large documents.
   ReferencedIds reserved = CollectReferencedIds(document);
-  // An animation in the fragment may name a missing element, which no pasted element may become.
+  // INVARIANT: An animation in the fragment may name a missing element. No pasted element may
+  // become that element.
   collectAnimatedHrefIds(fragment->rootNode, reserved.ids);
   IdSet taken = existingIds;
   const VectorMap<std::string, std::string> renames =
@@ -1718,9 +1724,9 @@ bool CanCloneElement(const svg::SVGElement& element) {
     if (!node.has_value() || !node->tagName().namespacePrefix.empty()) {
       return false;
     }
-    // The copy is built from an unknown element, so any SVG type could be created; the standalone
-    // factory check stays to keep filter primitives and animation elements from being copied apart
-    // from the parent that gives them meaning.
+    // INVARIANT: An unknown element can stand for any SVG type, so check that this type has a
+    // factory. Without the check, a type that needs its parent, such as `<feFlood>`, could be
+    // copied alone.
     bool hasFactory = false;
     svg::details::ElementFactory::VisitType(
         std::string_view(node->tagName().name), /*experimentalElementsEnabled=*/false,
@@ -1776,13 +1782,10 @@ std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
     collectFragmentIdsAndRefs(*sourceNode, definedIds, referencedIds);
     const VectorMap<std::string, std::string> renames =
         buildPasteIdRenames(definedIds, existingIds, taken, kDuplicatedIdSuffix, &reserved);
-    // INVARIANT: The copy's root is an element with its XML node created on its entity, so it can
-    // be inserted with SVGDocument::insertElement. It starts as an unknown element with the
-    // source's tag: inserting it builds it in place as its SVG type and parses its attributes the
-    // way a full parse does (an image's href, a polygon's points, a viewBox), like the descendants,
-    // which stay raw XML until then. A typed root would only get the generic attribute pass. An
-    // original outside of the SVG namespace has an unknown type, and cloneNode keeps the copy
-    // outside too.
+    // INVARIANT: The root starts as an unknown element. The insertion then gives it its type and
+    // parses its attributes like a full parse, such as the points of a polygon. A typed root would
+    // only get the common attributes. An original that is outside of the SVG namespace has an
+    // unknown type, and only cloneNode keeps the copy outside too.
     const xml::XMLQualifiedNameRef tagName = sourceNode->tagName();
     const svg::SVGElement clone =
         originals[i].type() == svg::ElementType::Unknown
