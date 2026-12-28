@@ -35,7 +35,7 @@ in [0011-v0_5_release.md](0011-v0_5_release.md#v05-retrospective):
   in-progress MVP design in [0020-editor.md](0020-editor.md) and the render-pane UX design
   in [0025-2-editor_ux.md](0025-2-editor_ux.md). Extend beyond the MVP to include shape and text
   creation tools at minimum.
-- **Scripting** — `donner::script` (QuickJS-NG + IDL codegen) per
+- **Scripting** - event dispatch and optional JavaScript (QuickJS-NG) per
   [0027-2-scripting.md](0027-2-scripting.md). A planned direction that does not gate v1.0.
 - **Conformance** — the manifest-driven SVG 1.1 + WPT + scripted conformance program in
   [0026-svg_conformance_testing.md](0026-svg_conformance_testing.md), plus contributing Donner
@@ -244,17 +244,15 @@ starts (currently only the top-level ProjectRoadmap entry exists).
 ### Phase 6: Scripting
 
 Owned by [0027-2-scripting.md](0027-2-scripting.md). This phase does not gate v1.0; it remains a
-planned direction tracked by milestones **M1-M7** from that doc.
+planned direction tracked by the milestones of that doc.
 
-- [ ] **M1** — QuickJS-NG runtime integration, sandbox, diagnostics, fuzz harness.
-- [ ] **M2** — `.donner_idl` compiler and first generated interface.
-- [ ] **M3** — Core DOM: `Node`, `Element`, `Document`, `getElementById`, selectors.
-- [ ] **M4** — Style object + CSS custom-property unification.
-- [ ] **M5** — Event dispatch (capture/bubble, pointer + load + SMIL events).
-- [ ] **M6** — SVG geometry IDL types (`SVGLength`, `SVGPoint`, `SVGMatrix`, `SVGNumber`,
-  `SVGRect`).
-- [ ] **M7** — Real-world corpus + release gate (the M7 gate in the scripting doc is itself
-  scoped as the scripting-subsystem release criterion).
+- [ ] Events in C++: listeners and dispatch.
+- [ ] The engine behind limits.
+- [ ] `<script>` in the DOM.
+- [ ] Reading and changing the document from a script.
+- [ ] Events in scripts.
+- [ ] Running a document's scripts.
+- [ ] On by default in the Full configuration.
 
 ### Phase 7: Interactive SVG editing API
 
@@ -362,7 +360,7 @@ no scripting still gates through the native scenarios.
 - [ ] **AI-assisted security audit** — Comprehensive review of XML, CSS, SVG attribute, and
   external-reference input paths.
 - [ ] **Fuzzer expansion** — Add fuzzers for under-covered surfaces: CSS, filter parameters,
-  animation timing, edit/patch paths, scripting IDL surface (codegen-emitted, per
+  animation timing, edit/patch paths, script bindings (per
   0027-2-scripting.md).
 - [ ] **Integrate with [0012-continuous_fuzzing.md](0012-continuous_fuzzing.md)** — Make the
   dockerized always-on fuzzing harness the default for the new fuzzers.
@@ -492,8 +490,7 @@ verification step.
 - **New conformance lane** (Phase 11) adds SVG 1.1 filter corpus, static SVG 2 / WPT reftests,
   and — on top of scripting — scripted / DOM / animation conformance.
 - **Animation test suite** (Phase 4) covers timing, interpolation, event-based triggers.
-- **Scripting fuzz targets** (Phase 6) are emitted by IDL codegen so every new script-exposed
-  interface ships with fuzz coverage.
+- **Scripting fuzz targets** (Phase 6) cover the engine wrapper and the DOM bindings.
 - **Coverage target**: ≥90% line coverage across production code (v0.5 shipped at 81.7%).
 - **Binary-size, build-time, and perf profiles** (Phase 13) are captured in the build report
   and become a release-gate artifact.
@@ -503,8 +500,8 @@ verification step.
 
 ## Dependencies
 
-- **QuickJS-NG** — new dep introduced by scripting (Phase 6). Licensed MIT; pinned via
-  `non_bcr_deps`. See [0027-2-scripting.md](0027-2-scripting.md) §Dependencies.
+- **QuickJS-NG** - new dep introduced by scripting (Phase 6). Licensed MIT; pinned to a
+  release archive in `MODULE.bazel`. See [0027-2-scripting.md](0027-2-scripting.md) §Dependencies.
 - **WPT subset** — vendored curated snapshot added by the conformance program (Phase 11). See
   [0026-svg_conformance_testing.md](0026-svg_conformance_testing.md) §Dependencies.
 - **Dependency contraction** — [0053](0053-native_gpu_hal.md) removes `wgpu-native`, Rust

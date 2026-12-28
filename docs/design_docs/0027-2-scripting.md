@@ -1,684 +1,481 @@
-# Design: Donner Scripting (`donner::script`)
+# Design: Scripting
 
-**Status:** Draft
-**Author:** Claude Opus 4.6
-**Created:** 2026-04-12
+**Status:** Draft. No scripting code exists yet.\
+**Author:** Claude Opus 5.6\
+**Requested by:** Jeff McGlynn\
+**Created:** 2026-04-12\
+**Tracking issue:** [#1238](https://github.com/jwmcglynn/donner-svg/issues/1238)
 
 ## Summary
 
-SVG2 defines inline `<script>`, DOM scripting, and event handlers. Every
-parallel SVG engine (resvg, librsvg, batik when used as a renderer) punts on
-these, creating the largest functional gap between Donner and a real browser
-for SVG. Adding scripting *well* is the single most differentiating feature
-Donner can ship — and Donner is uniquely positioned to do it, because the DOM
-in Donner is already an ECS.
+SVG files can contain `<script>` elements and event attributes such as `onclick`. Donner ignores
+both, so interactive drawings are static. This design adds JavaScript as an optional part of Donner:
 
-This doc proposes `donner::script`: an embedded QuickJS-NG runtime, a
-compile-time IDL codegen pipeline (built on C++26 static reflection) that
-projects the ECS as the DOM, and a hard sandbox that extends Donner's
-"never crash on untrusted input" invariant across the scripting boundary.
+- **An event system in C++**, useful without any script: `addEventListener` on elements and
+  documents, and pointer, focus and document events sent through `DonnerController`.
+- **A script runtime in its own library**, `//donner/script`, which runs JavaScript with
+  [QuickJS-NG](https://github.com/quickjs-ng/quickjs) and gives it Donner's public DOM.
 
-The design invariant is that **the DOM is a projection of the ECS, not a
-parallel object graph**. Script handles are entity references with type
-information; `NodeList` liveness comes from entt views, not from
-hand-maintained mirrors; `element.style.foo` and CSS `--foo` share one storage
-representation; events dispatch along entt parent links.
+Where scripting is built in, a document runs its scripts when it is parsed, as in a browser. An
+application can turn that off for each document.
+
+The script runtime sits on top of the public DOM. Only the parser refers to it, and only where
+scripting is built in, so a build without scripting contains no JavaScript engine.
+
+Script is hostile input. Limits on memory, time and stack keep a script from using too much of them,
+and a script gets no files, network or operating system access. **These limits do not contain a memory
+error inside the engine itself.** See [Security](#security-and-privacy).
 
 ## Goals
 
-- Donner executes inline `<script>`, `on<Event>=` attribute handlers, and
-  SMIL-triggered scripts in a deterministic, sandboxed context — suitable for
-  rendering untrusted SVGs from the web with the same safety posture as the
-  parser.
-- A curated subset of DOM Core + SVG IDL, chosen to cover real-world SVG
-  interaction scripts (see §Non-Goals for what is explicitly out), is
-  reachable from JS.
-- Per-document CPU and memory budgets are **hard caps** enforced by the
-  runtime. Exceeding either surfaces a `ParseDiagnostic` and terminates the
-  script cleanly — no crash, no leak, no progress.
-- Every IDL-exposed interface ships with a fuzz target emitted by the same
-  codegen that emits the binding — new API surface and new coverage land
-  together.
-- ECS components become scriptable via one `donner::script::expose<C>()`
-  call. There is no hand-written marshalling layer.
-- CSS custom properties, SMIL attribute animations, and script property
-  writes share one backing representation so the style cascade resolves them
-  uniformly.
-- Integration with existing Donner systems:
-  - `StyleSystem` sees script mutations through the same invalidation path as
-    CSS changes (`incremental_invalidation.md`).
-  - `donner::css::PropertyRegistry` is the single source of truth for property
-    definitions; IDL codegen reads it.
-  - Parser errors, style errors, and script errors all flow through
-    `ParseDiagnostic`.
-  - The existing fuzzer harness pattern (`//donner/.../*_fuzzer`) extends to
-    the new binding surface.
+- **Inline scripts and event attributes work** for common interactive drawings: click to reveal,
+  hover highlights, dragging, and changing attributes, classes and styles.
+- **Nothing to set up.** An application that parses, renders and sends events through
+  `DonnerController` gets working scripts without any other call.
+- **Events work without scripting.** A C++ program can listen for and send events in a build that has
+  no JavaScript engine.
+- **A script cannot use unlimited resources.** Each limit in [Limits](#limits) stops the script with a
+  diagnostic, and the document can still be rendered and edited.
+- **Same input, same result.** A script that stays within its limits produces the same DOM on every
+  run, so golden images can cover it. The default clock and random numbers do not depend on the
+  computer. Measurements of text can differ between platforms, as they do without scripts.
+- **No cost when it is off.** `//donner/svg/renderer:renderer` contains no engine symbols with
+  `scripting = False`.
 
 ## Non-Goals
 
-- **No HTML**. Donner is an SVG engine. There is no HTML parser, no
-  `innerHTML` / `outerHTML`, no `contentEditable`, no `document.write`.
-- **No network or filesystem I/O**: `fetch`, `XMLHttpRequest`, `WebSocket`,
-  `FileReader`, `localStorage`, IndexedDB, `import()` of remote modules —
-  none of it. Script runs in a hermetic context.
-- **No Shadow DOM, Selection, Range**, or the CSSOM beyond `element.style` +
-  `getComputedStyle`.
-- **No `MutationObserver`/`MutationRecord`** in v1. The invalidation graph is
-  a C++-side concept; exposing it as a script-visible change feed is a
-  separate design.
-- **No JIT**. QuickJS-NG is interpreter-only, by choice — it removes a major
-  class of sandbox escapes and keeps binary size predictable.
-- **No long-running workers, no `SharedArrayBuffer`, no `Atomics`.** There is
-  exactly one JS context per document; it lives as long as the document.
-- **No cross-document scripting.** A script cannot reach outside its own
-  `Context`.
-- **No layout-box API** (`getBoundingClientRect`, `offsetWidth`, …). These
-  require a layout engine Donner does not have. `SVGGraphicsElement.getBBox()`
-  is in scope because it maps to Donner's existing bounding-box computations.
-- **No `requestAnimationFrame` tied to a real clock**. `rAF` callbacks fire
-  against Donner's SMIL/animation clock, which is explicitly virtual and
-  under host control. Deterministic rendering is a hard requirement for
-  golden-image tests and fuzzing.
+- **HTML.** No `innerHTML`, `document.write` or HTML elements.
+- **Network, files and storage.** No `fetch`, `XMLHttpRequest`, `WebSocket`, `localStorage` or
+  `import` of any kind. A `<script>` with `href` or `xlink:href` is skipped with a warning.
+- **Navigation, windows and dialogs.** No `window.open`, `location`, `alert` or frames.
+- **Threads.** No workers, `SharedArrayBuffer` or `Atomics`.
+- **A complete SVG DOM.** `SVGAnimatedLength` and the other typed attribute objects come after the
+  first version. `getAttribute` and `setAttribute` cover the first version.
+- **`MutationObserver`, `Range`, `Selection` and Shadow DOM.**
+- **A just-in-time compiler.** Interpreting is slower, but it needs no executable memory.
+- **Running scripts while a user edits a file.** See [Editor](#editor).
+- **Scripts in images.** An SVG file that is drawn through `<image>`, `<feImage>` or CSS never runs
+  scripts.
 
 ## Next Steps
 
-- Socialize this doc with DesignReviewBot, then freeze the goals + non-goals
-  before any C++ lands.
-- Spike **M1** (QuickJS-NG + sandbox + diagnostics + fuzz harness) in a
-  throwaway branch to validate the cost model before committing to the IDL
-  codegen work.
-- Draft the `.donner_idl` grammar end-to-end by piping one interface
-  (`SVGRectElement`) from IDL → C++ bindings → QuickJS object → fuzz target,
-  so the pipeline is proven on a single vertical slice before expanding.
+- Complete Milestone 1. It does not depend on the engine.
+- Complete Milestone 2, and confirm the limits with measurements.
 
 ## Implementation Plan
 
-### High-level milestones
+- [ ] Milestone 1: Events in C++
+  - [ ] Listeners on elements and the document, and dispatch: `event_dispatch_tests`
+  - [ ] `DonnerController` sends pointer, wheel and focus events
+- [ ] Milestone 2: The engine behind limits
+  - [ ] QuickJS-NG from its release archive, pinned by SHA-256, with its license in the notices
+  - [ ] `ScriptEngine`, a C++ wrapper that owns the runtime and enforces the limits of one run, with
+        `script_engine_tests` and `script_engine_fuzzer`
+- [ ] Milestone 3: `<script>` in the DOM
+  - [ ] `SVGScriptElement` in every build. It keeps its text and is never rendered:
+        `svg_script_element_tests`
+- [ ] Milestone 4: Reading and changing the document from a script
+  - [ ] Calls into the engine from inside a call, and the lifetime and threading rules:
+        `script_lifetime_tests` and `script_concurrency_tests`
+  - [ ] `document`, elements, attributes, text and tree changes
+  - [ ] Selectors, `classList` and `style`
+  - [ ] `script_dom_fuzzer`: random scripts over random documents
+- [ ] Milestone 5: Events in scripts
+  - [ ] `addEventListener`, event objects and event attributes
+  - [ ] Timers and animation frames
+- [ ] Milestone 6: Running a document's scripts
+  - [ ] `DocumentScripts` runs `<script>` elements, and `SVGParser` starts it unless
+        `Options::runScripts` is false
+  - [ ] The `scripting` setting and the `//donner/script:scripting` flag, off by default
+  - [ ] `--no-scripts` for the `donner-svg` tool
+  - [ ] Golden images for a set of interactive documents, on tiny-skia and Geode
+- [ ] Milestone 7: On by default in the Full configuration
+  - [ ] The [threat model](../threat-model.md) and the [getting started page](../getting_started.md)
+        describe scripts, their risk and both ways to turn them off
+  - [ ] Every place in the editor that parses a user's file turns scripts off, checked by a test
+  - [ ] Preview in the editor. `AsyncSVGDocument::setAnimationTime` has to call `setTime` without holding
+        access to the document
+  - [ ] Turn the setting on in the Full configuration and the editor
 
-- [ ] **M1** — Runtime spike: QuickJS-NG integration, sandbox, diagnostics,
-      fuzz harness.
-- [ ] **M2** — `.donner_idl` compiler and the first generated interface.
-- [ ] **M3** — `Node`, `Element`, `Document`, `getElementById`, `querySelector*`.
-- [ ] **M4** — Style object and CSS custom property unification.
-- [ ] **M5** — Event dispatch (capture/bubble, pointer + load + SMIL events).
-- [ ] **M6** — SVG geometry IDL types (`SVGLength`, `SVGPoint`, `SVGMatrix`,
-      `SVGNumber`, `SVGRect`).
-- [ ] **M7** — Real-world corpus + release gate.
-
-### M1 — Runtime spike (current focus)
-
-- [ ] Add `quickjs-ng` as a `non_bcr_deps` dependency alongside harfbuzz and
-      imgui. Pin to a specific release; keep a vendored `licenses/` entry.
-- [ ] Extend `build_defs/licenses.bzl` with a `quickjs-ng` overlay
-      (`MIT`, upstream URL, short name `quickjs`).
-- [ ] Extend `generate_build_report.py`'s `_DEPENDENCY_VARIANTS` to include a
-      variant that pulls scripting in, so binary-size tracking covers it from
-      day one.
-- [ ] New target `//donner/script:script` (enabled by a `--config=script`
-      config flag, `donner_script` feature gate).
-- [ ] `class donner::script::Context` — RAII wrapper over `JSContext*`, owns
-      exactly one document's JS state. Non-copyable, move-only.
-- [ ] `struct donner::script::ContextLimits` — hard caps:
-  - `memory_bytes` (default 16 MiB),
-  - `interrupt_tick_ms` (default 5 ms cooperative check),
-  - `wall_time_budget_ms` (default 2000 ms per top-level invocation),
-  - `call_depth_max` (default 256).
-- [ ] Wire `JS_SetMemoryLimit`, `JS_SetMaxStackSize`, and
-      `JS_SetInterruptHandler` in the `Context` constructor. The interrupt
-      handler reads an atomic clock set by a host-side deadline.
-- [ ] Route all `JSException` bubbling out of `Eval` into a
-      `ParseDiagnostic` (same struct the parser already uses). JS errors
-      thus appear in the existing diagnostic stream and fuzz triage tooling.
-- [ ] Module loader: intercepted and denied by default. A later milestone can
-      add a `ModuleResolver` callback for in-tree resources (e.g. resolving
-      `import 'donner:svg-constants'` to a pre-registered module), but no
-      filesystem lookup, ever.
-- [ ] Baseline bring-up tests:
-  - Eval `1 + 1` → 2.
-  - Eval `new Uint8Array(2_000_000_000)` → OOM, surfaced as diagnostic,
-    context remains usable for subsequent evals.
-  - Eval `while(true) {}` → wall-clock budget fires, diagnostic raised,
-    context torn down cleanly.
-  - Eval `throw new Error('boom')` → diagnostic carries the JS stack.
-- [ ] Fuzzer: `//donner/script:script_context_fuzzer` — libfuzzer-style entry
-      that feeds the input as JS source into an `Eval` under default limits.
-      Must not crash, leak, or exceed budgets. Added to the existing presubmit
-      fuzz panel.
-- [ ] Doc: `docs/building.md` gets a one-line note on `--config=script`.
-
-### M2 — `.donner_idl` compiler and first interface
-
-- [ ] Write the `.donner_idl` grammar. It is a **trimmed subset of WebIDL**,
-      not a reimplementation. Supported: `interface`, `attribute`,
-      `readonly attribute`, `getter`/`setter`, `const`, enumerated string
-      types, nullable types, sequence types. Unsupported: `partial interface`,
-      `mixin`, union types, typedefs across interfaces, async return types.
-- [ ] Grammar lives in `donner/script/idl/grammar.md` and has a bespoke
-      parser in `donner/script/idl/Parser.{h,cc}`. Parser is itself fuzzed
-      alongside other Donner parsers.
-- [ ] Each `interface` compiles to a C++26 reflected record whose members are
-      declared with attributes like
-      `[[= donner::script::idl::getter(&SVGRectElement::x)]]`. Reflection
-      walks these at compile time to emit a `static constexpr` binding table
-      consumed by the runtime at context creation.
-- [ ] Binding table entry shape:
-      `{ name, tag, getter, setter, arity, fuzz_hook }`. The `fuzz_hook` is
-      a stable ID used by the auto-emitted fuzz target to enumerate reachable
-      properties from any given entity.
-- [ ] First IDL file: `donner/script/idl/SVGRectElement.donner_idl`. End-to-end
-      test: an eval of
-      `document.getElementById('r').x.baseVal.value = 42`
-      moves the entity's rect x-coordinate, and the invalidation path triggers
-      a re-render.
-- [ ] Codegen emits **two** artifacts per IDL file:
-      `SVGRectElement_bindings.inc` (the static binding table) and
-      `SVGRectElement_fuzz.inc` (a libfuzzer harness covering every
-      getter/setter at least once per run). Both are `genrule`'d in Bazel
-      and visible in the generated-sources dir for audit.
-- [ ] **Invariant:** adding an IDL file is the *only* way to expose an
-      interface. Hand-written `JS_NewCFunction` binding calls are banned in
-      presubmit via `check_banned_patterns.py`.
-
-### M3 — Core DOM: `Node`, `Element`, `Document`, selectors
-
-- [ ] IDL for `Node`, `Element`, `Document`, `Attr`.
-- [ ] `getElementById(id)` — O(1) via a new `IdIndexComponent` component
-      stored on the document entity (built lazily, invalidated by `id`
-      attribute writes).
-- [ ] `querySelectorAll(selector)`:
-  - Parse once through `donner::css::parser::SelectorParser`.
-  - Materialize a `view<Matches<SelectorRule>>` entt view.
-  - Wrap the view in a JS Proxy that presents `NodeList` semantics
-    (`length`, indexed access, `item(i)`, iteration).
-  - Snapshot semantics: `querySelectorAll` returns a **static** NodeList; the
-    underlying view is consumed once into a `std::vector<Entity>` held by the
-    JS object. Live semantics are reserved for `getElementsByTagName` and
-    friends.
-- [ ] `getElementsByTagName(tag)` / `getElementsByClassName(cls)`:
-  - Backed by a permanently-live entt view keyed on tag component and class
-    component respectively.
-  - The JS Proxy queries the view on each indexed access, so the NodeList is
-    "live" in the DOM sense for free, with no additional bookkeeping.
-- [ ] `setAttribute(name, value)` / `getAttribute(name)` / `removeAttribute`:
-      write through `AttributeParser` → the element's presentation-attribute
-      component → style invalidation. This is the same code path the SVG
-      parser takes for inline attributes; reuse is mandatory.
-- [ ] `classList` — backed by a `ClassListComponent`; `add`/`remove`/`toggle`
-      are one-line entt mutations.
-- [ ] Tree mutation: `appendChild`, `insertBefore`, `removeChild`. These
-      touch the parent-link components. **This is the riskiest surface in
-      M3**; exhaustive randomized-tree tests and a mutation fuzzer are
-      required before sign-off.
-- [ ] **Invariant**: every tree mutation must go through one seam
-      (`donner::svg::components::TreeMutation`) so the editor, the parser,
-      and the script layer all feed into the same invalidation pipe.
-
-### M4 — Style object + CSS custom-property unification
-
-- [ ] `CSSStyleDeclaration` IDL as implemented by `element.style`. Only a
-      subset of properties is exposed — those that the `PropertyRegistry`
-      already knows about. Unknown names are silently stored as custom
-      properties (`--foo`).
-- [ ] `element.style.fill = 'red'` writes an `InlineStyleComponent` override
-      with author-level specificity. `getComputedStyle` reads
-      `ComputedStyleComponent` after the style system has resolved the
-      cascade. Both target the same storage, different mangling of the key.
-- [ ] **CSS customs unification**: `--foo` in CSS and `element.style['--foo']`
-      from JS land in the same `CustomPropertyStore` entt component. SMIL
-      `animate` targeting `--foo` also routes here. This means one update
-      path for three data sources.
-- [ ] `getComputedStyle(el).getPropertyValue(prop)` becomes a direct component
-      read; no recomputation is triggered by script reads (the style system
-      runs on the next tick / render call, same as a CSS mutation).
-- [ ] Golden tests: for each property in the registry, write a test that
-      verifies a script write behaves identically to a CSS rule write with
-      the same specificity. The test harness iterates `PropertyRegistry`
-      automatically, so new properties inherit coverage.
-
-### M5 — Event dispatch
-
-- [ ] `Event`, `EventTarget`, `EventListenerOptions` IDL.
-- [ ] `EventListenerComponent` stored per-element, keyed on `(eventType, phase)`.
-      Contains a `JSValue` (the handler), the `once` flag, the `passive`
-      flag, and a weak pointer back to the `Context` so a destroyed context
-      cleanly disarms its listeners.
-- [ ] Dispatcher walks the entt parent chain twice:
-      first capture (root → target), then bubble (target → root). This is a
-      single `TraverseUp()` utility pulled from the existing
-      `donner::svg::components` traversal helpers.
-- [ ] Events in scope for v1: `click`, `pointerdown`, `pointerup`,
-      `pointermove`, `load` (fired after parse), plus SMIL-driven `beginEvent`
-      / `endEvent` / `repeatEvent`. That list matches the 80/20 of
-      interaction-script usage.
-- [ ] Microtasks: QuickJS's job queue is drained after each top-level
-      dispatch. The interrupt handler guards both top-level eval and the
-      microtask drain loop — **a runaway `queueMicrotask` is indistinguishable
-      from a runaway `while(true)` and trips the same budget.**
-- [ ] `addEventListener` with `{ once: true }` removes the listener
-      automatically after firing (this is trivially an entt lifecycle hook).
-- [ ] **Design question:** what happens when a handler mutates the tree
-      mid-dispatch? See §Open Questions.
-
-### M6 — SVG geometry IDL types
-
-- [ ] `SVGLength`, `SVGLengthList`, `SVGPoint`, `SVGPointList`, `SVGMatrix`,
-      `SVGNumber`, `SVGRect`, `SVGAnimatedLength` (as a pass-through wrapper).
-- [ ] These are mostly "structured value holders" — no liveness issues. Each
-      maps to a small `struct` already present in `donner::svg::parser`.
-- [ ] The `baseVal` / `animVal` split is implemented. `baseVal` writes to the
-      base storage; `animVal` reads from the animated storage when SMIL is
-      driving the property. This replaces the "plain number" shortcut
-      everyone else cuts.
-
-### M7 — Corpus + release gate
-
-- [ ] Assemble a corpus of real-world SVGs with script:
-      demos, interactive infographics, and hand-authored test files. Target:
-      at least 25 unique SVGs covering click-to-reveal, pointer-drag,
-      SMIL-driven animation, and custom-property toggles.
-- [ ] For each corpus entry, verify:
-  - Parse succeeds.
-  - Script runs under default limits without raising a diagnostic.
-  - Golden render matches an expected PNG (pixel-diff against the Skia
-    backend as the reference).
-- [ ] Fuzzer corpus: add each script blob as a seed to the script fuzzer.
-- [ ] Release gate: `docs/release_checklist.md` gains a line
-      "Script corpus renders byte-identically on `--config=script`,
-      and the fuzzer has run ≥ 30 minutes without crashes" before the v0.6
-      cut.
-
-## Background and prior art
-
-Existing SVG engines that chose not to implement scripting:
-- **resvg** — explicit non-goal; focused on pure rendering.
-- **librsvg** — historically supported very limited scripting via libgjs,
-  removed as security risk.
-- **Inkscape** — has a separate scripting engine tied to its editor, not its
-  renderer.
-- **Batik** — uses Rhino; not suitable as a library because Rhino's footprint
-  is larger than all of Donner.
-
-Engines that do implement SVG scripting live inside full browsers (Blink,
-WebKit, Gecko) and pay the cost in binary size and attack surface. The
-opportunity here is to **ship a credible subset in a small package**, not to
-ship a browser.
-
-The ECS/DOM duality is the specific differentiator that makes this project
-finite instead of infinite. Every other engine that tried had to write
-thousands of binding functions by hand; Donner writes one reflection macro
-and lets the IDL compiler do the rest.
-
-## Proposed architecture
-
-### Component diagram
+## Proposed Architecture
 
 ```mermaid
-flowchart TD
-    subgraph Host[Host C++ / Donner]
-        Parser[donner::xml / svg::parser]
-        ECS[entt registry]
-        Style[StyleSystem]
-        Render[Renderers tiny-skia / Skia / Geode]
-        Events[Event system]
-    end
+flowchart TB
+  app["Application or editor preview"]
+  parser["//donner/svg/parser"]
+  scripts["//donner/script:document_scripts<br/>DocumentScripts, DOM bindings"]
+  engine["//donner/script:script_engine<br/>ScriptEngine: limits, clock, seed"]
+  qjs["@quickjs-ng"]
+  dom["//donner/svg:svg_core<br/>SVGDocument, SVGElement, DonnerController,<br/>DocumentScriptHost interface"]
+  events["//donner/svg/components/events<br/>storage of the listeners"]
 
-    subgraph Script[donner::script]
-        Context[Context<br/>QuickJS-NG]
-        Sandbox[ContextLimits<br/>memory + interrupt + wall-time]
-        Bindings[Static binding table<br/>generated from .donner_idl]
-        Fuzz[Auto-generated fuzz harness]
-    end
-
-    IDL[.donner_idl files] -->|C++26 reflection codegen| Bindings
-    IDL -->|same codegen| Fuzz
-
-    Parser -->|inline &lt;script&gt;| Context
-    Events -->|addEventListener callbacks| Context
-    Context --> Sandbox
-    Context <-->|bind| Bindings
-    Bindings <-->|entity handles + property lenses| ECS
-    ECS --> Style --> Render
-    Bindings -.->|diagnostics| ParseDiag[ParseDiagnostic stream]
-    Sandbox -.->|budget violations| ParseDiag
+  app --> parser
+  app --> dom
+  parser -->|"only with scripting = True"| scripts
+  parser --> dom
+  scripts --> engine --> qjs
+  scripts --> dom --> events
 ```
 
-### Data flow: a script write to `element.style.fill`
+The arrows only point down. `//donner/svg`, the target that applications depend on, includes the
+parser, so `document_scripts` depends on `svg_core` below it.
 
-1. JS: `rect.style.fill = 'red'`.
-2. QuickJS resolves `rect` to an opaque entity handle (a `u32` entity ID +
-   type discriminant).
-3. The `.style` proxy intercepts the `fill` set, consults the binding table
-   for the `CSSStyleDeclaration` interface's `fill` setter.
-4. The setter parses `'red'` through `donner::css::parser::ColorParser`
-   (exactly the code path the CSS parser uses), producing a
-   `donner::css::Color`.
-5. The entt component `InlineStyleComponent` on the target entity is written
-   with the new value, author-level specificity.
-6. The write dirties the style graph via `incremental_invalidation`.
-7. On the next render tick, `StyleSystem` re-resolves the cascade; the
-   renderer sees the new fill.
+This follows the [facade boundary](0076-svg_facade_boundary.md): listeners are stored in the `Registry`
+by entity, dispatch is part of the public DOM, and scripting is one more user of the public DOM. The
+document knows its scripts only as a `DocumentScriptHost`, a small abstract class in `svg_core`. The
+document owns it, passes the time to it, tells it when an event attribute changes, and destroys it.
 
-At no point does the script runtime allocate outside the QuickJS arena, and
-at no point does control leave the sandbox. The parsing of `'red'` reuses
-battle-tested CSS code with its own fuzzer coverage.
+### Events
 
-### Data flow: a `click` event
+Each element with listeners has a component with the event name, the callback and its options.
+`DomEvent` follows the [DOM standard](https://dom.spec.whatwg.org/#dispatching-events): capture from
+the document to the target, then the target, then bubbling back. `stopPropagation`,
+`stopImmediatePropagation`, `preventDefault`, and the `once` and `passive` options work as they do
+there.
 
-1. Host delivers a pointer-down → pointer-up pair to `EventSystem`.
-2. Hit-testing walks the rendered scene, resolves a target entity.
-3. `EventSystem::dispatch(target, "click", …)` walks the entt parent chain:
-   - **Capture phase** (root → target), firing each `EventListenerComponent`
-     with `phase == capture`.
-   - **At-target** and **bubble phase** (target → root), firing listeners
-     with `phase == target / bubble`.
-4. For each listener, the `Context` is entered (pushing the deadline clock),
-   the `JSValue` handler is invoked with an `Event` object (itself a binding
-   over an entt-backed `EventRecord` component), and the `Context` is exited
-   on return.
-5. Microtasks drain; the interrupt handler guards the drain.
-6. Any thrown JS exception is captured as a `ParseDiagnostic` and dispatch
-   continues for remaining listeners (matches browser behaviour).
+Two rules keep dispatch safe:
 
-## API / interfaces (sketch)
+- **The path is fixed before the first callback.** Changing the tree in a callback does not change
+  which elements the current event reaches, as in browsers. The path holds `SVGElement` handles, which
+  keep their entities alive.
+- **No lock is held while a callback runs.** Dispatch reads the listeners of an element under read
+  access, releases it, then calls them. A callback can therefore change the document. With
+  `ThreadingMode::ConcurrentDom`, sending an event while the thread holds access to the document is an
+  error that stops the program, because the callback could otherwise wait for itself.
+
+`DonnerController` turns the actions of a pointer into `pointer*` and `mouse*` events, `wheel`, `click`,
+`dblclick` and the focus events, and passes the same events to declarative animations. It remembers
+the hovered elements, the pressed buttons and the focus, so an application keeps one controller for
+each document.
+
+- **`<use>`.** Listeners of a referenced element run for each instance, as
+  [SVG 2](https://www.w3.org/TR/SVG2/struct.html#UseEventHandling) requires. Outside of the instance,
+  the target is the `<use>` element.
+- **Focus.** The root element, links and elements with a `tabindex` can take the focus.
+- **Not included:** pointer capture, `contextmenu`, and drag and drop.
+
+A C++ function that is added twice is called twice, because two functions cannot be compared. The
+binding for scripts compares the JavaScript functions and ignores the second one, as the DOM does.
+
+### Script runtime
+
+`DocumentScripts` ties one engine to one `SVGDocument`. The parser creates it after the whole file is
+parsed, gives it to the document, and then runs the scripts:
 
 ```cpp
-namespace donner::script {
+SVGDocument document = SVGParser::ParseSVG(source, warnings).result();  // Runs the scripts.
+controller.dispatchPointerEvent(...);  // Runs script listeners too.
+document.setTime(seconds);             // Runs timers and animation frames.
 
-struct ContextLimits {
-  size_t memory_bytes = 16 * 1024 * 1024;
-  std::chrono::milliseconds interrupt_tick{5};
-  std::chrono::milliseconds wall_time_budget{2000};
-  size_t call_depth_max = 256;
-};
-
-class Context {
- public:
-  explicit Context(entt::registry& registry, ContextLimits limits = {});
-  ~Context();
-
-  // Non-copyable, move-only.
-  Context(const Context&) = delete;
-  Context(Context&&) noexcept;
-
-  // Evaluate a top-level script. Diagnostics on failure are appended to
-  // `diagnostics`. Never throws; never leaks context state.
-  bool Eval(std::string_view source,
-            std::string_view origin,
-            std::vector<ParseDiagnostic>& diagnostics);
-
-  // Expose an ECS component type through the script. Registers getters /
-  // setters via C++26 reflection over the component's public members.
-  template <typename Component>
-  void Expose(std::string_view interface_name);
-
-  // Dispatch an event along the target entity's parent chain.
-  void DispatchEvent(entt::entity target, const EventRecord& event);
-};
-
-}  // namespace donner::script
+SVGParser::Options options;
+options.runScripts = false;            // <script> elements stay in the document and never run.
 ```
 
-`Expose<Component>()` is one of ~20 call sites total, registered once per
-Donner component type in a central `RegisterBuiltinBindings()` function.
-**This function is the ONLY place hand-written binding registrations may
-appear** — everything else comes from `.donner_idl` files.
+- **When scripts run.** They run in document order at the end of `ParseSVG`, like `defer` in HTML,
+  followed by the `load` event at the root element. A browser runs each one during parsing. Because a
+  script here can see the entire document, a script that looks for a later element finds it here and
+  does not find it in a browser. Images and fonts are not loaded yet when `load` is sent.
+- **Which scripts run.** `<script>` elements with a JavaScript `type` or none. `type="module"` is
+  skipped with a warning. A `<script>` that is added after parsing does not run.
+- **Event attributes.** An attribute such as `onclick` is an ordinary listener of its element. The
+  host first adds those in the file, in document order and before any script runs. Later it adds one
+  when the attribute is set and removes it with the attribute, so it keeps its place among the other
+  listeners, as in HTML. The event attributes of a copy that `cloneNode` makes, and of elements that a
+  source edit adds, are added too, although other listeners are not copied. Its text is compiled when
+  the event first arrives. The handler can call the event `evt`, as SVG does, or `event`, as HTML
+  does. With the parser option `disableUserAttributes`, these attributes are not kept and therefore do
+  not run.
+- **Which documents run scripts.** Those that `ParseSVG` or `ParseXMLDocument` creates with
+  `runScripts`, which is on by default, and with `ProcessingMode::DynamicInteractive`. The engine is
+  created only there, and only if the file has a `<script>` or an event attribute. An event attribute
+  that a C++ program sets on any other document stays an attribute and never runs.
+- **Which never do.** The secure modes that Donner uses for images, as
+  [SVG Integration](https://www.w3.org/TR/svg-integration/) requires. An application can supply its
+  own `svgParseCallback` for images, which might parse with the default options. While Donner calls it,
+  neither function runs scripts on that thread. An application that parses images on another
+  thread has to set `runScripts` to false, which the documentation of the callback says.
+- **Time.** Timers and `requestAnimationFrame` run only in `setTime`, on the document's clock. Donner
+  starts no thread and no timer of its own. One call of `setTime` runs a repeating timer at most once,
+  however far the time moved. Moving the time back runs animation frames, but no timer: a timer waits
+  until its time is reached again.
+- **Date and random numbers.** By default, `Date` starts in 1970 and follows the document's clock, and
+  `Math.random` always gives the same sequence. The application can supply a real clock and a seed.
+- **Errors.** An exception ends that script or listener, and the next one runs. During parsing, errors
+  go to the `ParseWarningSink`. Later ones are kept for `SVGDocument::takeScriptDiagnostics`, at most
+  100 of them, followed by the number that was dropped. The text of an exception is controlled by the
+  script, so an application must not trust it.
 
-## Data and state
+### Calls from inside a call
 
-- **Lifetime**: A `Context` is owned by the `SVGDocument`. On document
-  teardown, QuickJS GC runs, the arena is freed, and the `entt::registry`
-  remains untouched — the script cannot outlive its document.
-- **Threading**: Donner is currently single-threaded per document. QuickJS is
-  not thread-safe, matching this model. Multi-document rendering runs one
-  context per document, never sharing state.
-- **Entity handles**: exposed to JS as opaque numeric IDs (entity generation
-  + index packed into an `f64` using `(generation << 32) | index`). The
-  binding layer re-unpacks and validates on every access; accessing a stale
-  handle throws a JS `TypeError`, not a C++ crash.
+A script can change an attribute, send an event, and so run a listener that is also a script. The
+engine therefore supports calls inside a call, with these rules:
 
-## Error handling
+- **One thread at a time.** With `ThreadingMode::ConcurrentDom`, a second thread that sends an event
+  waits until the first one leaves the engine. A thread never waits for the engine while it holds
+  access to the document, so scripts of one document cannot block each other forever. A C++ listener
+  still can: if it waits for another thread, or sends an event to a second document, that thread or
+  document must not wait for this one. The documentation of `addEventListener` says so.
+- **`setTime` while the thread holds access to the document** changes the time, but runs no timer or
+  animation frame, and reports a diagnostic. They run at the next call without access. Whether a call
+  is allowed must not depend on what the file contains, so it does not stop the program. Only
+  `ThreadingMode::ConcurrentDom` has this rule, because Donner does not record access in the default
+  mode, where nothing can block.
+- **One limit for the outermost call.** Calls inside it share its time, stack and promise callbacks.
+- **The engine is destroyed only when the outermost call returns.** Once a limit is recorded, the
+  bindings refuse every call, the engine ends the script at its next check, and every function of the
+  engine that is still active returns first.
+- **The stack is measured from the outermost call.** The thread needs at least 512 KiB of stack.
 
-- Parser errors, style errors, and script errors all route through
-  `ParseDiagnostic` with a `source` discriminator (`parser`, `css`, `script`).
-- JS stack traces are captured via `JS_GetException` and attached to the
-  diagnostic's `context` field. The existing fuzz-triage tooling already
-  groups by diagnostic class, so script crashes surface in the same
-  dashboard as parser crashes.
-- **Budget violations** (memory, wall time, call depth) produce a
-  dedicated diagnostic class `ScriptBudgetExceeded` with the tripped budget
-  named in the diagnostic. Users can tune limits per document via
-  `ContextLimits`.
+### Lifetime
 
-## Performance
+The document owns `DocumentScripts`, which owns the engine. Nothing in the engine may own the document,
+or none of them would ever be freed. An `SVGElement` does own its document, so the bindings do not store
+one:
 
-- **Target**: A QuickJS context cold-start should add ≤ 1 ms per document
-  on the reference Linux runner. Measured under `PerfBot`'s existing
-  document-load benchmark, as part of M1 sign-off.
-- **Script eval**: JS is interpreted, so hot-loop performance is ~100× slower
-  than native. Real SVG scripts are not hot loops (one-off interaction
-  handlers, small animation tick functions), so this is accepted.
-- **Binding dispatch**: Because the binding table is `static constexpr`,
-  every getter/setter is a direct function pointer call with zero hashmap
-  lookup. QuickJS's property lookup is itself a hashmap but it's the
-  runtime's, not ours.
-- **ECS views for `getElementsByTagName`**: entt views are
-  compile-time-specialised and iterate in densely-packed storage. A "live
-  NodeList" access is a pointer-index step, not a tree walk.
-- **Allocation discipline**: No binding path may allocate a C++ heap object
-  per call. All transient state lives in the QuickJS arena or in the
-  existing per-document arena. `PerfBot` enforces this via allocation
-  counters in M7's release gate.
+- **A table in C++ holds the nodes.** Each JavaScript object for an element contains only an index into
+  that table. An entry keeps the node alive, as an `SVGElement` does, but not the document. Destroying
+  the engine clears the table, so nothing depends on finalizers of JavaScript objects.
+- **One element always gives the same object**, so `===` works and properties that a script adds stay.
+  The table keeps the object for as long as the element is in the document. After that, it exists only
+  while the script refers to it or to another element of the same removed tree: the objects of a removed
+  tree refer to each other, and the garbage collector sees that. If C++ code holds an element of a
+  removed tree, for example the path of an event that is being sent, the table keeps the objects of
+  that tree. `NodeExternalRefState` already counts such handles.
+- **The object of an element owns its listeners.** The `Registry` stores only an index. In
+  `el.addEventListener("click", () => el.remove())`, the function refers to the object and the object
+  to the function. Because both references are inside the engine, its garbage collector can free them
+  after the element is removed.
+- **Destroying a listener never enters the engine.** It can happen on any thread while the document is
+  locked, and also after the engine is gone. The callback in the `Registry` therefore only puts its
+  index into a queue that it shares with the engine. The next outermost call empties the queue, and
+  only then can a new listener get the index.
+- **A limit counts only what is still in use.** Before a limit on elements or listeners counts as
+  reached, the bindings collect garbage and then empty the queue. A script that creates and removes elements
+  in one long loop therefore stays within the limits.
+- **Order of destruction.** The document destroys its `DocumentScripts` first, then the `Registry`.
+  Sending an event and `setTime` hold a handle to the document, so a script that causes the
+  application to release the last one does not destroy the engine that it runs in.
 
-## Security / privacy
+### DOM bindings
 
-Donner's most important invariant is "untrusted input never crashes or
-escapes". The script layer is, by an enormous margin, the widest new attack
-surface Donner has taken on. Security is therefore **not a milestone** —
-it's a floor every milestone has to meet before merging.
+Bindings are plain C++ functions listed in one table per interface: name, getter, setter or function,
+and argument count. The table is written by hand. Donner's DOM already has the C++ methods, so most
+entries only convert arguments, and Donner's compilers do not all support C++26 reflection.
 
-### Trust boundaries
+Every change goes through the public DOM (`setAttribute`, `insertBefore` and so on), exactly as if a
+C++ program had made it. Style, layout and source updates follow from that. A `DomError` becomes a
+JavaScript exception. A function that needs layout, such as `getBBox()`, brings the layout up to date
+first, as it does in C++; see [the lifetime of elements](../dom_element_lifetime.md).
+
+Scripts change `SVGDocument::source()` as well. An application that saves the user's file has to parse
+it with `runScripts = false`, or it saves what the scripts made of it.
+
+### Editor
+
+Scripting is built into the editor, but the editor parses the document that the user is editing with
+`runScripts = false`. Otherwise a script would change the user's file, and undo would have to replay
+it. A preview runs the scripts on a copy of the document that is thrown away afterwards.
+
+The editor calls the parser in several places. All of them that read a user's file use the options from
+`EditorParseOptions()`, which turns scripts off. `editor_parse_options_test` fails if a source file in
+`donner/editor` calls `ParseSVG` or `ParseXMLDocument` without them.
+
+The command-line tool `donner-svg` runs scripts if it is built with scripting, because its image should
+look like a browser's. `--no-scripts` turns them off.
+
+## Limits
+
+Defaults are starting points. Milestone 2 confirms them with measurements, and an application can
+change them.
+
+| Limit                                        |    Default | Counts                                     | Enforced by              |
+| -------------------------------------------- | ---------: | ------------------------------------------ | ------------------------ |
+| JavaScript memory                            |     16 MiB | Memory in use, engine included             | The allocator we supply  |
+| Native stack                                 |    256 KiB | The outermost call and all calls inside it | The engine               |
+| Time for one script, event or `setTime` call |     100 ms | The outermost call and all calls inside it | A deadline               |
+| Time to load the document's scripts          |        1 s | All `<script>` elements together           | A deadline               |
+| Length of one script                         |      1 MiB | One `<script>` element or event attribute  | Checked before compiling |
+| Pending promise jobs                         |     10,000 | Jobs that run for one outermost call       | The wrapper              |
+| Elements created by scripts                  |     10,000 | Elements that exist at the same time       | The bindings             |
+| Text and attribute bytes written by scripts  |     16 MiB | Bytes written in one outermost call        | The bindings             |
+| Listeners and pending timers                 | 4,096 each | Those that exist at the same time          | The bindings             |
+| Events sent inside a listener                |    32 deep | Calls that are active                      | The bindings             |
+
+The engine checks a deadline while it runs. Most of upstream's built-in functions never do, so a
+single call such as `Array.prototype.reverse.call({length: 2 ** 53 - 1})` would run for years.
+Donner's build adds checks to the built-in functions that loop over arrays, search text, sort or
+parse, and limits integers to 65,536 bits. A script can run somewhat longer than its limit, but not
+without end. The bindings check it after every call, because their work happens in C++. One call can
+still take as long as the same C++ call takes for the whole document, for example a selector query.
+The parser's own limits on the size of a document bound that.
+
+The binding limits are needed because the DOM lives outside JavaScript memory: a short loop that
+creates elements uses almost none of the engine's 16 MiB. Text that a script compiles with `eval` counts
+as JavaScript memory.
+
+A time limit depends on the speed of the computer. Tests that need the same result everywhere set a
+limit on the number of engine checks instead.
+
+What happens at a limit depends on the kind:
+
+- **Length of a script:** the script does not run. Nothing went wrong in the engine, so the others run.
+- **Stack:** the script gets a `RangeError` that it can handle, as in browsers. Other scripts go on.
+- **Everything else ends scripting for that document.** The engine is destroyed when the outermost call
+  returns, its listeners are removed and a diagnostic names the limit. The changes already made to the
+  document stay.
+
+Running out of memory needs care, because QuickJS reports it as an exception that a script can catch.
+The allocator therefore records that it refused memory. The next check of the engine then ends the
+script in a way that it cannot catch. Continuing would be risky: several of the engine's past memory
+errors are in the code that handles running out of memory. For the same reason, the wrapper does not
+ask the engine to clean up. It releases all of the engine's memory at once.
+
+## Security and Privacy
 
 ```mermaid
 flowchart LR
-    Untrusted[SVG + inline &lt;script&gt;<br/>untrusted] -->|parse + limits| SVGParser[donner::svg::parser]
-    SVGParser -->|script source string| Context[donner::script::Context<br/>sandboxed]
-    Context -->|via binding table| ECS[entt registry<br/>trusted, local-only]
-    Context -.->|cannot touch| FS[filesystem]
-    Context -.->|cannot touch| Net[network]
-    Context -.->|cannot reach| OtherDoc[other Context]
-    Context -->|diagnostics| ParseDiag[ParseDiagnostic]
+  file["SVG file<br/>untrusted"] --> parser["SVG parser"]
+  parser -->|"script text"| engine["Engine<br/>untrusted code runs here"]
+  engine -->|"binding calls<br/>arguments are untrusted"| bindings["DOM bindings<br/>checks and limits"]
+  bindings --> dom["Public DOM"]
 ```
 
-Everything left of the `Context` box is untrusted. Everything right of the
-binding table is trusted, in-process state. **There is no trust boundary
-inside the binding table** — it is compile-time generated from audited IDL,
-with auto-generated fuzz coverage, and any hand-written C++ binding
-function is a presubmit failure.
+**What a script can do:** read and change its own document, and use the resources in the table above.
 
-### Defensive measures
+**What a script cannot reach**, because no such function exists in its environment:
 
-- **Memory cap** via `JS_SetMemoryLimit`. Default 16 MiB; exceeding it causes
-  `Eval` to fail and the context to be safely torn down.
-- **Wall-clock budget** via `JS_SetInterruptHandler` reading a host-side
-  deadline. Default 2 s per top-level invocation. Applies to event handlers,
-  microtask drain, and module loading equally.
-- **Stack depth** via `JS_SetMaxStackSize`. Default 256 frames.
-- **No I/O surface**. No `fetch`, `XHR`, `WebSocket`, `localStorage`,
-  `FileReader`, `import()` of remote modules. `Context` intentionally does
-  not register these globals.
-- **Module loader denies by default**. A future callback may allow
-  pre-registered in-tree modules (e.g. `import 'donner:svg-constants'`), but
-  there is no filesystem resolution, ever.
-- **Entity handle validation** on every binding call. Stale handles raise
-  JS `TypeError`; they never dereference a freed entity.
-- **Tree mutation single seam**. `appendChild` / `removeChild` share the
-  editor's `TreeMutation` path, which is already fuzzed in `//donner/editor`.
-- **Fuzz harness per IDL**. Codegen emits a libfuzzer target alongside the
-  binding table; every getter/setter is touched on every run. Added to
-  presubmit fuzz panel.
-- **Randomised-tree stress**. M3 ships with a stress test that performs
-  millions of random mutation sequences against the tree and verifies no
-  invariant in the `donner::svg::components` world breaks.
-- **Continuous fuzzing**. The existing `continuous_fuzzing.md` infra picks up
-  the script corpus at zero additional cost.
+- Files, network, processes and environment variables. `quickjs-libc.c`, which provides these, is not
+  compiled.
+- The system clock, time zone and random numbers, unless the application supplies them. The wrapper
+  passes its own functions to `JS_NewRuntime3`, so the engine does not call the operating system.
+- Other documents. Each document has its own engine.
+- Modules. No module loader is set, so every import fails.
+- Bytecode. The wrapper never calls `JS_ReadObject`, which upstream documents as unsafe for untrusted
+  data.
 
-### Invariants to preserve
+**What this does not protect against: a memory error in the engine.** The engine is a large C program
+that runs in the application's process. Its
+[published advisories](https://github.com/quickjs-ng/quickjs/security/advisories) from 2026 include
+several high-severity memory errors and a critical one that allowed native code to run
+([GHSA-m53g-qx47-3h38](https://github.com/quickjs-ng/quickjs/security/advisories/GHSA-m53g-qx47-3h38)).
+That one, and
+[GHSA-r6vf-p8wr-4vg9](https://github.com/quickjs-ng/quickjs/security/advisories/GHSA-r6vf-p8wr-4vg9),
+are in the core of `Array`, which cannot be left out. The project no longer accepts private reports, so
+a new problem can be public before a fix exists.
 
-- No path from `Context::Eval` to a C++ `abort()`, `std::terminate`, or
-  segfault under *any* input. Enforced by the fuzzer at presubmit.
-- No path from `Context::Eval` to host memory outside the QuickJS arena and
-  the per-document `entt::registry`. Enforced by ASan in nightly.
-- No path from one document's `Context` to another document's state.
-  Enforced by a cross-context access test in M1 bring-up.
-- No allocation of a C++-heap object per binding call, outside transient
-  `std::string` / `RcString` copies that go back to the arena by the end of
-  the call. Enforced by a `PerfBot` allocation-count assertion in M7.
-- Every IDL `interface` has a paired fuzz target. Enforced by a presubmit
-  grep: every `.donner_idl` file must have a corresponding `_fuzz.inc` in
-  its `genrule` outputs.
+Because scripts run by default, every application that uses the Full configuration and opens files
+from strangers takes this risk. The getting started page and the [threat model](../threat-model.md) have
+to say so before the default changes (Milestone 7), and name both ways out: `scripting = False` removes
+the engine, and `runScripts = false` keeps it from starting for a document. Running the
+engine in a separate process, as planned for the [editor](0079-editor_sandbox_ipc.md), is the stronger
+protection.
 
-## Testing and validation
+Four measures reduce the risk:
 
-- **Unit tests** per IDL: getter returns expected value, setter writes
-  through to the entt component, validation errors raise JS exceptions not
-  C++ crashes.
-- **Golden tests** for each corpus SVG: parse → run script → render →
-  pixel-diff against reference. New corpus entries gate on pixel-diff parity
-  across `tiny-skia`, `skia`, and `geode` backends. The cross-backend
-  pixel-diff story already exists; scripting inherits it.
-- **Randomised tree mutation stress**: generate a random sequence of
-  appendChild/insertBefore/removeChild/setAttribute calls and assert tree
-  invariants after each step. Runs in the `bazel test //donner/script/...`
-  set as a parameterised test with 10 000 iterations at presubmit, 10 M
-  iterations nightly.
-- **Fuzzing**:
-  - Auto-generated IDL fuzz targets (one per interface).
-  - Free-form script eval fuzzer (`script_context_fuzzer`).
-  - Existing SVG fuzzer is extended to include scripts in the input corpus.
-  - All three plug into `continuous_fuzzing.md` infrastructure.
-- **Budget enforcement tests**: verify that each of the three budgets
-  (memory, wall time, call depth) produces the right diagnostic class and
-  that the context is usable afterwards.
-- **Regression test for cross-doc isolation**: two contexts, mutate state in
-  one, verify zero visibility from the other.
+- **Fewer built-ins.** The wrapper starts from an empty environment and adds only the core objects,
+  `Date`, `RegExp`, `JSON`, `Map`, `Set` and `Promise`. It leaves out `Proxy`, typed arrays,
+  `ArrayBuffer`, `SharedArrayBuffer`, `Atomics` and `WeakRef`, where many of the published errors are.
+  `eval` and `Function` stay: they give a script no access that it does not already have.
+- **Stopping at the first exceeded limit**, as described above.
+- **No engine without a script.** A document that has no `<script>` element and no event attribute
+  never creates an engine.
+- **Fast updates.** The engine is pinned to a release, with one patch for the time limit that each
+  update has to carry over. Its release notes and issue tracker are checked for memory errors before
+  each Donner release.
+
+Callback arguments are untrusted. A binding checks the type and number of its arguments, and it
+converts strings and numbers before it reads the document, because converting an object can call back
+into the script.
+
+The engine reports errors as return values. It does not use `longjmp`, so no C++ destructor is
+skipped. It calls `abort()` for internal errors it considers impossible. A script that reached one would
+end the application, which is an accepted risk; `script_engine_fuzzer` looks for such scripts.
+
+## Testing and Validation
+
+| Claim                                                                                                                                     | Test                                                                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Dispatch order, removal and tree changes follow the DOM standard, with and without threads                                                | `event_dispatch_tests`, also under ThreadSanitizer                                                                             |
+| Each limit of one run stops the script and reports itself, also if the script catches the exception                                       | `script_engine_tests`, one test per limit                                                                                      |
+| Long built-in calls, text searches, sorting and parsing reach the time limit                                                              | `ScriptBuiltInTimeTest` in `script_engine_tests`                                                                               |
+| Each limit of the bindings does so too, and leaves the document usable                                                                    | `script_dom_tests`                                                                                                             |
+| A limit that is reached inside a nested call ends the engine only when the outermost call returns                                         | `script_lifetime_tests`                                                                                                        |
+| The document is freed although a script keeps elements and listeners in global variables                                                  | `script_lifetime_tests`                                                                                                        |
+| An event reaches the script listeners of an element that is removed while the event is sent                                               | `script_lifetime_tests`                                                                                                        |
+| Creating, listening to and removing elements again and again, also in one call, stays within the limits                                   | `script_lifetime_tests`                                                                                                        |
+| A listener can be destroyed after the engine                                                                                              | `script_lifetime_tests` with AddressSanitizer                                                                                  |
+| One element always gives the same object, also in a removed tree                                                                          | `script_dom_tests`                                                                                                             |
+| Releasing the last handle in a callback, and removing an element that a script holds, are safe                                            | `script_lifetime_tests` with AddressSanitizer                                                                                  |
+| Two threads that send events to scripts, or remove elements with script listeners, do not race or block each other                        | `script_concurrency_tests` with ThreadSanitizer                                                                                |
+| The same script gives the same document twice                                                                                             | `document_scripts_tests`                                                                                                       |
+| A script cannot find any function outside the allowed list                                                                                | `script_globals_tests` walks all properties that are reachable from the global object and compares them with a checked-in list |
+| `runScripts = false`, images, and images from an application's own callback never start an engine, with `ParseSVG` and `ParseXMLDocument` | `document_scripts_tests`                                                                                                       |
+| A document without a script or event attribute never creates an engine                                                                    | `document_scripts_tests`                                                                                                       |
+| After an exception, the next script or listener runs                                                                                      | `document_scripts_tests`                                                                                                       |
+| Event attributes keep their place, also in copies, and `evt` and `event` both work                                                        | `document_scripts_tests`                                                                                                       |
+| With `ConcurrentDom`, `setTime` while the thread holds access runs no script and does not stop the program                                | `document_scripts_tests`                                                                                                       |
+| A script with `href`, a module, and a script added later do not run                                                                       | `document_scripts_tests`                                                                                                       |
+| Timers follow the rules for repeats and for time that moves back                                                                          | `document_scripts_tests`                                                                                                       |
+| The editor never runs scripts of the file that is being edited                                                                            | `editor_parse_options_test`                                                                                                    |
+| `donner-svg --no-scripts` runs none                                                                                                       | `donner_svg_tool_tests`                                                                                                        |
+| No engine code without the setting, and `quickjs-libc.c` in no build                                                                      | `script_dependency_audit_test`, a `configured_dependency_audit_test`                                                           |
+| Core libraries do not depend on scripting                                                                                                 | `svg_systems_facade_boundary_audit_test`, with `//donner/script` added to its list                                             |
+| No crash, leak or hang for any script                                                                                                     | `script_engine_fuzzer` and `script_dom_fuzzer` with AddressSanitizer                                                           |
+| Interactive documents look right                                                                                                          | Golden images on tiny-skia and Geode                                                                                           |
+
+`script_dom_fuzzer` also compares the document after each run with the same document written out and
+read again with `runScripts = false`, as `document_parity_fuzzer` does for edits.
 
 ## Dependencies
 
-- **QuickJS-NG** — `non_bcr_deps`, MIT. ~1 MB compiled, ES2023, no JIT, no
-  JavaScriptCore-style sandbox escapes. Upstream is actively maintained
-  (the primary Bellard QuickJS is less active). Only dependency new to
-  Donner.
-- **entt** — already in-tree.
-- **C++26 reflection** — compiler-gated. The IDL codegen requires it;
-  targets that need scripting are fenced behind a `--config=script` +
-  compiler-version check. Early builds may ship the IDL compiler as a
-  host-side tool that produces `.inc` files, which don't themselves require
-  C++26 at consumer sites.
-- `donner::css` (existing) for property parsing.
-- `donner::svg::parser::AttributeParser` (existing) for `setAttribute`
-  write-through.
+**QuickJS-NG 0.19.0**, MIT license. `MODULE.bazel` fetches the release tag's source archive by its
+SHA-256, and `third_party/BUILD.quickjs` compiles four files: `quickjs.c`, `libregexp.c`,
+`libunicode.c` and `dtoa.c`. The registry has a module, but only for older releases. A module that
+depends on Donner does not fetch the archive if scripting is off.
 
-## Rollout plan
+## Configuration
 
-- `--config=script` is **off by default** through M5.
-- M5 flips it on by default on Linux x86_64.
-- M7 extends the on-default list to macOS arm64.
-- BCR consumers are unaffected: QuickJS-NG is a `dev_dependency = True`
-  entry, not pulled by default.
-- A CMake-side opt-in flag (`DONNER_ENABLE_SCRIPT`) mirrors the Bazel config
-  for CMake consumers, gated on the same compiler-version check.
-- The editor (`//donner/editor`) explicitly does **not** execute scripts in
-  its canvas — author-time DOM mutation only. Scripts run in a preview pane
-  with the same `ContextLimits` as the embedder, to keep the editor safe
-  against its own content.
+| Configuration                                | Scripting                        |
+| -------------------------------------------- | -------------------------------- |
+| `donner.configure()`, the Full configuration | On, once Milestone 7 is complete |
+| `donner.tiny()`                              | Off                              |
+| Editor                                       | On, but only the preview runs it |
 
-## Alternatives considered
+[Issue #3855](https://github.com/jwmcglynn/donner-svg/issues/3855) tracks these settings.
+`scripting = False` in `MODULE.bazel` or `--@donner//donner/script:scripting=false` turns it off. The
+event system and `Options::runScripts` are always present; without the engine, the option has no
+effect. CMake gets the same setting, `DONNER_SCRIPTING`.
 
-### Duktape
-- **Pro**: ~250 KB, very small.
-- **Con**: ES5-only, slower, weaker exception story, and less active
-  upstream. The ES2023 feature set in QuickJS-NG matters because real-world
-  scripts use `let` / `const` / arrow functions / destructuring / async
-  handlers as a matter of course.
-- **Verdict**: rejected; the binary-size delta is not worth the JS-feature
-  delta.
+Turning the setting off is also the way back if scripting causes problems: no other library changes.
 
-### JerryScript
-- **Pro**: IoT-targeted, very small, ES5.
-- **Con**: awkward C API for binding against a C++ ECS, and no clear story
-  for exception-based budget enforcement.
-- **Verdict**: rejected.
+## Alternatives Considered
 
-### V8 or SpiderMonkey
-- **Pro**: brings a complete, well-fuzzed engine.
-- **Con**: binary size is an order of magnitude over Donner's entire current
-  binary. Build complexity is enormous. Both are JIT-first and "JITless
-  mode" is not a security guarantee. Sandbox escapes have been a regular
-  feature of both over the last decade.
-- **Verdict**: rejected on binary size alone.
+- **QuickJS by Fabrice Bellard.** The two projects share their origin. QuickJS-NG makes tagged
+  releases more often, and version 0.19.0 lets the host replace the clock, time zone and random source.
+- **Duktape.** Smaller, but it lacks language features that current scripts use, such as arrow functions
+  and classes.
+- **JerryScript.** Smaller, and it has these features, but almost four years passed between its last two
+  releases. An engine that runs untrusted code needs fixes sooner.
+- **V8 or SpiderMonkey.** Many times larger than Donner.
+- **An interface compiler with C++26 reflection.** Not all compilers that Donner supports have it. A
+  hand-written table is enough for the first version, and generated tables could replace it later.
+- **An application that must turn scripts on for each document.** Safer for applications that only
+  want a picture. But a file would then look different in Donner than in a browser until the
+  application's author found the setting. Leaving scripting out of the build is the safe choice for
+  such an application, and Donner Tiny does so by default.
+- **Continuing after a limit is exceeded.** Kinder to a script with one slow handler, but it depends on
+  the engine's least tested code.
 
-### WebAssembly instead of JS
-- **Pro**: sandboxing is simpler, GC integration via Wasm-GC may become
-  viable.
-- **Con**: authors do not write SVG scripts in Wasm. The compatibility
-  target is inline `<script>` with ECMAScript syntax. Wasm could live as a
-  **second** runtime behind the same `Context` interface for users who want
-  it, but it does not replace JS for SVG script compatibility.
-- **Verdict**: deferred; revisit if a user actually asks.
+## Open Questions
 
-### Implement WebIDL by hand
-- **Pro**: full control.
-- **Con**: every other engine that tried has either died or turned into a
-  browser. The IDL surface is large enough that hand-writing is a multi-year
-  commitment that is permanently out of sync with the spec.
-- **Verdict**: rejected. The `.donner_idl` + reflection approach is the
-  whole point of this design.
+- **Is 512 KiB of stack enough on every platform?** Milestone 4 measures the deepest nested call.
 
-### Parse the official WebIDL spec files directly
-- **Pro**: no bespoke grammar.
-- **Con**: WebIDL the full language is far larger than we need (union types,
-  partial interfaces, mixins, callback interfaces, promises, sequences of
-  sequences of unions of …). A trimmed subset grammar is genuinely simpler
-  than a WebIDL parser.
-- **Verdict**: rejected. `.donner_idl` owns its own grammar, deliberately
-  smaller.
+## Future Work
 
-## Open questions
-
-- **Mid-dispatch tree mutation semantics.** If an event handler calls
-  `removeChild` on a node that's still pending a bubble-phase listener,
-  what is the expected behaviour? Browser behaviour is nuanced; the spec
-  prescribes some of it but not all. Needs a call with SpecBot before M5.
-- **`animVal` write path.** WebIDL says `animVal` is read-only but some
-  authors rely on reading it while SMIL is running. Does Donner's SMIL
-  engine keep a separate storage, or is `animVal` just a view over the
-  base storage plus the current animation sample? Revisit with
-  `incremental_invalidation` folks.
-- **Character encoding at the script boundary.** Script source is UTF-8;
-  QuickJS supports it. Attribute-handler source (`onclick="…"`) may go
-  through the XML entity decoder first. Are there cases where a script's
-  byte offsets in a diagnostic disagree with the XML parser's?
-- **C++26 reflection portability.** As of 2026-04, compilers' C++26
-  reflection support is partial. Which compiler version is the floor for
-  M2? Do we ship a host-side IDL compiler to decouple consumer-side
-  compiler requirements?
-- **Module loader policy for in-tree modules.** Should `import
-  'donner:svg-constants'` be allowed post-M5? What's the registration
-  story? Needs a follow-up design before any host-registered module ships.
-- **`requestAnimationFrame` clock source.** Confirmed: SMIL clock, virtual.
-  But what does `performance.now()` return? A monotonic clock frozen at
-  document-open time, or live? Golden tests want frozen.
-
-## Future work
-
-- [ ] `MutationObserver` backed by the existing invalidation graph.
-- [ ] Multi-document context sharing for `use`-referenced external SVGs
-      (carefully — needs a fresh security review).
-- [ ] A pre-registered "standard library" module exposing Donner-specific
-      helpers (`donner:constants`, `donner:math`) with a fuzz-audited API.
-- [ ] Script debugging: attach QuickJS's debugger protocol to the editor's
-      preview pane, so authors can step through SVG scripts in-place.
-- [ ] Wasm as a second runtime behind the same `Context` interface.
-- [ ] Speculative: `ScriptExecutionProfile` component — every script
-      exposes how much of its budget it used, visible in the editor for
-      hot-path discovery.
+- [ ] Scripts from `href` and `xlink:href`, loaded through the application's resource loader
+- [ ] `<script>` elements that are added after parsing
+- [ ] Pointer capture
+- [ ] Typed attribute objects such as `SVGAnimatedLength`, `SVGTransformList` and `SVGPoint`
+- [ ] Events for the start, end and repeat of animations
+- [ ] `MutationObserver`
+- [ ] The engine in a separate process
