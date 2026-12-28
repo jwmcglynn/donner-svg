@@ -1899,9 +1899,8 @@ TEST_F(TextBackendSimpleTest, ParseOpenTypeBaseTableExtractsBaselinesAndNormaliz
 }
 
 TEST_F(TextBackendSimpleTest, ParseOpenTypeBaseTableFormatsAndFallbacks) {
-  auto makeBase = [](uint16_t major, uint16_t horizAxisOffset,
-                     const std::vector<const char*>& tags, const char* scriptTag,
-                     uint16_t baseCoordCount,
+  auto makeBase = [](uint16_t major, uint16_t horizAxisOffset, const std::vector<const char*>& tags,
+                     const char* scriptTag, uint16_t baseCoordCount,
                      const std::vector<std::pair<uint16_t, int16_t>>& coords,
                      const std::vector<size_t>& coordExtraBytes) {
     std::vector<uint8_t> table;
@@ -1954,9 +1953,9 @@ TEST_F(TextBackendSimpleTest, ParseOpenTypeBaseTableFormatsAndFallbacks) {
   {
     const auto fmt2 = makeBase(1, 8, {"hang"}, "DFLT", 1, {{2, 500}}, {4});
     EXPECT_THAT(ParseOpenTypeBaseTable(fmt2).hanging, testing::Optional(500));
-    EXPECT_THAT(ParseOpenTypeBaseTable(std::span<const uint8_t>(fmt2).subspan(0, fmt2.size() - 1))
-                    .hanging,
-                testing::Eq(std::nullopt));
+    EXPECT_THAT(
+        ParseOpenTypeBaseTable(std::span<const uint8_t>(fmt2).subspan(0, fmt2.size() - 1)).hanging,
+        testing::Eq(std::nullopt));
   }
   {
     const auto fmt3 = makeBase(1, 8, {"math"}, "DFLT", 1, {{3, 300}}, {2});
