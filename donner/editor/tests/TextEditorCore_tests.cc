@@ -1301,7 +1301,7 @@ TEST_F(TextEditorCoreTests, InsertTextWithIndentUnindentsClosingBrace) {
   EXPECT_THAT(
       intents,
       ElementsAre(AllOf(SourceEditIntentKindIs(SourceEditIntentKind::Insert),
-                        Field("replacement", &SourceEditIntent::replacement, std::string("\n}")))));
+                        Field("replacement", &SourceEditIntent::replacement, Eq("\n  }")))));
 }
 
 TEST_F(TextEditorCoreTests, InsertTextDropsCarriageReturnsFromTheTextAndItsIntent) {
@@ -1391,7 +1391,7 @@ TEST_F(TextEditorCoreTests, BackspaceRemovesLiteralTabWhenInsertSpacesDisabled) 
   editor_.backspace();
 
   EXPECT_THAT(editor_.getText(), Eq("x"));
-  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 1));
+  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 0));
 }
 
 TEST_F(TextEditorCoreTests, BackspaceAtLiteralTabColumnRemovesTheTab) {
@@ -1667,6 +1667,76 @@ TEST_F(TextEditorCoreTests, RemoveFoldsErasesMarkersStrictlyInsideDeletedLineRan
 // ---------------------------------------------------------------------------
 // Undo / redo across compound edits
 // ---------------------------------------------------------------------------
+
+/// Apply the recorded edits to \p source, as the document does.
+std::string ApplyIntents(std::string source, const std::vector<SourceEditIntent>& intents) {
+  for (const SourceEditIntent& intent : intents) {
+    if (intent.offset > source.size() || intent.removedLength > source.size() - intent.offset) {
+      ADD_FAILURE() << "edit at " << intent.offset << " is outside the source";
+      return source;
+    }
+    source.replace(intent.offset, intent.removedLength, intent.replacement);
+  }
+  return source;
+}
+
+struct RecordedEditCase {
+  std::string_view name;
+  std::string_view source;
+  Coordinates cursor;
+  void (*edit)(TextEditorCore&);
+  std::string_view edited;
+};
+
+TEST(TextEditorCoreRecordedEdits, MatchTheTextThroughUndoAndRedo) {
+  const RecordedEditCase cases[] = {
+      {"indented paste", "  <g>\n  </g>", Coordinates(0, 5),
+       [](TextEditorCore& editor) { editor.insertText("\n<a/>\n<b/>", /*indent=*/true); },
+       "  <g>\n  <a/>\n  <b/>\n  </g>"},
+      {"paste with a tab", "ab", Coordinates(0, 0),
+       [](TextEditorCore& editor) { editor.insertText("x\ty"); }, "x\tyab"},
+      {"new line after a tab", "\tab\n", Coordinates(0, 3),
+       [](TextEditorCore& editor) { editor.enterCharacter('\n', /*shift=*/false); }, "\ta\n\tb\n"},
+      {"new line after mixed indentation", " \tab", Coordinates(0, 3),
+       [](TextEditorCore& editor) { editor.enterCharacter('\n', /*shift=*/false); },
+       " \ta\n \tb"},
+      {"new line after a non-ASCII character", "\xC3\xA9\xC3\xA9", Coordinates(0, 1),
+       [](TextEditorCore& editor) { editor.enterCharacter('\n', /*shift=*/false); },
+       "\xC3\xA9\n\xC3\xA9"},
+      {"typed non-ASCII character", "ab", Coordinates(0, 1),
+       [](TextEditorCore& editor) { editor.enterCharacter(U'\u00E9', /*shift=*/false); },
+       "a\xC3\xA9"
+       "b"},
+      {"backspace over a tab", "\tab", Coordinates(0, 2),
+       [](TextEditorCore& editor) {
+         editor.setInsertSpaces(false);
+         editor.backspace();
+       },
+       "ab"},
+  };
+  for (const RecordedEditCase& test : cases) {
+    SCOPED_TRACE(test.name);
+    TextEditorCore editor;
+    editor.setText(test.source);
+    editor.setCursorPosition(test.cursor);
+
+    test.edit(editor);
+    EXPECT_THAT(editor.getText(), Eq(test.edited));
+    std::string document =
+        ApplyIntents(std::string(test.source), editor.takePendingSourceEditIntents());
+    EXPECT_THAT(document, Eq(editor.getText())) << "after the edit";
+
+    editor.undo();
+    EXPECT_THAT(editor.getText(), Eq(test.source));
+    document = ApplyIntents(std::move(document), editor.takePendingSourceEditIntents());
+    EXPECT_THAT(document, Eq(editor.getText())) << "after undo";
+
+    editor.redo();
+    EXPECT_THAT(editor.getText(), Eq(test.edited));
+    document = ApplyIntents(std::move(document), editor.takePendingSourceEditIntents());
+    EXPECT_THAT(document, Eq(editor.getText())) << "after redo";
+  }
+}
 
 TEST_F(TextEditorCoreTests, UndoRestoresInsertedTextAndCursor) {
   editor_.setText("ac");

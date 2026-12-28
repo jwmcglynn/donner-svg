@@ -1109,6 +1109,22 @@ TEST_F(DocumentSyncControllerTest, UndoAndRedoApplyInPlaceWithCarriageReturns) {
   file.expectEditAppliesInPlace(edited);
 }
 
+TEST_F(DocumentSyncControllerTest, IndentedPasteAndItsUndoApplyInPlace) {
+  constexpr std::string_view kGroupSvg =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\">\n  <g id=\"g\">\n    <rect/>\n  </g>\n</svg>\n";
+  OpenedFile file(kGroupSvg);
+  ASSERT_NO_FATAL_FAILURE(file.select("    <rect/>"));
+  file.textEditor.setSelection(file.textEditor.getCursorPosition(),
+                               file.textEditor.getCursorPosition());
+
+  file.textEditor.insertText("\n<path/>\n<path/>", /*indent=*/true);
+  file.expectEditAppliesInPlace(
+      WithReplacement(std::string(kGroupSvg), "<rect/>", "<rect/>\n    <path/>\n    <path/>"));
+
+  file.textEditor.undo();
+  file.expectEditAppliesInPlace(kGroupSvg);
+}
+
 TEST_F(DocumentSyncControllerTest, UndoToBaselineClearsDirtyFlagWhenSourceHasTrailingNewline) {
   // If the pane lost the final newline, its text would never equal the clean source, and the dirty
   // flag would stay on after an undo that restores the source.
