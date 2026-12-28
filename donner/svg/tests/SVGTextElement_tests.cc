@@ -2706,4 +2706,56 @@ TEST(SVGTextElementPublicApiTests, FirstLineIsAtLeastAsTallAsTheTextElementsBoxO
               testing::DoubleNear(60.0, 1e-3));
 }
 
+// SPEC: SVG 2 section 11.5 lays out a text as if its `textPath` children were inline elements, so
+// text before a path, on it and after it is on one line until a line break.
+TEST(SVGTextElementPublicApiTests, FirstLineEndsAtTheFirstBreakAlsoAfterATextPath) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kContent =
+      "<text id='t' y='50' style='font-size:10px;line-height:20px;inline-size:100px'>"
+      "ab<textPath href='#p'>cd</textPath>several words that wrap onto some more lines</text>";
+  const std::vector<Vector2d> plain = CharacterStarts("", kContent);
+  ASSERT_THAT(plain, testing::SizeIs(testing::Gt(10u)));
+  const size_t last = plain.size() - 1;
+
+  const std::vector<Vector2d> spaced =
+      CharacterStarts("#t::first-line { letter-spacing: 5px; }", kContent);
+  ASSERT_THAT(spaced, testing::SizeIs(plain.size()));
+  EXPECT_THAT(spaced[1].x - spaced[0].x, testing::DoubleNear(plain[1].x - plain[0].x + 5.0, 1e-3))
+      << "text before the path is on the first line";
+  EXPECT_THAT(spaced[5].x - spaced[4].x, testing::DoubleNear(plain[5].x - plain[4].x + 5.0, 1e-3))
+      << "text after the path continues the first line";
+  EXPECT_THAT(spaced[last].x - spaced[last - 1].x,
+              testing::DoubleNear(plain[last].x - plain[last - 1].x, 1e-3))
+      << "the last line is not the first line";
+
+  // The first distance is from the text element to the path.
+  const std::vector<double> distances =
+      LineDistances(CharacterStarts("#t::first-line { line-height: 60px; }", kContent));
+  ASSERT_THAT(distances, testing::SizeIs(testing::Ge(3u)));
+  EXPECT_THAT(distances[1], testing::DoubleNear(60.0, 1e-3));
+  EXPECT_THAT(distances[2], testing::DoubleNear(20.0, 1e-3));
+}
+
+TEST(SVGTextElementPublicApiTests, FirstLineThatEndsBeforeATextPathDoesNotContinueAfterIt) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kContent =
+      "<text id='t' y='50' style='font-size:10px;line-height:20px;inline-size:100px'>"
+      "several words that wrap onto <textPath href='#p'>cd</textPath>several words that wrap "
+      "onto some more lines</text>";
+  const std::vector<Vector2d> plain = CharacterStarts("", kContent);
+  ASSERT_THAT(plain, testing::SizeIs(testing::Gt(35u)));
+  const std::vector<Vector2d> spaced =
+      CharacterStarts("#t::first-line { letter-spacing: 1px; line-height: 60px; }", kContent);
+  ASSERT_THAT(spaced, testing::SizeIs(plain.size()));
+  EXPECT_THAT(spaced[1].x - spaced[0].x, testing::DoubleNear(plain[1].x - plain[0].x + 1.0, 1e-3));
+  EXPECT_THAT(spaced[32].x - spaced[31].x, testing::DoubleNear(plain[32].x - plain[31].x, 1e-3))
+      << "text after the path is not on the first line";
+
+  std::vector<double> distances = LineDistances(spaced);
+  ASSERT_THAT(distances, testing::SizeIs(testing::Ge(2u)));
+  EXPECT_THAT(distances.front(), testing::DoubleNear(60.0, 1e-3));
+  distances.erase(distances.begin());
+  EXPECT_THAT(distances, testing::Each(testing::DoubleNear(20.0, 1e-3)));
+}
+
 }  // namespace donner::svg
