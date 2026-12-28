@@ -82,7 +82,6 @@ public:
   /// Destructor.
   ~ImageLoader() = default;
 
-  // No copy or move.
   ImageLoader(const ImageLoader&) = delete;
   ImageLoader(ImageLoader&&) = delete;
   ImageLoader& operator=(const ImageLoader&) = delete;
