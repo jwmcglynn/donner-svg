@@ -885,8 +885,8 @@ components::ResolvedPaintServer resolvePaintServer(Registry& registry, const Pai
 
   if (paint.is<PaintServer::ElementReference>()) {
     const auto& ref = paint.get<PaintServer::ElementReference>();
-    // Only a gradient or pattern paints; a reference to any other element takes the fallback or
-    // paints nothing, as for a shape.
+    // SPEC: SVG 2, section 13.2 (Specifying paint): a reference to an element that is not a paint
+    // server is invalid. It takes the fallback, or paints nothing without one.
     auto resolvedRef = ref.reference.resolve(registry);
     if (!resolvedRef) {
       resolvedRef = components::ImportedGradients::Find(registry, ref.reference);
