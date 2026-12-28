@@ -193,9 +193,9 @@ Shorthand functions map to equivalent filter graph nodes internally.
   is in the list, even when the list also exceeds the 32-primitive limit. A list of more than 32
   entries is the exception: its entries are not examined, and the element renders unfiltered.
 - **Invalid parameters are not limits:** Values that are wrong rather than too large do not make
-  the filter fail closed. A color matrix with the wrong number of values passes its input through,
-  as the specification defines. A kernel value count that does not match its order gives transparent
-  black, where the specification asks for the input to pass through.
+  the filter fail closed. A color matrix with the wrong number of values and a convolution whose
+  kernel value count does not match its order pass their input through, as the specification
+  defines.
 - **`feImage` fetching:** Same-document fragment references use a recursion guard.
   External `href` follows the existing resource loading policy.
 - **`feDisplacementMap`:** Cross-origin `in2` produces transparent black per spec.
