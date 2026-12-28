@@ -6273,8 +6273,9 @@ test("leaving the page asks only while there are unsaved edits", async ({ page }
   });
   const questions: string[] = [];
   page.on("dialog", async (dialog) => {
-    questions.push(dialog.type());
+    // Report the dialog only when it is closed: an open one takes the keys that follow.
     await dialog.dismiss();
+    questions.push(dialog.type());
   });
   await openEditor(page, { postInitializationDwellMs: 0 });
   await page.locator("canvas#canvas").focus();
