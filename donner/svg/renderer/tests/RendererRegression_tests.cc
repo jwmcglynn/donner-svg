@@ -16616,6 +16616,8 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatIt
       {"hairline_past_integers",
        R"svg(<path d="M-1e12 32.5H1e12" stroke="black" stroke-width="1"/>)svg"},
       {"transform_past_float", R"svg(<path d="M-1 -1H1V1H-1Z" transform="scale(1e39)"/>)svg"},
+      {"text_past_float",
+       R"svg(<text x="-1" y="1" font-size="2" transform="scale(1e39)">M</text>)svg"},
       {"rect_past_float", R"svg(<rect x="-1e300" y="-1e300" width="2e300" height="2e300"/>)svg"},
       {"circle_past_integers", R"svg(<circle cx="32" cy="32" r="1e12"/>)svg"},
       {"text_decoration_stroke_width_past_float",

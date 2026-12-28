@@ -4901,6 +4901,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       const ClipPathShape& shape = clip.clipPaths[s];
       const Transform2d deviceFromShape =
           shape.parentFromEntity * clip.clipPathUnitsTransform * deviceFromLocal;
+      refuseShapeBeyondFloat(shape.path.bounds(), deviceFromShape);
       encoder->setTransform(deviceFromShape);
       fillClipShapeIntoMask(clip, s, shape.path, shape.fillRule, deviceFromShape);
     }
@@ -5315,6 +5316,29 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   static bool fitsGpuFloat(const Transform2d& value) {
     return std::all_of(std::begin(value.data), std::end(value.data),
                        [](double coefficient) { return fitsGpuFloat(coefficient); });
+  }
+
+  /// Records a refusal for a shape that covers part of the target but is not drawn, because its
+  /// place in device pixels does not fit in floats. Without this, a mask that lost a black shape
+  /// would show what the shape hides.
+  /// @param bounds Bounds of the shape in local space. A shape without an area draws nothing.
+  /// @param deviceFromLocal Transform that the shape is drawn with.
+  void refuseShapeBeyondFloat(const Box2d& bounds, const Transform2d& deviceFromLocal) {
+    const Box2d deviceBox = deviceFromLocal.transformBox(bounds);
+    const bool fits = fitsGpuFloat(deviceFromLocal) && fitsGpuFloat(deviceBox.topLeft) &&
+                      fitsGpuFloat(deviceBox.bottomRight);
+    if (fits || !(bounds.width() > 0.0 && bounds.height() > 0.0)) {
+      return;
+    }
+    // INVARIANT: Each comparison is false for a coordinate that is not a number. Such a shape has
+    // no known place, so it counts as covering the target.
+    const gpu::Extent2d extent = targetExtent();
+    const bool outside = deviceBox.bottomRight.x <= 0.0 || deviceBox.bottomRight.y <= 0.0 ||
+                         deviceBox.topLeft.x >= extent.width ||
+                         deviceBox.topLeft.y >= extent.height;
+    if (!outside) {
+      cssMaskWorkBudget->recordRefusal();
+    }
   }
 
   static bool isLinearClipPath(const Path& path) {
@@ -6629,15 +6653,24 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// @return The outline, or an empty path when the stroke has no area or is refused. Past a limit
   ///   for one stroke, the rest of the frame is refused too. An outline that is empty for another
   ///   reason leaves out only its stroke, until the points discarded that way pass the frame's cap
-  ///   for stroke outlines. Nothing is built once the frame's geometry has been refused.
+  ///   for stroke outlines. Nothing is built once the frame's geometry has been refused. A stroke
+  ///   that is left out, or that lacks dashes, counts as a refusal for the masks.
+  /// @param[out] leftOutDashes If not null, set to whether dashes past a limit are missing.
   Path buildStrokeOutline(const Path& geometry, const StrokeStyle& style, double flattenTolerance,
-                          const std::optional<Box2d>& dashBounds = std::nullopt) {
+                          const std::optional<Box2d>& dashBounds = std::nullopt,
+                          bool* leftOutDashes = nullptr) {
     if (geometryBudget->rejected()) {
       return Path();
     }
     StrokeRefusal refusal;
     Path outline = geometry.strokeToFill(style, flattenTolerance, /*usedCoarserOutline=*/nullptr,
                                          &refusal, dashBounds);
+    if (leftOutDashes != nullptr) {
+      *leftOutDashes = refusal.leftOutDashes;
+    }
+    if (refusal.refused() || refusal.leftOutDashes || !std::isfinite(style.width)) {
+      cssMaskWorkBudget->recordRefusal();
+    }
     if (outline.empty()) {
       ++(refusal.refused() ? counters.strokeOutlinesRefused : counters.strokeOutlinesEmpty);
       if (refusal.cause == StrokeRefusal::Cause::Limit ||
@@ -7604,6 +7637,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
             static_cast<uint8_t>(std::lround(static_cast<double>(resolved->a) * alphaScale));
       }
       if (resolved && resolved->a != 0) {
+        refuseShapeBeyondFloat(layer.path.bounds(), deviceFromLocalTransform);
         emitSolidFill(layer.path, *resolved, FillRule::NonZero, nullptr, nullptr);
       }
     }
@@ -7616,6 +7650,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     const Box2d bitmapRect(Vector2d::Zero(), Vector2d(bitmap.width, bitmap.height));
     // Resident outline fills are deferred; emit them before this immediate bitmap quad.
     flushPendingBatch();
+    refuseShapeBeyondFloat(bitmapRect, deviceFromBitmap);
     encoder->setTransform(deviceFromBitmap);
     // No specification governs resampling a glyph strike: `image-rendering` applies to images,
     // not glyphs. Strikes use the kernel of an `<image>` with the default `image-rendering:
@@ -8393,6 +8428,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
    *   limits refuse returns a null encode, leaving the frame admitted, instead of rejecting it.
    */
   TextShape textShape(TextShapeCursor& cursor, const Path& path, bool splittable = false) {
+    refuseShapeBeyondFloat(path.bounds(), deviceFromLocalTransform);
     if (!cursor.keeps) {
       return {splittable ? encodeTransientGeometryOrSplit(path, FillRule::NonZero)
                          : encodeTransientGeometry(path, FillRule::NonZero)};
@@ -8656,6 +8692,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (entry.encoded.empty()) {
       return;
     }
+    refuseShapeBeyondFloat(entry.encoded.pathBounds, deviceFromGlyph);
     if (tryAppendGlyphBatch(entry, color, deviceFromGlyph, recordSlot, recordCache)) {
       return;
     }
@@ -9803,8 +9840,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       const auto visibleBounds = [this] { return localTargetBounds(/*padding=*/0.0); };
       if (const std::optional<std::size_t> hit =
               cache.strokeVariantFor(strokeStyle, flattenTolerance, hostFromLocal, visibleBounds)) {
-        return reserveDashWork(cache.strokeVariants[*hit]->dashWorkUnits) ? fromVariant(cache, *hit)
-                                                                          : result;
+        const geode::GeodePathCacheComponent::StrokeVariant& variant = *cache.strokeVariants[*hit];
+        if (variant.leftOutDashes) {
+          cssMaskWorkBudget->recordRefusal();
+        }
+        return reserveDashWork(variant.dashWorkUnits) ? fromVariant(cache, *hit) : result;
       }
 
       const std::optional<std::size_t> dashWorkUnits = reserveDashWork(geometry, strokeStyle);
@@ -9812,7 +9852,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         return result;
       }
       const std::optional<Box2d> dashBounds = dashBoundsFor(*dashWorkUnits);
-      Path stroked = buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBounds);
+      bool leftOutDashes = false;
+      Path stroked =
+          buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBounds, &leftOutDashes);
       if (stroked.empty()) {
         return result;
       }
@@ -9831,6 +9873,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
               .strokedEncode = std::move(*encoded),
               .strokeFillRule = fillRule,
               .dashWorkUnits = *dashWorkUnits,
+              .leftOutDashes = leftOutDashes,
           });
       if (const std::optional<std::size_t> stored = storeStrokeVariant(source, cache, candidate)) {
         return fromVariant(cache, *stored);
@@ -12264,6 +12307,7 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   const Impl::AdmittedEncode fillAdmission =
       impl_->getFillEncodeForPaint(path.sourceEntity, drawPathGeometry, path.fillRule);
   const geode::EncodedPath* fillEncoded = fillAdmission.encoded;
+  impl_->refuseShapeBeyondFloat(fillEncoded->pathBounds, impl_->deviceFromLocalTransform);
 
   // Try to append to a pending batch. Preconditions:
   //  - Source entity valid and geometry stable until the deferred draw flushes.
@@ -12414,6 +12458,7 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
     return;
   }
   const Path& strokedOutline = *strokeDerived.strokedPath;
+  impl_->refuseShapeBeyondFloat(strokeDerived.encoded->pathBounds, impl_->deviceFromLocalTransform);
 
   // Pattern dispatch comes first: a stroke pattern slot was populated by the
   // driver via `endPatternTile(forStroke=true)` and consumed here.
@@ -12491,6 +12536,7 @@ void RendererGeode::drawImage(const ImageResource& image, const ImageParams& par
     return;
   }
   impl_->syncTransform();
+  impl_->refuseShapeBeyondFloat(params.targetRect, impl_->deviceFromLocalTransform);
   ImageRendering imageRendering = params.imageRendering;
   if (imageRendering == ImageRendering::Auto && params.imageRenderingPixelated) {
     imageRendering = ImageRendering::Pixelated;
@@ -12556,6 +12602,7 @@ bool RendererGeode::drawTextureSnapshot(const RendererTextureSnapshot& texture,
 
   impl_->flushPendingBatch();
   impl_->syncTransform();
+  impl_->refuseShapeBeyondFloat(targetRect, impl_->deviceFromLocalTransform);
   if (geodeTexture->backing_) {
     impl_->frameSnapshotBackings.insert(geodeTexture->backing_);
   }
