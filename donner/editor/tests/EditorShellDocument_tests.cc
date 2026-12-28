@@ -1368,7 +1368,7 @@ TEST(EditorShellTest, NoSaveWritesOrDropsRefusedSourceText) {
   const std::string typed = EditorShellTestAccess::Source(shell).getText();
 
   const auto expectNothingSaved = [&](std::string_view error) {
-    EXPECT_THAT(error, testing::HasSubstr("tree-node limit"));
+    EXPECT_THAT(error, testing::HasSubstr("maximum node limit"));
     EXPECT_THAT(ReadTextFile(path), testing::Eq(saved));
     EXPECT_THAT(ReadTextFile(otherPath), testing::Eq("other file"));
     EXPECT_THAT(app.isDirty(), testing::IsTrue());
@@ -1422,7 +1422,7 @@ TEST(EditorShellTest, SaveRequestForRefusedSourceTextAsksWithTheError) {
   EditorShellTestAccess::RequestSave(shell);
 
   EXPECT_THAT(EditorShellTestAccess::NativeSaveRefusal(shell),
-              testing::Optional(testing::HasSubstr("tree-node limit")));
+              testing::Optional(testing::HasSubstr("maximum node limit")));
   EXPECT_THAT(ReadTextFile(path), testing::Eq(kRedRectSvg));
   EXPECT_THAT(EditorShellTestAccess::App(shell).isDirty(), testing::IsTrue());
   EXPECT_THAT(EditorShellTestAccess::SaveFileModalRequested(shell), testing::IsTrue());
