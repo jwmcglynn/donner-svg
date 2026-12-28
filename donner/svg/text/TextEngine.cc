@@ -8111,8 +8111,8 @@ private:
     if (!state.vertical || state.span->pathSpline) {
       return 0.0;
     }
-    // SPEC: CSS Writing Modes 4 section 6.3: line-over is the right side in both vertical writing
-    // modes, so a shift toward line-over is a positive X offset.
+    // SPEC: CSS Writing Modes 4 section 6.4: line-over is right, so shifts toward it add to X.
+    // Only sideways-lr differs; it is laid out as sideways-rl and turned later.
     return alignmentCrossShift(state.span->alignmentBaseline, backend_.fontVMetrics(state.font),
                                state.scale) +
            baselineShift;
