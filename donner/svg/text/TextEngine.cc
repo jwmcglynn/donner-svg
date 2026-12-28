@@ -9449,11 +9449,14 @@ private:
   }
 
   /// Shifts line-relative subtrees toward line-over by \p shiftFor(line, run).
+  /// @param shifts Line-relative shift of each run.
+  /// @param shiftFor Returns the shift of a run on a line.
   template <typename ShiftFn>
-  void shiftLineRelativeRuns(const ShiftFn& shiftFor) {
+  void shiftLineRelativeRuns(std::span<const std::optional<LineRelativeShift>> shifts,
+                             const ShiftFn& shiftFor) {
     const bool vertical = isVertical(params_.writingMode);
     for (size_t i = 0; i < runs_.size(); ++i) {
-      if (runs_[i].onPath) {
+      if (runs_[i].onPath || !shifts[i]) {
         continue;
       }
       for (size_t gi = 0; gi < runs_[i].glyphs.size(); ++gi) {
@@ -9464,15 +9467,21 @@ private:
     }
     for (auto& path : deferredTextPaths_) {
       for (auto& cluster : path.clusters) {
-        cluster.baselineOffset -= shiftFor(0, cluster.runIndex);
+        if (shifts[cluster.runIndex]) {
+          cluster.baselineOffset -= shiftFor(0, cluster.runIndex);
+        }
       }
     }
   }
 
   void applyLineRelativeBaselineShifts() {
-    if (std::none_of(text_.spans.begin(), text_.spans.end(), [](const TextSpan& span) {
-          return FindLineRelativeShift(span).has_value();
-        })) {
+    std::vector<std::optional<LineRelativeShift>> shifts;
+    shifts.reserve(runs_.size());
+    for (size_t i = 0; i < runs_.size(); ++i) {
+      shifts.push_back(FindLineRelativeShift(text_.spans[i]));
+    }
+    if (std::none_of(shifts.begin(), shifts.end(),
+                     [](const auto& shift) { return shift.has_value(); })) {
       return;
     }
     const LineExtent root = rootLineExtent();
@@ -9485,11 +9494,10 @@ private:
       }
       const LineExtent extent = layoutBounds(run.font, run.usedFontSizePx, runCrossShifts_[i],
                                              text_.spans[i].lineHeightPx);
-      const auto shift = FindLineRelativeShift(text_.spans[i]);
       for (size_t gi = 0; gi < run.glyphs.size(); ++gi) {
         const size_t line = glyphLine(i, gi);
         LineExtent& lineExtent = lines.try_emplace(line, root).first->second;
-        if (shift) {
+        if (const auto& shift = shifts[i]) {
           subtrees
               .try_emplace(alignedSubtreeKey(line, *shift, i), AlignedSubtree{shift->keyword, {}})
               .first->second.extent.include(extent);
@@ -9499,10 +9507,8 @@ private:
       }
     }
     growLinesForAlignedSubtrees(lines, subtrees);
-    shiftLineRelativeRuns([&](size_t line, size_t runIndex) {
-      const auto shift = FindLineRelativeShift(text_.spans[runIndex]);
-      const auto found =
-          shift ? subtrees.find(alignedSubtreeKey(line, *shift, runIndex)) : subtrees.end();
+    shiftLineRelativeRuns(shifts, [&](size_t line, size_t runIndex) {
+      const auto found = subtrees.find(alignedSubtreeKey(line, *shifts[runIndex], runIndex));
       return found == subtrees.end() ? 0.0 : alignedSubtreeShift(found->second, lines.at(line));
     });
   }
