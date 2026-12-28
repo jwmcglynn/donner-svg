@@ -27,7 +27,6 @@ Two skills cover your procedural ground — load them instead of working from me
   highlighting and source-location-aware editing (no entity expansion; byte offsets match raw
   source). Fuzzed by `tests/XMLTokenizer_fuzzer.cc` + `tests/xml_tokenizer_corpus/`.
 - `XMLDocument.{h,cc}` / `XMLNode.{h,cc}` — the DOM-ish tree the parser produces.
-- `XMLSourceStore.{h,cc}` — source-text retention for diagnostics and source mapping.
 - `XMLEscape.{h,cc}`, `XMLQualifiedName.h`, `components/` (TreeComponent, AttributesComponent,
   TreeMutationContext) — the tree internals downstream of the parser.
 - `xml_tool.cc` — standalone XML inspection CLI.
@@ -232,8 +231,8 @@ cover _semantic_ variation the byte-level fuzzer would take ages to discover.
   `<style>` elements require the CSS parser. SVG parser calls into CSS parser at these points; make
   sure errors from the CSS parser produce diagnostics attributed to the right source location.
 - **Incremental parsing is now a first-class path.** The editor's structured text editing reparses
-  touched regions and updates the live DOM in place (`XMLIncrementalParser`, `XMLSourceStore`,
-  `XMLTokenizer`); a parser change that only considers the full-document path is half done.
+  touched regions and updates the live DOM in place (`SourceView` in `donner/svg/source/`,
+  `XMLParser`, `XMLTokenizer`); a parser change that only considers the full-document path is half done.
 - **XML and SVG have CLI tools** (`xml_tool.cc`, `svg_parser_tool.cc`) useful for hand-running
   inputs during development. CSS has no CLI tool.
 
