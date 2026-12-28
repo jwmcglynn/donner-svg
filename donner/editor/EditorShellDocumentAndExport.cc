@@ -1382,11 +1382,15 @@ void EditorShell::resetFileDialogInput() {
 }
 
 std::optional<std::string> EditorShell::nativeSaveRefusal() const {
-  if (saveTarget_ != SaveTarget::Document || !documentSyncController_.hasRefusedSourceText() ||
-      textEditor_.isTextChanged() || documentSyncController_.hasPendingSourceTextSync()) {
+  if (saveTarget_ != SaveTarget::Document || !app_.hasDocument()) {
     return std::nullopt;
   }
-  return refusedSourceTextError();
+  if (documentSyncController_.hasRefusedSourceText() && !textEditor_.isTextChanged() &&
+      !documentSyncController_.hasPendingSourceTextSync()) {
+    return refusedSourceTextError();
+  }
+  const ParseResult<std::string> bytes = app_.document().encodeSource(textEditor_.getText());
+  return bytes.hasError() ? std::make_optional(SaveRefusalMessage(bytes.error())) : std::nullopt;
 }
 
 void EditorShell::serviceNativeSaveRequest() {

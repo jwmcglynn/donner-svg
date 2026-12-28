@@ -585,7 +585,7 @@ private:
   /// Why the text in the source pane cannot be saved while the document does not hold it.
   [[nodiscard]] std::string refusedSourceTextError() const;
   /// The error that a native save request shows instead of asking for a path, if the document
-  /// refused the text in the source pane.
+  /// refused the text in the source pane or a file with this text could not be read again.
   [[nodiscard]] std::optional<std::string> nativeSaveRefusal() const;
   /// Answer the pending save request with a native save panel, or with an alert if it is refused.
   void serviceNativeSaveRequest();
