@@ -16,13 +16,8 @@ _COMPOSITOR_GOLDEN_TEST_SRCS = ["CompositorGolden_tests.cc"]
 
 _COMPOSITOR_GOLDEN_TEST_DATA = ["//:donner_splash.svg"]
 
-# Geode implements filters independently of the TinySkia filter build flag, so under the Geode
-# backend the filter verification cases run instead of skipping.
 # Cases that draw filters skip themselves without DONNER_FILTERS_ENABLED.
 _COMPOSITOR_GOLDEN_TEST_DEFINES = select({
-    "//donner/svg/renderer:renderer_backend_geode": ["DONNER_COMPOSITOR_TEST_GEODE"],
-    "//conditions:default": [],
-}) + select({
     "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
     "//conditions:default": [],
 })
@@ -82,7 +77,7 @@ donner_perf_sensitive_cc_library(
         "//donner/svg",
         "//donner/svg/components",
         "//donner/svg/components:reference_invalidation",
-        "//donner/svg/components/filter:components",
+        "//donner/svg/components/filter:filter_support",
         "//donner/svg/components/resources:components",
         "//donner/svg/components/style:style_system",
         "//donner/svg/renderer:pixel_format_utils",
@@ -220,7 +215,7 @@ donner_cc_test(
     shard_count = 4,
     defines = _COMPOSITOR_GOLDEN_TEST_DEFINES,
     opens_gpu_device = True,
-    # Compiles with DONNER_COMPOSITOR_TEST_GEODE in geode.
+    # Compiles with DONNER_FILTERS_ENABLED when filters are on.
     variant_neutral = False,
     variants = ["geode"],
     deps = _COMPOSITOR_GOLDEN_TEST_DEPS,
@@ -266,7 +261,7 @@ donner_cc_test(
         "manual",
         "perf",
     ],
-    # Compiles with DONNER_COMPOSITOR_TEST_GEODE in geode.
+    # Compiles with DONNER_FILTERS_ENABLED when filters are on.
     variant_neutral = False,
     deps = _COMPOSITOR_GOLDEN_TEST_DEPS,
 )

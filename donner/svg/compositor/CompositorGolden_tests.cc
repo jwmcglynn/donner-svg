@@ -255,7 +255,7 @@ RendererBitmap NormalLimitedVerificationOutput() {
 class CompositorVerificationSourceTest : public testing::TestWithParam<bool> {};
 
 TEST_P(CompositorVerificationSourceTest, FullAllowanceMatchesLiteralSource) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   SVGDocument document = MakeVerificationDocument();
@@ -285,7 +285,7 @@ INSTANTIATE_TEST_SUITE_P(Paths, CompositorVerificationSourceTest, testing::Bool(
                          });
 
 TEST(CompositorVerificationTest, LimitedUnverifiedOutputPreservesRetainedPayload) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   SVGDocument document = MakeVerificationDocument();
@@ -316,7 +316,7 @@ TEST(CompositorVerificationTest, LimitedUnverifiedOutputPreservesRetainedPayload
 }
 
 TEST(CompositorVerificationTest, CompleteCachedDiagnosticReportsCompared) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   SVGDocument document = MakeVerificationDocument();
@@ -332,7 +332,7 @@ TEST(CompositorVerificationTest, CompleteCachedDiagnosticReportsCompared) {
 }
 
 TEST(CompositorVerificationTest, LimitedCachedDiagnosticIsInconclusiveAndPreservesOutput) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -357,7 +357,7 @@ TEST(CompositorVerificationTest, LimitedCachedDiagnosticIsInconclusiveAndPreserv
 }
 
 TEST(CompositorVerificationTest, LimitedCachedReuseRemainsInconclusiveAfterBudgetReset) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -388,7 +388,7 @@ TEST(CompositorVerificationTest, LimitedCachedReuseRemainsInconclusiveAfterBudge
 }
 
 TEST(CompositorVerificationTest, CompleteReplacementClearsPartialPayloadProvenance) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   SVGDocument document = MakeVerificationDocument();
@@ -457,7 +457,7 @@ public:
 class CompositorVerificationCaptureTest : public testing::TestWithParam<bool> {};
 
 TEST_P(CompositorVerificationCaptureTest, MissingDiagnosticCapturePreservesPresentationAndCache) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   SVGDocument document = MakeVerificationDocument();
@@ -490,7 +490,7 @@ class CompositorVerificationCancellationTest : public testing::TestWithParam<boo
 
 TEST_P(CompositorVerificationCancellationTest,
        CancelledDiagnosticPreservesPresentationWithoutClaimingComparison) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -533,7 +533,7 @@ INSTANTIATE_TEST_SUITE_P(Stages, CompositorVerificationCancellationTest, testing
                          });
 
 TEST(CompositorVerificationTest, CompletePixelMismatchRemainsFatal) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   // Re-exec before touching Metal instead of inheriting an initialized device across fork.
@@ -4788,7 +4788,7 @@ TEST_F(CompositorGoldenTest, RootOpacityWithMaskedChildOnCachedRootLayer) {
 }
 
 TEST_F(CompositorGoldenTest, RootOpacityWithFilteredChildOnCachedRootLayer) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "Filtered child case requires filter rendering";
 #endif
   for (const MandatoryHintScope scope : {MandatoryHintScope::All, MandatoryHintScope::FilterOnly}) {
@@ -4858,7 +4858,7 @@ TEST_F(CompositorGoldenTest, RootOpacityAndBackgroundColorWithEffectChildrenOnCa
            EffectCase{"filter", "filter=\"url(#blur)\"", true},
        }) {
     SCOPED_TRACE(testCase.name);
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
     if (testCase.requiresFilters) {
       continue;
     }
@@ -4923,7 +4923,7 @@ TEST_F(CompositorGoldenTest, GroupOpacityWithEffectChildrenDoesNotDoubleComposit
            EffectCase{"filter", "filter=\"url(#blur)\"", true},
        }) {
     SCOPED_TRACE(testCase.name);
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
     if (testCase.requiresFilters) {
       continue;
     }

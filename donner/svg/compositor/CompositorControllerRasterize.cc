@@ -24,7 +24,7 @@
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -576,20 +576,17 @@ bool DrawsCopyOf(Registry& registry, Entity target) {
       return true;
     }
   }
-  for (const auto& [entity, image] : registry.view<components::FEImageComponent>().each()) {
-    const Reference reference(image.href);
+  return components::AnyFilterImage(registry, [&](const RcString& href) {
+    const Reference reference(href);
     if (reference.isExternal() || reference.fragment().empty()) {
-      continue;
+      return false;
     }
     const Entity referenced =
         components::FindAttachedEntityByFragment(registry, reference.fragment());
-    if (referenced != entt::null &&
-        (referenced == target || IsDomDescendantOf(registry, referenced, target) ||
-         IsDomDescendantOf(registry, target, referenced))) {
-      return true;
-    }
-  }
-  return false;
+    return referenced != entt::null &&
+           (referenced == target || IsDomDescendantOf(registry, referenced, target) ||
+            IsDomDescendantOf(registry, target, referenced));
+  });
 }
 
 std::unique_ptr<RendererInterface> CompositorController::acquireOffscreen() {
