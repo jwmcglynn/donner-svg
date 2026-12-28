@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,6 +21,7 @@
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/resources/GifAnimation.h"
 #include "donner/svg/resources/NullResourceLoader.h"
+#include "donner/svg/resources/RasterImageDecoder.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 
 namespace donner::svg {
@@ -109,8 +111,8 @@ TEST(ImageLoader, CorruptRasterDataUrlReturnsDataCorrupt) {
 
 TEST(ImageLoader, RejectsMagiclessTgaDecodeBomb) {
   // Regression: an 18-byte TGA header declaring 8000x8000. TGA has no magic
-  // bytes, so stb auto-detects it and its decoder iterates the full declared
-  // pixel grid regardless of input size (CPU-exhaustion decode-bomb). Only
+  // bytes, so a decoder that detects it from its header fields iterates the full
+  // declared pixel grid regardless of input size (CPU-exhaustion decode-bomb). Only
   // PNG/JPEG/GIF/WebP are supported, so this must be rejected before any decode.
   StaticResourceLoader resourceLoader(std::vector<uint8_t>{0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00,
                                                            0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x1F,
@@ -683,14 +685,43 @@ TEST(ImageLoader, ReturnsDataCorruptWhenInfoSucceedsButDecodeFails) {
   ExpectImageLoaderError(imageLoader.fromUri("missing-idat.png"), UrlLoaderError::DataCorrupt);
 }
 
+TEST(ImageLoader, PngAdmissionRunsAfterTheHeaderAndBeforeThePixels) {
+  std::size_t requestedBytes = 0;
+  const auto load = [&requestedBytes](const std::vector<uint8_t>& png, bool admit) {
+    requestedBytes = 0;
+    StaticResourceLoader resourceLoader(png);
+    ImageLoader imageLoader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                            ImageLoader::kDefaultMaximumDecodedImageSize, [&](std::size_t bytes) {
+                              requestedBytes = bytes;
+                              return admit;
+                            });
+    ImageLoader::Result result = imageLoader.fromUri("image.png");
+    EXPECT_THAT(imageLoader.decodedImageAdmissionRefused(),
+                testing::Eq(!admit && requestedBytes != 0));
+    return result;
+  };
+
+  // This file has a valid header, but no pixel data.
+  const std::vector<uint8_t> withoutPixels = PngHeaderWithDimensions(3, 2);
+  ExpectImageLoaderError(load(withoutPixels, /*admit=*/true), UrlLoaderError::DataCorrupt);
+  EXPECT_THAT(requestedBytes, testing::Eq(3u * 2u * 4u));
+  ExpectImageLoaderError(load(withoutPixels, /*admit=*/false), UrlLoaderError::ResourceTooLarge);
+  EXPECT_THAT(requestedBytes, testing::Eq(3u * 2u * 4u));
+
+  std::vector<uint8_t> truncated = withoutPixels;
+  truncated.pop_back();
+  ExpectImageLoaderError(load(truncated, /*admit=*/false), UrlLoaderError::DataCorrupt);
+  EXPECT_THAT(requestedBytes, testing::Eq(0u));
+}
+
 TEST(ImageLoader, RejectsPngWithTruncatedDeclaredIdat) {
   // Regression: a 69-byte truncated PNG whose second IDAT chunk declares a
   // 0x40000000-byte payload while only four payload bytes are present.
-  // stb_image sizes its IDAT accumulation buffer from the declared length
-  // before checking that the data exists, so the decode requests a 2 GiB
-  // allocation and aborts libFuzzer's memory limit (image_loader_fuzzer OOM).
-  // The checked-in corpus seed `regression-png-truncated-idat.png` is the
-  // red-to-green reproducer; this test pins the loader's rejection contract.
+  // A decoder that sizes a buffer from the declared length before checking that
+  // the data exists requests a 2 GiB allocation here and exceeds libFuzzer's
+  // memory limit. The corpus seed `regression-png-truncated-idat.png` of
+  // image_loader_fuzzer is the same file; this test pins the loader's rejection
+  // contract.
   StaticResourceLoader resourceLoader(std::vector<uint8_t>{
       0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,  // PNG signature
       0x00, 0x00, 0x00, 0x0D, 'I',  'H',  'D',  'R',   // IHDR, 13 bytes
@@ -712,8 +743,7 @@ TEST(ImageLoader, RejectsPngWithTruncatedDeclaredIdat) {
 TEST(ImageLoader, LoadsPngWithAncillaryChunkAndSplitIdat) {
   // The declared-length walk must accept well-formed PNGs that carry ancillary
   // chunks and split the zlib stream across multiple IDAT chunks. Both IDAT
-  // chunks carry zero CRCs; stb_image reads and discards chunk CRCs without
-  // verifying them.
+  // chunks carry zero CRCs, which the decoder does not verify.
   StaticResourceLoader resourceLoader(std::vector<uint8_t>{
       0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,  // PNG signature
       0x00, 0x00, 0x00, 0x0D, 'I',  'H',  'D',  'R',   // IHDR, 13 bytes
@@ -721,7 +751,7 @@ TEST(ImageLoader, LoadsPngWithAncillaryChunkAndSplitIdat) {
       0x08, 0x04, 0x00, 0x00, 0x00,                    // bit depth 8, grayscale+alpha
       0xB5, 0x1C, 0x0C, 0x02,                          // IHDR CRC
       0x00, 0x00, 0x00, 0x00, 't',  'E',  'X',  't',   // empty tEXt chunk
-      0x00, 0x00, 0x00, 0x00,                          // CRC (stb_image does not verify it)
+      0x00, 0x00, 0x00, 0x00,                          // CRC (not verified)
       0x00, 0x00, 0x00, 0x05, 'I',  'D',  'A',  'T',   // first IDAT, 5 bytes
       0x78, 0xDA, 0x63, 0xFC, 0xFF, 0x00, 0x00, 0x00, 0x00,
       0x00, 0x00, 0x00, 0x06, 'I',  'D',  'A',  'T',  // second IDAT, 6 bytes
@@ -996,6 +1026,34 @@ TEST(ImageLoader, MultiFrameGifAttachesAnimationAndSingleFrameLeavesNull) {
     EXPECT_THAT(image->animation, testing::IsNull());
     EXPECT_THAT(imageLoader.decodedImageAdmissionRefused(), testing::IsFalse());
   }
+}
+
+TEST(RasterImageDecoder, DecodesTheFirstGifFrameWithoutTheAnimation) {
+  constexpr std::size_t kMaximumBytes = 4u * 4u * 4u;
+  const std::vector<uint8_t> gif = MakeSolidTwoFrameGif();
+  const std::optional<details::RasterImageInfo> info =
+      details::InspectRasterImage(gif, kMaximumBytes);
+  ASSERT_THAT(info, testing::Optional(details::RasterImageInfo{4, 4, kMaximumBytes}));
+  EXPECT_THAT(details::InspectRasterImage(gif, kMaximumBytes - 1u), testing::Eq(std::nullopt));
+
+  const std::optional<ImageResource> image = details::DecodeRasterImage(gif, *info, kMaximumBytes);
+  ASSERT_TRUE(image.has_value());
+  EXPECT_THAT(image->animation, testing::IsNull());
+  std::vector<uint8_t> red;
+  for (int i = 0; i < 16; ++i) {
+    red.insert(red.end(), {255, 0, 0, 255});
+  }
+  editor::tests::CompareBitmapToBitmap(BitmapOf(*image),
+                                       RendererBitmap{.dimensions = Vector2i(4, 4),
+                                                      .pixels = std::move(red),
+                                                      .rowBytes = 16,
+                                                      .alphaType = AlphaType::Unpremultiplied},
+                                       "raster_decoder_first_gif_frame",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const std::vector<uint8_t> headerOnly(gif.begin(), gif.begin() + 13);
+  EXPECT_THAT(details::InspectRasterImage(headerOnly, kMaximumBytes), testing::Optional(*info));
+  EXPECT_FALSE(details::DecodeRasterImage(headerOnly, *info, kMaximumBytes).has_value());
 }
 
 }  // namespace

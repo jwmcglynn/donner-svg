@@ -106,6 +106,7 @@ donner_cc_library(
         ":image_resource",
         ":url_loader",
         "//donner/base",
+        "//donner/base/encoding:png_decoder",
         "//donner/base/parser",
         "@stb//:image",
     ],
