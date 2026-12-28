@@ -4942,6 +4942,17 @@ async function finishAnimationPreview({
   }
 }
 
+// Finish `work` within the stall guard, or fail with `message`. Unlike `awaitBefore`, a poll also
+// ends before the case's own timeout, so a wait that starts late in a case still names itself.
+async function withinStallGuard<T>(work: () => Promise<T>, message: string): Promise<T> {
+  const outcome: { value?: T } = {};
+  await expect.poll(async () => {
+    outcome.value = await work();
+    return true;
+  }, { timeout: stallGuardFor(test.info().timeout), message }).toBe(true);
+  return outcome.value as T;
+}
+
 async function exerciseAnimationPointerPulse({
   page,
   testInfo,
@@ -4982,16 +4993,12 @@ async function exerciseAnimationPointerPulse({
   const initialPulseDecisions: unknown[] = [];
   const queuedPulseDecisions: unknown[] = [];
   try {
-    await Promise.all(
-      page.workers().map((worker) =>
-        boundBrowserDiagnostic(
-          worker.evaluate(() => {
-            (globalThis as unknown as Record<string, unknown>).__donnerPreviewPointerTrace = [];
-          }),
-          1000,
-        )
-      ),
-    );
+    if (interactionCaptureOwner === null) throw new Error("animation owner is unavailable");
+    // Only the canvas owner runs the editor shell, which writes this trace.
+    await withinStallGuard(() =>
+      interactionCaptureOwner.evaluate(() => {
+        (globalThis as unknown as Record<string, unknown>).__donnerPreviewPointerTrace = [];
+      }), "the canvas owner starts a new preview pointer trace");
     const pad = { x: box.x + originX + 184 * scale, y: box.y + originY + 314 * scale };
     const padRegion = {
       x: box.x + originX + 80 * scale,
@@ -5238,18 +5245,14 @@ async function exerciseAnimationPointerPulse({
   } finally {
     orbProbe.setTraceScreenshots(false);
     await removeRasterYieldDelay?.();
-    const pointerTraces = await Promise.all(
-      page.workers().map((worker) =>
-        boundBrowserDiagnostic(
-          worker.evaluate(() => {
-            const scope = globalThis as unknown as Record<string, unknown>;
-            const trace = scope.__donnerPreviewPointerTrace;
-            delete scope.__donnerPreviewPointerTrace;
-            return trace;
-          }),
-          1000,
-        )
-      ),
+    const pointerTrace = interactionCaptureOwner === null ? null : await boundBrowserDiagnostic(
+      interactionCaptureOwner.evaluate(() => {
+        const scope = globalThis as unknown as Record<string, unknown>;
+        const trace = scope.__donnerPreviewPointerTrace;
+        delete scope.__donnerPreviewPointerTrace;
+        return trace;
+      }),
+      1000,
     );
     const pulsePath = testInfo.outputPath("animation-pulse-input.json");
     await writeFile(
@@ -5270,7 +5273,7 @@ async function exerciseAnimationPointerPulse({
           initialPulseDecisions,
           queuedPulseDecisions,
           pulseScreenshots: orbProbe.screenshots,
-          pointerTraces,
+          pointerTrace,
         },
         null,
         2,
