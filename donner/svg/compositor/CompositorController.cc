@@ -1757,11 +1757,14 @@ void CompositorController::prepareIdEditsBeforeFrame(Registry& registry) {
   if (renderer().debugGeometryOverlay()) {
     // The debug geometry overlay renders one flat full-document frame and returns before
     // `consumeIdEdits`; clear pending id edits here so they do not leak into a later normal frame.
-    state->changedIds.clear();
-    state->changedIdEntities.clear();
+    state->clearChangedIds();
     return;
   }
   if (!state->hasBeenBuilt) {
+    return;
+  }
+  if (state->tooManyChangedIds) {
+    rootDirty_ = true;
     return;
   }
   const std::uint8_t selectorDeps = IdEditSelectorDependencies(registry, state->changedIds);

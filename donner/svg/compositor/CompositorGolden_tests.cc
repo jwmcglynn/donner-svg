@@ -1886,6 +1886,37 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingSmilAnimationRedrawsTarget) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// After too many `id` edits before one frame, everything is drawn again, also what refers to an id.
+TEST_F(CompositorGoldenTest, TooManyIdEditsRedrawReferences) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient>
+      <rect width="200" height="100" fill="white"/>
+      <rect x="10" y="10" width="60" height="40" fill="url(#ref) green"/>
+      <rect id="other" x="150" y="10" width="30" height="30" fill="blue"/>
+    </svg>)svg");
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(viewport_);
+  const Entity otherEntity = document.querySelector("#other")->unsafeEntityHandle().entity();
+  ASSERT_EQ(compositor.promoteEntity(otherEntity, InteractionHint::Selection),
+            CompositorController::PromoteResult::PromotedLayer);
+  compositor.renderFrame(viewport_);
+
+  SVGElement gradient = *document.querySelector("#g");
+  for (int i = 0; i < 1100; ++i) {
+    gradient.setId("g" + std::to_string(i));
+  }
+  gradient.setId("ref");
+  ASSERT_TRUE(document.unsafeRegistry().ctx().get<components::RenderTreeState>().tooManyChangedIds);
+  compositor.renderFrame(viewport_);
+
+  svg::Renderer referenceRenderer;
+  RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+  editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                       "too_many_id_edits",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 // Repeated `setId` calls before one frame deduplicate `changedIdEntities`, `removeAttribute("id")`
 // records the removed id, and destroying an edited entity before `renderFrame` does not crash.
 TEST_F(CompositorGoldenTest, IdEditDeduplicatesEntitiesHandlesRemoveAndDestroyedEntity) {
