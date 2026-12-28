@@ -750,10 +750,12 @@ std::optional<Transform2d> resolveGradientPathTransform(
 /// objectBoundingBox bounds, singular gradientTransform). Shared by the
 /// linear and radial resolvers - they only differ in which start/end /
 /// center/radius fields they then read from the typed gradient component.
+/// @param[out] lost Set if there is no frame only because its transform is not
+///   finite or has no usable inverse, although it is not singular.
 std::optional<ResolvedGradientFrame> resolveGradientFrame(
     const EntityHandle handle, const components::ComputedGradientComponent& computedGradient,
     const Box2d& pathBounds, const Box2d& viewBox,
-    const std::optional<components::PaintContextRemap>& contextRemap) {
+    const std::optional<components::PaintContextRemap>& contextRemap, bool& lost) {
   const bool objectBoundingBox = computedGradient.gradientUnits == GradientUnits::ObjectBoundingBox;
 
   // Paints inherited through `context-fill` / `context-stroke` are evaluated in the context
@@ -790,17 +792,20 @@ std::optional<ResolvedGradientFrame> resolveGradientFrame(
       resolveGradientPathTransform(handle, objectBoundingBox, referenceBounds, userSpaceViewBox,
                                    contextRemap, computedGradient.fontMetrics);
   if (!maybePathFromGradient.has_value()) {
+    lost = true;
     return std::nullopt;
   }
   const Transform2d& pathFromGradient = *maybePathFromGradient;
   const double determinant = pathFromGradient.determinant();
   if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12) {
+    lost = !IsSingular(pathFromGradient);
     return std::nullopt;
   }
 
   ResolvedGradientFrame frame;
   frame.gradientFromPath = pathFromGradient.inverse();
   if (!IsFiniteGradientTransform(frame.gradientFromPath)) {
+    lost = true;
     return std::nullopt;
   }
   frame.coordBounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
@@ -829,6 +834,8 @@ struct GradientStopCharge {
   bool refused = false;
   /// Set when `reserve` charged the draw's stops.
   bool charged = false;
+  /// Set when the gradient has something to paint, but its transform cannot be used.
+  bool lost = false;
 
   /// Charges \p stops. @return Whether the draw may convert them.
   bool admit(std::size_t stops) {
@@ -948,9 +955,12 @@ std::optional<geode::LinearGradientParams> resolveLinearGradientParams(
     // Not a linear gradient - caller will try the radial resolver next.
     return std::nullopt;
   }
+  if (computedGradient->stops.empty()) {
+    return std::nullopt;
+  }
 
-  auto frame =
-      resolveGradientFrame(handle, *computedGradient, pathBounds, viewBox, ref.contextRemap);
+  auto frame = resolveGradientFrame(handle, *computedGradient, pathBounds, viewBox,
+                                    ref.contextRemap, charge.lost);
   if (!frame.has_value()) {
     return std::nullopt;
   }
@@ -962,7 +972,7 @@ std::optional<geode::LinearGradientParams> resolveLinearGradientParams(
       resolveGradientCoords(linear->x2, linear->y2, frame->coordBounds, frame->numbersArePercent,
                             computedGradient->fontMetrics);
 
-  if (computedGradient->stops.empty() || !charge.admit(computedGradient->stops.size())) {
+  if (!charge.admit(computedGradient->stops.size())) {
     return std::nullopt;
   }
 
@@ -1069,15 +1079,16 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
     return std::nullopt;
   }
 
-  auto frame =
-      resolveGradientFrame(handle, *computedGradient, pathBounds, viewBox, ref.contextRemap);
-  if (!frame.has_value()) {
-    // Recognized as radial but frame is degenerate (singular transform, etc).
-    // Drop the draw - no meaningful output possible.
+  if (computedGradient->stops.empty()) {
     return ResolvedRadialGradient{};
   }
 
-  if (computedGradient->stops.empty()) {
+  auto frame = resolveGradientFrame(handle, *computedGradient, pathBounds, viewBox,
+                                    ref.contextRemap, charge.lost);
+  if (!frame.has_value()) {
+    // Recognized as radial but frame is degenerate (singular transform, etc).
+    // Drop the draw - no meaningful output possible.
+    charge.lost = charge.lost && radial->r.value >= 0.0 && radial->fr.value >= 0.0;
     return ResolvedRadialGradient{};
   }
 
@@ -1127,6 +1138,47 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
   ResolvedRadialGradient out;
   out.gradient = std::move(params);
   return out;
+}
+
+/// Whether a number that the gradient shaders compute fits in their floats.
+bool FitsShaderFloat(double value) {
+  return std::isfinite(value) && std::abs(value) <= std::numeric_limits<float>::max();
+}
+
+/// Furthest distance from \p origin to a point of \p pathBounds, in gradient units.
+double GradientReach(const Transform2d& gradientFromPath, const Box2d& pathBounds,
+                     const Vector2d& origin) {
+  const Box2d box = gradientFromPath.transformBox(pathBounds);
+  return Vector2d(
+             std::max(std::abs(box.topLeft.x - origin.x), std::abs(box.bottomRight.x - origin.x)),
+             std::max(std::abs(box.topLeft.y - origin.y), std::abs(box.bottomRight.y - origin.y)))
+      .length();
+}
+
+/// Whether the shader can compute the position along \p gradient for the points of \p pathBounds.
+/// It divides the product of two vectors by the square of one of them.
+bool FitsGradientShader(const geode::LinearGradientParams& gradient, const Box2d& pathBounds) {
+  const double axis = (gradient.endGrad - gradient.startGrad).length();
+  const double reach = GradientReach(gradient.gradientFromPath, pathBounds, gradient.startGrad);
+  return FitsShaderFloat(axis * axis) && FitsShaderFloat(axis * reach) &&
+         FitsShaderFloat(gradient.startGrad.length());
+}
+
+/// \ref FitsGradientShader for a radial gradient. Between two circles with one center, the shader
+/// divides a distance by a radius. Between others, it solves a quadratic equation, whose terms are
+/// products of four lengths.
+bool FitsGradientShader(const geode::RadialGradientParams& gradient, const Box2d& pathBounds) {
+  const double offset = (gradient.center - gradient.focalCenter).length();
+  const double growth = gradient.radius - gradient.focalRadius;
+  const double reach = GradientReach(gradient.gradientFromPath, pathBounds, gradient.focalCenter);
+  if (!FitsShaderFloat(gradient.center.length()) || !FitsShaderFloat(gradient.radius) ||
+      !FitsShaderFloat(gradient.focalRadius) || !FitsShaderFloat(reach * reach)) {
+    return false;
+  }
+  const double growthSquared = offset * offset + growth * growth;
+  const double reachSquared = reach * reach + gradient.focalRadius * gradient.focalRadius;
+  return offset == 0.0 || (FitsShaderFloat(growthSquared) && FitsShaderFloat(reachSquared) &&
+                           FitsShaderFloat(growthSquared * reachSquared));
 }
 
 struct RendererGeodeTextureKey {
@@ -9956,9 +10008,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// Resolves \p ref against \p geometryBounds into \p out, converting its stops into \p stops
   /// once \p charge admits them. Once the frame's stop budget or geometry budget has refused a
   /// draw, the frame draws nothing more, as on the CPU renderer, so nothing is resolved or
-  /// converted and \p out is marked refused.
+  /// converted and \p out is marked refused. A gradient whose numbers cannot be evaluated counts as
+  /// a refusal for the masks if it can be seen.
+  /// @param paintedPath Path that is painted, or null if it is not known.
   void resolveGradient(const components::PaintResolvedReference& ref, const Box2d& geometryBounds,
-                       float opacity, std::vector<geode::LinearGradientParams::Stop>& stops,
+                       const Path* paintedPath, float opacity,
+                       std::vector<geode::LinearGradientParams::Stop>& stops,
                        GradientStopCharge& charge, ResolvedGradientPaint& out) {
     out = ResolvedGradientPaint{};
     out.resolved = true;
@@ -9973,6 +10028,22 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                                paint.currentColor, opacity, stops, charge);
     }
     out.refused = charge.refused;
+
+    const bool lost =
+        charge.lost ||
+        (out.linearParams() != nullptr &&
+         !FitsGradientShader(*out.linearParams(), geometryBounds)) ||
+        (out.radialParams() != nullptr && !FitsGradientShader(*out.radialParams(), geometryBounds));
+    if (lost && opacity > 0.0f && isVisibleOnTarget(paintedPath)) {
+      cssMaskWorkBudget->recordRefusal();
+    }
+  }
+
+  /// Whether a part of \p path can be seen on the target. A path that is not known can be.
+  bool isVisibleOnTarget(const Path* path) const {
+    const gpu::Extent2d extent = targetExtent();
+    return path == nullptr || IsVisibleOnSurface(path->bounds(), deviceFromLocalTransform,
+                                                 Vector2d(extent.width, extent.height));
   }
 
   /// Resolves the fill batch's gradient into \p out, charging its stops, so the batch can carry it
@@ -9991,8 +10062,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return false;
     }
     GradientStopCharge charge = gradientStopCharge();
-    resolveGradient(*ref, geometryPath.bounds(), static_cast<float>(effectiveOpacity),
-                    gradientStopScratch, charge, out);
+    resolveGradient(*ref, geometryPath.bounds(), &geometryPath,
+                    static_cast<float>(effectiveOpacity), gradientStopScratch, charge, out);
     return out.batchable();
   }
 
@@ -10033,7 +10104,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return;
     }
     GradientStopCharge charge = gradientStopCharge();
-    resolveGradient(*ref, bounds, static_cast<float>(opacity), stops, charge, out);
+    resolveGradient(*ref, bounds, /*paintedPath=*/nullptr, static_cast<float>(opacity), stops,
+                    charge, out);
   }
 
   /// The gradient paint a text run draws with. A run with a paint of its own resolves it once
@@ -10188,7 +10260,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
     ResolvedGradientPaint resolved;
     GradientStopCharge charge = gradientStopCharge();
-    resolveGradient(ref, geometryPath.bounds(), opacity, gradientStopScratch, charge, resolved);
+    resolveGradient(ref, geometryPath.bounds(), &drawPath, opacity, gradientStopScratch, charge,
+                    resolved);
     return drawResolvedGradient(resolved, drawPath, rule, precomputedEncoded, residentSlot,
                                 gradientResidentSlot);
   }
