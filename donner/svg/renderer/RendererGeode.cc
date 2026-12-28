@@ -13405,6 +13405,12 @@ void RendererGeode::injectTransformedResampleArenaWriteFailureForTesting() {
   impl_->failNextTransformedResampleArenaWriteForTesting = true;
 }
 
+void RendererGeode::injectFrameRecordingErrorForTesting() {
+  const gpu::Status refused =
+      impl_->frameGpuEncoder->copyTextureToTexture(gpu::Texture(), gpu::Texture(), gpu::Extent2d{});
+  UTILS_RELEASE_ASSERT_MSG(refused.hasError(), "A copy between two null textures must be refused");
+}
+
 void RendererGeode::injectFrameEncoderCloseFailureForTesting(std::size_t successfulCloses) {
   impl_->failFrameEncoderCloseForTesting = successfulCloses;
 }

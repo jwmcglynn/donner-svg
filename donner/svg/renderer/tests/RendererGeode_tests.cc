@@ -1247,16 +1247,25 @@ TEST_F(RendererGeodeTest, AFrameSplitTakesTheCrossSubmitCompletionWait) {
 /// Every pop that retires an encoder records through the frame right afterwards, so each has to
 /// notice the abandonment its own retire caused rather than the one it checked for on entry.
 class FrameEncoderCloseFailureTest : public RendererGeodeTest,
-                                     public testing::WithParamInterface<const char*> {};
+                                     public testing::WithParamInterface<const char*> {
+protected:
+  enum class Failure { Close, Recording };
 
-TEST_P(FrameEncoderCloseFailureTest, APopWhoseCloseFailsAbandonsInsteadOfRecording) {
+  /// Draws into a surface of the kind that the parameter names, injects \p failure, and checks
+  /// that the pop abandons the frame.
+  void expectPopAbandonsTheFrame(Failure failure);
+};
+
+void FrameEncoderCloseFailureTest::expectPopAbandonsTheFrame(Failure failure) {
   using namespace components;
   const std::string_view kind = GetParam();
   std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
-  // Every retire closes, so the failure lands on the pop's own retire.
-  renderer.setMaximumPassesPerFrameCommandBufferForTesting(1);
+  if (failure == Failure::Close) {
+    // Every retire closes, so the failure lands on the pop's own retire.
+    renderer.setMaximumPassesPerFrameCommandBufferForTesting(1);
+  }
   beginFrame(renderer);
   ASSERT_THAT(device->counters(), testing::NotNull());
   const geode::GeodeCounters* counters = device->counters();
@@ -1275,7 +1284,11 @@ TEST_P(FrameEncoderCloseFailureTest, APopWhoseCloseFailsAbandonsInsteadOfRecordi
   }
   renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
   renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
-  renderer.injectFrameEncoderCloseFailureForTesting();
+  if (failure == Failure::Close) {
+    renderer.injectFrameEncoderCloseFailureForTesting();
+  } else {
+    renderer.injectFrameRecordingErrorForTesting();
+  }
 
   if (kind == "Mask") {
     renderer.transitionMaskToContent();
@@ -1297,6 +1310,16 @@ TEST_P(FrameEncoderCloseFailureTest, APopWhoseCloseFailsAbandonsInsteadOfRecordi
       << "a frame abandoned by a failed close must reach the queue with nothing";
   EXPECT_THAT(counters->commandBuffers, testing::Eq(0u));
   EXPECT_THAT(renderer.takeSnapshot().empty(), testing::IsTrue());
+}
+
+TEST_P(FrameEncoderCloseFailureTest, APopWhoseCloseFailsAbandonsInsteadOfRecording) {
+  expectPopAbandonsTheFrame(Failure::Close);
+}
+
+/// The surface stays below the pass bound, so its pop would not close the command buffer if
+/// nothing had gone wrong.
+TEST_P(FrameEncoderCloseFailureTest, APopAfterARecordingErrorAbandonsInsteadOfRecording) {
+  expectPopAbandonsTheFrame(Failure::Recording);
 }
 
 INSTANTIATE_TEST_SUITE_P(EveryPopThatRetires, FrameEncoderCloseFailureTest,
