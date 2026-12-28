@@ -54,6 +54,7 @@ constexpr std::string_view kSourceSans = "SourceSansPro-Regular.ttf";
 constexpr std::string_view kMplus = "MPLUS1p-Regular.ttf";
 constexpr std::string_view kAmiri = "Amiri-Regular.ttf";
 constexpr std::string_view kNotoMono = "NotoMono-Regular.ttf";
+constexpr std::string_view kNotoEmoji = "NotoEmoji-Regular.ttf";
 constexpr std::string_view kTwemoji =
     "case-scoped/text/color-font/svg-font/TwitterColorEmoji.subset.ttf";
 
@@ -570,6 +571,34 @@ TEST_P(TextBaselineOrientationTest, MarksOnUprightCharactersArePlacedOnThem) {
       expected = {expected[0], expected[3]};
     }
     EXPECT_THAT(actual, Pointwise(PlacedNear(kTolerance), expected));
+  }
+}
+
+TEST_P(TextBaselineOrientationTest, MarksTakeTheOrientationOfTheirBaseWhateverTheirOwn) {
+  struct Case {
+    std::string_view font;
+    std::string_view text;
+    std::string_view equivalentOrientation;
+  };
+  for (const Case& test : {
+           // This font gives the accent an advance.
+           Case{kNotoMono, "&#xA9;&#x301;&#xA9;", "upright"},
+           // The enclosing keycap is upright by itself, and the digit is rotated.
+           Case{kNotoEmoji, "1&#x20E3;1", "sideways"},
+       }) {
+    SCOPED_TRACE(test.text);
+    const auto layoutOriented = [&](std::string_view orientation) {
+      return layout(
+          "<text x='100' y='100' font-size='40' writing-mode='vertical-rl' "
+          "text-orientation='" +
+              std::string(orientation) + "'>" + std::string(test.text) + "</text>",
+          test.font);
+    };
+    const LaidOutText mixed = layoutOriented("mixed");
+    const LaidOutText uniform = layoutOriented(test.equivalentOrientation);
+    ASSERT_THAT(uniform.glyphs, SizeIs(3));
+    EXPECT_EQ(mixed.rotations(), uniform.rotations());
+    EXPECT_THAT(mixed.placements(), Pointwise(PlacedNear(kTolerance), uniform.placements()));
   }
 }
 
