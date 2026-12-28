@@ -1913,8 +1913,8 @@ text_font_properties	prop:font-weight	partial	medium	S	yes
 text_font_properties	val:font-weight/normal	conformant	low	-	yes
 text_font_properties	val:font-weight/bold	conformant	medium	-	yes
 text_font_properties	val:font-weight/<number [1,1000]>	partial	low	S	yes
-text_font_properties	val:font-weight/bolder	divergent	low	S	yes
-text_font_properties	val:font-weight/lighter	divergent	low	S	yes
+text_font_properties	val:font-weight/bolder	conformant	low	-	yes
+text_font_properties	val:font-weight/lighter	conformant	low	-	yes
 text_font_properties	prop:font-width	missing	low	S	no
 text_font_properties	prop:font-stretch	partial	low	S	yes
 text_font_properties	val:font-width/ultra-condensed	conformant	low	-	yes

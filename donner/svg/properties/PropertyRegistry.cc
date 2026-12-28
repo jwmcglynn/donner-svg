@@ -2285,6 +2285,24 @@ constexpr std::pair<std::string_view, int> kFontWeightKeywords[] = {
     {"lighter", PropertyRegistry::kFontWeightLighter},
 };
 
+/// Computes `bolder` from the inherited weight.
+/// @see https://www.w3.org/TR/css-fonts-4/#relative-weights
+int BolderFontWeight(int inherited) {
+  if (inherited < 350) {
+    return 400;
+  }
+  return inherited < 550 ? 700 : std::max(inherited, 900);
+}
+
+/// Computes `lighter` from the inherited weight.
+/// @see https://www.w3.org/TR/css-fonts-4/#relative-weights
+int LighterFontWeight(int inherited) {
+  if (inherited < 550) {
+    return std::min(inherited, 100);
+  }
+  return inherited < 750 ? 400 : 700;
+}
+
 ParseResult<int> ParseFontWeight(std::span<const css::ComponentValue> components) {
   if (const auto keyword = ParseKeyword(components, kFontWeightKeywords)) {
     return *keyword;
@@ -5466,27 +5484,9 @@ void PropertyRegistry::resolveTextDecorationThickness(double rootFontSizePx) {
 void PropertyRegistry::resolveFontWeight(int parentFontWeight) {
   const int fw = fontWeight.get().value();
   if (fw == kFontWeightBolder) {
-    // CSS Fonts Level 4 §2.5: bolder relative to inherited weight.
-    int resolved;
-    if (parentFontWeight < 350) {
-      resolved = 400;
-    } else if (parentFontWeight <= 550) {
-      resolved = 700;
-    } else {
-      resolved = 900;
-    }
-    fontWeight.value = resolved;
+    fontWeight.value = BolderFontWeight(parentFontWeight);
   } else if (fw == kFontWeightLighter) {
-    // CSS Fonts Level 4 §2.5: lighter relative to inherited weight.
-    int resolved;
-    if (parentFontWeight <= 550) {
-      resolved = 100;
-    } else if (parentFontWeight <= 750) {
-      resolved = 400;
-    } else {
-      resolved = 700;
-    }
-    fontWeight.value = resolved;
+    fontWeight.value = LighterFontWeight(parentFontWeight);
   }
 }
 
