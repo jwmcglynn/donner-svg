@@ -65,7 +65,7 @@ enum class Fault : std::uint8_t {
   TruncatedFile,           //!< The file ends early.
   UnknownCriticalChunk,    //!< A chunk that may not be skipped is unknown.
   SecondHeader,            //!< A second header chunk.
-  LateTransparency,        //!< A transparency chunk after the pixel data.
+  LateTransparency,        //!< A transparency chunk after the pixel data, which has no effect.
   TruncatedCompression,    //!< The compressed data ends early. May only lose the checksum.
   DuplicateChunk,          //!< A chunk occurs twice in a row.
   SwappedChunks,           //!< Two chunks have changed places.
@@ -73,22 +73,13 @@ enum class Fault : std::uint8_t {
   kMaxValue = CorruptByte  //!< For FuzzedDataProvider.
 };
 
-/// Returns true if a decoder has to reject every file with \p fault.
+/// The faults with which a decoder has to reject every file.
+constexpr std::array<Fault, 5> kFatalFaults = {Fault::ShortImageData, Fault::InvalidFilterType,
+                                               Fault::TruncatedFile, Fault::UnknownCriticalChunk,
+                                               Fault::SecondHeader};
+
 bool AlwaysFails(Fault fault) {
-  switch (fault) {
-    case Fault::ShortImageData:
-    case Fault::InvalidFilterType:
-    case Fault::TruncatedFile:
-    case Fault::UnknownCriticalChunk:
-    case Fault::SecondHeader:
-    case Fault::LateTransparency: return true;
-    case Fault::None:
-    case Fault::TruncatedCompression:
-    case Fault::DuplicateChunk:
-    case Fault::SwappedChunks:
-    case Fault::CorruptByte: return false;
-  }
-  return false;
+  return std::find(kFatalFaults.begin(), kFatalFaults.end(), fault) != kFatalFaults.end();
 }
 
 struct ExtraChunk {
@@ -200,6 +191,30 @@ private:
   }
 };
 
+/// Returns the alpha of a pixel in a format without an alpha channel or palette.
+std::uint8_t ColorKeyAlpha(const FileSpec& spec, std::size_t x, std::size_t y) {
+  if (!spec.hasTransparentColor()) {
+    return 255;
+  }
+  for (std::size_t channel = 0; channel < spec.channels(); ++channel) {
+    if (spec.sample(x, y, channel) !=
+        spec.transparentSample(channel) % (1u << spec.format.bitDepth)) {
+      return 255;
+    }
+  }
+  return 0;
+}
+
+/// Returns the color of a palette entry, or opaque black past the end of the palette.
+std::array<std::uint8_t, 4> PaletteColor(const FileSpec& spec, std::size_t index) {
+  if (index >= spec.paletteSize) {
+    return {0, 0, 0, 255};
+  }
+  const bool hasAlpha = spec.hasTransparency && index < spec.transparency.size();
+  return {spec.palette[index * 3u], spec.palette[index * 3u + 1u], spec.palette[index * 3u + 2u],
+          hasAlpha ? spec.transparency[index] : std::uint8_t{255}};
+}
+
 std::array<std::uint8_t, 4> ExpectedPixel(const FileSpec& spec, std::size_t x, std::size_t y) {
   const auto level = [&](std::size_t channel) {
     const std::uint32_t sample = spec.sample(x, y, channel);
@@ -207,34 +222,13 @@ std::array<std::uint8_t, 4> ExpectedPixel(const FileSpec& spec, std::size_t x, s
     return static_cast<std::uint8_t>(spec.format.bitDepth == 16 ? sample / 256u
                                                                 : sample * 255u / maximum);
   };
-  const auto colorAlpha = [&]() -> std::uint8_t {
-    if (!spec.hasTransparentColor()) {
-      return 255;
-    }
-    for (std::size_t channel = 0; channel < spec.channels(); ++channel) {
-      if (spec.sample(x, y, channel) !=
-          spec.transparentSample(channel) % (1u << spec.format.bitDepth)) {
-        return 255;
-      }
-    }
-    return 0;
-  };
 
   switch (spec.format.colorType) {
-    case kGray: return {level(0), level(0), level(0), colorAlpha()};
-    case kRgb: return {level(0), level(1), level(2), colorAlpha()};
+    case kGray: return {level(0), level(0), level(0), ColorKeyAlpha(spec, x, y)};
+    case kRgb: return {level(0), level(1), level(2), ColorKeyAlpha(spec, x, y)};
     case kGrayAlpha: return {level(0), level(0), level(0), level(1)};
     case kRgba: return {level(0), level(1), level(2), level(3)};
-    default: {
-      const std::size_t index = spec.sample(x, y, 0);
-      if (index >= spec.paletteSize) {
-        return {0, 0, 0, 255};
-      }
-      const bool hasAlpha = spec.hasTransparency && index < spec.transparency.size();
-      return {spec.palette[index * 3u], spec.palette[index * 3u + 1u],
-              spec.palette[index * 3u + 2u],
-              hasAlpha ? spec.transparency[index] : std::uint8_t{255}};
-    }
+    default: return PaletteColor(spec, spec.sample(x, y, 0));
   }
 }
 
@@ -419,6 +413,39 @@ void AppendImageData(std::vector<Chunk>& chunks, const FileSpec& spec, const Byt
   chunks.push_back({"IDAT", Bytes(begin, compressed.end())});
 }
 
+/// Returns the contents of the transparency chunk of an image without a palette.
+Bytes TransparentColorData(const FileSpec& spec) {
+  Bytes data;
+  for (std::size_t channel = 0; channel < spec.channels(); ++channel) {
+    const std::uint32_t value = spec.transparentSample(channel);
+    data.push_back(static_cast<std::uint8_t>(value >> 8));
+    data.push_back(static_cast<std::uint8_t>(value));
+  }
+  return data;
+}
+
+/// Inserts \p chunk before the one at \p position, or at the end. Positions wrap around.
+void InsertChunk(std::vector<Chunk>& chunks, std::size_t position, Chunk chunk) {
+  const std::size_t index = position % (chunks.size() + 1u);
+  chunks.insert(chunks.begin() + static_cast<std::ptrdiff_t>(index), std::move(chunk));
+}
+
+/// Adds the fault to \p chunks, which are not empty, if it is one of their number, types or order.
+void ApplyChunkFault(const FileSpec& spec, std::vector<Chunk>& chunks) {
+  if (spec.fault == Fault::UnknownCriticalChunk) {
+    InsertChunk(chunks, spec.faultPosition, Chunk{"IDAt", {}});
+  } else if (spec.fault == Fault::SecondHeader) {
+    InsertChunk(chunks, spec.faultPosition, Chunk{"IHDR", HeaderData(spec)});
+  } else if (spec.fault == Fault::LateTransparency) {
+    chunks.push_back({"tRNS", Bytes(spec.channels() * 2u, 0)});
+  } else if (spec.fault == Fault::DuplicateChunk) {
+    const std::size_t position = spec.faultPosition % chunks.size();
+    InsertChunk(chunks, position, chunks[position]);
+  } else if (spec.fault == Fault::SwappedChunks) {
+    std::swap(chunks[spec.faultPosition % chunks.size()], chunks[spec.faultValue % chunks.size()]);
+  }
+}
+
 /// Returns the chunks between the header and the end of the image.
 std::vector<Chunk> BuildChunks(const FileSpec& spec) {
   std::vector<Chunk> chunks;
@@ -428,34 +455,14 @@ std::vector<Chunk> BuildChunks(const FileSpec& spec) {
   if (spec.hasTransparency && spec.format.colorType == kPalette) {
     chunks.push_back({"tRNS", spec.transparency});
   } else if (spec.hasTransparentColor()) {
-    Bytes data;
-    for (std::size_t channel = 0; channel < spec.channels(); ++channel) {
-      const std::uint32_t value = spec.transparentSample(channel);
-      data.push_back(static_cast<std::uint8_t>(value >> 8));
-      data.push_back(static_cast<std::uint8_t>(value));
-    }
-    chunks.push_back({"tRNS", std::move(data)});
+    chunks.push_back({"tRNS", TransparentColorData(spec)});
   }
   AppendImageData(chunks, spec, Compress(spec, BuildRows(spec)));
 
-  const auto positionOf = [&chunks](std::size_t position) {
-    return chunks.begin() + static_cast<std::ptrdiff_t>(position % (chunks.size() + 1u));
-  };
   for (const ExtraChunk& extra : spec.extraChunks) {
-    chunks.insert(positionOf(extra.position), Chunk{extra.type, Bytes(extra.size, 0xA5)});
+    InsertChunk(chunks, extra.position, Chunk{extra.type, Bytes(extra.size, 0xA5)});
   }
-  if (spec.fault == Fault::UnknownCriticalChunk) {
-    chunks.insert(positionOf(spec.faultPosition), Chunk{"IDAt", {}});
-  } else if (spec.fault == Fault::SecondHeader) {
-    chunks.insert(positionOf(spec.faultPosition), Chunk{"IHDR", HeaderData(spec)});
-  } else if (spec.fault == Fault::LateTransparency) {
-    chunks.push_back({"tRNS", Bytes(spec.channels() * 2u, 0)});
-  } else if (spec.fault == Fault::DuplicateChunk) {
-    const Chunk copy = chunks[spec.faultPosition % chunks.size()];
-    chunks.insert(positionOf(spec.faultPosition % chunks.size()), copy);
-  } else if (spec.fault == Fault::SwappedChunks) {
-    std::swap(chunks[spec.faultPosition % chunks.size()], chunks[spec.faultValue % chunks.size()]);
-  }
+  ApplyChunkFault(spec, chunks);
   return chunks;
 }
 
@@ -537,7 +544,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   const auto decoded = CheckedDecode(BuildFile(spec));
   if (AlwaysFails(spec.fault)) {
     Require(!decoded.has_value());
-  } else if (spec.fault == Fault::None) {
+  } else if (spec.fault == Fault::None || spec.fault == Fault::LateTransparency) {
     Require(decoded.has_value());
     Require(decoded->first.width == spec.width && decoded->first.height == spec.height);
     Require(decoded->second == ExpectedPixels(spec));

@@ -182,14 +182,25 @@ struct ImageLayout {
   ImageHeader header;
   /// Every 8-bit index has an entry, so that no index in the pixel data needs a check.
   std::array<Pixel, 256> palette{};
-  std::size_t paletteSize = 0;  //!< Number of entries that the file defines.
+  std::size_t paletteSize = 0;   //!< Number of entries that the file defines.
+  bool hasPalette = false;       //!< Whether there was a palette chunk, even one without effect.
+  bool hasTransparency = false;  //!< Whether there was a transparency chunk that has an effect.
   /// Samples of the color that is transparent, in an image without a palette or alpha channel.
   std::optional<std::array<std::uint32_t, 3>> transparentColor;
   /// Starts at the first chunk of pixel data.
   std::optional<ChunkReader> imageData;
 };
 
+/// Reads the palette, which an image that is not indexed only suggests and does not need.
 std::optional<Error> AddPalette(std::span<const std::uint8_t> data, ImageLayout& layout) {
+  if (layout.hasPalette) {
+    return Error::InvalidPalette;
+  }
+  layout.hasPalette = true;
+  if (layout.header.colorType != ColorType::Palette) {
+    return std::nullopt;
+  }
+
   if (data.size() > layout.palette.size() * 3u || data.size() % 3u != 0) {
     return Error::InvalidPalette;
   }
@@ -203,25 +214,28 @@ std::optional<Error> AddPalette(std::span<const std::uint8_t> data, ImageLayout&
   return std::nullopt;
 }
 
-std::optional<Error> AddTransparency(std::span<const std::uint8_t> data, ImageLayout& layout) {
-  if (layout.imageData) {
-    return Error::InvalidTransparency;
+/// Reads the transparency. It has no effect if it is misplaced, repeated or does not fit the
+/// format, because the image can be shown without it.
+void AddTransparency(std::span<const std::uint8_t> data, ImageLayout& layout) {
+  if (layout.imageData || layout.hasTransparency) {
+    return;
   }
 
   const ImageHeader& header = layout.header;
   if (header.colorType == ColorType::Palette) {
-    if (layout.paletteSize == 0 || data.size() > layout.paletteSize) {
-      return Error::InvalidTransparency;
+    if (data.empty() || data.size() > layout.paletteSize) {
+      return;
     }
     for (std::size_t i = 0; i < data.size(); ++i) {
       layout.palette[i][3] = data[i];
     }
-    return std::nullopt;
+    layout.hasTransparency = true;
+    return;
   }
 
   const bool hasKey = header.colorType == ColorType::Gray || header.colorType == ColorType::Rgb;
   if (!hasKey || data.size() != header.channels() * 2u) {
-    return Error::InvalidTransparency;
+    return;
   }
   std::array<std::uint32_t, 3> color{};
   for (std::size_t i = 0; i < header.channels(); ++i) {
@@ -230,7 +244,7 @@ std::optional<Error> AddTransparency(std::span<const std::uint8_t> data, ImageLa
     color[i] = ReadUint16(&data[i * 2u]) & ((1u << header.bitDepth) - 1u);
   }
   layout.transparentColor = color;
-  return std::nullopt;
+  layout.hasTransparency = true;
 }
 
 /// Adds a chunk between the header and the end of the image. \p position is the reader before it
@@ -240,7 +254,7 @@ std::optional<Error> AddChunk(const Chunk& chunk, const ChunkReader& position,
   switch (chunk.type) {
     case kHeaderChunk: return Error::InvalidChunk;
     case kPaletteChunk: return AddPalette(chunk.data, layout);
-    case kTransparencyChunk: return AddTransparency(chunk.data, layout);
+    case kTransparencyChunk: AddTransparency(chunk.data, layout); return std::nullopt;
     case kImageDataChunk:
       if (layout.header.colorType == ColorType::Palette && layout.paletteSize == 0) {
         return Error::InvalidPalette;
@@ -262,6 +276,28 @@ enum class LayoutExtent : std::uint8_t {
   WholeFile,  //!< All chunks.
 };
 
+/// Reads the chunks after the header, up to the end of the image, and adds them to \p layout.
+std::optional<Error> AddChunks(ChunkReader& reader, LayoutExtent extent, ImageLayout& layout) {
+  while (true) {
+    const ChunkReader position = reader;
+    const std::optional<Chunk> chunk = reader.next();
+    const bool isPastExtent = extent == LayoutExtent::BeforeImageData && layout.imageData;
+    if (!chunk) {
+      return isPastExtent && !reader.overrun() ? std::nullopt
+                                               : std::optional<Error>(Error::InvalidChunk);
+    }
+    if (chunk->type == kImageEndChunk) {
+      return std::nullopt;
+    }
+    if (isPastExtent) {
+      continue;
+    }
+    if (const std::optional<Error> error = AddChunk(*chunk, position, layout)) {
+      return error;
+    }
+  }
+}
+
 std::variant<ImageLayout, Error> ReadLayout(std::span<const std::uint8_t> encoded,
                                             LayoutExtent extent) {
   if (encoded.size() < kSignature.size() ||
@@ -281,26 +317,10 @@ std::variant<ImageLayout, Error> ReadLayout(std::span<const std::uint8_t> encode
 
   ImageLayout layout;
   layout.header = *header;
-  while (true) {
-    const ChunkReader position = reader;
-    const std::optional<Chunk> chunk = reader.next();
-    const bool isPastExtent = extent == LayoutExtent::BeforeImageData && layout.imageData;
-    if (!chunk) {
-      if (isPastExtent && !reader.overrun()) {
-        return layout;
-      }
-      return Error::InvalidChunk;
-    }
-    if (chunk->type == kImageEndChunk) {
-      return layout;
-    }
-    if (isPastExtent) {
-      continue;
-    }
-    if (const std::optional<Error> error = AddChunk(*chunk, position, layout)) {
-      return *error;
-    }
+  if (const std::optional<Error> error = AddChunks(reader, extent, layout)) {
+    return *error;
   }
+  return layout;
 }
 
 /// Decompresses the pixel data directly from the chunks that hold it.
@@ -389,6 +409,34 @@ std::uint8_t PaethPredictor(std::uint8_t left, std::uint8_t up, std::uint8_t upL
   return upDistance <= upLeftDistance ? up : upLeft;
 }
 
+/// Reverses a filter for one byte, whose value the filter predicted as \p prediction.
+void AddPrediction(std::uint8_t& byte, unsigned prediction) {
+  byte = static_cast<std::uint8_t>(byte + prediction);
+}
+
+/// Reverses the filter that predicts the average of the bytes to the left and above. The parameters
+/// are those of \ref Unfilter.
+void UnfilterAverage(std::span<std::uint8_t> row, std::span<const std::uint8_t> previous,
+                     std::size_t distance) {
+  for (std::size_t i = 0; i < distance; ++i) {
+    AddPrediction(row[i], previous[i] / 2u);
+  }
+  for (std::size_t i = distance; i < row.size(); ++i) {
+    AddPrediction(row[i], (unsigned{row[i - distance]} + unsigned{previous[i]}) / 2u);
+  }
+}
+
+/// Reverses the filter that uses \ref PaethPredictor. The parameters are those of \ref Unfilter.
+void UnfilterPaeth(std::span<std::uint8_t> row, std::span<const std::uint8_t> previous,
+                   std::size_t distance) {
+  for (std::size_t i = 0; i < distance; ++i) {
+    AddPrediction(row[i], previous[i]);
+  }
+  for (std::size_t i = distance; i < row.size(); ++i) {
+    AddPrediction(row[i], PaethPredictor(row[i - distance], previous[i], previous[i - distance]));
+  }
+}
+
 /**
  * Reverses the filter of a row in place.
  *
@@ -400,37 +448,20 @@ std::uint8_t PaethPredictor(std::uint8_t left, std::uint8_t up, std::uint8_t upL
  */
 bool Unfilter(std::uint8_t filterType, std::span<std::uint8_t> row,
               std::span<const std::uint8_t> previous, std::size_t distance) {
-  const auto add = [row](std::size_t i, unsigned prediction) {
-    row[i] = static_cast<std::uint8_t>(row[i] + prediction);
-  };
   switch (filterType) {
     case 0: return true;
     case 1:
       for (std::size_t i = distance; i < row.size(); ++i) {
-        add(i, row[i - distance]);
+        AddPrediction(row[i], row[i - distance]);
       }
       return true;
     case 2:
       for (std::size_t i = 0; i < row.size(); ++i) {
-        add(i, previous[i]);
+        AddPrediction(row[i], previous[i]);
       }
       return true;
-    case 3:
-      for (std::size_t i = 0; i < distance; ++i) {
-        add(i, previous[i] / 2u);
-      }
-      for (std::size_t i = distance; i < row.size(); ++i) {
-        add(i, (unsigned{row[i - distance]} + unsigned{previous[i]}) / 2u);
-      }
-      return true;
-    case 4:
-      for (std::size_t i = 0; i < distance; ++i) {
-        add(i, previous[i]);
-      }
-      for (std::size_t i = distance; i < row.size(); ++i) {
-        add(i, PaethPredictor(row[i - distance], previous[i], previous[i - distance]));
-      }
-      return true;
+    case 3: UnfilterAverage(row, previous, distance); return true;
+    case 4: UnfilterPaeth(row, previous, distance); return true;
     default: return false;
   }
 }

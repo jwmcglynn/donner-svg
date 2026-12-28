@@ -18,7 +18,9 @@ namespace donner {
  * then provides the output buffer. \ref Decode allocates only two rows and the state of zlib, so
  * the buffer that the caller admitted is the only memory that grows with the area of the image.
  *
- * Checksums are not verified, and color profiles and gamma are ignored.
+ * Checksums are not verified, and color profiles and gamma are ignored. So is a transparency chunk
+ * that is misplaced, repeated or does not fit the format. The chunks of pixel data may have others
+ * between them. A file without its end chunk is rejected, even if it has all pixels.
  */
 class PngDecoder {
 public:
@@ -31,8 +33,7 @@ public:
     InvalidChunk,          //!< A chunk is missing, misplaced or longer than the data.
     UnknownCriticalChunk,  //!< An unknown chunk is marked as necessary to show the image.
     InvalidHeader,         //!< The size or the format is not a valid one.
-    InvalidPalette,        //!< The palette is missing or has an invalid length.
-    InvalidTransparency,   //!< The transparency chunk is misplaced or does not fit the format.
+    InvalidPalette,        //!< The palette is missing, repeated or has an invalid length.
     InvalidImageData,      //!< The pixel data is malformed or ends before the last row.
     OutputSizeMismatch,    //!< The output buffer does not have the size of the image.
     OutOfMemory,           //!< zlib could not allocate its state.
@@ -49,7 +50,8 @@ public:
 
   /**
    * Reads the size of an image without decoding pixels. Also validates the chunks before the pixel
-   * data, and that the data holds every chunk in full.
+   * data, and that no later chunk is longer than the data. Whether there is an end chunk is only
+   * checked by \ref Decode.
    *
    * @param encoded The PNG file.
    * @return The size, or why the image is rejected.
@@ -59,7 +61,7 @@ public:
   /**
    * Decodes an image to tightly packed RGBA with 8 bits per channel and unpremultiplied alpha.
    * Samples of 16 bits keep their high byte, and a palette index past the end of the palette is
-   * opaque black. Data after the last row is ignored.
+   * opaque black. Compressed data after the last row is ignored.
    *
    * @param encoded The PNG file.
    * @param rgba Receives the pixels: exactly `width * height * 4` bytes for the size from
@@ -80,7 +82,6 @@ inline std::ostream& operator<<(std::ostream& os, PngDecoder::Error error) {
     case PngDecoder::Error::UnknownCriticalChunk: return os << "UnknownCriticalChunk";
     case PngDecoder::Error::InvalidHeader: return os << "InvalidHeader";
     case PngDecoder::Error::InvalidPalette: return os << "InvalidPalette";
-    case PngDecoder::Error::InvalidTransparency: return os << "InvalidTransparency";
     case PngDecoder::Error::InvalidImageData: return os << "InvalidImageData";
     case PngDecoder::Error::OutputSizeMismatch: return os << "OutputSizeMismatch";
     case PngDecoder::Error::OutOfMemory: return os << "OutOfMemory";
