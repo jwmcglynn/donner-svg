@@ -1232,6 +1232,10 @@ private:
 
 }  // namespace
 
+bool AccessibilitySystem::isFocusable(EntityHandle element) const {
+  return IsFocusable(element);
+}
+
 AccessibilityTree AccessibilitySystem::createTree(Registry& registry) const {
   return TreeBuilder(registry).build();
 }

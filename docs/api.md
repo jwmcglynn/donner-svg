@@ -424,6 +424,31 @@ if (auto link = controller.hitTestLink(clickPosition)) {
 }
 ```
 
+### Events
+
+Elements and the document accept event listeners, as in the DOM.
+\ref donner::svg::DonnerController turns the pointer actions of the application into the events of
+the DOM, such as `pointerdown`, `mousedown`, `mouseenter` and `click`, and moves the focus. The same
+events start declarative animations.
+
+```cpp
+document.getElementById("button")->addEventListener("click", [](donner::svg::DomEvent& event) {
+  event.currentTarget()->setAttribute("fill", "red");
+});
+
+using Action = donner::svg::DonnerController::PointerAction;
+controller.dispatchPointerEvent(Action::Move, position);
+controller.dispatchPointerEvent(Action::Down, position);
+auto result = controller.dispatchPointerEvent(Action::Up, position);
+if (result.clickedLink) {
+  app.openUrl(result.clickedLink->href);
+}
+```
+
+Keep one controller for as long as the document is shown, because it remembers where the pointer is.
+A listener can change the document. \ref donner::svg::SVGElement::dispatchEvent sends an event of
+the application's own.
+
 ### Accessibility
 
 \ref donner::svg::ComputeAccessibilityTree "ComputeAccessibilityTree()" describes a document to

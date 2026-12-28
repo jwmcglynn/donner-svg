@@ -1,0 +1,867 @@
+/// @file
+/// Tests for the events that \ref donner::svg::DonnerController sends for pointers and the focus.
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
+#include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/svg/DonnerController.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/parser/SVGParser.h"
+
+namespace donner::svg {
+namespace {
+
+using testing::ElementsAre;
+using testing::Eq;
+using testing::IsEmpty;
+using testing::Optional;
+using Action = DonnerController::PointerAction;
+using Input = DonnerController::PointerInput;
+
+/// Two rectangles in a group, one with a link around it, and an instance of a third one.
+constexpr std::string_view kDocument = R"(
+  <svg xmlns="http://www.w3.org/2000/svg" id="root" viewBox="0 0 100 100">
+    <defs><rect id="source" width="10" height="10"/></defs>
+    <g id="g">
+      <rect id="a" width="20" height="20"/>
+      <a id="link" href="#a"><rect id="b" x="20" width="20" height="20"/></a>
+    </g>
+    <rect id="c" x="40" width="20" height="20" tabindex="0"/>
+    <use id="use" href="#source" x="80" y="80"/>
+  </svg>)";
+const Vector2d kInA(10, 10);
+const Vector2d kInB(30, 10);
+const Vector2d kInC(50, 10);
+const Vector2d kInUse(85, 85);
+const Vector2d kEmpty(10, 90);
+
+SVGDocument ParseDocument(std::string_view source) {
+  ParseWarningSink warnings;
+  ParseResult<SVGDocument> result = parser::SVGParser::ParseSVG(source, warnings);
+  EXPECT_THAT(result, NoParseError());
+  return std::move(result).result();
+}
+
+std::string NameOf(const std::optional<SVGElement>& element) {
+  return element ? std::string(element->id()) : "none";
+}
+
+/// Runs with and without locking of the document.
+class DonnerControllerEventsTest : public testing::TestWithParam<ThreadingMode> {
+protected:
+  void SetUp() override { document.setThreadingMode(GetParam()); }
+
+  SVGElement element(std::string_view id) { return document.getElementById(id).value(); }
+
+  /// Write a line to \ref log for each event that reaches the document with one of these names.
+  void record(const std::vector<std::string_view>& types) {
+    for (const std::string_view type : types) {
+      document.addEventListener(
+          type,
+          [this](DomEvent& event) {
+            log.push_back(std::string(event.type()) + " " + NameOf(event.target()));
+          },
+          {.capture = true});
+    }
+  }
+
+  /// Take the lines that were written since the last call.
+  std::vector<std::string> takeLog() { return std::exchange(log, {}); }
+
+  SVGDocument document = ParseDocument(kDocument);
+  DonnerController controller{document};
+  std::vector<std::string> log;
+};
+
+TEST_P(DonnerControllerEventsTest, MoveEntersAndLeavesElements) {
+  record({"pointerover", "pointerenter", "pointermove", "pointerout", "pointerleave", "mouseover",
+          "mouseenter", "mousemove", "mouseout", "mouseleave"});
+
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Move, kInA).target, Optional(element("a")));
+  EXPECT_THAT(takeLog(),
+              ElementsAre("pointerover a", "pointerenter root", "pointerenter g", "pointerenter a",
+                          "mouseover a", "mouseenter root", "mouseenter g", "mouseenter a",
+                          "pointermove a", "mousemove a"));
+
+  controller.dispatchPointerEvent(Action::Move, kInB);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("pointerout a", "pointerleave a", "pointerover b", "pointerenter link",
+                          "pointerenter b", "mouseout a", "mouseleave a", "mouseover b",
+                          "mouseenter link", "mouseenter b", "pointermove b", "mousemove b"));
+
+  controller.dispatchPointerEvent(Action::Move, kInB);
+  EXPECT_THAT(takeLog(), ElementsAre("pointermove b", "mousemove b"));
+
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Leave, kInB).target, Eq(std::nullopt));
+  EXPECT_THAT(takeLog(),
+              ElementsAre("pointerout b", "pointerleave b", "pointerleave link", "pointerleave g",
+                          "pointerleave root", "mouseout b", "mouseleave b", "mouseleave link",
+                          "mouseleave g", "mouseleave root"));
+}
+
+TEST_P(DonnerControllerEventsTest, RelatedTargetIsTheOtherElement) {
+  std::vector<std::string> related;
+  for (const std::string_view type : {"mouseout", "mouseleave", "mouseover", "mouseenter"}) {
+    document.addEventListener(
+        type,
+        [&](DomEvent& event) {
+          related.push_back(std::string(event.type()) + " " + NameOf(event.relatedTarget()));
+        },
+        {.capture = true});
+  }
+  controller.dispatchPointerEvent(Action::Move, kInA);
+  related.clear();
+
+  controller.dispatchPointerEvent(Action::Move, kInC);
+
+  EXPECT_THAT(related, ElementsAre("mouseout c", "mouseleave c", "mouseleave c", "mouseover a",
+                                   "mouseenter a"));
+}
+
+TEST_P(DonnerControllerEventsTest, EmptyAreaIsTheRootElement) {
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Move, kEmpty).target,
+              Optional(element("root")));
+}
+
+TEST_P(DonnerControllerEventsTest, ContentOfUseIsTheUseElement) {
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Move, kInUse).target,
+              Optional(element("use")));
+}
+
+TEST_P(DonnerControllerEventsTest, PressAndReleaseIsAClick) {
+  record({"pointerdown", "mousedown", "focus", "pointerup", "mouseup", "click", "dblclick"});
+
+  controller.dispatchPointerEvent(Action::Down, kInC);
+  EXPECT_THAT(takeLog(), ElementsAre("pointerdown c", "mousedown c", "focus c"));
+
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kInC).clicked, Optional(element("c")));
+  EXPECT_THAT(takeLog(), ElementsAre("pointerup c", "mouseup c", "click c"));
+
+  Input second;
+  second.clickCount = 2;
+  controller.dispatchPointerEvent(Action::Down, kInC, second);
+  controller.dispatchPointerEvent(Action::Up, kInC, second);
+  EXPECT_THAT(takeLog(), ElementsAre("pointerdown c", "mousedown c", "pointerup c", "mouseup c",
+                                     "click c", "dblclick c"));
+}
+
+TEST_P(DonnerControllerEventsTest, ClickOnTwoElementsGoesToTheirCommonAncestor) {
+  record({"click"});
+  controller.dispatchPointerEvent(Action::Down, kInA);
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kInB).clicked, Optional(element("g")));
+  EXPECT_THAT(takeLog(), ElementsAre("click g"));
+}
+
+TEST_P(DonnerControllerEventsTest, ReleaseWithoutAPressIsNotAClick) {
+  record({"click"});
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kInA).clicked, Eq(std::nullopt));
+
+  controller.dispatchPointerEvent(Action::Down, kInA);
+  controller.dispatchPointerEvent(Action::Cancel, kInA);
+  controller.dispatchPointerEvent(Action::Up, kInA);
+
+  EXPECT_THAT(takeLog(), IsEmpty());
+}
+
+TEST_P(DonnerControllerEventsTest, PressedElementThatWasRemovedIsNotClicked) {
+  record({"click"});
+  controller.dispatchPointerEvent(Action::Down, kInA);
+  element("a").remove();
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kInA).clicked, Eq(std::nullopt));
+  EXPECT_THAT(takeLog(), IsEmpty());
+}
+
+TEST_P(DonnerControllerEventsTest, ClickReportsTheLink) {
+  controller.dispatchPointerEvent(Action::Down, kInB);
+  const auto result = controller.dispatchPointerEvent(Action::Up, kInB);
+  ASSERT_TRUE(result.clickedLink.has_value());
+  EXPECT_THAT(result.clickedLink->linkElement, Eq(element("link")));
+  EXPECT_THAT(result.clickedLink->href, Eq("#a"));
+
+  // The click goes to the common ancestor, which is not in the link.
+  controller.dispatchPointerEvent(Action::Down, kInA);
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kInB).clickedLink, Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerEventsTest, ListenerForClickCanChangeTheLink) {
+  const auto click = [this] {
+    controller.dispatchPointerEvent(Action::Down, kInB);
+    return controller.dispatchPointerEvent(Action::Up, kInB).clickedLink;
+  };
+  element("link").addEventListener(
+      "click", [this](DomEvent&) { element("link").setAttribute("href", "#c"); }, {.once = true});
+  const auto changed = click();
+  ASSERT_TRUE(changed.has_value());
+  EXPECT_THAT(changed->href, Eq("#c"));
+
+  element("link").addEventListener(
+      "click", [this](DomEvent&) { element("link").removeAttribute("href"); }, {.once = true});
+  EXPECT_THAT(click(), Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerEventsTest, ListenerForClickThatRemovesTheTargetKeepsTheLink) {
+  const SVGElement link = element("link");
+  element("b").addEventListener("click", [this](DomEvent&) { element("b").remove(); });
+  controller.dispatchPointerEvent(Action::Down, kInB);
+  const auto result = controller.dispatchPointerEvent(Action::Up, kInB);
+  ASSERT_TRUE(result.clickedLink.has_value());
+  EXPECT_THAT(result.clickedLink->linkElement, Eq(link));
+}
+
+TEST_P(DonnerControllerEventsTest, OtherButtonsSendAuxclick) {
+  record({"click", "auxclick"});
+  Input right;
+  right.button = 2;
+  controller.dispatchPointerEvent(Action::Down, kInA, right);
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kInA, right).clicked, Eq(std::nullopt));
+  EXPECT_THAT(takeLog(), ElementsAre("auxclick a"));
+}
+
+TEST_P(DonnerControllerEventsTest, UnknownButtonSendsNothing) {
+  record({"pointerover", "pointerdown", "mousedown"});
+  for (const int button : {-1, 5}) {
+    Input input;
+    input.button = button;
+    EXPECT_THAT(controller.dispatchPointerEvent(Action::Down, kInA, input).target,
+                Eq(std::nullopt));
+  }
+  EXPECT_THAT(takeLog(), IsEmpty());
+}
+
+TEST_P(DonnerControllerEventsTest, SecondButtonIsAMoveOfThePointer) {
+  std::vector<std::string> events;
+  for (const std::string_view type :
+       {"pointerdown", "pointermove", "pointerup", "mousedown", "mouseup"}) {
+    document.addEventListener(type, [&](DomEvent& event) {
+      events.push_back(std::string(event.type()) + " " + std::to_string(event.pointer()->button) +
+                       " " + std::to_string(event.pointer()->buttons));
+    });
+  }
+  Input right;
+  right.button = 2;
+
+  controller.dispatchPointerEvent(Action::Down, kInA);
+  controller.dispatchPointerEvent(Action::Down, kInA, right);
+  controller.dispatchPointerEvent(Action::Up, kInA);
+  controller.dispatchPointerEvent(Action::Up, kInA, right);
+
+  EXPECT_THAT(events,
+              ElementsAre("pointerdown 0 1", "mousedown 0 1", "pointermove 2 3", "mousedown 2 3",
+                          "pointermove 0 2", "mouseup 0 2", "pointerup 2 0", "mouseup 2 0"));
+}
+
+TEST_P(DonnerControllerEventsTest, MovesHaveNoButtonAndClicksHaveACount) {
+  std::vector<std::string> events;
+  for (const std::string_view type :
+       {"pointermove", "mousemove", "pointerdown", "mousedown", "pointerup", "mouseup", "click"}) {
+    document.addEventListener(type, [&](DomEvent& event) {
+      events.push_back(std::string(event.type()) + " " + std::to_string(event.pointer()->button) +
+                       " " + std::to_string(event.pointer()->detail));
+    });
+  }
+  Input second;
+  second.clickCount = 2;
+
+  controller.dispatchPointerEvent(Action::Move, kInA, second);
+  controller.dispatchPointerEvent(Action::Down, kInA, second);
+  controller.dispatchPointerEvent(Action::Up, kInA, second);
+
+  EXPECT_THAT(events, ElementsAre("pointermove -1 0", "mousemove 0 0", "pointerdown 0 0",
+                                  "mousedown 0 2", "pointerup 0 0", "mouseup 0 2", "click 0 2"));
+}
+
+TEST_P(DonnerControllerEventsTest, PreventedPointerdownPreventsMouseEventsButNotTheClick) {
+  record({"mouseover", "mousedown", "mousemove", "mouseup", "click"});
+  const ListenerHandle listener =
+      document.addEventListener("pointerdown", [](DomEvent& event) { event.preventDefault(); });
+
+  EXPECT_TRUE(controller.dispatchPointerEvent(Action::Down, kInA).defaultPrevented);
+  controller.dispatchPointerEvent(Action::Move, kInA);
+  controller.dispatchPointerEvent(Action::Up, kInA);
+  EXPECT_THAT(takeLog(), ElementsAre("mouseover a", "click a"));
+
+  document.removeEventListener(listener);
+  controller.dispatchPointerEvent(Action::Move, kInA);
+  EXPECT_THAT(takeLog(), ElementsAre("mousemove a"));
+}
+
+TEST_P(DonnerControllerEventsTest, PreventedMousedownKeepsTheFocus) {
+  document.addEventListener("mousedown", [](DomEvent& event) { event.preventDefault(); });
+  EXPECT_TRUE(controller.dispatchPointerEvent(Action::Down, kInC).defaultPrevented);
+  EXPECT_THAT(controller.focusedElement(), Eq(std::nullopt));
+}
+
+/// The focus is a default action of mousedown, which pointerdown stands for.
+TEST_P(DonnerControllerEventsTest, PreventedPointerdownKeepsTheFocus) {
+  controller.focus(element("link"));
+  document.addEventListener("pointerdown", [](DomEvent& event) { event.preventDefault(); });
+  Input right;
+  right.button = 2;
+  for (const Vector2d& point : {kInA, kInC}) {
+    SCOPED_TRACE(point);
+    controller.dispatchPointerEvent(Action::Down, point);
+    EXPECT_THAT(controller.focusedElement(), Optional(element("link")));
+    // This is a move of the pointer, but mousedown is still prevented.
+    controller.dispatchPointerEvent(Action::Down, point, right);
+    EXPECT_THAT(controller.focusedElement(), Optional(element("link")));
+    controller.dispatchPointerEvent(Action::Up, point, right);
+    controller.dispatchPointerEvent(Action::Up, point);
+  }
+}
+
+TEST_P(DonnerControllerEventsTest, PreventedClickIsReported) {
+  element("link").addEventListener("click", [](DomEvent& event) { event.preventDefault(); });
+  controller.dispatchPointerEvent(Action::Down, kInB);
+  const auto result = controller.dispatchPointerEvent(Action::Up, kInB);
+  EXPECT_THAT(result.clicked, Eq(std::nullopt));
+  EXPECT_THAT(result.clickedLink, Eq(std::nullopt));
+  EXPECT_TRUE(result.defaultPrevented);
+}
+
+TEST_P(DonnerControllerEventsTest, TouchLeavesBeforeTheClick) {
+  record({"pointerdown", "pointerup", "click", "pointerout"});
+  Input touch;
+  touch.pointerId = 7;
+  touch.pointerType = "touch";
+  controller.dispatchPointerEvent(Action::Down, kInA, touch);
+  controller.dispatchPointerEvent(Action::Up, kInA, touch);
+  EXPECT_THAT(takeLog(), ElementsAre("pointerdown a", "pointerup a", "pointerout a", "click a"));
+}
+
+TEST_P(DonnerControllerEventsTest, SecondFingerSendsNoMouseEvents) {
+  record({"pointerdown", "mousedown", "mouseover", "click"});
+  Input second;
+  second.pointerId = 8;
+  second.pointerType = "touch";
+  second.isPrimary = false;
+  controller.dispatchPointerEvent(Action::Down, kInA, second);
+  controller.dispatchPointerEvent(Action::Up, kInA, second);
+  EXPECT_THAT(takeLog(), ElementsAre("pointerdown a"));
+}
+
+TEST_P(DonnerControllerEventsTest, CancelSendsPointercancel) {
+  record({"pointercancel", "pointerup", "pointerleave"});
+  controller.dispatchPointerEvent(Action::Down, kInC);
+  controller.dispatchPointerEvent(Action::Cancel, kInC);
+  EXPECT_THAT(takeLog(), ElementsAre("pointercancel c", "pointerleave c", "pointerleave root"));
+}
+
+/// The pointer then counts as being in the nearest ancestor that is left.
+TEST_P(DonnerControllerEventsTest, MoveFromARemovedElement) {
+  record({"mouseout", "mouseleave", "mouseover", "mouseenter"});
+  controller.dispatchPointerEvent(Action::Move, kInA);
+  element("a").remove();
+  takeLog();
+
+  controller.dispatchPointerEvent(Action::Move, kInB);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mouseout g", "mouseover b", "mouseenter link", "mouseenter b"));
+
+  controller.dispatchPointerEvent(Action::Move, kInC);
+  element("c").remove();
+  takeLog();
+
+  controller.dispatchPointerEvent(Action::Move, kInC);
+  EXPECT_THAT(takeLog(), ElementsAre("mouseover root"));
+}
+
+TEST_P(DonnerControllerEventsTest, LeaveAfterTheElementWasRemoved) {
+  record({"mouseout", "mouseleave", "pointercancel", "pointerout", "pointerleave"});
+  controller.dispatchPointerEvent(Action::Move, kInA);
+  element("a").remove();
+  controller.dispatchPointerEvent(Action::Leave, kInA);
+  EXPECT_THAT(takeLog(), ElementsAre("pointerout g", "pointerleave g", "pointerleave root",
+                                     "mouseout g", "mouseleave g", "mouseleave root"));
+
+  controller.dispatchPointerEvent(Action::Down, kInB);
+  element("b").remove();
+  controller.dispatchPointerEvent(Action::Cancel, kInB);
+  EXPECT_THAT(takeLog(), ElementsAre("pointercancel link", "pointerout link", "pointerleave link",
+                                     "pointerleave g", "pointerleave root", "mouseout link",
+                                     "mouseleave link", "mouseleave g", "mouseleave root"));
+}
+
+/// Later events of the same action go to the nearest ancestor that is left.
+TEST_P(DonnerControllerEventsTest, ListenerCanRemoveTheTarget) {
+  record({"pointerdown", "mousedown", "click", "dblclick"});
+  element("a").addEventListener("pointerdown",
+                                [](DomEvent& event) { event.currentTarget()->remove(); });
+  controller.dispatchPointerEvent(Action::Down, kInA);
+  EXPECT_THAT(takeLog(), ElementsAre("pointerdown a", "mousedown g"));
+  controller.dispatchPointerEvent(Action::Up, kInA);
+  EXPECT_THAT(takeLog(), IsEmpty());
+
+  element("b").addEventListener("click", [](DomEvent& event) { event.currentTarget()->remove(); });
+  Input second;
+  second.clickCount = 2;
+  controller.dispatchPointerEvent(Action::Down, kInB, second);
+  controller.dispatchPointerEvent(Action::Up, kInB, second);
+  EXPECT_THAT(takeLog(), ElementsAre("pointerdown b", "mousedown b", "click b", "dblclick link"));
+}
+
+TEST_P(DonnerControllerEventsTest, ListenerCanSendPointerEvents) {
+  record({"mousedown", "mouseup", "click"});
+  element("a").addEventListener(
+      "mousedown", [this](DomEvent&) { controller.dispatchPointerEvent(Action::Leave, kInA); },
+      {.once = true});
+  controller.dispatchPointerEvent(Action::Down, kInA);
+  controller.dispatchPointerEvent(Action::Up, kInA);
+  EXPECT_THAT(takeLog(), ElementsAre("mousedown a", "mouseup a"));
+}
+
+TEST_P(DonnerControllerEventsTest, EventHasBothPositionsAndTheKeys) {
+  document.setCanvasSize(200, 200);
+  std::optional<DomPointerData> pointer;
+  document.addEventListener("mousemove", [&](DomEvent& event) { pointer = event.pointer(); });
+  Input input;
+  input.shiftKey = true;
+
+  controller.dispatchPointerEvent(Action::Move, kInA, input);
+
+  ASSERT_TRUE(pointer.has_value());
+  EXPECT_THAT(pointer->documentPosition, Eq(kInA));
+  EXPECT_THAT(pointer->clientPosition, Vector2Near(20, 20));
+  EXPECT_TRUE(pointer->shiftKey);
+  EXPECT_FALSE(pointer->ctrlKey);
+}
+
+TEST_P(DonnerControllerEventsTest, WheelCanBePrevented) {
+  EXPECT_TRUE(controller.dispatchWheelEvent(kInA, {0, 12}, Input()));
+
+  std::optional<Vector2d> delta;
+  element("a").addEventListener("wheel", [&](DomEvent& event) {
+    delta = event.pointer()->delta;
+    event.preventDefault();
+  });
+  EXPECT_FALSE(controller.dispatchWheelEvent(kInA, {0, 12}, Input()));
+  EXPECT_THAT(delta, Optional(Vector2d(0, 12)));
+}
+
+TEST_P(DonnerControllerEventsTest, FocusMovesInTheOrderOfTheSpecification) {
+  record({"focus", "focusin", "blur", "focusout"});
+
+  EXPECT_TRUE(controller.focus(element("c")));
+  EXPECT_THAT(takeLog(), ElementsAre("focus c", "focusin c"));
+
+  EXPECT_TRUE(controller.focus(element("link")));
+  EXPECT_THAT(takeLog(), ElementsAre("blur c", "focusout c", "focus link", "focusin link"));
+
+  EXPECT_TRUE(controller.focus(element("link")));
+  EXPECT_THAT(takeLog(), IsEmpty());
+
+  EXPECT_FALSE(controller.focus(element("a")));
+  EXPECT_THAT(controller.focusedElement(), Optional(element("link")));
+
+  controller.blur();
+  EXPECT_THAT(takeLog(), ElementsAre("blur link", "focusout link"));
+  EXPECT_THAT(controller.focusedElement(), Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerEventsTest, OnlyFocusinAndFocusoutBubble) {
+  std::vector<std::string> bubbled;
+  for (const std::string_view type : {"focus", "focusin", "blur", "focusout"}) {
+    document.addEventListener(type, [&](DomEvent& event) { bubbled.emplace_back(event.type()); });
+  }
+  controller.focus(element("c"));
+  controller.blur();
+  EXPECT_THAT(bubbled, ElementsAre("focusin", "focusout"));
+}
+
+TEST_P(DonnerControllerEventsTest, PressMovesTheFocusToAnAncestorOrTakesItAway) {
+  controller.dispatchPointerEvent(Action::Down, kInB);
+  EXPECT_THAT(controller.focusedElement(), Optional(element("link")));
+  controller.dispatchPointerEvent(Action::Down, kInA);
+  EXPECT_THAT(controller.focusedElement(), Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerEventsTest, ListenerForBlurCanMoveTheFocus) {
+  controller.focus(element("c"));
+  record({"focus", "focusin", "blur", "focusout"});
+  element("c").addEventListener("blur", [this](DomEvent&) { controller.focus(element("root")); });
+
+  EXPECT_FALSE(controller.focus(element("link")));
+
+  EXPECT_THAT(takeLog(), ElementsAre("blur c", "focus root", "focusin root", "focusout c"));
+  EXPECT_THAT(controller.focusedElement(), Optional(element("root")));
+}
+
+TEST_P(DonnerControllerEventsTest, ListenerForFocusCanMoveTheFocus) {
+  record({"focus", "focusin", "blur", "focusout"});
+  element("link").addEventListener("focus",
+                                   [this](DomEvent&) { controller.focus(element("root")); });
+
+  EXPECT_FALSE(controller.focus(element("link")));
+
+  EXPECT_THAT(takeLog(), ElementsAre("focus link", "blur link", "focusout link", "focus root",
+                                     "focusin root"));
+  EXPECT_THAT(controller.focusedElement(), Optional(element("root")));
+}
+
+TEST_P(DonnerControllerEventsTest, ListenerForBlurCanRemoveTheNextElement) {
+  controller.focus(element("c"));
+  record({"focus", "focusin", "blur", "focusout"});
+  element("c").addEventListener("blur", [this](DomEvent&) { element("link").remove(); });
+
+  EXPECT_FALSE(controller.focus(element("link")));
+
+  EXPECT_THAT(takeLog(), ElementsAre("blur c", "focusout c"));
+  EXPECT_THAT(controller.focusedElement(), Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerEventsTest, RemovedElementLosesTheFocus) {
+  controller.focus(element("c"));
+  element("c").remove();
+  EXPECT_THAT(controller.focusedElement(), Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerEventsTest, BlurAlsoAppliesToARemovedElement) {
+  SVGElement c = element("c");
+  controller.focus(c);
+  c.remove();
+  controller.blur();
+  element("root").appendChild(c);
+  EXPECT_THAT(controller.focusedElement(), Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerEventsTest, ListenerForFocusCanRemoveTheElement) {
+  record({"focus", "focusin"});
+  SVGElement c = element("c");
+  c.addEventListener("focus", [&c](DomEvent&) { c.remove(); });
+  EXPECT_FALSE(controller.focus(c));
+  EXPECT_THAT(takeLog(), ElementsAre("focus c"));
+}
+
+TEST_P(DonnerControllerEventsTest, ElementOfAnotherDocumentCannotTakeTheFocus) {
+  SVGDocument other = ParseDocument(kDocument);
+  EXPECT_FALSE(controller.focus(other.getElementById("c").value()));
+}
+
+/// Declarative animations wait for the same events as listeners.
+TEST_P(DonnerControllerEventsTest, ClickStartsAnAnimation) {
+  document = ParseDocument(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <rect id="a" width="20" height="20"/>
+      <rect id="moved" y="50" width="20" height="20">
+        <animate id="animation" attributeName="x" to="50" dur="1s" begin="a.click" fill="freeze"/>
+      </rect>
+    </svg>)");
+  document.setThreadingMode(GetParam());
+  controller = DonnerController(document);
+  EXPECT_THAT(document.animationEvents(-1, 10).events, IsEmpty());
+
+  controller.dispatchPointerEvent(Action::Down, kInA);
+  controller.dispatchPointerEvent(Action::Up, kInA);
+
+  EXPECT_THAT(document.animationEvents(-1, 10).events, testing::SizeIs(2));
+}
+
+/// Two instances of a group that has two shapes, one of them in a link.
+class DonnerControllerUseEventsTest : public DonnerControllerEventsTest {
+protected:
+  static constexpr std::string_view kUseDocument = R"(
+    <svg xmlns="http://www.w3.org/2000/svg" id="root" viewBox="0 0 100 100">
+      <defs>
+        <g id="pair">
+          <rect id="left" width="10" height="10"/>
+          <a id="inner" href="#inside"><rect id="right" x="10" width="10" height="10"/></a>
+        </g>
+      </defs>
+      <use id="first" href="#pair"/>
+      <use id="second" href="#pair" y="50"/>
+      <rect id="animated" x="80" width="5" height="5">
+        <animate attributeName="x" to="50" dur="1s" begin="right.mouseenter"/>
+      </rect>
+    </svg>)";
+  static inline const Vector2d kFirstLeft{5, 5};
+  static inline const Vector2d kFirstRight{15, 5};
+  static inline const Vector2d kSecondLeft{5, 55};
+
+  void SetUp() override {
+    document = ParseDocument(kUseDocument);
+    document.setThreadingMode(GetParam());
+    controller = DonnerController(document);
+  }
+
+  /// Write a line for each event at an element, with the target that its listener sees.
+  void recordAt(std::string_view id, const std::vector<std::string_view>& types) {
+    for (const std::string_view type : types) {
+      element(id).addEventListener(type, [this](DomEvent& event) {
+        log.push_back(std::string(event.type()) + " at " + NameOf(event.currentTarget()) + " for " +
+                      NameOf(event.target()));
+      });
+    }
+  }
+};
+
+TEST_P(DonnerControllerUseEventsTest, ListenersOfReferencedElementsRunForEachInstance) {
+  for (const std::string_view id : {"left", "pair", "first", "second", "root"}) {
+    recordAt(id, {"mousedown"});
+  }
+
+  controller.dispatchPointerEvent(Action::Down, kFirstLeft);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mousedown at left for left", "mousedown at pair for left",
+                          "mousedown at first for first", "mousedown at root for first"));
+
+  controller.dispatchPointerEvent(Action::Down, kSecondLeft);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mousedown at left for left", "mousedown at pair for left",
+                          "mousedown at second for second", "mousedown at root for second"));
+}
+
+TEST_P(DonnerControllerUseEventsTest, ListenerInAnInstanceCanStopTheEvent) {
+  recordAt("first", {"mousedown"});
+  element("pair").addEventListener("mousedown", [](DomEvent& event) { event.stopPropagation(); });
+  controller.dispatchPointerEvent(Action::Down, kFirstLeft);
+  EXPECT_THAT(takeLog(), IsEmpty());
+}
+
+TEST_P(DonnerControllerUseEventsTest, MoveInsideAnInstanceIsNotVisibleOutside) {
+  const std::vector<std::string_view> types = {"mouseover", "mouseout", "mouseenter", "mouseleave"};
+  controller.dispatchPointerEvent(Action::Move, kFirstLeft);
+  for (const std::string_view id : {"left", "right", "inner", "pair", "first", "root"}) {
+    recordAt(id, types);
+  }
+
+  controller.dispatchPointerEvent(Action::Move, kFirstRight);
+
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mouseout at left for left", "mouseout at pair for left",
+                          "mouseleave at left for left", "mouseover at right for right",
+                          "mouseover at inner for right", "mouseover at pair for right",
+                          "mouseenter at inner for inner", "mouseenter at right for right"));
+}
+
+TEST_P(DonnerControllerUseEventsTest, MoveBetweenInstancesLeavesTheFirst) {
+  controller.dispatchPointerEvent(Action::Move, kFirstLeft);
+  for (const std::string_view id : {"left", "pair", "first", "second", "root"}) {
+    recordAt(id, {"mouseenter", "mouseleave"});
+  }
+
+  controller.dispatchPointerEvent(Action::Move, kSecondLeft);
+
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mouseleave at left for left", "mouseleave at pair for pair",
+                          "mouseleave at first for first", "mouseenter at second for second",
+                          "mouseenter at pair for pair", "mouseenter at left for left"));
+}
+
+TEST_P(DonnerControllerUseEventsTest, ClickOnTwoShapesGoesToTheirCommonAncestor) {
+  for (const std::string_view id : {"left", "right", "inner", "pair", "first"}) {
+    recordAt(id, {"click"});
+  }
+  controller.dispatchPointerEvent(Action::Down, kFirstRight);
+  const auto result = controller.dispatchPointerEvent(Action::Up, kFirstLeft);
+
+  EXPECT_THAT(takeLog(), ElementsAre("click at pair for pair", "click at first for first"));
+  EXPECT_THAT(result.clicked, Optional(element("first")));
+  EXPECT_THAT(result.clickedLink, Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerUseEventsTest, ClickReportsALinkInTheInstance) {
+  controller.dispatchPointerEvent(Action::Down, kFirstRight);
+  const auto result = controller.dispatchPointerEvent(Action::Up, kFirstRight);
+  EXPECT_THAT(result.clicked, Optional(element("first")));
+  ASSERT_TRUE(result.clickedLink.has_value());
+  EXPECT_THAT(result.clickedLink->linkElement, Eq(element("inner")));
+}
+
+TEST_P(DonnerControllerUseEventsTest, MoveInsideAnInstanceStartsAnAnimation) {
+  controller.dispatchPointerEvent(Action::Move, kFirstLeft);
+  EXPECT_THAT(document.animationEvents(-1, 10).events, IsEmpty());
+  controller.dispatchPointerEvent(Action::Move, kFirstRight);
+  EXPECT_THAT(document.animationEvents(-1, 10).events, testing::SizeIs(2));
+}
+
+const auto kThreadingModes =
+#if DONNER_THREADING_ENABLED
+    testing::Values(ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom);
+#else
+    testing::Values(ThreadingMode::SingleThreaded);
+#endif
+
+/// An instance of a group with a shape and an instance of another group, which has two shapes.
+class DonnerControllerNestedUseEventsTest : public DonnerControllerUseEventsTest {
+protected:
+  static constexpr std::string_view kNestedDocument = R"(
+    <svg xmlns="http://www.w3.org/2000/svg" id="root" viewBox="0 0 100 100">
+      <defs>
+        <g id="pair">
+          <rect id="left" width="10" height="10"/>
+          <rect id="right" x="10" width="10" height="10"/>
+        </g>
+        <g id="middle">
+          <use id="inner" href="#pair"/>
+          <rect id="side" x="20" width="10" height="10"/>
+        </g>
+      </defs>
+      <use id="outer" href="#middle"/>
+    </svg>)";
+  static inline const Vector2d kLeft{5, 5};
+  static inline const Vector2d kRight{15, 5};
+  static inline const Vector2d kSide{25, 5};
+
+  void SetUp() override {
+    document = ParseDocument(kNestedDocument);
+    document.setThreadingMode(GetParam());
+    controller = DonnerController(document);
+  }
+
+  /// Write a line for each event at any element, with both ends of the move that it sees.
+  void recordMoves(EventListenerOptions options = {},
+                   const std::vector<std::string_view>& ids = {"left", "right", "pair", "inner",
+                                                               "side", "middle", "outer", "root"}) {
+    for (const std::string_view id : ids) {
+      for (const std::string_view type : {"mouseout", "mouseleave", "mouseover", "mouseenter"}) {
+        element(id).addEventListener(
+            type,
+            [this](DomEvent& event) {
+              log.push_back(std::string(event.type()) + " at " + NameOf(event.currentTarget()) +
+                            ": " + NameOf(event.target()) + ", " + NameOf(event.relatedTarget()));
+            },
+            options);
+      }
+    }
+  }
+};
+
+TEST_P(DonnerControllerNestedUseEventsTest, EachUseElementIsTheTargetAroundItsContent) {
+  for (const std::string_view id : {"left", "pair", "inner", "middle", "outer", "root"}) {
+    recordAt(id, {"mousedown"});
+  }
+  controller.dispatchPointerEvent(Action::Down, kLeft);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mousedown at left for left", "mousedown at pair for left",
+                          "mousedown at inner for inner", "mousedown at middle for inner",
+                          "mousedown at outer for outer", "mousedown at root for outer"));
+}
+
+TEST_P(DonnerControllerNestedUseEventsTest, MoveInsideTheInnerInstanceStaysThere) {
+  controller.dispatchPointerEvent(Action::Move, kLeft);
+  recordMoves();
+  controller.dispatchPointerEvent(Action::Move, kRight);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mouseout at left: left, right", "mouseout at pair: left, right",
+                          "mouseleave at left: left, right", "mouseover at right: right, left",
+                          "mouseover at pair: right, left", "mouseenter at right: right, left"));
+}
+
+TEST_P(DonnerControllerNestedUseEventsTest, MoveOutOfTheInnerInstanceStaysInTheOuterOne) {
+  controller.dispatchPointerEvent(Action::Move, kRight);
+  recordMoves();
+  controller.dispatchPointerEvent(Action::Move, kSide);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mouseout at right: right, side", "mouseout at pair: right, side",
+                          "mouseout at inner: inner, side", "mouseout at middle: inner, side",
+                          "mouseleave at right: right, side", "mouseleave at pair: pair, side",
+                          "mouseleave at inner: inner, side", "mouseover at side: side, inner",
+                          "mouseover at middle: side, inner", "mouseenter at side: side, inner"));
+
+  controller.dispatchPointerEvent(Action::Move, kLeft);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mouseout at side: side, inner", "mouseout at middle: side, inner",
+                          "mouseleave at side: side, inner", "mouseover at left: left, side",
+                          "mouseover at pair: left, side", "mouseover at inner: inner, side",
+                          "mouseover at middle: inner, side", "mouseenter at inner: inner, side",
+                          "mouseenter at pair: pair, side", "mouseenter at left: left, side"));
+}
+
+/// Also a capturing listener outside the content does not see that an element in it was left.
+TEST_P(DonnerControllerNestedUseEventsTest, EventsForLeavingStayInTheirTree) {
+  controller.dispatchPointerEvent(Action::Move, kRight);
+  recordMoves({.capture = true});
+  controller.dispatchPointerEvent(Action::Leave, kRight);
+
+  std::vector<std::string> left = takeLog();
+  std::erase_if(left, [](const std::string& line) { return !line.starts_with("mouseleave"); });
+  EXPECT_THAT(left,
+              ElementsAre("mouseleave at pair: right, none", "mouseleave at right: right, none",
+                          "mouseleave at pair: pair, none", "mouseleave at middle: inner, none",
+                          "mouseleave at inner: inner, none", "mouseleave at middle: middle, none",
+                          "mouseleave at root: outer, none", "mouseleave at outer: outer, none",
+                          "mouseleave at root: root, none"));
+}
+
+/// The content of the removed instance is still in the document, but the pointer is not over it.
+TEST_P(DonnerControllerNestedUseEventsTest, RemovedInnerInstanceReceivesNoEvents) {
+  controller.dispatchPointerEvent(Action::Move, kLeft);
+  recordMoves();
+  element("inner").remove();
+  controller.dispatchPointerEvent(Action::Move, kSide);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mouseout at middle: middle, side", "mouseover at side: side, middle",
+                          "mouseover at middle: side, middle", "mouseenter at side: side, middle"));
+}
+
+TEST_P(DonnerControllerNestedUseEventsTest, MoveFromARemovedShapeStaysInTheInstance) {
+  controller.dispatchPointerEvent(Action::Move, kLeft);
+  recordMoves();
+  element("left").remove();
+  controller.dispatchPointerEvent(Action::Move, kRight);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mouseout at pair: pair, right", "mouseover at right: right, pair",
+                          "mouseover at pair: right, pair", "mouseenter at right: right, pair"));
+}
+
+TEST_P(DonnerControllerNestedUseEventsTest, ListenerCanRemoveTheInnerInstanceDuringAPress) {
+  for (const std::string_view id : {"left", "pair", "middle", "outer"}) {
+    recordAt(id, {"mousedown"});
+  }
+  SVGElement inner = element("inner");
+  element("left").addEventListener("pointerdown", [&inner](DomEvent&) { inner.remove(); });
+  controller.dispatchPointerEvent(Action::Down, kLeft);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mousedown at middle for middle", "mousedown at outer for outer"));
+}
+
+TEST_P(DonnerControllerNestedUseEventsTest, ListenerCanRemoveTheInnerInstanceWhileLeavingIt) {
+  controller.dispatchPointerEvent(Action::Move, kLeft);
+  recordMoves();
+  SVGElement inner = element("inner");
+  element("left").addEventListener("mouseleave", [&inner](DomEvent&) { inner.remove(); });
+  controller.dispatchPointerEvent(Action::Move, kSide);
+
+  std::vector<std::string> left = takeLog();
+  std::erase_if(left, [](const std::string& line) { return !line.starts_with("mouseleave"); });
+  EXPECT_THAT(left, ElementsAre("mouseleave at left: left, side"));
+}
+
+/// The two ends of the move are different instances, although the element is the same.
+TEST_P(DonnerControllerNestedUseEventsTest, MoveBetweenAnElementAndItsInstance) {
+  document = ParseDocument(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" id="root" viewBox="0 0 100 100">
+      <defs>
+        <g id="dots">
+          <rect id="dot" width="10" height="10"/>
+          <use id="copy" href="#dot" x="10"/>
+        </g>
+      </defs>
+      <use id="outer" href="#dots"/>
+    </svg>)");
+  document.setThreadingMode(GetParam());
+  controller = DonnerController(document);
+  controller.dispatchPointerEvent(Action::Move, kLeft);
+  recordMoves({}, {"dot", "copy", "dots", "outer", "root"});
+  controller.dispatchPointerEvent(Action::Move, kRight);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mouseout at dot: dot, copy", "mouseout at dots: dot, copy",
+                          "mouseleave at dot: dot, copy", "mouseover at dot: dot, dot",
+                          "mouseover at copy: copy, dot", "mouseover at dots: copy, dot",
+                          "mouseenter at copy: copy, dot", "mouseenter at dot: dot, dot"));
+}
+
+INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerEventsTest, kThreadingModes);
+INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerUseEventsTest, kThreadingModes);
+INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerNestedUseEventsTest, kThreadingModes);
+
+}  // namespace
+}  // namespace donner::svg

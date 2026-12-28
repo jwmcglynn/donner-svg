@@ -72,6 +72,16 @@ void ParseRole(std::string_view value, ElementSemantics& result) {
   }
 }
 
+bool IsLink(EntityHandle element) {
+  const auto* hyperlink = element.try_get<HyperlinkComponent>();
+  return hyperlink != nullptr && !hyperlink->href.empty();
+}
+
+TabIndex ReadTabIndex(const AttributesComponent& attributes) {
+  const std::optional<RcString> value = attributes.getAttribute("tabindex");
+  return value ? ParseTabIndex(*value) : TabIndex::None;
+}
+
 void ReadAttributes(EntityHandle element, ElementSemantics& result) {
   const auto* attributes = element.try_get<AttributesComponent>();
   if (attributes == nullptr) {
@@ -94,9 +104,7 @@ void ReadAttributes(EntityHandle element, ElementSemantics& result) {
   if (const std::optional<RcString> role = attributes->getAttribute("role")) {
     ParseRole(*role, result);
   }
-  if (const std::optional<RcString> tabIndex = attributes->getAttribute("tabindex")) {
-    result.tabIndex = ParseTabIndex(*tabIndex);
-  }
+  result.tabIndex = ReadTabIndex(*attributes);
   if (result.link) {
     if (const std::optional<RcString> title = xml::components::FindXLinkAttribute(
             *element.registry(), element.entity(), *attributes, "title")) {
@@ -120,6 +128,11 @@ bool ElementSemantics::overridesPresentationalRole() const {
          });
 }
 
+bool IsFocusable(EntityHandle element) {
+  const auto* attributes = element.try_get<AttributesComponent>();
+  return IsLink(element) || (attributes != nullptr && ReadTabIndex(*attributes) != TabIndex::None);
+}
+
 ElementSemanticsReader::ElementSemanticsReader(std::span<const RcString> userLanguages)
     : remainingTextWork_(kMaximumDescriptiveTextWork) {
   for (const RcString& language : userLanguages) {
@@ -129,8 +142,7 @@ ElementSemanticsReader::ElementSemanticsReader(std::span<const RcString> userLan
 
 ElementSemantics ElementSemanticsReader::read(EntityHandle element) {
   ElementSemantics result;
-  const auto* hyperlink = element.try_get<HyperlinkComponent>();
-  result.link = hyperlink != nullptr && !hyperlink->href.empty();
+  result.link = IsLink(element);
   ReadAttributes(element, result);
 
   Selection title;

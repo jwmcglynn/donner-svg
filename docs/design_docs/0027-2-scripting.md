@@ -1,6 +1,6 @@
 # Design: Scripting
 
-**Status:** Draft. No scripting code exists yet.\
+**Status:** Draft. Events work in C++. Donner has no JavaScript engine yet.\
 **Author:** Claude Opus 5.6\
 **Requested by:** Jeff McGlynn\
 **Created:** 2026-04-12\
@@ -59,14 +59,13 @@ error inside the engine itself.** See [Security](#security-and-privacy).
 
 ## Next Steps
 
-- Complete Milestone 1. It does not depend on the engine.
 - Complete Milestone 2, and confirm the limits with measurements.
 
 ## Implementation Plan
 
-- [ ] Milestone 1: Events in C++
-  - [ ] Listeners on elements and the document, and dispatch: `event_dispatch_tests`
-  - [ ] `DonnerController` sends pointer, wheel and focus events
+- [x] Milestone 1: Events in C++
+  - [x] Listeners on elements and the document, and dispatch: `event_dispatch_tests`
+  - [x] `DonnerController` sends pointer, wheel and focus events
 - [ ] Milestone 2: The engine behind limits
   - [ ] QuickJS-NG from its release archive, pinned by SHA-256, with its license in the notices
   - [ ] `ScriptEngine`, a C++ wrapper that owns the runtime and enforces the limits of one run, with
@@ -150,7 +149,8 @@ each document.
 
 - **`<use>`.** Listeners of a referenced element run for each instance, as
   [SVG 2](https://www.w3.org/TR/SVG2/struct.html#UseEventHandling) requires. Outside of the instance,
-  the target is the `<use>` element.
+  the target is the `<use>` element, and a move inside the instance is not visible. The same applies to
+  each `<use>` element inside the content of another one.
 - **Focus.** The root element, links and elements with a `tabindex` can take the focus.
 - **Not included:** pointer capture, `contextmenu`, and drag and drop.
 

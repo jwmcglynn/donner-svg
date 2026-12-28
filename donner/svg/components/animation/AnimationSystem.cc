@@ -993,8 +993,19 @@ Entity NextAnimationTraversalEntity(Registry& registry, Entity current, Entity r
   return tree ? tree->nextSibling() : entt::null;
 }
 
+/// Whether an entity has the component. Does not change the registry, unlike a non-const view.
+template <typename Component>
+bool HasAny(const Registry& registry) {
+  const auto* storage = registry.storage<Component>();
+  return storage != nullptr && !storage->empty();
+}
+
 std::vector<Entity> CollectAnimationEntities(Registry& registry, AnimationCollectionMode mode) {
   std::vector<Entity> result;
+  if (!HasAny<SetAnimationComponent>(registry) && !HasAny<AnimateValueComponent>(registry) &&
+      !HasAny<AnimateTransformComponent>(registry) && !HasAny<AnimateMotionComponent>(registry)) {
+    return result;
+  }
   const Entity root = registry.ctx().get<SVGDocumentContext>().rootEntity;
   Entity current = root;
   std::size_t visited = 0;

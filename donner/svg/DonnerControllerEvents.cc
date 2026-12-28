@@ -1,0 +1,518 @@
+#include <algorithm>
+#include <cstddef>
+#include <iterator>
+#include <ranges>
+#include <string>
+#include <tuple>
+#include <unordered_set>
+#include <utility>
+
+#include "donner/svg/DonnerController.h"
+#include "donner/svg/components/NodeLifetimeComponent.h"
+#include "donner/svg/components/accessibility/AccessibilitySystem.h"
+#include "donner/svg/renderer/RenderingContext.h"
+
+namespace donner::svg {
+
+namespace {
+
+/// Values of `MouseEvent.buttons` for each value of `MouseEvent.button`.
+constexpr std::array<int, 5> kButtonMasks = {1, 4, 2, 8, 16};
+
+bool IsAttached(const SVGElement& element) {
+  return element.withReadAccess([](DocumentReadAccess& access, EntityHandle handle) {
+    return handle.valid() &&
+           components::IsEntityAttachedToDocument(access.registry(), handle.entity());
+  });
+}
+
+/// Get an element and its ancestors, from the inside out.
+std::vector<SVGElement> InclusiveAncestors(const SVGElement& element) {
+  std::vector<SVGElement> result;
+  for (std::optional<SVGElement> current = element; current; current = current->parentElement()) {
+    result.push_back(*current);
+  }
+  return result;
+}
+
+bool IsFocusable(const SVGElement& element) {
+  return element.withReadAccess([](DocumentReadAccess&, EntityHandle handle) {
+    return components::AccessibilitySystem().isFocusable(handle);
+  });
+}
+
+bool IsAttachedAndFocusable(const SVGElement& element) {
+  return IsAttached(element) && IsFocusable(element);
+}
+
+bool IsButtonAction(DonnerController::PointerAction action) {
+  return action == DonnerController::PointerAction::Down ||
+         action == DonnerController::PointerAction::Up;
+}
+
+bool IsLeaving(DonnerController::PointerAction action) {
+  return action == DonnerController::PointerAction::Leave ||
+         action == DonnerController::PointerAction::Cancel;
+}
+
+/// Get the name of the pointer event for an action.
+/// @param action What the pointer did, except leaving.
+/// @param buttonsBefore Buttons that were down before.
+/// @param buttons Buttons that are down now.
+std::string_view PointerEventName(DonnerController::PointerAction action, int buttonsBefore,
+                                  int buttons) {
+  // SPEC: Pointer Events, section "Chorded button interactions": while a button is down, pressing
+  // or releasing another one is a move of the pointer.
+  if (action == DonnerController::PointerAction::Down && buttonsBefore == 0) {
+    return "pointerdown";
+  }
+  if (action == DonnerController::PointerAction::Up && buttons == 0) {
+    return "pointerup";
+  }
+  return "pointermove";
+}
+
+std::string_view MouseEventName(DonnerController::PointerAction action) {
+  switch (action) {
+    case DonnerController::PointerAction::Down: return "mousedown";
+    case DonnerController::PointerAction::Up: return "mouseup";
+    default: return "mousemove";
+  }
+}
+
+/// Get the number of elements at the outer end of two instance paths that are the same.
+std::size_t CommonInstances(const std::vector<SVGElement>& first,
+                            const std::vector<SVGElement>& second) {
+  std::size_t count = 0;
+  while (count < first.size() && count < second.size() &&
+         first[first.size() - 1 - count] == second[second.size() - 1 - count]) {
+    ++count;
+  }
+  return count;
+}
+
+std::unordered_set<Entity> EntitiesOf(const std::vector<SVGElement>& elements) {
+  std::unordered_set<Entity> result;
+  for (const SVGElement& element : elements) {
+    result.insert(element.entity());
+  }
+  return result;
+}
+
+DomPointerData MakePointerData(const SVGDocument& document, const Vector2d& point,
+                               const DonnerController::PointerInput& input) {
+  DomPointerData result;
+  result.clientPosition = document.canvasFromDocumentTransform().transformPosition(point);
+  result.documentPosition = point;
+  result.pointerId = input.pointerId;
+  result.pointerType = input.pointerType;
+  result.isPrimary = input.isPrimary;
+  result.ctrlKey = input.ctrlKey;
+  result.shiftKey = input.shiftKey;
+  result.altKey = input.altKey;
+  result.metaKey = input.metaKey;
+  return result;
+}
+
+DomEventInit BubblingInit(const DomPointerData& pointer,
+                          std::optional<SVGElement> relatedTarget = std::nullopt) {
+  return DomEventInit{.bubbles = true,
+                      .cancelable = true,
+                      .pointer = pointer,
+                      .relatedTarget = std::move(relatedTarget)};
+}
+
+}  // namespace
+
+DonnerController::EventTarget DonnerController::PointerPath::target() const {
+  EventTarget result;
+  const auto it = std::ranges::find_if(elements, IsAttached);
+  if (it != elements.end()) {
+    result.element = *it;
+    if (it == elements.begin()) {
+      // INVARIANT: What is inside of a removed element is not kept, even if it is still attached.
+      // The content of a removed `<use>` would otherwise count as content of the next one.
+      const auto removed = std::ranges::find_if_not(instances | std::views::reverse, IsAttached);
+      result.instances.assign(removed.base(), instances.end());
+    }
+  }
+  return result;
+}
+
+bool DonnerController::PointerPath::hasLostTarget(const EventTarget& current) const {
+  return (!elements.empty() && current.element != elements.front()) ||
+         current.instances.size() != instances.size();
+}
+
+std::vector<DonnerController::EventTarget> DonnerController::PointerPath::targetsOutside(
+    const PointerPath& other, const std::vector<SVGElement>& attachedInstances,
+    std::size_t commonInstances) const {
+  std::vector<EventTarget> result;
+  for (std::size_t i = 0; i + commonInstances < attachedInstances.size(); ++i) {
+    result.push_back(
+        EventTarget{.element = elements.front(),
+                    .instances = {attachedInstances.begin() + static_cast<std::ptrdiff_t>(i),
+                                  attachedInstances.end()}});
+  }
+  const std::unordered_set<Entity> otherElements = EntitiesOf(other.elements);
+  for (const SVGElement& element : elements) {
+    if (!otherElements.contains(element.entity())) {
+      result.push_back(EventTarget{.element = element, .instances = {}});
+    }
+  }
+  return result;
+}
+
+DonnerController::PointerPath DonnerController::pathAt(const Vector2d& point) {
+  std::optional<SVGElement> target;
+  std::vector<SVGElement> instances;
+  {
+    const DocumentWriteAccess access = document_.writeAccess();
+    Registry& registry = access.registry();
+    components::RenderingContext context(registry);
+    const auto resolve = [&](Entity hit) {
+      target = HitTarget(registry, hit);
+      if (target) {
+        instances = AttachedInstancePath(registry, hit);
+      }
+      return target.has_value();
+    };
+    const Entity hit = context.findIntersecting(point);
+    if (hit != entt::null && !resolve(hit)) {
+      // INVARIANT: A hit without a graphics target does not hide the content below it, the same as
+      // in findIntersecting().
+      std::ignore = std::ranges::any_of(context.findAllIntersecting(point), resolve);
+    }
+  }
+  return PointerPath{.instances = std::move(instances),
+                     .elements = InclusiveAncestors(target ? *target : document_.svgElement())};
+}
+
+bool DonnerController::send(std::string_view type, const EventTarget& target, DomEventInit init) {
+  if (!target.element) {
+    return true;
+  }
+  const std::vector<DomEvent::Scope> scopes = DomEvent::FindScopes(target, init.relatedTarget);
+  return send(type, scopes, std::move(init));
+}
+
+bool DonnerController::send(std::string_view type, std::span<const DomEvent::Scope> scopes,
+                            DomEventInit init) {
+  if (scopes.empty()) {
+    return true;
+  }
+  const bool bubbles = init.bubbles;
+  DomEvent event(type, std::move(init));
+  const bool allowed = event.dispatch(document_.handle(), scopes).value();
+  std::vector<SVGElement> instances;
+  for (const DomEvent::Scope& scope : scopes) {
+    instances.insert(instances.end(), scope.instances.begin(), scope.instances.end());
+  }
+  if (scopes.back().instances.empty()) {
+    document_.dispatchAnimationEvent(type, scopes.back().target.value(), bubbles, instances);
+  } else {
+    // INVARIANT: This event stays in the instance, so it does not bubble in the document.
+    document_.dispatchAnimationEvent(
+        type, instances.front(), /*bubbles=*/false,
+        bubbles ? std::span<const SVGElement>(instances) : std::span<const SVGElement>());
+  }
+  return allowed;
+}
+
+void DonnerController::sendMove(std::string_view type, const EventTarget& target,
+                                const EventTarget& related, DomEventInit init) {
+  if (target.element) {
+    const bool composed = init.bubbles;
+    send(type, DomEvent::FindScopes(target, related, composed), std::move(init));
+  }
+}
+
+void DonnerController::sendMoveToEach(std::string_view type,
+                                      const std::vector<EventTarget>& targets,
+                                      const EventTarget& related, const DomEventInit& init) {
+  for (const EventTarget& target : targets) {
+    if (IsAttached(target.element.value()) && std::ranges::all_of(target.instances, IsAttached)) {
+      sendMove(type, target, related, init);
+    }
+  }
+}
+
+void DonnerController::sendBoundaryEvents(std::string_view prefix, const PointerPath& fromPath,
+                                          const PointerPath& toPath,
+                                          const DomPointerData& pointer) {
+  const EventTarget from = fromPath.target();
+  const EventTarget to = toPath.target();
+  const bool wasRemoved = fromPath.hasLostTarget(from);
+  const bool isSameElement = from.element == to.element;
+  const bool isSameTarget = isSameElement && from.instances == to.instances;
+  if (isSameTarget && !wasRemoved) {
+    return;
+  }
+
+  const auto name = [&](std::string_view suffix) { return std::string(prefix).append(suffix); };
+  const DomEventInit bubbling = BubblingInit(pointer);
+  // SPEC: Pointer Events, sections 4.2.2 and 4.2.9: the events for entering and leaving do not
+  // bubble, and are sent to each element that the pointer entered or left.
+  const DomEventInit notBubbling{.pointer = pointer};
+  const std::size_t common = isSameElement ? CommonInstances(from.instances, to.instances) : 0;
+  std::vector<EventTarget> entered = toPath.targetsOutside(fromPath, to.instances, common);
+  std::ranges::reverse(entered);
+
+  // SPEC: Pointer Events, section 4.1.3: if the last target was removed, the pointer counts as
+  // being in the nearest ancestor that is left, and that element gets a new event for entering it.
+  if (!isSameTarget) {
+    sendMove(name("out"), from, to, bubbling);
+  }
+  sendMoveToEach(name("leave"), fromPath.targetsOutside(toPath, from.instances, common), to,
+                 notBubbling);
+  if (isSameTarget) {
+    send(name("over"), to, BubblingInit(pointer, from.element));
+  } else {
+    sendMove(name("over"), to, from, bubbling);
+  }
+  sendMoveToEach(name("enter"), entered, from, notBubbling);
+}
+
+DonnerController::PointerChange DonnerController::updatePointer(PointerAction action,
+                                                                const Vector2d& point,
+                                                                const PointerInput& input) {
+  PointerChange change;
+  change.to = IsLeaving(action) ? PointerPath() : pathAt(point);
+  PointerState& state = pointers_[input.pointerId];
+  change.from = std::exchange(state.hoverPath, change.to);
+
+  const int buttonsBefore = state.buttons;
+  if (action == PointerAction::Down) {
+    state.buttons |= kButtonMasks[input.button];
+    state.pressPaths[input.button] = change.to;
+  } else if (action == PointerAction::Up) {
+    state.buttons &= ~kButtonMasks[input.button];
+    change.pressed = std::exchange(state.pressPaths[input.button], PointerPath());
+  }
+
+  change.pointerEvent = PointerEventName(action, buttonsBefore, state.buttons);
+  change.mouse = MakePointerData(document_, point, input);
+  change.mouse.buttons = state.buttons;
+  change.pointer = change.mouse;
+  change.pointer.button = -1;
+  if (IsButtonAction(action)) {
+    change.pointer.button = input.button;
+    change.mouse.button = input.button;
+    change.mouse.detail = input.clickCount;
+  }
+  change.sendsMouseEvents = input.isPrimary && !state.mouseEventsPrevented;
+
+  if (IsLeaving(action)) {
+    pointers_.erase(input.pointerId);
+  } else if (state.buttons == 0) {
+    state.mouseEventsPrevented = false;
+  }
+  return change;
+}
+
+bool DonnerController::sendActionEvents(PointerAction action, const PointerInput& input,
+                                        const PointerChange& change) {
+  const bool pointerAllowed =
+      send(change.pointerEvent, change.to.target(), BubblingInit(change.pointer));
+  bool sendsMouseEvents = change.sendsMouseEvents;
+  if (!pointerAllowed && change.pointerEvent == "pointerdown") {
+    sendsMouseEvents = false;
+    if (const auto it = pointers_.find(input.pointerId); it != pointers_.end()) {
+      it->second.mouseEventsPrevented = true;
+    }
+  }
+  const bool mouseAllowed = !sendsMouseEvents || send(MouseEventName(action), change.to.target(),
+                                                      BubblingInit(change.mouse));
+  // SPEC: Pointer Events, section "Attributes and default actions": preventing pointerdown also
+  // prevents what mousedown does, which is to move the focus.
+  if (action == PointerAction::Down && sendsMouseEvents && mouseAllowed) {
+    // INVARIANT: A press on content that cannot take the focus takes the focus away. It does not
+    // give it to the root element, although a call to focus() can.
+    const auto it = std::ranges::find_if(change.to.elements, IsAttachedAndFocusable);
+    moveFocus(it != change.to.elements.end() ? std::make_optional(*it) : std::nullopt);
+  }
+  return pointerAllowed && mouseAllowed;
+}
+
+DonnerController::PointerEventResult DonnerController::dispatchPointerEvent(
+    PointerAction action, const Vector2d& point, const PointerInput& input) {
+  if (IsButtonAction(action) && (input.button < 0 || input.button >= kButtonCount)) {
+    return PointerEventResult();
+  }
+
+  // INVARIANT: The state is complete before the first event, and not used after it. A listener can
+  // call this function again.
+  const PointerChange change = updatePointer(action, point, input);
+  PointerEventResult result;
+  if (!change.to.elements.empty()) {
+    result.target = change.to.elements.front();
+  }
+
+  if (action == PointerAction::Cancel) {
+    send("pointercancel", change.from.target(),
+         DomEventInit{.bubbles = true, .pointer = change.mouse});
+  }
+  sendBoundaryEvents("pointer", change.from, change.to, change.pointer);
+  if (input.isPrimary) {
+    // SPEC: Pointer Events, section 11.2: the mouse events for entering and leaving elements come
+    // before the pointer event, so a listener for pointerdown cannot prevent them.
+    sendBoundaryEvents("mouse", change.from, change.to, change.mouse);
+  }
+  if (IsLeaving(action)) {
+    return result;
+  }
+
+  const bool allowed = sendActionEvents(action, input, change);
+  result.defaultPrevented = IsButtonAction(action) && !allowed;
+  if (action == PointerAction::Up) {
+    sendEventsAfterRelease(point, input, change, result);
+  }
+  return result;
+}
+
+void DonnerController::sendEventsAfterRelease(const Vector2d& point, const PointerInput& input,
+                                              const PointerChange& change,
+                                              PointerEventResult& result) {
+  // SPEC: Pointer Events, section 11.3: a pointer that cannot hover leaves before the click.
+  if (change.mouse.buttons == 0 && input.pointerType == "touch") {
+    dispatchPointerEvent(PointerAction::Leave, point, input);
+  }
+  if (input.isPrimary) {
+    sendClick(change, input, result);
+  }
+}
+
+DonnerController::PointerPath DonnerController::PointerPath::commonWith(
+    const PointerPath& pressed) const {
+  PointerPath common;
+  if (pressed.elements.empty() || !IsAttached(pressed.elements.front())) {
+    return common;
+  }
+  const std::unordered_set<Entity> pressedElements =
+      EntitiesOf(InclusiveAncestors(pressed.elements.front()));
+  std::ranges::copy_if(elements, std::back_inserter(common.elements),
+                       [&](const SVGElement& element) {
+                         return pressedElements.contains(element.entity()) && IsAttached(element);
+                       });
+  if (!common.elements.empty() && pressed.elements.front() == elements.front()) {
+    const std::size_t count = CommonInstances(pressed.instances, instances);
+    common.instances.assign(instances.end() - static_cast<std::ptrdiff_t>(count), instances.end());
+  }
+  return common;
+}
+
+std::optional<DonnerController::LinkHit> DonnerController::linkOfPath(
+    const PointerPath& path, std::span<const SVGElement> instances) const {
+  const auto graphics = std::ranges::find_if(
+      path.elements, [](const SVGElement& element) { return element.isa<SVGGraphicsElement>(); });
+  if (graphics == path.elements.end()) {
+    return std::nullopt;
+  }
+  const DocumentReadAccess access = document_.readAccess();
+  return LinkForTarget(graphics->cast<SVGGraphicsElement>(), instances);
+}
+
+std::optional<DonnerController::LinkHit> DonnerController::updateLink(
+    std::optional<LinkHit> link) const {
+  if (!link) {
+    return std::nullopt;
+  }
+  const DocumentReadAccess access = document_.readAccess();
+  std::optional<RcString> href = link->linkElement.href();
+  if (!href) {
+    return std::nullopt;
+  }
+  link->href = std::move(*href);
+  link->target = link->linkElement.target();
+  return link;
+}
+
+void DonnerController::sendClick(const PointerChange& change, const PointerInput& input,
+                                 PointerEventResult& result) {
+  // SPEC: Pointer Events, section "The click, auxclick, and contextmenu events": if the button was
+  // pressed and released on different elements, the click goes to their nearest common ancestor.
+  const PointerPath common = change.to.commonWith(change.pressed);
+  if (common.elements.empty()) {
+    return;
+  }
+
+  const EventTarget target = common.target();
+  if (input.button != 0) {
+    result.defaultPrevented |= !send("auxclick", target, BubblingInit(change.mouse));
+    return;
+  }
+  // SPEC: DOM, section "Dispatching events": the element that a click activates is chosen before
+  // the listeners run, so a listener that removes the clicked element does not cancel the link.
+  const std::optional<LinkHit> link = linkOfPath(common, target.instances);
+  if (send("click", target, BubblingInit(change.mouse))) {
+    result.clicked = target.element;
+    result.clickedLink = updateLink(link);
+  } else {
+    result.defaultPrevented = true;
+  }
+  if (input.clickCount == 2) {
+    send("dblclick", common.target(), BubblingInit(change.mouse));
+  }
+}
+
+bool DonnerController::dispatchWheelEvent(const Vector2d& point, const Vector2d& delta,
+                                          const PointerInput& input) {
+  DomPointerData data = MakePointerData(document_, point, input);
+  data.delta = delta;
+  if (const auto it = pointers_.find(input.pointerId); it != pointers_.end()) {
+    data.buttons = it->second.buttons;
+  }
+  return send("wheel", pathAt(point).target(), BubblingInit(data));
+}
+
+bool DonnerController::focus(const SVGElement& element) {
+  if (!element.belongsToRegistry(&document_.handle()->registry()) || !IsAttached(element) ||
+      (!IsFocusable(element) && element != document_.svgElement())) {
+    return false;
+  }
+  moveFocus(element);
+  return focusedElement() == element;
+}
+
+void DonnerController::blur() {
+  moveFocus(std::nullopt);
+}
+
+std::optional<SVGElement> DonnerController::focusedElement() const {
+  return focused_ && IsAttached(*focused_) ? focused_ : std::nullopt;
+}
+
+void DonnerController::moveFocus(const std::optional<SVGElement>& next) {
+  const std::optional<SVGElement> previous = focusedElement();
+  if (previous == next) {
+    // INVARIANT: focused_ does not keep an element that was removed. It would have the focus again
+    // when it is inserted later, although blur() was called.
+    focused_ = next;
+    return;
+  }
+
+  // SPEC: UI Events, section 3.3.2 (Focus Event Order): blur, focusout, focus, focusin. Only the
+  // events that end in "in" and "out" bubble.
+  const auto sendTo = [&](std::string_view type, const SVGElement& element, bool bubbles,
+                          const std::optional<SVGElement>& related) {
+    send(type, EventTarget{.element = element, .instances = {}},
+         DomEventInit{.bubbles = bubbles, .relatedTarget = related});
+  };
+  // INVARIANT: No element has the focus while blur and focusout are sent. A listener that moves the
+  // focus then sends no events to an element that never got it.
+  focused_.reset();
+  if (previous) {
+    sendTo("blur", *previous, /*bubbles=*/false, next);
+    sendTo("focusout", *previous, /*bubbles=*/true, next);
+  }
+  if (!next || focused_ || !IsAttached(*next)) {
+    return;
+  }
+  focused_ = next;
+  sendTo("focus", *next, /*bubbles=*/false, previous);
+  if (focusedElement() == next) {
+    sendTo("focusin", *next, /*bubbles=*/true, previous);
+  }
+}
+
+}  // namespace donner::svg

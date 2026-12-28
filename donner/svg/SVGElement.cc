@@ -21,6 +21,7 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
+#include "donner/svg/DomEvent.h"
 #include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementClone.h"
 #include "donner/svg/ElementFactory.h"
@@ -41,6 +42,7 @@
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/TreeMutation.h"
+#include "donner/svg/components/events/EventListeners.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -2348,6 +2350,29 @@ Expected<void, DomError> SVGElement::replaceChild(const SVGElement& newChild,
   components::TreeMutation::ReplaceChild(handle_, newChild.handle_, oldChild.handle_);
   document.buildInsertedXMLElements(newChild.unsafeEntityHandle());
   return {};
+}
+
+ListenerHandle SVGElement::addEventListener(std::string_view type, EventCallback callback,
+                                            const EventListenerOptions& options) {
+  if (!callback) {
+    return ListenerHandle();
+  }
+  const DocumentWriteAccess access = handle_.writeAccess();
+  return components::AddEventListener(access.registry(), entity(), type, std::move(callback),
+                                      options);
+}
+
+bool SVGElement::removeEventListener(ListenerHandle listener) {
+  std::shared_ptr<const components::EventListener> removed;
+  {
+    const DocumentWriteAccess access = handle_.writeAccess();
+    removed = components::TakeEventListener(access.registry(), entity(), listener);
+  }
+  return removed != nullptr;
+}
+
+Expected<bool, DomError> SVGElement::dispatchEvent(DomEvent& event) const {
+  return event.dispatch(handle_.documentHandle(), *this);
 }
 
 Expected<void, DomError> SVGElement::removeChild(const SVGElement& child) {
