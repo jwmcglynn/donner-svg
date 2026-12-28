@@ -24,6 +24,11 @@ using Shader = std::variant<Color, LinearGradient, SweepGradient, RadialGradient
                                     pipeline::RasterPipelineBuilder& p);
 
 /// @internal
+/// Donner addition: whether the transform of \p shader has an inverse. \ref pushShaderStages fails
+/// without one.
+[[nodiscard]] bool hasInvertibleTransform(const Shader& shader);
+
+/// @internal
 void transformShader(Shader& shader, const Transform& ts);
 
 /// @internal

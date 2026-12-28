@@ -10,6 +10,7 @@ Legend: `☐` Not started, `🧩` Stub only, `🟡` Implemented/tested (Rust com
 | `Shader::is_opaque` | `isShaderOpaque()` | 🟢 | Line-by-line audited: Free function dispatching via std::visit matches Rust. Validated in audit 2026-03-02. |
 | `Shader::push_stages` | `pushShaderStages()` | 🟢 | Line-by-line audited: SolidColor→pushUniformColor, LinearGradient→pushStages dispatch matches Rust. Validated in audit 2026-03-02. |
 | `Shader::transform` | `transformShader()` | 🟢 | Line-by-line audited: SolidColor no-op, gradient postConcat matches Rust. Validated in audit 2026-03-02. |
+| _none (Donner addition)_ | `hasInvertibleTransform()` | 🟢 | True when `pushShaderStages()` can invert the transform of the shader, or for a color; see [lost paths](painter.md#lost-paths). Covered by `LostPathTest.ShaderWithATransformThatCannotBeInvertedIsCounted`. |
 | `Shader::apply_opacity` | `applyShaderOpacity()` | 🟢 | Line-by-line audited: Delegates to Color::applyOpacity or Gradient::applyOpacity matches Rust. Validated in audit 2026-03-02. |
 
 ### `third_party/tiny-skia/src/shaders/gradient.rs`

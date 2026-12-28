@@ -42,6 +42,21 @@ bool pushShaderStages(const Shader& shader, ColorSpace cs, pipeline::RasterPipel
       shader);
 }
 
+bool hasInvertibleTransform(const Shader& shader) {
+  return std::visit(
+      [](const auto& s) -> bool {
+        using T = std::decay_t<decltype(s)>;
+        if constexpr (std::is_same_v<T, Color>) {
+          return true;
+        } else if constexpr (std::is_same_v<T, Pattern>) {
+          return s.transform_.invert().has_value();
+        } else {
+          return s.base_.transform.invert().has_value();
+        }
+      },
+      shader);
+}
+
 void transformShader(Shader& shader, const Transform& ts) {
   std::visit(
       [&](auto& s) {

@@ -82,6 +82,7 @@
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/FilterRegionContext.h"
 #include "donner/svg/renderer/ImageSampling.h"
+#include "donner/svg/renderer/PaintLoss.h"
 #include "donner/svg/renderer/PatternTile.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/renderer/PlacedTextGeometry.h"
@@ -1284,10 +1285,13 @@ Transform2d PatternContentFromPatternTile(const components::ComputedPatternCompo
 }
 
 /// Resolve pattern placement without changing renderer state or retaining component borrows.
+/// @param[out] lost Set if the pattern has a place, but its transform is not finite.
+/// @return The placement, or nullopt if the pattern paints nothing.
 std::optional<PatternPlacement> ResolvePatternPlacement(
     Registry& registry, const components::RenderingInstanceComponent& instance,
     const components::PaintResolvedReference& ref, EntityHandle target,
-    const components::ComputedPatternComponent& pattern, Box2d rect) {
+    const components::ComputedPatternComponent& pattern, Box2d rect, bool& lost) {
+  lost = false;
   if (components::ViewBoxDisablesRendering(pattern.viewBox)) {
     return std::nullopt;
   }
@@ -1329,6 +1333,7 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
     const std::optional<Transform2d> maybeParentFromEntity =
         maybeTransformComponent->rawCssTransform.tryCompute(viewBox, patternFontMetrics);
     if (!maybeParentFromEntity.has_value()) {
+      lost = true;
       return std::nullopt;
     }
     contextFromPattern =
@@ -1343,6 +1348,7 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
       Transform2d::Translate(rect.topLeft) * contextFromPattern * entityFromContextTransform;
   if (!std::all_of(std::begin(targetFromPattern.data), std::end(targetFromPattern.data),
                    [](double value) { return std::isfinite(value); })) {
+    lost = !IsSingular(targetFromPattern);
     return std::nullopt;
   }
 
@@ -7492,6 +7498,10 @@ RendererDriver::PaintBounds RendererDriver::paintBounds(
   return PaintBounds{full, true};
 }
 
+void RendererDriver::recordLostPattern() {
+  cssMaskWorkBudget_->recordRefusal();
+}
+
 bool RendererDriver::drawPatternWindow(RenderingInstanceView& view, Registry& registry,
                                        const components::RenderingInstanceComponent& instance,
                                        const PlacedPatternTile& tile,
@@ -7507,7 +7517,7 @@ bool RendererDriver::drawPatternWindow(RenderingInstanceView& view, Registry& re
                                        : kMaxPatternTileRasterDimension,
   });
   if (!window) {
-    cssMaskWorkBudget_->recordRefusal();
+    recordLostPattern();
     return false;
   }
 
@@ -7615,8 +7625,8 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     return;
   }
 
-  Box2d rect = computedPattern->tileRect;
-  if (NearZero(rect.width()) || NearZero(rect.height())) {
+  const Box2d rect = computedPattern->tileRect;
+  if (rect.width() <= 0.0 || rect.height() <= 0.0) {
     skipSubtree();
     return;
   }
@@ -7627,10 +7637,18 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     return;
   }
 
+  bool lost = false;
   const auto placement =
-      ResolvePatternPlacement(registry, instance, ref, target, *computedPattern, rect);
+      ResolvePatternPlacement(registry, instance, ref, target, *computedPattern, rect, lost);
+  const bool tooSmall = NearZero(rect.width()) || NearZero(rect.height());
+  if (placement && tooSmall) {
+    lost = HasVisibleArea(placement->tileBounds, placement->targetFromPattern * surfaceFromEntity);
+  }
+  if (lost) {
+    recordLostPattern();
+  }
 
-  if (!placement ||
+  if (!placement || tooSmall ||
       !drawPatternTile(view, registry, instance,
                        PlacedPatternTile{
                            .pattern = target.entity(),

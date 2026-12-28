@@ -751,6 +751,8 @@ private:
   bool drawPatternWindow(RenderingInstanceView& view, Registry& registry,
                          const components::RenderingInstanceComponent& instance,
                          const PlacedPatternTile& tile, const Transform2d& rasterFromTile);
+  /// Counts a pattern that cannot be placed as a refusal, so a mask that lost it hides its content.
+  void recordLostPattern();
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.
   struct PaintBounds {
     Box2d box;      ///< The bounds.

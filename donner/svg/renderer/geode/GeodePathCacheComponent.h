@@ -136,8 +136,8 @@ struct GeodePathCacheComponent {
     /// Dash work of the stroke, charged to every frame that draws it; see `EstimateDashWorkUnits`.
     std::size_t dashWorkUnits = 0;
 
-    /// Whether the outline lacks dashes past a limit, which is a refusal in every frame that draws
-    /// it.
+    /// Whether the outline does not follow its dash array (\ref StrokeRefusal::leftOutDashes),
+    /// which is a refusal in every frame that draws it.
     bool leftOutDashes = false;
 
     /// Live retained-byte charge for this variant, as reported by `retainedBytes`.

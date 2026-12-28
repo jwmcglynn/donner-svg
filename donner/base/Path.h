@@ -79,11 +79,14 @@ struct StrokeStyle {
   /// Zero (the default) means use the actual path length unchanged.
   double pathLength = 0.0;
 
-  /// Whether \ref dashArray describes dashes. Any negative value or an all-zero pattern disables
-  /// dashing per SVG, as if stroke-dasharray were none. So does a pattern of more than
-  /// \ref kMaxDashEntries entries, a guardrail against pathological allocations: real arrays are
-  /// rarely longer than ~16 entries.
+  /// Whether \ref Path::strokeToFill strokes \ref dashArray as dashes: the array
+  /// \ref DescribesDashes, its sum is finite, and it has at most \ref kMaxDashEntries entries, a
+  /// guardrail against pathological allocations: real arrays are rarely longer than ~16 entries.
   [[nodiscard]] bool isDashed() const;
+
+  /// Whether \p dashArray stands for a dashed stroke. Any negative value or an all-zero pattern
+  /// disables dashing per SVG, as if stroke-dasharray were none.
+  [[nodiscard]] static bool DescribesDashes(std::span<const double> dashArray);
 
   /// Defaulted memberwise equality. Used as a cache key by the Geode
   /// stroke-encode cache: a cached `Path::strokeToFill` result is reused only
@@ -117,8 +120,10 @@ struct StrokeRefusal {
   /// outline, for each tolerance that was tried. Counted for every empty outline, refused or not,
   /// and zero for an outline that is not empty.
   std::size_t points = 0;
-  /// Whether a subpath has more dashes than \ref Path::kMaximumDashesPerSubpath. The outline is not
-  /// refused then, but the dashes past the limit are left out of it.
+  /// Whether the outline does not follow its dash array, although it is not refused: a subpath has
+  /// more dashes than \ref Path::kMaximumDashesPerSubpath, and those past the limit are missing, or
+  /// the array \ref StrokeStyle::DescribesDashes, but is too long or overflows, and the outline is
+  /// solid.
   bool leftOutDashes = false;
 
   /// Whether the outline was refused.
