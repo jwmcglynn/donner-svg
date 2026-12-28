@@ -783,7 +783,7 @@ clipping_masking	val:clip-path/path()	conformant	-	-	yes
 clipping_masking	val:clip-path/shape()	missing	low	M	no
 clipping_masking	val:clip-path/fill-box	conformant	-	-	yes
 clipping_masking	val:clip-path/stroke-box	divergent	low	S	yes
-clipping_masking	val:clip-path/view-box	conformant	-	-	yes
+clipping_masking	val:clip-path/view-box	partial	low	S	yes
 clipping_masking	val:clip-path/border-box	conformant	-	-	yes
 clipping_masking	val:clip-path/margin-box	conformant	-	-	yes
 clipping_masking	val:clip-path/padding-box	conformant	-	-	yes

@@ -493,22 +493,23 @@ private:
 
 #endif
 
-  // Shape clipboard. These run when the canvas selection - not the source pane -
-  // owns Cut/Copy/Paste. Cut copies, then deletes the selection as one undo step;
-  // Paste routes a single PasteShapes reparse so it is one undo step and the
-  // source pane stays coherent.
+  /// Copy the canvas selection. The shape clipboard runs when the canvas selection, not the source
+  /// pane, owns Cut/Copy/Paste.
   void copySelectedShapesToClipboard();
+  /// Copy the canvas selection, then delete it as one undo step.
   void cutSelectedShapesToClipboard();
+  /// Paste through a single PasteShapes reparse, so it is one undo step and the source pane stays
+  /// coherent.
   void pasteShapesFromClipboard(bool inFront);
-  // Convert Text to Outlines. Runs
-  // when the selection is exactly one or more `<text>` elements. Builds the
-  // outline group via `convertTextToOutlines`, applies it as structural DOM
-  // edits (insert group + paths, delete the `<text>`), records one undo step,
-  // and selects the new outline group(s). Abandoned without mutating if any
-  // selected `<text>` fails outline generation.
+  /// Convert Text to Outlines. Runs
+  /// when the selection is exactly one or more `<text>` elements. Builds the
+  /// outline group via `convertTextToOutlines`, applies it as structural DOM
+  /// edits (insert group + paths, delete the `<text>`), records one undo step,
+  /// and selects the new outline group(s). Abandoned without mutating if any
+  /// selected `<text>` fails outline generation.
   void convertSelectedTextToOutlines();
-  // True when the canvas selection is non-empty and every selected element is a
-  // `<text>` element - the precondition for "Convert Text to Outlines".
+  /// True when the canvas selection is non-empty and every selected element is a
+  /// `<text>` element - the precondition for "Convert Text to Outlines".
   [[nodiscard]] bool selectionIsAllText() const;
   void resetPresentationForLoadedDocument(std::string_view canonicalSource);
   void requestRevert();
@@ -576,6 +577,19 @@ private:
   std::optional<float> nextSessionRecordingWake() const;
   std::optional<float> nextSessionCountdownWake() const;
   bool synchronizeSourceBeforeSave(std::string* error, bool* retryWhenReady = nullptr);
+  /// Apply pending edits and return the bytes that a save of the document writes: the text in the
+  /// source pane in the encoding of the opened file. Fails if the document does not hold that text,
+  /// because a save would lose it, or if the file could not be read again in that encoding.
+  /// @param error Set to the reason if there is nothing to write.
+  /// @param retryWhenReady Set to true if the same call can succeed later without a user action.
+  std::optional<std::string> prepareDocumentSaveBytes(std::string* error, bool* retryWhenReady);
+  /// Why the text in the source pane cannot be saved while the document does not hold it.
+  [[nodiscard]] std::string refusedSourceTextError() const;
+  /// The error that a native save request shows instead of asking for a path, if the document
+  /// refused the text in the source pane or a file with this text could not be read again.
+  [[nodiscard]] std::optional<std::string> nativeSaveRefusal() const;
+  /// Answer the pending save request with a native save panel, or with an alert if it is refused.
+  void serviceNativeSaveRequest();
   void updateWindowTitle();
   void requestHistoryAction(HistoryAction action);
   void applyPendingHistoryActions();
@@ -636,7 +650,8 @@ private:
                         ImFont* codeFont);
   void requestRenderForAcceptedSourceEdit(std::uint64_t documentVersionBeforeTextSync);
   void renderRenderPane(ImGuiWindowFlags paneFlags);
-  // Frame stages split out of `runFrame` and `renderRenderPane`, deliberately kept out of line.
+  // INVARIANT: Frame stages split out of `runFrame` and `renderRenderPane`, deliberately kept out
+  // of line.
   //
   // Those two are the editor's frame-sized functions: everything the shell does in a frame is
   // reachable from them. Folded together they compile to a single Wasm function body large enough
