@@ -132,8 +132,8 @@ public:
    * the origin. The clip and the mask of an element that has a `viewBox` apply inside it, so the
    * box of such an element is its `viewBox` rectangle.
    *
-   * `transform-box: view-box` uses the viewport around the element instead, see \ref
-   * getViewBoxAround.
+   * Do not use it for `transform-box: view-box`: a transform applies outside the `viewBox` of its
+   * element.
    *
    * @param entity Element or instance in a shadow tree. An instance can have another size than the
    *   element that it copies.
