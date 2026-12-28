@@ -27,6 +27,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/text/tests/TextTierTestUtils.h"
 
 namespace donner::svg {
 namespace {
@@ -1549,6 +1550,7 @@ TEST(SVGBoundingBoxTests, FirstLineStrokeDoesNotReachWrappedSecondLine) {
 
 // These bounds are the `stroke-box` reference box of a `clip-path`.
 TEST(SVGBoundingBoxTests, PseudoElementStrokeAffectsShapeSystemStrokeBounds) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
       <style>
