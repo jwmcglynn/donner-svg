@@ -214,7 +214,6 @@ public:
              SecurityStats securityStats)
       : conditional_(std::move(content)), securityStats_(securityStats) {}
 
-  // Copyable and moveable.
   /// Copy constructor.
   Stylesheet(const Stylesheet&) = default;
   /// Copy assignment operator.
