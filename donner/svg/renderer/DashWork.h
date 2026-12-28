@@ -21,8 +21,10 @@ inline constexpr std::size_t kMaximumDashWorkUnits = 1000000;
  * its dashes and gaps need to cover it, and those of one more pattern. A curve is as long as its
  * control polygon, which is never shorter than the curve.
  *
- * Every renderer passes its own path type through this class, so the same stroke takes the same
- * work in all of them.
+ * Every renderer passes its own path type through this class, so a stroke takes the same work in
+ * all of them, with one exception: a `pathLength` on a path with curves. The CPU renderer scales
+ * the dashes by the measured length of the path before it counts them. \ref EstimateDashWorkUnits
+ * scales them by the length of the control polygons, which is longer, so it counts fewer dashes.
  */
 class DashWorkCounter {
 public:

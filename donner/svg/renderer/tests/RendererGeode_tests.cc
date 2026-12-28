@@ -8599,8 +8599,8 @@ MATCHER(DrawBudgetRefused, "a frame whose draw budget refused work") {
   return arg.drawBudgetRejected;
 }
 
-/// A refused stroke ends the frame as on the CPU renderer: what was drawn before it stays, its own
-/// fill included, and nothing after it is drawn.
+/// A stroke past a work limit, or with dashes that cannot be counted, ends the frame as on the CPU
+/// renderer: what was drawn before it stays, its own fill included, and nothing after it is drawn.
 TEST_F(RendererGeodeTest, RefusedStrokeEndsTheFrameLikeTinySkia) {
   struct StrokeCase {
     std::string_view label;

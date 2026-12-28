@@ -1876,7 +1876,7 @@ TEST_F(GeodePerfTest, ManyStopGradient_StopConversionsStayWithinTheFrameBudget) 
   }
 }
 
-/// A frame stops at the first stroke whose outline is refused, however many follow it. A dash count
+/// A frame stops at the first stroke past a work limit, however many follow it. A dash count
 /// above the frame's limit is known before any outline is built. The other strokes have few enough
 /// dashes, and their outlines are refused for their points, so the first one is built.
 TEST_F(GeodePerfTest, RefusedStrokes_FrameStopsAtTheFirst) {
