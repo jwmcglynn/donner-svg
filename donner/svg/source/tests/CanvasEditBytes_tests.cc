@@ -458,6 +458,54 @@ INSTANTIATE_TEST_SUITE_P(
                                 }}),
     [](const testing::TestParamInfo<RefusedCase>& info) { return info.param.name; });
 
+struct RootNamespaceCase {
+  std::string name;
+  std::string source;
+  xml::XMLQualifiedNameRef declaration;
+
+  friend std::ostream& operator<<(std::ostream& os, const RootNamespaceCase& param) {
+    return os << param.name;
+  }
+};
+
+/// Without the SVG namespace on the root element, the source cannot be opened again.
+class RootNamespaceTest : public testing::TestWithParam<RootNamespaceCase> {};
+
+TEST_P(RootNamespaceTest, StaysDeclared) {
+  SourceView view = OpenView(GetParam().source);
+  SVGElement root = view.document().svgElement();
+  const ViewState before = StateOf(view);
+
+  EXPECT_THAT(root.setAttribute(GetParam().declaration, "http://example.invalid/other"),
+              IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(root.setAttribute(GetParam().declaration, ""),
+              IsDomError(DomErrorType::OperationError));
+  root.removeAttribute(GetParam().declaration);
+
+  EXPECT_THAT(StateOf(view), Eq(before));
+  EXPECT_THAT(root.setAttribute(GetParam().declaration, "http://www.w3.org/2000/svg"), Succeeds());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+TEST_P(RootNamespaceTest, OtherDeclarationsCanChange) {
+  SourceView view = OpenView(GetParam().source);
+  SVGElement root = view.document().svgElement();
+  const xml::XMLQualifiedNameRef other("xmlns", "other");
+  EXPECT_THAT(root.setAttribute(other, "http://example.invalid/other"), Succeeds());
+  EXPECT_THAT(root.setAttribute(other, "http://example.invalid/changed"), Succeeds());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+  root.removeAttribute(other);
+  EXPECT_THAT(view.sourceText(), Eq(GetParam().source));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Declarations, RootNamespaceTest,
+    testing::Values(RootNamespaceCase{"Default", InSvg("<g/>"), "xmlns"},
+                    RootNamespaceCase{
+                        "Prefix", "<s:svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:g/></s:svg>",
+                        xml::XMLQualifiedNameRef("xmlns", "s")}),
+    [](const testing::TestParamInfo<RootNamespaceCase>& info) { return info.param.name; });
+
 /// A change of the text in front of the root element.
 struct PrologStep {
   std::string name;

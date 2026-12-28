@@ -466,6 +466,58 @@ INSTANTIATE_TEST_SUITE_P(
                                   {{"svg\">", "svg\"><!--"}, {"<!--", ""}}}),
     [](const testing::TestParamInfo<RootStepsCase>& info) { return info.param.name; });
 
+/// Without the SVG namespace on the root element, the text cannot be opened.
+class RootNamespaceEditTest : public testing::TestWithParam<RootCase> {};
+
+TEST_P(RootNamespaceEditTest, IsADraftUntilItIsUndone) {
+  const auto& [name, source, edit] = GetParam();
+  ASSERT_THAT(OpenError(ApplyToText(source, edit)), testing::Ne(std::nullopt));
+  SourceView view = OpenView(source);
+  const ViewState before = StateOf(view);
+
+  EXPECT_THAT(ApplyToPane(view, edit), IsSyntaxDraft());
+  EXPECT_THAT(view.sourceText(), Eq(before.sourceText));
+  EXPECT_THAT(view.document().handle()->revision(), Eq(before.revision));
+
+  const std::size_t start = source.find(edit.needle);
+  EXPECT_THAT(
+      view.applyEdit(SourceEdit{
+          .start = start, .end = start + edit.replacement.size(), .replacement = edit.needle}),
+      IsAccepted());
+  EXPECT_THAT(view.paneText(), Eq(source));
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, RootNamespaceEditTest,
+    testing::Values(
+        RootCase{"Removed", InSvg("<g/>"), {" xmlns=\"http://www.w3.org/2000/svg\"", ""}},
+        RootCase{"Renamed", InSvg("<g/>"), {"xmlns=", "xmln="}},
+        RootCase{"Empty", InSvg("<g/>"), {"http://www.w3.org/2000/svg", ""}},
+        RootCase{"PrefixRemoved",
+                 "<s:svg xmlns:s='http://www.w3.org/2000/svg'><s:g/></s:svg>",
+                 {" xmlns:s='http://www.w3.org/2000/svg'", ""}},
+        RootCase{"PrefixRenamed",
+                 "<s:svg xmlns:s='http://www.w3.org/2000/svg'><s:g/></s:svg>",
+                 {"xmlns:s=", "xmlns:t="}}),
+    [](const testing::TestParamInfo<RootCase>& info) { return info.param.name; });
+
+/// Inline SVG needs no declaration. The parser adds it to the element, but not to the text.
+TEST(TypedEdits, RootOfInlineSvgKeepsItsNamespace) {
+  SourceView::Options options;
+  options.parseOptions.parseAsInlineSVG = true;
+  SourceView view = OpenView("<svg fill='red'><rect/></svg>", options);
+  EXPECT_THAT(ApplyToPane(view, {"red", "blue"}), IsAccepted());
+  EXPECT_THAT(view.document().svgElement().getAttribute("xmlns"),
+              Optional(Eq("http://www.w3.org/2000/svg")));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
+
+  EXPECT_THAT(ApplyToPane(view, {" fill", " xmlns='http://www.w3.org/2000/svg' fill"}),
+              IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, {" xmlns='http://www.w3.org/2000/svg'", ""}), IsAccepted());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
+}
+
 class RetypedTagEndTest : public testing::TestWithParam<RootStepsCase> {};
 
 /// Each step replaces only the bytes that differ, as typing does.
