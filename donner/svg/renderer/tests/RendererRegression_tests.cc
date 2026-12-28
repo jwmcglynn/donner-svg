@@ -15919,6 +15919,45 @@ TEST_F(RendererRegressionTests, RecursiveUsePaintsOnlyExpectedCopies) {
       "recursive_use_mutual_dom_edit", editor::tests::PixelmatchIdentityParams());
 }
 
+/// A document that is too large for a render snapshot must still draw.
+TEST_F(RendererRegressionTests, ConcurrentDocumentOverTheSnapshotLimitDrawsDirectly) {
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="32" height="64" fill="green"/>
+      <circle cx="48" cy="32" r="12" fill="blue" opacity="0.5"/>
+    </svg>
+  )svg");
+  document.setCanvasSize(64, 64);
+
+  const std::unique_ptr<RendererInterface> reference =
+      CreateRendererInstance(ActiveRendererBackend());
+  RendererDriver(*reference).draw(document);
+  ExpectVisibleBitmap(reference->takeSnapshot(), "snapshot_limit_reference");
+
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+  for (const bool drawWithViewport : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    RendererDriver driver(*renderer);
+    driver.setMaximumSnapshotCommandsForTesting(4u);
+
+    if (drawWithViewport) {
+      driver.draw(document, viewport, Transform2d());
+    } else {
+      driver.draw(document);
+    }
+
+    editor::tests::CompareBitmapToBitmap(
+        renderer->takeSnapshot(), reference->takeSnapshot(),
+        drawWithViewport ? "snapshot_limit_viewport" : "snapshot_limit",
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // Percentages of gradients, patterns and markers with userSpaceOnUse resolve against the viewport
 // around their definition, ignoring any enclosing <symbol> definition.
 TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPatternsAndMarkers) {

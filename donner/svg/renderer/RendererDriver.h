@@ -109,6 +109,12 @@ public:
     return textPreparationStats_;
   }
 
+  /// Override the number of commands that a captured snapshot may hold for unit tests.
+  /// @param maximumCommands Commands accepted before the document is over the limit.
+  void setMaximumSnapshotCommandsForTesting(std::size_t maximumCommands) {
+    maximumSnapshotCommands_ = maximumCommands;
+  }
+
   /**
    * Create a renderer driver that will forward traversal output to the given
    * backend implementation.
@@ -1053,6 +1059,7 @@ private:
   /// Charges each clip shape as one outline within \ref kClipGeometryCopyLimits.
   RendererTextMaterializationBudget ownedClipGeometryCopyBudget_{kClipGeometryCopyLimits};
   RendererTextMaterializationBudget* clipGeometryCopyBudget_ = &ownedClipGeometryCopyBudget_;
+  std::size_t maximumSnapshotCommands_ = RenderSnapshot::kMaximumCommandCount;
   SecurityStats* securityStats_ = nullptr;
   class DeferredWarnings;
 

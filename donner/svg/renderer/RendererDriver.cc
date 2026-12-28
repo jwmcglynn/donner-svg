@@ -3576,15 +3576,24 @@ void RendererDriver::resetOwnedSecurityBudgets() {
   }
 }
 
+namespace {
+
+/// Whether \p snapshot has no commands, or not all fonts, because its document is over a limit.
+bool IsIncomplete(const RenderSnapshot& snapshot) {
+  return snapshot.commandLimitExceeded() || snapshot.fontPayloadLimitExceeded();
+}
+
+}  // namespace
+
 void RendererDriver::draw(SVGDocument& document) {
   const DeferredWarnings deferredWarnings(*this);
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
   if (document.threadingMode() == ThreadingMode::ConcurrentDom) {
     const ScopedFrameResourceScope resourceScope(renderer_);
     RenderSnapshot snapshot = captureRenderSnapshot(document);
-    if (snapshot.fontPayloadLimitExceeded()) {
-      // A bounded snapshot may omit fonts. Render directly while holding document access so
-      // ordinary draw() remains complete even when the snapshot font budget rejects capture.
+    if (IsIncomplete(snapshot)) {
+      // INVARIANT: The limits of a snapshot bound its memory, not what a document shows. A document
+      // over a limit draws directly under document access.
       std::optional<DocumentWriteAccess> access =
           acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
       if (!access) {
@@ -3765,13 +3774,14 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
 
       snapshot.setSourceRevision(document.handle()->revision());
       RenderSnapshotRecorder recorder(snapshot, renderer_);
+      recorder.setMaximumCommandCountForTesting(maximumSnapshotCommands_);
       RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_,
                                     warningSink_);
       snapshotDriver.preparedFilterImageDependencyObservations_ =
           preparedFilterImageDependencyObservations_;
       snapshotDriver.drawPreparedDocument(document, viewport, surfaceFromCanvas);
     }
-    if (snapshot.fontPayloadLimitExceeded()) {
+    if (IsIncomplete(snapshot)) {
       std::optional<DocumentWriteAccess> access =
           acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
       if (!access) {
@@ -3869,6 +3879,7 @@ RenderSnapshot RendererDriver::captureRenderSnapshot(SVGDocument& document) {
   snapshot.setSourceRevision(document.handle()->revision());
 
   RenderSnapshotRecorder recorder(snapshot, renderer_);
+  recorder.setMaximumCommandCountForTesting(maximumSnapshotCommands_);
   RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_, warningSink_);
   snapshotDriver.preparedFilterImageDependencyObservations_ =
       preparedFilterImageDependencyObservations_;

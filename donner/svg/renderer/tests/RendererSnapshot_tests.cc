@@ -850,5 +850,174 @@ TEST(RendererSnapshotTests, DistinctPathsAtReusedAddressDoNotAlias) {
   EXPECT_EQ(replayedPathData[1], "M 0 0 L 20 0 L 20 20 Z");
 }
 
+TEST(RendererSnapshotTests, CommandLimitExceededFailsClosedAndClearsRecordedCommands) {
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCommandCountForTesting(4u);
+    for (int i = 0; i < 10; ++i) {
+      recorder.drawRect(Box2d::FromXYWH(0.0, 0.0, 4.0, 4.0), StrokeParams{});
+    }
+  }
+
+  EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+  EXPECT_CALL(renderer, drawRect(_, _)).Times(0);
+  snapshot.replay(renderer);
+}
+
+TEST(RendererSnapshotTests, RepeatedMaskImageSharesDeduplicatedSnapshotPayload) {
+  SVGDocument document = MakeDocument(R"svg(
+    <rect id="host" width="8" height="8" fill="green" />
+  )svg");
+  const auto host = document.querySelector("#host");
+  ASSERT_TRUE(host.has_value());
+
+  ImageResource raster;
+  raster.width = 64;
+  raster.height = 64;
+  raster.data.assign(64u * 64u * 4u, 255u);
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    ImageParams params;
+    params.targetRect = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+    params.sourceEntity = host->unsafeEntityHandle();
+    for (int i = 0; i < 64; ++i) {
+      recorder.drawImage(raster, params);
+    }
+  }
+
+  EXPECT_FALSE(snapshot.commandLimitExceeded());
+  EXPECT_FALSE(snapshot.imagePayloadLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 64u);
+  EXPECT_EQ(snapshot.capturedImagePayloadBytesForTesting(), raster.data.size());
+
+  const std::uint8_t* firstReplayedData = nullptr;
+  int replayCount = 0;
+  EXPECT_CALL(renderer, drawImage(_, _))
+      .Times(64)
+      .WillRepeatedly([&](const ImageResource& replayed, const ImageParams&) {
+        if (firstReplayedData == nullptr) {
+          firstReplayedData = replayed.data.data();
+        } else {
+          EXPECT_EQ(replayed.data.data(), firstReplayedData);
+        }
+        ++replayCount;
+      });
+  snapshot.replay(renderer);
+  EXPECT_EQ(replayCount, 64);
+}
+
+TEST(RendererSnapshotTests, SnapshotImagePayloadBudgetFailsClosedWhenExceeded) {
+  ImageResource raster;
+  raster.width = 32;
+  raster.height = 32;
+  raster.data.assign(32u * 32u * 4u, 255u);
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCapturedImageBytesForTesting(raster.data.size() * 2u);
+    ImageParams params;
+    params.targetRect = Box2d::FromXYWH(0.0, 0.0, 32.0, 32.0);
+    // Uncached draws charge each copy; the 3rd exceeds the 2x byte limit and fails closed.
+    for (int i = 0; i < 5; ++i) {
+      recorder.drawImage(raster, params);
+    }
+  }
+
+  EXPECT_TRUE(snapshot.imagePayloadLimitExceeded());
+  EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+  EXPECT_CALL(renderer, drawImage(_, _)).Times(0);
+  snapshot.replay(renderer);
+}
+
+TEST(RendererSnapshotTests, SnapshotTextPayloadBudgetFailsClosedWhenExceeded) {
+  Registry registry;
+  components::ComputedTextComponent text;
+  components::ComputedTextComponent::TextSpan span;
+  span.text = RcString(std::string(64, 'A'));
+  span.start = 0;
+  span.end = 64;
+  text.spans.push_back(std::move(span));
+
+  TextParams params;
+  auto prepared = std::make_shared<PreparedTextDraw>();
+  TextRun run;
+  run.glyphs.resize(256);
+  prepared->runs.push_back(std::move(run));
+  params.preparedTextDraw = std::move(prepared);
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+
+  // Measure one draw's payload size, then cap at 2x so the 3rd draw exceeds the budget.
+  RenderSnapshot probeSnapshot;
+  {
+    RenderSnapshotRecorder probeRecorder(probeSnapshot, renderer);
+    probeRecorder.drawText(registry, text, params);
+  }
+  const std::size_t singleDrawBytes = probeSnapshot.capturedTextPayloadBytesForTesting();
+  ASSERT_GT(singleDrawBytes, 0u);
+
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCapturedTextBytesForTesting(singleDrawBytes * 2u);
+    for (int i = 0; i < 6; ++i) {
+      recorder.drawText(registry, text, params);
+    }
+  }
+
+  EXPECT_TRUE(snapshot.textPayloadLimitExceeded());
+  EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+  EXPECT_CALL(renderer, drawText(_, _, _)).Times(0);
+  snapshot.replay(renderer);
+}
+
+TEST(RendererSnapshotTests, SnapshotFilterPayloadBudgetFailsClosedWhenExceeded) {
+  components::FilterGraph filterGraph;
+  components::FilterNode node;
+  components::filter_primitive::ConvolveMatrix convolve;
+  convolve.orderX = 64;
+  convolve.orderY = 64;
+  convolve.kernelMatrix.assign(4096, 1.0);
+  node.primitive = std::move(convolve);
+  filterGraph.nodes.push_back(std::move(node));
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+
+  RenderSnapshot probeSnapshot;
+  {
+    RenderSnapshotRecorder probeRecorder(probeSnapshot, renderer);
+    probeRecorder.pushFilterLayer(filterGraph, std::nullopt);
+  }
+  const std::size_t singleFilterBytes = probeSnapshot.capturedFilterPayloadBytesForTesting();
+  ASSERT_GE(singleFilterBytes, 4096u * sizeof(double));
+
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCapturedFilterBytesForTesting(singleFilterBytes * 2u);
+    for (int i = 0; i < 6; ++i) {
+      recorder.pushFilterLayer(filterGraph, std::nullopt);
+      recorder.popFilterLayer();
+    }
+  }
+
+  EXPECT_TRUE(snapshot.filterPayloadLimitExceeded());
+  EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+  EXPECT_CALL(renderer, pushFilterLayer(_, _)).Times(0);
+  snapshot.replay(renderer);
+}
+
 }  // namespace
 }  // namespace donner::svg

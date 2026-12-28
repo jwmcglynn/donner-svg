@@ -35,6 +35,18 @@ public:
   /// Maximum distinct path payloads indexed for deduplication during snapshot capture.
   static constexpr std::size_t kMaximumDeduplicatedPaths = 4096;
 
+  /// Maximum renderer commands retained in one captured snapshot.
+  static constexpr std::size_t kMaximumCommandCount = 512 * 1024;
+
+  /// Maximum cumulative copied raster image payload bytes retained in one captured snapshot.
+  static constexpr std::size_t kMaximumCapturedImageBytes = 128 * 1024 * 1024;
+
+  /// Maximum cumulative copied text/glyph payload bytes retained in one captured snapshot.
+  static constexpr std::size_t kMaximumCapturedTextBytes = 128 * 1024 * 1024;
+
+  /// Maximum cumulative copied filter-graph payload bytes retained in one captured snapshot.
+  static constexpr std::size_t kMaximumCapturedFilterBytes = 64 * 1024 * 1024;
+
   /// Move constructor.
   RenderSnapshot(RenderSnapshot&& other) noexcept;
 
@@ -73,8 +85,35 @@ public:
   /// True when copied font bytes or identity/payload storage exceeded the capture budget.
   [[nodiscard]] bool fontPayloadLimitExceeded() const;
 
+  /// True when the recorded command stream exceeded \ref kMaximumCommandCount and failed closed.
+  [[nodiscard]] bool commandLimitExceeded() const;
+
+  /// True when copied raster image payloads exceeded \ref kMaximumCapturedImageBytes and failed
+  /// closed.
+  [[nodiscard]] bool imagePayloadLimitExceeded() const;
+
+  /// Cumulative copied raster image payload bytes retained in this snapshot (for unit tests).
+  [[nodiscard]] std::size_t capturedImagePayloadBytesForTesting() const;
+
+  /// True when copied text/glyph payloads exceeded \ref kMaximumCapturedTextBytes and failed
+  /// closed.
+  [[nodiscard]] bool textPayloadLimitExceeded() const;
+
+  /// Cumulative copied text/glyph payload bytes retained in this snapshot (for unit tests).
+  [[nodiscard]] std::size_t capturedTextPayloadBytesForTesting() const;
+
+  /// True when copied filter-graph payloads exceeded \ref kMaximumCapturedFilterBytes and failed
+  /// closed.
+  [[nodiscard]] bool filterPayloadLimitExceeded() const;
+
+  /// Cumulative copied filter-graph payload bytes retained in this snapshot (for unit tests).
+  [[nodiscard]] std::size_t capturedFilterPayloadBytesForTesting() const;
+
   /**
    * Replay the captured command stream into \p renderer.
+   *
+   * A snapshot over the command, image, text or filter limit has no commands and draws nothing.
+   * Check \ref commandLimitExceeded, and draw the document directly instead.
    *
    * @param renderer Backend receiving the recorded commands.
    */
@@ -114,6 +153,22 @@ public:
 
   /// Destructor.
   ~RenderSnapshotRecorder() override;
+
+  /// Override the maximum recorded command count for unit tests.
+  /// @param maximumCommandCount Maximum commands accepted before failing closed.
+  void setMaximumCommandCountForTesting(std::size_t maximumCommandCount);
+
+  /// Override the maximum copied raster image payload bytes for unit tests.
+  /// @param maximumBytes Maximum copied image bytes accepted before failing closed.
+  void setMaximumCapturedImageBytesForTesting(std::size_t maximumBytes);
+
+  /// Override the maximum copied text/glyph payload bytes for unit tests.
+  /// @param maximumBytes Maximum copied text/glyph bytes accepted before failing closed.
+  void setMaximumCapturedTextBytesForTesting(std::size_t maximumBytes);
+
+  /// Override the maximum copied filter-graph payload bytes for unit tests.
+  /// @param maximumBytes Maximum copied filter-graph bytes accepted before failing closed.
+  void setMaximumCapturedFilterBytesForTesting(std::size_t maximumBytes);
 
   /**
    * The recorder is the backend a \ref RendererDriver records into; it never prepares or draws a
@@ -165,6 +220,10 @@ public:
 
 private:
   struct PathDeduplicator;
+
+  bool reserveCapturedTextPayload(const components::ComputedTextComponent& text,
+                                  const TextParams& params);
+  bool reserveCapturedFilterPayload(const components::FilterGraph& filterGraph);
 
   RenderSnapshot& snapshot_;
   RendererInterface& offscreenFactory_;
