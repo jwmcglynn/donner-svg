@@ -123,38 +123,6 @@ std::optional<std::size_t> ProjectedContentBytes(std::size_t contentBytes, std::
                                                                                 chunkCount);
 }
 
-bool IsHrefDataUrl(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& name,
-                   std::string_view value) {
-  if (name.name != "href") {
-    return false;
-  }
-  if (!name.namespacePrefix.empty() &&
-      node.getNamespaceUri(name.namespacePrefix) != xml::components::kXLinkNamespaceUri) {
-    return false;
-  }
-  return components::ParsedPayloadResourceBudget::isDataUrlValue(value);
-}
-
-std::optional<std::size_t> AttributePayloadBytes(const xml::XMLNode& node) {
-  std::size_t sourceBytes = 0;
-  std::size_t opaqueDataBytes = 0;
-  std::size_t attributeCount = 0;
-  for (const xml::XMLQualifiedNameRef& name : node.attributes()) {
-    const std::optional<RcString> value = node.getAttribute(name);
-    if (!value.has_value() || !CheckedAddProjectionSize(sourceBytes, name.namespacePrefix.size()) ||
-        !CheckedAddProjectionSize(sourceBytes, name.name.size())) {
-      return std::nullopt;
-    }
-    std::size_t& target = IsHrefDataUrl(node, name, *value) ? opaqueDataBytes : sourceBytes;
-    if (!CheckedAddProjectionSize(target, value->size())) {
-      return std::nullopt;
-    }
-    ++attributeCount;
-  }
-  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(
-      sourceBytes, opaqueDataBytes, attributeCount);
-}
-
 bool FitsCombinedAttributeAndStylePayload(const components::ParsedPayloadResourceBudget& budget,
                                           Entity entity,
                                           std::optional<std::size_t> prospectiveAttrBytes,
@@ -285,7 +253,7 @@ xml::ApplySourceEditResult RefusedAttributeEdit(ParseDiagnostic diagnostic) {
 std::optional<ParseDiagnostic> ReserveProjectedAttributes(EntityHandle handle,
                                                           const xml::XMLNode& node) {
   auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
-  const std::optional<std::size_t> bytes = AttributePayloadBytes(node);
+  const std::optional<std::size_t> bytes = AttributePayloadBytes(handle);
   if (bytes.has_value() &&
       budget.reserve(handle.entity(), *bytes,
                      components::ParsedPayloadResourceBudget::Category::Attribute)) {
@@ -1275,22 +1243,7 @@ void RecordModelHookDiagnostic(Registry& registry, ParseDiagnostic diagnostic) {
 
 bool SyncAttributeBudgetForEntity(EntityHandle handle, bool recordDiagnostic = true) {
   auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
-  const auto* attrs = handle.try_get<donner::components::AttributesComponent>();
-  if (attrs == nullptr) {
-    (void)budget.reserve(handle.entity(), 0,
-                         components::ParsedPayloadResourceBudget::Category::Attribute);
-    return true;
-  }
-  std::size_t sourceBytes = 0;
-  std::size_t count = 0;
-  for (const xml::XMLQualifiedNameRef& attrName : attrs->attributes()) {
-    if (const std::optional<RcString> val = attrs->getAttribute(attrName)) {
-      sourceBytes += attrName.namespacePrefix.size() + attrName.name.size() + val->size();
-      ++count;
-    }
-  }
-  const std::optional<std::size_t> bytes =
-      components::ParsedPayloadResourceBudget::estimateAttributeBytes(sourceBytes, count);
+  const std::optional<std::size_t> bytes = AttributePayloadBytes(handle);
   if (bytes.has_value() &&
       budget.reserve(handle.entity(), *bytes,
                      components::ParsedPayloadResourceBudget::Category::Attribute)) {
