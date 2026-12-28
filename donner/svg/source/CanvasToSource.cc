@@ -972,9 +972,24 @@ Expected<void, DomError> CheckOutsideRootRemoveAttribute(SourceViewImpl& impl, P
   return {};
 }
 
+/// Whether \p attribute declares the namespace of the root element. The source can only be opened
+/// if this is the SVG namespace.
+bool DeclaresRootNamespace(const SourceViewImpl& impl, Entity entity,
+                           const xml::XMLQualifiedName& attribute) {
+  if (entity != impl.rootEntity()) {
+    return false;
+  }
+  const RcString prefix(impl.registry().get<TreeComponent>(entity).tagName().namespacePrefix);
+  return attribute.toString() == (prefix.empty() ? "xmlns" : "xmlns:" + prefix.str());
+}
+
 Expected<void, DomError> CheckSetAttribute(SourceViewImpl& impl, Pending& pending,
                                            const TreeChange& change) {
   const Entity entity = change.node.entity();
+  if (DeclaresRootNamespace(impl, entity, change.attributeName) &&
+      change.value != xml::components::kSvgNamespaceUri) {
+    return Refuse("Root element must be in the SVG namespace");
+  }
   if (IsOutsideRootChild(impl, entity)) {
     return CheckOutsideRootSetAttribute(impl, pending, entity, change);
   }
@@ -1003,6 +1018,9 @@ Expected<void, DomError> CheckSetAttribute(SourceViewImpl& impl, Pending& pendin
 Expected<void, DomError> CheckRemoveAttribute(SourceViewImpl& impl, Pending& pending,
                                               const TreeChange& change) {
   const Entity entity = change.node.entity();
+  if (DeclaresRootNamespace(impl, entity, change.attributeName)) {
+    return Refuse("Root element must be in the SVG namespace");
+  }
   if (IsOutsideRootChild(impl, entity)) {
     return CheckOutsideRootRemoveAttribute(impl, pending, entity, change);
   }

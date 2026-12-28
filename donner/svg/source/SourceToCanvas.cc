@@ -2705,6 +2705,18 @@ std::optional<xml::XMLDocument> ParseRootOpeningRun(SourceViewImpl& impl, std::s
   return std::nullopt;
 }
 
+/// Whether \p parsedRoot is an `<svg>` element in the SVG namespace. Inline SVG needs no
+/// declaration, so the namespace is added to \p parsedRoot, as the parser does for a new document.
+bool IsSvgRoot(const SourceViewImpl& impl, xml::XMLNode& parsedRoot) {
+  const xml::XMLQualifiedNameRef tag = parsedRoot.tagName();
+  const std::optional<RcString> uri = parsedRoot.getNamespaceUri(tag.namespacePrefix);
+  if (!uri.has_value() && impl.options.parseOptions.parseAsInlineSVG) {
+    parsedRoot.setAttribute("xmlns", xml::components::kSvgNamespaceUri);
+    return tag.name == "svg";
+  }
+  return tag.name == "svg" && uri == xml::components::kSvgNamespaceUri;
+}
+
 bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                              std::string_view replacement, bool insertBeforePointDraft,
                              bool& needsFullReparse, SourceEditResult& outResult) {
@@ -2721,7 +2733,7 @@ bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::si
   }
   const std::string rootTag =
       impl.registry().get<TreeComponent>(impl.rootEntity()).tagName().toString();
-  const std::optional<xml::XMLNode> parsedRoot = UniqueWrapperElement(xmlParsed->root(), rootTag);
+  std::optional<xml::XMLNode> parsedRoot = UniqueWrapperElement(xmlParsed->root(), rootTag);
   const std::size_t newOpenBytes =
       parsedRoot.has_value() ? RangeByteLength(parsedRoot->getOpeningTagLocation()) : 0;
   if (!parsedRoot.has_value() || !HasOnlyValidEpilogSiblings(*parsedRoot) ||
@@ -2729,10 +2741,7 @@ bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::si
     needsFullReparse = true;
     return false;
   }
-  const xml::XMLQualifiedNameRef parsedTag = parsedRoot->tagName();
-  const std::optional<RcString> rootNs = parsedRoot->getNamespaceUri(parsedTag.namespacePrefix);
-  if (parsedTag.name != "svg" ||
-      (rootNs.has_value() && *rootNs != xml::components::kSvgNamespaceUri)) {
+  if (!IsSvgRoot(impl, *parsedRoot)) {
     outResult.diagnostic = ParseDiagnostic::Error(
         "Root element must be in the SVG namespace",
         SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
