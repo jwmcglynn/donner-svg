@@ -142,7 +142,7 @@ TEST(PropertyRegistryTest, KeywordValuesExposeSupportedSpellings) {
   EXPECT_THAT(PropertyRegistry::keywordValues("vertical-align"),
               testing::UnorderedElementsAre("baseline", "text-bottom", "alphabetic", "ideographic",
                                             "middle", "central", "mathematical", "text-top", "sub",
-                                            "super", "first", "last"));
+                                            "super", "top", "center", "bottom", "first", "last"));
   EXPECT_THAT(PropertyRegistry::keywordValues("opacity"), testing::IsEmpty());
   EXPECT_THAT(PropertyRegistry::keywordValues("--custom"), testing::IsEmpty());
   EXPECT_THAT(PropertyRegistry::keywordValues("unknown"), testing::IsEmpty());
@@ -3427,8 +3427,13 @@ TEST(PropertyRegistry, VerticalAlignSetsBothLonghands) {
            {"text-top", DominantBaseline::TextTop, kNoShift},
            {"sub", DominantBaseline::Auto, BaselineShift::Sub()},
            {"super", DominantBaseline::Auto, BaselineShift::Super()},
+           {"top", DominantBaseline::Auto, BaselineShift::Top()},
+           {"center", DominantBaseline::Auto, BaselineShift::Center()},
+           {"bottom", DominantBaseline::Auto, BaselineShift::Bottom()},
            {"-3px", DominantBaseline::Auto, length(-3, Lengthd::Unit::Px)},
            {"25%", DominantBaseline::Auto, length(0.25, Lengthd::Unit::Em)},
+           {"40%", DominantBaseline::Auto, length(0.4, Lengthd::Unit::Em)},
+           {"0.4em", DominantBaseline::Auto, length(0.4, Lengthd::Unit::Em)},
            {"0", DominantBaseline::Auto, kNoShift},
            {"calc(1px + 2px)", DominantBaseline::Auto, length(3, Lengthd::Unit::Px)},
            {"first", DominantBaseline::Auto, kNoShift},
@@ -3436,6 +3441,9 @@ TEST(PropertyRegistry, VerticalAlignSetsBothLonghands) {
            {"middle super", DominantBaseline::Middle, BaselineShift::Super()},
            {"2px text-top", DominantBaseline::TextTop, length(2, Lengthd::Unit::Px)},
            {"SUPER Last Middle", DominantBaseline::Middle, BaselineShift::Super()},
+           {"middle top", DominantBaseline::Middle, BaselineShift::Top()},
+           {"first bottom", DominantBaseline::Auto, BaselineShift::Bottom()},
+           {"Center text-top LAST", DominantBaseline::TextTop, BaselineShift::Center()},
        }) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
@@ -3448,8 +3456,8 @@ TEST(PropertyRegistry, VerticalAlignSetsBothLonghands) {
   }
 }
 
-// Legacy SVG keywords belong to the longhands only, and `top`, `center` and `bottom` are not
-// supported by `baseline-shift`. A value with an invalid part must not set the valid part.
+// Legacy SVG keywords belong to the longhands only. A value with an invalid part must not set the
+// valid part.
 TEST(PropertyRegistry, VerticalAlignDropsInvalidDeclarationsWhole) {
   for (const std::string_view value : {"text-before-edge",
                                        "text-after-edge",
@@ -3457,11 +3465,6 @@ TEST(PropertyRegistry, VerticalAlignDropsInvalidDeclarationsWhole) {
                                        "after-edge",
                                        "hanging",
                                        "auto",
-                                       "top",
-                                       "center",
-                                       "bottom",
-                                       "middle top",
-                                       "first bottom",
                                        "first last",
                                        "last last",
                                        "middle central",
@@ -3469,6 +3472,11 @@ TEST(PropertyRegistry, VerticalAlignDropsInvalidDeclarationsWhole) {
                                        "sub super",
                                        "2px 3px",
                                        "super 2px",
+                                       "top bottom",
+                                       "center center",
+                                       "top super",
+                                       "2px bottom",
+                                       "top middle central",
                                        "5",
                                        "middle 5",
                                        "2deg",

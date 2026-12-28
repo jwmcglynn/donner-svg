@@ -992,7 +992,7 @@ TEST(SVGStyleCascadeTests, InlineSourceRefreshKeepsAcceptedShorthandAndLonghandU
 TEST(SVGStyleCascadeTests, VerticalAlignResolvesVariablesAndPresentationAttributes) {
   auto doc = instantiateSubtree(R"svg(
     <style>
-      text { --valid: middle super; --unsupported: middle top }
+      text { --valid: middle super; --unsupported: middle central }
       #variable { vertical-align: var(--valid) }
       #override { vertical-align: var(--valid); baseline-shift: 2px }
       #invalid { vertical-align: central 2px; vertical-align: var(--unsupported) }
