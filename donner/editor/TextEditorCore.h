@@ -188,10 +188,6 @@ public:
   TextEditorCore(TextEditorCore&&) = delete;
   TextEditorCore& operator=(TextEditorCore&&) = delete;
 
-  // ---------------------------------------------------------------------
-  // Text
-  // ---------------------------------------------------------------------
-
   /// Replace the buffer contents with `text`. By default this scrolls
   /// the view back to the top - appropriate for File→Open and similar
   /// "load a different document" flows. Pass `preserveScroll=true` when
@@ -244,10 +240,6 @@ public:
   /// Consume pending byte-level source intents captured from user-facing edits.
   std::vector<SourceEditIntent> takePendingSourceEditIntents();
 
-  // ---------------------------------------------------------------------
-  // Cursor / selection
-  // ---------------------------------------------------------------------
-
   /// Return the cursor position clamped to the current buffer.
   Coordinates getCursorPosition() const { return getActualCursorCoordinates(); }
   /// Store a requested cursor position; reads clamp it to the current buffer.
@@ -285,10 +277,6 @@ public:
   void selectAll();
   /// Select the word containing the cursor.
   void selectWordUnderCursor();
-
-  // ---------------------------------------------------------------------
-  // Navigation
-  // ---------------------------------------------------------------------
 
   /// Move the cursor up by logical lines.
   /// @param amount Number of lines to move.
@@ -329,10 +317,6 @@ public:
   /// @param select Whether to extend the selection.
   void moveEnd(bool select = false);
 
-  // ---------------------------------------------------------------------
-  // Editing
-  // ---------------------------------------------------------------------
-
   /// Insert one character at the cursor or replace the selection.
   /// @param character Unicode scalar to insert.
   /// @param shift Whether Shift is held for indentation behavior.
@@ -357,10 +341,6 @@ public:
   /// Remove the character after the cursor or the current selection.
   void delete_();
 
-  // ---------------------------------------------------------------------
-  // Undo / redo
-  // ---------------------------------------------------------------------
-
   /// Report whether an earlier edit can be undone.
   bool canUndo() const;
   /// Report whether a previously undone edit can be redone.
@@ -374,10 +354,6 @@ public:
   /// Append an edit to undo history and discard any redo tail.
   /// @param value Edit record to retain.
   void addUndo(UndoRecord& value);
-
-  // ---------------------------------------------------------------------
-  // Syntax highlighting / colorizer
-  // ---------------------------------------------------------------------
 
   /// Set the syntax rules and schedule the buffer for recoloring.
   /// @param langDef Language definition to use.
@@ -404,19 +380,11 @@ public:
   /// @param enabled Whether to colorize tokens.
   void setColorizerEnabled(bool enabled) { colorizerEnabled_ = enabled; }
 
-  // ---------------------------------------------------------------------
-  // Palette
-  // ---------------------------------------------------------------------
-
   /// Set the base color palette used by the text editor.
   /// @param value Palette to store.
   void setPalette(const Palette& value) { paletteBase_ = value; }
   /// Return the configured base color palette.
   const Palette& getPalette() const { return paletteBase_; }
-
-  // ---------------------------------------------------------------------
-  // Configuration
-  // ---------------------------------------------------------------------
 
   /// Set the number of columns represented by one tab, clamped to 0 through 32.
   /// @param size Requested tab width.
@@ -448,10 +416,6 @@ public:
   /// Expose the scrollbar-marker flag to the rendering shell.
   bool& scrollbarMarkersRef() { return scrollbarMarkers_; }
 
-  // ---------------------------------------------------------------------
-  // Error markers
-  // ---------------------------------------------------------------------
-
   /// Replace the line-numbered diagnostic markers.
   /// @param markers Markers to display.
   void setErrorMarkers(const ErrorMarkers& markers) { errorMarkers_ = markers; }
@@ -459,10 +423,6 @@ public:
   const ErrorMarkers& getErrorMarkers() const { return errorMarkers_; }
   /// Expose diagnostic markers for shell-side edits.
   ErrorMarkers& mutableErrorMarkers() { return errorMarkers_; }
-
-  // ---------------------------------------------------------------------
-  // Word utilities
-  // ---------------------------------------------------------------------
 
   /// Find the start of the word containing or preceding a coordinate.
   /// @param from Coordinate used to locate the word.
@@ -489,10 +449,6 @@ public:
   /// @return Match location, or (total line count, 0) when none exists.
   Coordinates findFirst(std::string_view searchText, const Coordinates& start) const;
 
-  // ---------------------------------------------------------------------
-  // Coordinate helpers
-  // ---------------------------------------------------------------------
-
   /// Return the cursor clamped to the current buffer.
   Coordinates getActualCursorCoordinates() const;
   /// Clamp a coordinate to an existing line and column.
@@ -501,10 +457,6 @@ public:
   /// Advance a coordinate by one UTF-8 character, crossing lines as needed.
   /// @param coordinates Coordinate updated in place.
   void advance(Coordinates& coordinates) const;
-
-  // ---------------------------------------------------------------------
-  // Buffer / state accessors for the shell rendering code
-  // ---------------------------------------------------------------------
 
   /// Expose the editable buffer for shell-side mutation.
   TextBuffer& buffer() { return text_; }
@@ -596,14 +548,11 @@ public:
   /// Expose the paste-indentation setting for shell-side editing.
   bool& autoIndentOnPasteRef() { return autoIndentOnPaste_; }
 
-  // Glyph coloring (used by shell rendering). Returns an `unsigned int`
-  // that is identical to ImGui's `ImU32`.
   /// Return the active palette color for a glyph and its comment state.
   /// @param glyph Glyph whose syntax color is requested.
+  /// @return Color with the layout of ImGui's `ImU32`.
   unsigned int getGlyphColor(const Glyph& glyph) const;
 
-  // Low-level line mutation helpers (used by shell + core, updating
-  // fold/error-marker bookkeeping that moved into the core).
   /// Remove an inclusive range of lines and update error and changed-line markers.
   /// @param start First line to remove.
   /// @param end Last line to remove.
@@ -631,7 +580,6 @@ public:
   /// Infer whether the current text is indented with tabs or spaces.
   void detectIndentationStyle();
 
-  // Per-character insertion helpers (threaded through UndoState).
   /// Insert a newline and record its undo state and indentation.
   /// @param state Undo state accumulated for this insertion.
   /// @param coord Insertion coordinate.
@@ -673,18 +621,8 @@ public:
   /// Mark the cursor line changed when scrollbar markers are enabled.
   void updateChangeTracking();
 
-  // ---------------------------------------------------------------------
-  // Shell hooks
-  // ---------------------------------------------------------------------
-  //
-  // A handful of moved methods (`backspace`, `enterCharacter`, etc.)
-  // historically invoked helpers that live in the ImGui shell -
-  // `ensureCursorVisible` pokes the ImGui scroll state, function tooltips
-  // and brace completion read shell-only configuration. The core invokes
-  // these via `std::function` hooks set by `TextEditor`. When unset (e.g.
-  // headless tests after C3), the hooks are null and no-op, which matches
-  // today's behavior where `ensureCursorVisible` early-returns outside
-  // `withinRender_`.
+  // INVARIANT: Check each hook before calling it. All of them are empty when there is no shell, as
+  // in headless tests.
 
   std::function<void()>
       ensureCursorVisibleHook;  //!< Ask the shell to scroll the current cursor into view.
@@ -698,10 +636,6 @@ public:
       sourceEditIntentHook;  //!< Notify the shell when a byte-level source edit intent is queued.
 
 private:
-  // ---------------------------------------------------------------------
-  // State
-  // ---------------------------------------------------------------------
-
   TextBuffer text_;
   EditorState state_;
   UndoBuffer undoBuffer_;
@@ -732,20 +666,18 @@ private:
   bool scrollToCursor_ = false;
   bool scrollToTop_ = false;
 
-  // Change tracking (for the shell's scrollbar diff markers).
+  /// Whether the core tracks changed lines for the scrollbar markers of the shell.
   bool scrollbarMarkers_ = false;
   std::vector<int> changedLines_;
 
-  // Error markers (display owned by shell; data lives here because
-  // insertion/deletion need to update marker line numbers).
+  /// Error markers by line. The shell draws them, but edits here must update their line numbers.
   ErrorMarkers errorMarkers_;
 
-  // Code folding data (rendering lives in shell).
+  /// Start positions of code folds, which the shell draws.
   std::vector<Coordinates> foldBegin_;
   std::vector<Coordinates> foldEnd_;
   bool foldSorted_ = false;
 
-  // Indent / tab configuration.
   int tabSize_ = 2;
   bool insertSpaces_ = true;
   bool smartIndent_ = true;
@@ -756,7 +688,6 @@ private:
   enum class IndentMode { Spaces, Tabs, Auto };
   IndentMode indentMode_ = IndentMode::Auto;
 
-  // Syntax highlighting state.
   Palette paletteBase_{};
   Palette palette_{};
   LanguageDefinition languageDefinition_;
@@ -765,7 +696,6 @@ private:
   int colorRangeMax_ = 0;
   bool checkComments_ = true;
 
-  // Internal helpers.
   void colorizePendingLines();
   void colorizeLanguageRange(int fromLine, int toLine);
   void prepareSvgCssColors(int& fromLine, int& toLine);
