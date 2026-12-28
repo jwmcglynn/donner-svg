@@ -54,7 +54,7 @@ struct SourceEdit {
 /// Typed reason why a \ref SourceEdit was refused or stayed a draft.
 enum class SourceEditFailureReason : std::uint8_t {
   None,
-  LockedByCurrentThreadReader,
+  LockedByCurrentThreadReader,  ///< This thread reads the document, and so does another one.
   StaleVersion,
   InvalidRange,
   OverlapsDraft,
