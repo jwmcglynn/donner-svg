@@ -102,8 +102,10 @@ error inside the engine itself.** See [Security](#security-and-privacy).
   - [x] Every place in the editor that parses a file turns scripts off: a rule in
         `check_banned_patterns.py`, with `check_banned_patterns_tests`
   - [x] Preview in the editor, with `async_svg_document_tests` and `editor_shell_tests`
-  - [ ] The setting `DONNER_SCRIPTING` for CMake
-  - [x] Turn the setting on in the editor
+  - [x] The setting `DONNER_SCRIPTING` for CMake: `gen_cmakelists_test`
+  - [x] Turn the setting on in the desktop editor
+  - [ ] Turn the setting on in the web editor, with a test that a script which calls itself without
+        end gets an error in a browser
   - [ ] Turn the setting on in the Full configuration
 
 ## Proposed Architecture
@@ -337,7 +339,9 @@ copy only if it has scripts. `AsyncSVGDocument::presentedDocument` is then the c
 canvas uses it: saving, undo, the source and the panels stay with the user's document. Starting and
 ending the copy change the document generation, so that results for the other document are
 dropped. Pointer events go through `DonnerController`, to the element that was at the position in the
-frame that the user saw. Seeking back in Preview does not undo what
+frame that the user saw. If this is a text that is still there, they go to the element of the character
+that is there now. Preview sends the left mouse button and the keys that are held with it, but no other
+button, no wheel and no keyboard events. Seeking back in Preview does not undo what
 scripts did, and runs only their animation frames. Starting Preview again starts the scripts again.
 
 The editor calls the parser in several places. All of them use the options from
@@ -538,13 +542,13 @@ depends on Donner does not fetch the archive if scripting is off.
 | -------------------------------------------- | -------------------------------- |
 | `donner.configure()`, the Full configuration | On, once Milestone 7 is complete |
 | `donner.tiny()`                              | Off                              |
-| Editor                                       | On, but only the preview runs it |
+| Desktop editor                               | On, but only the preview runs it |
+| Web editor                                   | Off                              |
 
 [Issue #3855](https://github.com/jwmcglynn/donner-svg/issues/3855) tracks these settings.
 `scripting = False` in `MODULE.bazel` or `--@donner//donner/script:scripting=false` turns it off. The
 event system and `Options::runScripts` are always present; without the engine, the option has no
-effect. The setting `DONNER_SCRIPTING` for CMake
-is part of Milestone 7.
+effect. In the CMake build, `DONNER_SCRIPTING` is the setting, and `OFF` is its default.
 
 Turning the setting off is also the way back if scripting causes problems: no other library changes.
 
@@ -568,7 +572,12 @@ Turning the setting off is also the way back if scripting causes problems: no ot
 
 ## Open Questions
 
-- **Is 512 KiB of stack enough on every platform?** Milestone 6 measures the deepest nested call.
+- **Is 512 KiB of stack enough on every platform?** In an optimized build for x86-64 Linux, scripts that
+  call themselves without end, also through DOM functions, use at most 295 KiB. Other platforms are not
+  measured.
+- **How deep can a script call in WebAssembly?** The engine measures the stack in linear memory. The
+  browser keeps a second one for the calls themselves, which the engine cannot see. If that one
+  overflows first, the whole module ends.
 
 ## Future Work
 
