@@ -1,0 +1,642 @@
+/// @file
+/// Resource limits for edits of an open document: an edit is accepted if and only if its result
+/// could be opened with the same limits. A value over the budget for parsed values does not stop a
+/// text from opening, so it does not stop an edit either.
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
+#include "donner/base/ParseResult.h"
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
+#include "donner/base/xml/XMLNode.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGElement.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
+#include "donner/svg/source/SourceView.h"
+#include "donner/svg/source/tests/SourceViewTestUtils.h"
+#include "donner/svg/tests/DocumentParityCheck.h"
+
+namespace donner::svg::source {
+namespace {
+
+using testing::AllOf;
+using testing::Eq;
+using testing::Gt;
+using testing::IsEmpty;
+using testing::Not;
+using testing::Optional;
+
+std::string CaseName(const auto& info) {
+  return info.param.name;
+}
+
+/// Matches a result without a message for the user.
+MATCHER(HasNoDiagnostic, "") {
+  return !arg.diagnostic.has_value();
+}
+
+/// The limit that a case is about.
+enum class Limit {
+  Nodes,
+  Depth,
+};
+
+SourceView::Options OptionsWith(Limit limit, std::size_t value) {
+  SourceView::Options options;
+  if (limit == Limit::Nodes) {
+    options.parseOptions.maximumTreeNodes = value;
+  } else if (limit == Limit::Depth) {
+    options.parseOptions.maximumTreeDepth = value;
+  }
+  return options;
+}
+
+SourceView OpenAt(std::string_view text, Limit limit, std::size_t value) {
+  return OpenView(text, OptionsWith(limit, value));
+}
+
+bool OpensAt(std::string_view text, Limit limit, std::size_t value) {
+  return !OpenError(text, OptionsWith(limit, value)).has_value();
+}
+
+/// The smallest value of \p limit with which \p text opens.
+std::size_t SmallestLimit(std::string_view text, Limit limit) {
+  std::size_t tooSmall = 0;
+  std::size_t enough = 1;
+  while (!OpensAt(text, limit, enough)) {
+    tooSmall = enough;
+    enough *= 2;
+    if (enough > (std::size_t{1} << 24)) {
+      ADD_FAILURE() << "The text does not open: " << text;
+      return enough;
+    }
+  }
+  while (enough - tooSmall > 1) {
+    const std::size_t middle = tooSmall + (enough - tooSmall) / 2;
+    (OpensAt(text, limit, middle) ? enough : tooSmall) = middle;
+  }
+  return enough;
+}
+
+struct GrowthCase {
+  std::string name;
+  Limit limit = Limit::Nodes;
+  std::string content;
+  /// The last edit reaches the limit. Those before it do not.
+  std::vector<TextEdit> edits;
+
+  friend std::ostream& operator<<(std::ostream& os, const GrowthCase& param) {
+    return os << param.name;
+  }
+};
+
+class SourceEditLimitTest : public testing::TestWithParam<GrowthCase> {
+protected:
+  /// The text after all edits.
+  std::string result() const {
+    std::string text = InSvg(GetParam().content);
+    for (const TextEdit& edit : GetParam().edits) {
+      text = ApplyToText(text, edit);
+    }
+    return text;
+  }
+
+  /// Open the document with \p value as limit and apply all edits but the last one.
+  SourceView openBeforeLastEdit(std::size_t value) const {
+    SourceView view = OpenAt(InSvg(GetParam().content), GetParam().limit, value);
+    for (std::size_t i = 0; i + 1 < GetParam().edits.size(); ++i) {
+      EXPECT_THAT(ApplyToPane(view, GetParam().edits[i]), IsAccepted()) << "edit " << i;
+    }
+    return view;
+  }
+};
+
+TEST_P(SourceEditLimitTest, AcceptsAnEditAtTheLimit) {
+  const std::size_t limit = SmallestLimit(result(), GetParam().limit);
+  SCOPED_TRACE(testing::Message() << "limit " << limit);
+  SourceView view = openBeforeLastEdit(limit);
+  EXPECT_THAT(ApplyToPane(view, GetParam().edits.back()), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(result()));
+}
+
+TEST_P(SourceEditLimitTest, KeepsAnEditOverTheLimitAsADraft) {
+  const std::size_t limit = SmallestLimit(result(), GetParam().limit) - 1;
+  SCOPED_TRACE(testing::Message() << "limit " << limit);
+  ASSERT_TRUE(OpensAt(InSvg(GetParam().content), GetParam().limit, limit));
+  SourceView view = openBeforeLastEdit(limit);
+  const ViewState before = StateOf(view);
+
+  EXPECT_THAT(ApplyToPane(view, GetParam().edits.back()), IsLimitDraft());
+
+  EXPECT_TRUE(view.hasLimitError());
+  EXPECT_THAT(view.paneText(), Eq(result()));
+  ViewState after = StateOf(view);
+  after.paneText = before.paneText;
+  EXPECT_THAT(after, Eq(before));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Nodes, SourceEditLimitTest,
+    testing::Values(
+        GrowthCase{"NodesNewElement", Limit::Nodes, "<g/>", {{"<g/>", "<g/><rect/>"}}},
+        GrowthCase{"NodesNewChildOfSelfClosing", Limit::Nodes, "<g/>", {{"<g/>", "<g><a/></g>"}}},
+        GrowthCase{"NodesContentTypedWithTheTagEnd",
+                   Limit::Nodes,
+                   "<g/>",
+                   {{"/>", " id=\"n\"><a/><a/></g>"}}},
+        GrowthCase{"NodesSeveralEdits",
+                   Limit::Nodes,
+                   "<g/>",
+                   {{"<g/>", "<g/><a/>"}, {"<a/>", "<a/><a/>"}, {"<a/>", "<a><a/></a>"}}},
+        GrowthCase{"NodesReplacedElementAndOneMore",
+                   Limit::Nodes,
+                   "<g><rect/><circle/></g>",
+                   {{"<rect/>", "<path/>"}, {"<path/>", "<rect/>"}, {"<rect/>", "<a/><a/>"}}}),
+    CaseName<testing::TestParamInfo<GrowthCase>>);
+
+INSTANTIATE_TEST_SUITE_P(
+    Depth, SourceEditLimitTest,
+    testing::Values(
+        GrowthCase{"DepthNewChild", Limit::Depth, "<g><g/></g>", {{"<g/>", "<g><a/></g>"}}},
+        GrowthCase{
+            "DepthNewParent", Limit::Depth, "<g><g/></g>", {{"<g><g/></g>", "<g><g><g/></g></g>"}}},
+        GrowthCase{
+            "DepthSeveralLevels", Limit::Depth, "<g/>", {{"<g/>", "<g><a><a><a/></a></a></g>"}}},
+        GrowthCase{
+            "DepthContentTypedWithTheTagEnd", Limit::Depth, "<g/>", {{"/>", "><a><a/></a></g>"}}},
+        GrowthCase{"DepthSeveralEdits",
+                   Limit::Depth,
+                   "<g id=\"g\"/>",
+                   {{"<g id=\"g\"/>", "<g><a/></g>"}, {"<a/>", "<a><path/></a>"}}}),
+    CaseName<testing::TestParamInfo<GrowthCase>>);
+
+/// Comments, instructions and text count for an edit as they do when a file is opened (#3502).
+INSTANTIATE_TEST_SUITE_P(OtherNodes, SourceEditLimitTest,
+                         testing::Values(GrowthCase{"ElementNextToOtherNodes",
+                                                    Limit::Nodes,
+                                                    "<!--a-->t<?p d?><!--b-->t<g/>",
+                                                    {{"<g/>", "<g/><rect/>"}}},
+                                         GrowthCase{
+                                             "ElementTogetherWithOtherNodes",
+                                             Limit::Nodes,
+                                             "<g/>",
+                                             {{"<g/>", "<g/><!--a-->t<?p d?><!--b-->t<rect/>"}}}),
+                         CaseName<testing::TestParamInfo<GrowthCase>>);
+
+class ReplacementAtTheLimitTest : public testing::TestWithParam<GrowthCase> {};
+
+/// The result of each edit is as large as the source, so it fits, however often it is repeated.
+TEST_P(ReplacementAtTheLimitTest, FitsInEveryRound) {
+  const std::string source = InSvg(GetParam().content + "<circle id=\"other\"/>");
+  const std::size_t limit = SmallestLimit(source, GetParam().limit);
+  for (const bool held : {false, true}) {
+    SCOPED_TRACE(held ? "with a handle to a replaced element" : "without a handle");
+    SourceView view = OpenAt(source, GetParam().limit, limit);
+    const SVGElement other = view.document().querySelector("#other").value();
+    const std::optional<SVGElement> replaced =
+        held ? view.document().querySelector("#old") : std::nullopt;
+    for (int round = 0; round < 3; ++round) {
+      for (const TextEdit& edit : GetParam().edits) {
+        SCOPED_TRACE(testing::Message() << "round " << round << ": " << edit.replacement);
+        EXPECT_THAT(ApplyToPane(view, edit), IsAccepted());
+      }
+    }
+    EXPECT_THAT(view.sourceText(), Eq(source));
+    EXPECT_THAT(view.document().querySelector("#other"), Optional(IsElement(other)));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, ReplacementAtTheLimitTest,
+    testing::Values(
+        GrowthCase{"NodesOfASubtree",
+                   Limit::Nodes,
+                   "<g><rect id=\"old\"/><rect/></g>",
+                   {{"<rect id=\"old\"/><rect/>", "<path/><path/>"},
+                    {"<path/><path/>", "<rect id=\"old\"/><rect/>"}}},
+        GrowthCase{"NodesOfARenamedElement",
+                   Limit::Nodes,
+                   "<rect id=\"old\"/>",
+                   {{"<rect", "<path"}, {"<path", "<rect"}}},
+        GrowthCase{"NodesOfARenamedParent",
+                   Limit::Nodes,
+                   "<g id=\"old\"><!--c--><a b=\"1\"/></g>",
+                   {{"<g id=\"old\"><!--c--><a b=\"1\"/></g>",
+                     "<defs id=\"old\"><!--c--><a b=\"1\"/></defs>"},
+                    {"<defs id=\"old\"><!--c--><a b=\"1\"/></defs>",
+                     "<g id=\"old\"><!--c--><a b=\"1\"/></g>"}}},
+        GrowthCase{"NodesInAnotherOrder",
+                   Limit::Nodes,
+                   "<rect id=\"old\"/><path id=\"b\"/>",
+                   {{"<rect id=\"old\"/><path id=\"b\"/>", "<path id=\"b\"/><rect id=\"old\"/>"},
+                    {"<path id=\"b\"/><rect id=\"old\"/>", "<rect id=\"old\"/><path id=\"b\"/>"}}},
+        GrowthCase{"DepthOfASubtree",
+                   Limit::Depth,
+                   "<g><g id=\"old\"><a/></g></g>",
+                   {{"<g id=\"old\"><a/></g>", "<a><path/></a>"},
+                    {"<a><path/></a>", "<g id=\"old\"><a/></g>"}}}),
+    CaseName<testing::TestParamInfo<GrowthCase>>);
+
+/// The budget for parsed values that a case is about.
+enum class Budget {
+  Document,
+  Family,  ///< Shared with the documents that this one uses.
+};
+
+struct BudgetCase {
+  std::string name;
+  Budget budget = Budget::Document;
+  std::string content;
+  /// Changes a short value to a long one of the same kind.
+  TextEdit edit;
+  /// Changes the long value to another one that is as long.
+  TextEdit same;
+
+  friend std::ostream& operator<<(std::ostream& os, const BudgetCase& param) {
+    return os << param.name;
+  }
+};
+
+/// Opens \p text with \p bytes for parsed values.
+ParseResult<SourceView> OpenWithBudget(std::string_view text, Budget budget, std::size_t bytes,
+                                       ParseWarningSink& warnings) {
+  SourceView::Options options;
+  SVGDocument::Settings settings;
+  if (budget == Budget::Document) {
+    options.parseOptions.maximumParsedPayloadSize = bytes;
+  } else {
+    components::DocumentResourceFamilyBudget::Limits limits;
+    limits.parsedPayloadBytes = bytes;
+    limits.maximumTotalRetainedBytes = bytes;
+    settings.resourceFamilyBudget =
+        std::make_shared<components::DocumentResourceFamilyBudget>(limits);
+  }
+  return SourceView::Open(text, warnings, options, std::move(settings));
+}
+
+/// Whether \p text opens without a warning with \p bytes for parsed values.
+bool FitsInBudget(std::string_view text, Budget budget, std::size_t bytes) {
+  ParseWarningSink warnings;
+  const bool opens = !OpenWithBudget(text, budget, bytes, warnings).hasError();
+  return opens && !warnings.hasWarnings();
+}
+
+/// The smallest budget with which \p text opens without a warning.
+std::size_t SmallestBudget(std::string_view text, Budget budget) {
+  std::size_t tooSmall = 0;
+  std::size_t enough = 1;
+  while (!FitsInBudget(text, budget, enough)) {
+    tooSmall = enough;
+    enough *= 2;
+    if (enough > (std::size_t{1} << 28)) {
+      ADD_FAILURE() << "The text does not open without a warning: " << text;
+      return enough;
+    }
+  }
+  while (enough - tooSmall > 1) {
+    const std::size_t middle = tooSmall + (enough - tooSmall) / 2;
+    (FitsInBudget(text, budget, middle) ? enough : tooSmall) = middle;
+  }
+  return enough;
+}
+
+class ValueBudgetTest : public testing::TestWithParam<BudgetCase> {
+protected:
+  std::string source() const { return InSvg(GetParam().content); }
+  std::string result() const { return ApplyToText(source(), GetParam().edit); }
+
+  SourceView open(std::string_view text, std::size_t bytes) const {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    ParseResult<SourceView> opened = OpenWithBudget(text, GetParam().budget, bytes, warnings);
+    EXPECT_FALSE(opened.hasError());
+    return std::move(opened).result();
+  }
+};
+
+TEST_P(ValueBudgetTest, DependsOnTheValue) {
+  EXPECT_THAT(SmallestBudget(result(), GetParam().budget),
+              Gt(SmallestBudget(source(), GetParam().budget)));
+}
+
+/// The replaced value does not count, however often it is replaced.
+TEST_P(ValueBudgetTest, FitsAtTheLimitInEveryRound) {
+  SourceView view = open(source(), SmallestBudget(result(), GetParam().budget));
+  const TextEdit& same = GetParam().same;
+  EXPECT_THAT(ApplyToPane(view, GetParam().edit), AllOf(IsAccepted(), HasNoDiagnostic()));
+  for (int round = 0; round < 3; ++round) {
+    EXPECT_THAT(ApplyToPane(view, same), AllOf(IsAccepted(), HasNoDiagnostic()));
+    EXPECT_THAT(ApplyToPane(view, {same.replacement, same.needle}),
+                AllOf(IsAccepted(), HasNoDiagnostic()));
+  }
+  EXPECT_THAT(view.sourceText(), Eq(result()));
+}
+
+/// The text keeps a value that does not fit, the document is the same as after opening that text,
+/// and the user is told.
+TEST_P(ValueBudgetTest, KeepsAValueOverTheLimitInTheText) {
+  const TextEdit& edit = GetParam().edit;
+  const std::size_t budget = SmallestBudget(result(), GetParam().budget) - 1;
+  SourceView view = open(source(), budget);
+  const std::size_t bytes = BytesOfParsedValues(view.document());
+
+  EXPECT_THAT(ApplyToPane(view, edit), AllOf(IsAccepted(), Not(HasNoDiagnostic())));
+  EXPECT_THAT(view.sourceText(), Eq(result()));
+  SourceView parsed = open(result(), budget);
+  EXPECT_THAT(tests::CompareDocumentsParity(view.document(), parsed.document(), 0).mismatches,
+              IsEmpty());
+  EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(BytesOfParsedValues(parsed.document())));
+
+  EXPECT_THAT(ApplyToPane(view, {edit.replacement, edit.needle}),
+              AllOf(IsAccepted(), HasNoDiagnostic()));
+  EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(bytes));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+/// An element that did not fit when the text was opened gets all its values once it is shorter.
+TEST_P(ValueBudgetTest, SetsAllValuesOnceTheTextFits) {
+  const TextEdit& edit = GetParam().edit;
+  SourceView view = open(result(), SmallestBudget(result(), GetParam().budget) - 1);
+  EXPECT_THAT(ApplyToPane(view, {edit.replacement, edit.needle}),
+              AllOf(IsAccepted(), HasNoDiagnostic()));
+  EXPECT_THAT(view.sourceText(), Eq(source()));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, ValueBudgetTest,
+    testing::Values(BudgetCase{"Attribute",
+                               Budget::Document,
+                               "<rect x=\"0\" y=\"3\" fill=\"red\"/>",
+                               {"x=\"0\"", "x=\"" + std::string(2000, '1') + "\""},
+                               {std::string(2000, '1'), std::string(2000, '2')}},
+                    BudgetCase{"Text",
+                               Budget::Document,
+                               "<text>a</text>",
+                               {">a<", ">" + std::string(5000, 'b') + "<"},
+                               {std::string(5000, 'b'), std::string(5000, 'c')}},
+                    BudgetCase{"Stylesheet",
+                               Budget::Document,
+                               "<style>a{x:0}</style>",
+                               {"x:0", "x:" + std::string(5000, '1')},
+                               {std::string(5000, '1'), std::string(5000, '2')}},
+                    BudgetCase{"StylesheetOfAFamily",
+                               Budget::Family,
+                               "<style>a{x:0}</style>",
+                               {"x:0", "x:" + std::string(5000, '1')},
+                               {std::string(5000, '1'), std::string(5000, '2')}}),
+    CaseName<testing::TestParamInfo<BudgetCase>>);
+
+/// A document with two elements that share the budget for parsed values.
+class SharedValueBudgetTest : public testing::Test {
+protected:
+  static std::string text(const std::string& x) {
+    return InSvg("<rect x=\"" + x + "\"/><circle fill=\"red\" r=\"" + kLong + "\"/>");
+  }
+
+  /// Open \p text with a budget that is one byte too small for two long values.
+  static SourceView open(const std::string& text) {
+    const std::size_t bytes =
+        SmallestBudget(SharedValueBudgetTest::text(kLong), Budget::Document) - 1;
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    ParseResult<SourceView> opened = OpenWithBudget(text, Budget::Document, bytes, warnings);
+    EXPECT_FALSE(opened.hasError());
+    return std::move(opened).result();
+  }
+
+  static inline const std::string kLong = std::string(2000, '1');
+};
+
+/// A shorter value makes room for a later element that did not fit.
+TEST_F(SharedValueBudgetTest, SetsTheValuesOfALaterElementOnceThereIsRoom) {
+  SourceView view = open(text(kLong));
+  EXPECT_THAT(ApplyToPane(view, {"x=\"" + kLong, "x=\"0"}), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(text("0")));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+/// The first elements get the budget when a text is opened, so a value that grows takes it from the
+/// elements behind it.
+TEST_F(SharedValueBudgetTest, RemovesTheValuesOfALaterElementWithoutRoom) {
+  SourceView view = open(text("0"));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+  EXPECT_THAT(ApplyToPane(view, {"x=\"0", "x=\"" + kLong}),
+              AllOf(IsAccepted(), Not(HasNoDiagnostic())));
+  EXPECT_THAT(view.sourceText(), Eq(text(kLong)));
+  SourceView parsed = open(text(kLong));
+  EXPECT_THAT(tests::CompareDocumentsParity(view.document(), parsed.document(), 0).mismatches,
+              IsEmpty());
+  EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(BytesOfParsedValues(parsed.document())));
+}
+
+SVGElement Find(SVGDocument& document, std::string_view selector) {
+  return document.querySelector(selector).value();
+}
+
+/// A long value that is set on the canvas.
+struct LongValueCase {
+  std::string name;
+  std::string content;  ///< Has an element with the ID `e`.
+  Expected<void, DomError> (*change)(SVGElement element);
+
+  friend std::ostream& operator<<(std::ostream& os, const LongValueCase& param) {
+    return os << param.name;
+  }
+};
+
+class CanvasValueBudgetTest : public testing::TestWithParam<LongValueCase> {
+protected:
+  /// Open the content with \p bytes more for parsed values than it needs.
+  static SourceView openWithRoomFor(std::size_t bytes) {
+    const std::string source = InSvg(GetParam().content);
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    ParseResult<SourceView> opened = OpenWithBudget(
+        source, Budget::Document, SmallestBudget(source, Budget::Document) + bytes, warnings);
+    EXPECT_FALSE(opened.hasError());
+    return std::move(opened).result();
+  }
+};
+
+TEST_P(CanvasValueBudgetTest, IsSetIfThereIsRoom) {
+  SourceView view = openWithRoomFor(std::size_t{1} << 24);
+  EXPECT_THAT(GetParam().change(Find(view.document(), "#e")), Succeeds());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+/// Unlike text that is typed in the source, a value from the canvas is refused.
+TEST_P(CanvasValueBudgetTest, IsRefusedWithoutRoom) {
+  SourceView view = openWithRoomFor(100);
+  const ViewState before = StateOf(view);
+  const std::size_t bytes = BytesOfParsedValues(view.document());
+
+  EXPECT_THAT(GetParam().change(Find(view.document(), "#e")), Not(Succeeds()));
+
+  EXPECT_THAT(StateOf(view), Eq(before));
+  EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(bytes));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, CanvasValueBudgetTest,
+    testing::Values(LongValueCase{"Attribute", "<rect id=\"e\" x=\"0\"/>",
+                                  [](SVGElement element) {
+                                    return element.setAttribute("x", std::string(5000, '1'));
+                                  }},
+                    LongValueCase{"Text", "<text id=\"e\">a</text>",
+                                  [](SVGElement element) {
+                                    return element.setTextContent(std::string(5000, 'b'));
+                                  }},
+                    LongValueCase{"Stylesheet", "<style id=\"e\">a{x:0}</style>",
+                                  [](SVGElement element) {
+                                    return element.setTextContent("a{x:" + std::string(5000, '1') +
+                                                                  "}");
+                                  }}),
+    CaseName<testing::TestParamInfo<LongValueCase>>);
+
+/// The budget counts a removed element until nothing refers to it.
+TEST(CanvasValueBudget, CountsARemovedElementWhileItCanBeUsed) {
+  SourceView view = OpenView(InSvg("<text id=\"e\">" + std::string(5000, 'b') + "</text>"));
+  const std::size_t bytes = BytesOfParsedValues(view.document());
+  {
+    SVGElement element = Find(view.document(), "#e");
+    element.remove();
+    EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(bytes));
+  }
+  EXPECT_THAT(BytesOfParsedValues(view.document()), testing::Lt(bytes - 5000));
+}
+
+struct CanvasCase {
+  std::string name;
+  Limit limit = Limit::Nodes;
+  std::string content;
+  Expected<void, DomError> (*edit)(SVGDocument& document);
+
+  friend std::ostream& operator<<(std::ostream& os, const CanvasCase& param) {
+    return os << param.name;
+  }
+};
+
+/// A new `<g>` with \p depth elements in each other below it.
+SVGElement NewNestedGroup(SVGDocument& document, int depth) {
+  SVGElement group = SVGElement::CreateElement(document, "g").value();
+  SVGElement parent = group;
+  for (int i = 0; i < depth; ++i) {
+    const SVGElement child = SVGElement::CreateElement(document, "g").value();
+    EXPECT_THAT(parent.appendChild(child), Succeeds());
+    parent = child;
+  }
+  return group;
+}
+
+class CanvasEditLimitTest : public testing::TestWithParam<CanvasCase> {
+protected:
+  /// The source after the edit without a small limit.
+  std::string result() const {
+    SourceView view = OpenView(InSvg(GetParam().content));
+    EXPECT_THAT(GetParam().edit(view.document()), Succeeds());
+    return std::string(view.sourceText());
+  }
+};
+
+TEST_P(CanvasEditLimitTest, AppliesAnEditAtTheLimit) {
+  const std::string expected = result();
+  SourceView view = OpenAt(InSvg(GetParam().content), GetParam().limit,
+                           SmallestLimit(expected, GetParam().limit));
+  EXPECT_THAT(GetParam().edit(view.document()), Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(expected));
+}
+
+TEST_P(CanvasEditLimitTest, RefusesAnEditOverTheLimit) {
+  SourceView view = OpenAt(InSvg(GetParam().content), GetParam().limit,
+                           SmallestLimit(result(), GetParam().limit) - 1);
+  const std::string source(view.sourceText());
+  const std::vector<std::string> ranges = DescribeRanges(view);
+  EXPECT_THAT(GetParam().edit(view.document()), Not(Succeeds()));
+  EXPECT_THAT(view.sourceText(), Eq(source));
+  EXPECT_THAT(DescribeRanges(view), Eq(ranges));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, CanvasEditLimitTest,
+    testing::Values(
+        CanvasCase{"NodesInsert", Limit::Nodes, "<g id=\"g\"/>",
+                   [](SVGDocument& document) {
+                     return Find(document, "#g").appendChild(NewNestedGroup(document, 0));
+                   }},
+        CanvasCase{"NodesInsertSubtree", Limit::Nodes, "<g id=\"g\"/>",
+                   [](SVGDocument& document) {
+                     return Find(document, "#g").appendChild(NewNestedGroup(document, 2));
+                   }},
+        CanvasCase{"DepthInsertSubtree", Limit::Depth, "<g><g id=\"g\"/></g>",
+                   [](SVGDocument& document) {
+                     return Find(document, "#g").appendChild(NewNestedGroup(document, 1));
+                   }},
+        CanvasCase{"DepthMove", Limit::Depth, "<g id=\"g\"><a/></g><g><g id=\"to\"/></g>",
+                   [](SVGDocument& document) {
+                     return Find(document, "#to").appendChild(Find(document, "#g"));
+                   }}),
+    CaseName<testing::TestParamInfo<CanvasCase>>);
+
+/// A move does not add nodes, so it is possible in a document that has as many as are allowed.
+TEST(CanvasMoveLimit, IsPossibleAtTheNodeLimit) {
+  const std::string source = InSvg("<g id=\"g\"><!--c--><a/></g><defs id=\"to\"/>");
+  SourceView view = OpenAt(source, Limit::Nodes, SmallestLimit(source, Limit::Nodes));
+  SVGDocument& document = view.document();
+  const std::uint64_t revision = document.handle()->revision();
+  EXPECT_THAT(Find(document, "#to").appendChild(Find(document, "#g")), Succeeds());
+  EXPECT_THAT(DifferencesFromFreshParse(view, revision), IsEmpty());
+}
+
+/// The removed text of an element does not count when the element is inserted with a new one.
+TEST(CanvasMoveLimit, ChangedTextCanBeInsertedAtTheNodeLimit) {
+  const std::string source = InSvg("<g id=\"to\"/><text id=\"e\">a</text>");
+  SourceView view = OpenAt(source, Limit::Nodes, SmallestLimit(source, Limit::Nodes));
+  SVGElement element = Find(view.document(), "#e");
+  element.remove();
+  EXPECT_THAT(element.setTextContent("b"), Succeeds());
+  EXPECT_THAT(Find(view.document(), "#to").appendChild(element), Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(InSvg("<g id=\"to\"><text id=\"e\">b</text></g>")));
+}
+
+/// The size of the whole pane counts, drafts included.
+TEST(SourceSizeLimit, CountsDrafts) {
+  const std::string source = InSvg("<rect id=\"r\" x=\"1\"/>");
+  SourceView::Options options;
+  options.maximumSourceSize = source.size() + 4;
+  SourceView view = OpenView(source, options);
+  EXPECT_THAT(ApplyToPane(view, {"<rect", "<a><rect"}), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, {"x=\"1\"", "x=\"12\""}), IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, {"x=\"12\"", "x=\"123\""}), IsLimitDraft());
+  EXPECT_THAT(view.document().querySelector("#r")->getAttribute("x"), Optional(Eq("12")));
+}
+
+/// Whoever typed too much can still make changes on the canvas that do not add text.
+TEST(SourceSizeLimit, AllowsCanvasEditsThatAddNoText) {
+  const std::string source = InSvg("<rect id=\"r\" x=\"1\"/><circle id=\"c\" r=\"2\"/>");
+  SourceView::Options options;
+  options.maximumSourceSize = source.size() + 4;
+  SourceView view = OpenView(source, options);
+  const std::string longValue(200, '2');
+  EXPECT_THAT(ApplyToPane(view, {"x=\"1\"", "x=\"" + longValue + "\""}), IsLimitDraft());
+  SVGDocument& document = view.document();
+  EXPECT_THAT(Find(document, "#c").setAttribute("r", "3"), Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, {"r=\"2\"", "r=\"3\""})));
+  EXPECT_THAT(document.svgElement().removeChild(Find(document, "#c")), Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(InSvg("<rect id=\"r\" x=\"1\"/>")));
+  EXPECT_THAT(view.paneText(), Eq(InSvg("<rect id=\"r\" x=\"" + longValue + "\"/>")));
+}
+
+}  // namespace
+}  // namespace donner::svg::source

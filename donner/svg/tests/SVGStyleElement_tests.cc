@@ -585,9 +585,11 @@ TEST(SVGStyleElementTests, CloneOverStylesheetBudgetOmitsChildNodesAndSource) {
         components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 16});
 
     auto original = document.querySelector("#x")->cast<SVGStyleElement>();
+    // No attribute fits into the budget, so the change below also takes away the id of this group.
+    SVGElement target = document.querySelector("#t").value();
     SVGElement clone = original.cloneNode(true);
     ASSERT_THAT(clone.setAttribute("id", "y"), Succeeds());
-    ASSERT_THAT(document.querySelector("#t")->appendChild(clone), Succeeds());
+    ASSERT_THAT(target.appendChild(clone), Succeeds());
 
     const auto cloneXml = xml::XMLNode::TryCast(clone.entityHandle());
     ASSERT_THAT(cloneXml, testing::Ne(std::nullopt));

@@ -32,3 +32,21 @@ donner_cc_library(
         "//donner/svg/parser",
     ],
 )
+
+# Lets tests call the helpers that a view uses to find markup in its text.
+donner_cc_library(
+    name = "source_view_internal",
+    testonly = True,
+    hdrs = [
+        "NodeLengths.h",
+        "SourceViewInternal.h",
+    ],
+    visibility = ["//donner/svg/source/tests:__pkg__"],
+    deps = [
+        ":source_view",
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/base/xml/components",
+        "//donner/svg",
+    ],
+)

@@ -1,5 +1,6 @@
 #include "donner/base/xml/XMLDocument.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <memory>
@@ -28,6 +29,27 @@ TEST(XMLDocumentTest, CreateFromRegistryWrapsExistingDocument) {
   XMLDocument doc;
   XMLDocument wrapped = XMLDocument::CreateFromRegistry(doc.sharedRegistry());
   EXPECT_EQ(wrapped.rootEntityHandle().entity(), doc.rootEntityHandle().entity());
+}
+
+TEST(XMLDocumentTest, CreateFromRegistryInstallsMissingTreeMutationContext) {
+  XMLDocument original;
+  XMLNode element = XMLNode::CreateElementNode(original, "svg");
+  original.root().appendChild(element);
+  original.registry().ctx().erase<donner::components::TreeMutationContext>();
+
+  XMLDocument wrapped = XMLDocument::CreateFromRegistry(original.sharedRegistry());
+
+  EXPECT_TRUE(wrapped.registry().ctx().contains<donner::components::TreeMutationContext>());
+  EXPECT_THAT(wrapped.root().firstChild(), testing::Optional(testing::Eq(element)));
+}
+
+TEST(XMLDocumentTest, CreateFromRegistryNullRegistryAsserts) {
+  EXPECT_DEATH({ XMLDocument::CreateFromRegistry(nullptr); }, "null registry");
+}
+
+TEST(XMLDocumentTest, CreateFromRegistryWithoutDocumentContextAsserts) {
+  auto registry = std::make_shared<Registry>();
+  EXPECT_DEATH({ XMLDocument::CreateFromRegistry(registry); }, "XMLDocumentContext");
 }
 
 TEST(XMLDocumentTest, DeclaresDoctypeInternalSubsetWhenParsed) {

@@ -1,6 +1,7 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "donner/editor/DocumentSave.h"
 #include "donner/editor/tests/EditorShellTestFixture.h"
+#include "donner/editor/tests/HeldDocumentAccess.h"
 
 namespace donner::editor {
 
@@ -866,6 +867,280 @@ TEST(EditorShellTest, SaveWithLimitExceededSourceEditRefusesWithoutOverwriting) 
   EXPECT_FALSE(error.empty());
   EXPECT_TRUE(app.isDirty());
   EXPECT_EQ(ReadTextFile(savePath), kSource);
+}
+
+TEST(EditorShellTest, SavedFileHasTheTextOfThePaneAfterUndoWithTextOverALimit) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  constexpr std::string_view kSource =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect id=\"r\" width=\"10\" "
+      "height=\"10\"/></svg>\n";
+  EditorShell shell(window, OptionsWithSource(kSource));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  const std::optional<svg::SVGElement> rect = app.document().document().querySelector("#r");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  app.setSelection(*rect);
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
+  RunShellFrame(window, shell);
+
+  const std::string textBeforePaste = source.getText();
+
+  std::string tooDeep;
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "<g>";
+  }
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "</g>";
+  }
+  source.setCursorPosition(source.getCoordinatesAtByteOffset(source.getText().find("</svg>")));
+  source.insertText(tooDeep);
+  EditorShellTestAccess::SyncController(shell).handleTextEdits(app, source, /*deltaSeconds=*/0.0f);
+  RunShellFrame(window, shell);
+  ASSERT_TRUE(app.document().hasLimitError());
+
+  EditorShellTestAccess::RequestUndo(shell);
+  RunShellFrame(window, shell);
+  EXPECT_THAT(source.getText(), testing::Eq(textBeforePaste));
+  const std::filesystem::path savePath = TempPathForTest("undo_with_text_over_a_limit.svg");
+  std::string error;
+  const bool saved = EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error);
+
+  // A refused save says why. A save that succeeds, and so shows the document as saved, has written
+  // everything the pane shows.
+  if (saved) {
+    EXPECT_THAT(internal::CanonicalizeForTextEditor(ReadTextFile(savePath)),
+                testing::Eq(source.getText()));
+  } else {
+    EXPECT_THAT(error, testing::Not(testing::IsEmpty()));
+    EXPECT_TRUE(app.isDirty());
+  }
+}
+
+namespace {
+
+constexpr std::string_view kTypingSvg =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+  <text id="first" x="10" y="30">First</text>
+  <rect id="r1" x="10" y="50" width="30" height="30" fill="red"/>
+  <text id="second" x="10" y="120">Second</text>
+</svg>)svg";
+
+/// Copy of \p text with \p inserted in front of the first \p needle.
+std::string InsertedBefore(std::string text, std::string_view needle, std::string_view inserted) {
+  const std::size_t offset = text.find(needle);
+  EXPECT_NE(offset, std::string::npos) << needle;
+  return offset == std::string::npos ? text : text.insert(offset, inserted);
+}
+
+/// Type \p text in front of the first \p needle of the source pane. It waits for a pause in typing
+/// when an earlier change was sent just before.
+void TypeBefore(EditorShell& shell, std::string_view needle, std::string_view text) {
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  const std::size_t offset = source.getText().find(needle);
+  ASSERT_NE(offset, std::string::npos) << needle;
+  source.setCursorPosition(source.getCoordinatesAtByteOffset(offset));
+  source.insertText(text);
+  EditorShellTestAccess::SyncController(shell).handleTextEdits(EditorShellTestAccess::App(shell),
+                                                               source, /*deltaSeconds=*/0.0f);
+}
+
+/// Let the pause in typing pass that sends waiting text to the document.
+void PauseTyping(EditorShell& shell) {
+  EditorShellTestAccess::SyncController(shell).handleTextEdits(EditorShellTestAccess::App(shell),
+                                                               EditorShellTestAccess::Source(shell),
+                                                               /*deltaSeconds=*/0.2f);
+}
+
+/// Apply queued canvas edits and show them in the source pane, without a render.
+void FinishCanvasEdit(EditorShell& shell, SelectTool& tool) {
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  (void)app.flushFrame();
+  EditorShellTestAccess::SyncController(shell).applyPendingWritebacks(
+      app, tool, EditorShellTestAccess::Source(shell));
+}
+
+/// Expect that the pane and the document's text for it are both \p expected.
+void ExpectPane(EditorShell& shell, std::string_view expected) {
+  EXPECT_THAT(EditorShellTestAccess::Source(shell).getText(), testing::Eq(expected));
+  EXPECT_THAT(EditorShellTestAccess::App(shell).document().paneText(), testing::Eq(expected));
+}
+
+}  // namespace
+
+TEST(EditorShellTest, SavedFileHasTextTypedDuringARenderBesideBrokenText) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kTypingSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  TypeBefore(shell, "<rect", "<x y");
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasDrafts());
+
+  tests::HeldDocumentAccess render(app.document().document());
+  render.letEnd();
+  TypeBefore(shell, "<rect", "z");
+  PauseTyping(shell);
+  render.release();
+
+  const std::string expected = InsertedBefore(std::string(kTypingSvg), "<rect", "<x yz");
+  const std::filesystem::path savePath = TempPathForTest("typed_during_a_render.svg");
+  std::string error;
+  ASSERT_TRUE(EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error)) << error;
+  EXPECT_THAT(ReadTextFile(savePath), testing::Eq(expected));
+  ExpectPane(shell, expected);
+  EXPECT_TRUE(app.document().hasDrafts());
+  EXPECT_FALSE(app.isDirty());
+}
+
+TEST(EditorShellTest, SaveIsRefusedAfterDragsBetweenBrokenTextAndTextOverALimit) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kTypingSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::filesystem::path savePath = TempPathForTest("over_a_limit_after_drags.svg");
+  ASSERT_TRUE(SaveSourceToPath(savePath, kTypingSvg).ok());
+
+  std::string tooDeep;
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "<g>";
+  }
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "</g>";
+  }
+  TypeBefore(shell, "<text id=\"first\"", "<x y");
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasDrafts());
+  TypeBefore(shell, "</svg>", tooDeep);
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasLimitError());
+  SelectTool tool;
+  FinishCanvasEdit(shell, tool);
+  for (const double x : {20.0, 45.0}) {
+    tool.onMouseDown(app, Vector2d(x, 60.0), MouseModifiers{});
+    tool.onMouseMove(app, Vector2d(x + 25.0, 60.0), /*buttonHeld=*/true);
+    tool.onMouseUp(app, Vector2d(x + 25.0, 60.0));
+    FinishCanvasEdit(shell, tool);
+  }
+
+  std::string expected = InsertedBefore(std::string(kTypingSvg), "<text id=\"first\"", "<x y");
+  expected = InsertedBefore(expected, "</svg>", tooDeep);
+  expected = InsertedBefore(expected, "/>\n  <text id=\"second\"", " transform=\"translate(50)\"");
+  ExpectPane(shell, expected);
+
+  std::string error;
+  EXPECT_FALSE(EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error));
+  EXPECT_THAT(error, testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(ReadTextFile(savePath), testing::Eq(kTypingSvg));
+  EXPECT_TRUE(app.isDirty());
+  EXPECT_TRUE(app.document().hasLimitError());
+  ExpectPane(shell, expected);
+}
+
+TEST(EditorShellTest, UndoOfTextToOutlinesOnBothSidesOfBrokenText) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kTypingSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  SelectTool tool;
+  const std::string broken = InsertedBefore(std::string(kTypingSvg), "<rect", "<x y");
+  TypeBefore(shell, "<rect", "<x y");
+  PauseTyping(shell);
+  FinishCanvasEdit(shell, tool);
+  ASSERT_TRUE(app.document().hasDrafts());
+  ExpectPane(shell, broken);
+
+  svg::SVGDocument& document = app.document().document();
+  svg::Renderer renderer;
+  renderer.draw(document);
+  const std::optional<svg::SVGElement> first = document.querySelector("#first");
+  const std::optional<svg::SVGElement> second = document.querySelector("#second");
+  ASSERT_THAT(first, testing::Ne(std::nullopt));
+  ASSERT_THAT(second, testing::Ne(std::nullopt));
+  app.setSelection({*first, *second});
+  EditorShellTestAccess::ConvertSelectedTextToOutlines(shell);
+  ASSERT_THAT(EditorShellTestAccess::LastConvertTextError(shell), testing::IsEmpty());
+  FinishCanvasEdit(shell, tool);
+  const std::string converted = EditorShellTestAccess::Source(shell).getText();
+  ExpectPane(shell, converted);
+  EXPECT_THAT(converted, testing::Not(testing::HasSubstr("<text")));
+  EXPECT_THAT(converted, testing::HasSubstr("id=\"first_outlines\""));
+  EXPECT_THAT(converted, testing::HasSubstr("id=\"second_outlines\""));
+  EXPECT_THAT(converted, testing::HasSubstr("<x y<rect id=\"r1\""));
+
+  app.undo();
+  FinishCanvasEdit(shell, tool);
+  ExpectPane(shell, broken);
+  EXPECT_TRUE(app.document().hasDrafts());
+  app.redo();
+  FinishCanvasEdit(shell, tool);
+  ExpectPane(shell, converted);
+  EXPECT_TRUE(app.document().hasDrafts());
+  app.undo();
+  FinishCanvasEdit(shell, tool);
+  ExpectPane(shell, broken);
+  app.undo();
+  FinishCanvasEdit(shell, tool);
+  ExpectPane(shell, kTypingSvg);
+  EXPECT_FALSE(app.document().hasDrafts());
+}
+
+TEST(EditorShellTest, CanvasPressSendsTextThatWaitsForAPause) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  // A click on an element, and the start of a drag of the selected element.
+  for (const bool dragSelected : {false, true}) {
+    SCOPED_TRACE(dragSelected ? "drag of the selected element" : "click");
+    EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+    ASSERT_TRUE(shell.valid());
+    EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
+    EditorApp& app = EditorShellTestAccess::App(shell);
+    TextEditor& source = EditorShellTestAccess::Source(shell);
+    if (dragSelected) {
+      const std::optional<svg::SVGElement> target =
+          app.document().document().querySelector("#target");
+      ASSERT_THAT(target, testing::Ne(std::nullopt));
+      app.setSelection(*target);
+      EditorShellTestAccess::RefreshSelectionBoundsCache(shell);
+    }
+    const std::string typed = InsertedBefore(source.getText(), "Donner", "ab");
+    TypeBefore(shell, "Donner", "a");
+    const std::string sent = source.getText();
+    TypeBefore(shell, "Donner", "b");
+    ASSERT_THAT(source.getText(), testing::Eq(typed));
+    ASSERT_THAT(internal::CanonicalizeForTextEditor(app.document().paneText()), testing::Eq(sent));
+
+    const Vector2d point(30.0, 24.0);
+    EditorShellTestAccess::BufferPendingClick(shell, point);
+    RenderPaneMouseFrame(window, shell, point, /*mouseDown=*/dragSelected);
+
+    EXPECT_FALSE(EditorShellTestAccess::HasPendingClick(shell));
+    EXPECT_THAT(EditorShellTestAccess::SelectToolIsDragging(shell), testing::Eq(dragSelected));
+    EXPECT_THAT(app.selectedElement(),
+                testing::Optional(testing::Property("id", &svg::SVGElement::id,
+                                                    testing::Eq(RcString("target")))));
+    EXPECT_THAT(source.getText(), testing::Eq(typed));
+    EXPECT_THAT(internal::CanonicalizeForTextEditor(app.document().paneText()), testing::Eq(typed));
+    EXPECT_THAT(internal::CanonicalizeForTextEditor(app.document().sourceText()),
+                testing::Eq(typed));
+    RenderPaneMouseFrame(window, shell, point, /*mouseDown=*/false);
+  }
 }
 
 TEST(EditorShellTest, GroupDispatchFlushesAtomicallyAndDeferredSampleWaitsForQueuedEdits) {

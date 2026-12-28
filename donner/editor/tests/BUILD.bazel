@@ -72,6 +72,7 @@ donner_cc_library(
         "//donner/svg/renderer/geode:__pkg__",
         "//donner/svg/renderer/tests:__pkg__",
         "//donner/svg/resources:__pkg__",
+        "//donner/svg/source/tests:__pkg__",
         "//donner/svg/tests:__pkg__",
         "//donner/svg/tool:__pkg__",
         "//examples:__pkg__",
@@ -122,6 +123,13 @@ donner_cc_library(
     testonly = 1,
     hdrs = ["AsyncTestPolling.h"],
     deps = ["//donner/base:stall_guard"],
+)
+
+donner_cc_library(
+    name = "held_document_access",
+    testonly = 1,
+    hdrs = ["HeldDocumentAccess.h"],
+    deps = ["//donner/svg"],
 )
 
 donner_cc_library(
@@ -333,6 +341,7 @@ donner_cc_test(
     shard_count = 2,
     deps = [
         ":editor_shell_test_fixture",
+        ":held_document_access",
         "@com_google_gtest//:gtest_main",
     ] + _EDITOR_SHELL_TEST_DEPS,
 )
@@ -1610,12 +1619,34 @@ donner_cc_test(
     renderer_backend = "tiny_skia",
     srcs = ["UndoParity_tests.cc"],
     deps = [
+        ":held_document_access",
+        "//donner/base",
+        "//donner/editor:document_sync_controller",
+        "//donner/editor:editor_app",
+        "//donner/editor:select_tool",
+        "//donner/editor:shape_tool",
+        "//donner/editor:text_editor",
+        "//donner/editor:undo_timeline",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "undo_history_tests",
+    renderer_backend = "tiny_skia",
+    srcs = ["UndoHistory_tests.cc"],
+    deps = [
         "//donner/base",
         "//donner/editor:document_sync_controller",
         "//donner/editor:editor_app",
         "//donner/editor:select_tool",
         "//donner/editor:text_editor",
+        "//donner/editor:undo_timeline",
         "//donner/svg",
+        "//donner/svg/source:source_view",
+        "//donner/svg/source/tests:source_view_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -2119,6 +2150,21 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "inserted_element_attributes_tests",
+    size = "small",
+    srcs = ["InsertedElementAttributes_tests.cc"],
+    deps = [
+        "//donner/editor:editor_app",
+        "//donner/editor:shape_clipboard_commands",
+        "//donner/editor:shape_clipboard_payload",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "//donner/svg/source/tests:source_view_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )
