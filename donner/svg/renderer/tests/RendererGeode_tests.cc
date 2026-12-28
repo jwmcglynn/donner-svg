@@ -12204,36 +12204,30 @@ TEST_F(RendererGeodeTest, LargeBlursInOnePassKeepTheNextNestedFilterDrawn) {
 }
 
 // Submitting part of a frame returns that part's textures to the pool, still allocated. The rest of
-// the frame must not charge the whole limit again beside them. The second case lowers the surface
-// limit to the filter byte limit of WebAssembly builds.
+// the frame must not charge the whole limit again beside them. The frame and its limit are small so
+// that a software driver draws it quickly. Scaled down to a 16 MiB limit, the frame passes even
+// without the eviction this tests.
 TEST_F(RendererGeodeTest, LiveTexturesStayWithinTheLimitAfterAFrameSplits) {
-  struct Case {
-    uint64_t limitBytes;
-    FilterLayerFrame frame;
-  };
-  constexpr uint64_t kMiB = 1024 * 1024;
-  for (const Case& test : {Case{256 * kMiB, {"sk)k)s))w)", 1884, 1196, 102}},
-                           Case{128 * kMiB, {"sk)k)s))w)", 1332, 846, 72}}}) {
-    SCOPED_TRACE(testing::Message() << "limit " << test.limitBytes / kMiB << " MiB");
-    std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
-    ASSERT_THAT(device, testing::NotNull());
-    geode::ConfigureTestGeodeDeviceBudgets(*device);
-    RendererGeode renderer(device);
-    renderer.setSurfaceBudgetForTesting(RendererSurfaceBudget::kMaximumSurfaces, test.limitBytes);
-    uint64_t peakLive = 0;
-    uint64_t peakCharged = 0;
-    DrawFilterLayerFrame(renderer, test.frame, [&] {
-      const uint64_t charged = renderer.resourceStats().surfaceBytes;
-      peakCharged = std::max(peakCharged, charged);
-      peakLive = std::max(peakLive, charged + renderer.texturePoolStats().bytes);
-    });
-    ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
-    ASSERT_THAT(renderer.filterBudgetChunksForTesting(), testing::Gt(0u))
-        << "the frame must split for its earlier textures to be free";
-    EXPECT_THAT(peakCharged, testing::Le(test.limitBytes));
-    EXPECT_THAT(peakLive, testing::Le(test.limitBytes));
-    EXPECT_FALSE(renderer.resourceStats().surfaceBudgetRejected);
-  }
+  constexpr uint64_t kLimitBytes = 32 * 1024 * 1024;
+  constexpr FilterLayerFrame kFrame{"sk)k)s))w)", 666, 423, 36};
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  geode::ConfigureTestGeodeDeviceBudgets(*device);
+  RendererGeode renderer(device);
+  renderer.setSurfaceBudgetForTesting(RendererSurfaceBudget::kMaximumSurfaces, kLimitBytes);
+  uint64_t peakLive = 0;
+  uint64_t peakCharged = 0;
+  DrawFilterLayerFrame(renderer, kFrame, [&] {
+    const uint64_t charged = renderer.resourceStats().surfaceBytes;
+    peakCharged = std::max(peakCharged, charged);
+    peakLive = std::max(peakLive, charged + renderer.texturePoolStats().bytes);
+  });
+  ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+  ASSERT_THAT(renderer.filterBudgetChunksForTesting(), testing::Gt(0u))
+      << "the frame must split for its earlier textures to be free";
+  EXPECT_THAT(peakCharged, testing::Le(kLimitBytes));
+  EXPECT_THAT(peakLive, testing::Le(kLimitBytes));
+  EXPECT_FALSE(renderer.resourceStats().surfaceBudgetRejected);
 }
 
 // The pool still holds the textures of the frame before. A frame that follows a different document
