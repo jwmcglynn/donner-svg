@@ -1127,9 +1127,14 @@ public:
   std::uint64_t completedPresentationAdmissionSequence() const {
     return lastFullyPresentedAdmissionSequence_;
   }
-  /// Request one event-loop wake when @p admission is observed GPU-complete.
+  /// Request one event-loop wake when @p admission is observed GPU-complete. A waiter may repeat
+  /// the request on every frame; a repeat keeps the bound on wakes for frames that never fully
+  /// present.
   /// @param admission Admission sequence whose completion wakes the loop; replaces a prior request.
   void requestWakeAfterPresentationAdmission(std::uint64_t admission) {
+    if (pendingPresentationAdmissionWake_ == admission) {
+      return;
+    }
     pendingPresentationAdmissionWake_ = admission;
     unpresentedAdmissionWakes_ = 0;
   }
@@ -1162,6 +1167,12 @@ public:
   /// Whether presentation-bound demand is currently armed, for scheduling regressions.
   [[nodiscard]] bool hasPendingPresentedDocumentWakeForTesting() const {
     return pendingPresentedDocumentWake_.has_value();
+  }
+
+  /// Whether a presentation admission currently owes the event loop a wake, for scheduling
+  /// regressions.
+  [[nodiscard]] bool hasPendingPresentationAdmissionWakeForTesting() const {
+    return pendingPresentationAdmissionWake_.has_value();
   }
 
   /// Refuse UI recording after the document pass has submitted, simulating an allocation failure.

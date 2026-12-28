@@ -4348,6 +4348,35 @@ TEST(EditorWindowTest, RepeatedPartialFramesWakeAPendingAdmissionAtMostThreeTime
       << "a frame that never presents must not keep the event loop redrawing";
 }
 
+TEST(EditorWindowTest, RepeatedAdmissionRequestsKeepTheBoundOnPartialFrameWakes) {
+  EditorWindow window(EditorWindowOptions{.title = "Repeated admission request test",
+                                          .initialWidth = 64,
+                                          .initialHeight = 64,
+                                          .visible = false});
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
+  std::uint64_t completed = 0;
+  window.setPresentationCompletionProbeForTesting([&] { return completed; });
+  window.setWgpuUnderlayRenderCallback([](const EditorWindowWgpuRenderTarget&) {});
+  window.forceUiPassFailureForTesting(true);
+  const std::uint64_t admission = window.presentationAdmissionSequence() + 1u;
+
+  // The waiter asks again on every frame, and no frame is ever fully presented.
+  std::uint64_t completionWakes = 0;
+  for (int frame = 0; frame < 5; ++frame) {
+    completed = 0;
+    window.beginFrame();
+    window.requestWakeAfterPresentationAdmission(admission);
+    window.endFrame();
+    completed = std::numeric_limits<std::uint64_t>::max();
+    const std::uint64_t before = window.wakeEventLoopRequestSerialForTesting();
+    window.pollDeferredPresentation();
+    completionWakes += window.wakeEventLoopRequestSerialForTesting() - before;
+  }
+  EXPECT_THAT(completionWakes, testing::AllOf(testing::Gt(0u), testing::Le(3u)))
+      << "a repeated request must not keep the event loop redrawing";
+}
+
 /// Returns the callback that \p set installs on \p window, and leaves it installed.
 template <typename Callback>
 Callback InstalledCallback(GLFWwindow* window, Callback (*set)(GLFWwindow*, Callback)) {

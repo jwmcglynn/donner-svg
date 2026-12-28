@@ -3,6 +3,32 @@
 const kPulseWindow = { minimumElapsed: 0.1, maximumElapsed: 0.5 };
 /** The fixture's click pulse lasts 600 ms of document time. */
 const kPulseDurationSeconds = 0.6;
+/** Epoch ms, phase, event, target, sample time, changed, document frame version. */
+const kTraceRowFields = 7;
+
+/**
+ * The document frame version from which every frame shows the first `eventType` dispatch at or after
+ * `notBeforeEpochMs` that changed the document, or null while no such dispatch is in the trace.
+ */
+export function dispatchedInputVersion(entries, eventType, notBeforeEpochMs) {
+  if (!Array.isArray(entries)) return null;
+  const row = entries.find((candidate) =>
+    Array.isArray(candidate) && candidate.length === kTraceRowFields
+    && candidate[0] >= notBeforeEpochMs && candidate[1] === 2 && candidate[2] === eventType
+    && candidate[5] === true
+  );
+  return Number.isSafeInteger(row?.[6]) ? row[6] : null;
+}
+
+/**
+ * Whether the last presented document frame shows an input dispatched to document `generation` at
+ * `inputVersion`. `presented` keeps the identity of that frame until a later one replaces it, and
+ * versions only advance, so a poll cannot miss the frame while an animation keeps presenting.
+ */
+export function presentedInput(presented, generation, inputVersion) {
+  return Number.isSafeInteger(inputVersion) && presented?.documentGeneration === generation
+    && presented.frameVersion >= inputVersion;
+}
 
 /**
  * Choose the next action of a pulse probe whose raster worker is suspended at a held task yield.
@@ -39,7 +65,9 @@ function samplesAfterClick(rows, clickIndex) {
   const times = [];
   let previousTime = rows[clickIndex][4];
   for (const row of rows.slice(clickIndex + 1)) {
-    if (!Array.isArray(row) || row.length !== 6) return { reason: "malformed pointer trace" };
+    if (!Array.isArray(row) || row.length !== kTraceRowFields) {
+      return { reason: "malformed pointer trace" };
+    }
     if (row[1] === 2) return { reason: "another event was dispatched" };
     if (row[1] !== 3) continue;
     if (!Number.isFinite(row[4]) || row[4] < previousTime) {
@@ -72,7 +100,7 @@ function classifyRenderedFrame(click, renderedTime, sampleTimes) {
 
 function findClick(rows, target, notBeforeEpochMs) {
   return rows.findIndex((row) =>
-    Array.isArray(row) && row.length === 6
+    Array.isArray(row) && row.length === kTraceRowFields
     && Number.isFinite(row[0]) && row[0] >= notBeforeEpochMs
     && row[1] === 2 && row[2] === 0 && (target === null || row[3] === target)
     && Number.isFinite(row[4]) && row[5] === true
@@ -107,7 +135,7 @@ function presentedSampleAfterClick(
   const samples = [];
   let previousTime = click[4];
   for (const row of rows.slice(clickIndex + 1)) {
-    if (!Array.isArray(row) || row.length !== 6) return null;
+    if (!Array.isArray(row) || row.length !== kTraceRowFields) return null;
     // Another dispatched event changes the observation's event identity.
     if (row[1] === 2) return null;
     if (row[1] !== 3) continue;
@@ -148,7 +176,7 @@ export function queuedDispatchCaughtUp(snapshot, generation, target, notBeforeEp
   const clickIndex = findClick(rows, target, notBeforeEpochMs);
   if (clickIndex < 0) return { caughtUp: false, reason: "no queued click dispatch" };
   const queued = rows.slice(0, clickIndex).find((row) =>
-    Array.isArray(row) && row.length === 6 && row[1] === 1
+    Array.isArray(row) && row.length === kTraceRowFields && row[1] === 1
     && Number.isFinite(row[0]) && row[0] >= notBeforeEpochMs && Number.isFinite(row[4])
   );
   if (!queued) return { caughtUp: false, reason: "no queued input time" };
