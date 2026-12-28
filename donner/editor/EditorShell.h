@@ -1381,6 +1381,9 @@ private:
   /// Range of the source pane that shows the document's \p documentRange, or `std::nullopt` while
   /// the pane does not show the document.
   [[nodiscard]] std::optional<SourceByteRange> paneRangeOf(SourceByteRange documentRange) const;
+  /// CSS rule or declaration at a position of the source pane, with its ranges in the document's
+  /// text. Text that is not accepted has none.
+  [[nodiscard]] std::optional<StructuredCssTarget> cssTargetAtPaneOffset(std::size_t paneOffset);
   /// Element at a caret or pointer position of the source pane. Text that is not accepted has none.
   [[nodiscard]] std::optional<svg::SVGElement> elementAtPaneOffset(std::size_t paneOffset) const;
   /// First source-pane line of the primary selected element, if it has a source location.
@@ -1395,7 +1398,9 @@ private:
   /// @return False when nothing there can be moved.
   [[nodiscard]] bool pickSourceStructuralDragItem(std::string_view paneText, int startedLine);
   void evaluateXmlSourceStructuralDragTarget(std::string_view paneText, const Coordinates& target);
-  void updateCssSourceStructuralDrag(std::string_view source);
+  void updateCssSourceStructuralDrag(std::string_view paneText);
+  /// End the drag of a CSS item. Move it next to \p target if \p valid.
+  void dropDraggedCssItem(const std::optional<StructuredCssTarget>& target, bool after, bool valid);
   void updateSourceStructuralDrag();
   void clearSourceStructuralDrag();
   void updateSourceHoverPreview();

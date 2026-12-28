@@ -412,7 +412,7 @@ void EditorShell::requestRenderForAcceptedSourceEdit(std::uint64_t documentVersi
 
 void EditorShell::renderStructuredCssContextMenu() {
   const auto offset = textEditor_.getByteOffsetAtCoordinates(textEditor_.getCursorPosition());
-  const auto target = FindStructuredCssTarget(app_, textEditor_.getText(), offset);
+  const auto target = cssTargetAtPaneOffset(offset);
   if (!target || !ImGui::BeginMenu("CSS")) {
     return;
   }
@@ -429,7 +429,7 @@ void EditorShell::renderStructuredCssInspector() {
     return;
   }
   const auto offset = textEditor_.getByteOffsetAtCoordinates(textEditor_.getCursorPosition());
-  if (const auto target = FindStructuredCssTarget(app_, textEditor_.getText(), offset)) {
+  if (const auto target = cssTargetAtPaneOffset(offset)) {
     renderStructuredCssActions(*target);
   } else {
     ImGui::TextDisabled("Place the source cursor on a CSS rule or declaration.");
@@ -446,7 +446,7 @@ void EditorShell::renderStructuredCssMoveActions(const StructuredCssTarget& targ
     return;
   }
   const auto documentVersion = app_.document().currentFrameVersion();
-  const std::string source = textEditor_.getText();
+  const std::string source(app_.document().sourceText());
   const auto move = [&](const char* caption, bool after) {
     const bool enabled = CanMoveStructuredCss(app_, source, *markedCssMoveSource_, target, after);
     return ImGui::MenuItem(caption, nullptr, false, enabled) &&
@@ -462,15 +462,19 @@ void EditorShell::renderStructuredCssMoveActions(const StructuredCssTarget& targ
 
 void EditorShell::renderStructuredCssActions(const StructuredCssTarget& target) {
   const auto select = [&](const char* label, std::optional<SourceByteRange> range) {
-    if (ImGui::MenuItem(label, nullptr, false, range.has_value()) && range) {
+    if (!ImGui::MenuItem(label, nullptr, false, range.has_value()) || !range) {
+      return;
+    }
+    if (const std::optional<SourceByteRange> paneRange = paneRangeOf(*range)) {
       setSourcePaneVisible(true);
-      textEditor_.selectAndFocus(textEditor_.getCoordinatesAtByteOffset(range->start),
-                                 textEditor_.getCoordinatesAtByteOffset(range->end));
+      textEditor_.selectAndFocus(textEditor_.getCoordinatesAtByteOffset(paneRange->start),
+                                 textEditor_.getCoordinatesAtByteOffset(paneRange->end));
     }
   };
+  const bool canEdit = CanEditStructuredCss(app_, target);
   const auto edit = [&](const char* label, StructuredCssOperation operation,
                         std::string_view replacement, bool enabled = true) {
-    if (ImGui::MenuItem(label, nullptr, false, enabled)) {
+    if (ImGui::MenuItem(label, nullptr, false, canEdit && enabled)) {
       const auto before = app_.document().currentFrameVersion();
       if (ApplyStructuredCssEdit(app_, documentSyncController_, textEditor_, target, operation,
                                  replacement)) {
@@ -494,7 +498,7 @@ void EditorShell::renderStructuredCssActions(const StructuredCssTarget& target) 
   edit("Remove !important", StructuredCssOperation::RemoveImportant, {},
        target.priority.has_value());
   edit("Add declaration", StructuredCssOperation::InsertDeclaration, "fill: currentColor;",
-       CanInsertStructuredCssDeclaration(app_, textEditor_.getText(), target));
+       CanInsertStructuredCssDeclaration(app_, app_.document().sourceText(), target));
   edit("Remove declaration", StructuredCssOperation::RemoveDeclaration, {},
        target.declaration.has_value());
   renderStructuredCssMoveActions(target);

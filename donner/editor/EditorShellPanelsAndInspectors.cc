@@ -339,6 +339,17 @@ std::optional<SourceByteRange> EditorShell::paneRangeOf(SourceByteRange document
   return PaneRangeForDocumentRange(app_.document().sourceView(), documentRange);
 }
 
+std::optional<StructuredCssTarget> EditorShell::cssTargetAtPaneOffset(std::size_t paneOffset) {
+  if (!sourcePaneShowsDocument() || !app_.document().hasSourceView()) {
+    return std::nullopt;
+  }
+  const std::optional<std::size_t> documentOffset =
+      DocumentOffsetOfPaneByte(app_.document().sourceView(), paneOffset);
+  return documentOffset.has_value()
+             ? FindStructuredCssTarget(app_, app_.document().sourceText(), *documentOffset)
+             : std::nullopt;
+}
+
 std::optional<svg::SVGElement> EditorShell::elementAtPaneOffset(std::size_t paneOffset) const {
   if (!app_.hasDocument() || !app_.document().hasSourceView()) {
     return std::nullopt;
@@ -580,7 +591,7 @@ std::vector<svg::SVGElement> EditorShell::combinedSourcePreviewElements() const 
   return elements;
 }
 
-void EditorShell::updateCssSourceStructuralDrag(std::string_view source) {
+void EditorShell::updateCssSourceStructuralDrag(std::string_view paneText) {
   const auto from = *sourceCssDragTarget_;
   const auto fromRange = from.declaration.value_or(from.rule);
   auto drop = textEditor_.takeSourceGutterDropTarget();
@@ -590,33 +601,38 @@ void EditorShell::updateCssSourceStructuralDrag(std::string_view source) {
   }
   const std::size_t lineStart =
       textEditor_.getByteOffsetAtCoordinates(Coordinates{position->line, 0});
-  const auto offset = FirstSourceContentOffset(source, lineStart);
-  const auto target = FindStructuredCssTarget(app_, source, offset);
-  const bool after = offset > fromRange.start;
-  const bool valid = target && CanMoveStructuredCss(app_, source, from, *target, after);
-  auto insertion = offset;
-  if (target) {
-    const auto range = target->declaration.value_or(target->rule);
-    insertion = after ? range.end : range.start;
+  std::size_t insertion = FirstSourceContentOffset(paneText, lineStart);
+  const auto target = cssTargetAtPaneOffset(insertion);
+  const SourceByteRange toRange =
+      target ? target->declaration.value_or(target->rule) : SourceByteRange{};
+  const bool after = toRange.start > fromRange.start;
+  const bool valid = target && CanMoveStructuredCss(app_, app_.document().sourceText(), from,
+                                                    *target, after);
+  if (const auto range = target ? paneRangeOf(toRange) : std::nullopt) {
+    insertion = after ? range->end : range->start;
   }
   textEditor_.setSourceStructuralMoveDecoration(TextEditor::SourceStructuralMoveDecoration{
-      .elementRange = fromRange,
+      .elementRange = paneRangeOf(fromRange).value_or(SourceByteRange{}),
       .insertionOffset = insertion,
       .valid = valid,
       .message = valid ? "Move CSS item" : "Drop by a compatible CSS item",
   });
   if (drop) {
-    if (valid) {
-      const auto before = app_.document().currentFrameVersion();
-      const bool moved =
-          MoveStructuredCss(app_, documentSyncController_, textEditor_, from, *target, after);
-      if (moved) {
-        requestRenderForAcceptedSourceEdit(before);
-      }
-    }
-    clearSourceStructuralDrag();
-    window_.wakeEventLoop();
+    dropDraggedCssItem(target, after, valid);
   }
+}
+
+void EditorShell::dropDraggedCssItem(const std::optional<StructuredCssTarget>& target, bool after,
+                                     bool valid) {
+  if (valid) {
+    const auto before = app_.document().currentFrameVersion();
+    if (MoveStructuredCss(app_, documentSyncController_, textEditor_, *sourceCssDragTarget_,
+                          *target, after)) {
+      requestRenderForAcceptedSourceEdit(before);
+    }
+  }
+  clearSourceStructuralDrag();
+  window_.wakeEventLoop();
 }
 
 void EditorShell::clearSourceStructuralDrag() {
@@ -635,20 +651,16 @@ void EditorShell::clearSourceStructuralDrag() {
 }
 
 bool EditorShell::pickSourceStructuralDragItem(std::string_view paneText, int startedLine) {
-  if (!sourcePaneShowsDocument() || !app_.document().hasSourceView()) {
+  if (!sourcePaneShowsDocument()) {
     return false;
   }
   const std::size_t contentOffset = FirstSourceContentOffset(
       paneText, textEditor_.getByteOffsetAtCoordinates(Coordinates{startedLine, 0}));
-  if (const std::optional<std::size_t> documentOffset =
-          DocumentOffsetOfPaneByte(app_.document().sourceView(), contentOffset)) {
-    sourceCssDragTarget_ =
-        FindStructuredCssTarget(app_, app_.document().sourceText(), *documentOffset);
-  }
+  sourceCssDragTarget_ = cssTargetAtPaneOffset(contentOffset);
   if (sourceCssDragTarget_) {
-    // INVARIANT: Structured CSS edits are refused while the pane has text that is not accepted. Do
-    // not start a move that cannot finish.
-    return !app_.document().hasDrafts();
+    // INVARIANT: Do not start a move that cannot finish. A `<style>` element with text that is not
+    // accepted cannot be edited.
+    return CanEditStructuredCss(app_, *sourceCssDragTarget_);
   }
   sourceStructuralDragElement_ = elementAtPaneOffset(contentOffset);
   return sourceStructuralDragElement_.has_value() &&
