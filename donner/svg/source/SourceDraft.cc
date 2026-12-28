@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <string>
 
+#include "donner/base/FileOffset.h"
+
 namespace donner::svg::source {
 namespace {
 
@@ -101,6 +103,23 @@ void SourceDraftList::shiftAfterDocumentEdit(std::size_t offset, std::size_t old
       draft.start = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(draft.start) + delta);
       draft.end = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(draft.end) + delta);
     }
+  }
+}
+
+void SourceDraftList::shiftDiagnosticsAfterPaneEdit(std::size_t paneStart, std::size_t oldLen,
+                                                    std::size_t newLen) {
+  const auto shift = [=](FileOffset& position) {
+    if (!position.offset.has_value() || *position.offset <= paneStart) {
+      return;
+    }
+    const std::size_t offset = *position.offset;
+    position = FileOffset::Offset(offset >= paneStart + oldLen
+                                      ? offset - oldLen + newLen
+                                      : paneStart + std::min(offset - paneStart, newLen));
+  };
+  for (SourceDraft& draft : drafts_) {
+    shift(draft.diagnostic.range.start);
+    shift(draft.diagnostic.range.end);
   }
 }
 

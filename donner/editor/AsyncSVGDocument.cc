@@ -429,6 +429,8 @@ bool AsyncSVGDocument::flushFrame() {
       .replacedDocument = queueFlush.hadReplaceDocument,
       .preserveUndoOnReparse = queueFlush.preserveUndoOnReparse,
   };
+  const std::optional<ParseDiagnostic> diagnosticBefore =
+      sourceView_.has_value() ? sourceView_->latestDiagnostic() : std::nullopt;
   std::unordered_map<Entity, Entity> activeStructuralRemap;
   const std::span<EditorCommand> commands(queueFlush.effectiveCommands);
   for (std::size_t i = 0; i < commands.size(); ++i) {
@@ -443,6 +445,8 @@ bool AsyncSVGDocument::flushFrame() {
     }
   }
 
+  publishMovedDiagnostic(diagnosticBefore);
+
   if (!lastFlushResult_.appliedCommands) {
     std::string pasteError = std::move(lastFlushResult_.pasteError);
     lastFlushResult_ = {};
@@ -455,6 +459,15 @@ bool AsyncSVGDocument::flushFrame() {
   appendUnmirroredSourceDeltas(lastFlushResult_.sourceDeltas);
   frameVersion_.fetch_add(1, std::memory_order_release);
   return true;
+}
+
+void AsyncSVGDocument::publishMovedDiagnostic(const std::optional<ParseDiagnostic>& before) {
+  if (!before.has_value() || !sourceView_.has_value() || lastParseError_ != before) {
+    return;
+  }
+  if (std::optional<ParseDiagnostic> now = sourceView_->latestDiagnostic(); now != before) {
+    publishParseDiagnostics({}, std::move(now));
+  }
 }
 
 bool AsyncSVGDocument::applyQueuedCommand(
@@ -929,6 +942,11 @@ void AsyncSVGDocument::applyElementMutation(const EditorCommand& command) {
     if (std::optional<ParseDiagnostic> diag = InsertElementAndProjectIfDetached(
             sourceView_->document(), *command.parentElement, element, command.referenceElement);
         diag.has_value()) {
+      const std::size_t start = diag->range.start.offset.value_or(0);
+      const std::size_t length = std::max(diag->range.end.offset.value_or(start), start) - start;
+      const std::size_t paneStart = sourceView_->documentToPaneOffset(start);
+      diag->range =
+          SourceRange{FileOffset::Offset(paneStart), FileOffset::Offset(paneStart + length)};
       publishParseDiagnostics({}, std::move(*diag));
     }
   } else if (command.kind == EditorCommand::Kind::DeleteElement) {
