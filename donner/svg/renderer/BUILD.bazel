@@ -182,8 +182,14 @@ donner_cc_library(
 
 donner_perf_sensitive_cc_library(
     name = "render_snapshot",
-    srcs = ["RenderSnapshot.cc"],
-    hdrs = ["RenderSnapshot.h"],
+    srcs = ["RenderSnapshot.cc"] + select({
+        ":filters_enabled": ["RenderSnapshotFilters.cc"],
+        "//conditions:default": ["RenderSnapshotNoFilters.cc"],
+    }),
+    hdrs = [
+        "RenderSnapshot.h",
+        "RenderSnapshotFilters.h",
+    ],
     implementation_deps = select({
         ":text_enabled": [
             ":placed_text_geometry",
@@ -202,26 +208,37 @@ donner_perf_sensitive_cc_library(
         ":renderer_interface",
         "//donner/base",
         "//donner/svg/components",
+        "//donner/svg/components/filter:components",
     ],
     alwayslink = True,  # link-order independence (#665)
 )
 
 donner_perf_sensitive_cc_library(
     name = "renderer_driver",
-    srcs = ["RendererDriver.cc"],
-    hdrs = ["RendererDriver.h"],
+    srcs = ["RendererDriver.cc"] + select({
+        ":filters_enabled": ["RendererDriverFilters.cc"],
+        "//conditions:default": ["RendererDriverNoFilters.cc"],
+    }),
+    hdrs = [
+        "RendererDriver.h",
+        "RendererDriverInternal.h",
+    ],
     implementation_deps = [
-        ":filter_region_context",
         ":image_sampling",
         ":pattern_tile",
         ":renderer_utils",
         ":rendering_context",
         ":sub_document_warnings",
         "//donner/svg/components:attached_id_lookup",
-        "//donner/svg/components/animation:value_sampler",
-        "//donner/svg/components/filter:computed_filter_resource_budget",
         "//donner/svg/components/shape:stroke_geometry_headers",
     ] + select({
+        ":filters_enabled": [
+            ":filter_region_context",
+            "//donner/svg/components/animation:value_sampler",
+            "//donner/svg/components/filter:computed_filter_resource_budget",
+        ],
+        "//conditions:default": [],
+    }) + select({
         ":text_enabled": [
             ":placed_text_geometry",
             "//donner/svg/text:open_type_svg_glyph",
@@ -480,6 +497,13 @@ donner_perf_sensitive_cc_library(
         "AnimationSeparatedFields.h",
         "RetainedRenderTreeUpdate.h",
     ],
+    implementation_deps = select({
+        ":filters_enabled": [
+            "//donner/svg/components/animation:animation_filter_attributes",
+            "//donner/svg/components/filter:filter_attributes",
+        ],
+        "//conditions:default": [],
+    }),
     local_defines = select({
         ":text_enabled": ["DONNER_TEXT_ENABLED"],
         "//conditions:default": [],
@@ -510,12 +534,6 @@ donner_perf_sensitive_cc_library(
         # elements support in every configuration, so this dep is not conditional on text_enabled.
         "//donner/svg/text:text_engine",
     ] + select({
-        ":filters_enabled": [
-            "//donner/svg/components/animation:animation_filter_attributes",
-            "//donner/svg/components/filter:filter_attributes",
-        ],
-        "//conditions:default": [],
-    }) + select({
         ":text_enabled": [
             "//donner/svg/resources:font_manager",
         ],

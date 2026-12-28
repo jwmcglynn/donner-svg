@@ -1,0 +1,16 @@
+#include "donner/svg/renderer/RenderSnapshotFilters.h"
+
+namespace donner::svg::renderer_detail {
+
+bool SnapshotsRecordFilters() {
+  return false;
+}
+
+std::shared_ptr<const components::FilterGraph> CopyFilterGraphForReplay(
+    const components::FilterGraph& /*graph*/) {
+  return nullptr;
+}
+
+void CopyComputedFilter(EntityHandle /*source*/, EntityHandle /*target*/) {}
+
+}  // namespace donner::svg::renderer_detail

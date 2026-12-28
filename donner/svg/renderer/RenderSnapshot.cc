@@ -11,13 +11,13 @@
 #include <vector>
 
 #include "donner/base/VectorMap.h"
-#include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/LinearGradientComponent.h"
 #include "donner/svg/components/paint/MaskComponent.h"
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/paint/RadialGradientComponent.h"
+#include "donner/svg/renderer/RenderSnapshotFilters.h"
 
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/renderer/PlacedTextGeometry.h"
@@ -66,7 +66,7 @@ struct PushIsolatedLayerCommand {
 struct PopIsolatedLayerCommand {};
 
 struct PushFilterLayerCommand {
-  components::FilterGraph filterGraph;
+  std::shared_ptr<const components::FilterGraph> filterGraph;  ///< Never null.
   std::optional<Box2d> filterRegion;
 };
 
@@ -394,19 +394,6 @@ public:
     return clip;
   }
 
-  components::FilterGraph mapFilterGraph(components::FilterGraph filterGraph) {
-    for (components::FilterNode& node : filterGraph.nodes) {
-      if (auto* image = std::get_if<components::filter_primitive::Image>(&node.primitive)) {
-        // Snapshot replay must not lazy-render live SVG documents or same-document fragments.
-        // RendererDriver pre-renders those to imageData during capture when an offscreen backend
-        // is available; if not, replay treats the primitive as an unavailable image.
-        image->svgSubDocument.reset();
-        image->fragmentId = RcString();
-      }
-    }
-    return filterGraph;
-  }
-
 private:
   template <typename Component>
   void cloneIfPresent(EntityHandle source, Entity target) {
@@ -436,10 +423,7 @@ private:
     if (const auto mask = components::PresentedMaskComponent(*source.registry(), source.entity())) {
       registry_.emplace_or_replace<components::MaskComponent>(target, *mask);
     }
-    cloneIfPresent<components::ComputedFilterComponent>(source, target);
-    if (source.all_of<components::FilterPrimitiveLimitExceededComponent>()) {
-      registry_.emplace<components::FilterPrimitiveLimitExceededComponent>(target);
-    }
+    renderer_detail::CopyComputedFilter(source, EntityHandle(registry_, target));
 
     return EntityHandle(registry_, target);
   }
@@ -654,7 +638,7 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
           },
           [&](const PopIsolatedLayerCommand&) { renderer.popIsolatedLayer(); },
           [&](const PushFilterLayerCommand& value) {
-            renderer.pushFilterLayer(value.filterGraph, value.filterRegion);
+            renderer.pushFilterLayer(*value.filterGraph, value.filterRegion);
           },
           [&](const PopFilterLayerCommand&) { renderer.popFilterLayer(); },
           [&](const PushMaskCommand& value) {
@@ -1002,12 +986,16 @@ void RenderSnapshotRecorder::popIsolatedLayer() {
 
 void RenderSnapshotRecorder::pushFilterLayer(const components::FilterGraph& filterGraph,
                                              const std::optional<Box2d>& filterRegion) {
-  snapshot_.impl_->commands.push_back(PushFilterLayerCommand{
-      snapshot_.impl_->resourceMapper.mapFilterGraph(filterGraph), filterRegion});
+  if (std::shared_ptr<const components::FilterGraph> graph =
+          renderer_detail::CopyFilterGraphForReplay(filterGraph)) {
+    snapshot_.impl_->commands.push_back(PushFilterLayerCommand{std::move(graph), filterRegion});
+  }
 }
 
 void RenderSnapshotRecorder::popFilterLayer() {
-  snapshot_.impl_->commands.push_back(PopFilterLayerCommand{});
+  if (renderer_detail::SnapshotsRecordFilters()) {
+    snapshot_.impl_->commands.push_back(PopFilterLayerCommand{});
+  }
 }
 
 void RenderSnapshotRecorder::pushMask(const std::optional<Box2d>& maskBounds) {

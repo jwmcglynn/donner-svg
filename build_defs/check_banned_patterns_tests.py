@@ -383,17 +383,14 @@ class CheckBannedPatternsTests(unittest.TestCase):
 
     def test_gpu_readback_allowlist_rejects_count_increase(self):
         path = "donner/svg/renderer/RendererDriver.cc"
-        self.assertEqual(2, check_banned_patterns._GPU_READBACK_ALLOWLIST[path])
-        two_calls = (
-            "void First() { (void)renderer_.takeSnapshot(); }\n"
-            "void Second() { (void)offscreen.takeSnapshot(); }\n"
-        )
-        self.assertEqual([], self._descriptions_at_path(two_calls, path))
+        self.assertEqual(1, check_banned_patterns._GPU_READBACK_ALLOWLIST[path])
+        one_call = "void First() { (void)renderer_.takeSnapshot(); }\n"
+        self.assertEqual([], self._descriptions_at_path(one_call, path))
 
-        three_calls = two_calls + "void Third() { (void)other->takeSnapshotInterruptibly({}); }\n"
+        two_calls = one_call + "void Second() { (void)other->takeSnapshotInterruptibly({}); }\n"
         self.assertEqual(
-            [f"{self._GPU_READBACK} (3 sites, allowlist cap 2)"] * 3,
-            self._descriptions_at_path(three_calls, path),
+            [f"{self._GPU_READBACK} (2 sites, allowlist cap 1)"] * 2,
+            self._descriptions_at_path(two_calls, path),
         )
 
     def test_gpu_readback_allowlist_allows_exact_counts(self):
@@ -446,9 +443,9 @@ class CheckBannedPatternsTests(unittest.TestCase):
                 "remove this file's entry",
             ),
             (
-                "donner/svg/renderer/RendererDriver.cc",
+                "donner/svg/renderer/Renderer.cc",
                 "void One() { (void)renderer_.takeSnapshot(); }\n",
-                "stale unreviewed GPU readback call allowlist cap (1 sites, allowlist cap 2)",
+                "stale unreviewed GPU readback call allowlist cap (1 sites, allowlist cap 4)",
                 "lower this file's cap to 1",
             ),
         )

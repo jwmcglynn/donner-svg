@@ -1000,8 +1000,10 @@ _GPU_READBACK_ALLOWLIST: Dict[str, int] = {
     "donner/svg/renderer/OpenTypeSvgGlyphRenderer.cc": 1,
     # Thumbnail/atlas non-texture fallbacks and Renderer::takeSnapshot[Interruptibly] forwarding.
     "donner/svg/renderer/Renderer.cc": 4,
-    # RendererDriver::takeSnapshot() forwarding and non-texture filter-raster fallback.
-    "donner/svg/renderer/RendererDriver.cc": 2,
+    # RendererDriver::takeSnapshot() forwarding.
+    "donner/svg/renderer/RendererDriver.cc": 1,
+    # Non-texture-compositing backend fallback for prepared filter images.
+    "donner/svg/renderer/RendererDriverFilters.cc": 1,
     # Lazy RendererImage::bitmap() readback accessor for explicit CPU consumers.
     "donner/svg/renderer/RendererImage.h": 1,
     # Explicit C-ABI RGBA pixel buffer export for JS callers (donner_render_svg).
