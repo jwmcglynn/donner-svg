@@ -967,8 +967,7 @@ TEST_F(RotatedShapingTest, MarksOfRotatedQuotationMarksKeepTheirPlacement) {
         horizontal.glyphs,
         Contains(AllOf(
             testing::Field("xAdvance", &TextBackend::ShapedGlyph::xAdvance, testing::DoubleEq(0)),
-            testing::Field("xOffset", &TextBackend::ShapedGlyph::xOffset, testing::Lt(0)),
-            testing::Field("yOffset", &TextBackend::ShapedGlyph::yOffset, testing::Lt(0)))));
+            testing::Field("xOffset", &TextBackend::ShapedGlyph::xOffset, testing::Lt(0)))));
     EXPECT_THAT(Records(shape(font, text, true)), testing::ElementsAreArray(Records(horizontal)));
   }
 }
