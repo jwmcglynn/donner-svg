@@ -60,7 +60,6 @@ public:
   /// Destructor.
   ~RenderingInstanceView() = default;
 
-  // Moveable and copyable on construction only.
   /// Copy constructor.
   RenderingInstanceView(const RenderingInstanceView&) = default;
   /// Move constructor.
