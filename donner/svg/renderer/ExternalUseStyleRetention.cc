@@ -1,6 +1,7 @@
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <memory>
@@ -16,6 +17,7 @@
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/FontResourceGraph.h"
+#include "donner/svg/components/GeometryPreparationResourceBudget.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
@@ -33,11 +35,13 @@
 #include "donner/svg/components/shape/EllipseComponent.h"
 #include "donner/svg/components/shape/LineComponent.h"
 #include "donner/svg/components/shape/RectComponent.h"
+#include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/ExternalUseStyleContext.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextRootComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg::components {
@@ -343,44 +347,58 @@ RetainedSubtree& RestyleForOccurrence(Registry& registry, ExternalUseRetainedSta
   return *entry;
 }
 
-/// Whether no property in \p properties, a copy, has a length that is relative to anything.
+using LengthPredicate = bool (*)(const Lengthd&);
+
+/// Whether \p length is relative to nothing.
+bool IsAbsolute(const Lengthd& length) {
+  return length.isAbsoluteSize();
+}
+
+/// Whether \p length has no `vw` or similar unit. Those refer to the size of the document, which is
+/// measured only while the whole document is laid out.
+bool HasNoViewportUnit(const Lengthd& length) {
+  return !length.usesViewportUnit();
+}
+
+/// Whether \p accepts holds for every length set in \p properties, a copy.
 template <typename Properties>
-bool HasAbsoluteLengths(Properties properties) {
+bool AllLengths(Properties properties, LengthPredicate accepts) {
   return std::apply(
-      [](const auto&... property) {
-        return ((!property.get() || property.get()->isAbsoluteSize()) && ...);
+      [accepts](const auto&... property) {
+        return ((!property.get() || accepts(*property.get())) && ...);
       },
       properties.allProperties());
 }
 
-bool HasAbsoluteLengths(const LineComponent& line) {
-  return line.x1.isAbsoluteSize() && line.y1.isAbsoluteSize() && line.x2.isAbsoluteSize() &&
-         line.y2.isAbsoluteSize();
+bool AllLengths(const LineComponent& line, LengthPredicate accepts) {
+  return accepts(line.x1) && accepts(line.y1) && accepts(line.x2) && accepts(line.y2);
 }
 
-/// Whether the \p Component of \p entity holds absolute lengths only. A shape without geometry
-/// attributes has no such component, and its default lengths are absolute.
+/// Whether \p accepts holds for every length in the \p Component of \p entity. A shape without
+/// geometry attributes has no such component, and its default lengths are absolute.
 template <typename Component>
-bool HasAbsoluteShape(const Registry& registry, Entity entity) {
+bool AllShapeLengths(const Registry& registry, Entity entity, LengthPredicate accepts) {
   const auto* shape = registry.try_get<Component>(entity);
   if constexpr (std::is_same_v<Component, LineComponent>) {
-    return !shape || HasAbsoluteLengths(*shape);
+    return !shape || AllLengths(*shape, accepts);
   } else {
-    return !shape || HasAbsoluteLengths(shape->properties);
+    return !shape || AllLengths(shape->properties, accepts);
   }
 }
 
-/// Whether \p entity is a `<g>` or a shape whose attributes hold absolute lengths only.
-bool HasAbsoluteGeometry(const Registry& registry, Entity entity, ElementType type) {
+/// Whether \p entity is a `<g>` or a shape, and \p accepts holds for every length in its
+/// attributes.
+bool IsGroupOrShapeWith(const Registry& registry, Entity entity, ElementType type,
+                        LengthPredicate accepts) {
   switch (type) {
     case ElementType::G:
     case ElementType::Path:
     case ElementType::Polygon:
     case ElementType::Polyline: return true;
-    case ElementType::Rect: return HasAbsoluteShape<RectComponent>(registry, entity);
-    case ElementType::Circle: return HasAbsoluteShape<CircleComponent>(registry, entity);
-    case ElementType::Ellipse: return HasAbsoluteShape<EllipseComponent>(registry, entity);
-    case ElementType::Line: return HasAbsoluteShape<LineComponent>(registry, entity);
+    case ElementType::Rect: return AllShapeLengths<RectComponent>(registry, entity, accepts);
+    case ElementType::Circle: return AllShapeLengths<CircleComponent>(registry, entity, accepts);
+    case ElementType::Ellipse: return AllShapeLengths<EllipseComponent>(registry, entity, accepts);
+    case ElementType::Line: return AllShapeLengths<LineComponent>(registry, entity, accepts);
     default: return false;
   }
 }
@@ -397,22 +415,28 @@ bool HasAbsoluteStroke(const PropertyRegistry& style) {
                                  [](const Lengthd& dash) { return dash.isAbsoluteSize(); }));
 }
 
-bool HasReferenceOrEffect(const PropertyRegistry& style) {
+/// Whether \p style has a clip path, mask, marker or filter.
+bool HasClipOrEffect(const PropertyRegistry& style) {
   const auto filter = style.filter.get();
-  return !IsColorOrNone(style.fill.get()) || !IsColorOrNone(style.stroke.get()) ||
-         style.clipPath.get() || style.hasMaskLayers() || style.markerStart.get() ||
+  return style.clipPath.get() || style.hasMaskLayers() || style.markerStart.get() ||
          style.markerMid.get() || style.markerEnd.get() || (filter && !filter->empty());
 }
 
-/// Whether the transform of \p entity, if any, is the same in every viewport.
-bool HasAbsoluteTransform(const Registry& registry, Entity entity, const PropertyRegistry& style) {
+bool HasReferenceOrEffect(const PropertyRegistry& style) {
+  return !IsColorOrNone(style.fill.get()) || !IsColorOrNone(style.stroke.get()) ||
+         HasClipOrEffect(style);
+}
+
+/// Whether \p entity has no transform with lengths in it, and \p accepts holds for its origin.
+bool HasTransformWith(const Registry& registry, Entity entity, const PropertyRegistry& style,
+                      LengthPredicate accepts) {
   const auto* component = registry.try_get<TransformComponent>(entity);
   const auto transform = component ? component->transform.get() : std::nullopt;
   if (!transform) {
     return true;
   }
   const TransformOrigin origin = style.transformOrigin.get().value();
-  return transform->isConstant() && origin.x.isAbsoluteSize() && origin.y.isAbsoluteSize();
+  return transform->isConstant() && accepts(origin.x) && accepts(origin.y);
 }
 
 /**
@@ -428,9 +452,10 @@ bool IsSizeIndependent(const Registry& registry, Entity entity, bool isViewportR
   }
   const PropertyRegistry& properties = *style->properties();
   return (isViewportRoot ? type->type() == ElementType::Symbol
-                         : HasAbsoluteGeometry(registry, entity, type->type())) &&
+                         : IsGroupOrShapeWith(registry, entity, type->type(), IsAbsolute)) &&
          properties.unparsedProperties.empty() && HasAbsoluteStroke(properties) &&
-         !HasReferenceOrEffect(properties) && HasAbsoluteTransform(registry, entity, properties);
+         !HasReferenceOrEffect(properties) &&
+         HasTransformWith(registry, entity, properties, IsAbsolute);
 }
 
 /// Whether \p entity describes the content around it. It draws nothing, and neither does anything
@@ -493,6 +518,205 @@ bool KeepsLayoutInViewport(const Registry& registry, RenderTreeState& renderStat
          IsSubtreeSizeIndependent(registry, renderState, subtree.root, viewport.has_value());
 }
 
+/// Whether \p lhs and \p rhs give a subtree of groups and shapes the same layout: they differ in
+/// colors only, if at all.
+bool HasSameLayoutProperties(const ComputedStyle& lhs, const ComputedStyle& rhs) {
+  if (lhs.customProperties != rhs.customProperties ||
+      lhs.resourceOpacities != rhs.resourceOpacities) {
+    return false;
+  }
+  const auto withoutColors = [](PropertyRegistry properties) {
+    properties.color.clear();
+    properties.fill.clear();
+    properties.stroke.clear();
+    return properties;
+  };
+  return withoutColors(lhs.properties) == withoutColors(rhs.properties);
+}
+
+/// Whether \p occurrence, which has plain paints, differs from \p retained in colors only.
+bool DiffersInColorsOnly(const OccurrenceInputs& retained,
+                         const ExternalUseStyleContext& occurrence) {
+  const std::shared_ptr<const ComputedStyle>& current = occurrence.parent.style;
+  return current && retained.hostFontKey == occurrence.hostFontKey &&
+         IsColorOrNone(retained.parent->properties.fill.get()) &&
+         IsColorOrNone(retained.parent->properties.stroke.get()) &&
+         IsColorOrNone(current->properties.fill.get()) &&
+         IsColorOrNone(current->properties.stroke.get()) &&
+         HasSameLayoutProperties(*retained.parent, *current);
+}
+
+/// Whether \p paint is a color, none, or a gradient outside \p root's subtree. The lengths of such
+/// a gradient refer to the viewport around the gradient, so they do not follow the size of \p root.
+bool IsColorOrOuterGradient(Registry& registry, Entity root,
+                            const std::optional<PaintServer>& paint) {
+  if (IsColorOrNone(paint)) {
+    return true;
+  }
+  const auto* reference = std::get_if<PaintServer::ElementReference>(&paint->value);
+  const std::optional<ResolvedReference> resolved =
+      reference ? reference->reference.resolve(registry) : std::nullopt;
+  return resolved && resolved->handle.registry() == &registry &&
+         resolved->handle.all_of<ComputedGradientComponent>() &&
+         !IsAncestorOrSelf(registry, root, resolved->handle.entity());
+}
+
+/// Whether \p entity is \p root, a `<symbol>` without a `viewBox`, or a group or shape in it whose
+/// attributes refer to nothing but the viewport of \p root and the font.
+bool IsPlainSymbolElement(const Registry& registry, Entity root, Entity entity) {
+  const auto* type = registry.try_get<ElementTypeComponent>(entity);
+  if (!type) {
+    return false;
+  }
+  return entity == root ? type->type() == ElementType::Symbol && !PresentedViewBox(registry, entity)
+                        : IsGroupOrShapeWith(registry, entity, type->type(), HasNoViewportUnit);
+}
+
+/// Whether \p entity, the `<symbol>` \p root or an element in it, is laid out from its own
+/// attributes, its computed style and the viewport of \p root alone.
+bool HasOwnLayoutOnly(Registry& registry, Entity root, Entity entity) {
+  const auto* style = registry.try_get<ComputedStyleComponent>(entity);
+  if (!style || !style->properties() || !IsPlainSymbolElement(registry, root, entity)) {
+    return false;
+  }
+  const PropertyRegistry& properties = *style->properties();
+  return properties.unparsedProperties.empty() && !HasClipOrEffect(properties) &&
+         IsColorOrOuterGradient(registry, root, properties.fill.get()) &&
+         IsColorOrOuterGradient(registry, root, properties.stroke.get()) &&
+         properties.transformBox.get().value() == TransformBox::ViewBox &&
+         HasTransformWith(registry, entity, properties, HasNoViewportUnit);
+}
+
+/**
+ * The elements of \p root's subtree, parents first, if the subtree can be styled and laid out
+ * without the rest of the document: a `<symbol>` with groups and shapes. Descriptive elements are
+ * passed over together with their children. Empty for everything else, such as text, a nested
+ * `<use>` or `<svg>`, clip paths, masks, markers, patterns and filters.
+ */
+std::vector<Entity> SelfContainedSymbol(Registry& registry, Entity root) {
+  std::vector<Entity> elements{root};
+  for (std::size_t i = 0; i < elements.size(); ++i) {
+    if (!HasOwnLayoutOnly(registry, root, elements[i])) {
+      return {};
+    }
+    for (Entity child = registry.get<donner::components::TreeComponent>(elements[i]).firstChild();
+         child != entt::null;
+         child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+      if (registry.all_of<ElementTypeComponent>(child) && !IsDescriptive(registry, child)) {
+        elements.push_back(child);
+      }
+    }
+  }
+  return elements;
+}
+
+/// Whether the last style or shape pass of the document hit a resource limit. What it left out can
+/// be anywhere in the document. A limit that only an earlier pass of the same layout hit is not
+/// seen.
+bool HitResourceLimit(const Registry& registry) {
+  const auto* styles = registry.ctx().find<StyleResourceBudget>();
+  const auto* geometry = registry.ctx().find<GeometryPreparationResourceBudget>();
+  return (styles && styles->rejected()) || (geometry && geometry->rejected());
+}
+
+/// Whether the prepared state of the document is current, and holds nothing that every preparation
+/// computes for the whole document: animated values, and font sizes in units of its viewport.
+bool AllowsSubtreeUpdate(const Registry& registry, const RenderTreeState& renderState) {
+  const auto* viewportFontSizes = registry.ctx().find<ViewportFontSizeState>();
+  return renderState.retainedUpdatesEnabled && renderState.hasBeenBuilt &&
+         !renderState.needsFullRebuild && !renderState.needsFullStyleRecompute &&
+         !HitResourceLimit(registry) &&
+         !(viewportFontSizes && viewportFontSizes->present.load(std::memory_order_relaxed)) &&
+         registry.view<const DirtyFlagsComponent>().empty() &&
+         registry.view<const AnimationTimingComponent>().empty() &&
+         registry.view<const AnimatedValuesComponent>().empty();
+}
+
+/// The elements to update if \p root's subtree can be updated on its own, else none.
+std::vector<Entity> ElementsForSubtreeUpdate(Registry& registry,
+                                             const ExternalUseRetainedState& state,
+                                             const RenderTreeState& renderState, Entity root) {
+  const bool overlaps =
+      std::any_of(state.subtrees.begin(), state.subtrees.end(), [&](const RetainedSubtree& other) {
+        return other.root != root && Overlaps(registry, other.root, root);
+      });
+  return overlaps || !AllowsSubtreeUpdate(registry, renderState)
+             ? std::vector<Entity>()
+             : SelfContainedSymbol(registry, root);
+}
+
+/**
+ * Restyle only the retained subtree of \p occurrence, which has plain paints, and keep its layout.
+ *
+ * @return False if the subtree has to be restyled with the document: it is not retained, or the
+ *   occurrence differs in more than colors. Its styles may be dropped then.
+ */
+bool TryRestyleColors(Registry& registry, ExternalUseRetainedState& state,
+                      RenderTreeState& renderState, ExternalUseStyleContext& occurrence) {
+  const auto entry =
+      std::find_if(state.subtrees.begin(), state.subtrees.end(),
+                   [&](const RetainedSubtree& s) { return s.root == occurrence.root; });
+  if (entry == state.subtrees.end() || !entry->inputs || !entry->layout ||
+      !DiffersInColorsOnly(*entry->inputs, occurrence)) {
+    return false;
+  }
+  const std::vector<Entity> elements =
+      ElementsForSubtreeUpdate(registry, state, renderState, occurrence.root);
+  if (elements.empty()) {
+    return false;
+  }
+  if (auto* budget = registry.ctx().find<StyleResourceBudget>()) {
+    // INVARIANT: The limits of this budget apply to one style pass. The occurrence's work budget
+    // still counts all passes of the frame.
+    budget->reset();
+  }
+  for (const Entity entity : elements) {
+    StyleSystem().invalidateComputed(EntityHandle(registry, entity));
+  }
+  occurrence.unsupportedResource = false;
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  StyleSystem().computeStylesFor(registry, elements, disabledSink);
+  if (HitResourceLimit(registry)) {
+    return false;
+  }
+  entry->inputs = SnapshotInputs(occurrence);
+  entry->lastDrawn = ++state.draws;
+  state.unretainedRoot = entt::null;
+  renderState.needsInstanceRebuild = true;
+  return true;
+}
+
+/**
+ * Lay out only \p root's subtree in \p viewport, with the styles it has.
+ *
+ * @return False if the subtree has to be laid out with the document, as it is without a viewport.
+ *   Its layout may be dropped then.
+ */
+bool TryRelayoutSymbol(Registry& registry, const ExternalUseRetainedState& state,
+                       RenderTreeState& renderState, Entity root,
+                       const std::optional<Box2d>& viewport) {
+  if (!viewport) {
+    return false;
+  }
+  const std::vector<Entity> elements = ElementsForSubtreeUpdate(registry, state, renderState, root);
+  if (elements.empty()) {
+    return false;
+  }
+  LayoutSystem layoutSystem;
+  layoutSystem.invalidate(EntityHandle(registry, root), /*viewportChanged=*/true);
+  registry.emplace_or_replace<ComputedShadowSizedElementComponent>(root, *viewport);
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  for (const Entity entity : elements) {
+    layoutSystem.recomputeInvalidatedLayout(EntityHandle(registry, entity), disabledSink);
+  }
+  if (!ShapeSystem().recomputeStyledPaths(registry, elements, disabledSink)) {
+    return false;
+  }
+  registry.remove<DirtyFlagsComponent>(root);
+  renderState.needsInstanceRebuild = true;
+  return true;
+}
+
 /**
  * Lay out \p occurrence's subtree again if its retained layout is not for \p viewport, which
  * percentages in it refer to. A target with a `viewBox` has its own coordinate system, so its
@@ -523,6 +747,10 @@ bool InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedSta
   }
   const std::optional<LayoutInputs> previous = std::exchange(entry->layout, inputs);
   if (!previous || previous->holdsFor(inputs, rootTransformUsesViewBox)) {
+    return false;
+  }
+  if (TryRelayoutSymbol(registry, state, renderState, occurrence.root,
+                        rootTransformUsesViewBox ? std::nullopt : viewport)) {
     return false;
   }
   InvalidateSubtree(registry, occurrence.root);
@@ -763,6 +991,15 @@ bool CanReuseRenderTree(const ExternalUseRetainedState& state,
   return !hostViewportMatters || state.renderTree->hostViewport == hostViewport;
 }
 
+/// Whether \p retained, drawn with the inputs it has, refused an inherited resource and is not
+/// restyled now. A restyle refuses the resource again itself.
+bool KeepsRefusal(const Registry& registry, const RenderTreeState& renderState,
+                  const RetainedSubtree& retained) {
+  const auto* rootDirty = registry.try_get<DirtyFlagsComponent>(retained.root);
+  return retained.inputs->unsupportedResource && !renderState.needsFullStyleRecompute &&
+         !(rootDirty && rootDirty->test(DirtyFlagsComponent::Style));
+}
+
 }  // namespace
 
 void ExternalUseStyleRetention::PrepareOccurrence(Registry& registry) {
@@ -775,17 +1012,15 @@ void ExternalUseStyleRetention::PrepareOccurrence(Registry& registry) {
                                [&](const RetainedSubtree& s) { return s.root == occurrence.root; });
   const bool matches = retain && retained != state.subtrees.end() && retained->inputs &&
                        retained->inputs->matches(occurrence);
+  if (retain && !matches && TryRestyleColors(registry, state, renderState, occurrence)) {
+    return;
+  }
   ForgetInputsReachedByRestyle(registry, state, renderState, occurrence.root, !matches);
   RetainedSubtree& entry =
       matches ? *retained : RestyleForOccurrence(registry, state, occurrence, retain);
   entry.lastDrawn = ++state.draws;
   state.unretainedRoot = retain ? entt::null : occurrence.root;
-  // A retained subtree is not restyled, so it does not refuse its inherited resources again; a
-  // root that is restyled anyway finds the refusal itself.
-  const auto* rootDirty = registry.try_get<DirtyFlagsComponent>(occurrence.root);
-  occurrence.unsupportedResource = matches && entry.inputs->unsupportedResource &&
-                                   !renderState.needsFullStyleRecompute &&
-                                   !(rootDirty && rootDirty->test(DirtyFlagsComponent::Style));
+  occurrence.unsupportedResource = matches && KeepsRefusal(registry, renderState, entry);
 }
 
 void ExternalUseStyleRetention::PrepareInstance(Registry& registry) {
