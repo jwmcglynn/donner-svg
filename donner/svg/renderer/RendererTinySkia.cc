@@ -2184,13 +2184,9 @@ void RendererTinySkia::beginFrame(const RenderViewport& viewport) {
 
   prepareRetainedClipEpochBudget(pixelWidth, pixelHeight);
 
-  // Keep the frame buffer's allocation across frames. A renderer that draws the
-  // same viewport repeatedly (editor, compositor, animation loop) otherwise
-  // releases and re-acquires the whole buffer every frame, which costs a
-  // malloc/free pair plus a first-touch page fault for every page of a
-  // multi-megabyte buffer. The clear is not an optimization target: the buffer
-  // must start transparent, so a retained buffer is explicitly zeroed and the
-  // output is identical either way.
+  // INVARIANT: A frame starts transparent, also when it keeps the buffer of the previous frame. The
+  // buffer is kept for an unchanged size, because a new one costs an allocation and a page fault
+  // for each of its pages.
   const bool frameSizeUnchanged = pixelWidth > 0 && pixelHeight > 0 &&
                                   frame_.width() == static_cast<std::uint32_t>(pixelWidth) &&
                                   frame_.height() == static_cast<std::uint32_t>(pixelHeight);
@@ -2214,9 +2210,8 @@ void RendererTinySkia::beginFrame(const RenderViewport& viewport) {
   patternStrokePaint_.reset();
   spanPatternTiles_ = SpanPatternTiles();
   frameCounters_ = RendererTinySkiaFrameCounters();
-  // Both the counters and the listener-wiring memo describe one frame only. Dropping the memo
-  // here is what bounds its lifetime to a frame, which is the property that makes comparing
-  // registry addresses safe; see `EnsureCacheInvalidationWired`.
+  // INVARIANT: The memo of the checked registry lives for one frame only. It compares registry
+  // addresses, which is safe only for that long. See `EnsureCacheInvalidationWired`.
   cacheWiringCheckedRegistry_ = nullptr;
 
   ++frameIndex_;
@@ -2224,9 +2219,9 @@ void RendererTinySkia::beginFrame(const RenderViewport& viewport) {
   clipEpoch_ = 0;
   clipEpochStack_.clear();
   if (frame_.size() != previousFrameSize_) {
-    // The remembered clip masks are sized for the surface they were built against, so they can
-    // never match again once it changes. Dropping them here is what keeps a resizing viewport
-    // from holding one full-surface mask per depth per size.
+    // INVARIANT: The remembered clip masks have the size of the surface, so none of them can match
+    // after a change of size. If they stayed, a viewport that changes its size would hold masks of
+    // every size.
     clipEpochSlots_.clear();
     previousFrameSize_ = frame_.size();
   }
@@ -2323,8 +2318,8 @@ void RendererTinySkia::pushClip(const ResolvedClip& clip) {
   }
 
   currentClipMask_ = ClipMask{std::move(*clipMask), deviceRect, reusablePixels};
-  // `clipEpochStack_` already holds the epoch this clip replaced, so the clip's own depth is
-  // one below the stack's size, and the outermost clip is depth zero.
+  // INVARIANT: `clipEpochStack_` already holds the epoch that this clip replaced, so the clip's
+  // depth is one less than the size of the stack.
   clipEpoch_ = assignClipEpoch(clipEpochStack_.size() - 1);
 }
 
