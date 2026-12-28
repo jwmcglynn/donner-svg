@@ -504,6 +504,8 @@ private:
   /// @return True while the question is on screen.
   bool renderDiscardChangesPrompt();
   [[nodiscard]] bool discardChangesPromptPending() const;
+  /// Label of the button that gives up the unsaved edits, for the request that waits.
+  [[nodiscard]] const char* discardChangesConfirmLabel() const;
   /// When the question about unsaved edits needs its next frame, if it needs one.
   [[nodiscard]] std::optional<float> nextDiscardChangesPromptWake() const;
   void cancelDiscardChangesPrompt();

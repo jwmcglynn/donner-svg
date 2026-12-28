@@ -248,6 +248,16 @@ std::optional<float> EditorShell::nextDiscardChangesPromptWake() const {
              : std::nullopt;
 }
 
+const char* EditorShell::discardChangesConfirmLabel() const {
+  if (closeNeedsConfirmation_) {
+    return "Discard & Quit";
+  }
+  if (pendingFileOpen_.has_value()) {
+    return "Discard & Open";
+  }
+  return pendingNewDocument_ ? "Discard & New" : "Discard & Load";
+}
+
 bool EditorShell::renderDiscardChangesPrompt() {
   constexpr const char* kPopup = "Discard changes?";
   const bool pending = discardChangesPromptPending();
@@ -261,21 +271,13 @@ bool EditorShell::renderDiscardChangesPrompt() {
   }
   discardChangesPromptAppearing_ = ImGui::IsWindowAppearing();
 
-  const char* confirmLabel = "Discard & Load";
-  if (closeNeedsConfirmation_) {
-    confirmLabel = "Discard & Quit";
-  } else if (pendingFileOpen_.has_value()) {
-    confirmLabel = "Discard & Open";
-  } else if (pendingNewDocument_) {
-    confirmLabel = "Discard & New";
-  }
   ImGui::TextUnformatted(closeNeedsConfirmation_ ? "This closes the current document."
                                                  : "This replaces the current document.");
   ImGui::Spacing();
   const bool cancelled = ImGui::Button("Cancel", ImVec2(112.0f, 40.0f)) ||
                          ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false);
   ImGui::SameLine();
-  const bool confirmed = ImGui::Button(confirmLabel, ImVec2(148.0f, 40.0f));
+  const bool confirmed = ImGui::Button(discardChangesConfirmLabel(), ImVec2(148.0f, 40.0f));
   if (cancelled || confirmed || !pending) {
     ImGui::CloseCurrentPopup();
   }
