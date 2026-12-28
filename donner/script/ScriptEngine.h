@@ -1,0 +1,130 @@
+#pragma once
+/// @file
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <string_view>
+
+namespace donner::script {
+
+/// What scripts can use before they are ended. See \ref ScriptEngine.
+struct ScriptLimits {
+  std::size_t memoryBytes = 16 * 1024 * 1024;  ///< Memory of the engine and all of its objects.
+
+  /// Native stack, for functions that call each other. The thread that calls \ref ScriptEngine::run
+  /// must have more stack than this left.
+  std::size_t stackBytes = 256 * 1024;
+
+  std::size_t sourceBytes = 1024 * 1024;  ///< Length of one script.
+
+  /// Time for one \ref ScriptEngine::run. The engine checks it often, but not all the time, so a
+  /// script can run somewhat longer.
+  std::chrono::milliseconds runTime{100};
+
+  std::uint32_t pendingJobs = 10'000;  ///< Promise callbacks for one \ref ScriptEngine::run.
+
+  /// If set, ends a script after this number of checks of the time limit instead of after
+  /// \ref runTime. The result then does not depend on the speed of the computer.
+  std::optional<std::uint64_t> timeChecks;
+};
+
+/// Settings of a \ref ScriptEngine. By default, the same script always gives the same result.
+struct ScriptOptions {
+  ScriptLimits limits;  ///< What scripts can use.
+
+  /// Returns the time for `Date`, in nanoseconds since 1970. If empty, the time is always 1970.
+  std::function<std::int64_t()> clock;
+
+  int timezoneOffsetMinutes = 0;  ///< Difference from UTC to local time, positive to the west.
+  std::uint64_t randomSeed = 0;   ///< Start value for `Math.random`.
+};
+
+/// Text of a script and where it comes from.
+struct ScriptSource {
+  std::string_view code;             ///< JavaScript in UTF-8.
+  std::string_view name = "script";  ///< Name for error messages.
+  int line = 1;                      ///< Number of the first line of \ref code, for error messages.
+};
+
+/// Why a script ended early.
+enum class ScriptErrorType : std::uint8_t {
+  Exception,        ///< The script threw an exception or is not valid JavaScript.
+  SourceTooLong,    ///< The script is longer than \ref ScriptLimits::sourceBytes and did not run.
+  MemoryLimit,      ///< \ref ScriptLimits::memoryBytes was reached. Ends the engine.
+  TimeLimit,        ///< \ref ScriptLimits::runTime was reached. Ends the engine.
+  PendingJobLimit,  ///< \ref ScriptLimits::pendingJobs was reached. Ends the engine.
+  Stopped,          ///< An earlier script reached a limit, so this one did not run.
+};
+
+/// Outputs the name of the error type.
+std::ostream& operator<<(std::ostream& os, ScriptErrorType type);
+
+/// An error of a script.
+struct ScriptError {
+  ScriptErrorType type = ScriptErrorType::Exception;  ///< Why the script ended early.
+  std::string message;  ///< Description, at most 4 KiB. For an exception, controlled by the script.
+  std::optional<int> line;  ///< Line of an exception, if it is known.
+};
+
+/**
+ * Runs JavaScript that is not trusted.
+ *
+ * A script can compute and use the standard objects of JavaScript. It has no access to files, the
+ * network or other processes, because the engine is built without the functions for them. The time
+ * and random numbers come from \ref ScriptOptions, not from the system.
+ *
+ * Reaching a limit ends the engine. Its memory is released, and later calls to \ref run do nothing.
+ * Only the stack limit is different: as in browsers, the script gets a `RangeError` that it can
+ * handle.
+ *
+ * The limits do not protect against a memory error in the engine itself, a large C program that
+ * runs in this process.
+ *
+ * An engine can be used from different threads, but only from one at a time.
+ */
+class ScriptEngine {
+public:
+  /**
+   * Create an engine.
+   *
+   * @param options Settings of the engine.
+   * @return The engine, or null if the memory limit is too small to start it.
+   */
+  static std::unique_ptr<ScriptEngine> Create(ScriptOptions options = {});
+
+  /// Destructor. Releases all objects of the scripts without running any script code.
+  ~ScriptEngine();
+
+  ScriptEngine(const ScriptEngine&) = delete;
+  ScriptEngine& operator=(const ScriptEngine&) = delete;
+
+  /**
+   * Run a script and the promise callbacks that it leaves behind. Global variables stay for the
+   * next script.
+   *
+   * @param source Script to run.
+   * @return The error, or `std::nullopt` if the script ran to its end.
+   */
+  [[nodiscard]] std::optional<ScriptError> run(const ScriptSource& source);
+
+  /// Whether a script reached a limit that ended the engine.
+  bool stopped() const;
+
+  /// Memory that the engine uses now, in bytes. Zero after it was stopped.
+  std::size_t memoryUsed() const;
+
+private:
+  class Impl;
+
+  explicit ScriptEngine(std::unique_ptr<Impl> impl);
+
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace donner::script

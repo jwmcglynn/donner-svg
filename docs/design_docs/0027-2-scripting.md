@@ -1,6 +1,6 @@
 # Design: Scripting
 
-**Status:** Draft. Events work in C++. Donner has no JavaScript engine yet.\
+**Status:** Draft. Events work in C++, and the engine exists. Documents do not run scripts yet.\
 **Author:** Claude Opus 5.6\
 **Requested by:** Jeff McGlynn\
 **Created:** 2026-04-12\
@@ -59,16 +59,17 @@ error inside the engine itself.** See [Security](#security-and-privacy).
 
 ## Next Steps
 
-- Complete Milestone 2, and confirm the limits with measurements.
+- Complete Milestone 3. It does not depend on the engine.
+- Complete Milestone 4, starting with nested calls into the engine.
 
 ## Implementation Plan
 
 - [x] Milestone 1: Events in C++
   - [x] Listeners on elements and the document, and dispatch: `event_dispatch_tests`
   - [x] `DonnerController` sends pointer, wheel and focus events
-- [ ] Milestone 2: The engine behind limits
-  - [ ] QuickJS-NG from its release archive, pinned by SHA-256, with its license in the notices
-  - [ ] `ScriptEngine`, a C++ wrapper that owns the runtime and enforces the limits of one run, with
+- [x] Milestone 2: The engine behind limits
+  - [x] QuickJS-NG from its release archive, pinned by SHA-256, with its license in the notices
+  - [x] `ScriptEngine`, a C++ wrapper that owns the runtime and enforces the limits of one run, with
         `script_engine_tests` and `script_engine_fuzzer`
 - [ ] Milestone 3: `<script>` in the DOM
   - [ ] `SVGScriptElement` in every build. It keeps its text and is never rendered:
@@ -88,6 +89,7 @@ error inside the engine itself.** See [Security](#security-and-privacy).
   - [ ] The `scripting` setting and the `//donner/script:scripting` flag, off by default
   - [ ] `--no-scripts` for the `donner-svg` tool
   - [ ] Golden images for a set of interactive documents, on tiny-skia and Geode
+  - [ ] Default limits confirmed with measurements of those documents
 - [ ] Milestone 7: On by default in the Full configuration
   - [ ] The [threat model](../threat-model.md) and the [getting started page](../getting_started.md)
         describe scripts, their risk and both ways to turn them off
@@ -285,8 +287,8 @@ look like a browser's. `--no-scripts` turns them off.
 
 ## Limits
 
-Defaults are starting points. Milestone 2 confirms them with measurements, and an application can
-change them.
+Defaults are starting points. Milestone 6 confirms them with measurements of real documents, and an
+application can change them.
 
 | Limit                                        |    Default | Counts                                     | Enforced by              |
 | -------------------------------------------- | ---------: | ------------------------------------------ | ------------------------ |
@@ -301,9 +303,10 @@ change them.
 | Listeners and pending timers                 | 4,096 each | Those that exist at the same time          | The bindings             |
 | Events sent inside a listener                |    32 deep | Calls that are active                      | The bindings             |
 
-The engine checks a deadline while it runs. Most of upstream's built-in functions never do, so a
-single call such as `Array.prototype.reverse.call({length: 2 ** 53 - 1})` would run for years.
-Donner's build adds checks to the built-in functions that loop over arrays, search text, sort or
+The engine checks a deadline while it runs. Upstream does so only in loops and calls. Most of its
+built-in functions never do, so a single call such as
+`Array.prototype.reverse.call({length: 2 ** 53 - 1})` would run for years. Donner's build counts
+every instruction, adds checks to the built-in functions that loop over arrays, search text, sort or
 parse, and limits integers to 65,536 bits. A script can run somewhat longer than its limit, but not
 without end. The bindings check it after every call, because their work happens in C++. One call can
 still take as long as the same C++ call takes for the whole document, for example a selector query.

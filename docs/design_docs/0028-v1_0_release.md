@@ -246,8 +246,8 @@ starts (currently only the top-level ProjectRoadmap entry exists).
 Owned by [0027-2-scripting.md](0027-2-scripting.md). This phase does not gate v1.0; it remains a
 planned direction tracked by the milestones of that doc.
 
-- [ ] Events in C++: listeners and dispatch.
-- [ ] The engine behind limits.
+- [x] Events in C++: listeners and dispatch.
+- [x] The engine behind limits.
 - [ ] `<script>` in the DOM.
 - [ ] Reading and changing the document from a script.
 - [ ] Events in scripts.
