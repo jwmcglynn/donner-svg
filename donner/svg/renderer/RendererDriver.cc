@@ -378,6 +378,7 @@ struct RendererDriverTextFrameCache {
     std::shared_ptr<OpenTypeSvgGlyphSelector> svgGlyphs;
 #endif
     bool prepared = false;
+    bool lostText = false;  ///< Whether the text is not drawn because its copy was refused.
   };
 
   using Roots = std::unordered_map<Entity, Root>;
@@ -396,6 +397,8 @@ struct RendererDriverTextFrameCache {
   DecorationFontCache decorationFonts;
   /// Bytes reserved for local \ref components::ComputedTextComponent copies in this frame.
   std::size_t localTextCopyBytes = 0;
+  /// Whether an instance drew no text because its copy was refused. The next instance resets it.
+  bool lostText = false;
 
   /// Forget what the previous frame prepared and numbered.
   void clearFrame() {
@@ -4504,6 +4507,7 @@ bool ReserveLocalTextCopy(const components::ComputedTextComponent& text,
   }
   const std::size_t copyBytes = components::EstimateComputedTextCopyBytes(text);
   if (copyBytes > kMaxFrameLocalTextCopyBytes - cache.localTextCopyBytes) {
+    cache.lostText = true;
     return false;
   }
   cache.localTextCopyBytes += copyBytes;
@@ -4585,6 +4589,7 @@ void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
   if (text.needsWrappedFirstLineTrim) {
     if (!ReserveLocalTextCopy(text, textFrameCache, params.shouldCancel)) {
       preparedRoot.prepared = !IsDrawCancelled(params.shouldCancel);
+      preparedRoot.lostText = textFrameCache.lostText;
       return;
     }
     localTextCopy.emplace(text);
@@ -4643,6 +4648,7 @@ bool DrawPreparedInstanceText(RendererInterface& renderer, Registry& registry,
     PrepareTextRoot(registry, textRootHandle, text, textParams, textFrameCache, preparedRoot,
                     textPreparationStats);
   }
+  textFrameCache.lostText = preparedRoot.lostText;
   auto& group = preparedRoot.groups[textParams.spanEffectOwner];
   if (!group.prepared) {
     group.prepared = std::make_shared<PreparedTextDraw>();
@@ -5645,12 +5651,15 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
                            instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
   } else if (const Entity textRootEntity = InstanceTextRootEntity(registry, instance);
              textRootEntity != entt::null) {
+    textFrameCache_->lostText = false;
     DrawInstanceText(renderer_, registry, instance, entity, textRootEntity, style, paint,
                      *textFrameCache_, textPreparationStats_, shouldCancel);
+    if (textFrameCache_->lostText) {
+      recordLostContent();
+    }
   } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
-    // External SVG sub-document referenced by <use>.
     if (externalUse->subDocument) {
       SVGDocument subDoc = SVGDocument::CreateFromHandle(externalUse->subDocument);
       drawExternalUse(subDoc, externalUse->fragment, instance, style, registry, entity);
@@ -8248,12 +8257,12 @@ RendererDriver::PaintBounds RendererDriver::paintBounds(
 bool RendererDriver::admitPatternTile(const components::ComputedPatternComponent& pattern) {
   const bool isEmpty = pattern.tileRect.width() <= 0.0 || pattern.tileRect.height() <= 0.0;
   if (isEmpty && pattern.isTileSizeLost) {
-    recordLostPattern();
+    recordLostContent();
   }
   return !isEmpty;
 }
 
-void RendererDriver::recordLostPattern() {
+void RendererDriver::recordLostContent() {
   if (RendererCssMaskWorkBudget* budget = renderer_.cssMaskWorkBudget()) {
     budget->recordRefusal();
   }
@@ -8274,7 +8283,7 @@ bool RendererDriver::drawPatternWindow(RenderingInstanceView& view, Registry& re
                                        : kMaxPatternTileRasterDimension,
   });
   if (!window) {
-    recordLostPattern();
+    recordLostContent();
     return false;
   }
 
@@ -8396,7 +8405,7 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
   const std::optional<PatternPlacement> placement = ResolveDrawablePatternPlacement(
       registry, instance, ref, target, *computedPattern, surfaceFromEntity, lost);
   if (lost) {
-    recordLostPattern();
+    recordLostContent();
   }
 
   if (!placement ||
