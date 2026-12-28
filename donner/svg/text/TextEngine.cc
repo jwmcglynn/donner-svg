@@ -1565,13 +1565,24 @@ struct TextPathStagingState {
   std::vector<TextPathCluster> clusters;
 };
 
+/// The measurement of one text path, which the layouts of a text in either order share.
+struct TextPathMeasurement {
+  /// Whether measuring the path has used work of the document, even if the path is not valid.
+  bool measured = false;
+  Path::MeasuredPath path;
+  /// Document memory of \ref path, or null if there is no valid measurement.
+  std::shared_ptr<TextPathMeasurementReservation> reservation;
+};
+
+/// Text path measurements by the index of the first run on the path. References stay valid.
+using TextPathMeasurements = std::map<size_t, TextPathMeasurement>;
+
 struct DeferredTextPath {
   size_t firstRun = 0;
   size_t endRun = 0;
-  Path::MeasuredPath measuredPath;
+  TextPathMeasurement& measurement;
   bool closed = false;
   std::vector<TextPathCluster> clusters;
-  std::shared_ptr<TextPathMeasurementReservation> measurementReservation;
 };
 
 constexpr size_t kMaximumDeferredTextPathBytes = Path::kMaximumMeasuredPathRetainedBytes;
@@ -1656,18 +1667,14 @@ TextPathMeasurementAdmission AdmitTextPathMeasurement(Registry& registry, const 
 
 bool FinalizeTextPathMeasurementAdmission(TextPathMeasurementAdmission& admission,
                                           const Path::MeasuredPath& measuredPath,
-                                          size_t mappingOverhead,
-                                          std::optional<size_t>& measuredBytes) {
-  if (!admission.reservation) {
-    return false;
-  }
+                                          size_t mappingOverhead) {
   const size_t consumedWork = measuredPath.measurementWorkUnits();
   admission.family->releaseUnusedTextPathMeasurementWork(
       consumedWork < admission.workUnits ? admission.workUnits - consumedWork : 0u);
   if (!measuredPath.valid() && consumedWork >= admission.workUnits) {
     admission.family->rejectTextPathMeasurementWork();
   }
-  measuredBytes = measuredPath.retainedBytes();
+  const std::optional<size_t> measuredBytes = measuredPath.retainedBytes();
   if (!measuredPath.valid() || !measuredBytes ||
       measuredPath.segmentCount() >
           (std::numeric_limits<size_t>::max() - mappingOverhead) / sizeof(double)) {
@@ -1925,14 +1932,14 @@ void placeTextPath(const components::ComputedTextComponent& text, const TextLayo
   ResetTextPathCoordinates(path.clusters);
   AnchorTextPathClusters(path.clusters);
   const auto& firstSpan = text.spans[path.firstRun];
-  PlaceTextPathClusters(path.measuredPath, firstSpan.pathStartOffset, path.closed, runs,
+  PlaceTextPathClusters(path.measurement.path, firstSpan.pathStartOffset, path.closed, runs,
                         path.clusters, firstSpan.textPathMethod, isVertical(params.writingMode));
   if (firstSpan.textPathMethod == components::TextPathMethod::Stretch) {
-    std::vector<double> segmentEnds = path.measuredPath.segmentEndDistances();
+    std::vector<double> segmentEnds = path.measurement.path.segmentEndDistances();
     auto mapping = std::make_shared<StretchedTextPath>(StretchedTextPath{
-        std::move(path.measuredPath), std::move(segmentEnds), firstSpan.pathStartOffset,
+        std::move(path.measurement.path), std::move(segmentEnds), firstSpan.pathStartOffset,
         path.closed, IsStraightTextPath(*firstSpan.pathSpline),
-        std::move(path.measurementReservation)});
+        std::move(path.measurement.reservation)});
     for (size_t runIndex = path.firstRun; runIndex < path.endRun; ++runIndex) {
       runs[runIndex].stretchedTextPath = mapping;
     }
@@ -7815,7 +7822,8 @@ class TextLayoutInvocation {
 public:
   TextLayoutInvocation(Registry& registry, FontManager& fontManager, TextBackend& backend,
                        const components::ComputedTextComponent& text,
-                       const TextLayoutParams& params, bool* resourceRejected = nullptr,
+                       const TextLayoutParams& params, TextPathMeasurements& textPathMeasurements,
+                       bool* resourceRejected = nullptr,
                        std::size_t* fallbackCoverageEntries = nullptr,
                        std::size_t* bidiRunCandidates = nullptr,
                        std::optional<size_t> bidiRunCandidateLimit = std::nullopt,
@@ -7826,6 +7834,7 @@ public:
         backend_(backend),
         text_(text),
         params_(params),
+        textPathMeasurements_(textPathMeasurements),
         resourceRejected_(resourceRejected),
         fallbackCoverageEntries_(fallbackCoverageEntries),
         declaredFamilyListBuilds_(declaredFamilyListBuilds),
@@ -9128,12 +9137,10 @@ private:
            deferredTextPathBytes_ <= kMaximumDeferredTextPathBytes - *measuredBytes - clusterBytes;
   }
 
-  void retainTextPath(Path::MeasuredPath measuredPath, bool closed, size_t retainedBytes,
-                      std::shared_ptr<TextPathMeasurementReservation> measurementReservation) {
+  void retainTextPath(TextPathMeasurement& measurement, bool closed, size_t retainedBytes) {
     deferredTextPathBytes_ += retainedBytes;
-    deferredTextPaths_.push_back({*firstPathRun_, runs_.size(), std::move(measuredPath), closed,
-                                  std::move(pathStaging_.clusters),
-                                  std::move(measurementReservation)});
+    deferredTextPaths_.push_back(
+        {*firstPathRun_, runs_.size(), measurement, closed, std::move(pathStaging_.clusters)});
   }
 
   void discardTextPathRuns() {
@@ -9267,7 +9274,9 @@ private:
       return;
     }
     if (exceedsBidiLimits()) {
-      // INVARIANT: The layout in logical order measures the path, and the work for that is limited.
+      // INVARIANT: Measure no path for a refused layout. It drops spans, so its first run on the
+      // path can differ from that of the layout in logical order, which would then measure the path
+      // again.
       discardTextPathRuns();
     } else {
       measureTextPath();
@@ -9275,33 +9284,50 @@ private:
     resetTextPathState();
   }
 
+  /// Returns the measurement of the current path. Measures the path unless a layout of this text in
+  /// another order has already used work for it.
+  /// @param availableBytes Memory that this layout has left for the measurement.
+  TextPathMeasurement& currentTextPathMeasurement(size_t availableBytes) {
+    TextPathMeasurement& result = textPathMeasurements_[*firstPathRun_];
+    if (result.measured) {
+      return result;
+    }
+    constexpr size_t kMappingOverhead = sizeof(StretchedTextPath) + 2u * sizeof(void*);
+    const Path& sourcePath = *text_.spans[*firstPathRun_].pathSpline;
+    TextPathMeasurementAdmission admission =
+        AdmitTextPathMeasurement(registry_, sourcePath, availableBytes, kMappingOverhead);
+    if (!admission.reservation) {
+      return result;
+    }
+    result.measured = true;
+    Path::MeasuredPath measuredPath = sourcePath.measure(admission.workUnits);
+    if (FinalizeTextPathMeasurementAdmission(admission, measuredPath, kMappingOverhead)) {
+      result.path = std::move(measuredPath);
+      result.reservation = std::move(admission.reservation);
+    }
+    return result;
+  }
+
   /// Measures the current path and keeps it for the placement of its text, or drops the text if
   /// the document has too little memory or work left.
   void measureTextPath() {
     applyBidiPathOrder();
     const TextSpan& firstSpan = text_.spans[*firstPathRun_];
-    constexpr size_t kMappingOverhead = sizeof(StretchedTextPath) + 2u * sizeof(void*);
-    const Path& sourcePath = *firstSpan.pathSpline;
     const auto localCapacity = textPathLocalCapacity();
-    TextPathMeasurementAdmission admission = AdmitTextPathMeasurement(
-        registry_, sourcePath, localCapacity ? localCapacity->first : 0u, kMappingOverhead);
-    Path::MeasuredPath measuredPath =
-        admission.reservation ? sourcePath.measure(admission.workUnits) : Path::MeasuredPath();
-    std::optional<size_t> measuredBytes;
-    const bool measuredMappingFits = FinalizeTextPathMeasurementAdmission(
-        admission, measuredPath, kMappingOverhead, measuredBytes);
-    const bool closed = isClosedTextPath(measuredPath, firstSpan);
-    auto endpoint = TextPathContinuation(measuredPath, closed, firstSpan.pathStartOffset);
+    TextPathMeasurement& measurement =
+        currentTextPathMeasurement(localCapacity ? localCapacity->first : 0u);
+    const bool closed = isClosedTextPath(measurement.path, firstSpan);
+    auto endpoint = TextPathContinuation(measurement.path, closed, firstSpan.pathStartOffset);
     if (endpoint && params_.writingMode == WritingMode::SidewaysLr) {
       // INVARIANT: Flat glyphs hold positions a half turn from their final ones until layout ends.
       endpoint = -*endpoint;
     }
     postPathBoundaries_.push_back({runs_.size(), endpoint});
     const size_t clusterBytes = localCapacity ? localCapacity->second : 0u;
-    if (measuredMappingFits && localCapacity &&
+    const std::optional<size_t> measuredBytes = measurement.path.retainedBytes();
+    if (measurement.reservation && localCapacity &&
         canRetainTextPath(measuredBytes, true, clusterBytes)) {
-      retainTextPath(std::move(measuredPath), closed, *measuredBytes + clusterBytes,
-                     std::move(admission.reservation));
+      retainTextPath(measurement, closed, *measuredBytes + clusterBytes);
     } else {
       if (resourceRejected_) {
         *resourceRejected_ = true;
@@ -10821,6 +10847,7 @@ private:
   Entity previousTextPathSource_ = entt::null;
   std::optional<size_t> firstPathRun_;
   TextPathStagingState pathStaging_;
+  TextPathMeasurements& textPathMeasurements_;
   std::vector<DeferredTextPath> deferredTextPaths_;
   size_t deferredTextPathBytes_ = 0;
   std::vector<PostTextPathBoundary> postPathBoundaries_;
@@ -10907,11 +10934,12 @@ std::vector<TextRun> TextEngine::layoutWithResourceStatus(
     sidewaysText = MakeSidewaysLayoutText(positionedText, params);
   }
   bool exceedsBidiLimits = false;
+  TextPathMeasurements textPathMeasurements;
   const auto layOut = [&](bool orderBidiText) {
     TextLayoutInvocation invocation(
         registry_, fontManager_, *backend_, sidewaysText ? *sidewaysText : positionedText, params,
-        &resourceRejected, &fallbackCoverageEntries_, &bidiRunCandidates_, bidiRunCandidateLimit_,
-        &declaredFamilyListBuilds_, variationWorkLimit_);
+        textPathMeasurements, &resourceRejected, &fallbackCoverageEntries_, &bidiRunCandidates_,
+        bidiRunCandidateLimit_, &declaredFamilyListBuilds_, variationWorkLimit_);
     auto result = invocation.run(orderBidiText);
     exceedsBidiLimits = invocation.exceedsBidiLimits();
     return result;
