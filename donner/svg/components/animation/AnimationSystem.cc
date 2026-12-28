@@ -22,6 +22,7 @@
 #include "donner/svg/components/animation/AnimateValueComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationBaseValue.h"
+#include "donner/svg/components/animation/AnimationFilterValues.h"
 #include "donner/svg/components/animation/AnimationMotion.h"
 #include "donner/svg/components/animation/AnimationReference.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
@@ -30,7 +31,6 @@
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
 #include "donner/svg/components/animation/SetAnimationComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/resources/GifPlayback.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/text/TextInvalidation.h"
@@ -368,7 +368,7 @@ bool NeedsInstanceValueContext(Registry& registry, Entity target, std::string_vi
   if (!type) {
     return false;
   }
-  if (registry.all_of<FilterPrimitiveComponent>(target) &&
+  if (IsFilterPrimitive(registry, target) &&
       (attribute == "x" || attribute == "y" || attribute == "width" || attribute == "height")) {
     return true;
   }

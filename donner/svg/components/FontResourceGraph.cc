@@ -13,7 +13,7 @@
 #include "donner/svg/components/FontMetricDependenciesComponent.h"
 #include "donner/svg/components/FontPaintDependenciesComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
-#include "donner/svg/components/filter/FilterComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
@@ -130,16 +130,8 @@ bool HasUnpreparedFragment(const Registry& registry, const RenderingInstanceComp
   if (!reference || reference->handle.registry() != &registry || !reference->valid()) {
     return false;
   }
-  const auto* filter = registry.try_get<ComputedFilterComponent>(reference->handle.entity());
-  if (!filter) {
-    return false;
-  }
-  return std::any_of(
-      filter->filterGraph.nodes.begin(), filter->filterGraph.nodes.end(), [&](const auto& node) {
-        const auto* image = std::get_if<filter_primitive::Image>(&node.primitive);
-        return image && ((!image->fragmentId.empty() && (!paint || !paint->prepared)) ||
-                         (image->svgSubDocument && !captured(image->svgSubDocument)));
-      });
+  return FilterDrawsUnpreparedImage(registry, reference->handle.entity(),
+                                    /*fragmentsPrepared=*/paint && paint->prepared, captured);
 }
 
 bool HasCurrentRenderExclusion(const Registry& registry, Entity entity) {
@@ -946,18 +938,10 @@ std::optional<IndependenceScan> ScanPaintCaptures(const Registry& registry, Scan
 
 /// An `feImage` can render a fragment or a document that has text.
 std::optional<IndependenceScan> ScanFilterGraphs(const Registry& registry, ScanBudget& budget) {
-  if (const auto* filters = registry.storage<ComputedFilterComponent>()) {
-    for (const auto& [entity, filter] : filters->each()) {
-      const auto& nodes = filter.filterGraph.nodes;
-      if (!budget.admit(1 + nodes.size())) {
-        return IndependenceScan::OverBudget;
-      }
-      if (std::any_of(nodes.begin(), nodes.end(), [](const auto& node) {
-            return std::holds_alternative<filter_primitive::Image>(node.primitive);
-          })) {
-        return IndependenceScan::Dependent;
-      }
-    }
+  switch (ScanFiltersForImages(registry, [&](std::size_t work) { return budget.admit(work); })) {
+    case FilterImageScan::None: return std::nullopt;
+    case FilterImageScan::Found: return IndependenceScan::Dependent;
+    case FilterImageScan::OverBudget: return IndependenceScan::OverBudget;
   }
   return std::nullopt;
 }

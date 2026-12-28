@@ -2674,6 +2674,7 @@ donner_cc_test(
         ":mock_renderer_interface",
         "//donner/base:base_test_utils",
         "//donner/base/encoding:base64",
+        "//donner/svg/components/filter:computed_filter_resource_budget",
         "//donner/svg/components/layout:layout_system",
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/graph",

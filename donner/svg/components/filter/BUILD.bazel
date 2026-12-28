@@ -1,11 +1,9 @@
 load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
 
+# The filter components. The functions these headers declare are in :filter_attributes, which only
+# builds with filters link.
 donner_cc_library(
     name = "components",
-    srcs = [
-        "FilterAttributeParser.cc",
-        "FilterPrimitiveComponent.cc",
-    ],
     hdrs = [
         "FilterAttributeParser.h",
         "FilterComponent.h",
@@ -27,6 +25,84 @@ donner_cc_library(
         "//donner/svg/core",
         "//donner/svg/parser:parser_core",
         "//donner/svg/properties:property_parsing",
+    ],
+)
+
+donner_cc_library(
+    name = "filter_attributes",
+    srcs = [
+        "FilterAttributeParser.cc",
+        "FilterPrimitiveComponent.cc",
+    ],
+    visibility = [
+        "//donner/svg:__subpackages__",
+    ],
+    deps = [
+        ":components",
+        "//donner/base",
+        "//donner/base/parser",
+        "//donner/css",
+        "//donner/css/parser",
+        "//donner/svg/parser:parser_core",
+        "//donner/svg/properties:property_parsing",
+    ],
+)
+
+donner_cc_library(
+    name = "filter_support_headers",
+    hdrs = ["FilterSupport.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":filter_effect",
+        "//donner/base",
+        "//donner/css:core",
+        "//donner/svg:element_type",
+        "//donner/svg:svg_document_handle",
+        "//donner/svg/components:components_core",
+        "//donner/svg/properties:property",
+        "//donner/svg/properties:property_parsing",
+    ],
+)
+
+# What the systems outside this package read from filter elements. The flag
+# //donner/svg/renderer:filters selects the implementation when a program links, so the systems are
+# compiled once for both.
+donner_cc_library(
+    name = "filter_support",
+    hdrs = ["FilterSupport.h"],
+    implementation_deps = select({
+        "//donner/svg/renderer:filters_enabled": [":filter_support_impl"],
+        "//conditions:default": [":filter_support_none"],
+    }),
+    visibility = [
+        "//donner/svg:__subpackages__",
+    ],
+    deps = [":filter_support_headers"],
+)
+
+donner_cc_library(
+    name = "filter_support_impl",
+    srcs = ["FilterSupport.cc"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":components",
+        ":filter_attributes",
+        ":filter_support_headers",
+        ":filter_system",
+        "//donner/base",
+        "//donner/base/parser",
+        "//donner/svg/components:element_type_component",
+        "//donner/svg/components:reference_queries",
+    ],
+)
+
+donner_cc_library(
+    name = "filter_support_none",
+    srcs = ["NoFilterSupport.cc"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":filter_support_headers",
+        "//donner/base",
     ],
 )
 
@@ -120,6 +196,7 @@ donner_cc_test(
     ],
     deps = [
         ":components",
+        ":filter_attributes",
         ":filter_effect",
         "//donner/base:base_test_utils",
         "//donner/svg",

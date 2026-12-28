@@ -11,7 +11,7 @@
 #include "donner/base/Mutex.h"
 #include "donner/base/VectorMap.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
-#include "donner/svg/components/filter/FilterComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 
 namespace donner::svg::components {
@@ -203,27 +203,9 @@ bool SubDocumentAdmission::CollectChildren(Snapshot& snapshot, Registry& registr
       return false;
     }
   }
-  return CollectFilterChildren(snapshot, registry, children);
-}
-
-bool SubDocumentAdmission::CollectFilterChildren(Snapshot& snapshot, Registry& registry,
-                                                 std::vector<SVGDocumentHandle>& children) {
-  for (const auto& [entity, filter] : registry.view<ComputedFilterComponent>().each()) {
-    if (!snapshot.step()) {
-      return false;
-    }
-    for (const auto& node : filter.filterGraph.nodes) {
-      if (!snapshot.step()) {
-        return false;
-      }
-      if (const auto* image = std::get_if<filter_primitive::Image>(&node.primitive)) {
-        if (!AppendChild(snapshot, image->svgSubDocument, children)) {
-          return false;
-        }
-      }
-    }
-  }
-  return true;
+  return VisitFilterImageDocuments(
+      registry, [&] { return snapshot.step(); },
+      [&](const SVGDocumentHandle& document) { return AppendChild(snapshot, document, children); });
 }
 
 bool SubDocumentAdmission::Visit(Snapshot& snapshot, Registry& registry,

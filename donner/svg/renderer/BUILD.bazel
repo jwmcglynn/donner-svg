@@ -469,10 +469,15 @@ donner_perf_sensitive_cc_library(
         "ExternalUseStyleRetention.cc",
         "RenderingContext.cc",
         "RetainedRenderTreeUpdate.cc",
-    ],
+    ] + select({
+        ":filters_enabled": ["AnimationFilterAttributes.cc"],
+        "//conditions:default": ["NoAnimationFilterAttributes.cc"],
+    }),
     hdrs = [
         "AnimationAttributes.h",
+        "AnimationFilterAttributes.h",
         "AnimationReferences.h",
+        "AnimationSeparatedFields.h",
         "RetainedRenderTreeUpdate.h",
     ],
     local_defines = select({
@@ -491,7 +496,8 @@ donner_perf_sensitive_cc_library(
         "//donner/svg/components:reference_invalidation",
         "//donner/svg/components/animation:animation_system",
         "//donner/svg/components/animation:components",
-        "//donner/svg/components/filter:filter_system",
+        "//donner/svg/components/filter:components",
+        "//donner/svg/components/filter:filter_support",
         "//donner/svg/components/resources:gif_playback",
         "//donner/svg/components/shape:stroke_geometry_headers",
         "//donner/svg/components/style:matched_properties_cache",
@@ -504,6 +510,12 @@ donner_perf_sensitive_cc_library(
         # elements support in every configuration, so this dep is not conditional on text_enabled.
         "//donner/svg/text:text_engine",
     ] + select({
+        ":filters_enabled": [
+            "//donner/svg/components/animation:animation_filter_attributes",
+            "//donner/svg/components/filter:filter_attributes",
+        ],
+        "//conditions:default": [],
+    }) + select({
         ":text_enabled": [
             "//donner/svg/resources:font_manager",
         ],

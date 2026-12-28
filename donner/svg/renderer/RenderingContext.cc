@@ -38,8 +38,7 @@
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationValueMath.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterSystem.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
@@ -485,7 +484,7 @@ public:
     if (!hasFilterEffect || dataHandle.get<ElementTypeComponent>().type() == ElementType::Mask) {
       return std::nullopt;
     }
-    return resolveFilter(dataHandle, filterEffects);
+    return ResolveFilterEffects(dataHandle, filterEffects);
   }
 
   std::optional<PreparedTraversalNode> prepareTraversalNode(Entity treeEntity) {
@@ -2384,28 +2383,6 @@ public:
         resolveMarkerLengths(dataHandle, resolvedRef->handle)};
   }
 
-  ResolvedFilterEffect resolveFilter(EntityHandle dataHandle,
-                                     const std::vector<FilterEffect>& filters) {
-    // If the list is exactly one element reference, resolve it directly to keep the existing
-    // ResolvedReference path (which provides filter region info from the <filter> element).
-    if (filters.size() == 1 && filters.front().is<FilterEffect::ElementReference>()) {
-      const FilterEffect::ElementReference& ref =
-          filters.front().get<FilterEffect::ElementReference>();
-
-      if (auto resolvedRef = ref.reference.resolve(*dataHandle.registry());
-          resolvedRef && HasSvgNamespace(*dataHandle.registry(), *resolvedRef) &&
-          resolvedRef->handle.all_of<FilterComponent>()) {
-        return resolvedRef.value();
-      } else {
-        return std::vector<FilterEffect>();
-      }
-    }
-
-    // For lists of filter functions (possibly including url() references), return the vector
-    // directly. The renderer will handle resolution of element references within the list.
-    return filters;
-  }
-
 private:
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
   Registry& registry_;  //!< Registry being operated on for rendering..
@@ -2831,6 +2808,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   // skip all recomputation.
   if (IsRenderTreeCurrent(renderState, hasDirtyEntities)) {
     renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
+    ReportOmittedFilters(registry_, warningSink);
     return true;
   }
 
@@ -2857,6 +2835,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
   renderState.markPreRenderQueriesCurrent();
+  ReportOmittedFilters(registry_, warningSink);
   return true;
 }
 
@@ -4812,9 +4791,7 @@ bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSi
       [](Registry& reg, ParseWarningSink& sink) {
         PaintSystem().instantiateAllComputedComponents(reg, sink);
       },
-      [](Registry& reg, ParseWarningSink& sink) {
-        FilterSystem().instantiateAllComputedComponents(reg, sink);
-      },
+      [](Registry& reg, ParseWarningSink& sink) { InstantiateComputedFilters(reg, sink); },
   };
 
   for (const PhaseFn phase : kPhases) {

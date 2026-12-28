@@ -64,6 +64,74 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "animation_inherited_value",
+    hdrs = ["AnimationInheritedValue.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":animation_system_headers",
+        ":components",
+        "//donner/base",
+        "//donner/svg/components:element_type_component",
+        "//donner/svg/graph",
+    ],
+)
+
+donner_cc_library(
+    name = "animation_filter_attributes",
+    hdrs = ["AnimationNumericAttributes.h"],
+    visibility = ["//donner/svg/renderer:__pkg__"],
+    deps = [
+        "//donner/base",
+        "//donner/svg/components/filter:components",
+    ],
+)
+
+# What the animation system reads from filter elements, linked with one of the two implementations
+# below. See //donner/svg/components/filter:filter_support.
+donner_cc_library(
+    name = "animation_filter_values",
+    hdrs = ["AnimationFilterValues.h"],
+    implementation_deps = select({
+        "//donner/svg/renderer:filters_enabled": [":animation_filter_values_impl"],
+        "//conditions:default": [":animation_filter_values_none"],
+    }),
+    visibility = ["//visibility:private"],
+    deps = [":animation_filter_values_headers"],
+)
+
+donner_cc_library(
+    name = "animation_filter_values_headers",
+    hdrs = ["AnimationFilterValues.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":animation_inherited_value",
+        ":components",
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "animation_filter_values_impl",
+    srcs = ["AnimationFilterValues.cc"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":animation_filter_attributes",
+        ":animation_filter_values_headers",
+        ":animation_inherited_value",
+        "//donner/base",
+        "//donner/base/xml/components",
+        "//donner/svg/components/filter:components",
+    ],
+)
+
+donner_cc_library(
+    name = "animation_filter_values_none",
+    srcs = ["NoAnimationFilterValues.cc"],
+    visibility = ["//visibility:private"],
+    deps = [":animation_filter_values_headers"],
+)
+
+donner_cc_library(
     name = "animation_system",
     srcs = [
         "AnimationBaseValue.cc",
@@ -75,7 +143,6 @@ donner_cc_library(
     hdrs = [
         "AnimationBaseValue.h",
         "AnimationMotion.h",
-        "AnimationNumericAttributes.h",
         "AnimationReference.h",
     ],
     visibility = [
@@ -83,6 +150,8 @@ donner_cc_library(
         "//donner/svg:__subpackages__",
     ],
     implementation_deps = [
+        ":animation_filter_values",
+        ":animation_inherited_value",
         "//donner/base/parser",
         "//donner/base/xml/components",
         "//donner/css/parser",
@@ -108,7 +177,6 @@ donner_cc_library(
         ":components",
         ":value_sampler",
         "//donner/base",
-        "//donner/svg/components/filter:components",
     ],
     # AnimationSystem::advance is referenced by //donner/svg/renderer:rendering_context
     # (RenderingContext.cc). Under gold (linker canary), RenderingContext.o is pulled

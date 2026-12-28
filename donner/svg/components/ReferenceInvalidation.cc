@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -13,10 +14,10 @@
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
+#include "donner/svg/components/ReferenceQueries.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
-#include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterEffect.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/MarkerComponent.h"
@@ -38,26 +39,6 @@ namespace {
 /// The flags that mark an element as redrawn for content it draws through a reference.
 constexpr uint16_t kReferencedContentFlags =
     DirtyFlagsComponent::ReferencedContent | DirtyFlagsComponent::RenderInstance;
-
-/// Resolve a same-document fragment reference such as `#id`; external references resolve to null.
-Entity ResolveFragment(Registry& registry, const RcString& href) {
-  const Reference reference(href);
-  if (reference.isExternal()) {
-    return entt::null;
-  }
-  const std::optional<ResolvedReference> resolved = reference.resolve(registry);
-  return resolved.has_value() ? resolved->handle.entity() : entt::null;
-}
-
-Entity ParentOf(const Registry& registry, Entity entity) {
-  const auto* tree = registry.try_get<donner::components::TreeComponent>(entity);
-  return tree != nullptr ? tree->parent() : entt::null;
-}
-
-bool IsElementType(const Registry& registry, Entity entity, ElementType type) {
-  const auto* component = registry.try_get<ElementTypeComponent>(entity);
-  return component != nullptr && component->type() == type;
-}
 
 /**
  * Whether \p flags may change a path's geometry or its own transform: a shape, layout or transform
@@ -388,142 +369,6 @@ private:
   std::optional<std::unordered_map<Entity, std::vector<Entity>>> clipAndMaskUsers_;
 };
 
-/// The `<filter>` that contains \p primitive, or null.
-Entity OwningFilter(const Registry& registry, Entity primitive) {
-  for (Entity current = ParentOf(registry, primitive); current != entt::null;
-       current = ParentOf(registry, current)) {
-    if (IsElementType(registry, current, ElementType::Filter)) {
-      return current;
-    }
-  }
-  return entt::null;
-}
-
-/// For each `<filter>`, the filters that take their primitives from it through `href`.
-std::unordered_map<Entity, std::vector<Entity>> FilterInheritors(Registry& registry) {
-  std::unordered_map<Entity, std::vector<Entity>> inheritors;
-  for (const auto& [entity, filter] : registry.view<const FilterComponent>().each()) {
-    if (!filter.href.has_value()) {
-      continue;
-    }
-    if (const std::optional<ResolvedReference> resolved = filter.href->resolve(registry)) {
-      inheritors[resolved->handle.entity()].push_back(entity);
-    }
-  }
-  return inheritors;
-}
-
-/// An `feImage` fragment reference: the `<filter>` holding the primitive and the element it draws.
-struct FeImageReference {
-  Entity filter;  //!< The `<filter>` that contains the `feImage`.
-  Entity target;  //!< The element the fragment reference resolves to.
-};
-
-/// Resolve every same-document `feImage` fragment reference once.
-std::vector<FeImageReference> FeImageReferences(Registry& registry) {
-  std::vector<FeImageReference> references;
-  for (const auto& [entity, image] : registry.view<const FEImageComponent>().each()) {
-    const Entity target = ResolveFragment(registry, image.href);
-    const Entity filter = target != entt::null ? OwningFilter(registry, entity) : entt::null;
-    if (filter != entt::null) {
-      references.push_back({filter, target});
-    }
-  }
-  return references;
-}
-
-/// The filters of \p references whose target is drawn with a change, leaving out those already in
-/// \p visited (and adding the rest).
-std::vector<Entity> FiltersDrawingChanges(const std::vector<FeImageReference>& references,
-                                          const ChangedContent& changes,
-                                          std::unordered_set<Entity>& visited) {
-  std::vector<Entity> filters;
-  for (const FeImageReference& reference : references) {
-    if (changes.drawnWithAncestorsChanged(reference.target) &&
-        visited.insert(reference.filter).second) {
-      filters.push_back(reference.filter);
-    }
-  }
-  return filters;
-}
-
-/// Add to \p filters the filters that inherit their primitives from one of them through `href`,
-/// breadth first; \p visited stops cycles.
-void AddInheritingFilters(const std::unordered_map<Entity, std::vector<Entity>>& inheritors,
-                          std::unordered_set<Entity>& visited, std::vector<Entity>& filters) {
-  for (std::size_t i = 0; i < filters.size(); ++i) {
-    const auto it = inheritors.find(filters[i]);
-    if (it == inheritors.end()) {
-      continue;
-    }
-    for (const Entity inheritor : it->second) {
-      if (visited.insert(inheritor).second) {
-        filters.push_back(inheritor);
-      }
-    }
-  }
-}
-
-/// Whether the resolved filter of \p instance draws one of \p filters, either as its single
-/// `url()` or as one `url()` stage of a filter list.
-bool DrawsAnyFilter(Registry& registry, const RenderingInstanceComponent& instance,
-                    const std::unordered_set<Entity>& filters) {
-  if (!instance.resolvedFilter.has_value()) {
-    return false;
-  }
-  if (const auto* reference = std::get_if<ResolvedReference>(&*instance.resolvedFilter)) {
-    return filters.contains(reference->handle.entity());
-  }
-  for (const FilterEffect& effect : std::get<std::vector<FilterEffect>>(*instance.resolvedFilter)) {
-    if (!effect.is<FilterEffect::ElementReference>()) {
-      continue;
-    }
-    const std::optional<ResolvedReference> resolved =
-        effect.get<FilterEffect::ElementReference>().reference.resolve(registry);
-    if (resolved.has_value() && filters.contains(resolved->handle.entity())) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/// The rendering instances whose filter draws one of \p filters.
-std::vector<Entity> FilterHosts(Registry& registry, const std::unordered_set<Entity>& filters) {
-  std::vector<Entity> hosts;
-  for (const auto& [entity, instance] : registry.view<const RenderingInstanceComponent>().each()) {
-    if (DrawsAnyFilter(registry, instance, filters)) {
-      hosts.push_back(entity);
-    }
-  }
-  return hosts;
-}
-
-/**
- * An element whose filter draws a changed element through `feImage` redraws its filter result.
- * A redrawn host is itself a change that another `feImage`, `<use>`, clip path or mask may draw,
- * so this repeats until no new filter is reached; each round reaches at least one new filter,
- * which bounds it. The `href` inheritors are only looked up once some filter is reached.
- */
-bool InvalidateFeImageHosts(
-    Registry& registry, ChangedContent& changes, const std::vector<FeImageReference>& references,
-    std::optional<std::unordered_map<Entity, std::vector<Entity>>>& inheritors,
-    std::unordered_set<Entity>& visited) {
-  bool progressed = false;
-  for (std::vector<Entity> reached = FiltersDrawingChanges(references, changes, visited);
-       !reached.empty(); reached = FiltersDrawingChanges(references, changes, visited)) {
-    progressed = true;
-    if (!inheritors.has_value()) {
-      inheritors = FilterInheritors(registry);
-    }
-    AddInheritingFilters(*inheritors, visited, reached);
-    const std::unordered_set<Entity> filters(reached.begin(), reached.end());
-    for (const Entity host : FilterHosts(registry, filters)) {
-      changes.markHost(host);
-    }
-  }
-  return progressed;
-}
-
 /// The entities marked with \ref DirtyFlagsComponent::ContentFrame.
 std::unordered_set<Entity> ContentFrameMarked(Registry& registry) {
   std::unordered_set<Entity> marked;
@@ -741,7 +586,7 @@ bool InvalidatePaintServerHosts(
     if (!inheritors.has_value()) {
       inheritors = PaintServerInheritors(registry);
     }
-    AddInheritingFilters(*inheritors, visited, reached);
+    AddInheritingResources(*inheritors, visited, reached);
     const std::unordered_set<Entity> paintServers(reached.begin(), reached.end());
     for (const Entity host : PaintServerHosts(registry, paintServers)) {
       changes.markHost(host);
@@ -808,10 +653,9 @@ void InvalidateReferencedResourcesLoop(Registry& registry, bool hasClipOrMask, b
                                        bool hasPaintServers, bool hasMarkers) {
   ChangedContent changes(registry, hasClipOrMask, hasClipOrMask || hasPaintServers || hasMarkers,
                          hasFeImage);
-  const std::vector<FeImageReference> feImageReferences =
-      hasFeImage ? FeImageReferences(registry) : std::vector<FeImageReference>{};
-  std::optional<std::unordered_map<Entity, std::vector<Entity>>> filterInheritors;
-  std::unordered_set<Entity> visitedFilters;
+  const std::function<bool()> invalidateFeImageHosts = FilterImageInvalidator(
+      registry, [&](Entity entity) { return changes.drawnWithAncestorsChanged(entity); },
+      [&](Entity host) { changes.markHost(host); });
   std::optional<std::unordered_map<Entity, std::vector<Entity>>> paintInheritors;
   std::unordered_set<Entity> visitedPaintServers;
   std::unordered_set<Entity> visitedMarkers;
@@ -825,10 +669,8 @@ void InvalidateReferencedResourcesLoop(Registry& registry, bool hasClipOrMask, b
     if (hasMarkers) {
       progressed = InvalidateMarkerHosts(registry, changes, visitedMarkers) || progressed;
     }
-    if (hasFeImage) {
-      progressed = InvalidateFeImageHosts(registry, changes, feImageReferences, filterInheritors,
-                                          visitedFilters) ||
-                   progressed;
+    if (invalidateFeImageHosts) {
+      progressed = invalidateFeImageHosts() || progressed;
     }
   }
 }
@@ -836,7 +678,7 @@ void InvalidateReferencedResourcesLoop(Registry& registry, bool hasClipOrMask, b
 /// Invalidates hosts of `<clipPath>`, `<mask>`, `<marker>`, `<feImage>`, and paint-server
 /// references.
 void InvalidateReferencedResources(Registry& registry) {
-  const bool hasFeImage = !registry.view<const FEImageComponent>().empty();
+  const bool hasFeImage = HasFilterImages(registry);
   const bool hasClipOrMask = !registry.view<const ClipPathComponent>().empty() ||
                              !registry.view<const MaskComponent>().empty();
   const bool hasPaintServers = !registry.view<const PatternComponent>().empty() ||
@@ -846,24 +688,6 @@ void InvalidateReferencedResources(Registry& registry) {
     InvalidateReferencedResourcesLoop(registry, hasClipOrMask, hasFeImage, hasPaintServers,
                                       hasMarkers);
   }
-}
-
-bool ReferencesChangedId(const Reference& reference,
-                         const std::unordered_set<RcString>& changedIds) {
-  if (reference.isExternal()) {
-    return false;
-  }
-  const RcString id = reference.decodedFragment();
-  return !id.empty() && changedIds.contains(id);
-}
-
-bool OptionalReferencesChangedId(const std::optional<Reference>& reference,
-                                 const std::unordered_set<RcString>& changedIds) {
-  return reference.has_value() && ReferencesChangedId(*reference, changedIds);
-}
-
-bool HrefReferencesChangedId(const RcString& href, const std::unordered_set<RcString>& changedIds) {
-  return !href.empty() && ReferencesChangedId(Reference(href), changedIds);
 }
 
 bool PaintServerReferencesChangedId(const std::optional<PaintServer>& paint,
@@ -954,34 +778,6 @@ void MarkRetargetedEntity(Registry& registry, Entity entity) {
   registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(kReferencedContentFlags);
 }
 
-void MarkRetargetedFilterHosts(Registry& registry, const std::unordered_set<RcString>& changedIds) {
-  std::unordered_set<Entity> visited;
-  std::vector<Entity> filters;
-  for (const auto& [entity, filter] : registry.view<const FilterComponent>().each()) {
-    if (OptionalReferencesChangedId(filter.href, changedIds) && visited.insert(entity).second) {
-      filters.push_back(entity);
-    }
-  }
-  for (const auto& [entity, image] : registry.view<const FEImageComponent>().each()) {
-    if (!HrefReferencesChangedId(image.href, changedIds)) {
-      continue;
-    }
-    if (const Entity filter = OwningFilter(registry, entity);
-        filter != entt::null && visited.insert(filter).second) {
-      filters.push_back(filter);
-    }
-  }
-  if (filters.empty()) {
-    return;
-  }
-  const std::unordered_map<Entity, std::vector<Entity>> inheritors = FilterInheritors(registry);
-  AddInheritingFilters(inheritors, visited, filters);
-  const std::unordered_set<Entity> filterSet(filters.begin(), filters.end());
-  for (const Entity host : FilterHosts(registry, filterSet)) {
-    MarkRetargetedEntity(registry, host);
-  }
-}
-
 void MarkRetargetedPaintServerInheritors(Registry& registry,
                                          const std::unordered_set<RcString>& changedIds) {
   for (const auto& [entity, pattern] : registry.view<const PatternComponent>().each()) {
@@ -1031,7 +827,9 @@ void InvalidateIdRetargetedReferences(Registry& registry,
   MarkRetargetedStyleHolders(registry, changedIds);
   MarkRetargetedUseAndTextPathHolders(registry, changedIds);
   MarkRetargetedPaintServerInheritors(registry, changedIds);
-  MarkRetargetedFilterHosts(registry, changedIds);
+  for (const Entity host : FilterHostsReferencingIds(registry, changedIds)) {
+    MarkRetargetedEntity(registry, host);
+  }
 }
 
 void InvalidateReferenceDependents(Registry& registry) {

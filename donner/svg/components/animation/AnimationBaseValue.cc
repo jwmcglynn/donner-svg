@@ -20,12 +20,11 @@
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
-#include "donner/svg/components/animation/AnimationNumericAttributes.h"
+#include "donner/svg/components/animation/AnimationFilterValues.h"
+#include "donner/svg/components/animation/AnimationInheritedValue.h"
 #include "donner/svg/components/animation/AnimationPathValue.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
@@ -429,25 +428,6 @@ std::optional<std::string> GeometryBaseValue(Registry& registry, Entity target,
       registry, target, attribute, context, budget);
 }
 
-std::optional<bool> SampledBoundingBoxUnits(Registry& registry, Entity target,
-                                            std::string_view attribute) {
-  const auto* values = registry.try_get<AnimatedValuesComponent>(target);
-  if (!values) {
-    return std::nullopt;
-  }
-  const auto it = values->overrides.find(std::string(attribute));
-  if (it == values->overrides.end()) {
-    return std::nullopt;
-  }
-  if (it->second == "userSpaceOnUse") {
-    return false;
-  }
-  if (it->second == "objectBoundingBox") {
-    return true;
-  }
-  return std::nullopt;
-}
-
 std::optional<RcString> InheritanceReference(Registry& registry, Entity target,
                                              AnimationResourceBudget& budget) {
   if (const auto* values = registry.try_get<AnimatedValuesComponent>(target)) {
@@ -470,51 +450,6 @@ std::optional<RcString> InheritanceReference(Registry& registry, Entity target,
   return href && budget.reserveSourceBytes(href->size()) ? href : std::nullopt;
 }
 
-template <typename Component, typename Value, typename Reader>
-std::optional<Value> InheritedResourceValue(Registry& registry, Entity target,
-                                            AnimationResourceBudget& budget, Reader read) {
-  std::unordered_set<Entity> visited;
-  while (budget.reserveGeometryWork(1) && visited.insert(target).second) {
-    const auto* component = registry.try_get<Component>(target);
-    if (!component || !IsAnimationInSvgNamespace(registry, target)) {
-      return std::nullopt;
-    }
-    if (auto value = read(*component, target)) {
-      return value;
-    }
-    const auto href = InheritanceReference(registry, target, budget);
-    if (!href) {
-      return std::nullopt;
-    }
-    const auto reference = Reference(*href).resolve(registry);
-    if (!reference) {
-      return std::nullopt;
-    }
-    target = reference->handle.entity();
-  }
-  return std::nullopt;
-}
-
-template <typename Component, typename Value>
-std::optional<Value> InheritedResourceField(Registry& registry, Entity target,
-                                            std::optional<Value> Component::* field,
-                                            AnimationResourceBudget& budget,
-                                            std::string_view unitAttribute = {}) {
-  return InheritedResourceValue<Component, Value>(
-      registry, target, budget,
-      [&](const Component& component, Entity entity) -> std::optional<Value> {
-        if constexpr (requires {
-                        Value::ObjectBoundingBox;
-                        Value::UserSpaceOnUse;
-                      }) {
-          if (const auto boxUnits = SampledBoundingBoxUnits(registry, entity, unitAttribute)) {
-            return *boxUnits ? Value::ObjectBoundingBox : Value::UserSpaceOnUse;
-          }
-        }
-        return component.*field;
-      });
-}
-
 std::optional<Lengthd> LinearGradientBaseLength(Registry& registry, Entity target,
                                                 std::string_view name,
                                                 AnimationResourceBudget& budget) {
@@ -534,7 +469,8 @@ std::optional<Lengthd> LinearGradientBaseLength(Registry& registry, Entity targe
                                   {"y2", &LinearGradientComponent::y2, defaults.y2}};
   for (const auto& item : attributes) {
     if (item.name == name) {
-      return InheritedResourceField(registry, target, item.field, budget).value_or(item.fallback);
+      return InheritedResourceField(registry, target, item.field, budget, InheritanceReference)
+          .value_or(item.fallback);
     }
   }
   return std::nullopt;
@@ -559,12 +495,14 @@ std::optional<Lengthd> RadialGradientBaseLength(Registry& registry, Entity targe
                                   {"fr", &RadialGradientComponent::fr, defaults.fr}};
   for (const auto& item : attributes) {
     if (item.name == name) {
-      return InheritedResourceField(registry, target, item.field, budget).value_or(item.fallback);
+      return InheritedResourceField(registry, target, item.field, budget, InheritanceReference)
+          .value_or(item.fallback);
     }
   }
   if (name == "fx" || name == "fy") {
     const auto field = name == "fx" ? &RadialGradientComponent::fx : &RadialGradientComponent::fy;
-    if (auto value = InheritedResourceField(registry, target, field, budget)) {
+    if (auto value =
+            InheritedResourceField(registry, target, field, budget, InheritanceReference)) {
       return value;
     }
     return RadialGradientBaseLength(registry, target, name == "fx" ? "cx" : "cy", budget);
@@ -601,7 +539,7 @@ std::optional<std::string> PatternBaseValue(Registry& registry, Entity target,
     }
     SizedElementProperties properties;
     const auto value = InheritedResourceValue<PatternComponent, Property<Lengthd>>(
-        registry, target, budget,
+        registry, target, budget, InheritanceReference,
         [field, &budget](const PatternComponent& pattern,
                          Entity) -> std::optional<Property<Lengthd>> {
           const auto& property = pattern.sizeProperties.*field;
@@ -629,63 +567,27 @@ std::optional<std::string> PatternBaseValue(Registry& registry, Entity target,
   return std::nullopt;
 }
 
-std::optional<std::string> FilterRegionBaseValue(Registry& registry, Entity target,
-                                                 std::string_view name,
-                                                 const AnimationValueContext& context,
-                                                 AnimationResourceBudget& budget) {
-  if (!registry.all_of<FilterComponent>(target)) {
-    return std::nullopt;
-  }
-  using Field = std::optional<Lengthd> FilterComponent::*;
-  const std::pair<std::string_view, Field> fields[] = {{"x", &FilterComponent::x},
-                                                       {"y", &FilterComponent::y},
-                                                       {"width", &FilterComponent::width},
-                                                       {"height", &FilterComponent::height}};
-  for (const auto& [attribute, field] : fields) {
-    if (attribute == name) {
-      const Lengthd fallback(name == "x" || name == "y" ? -10 : 120, Lengthd::Unit::Percent);
-      return SerializeValue(
-          InheritedResourceField(registry, target, field, budget).value_or(fallback), context);
-    }
-  }
-  return std::nullopt;
-}
-
 bool ResourceUsesBoundingBoxUnits(Registry& registry, Entity target,
                                   AnimationResourceBudget& budget) {
   if (registry.all_of<GradientComponent>(target)) {
     return InheritedResourceField(registry, target, &GradientComponent::gradientUnits, budget,
-                                  "gradientUnits")
+                                  InheritanceReference, "gradientUnits")
                .value_or(GradientUnits::Default) == GradientUnits::ObjectBoundingBox;
   }
   if (registry.all_of<PatternComponent>(target)) {
     return InheritedResourceField(registry, target, &PatternComponent::patternUnits, budget,
-                                  "patternUnits")
+                                  InheritanceReference, "patternUnits")
                .value_or(PatternUnits::Default) == PatternUnits::ObjectBoundingBox;
   }
-  if (registry.all_of<FilterComponent>(target)) {
-    return InheritedResourceField(registry, target, &FilterComponent::filterUnits, budget,
-                                  "filterUnits")
-               .value_or(FilterUnits::Default) == FilterUnits::ObjectBoundingBox;
-  }
-  if (registry.all_of<FilterPrimitiveComponent>(target)) {
-    const auto* tree = registry.try_get<donner::components::TreeComponent>(target);
-    if (tree && registry.all_of<FilterComponent>(tree->parent())) {
-      return InheritedResourceField(registry, tree->parent(), &FilterComponent::primitiveUnits,
-                                    budget, "primitiveUnits")
-                 .value_or(PrimitiveUnits::Default) == PrimitiveUnits::ObjectBoundingBox;
-    }
+  if (const auto boxUnits =
+          FilterUsesBoundingBoxUnits(registry, target, budget, InheritanceReference)) {
+    return *boxUnits;
   }
   if (const auto* mask = registry.try_get<MaskComponent>(target)) {
     return SampledBoundingBoxUnits(registry, target, "maskUnits")
         .value_or(mask->maskUnits == MaskUnits::ObjectBoundingBox);
   }
   return false;
-}
-
-std::string NumberPair(double first, double second) {
-  return donner::detail::FormatNumberForSVG(first) + " " +
-         donner::detail::FormatNumberForSVG(second);
 }
 
 template <typename Component>
@@ -824,19 +726,6 @@ std::optional<std::string> LayoutBaseValue(Registry& registry, Entity target, st
       textPath && name == "startOffset") {
     return SerializeValue(textPath->startOffset.value_or(Lengthd()), context);
   }
-  if (const auto* primitive = registry.try_get<FilterPrimitiveComponent>(target)) {
-    using Field = std::optional<Lengthd> FilterPrimitiveComponent::*;
-    const std::pair<std::string_view, Field> fields[] = {
-        {"x", &FilterPrimitiveComponent::x},
-        {"y", &FilterPrimitiveComponent::y},
-        {"width", &FilterPrimitiveComponent::width},
-        {"height", &FilterPrimitiveComponent::height}};
-    for (const auto& [attribute, field] : fields) {
-      if (attribute == name && (primitive->*field).has_value()) {
-        return SerializeValue(*(primitive->*field), context);
-      }
-    }
-  }
   if (auto value =
           LayoutLengthBaseValue<MarkerComponent>(registry, target, name,
                                                  {{"markerWidth", &MarkerComponent::markerWidth},
@@ -867,132 +756,6 @@ std::optional<std::string> LayoutBaseValue(Registry& registry, Entity target, st
   return std::nullopt;
 }
 
-std::string FilterInputBaseValue(const std::optional<FilterInput>& input,
-                                 AnimationResourceBudget& budget) {
-  if (!input || std::holds_alternative<FilterInput::Previous>(input->value)) {
-    // An empty underlying sample leaves the implicit previous-input binding untouched.
-    return {};
-  }
-  if (const auto* named = std::get_if<FilterInput::Named>(&input->value)) {
-    return budget.reserveSourceBytes(named->name.size()) ? named->name.str() : std::string{};
-  }
-  switch (std::get<FilterStandardInput>(input->value)) {
-    case FilterStandardInput::SourceGraphic: return "SourceGraphic";
-    case FilterStandardInput::SourceAlpha: return "SourceAlpha";
-    case FilterStandardInput::FillPaint: return "FillPaint";
-    case FilterStandardInput::StrokePaint: return "StrokePaint";
-    case FilterStandardInput::BackgroundImage: return "BackgroundImage";
-    case FilterStandardInput::BackgroundAlpha: return "BackgroundAlpha";
-  }
-  return {};
-}
-
-std::optional<std::string> FilterReferenceBaseValue(Registry& registry, Entity target,
-                                                    std::string_view name,
-                                                    AnimationResourceBudget& budget) {
-  if (const auto* primitive = registry.try_get<FilterPrimitiveComponent>(target)) {
-    if (name == "in" || name == "in2") {
-      return FilterInputBaseValue(name == "in" ? primitive->in : primitive->in2, budget);
-    }
-    if (name == "result") {
-      return primitive->result && budget.reserveSourceBytes(primitive->result->size())
-                 ? primitive->result->str()
-                 : std::string{};
-    }
-  }
-  if (name == "in") {
-    if (const auto* merge = registry.try_get<FEMergeNodeComponent>(target)) {
-      return FilterInputBaseValue(merge->in, budget);
-    }
-  }
-  return std::nullopt;
-}
-
-std::optional<std::string> FilterPairBaseValue(Registry& registry, Entity target,
-                                               std::string_view name) {
-  if (name == "stdDeviation") {
-    if (const auto* blur = registry.try_get<FEGaussianBlurComponent>(target)) {
-      return NumberPair(blur->stdDeviationX, blur->stdDeviationY);
-    }
-    if (const auto* shadow = registry.try_get<FEDropShadowComponent>(target)) {
-      return NumberPair(shadow->stdDeviationX, shadow->stdDeviationY);
-    }
-  }
-  if (name == "radius") {
-    if (const auto* morph = registry.try_get<FEMorphologyComponent>(target)) {
-      return NumberPair(morph->radiusX, morph->radiusY);
-    }
-  }
-  if (name == "baseFrequency") {
-    if (const auto* noise = registry.try_get<FETurbulenceComponent>(target)) {
-      return NumberPair(noise->baseFrequencyX, noise->baseFrequencyY);
-    }
-  }
-  if (name == "order") {
-    if (const auto* convolution = registry.try_get<FEConvolveMatrixComponent>(target)) {
-      return NumberPair(convolution->orderX, convolution->orderY);
-    }
-  }
-  return std::nullopt;
-}
-
-std::optional<std::string> FilterIntegerBaseValue(Registry& registry, Entity target,
-                                                  std::string_view name,
-                                                  const AnimationValueContext& context) {
-  if (name == "numOctaves") {
-    if (const auto* noise = registry.try_get<FETurbulenceComponent>(target)) {
-      return SerializeValue(noise->numOctaves, context);
-    }
-  }
-  const auto* convolution = registry.try_get<FEConvolveMatrixComponent>(target);
-  if (!convolution) {
-    return std::nullopt;
-  }
-  if (name == "targetX") {
-    return SerializeValue(convolution->targetX.value_or(convolution->orderX / 2), context);
-  }
-  if (name == "targetY") {
-    return SerializeValue(convolution->targetY.value_or(convolution->orderY / 2), context);
-  }
-  return std::nullopt;
-}
-
-std::optional<std::string> FilterNumberBaseValue(Registry& registry, Entity target,
-                                                 std::string_view name,
-                                                 const AnimationValueContext& context,
-                                                 AnimationResourceBudget& budget) {
-  if (auto pair = FilterPairBaseValue(registry, target, name)) {
-    return pair;
-  }
-  if (auto integer = FilterIntegerBaseValue(registry, target, name, context)) {
-    return integer;
-  }
-  if (name == "divisor") {
-    if (const auto* convolution = registry.try_get<FEConvolveMatrixComponent>(target);
-        convolution && !convolution->divisor) {
-      if (!budget.reserveGeometryWork(convolution->kernelMatrix.size())) {
-        return std::string{};
-      }
-      double sum = 0;
-      for (double value : convolution->kernelMatrix) {
-        sum += value;
-      }
-      return SerializeValue(sum == 0 ? 1 : sum, context);
-    }
-  }
-  std::optional<std::string> result;
-  VisitAnimationNumberAttribute(
-      registry, target, name, [&](const auto& component, auto field, auto) {
-        const auto& value = component.*field;
-        if constexpr (requires { value.has_value(); }) {
-          result = value ? SerializeValue(*value, context) : std::optional(std::string{});
-        } else {
-          result = SerializeValue(value, context);
-        }
-      });
-  return result;
-}
-
 enum class AttributeTrait : uint16_t {
   None = 0,
   Reference = 1 << 0,
@@ -1000,9 +763,6 @@ enum class AttributeTrait : uint16_t {
   Integer = 1 << 2,
   MarkerAngle = 1 << 3,
   StopPercentage = 1 << 4,
-  ColorMatrixList = 1 << 5,
-  ConvolveList = 1 << 6,
-  FunctionList = 1 << 7,
 };
 
 constexpr AttributeTrait operator|(AttributeTrait lhs, AttributeTrait rhs) {
@@ -1056,10 +816,6 @@ const AnimationAttributeTraits& LookupAnimationAttributeTraits(std::string_view 
       AnimationAttributeTraits{"targetY", Lengthd::Extent::Mixed, AttributeTrait::Integer},
       AnimationAttributeTraits{"orient", Lengthd::Extent::Mixed, AttributeTrait::MarkerAngle},
       AnimationAttributeTraits{"offset", Lengthd::Extent::Mixed, AttributeTrait::StopPercentage},
-      AnimationAttributeTraits{"values", Lengthd::Extent::Mixed, AttributeTrait::ColorMatrixList},
-      AnimationAttributeTraits{"kernelMatrix", Lengthd::Extent::Mixed,
-                               AttributeTrait::ConvolveList},
-      AnimationAttributeTraits{"tableValues", Lengthd::Extent::Mixed, AttributeTrait::FunctionList},
   };
   static constexpr AnimationAttributeTraits kDefault{""};
   const auto found = std::find_if(kTraits.begin(), kTraits.end(),
@@ -1073,18 +829,12 @@ void ConfigureNumericContext(Registry& registry, Entity target, std::string_view
   context.percentageNumbers =
       HasTrait(traits, AttributeTrait::StopPercentage) && registry.all_of<StopComponent>(target);
   const bool scalar =
-      context.percentageNumbers || context.integerValue ||
-      VisitAnimationNumberAttribute(registry, target, name, [](const auto&, auto, auto) {});
+      context.percentageNumbers || context.integerValue || HasFilterNumber(registry, target, name);
   if (scalar || context.numberPair) {
     context.maximumNumbers = context.numberPair ? 2 : 1;
   }
-  if ((HasTrait(traits, AttributeTrait::ColorMatrixList) &&
-       registry.all_of<FEColorMatrixComponent>(target)) ||
-      (HasTrait(traits, AttributeTrait::ConvolveList) &&
-       registry.all_of<FEConvolveMatrixComponent>(target)) ||
-      (HasTrait(traits, AttributeTrait::FunctionList) &&
-       registry.all_of<FEFuncComponent>(target))) {
-    context.maximumNumbers = AnimatedFilterListCapacity(name);
+  if (const std::size_t capacity = FilterListCapacity(registry, target, name)) {
+    context.maximumNumbers = capacity;
     context.keepLeadingNumbers = true;
   }
 }
@@ -1239,9 +989,9 @@ std::optional<RcString> AnimationReferenceValue(Registry& registry, Entity entit
     case ElementType::LinearGradient:
     case ElementType::RadialGradient: return ReadReference<GradientComponent>(registry, entity);
     case ElementType::Pattern: return ReadReference<PatternComponent>(registry, entity);
-    case ElementType::Filter: return ReadReference<FilterComponent>(registry, entity);
+    case ElementType::Filter:
+    case ElementType::FeImage: return FilterReferenceValue(registry, entity);
     case ElementType::Image: return ReadReference<ImageComponent>(registry, entity);
-    case ElementType::FeImage: return ReadReference<FEImageComponent>(registry, entity);
     case ElementType::TextPath: return ReadReference<TextPathComponent>(registry, entity);
     default: {
       const auto* attributes = registry.try_get<donner::components::AttributesComponent>(entity);
@@ -1295,7 +1045,7 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
   context.integerValue = HasTrait(traits, AttributeTrait::Integer);
   if (traits.name == "order") {
     // An order above the limit stays unrounded, so it fails closed as an authored one does.
-    context.maximumInteger = kMaximumFilterConvolveOrder;
+    context.maximumInteger = MaximumFilterOrder();
   }
 }
 
@@ -1521,7 +1271,8 @@ static std::optional<std::string> AnimationBaseOrUnderlyingValue(
   if (auto value = PatternBaseValue(registry, target, attribute, context, budget)) {
     return *value;
   }
-  if (auto value = FilterRegionBaseValue(registry, target, attribute, context, budget)) {
+  if (auto value =
+          FilterRegionBaseValue(registry, target, attribute, budget, InheritanceReference)) {
     return *value;
   }
   if (auto* sized = registry.try_get<SizedElementComponent>(target)) {
@@ -1529,10 +1280,7 @@ static std::optional<std::string> AnimationBaseOrUnderlyingValue(
       return *value;
     }
   }
-  if (auto value = FilterReferenceBaseValue(registry, target, attribute, budget)) {
-    return *value;
-  }
-  if (auto value = FilterNumberBaseValue(registry, target, attribute, context, budget)) {
+  if (auto value = FilterAttributeBaseValue(registry, target, attribute, budget)) {
     return *value;
   }
   if (attribute == "href" || attribute == "xlink:href") {

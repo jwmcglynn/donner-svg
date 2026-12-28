@@ -7,7 +7,7 @@
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/paint/StopComponent.h"
 
 namespace donner::svg::components {
@@ -280,16 +280,8 @@ void SeedResourceColors(const Registry& registry, Entity source, PropertyRegistr
   if (const auto* stop = registry.try_get<StopComponent>(source)) {
     SeedResourceColor(properties.stopColor, &stop->properties.stopColor);
   }
-  if (const auto* flood = registry.try_get<FEFloodComponent>(source)) {
-    SeedResourceColor(properties.floodColor, &flood->floodColor);
-  } else if (const auto* shadow = registry.try_get<FEDropShadowComponent>(source)) {
-    SeedResourceColor(properties.floodColor, &shadow->floodColor);
-  }
-  if (const auto* diffuse = registry.try_get<FEDiffuseLightingComponent>(source)) {
-    SeedResourceColor(properties.lightingColor, &diffuse->lightingColor);
-  } else if (const auto* specular = registry.try_get<FESpecularLightingComponent>(source)) {
-    SeedResourceColor(properties.lightingColor, &specular->lightingColor);
-  }
+  SeedResourceColor(properties.floodColor, FilterFloodColor(registry, source));
+  SeedResourceColor(properties.lightingColor, FilterLightingColor(registry, source));
 }
 
 struct DefaultPaintProperties {

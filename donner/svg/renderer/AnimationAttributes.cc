@@ -17,12 +17,8 @@
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
-#include "donner/svg/components/animation/AnimationNumericAttributes.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationValueMath.h"
-#include "donner/svg/components/filter/FilterAttributeParser.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
@@ -44,89 +40,11 @@
 #include "donner/svg/parser/PathParser.h"
 #include "donner/svg/parser/PreserveAspectRatioParser.h"
 #include "donner/svg/parser/ViewBoxParser.h"
+#include "donner/svg/renderer/AnimationFilterAttributes.h"
+#include "donner/svg/renderer/AnimationSeparatedFields.h"
 
 namespace donner::svg::components {
 namespace {
-
-template <typename Value>
-std::size_t RetainedValueBytes(const Value& value) {
-  if constexpr (std::is_same_v<Value, RcString>) {
-    return sizeof(Value) + value.size();
-  } else if constexpr (std::is_same_v<Value, FilterInput>) {
-    const auto* named = std::get_if<FilterInput::Named>(&value.value);
-    return sizeof(Value) + (named ? named->name.size() : 0);
-  } else if constexpr (requires { value.retainedBytes(); }) {
-    return value.retainedBytes().value_or(AnimationResourceBudget::kMaximumOutputBytes + 1);
-  } else if constexpr (requires {
-                         value.has_value();
-                         *value;
-                       }) {
-    return sizeof(Value) + (value ? RetainedValueBytes(*value) : 0);
-  } else if constexpr (requires {
-                         value.capacity();
-                         typename Value::value_type;
-                       }) {
-    return sizeof(Value) + value.capacity() * sizeof(typename Value::value_type);
-  } else {
-    return sizeof(Value);
-  }
-}
-
-UTILS_NOINLINE bool ReserveAttributeBackupBudget(Registry& registry, std::size_t retainedBytes) {
-  return registry.ctx().get<AnimationResourceBudget>().reserveOutput(retainedBytes);
-}
-
-template <typename BaseComponent, typename AnimatedComponent, typename Field>
-UTILS_NOINLINE bool SetSeparatedField(Registry& registry, Entity entity,
-                                      Field AnimatedComponent::* field,
-                                      std::type_identity_t<Field> applied) {
-  if (!registry.all_of<BaseComponent>(entity)) {
-    return false;
-  }
-  if (!ReserveAttributeBackupBudget(registry, RetainedValueBytes(applied))) {
-    return true;
-  }
-  registry.get_or_emplace<AnimatedComponent>(entity).*field = std::move(applied);
-  return true;
-}
-
-template <typename AnimatedComponent, typename Field>
-UTILS_NOINLINE bool EmplaceSeparatedField(Registry& registry, Entity entity,
-                                          Field AnimatedComponent::* field,
-                                          std::type_identity_t<Field> applied) {
-  if (!ReserveAttributeBackupBudget(registry, RetainedValueBytes(applied))) {
-    return true;
-  }
-  registry.get_or_emplace<AnimatedComponent>(entity).*field = std::move(applied);
-  return true;
-}
-
-std::optional<double> Number(std::string_view value) {
-  const parser::CssAttributeText attribute(value);
-  value = StringUtils::TrimCssWhitespace(attribute.text());
-  const auto result = donner::parser::NumberParser::Parse(value);
-  if (result.hasError() || result.result().consumedChars != value.size() ||
-      !std::isfinite(result.result().number)) {
-    return std::nullopt;
-  }
-  return result.result().number;
-}
-
-/// Set \p field to the entry of \p values named \p value. Unknown keywords change nothing.
-/// @return Whether \p entity has a \p BaseComponent.
-template <typename BaseComponent, typename AnimatedComponent, typename Value, std::size_t N>
-UTILS_NOINLINE bool SetSeparatedKeyword(Registry& registry, Entity entity,
-                                        std::optional<Value> AnimatedComponent::* field,
-                                        std::string_view value,
-                                        const std::pair<std::string_view, Value> (&values)[N]) {
-  const RcString keyword = parser::KeywordText(value);
-  for (const auto& [candidate, parsed] : values) {
-    if (keyword == candidate) {
-      return SetSeparatedField<BaseComponent>(registry, entity, field, parsed);
-    }
-  }
-  return registry.all_of<BaseComponent>(entity);
-}
 
 bool ApplyLinearGradientLength(Registry& registry, Entity entity, std::string_view name,
                                Lengthd length) {
@@ -176,327 +94,6 @@ UTILS_NOINLINE bool ApplyGradientLength(Registry& registry, Entity entity, std::
          ApplyRadialGradientLength(registry, entity, name, length);
 }
 
-UTILS_NOINLINE bool ApplyFilterNumber(Registry& registry, Entity entity, std::string_view name,
-                                      double value) {
-  return VisitAnimationNumberAttribute(
-      registry, entity, name, [&](const auto& component, auto, auto field) {
-        (void)SetSeparatedField<std::decay_t<decltype(component)>>(registry, entity, field, value);
-      });
-}
-
-/// Parse an animated number list.
-/// @param value Sampled value.
-/// @param keepLeading When nonzero, keep at most this many numbers of a longer list without
-///   reading the rest; otherwise reject a list over the general animation number cap.
-std::optional<std::vector<double>> AnimationNumbers(std::string_view value,
-                                                    std::size_t keepLeading = 0) {
-  std::vector<double> result;
-  const parser::CssAttributeText attribute(value);
-  value = StringUtils::TrimWhitespace(attribute.text());
-  while (!value.empty()) {
-    if (keepLeading != 0 && result.size() == keepLeading) {
-      break;
-    }
-    const auto parsed = donner::parser::NumberParser::Parse(value);
-    if (parsed.hasError() || !std::isfinite(parsed.result().number) ||
-        (keepLeading == 0 && result.size() >= AnimationResourceBudget::kMaximumNumbersPerValue)) {
-      return std::nullopt;
-    }
-    result.push_back(parsed.result().number);
-    value.remove_prefix(parsed.result().consumedChars);
-    value = StringUtils::TrimWhitespace(value);
-    if (!value.empty() && value.front() == ',') {
-      value = StringUtils::TrimWhitespace(value.substr(1));
-    }
-  }
-  return result.empty() ? std::nullopt : std::optional(std::move(result));
-}
-
-UTILS_NOINLINE bool ApplyFilterList(Registry& registry, Entity entity, std::string_view name,
-                                    std::string_view value) {
-  if (name != "values" && name != "kernelMatrix" && name != "tableValues") {
-    return false;
-  }
-  const auto numbers = AnimationNumbers(value, AnimatedFilterListCapacity(name));
-  if (!numbers) {
-    return true;
-  }
-  if (name == "values") {
-    (void)SetSeparatedField<FEColorMatrixComponent>(
-        registry, entity, &AnimatedFEColorMatrixComponent::values, *numbers);
-  }
-  if (name == "kernelMatrix") {
-    (void)SetSeparatedField<FEConvolveMatrixComponent>(
-        registry, entity, &AnimatedFEConvolveMatrixComponent::kernelMatrix, *numbers);
-  }
-  if (name == "tableValues") {
-    (void)SetSeparatedField<FEFuncComponent>(registry, entity,
-                                             &AnimatedFEFuncComponent::tableValues, *numbers);
-  }
-  return true;
-}
-
-/// Parse an animated attribute of one or two finite numbers.
-std::optional<Vector2d> AnimationNumberPair(std::string_view value) {
-  const std::optional<Vector2d> pair = ParseFilterNumberPair(value);
-  if (!pair || !std::isfinite(pair->x) || !std::isfinite(pair->y)) {
-    return std::nullopt;
-  }
-  return pair;
-}
-
-UTILS_NOINLINE bool ApplyFilterPair(Registry& registry, Entity entity, std::string_view name,
-                                    std::string_view value) {
-  if (name != "baseFrequency" && name != "radius") {
-    return false;
-  }
-  const std::optional<Vector2d> pair = AnimationNumberPair(value);
-  if (!pair) {
-    return true;
-  }
-  if (name == "baseFrequency") {
-    (void)SetSeparatedField<FETurbulenceComponent>(
-        registry, entity, &AnimatedFETurbulenceComponent::baseFrequency, *pair);
-  } else {
-    (void)SetSeparatedField<FEMorphologyComponent>(registry, entity,
-                                                   &AnimatedFEMorphologyComponent::radius, *pair);
-  }
-  return true;
-}
-
-std::optional<int> AnimationInteger(double value, int minimum, int maximum) {
-  if (!std::isfinite(value) || value < minimum || value > maximum) {
-    return std::nullopt;
-  }
-  return static_cast<int>(value);
-}
-
-/// Apply an animated feConvolveMatrix order of one or two numbers. An order over the limit fails
-/// closed, as the parser does for an authored one; other invalid orders are ignored.
-void ApplyConvolveOrder(Registry& registry, Entity entity, const std::vector<double>& numbers) {
-  if (numbers.size() > 2) {
-    return;
-  }
-  const auto x = AnimationInteger(numbers.front(), 1, kMaximumFilterConvolveOrder);
-  const auto y = AnimationInteger(numbers.back(), 1, kMaximumFilterConvolveOrder);
-  using Animated = AnimatedFEConvolveMatrixComponent;
-  std::optional<Animated::Order> order;
-  if (x && y) {
-    order = Animated::Order{*x, *y, false};
-  } else if ((x ? numbers.back() : numbers.front()) > kMaximumFilterConvolveOrder) {
-    const FEConvolveMatrixComponent defaults;
-    order = Animated::Order{defaults.orderX, defaults.orderY, true};
-  }
-  if (order) {
-    (void)SetSeparatedField<FEConvolveMatrixComponent>(registry, entity, &Animated::order, order);
-  }
-}
-
-bool ApplyFilterInteger(Registry& registry, Entity entity, std::string_view name,
-                        std::string_view value) {
-  if (name != "order" && name != "numOctaves" && name != "targetX" && name != "targetY") {
-    return false;
-  }
-  const auto numbers = AnimationNumbers(value);
-  if (!numbers) {
-    return true;
-  }
-  if (name == "order") {
-    ApplyConvolveOrder(registry, entity, *numbers);
-    return true;
-  }
-  if (numbers->size() != 1) {
-    return true;
-  }
-  const auto number = AnimationInteger(numbers->front(), std::numeric_limits<int>::min(),
-                                       std::numeric_limits<int>::max());
-  if (!number) {
-    return true;
-  }
-  if (name == "numOctaves") {
-    return SetSeparatedField<FETurbulenceComponent>(
-        registry, entity, &AnimatedFETurbulenceComponent::numOctaves, *number);
-  }
-  const auto field = name == "targetX" ? &AnimatedFEConvolveMatrixComponent::targetX
-                                       : &AnimatedFEConvolveMatrixComponent::targetY;
-  return SetSeparatedField<FEConvolveMatrixComponent>(registry, entity, field, *number);
-}
-
-bool ApplyFilterBoolean(Registry& registry, Entity entity, std::string_view name,
-                        std::string_view value) {
-  if (name != "preserveAlpha" && name != "stitchTiles") {
-    return false;
-  }
-  const RcString keyword = parser::KeywordText(value);
-  if (name == "preserveAlpha" && (keyword == "true" || keyword == "false")) {
-    return SetSeparatedField<FEConvolveMatrixComponent>(
-        registry, entity, &AnimatedFEConvolveMatrixComponent::preserveAlpha, keyword == "true");
-  }
-  if (name == "stitchTiles" && (keyword == "stitch" || keyword == "noStitch")) {
-    return SetSeparatedField<FETurbulenceComponent>(
-        registry, entity, &AnimatedFETurbulenceComponent::stitchTiles, keyword == "stitch");
-  }
-  return false;
-}
-
-bool ApplyFilterEdgeMode(Registry& registry, Entity entity, std::string_view name,
-                         std::string_view value) {
-  if (name != "edgeMode") {
-    return false;
-  }
-  using Convolve = FEConvolveMatrixComponent::EdgeMode;
-  using Blur = FEGaussianBlurComponent::EdgeMode;
-  struct EdgeModeEntry {
-    std::string_view keyword;
-    Convolve convolve;
-    Blur blur;
-  };
-  static constexpr EdgeModeEntry entries[] = {
-      {"none", Convolve::None, Blur::None},
-      {"duplicate", Convolve::Duplicate, Blur::Duplicate},
-      {"wrap", Convolve::Wrap, Blur::Wrap},
-  };
-  const RcString keyword = parser::KeywordText(value);
-  for (const auto& entry : entries) {
-    if (keyword == entry.keyword) {
-      return SetSeparatedField<FEConvolveMatrixComponent>(
-                 registry, entity, &AnimatedFEConvolveMatrixComponent::edgeMode, entry.convolve) ||
-             SetSeparatedField<FEGaussianBlurComponent, AnimatedFEGaussianBlurComponent>(
-                 registry, entity, &AnimatedFEGaussianBlurComponent::edgeMode, entry.blur);
-    }
-  }
-  return true;
-}
-
-bool ApplyFilterChannel(Registry& registry, Entity entity, std::string_view name,
-                        std::string_view value) {
-  if (name != "xChannelSelector" && name != "yChannelSelector") {
-    return false;
-  }
-  using Channel = FEDisplacementMapComponent::Channel;
-  static constexpr std::pair<std::string_view, Channel> values[] = {
-      {"R", Channel::R}, {"G", Channel::G}, {"B", Channel::B}, {"A", Channel::A}};
-  const auto field = name == "xChannelSelector"
-                         ? &AnimatedFEDisplacementMapComponent::xChannelSelector
-                         : &AnimatedFEDisplacementMapComponent::yChannelSelector;
-  (void)SetSeparatedKeyword<FEDisplacementMapComponent>(registry, entity, field, value, values);
-  return true;
-}
-
-bool IsFilterReferenceAttribute(std::string_view name) {
-  return name == "in" || name == "in2" || name == "result";
-}
-
-bool ApplyFilterReference(Registry& registry, Entity entity, std::string_view name,
-                          std::string_view value) {
-  if (!IsFilterReferenceAttribute(name) ||
-      !registry.any_of<FilterPrimitiveComponent, FEMergeNodeComponent>(entity)) {
-    return false;
-  }
-  if (!registry.ctx().get<AnimationResourceBudget>().reserveOutput(value.size())) {
-    return true;
-  }
-  if (name == "result") {
-    return SetSeparatedField<FilterPrimitiveComponent, AnimatedFilterPrimitiveComponent>(
-        registry, entity, &AnimatedFilterPrimitiveComponent::result, RcString(value));
-  }
-  const auto input = FilterInput::FromAttribute(value);
-  if (name == "in2") {
-    return SetSeparatedField<FilterPrimitiveComponent, AnimatedFilterPrimitiveComponent>(
-        registry, entity, &AnimatedFilterPrimitiveComponent::in2, input);
-  }
-  return SetSeparatedField<FilterPrimitiveComponent, AnimatedFilterPrimitiveComponent>(
-             registry, entity, &AnimatedFilterPrimitiveComponent::in, input) ||
-         SetSeparatedField<FEMergeNodeComponent>(registry, entity,
-                                                 &AnimatedFEMergeNodeComponent::in, input);
-}
-
-UTILS_NOINLINE bool ApplyFilterControl(Registry& registry, Entity entity, std::string_view name,
-                                       std::string_view value) {
-  return ApplyFilterInteger(registry, entity, name, value) ||
-         ApplyFilterBoolean(registry, entity, name, value) ||
-         ApplyFilterEdgeMode(registry, entity, name, value) ||
-         ApplyFilterChannel(registry, entity, name, value) ||
-         ApplyFilterReference(registry, entity, name, value);
-}
-
-bool ApplyCompositeOperator(Registry& registry, Entity entity, std::string_view value) {
-  using Operator = FECompositeComponent::Operator;
-  static constexpr std::pair<std::string_view, Operator> values[] = {
-      {"over", Operator::Over},
-      {"in", Operator::In},
-      {"out", Operator::Out},
-      {"atop", Operator::Atop},
-      {"xor", Operator::Xor},
-      {"lighter", Operator::Lighter},
-      {"arithmetic", Operator::Arithmetic},
-  };
-  return SetSeparatedKeyword<FECompositeComponent>(
-      registry, entity, &AnimatedFECompositeComponent::op, value, values);
-}
-
-bool ApplyMorphologyOperator(Registry& registry, Entity entity, std::string_view value) {
-  using Operator = FEMorphologyComponent::Operator;
-  static constexpr std::pair<std::string_view, Operator> values[] = {
-      {"erode", Operator::Erode},
-      {"dilate", Operator::Dilate},
-  };
-  return SetSeparatedKeyword<FEMorphologyComponent>(
-      registry, entity, &AnimatedFEMorphologyComponent::op, value, values);
-}
-
-bool ApplyFilterOperator(Registry& registry, Entity entity, std::string_view value) {
-  return ApplyCompositeOperator(registry, entity, value) ||
-         ApplyMorphologyOperator(registry, entity, value);
-}
-
-bool ApplyColorMatrixType(Registry& registry, Entity entity, std::string_view value) {
-  using Type = FEColorMatrixComponent::Type;
-  static constexpr std::pair<std::string_view, Type> values[] = {
-      {"matrix", Type::Matrix},
-      {"saturate", Type::Saturate},
-      {"hueRotate", Type::HueRotate},
-      {"luminanceToAlpha", Type::LuminanceToAlpha},
-  };
-  return SetSeparatedKeyword<FEColorMatrixComponent>(
-      registry, entity, &AnimatedFEColorMatrixComponent::type, value, values);
-}
-
-bool ApplyFunctionType(Registry& registry, Entity entity, std::string_view value) {
-  using Type = FEFuncComponent::FuncType;
-  static constexpr std::pair<std::string_view, Type> values[] = {
-      {"identity", Type::Identity}, {"table", Type::Table}, {"discrete", Type::Discrete},
-      {"linear", Type::Linear},     {"gamma", Type::Gamma},
-  };
-  return SetSeparatedKeyword<FEFuncComponent>(registry, entity, &AnimatedFEFuncComponent::type,
-                                              value, values);
-}
-
-bool ApplyTurbulenceType(Registry& registry, Entity entity, std::string_view value) {
-  using Type = FETurbulenceComponent::Type;
-  static constexpr std::pair<std::string_view, Type> values[] = {
-      {"fractalNoise", Type::FractalNoise},
-      {"turbulence", Type::Turbulence},
-  };
-  return SetSeparatedKeyword<FETurbulenceComponent>(
-      registry, entity, &AnimatedFETurbulenceComponent::type, value, values);
-}
-
-bool ApplyFilterType(Registry& registry, Entity entity, std::string_view value) {
-  return ApplyColorMatrixType(registry, entity, value) ||
-         ApplyFunctionType(registry, entity, value) || ApplyTurbulenceType(registry, entity, value);
-}
-
-/// Reads an attribute that selects a coordinate system.
-/// @return True for `userSpaceOnUse`, false for `objectBoundingBox`, `std::nullopt` otherwise.
-std::optional<bool> ParseUserSpaceUnits(std::string_view value) {
-  const RcString keyword = parser::KeywordText(value);
-  if (keyword == "userSpaceOnUse" || keyword == "objectBoundingBox") {
-    return keyword == "userSpaceOnUse";
-  }
-  return std::nullopt;
-}
-
 bool ApplyGradientUnits(Registry& registry, Entity entity, std::string_view value) {
   if (!registry.all_of<GradientComponent>(entity)) {
     return false;
@@ -528,63 +125,13 @@ bool ApplyGradientSpreadMethod(Registry& registry, Entity entity, std::string_vi
   return true;
 }
 
-bool ApplyBlendMode(Registry& registry, Entity entity, std::string_view value) {
-  using Mode = FEBlendComponent::Mode;
-  static constexpr std::pair<std::string_view, Mode> values[] = {
-      {"normal", Mode::Normal},
-      {"multiply", Mode::Multiply},
-      {"screen", Mode::Screen},
-      {"darken", Mode::Darken},
-      {"lighten", Mode::Lighten},
-      {"overlay", Mode::Overlay},
-      {"color-dodge", Mode::ColorDodge},
-      {"color-burn", Mode::ColorBurn},
-      {"hard-light", Mode::HardLight},
-      {"soft-light", Mode::SoftLight},
-      {"difference", Mode::Difference},
-      {"exclusion", Mode::Exclusion},
-      {"hue", Mode::Hue},
-      {"saturation", Mode::Saturation},
-      {"color", Mode::Color},
-      {"luminosity", Mode::Luminosity},
-  };
-  return SetSeparatedKeyword<FEBlendComponent>(registry, entity, &AnimatedFEBlendComponent::mode,
-                                               value, values);
-}
-
 UTILS_NOINLINE bool ApplyDiscreteAttribute(Registry& registry, Entity entity, std::string_view name,
                                            std::string_view value) {
-  if (name == "operator") {
-    return ApplyFilterOperator(registry, entity, value);
-  }
-  if (name == "type") {
-    return ApplyFilterType(registry, entity, value);
-  }
   if (name == "gradientUnits") {
     return ApplyGradientUnits(registry, entity, value);
   }
   if (name == "spreadMethod") {
     return ApplyGradientSpreadMethod(registry, entity, value);
-  }
-  if (name == "mode") {
-    return ApplyBlendMode(registry, entity, value);
-  }
-  return false;
-}
-
-template <typename BaseComponent, typename AnimatedComponent>
-bool ApplyRegionLength(Registry& registry, Entity entity, std::string_view name, Lengthd value) {
-  using Field = std::optional<Lengthd> AnimatedComponent::*;
-  static constexpr std::pair<std::string_view, Field> fields[] = {
-      {"x", &AnimatedComponent::x},
-      {"y", &AnimatedComponent::y},
-      {"width", &AnimatedComponent::width},
-      {"height", &AnimatedComponent::height},
-  };
-  for (const auto& [fieldName, field] : fields) {
-    if (fieldName == name) {
-      return SetSeparatedField<BaseComponent, AnimatedComponent>(registry, entity, field, value);
-    }
   }
   return false;
 }
@@ -606,8 +153,7 @@ UTILS_NOINLINE bool ApplyLayoutLength(Registry& registry, Entity entity, std::st
   }
   const Lengthd length = lengths->front();
   return ApplyRegionLength<MaskComponent, AnimatedMaskComponent>(registry, entity, name, length) ||
-         ApplyRegionLength<FilterComponent, AnimatedFilterComponent>(registry, entity, name,
-                                                                     length) ||
+         ApplyFilterRegionLength(registry, entity, name, length) ||
          ApplyPatternLength(registry, entity, name, length);
 }
 
@@ -640,17 +186,7 @@ UTILS_NOINLINE bool ApplyLayoutEnumeration(Registry& registry, Entity entity, st
         registry, entity, &AnimatedPatternComponent::patternContentUnits,
         *user ? PatternContentUnits::UserSpaceOnUse : PatternContentUnits::ObjectBoundingBox);
   }
-  if (name == "filterUnits") {
-    return SetSeparatedField<FilterComponent, AnimatedFilterComponent>(
-        registry, entity, &AnimatedFilterComponent::filterUnits,
-        *user ? FilterUnits::UserSpaceOnUse : FilterUnits::ObjectBoundingBox);
-  }
-  if (name == "primitiveUnits") {
-    return SetSeparatedField<FilterComponent, AnimatedFilterComponent>(
-        registry, entity, &AnimatedFilterComponent::primitiveUnits,
-        *user ? PrimitiveUnits::UserSpaceOnUse : PrimitiveUnits::ObjectBoundingBox);
-  }
-  return false;
+  return ApplyFilterUnits(registry, entity, name, *user);
 }
 
 template <typename BaseComponent, typename AnimatedComponent>
@@ -878,23 +414,6 @@ UTILS_NOINLINE bool ApplyLayoutAttribute(Registry& registry, Entity entity, std:
          ApplyViewportGeometry(registry, entity, name, value);
 }
 
-bool ApplyStdDeviation(Registry& registry, Entity entity, std::string_view name,
-                       std::string_view value) {
-  if (name != "stdDeviation") {
-    return false;
-  }
-  const std::optional<Vector2d> deviation = AnimationNumberPair(value);
-  if (!deviation) {
-    return true;
-  }
-  if (!SetSeparatedField<FEGaussianBlurComponent>(
-          registry, entity, &AnimatedFEGaussianBlurComponent::stdDeviation, *deviation)) {
-    (void)SetSeparatedField<FEDropShadowComponent>(
-        registry, entity, &AnimatedFEDropShadowComponent::stdDeviation, *deviation);
-  }
-  return true;
-}
-
 bool ApplyStopOffset(Registry& registry, Entity entity, std::string_view name,
                      std::string_view value) {
   if (name != "offset" || !registry.all_of<StopComponent>(entity)) {
@@ -917,29 +436,11 @@ void ApplyAttribute(Registry& registry, Entity entity, std::string_view name,
     InvalidateAnimatedText(registry, entity);
     return;
   }
-  if (ApplyFilterControl(registry, entity, name, value) ||
-      ApplyDiscreteAttribute(registry, entity, name, value) ||
-      ApplyFilterList(registry, entity, name, value) ||
-      ApplyFilterPair(registry, entity, name, value)) {
-    return;
+  if (!ApplyDiscreteAttribute(registry, entity, name, value) &&
+      !ApplyGradientLength(registry, entity, name, value) &&
+      !ApplyStopOffset(registry, entity, name, value)) {
+    (void)ApplyFilterPrimitiveAttribute(registry, entity, name, value);
   }
-  if (ApplyGradientLength(registry, entity, name, value) ||
-      ApplyStdDeviation(registry, entity, name, value) ||
-      ApplyStopOffset(registry, entity, name, value)) {
-    return;
-  }
-  if (auto number = Number(value)) {
-    (void)ApplyFilterNumber(registry, entity, name, *number);
-  }
-}
-
-template <typename AnimatedComponent>
-void ClearAnimatedComponentPool(Registry& registry, bool viewportChanged = false) {
-  for (const Entity entity : registry.view<AnimatedComponent>()) {
-    LayoutSystem().invalidate(EntityHandle(registry, entity), viewportChanged);
-    InvalidateAnimatedText(registry, entity);
-  }
-  registry.clear<AnimatedComponent>();
 }
 
 void ClearAnimatedStopPool(Registry& registry) {
@@ -947,18 +448,6 @@ void ClearAnimatedStopPool(Registry& registry) {
     registry.remove<ComputedStopComponent>(entity);
   }
   registry.clear<AnimatedStopComponent>();
-}
-
-template <typename... AnimatedComponents>
-void ClearAnimatedComponentPools(Registry& registry, entt::type_list<AnimatedComponents...>) {
-  (ClearAnimatedComponentPool<AnimatedComponents>(registry), ...);
-}
-
-/// Remove each listed component from \p entity. @return Whether any was present.
-template <typename... AnimatedComponents>
-bool RemoveAnimatedComponents(Registry& registry, Entity entity,
-                              entt::type_list<AnimatedComponents...>) {
-  return registry.remove<AnimatedComponents...>(entity) > 0;
 }
 
 void ClearAllSeparatedAnimationAttributes(Registry& registry) {
@@ -973,8 +462,7 @@ void ClearAllSeparatedAnimationAttributes(Registry& registry) {
   ClearAnimatedComponentPool<AnimatedMaskComponent>(registry);
   ClearAnimatedComponentPool<AnimatedClipPathComponent>(registry);
   ClearAnimatedComponentPool<AnimatedMarkerComponent>(registry);
-  ClearAnimatedComponentPool<AnimatedFilterComponent>(registry);
-  ClearAnimatedComponentPools(registry, AnimatedFilterPrimitiveParameters{});
+  ClearFilterAnimation(registry);
   ClearAnimatedComponentPool<AnimatedTextComponent>(registry);
   ClearAnimatedComponentPool<AnimatedTextPathComponent>(registry);
 }
@@ -982,17 +470,15 @@ void ClearAllSeparatedAnimationAttributes(Registry& registry) {
 void ClearEntitySeparatedAnimationAttributes(Registry& registry, Entity entity) {
   const bool hadViewBox = registry.all_of<AnimatedViewBoxComponent>(entity);
   const bool hadStop = registry.all_of<AnimatedStopComponent>(entity);
-  const bool hadFilterParameters =
-      RemoveAnimatedComponents(registry, entity, AnimatedFilterPrimitiveParameters{});
+  const bool hadFilterAttributes = RemoveFilterAnimation(registry, entity);
   const bool hadOther = RemoveAnimatedComponents(
       registry, entity,
       entt::type_list<AnimatedPreserveAspectRatioComponent, AnimatedViewBoxComponent,
                       AnimatedSymbolComponent, AnimatedPatternComponent, AnimatedGradientComponent,
                       AnimatedLinearGradientComponent, AnimatedRadialGradientComponent,
                       AnimatedStopComponent, AnimatedMaskComponent, AnimatedClipPathComponent,
-                      AnimatedMarkerComponent, AnimatedFilterComponent, AnimatedTextComponent,
-                      AnimatedTextPathComponent>{});
-  if (!hadFilterParameters && !hadOther) {
+                      AnimatedMarkerComponent, AnimatedTextComponent, AnimatedTextPathComponent>{});
+  if (!hadFilterAttributes && !hadOther) {
     return;
   }
   if (hadStop) {

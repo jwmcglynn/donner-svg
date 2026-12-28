@@ -19,8 +19,6 @@
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/PaintSystem.h"
@@ -32,6 +30,7 @@
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
+#include "donner/svg/renderer/AnimationFilterAttributes.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
 
 namespace donner::svg::components {
@@ -308,11 +307,11 @@ void SetReference(Registry& registry, Entity entity, ElementType type,
       WriteReference<GradientComponent>(registry, entity, value);
       break;
     case ElementType::Pattern: WriteReference<PatternComponent>(registry, entity, value); break;
-    case ElementType::Filter: WriteReference<FilterComponent>(registry, entity, value); break;
+    case ElementType::Filter: ApplyFilterReference(registry, entity, value); break;
     case ElementType::Image: WriteReference<ImageComponent>(registry, entity, value); break;
     case ElementType::FeImage:
       WriteReference<ImageComponent>(registry, entity, value);
-      WriteReference<FEImageComponent>(registry, entity, value);
+      ApplyFilterReference(registry, entity, value);
       break;
     case ElementType::TextPath: WriteReference<TextPathComponent>(registry, entity, value); break;
     default: break;

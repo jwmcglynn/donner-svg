@@ -181,12 +181,25 @@ donner_cc_library(
         ":font_resource_graph_headers",
         "//donner/base",
         "//donner/base/xml/components",
-        "//donner/svg/components/filter:components",
+        "//donner/svg/components/filter:filter_support",
         "//donner/svg/components/resources:components",
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/components/text:components",
         "//donner/svg/resources:font_catalog_types",
         "//donner/svg/resources:font_manager",
+    ],
+)
+
+donner_cc_library(
+    name = "reference_queries",
+    hdrs = ["ReferenceQueries.h"],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = [
+        ":element_type_component",
+        "//donner/base",
+        "//donner/base/xml/components",
+        "//donner/svg:element_type",
+        "//donner/svg/graph",
     ],
 )
 
@@ -198,11 +211,12 @@ donner_cc_library(
     deps = [
         ":components_core",
         ":element_type_component",
+        ":reference_queries",
         ":svg_document_context",
         "//donner/base",
         "//donner/base/xml/components",
-        "//donner/svg/components/filter:components",
         "//donner/svg/components/filter:filter_effect",
+        "//donner/svg/components/filter:filter_support",
         "//donner/svg/components/paint:components",
         "//donner/svg/components/shadow:components",
         "//donner/svg/components/style:components",
@@ -221,7 +235,7 @@ donner_cc_library(
     deps = [
         ":attached_id_lookup",
         ":components_core",
-        "//donner/svg/components/filter:filter_system",
+        "//donner/svg/components/filter:filter_support",
         "//donner/svg/components/layout:layout_system",
         "//donner/svg/components/paint:paint_system",
         "//donner/svg/components/resources:components",
