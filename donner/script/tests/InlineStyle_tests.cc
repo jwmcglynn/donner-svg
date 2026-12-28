@@ -21,6 +21,11 @@ TEST(InlineStyleTest, LastDeclarationOfAPropertyApplies) {
               Eq("stroke: blue; fill: green;"));
 }
 
+TEST(InlineStyleTest, DeclarationWithoutAValueDoesNotApply) {
+  EXPECT_THAT(InlineStyle("stroke-dasharray: 4; stroke-dasharray: ;").toText(),
+              Eq("stroke-dasharray: 4;"));
+}
+
 TEST(InlineStyleTest, ImportantDeclarationApplies) {
   EXPECT_THAT(InlineStyle("fill: red !important; fill: green").toText(),
               Eq("fill: red !important;"));
@@ -73,7 +78,22 @@ TEST_P(InlineStyleInvalidTest, DoesNotChangeTheStyle) {
 
 INSTANTIATE_TEST_SUITE_P(Values, InlineStyleInvalidTest,
                          testing::Values("blue; stroke: red", "blue;", "blue !important",
-                                         "not a color", "url(", "blue}"));
+                                         "not a color", "url(", "blue}", " ", "\t\n", "/**/"));
+
+TEST(InlineStyleTest, OnlyTheEmptyStringRemovesAProperty) {
+  InlineStyle style("fill: red; --a: 1; font-family: a; stroke-dasharray: 1");
+  EXPECT_FALSE(style.set("font-family", " ", false));
+  EXPECT_FALSE(style.set("stroke-dasharray", " ", false));
+  EXPECT_TRUE(style.set("fill", "", false));
+  EXPECT_THAT(style.toText(), Eq("--a: 1; font-family: a; stroke-dasharray: 1;"));
+}
+
+TEST(InlineStyleTest, CustomPropertyCanHaveABlankValue) {
+  InlineStyle style("--a: 1; fill: red");
+  EXPECT_TRUE(style.set("--a", " ", false));
+  EXPECT_THAT(style.toText(), Eq("--a: ; fill: red;"));
+  EXPECT_THAT(InlineStyle(style.toText()).toText(), Eq(style.toText()));
+}
 
 TEST(InlineStyleTest, RejectsNamesThatAreNotProperties) {
   InlineStyle style("");

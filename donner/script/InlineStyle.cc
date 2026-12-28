@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <utility>
 
-#include "donner/base/StringUtils.h"
 #include "donner/css/CSS.h"
 #include "donner/css/Declaration.h"
 #include "donner/css/Serialize.h"
@@ -18,12 +17,21 @@ InlineStyle::Declaration FromCss(const css::Declaration& declaration) {
           declaration.important};
 }
 
+/// Whether Donner accepts the declaration. Some of its parsers accept an empty list, which is not a
+/// value of the property.
+bool IsSupported(const css::Declaration& declaration) {
+  // SPEC: CSS Custom Properties, section 2.2: a custom property can have an empty value.
+  const bool canBeEmpty = std::string_view(declaration.name).starts_with("--");
+  return (canBeEmpty || !declaration.values.empty()) &&
+         svg::PropertyRegistry::supportsDeclaration(declaration);
+}
+
 /// Whether a declaration of the attribute counts. A property that Donner does not know stays,
 /// because it can matter to other programs that read the document.
 bool IsKept(const css::Declaration& declaration) {
   const auto names = svg::PropertyRegistry::propertyNames();
   return std::ranges::find(names, std::string_view(declaration.name)) == names.end() ||
-         svg::PropertyRegistry::supportsDeclaration(declaration);
+         IsSupported(declaration);
 }
 
 }  // namespace
@@ -48,7 +56,9 @@ const InlineStyle::Declaration* InlineStyle::find(std::string_view name) const {
 }
 
 bool InlineStyle::set(std::string_view name, std::string_view value, bool isImportant) {
-  if (StringUtils::TrimWhitespace(value).empty()) {
+  // SPEC: CSSOM, section 6.6.1, setProperty(): the empty string removes the property. A value of
+  // spaces does not.
+  if (value.empty()) {
     return remove(name);
   }
   const RcString normalized = css::NormalizePropertyName(RcString(name));
@@ -58,7 +68,7 @@ bool InlineStyle::set(std::string_view name, std::string_view value, bool isImpo
       std::string(std::string_view(normalized)) + ":" + std::string(value) + " !important";
   const std::vector<css::Declaration> parsed = css::CSS::ParseStyleAttribute(text);
   if (parsed.size() != 1 || parsed.front().name != normalized || !parsed.front().important ||
-      !svg::PropertyRegistry::supportsDeclaration(parsed.front())) {
+      !IsSupported(parsed.front())) {
     return false;
   }
   Declaration declaration = FromCss(parsed.front());

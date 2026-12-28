@@ -214,6 +214,14 @@ INSTANTIATE_TEST_SUITE_P(
                        "a.style.fill)",
                        "TypeErrorred"},
         ExpressionCase{"InvalidValue", "(a.style.fill = '!!', a.hasAttribute('style'))", "false"},
+        ExpressionCase{"BlankValue",
+                       "(a.style.fill = 'red', a.style.fill = ' ',"
+                       " a.style.setProperty('fill', '\\t'), a.style.fill)",
+                       "red"},
+        ExpressionCase{"EmptyValueWithInvalidPriority",
+                       "(a.style.fill = 'red', a.style.setProperty('fill', '', 'x'),"
+                       " a.style.length)",
+                       "0"},
         ExpressionCase{"Functions",
                        "(a.style.setProperty('fill', 'red', 'important'),"
                        " [a.style.getPropertyValue('fill'), a.style.getPropertyPriority('fill'),"
