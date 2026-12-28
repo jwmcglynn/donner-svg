@@ -187,6 +187,10 @@ public:
    */
   std::string_view source() const UTILS_LIFETIME_BOUND;
 
+  /// Return the encoding of the file that \ref source was decoded from, or UTF-8 if the source was
+  /// not parsed from a file.
+  XMLSourceEncoding sourceEncoding() const;
+
   /// Return the source version, or 0 for documents without a source store.
   std::uint64_t sourceVersion() const;
 

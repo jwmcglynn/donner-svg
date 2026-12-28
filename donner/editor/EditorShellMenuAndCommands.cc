@@ -531,8 +531,8 @@ std::optional<std::string> TrailingColorText(std::span<const css::ComponentValue
   if (values.empty()) {
     return std::nullopt;
   }
-  // The text is rebuilt from tokens without comments, which can join two numbers into one. Only
-  // text that still parses as the same color is usable.
+  // INVARIANT: Use the text only if it still parses as the same color. It is rebuilt from tokens
+  // without comments, which can join two numbers into one.
   std::string text = values.back().toCssText();
   const auto parsed = css::parser::ColorParser::ParseString(text);
   if (!parsed.hasResult() || parsed.result() != color) {
@@ -773,21 +773,6 @@ std::optional<std::string> LoadFile(const std::string& filename) {
   return result;
 }
 
-std::string InitialDocumentSyncSource(const EditorShellOptions& options) {
-  if (options.initialSource.has_value()) {
-    return *options.initialSource;
-  }
-  return LoadFile(options.svgPath).value_or("");
-}
-
-std::string CanonicalizeForTextEditor(std::string_view source) {
-  std::string result(source);
-  if (!result.empty() && result.back() == '\n') {
-    result.pop_back();
-  }
-  return result;
-}
-
 std::size_t FirstSourceContentOffset(std::string_view source, std::size_t lineStart) {
   std::size_t offset = std::min(lineStart, source.size());
   while (offset < source.size() && source[offset] != '\n' && source[offset] != '\r' &&
@@ -798,8 +783,8 @@ std::size_t FirstSourceContentOffset(std::string_view source, std::size_t lineSt
 }
 
 Box2d ResolveDocumentViewBoxWithAccess(svg::SVGDocument& document) {
-  // The stage shows what the frame shows, so an animated viewBox or root size applies. A
-  // zero-size viewBox disables rendering, so ignore it here to keep an artboard to edit on.
+  // INVARIANT: Use the animated viewBox or root size, so that the stage shows what the frame shows.
+  // Ignore an empty viewBox, which disables rendering, or there is no artboard to edit on.
   if (const std::optional<Box2d> viewBox = svg::internal::PresentedRootViewBox(document);
       viewBox && !viewBox->isEmpty()) {
     return *viewBox;
@@ -1012,7 +997,7 @@ void EditorShell::cutSelectedShapesToClipboard() {
   if (!app_.hasDocument() || shapeClipboard_ == nullptr) {
     return;
   }
-  // A draft in progress finishes first, so the cut takes the finished element and the draft does
+  // INVARIANT: Finish a draft first, so that the cut takes the finished element and the draft does
   // not write it back.
   finishToolDraftsExcept(std::nullopt);
   if (!app_.hasSelection()) {
@@ -1060,9 +1045,7 @@ void EditorShell::pasteShapesFromClipboard(bool inFront) {
 
 namespace {
 
-/// Opt-in, bounded numeric trace: epoch milliseconds, phase, event, target, sample time, changed.
-/// Capture phase carries target presence only; dispatch phase resolves its id under write access.
-/// Phase three records later timeline samples only after a click changes animation state.
+/// Opt-in counters of how each attempt to advance the preview clock ended, by outcome.
 void TracePreviewAdvance([[maybe_unused]] int outcome, [[maybe_unused]] bool eventFrame = false) {
 #ifdef __EMSCRIPTEN__
   // clang-format off
@@ -1074,8 +1057,14 @@ void TracePreviewAdvance([[maybe_unused]] int outcome, [[maybe_unused]] bool eve
 #endif
 }
 
+/// Opt-in, bounded numeric trace: epoch milliseconds, phase, event, target, sample time, changed,
+/// document frame version. A dispatched event that changed the document advances the version before
+/// it is recorded, so the frames that show the event are those with at least the recorded version.
+/// Capture phase carries target presence only; dispatch phase resolves its id under write access.
+/// Phase three records later timeline samples only after a click changes animation state.
 void TracePreviewPointer([[maybe_unused]] int phase, [[maybe_unused]] int event,
                          [[maybe_unused]] uint32_t targetId, [[maybe_unused]] double sampleTime,
+                         [[maybe_unused]] std::uint64_t frameVersion,
                          [[maybe_unused]] bool changed = false) {
 #ifdef __EMSCRIPTEN__
   // clang-format off
@@ -1084,10 +1073,10 @@ void TracePreviewPointer([[maybe_unused]] int phase, [[maybe_unused]] int event,
     if (Array.isArray(trace) && trace.length < 128) {
       if ($0 === 2 && $1 === 0 && $4) trace['clickArmed'] = true;
       if ($0 !== 3 || trace['clickArmed']) {
-        trace.push([Date.now(), $0, $1, $2, $3, Boolean($4)]);
+        trace.push([Date.now(), $0, $1, $2, $3, Boolean($4), $5]);
       }
     }
-  }, phase, event, targetId, sampleTime, changed);
+  }, phase, event, targetId, sampleTime, changed, static_cast<double>(frameVersion));
   // clang-format on
 #endif
 }
@@ -1172,7 +1161,8 @@ void EditorShell::queuePreviewPointerEdge() {
   previewPointerEdges_.push_back(previewPointerInput_);
   TracePreviewPointer(
       1, (previewPointerInput_.pressed ? 1 : 0) | (previewPointerInput_.released ? 2 : 0),
-      previewPointerInput_.target.has_value() ? 1u : 0u, animationPreviewLastTime_);
+      previewPointerInput_.target.has_value() ? 1u : 0u, animationPreviewLastTime_,
+      app_.document().currentFrameVersion());
 }
 
 namespace {
@@ -1353,7 +1343,8 @@ void EditorShell::dispatchPreviewMouseEvent(const PreviewMouseDispatch& event) {
       app_.document().dispatchMouseEvent(event.type, event.target, event.instancePath);
   requestRenderAtEndOfFrame_ |= changed;
   TracePreviewPointer(2, static_cast<int>(event.type), entt::to_integral(event.target.entity()),
-                      app_.document().document().currentTime(), changed);
+                      app_.document().document().currentTime(),
+                      app_.document().currentFrameVersion(), changed);
   if (event.type != svg::EventType::Click) {
     return;
   }
@@ -1699,7 +1690,7 @@ bool EditorShell::applyAnimationPreviewTime(double seconds) {
   TracePreviewAdvance(6);
   animationPreviewLastTime_ = seconds;
   animationResetPending_ = false;
-  TracePreviewPointer(3, 0, 0, seconds);
+  TracePreviewPointer(3, 0, 0, seconds, app_.document().currentFrameVersion());
   return true;
 }
 

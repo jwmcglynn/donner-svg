@@ -424,6 +424,39 @@ class LaneTest(unittest.TestCase):
                 if arguments == ["finish-reference"]:
                     self.assertEqual(command[-1], "//tools/ci:linux_wgpu_resvg_reference")
 
+    def test_hosted_browser_phase_builds_everything_before_its_first_test(self):
+        result, calls = self.run_phase("macos", "browser_test", TARGETS_FALLBACK="false",
+                                       TARGETS_AFFECTED="//a:a //b:b",
+                                       BAZEL_MACOS_BUILD_FLAGS="--xcode_version=26.1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call[:2] for call in calls], [["bazelisk", "build"], ["bazelisk", "test"]])
+        build, test = calls
+        # Only the event file, which the coverage receipt reads, belongs to the test call alone.
+        events = "--build_event_json_file=%s/coverage-browser_test.bep.json" % self.runner_temp
+        self.assertEqual([word for word in test[2:] if word != events], build[2:])
+        self.assertIn(events, test)
+        self.assertIn("--keep_going", build)
+        self.assertIn("--xcode_version=26.1", build)
+        self.assertEqual(build[-2:], ["//a:a", "//b:b"])
+
+    def test_hosted_browser_phase_tests_what_was_built_and_keeps_a_build_failure(self):
+        for build, test, expected, commands in (
+                (0, 0, 0, ["build", "test"]), (0, 3, 3, ["build", "test"]),
+                (0, 4, 0, ["build", "test"]),
+                # A target that does not build stops no test, and the phase still fails.
+                (1, 0, 1, ["build", "test"]), (1, 1, 1, ["build", "test"]),
+                (1, 3, 3, ["build", "test"]), (1, 4, 1, ["build", "test"]),
+                # After any worse failure there is nothing to test.
+                (2, 0, 2, ["build"]), (37, 0, 37, ["build"]),
+                ("signal", 0, 128 + signal.SIGTERM, ["build"])):
+            with self.subTest(build=build, test=test):
+                self.reset()
+                result, calls = self.run_phase("macos", "browser_test", {
+                    "bazelisk build": [["", build]], "bazelisk test": [["", test]]},
+                    TARGETS_FALLBACK="true")
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertEqual([call[1] for call in calls], commands)
+
     def test_vm_qualification_requires_exactly_four_executed_tests(self):
         receipt = self.runner_temp / "coverage-receipt" / "coverage-receipt.json"
         receipt.parent.mkdir()

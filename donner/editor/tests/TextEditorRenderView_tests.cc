@@ -1352,7 +1352,7 @@ TEST_F(TextEditorTests, ReferenceOnlyFocusPartitionLeavesAllLinesVisible) {
 
   RenderEditorFrame(ImVec2(520.0f, 180.0f));
 
-  EXPECT_THAT(VisualLineLogicalLines(), ElementsAre(0, 1, 2, 3));
+  EXPECT_THAT(VisualLineLogicalLines(), ElementsAre(0, 1, 2, 3, 4));
   EXPECT_TRUE(FocusReferenceLayout(link, 0).has_value());
 }
 

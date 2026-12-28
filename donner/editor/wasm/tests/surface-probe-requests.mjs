@@ -1,4 +1,15 @@
+// How Playwright words a request that was in flight when the page crashed, and one sent later.
+const kPageCrashError = /\b(?:Page|Target) crashed\b/;
+
+/**
+ * Tracks which workers of a page have a probe, and bounds each request to them.
+ *
+ * A worker that is slow, closed or fails answers null, because the next request may still succeed.
+ * A crashed page cannot answer again, so its requests throw instead.
+ */
 export function createSurfaceProbeRegistry(answerMs) {
+  const observedPages = new WeakSet();
+  const crashedPages = new WeakSet();
   const pages = new WeakMap();
   const pending = new WeakMap();
   const watched = new WeakSet();
@@ -15,7 +26,16 @@ export function createSurfaceProbeRegistry(answerMs) {
       });
     }
   }
+  /** Throw if the page crashed. Playwright then lists no workers, which looks like a slow start. */
+  function requireLivePage(page) {
+    if (!observedPages.has(page)) {
+      observedPages.add(page);
+      page.once("crash", () => crashedPages.add(page));
+    }
+    if (crashedPages.has(page)) throw new Error("Page crashed");
+  }
   function snapshot(page) {
+    requireLivePage(page);
     const current = page.workers().filter((worker) => !closed.has(worker));
     let entries = pages.get(page);
     if (entries === undefined) {
@@ -43,7 +63,10 @@ export function createSurfaceProbeRegistry(answerMs) {
     watch(worker);
     let expired = false;
     let timer;
-    const reply = Promise.resolve().then(() => worker.evaluate(fn)).catch(() => null).then(
+    const reply = Promise.resolve().then(() => worker.evaluate(fn)).catch((error) => {
+      if (kPageCrashError.test(String(error))) throw error;
+      return null;
+    }).then(
       (value) => {
         if (closed.has(worker)) return null;
         onReply?.(value);

@@ -123,7 +123,177 @@ SamplePickerThumbnail PresentSampleThumbnail(const GlTextureCache::ThumbnailText
   };
 }
 
+std::string SaveRefusalMessage(const ParseDiagnostic& diagnostic) {
+  return "Cannot save the text in the source pane: " + diagnostic.reason.str() + ".";
+}
+
 }  // namespace
+
+bool EditorShell::hasUnsavedEdits() const {
+  return app_.isDirty() || textEditor_.isTextChanged() ||
+         documentSyncController_.hasPendingWritebacks() ||
+         (app_.hasDocument() &&
+          (app_.document().hasPendingMutations() || app_.document().hasUnmirroredSourceDeltas()));
+}
+
+bool EditorShell::closingLosesWork() const {
+  return hasUnsavedEdits() || pendingNativeSavePath_.has_value() || browserSavePending_ ||
+         browserWriteUnfinished_;
+}
+
+bool EditorShell::readyToClose() {
+  if (!window_.shouldClose()) {
+    return false;
+  }
+  GLFWwindow* const handle = window_.rawHandle();
+  if (handle == nullptr || closeDiscardConfirmed_ || !closingLosesWork()) {
+#ifdef __EMSCRIPTEN__
+    WarnBeforeLeavingPage(false);
+#endif
+    return true;
+  }
+  glfwSetWindowShouldClose(handle, GLFW_FALSE);
+  cancelPendingSampleLoad();
+  cancelPendingFileOpen();
+  closeNeedsConfirmation_ = true;
+#ifndef __EMSCRIPTEN__
+  // INVARIANT: Restore a minimized window, or the question that blocks closing stays unseen.
+  if (glfwGetWindowAttrib(handle, GLFW_ICONIFIED) == GLFW_TRUE) {
+    glfwRestoreWindow(handle);
+  }
+  if (glfwGetWindowAttrib(handle, GLFW_FOCUSED) == GLFW_FALSE) {
+    glfwRequestWindowAttention(handle);
+  }
+#endif
+  window_.wakeEventLoop();
+  return false;
+}
+
+bool EditorShell::openPathUnlessUnsaved(std::string_view path, std::string* error) {
+  if (!hasUnsavedEdits()) {
+    return tryOpenPath(path, error);
+  }
+  askBeforeOpening({.name = std::string(path), .browserSource = std::nullopt});
+  return true;
+}
+
+void EditorShell::openChosenFileUnlessUnsaved(PendingFileOpen file) {
+  if (hasUnsavedEdits()) {
+    askBeforeOpening(std::move(file));
+  } else {
+    openChosenFile(file);
+  }
+}
+
+void EditorShell::openChosenFile(const PendingFileOpen& file) {
+  std::string error;
+  if (file.browserSource.has_value()) {
+    cancelPendingSampleLoad();
+    const bool accepted = tryLoadSource(*file.browserSource, file.name, &error);
+    browserDialogs_.acceptOpen(accepted);
+    if (!accepted) {
+      BrowserFileDialog::reportError(error);
+    }
+    updateWindowTitle();
+  } else if (!tryOpenPath(file.name, &error)) {
+    dialogPresenter_.requestOpenFile(std::make_optional(file.name));
+    dialogPresenter_.setOpenFileError(std::move(error));
+  }
+}
+
+void EditorShell::askBeforeOpening(PendingFileOpen file) {
+  cancelPendingSampleLoad();
+  closeNeedsConfirmation_ = false;
+  // INVARIANT: Do not answer the picker for a file that this one replaces. The page keeps only the
+  // newest file, so the answer would apply to this one.
+  pendingFileOpen_ = std::move(file);
+  window_.wakeEventLoop();
+}
+
+void EditorShell::cancelPendingFileOpen() {
+  if (pendingFileOpen_.has_value() && pendingFileOpen_->browserSource.has_value()) {
+    browserDialogs_.acceptOpen(false);
+  }
+  pendingFileOpen_.reset();
+}
+
+void EditorShell::cancelDiscardChangesPrompt() {
+  cancelPendingSampleLoad();
+  cancelPendingFileOpen();
+  closeNeedsConfirmation_ = false;
+}
+
+void EditorShell::confirmDiscardChangesPrompt() {
+  if (closeNeedsConfirmation_) {
+    closeNeedsConfirmation_ = false;
+    closeDiscardConfirmed_ = true;
+    glfwSetWindowShouldClose(window_.rawHandle(), GLFW_TRUE);
+    window_.wakeEventLoop();
+  } else if (pendingFileOpen_.has_value()) {
+    const PendingFileOpen file = *std::exchange(pendingFileOpen_, std::nullopt);
+    openChosenFile(file);
+    window_.wakeEventLoop();
+  } else {
+    confirmPendingSampleLoadDiscard();
+  }
+}
+
+bool EditorShell::discardChangesPromptPending() const {
+  return closeNeedsConfirmation_ || pendingFileOpen_.has_value() ||
+         pendingSampleLoadNeedsConfirmation_;
+}
+
+std::optional<float> EditorShell::nextDiscardChangesPromptWake() const {
+  // INVARIANT: Wake after another dialog closes and after the first, hidden frame of this one, or
+  // the question appears only at the next input.
+  const bool canOpen = ImGui::GetTopMostPopupModal() == nullptr;
+  return discardChangesPromptPending() && (canOpen || discardChangesPromptAppearing_)
+             ? std::optional(0.0f)
+             : std::nullopt;
+}
+
+const char* EditorShell::discardChangesConfirmLabel() const {
+  if (closeNeedsConfirmation_) {
+    return "Discard & Quit";
+  }
+  if (pendingFileOpen_.has_value()) {
+    return "Discard & Open";
+  }
+  return pendingNewDocument_ ? "Discard & New" : "Discard & Load";
+}
+
+bool EditorShell::renderDiscardChangesPrompt() {
+  constexpr const char* kPopup = "Discard changes?";
+  const bool pending = discardChangesPromptPending();
+  // INVARIANT: Wait for other dialogs, because opening a popup closes them unanswered.
+  if (pending && ImGui::GetTopMostPopupModal() == nullptr) {
+    ImGui::OpenPopup(kPopup);
+  }
+  discardChangesPromptAppearing_ = false;
+  if (!ImGui::BeginPopupModal(kPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    return false;
+  }
+  discardChangesPromptAppearing_ = ImGui::IsWindowAppearing();
+
+  ImGui::TextUnformatted(closeNeedsConfirmation_ ? "This closes the current document."
+                                                 : "This replaces the current document.");
+  ImGui::Spacing();
+  const bool cancelled = ImGui::Button("Cancel", ImVec2(112.0f, 40.0f)) ||
+                         ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false);
+  ImGui::SameLine();
+  const bool confirmed = ImGui::Button(discardChangesConfirmLabel(), ImVec2(148.0f, 40.0f));
+  if (cancelled || confirmed || !pending) {
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+
+  if (cancelled) {
+    cancelDiscardChangesPrompt();
+  } else if (confirmed) {
+    confirmDiscardChangesPrompt();
+  }
+  return true;
+}
 
 bool EditorShell::tryOpenPath(std::string_view path, std::string* error) {
   if (!options_.allowFileSystemActions) {
@@ -152,7 +322,7 @@ bool EditorShell::tryLoadSource(std::string_view source, std::optional<std::stri
   welcomePlaceholderActive_ = false;
   samplePresentationPending_ = false;
   showSamplePicker_ = false;
-  textEditor_.setText(std::string(source));
+  textEditor_.setText(app_.document().document().source());
   textEditor_.resetTextChanged();
   const std::string canonicalSource = textEditor_.getText();
   if (path.has_value()) {
@@ -168,6 +338,8 @@ bool EditorShell::tryLoadSource(std::string_view source, std::optional<std::stri
 }
 
 void EditorShell::requestNewDocument() {
+  cancelPendingFileOpen();
+  closeNeedsConfirmation_ = false;
   pendingNewDocument_ = true;
   pendingSampleLoadNeedsConfirmation_ = false;
   pendingSampleLoadDiscardConfirmed_ = false;
@@ -180,6 +352,8 @@ void EditorShell::requestNewDocument() {
 }
 
 void EditorShell::queuePendingSampleLoad(std::string sampleId) {
+  cancelPendingFileOpen();
+  closeNeedsConfirmation_ = false;
   pendingSampleLoadId_ = std::move(sampleId);
   sampleLoadError_.clear();
   pendingNewDocument_ = false;
@@ -386,6 +560,36 @@ bool EditorShell::synchronizeSourceBeforeSave(std::string* error, bool* retryWhe
   return true;
 }
 
+std::string EditorShell::refusedSourceTextError() const {
+  const std::optional<ParseDiagnostic>& parseError = app_.document().lastParseError();
+  if (!parseError.has_value()) {
+    return "Cannot save: the document could not apply the text in the source pane.";
+  }
+  return SaveRefusalMessage(*parseError);
+}
+
+std::optional<std::string> EditorShell::prepareDocumentSaveBytes(std::string* error,
+                                                                 bool* retryWhenReady) {
+  if (!synchronizeSourceBeforeSave(error, retryWhenReady)) {
+    return std::nullopt;
+  }
+  if (!app_.document().document().hasSourceStore()) {
+    *error = "The current document has no XML source store.";
+    return std::nullopt;
+  }
+  const std::string source(app_.document().document().source());
+  if (textEditor_.getText() != source) {
+    *error = refusedSourceTextError();
+    return std::nullopt;
+  }
+  ParseResult<std::string> bytes = app_.document().encodeSource(source);
+  if (bytes.hasError()) {
+    *error = SaveRefusalMessage(bytes.error());
+    return std::nullopt;
+  }
+  return std::move(bytes).result();
+}
+
 bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* retryWhenReady) {
   if (retryWhenReady != nullptr) {
     *retryWhenReady = false;
@@ -402,16 +606,13 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
     *error = "No SVG document is loaded.";
     return false;
   }
-  if (!synchronizeSourceBeforeSave(error, retryWhenReady)) {
-    return false;
-  }
-  if (!app_.document().document().hasSourceStore()) {
-    *error = "The current document has no XML source store.";
+  const std::optional<std::string> bytes = prepareDocumentSaveBytes(error, retryWhenReady);
+  if (!bytes.has_value()) {
     return false;
   }
 
-  const DocumentSaveResult result = SaveSourceToPath(std::filesystem::path(std::string(path)),
-                                                     app_.document().document().source());
+  const DocumentSaveResult result =
+      SaveSourceToPath(std::filesystem::path(std::string(path)), *bytes);
   if (!result.ok()) {
     *error = result.message;
     return false;
@@ -1028,7 +1229,8 @@ std::optional<float> EditorShell::nextPasteErrorWake() const {
   if (app_.pasteError().empty()) {
     return std::nullopt;
   }
-  // The message waits while another popup is open, and is drawn from its second frame on.
+  // INVARIANT: Wake after another popup closes and after the first, hidden frame of the message, or
+  // it appears only at the next input.
   const bool canOpen = !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
   return canOpen || pasteErrorAppearing_ ? std::optional(0.0f) : std::nullopt;
 }
@@ -1036,7 +1238,7 @@ std::optional<float> EditorShell::nextPasteErrorWake() const {
 void EditorShell::renderPasteError() {
   constexpr const char* kPasteErrorPopup = "Paste Failed";
   constexpr float kPasteErrorTextWidth = 360.0f;
-  // Opening a popup closes the one that is open, so wait for other dialogs.
+  // INVARIANT: Wait for other dialogs, because opening a popup closes them unanswered.
   if (!app_.pasteError().empty() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
     ImGui::OpenPopup(kPasteErrorPopup);
   }
@@ -1177,6 +1379,7 @@ void EditorShell::requestBrowserSave(bool saveAs) {
 }
 
 void EditorShell::consumeBrowserFileResult(BrowserFileDialog::Result result) {
+  browserWriteUnfinished_ = false;
   if (result.operation != BrowserFileDialog::Operation::Write) {
     resetFileDialogInput();
   }
@@ -1192,14 +1395,8 @@ void EditorShell::consumeBrowserFileResult(BrowserFileDialog::Result result) {
     return;
   }
   if (result.operation == BrowserFileDialog::Operation::Open) {
-    std::string error;
-    cancelPendingSampleLoad();
-    const bool accepted = tryLoadSource(result.source, result.name, &error);
-    browserDialogs_.acceptOpen(accepted);
-    if (!accepted) {
-      BrowserFileDialog::reportError(error);
-    }
-    updateWindowTitle();
+    openChosenFileUnlessUnsaved(
+        {.name = std::move(result.name), .browserSource = std::move(result.source)});
   } else if (result.operation == BrowserFileDialog::Operation::ChooseSaveTarget ||
              result.operation == BrowserFileDialog::Operation::ChooseExportTarget) {
     browserSavePending_ = true;
@@ -1215,7 +1412,7 @@ void EditorShell::finishBrowserSave(const BrowserFileDialog::Result& result) {
       saveTarget_ == SaveTarget::Document) {
     const std::string currentSource = textEditor_.getText();
     app_.setCurrentFilePath(result.name);
-    app_.setCleanSourceText(CanonicalizeForTextEditor(*browserSavedSource_));
+    app_.setCleanSourceText(*browserSavedSource_);
     app_.syncDirtyFromSource(currentSource);
     if (app_.document().hasPendingMutations() || app_.document().hasUnmirroredSourceDeltas() ||
         documentSyncController_.hasPendingWritebacks() ||
@@ -1248,10 +1445,7 @@ std::optional<std::string> EditorShell::prepareBrowserSaveSource(std::string* er
   if (saveTarget_ != SaveTarget::Document) {
     return prepareViewportExportSource(error, retry);
   }
-  if (synchronizeSourceBeforeSave(error, retry)) {
-    return std::string(app_.document().document().source());
-  }
-  return std::nullopt;
+  return prepareDocumentSaveBytes(error, retry);
 }
 
 void EditorShell::servicePendingBrowserSave() {
@@ -1270,10 +1464,11 @@ void EditorShell::servicePendingBrowserSave() {
   browserSavePending_ = false;
   if (source) {
     if (saveTarget_ == SaveTarget::Document) {
-      browserSavedSource_ = *source;
+      browserSavedSource_ = textEditor_.getText();
       browserSavedFrameVersion_ = app_.document().currentFrameVersion();
     }
     if (browserDialogs_.write(*source)) {
+      browserWriteUnfinished_ = true;
       return;
     }
   } else {
@@ -1305,7 +1500,8 @@ bool EditorShell::serviceBrowserDialogs() {
 }
 
 void EditorShell::resetFileDialogInput() {
-  // The dialog swallowed the button release, so finish a tool drag as a release would.
+  // INVARIANT: Finish a tool drag as a button release would, because the dialog swallowed the
+  // release.
   if (Tool* tool = dragTool()) {
     toolDragReplayDriven_ = false;
     lastToolDragInput_.reset();
@@ -1353,6 +1549,42 @@ void EditorShell::resetFileDialogInput() {
   }
 }
 
+std::optional<std::string> EditorShell::nativeSaveRefusal() const {
+  if (saveTarget_ != SaveTarget::Document || !app_.hasDocument()) {
+    return std::nullopt;
+  }
+  if (documentSyncController_.hasRefusedSourceText() && !textEditor_.isTextChanged() &&
+      !documentSyncController_.hasPendingSourceTextSync()) {
+    return refusedSourceTextError();
+  }
+  const ParseResult<std::string> bytes = app_.document().encodeSource(textEditor_.getText());
+  return bytes.hasError() ? std::make_optional(SaveRefusalMessage(bytes.error())) : std::nullopt;
+}
+
+void EditorShell::serviceNativeSaveRequest() {
+  const std::string suggested = dialogPresenter_.pendingSaveFilePath();
+  dialogPresenter_.consumeSaveFileModalRequest();
+  if (const std::optional<std::string> refusal = nativeSaveRefusal()) {
+    nativeDialogs_.showSaveError(window_.rawHandle(), *refusal);
+    resetFileDialogInput();
+    window_.wakeEventLoop();
+    return;
+  }
+
+  const std::optional<std::string> suggestedOpt =
+      suggested.empty() ? std::nullopt : std::make_optional(suggested);
+  const std::optional<std::string> chosen =
+      nativeDialogs_.saveFile(window_.rawHandle(), suggestedOpt);
+  resetFileDialogInput();
+  if (chosen.has_value()) {
+    queueNativeSaveSelection(*chosen);
+    servicePendingNativeSave();
+  } else {
+    saveTarget_ = SaveTarget::Document;
+  }
+  window_.wakeEventLoop();
+}
+
 void EditorShell::serviceNativeDialogs() {
   if (discardDisabledFileDialogRequests()) {
     return;
@@ -1378,30 +1610,13 @@ void EditorShell::serviceNativeDialogs() {
         nativeDialogs_.openFile(window_.rawHandle(), app_.currentFilePath());
     resetFileDialogInput();
     if (chosen.has_value()) {
-      std::string error;
-      if (!tryOpenPath(*chosen, &error)) {
-        dialogPresenter_.requestOpenFile(std::make_optional(*chosen));
-        dialogPresenter_.setOpenFileError(std::move(error));
-      }
+      openChosenFileUnlessUnsaved({.name = *chosen, .browserSource = std::nullopt});
     }
     window_.wakeEventLoop();
   }
 
   if (dialogPresenter_.saveFileModalRequested()) {
-    const std::string suggested = dialogPresenter_.pendingSaveFilePath();
-    dialogPresenter_.consumeSaveFileModalRequest();
-    const std::optional<std::string> suggestedOpt =
-        suggested.empty() ? std::nullopt : std::make_optional(suggested);
-    const std::optional<std::string> chosen =
-        nativeDialogs_.saveFile(window_.rawHandle(), suggestedOpt);
-    resetFileDialogInput();
-    if (chosen.has_value()) {
-      queueNativeSaveSelection(*chosen);
-      servicePendingNativeSave();
-    } else {
-      saveTarget_ = SaveTarget::Document;
-    }
-    window_.wakeEventLoop();
+    serviceNativeSaveRequest();
   }
 }
 
@@ -1456,7 +1671,8 @@ void EditorShell::applyPendingHistoryActions() {
   if (pendingHistoryActions_.empty() || renderCoordinator_.renderWorker().isBusy()) {
     return;
   }
-  // A finished draft whose flush waited for the renderer lands, with its undo step, before undo.
+  // INVARIANT: A finished draft whose flush waited for the renderer lands, with its undo step,
+  // before undo.
   if (app_.document().hasPendingMutations()) {
     flushQueuedMutationAndRefreshOverlay();
   }
@@ -1465,8 +1681,8 @@ void EditorShell::applyPendingHistoryActions() {
   while (!pendingHistoryActions_.empty()) {
     const HistoryAction action = pendingHistoryActions_.front();
     pendingHistoryActions_.pop_front();
-    // Applied, not requested, is when a draft matters: one can start while a request waits for
-    // the renderer.
+    // INVARIANT: Check for a draft when the action is applied, not when it is requested. A draft
+    // can start while the request waits for the renderer.
     applied = app_.applyHistoryAction(action == HistoryAction::Undo, toolDraftLive(), [this] {
       finishToolDraftsExcept(std::nullopt);
     }) || applied;
@@ -1793,7 +2009,8 @@ void EditorShell::handleSamplePreviewResult(SampleThumbnailRenderResult result, 
       sampleThumbnailBitmaps_[index] = std::move(result.bitmap);
       sampleThumbnailTextureSnapshots_[index] = std::move(result.textureSnapshot);
       sampleThumbnailReady_[index] = false;
-      // The card draws before this poll, so the payload waits for the next frame's registration.
+      // INVARIANT: The card draws before this poll, so the payload waits for the next frame's
+      // registration.
       sampleThumbnailRegistrationPending_[index] = true;
       sampleThumbnailRegistrationFailed_[index] = false;
       samplePreviewIdentities_.insertOrAssign(
@@ -1936,6 +2153,9 @@ void EditorShell::advanceVisiblePreviews() {
       // INVARIANT: An input frame submits no sample preview but leaves submitted work running (a
       // foreground render preempts it); the retry wake brings a quiet frame once input stops.
       sampleThumbnailRetryPending_ = !sampleThumbnailLaneDrained(SampleThumbnailRenderStats{});
+      // INVARIANT: Publish here too. This frame can register the last card, and then no later frame
+      // would publish it.
+      publishSampleThumbnailStats();
       return;
     }
     ensureSampleThumbnails();
@@ -2035,7 +2255,13 @@ void EditorShell::initializeSampleThumbnailSlots(std::size_t sampleCount) {
 bool EditorShell::sampleThumbnailPresentationPending() {
   if (sampleThumbnailPresentationAdmission_.has_value()) {
     if (window_.completedPresentationAdmissionSequence() < *sampleThumbnailPresentationAdmission_) {
-      // The admission wake brings the next frame; a timer would only spin while frames stall.
+      // INVARIANT: Request the wake here, where preview work waits. A finished carousel must stay
+      // parked, and a card that scrolls into view later must still get its frame. A timer would
+      // only spin while frames stall.
+      if (!sampleThumbnailLaneDrained(
+              renderCoordinator_.renderWorker().sampleThumbnailRenderStats())) {
+        window_.requestWakeAfterPresentationAdmission(*sampleThumbnailPresentationAdmission_);
+      }
       sampleThumbnailRetryPending_ = false;
       return true;
     }
@@ -2348,9 +2574,9 @@ void EditorShell::applySampleThumbnailRegistration(
   if (texture.contentAccepted) {
     sampleThumbnailReady_[index] = true;
     sampleThumbnailRegistrationPending_[index] = false;
-    // Only the GPU presentation path admits and completes submission fences.
+    // INVARIANT: The next admitted frame is the first that can draw this card. No other sample
+    // preview starts before the GPU has finished it, or previews pile up behind a slow GPU.
     sampleThumbnailPresentationAdmission_ = window_.presentationAdmissionSequence() + 1u;
-    window_.requestWakeAfterPresentationAdmission(*sampleThumbnailPresentationAdmission_);
   }
 }
 

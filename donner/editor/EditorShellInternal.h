@@ -284,15 +284,6 @@ void AddUniqueElements(std::vector<svg::SVGElement>* target,
 /// @param element Element whose tag and identity are displayed.
 [[nodiscard]] std::string ElementContextMenuLabel(const svg::SVGElement& element);
 
-/// Use host-provided initial source, otherwise load the requested file or return empty text.
-/// @param options Initial document source and path options.
-[[nodiscard]] std::string InitialDocumentSyncSource(
-    const ::donner::editor::EditorShellOptions& options);
-
-/// Remove one final newline to match the text editor source representation.
-/// @param source Source text to copy and normalize.
-[[nodiscard]] std::string CanonicalizeForTextEditor(std::string_view source);
-
 /// Resolve the authored viewBox, intrinsic dimensions, canvas size, or unit-box fallback under read
 /// access.
 /// @param document Document whose root geometry is inspected.
@@ -358,6 +349,10 @@ enum class TransportIcon { Play, Pause, Record, Stop, Save, Close };
 
 /// Publish the active sample id to the browser host in Wasm builds.
 void PublishActiveSampleId(const char* sampleId);
+
+/// Ask the browser to warn before the page is closed, reloaded or left. Wasm builds only.
+/// @param warn Whether the document has edits that leaving would lose.
+void WarnBeforeLeavingPage(bool warn);
 
 /// Convert the text tool's drag-to-create preview into the overlay snapshot's pushed-state form.
 [[nodiscard]] std::optional<SelectionChromeSnapshot::TextBoxDragPreview> TextBoxDragPreviewFromTool(

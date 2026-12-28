@@ -2642,6 +2642,7 @@ TEST_F(RendererRegressionTests, ReferenceContractObsoleteIccPaintRejectsWholeDec
 
 // SVG 2 has no `font` presentation attribute, so the attribute leaves the cascade unchanged.
 TEST_F(RendererRegressionTests, ReferenceContractFontAttributeIsIgnored) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument attribute = instantiateSubtree(R"svg(
     <text x="4" y="38" font-family="Noto Sans" font="bold italic 28px Noto Sans">Ab</text>)svg",
                                              {}, Vector2i(64, 64));
@@ -2724,6 +2725,7 @@ TEST_F(RendererRegressionTests, FontVariationSettingsWidthAndOpticalSizingApplyT
 // SVG 2 keeps glyph-orientation-vertical="0" as an alias of text-orientation: upright. Latin
 // letters in vertical text are otherwise set sideways, so that control must differ.
 TEST_F(RendererRegressionTests, GlyphOrientationVerticalZeroDrawsUprightGlyphs) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const auto render = [](std::string_view orientation) {
     SVGDocument document = instantiateSubtree(
         std::string(R"svg(<text x="32" y="4" font-family="Noto Sans" font-size="20"
@@ -2760,6 +2762,7 @@ TEST_F(RendererRegressionTests, GlyphOrientationVerticalZeroDrawsUprightGlyphs) 
 }
 
 TEST_F(RendererRegressionTests, ReferenceContractStyleFontShorthandMatchesLonghands) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument shorthand = instantiateSubtree(R"svg(
     <text x="4" y="38" style="font: bold italic 28px Noto Sans">Ab</text>)svg",
                                              {}, Vector2i(64, 64));
@@ -4457,6 +4460,9 @@ TEST_F(RendererRegressionTests, FeImageDrawsTheLastElementsReferencedContent) {
                R"svg(<text x="-9" y="50" font-size="100"><tspan fill="green">I</tspan>)svg"
                "</text>"},
        }) {
+    if (testCase.name == "text_tspan_pattern" && !IsTextBuiltIn()) {
+      continue;
+    }
     SVGDocument expectedDocument =
         ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)svg" +
                  std::string(testCase.expectedShape) + "</svg>");
@@ -5914,6 +5920,7 @@ TEST_F(RendererRegressionTests, FontPropertiesDoNotChangeReducedCrosshair) {
 }
 
 TEST_F(RendererRegressionTests, FontSizeAdjustMatchesExplicitUsedSize) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument adjusted = instantiateSubtree(R"(
     <svg viewBox="0 0 200 200" font-family="Noto Sans" font-size="64">
       <text x="100" y="100" text-anchor="middle" font-size-adjust="0.3">Text</text>
@@ -6011,6 +6018,7 @@ TEST_F(RendererRegressionTests, AutomaticCanvasFallbackHonorsPreserveAspectRatio
 }
 
 TEST_F(RendererRegressionTests, FontSizeAdjustDecorationMatchesExplicitDeclaringSize) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   for (const std::string decoration : {"underline", "overline", "line-through"}) {
     for (bool childOverride : {false, true}) {
       SCOPED_TRACE(decoration);
@@ -6045,6 +6053,7 @@ TEST_F(RendererRegressionTests, FontSizeAdjustDecorationMatchesExplicitDeclaring
 }
 
 TEST_F(RendererRegressionTests, ZeroAdjustedDecorationDoesNotUseDescendantSize) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument decorated = instantiateSubtree(R"(
     <svg viewBox="0 0 200 200" font-family="Noto Sans">
       <text x="30" y="100" font-size="64" font-size-adjust="0" text-decoration="underline">
@@ -6069,6 +6078,7 @@ TEST_F(RendererRegressionTests, ZeroAdjustedDecorationDoesNotUseDescendantSize) 
 }
 
 TEST_F(RendererRegressionTests, FontShorthandMatchesExpandedLonghands) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument shorthand = instantiateSubtree(R"(
     <svg viewBox="0 0 200 200">
       <g style="font: italic bold 200px serif; font-kerning: none; font-size-adjust: 0.3">
@@ -6095,10 +6105,42 @@ TEST_F(RendererRegressionTests, FontShorthandMatchesExpandedLonghands) {
   ExpectBitmapsIdentical(actual, expected, "font_shorthand_expansion");
 }
 
+TEST_F(RendererRegressionTests, VerticalAlignMatchesItsLonghands) {
+  const auto render = [](std::string_view style) {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="80" font-family="Noto Sans" font-size="60">A<tspan style=")svg" +
+            std::string(style) + R"svg(">x</tspan></text>)svg",
+        {}, Vector2i(120, 120));
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  const RendererBitmap unaligned = render("");
+  for (const auto& [name, shorthand, longhands] :
+       {std::tuple{"super", "super", "baseline-shift: super"},
+        std::tuple{"sub", "sub", "baseline-shift: sub"},
+        std::tuple{"length", "-12px", "baseline-shift: -12px"},
+        std::tuple{"text_top", "text-top", "alignment-baseline: text-top"},
+        std::tuple{"text_top_super", "text-top super",
+                   "alignment-baseline: text-top; baseline-shift: super"}}) {
+    SCOPED_TRACE(shorthand);
+    const RendererBitmap expected = render(longhands);
+    int mismatchedPixels = -1;
+    EXPECT_NONFATAL_FAILURE(editor::tests::CompareBitmapToBitmap(
+                                expected, unaligned, std::string("vertical_align_control_") + name,
+                                editor::tests::PixelmatchIdentityParams(), &mismatchedPixels),
+                            "pixels differ");
+    EXPECT_THAT(mismatchedPixels, testing::Gt(0));
+    editor::tests::CompareBitmapToBitmap(render(std::string("vertical-align: ") + shorthand),
+                                         expected, std::string("vertical_align_") + name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // One span whose face lacks some clusters draws each of them in the first face that covers it,
 // exactly as spans naming each face would. Mplus 1p has CJK and Latin but no Arabic; Amiri has
 // the Arabic word. Each tspan boundary here sits between faces, where no kerning applies.
 TEST_F(RendererRegressionTests, MixedScriptSpanMatchesSpansNamingEachFace) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   constexpr std::string_view kCjk = "&#x65E5;&#x672C; ";
   constexpr std::string_view kArabic = "&#x62F;&#x627;&#x644;";
   for (const std::string_view writingMode : {"horizontal-tb", "vertical-rl"}) {
@@ -6188,6 +6230,7 @@ std::string TextStrokePaintDefs(const TextStrokePaintCase& paint) {
 }
 
 TEST_F(RendererRegressionTests, TextStrokeOutlinesTheRunAsOnePath) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   for (const TextStrokePaintCase& paint : kTextStrokePaints) {
     SCOPED_TRACE(paint.label);
     const std::string stroke = TranslucentTextStroke(paint);
@@ -6214,6 +6257,7 @@ TEST_F(RendererRegressionTests, TextStrokeOutlinesTheRunAsOnePath) {
 }
 
 TEST_F(RendererRegressionTests, DashedTextStrokeMatchesDashedGlyphOutlines) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // stroke-dasharray and stroke-dashoffset apply to text as to any shape: the stroked run matches
   // a `<path>` of the same glyph outlines with the same dashed stroke. "5 0" has only zero-length
   // gaps, so each dash still ends with a cap where a contour starts.
@@ -6326,6 +6370,7 @@ void ExpectSpanStrokesMatchOutlinePaths(const SpanStrokeCase& testCase) {
 }
 
 TEST_F(RendererRegressionTests, TextSpanResolvesItsOwnStrokeDash) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // Each span strokes with its own computed stroke-dasharray and stroke-dashoffset: "Te" takes the
   // text's dash and "xt" its tspan's.
   constexpr std::string_view kStroke = R"svg(fill="none" stroke="black" stroke-width="2")svg";
@@ -6344,6 +6389,7 @@ TEST_F(RendererRegressionTests, TextSpanResolvesItsOwnStrokeDash) {
 }
 
 TEST_F(RendererRegressionTests, TextSpanStrokeLengthsResolveAgainstTheSpanFontSize) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // Font-relative stroke-width, stroke-dasharray and stroke-dashoffset resolve against the font
   // size of the element that styles the span: 60 for the text, 40 for a tspan that sets its own.
   // The pinned Noto Sans has a 536-unit x-height in a 1000-unit em.
@@ -6370,6 +6416,7 @@ TEST_F(RendererRegressionTests, TextSpanStrokeLengthsResolveAgainstTheSpanFontSi
 }
 
 TEST_F(RendererRegressionTests, NonScalingTextStrokeKeepsEachSpanAtItsAuthoredLengths) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // Under `vector-effect: non-scaling-stroke` the text's stroke width and dash lengths stay at
   // their authored values on the canvas, for the text's own pattern and a tspan's, as for a
   // `<path>` of the same outlines under the same transform.
@@ -6392,6 +6439,7 @@ TEST_F(RendererRegressionTests, NonScalingTextStrokeKeepsEachSpanAtItsAuthoredLe
 }
 
 TEST_F(RendererRegressionTests, TextSpanResolvesItsOwnStrokePaint) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // Each span strokes with its own computed stroke paint, width, opacity, line join and miter
   // limit: "Te" takes the text's stroke and "xt" its tspan's. A tspan whose stroke computes to
   // none, or whose stroke-width computes to zero, is not stroked even when the text is, and a
@@ -6437,6 +6485,7 @@ TEST_F(RendererRegressionTests, TextSpanResolvesItsOwnStrokePaint) {
 }
 
 TEST_F(RendererRegressionTests, TextPaintReferenceWithFallbackPaintsTheReferencedServer) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A fill or stroke that references a pattern or gradient with a fallback color paints the
   // referenced server, as it does without the fallback; the fallback color applies only when the
   // reference does not resolve.
@@ -6469,6 +6518,7 @@ TEST_F(RendererRegressionTests, TextPaintReferenceWithFallbackPaintsTheReference
 }
 
 TEST_F(RendererRegressionTests, TextSpanWithTransparentStrokeIsNotPaintedWithTheTextPaintServer) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A tspan whose own stroke is a fully transparent solid paints no stroke inside text stroked with
   // a gradient or a pattern: the text's paint server applies only where the span's computed stroke
   // is that paint server. The transparent forms are stroke-opacity 0, the `transparent` color and
@@ -6495,6 +6545,7 @@ TEST_F(RendererRegressionTests, TextSpanWithTransparentStrokeIsNotPaintedWithThe
 }
 
 TEST_F(RendererRegressionTests, TextSpanWithTransparentFillIsNotPaintedWithTheTextPaintServer) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // The fill counterpart: a tspan whose own fill is a fully transparent solid paints no fill inside
   // text filled with a pattern, and a tspan that shares the text's pattern paints it with the
   // span's own fill opacity.
@@ -6518,6 +6569,7 @@ TEST_F(RendererRegressionTests, TextSpanWithTransparentFillIsNotPaintedWithTheTe
 }
 
 TEST_F(RendererRegressionTests, TextSpanWithNoFillIsNotFilledWithTheTextPaint) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A tspan whose fill computes to none paints no fill inside text filled with a solid, a gradient
   // or a pattern, as does a tspan whose fill references a missing paint server with no fallback. A
   // tspan with no fill of its own shares the text's fill.
@@ -6560,6 +6612,7 @@ TEST_F(RendererRegressionTests, TextSpanWithNoFillIsNotFilledWithTheTextPaint) {
 }
 
 TEST_F(RendererRegressionTests, TextSpanReferencingANonPaintServerIsNotPaintedWithTheTextPaint) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A tspan whose fill or stroke references an element that exists but is neither a gradient nor a
   // pattern paints its fallback color, or nothing without one, as a shape with the same paint does,
   // inside text painted with a solid, a gradient or a pattern.
@@ -6607,6 +6660,7 @@ struct SpanContextPaintCase {
 };
 
 TEST_F(RendererRegressionTests, TextSpanContextPaintTakesTheContextElementPaint) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A tspan whose fill or stroke is `context-fill` or `context-stroke` paints with the paint of the
   // context element: the `<use>` that instantiates the text, or the shape that references the
   // marker holding it. Outside any context element the keywords paint nothing. Text whose own fill
@@ -6702,6 +6756,7 @@ TEST_F(RendererRegressionTests, TextSpanContextPaintTakesTheContextElementPaint)
 }
 
 TEST_F(RendererRegressionTests, TextSpanContextPatternPaintTakesTheContextElementPattern) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   constexpr std::string_view kText =
       R"svg(x="20" y="120" font-family="Noto Sans" font-size="60" )svg";
   constexpr std::string_view kContextPatterns =
@@ -6839,6 +6894,7 @@ TEST_F(RendererRegressionTests, TextSpanContextPatternPaintTakesTheContextElemen
 }
 
 TEST_F(RendererRegressionTests, ExternalUseSpanContextPatternUsesFallbackWithoutCrossRegistryRead) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   class SingleExternalSvgLoader final : public ResourceLoaderInterface {
   public:
     explicit SingleExternalSvgLoader(std::string_view svg) : bytes_(svg.begin(), svg.end()) {}
@@ -6908,6 +6964,7 @@ TEST_F(RendererRegressionTests, ExternalUseSpanContextPatternUsesFallbackWithout
 }
 
 TEST_F(RendererRegressionTests, TextSpanPaintsItsOwnPattern) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A tspan whose own fill or stroke references a pattern paints that pattern, inside text painted
   // with a solid, a gradient or a pattern.
   constexpr std::string_view kOwnFill = R"svg(fill="url(#own)")svg";
@@ -6998,6 +7055,7 @@ RendererBitmap RenderSpanPatternDocumentThroughSnapshot(const std::string& body)
 }
 
 TEST_F(RendererRegressionTests, TextSpanOwnPatternPaintsInUseCopiesAndEffectSpans) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A `<use>` copy of the text paints the span's own pattern as the text itself does, and so does a
   // span drawn through its own instance because it declares a clip path.
   const std::string defs = SpanPatternDefinitions();
@@ -7020,6 +7078,7 @@ TEST_F(RendererRegressionTests, TextSpanOwnPatternPaintsInUseCopiesAndEffectSpan
 }
 
 TEST_F(RendererRegressionTests, TextSpanOwnPatternCycleInsideThePatternPaintsNothing) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A pattern whose content holds text with a span painted by the same pattern: inside the tile the
   // span's pattern is already being rendered, so the span paints nothing there, as with no fill.
   const auto document = [](std::string_view innerSpanFill) {
@@ -7068,6 +7127,9 @@ TEST_F(RendererRegressionTests, GroupsAndMasksEndAtAnElementWithItsOwnPattern) {
   }};
   for (const Case& testCase : cases) {
     SCOPED_TRACE(testCase.label);
+    if (testCase.label != "filter" && !IsTextBuiltIn()) {
+      continue;
+    }
     if (testCase.label == "filter" &&
         !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
       continue;
@@ -7150,39 +7212,41 @@ TEST_F(RendererRegressionTests, TextSpanOwnPatternContentIsSkippedWithTheText) {
 }
 
 TEST_F(RendererRegressionTests, DashedTextStrokeIsChargedToTheFrameDashBudget) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A dashed text stroke spends the frame's dash work budget as a dashed path does. Each "l"
-  // here (an 88 x 760 font-unit rectangle, 1696 units round at font-size 1000) dashes into about
-  // 150,000 segments, so each chunk stays under the rasterizer's per-path dash limit and its
-  // expansion under the stroke output limit, while the eight together pass the frame's
-  // one-million-unit dash budget. The text is then
-  // rejected exactly as a `<path>` of the same outlines is, its fill included when the stroke is
-  // painted first. One "l" alone stays under every limit and draws.
-  if (ActiveRendererBackend() != RendererBackend::TinySkia) {
-    GTEST_SKIP() << "The dash work budget is the CPU renderer's";
-  }
+  // here (an 88 x 760 font-unit rectangle, 1696 units round at font-size 1000) takes about 12,000
+  // dashes, so each chunk stays under the limits for one stroke of both renderers, while the
+  // hundred together pass the frame's one-million-unit dash budget. The text is then rejected
+  // exactly as a `<path>` of the same outlines is, its fill included when the stroke is painted
+  // first. One "l" alone stays under every limit and draws.
+  constexpr int kGlyphs = 100;
   constexpr std::string_view kStroke =
-      R"svg(stroke="black" stroke-width="2" stroke-dasharray="0.00565")svg";
+      R"svg(stroke="black" stroke-width="2" stroke-dasharray="0.0706")svg";
   const auto render = [](const std::string& body) {
     SVGDocument document =
         instantiateSubtree(body, parser::SVGParser::Options(), Vector2i(200, 200));
     RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
-    return RenderDocumentWithBackend(document, RendererBackend::TinySkia);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
   };
   const std::string text =
       R"svg(<text x="20" y="120" font-family="Noto Sans" font-size="1000" )svg" +
       std::string(kStroke) + R"svg( fill="none">l</text>)svg";
   AssertVisibleFixture(render(text), "dashed_text_stroke_under_budget_visible");
 
+  std::string glyphPositions;
+  for (int i = 0; i < kGlyphs; ++i) {
+    glyphPositions += std::to_string(20 + 258 * i) + " ";
+  }
   for (const std::string_view fill :
        {R"svg(fill="none")svg", R"svg(fill="green" paint-order="stroke")svg"}) {
     SCOPED_TRACE(fill);
     SVGDocument textDocument = instantiateSubtree(
-        R"svg(<text id="text" x="20 278 536 794 1052 1310 1568 1826" y="120" font-family="Noto Sans" font-size="1000" )svg" +
-            std::string(kStroke) + " " + std::string(fill) + ">llllllll</text>",
+        R"svg(<text id="text" x=")svg" + glyphPositions +
+            R"svg(" y="120" font-family="Noto Sans" font-size="1000" )svg" + std::string(kStroke) +
+            " " + std::string(fill) + ">" + std::string(kGlyphs, 'l') + "</text>",
         parser::SVGParser::Options(), Vector2i(200, 200));
     RegisterFontsFromDirectoryForTesting(textDocument, ResvgResourceRoot() / "fonts");
-    const RendererBitmap actual =
-        RenderDocumentWithBackend(textDocument, RendererBackend::TinySkia);
+    const RendererBitmap actual = RenderDocumentWithBackend(textDocument, ActiveRendererBackend());
     const RendererBitmap expected =
         render("<path d=\"" + GlyphOutlinePathData(textDocument, "#text") + "\" " +
                std::string(kStroke) + " " + std::string(fill) + "/>");
@@ -7191,7 +7255,34 @@ TEST_F(RendererRegressionTests, DashedTextStrokeIsChargedToTheFrameDashBudget) {
   }
 }
 
+TEST_F(RendererRegressionTests, TextStrokePastALimitEndsTheFrameAndAnOverflowingOneDoesNot) {
+  // A text stroke with too many dashes ends the frame, so nothing after it is drawn. A text stroke
+  // whose outline cannot be represented reaches no limit. It is skipped alone, and the shape after
+  // it is drawn. A `<path>` stroke does the same.
+  const auto render = [](const std::string& body) {
+    SVGDocument document =
+        instantiateSubtree(body, parser::SVGParser::Options(), Vector2i(200, 200));
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  const auto text = [](std::string_view strokeAttributes) {
+    return R"svg(<text x="60" y="120" font-family="Noto Sans" font-size="60" fill="none" stroke="red" )svg" +
+           std::string(strokeAttributes) + ">ab</text>";
+  };
+  const std::string before = R"svg(<rect width="40" height="200" fill="blue"/>)svg";
+  const std::string after = R"svg(<rect x="160" width="40" height="200" fill="green"/>)svg";
+  AssertVisibleFixture(render(text(R"svg(stroke-width="2")svg")), "text_stroke_visible");
+
+  editor::tests::CompareBitmapToBitmap(
+      render(before + text(R"svg(stroke-dasharray="0.00001")svg") + after), render(before),
+      "text_stroke_with_too_many_dashes", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      render(before + text(R"svg(stroke-width="1e300")svg") + after), render(before + after),
+      "text_stroke_that_overflows", editor::tests::PixelmatchIdentityParams());
+}
+
 TEST_F(RendererRegressionTests, TextStrokeMatchesItsOutlinesWhereGlyphsMeetTheTargetEdge) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // The CPU backend does not expand a text chunk whose glyph strokes cannot reach the drawing
   // target. These runs place glyphs across and just beyond the target's edge, under rotation and
   // skew, with miter joins and square caps that reach farther than the stroke's half width, and
@@ -7262,6 +7353,7 @@ TEST_F(RendererRegressionTests, TextStrokeMatchesItsOutlinesWhereGlyphsMeetTheTa
 }
 
 TEST_F(RendererRegressionTests, TextStrokeCoversOverlapsOfNonAdjacentGlyphsOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // Glyphs whose strokes overlap without being neighbours in the run: `dx`/`dy` move "x" back
   // onto "T" while "e" touches neither, and in a mixed-direction run the right-to-left glyphs are
   // drawn in the reverse of their order in the text. Each chunk is still one shape.
@@ -7292,6 +7384,7 @@ TEST_F(RendererRegressionTests, TextStrokeCoversOverlapsOfNonAdjacentGlyphsOnce)
 }
 
 TEST_F(RendererRegressionTests, TextStrokeOutlinesEachChunkAsItsOwnShape) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // The second x starts a new text chunk at "ext", moved left so its stroke overlaps the stroke of
   // "T". Each chunk is one shape, so that overlap is painted once per chunk: twice.
   for (const TextStrokePaintCase& paint : kTextStrokePaints) {
@@ -7364,6 +7457,7 @@ std::string EditorTextStyleSample(
 }
 
 TEST_F(RendererRegressionTests, EditorTextSampleStrokeMatchesStrokedGlyphOutlines) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // Adding a stroke to this sample was reported to draw the lowercase t crossbar as a rectangle
   // detached from its stem; no detached crossbar reproduces here. What this checks is that each
   // text element's stroke, with its fill removed, renders exactly like the stroke of a path made of
@@ -7689,6 +7783,7 @@ RendererBitmap RenderStrokedUnderline(std::string_view attributes,
 }
 
 TEST_F(RendererRegressionTests, TextDecorationStrokeWidthResolvesAgainstItsFontSize) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A font-relative stroke-width on a decoration resolves against the font size of the element
   // that provides the decoration's paint. At 40px, 0.1em is 4px even over a 10px span, and
   // 0.2ex is 4.288px for the pinned Noto Sans (536/1000 em x-height).
@@ -7721,6 +7816,7 @@ TEST_F(RendererRegressionTests, TextDecorationStrokeWidthResolvesAgainstItsFontS
 }
 
 TEST_F(RendererRegressionTests, NonScalingTextDecorationStrokeKeepsItsAuthoredWidth) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // Under `vector-effect: non-scaling-stroke` the underline's stroke takes the text stroke's
   // adjustment: its local width is the authored width divided by the square root of the
   // transform's determinant, as a stroke of that local width without the vector effect is.
@@ -7748,6 +7844,7 @@ TEST_F(RendererRegressionTests, NonScalingTextDecorationStrokeKeepsItsAuthoredWi
 }
 
 TEST_F(RendererRegressionTests, TextDecorationUnderlineRenders) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const char* svg = "donner/svg/renderer/testdata/geode_text_decoration_underline.svg";
   const char* golden = "donner/svg/renderer/testdata/golden/geode_text_decoration_underline.png";
 
@@ -7756,6 +7853,7 @@ TEST_F(RendererRegressionTests, TextDecorationUnderlineRenders) {
 }
 
 TEST_F(RendererRegressionTests, InlineSizeAutoFlowWrapsText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // SVG2 inline-size: text greedily wraps to the 150px measure into stacked lines.
   const char* svg = "donner/svg/renderer/testdata/text_inline_size_wrap.svg";
   const char* golden = "donner/svg/renderer/testdata/golden/text_inline_size_wrap.png";
@@ -7767,6 +7865,7 @@ TEST_F(RendererRegressionTests, InlineSizeAutoFlowWrapsText) {
 }
 
 TEST_F(RendererRegressionTests, PatternFillOnTextDoesNotLeakToNextShape) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const char* svg = "donner/svg/renderer/testdata/geode_text_pattern_fill.svg";
   const char* golden = "donner/svg/renderer/testdata/golden/geode_text_pattern_fill.png";
 
@@ -7775,6 +7874,7 @@ TEST_F(RendererRegressionTests, PatternFillOnTextDoesNotLeakToNextShape) {
 }
 
 TEST_F(RendererRegressionTests, SpanGradientOverridesElementPatternFill) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const char* svg = "donner/svg/renderer/testdata/geode_text_span_gradient_over_pattern.svg";
   const char* golden =
       "donner/svg/renderer/testdata/golden/geode_text_span_gradient_over_pattern.png";
@@ -7784,6 +7884,7 @@ TEST_F(RendererRegressionTests, SpanGradientOverridesElementPatternFill) {
 }
 
 TEST_F(RendererRegressionTests, SpanGradientOverridesElementPatternStroke) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const char* svg = "donner/svg/renderer/testdata/geode_text_span_gradient_over_pattern_stroke.svg";
   const char* golden =
       "donner/svg/renderer/testdata/golden/geode_text_span_gradient_over_pattern_stroke.png";
@@ -7793,6 +7894,7 @@ TEST_F(RendererRegressionTests, SpanGradientOverridesElementPatternStroke) {
 }
 
 TEST_F(RendererRegressionTests, NestedTextRotationMatchesExplicitCharacterRotations) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap inherited = RenderTextOpacityCase(
       R"svg(<text x="15" y="90" font-family="Noto Sans" font-size="24"
                   rotate="1 2 3 4 5 6 7">A<tspan rotate="10 20 30">B<tspan>C</tspan><tspan rotate="90">D</tspan><tspan>E</tspan></tspan><tspan>F</tspan><tspan>G</tspan><tspan>H</tspan></text>)svg");
@@ -7812,6 +7914,7 @@ TEST_F(RendererRegressionTests, NestedTextRotationMatchesExplicitCharacterRotati
 // and the resvg references agree. A span fitted to its natural length plus two gaps therefore
 // places every glyph, including the following text, where a `letter-spacing` of one gap does.
 TEST_F(RendererRegressionTests, SpacingTextLengthOnSpanPlacesFollowingTextLikeLetterSpacing) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   constexpr double kGap = 6.0;
   const auto spanMarkup = [](std::string_view spanAttributes) {
     return std::string(
@@ -7834,6 +7937,7 @@ TEST_F(RendererRegressionTests, SpacingTextLengthOnSpanPlacesFollowingTextLikeLe
 }
 
 TEST_F(RendererRegressionTests, UnicodePositioningAcrossSpansMatchesExplicitPositions) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   struct Case {
     const char* name;
     const char* prefix;
@@ -7876,6 +7980,7 @@ TEST_F(RendererRegressionTests, UnicodePositioningAcrossSpansMatchesExplicitPosi
 }
 
 TEST_F(RendererRegressionTests, TypographicGroupsSkipAbsoluteAndCarryRelativePositions) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap actual = RenderTextOpacityCase(R"svg(
     <text font-family="Noto Sans" font-size="24" x="10 99 80" y="55 99 55"
           dx="1 2 3" dy="1 4 3" rotate="10 80 30">A&#x301;<tspan>B</tspan></text>
@@ -7889,6 +7994,7 @@ TEST_F(RendererRegressionTests, TypographicGroupsSkipAbsoluteAndCarryRelativePos
 }
 
 TEST_F(RendererRegressionTests, JoinerDoesNotMergeSeparatelyShapedGlyphs) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap actual = RenderTextOpacityCase(
       R"svg(<text font-family="Noto Sans" font-size="24" x="12 99 80" y="65" rotate="0 70 20">A&#x200D;B</text>)svg");
   const RendererBitmap expected = RenderTextOpacityCase(
@@ -7899,6 +8005,7 @@ TEST_F(RendererRegressionTests, JoinerDoesNotMergeSeparatelyShapedGlyphs) {
 }
 
 TEST_F(RendererRegressionTests, AbsolutePositionsBreakOptionalLigatures) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap actual = RenderTextOpacityCase(
       R"svg(<text font-family="Noto Sans" font-size="24" x="12 70" y="65">fi</text>)svg");
   const RendererBitmap expected = RenderTextOpacityCase(
@@ -7909,6 +8016,7 @@ TEST_F(RendererRegressionTests, AbsolutePositionsBreakOptionalLigatures) {
 }
 
 TEST_F(RendererRegressionTests, FinalInternalRotationRepeatsOnFollowingGroup) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap actual = RenderTextOpacityCase(
       R"svg(<text font-family="Noto Sans" font-size="24" x="12 99 80" y="65" rotate="10 70">A&#x301;B</text>)svg");
   const RendererBitmap expected = RenderTextOpacityCase(
@@ -7959,6 +8067,7 @@ TEST_F(RendererRegressionTests, DevanagariConjunctSplitAcrossTspansRendersIdenti
 }
 
 TEST_F(RendererRegressionTests, EmptyTextSpansDoNotConsumeRelativePositioning) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap actual = RenderTextOpacityCase(
       R"svg(<text font-family="Noto Sans" font-size="24" y="60" dx="5" dy="7"><tspan>A</tspan>B</text>)svg");
   const RendererBitmap expected = RenderTextOpacityCase(
@@ -7969,6 +8078,7 @@ TEST_F(RendererRegressionTests, EmptyTextSpansDoNotConsumeRelativePositioning) {
 }
 
 TEST_F(RendererRegressionTests, TextOpacityAppliesOnceLikeGroupOpacity) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap textOpacity = RenderTextOpacityCase(
       R"svg(<text x="20" y="150" font-family="Noto Sans" font-size="120"
                   opacity="0.5">S</text>)svg");
@@ -8555,6 +8665,7 @@ TEST_F(RendererRegressionTests, FeImageRotatedSamplesLikeImage) {
 }
 
 TEST_F(RendererRegressionTests, EffectSpanLayoutRunsOncePerTextElement) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   std::string body =
       R"svg(<defs><clipPath id="clip"><rect width="200" height="200"/></clipPath></defs>
                          <text x="10" y="150" font-family="Noto Sans" font-size="120">)svg";
@@ -8577,6 +8688,7 @@ TEST_F(RendererRegressionTests, EffectSpanLayoutRunsOncePerTextElement) {
 }
 
 TEST_F(RendererRegressionTests, ExternalTextEffectContextPaintIsResolvedForEachUse) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const std::filesystem::path testdata = "donner/svg/renderer/testdata/regressions";
   SVGDocument shared = loadSVG(
       "donner/svg/renderer/testdata/regressions/use-external-text-effect-context-shared.svg",
@@ -8594,6 +8706,7 @@ TEST_F(RendererRegressionTests, ExternalTextEffectContextPaintIsResolvedForEachU
 }
 
 TEST_F(RendererRegressionTests, EffectOwnerContextPaintOverridesTheTextRootPaint) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const std::filesystem::path testdata = "donner/svg/renderer/testdata/regressions";
   SVGDocument context =
       loadSVG("donner/svg/renderer/testdata/regressions/use-external-text-effect-owner-context.svg",
@@ -8611,6 +8724,7 @@ TEST_F(RendererRegressionTests, EffectOwnerContextPaintOverridesTheTextRootPaint
 }
 
 TEST_F(RendererRegressionTests, TextOpacityWithSpanWrapperAppliesOnceLikeGroupOpacity) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap textOpacity = RenderTextOpacityCase(
       R"svg(<text x="20" y="150" font-family="Noto Sans" font-size="120" opacity="0.5">
               <tspan>S</tspan></text>)svg");
@@ -8628,6 +8742,7 @@ TEST_F(RendererRegressionTests, TextOpacityWithSpanWrapperAppliesOnceLikeGroupOp
 }
 
 TEST_F(RendererRegressionTests, NestedSpanOpacityComposesAsProduct) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap nested = RenderTextOpacityCase(
       R"svg(<text x="20" y="150" font-family="Noto Sans" font-size="120">
               <tspan opacity="0.5"><tspan opacity="0.5">S</tspan></tspan></text>)svg");
@@ -8644,6 +8759,7 @@ TEST_F(RendererRegressionTests, NestedSpanOpacityComposesAsProduct) {
 }
 
 TEST_F(RendererRegressionTests, SpanOpacityWithClipPathAppliesOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap spanOpacity = RenderTextOpacityCase(
       R"svg(<defs><clipPath id="clip"><rect width="200" height="200"/></clipPath></defs>
             <text x="20" y="150" font-family="Noto Sans" font-size="120">
@@ -8663,6 +8779,7 @@ TEST_F(RendererRegressionTests, SpanOpacityWithClipPathAppliesOnce) {
 }
 
 TEST_F(RendererRegressionTests, OpaqueIntermediateSpanLeavesSpanOpacityUnchanged) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap direct = RenderTextOpacityCase(
       R"svg(<text x="20" y="150" font-family="Noto Sans" font-size="120">
               <tspan opacity="0.5">S</tspan></text>)svg");
@@ -9186,6 +9303,7 @@ TEST_F(RendererRegressionTests, ImageHrefChangeInvalidatesTinySkiaPremultipliedI
 // font's full ascent and descent. `visibility: hidden` suppresses painting only, so a hidden text
 // child still contributes.
 TEST_F(RendererRegressionTests, GroupObjectBoundingBoxUnionsTextChildren) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = instantiateSubtree(R"(
     <svg viewBox="0 0 200 200" font-family="Noto Sans" font-size="40">
       <g id="group">
@@ -9227,6 +9345,7 @@ TEST_F(RendererRegressionTests, GroupObjectBoundingBoxUnionsTextChildren) {
 // `<text>` and `<rect>` below still report boxes of their own when asked directly; it is the
 // hidden ancestor that keeps them out of the container's box.
 TEST_F(RendererRegressionTests, GroupObjectBoundingBoxExcludesDisplayNoneSubtrees) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = instantiateSubtree(R"(
     <svg viewBox="0 0 400 400" font-family="Noto Sans" font-size="40">
       <g id="group">
@@ -9340,6 +9459,7 @@ int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& ex
 // ascent and descent, not its ink. The same rectangle in userSpaceOnUse units must clip
 // identically, and the rectangle placed on the ink extents must not.
 TEST_F(RendererRegressionTests, ObjectBoundingBoxClipOnTransformedTextUsesLocalGlyphCells) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const ClippedTextRender objectUnits = RenderTransformedClippedText(
       R"svg(<clipPath id="clip" clipPathUnits="objectBoundingBox">
               <rect x="0.2" y="0.2" width="0.6" height="0.6"/></clipPath>)svg");
@@ -9403,6 +9523,7 @@ std::string UserSpaceRadialOn(const Box2d& box) {
 // SVG 2 requires full glyph cells for text object bounds, including stroke paint servers.
 // https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes
 TEST_F(RendererRegressionTests, TextRadialFillAndStrokeUseGlyphCellsRatherThanInkBounds) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   for (const std::string_view paint :
        {R"svg(fill="url(#paint)" stroke="none")svg",
         R"svg(fill="none" stroke="url(#paint)" stroke-width="2")svg",
@@ -9455,6 +9576,7 @@ TEST_F(RendererRegressionTests, TextRadialFillAndStrokeUseGlyphCellsRatherThanIn
 // element. Both forms resolve objectBoundingBox effect regions through the same glyph-cell box, so
 // the two renders are pixel-identical and neither needs a golden image.
 TEST_F(RendererRegressionTests, EffectOnFullCoverageTspanMatchesEffectOnTextElement) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   struct Effect {
     const char* name;
     const char* defs;
@@ -9505,6 +9627,7 @@ TEST_F(RendererRegressionTests, EffectOnFullCoverageTspanMatchesEffectOnTextElem
 // one rendering instance, and its draw already filters glyphs per span, so the instance has to
 // survive the element's own hidden style for that filter to have anything to run on.
 TEST_F(RendererRegressionTests, VisibleSpanInsideHiddenTextRootStillPaints) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const std::string kPrefix = R"svg(<g font-family="Noto Sans" font-size="40">)svg";
   const std::string kSuffix = R"svg(</g>)svg";
   const std::string kHiddenRoot =
@@ -9550,6 +9673,7 @@ TEST_F(RendererRegressionTests, VisibleSpanInsideHiddenTextRootStillPaints) {
 // A full-coverage clip path changes nothing it is applied to, which makes the render with the
 // effect comparable to the same markup without it.
 TEST_F(RendererRegressionTests, VisibleSpanInsideHiddenEffectSpanStillPaints) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const std::string kPrefix =
       R"svg(<clipPath id="c"><rect x="0" y="0" width="200" height="200"/></clipPath>)svg"
       R"svg(<g font-family="Noto Sans" font-size="40">)svg";
@@ -9601,6 +9725,7 @@ TEST_F(RendererRegressionTests, VisibleSpanInsideHiddenEffectSpanStillPaints) {
 // The clip rect covers the referenced text where it renders in place and excludes the copy, so
 // the referenced text is identical in both documents and only the copy can differ.
 TEST_F(RendererRegressionTests, UseCopyPaintsEveryTextSpanWithoutSpanEffects) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const std::string kPrefix =
       R"svg(<clipPath id="c"><rect x="0" y="0" width="200" height="120"/></clipPath>)svg"
       R"svg(<g font-family="Noto Sans" font-size="40"><text id="t" x="20" y="60">)svg";
@@ -9691,6 +9816,7 @@ TEST_F(RendererRegressionTests, ObjectBoundingBoxEffectOnAnchorGroupingShapes) {
 // the flood region and stays its own color, which proves the sampled pixel is glyph ink the flood
 // covered rather than a gap between the spans.
 TEST_F(RendererRegressionTests, EffectSpanPaintsAfterTheTextRootsRemainingSpans) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const std::string markup =
       R"svg(<filter id="e" x="-5%" y="-5%" width="160%" height="110%">)svg"
       R"svg(<feFlood flood-color="blue"/></filter>)svg"
@@ -10630,6 +10756,7 @@ TEST_F(RendererRegressionTests, HslColorDoesNotDisturbLiteralAndGradientPaint) {
 }
 
 TEST_F(RendererRegressionTests, CurrentColorFromHslColorPaintsText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   ExpectHslCurrentColorMatchesLime(
       R"svg(<text x="4" y="40" font-size="32" fill="currentColor" stroke="currentColor"
                text-decoration="underline">Hi</text>)svg",
@@ -10785,6 +10912,9 @@ TEST_F(RendererRegressionTests, CssColor4FunctionsApplyToEveryColorProperty) {
                     >HHH</text>)svg",
        }) {
     SCOPED_TRACE(body);
+    if (body.starts_with("<text") && !IsTextBuiltIn()) {
+      continue;
+    }
     const auto render = [body](std::string_view color) {
       std::string text(body);
       for (std::size_t pos = text.find("COLOR"); pos != std::string::npos;
@@ -11681,6 +11811,10 @@ TEST_F(RendererRegressionTests, LargePatternTileMatchesASmallerTile) {
     for (const Case& testCase : cases) {
       SCOPED_TRACE(testCase.name +
                    (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const bool drawsText = (testCase.content + testCase.shape).find("<text") != std::string::npos;
+      if (drawsText && !IsTextBuiltIn()) {
+        continue;
+      }
       const auto draw = [&](const std::string& size) {
         std::string source =
             "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
@@ -11759,6 +11893,9 @@ TEST_F(RendererRegressionTests, LargePatternTileCoversStrokesInAFilteredGroup) {
     for (const Case& testCase : cases) {
       SCOPED_TRACE(testCase.name +
                    (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      if (testCase.shape.find("<text") != std::string::npos && !IsTextBuiltIn()) {
+        continue;
+      }
       const RendererBitmap expected = draw(testCase.shape, "url(#small) red", backend);
       AssertVisibleFixture(expected, "large_pattern_tile_filtered_stroke_expected");
       editor::tests::CompareBitmapToBitmap(draw(testCase.shape, "url(#large) red", backend),
@@ -15190,6 +15327,7 @@ TEST_F(RendererRegressionTests, UseMeasurementsNearFamilyLimitDoNotAffectRenderi
 
 // Text measured in the same query as an expanded `use` keeps its outlines, so they stay charged.
 TEST_F(RendererRegressionTests, UseMeasurementsKeepTextOutlinesCharged) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   constexpr std::string_view kSource = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
       <defs>
@@ -16878,6 +17016,107 @@ TEST_F(RendererRegressionTests, DynamicNestedViewportEditUpdatesUserSpaceGradien
   editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
                                        expected, "dynamic_nested_viewport_gradient",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+// SPEC: CSS Masking 1, `view-box`: the reference box is positioned at the origin of the coordinate
+// system that the `viewBox` attribute establishes, and has the size of the `viewBox`.
+TEST_F(RendererRegressionTests, ClipPathViewBoxStartsAtTheOrigin) {
+  for (const char* clipPath : {"view-box", "inset(0) view-box",
+                               "polygon(0 0, 100% 0, 100% 100%, "
+                               "0 100%) view-box"}) {
+    SCOPED_TRACE(clipPath);
+    // The box spans 0 to 32 in user space, and the canvas shows 16 to 48.
+    const RendererBitmap actual = RenderFullSvgDocument64(
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"
+             viewBox="16 16 32 32"><rect x="16" y="16" width="32" height="32" fill="#008000"
+             style="clip-path: )svg") +
+        clipPath + R"svg("/></svg>)svg");
+    EXPECT_THAT(PixelAt(actual, 16, 16), testing::ElementsAre(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 48, 16), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(actual, 16, 48), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(actual, 48, 48), testing::ElementsAre(0, 0, 0, 0));
+  }
+}
+
+TEST_F(RendererRegressionTests, ClipPathViewBoxInNestedViewports) {
+  struct ViewportCase {
+    std::string_view name;
+    std::string_view content;
+    std::string_view expectedShape;
+  };
+  for (const ViewportCase& testCase : {
+           // The coordinate system of the children starts at the x and y of the viewport.
+           ViewportCase{"svg_position",
+                        R"svg(<svg x="16" y="8" width="32" height="40" overflow="visible">
+                          <rect x="-32" y="-32" width="128" height="128" fill="green"
+                            style="clip-path: view-box"/></svg>)svg",
+                        R"svg(<rect x="16" y="8" width="32" height="40" fill="green"/>)svg"},
+           // The origin of these two viewBoxes is at 0,0 of the canvas.
+           ViewportCase{"svg_view_box",
+                        R"svg(<svg x="16" y="16" width="32" height="32" viewBox="16 16 32 32"
+                            overflow="visible"><rect width="64" height="64" fill="green"
+                            style="clip-path: view-box"/></svg>)svg",
+                        R"svg(<rect width="32" height="32" fill="green"/>)svg"},
+           ViewportCase{"symbol_view_box",
+                        R"svg(<symbol id="s" viewBox="16 16 32 32" overflow="visible">
+                          <rect width="64" height="64" fill="green"
+                            style="clip-path: view-box"/></symbol>
+                          <use href="#s" x="16" y="16" width="32" height="32"/>)svg",
+                        R"svg(<rect width="32" height="32" fill="green"/>)svg"},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    const std::string start = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"
+        viewBox="0 0 64 64">)svg";
+    editor::tests::CompareBitmapToBitmap(
+        RenderFullSvgDocument64(start + std::string(testCase.content) + "</svg>"),
+        RenderFullSvgDocument64(start + std::string(testCase.expectedShape) + "</svg>"),
+        "clip_path_view_box_in_" + std::string(testCase.name),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The clip of an element with a viewport applies inside its viewBox, so `view-box` must not cut
+// content that is inside the viewport.
+TEST_F(RendererRegressionTests, ClipPathViewBoxOnViewportElementKeepsTheViewport) {
+  struct ViewportCase {
+    std::string_view name;
+    std::string_view rootAttributes;
+    std::string_view content;
+    std::string_view expectedShape;
+  };
+  constexpr std::string_view kCenter =
+      R"svg(<rect x="16" y="16" width="32" height="32" fill="green"/>)svg";
+  for (const ViewportCase& testCase : {
+           ViewportCase{"root", R"(viewBox="16 16 32 32" style="clip-path: view-box")",
+                        R"svg(<rect width="64" height="64" fill="green"/>)svg",
+                        R"svg(<rect width="64" height="64" fill="green"/>)svg"},
+           ViewportCase{"svg_position", R"(viewBox="0 0 64 64")",
+                        R"svg(<svg x="16" y="16" width="32" height="32"
+                            style="clip-path: view-box"><rect width="64" height="64"
+                            fill="green"/></svg>)svg",
+                        kCenter},
+           ViewportCase{"svg_view_box", R"(viewBox="0 0 64 64")",
+                        R"svg(<svg x="16" y="16" width="32" height="32" viewBox="16 16 32 32"
+                            style="clip-path: view-box"><rect width="64" height="64"
+                            fill="green"/></svg>)svg",
+                        kCenter},
+           ViewportCase{"symbol_view_box", R"(viewBox="0 0 64 64")",
+                        R"svg(<symbol id="s" viewBox="16 16 32 32" style="clip-path: view-box">
+                          <rect width="64" height="64" fill="green"/></symbol>
+                          <use href="#s" x="16" y="16" width="32" height="32"/>)svg",
+                        kCenter},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    const std::string size =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" )svg";
+    editor::tests::CompareBitmapToBitmap(
+        RenderFullSvgDocument64(size + std::string(testCase.rootAttributes) + ">" +
+                                std::string(testCase.content) + "</svg>"),
+        RenderFullSvgDocument64(size + R"(viewBox="0 0 64 64">)" +
+                                std::string(testCase.expectedShape) + "</svg>"),
+        "clip_path_view_box_on_" + std::string(testCase.name),
+        editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 }  // namespace

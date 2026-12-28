@@ -6,6 +6,23 @@
 
 namespace donner::parser {
 
+namespace {
+
+/// Decode the data of a base64 `data:` URL, which can contain percent-encoded bytes.
+ParseResult<std::vector<uint8_t>> DecodeBase64Payload(std::string_view payload) {
+  if (payload.find('%') == std::string_view::npos) {
+    return DecodeBase64Data(payload);
+  }
+
+  // INVARIANT: This buffer must stay no longer than the URL, which `maximumInputSize` limits, or an
+  // untrusted URL could allocate without a limit. Percent-decoding never makes data longer.
+  const std::vector<uint8_t> base64 = UrlDecode(payload);
+  // NOLINTNEXTLINE: Allow reinterpret_cast
+  return DecodeBase64Data({reinterpret_cast<const char*>(base64.data()), base64.size()});
+}
+
+}  // namespace
+
 std::variant<DataUrlParser::Result, DataUrlParserError> DataUrlParser::Parse(std::string_view uri) {
   return Parse(uri, Options{});
 }
@@ -44,12 +61,8 @@ std::variant<DataUrlParser::Result, DataUrlParserError> DataUrlParser::Parse(
   const std::string_view metadata = remaining.substr(0, commaPos);
   std::string_view payload = remaining.substr(commaPos + 1);
 
-  std::string_view mimeTypePart = metadata;
-  bool isBase64 = false;
-  if (metadata.ends_with(";base64")) {
-    isBase64 = true;
-    mimeTypePart.remove_suffix(7);
-  }
+  const std::optional<std::string_view> withoutMarker = WithoutBase64Marker(metadata);
+  const std::string_view mimeTypePart = withoutMarker.value_or(metadata);
 
   if (!mimeTypePart.empty()) {
     if (const size_t semicolonPos = mimeTypePart.find(';');
@@ -60,8 +73,8 @@ std::variant<DataUrlParser::Result, DataUrlParserError> DataUrlParser::Parse(
     }
   }
 
-  if (isBase64) {
-    auto maybeLoadedData = DecodeBase64Data(payload);
+  if (withoutMarker) {
+    auto maybeLoadedData = DecodeBase64Payload(payload);
     if (maybeLoadedData.hasResult()) {
       result.payload = std::move(maybeLoadedData.result());
     } else {
@@ -72,6 +85,24 @@ std::variant<DataUrlParser::Result, DataUrlParserError> DataUrlParser::Parse(
   }
 
   return result;
+}
+
+std::optional<std::string_view> DataUrlParser::WithoutBase64Marker(std::string_view metadata) {
+  constexpr std::string_view kToken = "base64";
+
+  // SPEC: Fetch Standard, section 6 (data: URL processor): white space at the end of the metadata
+  // is removed before the marker is matched, and only spaces can be between the ';' and "base64".
+  std::string_view rest = metadata.substr(0, metadata.find_last_not_of(" \t\n\f\r") + 1);
+  if (!StringUtils::EndsWith<StringComparison::IgnoreCase>(rest, kToken)) {
+    return std::nullopt;
+  }
+  rest.remove_suffix(kToken.size());
+  rest = rest.substr(0, rest.find_last_not_of(' ') + 1);
+  if (!rest.ends_with(';')) {
+    return std::nullopt;
+  }
+  rest.remove_suffix(1);
+  return rest;
 }
 
 }  // namespace donner::parser

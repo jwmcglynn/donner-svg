@@ -244,6 +244,8 @@ RENDERING_BREAKDOWN: tuple[FeatureDefinition, ...] = (
             "and stroke params"
         ),
         patterns=(
+            "donner/svg/renderer/DashWork.cc",
+            "donner/svg/renderer/DashWork.h",
             "donner/svg/renderer/Renderer.cc",
             "donner/svg/renderer/Renderer.h",
             "donner/svg/renderer/RendererGeodeBackend.cc",

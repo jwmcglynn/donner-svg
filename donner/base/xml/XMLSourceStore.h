@@ -16,6 +16,15 @@
 
 namespace donner::xml {
 
+/// Encoding of the bytes of an XML file.
+enum class XMLSourceEncoding : std::uint8_t {
+  Utf8,          ///< UTF-8, with or without a byte order mark.
+  Utf16LeBom,    ///< Little-endian UTF-16 with a byte order mark.
+  Utf16BeBom,    ///< Big-endian UTF-16 with a byte order mark.
+  Utf16LeNoBom,  ///< Little-endian UTF-16 that starts with an XML declaration.
+  Utf16BeNoBom,  ///< Big-endian UTF-16 that starts with an XML declaration.
+};
+
 /// Stable identifier for a source anchor stored in \ref XMLSourceStore.
 struct SourceAnchorId {
   /// Numeric anchor id. `0` is reserved for "invalid".

@@ -229,7 +229,9 @@ The shell waits for the renderer to become idle and detaches any prior direct-pr
 before releasing old GPU presentation resources. This ordering prevents the prior frame callback
 from retaining presentation handles across document replacement. If the document or source buffer
 has unsaved edits, replacement stops at an explicit Discard and Load confirmation; Cancel leaves
-both the current document and pending source text untouched.
+both the current document and pending source text untouched. New, Open, Quit and closing the window
+ask the same question, and in the browser, leaving the page shows the browser's own warning. Closing
+also asks while a save is not finished.
 
 ## Verification
 

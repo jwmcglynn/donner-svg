@@ -37,9 +37,8 @@ static bool isQuote(char ch) {
 /// Returns true if the character is a valid name start codepoint, per
 /// https://www.w3.org/TR/css-syntax-3/#name-start-code-point
 static bool isNameStartCodepoint(char ch) {
-  // Also include \0, since this tokenizer postpones the preprocessing step at
-  // https://www.w3.org/TR/css-syntax-3/#input-preprocessing which transforms \u0000 to \uFFFD,
-  // which would pass this check.
+  // SPEC: CSS Syntax 3, section 3.3 (Preprocessing the input stream): U+0000 becomes U+FFFD, which
+  // can start a name. This tokenizer skips that step.
   return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
          static_cast<unsigned char>(ch) >= 0x80 || ch == '_' || ch == '\0';
 }
@@ -85,9 +84,6 @@ static uint8_t hexDigitToDecimal(char ch) {
 /// Check if two code points are a valid escape, per
 /// https://www.w3.org/TR/css-syntax-3/#starts-with-a-valid-escape
 static bool isValidEscape(char first, char second) {
-  // If the first code point is not U+005C REVERSE SOLIDUS (\), return false.
-  // Otherwise, if the second code point is a newline, return false.
-  // Otherwise, return true.
   return (first == '\\' && !isNewline(second));
 }
 
@@ -106,16 +102,11 @@ static bool isIdentifierStart(std::string_view remaining) {
 
   const size_t remainingSize = remaining.size();
   if (remaining[0] == '-') {
-    // U+002D HYPHEN-MINUS: If the second code point is a name-start code point or a U+002D
-    // HYPHEN-MINUS, or the second and third code points are a valid escape, return true.
-    // Otherwise, return false.
     return ((remainingSize > 1 && (isNameStartCodepoint(remaining[1]) || remaining[1] == '-')) ||
             (remainingSize > 2 && isValidEscape(remaining[1], remaining[2])));
   } else if (isNameStartCodepoint(remaining[0])) {
     return true;
   } else if (remainingSize > 1 && isValidEscape(remaining[0], remaining[1])) {
-    // U+005C REVERSE SOLIDUS (\): If the first and second code points are a valid escape, return
-    // true. Otherwise, return false.
     return true;
   }
 
@@ -131,14 +122,10 @@ static bool isNumberStart(std::string_view remaining) {
 
   const size_t remainingSize = remaining.size();
   if (remaining[0] == '+' || remaining[0] == '-') {
-    // U+002B PLUS SIGN (+) or U+002D HYPHEN-MINUS (-): If the second code point is a digit,
-    // return true.
     if (remainingSize > 1 && std::isdigit(static_cast<unsigned char>(remaining[1]))) {
       return true;
     }
 
-    // Otherwise, if the second code point is a U+002E FULL STOP (.) and the third code point is a
-    // digit, return true.
     if (remainingSize > 2 && remaining[1] == '.' &&
         std::isdigit(static_cast<unsigned char>(remaining[2]))) {
       return true;
@@ -146,7 +133,6 @@ static bool isNumberStart(std::string_view remaining) {
 
     return false;
   } else if (remaining[0] == '.') {
-    // If the second code point is a digit, return true. Otherwise, return false.
     return (remainingSize > 1 && std::isdigit(static_cast<unsigned char>(remaining[1])));
   } else if (std::isdigit(static_cast<unsigned char>(remaining[0]))) {
     return true;
@@ -171,29 +157,23 @@ static size_t leadingWhitespaceCodepointLength(std::string_view remaining) {
 /// @return A tuple containing the parsed codepoint and the number of bytes consumed.
 static std::tuple<char32_t, int> consumeEscapedCodepoint(std::string_view remaining) {
   if (remaining.empty()) {
-    // EOF: This is a parse error. Return U+FFFD REPLACEMENT CHARACTER (�).
     return {Utf8::kUnicodeReplacementCharacter, 0};
   } else if (std::isxdigit(static_cast<unsigned char>(remaining[0]))) {
     char32_t number = hexDigitToDecimal(remaining[0]);
     size_t i = 1;
 
-    // Consume as many hex digits as possible, but no more than 5 (more).
     const size_t maxLength = std::min(remaining.size(), size_t(6));
     while (i < maxLength && std::isxdigit(static_cast<unsigned char>(remaining[i]))) {
       number = (number << 4) | hexDigitToDecimal(remaining[i]);
       ++i;
     }
 
-    // If the next input code point is whitespace, consume it as well (exactly one).
     i += leadingWhitespaceCodepointLength(remaining.substr(i));
 
-    // If this number is zero, or is for a surrogate, or is greater than the maximum allowed code
-    // point, return U+FFFD REPLACEMENT CHARACTER (�).
     if (number == 0 || !Utf8::IsValidCodepoint(number)) {
       return {Utf8::kUnicodeReplacementCharacter, i};
     }
 
-    // Otherwise, return the code point with that value.
     return {number, i};
   } else {
     if (remaining[0] != '\0') {
@@ -201,8 +181,7 @@ static std::tuple<char32_t, int> consumeEscapedCodepoint(std::string_view remain
       return {Utf8::IsValidCodepoint(codepoint) ? codepoint : Utf8::kUnicodeReplacementCharacter,
               bytesConsumed};
     } else {
-      // Transform \0 to the unicode replacement character, since the proprocess step has been
-      // skipped.
+      // SPEC: CSS Syntax 3, section 3.3 (Preprocessing the input stream): U+0000 becomes U+FFFD.
       return {Utf8::kUnicodeReplacementCharacter, 1};
     }
   }
@@ -218,13 +197,13 @@ static std::tuple<RcString, size_t> consumeName(std::string_view remaining) {
     ++i;
   }
 
-  // Avoid a temporary vector so ordinary short names stay in RcString's inline storage.
+  // INVARIANT: Return here without a vector, or each ordinary name allocates and short names lose
+  // the inline storage of RcString.
   if (i == remainingSize || (remaining[i] != '\0' && !isValidEscape(remaining.substr(i)))) {
     return {RcString(remaining.substr(0, i)), i};
   }
 
   std::vector<char> str;
-  // Preserve incremental growth instead of pre-sizing storage from the untrusted prefix length.
   for (size_t prefixIndex = 0; prefixIndex < i; ++prefixIndex) {
     str.push_back(remaining[prefixIndex]);
   }
@@ -232,7 +211,6 @@ static std::tuple<RcString, size_t> consumeName(std::string_view remaining) {
     const char ch = remaining[i];
 
     if (isNameCodepoint(ch)) {
-      // name code point: Append the code point to result.
       if (ch != '\0') {
         str.push_back(ch);
       } else {
@@ -240,13 +218,10 @@ static std::tuple<RcString, size_t> consumeName(std::string_view remaining) {
       }
       ++i;
     } else if (isValidEscape(remaining.substr(i))) {
-      // the stream starts with a valid escape: Consume an escaped code point. Append the returned
-      // code point to result.
       const auto [codepoint, bytesConsumed] = consumeEscapedCodepoint(remaining.substr(i + 1));
       Utf8::Append(codepoint, std::back_inserter(str));
       i += 1 + bytesConsumed;
     } else {
-      // anything else: Reconsume the current input code point. Return result.
       break;
     }
   }
@@ -256,7 +231,8 @@ static std::tuple<RcString, size_t> consumeName(std::string_view remaining) {
 
 }  // namespace
 
-Tokenizer::Tokenizer(std::string_view str) : str_(str), remaining_(str) {}
+Tokenizer::Tokenizer(std::string_view str, std::size_t startOffset)
+    : str_(str), remaining_(str.substr(startOffset)) {}
 
 Tokenizer::~Tokenizer() = default;
 
@@ -277,9 +253,8 @@ Token Tokenizer::next() {
   }
 
   switch (remaining_[0]) {
-    // Whitespace defined by https://www.w3.org/TR/css-syntax-3/#whitespace
-    // Note that this also includes whitespace that is normally converted during the preprocessing
-    // step which is not performed here.
+    // SPEC: CSS Syntax 3, section 3.3 (Preprocessing the input stream): CR and FF become newlines,
+    // so they are whitespace too.
     case ' ': [[fallthrough]];
     case '\t': [[fallthrough]];
     case '\f': [[fallthrough]];
@@ -326,37 +301,27 @@ Token Tokenizer::next() {
     }
 
     case '<': {
-      // If the next 3 input code points are U+0021 EXCLAMATION MARK U+002D HYPHEN-MINUS U+002D
-      // HYPHEN-MINUS (!--), consume them and return a <CDO-token>.
       if (remaining_.starts_with("<!--")) {
         return token<Token::CDO>(4);
       }
 
-      // Otherwise, return a <delim-token> with its value set to the current input code point.
       return token<Token::Delim>(1, remaining_[0]);
     }
 
     case '@': {
-      // If the next 3 input code points would start an identifier, consume a name, create an
-      // <at-keyword-token> with its value set to the returned value, and return it.
       if (isIdentifierStart(remaining_.substr(1))) {
         auto [name, nameCharsConsumed] = consumeName(remaining_.substr(1));
         return token<Token::AtKeyword>(nameCharsConsumed + 1, std::move(name));
       }
 
-      // Otherwise, return a <delim-token> with its value set to the current input code point.
       return token<Token::Delim>(1, remaining_[0]);
     }
 
     case '\\': {
-      // If the input stream starts with a valid escape, reconsume the current input code point,
-      // consume an ident-like token, and return it.
       if (remaining_.size() > 1 && isValidEscape('\\', remaining_[1])) {
         return consumeIdentLikeToken();
       }
 
-      // Otherwise, this is a parse error. Return a <delim-token> with its value set to the
-      // current input code point.
       return token<Token::Delim>(1, remaining_[0]);
     }
 
@@ -433,25 +398,18 @@ Token Tokenizer::consumeQuotedString() {
   for (size_t i = 1; i < remainingSize; ++i) {
     const char ch = remaining_[i];
     if (ch == quote) {
-      // ending code point: Return the <string-token>.
       return token<Token::String>(i + 1, RcString::fromVector(std::move(str)));
     } else if (isNewline(ch)) {
-      // newline: This is a parse error. Reconsume the current input code point, create a
-      // <bad-string-token>, and return it.
       return token<Token::BadString>(i, RcString::fromVector(std::move(str)));
     } else if (ch == '\\') {
-      // U+005C REVERSE SOLIDUS (\): If the next input code point is EOF, do nothing.
       if (i + 1 == remainingSize) {
         break;
       }
 
       const char nextCh = remaining_[i + 1];
-      // Otherwise, if the next input code point is a newline, consume it.
       if (isNewline(nextCh)) {
         i += isTwoCharacterNewline(remaining_.substr(i + 1)) ? 2 : 1;
       } else {
-        // Otherwise, (the stream starts with a valid escape) consume an escaped code point and
-        // append the returned code point to the <string-token>'s value.
         const auto [codepoint, bytesConsumed] = consumeEscapedCodepoint(remaining_.substr(i + 1));
         Utf8::Append(codepoint, std::back_inserter(str));
         i += bytesConsumed;
@@ -459,7 +417,6 @@ Token Tokenizer::consumeQuotedString() {
     } else if (ch == '\0') {
       Utf8::Append(Utf8::kUnicodeReplacementCharacter, std::back_inserter(str));
     } else {
-      // anything else: Append the current input code point to the <string-token>'s value.
       str.push_back(ch);
     }
   }
@@ -478,7 +435,8 @@ Token Tokenizer::consumeNumericToken() {
   options.forbidOutOfRange = false;
 
   auto numberResult = NumberParser::Parse(remaining_, options);
-  assert(numberResult.hasResult());  // Should not hit due to isNumberStart() precondition.
+  // INVARIANT: Call this only for input that starts a number, or there is no result to read.
+  assert(numberResult.hasResult());
 
   const NumberParser::Result number = numberResult.result();
   const double clampedValue = std::clamp(number.number, std::numeric_limits<double>::lowest(),
@@ -513,46 +471,34 @@ Token Tokenizer::consumeIdentLikeToken() {
   const std::string_view afterName = remaining_.substr(nameCharsConsumed);
   const bool hasParen = afterName.starts_with("(");
 
-  // If `name`'s value is an ASCII case-insensitive match for "url", and the next input code point
-  // is U+0028 LEFT PARENTHESIS ((), consume it.
   if (name.equalsLowercase("url") && hasParen) {
     size_t i = 1;
     size_t remainingSize = afterName.size();
 
-    // While the next two input code points are whitespace, consume the next input code point.
     while (i + 1 < remainingSize && isWhitespace(afterName[i]) && isWhitespace(afterName[i + 1])) {
       ++i;
     }
 
-    // If the next one or two input code points are U+0022 QUOTATION MARK ("), U+0027 APOSTROPHE
-    // ('), or whitespace followed by U+0022 QUOTATION MARK (") or U+0027 APOSTROPHE ('), then
-    // create a <function-token> with its value set to `name` and return it.
     if ((i < remainingSize && isQuote(afterName[i])) ||
         (i + 1 < remainingSize && isWhitespace(afterName[i]) && isQuote(afterName[i + 1]))) {
       return token<Token::Function>(nameCharsConsumed + 1, std::move(name));
     }
 
-    // Otherwise, consume a url token, and return it.
     return consumeUrlToken(afterName.substr(1), nameCharsConsumed + 1);
   } else if (hasParen) {
-    // Otherwise, if the next input code point is U+0028 LEFT PARENTHESIS ((), consume it. Create
-    // a <function-token> with its value set to `name` and return it.
     return token<Token::Function>(nameCharsConsumed + 1, std::move(name));
   } else {
-    // Otherwise, create an <ident-token> with its value set to `name` and return it.
     return token<Token::Ident>(nameCharsConsumed, std::move(name), nameCharsConsumed);
   }
 }
 
 /// Consume a url token, per https://www.w3.org/TR/css-syntax-3/#consume-url-token
 Token Tokenizer::consumeUrlToken(const std::string_view afterUrl, size_t charsConsumedBefore) {
-  // Consume as much whitespace as possible.
   size_t i = 0;
   while (i < afterUrl.size() && isWhitespace(afterUrl[i])) {
     ++i;
   }
 
-  // Offsets of the value within the source, for urlValueRange().
   const size_t urlStart = currentOffset() + charsConsumedBefore;
   const size_t valueStart = i;
   size_t valueEnd = i;
@@ -571,12 +517,9 @@ Token Tokenizer::consumeUrlToken(const std::string_view afterUrl, size_t charsCo
         ++i;
       }
 
-      // Consume as much whitespace as possible. If the next input code point is U+0029 RIGHT
-      // PARENTHESIS ()) or EOF, consume it and return the <url-token>.
       if (i == afterUrl.size() || afterUrl[i] == ')') {
         continue;
       } else {
-        // Otherwise, consume the remnants of a bad url, create a <bad-url-token>, and return it.
         return consumeRemnantsOfBadUrl(afterUrl.substr(i), charsConsumedBefore + i);
       }
     } else if (ch == '\0') {
@@ -584,25 +527,19 @@ Token Tokenizer::consumeUrlToken(const std::string_view afterUrl, size_t charsCo
       ++i;
       valueEnd = i;
     } else if (isQuote(ch) || ch == '(' || isNonPrintableCodepoint(ch)) {
-      // This is a parse error. Consume the remnants of a bad url, create a <bad-url-token>, and
-      // return it.
       return consumeRemnantsOfBadUrl(afterUrl.substr(i), charsConsumedBefore + i);
     } else if (isValidEscape(afterUrl.substr(i))) {
-      // U+005C REVERSE SOLIDUS (\): If the stream starts with a valid escape, consume an escaped
-      // code point and append the returned code point to the <url-token>'s value.
       const auto [codepoint, bytesConsumed] = consumeEscapedCodepoint(afterUrl.substr(i + 1));
       Utf8::Append(codepoint, std::back_inserter(str));
       i += bytesConsumed + 1;
       valueEnd = i;
     } else {
-      // anything else: Append the current input code point to the <url-token>'s value.
       str.push_back(afterUrl[i]);
       ++i;
       valueEnd = i;
     }
   }
 
-  // EOF: This is a parse error. Return the <url-token>.
   urlValueRange_ = {urlStart + valueStart, urlStart + valueEnd};
   auto result = token<Token::Url>(i + charsConsumedBefore, RcString::fromVector(std::move(str)),
                                   charsConsumedBefore + valueStart, valueEnd - valueStart);
@@ -622,9 +559,8 @@ Token Tokenizer::consumeRemnantsOfBadUrl(const std::string_view badUrl,
     if (ch == ')') {
       return token<Token::BadUrl>(i + 1 + charsConsumedBefore);
     } else if (i + 1 < badUrl.size() && isValidEscape(badUrl[i], badUrl[i + 1])) {
-      // the input stream starts with a valid escape: Consume an escaped code point. This allows
-      // an escaped right parenthesis ("\)") to be encountered without ending the <bad-url-token>.
-      // This is otherwise identical to the "anything else" clause.
+      // SPEC: CSS Syntax 3, section 4.3.15 (Consume the remnants of a bad url): an escaped ")" does
+      // not end the token.
       const auto [codepoint, bytesConsumed] = consumeEscapedCodepoint(badUrl.substr(i + 1));
       i += bytesConsumed + 1;
     } else {

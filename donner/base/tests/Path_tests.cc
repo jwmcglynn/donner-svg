@@ -4566,6 +4566,194 @@ TEST(Path, StrokeToFillDashCountIsCapped) {
   EXPECT_NEAR(filled.bounds().bottomRight.x, 131.072, 0.01);
 }
 
+namespace {
+/// Bounding boxes of the subpaths of a stroke \p outline that touch \p box. A dash has one subpath
+/// for each of its straight pieces and joins.
+std::vector<Box2d> SubpathBoxesTouching(const Path& outline, const Box2d& box) {
+  std::vector<Box2d> pieces;
+  for (const Path::Command& command : outline.commands()) {
+    if (command.verb == Path::Verb::MoveTo) {
+      pieces.push_back(Box2d::CreateEmpty(outline.points()[command.pointIndex]));
+    } else if (command.verb == Path::Verb::LineTo) {
+      pieces.back().addPoint(outline.points()[command.pointIndex]);
+    }
+  }
+  std::erase_if(pieces, [&box](const Box2d& piece) {
+    return piece.bottomRight.x < box.topLeft.x || piece.topLeft.x > box.bottomRight.x ||
+           piece.bottomRight.y < box.topLeft.y || piece.topLeft.y > box.bottomRight.y;
+  });
+  return pieces;
+}
+
+/// Matches a \ref StrokeRefusal with a cause and a number of points.
+MATCHER_P2(RefusedFor, cause, points,
+           "cause " + testing::PrintToString(cause) + ", points that " +
+               testing::DescribeMatcher<std::size_t>(points, negation)) {
+  *result_listener << "cause " << arg.cause << ", points " << arg.points;
+  return arg.cause == cause && testing::ExplainMatchResult(points, arg.points, result_listener);
+}
+
+}  // namespace
+
+TEST(Path, StrokeToFillDashBoundsKeepEveryDashThatTouchesThem) {
+  // With an area, the outline has the same dashes in that area as without one, for each part of a
+  // stroke that can reach into it from outside.
+  const Path line = PathBuilder().moveTo({-300, 5}).lineTo({300, 5}).build();
+  const Path corners =
+      PathBuilder().moveTo({-400, 0}).lineTo({-3, 0}).lineTo({-40, 9}).lineTo({40, 9}).build();
+  const Path closed = PathBuilder().addRect(Box2d({-50, 0}, {50, 10})).build();
+  const Path curve =
+      PathBuilder().moveTo({-60, 34}).curveTo({-20, -66}, {20, 84}, {60, -36}).build();
+  const Path subpaths = PathBuilder()
+                            .moveTo({-90, 2})
+                            .lineTo({80, 2})
+                            .moveTo({5, -70})
+                            .lineTo({5, 60})
+                            .moveTo({-90, 80})
+                            .lineTo({90, 80})
+                            .build();
+  struct Case {
+    const char* name;
+    Path path;
+    StrokeStyle style;
+  };
+  const Case cases[] = {
+      {"line", line, {.width = 2.0, .dashArray = {3.0, 4.0}}},
+      {"odd pattern and offset", line, {.width = 2.0, .dashArray = {3, 1, 2}, .dashOffset = 4.5}},
+      {"negative offset", line, {.width = 2.0, .dashArray = {3.0, 4.0}, .dashOffset = -1.25}},
+      {"path length", line, {.width = 2.0, .dashArray = {3.0, 4.0}, .pathLength = 1200.0}},
+      {"one dash over the area", line, {.width = 2.0, .dashArray = {90.0, 7.0}}},
+      {"square caps",
+       line,
+       {.width = 6.0, .cap = LineCap::Square, .join = LineJoin::Bevel, .dashArray = {1.0, 9.0}}},
+      {"zero length dashes",
+       line,
+       {.width = 6.0, .cap = LineCap::Square, .join = LineJoin::Bevel, .dashArray = {0.0, 8.0}}},
+      {"miter tip",
+       corners,
+       {.width = 4.0, .join = LineJoin::Miter, .miterLimit = 20.0, .dashArray = {30.0, 5.0}}},
+      {"closed", closed, {.width = 2.0, .dashArray = {7.0, 4.0}, .dashOffset = 3.0}},
+      {"curve", curve, {.width = 3.0, .dashArray = {5.0, 2.0}}},
+      {"subpaths", subpaths, {.width = 2.0, .dashArray = {6.0, 3.0}, .dashOffset = 2.0}},
+  };
+  const Box2d area({0, 0}, {10, 10});
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    const Path all = c.path.strokeToFill(c.style, kFlattenTolerance);
+    StrokeRefusal refusal{.cause = StrokeRefusal::Cause::Limit, .points = 1};
+    const Path kept = c.path.strokeToFill(c.style, kFlattenTolerance,
+                                          /*usedCoarserOutline=*/nullptr, &refusal, area);
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Eq(0u)));
+    EXPECT_THAT(countSubpaths(kept), testing::Lt(countSubpaths(all)));
+
+    const std::vector<Box2d> expected = SubpathBoxesTouching(all, area);
+    const std::vector<Box2d> actual = SubpathBoxesTouching(kept, area);
+    ASSERT_THAT(expected, testing::Not(testing::IsEmpty()));
+    ASSERT_THAT(actual, testing::SizeIs(expected.size()));
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+      SCOPED_TRACE(i);
+      EXPECT_THAT(actual[i].topLeft, Vector2dNear(expected[i].topLeft, 1e-9));
+      EXPECT_THAT(actual[i].bottomRight, Vector2dNear(expected[i].bottomRight, 1e-9));
+    }
+  }
+}
+
+TEST(Path, StrokeToFillDashBoundsCountNoOtherDash) {
+  // Without the area, this path has 300,000 dashes. That is over the dash limit of a subpath and
+  // over the work budget of a path.
+  const Path path = PathBuilder()
+                        .moveTo({-500000, 0})
+                        .lineTo({500000, 0})
+                        .moveTo({500000, 5})
+                        .lineTo({-500000, 5})
+                        .moveTo({-500000, 50})
+                        .lineTo({500000, 50})
+                        .build();
+  const StrokeStyle style{.width = 2.0, .join = LineJoin::Bevel, .dashArray = {5.0}};
+  StrokeRefusal refusal;
+  EXPECT_THAT(
+      path.strokeToFill(style, kFlattenTolerance, /*usedCoarserOutline=*/nullptr, &refusal).empty(),
+      testing::IsTrue());
+  EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::Limit, testing::Gt(0u)));
+
+  const Path kept = path.strokeToFill(style, kFlattenTolerance, /*usedCoarserOutline=*/nullptr,
+                                      &refusal, Box2d({2, 0}, {23, 5}));
+  EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Eq(0u)));
+  // The first line has the dashes [0, 5], [10, 15] and [20, 25], and the second one, which runs
+  // the other way, [5, 10] and [15, 20].
+  EXPECT_THAT(countSubpaths(kept), testing::Eq(5u));
+  EXPECT_THAT(kept.bounds().topLeft, Vector2dNear(Vector2d(0, -1), 1e-9));
+  EXPECT_THAT(kept.bounds().bottomRight, Vector2dNear(Vector2d(25, 6), 1e-9));
+
+  const Path none = path.strokeToFill(style, kFlattenTolerance, /*usedCoarserOutline=*/nullptr,
+                                      &refusal, Box2d({0, 20}, {100, 30}));
+  EXPECT_THAT(none.empty(), testing::IsTrue());
+  EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Gt(0u)))
+      << "no dash is near the area";
+}
+
+TEST(Path, StrokeToFillDashBoundsKeepTheDashLimits) {
+  // An area with too many dashes of its own is as limited as a whole path is.
+  const Path path = PathBuilder().moveTo({-1000, 0}).lineTo({1000, 0}).build();
+  const Box2d area({0, -10}, {500, 10});
+  const Path capped = path.strokeToFill({.width = 1.0, .dashArray = {0.001}}, kFlattenTolerance,
+                                        /*usedCoarserOutline=*/nullptr,
+                                        /*refusal=*/nullptr, area);
+  EXPECT_THAT(countSubpaths(capped), testing::Eq(Path::kMaximumDashesPerSubpath));
+
+  StrokeRefusal refusal;
+  const StrokeStyle subnormal{.width = 1.0,
+                              .dashArray = {0.0, std::numeric_limits<double>::denorm_min()}};
+  EXPECT_THAT(path.strokeToFill(subnormal, kFlattenTolerance, /*usedCoarserOutline=*/nullptr,
+                                &refusal, area)
+                  .empty(),
+              testing::IsTrue());
+  EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::Limit, testing::Gt(0u)));
+}
+
+TEST(Path, StrokeToFillDashBoundsIgnoreDashesThatCannotAdvanceElsewhere) {
+  // The gap of 1 is lost to rounding at 1e16, where the dashes cannot advance.
+  const Path path = PathBuilder().moveTo({0, 24}).lineTo({2e16, 24}).build();
+  const StrokeStyle style{.width = 4.0, .join = LineJoin::Bevel, .dashArray = {1e16, 1.0}};
+  const auto refusalIn = [&](const std::optional<Box2d>& area) {
+    StrokeRefusal refusal;
+    const Path outline = path.strokeToFill(style, kFlattenTolerance,
+                                           /*usedCoarserOutline=*/nullptr, &refusal, area);
+    EXPECT_THAT(outline.empty(), testing::Eq(refusal.refused()));
+    return refusal;
+  };
+  EXPECT_THAT(refusalIn(std::nullopt), RefusedFor(StrokeRefusal::Cause::Geometry, testing::Gt(4u)));
+  EXPECT_THAT(refusalIn(Box2d({0, 0}, {48, 48})),
+              RefusedFor(StrokeRefusal::Cause::None, testing::Eq(0u)));
+  EXPECT_THAT(refusalIn(Box2d({1e16 - 100, 0}, {1e16 + 100, 48})),
+              RefusedFor(StrokeRefusal::Cause::Geometry, testing::Gt(4u)));
+}
+
+TEST(Path, StrokeToFillDashBoundsSkipSubpathsWithoutADashSearch) {
+  // The offset is in the last of 256 entries, so finding it on all 1,100 short lines alone takes
+  // more dash steps than one stroke may take. Only the first line is in the area.
+  PathBuilder builder;
+  builder.moveTo({0, 5}).lineTo({10, 5});
+  for (int i = 0; i < 1100; ++i) {
+    builder.moveTo({0, 1000.0 + i}).lineTo({1, 1000.0 + i});
+  }
+  const Path path = builder.build();
+  const StrokeStyle style{.width = 2.0,
+                          .join = LineJoin::Bevel,
+                          .dashArray = std::vector<double>(StrokeStyle::kMaxDashEntries, 1.0),
+                          .dashOffset = 255.5};
+  StrokeRefusal refusal;
+  EXPECT_THAT(
+      path.strokeToFill(style, kFlattenTolerance, /*usedCoarserOutline=*/nullptr, &refusal).empty(),
+      testing::IsTrue());
+  EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::Limit, testing::Gt(0u)));
+
+  const Path kept = path.strokeToFill(style, kFlattenTolerance, /*usedCoarserOutline=*/nullptr,
+                                      &refusal, Box2d({0, 0}, {10, 10}));
+  EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Eq(0u)));
+  EXPECT_THAT(countSubpaths(kept), testing::Eq(5u)) << "a dash starts at 0.5 and every 2 after it";
+}
+
 TEST(Path, StrokeToFillSubnormalDashProgressIsIterationBounded) {
   const Path path = PathBuilder().moveTo({0, 0}).lineTo({1, 0}).build();
   StrokeStyle style;
@@ -5271,7 +5459,7 @@ TEST(Path, StrokeToFillZeroLengthSubpathSquareCapFollowsPathDirectionality) {
   }
 }
 
-TEST(Path, StrokeToFillReportsWhetherEmptyOutlineWasRefused) {
+TEST(Path, StrokeToFillReportsWhyAnEmptyOutlineWasRefused) {
   {
     // A positive-length path entirely inside a dash gap is validly empty, not budget-refused.
     const Path line = PathBuilder().moveTo({10, 50}).lineTo({20, 50}).build();
@@ -5280,11 +5468,11 @@ TEST(Path, StrokeToFillReportsWhetherEmptyOutlineWasRefused) {
     dashed.dashArray = {1.0, 100.0};
     dashed.dashOffset = 50.0;
     bool usedCoarserOutline = true;
-    bool outlineRefused = true;
+    StrokeRefusal refusal{.cause = StrokeRefusal::Cause::Limit, .points = 1};
     EXPECT_TRUE(
-        line.strokeToFill(dashed, kFlattenTolerance, &usedCoarserOutline, &outlineRefused).empty());
+        line.strokeToFill(dashed, kFlattenTolerance, &usedCoarserOutline, &refusal).empty());
     EXPECT_FALSE(usedCoarserOutline);
-    EXPECT_FALSE(outlineRefused);
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Gt(0u)));
   }
 
   {
@@ -5293,13 +5481,13 @@ TEST(Path, StrokeToFillReportsWhetherEmptyOutlineWasRefused) {
     StrokeStyle butt;
     butt.width = 10.0;
     butt.cap = LineCap::Butt;
-    bool outlineRefused = true;
-    EXPECT_TRUE(tinyLine.strokeToFill(butt, kFlattenTolerance, nullptr, &outlineRefused).empty());
-    EXPECT_FALSE(outlineRefused);
+    StrokeRefusal refusal{.cause = StrokeRefusal::Cause::Limit, .points = 1};
+    EXPECT_TRUE(tinyLine.strokeToFill(butt, kFlattenTolerance, nullptr, &refusal).empty());
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Gt(0u)));
   }
 
   {
-    // A path exceeding the aggregate stroke point budget reports refusal.
+    // A path exceeding the aggregate stroke point budget reports the limit.
     PathBuilder builder;
     builder.moveTo({0, 0});
     for (std::size_t i = 0; i < Path::kMaximumStrokeOutputPoints / 2; ++i) {
@@ -5307,10 +5495,44 @@ TEST(Path, StrokeToFillReportsWhetherEmptyOutlineWasRefused) {
     }
     StrokeStyle solid;
     solid.width = 10.0;
-    bool outlineRefused = false;
-    EXPECT_TRUE(
-        builder.build().strokeToFill(solid, kFlattenTolerance, nullptr, &outlineRefused).empty());
-    EXPECT_TRUE(outlineRefused);
+    StrokeRefusal refusal;
+    EXPECT_TRUE(builder.build().strokeToFill(solid, kFlattenTolerance, nullptr, &refusal).empty());
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::Limit,
+                                    testing::Ge(Path::kMaximumStrokeOutputPoints)));
+  }
+
+  {
+    // Too many dashes report the limit too.
+    const Path line = PathBuilder().moveTo({0, 0}).lineTo({1, 0}).build();
+    StrokeStyle dashed;
+    dashed.width = 10.0;
+    dashed.dashArray.assign(StrokeStyle::kMaxDashEntries, 0.0);
+    dashed.dashArray.back() = 1e-4;
+    StrokeRefusal refusal;
+    EXPECT_TRUE(line.strokeToFill(dashed, kFlattenTolerance, nullptr, &refusal).empty());
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::Limit, testing::Gt(0u)));
+  }
+
+  {
+    // The round caps overflow after the strip of the line is outlined.
+    const Path line = PathBuilder().moveTo({10, 10}).lineTo({20, 10}).build();
+    StrokeStyle wide;
+    wide.width = 1e300;
+    wide.cap = LineCap::Round;
+    StrokeRefusal refusal;
+    EXPECT_TRUE(line.strokeToFill(wide, kFlattenTolerance, nullptr, &refusal).empty());
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::Geometry, testing::Gt(4u)));
+  }
+
+  {
+    // The gap after the first dash is lost to rounding, so the dashes cannot advance.
+    const Path line = PathBuilder().moveTo({0, 24}).lineTo({2e16, 24}).build();
+    StrokeStyle dashed;
+    dashed.width = 8.0;
+    dashed.dashArray = {1e16, 1.0};
+    StrokeRefusal refusal;
+    EXPECT_TRUE(line.strokeToFill(dashed, kFlattenTolerance, nullptr, &refusal).empty());
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::Geometry, testing::Gt(4u)));
   }
 }
 
