@@ -333,8 +333,6 @@ public:
   /// Move assignment operator.
   RendererGeode& operator=(RendererGeode&&) noexcept;
 
-  // --- Embedded rendering ---
-
   /**
    * Set a texture this renderer's device already names as the render target for subsequent
    * frames.
@@ -378,8 +376,6 @@ public:
   /// pixel-center coverage for deterministic ASCII snapshot tests.
   /// @param antialias True to retain analytic edge coverage.
   void setAntialias(bool antialias);
-
-  // --- RendererInterface ---
 
   void draw(SVGDocument& document) override;
 
@@ -674,6 +670,10 @@ public:
   /// Lower the gradient stops one frame may draw (the CPU renderer's per-frame cap) for boundary
   /// tests; never raises it.
   void setGradientStopBudgetForTesting(std::size_t maximumStops);
+
+  /// Lower the dash work one frame may take (the CPU renderer's per-frame cap) for boundary tests;
+  /// never raises it.
+  void setDashWorkBudgetForTesting(std::size_t maximumWorkUnits);
 
   /// Shrink the aggregate frame-surface budget for boundary tests.
   void setSurfaceBudgetForTesting(std::size_t maximumSurfaces, std::uint64_t maximumBytes);
