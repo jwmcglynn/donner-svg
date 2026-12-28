@@ -2938,15 +2938,6 @@ bool HandleParentEditFailure(SourceViewImpl& impl, std::size_t docStart, std::si
                              ParseWarningSink& warnings, SourceEditResult& outResult,
                              bool* handled) {
   *handled = false;
-  if (outResult.refused) {
-    *handled = true;
-    if (!allowFullDocumentReparse) {
-      return false;
-    }
-    outResult.refused = false;
-    outResult.failureReason = SourceEditFailureReason::None;
-    return TryFullDocumentReparse(impl, candidatePane, outResult, warnings);
-  }
   if (outResult.failureReason == SourceEditFailureReason::IncrementalBudgetExhausted ||
       outResult.failureReason == SourceEditFailureReason::RequiresFullDocumentReparse) {
     *handled = true;
