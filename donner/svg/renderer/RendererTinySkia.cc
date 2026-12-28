@@ -3495,7 +3495,8 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
 
     bool dashHasOnlyZeroLengthGaps = false;
     tinyStroke.dash = ToTinyStrokeDash(adjustedStroke, dashHasOnlyZeroLengthGaps);
-    if (!adjustedStroke.dashArray.empty() && LosesDashes(tinyStroke.dash, stroke.dashArray)) {
+    if (stroke.leftOutDashes ||
+        (!adjustedStroke.dashArray.empty() && LosesDashes(tinyStroke.dash, stroke.dashArray))) {
       cssMaskWorkBudget_->recordRefusal();
     }
 

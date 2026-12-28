@@ -403,9 +403,21 @@ void PaintSystem::initializeComputedPattern(EntityHandle handle,
 
   const FontMetrics patternFontMetrics =
       LayoutSystem::resolveFontMetrics(registry, handle.entity(), tileViewBox);
-  computedPattern.tileRect = LayoutSystem().computeSizeProperties(
-      handle, computedPattern.sizeProperties, style.properties()->unparsedProperties, tileViewBox,
-      patternFontMetrics, warningSink);
+  const auto computeTile = [&](const SizedElementProperties& sizeProperties,
+                               ParseWarningSink& sink) {
+    return LayoutSystem().computeSizeProperties(handle, sizeProperties,
+                                                style.properties()->unparsedProperties, tileViewBox,
+                                                patternFontMetrics, sink);
+  };
+  const auto hasArea = [](const Box2d& box) { return box.width() > 0.0 && box.height() > 0.0; };
+  computedPattern.tileRect = computeTile(computedPattern.sizeProperties, warningSink);
+  if (!hasArea(computedPattern.tileRect)) {
+    SizedElementProperties sizeAtOrigin = computedPattern.sizeProperties;
+    sizeAtOrigin.x = SizedElementProperties().x;
+    sizeAtOrigin.y = SizedElementProperties().y;
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    computedPattern.isTileSizeLost = hasArea(computeTile(sizeAtOrigin, disabledSink));
+  }
 }
 
 std::vector<Entity> PaintSystem::getInheritanceChain(EntityHandle handle,

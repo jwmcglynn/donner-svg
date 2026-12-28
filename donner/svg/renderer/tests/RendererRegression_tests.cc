@@ -17751,12 +17751,23 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatIt
                <rect x="1e200" width="64" height="64"/></pattern>
              <rect width="64" height="64" fill="url(#p)"/>)svg"},
       {"stroke_past_float", R"svg(<path d="M-1e39 32H1e39" stroke="black" stroke-width="64"/>)svg"},
+      {"stroke_past_float_after_a_short_line",
+       R"svg(<path d="M0 -99H9M-1e39 32H1e39" stroke="black" stroke-width="64"/>)svg"},
+      {"stroke_longer_than_the_largest_float",
+       R"svg(<path d="M-3e38 32H3e38" stroke="black" stroke-width="64"/>)svg"},
+      {"curved_stroke_past_float",
+       R"svg(<path d="M-1e39 32C-1e38 32 1e38 32 1e39 32" fill="none" stroke="black"
+              stroke-width="64"/>)svg"},
+      {"rect_stroke_past_float",
+       R"svg(<rect x="-1e39" width="2e39" height="64" fill="none" stroke="black"
+              stroke-width="80"/>)svg"},
       {"clip_path_past_float",
        R"svg(<clipPath id="c"><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/></clipPath>
              <rect width="64" height="64" clip-path="url(#c)"/>)svg"},
       {"text_decoration_past_float",
-       R"svg(<text x="-1" y="0" font-size="2" fill="none" text-decoration="underline"
-              transform="scale(1e39)"><tspan fill="black">MMMM</tspan></text>)svg"},
+       R"svg(<text x="-1" y="0" font-size="2" fill="black" text-decoration="underline"
+              style="text-decoration-thickness: 4px" transform="scale(1e39)"><tspan
+              fill="none">MMMM</tspan></text>)svg"},
       {"text_stroke_past_float",
        R"svg(<text x="-1" y="1" font-size="2" fill="none" stroke="black" stroke-width="2"
               transform="scale(1e39)">MMMM</text>)svg"},
@@ -17835,6 +17846,9 @@ TEST_F(RendererRegressionTests, MaskWithADashListThatCannotBeFollowedDoesNotShow
       {"path_length_scales_the_dashes_to_zero",
        R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="0 1e-20"
               pathLength="1e307"/>)svg"},
+      {"path_length_scales_the_offset_past_double",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="1e-9 1"
+              stroke-dashoffset="1e10" pathLength="1e-300"/>)svg"},
       {"gap_past_float",
        R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="0 1e39"/>)svg"},
       {"offset_past_float",
@@ -17901,7 +17915,7 @@ TEST_F(RendererRegressionTests, MaskWithAGradientThatCannotBeEvaluatedDoesNotSho
               stroke-width="64">MM</tspan></text>)svg"},
       {"linear_small_transform_on_a_text_decoration", kSmallTransform,
        R"svg(<text y="48" font-size="40" fill="white" stroke="url(#g)" stroke-width="64"
-              text-decoration="underline"><tspan stroke="none">MM</tspan></text>)svg"},
+              text-decoration="underline"><tspan fill="none" stroke="none">MM</tspan></text>)svg"},
       {"radial_small_transform",
        R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" r="6.4e8"
               gradientTransform="rotate(0) scale(1e-7)"><stop/>
@@ -18079,7 +18093,8 @@ TEST_F(RendererRegressionTests, MaskWithABoxThatCannotBeDrawnDoesNotShowWhatItHi
        }},
   };
   for (const BoxCase& boxCase : kCases) {
-    for (const double extent : {1e12, 1e20, 1e30, 1e37, 1e39, 1e300}) {
+    for (const double extent :
+         {1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e20, 1e30, 1e37, 1e39, 1e300}) {
       SCOPED_TRACE(testing::Message() << boxCase.label << " extent=" << extent);
       const RendererBitmap masked =
           DrawDirectlyOrThroughSnapshot(false, [&](RendererInterface& renderer) {
@@ -18097,6 +18112,66 @@ TEST_F(RendererRegressionTests, MaskWithABoxThatCannotBeDrawnDoesNotShowWhatItHi
             renderer.endFrame();
           });
       EXPECT_THAT(PixelAt(masked, 32, 32), testing::ElementsAre(0, 0, 0, 0));
+    }
+  }
+}
+
+/// Only the corners that the GPU gets are close to the target. What each pixel shows still comes
+/// from the whole shape.
+TEST_F(RendererRegressionTests, GeodeDrawsHugeShapesWithTheirOwnColors) {
+  if (ActiveRendererBackend() != RendererBackend::Geode) {
+    GTEST_SKIP() << "The software renderer does not draw such shapes";
+  }
+  const auto drawGradient = [](std::string_view shape) {
+    SVGDocument document = ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="64" y2="0">
+            <stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>)svg" +
+        std::string(shape) + "</svg>");
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    renderer->draw(document);
+    return renderer->takeSnapshot();
+  };
+  const RendererBitmap reference =
+      drawGradient(R"svg(<rect width="64" height="64" fill="url(#g)"/>)svg");
+  ASSERT_THAT(PixelAt(reference, 32, 32)[3], testing::Eq(255));
+  const std::string_view hugeShapes[] = {
+      R"svg(<rect x="-1e9" y="-1e9" width="2e9" height="2e9" fill="url(#g)"/>)svg",
+      R"svg(<rect x="-1e12" y="-1e12" width="2e12" height="2e12" fill="url(#g)"/>)svg",
+      R"svg(<rect x="-1e30" y="-1e30" width="2e30" height="2e30" fill="url(#g)"/>)svg",
+      R"svg(<path d="M0 -1e12L1e12 1e12H-1e12Z" fill="url(#g)"/>)svg",
+      R"svg(<path d="M32 -1e12V1e12" stroke="url(#g)" stroke-width="1e12"/>)svg",
+  };
+  for (const std::string_view shape : hugeShapes) {
+    SCOPED_TRACE(shape);
+    const RendererBitmap huge = drawGradient(shape);
+    for (const int x : {0, 20, 40, 63}) {
+      SCOPED_TRACE(testing::Message() << "x=" << x);
+      EXPECT_THAT(PixelAt(huge, x, 5), testing::ElementsAreArray(PixelAt(reference, x, 5)));
+      EXPECT_THAT(PixelAt(huge, x, 63), testing::ElementsAreArray(PixelAt(reference, x, 63)));
+    }
+  }
+
+  // The corner where the four texels meet is the top left corner of the target.
+  const ImageResource texels{
+      {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255}, 2, 2};
+  for (const ImageRendering imageRendering :
+       {ImageRendering::CrispEdges, ImageRendering::Pixelated}) {
+    for (const double extent : {1e9, 1e12, 1e30}) {
+      SCOPED_TRACE(testing::Message()
+                   << "extent=" << extent << " mode=" << static_cast<int>(imageRendering));
+      const RendererBitmap image =
+          DrawDirectlyOrThroughSnapshot(false, [&](RendererInterface& renderer) {
+            renderer.beginFrame(
+                RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+            renderer.drawImage(
+                texels, ImageParams{.targetRect = Box2d({-extent, -extent}, {extent, extent}),
+                                    .imageRendering = imageRendering});
+            renderer.endFrame();
+          });
+      EXPECT_THAT(PixelAt(image, 2, 2), testing::ElementsAre(255, 255, 0, 255));
+      EXPECT_THAT(PixelAt(image, 63, 32), testing::ElementsAre(255, 255, 0, 255));
     }
   }
 }
@@ -18119,7 +18194,7 @@ TEST_F(RendererRegressionTests, MaskWithATextureThatCannotBeDrawnDoesNotShowWhat
     GTEST_SKIP() << "Requires texture snapshots";
   }
 
-  for (const double extent : {32.0, 1e39, 1e300}) {
+  for (const double extent : {32.0, 1e6, 1e8, 1e10, 1e12, 1e20, 1e37, 1e39, 1e300}) {
     SCOPED_TRACE(testing::Message() << "extent=" << extent);
     renderer->beginFrame(viewport);
     renderer->pushMask(std::nullopt, MaskType::Luminance);

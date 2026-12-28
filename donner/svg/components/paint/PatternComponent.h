@@ -92,6 +92,9 @@ struct ComputedPatternComponent {
   PatternContentUnits patternContentUnits = PatternContentUnits::Default;
   /// The pattern tile rectangle, defaults to the empty rect.
   Box2d tileRect = Box2d::CreateEmpty(Vector2d());
+  /// True if \ref tileRect has no area only because it is so far from the origin that its size does
+  /// not change its coordinates.
+  bool isTileSizeLost = false;
   /// The preserveAspectRatio of the pattern, defaults to \ref PreserveAspectRatio::None.
   PreserveAspectRatio preserveAspectRatio;
   /// The viewBox of the pattern, or \c std::nullopt if not set.

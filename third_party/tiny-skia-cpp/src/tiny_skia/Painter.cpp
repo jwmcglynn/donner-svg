@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <span>
 
 #include "tiny_skia/Math.h"
@@ -291,6 +292,30 @@ void detail::recordPathIfShaderIsLost(LinearPathBudget* budget, const Path& path
   const PathExtent extent = PathExtent::of(*bounds, Transform::identity());
   if (extent.reaches(size, hairlineWidth > 0.0f ? 1.0f : 0.0f) &&
       extent.hasVisibleArea(hairlineWidth)) {
+    budget->recordLostPath();
+  }
+}
+
+void detail::recordStrokeIfLost(LinearPathBudget* budget, const Path& path, const Stroke& stroke,
+                                const Transform& transform, IntSize size) {
+  // INVARIANT: Below this limit the differences and the cubic coefficients of the points are
+  // finite, so the stroker can compute a direction for each segment.
+  constexpr float kLimit = kScalarMax / 16.0f;
+  const std::optional<Rect> bounds = path.finiteBounds();
+  if (budget == nullptr || path.points().empty() ||
+      (bounds.has_value() && bounds->left() >= -kLimit && bounds->top() >= -kLimit &&
+       bounds->right() <= kLimit && bounds->bottom() <= kLimit)) {
+    return;
+  }
+  const bool hasMiter =
+      stroke.lineJoin == LineJoin::Miter || stroke.lineJoin == LineJoin::MiterClip;
+  const float halfWidths =
+      std::max(std::numbers::sqrt2_v<float>, hasMiter ? stroke.miterLimit : 0.0f);
+  const float scale = std::max(std::abs(transform.sx) + std::abs(transform.kx),
+                               std::abs(transform.ky) + std::abs(transform.sy));
+  const float outset = 1.0f + 0.5f * stroke.width * halfWidths * scale;
+  const PathExtent extent = PathExtent::of(path.points(), transform);
+  if (extent.hasNaN || extent.reaches(size, outset)) {
     budget->recordLostPath();
   }
 }
@@ -643,6 +668,7 @@ void Painter::strokePath(MutablePixmapView& pixmap, const Path& path, const Pain
     }
   } else {
     // Thick stroke: stroke the path into a filled outline, then fill it.
+    detail::recordStrokeIfLost(pixmap.polygonBudget(), *pathPtr, stroke, transform, pixmap.size());
     auto strokedPath = pathPtr->stroke(stroke, resScale, limits);
     if (!strokedPath.has_value()) {
       return;

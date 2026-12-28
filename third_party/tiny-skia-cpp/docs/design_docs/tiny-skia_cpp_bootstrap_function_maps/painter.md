@@ -78,6 +78,10 @@ or the mask fill. A path that has no area or lies outside the destination is
 not counted. What is drawn does not change. Dashes and strokes that produce no
 path set `StrokeLimits::lost` instead.
 
+The stroker skips a segment whose direction is not finite, without a trace.
+`detail::recordStrokeIfLost()` counts such a stroke from the points of the path
+before it is stroked, if the stroke can reach the destination.
+
 The check reads the cached `Path::finiteBounds()`, and visits the points only if
 the box around them is not drawable. `Path::bounds()` cannot tell alone: its
 comparisons skip a NaN after the first point.
@@ -92,6 +96,7 @@ or a hairline that covers less than half of a level.
 - [x] Count lost fills, hairlines, stroke outlines, rectangles without
   antialiasing and mask fills.
 - [x] Count fills, rectangle rings and hairlines whose shader has no inverse.
+- [x] Count strokes of points that are not finite or too large for the stroker.
 - [x] Cover finite, infinite, NaN, transformed, outside and zero-area paths in
   `//src/tiny_skia/tests:tiny_skia_core_tests` (`LostPathTest`, native and scalar).
 
