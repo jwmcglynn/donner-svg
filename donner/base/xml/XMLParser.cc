@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/ChunkedString.h"
 #include "donner/base/FileOffset.h"
@@ -453,7 +454,9 @@ private:
   uint64_t totalAttributeCount_ = 0;
   uint64_t entityDeclarationCount_ = 0;
   uint64_t entityDeclarationBytes_ = 0;
-  int nestingDepth_ = 0;
+  /// Elements that are still open, from the root element to the innermost one. This list is on the
+  /// heap, so the call stack does not grow with the nesting depth of the document.
+  std::vector<XMLNode> openElements_;
   bool sawRootElement_ = false;
   bool sawDoctype_ = false;
   ParseWarningSink* warningSink_ = nullptr;
@@ -648,12 +651,22 @@ public:
       return std::move(maybeNode.error());
     }
     if (maybeNode.result().has_value()) {
-      if (maybeNode.result()->type() == XMLNode::Type::Element) {
-        sawRootElement_ = true;
-      }
-      document_.root().appendChild(maybeNode.result().value());
+      appendNode(maybeNode.result().value());
     }
-    return std::nullopt;
+    return parseOpenElements();
+  }
+
+  /// Append a complete node to the innermost open element, or to the document if none is open.
+  void appendNode(const XMLNode& node) {
+    if (!openElements_.empty()) {
+      openElements_.back().appendChild(node);
+      return;
+    }
+
+    if (node.type() == XMLNode::Type::Element) {
+      sawRootElement_ = true;
+    }
+    document_.root().appendChild(node);
   }
 
   ParseResult<XMLDocument> parse() {
@@ -1945,9 +1958,12 @@ private:
   }
 
   /**
-   * Parsing an element of form `<tag ...>` or `<tag .../>`.
+   * Parse the opening tag of an element, of form `<tag ...>` or `<tag .../>`.
+   *
+   * @return The element if it is complete, or \c std::nullopt if it was added to \ref openElements_
+   * because its contents follow.
    */
-  ParseResult<XMLNode> parseElement(FileOffset startOffset) {
+  ParseResult<std::optional<XMLNode>> parseElement(FileOffset startOffset) {
     // Enforce the element/significant-node cap and the bounded total allocated node cap.
     if (auto maybeError = countTreeNode(startOffset)) {
       return std::move(maybeError.value());
@@ -1975,17 +1991,11 @@ private:
     // Determine ending type
     if (tryConsume(remaining_, ">")) {
       element.setOpeningTagLocation(SourceRange{startOffset, currentOffset(remaining_)});
-      // Enter the element - bump nesting depth before recursing, restore on exit.
-      if (nestingDepth_ >= maxNestingDepth_) {
+      if (std::ssize(openElements_) >= maxNestingDepth_) {
         return createParseError("Maximum element nesting depth exceeded", startOffset);
       }
-      ++nestingDepth_;
-      auto maybeError = parseNodeContents(element);
-      --nestingDepth_;
-      if (maybeError) {
-        return std::move(maybeError.value());
-      }
-
+      openElements_.push_back(element);
+      return std::optional<XMLNode>(std::nullopt);
     } else if (tryConsume(remaining_, "/>")) {
       // Self-closing tag
       element.setOpeningTagLocation(SourceRange{startOffset, currentOffset(remaining_)});
@@ -1994,7 +2004,15 @@ private:
     }
 
     element.setSourceEndOffset(currentOffset(remaining_));
-    return element;
+    return std::make_optional(element);
+  }
+
+  /// Complete the innermost open element after its closing tag, and append it to its parent.
+  void closeElement() {
+    XMLNode element = openElements_.back();
+    openElements_.pop_back();
+    element.setSourceEndOffset(currentOffset(remaining_));
+    appendNode(element);
   }
 
   /// Increment the element/significant-node counter and total allocated tree-node counter,
@@ -2049,7 +2067,7 @@ private:
   }
 
   void recordDoctypePlacement(const FileOffset& startOffset) {
-    if (nestingDepth_ > 0 || sawRootElement_) {
+    if (!openElements_.empty() || sawRootElement_) {
       addWarning("DOCTYPE declaration is only allowed in the prolog", startOffset);
     } else if (sawDoctype_) {
       addWarning("Duplicate DOCTYPE declaration", startOffset);
@@ -2059,15 +2077,14 @@ private:
 
   /**
    * Parse a node, dispatch on what comes after `<`
+   *
+   * @return The node, or \c std::nullopt if the options ignore it or if it is an element whose
+   * contents follow, see \ref parseElement.
    */
   ParseResult<std::optional<XMLNode>> parseNode(FileOffset startOffset, bool allowXmlDeclaration) {
     // Parse proper node type
     switch (peek(remaining_).value_or('\0')) {
-      default:
-        // Parse and append element node
-        return parseElement(startOffset).template map<std::optional<XMLNode>>([](auto result) {
-          return std::make_optional(result);
-        });
+      default: return parseElement(startOffset);
 
       case '?':
         remaining_.remove_prefix(1);  // Skip '?'
@@ -2136,11 +2153,12 @@ private:
   }
 
   /**
-   * Parse contents of the node, gather child nodes or text until `</tag>`
+   * Parse the contents of \ref openElements_, gather child nodes or text until the last `</tag>`
    */
-  [[nodiscard]] std::optional<ParseDiagnostic> parseNodeContents(XMLNode& node) {
-    // For all children and text
-    while (true) {
+  [[nodiscard]] std::optional<ParseDiagnostic> parseOpenElements() {
+    while (!openElements_.empty()) {
+      XMLNode& node = openElements_.back();
+
       // Skip whitespace between > and node contents
       const size_t sizeBefore = remaining_.size();
       ChunkedString contentsStart = remaining_;
@@ -2186,20 +2204,21 @@ private:
           }
 
           node.setClosingTagLocation(SourceRange{closingTagOpenStart, currentOffset(remaining_)});
-          return std::nullopt;  // Node closed, finished parsing contents
+          closeElement();
         } else {
           FileOffset startOffset = currentOffset(remaining_);
 
           // Child node
           remaining_.remove_prefix(1);  // Skip '<'
 
+          // INVARIANT: Do not use `node` after this call, which can add to `openElements_`.
           auto maybeNode = parseNode(startOffset, /*allowXmlDeclaration=*/false);
           if (maybeNode.hasError()) {
             return maybeNode.error();  // Propagate error
           }
 
           if (maybeNode.result().has_value()) {
-            node.appendChild(maybeNode.result().value());
+            appendNode(maybeNode.result().value());
           }
         }
       } else {
@@ -2212,6 +2231,8 @@ private:
         }
       }
     }
+
+    return std::nullopt;
   }
 
   /**

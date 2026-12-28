@@ -147,9 +147,9 @@ public:
     /**
      * Maximum element nesting depth in the parsed tree. Defaults to 256. This is the
      * structural depth of `<a><b><c>...</c></b></a>`, orthogonal to \ref maxEntityDepth.
-     * Exceeding it causes parsing to fail with a resource exhaustion error - this protects
-     * both the parser (which recurses into `parseNodeContents`) and later consumers
-     * (CSS cascade, renderers) from unbounded stacks.
+     * Exceeding it causes parsing to fail with a resource exhaustion error. The parser itself does
+     * not recurse into nested elements; code that walks the tree recursively can rely on this
+     * limit.
      */
     int maxNestingDepth = kDefaultMaximumNestingDepth;
   };

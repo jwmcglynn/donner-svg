@@ -2,8 +2,12 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <pthread.h>
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,6 +24,7 @@ using testing::AllOf;
 using testing::ElementsAre;
 using testing::Eq;
 using testing::Field;
+using testing::Le;
 
 // TODO: Add an ErrorHighlightsText matcher
 
@@ -3254,7 +3259,7 @@ TEST_F(XMLParserTests, MaxNestingDepthLimitExceeded) {
 
 TEST_F(XMLParserTests, MaxNestingDepthAllowsSiblingSpread) {
   // A wide-but-shallow document should parse fine under a tight nesting
-  // cap - the cap is about call-stack depth, not total element count.
+  // cap - the cap is about depth, not total element count.
   XMLParser::Options options;
   options.maxNestingDepth = 2;
 
@@ -3266,6 +3271,68 @@ TEST_F(XMLParserTests, MaxNestingDepthAllowsSiblingSpread) {
   )",
                                  options);
   EXPECT_TRUE(result.hasResult()) << result.error();
+}
+
+/**
+ * Parse \p depth nested elements on a new thread and return how much of its stack was written.
+ */
+std::size_t StackBytesUsedToParse(int depth) {
+  constexpr std::size_t kPageBytes = 16 * 1024;
+  constexpr std::size_t kPages = 512;
+  constexpr unsigned char kUnused = 0xA5;
+  struct alignas(kPageBytes) Page {
+    std::array<unsigned char, kPageBytes> bytes;
+  };
+  struct Parse {
+    std::string xml;
+    bool succeeded = false;
+  };
+
+  Page unusedPage;
+  unusedPage.bytes.fill(kUnused);
+  std::vector<Page> stack(kPages, unusedPage);
+
+  Parse parse;
+  for (int i = 0; i < depth; ++i) {
+    parse.xml += "<a b='c'>";
+  }
+  parse.xml += "text";
+  for (int i = 0; i < depth; ++i) {
+    parse.xml += "</a>";
+  }
+
+  const auto run = [](void* argument) -> void* {
+    auto& state = *static_cast<Parse*>(argument);
+    state.succeeded = XMLParser::Parse(state.xml).hasResult();
+    return nullptr;
+  };
+
+  pthread_attr_t attributes;
+  EXPECT_THAT(pthread_attr_init(&attributes), Eq(0));
+  EXPECT_THAT(pthread_attr_setstack(&attributes, stack.data(), kPages * kPageBytes), Eq(0));
+  pthread_t thread;
+  const int started = pthread_create(&thread, &attributes, run, &parse);
+  pthread_attr_destroy(&attributes);
+  EXPECT_THAT(started, Eq(0));
+  if (started == 0) {
+    EXPECT_THAT(pthread_join(thread, nullptr), Eq(0));
+  }
+  EXPECT_TRUE(parse.succeeded);
+
+  // The stack grows down, so the first changed byte is the deepest one.
+  const std::span bytes(reinterpret_cast<const unsigned char*>(stack.data()), kPages * kPageBytes);
+  const auto deepest =
+      std::find_if(bytes.begin(), bytes.end(), [](unsigned char byte) { return byte != kUnused; });
+  return static_cast<std::size_t>(bytes.end() - deepest);
+}
+
+TEST_F(XMLParserTests, StackUseDoesNotGrowWithNestingDepth) {
+  const std::size_t shallow = StackBytesUsedToParse(1);
+  const std::size_t deep = StackBytesUsedToParse(XMLParser::Options::kDefaultMaximumNestingDepth);
+
+  // Memory allocation can need a different amount of stack in each run. This margin is 256
+  // bytes for each level.
+  EXPECT_THAT(deep, Le(shallow + 64 * 1024));
 }
 
 TEST_F(XMLParserTests, EntitiesComposition) {
