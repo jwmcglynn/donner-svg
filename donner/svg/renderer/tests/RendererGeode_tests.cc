@@ -17067,5 +17067,79 @@ TEST_F(RendererGeodeTest, MaskWithARefusedBlackShapeDoesNotShowWhatItHides) {
   EXPECT_THAT(PixelAt(limited.takeSnapshot(), 48, 32), IsTransparent());
 }
 
+/// Draws a green rect of \p size through a mask that \p drawLayers fills with composite layers.
+void drawThroughMaskLayers(RendererGeode& renderer, const Vector2i& size,
+                           const std::function<void(RendererGeode&)>& drawLayers) {
+  const Vector2d viewportSize(size.x, size.y);
+  renderer.beginFrame(RenderViewport{.size = viewportSize, .devicePixelRatio = 1.0});
+  renderer.pushMask(std::nullopt, MaskType::Alpha);
+  renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+  drawLayers(renderer);
+  renderer.transitionMaskToContent();
+  renderer.setPaint(solidFill(css::RGBA(0, 128, 0, 255)));
+  renderer.drawRect(Box2d(Vector2d::Zero(), viewportSize), StrokeParams{});
+  renderer.popMask();
+  renderer.endFrame();
+}
+
+// A layer with `add` draws its texture onto the mask below it, so it takes no filter memory. Two
+// such layers fit on a large canvas, and many of them fit on a smaller one.
+TEST_F(RendererGeodeTest, AddMaskLayersFitOnALargeCanvas) {
+  struct Case {
+    Vector2i size;
+    int layers;
+  };
+  for (const Case& c : {Case{{2560, 1440}, 2}, Case{{1200, 900}, 6}}) {
+    SCOPED_TRACE(testing::Message() << c.size << " with " << c.layers << " layers");
+    const double layerWidth = c.size.x / static_cast<double>(c.layers + 1);
+    RendererGeode renderer = createRenderer();
+    drawThroughMaskLayers(renderer, c.size, [&](RendererGeode& target) {
+      for (int i = 0; i < c.layers; ++i) {
+        target.pushMaskCompositeLayer(MaskComposite::Add);
+        target.drawRect(Box2d::FromXYWH(i * layerWidth, 0.0, layerWidth, c.size.y), StrokeParams{});
+        target.popMaskCompositeLayer();
+      }
+    });
+    const RendererBitmap actual = renderer.takeSnapshot();
+    ASSERT_THAT(actual.dimensions, testing::Eq(c.size));
+    for (int i = 0; i <= c.layers; ++i) {
+      SCOPED_TRACE(i);
+      const int x = static_cast<int>((i + 0.5) * layerWidth);
+      if (i < c.layers) {
+        EXPECT_THAT(PixelAt(actual, x, c.size.y / 2), RgbaEq(0, 128, 0, 255));
+      } else {
+        EXPECT_THAT(PixelAt(actual, x, c.size.y / 2), IsTransparent());
+      }
+    }
+  }
+}
+
+// The other operators run as filters. When their memory reaches the limit of the frame, the
+// renderer submits the work so far and goes on, as it does for the filters of elements.
+TEST_F(RendererGeodeTest, ManyMaskOperatorsOnALargeCanvasContinueInANewSubmission) {
+  const Vector2i kSize(1920, 1080);
+  constexpr int kExcludeLayers = 13;
+  RendererGeode renderer = createRenderer();
+  drawThroughMaskLayers(renderer, kSize, [&](RendererGeode& target) {
+    target.pushMaskCompositeLayer(MaskComposite::Add);
+    target.drawRect(Box2d::FromXYWH(0.0, 0.0, kSize.x, kSize.y), StrokeParams{});
+    target.popMaskCompositeLayer();
+    // An odd number of `exclude` layers hides the left half.
+    for (int i = 0; i < kExcludeLayers; ++i) {
+      target.pushMaskCompositeLayer(MaskComposite::Exclude);
+      target.drawRect(Box2d::FromXYWH(0.0, 0.0, kSize.x / 2, kSize.y), StrokeParams{});
+      target.popMaskCompositeLayer();
+    }
+  });
+  const RendererResourceStats stats = renderer.resourceStats();
+  EXPECT_THAT(renderer.filterBudgetChunksForTesting(), testing::Gt(0u));
+  EXPECT_THAT(stats.filterGraphsRefused, testing::Eq(0u));
+  EXPECT_FALSE(stats.filterBudgetRejected);
+  const RendererBitmap actual = renderer.takeSnapshot();
+  ASSERT_THAT(actual.dimensions, testing::Eq(kSize));
+  EXPECT_THAT(PixelAt(actual, 480, 540), IsTransparent());
+  EXPECT_THAT(PixelAt(actual, 1440, 540), RgbaEq(0, 128, 0, 255));
+}
+
 }  // namespace
 }  // namespace donner::svg
