@@ -26,8 +26,10 @@
 #include <variant>
 #include <vector>
 
+#include "donner/base/Vector2.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 
 namespace donner {
 namespace {
@@ -248,8 +250,6 @@ struct Image {
     return {rgba.at(offset), rgba.at(offset + 1), rgba.at(offset + 2)};
   }
 
-  bool operator==(const Image&) const = default;
-
   friend std::ostream& operator<<(std::ostream& os, const Image& image) {
     os << image.width << "x" << image.height << " pixels, first row:";
     for (std::size_t x = 0; x < image.width; ++x) {
@@ -282,9 +282,10 @@ Result Decode(const Bytes& file, std::uint8_t fill = 0x5A,
   return image;
 }
 
-/// Decodes a valid file.
-Image DecodeImage(const Bytes& file) {
-  Result result = Decode(file);
+/// Decodes a valid file, see \ref Decode.
+Image DecodeImage(const Bytes& file, std::uint8_t fill = 0x5A,
+                  std::uint64_t maxOutputBytes = 1024 * 1024) {
+  Result result = Decode(file, fill, maxOutputBytes);
   if (const Error* error = std::get_if<Error>(&result)) {
     ADD_FAILURE() << "Rejected: " << *error;
     return {};
@@ -311,11 +312,20 @@ Image SolidImage(std::uint32_t width, std::uint32_t height, const Rgb& color) {
   return MakeImage(width, height, [&](std::uint32_t, std::uint32_t) { return color; });
 }
 
-/// Matches an \ref Image, and explains which channel differs.
-auto ImageIs(const Image& expected) {
-  return AllOf(Field("width", &Image::width, expected.width),
-               Field("height", &Image::height, expected.height),
-               Field("rgba", &Image::rgba, ElementsAreArray(expected.rgba)));
+svg::RendererBitmap ToBitmap(const Image& image) {
+  return {.dimensions = Vector2i(static_cast<int>(image.width), static_cast<int>(image.height)),
+          .pixels = image.rgba,
+          .rowBytes = std::size_t{image.width} * 4,
+          .alphaType = svg::AlphaType::Unpremultiplied};
+}
+
+/// Expects that two opaque images are the same. A failure writes both, and their difference, to the
+/// test outputs.
+void ExpectSameImage(const Image& actual, const Image& expected) {
+  const testing::TestInfo& test = *testing::UnitTest::GetInstance()->current_test_info();
+  editor::tests::CompareBitmapToBitmap(ToBitmap(actual), ToBitmap(expected),
+                                       std::string(test.test_suite_name()) + "_" + test.name(),
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 Rgb Gray(int value) {
@@ -422,15 +432,15 @@ TEST(JpegDecoderTest, WorkingMemoryStaysBelowTheDocumentedLimit) {
 TEST(JpegDecoderTest, FlatBlock) {
   for (const int difference : {-128, -100, -1, 0, 1, 77, 127}) {
     SCOPED_TRACE(difference);
-    EXPECT_THAT(DecodeImage(GrayFile(8, 8, {difference})),
-                ImageIs(SolidImage(8, 8, Gray(128 + difference))));
+    ExpectSameImage(DecodeImage(GrayFile(8, 8, {difference})),
+                    SolidImage(8, 8, Gray(128 + difference)));
   }
 }
 
 TEST(JpegDecoderTest, SamplesOutOfRangeAreClamped) {
-  EXPECT_THAT(DecodeImage(GrayFile(16, 8, {-1000, 1000})),
-              ImageIs(MakeImage(
-                  16, 8, [](std::uint32_t x, std::uint32_t) { return Gray(x < 8 ? 0 : 255); })));
+  ExpectSameImage(
+      DecodeImage(GrayFile(16, 8, {-1000, 1000})),
+      MakeImage(16, 8, [](std::uint32_t x, std::uint32_t) { return Gray(x < 8 ? 0 : 255); }));
 }
 
 TEST(JpegDecoderTest, FlatBlockRoundsToTheNearestSample) {
@@ -440,7 +450,7 @@ TEST(JpegDecoderTest, FlatBlockRoundsToTheNearestSample) {
     SCOPED_TRACE(coefficient);
     const Bytes file = Join({kStart, QuantizationTable(1), kHuffman, Frame(kBaseline, 8, 8, kGray),
                              ScanHeader({1}), EntropyWriter().flat(coefficient).finish(), kEnd});
-    EXPECT_THAT(DecodeImage(file), ImageIs(SolidImage(8, 8, Gray(sample))));
+    ExpectSameImage(DecodeImage(file), SolidImage(8, 8, Gray(sample)));
   }
 }
 
@@ -478,7 +488,7 @@ TEST(JpegDecoderTest, EachCoefficientHasItsWave) {
     const auto colorAt = [u = u, v = v](std::uint32_t x, std::uint32_t y) {
       return Gray(SampleFromCoefficient(kStep * kValue, u, v, x, y));
     };
-    EXPECT_THAT(DecodeImage(file), ImageIs(MakeImage(8, 8, colorAt)));
+    ExpectSameImage(DecodeImage(file), MakeImage(8, 8, colorAt));
   }
 }
 
@@ -494,7 +504,7 @@ TEST(JpegDecoderTest, QuantizationTablesWith8And16Bits) {
   const Bytes file =
       Join({kStart, Segment(0xDB, parameters), kHuffman, Frame(kExtendedSequential, 8, 8, kGray),
             ScanHeader({1}), EntropyWriter().flat(-2).finish(), kEnd});
-  EXPECT_THAT(DecodeImage(file), ImageIs(SolidImage(8, 8, Gray(128 - 2 * 320 / 8))));
+  ExpectSameImage(DecodeImage(file), SolidImage(8, 8, Gray(128 - 2 * 320 / 8)));
 }
 
 TEST(JpegDecoderTest, PartialBlocksAtTheRightAndBottom) {
@@ -509,9 +519,9 @@ TEST(JpegDecoderTest, PartialBlocksAtTheRightAndBottom) {
     const auto colorAt = [&](std::uint32_t x, std::uint32_t y) {
       return Gray(128 + blocks[y / 8 * static_cast<std::uint32_t>(blocksWide) + x / 8]);
     };
-    EXPECT_THAT(DecodeImage(GrayFile(width, height, blocks)),
-                ImageIs(MakeImage(static_cast<std::uint32_t>(width),
-                                  static_cast<std::uint32_t>(height), colorAt)));
+    ExpectSameImage(
+        DecodeImage(GrayFile(width, height, blocks)),
+        MakeImage(static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), colorAt));
   }
 }
 
@@ -537,7 +547,7 @@ TEST_P(JpegDecoderColorTest, ConvertsToRgb) {
   const Bytes file =
       SequentialFile(5, 3, GetParam().components, FlatBlocks(differences, differences.size()),
                      GetParam().applicationData);
-  EXPECT_THAT(DecodeImage(file), ImageIs(SolidImage(5, 3, GetParam().expected)));
+  ExpectSameImage(DecodeImage(file), SolidImage(5, 3, GetParam().expected));
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -670,9 +680,9 @@ TEST(JpegDecoderTest, RepeatsSamplesForLargerScales) {
                                                                                  std::uint32_t y) {
       return Rgb{128, green[y / unitHeight * 2 + x / unitWidth], 128};
     };
-    EXPECT_THAT(DecodeImage(ScaledGreenFile(width, height, horizontal, vertical, green)),
-                ImageIs(MakeImage(static_cast<std::uint32_t>(width),
-                                  static_cast<std::uint32_t>(height), colorAt)));
+    ExpectSameImage(
+        DecodeImage(ScaledGreenFile(width, height, horizontal, vertical, green)),
+        MakeImage(static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), colorAt));
   }
 }
 
@@ -701,9 +711,10 @@ TEST(JpegDecoderTest, OrderOfBlocksForAllSamplingFactors) {
         const std::uint32_t index = blockX / h * h * v + y / 8 * h + blockX % h;
         return Rgb{128 + red[index], 108, 158};
       };
-      EXPECT_THAT(DecodeImage(SequentialFile(16 * horizontal, 8 * vertical,
-                                             RgbComponents(horizontal, vertical), writer.finish())),
-                  ImageIs(MakeImage(16 * h, 8 * v, colorAt)));
+      ExpectSameImage(
+          DecodeImage(SequentialFile(16 * horizontal, 8 * vertical,
+                                     RgbComponents(horizontal, vertical), writer.finish())),
+          MakeImage(16 * h, 8 * v, colorAt));
     }
   }
 }
@@ -712,12 +723,12 @@ TEST(JpegDecoderTest, ComponentsWithDifferentSmallerAxes) {
   // Each unit has two red, two green and one blue block, and no component has the full size.
   const Bytes data = EntropyWriter().flat(10).flat(0).flat(-20).flat(0).flat(30).finish();
   const Bytes file = SequentialFile(16, 16, {{'R', 2, 1}, {'G', 1, 2}, {'B', 1, 1}}, data);
-  EXPECT_THAT(DecodeImage(file), ImageIs(SolidImage(16, 16, {138, 108, 158})));
+  ExpectSameImage(DecodeImage(file), SolidImage(16, 16, {138, 108, 158}));
 }
 
 TEST(JpegDecoderTest, SamplingFactorsOfAGrayImageDoNotMatter) {
   const Bytes file = SequentialFile(16, 16, {{1, 4, 3}}, FlatBlocks({10, 20, 30, 40}));
-  EXPECT_THAT(DecodeImage(file), ImageIs(DecodeImage(GrayFile(16, 16, {10, 20, 30, 40}))));
+  ExpectSameImage(DecodeImage(file), DecodeImage(GrayFile(16, 16, {10, 20, 30, 40})));
 }
 
 TEST(JpegDecoderTest, SeparateScansHaveNoPadding) {
@@ -746,17 +757,17 @@ TEST(JpegDecoderTest, SeparateScansHaveNoPadding) {
     constexpr std::array<int, 6> kRed = {-60, -40, -20, 20, 40, 60};
     return Rgb{128 + kRed[y / 8 * 3 + x / 8], 98, 135};
   };
-  EXPECT_THAT(DecodeImage(separate), ImageIs(MakeImage(17, 9, colorAt)));
-  EXPECT_THAT(DecodeImage(interleaved), ImageIs(MakeImage(17, 9, colorAt)));
+  ExpectSameImage(DecodeImage(separate), MakeImage(17, 9, colorAt));
+  ExpectSameImage(DecodeImage(interleaved), MakeImage(17, 9, colorAt));
 }
 
 TEST(JpegDecoderTest, ComponentsWithTheSameName) {
   // Interleaved, a component is found by its name and position.
   const Bytes data = FlatBlocks({-28, -38, 72}, 3);
   const Image expected = DecodeImage(SequentialFile(8, 8, kYCbCr, data));
-  EXPECT_THAT(DecodeImage(SequentialFile(8, 8, {{1}, {1}, {1}}, data)), ImageIs(expected));
-  EXPECT_THAT(DecodeImage(SequentialFile(8, 8, {{0}, {0}, {0}}, data)), ImageIs(expected));
-  EXPECT_THAT(DecodeImage(SequentialFile(8, 8, {{1}, {2}, {2}}, data)), ImageIs(expected));
+  ExpectSameImage(DecodeImage(SequentialFile(8, 8, {{1}, {1}, {1}}, data)), expected);
+  ExpectSameImage(DecodeImage(SequentialFile(8, 8, {{0}, {0}, {0}}, data)), expected);
+  ExpectSameImage(DecodeImage(SequentialFile(8, 8, {{1}, {2}, {2}}, data)), expected);
 }
 
 TEST(JpegDecoderTest, RestartMarkersResetThePrediction) {
@@ -773,7 +784,7 @@ TEST(JpegDecoderTest, RestartMarkersResetThePrediction) {
   }
   const Bytes file = Join({kStart, kStep8, kHuffman, RestartInterval(2),
                            Frame(kBaseline, 160, 8, kGray), ScanHeader({1}), data, kEnd});
-  EXPECT_THAT(DecodeImage(file), ImageIs(DecodeImage(GrayFile(160, 8, blocks))));
+  ExpectSameImage(DecodeImage(file), DecodeImage(GrayFile(160, 8, blocks)));
 }
 
 TEST(JpegDecoderTest, RestartIntervalsOfInterleavedUnits) {
@@ -791,7 +802,7 @@ TEST(JpegDecoderTest, RestartIntervalsOfInterleavedUnits) {
                            unit,
                            {0xFF, 0xD2},
                            kEnd});
-  EXPECT_THAT(DecodeImage(file), ImageIs(SolidImage(48, 8, {138, 108, 158})));
+  ExpectSameImage(DecodeImage(file), SolidImage(48, 8, {138, 108, 158}));
 }
 
 TEST(JpegDecoderTest, ShortRestartIntervalContinuesAfterTheMarker) {
@@ -807,10 +818,10 @@ TEST(JpegDecoderTest, ShortRestartIntervalContinuesAfterTheMarker) {
                            FlatBlocks({-10, -20, -30}),
                            kEnd});
   const Image image = DecodeImage(file);
-  EXPECT_THAT(image, ImageIs(MakeImage(48, 8, [](std::uint32_t x, std::uint32_t) {
-                constexpr std::array<int, 6> kSamples = {168, 128, 128, 118, 108, 98};
-                return Gray(kSamples[x / 8]);
-              })));
+  ExpectSameImage(image, MakeImage(48, 8, [](std::uint32_t x, std::uint32_t) {
+                    constexpr std::array<int, 6> kSamples = {168, 128, 128, 118, 108, 98};
+                    return Gray(kSamples[x / 8]);
+                  }));
 }
 
 TEST(JpegDecoderTest, StuffedBytes) {
@@ -822,7 +833,7 @@ TEST(JpegDecoderTest, StuffedBytes) {
   const auto colorAt = [](std::uint32_t x, std::uint32_t y) {
     return Gray(SampleFromCoefficient(1023, 1, 0, x, y, 128 + 8 / 8));
   };
-  EXPECT_THAT(DecodeImage(file), ImageIs(MakeImage(8, 8, colorAt)));
+  ExpectSameImage(DecodeImage(file), MakeImage(8, 8, colorAt));
 }
 
 TEST(JpegDecoderTest, FillBytesBeforeMarkers) {
@@ -830,7 +841,7 @@ TEST(JpegDecoderTest, FillBytesBeforeMarkers) {
   const Bytes file =
       Join({kStart, fill, kStep8, fill, kHuffman, fill, Frame(kBaseline, 8, 8, kGray), fill,
             ScanHeader({1}), FlatBlocks({33}), fill, kEnd});
-  EXPECT_THAT(DecodeImage(file), ImageIs(SolidImage(8, 8, Gray(161))));
+  ExpectSameImage(DecodeImage(file), SolidImage(8, 8, Gray(161)));
 }
 
 TEST(JpegDecoderTest, IgnoresCommentsAndUnknownApplicationData) {
@@ -849,7 +860,7 @@ TEST(JpegDecoderTest, IgnoresCommentsAndUnknownApplicationData) {
                            extra,
                            kEnd,
                            {1, 2, 3}});
-  EXPECT_THAT(DecodeImage(file), ImageIs(SolidImage(8, 8, Gray(161))));
+  ExpectSameImage(DecodeImage(file), SolidImage(8, 8, Gray(161)));
 }
 
 TEST(JpegDecoderTest, IgnoresTheNumberOfLinesAfterAScan) {
@@ -857,7 +868,7 @@ TEST(JpegDecoderTest, IgnoresTheNumberOfLinesAfterAScan) {
     SCOPED_TRACE(int{lines});
     const Bytes file = Join({kStart, kStep8, kHuffman, Frame(kBaseline, 8, 5, kGray),
                              ScanHeader({1}), FlatBlocks({33}), Segment(0xDC, {0, lines}), kEnd});
-    EXPECT_THAT(DecodeImage(file), ImageIs(SolidImage(8, 5, Gray(161))));
+    ExpectSameImage(DecodeImage(file), SolidImage(8, 5, Gray(161)));
   }
 }
 
@@ -868,7 +879,7 @@ TEST(JpegDecoderTest, SkipsMarkersWithoutSegments) {
       Join({kStart, markers, kStep8, markers, kHuffman, Frame(kBaseline, 8, 8, kYCbCr), markers,
             ScanHeader({1}), FlatBlocks({33}), markers, ScanHeader({2}), FlatBlocks({0}),
             ScanHeader({3}), FlatBlocks({0}), markers, kEnd});
-  EXPECT_THAT(DecodeImage(file), ImageIs(SolidImage(8, 8, Gray(161))));
+  ExpectSameImage(DecodeImage(file), SolidImage(8, 8, Gray(161)));
 }
 
 TEST(JpegDecoderTest, IgnoresTheCoefficientsAndBitsInSequentialScanHeaders) {
@@ -879,7 +890,7 @@ TEST(JpegDecoderTest, IgnoresTheCoefficientsAndBitsInSequentialScanHeaders) {
     const Bytes data = EntropyWriter().dc(10).ac(0, 5).endOfBlock().finish();
     const Bytes file = Join({kStart, kStep8, kHuffman, Frame(kBaseline, 8, 8, kGray),
                              ScanHeader({1}, range), data, kEnd});
-    EXPECT_THAT(DecodeImage(file), ImageIs(DecodeImage(SequentialFile(8, 8, kGray, data))));
+    ExpectSameImage(DecodeImage(file), DecodeImage(SequentialFile(8, 8, kGray, data)));
   }
 }
 
@@ -890,7 +901,7 @@ TEST(JpegDecoderTest, ProgressiveScansOnlyNeedTheTablesTheyUse) {
                            Segment(0xDA, {1, 1, 0xF0, 1, 63, 0}),
                            EntropyWriter().ac(0, 5).endOfBand(1).finish(), kEnd});
   const Bytes data = EntropyWriter().dc(10).ac(0, 5).endOfBlock().finish();
-  EXPECT_THAT(DecodeImage(file), ImageIs(DecodeImage(SequentialFile(8, 8, kGray, data))));
+  ExpectSameImage(DecodeImage(file), DecodeImage(SequentialFile(8, 8, kGray, data)));
 }
 
 TEST(JpegDecoderTest, TablesApplyFromTheNextScan) {
@@ -898,7 +909,7 @@ TEST(JpegDecoderTest, TablesApplyFromTheNextScan) {
       Join({kStart, QuantizationTable(8), kHuffman, Frame(kBaseline, 8, 8, RgbComponents()),
             ScanHeader({'R'}), FlatBlocks({10}), QuantizationTable(16), ScanHeader({'G'}),
             FlatBlocks({10}), QuantizationTable(24), ScanHeader({'B'}), FlatBlocks({10}), kEnd});
-  EXPECT_THAT(DecodeImage(file), ImageIs(SolidImage(8, 8, {138, 148, 158})));
+  ExpectSameImage(DecodeImage(file), SolidImage(8, 8, {138, 148, 158}));
 }
 
 TEST(JpegDecoderTest, ProgressiveComponentsKeepTheTableOfTheirFirstScan) {
@@ -908,7 +919,7 @@ TEST(JpegDecoderTest, ProgressiveComponentsKeepTheTableOfTheirFirstScan) {
       Join({kStart, QuantizationTable(8), kHuffman, Frame(kProgressive, 8, 8, RgbComponents()),
             ScanHeader({'R'}, kDc), dc(), QuantizationTable(16), ScanHeader({'G'}, kDc), dc(),
             QuantizationTable(24), ScanHeader({'B'}, kDc), dc(), kEnd});
-  EXPECT_THAT(DecodeImage(file), ImageIs(SolidImage(8, 8, {138, 148, 158})));
+  ExpectSameImage(DecodeImage(file), SolidImage(8, 8, {138, 148, 158}));
 }
 
 TEST(JpegDecoderTest, ProgressiveScansRefineCoefficients) {
@@ -967,10 +978,10 @@ TEST(JpegDecoderTest, ProgressiveScansRefineCoefficients) {
 
   const Bytes start = Join({kStart, kStep8, kHuffman, Frame(kProgressive, 40, 8, kGray)});
   const Image expected = DecodeImage(sequential);
-  EXPECT_THAT(DecodeImage(Join({start, dc, low, high, lowRefinement, dcRefinement, kEnd})),
-              ImageIs(expected));
-  EXPECT_THAT(DecodeImage(Join({start, dc, dcRefinement, high, low, lowRefinement, kEnd})),
-              ImageIs(expected));
+  ExpectSameImage(DecodeImage(Join({start, dc, low, high, lowRefinement, dcRefinement, kEnd})),
+                  expected);
+  ExpectSameImage(DecodeImage(Join({start, dc, dcRefinement, high, low, lowRefinement, kEnd})),
+                  expected);
 }
 
 TEST(JpegDecoderTest, ProgressiveRefinementSkipsSixteenZeros) {
@@ -983,7 +994,7 @@ TEST(JpegDecoderTest, ProgressiveRefinementSkipsSixteenZeros) {
             EntropyWriter().ac(0, 2).endOfBand(1).finish(),
             ScanHeader({1}, {.start = 1, .end = 63, .highBit = 1}),
             EntropyWriter().sixteenZeros().bits(1, 1).ac(12, 1).endOfBand(1).finish(), kEnd});
-  EXPECT_THAT(DecodeImage(progressive), ImageIs(DecodeImage(sequential)));
+  ExpectSameImage(DecodeImage(progressive), DecodeImage(sequential));
 }
 
 TEST(JpegDecoderTest, ProgressiveRestartEndsTheRunOfEmptyBlocks) {
@@ -1001,7 +1012,7 @@ TEST(JpegDecoderTest, ProgressiveRestartEndsTheRunOfEmptyBlocks) {
   const auto colorAt = [](std::uint32_t x, std::uint32_t y) {
     return Gray(x / 8 == 2 ? SampleFromCoefficient(8 * 40, 1, 0, x % 8, y) : 128);
   };
-  EXPECT_THAT(DecodeImage(file), ImageIs(MakeImage(32, 8, colorAt)));
+  ExpectSameImage(DecodeImage(file), MakeImage(32, 8, colorAt));
 }
 
 TEST(JpegDecoderTest, ProgressiveInterleavedScanWithPadding) {
@@ -1028,7 +1039,7 @@ TEST(JpegDecoderTest, ProgressiveInterleavedScanWithPadding) {
     constexpr std::array<int, 6> kRed = {-60, -40, -20, 20, 40, 60};
     return Rgb{128 + kRed[y / 8 * 3 + x / 8], 98, 135};
   };
-  EXPECT_THAT(DecodeImage(file), ImageIs(MakeImage(17, 9, colorAt)));
+  ExpectSameImage(DecodeImage(file), MakeImage(17, 9, colorAt));
 }
 
 /// 19 x 13 pixels of noise, `cjpeg -quality 85 -grayscale`. Its codes have up to 10 bits.
@@ -1162,8 +1173,8 @@ TEST(JpegDecoderTest, TexturedGrayImage) {
   const Bytes samples = FromBase64(kGrayPixels);
   const Image expected = MakeImage(
       19, 13, [&](std::uint32_t x, std::uint32_t y) { return Gray(samples.at(y * 19 + x)); });
-  EXPECT_THAT(DecodeImage(FromBase64(kGraySequentialFile)), ImageIs(expected));
-  EXPECT_THAT(DecodeImage(FromBase64(kGrayProgressiveFile)), ImageIs(expected));
+  ExpectSameImage(DecodeImage(FromBase64(kGraySequentialFile)), expected);
+  ExpectSameImage(DecodeImage(FromBase64(kGrayProgressiveFile)), expected);
 }
 
 /// The image whose RGB samples are \p encoded.
@@ -1177,16 +1188,16 @@ Image ImageFromBase64(std::uint32_t width, std::uint32_t height, std::string_vie
 
 TEST(JpegDecoderTest, TexturedColorImage) {
   const Image expected = ImageFromBase64(19, 13, kColorPixels);
-  EXPECT_THAT(DecodeImage(FromBase64(kColorSequentialFile)), ImageIs(expected));
-  EXPECT_THAT(DecodeImage(FromBase64(kColorProgressiveFile)), ImageIs(expected));
-  EXPECT_THAT(DecodeImage(FromBase64(kColorDeepProgressiveFile)), ImageIs(expected));
+  ExpectSameImage(DecodeImage(FromBase64(kColorSequentialFile)), expected);
+  ExpectSameImage(DecodeImage(FromBase64(kColorProgressiveFile)), expected);
+  ExpectSameImage(DecodeImage(FromBase64(kColorDeepProgressiveFile)), expected);
 }
 
 TEST(JpegDecoderTest, TexturedColorImagesWithHalfOfTheSamples) {
-  EXPECT_THAT(DecodeImage(FromBase64(kColorHalfWidthFile)),
-              ImageIs(ImageFromBase64(19, 7, kColorHalfWidthPixels)));
-  EXPECT_THAT(DecodeImage(FromBase64(kColorHalfHeightFile)),
-              ImageIs(ImageFromBase64(7, 19, kColorHalfHeightPixels)));
+  ExpectSameImage(DecodeImage(FromBase64(kColorHalfWidthFile)),
+                  ImageFromBase64(19, 7, kColorHalfWidthPixels));
+  ExpectSameImage(DecodeImage(FromBase64(kColorHalfHeightFile)),
+                  ImageFromBase64(7, 19, kColorHalfHeightPixels));
 }
 
 /// Files of 16 x 8 pixels that lack a part, with the colors of the left and of the right block.
@@ -1209,7 +1220,7 @@ TEST_P(JpegDecoderIncompleteTest, MissingPixelsHaveAFixedValue) {
   });
   for (const std::uint8_t fill : {0x00, 0x5A, 0xC3}) {
     SCOPED_TRACE(testing::Message() << "fill " << int{fill});
-    EXPECT_THAT(Decode(GetParam().file, fill), VariantWith<Image>(ImageIs(expected)));
+    ExpectSameImage(DecodeImage(GetParam().file, fill), expected);
   }
 }
 
@@ -1362,12 +1373,12 @@ TEST(JpegDecoderTest, ProgressiveScanThatEndsWithinABlock) {
                                                         .flat(0)
                                                         .finish()));
   const Bytes scan = Join({ScanHeader({1}, {.start = 1, .end = 63}), data});
-  EXPECT_THAT(DecodeImage(Join({start, scan})), ImageIs(expected));
-  EXPECT_THAT(DecodeImage(Join({start, scan, kEnd})), ImageIs(expected));
+  ExpectSameImage(DecodeImage(Join({start, scan})), expected);
+  ExpectSameImage(DecodeImage(Join({start, scan, kEnd})), expected);
 
   // The refinement of zeros has the same codes: one new value, with its sign.
   const Bytes refinement = Join({ScanHeader({1}, {.start = 1, .end = 63, .highBit = 1}), data});
-  EXPECT_THAT(DecodeImage(Join({start, refinement})), ImageIs(expected));
+  ExpectSameImage(DecodeImage(Join({start, refinement})), expected);
 }
 
 struct RejectedCase {
@@ -1612,7 +1623,7 @@ TEST(JpegDecoderTest, AcceptsAHuffmanCodeOfOnes) {
   const Bytes dcTable = Segment(0xC4, Join({{0x00, 2}, Bytes(15, 0), {0, 1}}));
   const Bytes file = Join({kStart, kStep8, kHuffman, dcTable, kGrayFrame, ScanHeader({1}),
                            EntropyWriter().bits(0b11, 2).endOfBlock().finish(), kEnd});
-  EXPECT_THAT(DecodeImage(file), ImageIs(SolidImage(8, 8, Gray(129))));
+  ExpectSameImage(DecodeImage(file), SolidImage(8, 8, Gray(129)));
 }
 
 /// Adds 17 bits that do not start with a code of \ref HuffmanTables. The decoder skips as many as
@@ -1626,8 +1637,8 @@ TEST(JpegDecoderTest, UnknownCodesAreZero) {
   EntropyWriter writer;
   AddUnknownCode(writer).endOfBlock().dc(10);
   AddUnknownCode(writer).flat(10);
-  EXPECT_THAT(DecodeImage(SequentialFile(24, 8, kGray, writer.finish())),
-              ImageIs(DecodeImage(GrayFile(24, 8, {0, 10, 20}))));
+  ExpectSameImage(DecodeImage(SequentialFile(24, 8, kGray, writer.finish())),
+                  DecodeImage(GrayFile(24, 8, {0, 10, 20})));
 }
 
 TEST(JpegDecoderTest, UnknownCodesOfProgressiveScansAreZero) {
@@ -1639,16 +1650,15 @@ TEST(JpegDecoderTest, UnknownCodesOfProgressiveScansAreZero) {
   // Without values, the symbol ends one block.
   EntropyWriter writer;
   const Bytes data = AddUnknownCode(writer).ac(0, 1).endOfBand(1).finish();
-  EXPECT_THAT(DecodeImage(Join({start, ScanHeader({1}, kBand), data, kEnd})), ImageIs(expected));
-  EXPECT_THAT(DecodeImage(Join({start, ScanHeader({1}, kRefinedBand), data, kEnd})),
-              ImageIs(expected));
+  ExpectSameImage(DecodeImage(Join({start, ScanHeader({1}, kBand), data, kEnd})), expected);
+  ExpectSameImage(DecodeImage(Join({start, ScanHeader({1}, kRefinedBand), data, kEnd})), expected);
 }
 
 TEST(JpegDecoderTest, FirstCoefficientsOutOfRangeWrap) {
   // The product with the step is 65536 + 640.
   const Bytes largeProduct = Join({kStart, QuantizationTable(64), kHuffman, kGrayFrame,
                                    ScanHeader({1}), FlatBlocks({1034}), kEnd});
-  EXPECT_THAT(DecodeImage(largeProduct), ImageIs(SolidImage(8, 8, Gray(208))));
+  ExpectSameImage(DecodeImage(largeProduct), SolidImage(8, 8, Gray(208)));
 
   // The sum for the last block is 65536 + 10.
   EntropyWriter writer;
@@ -1663,7 +1673,7 @@ TEST(JpegDecoderTest, FirstCoefficientsOutOfRangeWrap) {
   const Bytes largeShift =
       Join({kProgressiveStart, ScanHeader({1}, {.start = 0, .end = 0, .highBit = 0, .lowBit = 13}),
             EntropyWriter().dc(8).finish(), kEnd});
-  EXPECT_THAT(DecodeImage(largeShift), ImageIs(SolidImage(8, 8, Gray(128))));
+  ExpectSameImage(DecodeImage(largeShift), SolidImage(8, 8, Gray(128)));
 }
 
 TEST(JpegDecoderTest, RepeatedRefinementOfTheFirstCoefficientSetsTheBitOnce) {
@@ -1672,7 +1682,7 @@ TEST(JpegDecoderTest, RepeatedRefinementOfTheFirstCoefficientSetsTheBitOnce) {
   const Bytes file =
       Join({kProgressiveStart, ScanHeader({1}, {.start = 0, .end = 0, .highBit = 0, .lowBit = 1}),
             EntropyWriter().dc(5).finish(), refinement, refinement, kEnd});
-  EXPECT_THAT(DecodeImage(file), ImageIs(SolidImage(8, 8, Gray(139))));
+  ExpectSameImage(DecodeImage(file), SolidImage(8, 8, Gray(139)));
 }
 
 TEST(JpegDecoderTest, DamagedRefinement) {
@@ -1685,10 +1695,10 @@ TEST(JpegDecoderTest, DamagedRefinement) {
         SequentialFile(8, 8, kGray, EntropyWriter().dc(0).ac(zeros, 1).endOfBlock().finish()));
   };
   // The code for a value of two bits. A refinement adds one bit, so only that one follows.
-  EXPECT_THAT(decode(EntropyWriter().bits(2, 8).bits(1, 1).endOfBand(1).finish()),
-              ImageIs(sequential(0)));
+  ExpectSameImage(decode(EntropyWriter().bits(2, 8).bits(1, 1).endOfBand(1).finish()),
+                  sequential(0));
   // Five zeros do not fit in the two positions of the band. The value is for the next one.
-  EXPECT_THAT(decode(EntropyWriter().ac(5, 1).finish()), ImageIs(sequential(2)));
+  ExpectSameImage(decode(EntropyWriter().ac(5, 1).finish()), sequential(2));
 }
 
 TEST(JpegDecoderTest, RunPastTheEndOfTheBlock) {
@@ -1703,8 +1713,8 @@ TEST(JpegDecoderTest, RunPastTheEndOfTheBlock) {
         .ac(lastZeros, 5)
         .finish();
   };
-  EXPECT_THAT(DecodeImage(SequentialFile(8, 8, kGray, data(15))),
-              ImageIs(DecodeImage(SequentialFile(8, 8, kGray, data(2)))));
+  ExpectSameImage(DecodeImage(SequentialFile(8, 8, kGray, data(15))),
+                  DecodeImage(SequentialFile(8, 8, kGray, data(2))));
 }
 
 TEST(JpegDecoderTest, LargestCoefficientsDoNotOverflow) {
@@ -1728,7 +1738,7 @@ TEST(JpegDecoderTest, LimitsTheScansOfASequentialImage) {
   for (std::uint32_t i = 0; i < JpegDecoder::kMaxSequentialPasses; ++i) {
     file = Join({file, kFlatScan});
   }
-  EXPECT_THAT(Decode(Join({file, kEnd})), VariantWith<Image>(ImageIs(SolidImage(8, 8, Gray(138)))));
+  ExpectSameImage(DecodeImage(Join({file, kEnd})), SolidImage(8, 8, Gray(138)));
   EXPECT_THAT(Decode(Join({file, kFlatScan, kEnd})), VariantWith<Error>(Error::TooMuchWork));
 }
 
@@ -1740,8 +1750,8 @@ TEST(JpegDecoderTest, LimitsTheScansOfAProgressiveImage) {
   for (std::uint32_t i = 0; i < JpegDecoder::kMaxProgressivePasses; ++i) {
     file = Join({file, band});
   }
-  EXPECT_THAT(Decode(Join({file, kEnd}), 0, 512 * 512 * 4),
-              VariantWith<Image>(SolidImage(512, 512, Gray(128))));
+  ExpectSameImage(DecodeImage(Join({file, kEnd}), 0, 512 * 512 * 4),
+                  SolidImage(512, 512, Gray(128)));
   EXPECT_THAT(Decode(Join({file, band, kEnd}), 0, 512 * 512 * 4),
               VariantWith<Error>(Error::TooMuchWork));
 }
@@ -1763,16 +1773,16 @@ TEST(JpegDecoderTest, ScansDoNotVisitBlocksWithoutData) {
     for (std::uint32_t i = 0; i < 2 * JpegDecoder::kMaxProgressivePasses; ++i) {
       file = Join({file, scan});
     }
-    EXPECT_THAT(Decode(Join({file, kEnd}), 0, 512 * 512 * 4),
-                VariantWith<Image>(SolidImage(512, 512, Gray(128))));
+    ExpectSameImage(DecodeImage(Join({file, kEnd}), 0, 512 * 512 * 4),
+                    SolidImage(512, 512, Gray(128)));
   }
 
   Bytes sequential = Join({kStart, kTables, Frame(kBaseline, 512, 512, kGray)});
   for (std::uint32_t i = 0; i < 2 * JpegDecoder::kMaxSequentialPasses; ++i) {
     sequential = Join({sequential, ScanHeader({1}), FlatBlocks({0})});
   }
-  EXPECT_THAT(Decode(Join({sequential, kEnd}), 0, 512 * 512 * 4),
-              VariantWith<Image>(SolidImage(512, 512, Gray(128))));
+  ExpectSameImage(DecodeImage(Join({sequential, kEnd}), 0, 512 * 512 * 4),
+                  SolidImage(512, 512, Gray(128)));
 }
 
 TEST(JpegDecoderTest, RestartIntervalsWithoutDataAreSkipped) {
@@ -1784,8 +1794,8 @@ TEST(JpegDecoderTest, RestartIntervalsWithoutDataAreSkipped) {
   for (std::uint32_t i = 0; i < 2 * JpegDecoder::kMaxProgressivePasses; ++i) {
     file = Join({file, scan});
   }
-  EXPECT_THAT(Decode(Join({file, kEnd}), 0, 512 * 512 * 4),
-              VariantWith<Image>(SolidImage(512, 512, Gray(128))));
+  ExpectSameImage(DecodeImage(Join({file, kEnd}), 0, 512 * 512 * 4),
+                  SolidImage(512, 512, Gray(128)));
 }
 
 TEST(JpegDecoderTest, ScansOfOneComponentCountOnlyItsBlocks) {
@@ -1795,7 +1805,7 @@ TEST(JpegDecoderTest, ScansOfOneComponentCountOnlyItsBlocks) {
   for (std::uint32_t i = 0; i < 2 * JpegDecoder::kMaxProgressivePasses; ++i) {
     file = Join({file, band});
   }
-  EXPECT_THAT(DecodeImage(Join({file, kEnd})), ImageIs(SolidImage(16, 16, Gray(128))));
+  ExpectSameImage(DecodeImage(Join({file, kEnd})), SolidImage(16, 16, Gray(128)));
 }
 
 TEST(JpegDecoderTest, RejectsAnOutputBufferOfTheWrongSize) {
@@ -1821,7 +1831,14 @@ TEST(JpegDecoderTest, RejectsMoreWorkingMemoryThanAllowed) {
 /// Checks that \p file is rejected, or that it sets every pixel.
 void ExpectNoDependenceOnTheBuffer(const Bytes& file) {
   constexpr std::uint64_t kMaxOutputBytes = 64 * 64 * 4;
-  EXPECT_THAT(Decode(file, 0x00, kMaxOutputBytes), Eq(Decode(file, 0xC3, kMaxOutputBytes)));
+  const Result first = Decode(file, 0x00, kMaxOutputBytes);
+  const Result second = Decode(file, 0xC3, kMaxOutputBytes);
+  if (const Error* error = std::get_if<Error>(&first)) {
+    EXPECT_THAT(second, VariantWith<Error>(*error));
+    return;
+  }
+  ASSERT_THAT(second, VariantWith<Image>(testing::_));
+  ExpectSameImage(std::get<Image>(second), std::get<Image>(first));
 }
 
 TEST(JpegDecoderTest, FilesThatEndEarly) {

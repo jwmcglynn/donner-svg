@@ -113,7 +113,10 @@ donner_cc_test(
     deps = [
         ":base64",
         ":jpeg_decoder",
+        "//donner/base",
         "//donner/base:base_test_utils",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/renderer:renderer_image",
         "@com_google_gtest//:gtest_main",
     ],
 )
