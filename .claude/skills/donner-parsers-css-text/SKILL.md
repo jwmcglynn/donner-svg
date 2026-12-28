@@ -183,15 +183,14 @@ Architecture (headers in `donner/svg/text/`):
   (`donner/svg/resources/FontManager.h`). Font design history:
   `docs/design_docs/0008-css_fonts.md`, `docs/design_docs/0010-text_rendering.md`.
 
-## 7. BUILD gating pitfall: `@harfbuzz` is dev-only
+## 7. BUILD gating pitfall: full text stays behind a `select()`
 
 `//donner/svg/text:text_backend_full` is `target_compatible_with`-gated on
 `//donner/svg/renderer:text_full_enabled`, and `text_engine` pulls it in only via a `select()`
 (see the comment in `donner/svg/text/BUILD.bazel` above the `text_backend_full` target).
-Reason: `@harfbuzz` lives in the dev-only non-BCR (Bazel Central Registry) module extension —
-an unconditional dep on `text_backend_full` breaks every BCR consumer of Donner, where
-`@harfbuzz` is not declared at all. Never add a plain `deps = [":text_backend_full"]`; copy the
-existing `select()` pattern.
+Reason: `text_backend_full` is incompatible with builds that leave full text off, which is the
+default, so an unconditional dep on it breaks them. Never add a plain
+`deps = [":text_backend_full"]`; copy the existing `select()` pattern.
 
 ## 8. Testing across tiers
 

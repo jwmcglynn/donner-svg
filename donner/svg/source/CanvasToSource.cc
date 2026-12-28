@@ -529,6 +529,64 @@ void ExpandDefaultNamespaceDeclarations(SourceViewImpl& impl, std::vector<TreeCh
   group = std::move(expanded);
 }
 
+/// Whether the names in text with \p savedBindings mean the same at a place with \p destBindings.
+bool NamesKeepTheirMeaning(const Registry& registry, Entity child,
+                           const std::unordered_map<std::string, std::string>& savedBindings,
+                           const std::unordered_map<std::string, std::string>& destBindings) {
+  const std::string destDefaultUri = DefaultNamespaceUriFromBindings(destBindings);
+  return BindingsMatch(savedBindings, destBindings) &&
+         DefaultNamespaceUriFromBindings(savedBindings) == destDefaultUri &&
+         CacheMatchesDefaultNamespace(registry, child, destDefaultUri);
+}
+
+/// Insert \p attributes, which start with a space, at the end of the opening tag that \p text
+/// starts with.
+void InsertIntoOpeningTag(std::string& text, std::size_t openingTagBytes,
+                          std::string_view attributes) {
+  std::optional<std::size_t> insertPos = FindOpeningTagInsertOffset(text, 0, openingTagBytes);
+  if (!insertPos.has_value()) {
+    return;
+  }
+  const std::size_t tagEnd = *insertPos;
+  while (*insertPos > 0 && (text[*insertPos - 1] == ' ' || text[*insertPos - 1] == '\t' ||
+                            text[*insertPos - 1] == '\r' || text[*insertPos - 1] == '\n')) {
+    --*insertPos;
+  }
+  text.replace(*insertPos, tagEnd - *insertPos, attributes);
+}
+
+/// The original text of \p child, which moves to a place with \p bindings, or `std::nullopt` if
+/// its names would get another meaning there. A move can add namespace declarations to the element,
+/// so this adds those that the text does not have.
+std::optional<std::string> MovedNodeText(const Registry& registry, Entity child,
+                                         const RemovedNodeSourceCache& cache,
+                                         std::unordered_map<std::string, std::string> bindings) {
+  std::string text(cache.rawBytes);
+  std::string missing;
+  const auto* attrs = registry.try_get<AttributesComponent>(child);
+  if (attrs != nullptr && attrs->hasNamespaceOverrides()) {
+    for (const xml::XMLQualifiedNameRef& name : attrs->attributes()) {
+      const bool isDefault = name == xml::XMLQualifiedNameRef("xmlns");
+      if (!isDefault && name.namespacePrefix != "xmlns") {
+        continue;
+      }
+      const RcString uri = attrs->getAttribute(name).value_or(RcString());
+      bindings[isDefault ? std::string() : std::string(name.name)] = uri.str();
+      if (!FindAttributeInOpeningTag(text, 0, cache.openingTagBytes, name).has_value()) {
+        missing += " " + name.toString() + "=\"" +
+                   xml::EscapeAttributeValue(uri, '"').value_or(RcString()).str() + "\"";
+      }
+    }
+  }
+  if (!NamesKeepTheirMeaning(registry, child, cache.prefixBindings, bindings)) {
+    return std::nullopt;
+  }
+  if (!missing.empty()) {
+    InsertIntoOpeningTag(text, cache.openingTagBytes, missing);
+  }
+  return text;
+}
+
 const RemovedNodeSourceCache* FindPendingOrStoredRemovalCache(const Registry& registry,
                                                               const Pending& pending,
                                                               Entity child) {
@@ -546,8 +604,13 @@ Expected<std::string, DomError> SerializeNodeForInsert(const Registry& registry,
   const auto destBindings = CollectNamespaceBindings(registry, parent);
   const std::string destDefaultUri = DefaultNamespaceUriFromBindings(destBindings);
   if (const auto* cache = FindPendingOrStoredRemovalCache(registry, pending, child)) {
-    if (BindingsMatch(cache->prefixBindings, destBindings) &&
-        CacheMatchesDefaultNamespace(registry, child, destDefaultUri)) {
+    // INVARIANT: Only a node that this group moves can have declarations that its text lacks. The
+    // names of a node that was removed before can have changed since then.
+    if (pending.removedChildren.contains(child)) {
+      if (std::optional<std::string> text = MovedNodeText(registry, child, *cache, destBindings)) {
+        return std::move(*text);
+      }
+    } else if (NamesKeepTheirMeaning(registry, child, cache->prefixBindings, destBindings)) {
       return std::string(cache->rawBytes);
     }
   }

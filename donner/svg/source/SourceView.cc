@@ -17,6 +17,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
+#include "donner/svg/InsertedSvgNames.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGWriter.h"
@@ -1314,6 +1315,8 @@ Expected<void, DomError> SourceView::replaceElements(
   for (const ElementReplacement& entry : replacements) {
     originalEntities.insert(entry.original.entityHandle().entity());
   }
+  std::vector<internal::SvgInsertion> insertions;
+  insertions.reserve(replacements.size());
   std::vector<donner::components::TreeChange> group;
   group.reserve(replacements.size() * 2u);
   for (const ElementReplacement& entry : replacements) {
@@ -1329,9 +1332,12 @@ Expected<void, DomError> SourceView::replaceElements(
     const EntityHandle nextRef = next == entt::null ? EntityHandle() : EntityHandle(reg, next);
     group.push_back(donner::components::TreeChange::InsertNode(
         entry.parent.entityHandle(), entry.replacement.entityHandle(), nextRef));
+    insertions.push_back(
+        {.parent = entry.parent.entityHandle(), .root = entry.replacement.entityHandle()});
   }
-  if (Expected<void, DomError> ok =
-          donner::components::ExecuteTreeChanges(impl_->registry(), group);
+  if (Expected<void, DomError> ok = internal::InsertAllWithSvgNames(
+          insertions,
+          [&]() { return donner::components::ExecuteTreeChanges(impl_->registry(), group); });
       !ok.has_value()) {
     return ok;
   }

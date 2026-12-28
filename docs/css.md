@@ -390,7 +390,7 @@ Selectors provide many ways to match elements in the DOM.
 | \ref donner::css::IdSelector "IdSelector"                       | `#id`          | Matches the element with the ID `id`                                         |
 | \ref donner::css::AttributeSelector "AttributeSelector"         | `[attr=value]` | Matches elements with the attribute `attr` set to `value`                    |
 | \ref donner::css::PseudoClassSelector "PseudoClassSelector"     | `:first-child` | Matches elements in a special state, such as the first child of their parent |
-| \ref donner::css::PseudoElementSelector "PseudoElementSelector" | `::first-line` | Not yet supported, matches special elements in the tree, mostly for text     |
+| \ref donner::css::PseudoElementSelector "PseudoElementSelector" | `::first-line` | Matches part of a `text` element: `::first-line` or `::first-letter`         |
 
 Attribute selectors, pseudo-classes, and combinators match elements based on their state or their relationships with other elements.
 

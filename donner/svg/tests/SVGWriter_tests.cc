@@ -393,12 +393,11 @@ INSTANTIATE_TEST_SUITE_P(
         InsertedNamespaceCase{
             "PrefixOfTheRoot",
             R"(<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:g id="to"/></s:svg>)",
-            R"(<s:g id="to"><g xmlns="http://www.w3.org/2000/svg"><rect/></g></s:g>)"},
+            R"(<s:g id="to"><s:g><s:rect/></s:g></s:g>)"},
         InsertedNamespaceCase{"PrefixAndForeignDefaultNamespace",
                               R"(<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns="urn:d">)"
                               R"(<s:g id="to"><data/></s:g></s:svg>)",
-                              R"(<s:g id="to"><data/><g xmlns="http://www.w3.org/2000/svg">)"
-                              R"(<rect/></g></s:g>)"},
+                              R"(<s:g id="to"><data/><s:g><s:rect/></s:g></s:g>)"},
         InsertedNamespaceCase{"PrefixAndDefaultNamespace",
                               R"(<s:svg xmlns:s="http://www.w3.org/2000/svg" )"
                               R"(xmlns="http://www.w3.org/2000/svg"><s:g id="to"/></s:svg>)",

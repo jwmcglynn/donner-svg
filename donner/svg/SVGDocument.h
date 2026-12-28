@@ -35,9 +35,9 @@ namespace components {
 class DocumentResourceFamilyBudget;
 }
 
-class SVGElement;     // Forward declaration, #include "donner/svg/SVGElement.h"
-class SVGSVGElement;  // Forward declaration, #include "donner/svg/SVGSVGElement.h"
 class SVGDocument;
+class SVGElement;
+class SVGSVGElement;
 class SVGDocumentMutation;
 
 namespace internal {
@@ -374,11 +374,19 @@ public:
                                                     const xml::XMLQualifiedNameRef& name);
 
   /**
-   * Insert an element into the document tree and return any XML-owned source edit result.
+   * Insert an element into the document tree. A \ref source::SourceView of the document gets the
+   * text of the element in the same change.
    *
-   * This only edits source-backed documents. If the document has no source text, or \p parent has
-   * no XML source identity, the tree is not modified and the result is unapplied; use
-   * \ref SVGElement::insertBefore or \ref SVGElement::appendChild instead.
+   * SVG elements stay in the SVG namespace, also where their prefix has another meaning. An element
+   * that is new in the document can get another prefix, as \ref SVGElement::CreateElement
+   * describes. An element that moves within the document keeps its names and gets the `xmlns`
+   * attributes that the names of SVG elements in it need. Prefixes that only other names use, such
+   * as that of an `xlink:href` attribute, must be declared at the new place. An element without a
+   * prefix whose own `xmlns` attribute names another namespace leaves the SVG namespace if no
+   * prefix there means it.
+   *
+   * An element without a prefix that is outside of the SVG namespace stays outside if it is new in
+   * the document.
    *
    * @param parent Element that receives \p element as a child.
    * @param element Element to insert.

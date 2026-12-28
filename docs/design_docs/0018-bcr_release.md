@@ -21,10 +21,10 @@ The intended published surface is:
 | Text rendering via `stb_truetype` (text-base) | ✅      | default text tier                                                                                                                                                                         |
 | Filter effects (all 17 primitives)            | ✅      | built-in                                                                                                                                                                                  |
 | Removed full-Skia backend (legacy)            | ❌      | Historical note only; power users previously needed `git_override`                                                                                                                        |
-| text-full (HarfBuzz + WOFF2)                  | ❌      | Power users via `git_override`; also tracked as a future follow-up BCR module                                                                                                             |
+| text-full (HarfBuzz + WOFF2)                  | ✅      | `donner.configure(text_full = True)`; BCR Preflight builds its libraries from an external module                                                                                                     |
 | Geode (WebGPU + Slug) backend                 | ❌      | Not BCR-published: its `wgpu-native` / WebGPU deps are non-BCR (`dev_dependency` overrides). Geode itself is a supported backend (the editor's default), just not a BCR-consumable config |
 
-The mechanism that keeps the non-BCR features invisible to BCR consumers is the `dev_dependency = True` module extension at `third_party/bazel/non_bcr_deps.bzl`. BCR strips dev-only extensions when Donner is consumed as a `bazel_dep`, so downstream users simply never see the former full-Skia repo, `@harfbuzz`, `@woff2`, or `@wgpu_native_*`.
+The mechanism that keeps the non-BCR features invisible to BCR consumers is the `dev_dependency = True` module extension at `third_party/bazel/non_bcr_deps.bzl`. BCR strips dev-only extensions when Donner is consumed as a `bazel_dep`, so downstream users simply never see `@wgpu_native_*` or the other development-only repos. HarfBuzz, woff2 and brotli are ordinary dependencies in `MODULE.bazel`; Donner's libraries use them only with full text, which BCR Preflight checks for the default configuration. The full-text license notice, and the font catalog tools where they are enabled, use them regardless of that setting.
 
 Every Donner target that references one of those hidden repos must be guarded by `target_compatible_with` on the relevant config_setting (e.g. `//donner/svg/renderer:text_full_enabled`, `//donner/svg/renderer:renderer_backend_skia`, `//donner/svg/renderer/geode:geode_enabled`). If a BCR consumer's `bazel build @donner//...` ever tries to resolve one of those repos, the gating is broken — see the release protocol below.
 
@@ -492,7 +492,6 @@ When you create a new top-level library under `//donner/...`, the BCR presubmit 
 
 Things that are deliberately out of scope for the first few BCR releases but may land later:
 
-- **text-full on BCR** — vendor HarfBuzz + WOFF2 via `git subtree` (~1–2 days of `BUILD.harfbuzz` work), or ship a sibling `donner-text-full` module that layers on top of `donner-svg` and brings its own HB/WOFF2. Blocked on: deciding whether to own an additional BCR module or vendor.
 - **Separate `tiny-skia-cpp` BCR module** — it already has its own `MODULE.bazel` in `third_party/tiny-skia-cpp`; could be published independently and then consumed as a BCR `bazel_dep` from Donner. Blocked on: deciding the dev vs publish trade-off.
 - **Geode / wgpu-native on BCR** — wgpu-native is distributed only as a prebuilt binary release (no upstream Bazel rules; no public source build on BCR), so the Geode backend stays `git_override`-only for the foreseeable future. Revisit post-v1.0 if someone puts up a `donner-geode` BCR module that pulls the `http_archive` in itself.
 

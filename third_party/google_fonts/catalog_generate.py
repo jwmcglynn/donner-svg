@@ -97,19 +97,17 @@ def codec_fingerprint(sources):
     }
 
 
-def encoder_provenance(dependency_pins, module, encoder_source, codec_sources):
+def encoder_provenance(module, encoder_source, codec_sources):
     """Extract versions from authoritative build pins, rejecting ambiguous edits."""
-    woff2 = re.findall(
-        r'http_archive\(\s*name\s*=\s*"woff2",(.*?)\n\s*\)',
-        Path(dependency_pins).read_text(encoding="utf-8"), re.DOTALL,
-    )
+    text = Path(module).read_text(encoding="utf-8")
+    woff2 = re.findall(r'http_archive\(\s*name\s*=\s*"woff2",(.*?)\n\s*\)', text, re.DOTALL)
     if len(woff2) != 1:
         raise ValueError("Expected one pinned WOFF2 repository")
     versions = re.findall(r'\bstrip_prefix\s*=\s*"woff2-([^"]+)"', woff2[0])
     hashes = re.findall(r'\bsha256\s*=\s*"([a-f0-9]{64})"', woff2[0])
     brotli = re.findall(
         r'bazel_dep\(\s*name\s*=\s*"brotli",\s*version\s*=\s*"([^"]+)"(?:,\s*dev_dependency\s*=\s*True)?\s*\)',
-        Path(module).read_text(encoding="utf-8"),
+        text,
     )
     if len(versions) != 1 or len(hashes) != 1 or len(brotli) != 1:
         raise ValueError("Missing or ambiguous encoder dependency pin")
@@ -347,7 +345,7 @@ def generate(args):
         "schema_version": 1,
         "source_commit": pins["commit"],
         "encoder": encoder_provenance(
-            args.dependency_pins, args.module, args.encoder_source, request["codec_sources"],
+            args.module, args.encoder_source, request["codec_sources"],
         ),
         "fonts": [],
     }
@@ -399,7 +397,7 @@ def generate(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in (
-        "request", "pins", "encoder", "encoder-source", "dependency-pins", "module",
+        "request", "pins", "encoder", "encoder-source", "module",
         "assets", "metadata", "header", "manifest", "notices",
     ):
         parser.add_argument("--" + name, required=True)

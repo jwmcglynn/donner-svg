@@ -199,6 +199,7 @@ Transform2d SVGGraphicsElement::elementFromWorld() const {
   restoreStandaloneState();
   components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
   components::ShapeSystem::ensureTransformReferenceBoxProvider(*handle_.registry());
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle_.registry());
   return components::LayoutSystem().getEntityFromWorldTransform(handle_);
 }
 
@@ -317,6 +318,7 @@ std::optional<Transform2d> SVGGraphicsElement::localTransformForDocumentPose(
   if (!parent) {
     return std::nullopt;
   }
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle_.registry());
   components::LayoutSystem layout;
   const Transform2d documentFromParent =
       layout.getEntityFromWorldTransform(parent->unsafeEntityHandle());
@@ -347,6 +349,7 @@ std::optional<Path> SVGGraphicsElement::resolvedSimpleClipPathOutline(std::size_
   if (hasClipPath != nullptr) {
     *hasClipPath = instance->hasClipPath();
   }
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry);
   const std::optional<SimpleClipSource> source =
       ResolveSimpleClipSource(*this, registry, *instance, maxVerbs, maxPoints, maxBytes);
   if (!source.has_value()) {
