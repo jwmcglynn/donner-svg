@@ -89,33 +89,27 @@ std::vector<std::shared_ptr<const EventListener>> FindEventListeners(const Regis
   return result;
 }
 
-std::vector<Entity> EventPath(const Registry& registry, Entity target, std::string_view type) {
+std::vector<Entity> EventPath(const Registry& registry, Entity target) {
   if (!registry.ctx().contains<DocumentEventListeners>()) {
     return {};
   }
 
   std::vector<Entity> path;
-  bool hasListener = false;
-  const auto add = [&](Entity entity) {
-    path.push_back(entity);
-    hasListener = hasListener || HasEventListener(registry, entity, type);
-  };
-
   if (target == entt::null) {
-    add(entt::null);
+    path.push_back(entt::null);
   }
   const Entity rootElement = registry.ctx().get<SVGDocumentContext>().rootEntity;
   for (Entity current = target; current != entt::null && registry.valid(current);) {
     if (registry.all_of<ElementTypeComponent>(current)) {
-      add(current);
+      path.push_back(current);
     }
     if (current == rootElement) {
-      add(entt::null);
+      path.push_back(entt::null);
       break;
     }
     current = registry.get<donner::components::TreeComponent>(current).parent();
   }
-  return hasListener ? path : std::vector<Entity>();
+  return path;
 }
 
 }  // namespace donner::svg::components
