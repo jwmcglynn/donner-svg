@@ -86,6 +86,7 @@ struct Reference {
   /**
    * Returns true if this reference points to an external document (i.e., has a document URL
    * component). A reference like `#id` is same-document; `file.svg` or `file.svg#id` is external.
+   * A `data:` URL is inline content and not external.
    */
   bool isExternal() const;
 
