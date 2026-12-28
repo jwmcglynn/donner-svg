@@ -2361,6 +2361,35 @@ TEST_F(XMLParserTests, ParseDoctypeInternalSubsetUnterminatedWithLaterEnd) {
               AllOf(isUnexpectedMarkup, ParseErrorPos(1, 33)));
 }
 
+/// @test A '<' outside the internal subset is an error if the '>' of the DOCTYPE is missing. The
+/// DOCTYPE must not take in the root element, and a later element must not become the root.
+TEST_F(XMLParserTests, ParseDoctypeMissingEndBeforeElement) {
+  const auto isUnexpectedMarkup = ParseErrorIs("Unexpected '<' in DOCTYPE");
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg<svg/>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(1, 13)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg <svg/><g/>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(1, 14)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg SYSTEM\n<svg/>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(2, 0)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg []<svg/>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(1, 16)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [] <svg/><g/>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(1, 17)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [<!ELEMENT svg ANY>]\n<!-- a --><svg/>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(2, 0)));
+}
+
+/// @test In the internal subset, "<!" is an error if it starts no declaration and no comment.
+/// Conditional sections are allowed only in the external subset.
+TEST_F(XMLParserTests, ParseDoctypeInternalSubsetUnknownMarkup) {
+  for (const std::string_view markup : {"<![INCLUDE[<!ELEMENT svg ANY>]]>", "<![CDATA[a]]>",
+                                        "<!- a -->", "<!>", "<! ELEMENT a ANY>", "<!"}) {
+    SCOPED_TRACE(testing::Message() << "markup: " << markup);
+    EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [" + std::string(markup) + "]><svg/>"),
+                AllOf(ParseErrorIs("Unexpected '<' in DOCTYPE"), ParseErrorPos(1, 15)));
+  }
+}
+
 /// @test A parameter entity reference between declarations is skipped without a warning, so the
 /// declarations in its replacement text do not apply. In an entity value, it is expanded.
 TEST_F(XMLParserTests, ParseDoctypeParameterEntityReferenceBetweenDeclarations) {
