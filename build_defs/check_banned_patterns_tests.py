@@ -1772,8 +1772,10 @@ class CommentPolicyTests(unittest.TestCase):
         self._assert_each([(1, self._NEW)], ("// Parses a name.\n" + linked,))
 
     def test_todo_allowlist_caps_existing_sites(self):
-        path = "donner/editor/TextBuffer.h"
-        self.assertEqual(2, check_banned_patterns._UNLINKED_TODO_ALLOWLIST[path])
+        path = "donner/svg/Example.cc"
+        entry = mock.patch.dict(check_banned_patterns._UNLINKED_TODO_ALLOWLIST, {path: 2})
+        entry.start()
+        self.addCleanup(entry.stop)
         site = "// TODO: Later.\n\n"
         self.assertEqual([], self._errors(site * 2, path=path))
         self.assertEqual(
@@ -1801,10 +1803,11 @@ class CommentPolicyTests(unittest.TestCase):
 
     def test_todo_allowlist_entries_must_be_positive_and_name_existing_files(self):
         allowlist = check_banned_patterns._UNLINKED_TODO_ALLOWLIST
+        listed_file = next(iter(allowlist))
         for entry, problem in (
-            ({"donner/editor/TextBuffer.h": 0}, "_UNLINKED_TODO_ALLOWLIST cap 0; remove the entry"),
+            ({listed_file: 0}, "_UNLINKED_TODO_ALLOWLIST cap 0; remove the entry"),
             ({"donner/svg/Gone.cc": 1}, "listed in _UNLINKED_TODO_ALLOWLIST but does not exist"),
-            ({"./donner/editor/TextBuffer.h": 1}, "is not a normalized repository-relative path"),
+            ({f"./{listed_file}": 1}, "is not a normalized repository-relative path"),
         ):
             with self.subTest(entry=entry), tempfile.TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir)
@@ -1817,14 +1820,15 @@ class CommentPolicyTests(unittest.TestCase):
 
     def test_classified_paths_must_name_an_existing_directory_or_file(self):
         name = "_CLASSIFIED_COMMENT_PATHS"
-        for path in ("donner/base/parser/", "donner/editor/TextBuffer.h"):
+        listed_file = next(iter(check_banned_patterns._UNLINKED_TODO_ALLOWLIST))
+        for path in ("donner/base/parser/", listed_file):
             with self.subTest(path=path):
                 self.assertEqual([], self._invalid_entries(name, (path,)))
         for path, problem in (
             ("donner/base/gone/", "does not exist"),
             ("donner/base/Parser/", "does not exist"),
             ("donner/base/parser", "does not exist"),
-            ("donner/editor/TextBuffer.h/", "does not exist"),
+            (f"{listed_file}/", "does not exist"),
             ("./donner/base/parser/", "is not a normalized repository-relative path"),
         ):
             with self.subTest(path=path):
@@ -1833,7 +1837,7 @@ class CommentPolicyTests(unittest.TestCase):
                 self.assertIn(f"{path}: listed in {name} but {problem}", problems[0])
 
     def test_list_entries_are_checked_by_both_allowlist_options(self):
-        todo_file = "donner/editor/TextBuffer.h"
+        todo_file = next(iter(check_banned_patterns._UNLINKED_TODO_ALLOWLIST))
         for option in ("--require-allowlisted-files", "--allowlist-only"):
             with self.subTest(option=option), tempfile.TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir)
