@@ -578,9 +578,20 @@ bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity,
   return ok;
 }
 
-bool RegistryHasEntityExpandedNodes(const Registry& registry) {
+bool IsEntityAttachedToRoot(const Registry& registry, Entity rootEntity, Entity entity) {
+  for (Entity cur = entity; cur != entt::null && registry.valid(cur);
+       cur = registry.get<TreeComponent>(cur).parent()) {
+    if (cur == rootEntity) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool RegistryHasEntityExpandedNodes(const Registry& registry, Entity rootEntity) {
   for (const auto entity : registry.view<SourceNodeLengths>()) {
-    if (registry.get<SourceNodeLengths>(entity).fromEntityExpansion) {
+    if (registry.get<SourceNodeLengths>(entity).fromEntityExpansion &&
+        IsEntityAttachedToRoot(registry, rootEntity, entity)) {
       return true;
     }
   }

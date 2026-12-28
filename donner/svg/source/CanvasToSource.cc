@@ -492,16 +492,35 @@ void RecordXmlnsOverride(std::unordered_map<Entity, std::string>& defaultOverrid
   }
 }
 
+bool IsAttachedToRootInGroup(const Registry& registry, Entity rootEntity, Entity node,
+                             const std::unordered_set<Entity>& attachedInGroup) {
+  for (Entity cur = node; cur != entt::null && registry.valid(cur);
+       cur = registry.get<TreeComponent>(cur).parent()) {
+    if (cur == rootEntity || attachedInGroup.contains(cur)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void ExpandDefaultNamespaceDeclarations(SourceViewImpl& impl, std::vector<TreeChange>& group) {
   Registry& registry = impl.registry();
   std::unordered_map<Entity, std::string> defaultOverrides;
+  std::unordered_set<Entity> attachedInGroup;
   std::vector<TreeChange> expanded;
   expanded.reserve(group.size());
   for (TreeChange& change : group) {
     if (change.kind == TreeChangeKind::InsertNode && change.node.valid() && change.child.valid()) {
-      PrependDefaultNamespaceAttrs(registry, change.node.entity(), change.child.entity(),
-                                   defaultOverrides, expanded);
+      if (IsAttachedToRootInGroup(registry, impl.rootEntity(), change.node.entity(),
+                                  attachedInGroup)) {
+        PrependDefaultNamespaceAttrs(registry, change.node.entity(), change.child.entity(),
+                                     defaultOverrides, expanded);
+        attachedInGroup.insert(change.child.entity());
+      }
     } else {
+      if (change.kind == TreeChangeKind::RemoveNode && change.child.valid()) {
+        attachedInGroup.erase(change.child.entity());
+      }
       RecordXmlnsOverride(defaultOverrides, change);
     }
     expanded.push_back(std::move(change));

@@ -402,7 +402,7 @@ TEST(SourceViewTests, MiddleAndEdgeEditScalingUnindentedAndIndented) {
     const int ops = count >= 60000 ? 4 : 20;
     std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="wide" opacity="0.5">)";
     for (std::size_t i = 0; i < count; ++i) {
-      svg.append(R"(<rect width="1" height="1"/>)");
+      svg.append(R"(<rect width="1"/>)");
     }
     svg.append("</g></svg>");
     SourceView view = OpenOrFail(svg);

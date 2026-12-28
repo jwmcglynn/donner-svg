@@ -1370,6 +1370,9 @@ bool FitsCombinedStyleUpdate(const components::ParsedPayloadResourceBudget& budg
 
 bool SetObservedStyleAttribute(Registry& registry, const ElementAnchor& handle,
                                const RcString& value) {
+  if (!HasTreeObserver(registry)) {
+    return true;
+  }
   donner::components::TreeChange change =
       donner::components::TreeChange::SetAttribute(handle.resolve(), "style", value);
   change.skipModelHook = true;
@@ -1379,6 +1382,9 @@ bool SetObservedStyleAttribute(Registry& registry, const ElementAnchor& handle,
 
 void RevertObservedStyleAttribute(Registry& registry, const ElementAnchor& handle,
                                   const std::optional<RcString>& previousStyleAttr) {
+  if (!HasTreeObserver(registry)) {
+    return;
+  }
   donner::components::TreeChange change =
       previousStyleAttr.has_value()
           ? donner::components::TreeChange::SetAttribute(handle.resolve(), "style",
@@ -1434,25 +1440,26 @@ bool CommitStyleUpdatePayloadAndXml(const SVGElement& element, const ElementAnch
                                     const std::optional<RcString>& merged,
                                     const components::StyleComponent* updated) {
   const std::shared_ptr<Registry> registry = access.documentState().sharedRegistry();
-  if (!merged.has_value() || !HasTreeObserver(*registry)) {
-    return updated == nullptr || SyncExpandedStylePayload(handle, *updated);
-  }
   using Budget = components::ParsedPayloadResourceBudget;
-  auto& budget = access.registry().ctx().get<Budget>();
+  auto* budget = access.registry().ctx().find<Budget>();
+  if (!merged.has_value() || budget == nullptr) {
+    return (!merged.has_value() || SetObservedStyleAttribute(*registry, handle, *merged)) &&
+           (updated == nullptr || SyncExpandedStylePayload(handle, *updated));
+  }
   const std::optional<std::size_t> prospectiveAttrBytes =
       ProspectiveAttributePayloadBytes(element, xml::XMLQualifiedNameRef("style"), *merged);
   const std::size_t newStyleBytes = updated != nullptr ? updated->complexPropertyBytes() : 0;
   if (!prospectiveAttrBytes.has_value() ||
-      !FitsCombinedStyleUpdate(budget, handle.entity(), *prospectiveAttrBytes, newStyleBytes)) {
-    budget.recordRejection();
+      !FitsCombinedStyleUpdate(*budget, handle.entity(), *prospectiveAttrBytes, newStyleBytes)) {
+    budget->recordRejection();
     return false;
   }
-  const std::size_t prevAttr = budget.reservedBytes(handle.entity(), Budget::Category::Attribute);
+  const std::size_t prevAttr = budget->reservedBytes(handle.entity(), Budget::Category::Attribute);
   if (*prospectiveAttrBytes < prevAttr) {
-    return ApplyShrinkingStyleUpdate(*registry, handle, previousStyleAttr, *merged, updated, budget,
-                                     prevAttr, *prospectiveAttrBytes);
+    return ApplyShrinkingStyleUpdate(*registry, handle, previousStyleAttr, *merged, updated,
+                                     *budget, prevAttr, *prospectiveAttrBytes);
   }
-  return ApplyGrowingStyleUpdate(*registry, handle, *merged, updated, budget, prevAttr,
+  return ApplyGrowingStyleUpdate(*registry, handle, *merged, updated, *budget, prevAttr,
                                  *prospectiveAttrBytes);
 }
 

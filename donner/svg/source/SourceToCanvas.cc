@@ -1659,7 +1659,7 @@ void FinalizeParentLengthsAfterRun(SourceViewImpl& impl, const SiblingRun& run,
   if (!hasUnlocatedElement && VerifyDirectChildLengthSum(reg, run.parent) &&
       UpdatedEntitiesHaveValidChildSums(reg, state)) {
     if (impl.hasEntityExpandedElements) {
-      impl.hasEntityExpandedElements = RegistryHasEntityExpandedNodes(reg);
+      impl.hasEntityExpandedElements = RegistryHasEntityExpandedNodes(reg, impl.rootEntity());
     }
     return;
   }
@@ -1676,7 +1676,8 @@ void FinalizeParentLengthsAfterRun(SourceViewImpl& impl, const SiblingRun& run,
     return;
   }
   if (subHasEntityExpanded || impl.hasEntityExpandedElements) {
-    impl.hasEntityExpandedElements = subHasEntityExpanded || RegistryHasEntityExpandedNodes(reg);
+    impl.hasEntityExpandedElements =
+        subHasEntityExpanded || RegistryHasEntityExpandedNodes(reg, impl.rootEntity());
   }
 }
 
@@ -3106,6 +3107,9 @@ void ApplyPreparedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
     }
     return lazyCandidatePane;
   };
+#ifndef NDEBUG
+  (void)ensureCandidatePane();
+#endif
   if (candidateSize > impl.options.maximumSourceSize) {
     result.failureReason = SourceEditFailureReason::SourceSizeLimit;
     result.limitExceeded = true;

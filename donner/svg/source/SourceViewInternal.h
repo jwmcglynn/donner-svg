@@ -68,7 +68,7 @@ struct LocatedAttribute {
                                                   bool allowEntityExpanded = false);
 
 /// Return true if any attached node in \p registry carries `fromEntityExpansion`.
-[[nodiscard]] bool RegistryHasEntityExpandedNodes(const Registry& registry);
+[[nodiscard]] bool RegistryHasEntityExpandedNodes(const Registry& registry, Entity rootEntity);
 
 /// Retained \ref SVGDocument::Settings preserved across any full-document reparse.
 struct RetainedDocumentSettings {
