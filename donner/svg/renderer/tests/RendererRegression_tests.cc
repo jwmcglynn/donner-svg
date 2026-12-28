@@ -17372,6 +17372,55 @@ TEST_F(RendererRegressionTests, TinySkiaMaskWithAnIncompleteFilterImageStaysHidd
   }
 }
 
+// An feImage whose clips need more surfaces than a frame allows loses its last shape, which hides
+// the right half. The image must not be kept: the next frame would show what the shape hides.
+// Geode reuses the surfaces of its clips, so there the image can be complete.
+TEST_F(RendererRegressionTests, MaskWithAFilterImageThatLostAClipStaysHidden) {
+  const auto svgWithClips = [](std::size_t clipCount) {
+    std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+        <clipPath id="clip"><circle cx="4" cy="4" r="3"/></clipPath>
+        <g id="shape"><rect width="64" height="64" fill="white"/>)svg";
+    for (std::size_t i = 0; i < clipCount; ++i) {
+      svg += R"svg(<rect width="8" height="8" fill="white" clip-path="url(#clip)"/>)svg";
+    }
+    return svg + R"svg(<rect x="32" width="32" height="64" fill="black"/></g>
+        <filter id="image" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <feImage href="#shape"/>
+        </filter>
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" filter="url(#image)"/>
+        </mask>
+      </defs><rect width="64" height="64" fill="green" mask="url(#m)"/></svg>)svg";
+  };
+  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    SCOPED_TRACE(testing::Message() << "snapshot " << (mode == ThreadingMode::ConcurrentDom));
+    const auto drawTwoFrames = [&](std::size_t clipCount) {
+      SVGDocument document = ParseSvg(svgWithClips(clipCount));
+      document.setThreadingMode(mode);
+      document.setCanvasSize(64, 64);
+      const std::unique_ptr<RendererInterface> renderer =
+          CreateRendererInstance(ActiveRendererBackend());
+      RendererDriver driver(*renderer);
+      std::vector<RendererBitmap> frames;
+      for (int i = 0; i < 2; ++i) {
+        driver.draw(document);
+        frames.push_back(renderer->takeSnapshot());
+      }
+      return frames;
+    };
+
+    for (const RendererBitmap& complete : drawTwoFrames(1)) {
+      ASSERT_THAT(PixelAt(complete, 16, 32), testing::ElementsAre(0, 128, 0, 255));
+      ASSERT_THAT(PixelAt(complete, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+    }
+    int frame = 0;
+    for (const RendererBitmap& actual : drawTwoFrames(RendererSurfaceBudget::kMaximumSurfaces)) {
+      SCOPED_TRACE(testing::Message() << "frame " << ++frame);
+      EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+    }
+  }
+}
+
 /// A mask, and a mask inside a mask layer, that gets no surface hides its content instead of
 /// drawing it unmasked.
 TEST_F(RendererRegressionTests, MaskPastTheSurfaceLimitHidesItsContent) {
