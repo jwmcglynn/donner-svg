@@ -1449,6 +1449,31 @@ bool GradientPaintsNothing(EntityHandle handle,
   return radial != nullptr && (radial->r.value < 0.0 || radial->fr.value < 0.0);
 }
 
+/// Makes the shader of the linear or radial gradient \p handle from its converted \p stops.
+///
+/// @param userSpaceViewBox View box that the lengths of a `userSpaceOnUse` gradient refer to.
+/// @param[out] lost Set if the shader cannot be made although \p pathFromGradientUnits is not
+///   singular.
+std::optional<tiny_skia::Shader> MakeLinearOrRadialShader(
+    EntityHandle handle, const components::ComputedGradientComponent& gradient,
+    const Box2d& userSpaceViewBox, const Transform2d& pathFromGradientUnits,
+    std::vector<tiny_skia::GradientStop> stops, bool& lost) {
+  const bool objectBoundingBox = gradient.gradientUnits == GradientUnits::ObjectBoundingBox;
+  const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
+  const tiny_skia::Transform shaderTransform = toTinyTransform(pathFromGradientUnits);
+
+  std::optional<tiny_skia::Shader> shader;
+  if (const auto* linear = handle.try_get<components::ComputedLinearGradientComponent>()) {
+    shader = instantiateLinearGradientShader(*linear, gradient, bounds, objectBoundingBox,
+                                             std::move(stops), shaderTransform, lost);
+  } else if (const auto* radial = handle.try_get<components::ComputedRadialGradientComponent>()) {
+    shader = instantiateRadialGradientShader(*radial, gradient, bounds, objectBoundingBox,
+                                             std::move(stops), shaderTransform, lost);
+  }
+  lost = lost && !IsSingular(pathFromGradientUnits);
+  return shader;
+}
+
 /// Makes the shader of the gradient that \p ref names.
 ///
 /// @param[out] lost Set if the gradient has something to paint, but its numbers cannot be used. A
@@ -1466,9 +1491,8 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
     return std::nullopt;
   }
 
-  // Paints inherited through `context-fill` / `context-stroke` are evaluated in the context
-  // element's space: objectBoundingBox units resolve against the context element's bounding box,
-  // and the gradient is remapped from the context element's user space into path-local space.
+  // INVARIANT: A paint from `context-fill` or `context-stroke` is evaluated in the space of the
+  // context element, so `objectBoundingBox` refers to the box of that element and not of the path.
   const Box2d& referenceBounds = ref.contextRemap ? ref.contextRemap->contextBounds : pathBounds;
   if (GradientPaintsNothing(handle, *computedGradient, referenceBounds)) {
     return std::nullopt;
@@ -1499,19 +1523,8 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
     return tiny_skia::Shader(stops.front().color);
   }
 
-  const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
-  const tiny_skia::Transform shaderTransform = toTinyTransform(*pathFromGradientUnits);
-
-  std::optional<tiny_skia::Shader> shader;
-  if (const auto* linear = handle.try_get<components::ComputedLinearGradientComponent>()) {
-    shader = instantiateLinearGradientShader(*linear, *computedGradient, bounds, objectBoundingBox,
-                                             std::move(stops), shaderTransform, lost);
-  } else if (const auto* radial = handle.try_get<components::ComputedRadialGradientComponent>()) {
-    shader = instantiateRadialGradientShader(*radial, *computedGradient, bounds, objectBoundingBox,
-                                             std::move(stops), shaderTransform, lost);
-  }
-  lost = lost && !IsSingular(*pathFromGradientUnits);
-  return shader;
+  return MakeLinearOrRadialShader(handle, *computedGradient, userSpaceViewBox,
+                                  *pathFromGradientUnits, std::move(stops), lost);
 }
 
 /// Bounds of \p path, or an empty box if \p paint has no reference to a paint server, which is all
@@ -3378,6 +3391,23 @@ void RendererTinySkia::setPaint(const PaintParams& paint) {
   paint_ = paint;
 }
 
+std::optional<tiny_skia::StrokeDash> RendererTinySkia::makePathStrokeDash(
+    const StrokeParams& stroke, const StrokeParams& adjustedStroke, bool& onlyZeroLengthGaps) {
+  std::optional<tiny_skia::StrokeDash> dash = ToTinyStrokeDash(adjustedStroke, onlyZeroLengthGaps);
+  if (stroke.leftOutDashes ||
+      (!adjustedStroke.dashArray.empty() && LosesDashes(dash, stroke.dashArray))) {
+    cssMaskWorkBudget_->recordRefusal();
+  }
+  return dash;
+}
+
+void RendererTinySkia::recordLostDashes(const std::optional<tiny_skia::StrokeDash>& dash,
+                                        std::span<const double> lengths) {
+  if (LosesDashes(dash, lengths)) {
+    cssMaskWorkBudget_->recordRefusal();
+  }
+}
+
 bool RendererTinySkia::applyPathLengthAdjustment(const Path& path, StrokeParams& stroke) {
   if (stroke.dashArray.empty() || stroke.pathLength <= 0.0 || NearZero(stroke.pathLength)) {
     return true;
@@ -3494,11 +3524,7 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
     tinyStroke.lineJoin = toTinyLineJoin(adjustedStroke.lineJoin);
 
     bool dashHasOnlyZeroLengthGaps = false;
-    tinyStroke.dash = ToTinyStrokeDash(adjustedStroke, dashHasOnlyZeroLengthGaps);
-    if (stroke.leftOutDashes ||
-        (!adjustedStroke.dashArray.empty() && LosesDashes(tinyStroke.dash, stroke.dashArray))) {
-      cssMaskWorkBudget_->recordRefusal();
-    }
+    tinyStroke.dash = makePathStrokeDash(stroke, adjustedStroke, dashHasOnlyZeroLengthGaps);
 
     // INVARIANT: A gap of zero length still ends one dash and starts the next. TinySkia joins the
     // two across ClosePath, so such a stroke closes its contours with lines and gets its caps
@@ -4108,7 +4134,6 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   std::optional<tiny_skia::Paint> strokePaint;
   tiny_skia::Stroke tinyStroke;
   bool dashHasOnlyZeroLengthGaps = false;
-  bool losesDashes = false;
   if (hasStroke) {
     strokePaint = makeStrokePaint(textBounds, params.strokeParams, std::nullopt);
     tinyStroke.width = NarrowToFloat(params.strokeParams.strokeWidth);
@@ -4116,7 +4141,6 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     tinyStroke.lineCap = toTinyLineCap(params.strokeParams.lineCap);
     tinyStroke.lineJoin = toTinyLineJoin(params.strokeParams.lineJoin);
     tinyStroke.dash = ToTinyStrokeDash(params.strokeParams, dashHasOnlyZeroLengthGaps);
-    losesDashes = LosesDashes(tinyStroke.dash, params.strokeParams.dashArray);
   }
 
   std::size_t decorationWorkRemaining = std::min(
@@ -4139,7 +4163,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     std::optional<tiny_skia::Paint> spanFillPaint = fillPaint;
     std::optional<tiny_skia::Paint> spanStrokePaint = strokePaint;
     tiny_skia::Stroke spanTinyStroke = tinyStroke;
-    bool spanLosesDashes = losesDashes;
+    std::span<const double> spanDashLengths = params.strokeParams.dashArray;
     PaintOrder spanPaintOrder;
     double spanOpacity = 1.0;
     const OpenTypeSvgGlyphContextPaint svgGlyphContext = TextRunSvgGlyphContextPaint(
@@ -4164,9 +4188,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       spanTinyStroke.lineCap = toTinyLineCap(span.strokeLinecap);
       spanTinyStroke.lineJoin = toTinyLineJoin(span.strokeLinejoin);
       bool spanDashHasOnlyZeroLengthGaps = false;
-      spanTinyStroke.dash = ToTinyStrokeDash(span.strokeDashLengths(), span.strokeDashOffset,
-                                             spanDashHasOnlyZeroLengthGaps);
-      spanLosesDashes = LosesDashes(spanTinyStroke.dash, span.strokeDashLengths());
+      spanDashLengths = span.strokeDashLengths();
+      spanTinyStroke.dash =
+          ToTinyStrokeDash(spanDashLengths, span.strokeDashOffset, spanDashHasOnlyZeroLengthGaps);
       runGlyphPaths.setOpenDashSeam(
           HasOpenDashSeam(spanTinyStroke.dash, spanDashHasOnlyZeroLengthGaps));
 
@@ -4329,9 +4353,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       if (!spanStrokePaint) {
         return;
       }
-      if (spanLosesDashes) {
-        cssMaskWorkBudget_->recordRefusal();
-      }
+      recordLostDashes(spanTinyStroke.dash, spanDashLengths);
       // INVARIANT: The glyph strokes of one text chunk are one path, so an overlap of adjacent
       // glyphs is covered once. A dashed run charges the frame's dash work before any of it is
       // stroked, so a refused run draws no part of its stroke.

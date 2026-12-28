@@ -570,6 +570,18 @@ private:
   void resetOwnedFrameBudgets();
   void prepareRetainedClipEpochBudget(int pixelWidth, int pixelHeight);
   [[nodiscard]] bool applyPathLengthAdjustment(const Path& path, StrokeParams& stroke);
+  /// Makes the dashes of a path's stroke. A stroke that loses dashes counts as a refusal of
+  /// \ref cssMaskWorkBudget_.
+  /// @param stroke Stroke as the caller describes it.
+  /// @param adjustedStroke \p stroke after \ref applyPathLengthAdjustment.
+  /// @param[out] onlyZeroLengthGaps Set to whether every gap between the dashes has no length.
+  /// @return The dashes, or nullopt for a solid stroke.
+  [[nodiscard]] std::optional<tiny_skia::StrokeDash> makePathStrokeDash(
+      const StrokeParams& stroke, const StrokeParams& adjustedStroke, bool& onlyZeroLengthGaps);
+  /// Counts a stroke as a refusal of \ref cssMaskWorkBudget_ if \p lengths stand for dashes, but
+  /// \p dash has none because a value does not fit in floats.
+  void recordLostDashes(const std::optional<tiny_skia::StrokeDash>& dash,
+                        std::span<const double> lengths);
   /// Fills \p path.
   /// @param pathBounds Bounds of the path; used only for a paint server.
   /// @param tinyPath Converts the path when it is needed.

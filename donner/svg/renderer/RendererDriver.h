@@ -29,6 +29,7 @@ namespace donner::svg {
 class SVGDocument;
 namespace components {
 class StyleResourceBudget;
+struct ComputedPatternComponent;
 struct ComputedStyleComponent;
 struct LoadedImageComponent;
 struct LoadedSVGImageComponent;
@@ -751,6 +752,9 @@ private:
   bool drawPatternWindow(RenderingInstanceView& view, Registry& registry,
                          const components::RenderingInstanceComponent& instance,
                          const PlacedPatternTile& tile, const Transform2d& rasterFromTile);
+  /// Whether \p pattern has a tile with an area. A tile whose size was lost counts as a refusal,
+  /// see \ref recordLostPattern.
+  bool hasPatternTile(const components::ComputedPatternComponent& pattern);
   /// Counts a pattern that cannot be placed as a refusal, so a mask that lost it hides its content.
   void recordLostPattern();
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.

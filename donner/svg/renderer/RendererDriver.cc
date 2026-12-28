@@ -1355,6 +1355,25 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
   return PatternPlacement{rect.toOrigin(), patternContentFromPatternTile, targetFromPattern};
 }
 
+/// \ref ResolvePatternPlacement for a pattern whose tile has an area, but can be too small to draw.
+/// @param[out] lost Set if the pattern has something to paint, but its transform is not finite or
+///   its tile is too small.
+/// @return The placement, or nullopt if no tile can be drawn.
+std::optional<PatternPlacement> ResolveDrawablePatternPlacement(
+    Registry& registry, const components::RenderingInstanceComponent& instance,
+    const components::PaintResolvedReference& ref, EntityHandle target,
+    const components::ComputedPatternComponent& pattern, const Transform2d& surfaceFromEntity,
+    bool& lost) {
+  const Box2d& rect = pattern.tileRect;
+  std::optional<PatternPlacement> placement =
+      ResolvePatternPlacement(registry, instance, ref, target, pattern, rect, lost);
+  if (placement && (NearZero(rect.width()) || NearZero(rect.height()))) {
+    lost = PatternTileIsLost(rect, placement->targetFromPattern * surfaceFromEntity);
+    return std::nullopt;
+  }
+  return placement;
+}
+
 /// Build a cached path view, allowing deferred borrowing only while its geometry stays stable.
 /// Scoped external-use styles can recompute the same child between draws.
 PathShape toPathShape(EntityHandle sourceEntity,
@@ -7497,6 +7516,14 @@ RendererDriver::PaintBounds RendererDriver::paintBounds(
   return PaintBounds{full, true};
 }
 
+bool RendererDriver::hasPatternTile(const components::ComputedPatternComponent& pattern) {
+  const bool isEmpty = pattern.tileRect.width() <= 0.0 || pattern.tileRect.height() <= 0.0;
+  if (isEmpty && pattern.isTileSizeLost) {
+    recordLostPattern();
+  }
+  return !isEmpty;
+}
+
 void RendererDriver::recordLostPattern() {
   cssMaskWorkBudget_->recordRefusal();
 }
@@ -7597,8 +7624,6 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     return;
   }
 
-  // Resolve any draw-time context remap (`context-fill` / `context-stroke` inside marker
-  // content) into a concrete transform for this placement.
   const Transform2d surfaceFromEntity =
       instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
   const components::ResolvedPaintServer resolvedPaint =
@@ -7606,9 +7631,9 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
   const components::PaintResolvedReference& ref =
       std::get<components::PaintResolvedReference>(resolvedPaint);
 
-  // A context paint shares the context element's pattern subtree, which sits *before* this
-  // consumer in draw order and has already been consumed from the view; only inline subtrees
-  // (ahead of the cursor) are consumed here.
+  // INVARIANT: A context paint shares the pattern content of the context element, which comes
+  // before this consumer in draw order and was consumed there. Only content ahead of the cursor is
+  // consumed here.
   const bool subtreeAhead =
       registry.get<components::RenderingInstanceComponent>(ref.subtreeInfo->firstRenderedEntity)
           .drawOrder > instance.drawOrder;
@@ -7618,39 +7643,32 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     }
   };
 
-  // A pending host pattern would override the child's fallback paint.
+  // INVARIANT: A pending pattern of the host would override the fallback paint of the child.
   if (instance.dataHandle(registry).all_of<components::ExternalUseComponent>()) {
     skipSubtree();
     return;
   }
 
-  const Box2d rect = computedPattern->tileRect;
-  if (rect.width() <= 0.0 || rect.height() <= 0.0) {
-    if (computedPattern->isTileSizeLost) {
-      recordLostPattern();
-    }
+  if (!hasPatternTile(*computedPattern)) {
     skipSubtree();
     return;
   }
 
-  // A pattern already being rendered further up closes a cycle: this layer paints nothing.
+  // INVARIANT: A pattern that is already being rendered closes a cycle, so this layer paints
+  // nothing.
   if (isActivePatternTile(registry, target.entity())) {
     skipSubtree();
     return;
   }
 
   bool lost = false;
-  const auto placement =
-      ResolvePatternPlacement(registry, instance, ref, target, *computedPattern, rect, lost);
-  const bool tooSmall = NearZero(rect.width()) || NearZero(rect.height());
-  if (placement && tooSmall) {
-    lost = PatternTileIsLost(rect, placement->targetFromPattern * surfaceFromEntity);
-  }
+  const std::optional<PatternPlacement> placement = ResolveDrawablePatternPlacement(
+      registry, instance, ref, target, *computedPattern, surfaceFromEntity, lost);
   if (lost) {
     recordLostPattern();
   }
 
-  if (!placement || tooSmall ||
+  if (!placement ||
       !drawPatternTile(view, registry, instance,
                        PlacedPatternTile{
                            .pattern = target.entity(),
