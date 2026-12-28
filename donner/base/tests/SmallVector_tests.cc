@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <memory>
+
 namespace donner {
 
 using testing::AllOf;
@@ -406,6 +408,15 @@ TEST(SmallVector, ElementsAreMatcherNonTrivialType) {
 
   vec.clear();
   EXPECT_THAT(vec, ElementsAre());
+}
+
+/// An inserted temporary is moved, so what it owns is not copied.
+TEST(SmallVector, InsertMovesATemporary) {
+  SmallVector<std::unique_ptr<int>, 1> vec;
+  vec.insert(vec.begin(), std::make_unique<int>(2));
+  vec.insert(vec.begin(), std::make_unique<int>(1));
+  vec.insert(vec.end(), std::make_unique<int>(3));
+  EXPECT_THAT(vec, ElementsAre(testing::Pointee(1), testing::Pointee(2), testing::Pointee(3)));
 }
 
 /**

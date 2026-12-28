@@ -1,6 +1,7 @@
 #include "donner/svg/ElementClone.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <numeric>
 #include <optional>
@@ -88,6 +89,14 @@ using AuthoredComponents = entt::type_list<
     components::StyleComponent, components::SymbolComponent, components::TextChunkPositionComponent,
     components::TextComponent, components::TextPathComponent, components::TextPositioningComponent,
     components::TextRootComponent, components::TransformComponent, components::ViewBoxComponent>;
+
+using CopyFunction = void (*)(EntityHandle source, EntityHandle target);
+
+template <typename... Components>
+constexpr std::array<CopyFunction, sizeof...(Components)> CopyFunctions(
+    entt::type_list<Components...>) {
+  return {&CopyComponent<Components>...};
+}
 
 void CopyAttributes(EntityHandle source, EntityHandle target) {
   const auto* attributes = source.try_get<donner::components::AttributesComponent>();
@@ -201,9 +210,12 @@ bool CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
   // restore, the copy would get the animated value.
   components::RestoreAnimationPresentationForMutation(*source.registry(), source.entity());
 
-  [&]<typename... Components>(entt::type_list<Components...>) {
-    (CopyComponent<Components>(source, target), ...);
-  }(AuthoredComponents{});
+  // INVARIANT: The functions are called through a table. The linker inlines small functions that
+  // have only one direct call, and this function would become too large for the browser package.
+  static constexpr auto kCopyFunctions = CopyFunctions(AuthoredComponents{});
+  for (const CopyFunction copy : kCopyFunctions) {
+    copy(source, target);
+  }
   CopyFilterElementState(source, target);
   CopyAttributes(source, target);
   if (target.get<components::ElementTypeComponent>().type() == ElementType::Use) {
