@@ -516,9 +516,15 @@ void DocumentUrlMatcher::enterSegment(Folder& folder, std::string_view segment, 
 /// @return `std::nullopt` if the path does not lead to the document, whatever follows it.
 std::optional<DocumentUrlMatcher::Folder> DocumentUrlMatcher::follow(Folder folder,
                                                                      std::string_view path) const {
+  std::size_t start = 0;
   while (true) {
-    const std::size_t end = std::min(path.find('/'), path.size());
-    const std::string_view segment = path.substr(0, end);
+    // INVARIANT: A reference can have hundreds of segments of one or two characters. This loop
+    // costs less for them than a call of find() for each one.
+    std::size_t end = start;
+    while (end < path.size() && path[end] != '/') {
+      ++end;
+    }
+    const std::string_view segment = path.substr(start, end - start);
     const bool last = end == path.size();
     if (segment == "..") {
       if (!leaveFolder(folder)) {
@@ -530,7 +536,7 @@ std::optional<DocumentUrlMatcher::Folder> DocumentUrlMatcher::follow(Folder fold
     if (last) {
       return folder;
     }
-    path.remove_prefix(end + 1);
+    start = end + 1;
   }
 }
 
