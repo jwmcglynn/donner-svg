@@ -711,6 +711,8 @@ struct SampleThumbnailRenderStats {
   std::uint64_t offscreenRendererConstructionStarts = 0;
   /// Test-held constructor is active.
   bool offscreenRendererConstructionBlocked = false;
+  /// Test-held constructor resumed because its time limit passed.
+  bool offscreenRendererConstructionHoldExpired = false;
   /// Foreground handoffs during worker-local offscreen construction.
   std::uint64_t foregroundHandoffWaits = 0;
   /// True once the first worker-local offscreen renderer initialization has completed.
@@ -1430,7 +1432,12 @@ private:
   bool prepareSampleThumbnailRendererForRequest(std::unique_ptr<svg::RendererInterface>& renderer,
                                                 svg::RendererInterface*& rendererRoot,
                                                 svg::RendererInterface* requestedRoot);
-  void delaySampleThumbnailRendererCreationForTesting(bool shouldDelay,
+  /// Enter one offscreen renderer construction: count it, and hold it when \p shouldDelay is set by
+  /// the creation plan of a test.
+  void enterSampleThumbnailRendererConstruction(bool shouldDelay);
+  /// Hold the renderer construction that a test planned.
+  /// @return True if the hold ended because its time limit passed.
+  bool delaySampleThumbnailRendererCreationForTesting(bool shouldDelay,
                                                       int constructionStart) const;
   void finishSampleThumbnailRendererCreation();
   /// Record the monotonic timestamp of the first cancellation request for the active thumbnail.

@@ -97,6 +97,8 @@ inline void PrintTo(const SampleThumbnailRenderStats& stats, std::ostream* os) {
       << ", offscreenRendererCreations=" << stats.offscreenRendererCreations
       << ", offscreenRendererConstructionStarts=" << stats.offscreenRendererConstructionStarts
       << ", offscreenRendererConstructionBlocked=" << stats.offscreenRendererConstructionBlocked
+      << ", offscreenRendererConstructionHoldExpired="
+      << stats.offscreenRendererConstructionHoldExpired
       << ", foregroundHandoffWaits=" << stats.foregroundHandoffWaits
       << ", firstAttemptCompleted=" << stats.firstAttemptCompleted << ", pending=" << stats.pending
       << ", active=" << stats.active << ", resultReady=" << stats.resultReady

@@ -1526,15 +1526,15 @@ bool RenderWorker::prepareSampleThumbnailRendererForRequest(
   return forceRecreate;
 }
 
-void RenderWorker::delaySampleThumbnailRendererCreationForTesting(bool shouldDelay,
+bool RenderWorker::delaySampleThumbnailRendererCreationForTesting(bool shouldDelay,
                                                                   int constructionStart) const {
   if (!shouldDelay) {
-    return;
+    return false;
   }
   const auto delay = std::chrono::milliseconds(
       sampleThumbnailRendererCreationDelayMsForTesting_.load(std::memory_order_acquire));
   if (delay.count() <= 0) {
-    return;
+    return false;
   }
 #ifdef __EMSCRIPTEN__
   // Posted without waiting: this worker may hold work the canvas owner is waiting for while the
@@ -1550,8 +1550,10 @@ void RenderWorker::delaySampleThumbnailRendererCreationForTesting(bool shouldDel
       constructionStart);
   // clang-format on
 #endif
+  bool expired = false;
 #if DONNER_THREADING_ENABLED
   std::this_thread::sleep_for(delay);
+  expired = true;
 #endif
 #ifdef __EMSCRIPTEN__
   // clang-format off: the MAIN_THREAD_ASYNC_EM_ASM body here is JavaScript, not C++.
@@ -1559,6 +1561,24 @@ void RenderWorker::delaySampleThumbnailRendererCreationForTesting(bool shouldDel
       { window['__donnerSampleThumbnailRendererCreationBlocked']['blocked'] = false; });
   // clang-format on
 #endif
+  return expired;
+}
+
+void RenderWorker::enterSampleThumbnailRendererConstruction(bool shouldDelay) {
+  int constructionStart = 0;
+  {
+    std::lock_guard<donner::Mutex> lock(mutex_);
+    constructionStart =
+        static_cast<int>(++sampleThumbnailCounters_.offscreenRendererConstructionStarts);
+    sampleThumbnailCounters_.offscreenRendererConstructionBlocked = shouldDelay;
+  }
+  const bool expired =
+      delaySampleThumbnailRendererCreationForTesting(shouldDelay, constructionStart);
+  std::lock_guard<donner::Mutex> lock(mutex_);
+  sampleThumbnailCounters_.offscreenRendererConstructionBlocked = false;
+  if (expired) {
+    sampleThumbnailCounters_.offscreenRendererConstructionHoldExpired = true;
+  }
 }
 
 void RenderWorker::finishSampleThumbnailRendererCreation() {
@@ -1913,20 +1933,7 @@ std::unique_ptr<svg::RendererInterface> RenderWorker::createEmscriptenSampleThum
     bool delaySampleThumbnailRendererCreation) {
   if (workerRoot != nullptr) {
     workerRoot->setOffscreenCreationHookForTesting([this, delaySampleThumbnailRendererCreation] {
-      int constructionStart = 0;
-      {
-        std::lock_guard<donner::Mutex> lock(mutex_);
-        constructionStart =
-            static_cast<int>(++sampleThumbnailCounters_.offscreenRendererConstructionStarts);
-        sampleThumbnailCounters_.offscreenRendererConstructionBlocked =
-            delaySampleThumbnailRendererCreation;
-      }
-      delaySampleThumbnailRendererCreationForTesting(delaySampleThumbnailRendererCreation,
-                                                     constructionStart);
-      {
-        std::lock_guard<donner::Mutex> lock(mutex_);
-        sampleThumbnailCounters_.offscreenRendererConstructionBlocked = false;
-      }
+      enterSampleThumbnailRendererConstruction(delaySampleThumbnailRendererCreation);
     });
   }
   std::unique_ptr<svg::RendererInterface> created = effectiveRoot.createOffscreenInstance();
@@ -1958,12 +1965,14 @@ svg::RendererInterface* RenderWorker::acquireSampleThumbnailOffscreenRenderer(
   return sampleThumbnailRenderer_.get();
 #else
   (void)workerRoot;
-  (void)delaySampleThumbnailRendererCreation;
   svg::RendererInterface* requestedRoot = request.nativeRenderer;
   if (requestedRoot == nullptr) {
     return nullptr;
   }
   if (sampleThumbnailRenderer_ == nullptr || sampleThumbnailRendererRoot_ != requestedRoot) {
+    if (delaySampleThumbnailRendererCreation) {
+      enterSampleThumbnailRendererConstruction(true);
+    }
     sampleThumbnailRenderer_ = requestedRoot->createOffscreenInstance();
     sampleThumbnailRendererRoot_ = requestedRoot;
     if (sampleThumbnailRenderer_ != nullptr) {

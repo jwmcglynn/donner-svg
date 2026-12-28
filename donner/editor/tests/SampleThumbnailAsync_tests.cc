@@ -525,6 +525,85 @@ TEST(SampleThumbnailAsyncTest, FirstOffscreenCreationCompletesBeforeForegroundHa
   EXPECT_EQ(mainResult->version, 3u);
 }
 
+TEST(SampleThumbnailAsyncTest, HeldRendererCreationResumesWhenForegroundRequestArrives) {
+  NiceMock<svg::tests::MockRendererInterface> thumbnailRoot;
+  EXPECT_CALL(thumbnailRoot, createOffscreenInstance())
+      .WillOnce([]() -> std::unique_ptr<svg::RendererInterface> {
+        return std::make_unique<svg::Renderer>();
+      });
+
+  // The document and its renderer outlive the worker that renders them.
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(kBlueSvg, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  svg::SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(64, 48);
+  svg::Renderer documentRenderer;
+  RenderWorker renderer;
+  renderer.setSampleThumbnailRendererCreationPlanForTesting(1, tests::kUnelapsedDelay);
+  ASSERT_TRUE(renderer.requestSampleThumbnail(ThumbnailRequest(53u, kRedSvg, thumbnailRoot)));
+  ASSERT_TRUE(WaitUntil([&] {
+    return renderer.sampleThumbnailRenderStats().offscreenRendererConstructionBlocked;
+  })) << "The planned renderer creation was not held";
+
+  RenderRequest mainRequest(documentRenderer, document);
+  mainRequest.version = 3u;
+  mainRequest.documentGeneration = 3u;
+  mainRequest.rasterViewport = EditorRasterViewport{
+      .documentRect = Box2d::FromXYWH(0.0, 0.0, 64.0, 48.0),
+      .outputSizePx = Vector2i(64, 48),
+      .semanticCanvasSizePx = Vector2i(64, 48),
+      .outputFromDocument = Transform2d(),
+  };
+  renderer.requestRender(mainRequest);
+  const std::optional<RenderResult> mainResult =
+      PollForResult([&] { return renderer.pollResult(); });
+
+  ASSERT_TRUE(mainResult.has_value())
+      << "The foreground render never ran after the held renderer creation";
+  EXPECT_EQ(mainResult->version, 3u);
+  const SampleThumbnailRenderStats stats = renderer.sampleThumbnailRenderStats();
+  EXPECT_EQ(stats.foregroundHandoffWaits, 1u);
+  EXPECT_TRUE(stats.firstAttemptCompleted);
+  EXPECT_FALSE(stats.offscreenRendererConstructionHoldExpired)
+      << "The hold ran to its time limit although a foreground request was waiting";
+}
+
+TEST(SampleThumbnailAsyncTest, HeldRendererCreationResumesOnShutdown) {
+  NiceMock<svg::tests::MockRendererInterface> thumbnailRoot;
+  EXPECT_CALL(thumbnailRoot, createOffscreenInstance())
+      .WillOnce([]() -> std::unique_ptr<svg::RendererInterface> {
+        return std::make_unique<svg::Renderer>();
+      });
+  RenderWorker renderer;
+  renderer.setSampleThumbnailRendererCreationPlanForTesting(1, tests::kUnelapsedDelay);
+  ASSERT_TRUE(renderer.requestSampleThumbnail(ThumbnailRequest(54u, kRedSvg, thumbnailRoot)));
+  ASSERT_TRUE(WaitUntil([&] {
+    return renderer.sampleThumbnailRenderStats().offscreenRendererConstructionBlocked;
+  })) << "The planned renderer creation was not held";
+
+  renderer.shutdown();
+
+  EXPECT_FALSE(renderer.sampleThumbnailRenderStats().offscreenRendererConstructionHoldExpired)
+      << "shutdown() waited for the time limit of the hold";
+}
+
+TEST(SampleThumbnailAsyncTest, HeldRendererCreationWithoutForegroundRequestCountsNoHandoff) {
+  NiceMock<svg::tests::MockRendererInterface> thumbnailRoot;
+  EXPECT_CALL(thumbnailRoot, createOffscreenInstance())
+      .WillOnce([]() -> std::unique_ptr<svg::RendererInterface> {
+        return std::make_unique<svg::Renderer>();
+      });
+  RenderWorker renderer;
+  renderer.setSampleThumbnailRendererCreationPlanForTesting(1, 1ms);
+  ASSERT_TRUE(renderer.requestSampleThumbnail(ThumbnailRequest(55u, kRedSvg, thumbnailRoot)));
+  ASSERT_TRUE(WaitUntil([&] { return renderer.sampleThumbnailRenderStats().completed == 1u; }));
+
+  const SampleThumbnailRenderStats stats = renderer.sampleThumbnailRenderStats();
+  EXPECT_TRUE(stats.offscreenRendererConstructionHoldExpired);
+  EXPECT_EQ(stats.foregroundHandoffWaits, 0u);
+}
+
 TEST(SampleThumbnailAsyncTest, ShutdownRejectsBothPriorityLanesWithoutResurrectingWorker) {
   svg::Renderer thumbnailRoot;
   RenderWorker renderer;
