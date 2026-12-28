@@ -392,6 +392,9 @@ TEST_P(TextBaselineOrientationTest, LineRelativeShiftsAlignLayoutBoundsWithLeadi
            Case{"200px", "inherit", -15.6, -15.6, -15.6},
            // Negative leading: the line spans [-81.2, 18.8] and `b` spans [-40.6, 9.4].
            Case{"1", "inherit", -40.6, -15.6, 9.4},
+           // A percentage is inherited as the length that it gives in the text element.
+           Case{"200%", "inherit", -15.6, -15.6, -15.6},
+           Case{"200%", "200%", -65.6, -15.6, 34.4},
            // The line spans [-102.4, 40] and `b` spans [-25.6, -5.6].
            Case{"normal", "20px", -76.8, -15.6, 45.6},
        }) {
@@ -492,6 +495,14 @@ TEST_P(TextBaselineOrientationTest, MixedOrientationFollowsTheUnicodeProperty) {
                      kMplus)
                   .rotations(),
               ElementsAre(0.0, 0.0, 90.0, 90.0));
+}
+
+TEST_P(TextBaselineOrientationTest, ZeroSizedTextKeepsTheOrientationOfItsCharacters) {
+  // No glyph is shaped, so U+201C has no vertical alternate.
+  const LaidOutText text =
+      layout("<text font-size='0' writing-mode='vertical-rl'>&#x201C;&#x3042;A</text>");
+  EXPECT_THAT(text.rotations(), ElementsAre(90.0, 0.0, 90.0));
+  EXPECT_THAT(text.yPositions(), Each(DoubleNear(0.0, 1e-9)));
 }
 
 TEST_P(TextBaselineOrientationTest, BracketsRotateWithoutAVerticalAlternate) {
@@ -874,6 +885,24 @@ TEST_P(TextSubstitutionTest, SpacesOfCursiveTextDoNotUseUpTheSpacedRanges) {
     glyphs.push_back(glyph.glyphIndex);
   }
   EXPECT_THAT(glyphs, AllOf(Contains(int{kF}), Contains(int{kI}), Not(Contains(int{kFi}))));
+}
+
+TEST_P(TextSubstitutionTest, SpacingKeepsLigaturesAfterTheLimitOfSpacedRanges) {
+  // Each `fi` is one range, which ends at the keycap after it. The limit is 64 ranges.
+  std::string content;
+  std::vector<int> expected;
+  for (int i = 0; i < 70; ++i) {
+    content += "fi1&#x20E3;";
+    if (i < 64) {
+      expected.insert(expected.end(), {kF, kI, kKeycap});
+    } else {
+      expected.insert(expected.end(), {kFi, kKeycap});
+    }
+  }
+  EXPECT_THAT(layoutWithFont("<text font-size='20' letter-spacing='2'>" + content + "</text>",
+                             LigatureFont())
+                  .glyphIndices(),
+              testing::ElementsAreArray(expected));
 }
 
 /// Only the full backend applies ligatures.
