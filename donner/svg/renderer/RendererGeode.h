@@ -723,6 +723,9 @@ public:
   /// every later operation, and closing it fails.
   void injectFrameRecordingErrorForTesting();
 
+  /// Number of commands in the frame's open command encoder; 0 if there is no open encoder.
+  [[nodiscard]] std::size_t recordedFrameCommandsForTesting() const;
+
   /// Run one mid-frame filter-budget split now, without waiting for a budget to ask for one.
   /// @return False, always: the split reports whether the budget can begin a chunk after it, and
   ///   a budget that never rejected anything has nothing to begin. Read the renderer's state to

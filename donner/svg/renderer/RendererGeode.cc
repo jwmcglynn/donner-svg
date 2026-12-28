@@ -13412,6 +13412,10 @@ void RendererGeode::injectFrameRecordingErrorForTesting() {
   UTILS_RELEASE_ASSERT_MSG(refused.hasError(), "A copy between two null textures must be refused");
 }
 
+std::size_t RendererGeode::recordedFrameCommandsForTesting() const {
+  return impl_->frameGpuEncoder != nullptr ? impl_->frameGpuEncoder->recordedCommandCount() : 0u;
+}
+
 void RendererGeode::injectFrameEncoderCloseFailureForTesting(std::size_t successfulCloses) {
   impl_->failFrameEncoderCloseForTesting = successfulCloses;
 }

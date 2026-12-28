@@ -1249,7 +1249,7 @@ TEST_F(RendererGeodeTest, AFrameSplitTakesTheCrossSubmitCompletionWait) {
 class FrameEncoderCloseFailureTest : public RendererGeodeTest,
                                      public testing::WithParamInterface<const char*> {
 protected:
-  enum class Failure { Close, Recording };
+  enum class Failure { Close, FirstOperation, LaterOperation };
 
   /// Draws into a surface of the kind that the parameter names, injects \p failure, and checks
   /// that the pop abandons the frame.
@@ -1269,6 +1269,11 @@ void FrameEncoderCloseFailureTest::expectPopAbandonsTheFrame(Failure failure) {
   beginFrame(renderer);
   ASSERT_THAT(device->counters(), testing::NotNull());
   const geode::GeodeCounters* counters = device->counters();
+  if (failure == Failure::FirstOperation) {
+    // Pushing a surface records the frame's clear, so the error has to come before the push.
+    ASSERT_THAT(renderer.recordedFrameCommandsForTesting(), testing::Eq(0u));
+    renderer.injectFrameRecordingErrorForTesting();
+  }
 
   if (kind == "IsolatedLayer") {
     renderer.pushIsolatedLayer(0.8, MixBlendMode::Normal);
@@ -1286,8 +1291,11 @@ void FrameEncoderCloseFailureTest::expectPopAbandonsTheFrame(Failure failure) {
   renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
   if (failure == Failure::Close) {
     renderer.injectFrameEncoderCloseFailureForTesting();
-  } else {
+  } else if (failure == Failure::LaterOperation) {
+    ASSERT_THAT(renderer.recordedFrameCommandsForTesting(), testing::Gt(0u));
     renderer.injectFrameRecordingErrorForTesting();
+  } else {
+    ASSERT_THAT(renderer.recordedFrameCommandsForTesting(), testing::Eq(0u));
   }
 
   if (kind == "Mask") {
@@ -1319,7 +1327,12 @@ TEST_P(FrameEncoderCloseFailureTest, APopWhoseCloseFailsAbandonsInsteadOfRecordi
 /// The surface stays below the pass bound, so its pop would not close the command buffer if
 /// nothing had gone wrong.
 TEST_P(FrameEncoderCloseFailureTest, APopAfterARecordingErrorAbandonsInsteadOfRecording) {
-  expectPopAbandonsTheFrame(Failure::Recording);
+  expectPopAbandonsTheFrame(Failure::LaterOperation);
+}
+
+/// An encoder that refused its first operation holds no command, like one that was never used.
+TEST_P(FrameEncoderCloseFailureTest, APopAfterARefusedFirstOperationAbandonsInsteadOfRecording) {
+  expectPopAbandonsTheFrame(Failure::FirstOperation);
 }
 
 INSTANTIATE_TEST_SUITE_P(EveryPopThatRetires, FrameEncoderCloseFailureTest,
