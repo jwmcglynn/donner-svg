@@ -52,7 +52,6 @@ parser, one DOM and one renderer interface to maintain.
 ## Next Steps
 
 - Measure `donner_wasm` for the baseline in [Size](#size).
-- Measure the native program again, now that it links no filter library.
 
 ## Implementation Plan
 
@@ -74,7 +73,7 @@ parser, one DOM and one renderer interface to maintain.
   - [x] `donner.tiny()` in the module extension, with an attribute for each feature
   - [ ] Build Tiny and each single addition from an external module in CI
 - [ ] Milestone 4: Size
-  - [ ] Measure the native program without the filter libraries
+  - [x] Measure the native program without the filter libraries
   - [ ] Reduce the largest costs that the baseline shows, and record the change for each
   - [ ] Add native and WebAssembly budgets to CI
 
@@ -143,24 +142,23 @@ that Arabic and Indic scripts need. `text_full = True` adds it.
 
 ## Size
 
-The baseline for `//examples:svg_to_png`, a native program that parses, draws and writes a PNG file:
+The size of `//examples:svg_to_png`, a native program that parses, draws and writes a PNG file:
 
 | Configuration        |     Bytes | Difference from Tiny |
 | -------------------- | --------: | -------------------: |
-| `--config=tiny`      | 5,285,815 |                      |
-| Tiny without text    | 4,829,863 |             -455,952 |
-| Tiny without WebP    | 5,182,871 |             -102,944 |
-| Tiny with filters    | 5,423,843 |             +138,028 |
-| Default              | 5,423,843 |             +138,028 |
-| `--config=text-full` | 6,325,459 |           +1,039,644 |
+| `--config=tiny`      | 4,948,815 |                      |
+| Tiny without text    | 4,487,219 |             -461,596 |
+| Tiny without WebP    | 4,845,871 |             -102,944 |
+| Tiny with filters    | 5,415,215 |             +466,400 |
+| Default              | 5,415,215 |             +466,400 |
+| `--config=text-full` | 6,316,831 |           +1,368,016 |
 
-Tiny with filters and the default configuration are the same program. The table is from before
-Milestone 2, when Tiny still linked the filter elements and `FilterSystem`, so its first three rows are
-too large.
+Tiny with filters and the default configuration are the same program.
 
-Built for x86-64 Linux at revision `01033021c` with the changes that introduce this table, using `-c opt`,
-`-Os`, `-ffunction-sections`, `-fdata-sections`, `-fvisibility-inlines-hidden`, `--gc-sections` and
-`--icf=safe`, with Tracy off. `donner_wasm`, the WebAssembly renderer module, is not measured yet.
+Built for x86-64 Linux at revision `01033021c` with the changes that introduce this table, using
+`-c opt`, `-Os`, `-ffunction-sections`, `-fdata-sections`, `-fvisibility-inlines-hidden`,
+`--gc-sections` and `--icf=safe`, with Tracy off. `donner_wasm`, the WebAssembly renderer module, is
+not measured yet.
 
 `tools/ci/native_linked_size.py` measures the native program. It counts the bytes of the program itself
 and leaves out symbols and debug information. [Design 0055](0055-binary_size.md) describes the flags
