@@ -14,7 +14,9 @@ import { readFile, writeFile } from "node:fs/promises";
 import { arch, cpus, loadavg, platform, release, totalmem } from "node:os";
 import { join } from "node:path";
 import {
+  dispatchedInputVersion,
   gatedPulseFrame,
+  presentedInput,
   presentedPulseCompletion,
   queuedDispatchCaughtUp,
 } from "./animation-pulse-observation.mjs";
@@ -5018,47 +5020,46 @@ async function exerciseAnimationPointerPulse({
       action: () => Promise<void>,
     ) => {
       if (interactionCaptureOwner === null) throw new Error("animation owner is unavailable");
+      const owner = interactionCaptureOwner;
       const deadline = performance.now() + scaledMs(5000);
+      const readPresentedFrame = () =>
+        awaitBefore(
+          page.evaluate(() => {
+            const stats = window.__donnerPresentedDocumentStats;
+            return {
+              documentGeneration: stats?.documentGeneration ?? null,
+              frameVersion: stats?.frameVersion ?? null,
+            };
+          }),
+          deadline,
+        );
+      const { documentGeneration } = await readPresentedFrame();
       const notBefore = Date.now();
       await awaitBefore(action(), deadline);
-      // Screenshot capture can stall Firefox's worker progress. Let the actual input
-      // dispatch and its following document presentation finish before asking for pixels.
-      await expect.poll(
-        () =>
-          awaitBefore(
-            interactionCaptureOwner.evaluate(({ eventType, notBefore }) => {
-              const trace =
-                (globalThis as unknown as Record<string, unknown>).__donnerPreviewPointerTrace;
-              return Array.isArray(trace) && trace.some((row) =>
-                Array.isArray(row)
-                && row[0] >= notBefore && row[1] === 2 && row[2] === eventType && row[5] === true
-              );
-            }, { eventType, notBefore }),
-            deadline,
-          ),
-        {
-          timeout: Math.max(1, deadline - performance.now()),
-          intervals: [16],
-          message: "the pointer event reaches the preview document",
-        },
-      ).toBe(true);
-      const previous = await awaitBefore(
-        page.evaluate(() => window.__donnerWorkerStats?.completedResults ?? 0),
-        deadline,
-      );
-      await expect.poll(() =>
-        awaitBefore(
-          page.evaluate((before) => {
-            const stats = window.__donnerWorkerStats;
-            return (stats?.completedResults ?? 0) > before
-              && stats?.resultFramePresented === true;
-          }, previous),
-          deadline,
-        ), {
+      // Screenshot capture can stall Firefox's worker progress. Let the actual input dispatch and
+      // the presentation of a frame that shows it finish before asking for pixels.
+      let inputVersion: number | null = null;
+      await expect.poll(async () => {
+        const { entries } = await readPreviewPointerTrace(owner, deadline);
+        inputVersion = dispatchedInputVersion(entries, eventType, notBefore);
+        return inputVersion !== null;
+      }, {
         timeout: Math.max(1, deadline - performance.now()),
         intervals: [16],
-        message: "a document frame after input dispatch is presented",
+        message: "the pointer event reaches the preview document",
       }).toBe(true);
+      await expect.poll(async () => {
+        const presented = await readPresentedFrame();
+        return {
+          ...presented,
+          inputVersion,
+          showsInput: presentedInput(presented, documentGeneration, inputVersion),
+        };
+      }, {
+        timeout: Math.max(1, deadline - performance.now()),
+        intervals: [16],
+        message: "a document frame that shows the dispatched input is presented",
+      }).toEqual(expect.objectContaining({ showsInput: true }));
       await expect.poll(() => padPixels(target, deadline), {
         timeout: Math.max(1, deadline - performance.now()),
         intervals: [50],
