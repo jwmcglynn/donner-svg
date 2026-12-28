@@ -7025,6 +7025,9 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
 
   const Box2d rect = computedPattern->tileRect;
   if (rect.width() <= 0.0 || rect.height() <= 0.0) {
+    if (computedPattern->isTileSizeLost) {
+      recordLostPattern();
+    }
     skipSubtree();
     return;
   }
