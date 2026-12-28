@@ -429,7 +429,7 @@ public:
       std::size_t maximumWork = kMaximumCellHitTestWork) const;
 
   /// Default work limit of \ref textSourcesAtPosition.
-  static constexpr std::size_t kMaximumCellHitTestWork = 8192;
+  static constexpr std::size_t kMaximumCellHitTestWork = 4096;
 
   /// Cached per-face relative unit ratios (`ex`, `cap`, `ch`, `ic`, normal `lh`).
   struct CachedFaceUnits {
