@@ -621,20 +621,6 @@ void TreeMutation::InsertBefore(EntityHandle parent, EntityHandle newNode,
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
 }
 
-void TreeMutation::UndoRemove(EntityHandle parent, EntityHandle node, EntityHandle nextSibling) {
-  CheckCanInsert(parent, node);
-  CheckReferenceChild(parent, nextSibling);
-  UTILS_RELEASE_ASSERT_MSG(ParentOf(node) == entt::null, "node must not have a parent");
-  [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);
-
-  parent.get<donner::components::TreeComponent>().insertBefore(
-      *parent.registry(), node.entity(), nextSibling ? nextSibling.entity() : entt::null);
-  if (!SplitDirectTextAtInsertedChild(node)) {
-    RefreshParentTextIfNeeded(parent);
-  }
-  UpdateAfterInsertion(parent, node);
-}
-
 void TreeMutation::AppendChild(EntityHandle parent, EntityHandle child) {
   CheckCanInsert(parent, child);
   [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);

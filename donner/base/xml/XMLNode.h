@@ -582,15 +582,6 @@ public:
   Expected<void, DomError> replaceChildWithoutReport(const XMLNode& newChild,
                                                      const XMLNode& oldChild);
 
-  /// \ref setAttribute without notifying the document observer or model hooks.
-  void setAttributeWithoutReport(const XMLQualifiedNameRef& name, std::string_view value);
-
-  /// \ref removeAttribute without notifying the document observer or model hooks.
-  void removeAttributeWithoutReport(const XMLQualifiedNameRef& name);
-
-  /// \ref setValue without notifying the document observer or model hooks.
-  void setValueWithoutReport(const RcStringOrRef& value);
-
   /// Owning value and current source span for one deliberately projected-out text child.
   struct ProjectedTextChild {
     Type type;          ///< Data or CDATA.
