@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -13,6 +14,15 @@
 #include "donner/base/xml/XMLNode.h"
 
 namespace donner::xml {
+
+/// Encoding of the bytes of an XML file.
+enum class XMLSourceEncoding : std::uint8_t {
+  Utf8,          ///< UTF-8, with or without a byte order mark.
+  Utf16LeBom,    ///< Little-endian UTF-16 with a byte order mark.
+  Utf16BeBom,    ///< Big-endian UTF-16 with a byte order mark.
+  Utf16LeNoBom,  ///< Little-endian UTF-16 that starts with an XML declaration.
+  Utf16BeNoBom,  ///< Big-endian UTF-16 that starts with an XML declaration.
+};
 
 /// Source offsets of an opening tag or XML declaration.
 struct XMLOpeningTagLocation {
@@ -147,9 +157,9 @@ public:
     /**
      * Maximum element nesting depth in the parsed tree. Defaults to 256. This is the
      * structural depth of `<a><b><c>...</c></b></a>`, orthogonal to \ref maxEntityDepth.
-     * Exceeding it causes parsing to fail with a resource exhaustion error - this protects
-     * both the parser (which recurses into `parseNodeContents`) and later consumers
-     * (CSS cascade, renderers) from unbounded stacks.
+     * Exceeding it causes parsing to fail with a resource exhaustion error. The parser itself does
+     * not recurse into nested elements; code that walks the tree recursively can rely on this
+     * limit.
      */
     int maxNestingDepth = kDefaultMaximumNestingDepth;
 
@@ -158,6 +168,13 @@ public:
      * positions (such as lean \ref donner::svg::parser::SVGParser::ParseSVG) set this to false.
      */
     bool trackSourceOffsets = true;
+
+    /**
+     * Encoding of the file that the text was decoded from, if the input is not the file itself but
+     * the UTF-8 text from \ref TranscodeToUtf8. The encoding declaration must match this encoding,
+     * because it describes the file.
+     */
+    std::optional<XMLSourceEncoding> decodedFrom;
   };
 
   /**
@@ -195,6 +212,13 @@ public:
                                         const Options& options = Options());
 
   /**
+   * Detect the encoding of the bytes of an XML file, in the same way as \ref Parse.
+   *
+   * @param bytes Raw XML input bytes.
+   */
+  static XMLSourceEncoding DetectEncoding(std::string_view bytes);
+
+  /**
    * Detect UTF-16 input and transcode it to validated UTF-8.
    *
    * @param str Raw XML input bytes.
@@ -204,6 +228,21 @@ public:
    */
   static ParseResult<std::optional<std::string>> TranscodeToUtf8(std::string_view str,
                                                                  std::size_t maximumInputSize);
+
+  /**
+   * Encode the source text of a document as the bytes of a file that \ref Parse can read again.
+   *
+   * UTF-16 without a byte order mark gets one if \p source does not start with an XML declaration,
+   * because the encoding could not be detected.
+   *
+   * @param source Source text in UTF-8, such as the result of \ref TranscodeToUtf8.
+   * @param encoding Encoding of the file, see \ref DetectEncoding.
+   * @param options Options that limit the size of the result, see \ref Options::maximumInputSize.
+   * @return The bytes, or an error if the XML declaration names another encoding, \p source is not
+   *   valid UTF-8 and the file is UTF-16, or the result exceeds the size limit.
+   */
+  static ParseResult<std::string> EncodeSource(std::string_view source, XMLSourceEncoding encoding,
+                                               const Options& options = Options());
 
   /**
    * Parse the XML attributes and get the source location of a specific attribute.

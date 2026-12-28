@@ -214,7 +214,9 @@ struct SessionArtworkCapture::State {
     if (view.latestDiagnostic().has_value()) {
       return {};
     }
-    auto parsed = xml::XMLParser::Parse(view.sourceText(), xml::XMLParser::Options::ParseAll());
+    xml::XMLParser::Options parseOptions = xml::XMLParser::Options::ParseAll();
+    parseOptions.decodedFrom = view.sourceEncoding();
+    auto parsed = xml::XMLParser::Parse(view.sourceText(), parseOptions);
     if (parsed.hasError()) {
       return {};
     }

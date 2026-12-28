@@ -158,6 +158,7 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/editor/repro:repro_file",
         "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_image_io",
         "@com_google_gtest//:gtest",

@@ -217,8 +217,7 @@ bool EditorShell::applyDeferredSourceFocusIfReady() {
 bool EditorShell::refreshSourceFocusAfterDocumentEdit(bool preserveSourceEditCursor) {
   if (!app_.hasDocument() || sourceFocusOriginatedInStyle_ ||
       app_.document().sourceVersion() == sourceFocusSourceVersion_ ||
-      sourcePaneTextAheadOfDocument() ||
-      textEditor_.getText() != CanonicalizeForTextEditor(app_.document().sourceText())) {
+      sourcePaneTextAheadOfDocument() || textEditor_.getText() != app_.document().sourceText()) {
     return false;
   }
 
@@ -276,7 +275,7 @@ std::vector<svg::SVGElement> EditorShell::sourceHoverElements() const {
     return {};
   }
 
-  const std::string documentSource = CanonicalizeForTextEditor(app_.document().sourceText());
+  const std::string documentSource(app_.document().sourceText());
   const std::string editorSource = textEditor_.getText();
   if (editorSource != documentSource) {
     return {};
@@ -307,7 +306,7 @@ std::vector<SourceByteRange> EditorShell::sourceHoverRangesForElements(
     return {};
   }
 
-  const std::string documentSource = CanonicalizeForTextEditor(app_.document().sourceText());
+  const std::string documentSource(app_.document().sourceText());
   if (textEditor_.getText() != documentSource) {
     return {};
   }
@@ -416,7 +415,7 @@ void EditorShell::beginSourceStructuralDrag(std::string_view source, int started
     textEditor_.cancelSourceGutterDrag();
     return;
   }
-  const std::string documentSource = CanonicalizeForTextEditor(app_.document().sourceText());
+  const std::string documentSource(app_.document().sourceText());
   if (source != documentSource) {
     clearSourceStructuralDrag();
     textEditor_.cancelSourceGutterDrag();
@@ -956,7 +955,7 @@ std::optional<StyleFocus> EditorShell::styleFocusAtSourceCursor() {
   if (!app_.hasDocument() || textEditor_.isTextChanged() || app_.document().hasPendingMutations()) {
     return std::nullopt;
   }
-  const std::string documentSource = CanonicalizeForTextEditor(app_.document().sourceText());
+  const std::string documentSource(app_.document().sourceText());
   if (textEditor_.getText() != documentSource) {
     return std::nullopt;
   }
@@ -1099,7 +1098,7 @@ void EditorShell::updateSourceStyleDecorations() {
     return;
   }
 
-  const std::string documentSource = CanonicalizeForTextEditor(app_.document().sourceText());
+  const std::string documentSource(app_.document().sourceText());
   if (documentSource.empty() || textEditor_.getText() != documentSource) {
     clearSourceStyleDecorations(false);
     return;

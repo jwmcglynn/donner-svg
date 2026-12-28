@@ -1032,15 +1032,21 @@ bool RenderWorker::runReplayRenderDelay() {
     return true;
   }
 #if DONNER_THREADING_ENABLED
+  // INVARIANT: Read the flag before the delay. A test releases a held render by clearing the delay
+  // and then the flag, and the other order could start the old delay without seeing the release.
+  const bool ignoreCancellation =
+      replayRenderDelayIgnoresCancellationForTesting_.load(std::memory_order_acquire);
   const std::chrono::milliseconds replayDelay(
       replayRenderDelayMsForTesting_.load(std::memory_order_acquire));
   if (replayDelay.count() <= 0) {
     return true;
   }
   const auto delayDeadline = std::chrono::steady_clock::now() + replayDelay;
-  const bool ignoreCancellation =
-      replayRenderDelayIgnoresCancellationForTesting_.load(std::memory_order_acquire);
   while (ignoreCancellation || !cancelRender_.isCancelled()) {
+    if (ignoreCancellation &&
+        !replayRenderDelayIgnoresCancellationForTesting_.load(std::memory_order_acquire)) {
+      break;
+    }
     const auto now = std::chrono::steady_clock::now();
     if (now >= delayDeadline) {
       break;

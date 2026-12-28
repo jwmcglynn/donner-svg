@@ -388,7 +388,7 @@ void ExpectFocusShowsSelectedElement(EditorShell& shell, std::string_view conten
   EditorApp& app = EditorShellTestAccess::App(shell);
   const TextEditor& source = EditorShellTestAccess::Source(shell);
   const std::string text = source.getText();
-  ASSERT_EQ(text, internal::CanonicalizeForTextEditor(app.document().sourceText()))
+  ASSERT_EQ(text, app.document().sourceText())
       << "the source pane must mirror the document before focus is checked";
   ASSERT_TRUE(EditorShellTestAccess::SourceFocusMode(shell));
   ASSERT_TRUE(source.hasFocusPartition()) << DescribeFocusLines(source);

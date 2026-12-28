@@ -493,7 +493,7 @@ The editor is an application, not a reusable library API, but the load-bearing
 entry points are:
 
 - `EditorApp::applyMutation(EditorCommand)` - queued canvas, tool, and application commands.
-- `AsyncSVGDocument::applySourceEdit(XMLEditIntent)` - guarded incremental source-pane edits.
+- `AsyncSVGDocument::applySourceEdit(SourceEdit)` - guarded incremental source-pane edits.
 - `EditorApp::loadFromString(std::string_view)` / `AsyncSVGDocument::flushFrame()`
   / `currentFrameVersion()` - document lifecycle used by the frame loop.
 - `EditorShell::runFrame()` / `nextIdleWakeSeconds()` - the per-frame tick.
@@ -512,7 +512,8 @@ entry points are:
 - **Save-path invariants** (`donner/editor/DocumentSave.h`): existing destinations
   are opened `O_NOFOLLOW` (no symlink following), missing ones created
   `O_CREAT | O_EXCL`, with no pre-`stat` (avoiding a TOCTOU window). Save writes the
-  XML source-store bytes verbatim and only after `hasSourceStore()` passes.
+  text of the source pane verbatim, in the encoding of the opened file, and refuses text that the
+  document left out because of a resource limit.
 - **Concurrent DOM access** is guarded: the worker holds `DocumentWriteAccess` for
   the render; UI-thread reads take a read-access guard. Unguarded or invalid access in
   `ConcurrentDom` mode trips release assertions, which abort in every build type.

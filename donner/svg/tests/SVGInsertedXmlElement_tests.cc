@@ -618,18 +618,15 @@ TEST(SVGInsertedXmlElement, RefusesTheSameStylesAsASourceEdit) {
     tooLong += "#last { fill: red }";
   }
   const std::string rule(kGreenRule);
-  // Only a text that cannot be opened is not accepted. The others are, with a diagnostic.
-  const std::tuple<std::string, std::string_view, bool> cases[] = {
-      {"<style>" + tooLong + "</style>", "Stylesheet exceeds the document parsed-payload budget",
-       true},
-      {"<style>" + rule + "<g/></style>", "Unexpected <style> element contents", false},
+  const std::pair<std::string, std::string_view> cases[] = {
+      {"<style>" + tooLong + "</style>", "Stylesheet exceeds the document parsed-payload budget"},
       {"<style media='print' class='" + std::string(80 * 1024, 'x') + "'>" + rule + "</style>",
-       "Attributes exceed the document parsed-payload budget", true},
+       "Attributes exceed the document parsed-payload budget"},
   };
   source::SourceView::Options viewOptions;
   viewOptions.parseOptions.maximumParsedPayloadSize = 64 * 1024;
   parser::SVGParser::Options options = viewOptions.parseOptions;
-  for (const auto& [markup, reason, accepted] : cases) {
+  for (const auto& [markup, reason] : cases) {
     SCOPED_TRACE(reason);
     ParseWarningSink sink = ParseWarningSink::Disabled();
 
@@ -642,7 +639,7 @@ TEST(SVGInsertedXmlElement, RefusesTheSameStylesAsASourceEdit) {
         .replacement = markup,
         .expectedVersion = edited.sourceVersion(),
     });
-    EXPECT_THAT(result.accepted, Eq(accepted));
+    EXPECT_THAT(result.accepted, testing::IsTrue());
     ASSERT_THAT(result.diagnostic, Ne(std::nullopt));
     EXPECT_THAT(std::string(result.diagnostic->reason), testing::HasSubstr(reason));
 
@@ -656,6 +653,36 @@ TEST(SVGInsertedXmlElement, RefusesTheSameStylesAsASourceEdit) {
     EXPECT_THAT(StylesheetBytes(document), Eq(0u));
     EXPECT_THAT(FillOfLast(document), IsColor(css::RGBA(0, 0, 0, 255)));
   }
+}
+
+TEST(SVGInsertedXmlElement, StyleWithAnElementChildHasTheRulesOfItsText) {
+  const std::string markup =
+      "<style>" + std::string(kGreenRule) + "<g>#last { fill: rgb(0, 0, 255) }</g></style>";
+  const auto expectOneRule = [](SVGDocument& document, std::string_view step) {
+    SCOPED_TRACE(step);
+    EXPECT_THAT(RuleCount(document.querySelector("style").value()), Eq(1u));
+    EXPECT_THAT(FillOfLast(document), IsColor(css::RGBA(0, 128, 0, 255)));
+  };
+  SVGDocument parsed = ParseSVG(Source(markup));
+  expectOneRule(parsed, "parsed");
+
+  source::SourceView edited = OpenView(Source("<path/>"));
+  const std::size_t offset = edited.sourceText().find("</g>");
+  ASSERT_THAT(offset, Ne(std::string_view::npos));
+  const source::SourceEditResult result = edited.applyEdit(source::SourceEdit{
+      .start = offset,
+      .end = offset,
+      .replacement = markup,
+      .expectedVersion = edited.sourceVersion(),
+  });
+  EXPECT_THAT(result.accepted, testing::IsTrue());
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  expectOneRule(edited.document(), "typed into the source");
+  EXPECT_THAT(StylesheetBytes(edited.document()), Eq(StylesheetBytes(parsed)));
+
+  SVGDocument inserted = InsertedDocument(markup);
+  expectOneRule(inserted, "inserted as XML nodes");
+  EXPECT_THAT(StylesheetBytes(inserted), Eq(StylesheetBytes(parsed)));
 }
 
 TEST(SVGInsertedXmlElement, ElementsBelowTheDepthLimitAreNotBuilt) {

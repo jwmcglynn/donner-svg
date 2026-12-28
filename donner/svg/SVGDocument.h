@@ -806,14 +806,6 @@ private:
   static void upgradeTreeModelHooksForLiveEditing(Registry& registry);
 
   /**
-   * Whether an element has a location in the source text. An element that was inserted directly
-   * through \ref donner::xml::XMLNode does not, and edits to it change only the tree.
-   *
-   * @param handle Entity of the element.
-   */
-  static bool IsInSource(EntityHandle handle);
-
-  /**
    * Make a change directly on the XML tree, and build the SVG elements that it adds.
    *
    * @param change Makes the change.

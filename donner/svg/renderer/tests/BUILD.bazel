@@ -152,8 +152,8 @@ donner_cc_test(
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/resources:gif_animation",
         "@com_google_gtest//:gtest_main",
-        "@stb//:image",
     ],
 )
 
@@ -471,6 +471,16 @@ donner_cc_test(
     srcs = ["HeadlessDevicePool_tests.cc"],
     deps = [
         "//donner/svg/renderer:headless_device_pool",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "dash_work_tests",
+    srcs = ["DashWork_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/svg/renderer:dash_work",
         "@com_google_gtest//:gtest_main",
     ],
 )

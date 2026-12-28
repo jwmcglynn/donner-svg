@@ -105,19 +105,19 @@ Not yet paved (no existing example to copy — and do not improvise with source 
 
 How the reflection machinery works (cite `docs/structured_source_editing.md` for depth):
 
-- `XMLSourceStore` (`donner/base/xml/XMLSourceStore.h`) owns the source bytes plus mutable
-  anchors (`createAnchor` / `createSpan` with `SourceAnchorBias::Before`/`After`). Anchors
-  survive unrelated edits; anchors inside removed bytes are invalidated; anchors are rejected
-  off UTF-8 boundaries. `sourceVersion()` increases monotonically on every applied edit.
+- `SourceView` (`donner/svg/source/SourceView.h`) owns the source bytes and the byte lengths of
+  every node, observes tree changes, and holds pane text that the document did not accept as
+  drafts. `sourceVersion()` increases monotonically on every accepted edit.
 - DOM mutation APIs on `SVGDocument` (`insertElement`, `removeElement`, `setElementAttribute`,
-  `removeElementAttribute`, `setElementTextContent`, `applySourceEdit`) return
-  `xml::ApplySourceEditResult` carrying the `XMLSourceDelta`s to mirror.
+  `removeElementAttribute`, `setElementTextContent`) change the tree; the attached `SourceView`
+  records the byte deltas, which `AsyncSVGDocument::takeUnmirroredSourceDeltas()` returns as
+  `XMLSourceDelta`s to mirror. Source-pane edits go through `AsyncSVGDocument::applySourceEdit`.
 - `DocumentSyncController::mirrorSourceDeltas` (`donner/editor/DocumentSyncController.h`)
   replays those deltas into the source pane with source-change suppression so the mirror does
   not re-trigger a source→canvas reparse (no echo loops), falling back to full-source mirroring
   if a delta sequence cannot be applied precisely.
-- Documents without a source store (programmatically constructed) fall back to legacy
-  whole-text patches — check `SVGDocument::hasSourceStore()` before assuming deltas exist.
+- An `SVGDocument` alone keeps no source text. Check `AsyncSVGDocument::hasSourceView()` before
+  assuming deltas exist.
 - Structured editing is on by default: `EditorApp::structuredEditingEnabled()` returns `true`.
 
 Below the public API, low-level tree mutation must go through

@@ -12,10 +12,9 @@ namespace donner::xml {
 /**
  * Parser entry points for source-edit fragments.
  *
- * These helpers parse the bounded XML scopes used by \ref XMLDocument::applySourceEdit. Returned
- * documents own a temporary source store whose source locations are relative to the parsed
- * fragment; callers that install the parsed metadata into a live document must offset those ranges
- * by the fragment's source offset.
+ * These helpers parse one bounded XML scope into a temporary document, whose source locations are
+ * relative to the parsed fragment. Callers that install the parsed metadata into a live document
+ * must offset those ranges by the fragment's source offset.
  */
 class XMLIncrementalParser {
 public:

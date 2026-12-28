@@ -1347,16 +1347,6 @@ Expected<void, DomError> CheckOutsideRootInsertNode(SourceViewImpl& impl, Pendin
   return {};
 }
 
-bool IsElementInsertIntoStyle(const Registry& reg, Entity parent, EntityHandle child) {
-  const auto* parentType = reg.try_get<components::ElementTypeComponent>(parent);
-  if (parentType == nullptr || parentType->type() != ElementType::Style) {
-    return false;
-  }
-  const auto childXml = xml::XMLNode::TryCast(child);
-  return reg.all_of<components::ElementTypeComponent>(child.entity()) ||
-         (childXml.has_value() && childXml->type() == xml::XMLNode::Type::Element);
-}
-
 Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
                                          const TreeChange& change) {
   const Entity parent = change.node.entity();
@@ -1366,9 +1356,6 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
   QueueAncestorCacheDrops(impl.registry(), pending, parent);
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), parent)) {
     return {};
-  }
-  if (IsElementInsertIntoStyle(impl.registry(), parent, change.child)) {
-    return Refuse("Cannot insert element child into <style>");
   }
   if (!IsOpeningTagIntactInPane(impl, parent)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
@@ -1556,6 +1543,7 @@ bool CheckCanvasEntityBudget(const SourceViewImpl& impl, const Pending& pending)
   xmlOpts.parseProcessingInstructions = true;
   xmlOpts.parseDoctype = true;
   xmlOpts.parseCustomEntities = true;
+  xmlOpts.decodedFrom = impl.sourceEncoding;
   xmlOpts.maximumInputSize = std::numeric_limits<std::size_t>::max();
   xmlOpts.maxElements = impl.options.parseOptions.maximumTreeNodes;
   xmlOpts.maxEntitySubstitutions = impl.options.maxEntitySubstitutions;

@@ -371,7 +371,7 @@ std::optional<CascadeMeasurement> MeasureCascadeEdit(std::string_view source,
 
 /**
  * Measure the frame after a source keystroke on the splash document, applied through
- * \ref svg::SVGDocument::applySourceEdit.
+ * \ref svg::source::SourceView::applyEdit.
  *
  * @param source Splash document source.
  * @param keystroke Keystroke kind.

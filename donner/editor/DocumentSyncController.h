@@ -59,7 +59,8 @@ public:
   /// Observe source edits and dispatch eligible document updates through the debounce policy.
   /// @param app Application receiving source changes.
   /// @param textEditor Source editor containing the current text.
-  /// @param deltaSeconds Elapsed frame time used by pending-edit timers.
+  /// @param deltaSeconds Elapsed frame time used by pending-edit timers. If it is at least the
+  ///   debounce time, all text is dispatched now. Callers that need that pass one second.
   void handleTextEdits(EditorApp& app, TextEditor& textEditor, float deltaSeconds);
 
   /// Flush any throttled source-pane edits immediately into the document and undo timeline.

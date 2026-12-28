@@ -510,8 +510,8 @@ Audit classification for the current view-returning APIs:
   `AttributesComponent::findMatchingAttributes()`, `XMLNode::attributes()`, and
   `SVGElement::findMatchingAttributes()`) return copied `XMLQualifiedNameRef` entries whose
   `RcStringOrRef` members own copied `RcString` storage.
-- `Reference::documentUrl()`, `Reference::fragment()`, `XMLDocument::source()`,
-  `XMLSourceStore::source()`, parser token text helpers, and enum/name helpers return views into
+- `Reference::documentUrl()`, `Reference::fragment()`,
+  `SourceView::sourceText()`, parser token text helpers, and enum/name helpers return views into
   object storage, input parameters, or static strings. The caller must not outlive that backing
   storage.
 - `ChunkedString` stores `RcStringOrRef` pieces for the XML parser. Its non-owning pieces point

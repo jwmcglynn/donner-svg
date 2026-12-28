@@ -76,7 +76,13 @@ test_suite(
 test_suite(
     name = "image_loader_production_soak",
     tags = ["manual"],
-    tests = ["//donner/svg/resources:image_loader_production_fuzzer_soak"],
+    tests = [
+        "//donner/svg/resources:gif_image_structured_production_fuzzer_soak",
+        "//donner/svg/resources:image_loader_production_fuzzer_soak",
+        "//donner/svg/resources:jpeg_image_structured_production_fuzzer_soak",
+        "//donner/svg/resources:png_image_structured_production_fuzzer_soak",
+        "//donner/svg/resources:webp_image_structured_production_fuzzer_soak",
+    ],
 )
 
 test_suite(

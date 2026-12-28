@@ -73,7 +73,7 @@ struct GroupOperationAvailability {
 
 /// Active paint settings used by authoring tools when creating new geometry.
 struct ActivePaintStyle {
-  // Defaults keep new geometry visible on a dark canvas.
+  // INVARIANT: The defaults must keep new geometry visible on a dark canvas.
   std::string fill = "white";    ///< SVG fill attribute for new geometry.
   std::string stroke = "black";  ///< SVG stroke attribute for new geometry.
   Lengthd strokeWidth{1.0};      ///< SVG stroke-width, retaining the selected shape's units.
@@ -103,12 +103,9 @@ public:
   EditorApp(EditorApp&&) = delete;
   EditorApp& operator=(EditorApp&&) = delete;
 
-  // ---------------------------------------------------------------------------
-  // Document
-  // ---------------------------------------------------------------------------
-
   /// Load an SVG document from a string. Replaces any current document and
-  /// clears the current selection. Returns true on parse success.
+  /// clears the current selection and undo steps. Returns false and changes neither of them if the
+  /// parse fails.
   [[nodiscard]] bool loadFromString(std::string_view svgBytes);
 
   /// Whether a document has been loaded.
@@ -120,10 +117,6 @@ public:
 
   /// Return the asynchronous document owned by the application.
   [[nodiscard]] const AsyncSVGDocument& document() const { return document_; }
-
-  // ---------------------------------------------------------------------------
-  // File I/O (Save)
-  // ---------------------------------------------------------------------------
 
   /// The file path this document was loaded from, or `std::nullopt` if it
   /// was created from scratch. Populated by the main loop via
@@ -181,19 +174,14 @@ public:
     isDirty_ = currentSourceText != cleanSourceText_;
   }
 
-  // ---------------------------------------------------------------------------
-  // Mutation seam
-  // ---------------------------------------------------------------------------
-
   /// Entry point for canvas, tool, and application DOM commands. Pushes the
   /// command onto the document's command queue; nothing is applied until
   /// `flushFrame()`. Incremental source-pane edits instead use
   /// `AsyncSVGDocument::applySourceEdit()`.
   void applyMutation(EditorCommand command) {
-    // Edit-gating: locked layers (`data-donner-locked="true"` on the element or
-    // an ancestor) are protected from geometry-changing edits and deletion.
-    // Visibility/lock metadata toggles and selection are NOT gated, so a locked
-    // layer can still be shown/hidden and unlocked. See `IsLockGatedCommand`.
+    // INVARIANT: A locked layer must keep its geometry and must not be deleted. Changes to
+    // visibility, the lock itself and the selection are not checked, so that a locked layer can
+    // still be hidden and unlocked. See \ref IsLockGatedCommand.
     const bool requiresLockCheck = command.kind == EditorCommand::Kind::SetTransform ||
                                    command.kind == EditorCommand::Kind::DeleteElement ||
                                    command.kind == EditorCommand::Kind::ReplaceElements;
@@ -427,10 +415,6 @@ public:
    * @return true if the rename was applied.
    */
   bool renameSelectedElement(std::string_view newId);
-
-  // ---------------------------------------------------------------------------
-  // Selection
-  // ---------------------------------------------------------------------------
 
   /// All currently-selected elements, in selection order. Empty when
   /// nothing is selected. Multi-element selections come from
@@ -680,10 +664,6 @@ public:
    */
   bool unbundleCompoundPath(std::optional<svg::SVGElement> target = std::nullopt);
 
-  // ---------------------------------------------------------------------------
-  // Hit testing
-  // ---------------------------------------------------------------------------
-
   /// Distance outside a stroke that still hits it for a pointer, in document units.
   /// @param pixelsPerDocUnit Viewport scale that converts the tolerance from screen pixels.
   [[nodiscard]] static double StrokeHitToleranceDocument(double pixelsPerDocUnit);
@@ -715,10 +695,6 @@ public:
   /// nodes (`<defs>`, gradients, plain containers, XML text nodes) are excluded, so it matches what
   /// marquee selection treats as selectable. Empty when there is no document.
   [[nodiscard]] std::vector<svg::SVGElement> selectableElements();
-
-  // ---------------------------------------------------------------------------
-  // Undo
-  // ---------------------------------------------------------------------------
 
   /// Access the underlying `UndoTimeline`. Tools record begin/commit
   /// transactions on it directly; `EditorApp::undo()` below is the
@@ -846,10 +822,6 @@ public:
    */
   bool applyHistoryAction(bool undo, bool draftLive, const std::function<void()>& finishDrafts);
 
-  // ---------------------------------------------------------------------------
-  // Structured editing
-  // ---------------------------------------------------------------------------
-
   /// Enable or disable the structured-editing incremental path.
   /// When enabled, text edits that land inside a known attribute value
   /// dispatch to `SetAttributeCommand` instead of `ReplaceDocumentCommand`,
@@ -931,8 +903,8 @@ private:
   Transform2d focusedInstanceFromSource_;
   UndoTimeline undoTimeline_;
 
-  // Lazily-rebuilt hit-test controller. Recreated whenever the document's
-  // version counter advances past the version we built the controller for.
+  /// Controller for hit tests. Rebuilt when the frame version of the document is no longer \ref
+  /// controllerVersion_.
   std::optional<svg::DonnerController> controller_;
   std::uint64_t controllerVersion_ = 0;
 

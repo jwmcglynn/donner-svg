@@ -21,13 +21,6 @@ std::uint64_t SourceHash(std::string_view source) {
   return hash;
 }
 
-std::string_view CanonicalEditorSource(std::string_view source) {
-  if (!source.empty() && source.back() == '\n') {
-    source.remove_suffix(1);
-  }
-  return source;
-}
-
 bool IsElementOrDescendant(const svg::SVGElement& ancestor, const svg::SVGElement& element) {
   for (std::optional<svg::SVGElement> current = element; current.has_value();
        current = current->parentElement()) {
@@ -77,8 +70,7 @@ SourceStructuralMoveEvaluation BuildSourceStructuralMovePlan(
     return {.status = SourceStructuralMoveStatus::DocumentUnavailable};
   }
   svg::SVGDocument& document = app.document().document();
-  if (!app.document().hasSourceView() ||
-      CanonicalEditorSource(app.document().sourceText()) != source) {
+  if (!app.document().hasSourceView() || app.document().sourceText() != source) {
     return {.status = SourceStructuralMoveStatus::StaleRevision};
   }
 
@@ -142,8 +134,7 @@ SourceStructuralMoveStatus CommitSourceStructuralMove(EditorApp& app,
   }
   if (app.document().documentGeneration() != plan.expectedDocumentGeneration ||
       app.document().currentFrameVersion() != plan.expectedFrameVersion ||
-      SourceHash(source) != plan.expectedSourceHash ||
-      CanonicalEditorSource(app.document().sourceText()) != source) {
+      SourceHash(source) != plan.expectedSourceHash || app.document().sourceText() != source) {
     return SourceStructuralMoveStatus::StaleRevision;
   }
   return app.moveElementBefore(plan.element, plan.parent, plan.referenceElement,

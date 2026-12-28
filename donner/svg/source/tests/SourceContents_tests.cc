@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -296,24 +297,18 @@ struct InsertIntoStyleCase {
 
 class InsertIntoStyleTest : public testing::TestWithParam<InsertIntoStyleCase> {};
 
-/// A stylesheet with an element cannot be opened, so the insertion is refused with a reason.
-TEST_P(InsertIntoStyleTest, ChangesNothing) {
-  const std::string text = InSvg("<style>rect{opacity:.2}</style><rect/>");
-  SourceView view = OpenView(text);
-  const SVGElement rect = Find(view.document(), "rect");
-  const ViewState before = StateOf(view);
+/// The parser skips elements in a stylesheet with a warning, so an insertion keeps the rules.
+TEST_P(InsertIntoStyleTest, KeepsTheRules) {
+  SourceView view = OpenView(InSvg("<style>rect{opacity:.2}</style><rect/>"));
+  const std::uint64_t before = StateOf(view).revision;
 
-  const Expected<void, DomError> inserted = GetParam().insert(view.document());
+  EXPECT_THAT(GetParam().insert(view.document()), Succeeds());
 
-  EXPECT_THAT(inserted, Not(Succeeds()));
-  if (!inserted.has_value()) {
-    EXPECT_THAT(inserted.error().message, Not(IsEmpty()));
-  }
-  EXPECT_THAT(StateOf(view), Eq(before));
-  EXPECT_THAT(view.document().svgElement().lastChild(), Optional(IsElement(rect)));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("<style>rect{opacity:.2}<"));
+  EXPECT_THAT(DifferencesFromFreshParse(view, before), IsEmpty());
 
   EXPECT_THAT(ApplyToPane(view, {".2", ".5"}), IsAccepted());
-  EXPECT_THAT(DifferencesFromFreshParse(view, before.revision), IsEmpty());
+  EXPECT_THAT(DifferencesFromFreshParse(view, before), IsEmpty());
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -336,25 +331,21 @@ INSTANTIATE_TEST_SUITE_P(
                             }}),
     [](const testing::TestParamInfo<InsertIntoStyleCase>& info) { return info.param.name; });
 
-/// The XML node has no result to report the refusal with, but nothing changes either.
-TEST(SourceContents, StylesheetTakesNoElementThroughItsNode) {
+TEST(SourceContents, StylesheetTakesAnElementThroughItsNode) {
   SourceView view = OpenView(InSvg("<style>rect{opacity:.2}</style><rect/>"));
-  const ViewState before = StateOf(view);
   xml::XMLDocument tree = view.document().xmlDocument();
-  xml::XMLNode::TryCast(Find(view.document(), "style").entityHandle())
-      ->appendChild(xml::XMLNode::CreateElementNode(tree, "line"));
-  EXPECT_THAT(StateOf(view), Eq(before));
+  EXPECT_THAT(xml::XMLNode::TryCast(Find(view.document(), "style").entityHandle())
+                  ->appendChild(xml::XMLNode::CreateElementNode(tree, "line")),
+              Succeeds());
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("<style>rect{opacity:.2}<line"));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
 }
 
-/// The same element typed into the source stays a draft.
-TEST(SourceContents, StylesheetTakesNoTypedElement) {
+/// The same element typed into the source.
+TEST(SourceContents, StylesheetTakesATypedElement) {
   SourceView view = OpenView(InSvg("<style>rect{opacity:.2}</style><rect/>"));
-  const ViewState before = StateOf(view);
-  const SourceEditResult result = ApplyToPane(view, {"</style>", "<line/></style>"});
-  EXPECT_THAT(result, IsSyntaxDraft());
-  EXPECT_THAT(result.diagnostic, Optional(testing::_));
-  EXPECT_THAT(view.sourceText(), Eq(before.sourceText));
-  EXPECT_THAT(DescribeRanges(view), Eq(before.ranges));
+  EXPECT_THAT(ApplyToPane(view, {"</style>", "<line/></style>"}), IsAccepted());
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
   EXPECT_THAT(ApplyToPane(view, {"<line/></style>", "</style>"}), IsAccepted());
   EXPECT_THAT(DifferencesInContent(view), IsEmpty());
 }

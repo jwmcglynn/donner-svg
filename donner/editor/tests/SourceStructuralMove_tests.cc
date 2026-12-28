@@ -1,5 +1,6 @@
 #include "donner/editor/SourceStructuralMove.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <string>
@@ -95,19 +96,22 @@ TEST(SourceStructuralMove, RejectsPlanAfterDocumentAdvances) {
             SourceStructuralMoveStatus::StaleRevision);
 }
 
-TEST(SourceStructuralMove, AcceptsEditorSourceWithHiddenTerminalNewline) {
+TEST(SourceStructuralMove, AcceptsSourceWithFinalNewline) {
   EditorApp app;
   const std::string sourceWithNewline = std::string(kSvg) + "\n";
   ASSERT_TRUE(app.loadFromString(sourceWithNewline));
   svg::SVGElement r1 = RequiredElement(app, "#r1");
   svg::SVGElement b = RequiredElement(app, "#b");
 
+  EXPECT_THAT(BuildSourceStructuralMovePlan(app, kSvg, r1, b, std::nullopt).status,
+              testing::Eq(SourceStructuralMoveStatus::StaleRevision))
+      << "the pane lost the final newline";
   SourceStructuralMoveEvaluation evaluation =
-      BuildSourceStructuralMovePlan(app, kSvg, r1, b, std::nullopt);
-  ASSERT_EQ(evaluation.status, SourceStructuralMoveStatus::Ready);
-  ASSERT_TRUE(evaluation.plan.has_value());
-  EXPECT_EQ(CommitSourceStructuralMove(app, *evaluation.plan, kSvg),
-            SourceStructuralMoveStatus::Ready);
+      BuildSourceStructuralMovePlan(app, sourceWithNewline, r1, b, std::nullopt);
+  ASSERT_THAT(evaluation.status, testing::Eq(SourceStructuralMoveStatus::Ready));
+  ASSERT_THAT(evaluation.plan, testing::Optional(testing::_));
+  EXPECT_THAT(CommitSourceStructuralMove(app, *evaluation.plan, sourceWithNewline),
+              testing::Eq(SourceStructuralMoveStatus::Ready));
 }
 
 TEST(SourceStructuralMove, RejectsMovesThatEscapeActiveGroupEditScope) {

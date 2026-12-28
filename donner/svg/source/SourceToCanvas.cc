@@ -165,9 +165,6 @@ void RecordDiagnosticFailure(const ParseDiagnostic& diagnostic, SourceEditResult
 
 bool NeedsParentEscalation(const ParseDiagnostic& diagnostic) {
   const std::string_view reason(diagnostic.reason);
-  if (reason.starts_with("Unexpected <style>")) {
-    return false;
-  }
   constexpr std::array<std::string_view, 8> kEscalatingSubstrings = {
       "Unclosed", "Mismatched", "Unexpected",   "does not end",
       "EOF",      "end of",     "Expected '>'", "quote",
@@ -276,6 +273,7 @@ xml::XMLParser::Options BuildFragmentXmlOptions(const SourceViewImpl& impl) {
   xmlOptions.parseDoctype = true;
   xmlOptions.parseCustomEntities = true;
   xmlOptions.trackSourceOffsets = true;
+  xmlOptions.decodedFrom = impl.sourceEncoding;
   xmlOptions.maximumInputSize = std::numeric_limits<std::size_t>::max();
   xmlOptions.maxElements = options.parseOptions.maximumTreeNodes;
   xmlOptions.maxEntitySubstitutions = options.maxEntitySubstitutions;
@@ -1628,25 +1626,6 @@ bool TryFullDocumentReparse(SourceViewImpl& impl, const std::string& candidatePa
   return true;
 }
 
-bool HasInvalidStyleElementChild(const xml::XMLNode& node, const SiblingRun& run) {
-  const auto tag = node.tagName();
-  const bool isStyle = node.type() == xml::XMLNode::Type::Element && tag.namespacePrefix.empty() &&
-                       tag.name == "style";
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    if (child->type() != xml::XMLNode::Type::Element || ParseKeepIndex(*child, run).has_value()) {
-      continue;
-    }
-    if (isStyle) {
-      return true;
-    }
-    if (HasInvalidStyleElementChild(*child, run)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 void EraseActiveFoldedDrafts(SourceViewImpl& impl) {
   for (const auto& [start, end] : impl.activeFoldedDrafts) {
     impl.drafts.eraseDraftExact(start, end);
@@ -1780,19 +1759,6 @@ bool ParsedRunHasUnlocatedElement(const xml::XMLNode& parsedRunRoot, const Sibli
   return false;
 }
 
-bool PrecheckParsedRun(const SourceViewImpl& impl, const SiblingRun& run,
-                       const xml::XMLNode& parsedRunRoot, bool& hasUnlocatedElement,
-                       SourceEditResult& outResult) {
-  if (HasInvalidStyleElementChild(parsedRunRoot, run)) {
-    outResult.diagnostic = ParseDiagnostic::Error(
-        "Unexpected <style> element contents",
-        SourceRange{FileOffset::Offset(run.docStart), FileOffset::Offset(run.docEnd)});
-    return false;
-  }
-  hasUnlocatedElement = ParsedRunHasUnlocatedElement(parsedRunRoot, run);
-  return true;
-}
-
 std::optional<std::string_view> ParentAcceptedSlice(const SourceViewImpl& impl, Entity parent) {
   const std::optional<SourceRange> parentRange =
       ComputeNodeRange(impl.registry(), impl.rootEntity(), parent, impl.prologBytes);
@@ -1885,10 +1851,7 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
                         const xml::XMLNode& parsedRunRoot, std::size_t editDocStart,
                         std::size_t editDocEnd, std::size_t replacementSize,
                         bool insertBeforePointDraft, SourceEditResult& outResult) {
-  bool hasUnlocatedElement = false;
-  if (!PrecheckParsedRun(impl, run, parsedRunRoot, hasUnlocatedElement, outResult)) {
-    return false;
-  }
+  const bool hasUnlocatedElement = ParsedRunHasUnlocatedElement(parsedRunRoot, run);
   FreeDeferredNodesIfConfigured(impl.registry());
   xml::XMLDocument dstDoc =
       xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());

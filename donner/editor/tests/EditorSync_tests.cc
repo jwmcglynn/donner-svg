@@ -905,7 +905,7 @@ TEST(EditorSyncTest, StructuredCssMovesDoNotTreatEntityEndAsADeclarationSeparato
   ASSERT_EQ(text.getText(), original);
 }
 
-TEST(EditorSyncTest, StructuredCssUsesLoadedSourceWithOptionalFinalNewline) {
+TEST(EditorSyncTest, StructuredCssUsesLoadedSourceWithAnyFinalNewlines) {
   constexpr std::string_view body = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
 <rect style="fill:red; stroke:blue;"/>
 </svg>)svg";
@@ -916,10 +916,7 @@ TEST(EditorSyncTest, StructuredCssUsesLoadedSourceWithOptionalFinalNewline) {
     TextEditor text;
     text.setText(authored);
     const std::string loaded = text.getText();
-    const std::string_view expected =
-        authored.ends_with('\n') ? std::string_view(authored).substr(0, authored.size() - 1)
-                                 : std::string_view(authored);
-    EXPECT_EQ(loaded, expected);
+    EXPECT_EQ(loaded, authored);
     EditorApp app;
     ASSERT_TRUE(app.loadFromString(authored));
     DocumentSyncController sync(authored);
@@ -1919,26 +1916,8 @@ TEST(EditorSyncTest, SelectionClearsAndDisplayedBoundsClearWhenElementDisappears
   EXPECT_TRUE(cache.displayedBoundsDoc.empty());
 }
 
-// Interleave of drag + source-pane edit + undo. The user:
-//   1. Drags a shape (mutates DOM directly each frame).
-//   2. The drag-release writeback fires, patching the source text.
-//   3. The user types a character in the source pane - triggers a
-//      full reparse that destroys every entity id the undo timeline's
-//      `UndoSnapshot` references.
-//   4. User hits Cmd+Z expecting their drag to undo.
-//
-// The undo path in `EditorApp::undo` re-applies the pre-drag
-// `transform` via a `SetTransformCommand`. The snapshot holds the
-// element's HANDLE (a post-reparse dangling reference). Without
-// rehydration (matching the snapshot's `writebackTarget` against the
-// current DOM), the undo silently does nothing or crashes.
-//
-// This test documents the invariant. `EditorApp::undo` rehydrates a stale
-// `UndoSnapshot::element` by resolving `snapshot.writebackTarget` against the
-// live post-reparse document (see `ResolveSnapshotElement` in EditorApp.cc)
-// before replaying the transform, so the drag survives the reparse. This is
-// the same rehydration story as `SelectionRemapsByIdAcrossStructuralSourceEdit`,
-// but for the undo timeline instead of the selection.
+// Undo after a drag and an edit in the source pane. Undo entries are text changes, so the drag can
+// be undone although the source edit came between.
 TEST(EditorSyncTest, DragThenSourceEditThenUndoReplaysAgainstFreshlyParsedElement) {
   constexpr std::string_view kSvg = R"svg(<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">

@@ -16,6 +16,7 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/parser/ListParser.h"
@@ -921,8 +922,8 @@ TEST(TypedSetterParityTests, ShrinkingAttributeWithinBudgetSucceeds) {
   source::SourceView::Options viewOpts;
   viewOpts.parseOptions.maximumParsedPayloadSize = 16384;
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  const std::string initial(2000, 'a');
-  const std::string shrunk(1900, 'b');
+  const std::string initial(200, 'a');
+  const std::string shrunk(190, 'b');
   auto opened = source::SourceView::Open(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect data-x=")" + initial + R"("/></svg>)", sink,
       viewOpts);
@@ -933,6 +934,230 @@ TEST(TypedSetterParityTests, ShrinkingAttributeWithinBudgetSucceeds) {
   ASSERT_THAT(rect.setAttribute("data-x", shrunk), Succeeds());
   EXPECT_EQ(rect.getAttribute("data-x"), RcString(shrunk));
   EXPECT_NE(view.sourceText().find(shrunk), std::string_view::npos);
+}
+
+constexpr std::size_t kSmallPayloadLimit = 16 * 1024;
+
+std::size_t ReservedAttributeBytes(const SVGDocument& document) {
+  return document.registry()
+      .ctx()
+      .get<components::ParsedPayloadResourceBudget>()
+      .securityStats()
+      .attributeBytes;
+}
+
+/// Open \p source with \ref kSmallPayloadLimit.
+source::SourceView OpenWithSmallLimit(std::string_view source) {
+  source::SourceView::Options options;
+  options.parseOptions.maximumParsedPayloadSize = kSmallPayloadLimit;
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto opened = source::SourceView::Open(source, sink, options);
+  EXPECT_FALSE(opened.hasError()) << (opened.hasError() ? opened.error().reason.str() : "");
+  return std::move(opened).result();
+}
+
+/// Open \p source with \ref OpenWithSmallLimit. Then edit the source so that the value of its
+/// `data-x="0"` takes that element over the limit. The text keeps the value and the user is told.
+/// The element then has no typed values, like after opening that text.
+source::SourceView OpenAndExceedPayloadLimit(std::string_view source) {
+  source::SourceView view = OpenWithSmallLimit(source);
+  constexpr std::string_view kAttribute = R"(data-x="0")";
+  const std::size_t valueOffset = view.sourceText().find(kAttribute) + kAttribute.size() - 2;
+  const source::SourceEditResult edit = view.applyEdit(source::SourceEdit{
+      .start = valueOffset,
+      .end = valueOffset + 1,
+      .replacement = std::string(300, 'x'),
+      .expectedVersion = view.sourceVersion(),
+  });
+  EXPECT_TRUE(edit.accepted);
+  EXPECT_THAT(edit.diagnostic, testing::Ne(std::nullopt));
+  return view;
+}
+
+/// Expect that the document of \p view looks like after opening its text with the same limit.
+void ExpectRendersLikeItsSource(source::SourceView& view, std::string_view label) {
+  source::SourceView opened = OpenWithSmallLimit(view.sourceText());
+  editor::tests::CompareBitmapToBitmap(RenderDocument(view.document()),
+                                       RenderDocument(opened.document()), std::string(label),
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TypedSetterParityTests, SetAttributeOnElementThatStaysOverPayloadLimitChangesNothing) {
+  source::SourceView view =
+      OpenAndExceedPayloadLimit(R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
+                                R"(<rect width="10" height="8" fill="red" data-x="0"/></svg>)");
+  SVGDocument& document = view.document();
+  auto rect = document.querySelector("rect")->cast<SVGRectElement>();
+  const std::string sourceBefore(view.sourceText());
+  const Lengthd widthBefore = rect.width();
+  const RendererBitmap snapshotBefore = RenderDocument(document);
+
+  EXPECT_THAT(rect.setAttribute("width", "5"), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(view.sourceText(), testing::Eq(sourceBefore));
+  EXPECT_THAT(rect.getAttribute("width"), testing::Optional(testing::Eq("10")));
+  EXPECT_THAT(rect.width(), testing::Eq(widthBefore));
+  editor::tests::CompareBitmapToBitmap(RenderDocument(document), snapshotBefore,
+                                       "set_attribute_stays_over_payload_limit",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Edits work again as soon as the element fits, and the refused call leaves no charge.
+  EXPECT_THAT(rect.setAttribute("data-x", "1"), Succeeds());
+  EXPECT_THAT(rect.width(), testing::Eq(Lengthd(10)));
+  EXPECT_THAT(rect.setAttribute("width", "5"), Succeeds());
+  EXPECT_THAT(rect.getAttribute("width"), testing::Optional(testing::Eq("5")));
+  EXPECT_THAT(rect.width(), testing::Eq(Lengthd(5)));
+  EXPECT_THAT(ReservedAttributeBytes(document),
+              testing::Eq(ReservedAttributeBytes(ParseOrFail(view.sourceText()))));
+  ExpectParity(view, "set after the element fits");
+}
+
+TEST(TypedSetterParityTests, RemoveAttributeOnElementOverPayloadLimitRemovesTypedValue) {
+  source::SourceView view =
+      OpenAndExceedPayloadLimit(R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
+                                R"(<rect width="10" height="8" fill="red" data-x="0"/></svg>)");
+  SVGDocument& document = view.document();
+  auto rect = document.querySelector("rect")->cast<SVGRectElement>();
+
+  rect.removeAttribute("fill");
+  EXPECT_THAT(view.sourceText(), testing::Not(testing::HasSubstr("fill")));
+  EXPECT_THAT(rect.getAttribute("fill"), testing::Eq(std::nullopt));
+  ExpectRendersLikeItsSource(view, "remove_attribute_over_payload_limit");
+
+  rect.removeAttribute("width");
+  EXPECT_THAT(rect.getAttribute("width"), testing::Eq(std::nullopt));
+  EXPECT_THAT(rect.width(), testing::Eq(SVGRectElement::Create(document).width()));
+
+  // The element fits without its longest attribute, so its charge matches its text.
+  rect.removeAttribute("data-x");
+  EXPECT_THAT(ReservedAttributeBytes(document),
+              testing::Eq(ReservedAttributeBytes(ParseOrFail(view.sourceText()))));
+  ExpectParity(view, "remove from an element over the limit");
+}
+
+TEST(TypedSetterParityTests, RemoveStyleWithoutRoomForTheOtherPropertiesRemovesTypedValue) {
+  source::SourceView::Options options;
+  options.parseOptions.maximumParsedPayloadSize = 256 * 1024;
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto opened =
+      source::SourceView::Open(R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
+                               R"(<rect width="10" height="8" style="fill: blue"/></svg>)",
+                               sink, options);
+  ASSERT_FALSE(opened.hasError()) << opened.error();
+  source::SourceView view = std::move(opened).result();
+  SVGDocument& document = view.document();
+  SVGElement rect = document.querySelector("rect").value();
+  std::string dashes = "1";
+  for (int i = 1; i < 300; ++i) {
+    dashes += " 1";
+  }
+  ASSERT_THAT(rect.setAttribute("stroke-dasharray", dashes), Succeeds());
+
+  using Budget = components::ParsedPayloadResourceBudget;
+  const auto& budget = document.registry().ctx().get<Budget>();
+  const std::size_t bytesLeft =
+      options.parseOptions.maximumParsedPayloadSize - budget.securityStats().retainedBytes;
+  const std::size_t valueLength =
+      (bytesLeft - Budget::kBytesPerAttribute) / Budget::kAttributeBytesPerSourceByte -
+      std::string_view("data-x").size();
+  ASSERT_THAT(document.svgElement().setAttribute("data-x", std::string(valueLength, 'x')),
+              Succeeds());
+
+  rect.removeAttribute("style");
+  EXPECT_THAT(rect.getAttribute("style"), testing::Eq(std::nullopt));
+  EXPECT_THAT(view.sourceText(), testing::Not(testing::HasSubstr("style")));
+  SVGDocument expected = ParseOrFail(view.sourceText());
+  editor::tests::CompareBitmapToBitmap(RenderDocument(document), RenderDocument(expected),
+                                       "remove_style_without_room_for_other_properties",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// Where the element of a \ref StylePayloadLimitCase is.
+enum class StylePayloadElement {
+  DetachedWithSourceView,  ///< Not in the tree of a document with a source view.
+  Detached,                ///< Not in the tree of a document without a source view.
+  Attached,                ///< In the tree of a document without a source view.
+};
+
+struct StylePayloadLimitCase {
+  std::string_view name;
+  std::string_view attribute;
+  std::string_view smallValue;
+  std::string_view longValuePrefix;
+  StylePayloadElement element;
+};
+
+void PrintTo(const StylePayloadLimitCase& testCase, std::ostream* os) {
+  *os << testCase.name;
+}
+
+class StylePayloadLimitTests : public testing::TestWithParam<StylePayloadLimitCase> {
+protected:
+  SVGDocument makeDocument() {
+    if (GetParam().element == StylePayloadElement::DetachedWithSourceView) {
+      view_ = OpenWithSmallLimit(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
+      return view_->document();
+    }
+    SVGDocument document;
+    Registry& registry = document.registry();
+    registry.ctx().erase<components::ParsedPayloadResourceBudget>();
+    components::ParsedPayloadResourceBudget::Limits limits;
+    limits.maximumRetainedBytes = kSmallPayloadLimit;
+    registry.ctx().emplace<components::ParsedPayloadResourceBudget>(limits);
+    return document;
+  }
+
+  static std::size_t MaskLayerCount(const SVGElement& element) {
+    const PropertyRegistry* style = element.specifiedStyle();
+    return style != nullptr && style->maskImage.get() ? style->maskImage.get()->size() : 0;
+  }
+
+private:
+  /// Keeps the source view of the document, if it has one.
+  std::optional<source::SourceView> view_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    ElementsOutsideTheSource, StylePayloadLimitTests,
+    testing::Values(StylePayloadLimitCase{"DetachedStyle", "style", "mask: url(#m)",
+                                          "mask: ", StylePayloadElement::DetachedWithSourceView},
+                    StylePayloadLimitCase{"DetachedMask", "mask", "url(#m)", "",
+                                          StylePayloadElement::DetachedWithSourceView},
+                    StylePayloadLimitCase{"DetachedStyleWithoutSourceView", "style",
+                                          "mask: url(#m)", "mask: ", StylePayloadElement::Detached},
+                    StylePayloadLimitCase{"DetachedMaskWithoutSourceView", "mask", "url(#m)", "",
+                                          StylePayloadElement::Detached},
+                    StylePayloadLimitCase{"ProgrammaticStyle", "style", "mask: url(#m)",
+                                          "mask: ", StylePayloadElement::Attached},
+                    StylePayloadLimitCase{"ProgrammaticMask", "mask", "url(#m)", "",
+                                          StylePayloadElement::Attached}),
+    [](const testing::TestParamInfo<StylePayloadLimitCase>& info) {
+      return std::string(info.param.name);
+    });
+
+TEST_P(StylePayloadLimitTests, SetAttributeOverTheLimitChangesNothing) {
+  const StylePayloadLimitCase& param = GetParam();
+  SVGDocument document = makeDocument();
+  SVGRectElement rect = SVGRectElement::Create(document);
+  if (param.element == StylePayloadElement::Attached) {
+    ASSERT_THAT(document.svgElement().appendChild(rect), Succeeds());
+  }
+  ASSERT_THAT(rect.setAttribute(param.attribute, param.smallValue), Succeeds());
+  ASSERT_THAT(MaskLayerCount(rect), testing::Eq(1u));
+
+  std::string manyLayers(param.longValuePrefix);
+  for (int i = 0; i < 64; ++i) {
+    manyLayers += i == 0 ? "0" : ",0";
+  }
+  EXPECT_THAT(rect.setAttribute(param.attribute, manyLayers),
+              IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(rect.getAttribute(param.attribute), testing::Optional(testing::Eq(param.smallValue)));
+  EXPECT_THAT(MaskLayerCount(rect), testing::Eq(1u));
+
+  // INVARIANT: A refused call leaves no charge that would refuse a later value.
+  const std::string twoLayers = std::string(param.smallValue) + ",url(#n)";
+  EXPECT_THAT(rect.setAttribute(param.attribute, twoLayers), Succeeds());
+  EXPECT_THAT(rect.getAttribute(param.attribute), testing::Optional(testing::Eq(twoLayers)));
+  EXPECT_THAT(MaskLayerCount(rect), testing::Eq(2u));
 }
 
 TEST(TypedSetterParityTests, SetTransformListReturnsFalseOverBudgetAndKeepsOverride) {

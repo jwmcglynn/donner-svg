@@ -115,14 +115,13 @@ Released 2026-10-23. See [RELEASE_NOTES.md](../RELEASE_NOTES.md) for the full no
 ### Structured Editing
 
 - **Structured editing API** (#598): `SVGDocument::setElementAttribute`, `insertElement`,
-  `removeElement`, and `setElementTextContent` return an `ApplySourceEditResult` whose
-  `XMLMutation` stream drives incremental re-render through the ECS
+  `removeElement`, and `setElementTextContent` return an `ApplySourceEditResult` and drive
+  incremental re-render through the ECS
   (`donner/svg/tests/SVGInvalidation_tests.cc`).
-- **Partial re-parsing** (#598): `XMLIncrementalParser` and `XMLDocument::applySourceEdit` reparse
-  the smallest affected scope (an attribute value, opening tag, text node, or element subtree)
-  and splice the result into the live document.
+- **Partial re-parsing** (#598): `SourceView::applyEdit` reparses a bounded run of siblings around
+  the changed text and splices the result into the live document.
 - **Reverse serialization** (#598): Canvas and DOM operations emit byte-level `XMLSourceDelta`s
-  through `XMLSourceStore`, and `DocumentSyncController::mirrorSourceDeltas` replays them into the
+  through `SourceView`, and `DocumentSyncController::mirrorSourceDeltas` replays them into the
   source pane in place, preserving the surrounding text and formatting. See
   [structured_source_editing](structured_source_editing.md).
 - **Invalid-region tolerance** (#531): `DocumentSyncController::syncParseErrorMarkers` surfaces
@@ -307,7 +306,7 @@ Conformance under v0.5).
       include `transform-box` ([#1241](https://github.com/jwmcglynn/donner/issues/1241)),
       `text-overflow` ([#1242](https://github.com/jwmcglynn/donner/issues/1242)), the remaining
       CSS Text 3 properties ([#1244](https://github.com/jwmcglynn/donner/issues/1244)),
-      `line-height` and `vertical-align` ([#1245](https://github.com/jwmcglynn/donner/issues/1245)),
+      `line-height` on inline elements ([#1245](https://github.com/jwmcglynn/donner/issues/1245)),
       OpenType feature and variation control
       ([#1247](https://github.com/jwmcglynn/donner/issues/1247)), and the remaining text
       decoration properties ([#1248](https://github.com/jwmcglynn/donner/issues/1248)).

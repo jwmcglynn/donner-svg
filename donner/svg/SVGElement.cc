@@ -201,7 +201,8 @@ bool IsUseGeometryAttribute(std::string_view name) {
 bool SetCoreXMLAttribute(SVGElement& element, const xml::XMLQualifiedNameRef& name,
                          std::string_view value) {
   if (IsUseHrefAttribute(element.unsafeEntityHandle(), name)) {
-    // The stored attribute feeds `[href]` selectors; retargeting itself needs no restyle.
+    // INVARIANT: A stylesheet can select on the stored attribute, as `[href]` does. Retargeting the
+    // `<use>` does not match its rules again, so the old style would stay.
     if (components::StyleSystem().anyStylesheetUsesAttributeInSelector(
             *element.unsafeEntityHandle().registry(), name.name)) {
       markNeedsFullStyleRecompute(element.unsafeEntityHandle());
@@ -320,14 +321,23 @@ void propagateStyleDirtyToDescendants(EntityHandle handle) {
     markDirty(descendant, components::DirtyFlagsComponent::Style |
                               components::DirtyFlagsComponent::Paint |
                               components::DirtyFlagsComponent::RenderInstance);
-    // The font properties inherit, so an ancestor edit restyles the text roots beneath it.
+    // INVARIANT: The font properties inherit, so an edit of an ancestor changes the text below it.
+    // An old layout would keep drawing the old glyphs.
     if (descendant.all_of<components::TextRootComponent>()) {
       (void)components::InvalidateTextLayout(descendant);
     }
   });
 }
 
-// A narrow pass must collect every affected element before removing any old style records.
+/**
+ * Restyle only the elements that a change of one attribute can affect. All of them are collected
+ * before any old style is removed, so a refusal changes nothing.
+ *
+ * @param handle The written element.
+ * @param attribute Name of the changed attribute.
+ * @param changedClasses Class names that were added or removed, if \p attribute is `class`.
+ * @return False if the change needs a restyle of the whole document.
+ */
 bool TryNarrowStyleEdit(EntityHandle handle, std::string_view attribute,
                         std::span<const std::string_view> changedClasses = {}) {
   using components::SelectorDependency;
@@ -404,8 +414,15 @@ void MarkFullClassOrStyleEdit(EntityHandle handle) {
   propagateStyleDirtyToDescendants(handle);
 }
 
-// Most class lists have only a few names. Bound the pairwise token comparisons; an oversized
-// list uses the existing whole-document restyle.
+/**
+ * Restyle only the elements that a change of one attribute can affect, see \ref TryNarrowStyleEdit.
+ * Each old class name is compared with each new one, so long class lists are refused.
+ *
+ * @param handle The written element, which must still have its old class names.
+ * @param attribute Name of the changed attribute.
+ * @param next New value, if \p attribute is `class`.
+ * @return False if the change needs a restyle of the whole document.
+ */
 bool RouteStyleEdit(EntityHandle handle, std::string_view attribute, std::string_view next) {
   if (attribute != "class") {
     return TryNarrowStyleEdit(handle, attribute);
@@ -450,14 +467,13 @@ constexpr uint16_t kCompositingDirtyFlags = components::DirtyFlagsComponent::Sty
 void markCompositingDirty(EntityHandle handle) {
   invalidateComputedStyle(handle);
   markDirty(handle, kCompositingDirtyFlags);
-  // Text layout memoizes span styles; dropping it sends the frame through the full rebuild.
+  // INVARIANT: Text layout keeps the opacity of each span, which `opacity: inherit` can take from
+  // this element. An old layout, here or below, would draw the old value.
   (void)components::InvalidateTextLayout(handle);
 
   ForEachStyleDescendant(handle, [](EntityHandle desc) {
     components::StyleSystem().invalidateComputed(desc);
     markDirty(desc, kCompositingDirtyFlags);
-    // Text below the written element memoizes each span's opacity, which `opacity: inherit`
-    // ties to this element, so its layout is dropped too (taking the full rebuild).
     if (desc.all_of<components::TextRootComponent>()) {
       (void)components::InvalidateTextLayout(desc);
     }
@@ -496,6 +512,8 @@ parser::PropertyParseFnParams InitialElementAttributeParams(ElementType elementT
   return params;
 }
 
+/// Restyle after an edit of the attribute \p name if a stylesheet selects on it. The value is
+/// stored as an attribute, so a selector such as `[transform]` can match differently then.
 void MarkSelectorSensitivePresentationEdit(EntityHandle handle, std::string_view name,
                                            TryStyleEdit route) {
   if (components::StyleSystem().anyStylesheetUsesAttributeInSelector(*handle.registry(), name) &&
@@ -504,15 +522,8 @@ void MarkSelectorSensitivePresentationEdit(EntityHandle handle, std::string_view
   }
 }
 
-/**
- * Mark the invalidation a successful presentation-attribute write needs.
- *
- * @param handle The written element.
- * @param elementType The element's type.
- * @param name The attribute name as written.
- * @param actualName The presentation attribute it maps to (`gradientTransform` maps to
- *   `transform`).
- */
+/// Restyle after an edit of the attribute \p name through \p route. Returns false, and changes
+/// nothing, if the edit is not \p eligible or needs a restyle of the whole document.
 bool RoutePresentationStyleEdit(EntityHandle handle, std::string_view name, bool eligible,
                                 TryStyleEdit route) {
   if (!eligible || !route || !route(handle, name, {})) {
@@ -530,9 +541,6 @@ bool TryMarkFastPathPresentationAttributeDirty(EntityHandle handle, ElementType 
                                                bool commonProperty, TryStyleEdit route,
                                                bool markSettledTransformPaint) {
   if (actualName == "transform") {
-    // The value is stored as an attribute, and attributes are a live selector input:
-    // `[transform]`, `[transform="..."]` and combinators keyed on them can change matches.
-    // Preserve the ordinary transform-only path when no stylesheet uses the attribute.
     MarkSelectorSensitivePresentationEdit(handle, name, route);
     components::LayoutSystem().invalidate(handle);
     if (markSettledTransformPaint) {
@@ -542,7 +550,6 @@ bool TryMarkFastPathPresentationAttributeDirty(EntityHandle handle, ElementType 
     return true;
   }
   if (actualName == "opacity" && elementType != ElementType::Stop) {
-    // Preserve the compositing-only path when no stylesheet selects on the attribute.
     MarkSelectorSensitivePresentationEdit(handle, name, route);
     markCompositingDirty(handle);
     return true;
@@ -555,6 +562,19 @@ bool TryMarkFastPathPresentationAttributeDirty(EntityHandle handle, ElementType 
   return false;
 }
 
+/**
+ * Mark the invalidation a successful presentation-attribute write needs.
+ *
+ * @param handle The written element.
+ * @param elementType The element's type.
+ * @param name The attribute name as written.
+ * @param actualName The presentation attribute it maps to (`gradientTransform` maps to
+ *   `transform`).
+ * @param commonProperty Whether the attribute is a CSS property of all elements, unlike `cx`.
+ * @param route Function that restyles only the affected elements, or null to restyle all.
+ * @param markSettledTransformPaint Whether to mark the element and its descendants as moved if the
+ *   attribute is a transform.
+ */
 void MarkPresentationAttributeDirty(EntityHandle handle, ElementType elementType,
                                     std::string_view name, std::string_view actualName,
                                     bool commonProperty, TryStyleEdit route,
@@ -567,11 +587,10 @@ void MarkPresentationAttributeDirty(EntityHandle handle, ElementType elementType
                                                 commonProperty, route, markSettledTransformPaint)) {
     return;
   }
-  // For CSS properties (fill, stroke, etc.) and element-specific attributes (cx, cy, r, d,
-  // etc.), mark style cascade + shape dirty.
   const bool useGeometry = elementType == ElementType::Use && IsUseGeometryAttribute(actualName);
-  // A rectangle's element-specific properties feed the same retained path preparation as
-  // stylesheet geometry. Route their selector dependencies and shadow occurrences together.
+  // INVARIANT: Of the element-specific attributes, only those of a rectangle take the narrow route,
+  // because they feed the same retained path as stylesheet geometry. The others need the full
+  // restyle below.
   const bool localProperty = commonProperty || elementType == ElementType::Rect;
   if (RoutePresentationStyleEdit(handle, name, localProperty && !useGeometry, route)) {
     return;
@@ -602,7 +621,8 @@ bool RemovePresentationDeclaration(const ElementAnchor& handle, DocumentWriteAcc
                                    TryStyleEdit route) {
   using Clear = PropertyRegistry::PresentationAttributeClear;
   if (name == "transform" || !PropertyRegistry::isPresentationAttributeName(name)) {
-    // The typed reset must see a pending variable before clearing it, so it invalidates style.
+    // INVARIANT: Leave a pending variable in place. The caller resets the typed value, and that
+    // restyles a transform or a `<use>` size only if it still finds the variable.
     return false;
   }
   auto* style = handle.try_get<components::StyleComponent>(access);
@@ -614,8 +634,8 @@ bool RemovePresentationDeclaration(const ElementAnchor& handle, DocumentWriteAcc
     }
     MarkPresentationAttributeDirty(handle, elementType, name, name, true, route);
   } else if (result == Clear::NotSet) {
-    // The attribute may still be present, overridden by `style` or holding a value that did not
-    // parse, so a stylesheet selecting on it must re-match.
+    // INVARIANT: The attribute can still be there, overridden by `style` or with a value that does
+    // not parse. A stylesheet that selects on it has to match again.
     MarkSelectorSensitivePresentationEdit(handle, name, route);
   }
   return result != Clear::NotStored;
@@ -823,7 +843,8 @@ void ElementAnchor::release() noexcept {
     return;
   }
 
-  // Collect only if this was the last wrapper of a detached node that still has its component.
+  // INVARIANT: Try to free the node only after what can be its last wrapper. The other reference is
+  // the one of the component. Without this check, each release would wait for write access.
   const std::uint32_t before = State::Release(std::exchange(externalRefs_, nullptr));
   if (before != (2 * State::kReference | State::kDetached) || !documentHandle_ ||
       entity_ == entt::null) {
@@ -872,7 +893,8 @@ namespace {
 
 /// Whether XML source can hold this name, given as written and split into prefix and local name.
 bool IsWritableName(const std::string& name, const xml::XMLQualifiedNameRef& splitName) {
-  // The tag parser does not check the encoding of the name.
+  // INVARIANT: The tag parser does not check the encoding of the name, so EscapeTextContent has to
+  // refuse characters that XML does not allow.
   return xml::EscapeTextContent(name).has_value() &&
          xml::XMLParser::IsCompleteOpeningTag("<" + name + "/>", splitName);
 }
@@ -897,7 +919,6 @@ bool IsValidAttributeName(const xml::XMLQualifiedNameRef& attributeName) {
   const std::string_view localName =
       colon == std::string_view::npos ? nameView : nameView.substr(colon + 1);
 
-  // Nearly every name is plain ASCII, which needs no parser.
   if (IsAsciiName(localName) && (colon == std::string_view::npos || IsAsciiName(prefix))) {
     return true;
   }
@@ -973,7 +994,8 @@ Expected<SVGElement, DomError> SVGElement::CreateElement(SVGDocument& document,
 
   DocumentMutationBatch mutation = CreateElementMutationBatch(document);
   const EntityHandle handle = CreateEmptyEntity(mutation.access());
-  // The factory keeps an existing tag name, which can have a prefix.
+  // INVARIANT: Set the name before the factory runs. It keeps this name, but would create one
+  // without the prefix.
   handle.emplace<donner::components::TreeComponent>(tagName);
 
   std::optional<SVGElement> result;
@@ -1059,8 +1081,8 @@ void SVGElement::setIdImpl(std::string_view id) {
   if (const auto* existing = handle_.try_get<components::IdComponent>()) {
     previousId = existing->id();
   }
-  // Explicitly remove and re-create, so that SVGDocumentContext can update its
-  // id-to-entity map.
+  // INVARIANT: Remove the component and create a new one. SVGDocumentContext aborts if one is
+  // replaced, because it could no longer count the elements that have the old ID.
   handle_.remove<components::IdComponent>(access);
   if (!id.empty()) {
     handle_.emplace<components::IdComponent>(access, RcString(id));
@@ -1107,7 +1129,7 @@ void SVGElement::setClassNameImpl(std::string_view name) {
   const RcString next(name);
   bool routed = false;
   if constexpr (kLiveStyle) {
-    // The live router reads the old class tokens before this writer replaces their storage.
+    // INVARIANT: Route the edit before the class changes. It compares the old names with the new.
     routed = RouteStyleEdit(handle_, "class", next);
   }
   if (!name.empty()) {
@@ -1322,7 +1344,9 @@ std::optional<ParseDiagnostic> SVGElement::setStyleImpl(std::string_view style) 
     candidate = *existing;
   }
   const bool parsed = candidate.setStyle(style);
-  if (parsed && !SyncExpandedStylePayload(handle_, candidate)) {
+  // INVARIANT: Removing the style only frees memory, so it is never refused. If the properties that
+  // remain do not fit, the element keeps the charge that it had.
+  if (parsed && !SyncExpandedStylePayload(handle_, candidate) && !style.empty()) {
     if (auto* existing = handle_.try_get<components::StyleComponent>(access)) {
       existing->styleParseRejected = true;
     }
@@ -1530,7 +1554,8 @@ void MarkPresentationVariableReplacement(const ElementAnchor& handle, DocumentWr
   const bool usesFastPath =
       name == "transform" || (elementType == ElementType::Use && IsUseGeometryAttribute(name));
   if (usesFastPath && (previouslyPendingVariable || HasPendingPresentationVariable(handle, name))) {
-    // The ordinary transform or `<use>` geometry path does not redo the cascade.
+    // INVARIANT: The fast path does not redo the cascade, which has to resolve or drop the
+    // variable.
     MarkFullClassOrStyleEdit(handle);
   }
 }
@@ -1586,13 +1611,12 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(std::string_view n
   if (IsTimingFill(name, *this)) {
     return false;
   }
-  // A rejected probe must leave the currently presented animation untouched.
+  // INVARIANT: Do not use handle_.mutationBatch(), which restores the value from before the
+  // animation. A value that is refused must leave the presented animation as it is.
   DocumentWriteAccess probeAccess = handle_.writeAccess();
   DocumentMutationBatch mutation(probeAccess.documentState(), true);
   DocumentWriteAccess& access = mutation.access();
 
-  // The element's type is read several times below, and each read is an ECS component lookup.
-  // Resolve it once; the type cannot change while this call runs.
   const ElementType elementType = type();
   const std::string_view actualName = ResolvedPresentationAttributeName(elementType, name);
 
@@ -1600,7 +1624,6 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(std::string_view n
       syncSource != nullptr ? getAttribute(xml::XMLQualifiedNameRef(name)) : std::nullopt;
   const bool initial = applied == PresentationValue::Initial;
   const bool previouslyPendingVariable = HasPendingPresentationVariable(handle_, actualName);
-  // Try common CSS properties first (fill, stroke, opacity, transform, etc.).
   auto trySetResult =
       TrySetCommonPresentationAttribute(handle_, access, actualName, initial ? "initial" : value);
 
@@ -1611,7 +1634,6 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(std::string_view n
 
   const bool commonProperty = trySetResult.result();
   if (!commonProperty) {
-    // Try element-specific presentation attributes (cx, cy, r, rx, ry, d, etc.).
     trySetResult = parser::ParsePresentationAttribute(
         elementType, handle_, actualName,
         initial ? InitialElementAttributeParams(elementType, actualName)
@@ -1619,7 +1641,6 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(std::string_view n
   }
 
   if (trySetResult.hasResult() && trySetResult.result()) {
-    // Set succeeded, so store the attribute value (and sync the XML source when called directly).
     if (!StorePresentationAttribute(handle_, access, name, value, syncSource)) {
       if constexpr (kLiveStyle) {
         if (previousAttrValue.has_value()) {
@@ -1761,7 +1782,8 @@ namespace {
 [[gnu::always_inline]] inline void MarkSettledTransform(const ElementAnchor& handle,
                                                         std::string_view name) {
   if (name == "transform") {
-    // XML-sourced transforms must reraster filtered layers at their settled position.
+    // INVARIANT: The paint flag tells the compositor that the element stays at this transform.
+    // Without it, a filtered layer can keep the pixels from before the move.
     markDirty(handle, components::DirtyFlagsComponent::Paint);
   }
 }
@@ -1990,9 +2012,8 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualif
     return std::move(lineResult.diagnostic);
   }
 
-  // If it's not in the list above, it may be presentation attribute.
-  // TODO(jwmcglynn): Add support for namespace when parsing presentation attributes.
-  // Only parse empty namespaces for now.
+  // SPEC: SVG 2, section 6.6 (Presentation attributes): only the listed attributes are
+  // presentation attributes, and none of them has a prefix. Others must not affect the cascade.
   if (name.namespacePrefix.empty()) {
     auto trySetResult = trySetPresentationAttributeImpl<kLiveStyle>(
         name.name, value, nullptr, PresentationValue::Authored, markSettledTransformPaint);
@@ -2001,7 +2022,6 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualif
       if (markSettledTransformPaint) {
         MarkSettledTransform(handle_, name.name);
       }
-      // Early-return since if this succeeds, the attribute has already been stored.
       return std::nullopt;
     }
 
@@ -2011,7 +2031,6 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualif
     }
   }
 
-  // Otherwise store as a generic attribute.
   markNeedsFullStyleRecompute(handle_);
   handle_.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
       *handle_.registry(), name, RcString(value));
@@ -2060,8 +2079,6 @@ template <bool kLiveStyle>
 void SVGElement::removeAttributeImpl(const xml::XMLQualifiedNameRef& name) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
-  // TODO: Namespace support for these attributes
-  // First check some special cases which will never be presentation attributes.
   if (name == xml::XMLQualifiedNameRef("id")) {
     setIdImpl<kLiveStyle>("");
   } else if (name == xml::XMLQualifiedNameRef("class")) {
@@ -2083,8 +2100,6 @@ void SVGElement::removeAttributeImpl(const xml::XMLQualifiedNameRef& name) {
       removedDecl = RemovePresentationDeclaration(handle_, access, type(), name.name, nullptr);
     }
     if (!removedDecl) {
-      // Element-specific attributes reset their typed state and require a full restyle unless
-      // `<use>` geometry can take its retained invalidation path.
       auto resetResult = trySetPresentationAttributeImpl<kLiveStyle>(name.name, "initial", nullptr,
                                                                      PresentationValue::Initial);
       FinishElementSpecificAttributeRemoval(handle_, type(), name.name, hadPendingVariable,
@@ -2092,7 +2107,6 @@ void SVGElement::removeAttributeImpl(const xml::XMLQualifiedNameRef& name) {
     }
   }
 
-  // Remove any storage for this attribute.
   handle_.get_or_emplace<donner::components::AttributesComponent>(access).removeAttribute(
       *handle_.registry(), name);
   ApplyStylesheetMedia(handle_.resolve(), type(), name, "");
@@ -2446,8 +2460,8 @@ Expected<void, DomError> SVGElement::removeChild(const SVGElement& child) {
 void SVGElement::remove() {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   SVGDocument document = ownerDocument();
-  // The document root cannot be removed. remove() has no result, so this is a silent no-op;
-  // SVGDocument::removeElement returns a diagnostic for the same request.
+  // INVARIANT: A document always has its root element. SVGDocument::removeElement returns a
+  // diagnostic for the same request, but this function has no result.
   if (*this == document.svgElement()) {
     return;
   }
@@ -2511,14 +2525,14 @@ RcString SVGElement::textContent() const {
 
 Expected<void, DomError> SVGElement::setTextContent(std::string_view text) {
   SVGDocument document = ownerDocument();
-  // Combines the source edit and the tree change into one revision.
+  // INVARIANT: Count the source edit and the tree change as one revision, not as two changes.
   DocumentMutationBatch batch(*document.handle());
   const EntityHandle element = handle_.resolve();
   if (std::optional<RcString> refusal = details::WhyTextCannotBeStored(element, text.size())) {
     return Unexpected(DomError{DomErrorType::OperationError, std::move(*refusal)});
   }
 
-  // The text can refer to the source or to text that this call replaces.
+  // INVARIANT: Copy the text first. It can refer to the source or to text that this call replaces.
   const RcString newText(text);
   if (HasTreeObserver(*element.registry())) {
     if (TreeContentIsText(element, newText) && textContent() == newText) {
@@ -2588,7 +2602,8 @@ std::vector<TransformFunction> SVGElement::transformListAttribute(std::string_vi
   if (const auto* component = components::BaseTransform(*handle_.registry(), handle_.entity());
       component && component->transform.specificity == css::Specificity::Override()) {
     if (const CssTransform* cssTransform = component->transform.getStoredValue()) {
-      // The typed setters only store a constant matrix, so it does not depend on the context.
+      // INVARIANT: Only LayoutSystem::setRawEntityFromParentTransform stores a transform with this
+      // specificity. It is a constant matrix, so any box and font metrics give the same result.
       return {TransformFunction::Matrix(cssTransform->compute(Box2d(), FontMetrics()))};
     }
   }
@@ -2610,8 +2625,8 @@ bool SVGElement::setTransformListAttribute(std::string_view name,
   }
 
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  // Write the attribute before clearing a typed-setter override so a refused write leaves the
-  // element unchanged.
+  // INVARIANT: Write the attribute before the override is cleared, so that a refused write leaves
+  // the element unchanged.
   if (!setAttribute(xml::XMLQualifiedNameRef(name), value).has_value()) {
     return false;
   }
@@ -2729,7 +2744,7 @@ EntityHandle SVGElement::CreateEmptyEntity(DocumentWriteAccess& access) {
 
 void SVGElement::CreateEntityOn(EntityHandle handle, const xml::XMLQualifiedNameRef& tagName,
                                 ElementType type) {
-  // An element of an XML node already has a tree component.
+  // INVARIANT: Keep an existing tree component. It has the name and the links of an XML node.
   if (!handle.all_of<donner::components::TreeComponent>()) {
     handle.emplace<donner::components::TreeComponent>(tagName);
   }

@@ -8,7 +8,9 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/DomError.h"
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/Expected.h"
 #include "donner/base/FileOffset.h"
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
@@ -18,7 +20,6 @@
 
 namespace donner::xml {
 
-// Forward declaration, #include "donner/base/xml/XMLDocument.h"
 class XMLDocument;
 namespace internal {
 XMLDocument EnsureXMLDocumentFromRegistry(std::shared_ptr<Registry> registry);
@@ -246,6 +247,10 @@ public:
   /**
    * Get the value of this node, which depends on the node type. For nodes without a value, this
    * will return \c std::nullopt.
+   *
+   * The parser sets the value of an element to the text of one of its text nodes, usually the last
+   * one. Later changes of the text do not always update it, so read the text of an element from its
+   * text nodes.
    */
   std::optional<RcString> value() const;
 
@@ -500,52 +505,58 @@ public:
    * Insert \p newNode as a child, before \p referenceNode. If \p referenceNode is std::nullopt,
    * append the child.
    *
-   * If \p newNode is already in the tree, it is first removed from its parent. However, if
-   * inserting the child will create a cycle, the behavior is undefined.
+   * If \p newNode is already in the tree, it is first removed from its parent. Inserting a node
+   * before itself changes nothing.
    *
    * If a document model is built on this document, it also reads the inserted node and its
    * descendants once they are part of the document.
    *
    * @param newNode New node to insert.
-   * @param referenceNode A child of this node to insert \p newNode before, or \c std::nullopt. Must
-   * be a child of the current node.
+   * @param referenceNode A child of this node to insert \p newNode before, or \c std::nullopt.
+   * @return Success, or a \ref DomError that leaves the tree unchanged:
+   * \ref DomErrorType::WrongDocumentError if \p newNode belongs to another document,
+   * \ref DomErrorType::HierarchyRequestError if it is this node or an ancestor of it, or
+   * \ref DomErrorType::NotFoundError if \p referenceNode is not a child of this node.
    */
-  void insertBefore(const XMLNode& newNode, std::optional<XMLNode> referenceNode);
+  Expected<void, DomError> insertBefore(const XMLNode& newNode,
+                                        std::optional<XMLNode> referenceNode);
 
   /**
    * Append \p child as a child of the current node.
    *
-   * If child is already in the tree, it is first removed from its parent. However, if inserting
-   * the child will create a cycle, the behavior is undefined.
+   * If child is already in the tree, it is first removed from its parent.
    *
    * If a document model is built on this document, it also reads the appended node and its
    * descendants once they are part of the document.
    *
    * @param child Node to append.
+   * @return Success, or a \ref DomError that leaves the tree unchanged, see \ref insertBefore.
    */
-  void appendChild(const XMLNode& child);
+  Expected<void, DomError> appendChild(const XMLNode& child);
 
   /**
    * Replace \p oldChild with \p newChild in the tree, removing \p oldChild and inserting \p
    * newChild in its place.
    *
-   * If \p newChild is already in the tree, it is first removed from its parent. However, if
-   * inserting the child will create a cycle, the behavior is undefined.
+   * If \p newChild is already in the tree, it is first removed from its parent. Replacing a node
+   * with itself changes nothing.
    *
    * If a document model is built on this document, it also reads the new child and its descendants
    * once they are part of the document.
    *
    * @param newChild New child to insert.
-   * @param oldChild Old child to remove, must be a child of the current node.
+   * @param oldChild Old child to remove.
+   * @return Success, or a \ref DomError that leaves the tree unchanged, see \ref insertBefore.
    */
-  void replaceChild(const XMLNode& newChild, const XMLNode& oldChild);
+  Expected<void, DomError> replaceChild(const XMLNode& newChild, const XMLNode& oldChild);
 
   /**
    * Remove \p child from this node.
    *
-   * @param child Child to remove, must be a child of the current node.
+   * @param child Child to remove.
+   * @return Success, or \ref DomErrorType::NotFoundError if \p child is not a child of this node.
    */
-  void removeChild(const XMLNode& child);
+  Expected<void, DomError> removeChild(const XMLNode& child);
 
   /**
    * Remove this node from its parent, if it has one. Has no effect if this has no parent.
@@ -560,13 +571,15 @@ public:
   /// caller instead of reporting it through
   /// \ref donner::components::TreeMutationContext::directChange. A document model does not see the
   /// change unless the caller applies that mutation.
-  void insertBeforeWithoutReport(const XMLNode& newNode, std::optional<XMLNode> referenceNode);
+  Expected<void, DomError> insertBeforeWithoutReport(const XMLNode& newNode,
+                                                     std::optional<XMLNode> referenceNode);
 
   /// \ref appendChild without a report, see \ref insertBeforeWithoutReport.
-  void appendChildWithoutReport(const XMLNode& child);
+  Expected<void, DomError> appendChildWithoutReport(const XMLNode& child);
 
   /// \ref replaceChild without a report, see \ref insertBeforeWithoutReport.
-  void replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& oldChild);
+  Expected<void, DomError> replaceChildWithoutReport(const XMLNode& newChild,
+                                                     const XMLNode& oldChild);
 
   /// \ref setAttribute without notifying the document observer or model hooks.
   void setAttributeWithoutReport(const XMLQualifiedNameRef& name, std::string_view value);

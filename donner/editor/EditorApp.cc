@@ -179,10 +179,8 @@ bool GeometryIntersectsRect(const svg::SVGGeometryElement& geometry, const Box2d
     strokeStyle.cap = ToLineCap(style.strokeLinecap.get().value());
     strokeStyle.join = ToLineJoin(style.strokeLinejoin.get().value());
     strokeStyle.miterLimit = style.strokeMiterlimit.get().value();
-    // Hit testing is a document-space predicate: the result is intersected
-    // against a document-space rect and never rasterized, so the flattening
-    // tolerance belongs in path-local units and must not follow the view zoom
-    // (that would make marquee hits depend on the zoom level).
+    // INVARIANT: Flatten in path units, not by the view zoom, or a marquee would select different
+    // elements at different zoom levels. The outline is only intersected, never drawn.
     const Path strokePath = spline->strokeToFill(strokeStyle, Path::kLocalFlattenTolerance);
     return FilledPathIntersectsRect(strokePath, FillRule::NonZero, documentFromGeometry,
                                     documentRect);
@@ -300,7 +298,8 @@ std::optional<std::string> MergeStyleProperty(std::string_view existingStyle,
   const std::vector<css::Declaration> existing =
       DeclarationListParser::ParseOnlyDeclarations(existingStyle, nullptr, &existingSpellings);
 
-  // Keep the spelling of a property name that the style already declares, such as `FILL`.
+  // INVARIANT: Reuse the spelling of a property name that the style already declares, such as
+  // `FILL`, so that the edit changes only its value.
   const RcString name = css::NormalizePropertyName(RcString(propertyName));
   for (std::size_t i = 0; i < existing.size(); ++i) {
     if (existing[i].name == name) {
@@ -1381,10 +1380,8 @@ std::optional<EditorCommand::TextSpanEdit> CoalesceStyleBodyEdits(
   }
   std::size_t firstStart = bodyEdits.front().startOffset;
   std::size_t lastEnd = bodyEdits.back().endOffset;
-  // When `<style>` has multiple chunks (e.g. Data + CDATA or comment-split PCDATA), `valueLocation`
-  // covers only one Data chunk. Expanding to the full body routes `applySourceEdit` through
-  // `ElementSubtree` so every untouched chunk survives in both XML source and
-  // `StylesheetComponent`.
+  // INVARIANT: Replace the whole body if `<style>` has several chunks, such as text and CDATA.
+  // `valueLocation` covers only one of them, and an edit of only that one would lose the others.
   if (IsPartialValueLocation(valueLoc, rawBody.size())) {
     firstStart = 0;
     lastEnd = rawBody.size();
@@ -1508,8 +1505,9 @@ bool AnyElementReferencesId(const svg::SVGElement& root, std::span<const RcStrin
   for (const svg::SVGElement& element : all) {
     for (const xml::XMLQualifiedNameRef& attrName : element.attributes()) {
       const std::optional<RcString> value = element.getAttribute(attrName);
-      // Every reference contains a '#', possibly escaped (`url(\23 a)`); one check per value
-      // decides it for every id.
+      // INVARIANT: Every reference contains a '#', which can be escaped, as in `url(\23 a)`.
+      // Checking that once for each value keeps this scan from testing every id against every
+      // attribute.
       if (!value.has_value() || value->str().find_first_of("#\\") == std::string_view::npos) {
         continue;
       }
@@ -1583,7 +1581,7 @@ bool IsLiftableStructuralGroup(const svg::SVGElement& element) {
   constexpr std::string_view kIdAttr = "id";
   for (const xml::XMLQualifiedNameRef& attr : element.attributes()) {
     if (!attr.namespacePrefix.empty()) {
-      return false;  // A namespaced attribute is not one of the two we allow.
+      return false;
     }
     if (attr.name == kIdAttr || attr.name == kLockedAttributeName) {
       continue;
@@ -1723,7 +1721,7 @@ std::vector<svg::SVGElement> AncestorsDeepestFirst(std::span<const svg::SVGEleme
     for (std::optional<svg::SVGElement> parent = element.parentElement();
          parent.has_value() && *parent != scopeRoot; parent = parent->parentElement()) {
       if (!visited.insert(EntityOf(*parent)).second) {
-        break;  // The rest of this chain was already collected.
+        break;
       }
       ancestors.emplace_back(ElementDepth(*parent), *parent);
     }
@@ -1779,7 +1777,8 @@ std::vector<svg::SVGElement> WithEmptiedGroups(std::vector<svg::SVGElement> dele
     deleted.insert(EntityOf(element));
   }
 
-  // Deepest first, so a nested group is decided before its parent.
+  // INVARIANT: Go from the deepest group up. A group can be empty only after its nested groups are
+  // decided.
   for (const svg::SVGElement& group : AncestorsDeepestFirst(deletable, scopeRoot)) {
     if (!deleted.contains(EntityOf(group)) && IsEmptiedGroup(group, deleted)) {
       deleted.insert(EntityOf(group));
@@ -1820,8 +1819,8 @@ bool AcceptsNewArtwork(const svg::SVGElement& layer) {
         svg::Visibility::Visible) {
       return false;
     }
-    // Opacity and display are not inherited, but a transparent or undisplayed ancestor still
-    // hides everything inside it.
+    // INVARIANT: Check every ancestor. Opacity and display are not inherited, but an ancestor that
+    // is transparent or not displayed hides everything inside it.
     for (std::optional<svg::SVGElement> element = layer; element.has_value();
          element = element->parentElement()) {
       const svg::PropertyRegistry& style = element->getComputedStyle();
@@ -1874,8 +1873,8 @@ svg::SVGElement ArtworkContainer(const svg::SVGElement& root,
 std::optional<std::string> UniqueLayerId(const svg::SVGDocument& document,
                                          const svg::SVGElement& scopeRoot,
                                          const DependentScanLimits& referenceScanLimits) {
-  // A dangling reference or a stylesheet selector that names a candidate would capture the new
-  // layer, so those ids are taken too.
+  // INVARIANT: Also avoid ids that only a dangling reference or a stylesheet selector names, or
+  // that reference would apply to the new layer.
   const ReferencedIds taken = CollectReferencedIds(document, referenceScanLimits);
   if (!taken.complete) {
     return std::nullopt;
@@ -1887,9 +1886,8 @@ std::optional<std::string> UniqueLayerId(const svg::SVGDocument& document,
       ++layerCount;
     }
   }
-  // The candidates are distinct and differ in more than case, so each collected id names at most
-  // one and one of the first `ids + caseInsensitiveIds + 1` is free: the loop is linear in the
-  // collected ids even when a document defines `layer-1` ... `layer-N` itself.
+  // INVARIANT: The loop is linear in the collected ids. The candidates differ in more than case, so
+  // each id names at most one of them, and one of the first `ids + caseInsensitiveIds + 1` is free.
   const std::size_t maxAttempts = taken.ids.size() + taken.caseInsensitiveIds.size();
   for (std::size_t attempt = 0; attempt <= maxAttempts; ++attempt) {
     std::string candidate = "layer-" + std::to_string(layerCount + 1u + attempt);
@@ -1981,6 +1979,10 @@ std::vector<svg::SVGElement> ResolveSelectionRemapHints(
 EditorApp::EditorApp() = default;
 
 bool EditorApp::loadFromString(std::string_view svgBytes) {
+  if (!document_.loadFromString(svgBytes)) {
+    return false;
+  }
+
   selection_.clear();
   editingScope_.reset();
   focusedUse_.reset();
@@ -1995,17 +1997,11 @@ bool EditorApp::loadFromString(std::string_view svgBytes) {
   pendingSelectionAfterFlush_.reset();
   pendingReplacementSelectionAfterFlush_.reset();
   pendingSelectionRestoreOffsets_.reset();
-  const bool result = document_.loadFromString(svgBytes);
-  // A successful load resets the dirty state - the in-memory document
-  // now matches the last-loaded bytes. `setCurrentFilePath` should be
-  // called separately by the caller if the bytes came from a file.
-  if (result) {
-    hiddenElementAuthorDisplay_.clear();
-    hiddenElementDisplayPrunedVersion_ = document_.currentFrameVersion();
-    isDirty_ = false;
-    clearPasteError();
-  }
-  return result;
+  hiddenElementAuthorDisplay_.clear();
+  hiddenElementDisplayPrunedVersion_ = document_.currentFrameVersion();
+  isDirty_ = false;
+  clearPasteError();
+  return true;
 }
 
 void EditorApp::restoreSelectionAfterNextDocumentReplace(std::vector<std::size_t> openingOffsets) {
@@ -2018,7 +2014,8 @@ bool EditorApp::revertToCleanSource() {
     return false;
   }
 
-  if (!loadFromString(source)) {
+  const ParseResult<std::string> bytes = document_.encodeSource(source);
+  if (bytes.hasError() || !loadFromString(bytes.result())) {
     return false;
   }
 
@@ -2131,6 +2128,9 @@ bool EditorApp::flushFrame() {
   pruneHiddenElementDisplayCache();
 
   if (!appliedCommands) {
+    // INVARIANT: Consume the pending undo entry in a flush without commands too. A tool that
+    // flushes for each key, such as a text session, has nothing queued when it commits. The entry
+    // compares the source before and after.
     consumePendingDocumentSourceUndo();
     pendingReplacementSelectionAfterFlush_.reset();
     return false;
@@ -2216,6 +2216,8 @@ void EditorApp::consumePendingDocumentSourceUndo() {
   if (!pendingDocumentSourceUndo_.has_value()) {
     return;
   }
+  // INVARIANT: Record nothing while a gesture is open. It records one entry for all of its edits
+  // when it ends.
   if (undoGesture_.has_value()) {
     pendingDocumentSourceUndo_.reset();
     return;
@@ -2249,10 +2251,8 @@ void EditorApp::consumePendingDocumentSourceUndo() {
 }
 
 void EditorApp::pruneHiddenElementDisplayCache() {
-  // Elements detach through applied commands (deletes, replacements), a
-  // document replacement, and incremental structured source edits that bypass
-  // the queue; all of them advance the frame version. Prune only when it moved
-  // since the last prune, skipping frames with no document change.
+  // INVARIANT: Every way to detach an element advances the frame version: commands, a document
+  // replacement, and source edits that bypass the queue. If one did not, its entry would stay here.
   if (!document_.hasDocument() ||
       document_.currentFrameVersion() == hiddenElementDisplayPrunedVersion_) {
     return;
@@ -2263,16 +2263,15 @@ void EditorApp::pruneHiddenElementDisplayCache() {
     return;
   }
 
-  // The live root is the attachment test: walking a cached handle to its
-  // topmost ancestor must land on the current document's <svg>. Otherwise the
-  // entry belongs to a detached subtree or to a replaced document (whose root
-  // compares unequal by document identity).
+  // INVARIANT: An entry is attached only if its topmost ancestor is the root of the current
+  // document. A detached subtree ends elsewhere, and the root of a replaced document compares
+  // unequal.
   const svg::SVGElement root = document_.document().svgElement();
   std::erase_if(hiddenElementAuthorDisplay_, [&root](const auto& entry) {
     if (entry.first.entity() == entt::null ||
         !entry.first.withReadAccess(
             [](svg::DocumentReadAccess&, EntityHandle handle) { return handle.valid(); })) {
-      return true;  // Empty or stale handle: no document state worth retaining.
+      return true;
     }
 
     std::optional<svg::SVGElement> current = entry.first;
@@ -2293,9 +2292,8 @@ bool EditorApp::deleteSelectionWithUndo() {
     return false;
   }
 
-  // Locked elements and the document root are protected from deletion. Filter
-  // them out before ANY delete side effect - source undo, selection change, or
-  // DOM removal.
+  // INVARIANT: Remove locked elements and the root before any side effect, such as the undo entry
+  // or the selection change.
   DeletionPartition partition =
       PartitionSelectionForDeletion(selection_, document_.document().svgElement());
   std::vector<svg::SVGElement> lockedSelection = std::move(partition.kept);
@@ -2312,7 +2310,6 @@ bool EditorApp::deleteSelectionWithUndo() {
                                         /*preserveSelection=*/true);
   }
 
-  // Locked elements and the document root survive the delete and stay selected.
   if (lockedSelection.empty()) {
     setSelection(std::nullopt);
   } else {
@@ -2350,7 +2347,8 @@ std::optional<svg::SVGElement> EditorApp::addLayer(const DependentScanLimits& re
     return std::nullopt;
   }
 
-  // "Above" is paint order: insert after the layer holding the selection, or append on top.
+  // INVARIANT: Insert after the layer that holds the selection. Layers paint in document order, so
+  // the new one is then above it.
   std::optional<svg::SVGElement> referenceElement;
   if (!selection_.empty()) {
     if (const std::optional<svg::SVGElement> layer =
@@ -2390,8 +2388,9 @@ std::optional<InsertionTarget> EditorApp::insertionTarget() const {
     return std::nullopt;
   }
   const svg::SVGElement parent = insertionContainer();
-  // A shared definition is edited through its instance, so only its kind and lock matter; an
-  // isolated group must also be painted, as a layer must.
+  // INVARIANT: Check only the lock and the kind of a shared definition, because it is edited
+  // through its instance. An isolated group must also be painted, or the new artwork would be
+  // invisible.
   const bool accepted =
       focusedUse_.has_value()
           ? !IsLocked(parent) && IsArtworkContainerType(parent)
@@ -2407,9 +2406,8 @@ std::optional<InsertionTarget> EditorApp::insertionTarget() const {
       target.referenceElement = holder->nextSibling();
     }
   }
-  // Write access, not read access: `elementFromWorld` takes write access itself to lay out, and a
-  // nested write scope may not upgrade a read scope. Inside a shared definition, the focused
-  // instance's placement maps the definition onto the canvas.
+  // INVARIANT: Take write access, not read access. `elementFromWorld` takes write access to lay
+  // out, and that cannot be nested in a read scope.
   target.documentFromParent = parent.withWriteAccess([&parent](svg::DocumentWriteAccess&,
                                                                EntityHandle) {
     return parent.isa<svg::SVGGraphicsElement>()
@@ -2460,64 +2458,57 @@ bool EditorApp::reorderSelectedElement(ZOrder direction) {
   }
   svg::SVGElement element = selection_.front();
   if (IsLocked(element)) {
-    return false;  // Locked elements (or descendants of a locked group) don't move.
+    return false;
   }
   const std::optional<svg::SVGElement> parentOpt = element.parentElement();
   if (!parentOpt.has_value()) {
-    return false;  // The document root has no siblings to reorder among.
+    return false;
   }
   const svg::SVGElement parent = *parentOpt;
 
-  // Tree-aware Bring to Front / Send to Back. A naive sibling swap only reaches
-  // the front/back of the element's *own* group, so for a nested element "Bring
-  // to Front" appeared to do nothing (or left it behind other groups) - the
-  // "does not do what it says" report. When the element is nested inside groups
-  // that nothing depends on, lift it out to the document root so it lands at
-  // the absolute front/back of the whole paint-order tree. We only lift when
-  // `CanLiftToRoot` establishes that the crossed groups contribute no inherited
-  // state and that no stylesheet selector or reference observes the ancestry;
-  // otherwise we fall through to the within-parent sibling reorder below, which
-  // never moves the element across an ancestor.
+  // INVARIANT: Lift a nested element out to the root, because a move among its siblings only
+  // reaches the front or back of its group. Do it only if `CanLiftToRoot` finds that no crossed
+  // group adds inherited state and that nothing refers to the ancestry, or the drawing would
+  // change.
   const svg::SVGElement root = editingScope_.value_or(document_.document().svgElement());
   if (parent != root && (direction == ZOrder::BringToFront || direction == ZOrder::SendToBack) &&
       CanLiftToRoot(document_.document(), element, root)) {
     if (direction == ZOrder::BringToFront) {
       if (!HasLaterPaintingElement(element, root)) {
-        return false;  // Already the front-most painted element in the document.
+        return false;
       }
       return applyElementMove(element, root, std::nullopt, "Bring to front");
     }
     if (!HasEarlierPaintingElement(element, root)) {
-      return false;  // Already the back-most painted element in the document.
+      return false;
     }
     return applyElementMove(element, root, root.firstChild(), "Send to back");
   }
 
-  // Compute the insert-before reference sibling for the requested move.
-  // `std::nullopt` reference means "append" (move to the last sibling). SVG
-  // paints in document order, so the last sibling is on top.
+  // INVARIANT: An empty reference moves the element to the end of its parent. That is the top,
+  // because siblings paint in document order.
   std::optional<svg::SVGElement> referenceElement;
   bool moves = false;
   switch (direction) {
     case ZOrder::BringToFront:
-      moves = element.nextSibling().has_value();  // no-op if already last.
+      moves = element.nextSibling().has_value();
       referenceElement = std::nullopt;
       break;
     case ZOrder::SendToBack: {
       const std::optional<svg::SVGElement> first = parent.firstChild();
-      moves = first.has_value() && *first != element;  // no-op if already first.
+      moves = first.has_value() && *first != element;
       referenceElement = first;
       break;
     }
     case ZOrder::BringForward:
       if (const std::optional<svg::SVGElement> next = element.nextSibling(); next.has_value()) {
-        referenceElement = next->nextSibling();  // move after `next` (nullopt -> append).
+        referenceElement = next->nextSibling();
         moves = true;
       }
       break;
     case ZOrder::SendBackward:
       if (const std::optional<svg::SVGElement> prev = element.previousSibling(); prev.has_value()) {
-        referenceElement = prev;  // move before the previous sibling.
+        referenceElement = prev;
         moves = true;
       }
       break;
@@ -2532,25 +2523,23 @@ bool EditorApp::reorderSelectedElement(ZOrder direction) {
 bool EditorApp::reorderElementBeforeSibling(svg::SVGElement element,
                                             std::optional<svg::SVGElement> referenceSibling) {
   if (IsLocked(element)) {
-    return false;  // Locked elements (or descendants of a locked group) don't move.
+    return false;
   }
   const std::optional<svg::SVGElement> parentOpt = element.parentElement();
   if (!parentOpt.has_value()) {
-    return false;  // The document root has no siblings to reorder among.
+    return false;
   }
   const svg::SVGElement parent = *parentOpt;
 
   if (referenceSibling.has_value()) {
     if (*referenceSibling == element) {
-      return false;  // Inserting before yourself is a no-op.
+      return false;
     }
     const std::optional<svg::SVGElement> refParent = referenceSibling->parentElement();
     if (!refParent.has_value() || *refParent != parent) {
-      return false;  // Cross-parent moves are unsupported here.
+      return false;
     }
   }
-  // No-op when the element already sits immediately before the reference (or is
-  // already the last child when appending).
   if (element.nextSibling() == referenceSibling) {
     return false;
   }
@@ -2723,9 +2712,8 @@ bool EditorApp::applyElementMove(svg::SVGElement element, svg::SVGElement parent
                                  std::string_view undoLabel) {
   recordDirectSelectionUndo(undoLabel, selection_);
 
-  // A pure DOM move: `insertElement` re-parents/repositions the already-attached
-  // element, and the structured-editing reflection rewrites the source from the
-  // DOM change. No source-text surgery (CLAUDE.md "DOM-Level Editing Only").
+  // INVARIANT: Move the element in the DOM only. The document writes the change to the source, so
+  // an edit of the source text here would apply it twice.
   applyMutation(EditorCommand::InsertElementCommand(parent, element, referenceElement));
   return true;
 }
@@ -2808,7 +2796,8 @@ bool CollectCandidateRenameUpdates(const svg::SVGDocument& doc, std::string_view
                                          rewriter.replacements())) {
       spanEdits = std::move(*built);
     } else if (style.firstChild().has_value()) {
-      return false;  // Replacing the whole text would remove the child elements.
+      // INVARIANT: Refuse, because replacing the whole text would remove the child elements.
+      return false;
     }
     styleUpdates.push_back(PendingRenameStyle{
         .element = style,
@@ -2880,11 +2869,8 @@ void EditorApp::setSelection(std::vector<svg::SVGElement> elements) {
 }
 
 bool IsLockGatedCommand(const EditorCommand& command) {
-  // Only geometry-changing / destructive mutations are gated. A SetTransform or
-  // DeleteElement targeting a locked element (or a descendant of a locked
-  // group, via `IsLocked`'s ancestor walk) is dropped. Visibility/lock
-  // attribute toggles flow through SetAttribute and are intentionally never
-  // gated, so a locked layer can still be shown/hidden and unlocked.
+  // INVARIANT: Check only commands that change geometry or delete. Visibility and lock changes are
+  // SetAttribute commands and must pass, or a locked layer could not be hidden or unlocked.
   switch (command.kind) {
     case EditorCommand::Kind::SetTransform:
     case EditorCommand::Kind::DeleteElement:
@@ -2904,10 +2890,8 @@ void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
                    [&element](const auto& entry) { return entry.first == element; });
 
   if (!visible) {
-    // Capture the author's `display` value (if any) BEFORE clobbering it, so
-    // the matching Show can restore it later instead of forcing
-    // `display="inline"` over e.g. an authored `display="block"`. Replace any
-    // stale entry from a previous hide/show cycle for this element.
+    // INVARIANT: Capture the `display` value of the author before it is overwritten, so that Show
+    // can restore it, and replace the value of an earlier Hide.
     std::optional<RcString> authorDisplay = element.getAttribute("display");
     std::optional<std::string> capturedValue =
         authorDisplay.has_value() ? std::optional<std::string>(std::string(*authorDisplay))
@@ -2926,14 +2910,9 @@ void EditorApp::setElementVisible(svg::SVGElement element, bool visible) {
     return;
   }
 
-  // Showing: restore the captured author value when it is a genuine,
-  // non-`none` override we clobbered - this is the common "author wrote
-  // display=block" case the round trip must preserve. When there is no
-  // captured entry (this element was never hidden through this toggle this
-  // session) or the captured value was itself absent/`"none"` (restoring it
-  // literally would leave the element hidden, defeating the Show action),
-  // fall back to writing a definitively-visible `display="inline"`. The entry is kept: Show is
-  // undoable, and the Show after an undone Show must restore the same author value.
+  // INVARIANT: Restore the captured value only if it shows the element. Without one, or with
+  // `none`, Show must write `inline`. Keep the entry, because Show can be undone, and the next Show
+  // must restore the same value.
   if (entryIt != hiddenElementAuthorDisplay_.end()) {
     const std::optional<std::string> authorDisplay = entryIt->second;
     if (authorDisplay.has_value() && *authorDisplay != "none") {
@@ -2965,13 +2944,10 @@ void EditorApp::deselectElementAndDescendants(svg::SVGElement element) {
 }
 
 void EditorApp::setElementLocked(const svg::SVGElement& element, bool locked) {
-  // Toggle the `data-donner-locked` marker. Locking writes `"true"`; unlocking
-  // *removes* the attribute entirely (rather than leaving `data-donner-locked
-  // ="false"` behind), so an unlocked element looks the same as one that was
-  // never locked. This mutation is never lock-gated (see `IsLockGatedCommand`)
-  // so a locked layer can always be unlocked.
+  // INVARIANT: Remove the attribute to unlock, so that the element is the same as one that was
+  // never locked.
 
-  // Copy first: `element` may alias the selection storage that the erase below mutates.
+  // INVARIANT: Copy the element first. It can alias the selection, which locking changes.
   const svg::SVGElement target = element;
   if (locked) {
     if (document_.hasSourceView()) {
@@ -2992,8 +2968,6 @@ void EditorApp::setElementLocked(const svg::SVGElement& element, bool locked) {
 }
 
 void EditorApp::toggleInSelection(const svg::SVGElement& element) {
-  // SVGElement equality compares the underlying entt handle, so a
-  // linear scan is correct (and fine for the typical N ≤ 100 case).
   for (auto it = selection_.begin(); it != selection_.end(); ++it) {
     if (*it == element) {
       selection_.erase(it);
@@ -3180,7 +3154,6 @@ void EditorApp::setActiveStrokeWidth(double strokeWidth) {
 }
 
 bool EditorApp::setActiveStrokeWidthFromText(std::string_view value) {
-  // Whitespace before the number is not part of the value, as in CSS.
   const auto strokeWidth = parser::NumberParser::Parse(StringUtils::TrimWhitespace(value));
   if (!strokeWidth.hasResult()) {
     return false;
@@ -3509,13 +3482,14 @@ void EditorApp::recordOpenUndoGestureBeforeDrawing() {
     (void)flushFrame();
   }
   recordOpenUndoGesture();
-  // A gesture that just ended waits for the next flush to record; that flush would hold the
-  // drawing's first edits.
+  // INVARIANT: Record a gesture that just ended here. Otherwise it waits for the next flush, which
+  // has the first edits of the drawing.
   consumePendingDocumentSourceUndo();
 }
 
 bool EditorApp::finishDraftsBeforeUndo(const std::function<void()>& finishDrafts) {
-  // Record an open gesture first, as undo() would, so the draft's edits never merge into it.
+  // INVARIANT: Record an open gesture before the drafts finish, as undo() does, or their edits
+  // would join it.
   recordOpenUndoGesture();
   const bool hasSource = document_.hasSourceView();
   const std::string sourceBefore = hasSource ? std::string(document_.sourceText()) : "";
@@ -3590,10 +3564,8 @@ std::optional<svg::SVGGraphicsElement> EditorApp::hitTest(const Vector2d& docume
   }
   const double strokeTolerance = StrokeHitToleranceDocument(pixelsPerDocUnit);
 
-  // Rebuild the DonnerController whenever the document version advances
-  // past the version we built it for. The controller copies the SVGDocument
-  // handle (which internally shares the registry), so reconstruction is
-  // cheap relative to a full re-parse.
+  // INVARIANT: Rebuild the controller when the frame version changes, or it tests a document that
+  // was replaced.
   const auto currentVersion = document_.currentFrameVersion();
   if (!controller_.has_value() || controllerVersion_ != currentVersion) {
     controller_.emplace(document_.document());
@@ -3659,13 +3631,8 @@ std::vector<svg::SVGGraphicsElement> EditorApp::hitTestRect(const Box2d& documen
         documentRect, focusedUse_->cast<svg::SVGGraphicsElement>(), *editingScope_);
   }
 
-  // Walk the live document and collect the authored geometry whose painted area intersects the
-  // marquee. Instances test their rendered leaves in document space.
-  //
-  // §concurrent-dom: the editor keeps the live document in ConcurrentDom, so this UI-thread walk
-  // needs a scoped access guard or its DOM reads (isa / firstChild / nextSibling) trip the
-  // `ElementAnchor` release assertion. GeometryIntersectsRect() calls worldBounds(), which lazily
-  // computes shape state under *write* access, so the whole traversal takes one coarse write guard.
+  // INVARIANT: Hold write access for the whole walk. The document is shared with the render worker,
+  // so the DOM reads need access, and `worldBounds()` computes shapes under write access.
   doc.withWriteAccess([&](svg::DocumentWriteAccess&) {
     const svg::SVGElement root = editingScope_.value_or(doc.svgElement());
     auto visit = [&](const svg::SVGGraphicsElement& element) {
@@ -3697,13 +3664,8 @@ std::vector<svg::SVGElement> EditorApp::selectableElements() {
     return selectable;
   }
 
-  // Mirror `hitTestRect`'s traversal exactly so the "Select All" set and marquee selection agree
-  // on what is selectable: every geometry element and `<text>` root in the tree, in document
-  // order. Non-selectable nodes (`<defs>`, gradients, plain containers, XML text nodes) are
-  // skipped by `ForEachSelectableElement`.
-  //
-  // §concurrent-dom: like `hitTestRect`, the DOM reads (isa / firstChild / nextSibling) need a
-  // scoped access guard against the live ConcurrentDom document.
+  // INVARIANT: Visit the same elements as `hitTestRect`, so that Select All and the marquee agree.
+  // The DOM reads need access, because the document is shared with the render worker.
   svg::SVGDocument doc = document_.document();
   doc.withWriteAccess([&](svg::DocumentWriteAccess&) {
     const svg::SVGElement root = editingScope_.value_or(doc.svgElement());

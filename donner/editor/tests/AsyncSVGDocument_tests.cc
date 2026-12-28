@@ -452,6 +452,24 @@ TEST(AsyncSVGDocumentTest, ReplaceDocumentSwapsTheTreeAndDropsPriorMutations) {
   EXPECT_TRUE(doc.document().querySelector("#r2").has_value());
 }
 
+TEST(AsyncSVGDocumentTest, ReplaceDocumentReadsTheDecodedTextOfAUtf16File) {
+  const std::string declaration = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>";
+  std::string file = "\xFF\xFE";
+  for (const char ch : declaration + std::string(kTrivialSvg)) {
+    file.push_back(ch);
+    file.push_back('\0');
+  }
+  AsyncSVGDocument doc;
+  ASSERT_THAT(doc.loadFromString(file), testing::IsTrue());
+
+  doc.applyMutation(
+      EditorCommand::ReplaceDocumentCommand(declaration + std::string(kReplacementSvg)));
+
+  EXPECT_THAT(doc.flushFrame(), testing::IsTrue());
+  EXPECT_THAT(doc.lastParseError(), testing::Eq(std::nullopt));
+  EXPECT_THAT(doc.document().querySelector("#r2"), testing::Ne(std::nullopt));
+}
+
 TEST(AsyncSVGDocumentTest, PreserveUndoMetadataSurvivesWritebackReplaceDocument) {
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(kTrivialSvg));

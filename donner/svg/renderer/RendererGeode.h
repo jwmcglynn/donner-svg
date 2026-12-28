@@ -333,8 +333,6 @@ public:
   /// Move assignment operator.
   RendererGeode& operator=(RendererGeode&&) noexcept;
 
-  // --- Embedded rendering ---
-
   /**
    * Set a texture this renderer's device already names as the render target for subsequent
    * frames.
@@ -378,8 +376,6 @@ public:
   /// pixel-center coverage for deterministic ASCII snapshot tests.
   /// @param antialias True to retain analytic edge coverage.
   void setAntialias(bool antialias);
-
-  // --- RendererInterface ---
 
   void draw(SVGDocument& document) override;
 
@@ -675,6 +671,10 @@ public:
   /// tests; never raises it.
   void setGradientStopBudgetForTesting(std::size_t maximumStops);
 
+  /// Lower the dash work one frame may take (the CPU renderer's per-frame cap) for boundary tests;
+  /// never raises it.
+  void setDashWorkBudgetForTesting(std::size_t maximumWorkUnits);
+
   /// Shrink the aggregate frame-surface budget for boundary tests.
   void setSurfaceBudgetForTesting(std::size_t maximumSurfaces, std::uint64_t maximumBytes);
 
@@ -708,6 +708,16 @@ public:
   ///   live frame encoder, including one whose encoder recorded nothing. A count higher than the
   ///   closes that follow stays armed rather than firing.
   void injectFrameEncoderCloseFailureForTesting(std::size_t successfulCloses = 0);
+
+  /// Make the open frame's command encoder refuse its first operation. The encoder then refuses
+  /// every later one, and finishing it fails. Call before the frame records anything.
+  void injectFrameFirstOperationErrorForTesting();
+
+  /// Split a frame's submission before it carries more than \p commandBuffers command buffers, on
+  /// every backend, instead of at the backend's own limit.
+  /// @param commandBuffers Most command buffers per submission; at least one, and at most
+  ///   \ref gpu::Device::kMaxCommandBuffersPerSubmission.
+  void setMaximumCommandBuffersPerSubmissionForTesting(std::size_t commandBuffers);
 
   /// Run one mid-frame filter-budget split now, without waiting for a budget to ask for one.
   /// @return False, always: the split reports whether the budget can begin a chunk after it, and

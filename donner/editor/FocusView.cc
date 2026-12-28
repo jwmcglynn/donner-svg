@@ -388,7 +388,8 @@ bool CanInspectCssAttribute(const xml::XMLQualifiedNameRef& attr, std::string_vi
   if (attr.name != "style" && !svg::PropertyRegistry::isPresentationAttributeName(attr.name)) {
     return false;
   }
-  // Charge each inspection, including reverse passes and values that produce no references.
+  // INVARIANT: Charge each inspection, including reverse passes and values without references, or a
+  // large document exceeds the budget unnoticed.
   return (!budget || budget->consume(value.size())) && value.find('(') != std::string_view::npos;
 }
 
@@ -616,7 +617,8 @@ void AppendIndexedRuleReferences(const IndexedCssRule& indexed, const svg::SVGEl
       ++i;
       continue;
     }
-    // A cached rule is shared, but fallback availability is a lookup on each subject.
+    // INVARIANT: Decide fallbacks for each subject. The cached rule is shared, but a custom
+    // property can have a value on one subject and none on another.
     if (subject && !budget.consume(reference.name.size())) {
       return;
     }
@@ -1859,7 +1861,10 @@ void DeduplicateLinks(std::vector<FocusReferenceLink>* links) {
   *links = std::move(unique);
 }
 
-std::vector<LineRange> HiddenLineRanges(int lineCount, const std::vector<LineRange>& visible) {
+/// Lines of \p source that are not \p visible. The empty line after a final newline is only hidden
+/// together with lines before it, because it has nothing to fold.
+std::vector<LineRange> HiddenLineRanges(std::string_view source, int lineCount,
+                                        const std::vector<LineRange>& visible) {
   std::vector<LineRange> result;
   if (lineCount <= 0) {
     return result;
@@ -1885,14 +1890,16 @@ std::vector<LineRange> HiddenLineRanges(int lineCount, const std::vector<LineRan
     }
   }
 
-  if (cursor < lineCount) {
+  const bool onlyEmptyLastLineLeft = cursor == lineCount - 1 && source.ends_with('\n');
+  if (cursor < lineCount && !onlyEmptyLastLineLeft) {
     result.push_back(LineRange{.startLine = cursor, .endLine = lineCount});
   }
   return result;
 }
 
-// A reference under the caret has its own destination even if the rule has no
-// renderable matches, or the reverse links for a broad selector were suppressed.
+/// Append the references of \p rule under the caret at \p offset. They have their own destinations,
+/// even if the rule has no renderable matches or the reverse links of a broad selector were
+/// suppressed.
 void AppendReferenceUnderCaret(const svg::SVGStylesheetRule& rule,
                                const svg::source::SourceView& view, std::size_t offset,
                                const svg::SVGElement* subject, FocusElementCollection& out) {
@@ -2061,8 +2068,9 @@ FocusPartition ComputeFocusPartition(const svg::source::SourceView& view,
 FocusPartition ComputeFocusPartition(const svg::source::SourceView& view,
                                      std::span<const svg::SVGElement> selectedElements) {
   const svg::SVGDocument& document = view.document();
-  // Hold a scoped read access for the whole analysis so the nested SVGElement / EntityHandle reads
-  // below are valid under ThreadingMode::ConcurrentDom (read access is reentrant per thread).
+  // INVARIANT: Hold a scoped read access for the whole analysis so the nested SVGElement /
+  // EntityHandle reads below are valid under ThreadingMode::ConcurrentDom (read access is reentrant
+  // per thread).
   [[maybe_unused]] const svg::DocumentReadAccess focusReadAccess = document.readAccess();
   if (selectedElements.empty()) {
     return {};
@@ -2127,7 +2135,7 @@ FocusPartition ComputeFocusPartition(const svg::source::SourceView& view,
   visible.insert(visible.end(), partition.referenceColor.begin(), partition.referenceColor.end());
   visible.insert(visible.end(), partition.dimmed.begin(), partition.dimmed.end());
   Normalize(&visible);
-  partition.hidden = HiddenLineRanges(static_cast<int>(lineStarts->size()), visible);
+  partition.hidden = HiddenLineRanges(source, static_cast<int>(lineStarts->size()), visible);
   partition.traversalWork = focusElements.traversalBudget.work();
   partition.resourceLimitExceeded = focusElements.traversalBudget.rejected();
   return partition;
@@ -2137,8 +2145,9 @@ std::optional<StyleFocus> ComputeStyleFocusAtSourceOffset(
     const svg::source::SourceView& view, std::size_t sourceOffset,
     std::span<const svg::SVGElement> selection) {
   const svg::SVGDocument& document = view.document();
-  // Hold a scoped read access for the whole analysis so the nested SVGElement / EntityHandle reads
-  // below are valid under ThreadingMode::ConcurrentDom (read access is reentrant per thread).
+  // INVARIANT: Hold a scoped read access for the whole analysis so the nested SVGElement /
+  // EntityHandle reads below are valid under ThreadingMode::ConcurrentDom (read access is reentrant
+  // per thread).
   [[maybe_unused]] const svg::DocumentReadAccess focusReadAccess = document.readAccess();
 
   const std::string_view source = view.sourceText();
@@ -2207,7 +2216,7 @@ std::optional<StyleFocus> ComputeStyleFocusAtSourceOffset(
   visible.insert(visible.end(), partition.referenceColor.begin(), partition.referenceColor.end());
   visible.insert(visible.end(), partition.dimmed.begin(), partition.dimmed.end());
   Normalize(&visible);
-  partition.hidden = HiddenLineRanges(static_cast<int>(lineStarts->size()), visible);
+  partition.hidden = HiddenLineRanges(source, static_cast<int>(lineStarts->size()), visible);
   partition.traversalWork = focusElements.traversalBudget.work();
   partition.resourceLimitExceeded = focusElements.traversalBudget.rejected();
   return StyleFocus{

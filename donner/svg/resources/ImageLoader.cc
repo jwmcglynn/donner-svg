@@ -1,14 +1,17 @@
 #include "donner/svg/resources/ImageLoader.h"
 
-#include <stb/stb_image.h>
-
 #include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
+#include <variant>
+#include <vector>
 
+#include "donner/base/encoding/JpegDecoder.h"
+#include "donner/base/encoding/PngDecoder.h"
 #include "donner/svg/resources/GifAnimation.h"
 #include "donner/svg/resources/RasterImageDecoder.h"
 #ifdef DONNER_WEBP_ENABLED
@@ -54,44 +57,6 @@ bool IsPng(std::span<const uint8_t> data) {
          data[7] == 0x0A;
 }
 
-/// Returns true if every declared PNG chunk payload fits within the input.
-///
-/// stb_image sizes its IDAT accumulation buffer from each chunk's declared
-/// length before it checks that the payload bytes are present, so a truncated
-/// PNG can request a multi-gigabyte allocation from a tiny input
-/// (memory-exhaustion decode bomb). Walk the chunk headers and reject any
-/// declared length the input cannot supply. Malformed headers are left to
-/// stb_image's own validation.
-bool PngDeclaredChunkLengthsFit(std::span<const uint8_t> data) {
-  const auto readUint32BigEndian = [](std::span<const uint8_t> bytes, size_t offset) {
-    return (static_cast<uint32_t>(bytes[offset]) << 24u) |
-           (static_cast<uint32_t>(bytes[offset + 1]) << 16u) |
-           (static_cast<uint32_t>(bytes[offset + 2]) << 8u) |
-           static_cast<uint32_t>(bytes[offset + 3]);
-  };
-
-  // Layout: 8-byte signature, then [length:4][type:4][payload:length][crc:4].
-  size_t offset = 8;
-  while (offset + 8 <= data.size()) {
-    const uint32_t declaredLength = readUint32BigEndian(data, offset);
-    // The PNG specification caps chunk lengths at 2^31-1; reject larger values
-    // before the size arithmetic below so it cannot overflow on 32-bit targets.
-    if (declaredLength > 0x7FFFFFFFu) {
-      return false;
-    }
-    const size_t available = data.size() - offset - 8;
-    if (static_cast<size_t>(declaredLength) + 4u > available) {
-      return false;  // Payload plus CRC cannot be present.
-    }
-    if (data[offset + 4] == 'I' && data[offset + 5] == 'E' && data[offset + 6] == 'N' &&
-        data[offset + 7] == 'D') {
-      return true;
-    }
-    offset += 12u + declaredLength;
-  }
-  return true;
-}
-
 /// Returns true if \p data begins with the GIF87a or GIF89a signature.
 bool IsGif(std::span<const uint8_t> data) {
   return data.size() >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' &&
@@ -104,27 +69,9 @@ bool IsWebp(std::span<const uint8_t> data) {
          data[3] == 'F' && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P';
 }
 
-/// Returns true if \p data begins with the magic bytes of a raster format we
-/// intend to decode through stb_image (PNG, JPEG, or GIF). stb_image also auto-detects magic-less
-/// formats such as TGA whose decoders iterate the full declared width*height
-/// regardless of how many input bytes are present, so a tiny input declaring
-/// huge dimensions triggers a large decode loop (CPU-exhaustion DoS, hit
-/// synchronously during document render). Gate stb on the magic bytes of the three
-/// formats it decodes here.
-bool HasSupportedRasterMagic(std::span<const uint8_t> data) {
-  if (IsPng(data) || IsGif(data)) {
-    return true;
-  }
-  // JPEG: FF D8 FF
+/// Returns true if \p data begins with the JPEG magic bytes.
+bool IsJpeg(std::span<const uint8_t> data) {
   return data.size() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;
-}
-
-std::optional<int> StbiInputLength(size_t byteCount) {
-  if (byteCount > static_cast<size_t>(std::numeric_limits<int>::max())) {
-    return std::nullopt;
-  }
-
-  return static_cast<int>(byteCount);
 }
 
 std::optional<size_t> RgbaByteSize(int width, int height) {
@@ -150,6 +97,91 @@ size_t AmplificationBudget(size_t inputBytes, size_t maximumDecodedImageSize) {
                                  : inputBytes * kRatio;
   return std::min(maximumDecodedImageSize,
                   std::max(ImageLoader::kMinimumDecodedImageAllowance, ratioBudget));
+}
+
+/// Returns the size of an image from the dimensions in its header, or why the loader rejects it.
+/// It is too large if its pixels need more than \p decodedLimit bytes.
+std::variant<details::RasterImageInfo, UrlLoaderError> CheckImageSize(int width, int height,
+                                                                      size_t decodedLimit) {
+  const std::optional<size_t> rgbaBytes = RgbaByteSize(width, height);
+  if (!rgbaBytes.has_value()) {
+    return UrlLoaderError::DataCorrupt;
+  }
+  if (*rgbaBytes > decodedLimit) {
+    return UrlLoaderError::ResourceTooLarge;
+  }
+  return details::RasterImageInfo{width, height, *rgbaBytes};
+}
+
+/// Reads the size of a PNG image without decoding it.
+std::variant<details::RasterImageInfo, UrlLoaderError> ReadPngHeader(
+    std::span<const uint8_t> fileContents, size_t decodedLimit) {
+  const std::variant<PngDecoder::Size, PngDecoder::Error> header =
+      PngDecoder::ReadSize(fileContents);
+  const auto* size = std::get_if<PngDecoder::Size>(&header);
+  if (size == nullptr) {
+    return UrlLoaderError::DataCorrupt;
+  }
+  static_assert(PngDecoder::kMaxDimension <=
+                static_cast<std::uint32_t>(std::numeric_limits<int>::max()));
+  return CheckImageSize(static_cast<int>(size->width), static_cast<int>(size->height),
+                        decodedLimit);
+}
+
+/// Reads the size of a GIF image without decoding it.
+std::variant<details::RasterImageInfo, UrlLoaderError> ReadGifHeader(
+    std::span<const uint8_t> fileContents, size_t decodedLimit) {
+  if (fileContents.size() < 13) {
+    return UrlLoaderError::DataCorrupt;
+  }
+  const int width = static_cast<int>(fileContents[6]) | (static_cast<int>(fileContents[7]) << 8);
+  const int height = static_cast<int>(fileContents[8]) | (static_cast<int>(fileContents[9]) << 8);
+  return CheckImageSize(width, height, decodedLimit);
+}
+
+/**
+ * Returns how much working memory the loader accepts for a JPEG image whose pixels need at most
+ * \p decodedLimit bytes.
+ *
+ * It is large enough for each such image. \ref JpegDecoder::Header::workingBytes is at most
+ * `25 / 8 * n * (width + 7) * (height + 7) + n * (width + 3) + kFixedWorkingBytes` for `n`
+ * components, and there are at most 4. That is `25 / 8 * (4 * width * height)`, or 25/8 of the size
+ * of the pixels, plus terms that are largest at \ref kMaxImageDimension.
+ */
+std::uint64_t JpegWorkingMemoryLimit(size_t decodedLimit) {
+  constexpr std::uint64_t kDimension = kMaxImageDimension;
+  constexpr std::uint64_t kMaxPixelBytes = 4 * kDimension * kDimension;
+  constexpr std::uint64_t kPaddingBytes = 4 * 7 * (kDimension + kDimension + 7);
+  constexpr std::uint64_t kRowBytes = 4 * (kDimension + 3);
+  const std::uint64_t paddedBytes =
+      std::min<std::uint64_t>(decodedLimit, kMaxPixelBytes) + kPaddingBytes;
+  return 25 * paddedBytes / 8 + kRowBytes + JpegDecoder::kFixedWorkingBytes;
+}
+
+/// The header of a JPEG image that is within the limits of the loader.
+struct JpegImageInfo {
+  details::RasterImageInfo image;  //!< Size of the image.
+  std::uint64_t workingBytes = 0;  //!< Memory that decoding needs besides the pixels.
+};
+
+/// Reads the size of a JPEG image without decoding it.
+std::variant<JpegImageInfo, UrlLoaderError> ReadJpegHeader(std::span<const uint8_t> fileContents,
+                                                           size_t decodedLimit) {
+  const std::variant<JpegDecoder::Header, JpegDecoder::Error> result =
+      JpegDecoder::ReadHeader(fileContents);
+  const auto* header = std::get_if<JpegDecoder::Header>(&result);
+  if (header == nullptr) {
+    return UrlLoaderError::DataCorrupt;
+  }
+  const auto size = CheckImageSize(static_cast<int>(header->width),
+                                   static_cast<int>(header->height), decodedLimit);
+  if (const auto* error = std::get_if<UrlLoaderError>(&size)) {
+    return *error;
+  }
+  if (header->workingBytes > JpegWorkingMemoryLimit(decodedLimit)) {
+    return UrlLoaderError::ResourceTooLarge;
+  }
+  return JpegImageInfo{std::get<details::RasterImageInfo>(size), header->workingBytes};
 }
 
 /// Limits for an animation whose canvas is admitted at up to \p decodedLimit bytes.
@@ -276,26 +308,19 @@ std::variant<ImageResource, UrlLoaderError> LoadGifImage(
     const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
     const ImageLoader::DecodedImageAdmission& animationAdmission,
     bool& decodedImageAdmissionRefused) {
-  if (fileContents.size() < 13) {
-    return UrlLoaderError::DataCorrupt;
-  }
-  const int width = static_cast<int>(fileContents[6]) | (static_cast<int>(fileContents[7]) << 8);
-  const int height = static_cast<int>(fileContents[8]) | (static_cast<int>(fileContents[9]) << 8);
-  const std::optional<size_t> dataSize = RgbaByteSize(width, height);
-  if (!dataSize.has_value()) {
-    return UrlLoaderError::DataCorrupt;
-  }
   const size_t decodedLimit = AmplificationBudget(fileContents.size(), maximumDecodedImageSize);
-  if (*dataSize > decodedLimit) {
-    return UrlLoaderError::ResourceTooLarge;
+  const auto header = ReadGifHeader(fileContents, decodedLimit);
+  if (const auto* error = std::get_if<UrlLoaderError>(&header)) {
+    return *error;
   }
+  const details::RasterImageInfo& info = std::get<details::RasterImageInfo>(header);
 
   auto sharedBytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(fileContents));
   std::optional<GifAnimation> parsed = ParseGifForLoader(sharedBytes, decodedLimit);
   if (!parsed.has_value()) {
     return UrlLoaderError::DataCorrupt;
   }
-  if (decodedImageAdmission && !decodedImageAdmission(*dataSize)) {
+  if (decodedImageAdmission && !decodedImageAdmission(info.rgbaBytes)) {
     decodedImageAdmissionRefused = true;
     return UrlLoaderError::ResourceTooLarge;
   }
@@ -305,101 +330,59 @@ std::variant<ImageResource, UrlLoaderError> LoadGifImage(
   if (!decoder || !decoder->advance()) {
     return UrlLoaderError::DataCorrupt;
   }
-  return TakeFirstFrame(*decoder, std::move(animation), width, height, animationAdmission);
+  return TakeFirstFrame(*decoder, std::move(animation), info.width, info.height,
+                        animationAdmission);
 }
 
-struct StbiImageInfo {
-  int inputLength = 0;
-  int width = 0;
-  int height = 0;
-  size_t dataSize = 0;
-  size_t decodedLimit = 0;
-};
-
-std::variant<StbiImageInfo, UrlLoaderError> ValidateStbiHeader(
+std::variant<ImageResource, UrlLoaderError> LoadPngImage(
     std::span<const uint8_t> fileContents, size_t maximumDecodedImageSize,
     const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
     bool& decodedImageAdmissionRefused) {
-  // stb_image sizes its IDAT accumulation buffer from each chunk's declared
-  // length before it verifies the payload is present, so a truncated PNG can
-  // request a multi-gigabyte allocation from a tiny input (memory-exhaustion
-  // DoS, hit synchronously during document render). Validate the declared
-  // chunk lengths against the bytes actually supplied before stb runs.
-  if (IsPng(fileContents) && !PngDeclaredChunkLengthsFit(fileContents)) {
-    return UrlLoaderError::DataCorrupt;
-  }
-
-  const std::optional<int> inputLength = StbiInputLength(fileContents.size());
-  if (!inputLength.has_value()) {
-    return UrlLoaderError::DataCorrupt;
-  }
-
-  int width = 0;
-  int height = 0;
-  int channels = 0;
-  if (stbi_info_from_memory(reinterpret_cast<const unsigned char*>(
-                                fileContents.data()),  // NOLINT, allow reinterpret_cast.
-                            *inputLength, &width, &height, &channels) == 0) {
-    return UrlLoaderError::DataCorrupt;
-  }
-
-  const std::optional<size_t> dataSize = RgbaByteSize(width, height);
-  if (!dataSize.has_value()) {
-    return UrlLoaderError::DataCorrupt;
-  }
-  const size_t decodedLimit = AmplificationBudget(fileContents.size(), maximumDecodedImageSize);
-  if (*dataSize > decodedLimit) {
-    return UrlLoaderError::ResourceTooLarge;
-  }
-  if (decodedImageAdmission && !decodedImageAdmission(*dataSize)) {
-    decodedImageAdmissionRefused = true;
-    return UrlLoaderError::ResourceTooLarge;
-  }
-  return StbiImageInfo{*inputLength, width, height, *dataSize, decodedLimit};
-}
-
-std::variant<ImageResource, UrlLoaderError> LoadRasterWithStbi(
-    std::span<const uint8_t> fileContents, size_t maximumDecodedImageSize,
-    const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
-    bool& decodedImageAdmissionRefused) {
-  const auto header = ValidateStbiHeader(fileContents, maximumDecodedImageSize,
-                                         decodedImageAdmission, decodedImageAdmissionRefused);
+  const auto header = ReadPngHeader(
+      fileContents, AmplificationBudget(fileContents.size(), maximumDecodedImageSize));
   if (const auto* error = std::get_if<UrlLoaderError>(&header)) {
     return *error;
   }
-  const StbiImageInfo& info = std::get<StbiImageInfo>(header);
-
-  int width = 0;
-  int height = 0;
-  int channels = 0;
-  uint8_t* data =
-      stbi_load_from_memory(reinterpret_cast<const unsigned char*>(
-                                fileContents.data()),  // NOLINT, allow reinterpret_cast.
-                            info.inputLength, &width, &height, &channels, 4);
-  if (!data) {
-    return UrlLoaderError::DataCorrupt;
-  }
-  const std::optional<size_t> loadedDataSize = RgbaByteSize(width, height);
-  if (!loadedDataSize.has_value()) {
-    stbi_image_free(data);
-    return UrlLoaderError::DataCorrupt;
-  }
-  if (*loadedDataSize > info.decodedLimit) {
-    stbi_image_free(data);
+  const details::RasterImageInfo& info = std::get<details::RasterImageInfo>(header);
+  if (decodedImageAdmission && !decodedImageAdmission(info.rgbaBytes)) {
+    decodedImageAdmissionRefused = true;
     return UrlLoaderError::ResourceTooLarge;
-  }
-  if (*loadedDataSize != info.dataSize) {
-    stbi_image_free(data);
-    return UrlLoaderError::DataCorrupt;
   }
 
   ImageResource result;
-  result.data = std::vector<uint8_t>(data, data + *loadedDataSize);
-  result.width = width;
-  result.height = height;
+  result.data.resize(info.rgbaBytes);
+  result.width = info.width;
+  result.height = info.height;
+  if (PngDecoder::Decode(fileContents, result.data).has_value()) {
+    return UrlLoaderError::DataCorrupt;
+  }
+  return result;
+}
 
-  stbi_image_free(data);
+std::variant<ImageResource, UrlLoaderError> LoadJpegImage(
+    std::span<const uint8_t> fileContents, size_t maximumDecodedImageSize,
+    const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
+    bool& decodedImageAdmissionRefused) {
+  const auto header = ReadJpegHeader(
+      fileContents, AmplificationBudget(fileContents.size(), maximumDecodedImageSize));
+  if (const auto* error = std::get_if<UrlLoaderError>(&header)) {
+    return *error;
+  }
+  const JpegImageInfo& info = std::get<JpegImageInfo>(header);
+  if (decodedImageAdmission && !decodedImageAdmission(info.image.rgbaBytes)) {
+    decodedImageAdmissionRefused = true;
+    return UrlLoaderError::ResourceTooLarge;
+  }
 
+  ImageResource result;
+  result.data.resize(info.image.rgbaBytes);
+  result.width = info.image.width;
+  result.height = info.image.height;
+  if (const std::optional<JpegDecoder::Error> error =
+          JpegDecoder::Decode(fileContents, result.data, info.workingBytes)) {
+    return *error == JpegDecoder::Error::WorkingMemoryExceeded ? UrlLoaderError::ResourceTooLarge
+                                                               : UrlLoaderError::DataCorrupt;
+  }
   return result;
 }
 
@@ -409,6 +392,8 @@ bool IsAcceptedRasterType(std::string_view mimeType) {
          mimeType == "image/jpg" || mimeType == "image/gif" || mimeType == "image/webp";
 }
 
+/// Decodes a raster image. The contents select the decoder, whichever accepted type was declared.
+/// Contents without the signature of an accepted format are corrupt data, not an unsupported type.
 std::variant<ImageResource, UrlLoaderError> LoadImage(
     std::string_view mimeType, std::vector<uint8_t>&& fileContents, size_t maximumDecodedImageSize,
     const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
@@ -418,28 +403,24 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
     return UrlLoaderError::UnsupportedFormat;
   }
 
-  // The contents select the decoder, whichever accepted type was declared.
   if (IsWebp(fileContents)) {
     return LoadWebpImage(std::move(fileContents), maximumDecodedImageSize, decodedImageAdmission,
                          animationAdmission, decodedImageAdmissionRefused);
   }
 
-  // Only send remaining inputs to stb when they begin with one of its supported magic bytes. This
-  // rejects magic-less formats (e.g. TGA) whose decoders would otherwise run a
-  // full width*height loop on a tiny declared-huge input (decode-bomb DoS). This
-  // is a raster-path decode failure, not an unsupported MIME type, so it returns
-  // DataCorrupt to match the loader's error contract.
-  if (!HasSupportedRasterMagic(fileContents)) {
-    return UrlLoaderError::DataCorrupt;
+  if (IsPng(fileContents)) {
+    return LoadPngImage(fileContents, maximumDecodedImageSize, decodedImageAdmission,
+                        decodedImageAdmissionRefused);
   }
-
   if (IsGif(fileContents)) {
     return LoadGifImage(std::move(fileContents), maximumDecodedImageSize, decodedImageAdmission,
                         animationAdmission, decodedImageAdmissionRefused);
   }
-
-  return LoadRasterWithStbi(fileContents, maximumDecodedImageSize, decodedImageAdmission,
-                            decodedImageAdmissionRefused);
+  if (IsJpeg(fileContents)) {
+    return LoadJpegImage(fileContents, maximumDecodedImageSize, decodedImageAdmission,
+                         decodedImageAdmissionRefused);
+  }
+  return UrlLoaderError::DataCorrupt;
 }
 
 }  // namespace
@@ -448,14 +429,20 @@ namespace details {
 
 std::optional<RasterImageInfo> InspectRasterImage(std::span<const std::uint8_t> encoded,
                                                   std::size_t maximumDecodedBytes) {
-  if (!HasSupportedRasterMagic(encoded)) {
-    return std::nullopt;
+  const size_t decodedLimit = AmplificationBudget(encoded.size(), maximumDecodedBytes);
+  std::variant<RasterImageInfo, UrlLoaderError> header = UrlLoaderError::DataCorrupt;
+  if (IsPng(encoded)) {
+    header = ReadPngHeader(encoded, decodedLimit);
+  } else if (IsGif(encoded)) {
+    header = ReadGifHeader(encoded, decodedLimit);
+  } else if (IsJpeg(encoded)) {
+    const auto jpegHeader = ReadJpegHeader(encoded, decodedLimit);
+    if (const auto* jpeg = std::get_if<JpegImageInfo>(&jpegHeader)) {
+      header = jpeg->image;
+    }
   }
-  bool refused = false;
-  const auto inspected = ValidateStbiHeader(encoded, maximumDecodedBytes, {}, refused);
-  const auto* info = std::get_if<StbiImageInfo>(&inspected);
-  return info ? std::optional(RasterImageInfo{info->width, info->height, info->dataSize})
-              : std::nullopt;
+  const auto* info = std::get_if<RasterImageInfo>(&header);
+  return info ? std::optional(*info) : std::nullopt;
 }
 
 std::optional<ImageResource> DecodeRasterImage(std::span<const std::uint8_t> encoded,
@@ -466,9 +453,19 @@ std::optional<ImageResource> DecodeRasterImage(std::span<const std::uint8_t> enc
     return std::nullopt;
   }
   bool refused = false;
-  auto decoded = LoadRasterWithStbi(
-      encoded, maximumDecodedBytes,
-      [&](std::size_t rgbaBytes) { return rgbaBytes == admitted.rgbaBytes; }, refused);
+  const auto isAdmittedSize = [&admitted](size_t rgbaBytes) {
+    return rgbaBytes == admitted.rgbaBytes;
+  };
+  const auto refuseAnimation = [](size_t) { return false; };
+  std::variant<ImageResource, UrlLoaderError> decoded = UrlLoaderError::DataCorrupt;
+  if (IsPng(encoded)) {
+    decoded = LoadPngImage(encoded, maximumDecodedBytes, isAdmittedSize, refused);
+  } else if (IsGif(encoded)) {
+    decoded = LoadGifImage(std::vector<uint8_t>(encoded.begin(), encoded.end()),
+                           maximumDecodedBytes, isAdmittedSize, refuseAnimation, refused);
+  } else if (IsJpeg(encoded)) {
+    decoded = LoadJpegImage(encoded, maximumDecodedBytes, isAdmittedSize, refused);
+  }
   auto* image = std::get_if<ImageResource>(&decoded);
   if (!image || image->width != admitted.width || image->height != admitted.height ||
       image->data.size() != admitted.rgbaBytes) {
