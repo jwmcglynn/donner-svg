@@ -401,8 +401,25 @@ to a `<canvas>` through WebGPU; see \ref EmbeddingGeodeWebAssembly for the build
 window presentation has no public entry point yet.
 
 Donner's build checks that the packages Geode adds load without Donner's development-only
-dependencies, but CI does not build Geode from an external module; BCR preflight covers only the
-default tiny-skia configuration.
+dependencies, but CI does not build Geode from an external module; BCR preflight builds only with
+tiny-skia.
+
+### Donner Tiny {#BuildingDonnerTiny}
+
+Donner Tiny is a smaller build of the same library, for programs that show simple SVG files. It
+draws with tiny-skia, keeps basic text, and leaves out filters: an element with a filter is drawn as
+if it had none, without a warning. A consumer module selects it in its `MODULE.bazel`:
+
+```py
+donner = use_extension("@donner//config:extensions.bzl", "donner")
+donner.tiny()
+use_repo(donner, "donner_config")
+```
+
+`donner.tiny()` accepts the same options as `donner.configure()`, so a feature can be added back on
+its own, for example with `donner.tiny(filters = True)`, or left out, with `donner.tiny(webp =
+False)`. Geode always draws filters, so `filters` has an effect only with tiny-skia. Inside this
+repository, `--config=tiny` selects the same settings as `donner.tiny()`.
 
 ## Continuous integration remote cache
 

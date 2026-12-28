@@ -1,3 +1,6 @@
+load("@rules_python//python:defs.bzl", "py_test")
+load(":extensions_tests.bzl", "extensions_test_suite")
+
 # This package provides config/extensions.bzl for the donner module extension.
 
 # //tools:supply_chain_policy_tests reads every module extension that MODULE.bazel declares, and
@@ -10,4 +13,23 @@ exports_files(
         "//donner/svg/resources:__pkg__",
         "//tools:__pkg__",
     ],
+)
+
+extensions_test_suite(name = "extensions_tests")
+
+py_test(
+    name = "tiny_settings_test",
+    size = "small",
+    srcs = ["tiny_settings_test.py"],
+    args = [
+        "$(rlocationpath :extensions.bzl)",
+        "$(rlocationpath //:.bazelrc)",
+        "$(rlocationpath //build_defs:rules.bzl)",
+    ],
+    data = [
+        ":extensions.bzl",
+        "//:.bazelrc",
+        "//build_defs:rules.bzl",
+    ],
+    deps = ["@rules_python//python/runfiles"],
 )

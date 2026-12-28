@@ -212,7 +212,7 @@ animation model.
 
 - [ ] **Lottie playback (probable)**: Play back Lottie animations (the JSON-based After Effects
       export format, `.json`/`.lottie`) on an ECS-free timeline and interpolation module that the
-      SVG animation system and the Donner Tiny runtime also use. Lottie is the dominant interchange
+      SVG animation system also uses. Lottie is the dominant interchange
       format for production vector animation, and runtimes such as ThorVG and dotLottie demonstrate
       the demand.
 
@@ -390,6 +390,7 @@ Open follow-ups from the v0.8 reviews:
 - [ ] **Compile time**: Reduce build times. Audit heavy template instantiations, consider
       explicit template instantiation, forward declarations, and pimpl patterns where header
       fan-out is excessive.
+
 ### Donner Tiny
 
 The smallest configuration of the SVG engine: the parser, DOM and CSS with the tiny-skia renderer and
@@ -401,7 +402,8 @@ See [0067](design_docs/0067-donner_tiny.md) and
 - [ ] **Optional filters**: Tiny links no filter code, and still reads, edits and saves documents
       that contain filters.
 - [ ] **Settings**: A project that depends on Donner selects Tiny with `donner.tiny()` in its
-      `MODULE.bazel` and adds features back one at a time.
+      `MODULE.bazel` and adds features back one at a time. The settings exist; CI does not test them
+      from an external project yet.
 - [ ] **Size budget**: CI enforces the size of a native program and of the WebAssembly module.
 
 ### Ecosystem
@@ -518,10 +520,8 @@ flowchart TD
   A[Core Parser + DOM + CSS Cascade] --> B[Computed Style + Layout]
   B --> C[Rendering Instance Graph]
   C --> D[Renderer Backend Interface]
-  RC --> E1[tiny-skia Software Backend]
-  RC --> E2[Geode GPU Backend]
-  T[Donner Tiny: Canvas 2D API + Lottie Player] --> RC[Renderer Core]
-  D --> RC
+  D --> E1[tiny-skia Software Backend]
+  D --> E2[Geode GPU Backend]
 
   A --> F[Partial Re-parse / Live Patch Engine]
   F --> C

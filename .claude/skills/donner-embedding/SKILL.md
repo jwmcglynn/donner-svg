@@ -157,6 +157,9 @@ donner.configure(
 use_repo(donner, "donner_config")
 ```
 
+`donner.tiny()` replaces `donner.configure()` for a smaller library: same options, but filters are
+off unless you set them (`docs/building.md`, "Donner Tiny").
+
 All options default sensibly; omitting `donner.configure()` entirely is fine. Donner's libraries
 use HarfBuzz, woff2 and brotli only when `text_full` is enabled. Development-only repos
 (wgpu-native, tracy, …) live behind a `dev_dependency = True` extension in Donner's

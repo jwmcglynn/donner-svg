@@ -65,7 +65,7 @@ parser, one DOM and one renderer interface to maintain.
   - [ ] DOM tests for a document with filters in Tiny: read, edit, copy and save
 - [ ] Milestone 3: Settings for projects that depend on Donner
       ([#3855](https://github.com/jwmcglynn/donner-svg/issues/3855))
-  - [ ] `donner.tiny()` in the module extension, with an attribute for each feature
+  - [x] `donner.tiny()` in the module extension, with an attribute for each feature
   - [ ] Build Tiny and each single addition from an external module in CI
 - [ ] Milestone 4: Size
   - [ ] Reduce the largest costs that the baseline shows, and record the change for each
