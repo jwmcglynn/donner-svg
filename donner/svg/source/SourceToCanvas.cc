@@ -268,6 +268,7 @@ xml::XMLParser::Options BuildFragmentXmlOptions(const SourceViewImpl& impl) {
   xmlOptions.parseDoctype = true;
   xmlOptions.parseCustomEntities = true;
   xmlOptions.trackSourceOffsets = true;
+  xmlOptions.decodedFrom = impl.sourceEncoding;
   xmlOptions.maximumInputSize = std::numeric_limits<std::size_t>::max();
   xmlOptions.maxElements = options.parseOptions.maximumTreeNodes;
   xmlOptions.maxEntitySubstitutions = options.maxEntitySubstitutions;

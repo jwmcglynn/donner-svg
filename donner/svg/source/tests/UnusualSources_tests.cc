@@ -19,7 +19,9 @@
 
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
+#include "donner/base/RcString.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/source/SourceView.h"
@@ -495,6 +497,31 @@ TEST_P(PasteBehindALongPathTest, SplitsTheGroup) {
 INSTANTIATE_TEST_SUITE_P(Lengths, PasteBehindALongPathTest,
                          testing::Values(1'000, 200'000, 300'000),
                          testing::PrintToStringParamName());
+
+TEST(SourceEncodingTest, Utf16FileKeepsItsDeclarationWhileItIsEdited) {
+  const std::string source =
+      "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n" + InSvg("<rect id=\"r\" fill=\"red\"/>");
+  std::string bytes = "\xFF\xFE";
+  for (const char ch : source) {
+    bytes.push_back(ch);
+    bytes.push_back('\0');
+  }
+  SourceView view = OpenView(bytes);
+  EXPECT_THAT(view.sourceEncoding(), Eq(xml::XMLSourceEncoding::Utf16LeBom));
+  EXPECT_THAT(view.sourceText(), Eq(source));
+
+  EXPECT_THAT(Type(view, {"fill=\"", "red", "blue"}), IsAccepted());
+  EXPECT_THAT(Find(view.document(), "#r").getAttribute("fill"), Optional(RcString("blue")));
+
+  EXPECT_THAT(Type(view, {"encoding=\"", "UTF-16", "UTF-8"}), Not(IsAccepted()));
+  EXPECT_FALSE(Type(view, {"encoding=\"", "UTF-8", "UTF-16"}).refused);
+  EXPECT_THAT(view.drafts().entries(), IsEmpty());
+  EXPECT_THAT(view.sourceEncoding(), Eq(xml::XMLSourceEncoding::Utf16LeBom));
+}
+
+TEST(SourceEncodingTest, Utf8FileIsUtf8) {
+  EXPECT_THAT(OpenView(InSvg("<rect/>")).sourceEncoding(), Eq(xml::XMLSourceEncoding::Utf8));
+}
 
 }  // namespace
 }  // namespace donner::svg::source

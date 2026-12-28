@@ -903,7 +903,8 @@ bool IsGzipHeader(std::string_view text) {
          static_cast<unsigned char>(text[1]) == 0x8B;
 }
 
-xml::XMLParser::Options BuildSourceXmlOptions(const SourceView::Options& options) {
+xml::XMLParser::Options BuildSourceXmlOptions(const SourceView::Options& options,
+                                              xml::XMLSourceEncoding encoding) {
   xml::XMLParser::Options xmlOptions;
   xmlOptions.parseComments = true;
   xmlOptions.parseProcessingInstructions = true;
@@ -911,6 +912,7 @@ xml::XMLParser::Options BuildSourceXmlOptions(const SourceView::Options& options
   xmlOptions.parseCustomEntities = true;
   xmlOptions.trackSourceOffsets = true;
   xmlOptions.maximumInputSize = options.maximumSourceSize;
+  xmlOptions.decodedFrom = encoding;
   xmlOptions.maxElements = options.parseOptions.maximumTreeNodes;
   xmlOptions.maxEntitySubstitutions = options.maxEntitySubstitutions;
   xmlOptions.maxNestingDepth =
@@ -938,13 +940,14 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
     effectiveText =
         std::string_view(reinterpret_cast<const char*>(decompressed.data()), decompressed.size());
   }
+  const xml::XMLSourceEncoding encoding = xml::XMLParser::DetectEncoding(effectiveText);
   auto transcoded = xml::XMLParser::TranscodeToUtf8(effectiveText, options.maximumSourceSize);
   if (transcoded.hasError()) {
     return std::move(transcoded.error());
   }
   std::string ownedSource = transcoded.result().has_value() ? std::move(*transcoded.result())
                                                             : std::string(effectiveText);
-  auto xmlParsed = xml::XMLParser::Parse(ownedSource, BuildSourceXmlOptions(options));
+  auto xmlParsed = xml::XMLParser::Parse(ownedSource, BuildSourceXmlOptions(options, encoding));
   if (xmlParsed.hasError()) {
     return std::move(xmlParsed.error());
   }
@@ -971,6 +974,7 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
   }
   auto impl = std::make_unique<SourceViewImpl>(std::move(parsed.result()), std::move(ownedSource),
                                                0, 0, options, std::move(retainedSettings));
+  impl->sourceEncoding = encoding;
   if (!impl->initializeLengthsFromSource()) {
     impl->lengthsValid = false;
   }
@@ -1032,6 +1036,10 @@ std::size_t SourceView::paneSize() const {
 
 std::uint64_t SourceView::sourceVersion() const {
   return impl_->sourceVersion;
+}
+
+xml::XMLSourceEncoding SourceView::sourceEncoding() const {
+  return impl_->sourceEncoding;
 }
 
 std::size_t SourceView::maximumSourceSize() const {

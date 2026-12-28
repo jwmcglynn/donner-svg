@@ -1535,6 +1535,7 @@ bool CheckCanvasEntityBudget(const SourceViewImpl& impl, const Pending& pending)
   xmlOpts.parseProcessingInstructions = true;
   xmlOpts.parseDoctype = true;
   xmlOpts.parseCustomEntities = true;
+  xmlOpts.decodedFrom = impl.sourceEncoding;
   xmlOpts.maximumInputSize = std::numeric_limits<std::size_t>::max();
   xmlOpts.maxElements = impl.options.parseOptions.maximumTreeNodes;
   xmlOpts.maxEntitySubstitutions = impl.options.maxEntitySubstitutions;

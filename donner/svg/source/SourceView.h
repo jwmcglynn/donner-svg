@@ -17,6 +17,7 @@
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -173,6 +174,10 @@ public:
 
   /// Monotonic version raised on every accepted canvas or source edit.
   [[nodiscard]] std::uint64_t sourceVersion() const;
+
+  /// Encoding of the file that \ref Open read, or UTF-8 after \ref Attach. It never changes, so it
+  /// can be read without access to the document.
+  [[nodiscard]] xml::XMLSourceEncoding sourceEncoding() const;
 
   /// Configured maximum source size in bytes.
   [[nodiscard]] std::size_t maximumSourceSize() const;

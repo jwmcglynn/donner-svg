@@ -15,6 +15,7 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Expected.h"
 #include "donner/base/FileOffset.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/TreeObserver.h"
 #include "donner/svg/SVGDocument.h"
@@ -183,6 +184,8 @@ struct SourceViewImpl {
   std::size_t epilogBytes = 0;
   SourceView::Options options;
   RetainedDocumentSettings documentSettings;
+  /// Encoding of the file that `sourceText` was decoded from.
+  xml::XMLSourceEncoding sourceEncoding = xml::XMLSourceEncoding::Utf8;
   std::uint64_t sourceVersion = 0;
   std::uint64_t domMutationCount = 0;
   std::uint64_t bytesRead = 0;
