@@ -18,6 +18,7 @@ donner_cc_library(
         "//donner/base/xml:xml_qualified_name",
         "//donner/css:core",
         "//donner/svg:svg_document_handle",
+        "//donner/svg/core",
     ],
 )
 
@@ -42,6 +43,7 @@ donner_cc_library(
         ":node_lifetime_component",
         ":svg_document_context",
         "//donner/base",
+        "//donner/svg/core",
         "//donner/base/encoding:url_decode",
         "//donner/base/xml/components",
     ],
@@ -64,6 +66,7 @@ donner_cc_library(
         ":node_lifetime_component",
         ":svg_document_context",
         "//donner/base",
+        "//donner/svg/core",
     ],
 )
 
@@ -141,6 +144,7 @@ donner_cc_library(
         ":node_lifetime_component",
         ":svg_document_context",
         "//donner/base",
+        "//donner/svg/core",
         "//donner/base/xml",
         "//donner/base/xml/components",
         "//donner/svg/components/filter:components",

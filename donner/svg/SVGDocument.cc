@@ -1938,10 +1938,11 @@ void SVGDocument::setCurrentView(std::string_view id) {
   DocumentWriteAccess& access = mutation.access();
   Registry& registry = access.registry();
   auto& documentContext = registry.ctx().get<components::SVGDocumentContext>();
-  if (documentContext.currentViewId == id) {
+  if (documentContext.currentViewId == id && !documentContext.currentViewSpec.has_value()) {
     mutation.cancel();
     return;
   }
+  documentContext.currentViewSpec.reset();
   documentContext.currentViewId = RcString(id);
   components::UpdateCurrentView(registry, documentContext.currentViewId);
   components::LayoutSystem().invalidateCanvasTransform(registry);
