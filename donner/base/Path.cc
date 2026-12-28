@@ -3623,6 +3623,18 @@ void PopulateZeroLengthSubpathTangents(std::span<FlatSubpath> subpaths) {
   }
 }
 
+/// Whether the outline of a stroke in \p style has fewer dashes than the style describes.
+/// @param workBudget Work of the finished outline.
+/// @param dashPattern Dashes that the outline follows, or nullopt for a solid outline.
+bool LeavesOutDashes(const DashPatternWorkBudget& workBudget,
+                     const std::optional<ResolvedDashPattern>& dashPattern,
+                     const StrokeStyle& style) {
+  const bool followsDashes = dashPattern.has_value()
+                                 ? std::isfinite(dashPattern->startPhase)
+                                 : !StrokeStyle::DescribesDashes(style.dashArray);
+  return workBudget.leftOutDashes() || !followsDashes;
+}
+
 Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subpaths,
                         std::size_t maximumOutputPoints, const StrokeStyle& style,
                         double flattenTolerance, const std::optional<Box2d>& dashBounds,
@@ -3659,10 +3671,7 @@ Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subp
       return refuse();
     }
   }
-  const bool followsDashes = dashPattern.has_value()
-                                 ? std::isfinite(dashPattern->startPhase)
-                                 : !StrokeStyle::DescribesDashes(style.dashArray);
-  refusal.leftOutDashes = dashWorkBudget.leftOutDashes() || !followsDashes;
+  refusal.leftOutDashes = LeavesOutDashes(dashWorkBudget, dashPattern, style);
   return builder.build();
 }
 
