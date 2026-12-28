@@ -905,7 +905,7 @@ TEST(EditorSyncTest, StructuredCssMovesDoNotTreatEntityEndAsADeclarationSeparato
   ASSERT_EQ(text.getText(), original);
 }
 
-TEST(EditorSyncTest, StructuredCssUsesLoadedSourceWithOptionalFinalNewline) {
+TEST(EditorSyncTest, StructuredCssUsesLoadedSourceWithAnyFinalNewlines) {
   constexpr std::string_view body = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
 <rect style="fill:red; stroke:blue;"/>
 </svg>)svg";
@@ -916,10 +916,7 @@ TEST(EditorSyncTest, StructuredCssUsesLoadedSourceWithOptionalFinalNewline) {
     TextEditor text;
     text.setText(authored);
     const std::string loaded = text.getText();
-    const std::string_view expected =
-        authored.ends_with('\n') ? std::string_view(authored).substr(0, authored.size() - 1)
-                                 : std::string_view(authored);
-    EXPECT_EQ(loaded, expected);
+    EXPECT_EQ(loaded, authored);
     EditorApp app;
     ASSERT_TRUE(app.loadFromString(authored));
     DocumentSyncController sync(authored);

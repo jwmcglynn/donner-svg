@@ -18,11 +18,9 @@ namespace {
 
 constexpr float kTextChangeDebounceSeconds = 0.15f;
 
-// Classify the source buffer rather than parsed CSS rules: an author may be creating a new rule
-// or pausing in an incomplete declaration, and those states still need immediate dispatch on the
-// next keystroke. XMLTokenizer recovers from incomplete markup and ignores comment text that
-// merely resembles a <style> tag. This path reads only the editor's text buffer, never the DOM
-// while the render worker may own it.
+/// Whether the cursor is in the text of a `<style>` element. This reads only \p source, never the
+/// DOM, which the render worker may own. It tokenizes the text instead of using the parsed CSS
+/// rules, because a rule that the author has just started must also count.
 bool IsCursorInStylesheetText(std::string_view source, std::size_t cursorOffset) {
   bool inStyle = false;
   bool inTag = false;
@@ -198,14 +196,6 @@ std::optional<std::size_t> RemapRootChildInsertionToCurrentCloseTag(
   return *workingCloseOffset;
 }
 
-std::string CanonicalizeForTextEditor(std::string_view source) {
-  std::string result(source);
-  if (!result.empty() && result.back() == '\n') {
-    result.pop_back();
-  }
-  return result;
-}
-
 void MarkMirroredDocumentSource(EditorApp& app, std::string_view source,
                                 std::string* previousSourceText,
                                 std::optional<std::string>* lastWritebackSourceText) {
@@ -221,7 +211,7 @@ bool MirrorDocumentSourceIntoTextEditor(EditorApp& app, TextEditor& textEditor,
     return false;
   }
 
-  std::string source = CanonicalizeForTextEditor(app.document().paneText());
+  const std::string source = app.document().paneText();
   const std::string currentText = textEditor.getText();
   if (currentText != source) {
     if (std::optional<SourceMirrorEdit> edit = BuildSingleSourceMirrorEdit(currentText, source)) {
@@ -345,6 +335,8 @@ bool FinalizeMirroredDeltaText(EditorApp& app, TextEditor& textEditor, std::stri
     return MirrorDocumentSourceIntoTextEditor(app, textEditor, previousSourceText,
                                               lastWritebackSourceText);
   }
+  // INVARIANT: The document cannot hold the text in the pane. Keep both; the next change is compared
+  // with the source of the document.
   if (workingText != source && sourceTextRefused && !hasPendingLocalTyping) {
     MarkMirroredDocumentSource(app, std::string(source), previousSourceText,
                                lastWritebackSourceText);
@@ -393,8 +385,8 @@ bool ApplyXMLSourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
                                               lastWritebackSourceText);
   }
   const bool hasRefusedLimitDraft = sourceTextRefused && hasLimit;
-  const std::string source = CanonicalizeForTextEditor(
-      hasRefusedLimitDraft ? std::string(app.document().sourceText()) : app.document().paneText());
+  const std::string source =
+      hasRefusedLimitDraft ? std::string(app.document().sourceText()) : app.document().paneText();
   const std::vector<xml::XMLSourceDelta> effectiveDeltas = EffectiveSourceDeltasForLimitDraft(
       app, hasRefusedLimitDraft, *previousSourceText, source, sourceDeltas);
   std::string baselineSource = *previousSourceText;
@@ -466,7 +458,7 @@ bool DocumentSyncController::mirrorSourceDeltas(
   if (mirrored) {
     if (sourceTextRefused_ && app.hasDocument() && app.document().hasSourceView() &&
         app.document().sourceView().hasLimitError()) {
-      previousSourceText_ = CanonicalizeForTextEditor(app.document().sourceText());
+      previousSourceText_ = std::string(app.document().sourceText());
       lastWritebackSourceText_.reset();
     } else {
       forgetRefusedTextIfReplaced(app, textEditor);
@@ -481,7 +473,7 @@ bool DocumentSyncController::mirrorWholeSource(EditorApp& app, TextEditor& textE
   if (mirrored) {
     if (sourceTextRefused_ && app.hasDocument() && app.document().hasSourceView() &&
         app.document().sourceView().hasLimitError()) {
-      previousSourceText_ = CanonicalizeForTextEditor(app.document().sourceText());
+      previousSourceText_ = std::string(app.document().sourceText());
       lastWritebackSourceText_.reset();
     } else {
       forgetRefusedTextIfReplaced(app, textEditor);
@@ -575,7 +567,7 @@ std::string FlushAndMapPendingCanvasDeltas(EditorApp& app, std::string_view newS
   if (!pendingDeltas.has_value() || pendingDeltas->empty() || !app.document().hasSourceView()) {
     return {};
   }
-  const std::string flushedPane = CanonicalizeForTextEditor(app.document().paneText());
+  const std::string flushedPane = app.document().paneText();
   std::optional<std::string> mapped =
       MapPendingDeltasOntoNewSource(beforeFlushBaseline, newSource, flushedPane, *pendingDeltas);
   *previousSourceText = flushedPane;
@@ -591,7 +583,7 @@ std::string PaneBaselineForDispatch(const EditorApp& app, bool wasRefused,
                                     const std::string& beforeText) {
   const bool hasView = app.hasDocument() && app.document().hasSourceView();
   if (hasView && (wasRefused || app.document().hasDrafts())) {
-    return CanonicalizeForTextEditor(app.document().paneText());
+    return app.document().paneText();
   }
   return beforeText;
 }
@@ -658,6 +650,8 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
   const std::string beforePaneText = PaneBaselineForDispatch(app, wasRefused, beforeText);
   std::vector<SourceEditIntent> intents = std::exchange(pendingSourceEditIntents_, {});
   if (wasRefused) {
+    // INVARIANT: Drop the intents. The pane also holds edits that the document refused, so their
+    // offsets do not fit its source.
     intents.clear();
     if (TryResolveRefusedRevert(app, newSource, beforePaneText, previousSourceText_, cursorOffset,
                                 &sourceTextRefused_, &activeTypingUndoRevision_)) {
@@ -731,7 +725,8 @@ void DocumentSyncController::handleTextEdits(EditorApp& app, TextEditor& textEdi
                                    std::make_move_iterator(editIntents.end()));
   app.syncDirtyFromSource(newSource);
   textEditor.resetTextChanged();
-  const bool dispatchNow = !textDispatchThrottled_ || stylesheetEdit;
+  const bool dispatchNow = !textDispatchThrottled_ || stylesheetEdit ||
+                           deltaSeconds >= kTextChangeDebounceSeconds;
   if (dispatchNow) {
     std::string dispatchSource = newSource;
     std::optional<std::size_t> dispatchCursor = cursorOffset;
@@ -774,7 +769,8 @@ std::vector<xml::XMLSourceDelta> DocumentSyncController::takeSourceDeltasOrMirro
     return std::move(*sourceDeltas);
   }
 
-  // Too many deltas accumulated to keep; the whole source replaces them.
+  // INVARIANT: Copy the whole source here. The document dropped its deltas because there were too
+  // many, so nothing else brings those edits to the pane.
   (void)mirrorWholeSource(app, textEditor);
   return {};
 }
@@ -789,10 +785,12 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
   if (!sourceTextRefused_ && app.hasDocument() && app.document().hasSourceView() &&
       app.document().sourceView().hasLimitError()) {
     sourceTextRefused_ = true;
-    previousSourceText_ = CanonicalizeForTextEditor(app.document().sourceText());
+    previousSourceText_ = std::string(app.document().sourceText());
   }
 
   const AsyncSVGDocument::FlushResult& lastFlush = app.document().lastFlushResult();
+  // INVARIANT: Take every delta since the last mirror, not only those of the last flush. Tools
+  // flush their own edits, and any later flush resets lastFlushResult() before this runs.
   const std::vector<xml::XMLSourceDelta> sourceDeltas =
       takeSourceDeltasOrMirrorWholeSource(app, textEditor);
   if (lastFlush.forceWholeSourceMirror ||

@@ -79,8 +79,8 @@ bool ExceedsReplacementBatchNodeLimit(svg::SVGDocument& document, const EditorCo
   return false;
 }
 
-// Removing each original must not be refused once its replacement is staged, so check every
-// condition removal depends on before staging anything.
+/// Whether each original of \p command can be removed after its replacement is staged. Checks every
+/// condition that removal depends on, so that no removal is refused halfway.
 bool OriginalsAreRemovable(const EditorCommand& command,
                            const svg::source::SourceView& sourceView) {
   std::vector<Entity> originals;
@@ -96,7 +96,8 @@ bool OriginalsAreRemovable(const EditorCommand& command,
     }
     originals.push_back(entity);
   }
-  // A nested original's source range moves with its ancestor's removal.
+  // INVARIANT: Refuse an original inside another original. Removing the ancestor moves the source
+  // range of the nested one.
   for (const EditorCommand::ElementReplacement& replacement : command.replacements) {
     for (std::optional<svg::SVGElement> ancestor = replacement.parent; ancestor.has_value();
          ancestor = ancestor->parentElement()) {
@@ -171,7 +172,8 @@ ReplacementBatchEdits ApplyReplacementBatchEdits(svg::source::SourceView& source
                                                  std::string_view sourceBefore) {
   ReplacementBatchEdits edits;
   svg::SVGDocument& document = sourceView.document();
-  // Nested DOM setters reuse this scope; no reader can observe a partial batch.
+  // INVARIANT: Hold write access for the whole batch, or a reader can see a partial one. Nested DOM
+  // setters reuse this access.
   [[maybe_unused]] svg::DocumentWriteAccess access = document.writeAccess();
   if (sourceView.sourceText() != sourceBefore) {
     edits.failed = true;
@@ -350,10 +352,15 @@ AsyncSVGDocument::ReplaceKind AsyncSVGDocument::setDocumentMaybeStructural(
   }
   const std::optional<Vector2i> preservedCanvasSize = sourceView_->document().canvasSizeOverride();
 
+  // INVARIANT: Build the remap before the swap, while both XML trees are live. This takes no lock,
+  // because only the UI thread touches the document outside a render.
   auto remap = svg::compositor::BuildStructuralEntityRemap(sourceView_->document(),
                                                            newSourceView.document());
   const bool structural = !remap.empty();
   if (structural && preservedCanvasSize.has_value()) {
+    // INVARIANT: Preserve only an explicit canvas constraint, including its original aspect-fit
+    // bounds. Copying the derived canvasSize() would freeze automatic SVG sizing across source
+    // edits.
     newSourceView.document().setCanvasSize(preservedCanvasSize->x, preservedCanvasSize->y);
   }
 
@@ -458,14 +465,16 @@ bool AsyncSVGDocument::applyQueuedCommand(
   if (DeferredCommandIsLocked(command)) {
     return false;
   }
-  // A replacement batch or paste can be refused without changing the document.
+  // INVARIANT: Do not record a replacement batch or a paste here. Either can be refused without a
+  // change to the document.
   if (command.kind != EditorCommand::Kind::ReplaceElements &&
       command.kind != EditorCommand::Kind::PasteShapes) {
     recordAppliedCommand(command);
   }
   applyOne(command);
   if (lastFlushResult_.rolledBackReplacementBatch) {
-    // The rollback replaced the document. Later handles belong to the old entity space.
+    // INVARIANT: Stop here. The rollback replaced the document, so the handles in later commands
+    // belong to the old one.
     return true;
   }
   if (command.kind == EditorCommand::Kind::ReplaceDocument) {
@@ -692,10 +701,30 @@ void AsyncSVGDocument::discardRefusedEditDiagnostic() {
   }
 }
 
+ParseResult<std::string> AsyncSVGDocument::encodeSource(std::string_view sourceText) const {
+  return xml::XMLParser::EncodeSource(sourceText, sourceView_.has_value()
+                                                      ? sourceView_->sourceEncoding()
+                                                      : xml::XMLSourceEncoding::Utf8);
+}
+
+ParseResult<svg::source::SourceView> AsyncSVGDocument::openSourceText(
+    std::string_view sourceText, ParseWarningSink& sink) const {
+  if (!sourceView_.has_value() || sourceView_->sourceEncoding() == xml::XMLSourceEncoding::Utf8) {
+    return svg::source::SourceView::Open(sourceText, sink, EditorSourceViewOptions());
+  }
+  const ParseResult<std::string> bytes = encodeSource(sourceText);
+  if (bytes.hasError()) {
+    return bytes.error();
+  }
+  return svg::source::SourceView::Open(bytes.result(), sink, EditorSourceViewOptions());
+}
+
 bool AsyncSVGDocument::loadFromString(std::string_view svgBytes) {
   ParseWarningSink sink;
   auto result = svg::source::SourceView::Open(svgBytes, sink, EditorSourceViewOptions());
   if (result.hasError()) {
+    // INVARIANT: Keep the existing document and its frame version, so that the user can go on
+    // editing. The source pane shows the diagnostic.
     publishParseDiagnostics(CopyWarnings(sink), std::move(result.error()));
     return false;
   }
@@ -727,9 +756,10 @@ void AsyncSVGDocument::applyReplacementBatch(const EditorCommand& command) {
   }
 
   if (!edits.sourceRestored) {
+    // INVARIANT: A refused batch changes no text. If the text is different anyway, go back to
+    // sourceBefore, which has the earlier edits of this flush.
     ParseWarningSink rollbackSink;
-    auto rollbackParsed =
-        svg::source::SourceView::Open(sourceBefore, rollbackSink, EditorSourceViewOptions());
+    auto rollbackParsed = openSourceText(sourceBefore, rollbackSink);
     if (rollbackParsed.hasError()) {
       publishParseDiagnostics(CopyWarnings(rollbackSink), std::move(rollbackParsed.error()));
       return;
@@ -794,13 +824,9 @@ void AsyncSVGDocument::applyPasteShapes(const EditorCommand& command) {
   lastFlushResult_.pastedElements = std::move(pasteResult.pastedElements);
 }
 
+/// The smallest edit that changes \p currentPane to \p targetPane, byte for byte.
 svg::source::SourceEdit ComputeMinimalPaneFallbackEdit(std::string_view currentPane,
-                                                       std::string_view rawBytes, bool* isNoOp) {
-  std::string targetPane(rawBytes);
-  if (!currentPane.empty() && currentPane.back() == '\n' &&
-      (targetPane.empty() || targetPane.back() != '\n')) {
-    targetPane.push_back('\n');
-  }
+                                                       std::string_view targetPane, bool* isNoOp) {
   std::size_t prefix = 0;
   const std::size_t commonLimit = std::min(currentPane.size(), targetPane.size());
   while (prefix < commonLimit && currentPane[prefix] == targetPane[prefix]) {
@@ -816,14 +842,14 @@ svg::source::SourceEdit ComputeMinimalPaneFallbackEdit(std::string_view currentP
   return svg::source::SourceEdit{
       .start = prefix,
       .end = oldEnd,
-      .replacement = targetPane.substr(prefix, newEnd - prefix),
+      .replacement = std::string(targetPane.substr(prefix, newEnd - prefix)),
       .allowFullDocumentReparse = false,
   };
 }
 
 void AsyncSVGDocument::applyReplaceDocument(const EditorCommand& command) {
   ParseWarningSink sink;
-  auto result = svg::source::SourceView::Open(command.bytes, sink, EditorSourceViewOptions());
+  auto result = openSourceText(command.bytes, sink);
   if (!result.hasError()) {
     (void)setDocumentMaybeStructural(std::move(result).result());
     publishParseDiagnostics(CopyWarnings(sink), std::nullopt);
@@ -869,6 +895,8 @@ void AsyncSVGDocument::applyElementMutation(const EditorCommand& command) {
   [[maybe_unused]] svg::DocumentWriteAccess access = sourceView_->document().writeAccess();
   svg::SVGElement element = *command.element;
   if (command.kind == EditorCommand::Kind::SetTransform) {
+    // INVARIANT: Change only the transient layout transform. A drag sends one of these for each
+    // frame, and the source gets the final attribute once, after the drag.
     svg::internal::SetTransientElementTransform(element, command.transform);
     return;
   }

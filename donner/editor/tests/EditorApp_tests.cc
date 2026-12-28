@@ -3895,7 +3895,6 @@ TEST(EditorAppRenameTest, RenameDoesNotRemoveChildElementsOfStyleBlock) {
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><style>#grad{fill:red}</style><rect id="grad" width="50" height="50"/></svg>)svg";
   ParseWarningSink sink = ParseWarningSink::Disabled();
   svg::SVGDocument parsed = svg::parser::SVGParser::ParseSVG(kSource, sink).result();
-  // The parser refuses a `<style>` with child elements, but scripts can add one.
   parsed.querySelector("style")->appendChild(svg::SVGTitleElement::Create(parsed));
   EditorApp app;
   app.document().setDocument(std::move(parsed));
@@ -5086,6 +5085,25 @@ TEST(EditorAppTest, RevertToCleanSourceFailsWithoutCleanSource) {
   // loadFromString does not set the clean-source snapshot, so revert is still a
   // no-op until setCleanSourceText records one.
   EXPECT_FALSE(app.revertToCleanSource());
+}
+
+TEST(EditorAppTest, FailedRevertKeepsSelectionAndUndo) {
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(kTrivialSvg), testing::IsTrue());
+  const std::optional<svg::SVGElement> locked = app.document().document().querySelector("#r1");
+  const std::optional<svg::SVGElement> selected = app.document().document().querySelector("#r2");
+  ASSERT_THAT(locked, testing::Ne(std::nullopt));
+  ASSERT_THAT(selected, testing::Ne(std::nullopt));
+  app.setElementLocked(*locked, true);
+  ASSERT_THAT(app.flushFrame(), testing::IsTrue());
+  app.setSelection(*selected);
+  ASSERT_THAT(app.canUndo(), testing::IsTrue());
+  app.setCleanSourceText("<svg");
+
+  EXPECT_THAT(app.revertToCleanSource(), testing::IsFalse());
+
+  EXPECT_THAT(app.canUndo(), testing::IsTrue());
+  EXPECT_THAT(app.selectedElements(), testing::ElementsAre(*selected));
 }
 
 TEST(EditorAppTest, MoveElementBeforeRejectsInvalidTargets) {

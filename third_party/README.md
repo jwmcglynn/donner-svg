@@ -60,7 +60,9 @@ git subtree pull https://github.com/jwmcglynn/css-parsing-tests --prefix third_p
   depth, channels and interlacing need, and inflating stops at the first byte that does not fit.
   Extra bytes after the last row are still ignored, and errors that follow the first of them no
   longer fail the image.
-  `//donner/svg/resources:png_extra_data_tests` covers this.
+  Donner's own loader decodes PNG with `donner/base/encoding/PngDecoder.h`. This change and the
+  `IDAT` one above matter only to `tools/svg_suite/ImageCompare.cc`, which compiles the PNG decoder
+  of `stb_image.h`.
 - `stb_truetype.h`: GPOS pair kerning also follows Extension lookups (type 9) whose extension type
   is pair adjustment, which fonts such as Source Sans Pro use for all of their kerning. A 32-bit
   extension offset that leaves the GPOS table is skipped, and an Extension-wrapped PairPos

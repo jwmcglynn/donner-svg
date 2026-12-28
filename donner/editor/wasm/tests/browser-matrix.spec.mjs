@@ -64,8 +64,31 @@ test("Playwright version stays synchronized across package locks and browser met
   assert.equal(browserMetadata.playwrightVersion, playwrightVersion);
   assert.equal(
     browserMetadata.comment,
-    `Pinned from playwright-core ${playwrightVersion}; update with the npm lock.`,
+    `Pinned from playwright-core ${playwrightVersion}; update with the npm lock.`
+      + " Firefox is pinned separately, see MODULE.bazel.",
   );
+});
+
+// Playwright looks for its own Firefox build, so a lane that takes the pinned one must name it.
+test("every lane with the unpacked Firefox launches the pinned build", () => {
+  const buildFile = readFileSync(path.join(testDirectory, "BUILD.bazel"), "utf8");
+  const lanes = [...buildFile.matchAll(/^[\w.]+\(\n([\s\S]*?)\n\)\n/gm)]
+    .map(([, body]) => body)
+    .filter((body) => body.includes("\"@playwright//:firefox\""));
+  assert.deepEqual(
+    lanes.map((lane) => /name = "([^"]+)"/.exec(lane)?.[1]).sort(),
+    ["firefox_linux_gpu_capability_test", "font_reference_probe"],
+  );
+  for (const lane of lanes) {
+    assert.match(lane, /"DONNER_FIREFOX_DIRECTORY": "\$\(rootpath @playwright\/\/:firefox\)"/);
+  }
+  for (const file of ["firefox-gpu-capability.spec.mjs", "playwright.font-reference.config.js"]) {
+    assert.match(
+      readFileSync(path.join(testDirectory, file), "utf8"),
+      /executablePath: path\.resolve\(\s*process\.env\.DONNER_FIREFOX_DIRECTORY,\s*"firefox\//,
+      `${file} must launch the pinned Firefox`,
+    );
+  }
 });
 
 function parseBrowserLane(lane) {
@@ -2783,6 +2806,7 @@ test("each animation preview browser boots in its own case before the timed case
     "animation preview plays on the browser's first boot",
     "animation preview plays at its playback cadence",
     "animation preview plays and dispatches mouse events",
+    "animation preview plays a click queued behind a raster stall",
     "animation preview plays through cancellation and shutdown while raster task yields are held",
   ];
   const declarations = titles.map((title) => {

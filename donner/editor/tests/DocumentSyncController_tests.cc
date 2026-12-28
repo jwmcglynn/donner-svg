@@ -1016,12 +1016,118 @@ TEST_F(DocumentSyncControllerTest, SetTextContentMirrorsIntoSourceText) {
   EXPECT_NE(textEditor.getText().find("<text"), std::string::npos);
 }
 
+/// A document and a source pane that hold the same file, as after opening it.
+struct OpenedFile {
+  explicit OpenedFile(std::string_view source) : controller(std::string(source)) {
+    EXPECT_THAT(app.loadFromString(source), testing::IsTrue());
+    textEditor.setText(source);
+    textEditor.resetTextChanged();
+    controller.resetForLoadedDocument(textEditor.getText());
+    generation = app.document().documentGeneration();
+  }
+
+  /// Select the first \p text in the pane.
+  void select(std::string_view text) {
+    const std::size_t offset = textEditor.getText().find(text);
+    ASSERT_THAT(offset, testing::Ne(std::string::npos)) << text;
+    textEditor.setSelection(textEditor.getCoordinatesAtByteOffset(offset),
+                            textEditor.getCoordinatesAtByteOffset(offset + text.size()));
+    textEditor.setCursorPosition(textEditor.getCoordinatesAtByteOffset(offset + text.size()));
+  }
+
+  /// Dispatch the edits of the pane, and expect the document to hold them without a full read.
+  void expectEditAppliesInPlace(std::string_view expectedSource) {
+    controller.handleTextEdits(app, textEditor, /*deltaSeconds=*/0.0f);
+    controller.handleTextEdits(app, textEditor, /*deltaSeconds=*/1.0f);
+    EXPECT_THAT(app.document().queue().empty(), testing::IsTrue()) << "a document read is queued";
+    (void)app.flushFrame();
+    EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
+    EXPECT_THAT(textEditor.getText(), testing::Eq(expectedSource));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(expectedSource));
+  }
+
+  EditorApp app;
+  TextEditor textEditor;
+  DocumentSyncController controller;
+  std::uint64_t generation = 0;
+};
+
+/// \p source with the first \p from replaced by \p to.
+std::string WithReplacement(std::string source, std::string_view from, std::string_view to) {
+  const std::size_t offset = source.find(from);
+  EXPECT_THAT(offset, testing::Ne(std::string::npos)) << from;
+  return offset == std::string::npos ? source : source.replace(offset, from.size(), to);
+}
+
+TEST_F(DocumentSyncControllerTest, FirstEditAppliesInPlaceForEveryFileEnding) {
+  for (const std::string_view ending : {"", "\n", "\n\n\n", "\r\n", "\r\n\r\n"}) {
+    SCOPED_TRACE(testing::PrintToString(ending));
+    const std::string source = std::string(kTrivialSvg) + std::string(ending);
+    OpenedFile file(source);
+    const auto rect = file.app.document().document().querySelector("#r1");
+
+    ASSERT_NO_FATAL_FAILURE(file.select("red"));
+    file.textEditor.insertText("blue");
+
+    file.expectEditAppliesInPlace(WithReplacement(source, "red", "blue"));
+    EXPECT_THAT(file.app.document().document().querySelector("#r1"), testing::Eq(rect));
+  }
+}
+
+TEST_F(DocumentSyncControllerTest, UndoAndRedoApplyInPlaceWithCarriageReturns) {
+  constexpr std::string_view kCrLfSvg =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\">\r\n"
+      "  <g id=\"g\">\r\n    <rect id=\"r1\"/>\r\n  </g>\r\n</svg>\r\n";
+  OpenedFile file(kCrLfSvg);
+  const std::string_view removed = "\r\n    <rect id=\"r1\"/>\r\n  ";
+  const std::string edited = WithReplacement(std::string(kCrLfSvg), removed, "");
+
+  ASSERT_NO_FATAL_FAILURE(file.select(removed));
+  file.textEditor.insertText("");
+  file.expectEditAppliesInPlace(edited);
+
+  file.textEditor.undo();
+  file.expectEditAppliesInPlace(kCrLfSvg);
+
+  file.textEditor.redo();
+  file.expectEditAppliesInPlace(edited);
+}
+
+TEST_F(DocumentSyncControllerTest, IndentedPasteAndItsUndoApplyInPlace) {
+  constexpr std::string_view kGroupSvg =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\">\n  <g id=\"g\">\n    <rect/>\n  </g>\n</svg>\n";
+  OpenedFile file(kGroupSvg);
+  ASSERT_NO_FATAL_FAILURE(file.select("    <rect/>"));
+  file.textEditor.setSelection(file.textEditor.getCursorPosition(),
+                               file.textEditor.getCursorPosition());
+
+  file.textEditor.insertText("\n<path/>\n<path/>", /*indent=*/true);
+  file.expectEditAppliesInPlace(
+      WithReplacement(std::string(kGroupSvg), "<rect/>", "<rect/>\n    <path/>\n    <path/>"));
+
+  file.textEditor.undo();
+  file.expectEditAppliesInPlace(kGroupSvg);
+}
+
+// A save passes a long time step to dispatch all text at once.
+TEST_F(DocumentSyncControllerTest, LongTimeStepDispatchesTextTypedDuringTheThrottle) {
+  OpenedFile file(kTrivialSvg);
+  ASSERT_NO_FATAL_FAILURE(file.select("red"));
+  file.textEditor.insertText("blue");
+  file.controller.handleTextEdits(file.app, file.textEditor, /*deltaSeconds=*/0.0f);
+  ASSERT_NO_FATAL_FAILURE(file.select("blue"));
+  file.textEditor.insertText("green");
+
+  file.controller.handleTextEdits(file.app, file.textEditor, /*deltaSeconds=*/1.0f);
+
+  EXPECT_THAT(file.controller.hasPendingSourceTextSync(), testing::IsFalse());
+  EXPECT_THAT(file.app.document().sourceText(),
+              testing::Eq(WithReplacement(std::string(kTrivialSvg), "red", "green")));
+}
+
 TEST_F(DocumentSyncControllerTest, UndoToBaselineClearsDirtyFlagWhenSourceHasTrailingNewline) {
-  // Regression: donner_splash.svg ships with a trailing '\n'. `TextBuffer`
-  // canonicalizes lines when text is round-tripped through it, dropping that
-  // trailing newline. If the clean baseline is stored verbatim it never equals
-  // the text editor's canonical form, so `syncDirtyFromSource` latches the
-  // dirty flag on forever - including after an undo that restores the source.
+  // If the pane lost the final newline, its text would never equal the clean source, and the dirty
+  // flag would stay on after an undo that restores the source.
   EditorApp app;
   TextEditor textEditor;
   SelectTool tool;
@@ -1030,12 +1136,9 @@ TEST_F(DocumentSyncControllerTest, UndoToBaselineClearsDirtyFlagWhenSourceHasTra
   ASSERT_TRUE(app.loadFromString(sourceWithTrailingNewline));
   app.setCurrentFilePath("test.svg");
   textEditor.setText(sourceWithTrailingNewline);
-  // Mimic the production call sequence: route the clean baseline through
-  // `textEditor.getText()` so it matches the canonicalized form the editor
-  // will read back during `syncDirtyFromSource`.
-  app.setCleanSourceText(textEditor.getText());
+  app.setCleanSourceText(sourceWithTrailingNewline);
 
-  DocumentSyncController controller{textEditor.getText()};
+  DocumentSyncController controller{sourceWithTrailingNewline};
 
   controller.handleTextEdits(app, textEditor, /*deltaSeconds=*/0.0f);
   ASSERT_FALSE(app.isDirty());

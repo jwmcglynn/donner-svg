@@ -30,7 +30,8 @@ HOSTED_BUILD_SELECTED = Selected("hosted-build")
 Split = collections.namedtuple("Split", "name")
 
 # Actions, run in order; the first failure ends the phase with its status unless `defer` is set,
-# in which case the phase continues and ends with the first deferred failure.
+# in which case the phase continues and ends with the first deferred failure. `defer` is True for
+# every failure, or the statuses it applies to.
 Bazel = collections.namedtuple("Bazel", "args wrappers defer startup")
 Command = collections.namedtuple("Command", "argv defer")
 Notice = collections.namedtuple("Notice", "text")
@@ -57,6 +58,11 @@ Lane = collections.namedtuple("Lane", "startup phases")
 
 def bazel(*args, wrappers=(), defer=False, startup=()):
     return Bazel(tuple(args), tuple(wrappers), defer, tuple(startup))
+
+
+# Bazel's status when a target did not build. Every other failure of a build is worse: a bad
+# command line, an interrupt or a broken environment.
+BUILD_FAILED = (1,)
 
 
 def command(*argv, defer=False):
@@ -231,6 +237,17 @@ def _browser_preflight(lane, tag, *configs):
     ))
 
 
+def _hosted_browser_tests(verb, *test_only, **options):
+    """`bazel build` or `bazel test` of the hosted browser phase. Both take the same flags, so
+    `test` finds the configuration that `build` analyzed."""
+    return bazel(verb, "--config=ci", "--test_output=errors", "--local_test_jobs=1",
+                 "--keep_going", *test_only,
+                 tags("launches-browser", "-manual", "-perf", "-requires_metal_toolchain",
+                      "-ci-remote-gpu", "-editor-wasm-package", "-fuzz_soak"),
+                 "--build_tag_filters=-editor-wasm-package", *_macos("macos"), *BROWSER_STALL,
+                 SELECTED, **options)
+
+
 def _gpu_comparison(jobs, name):
     """An advisory rerun of the browser GPU tests, with a bounded timing summary."""
     events = "${RUNNER_TEMP}/browser-gpu-%s.bep.json" % name
@@ -285,15 +302,13 @@ MACOS_LANES = {
         # the three-core hosted runner, browsers co-scheduled with the rest of the suite missed
         # them, so every test that launches a browser runs after the suite, one at a time.
         "browser_preflight": _browser_preflight("macos", "launches-browser"),
+        # `bazel test` alone starts the first browser while it still analyzes and builds the rest
+        # of the selection, so everything is analyzed and built first. When a target fails to
+        # build, the tests that could be built still run and report, and the phase still fails.
         "browser_test": Phase("Test (browser targets)", (
             RequireSelection("the test step"),
-            bazel("test", "--config=ci", "--test_output=errors", "--local_test_jobs=1",
-                  bep("browser_test"),
-                  tags("launches-browser", "-manual", "-perf", "-requires_metal_toolchain",
-                       "-ci-remote-gpu", "-editor-wasm-package", "-fuzz_soak"),
-                  "--build_tag_filters=-editor-wasm-package",
-                  *_macos("macos"), *BROWSER_STALL,
-                  SELECTED, wrappers=TEST_WRAPPER),
+            _hosted_browser_tests("build", defer=BUILD_FAILED),
+            _hosted_browser_tests("test", bep("browser_test"), wrappers=TEST_WRAPPER),
         )),
         "geode_test": Phase("Test (Geode editor lane)", (
             bazel("test", "--config=ci", "--config=geode", "--test_output=errors",

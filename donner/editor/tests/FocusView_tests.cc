@@ -1544,7 +1544,7 @@ TEST(FocusViewTest, CrLfSourceKeepsHalfOpenRangesAndExactReferenceCoordinates) {
   EXPECT_THAT(partition.fullColor, ElementsAre(LineRangeIs(2, 4)));
   EXPECT_THAT(partition.referenceColor, ElementsAre(LineRangeIs(1, 2)));
   EXPECT_THAT(partition.dimmed, ElementsAre(LineRangeIs(0, 1), LineRangeIs(4, 5)));
-  EXPECT_THAT(partition.hidden, ElementsAre(LineRangeIs(5, 6)));
+  EXPECT_THAT(partition.hidden, IsEmpty()) << "the empty line after the final newline";
   EXPECT_THAT(partition.referenceLinks,
               ElementsAre(ReferenceLinkIs(SourcePoint{3, 13}, SourcePoint{1, 2})));
   EXPECT_THAT(partition.resourceLimitExceeded, testing::IsFalse());

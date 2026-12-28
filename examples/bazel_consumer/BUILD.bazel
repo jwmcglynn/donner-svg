@@ -75,6 +75,7 @@ donner_cc_binary(
         "@com_google_gtest//:gtest_main",
         "@donner//donner/svg",
         "@donner//donner/svg/renderer",
+        "@donner//tools/svg_suite:image_compare_stb",
         "@pixelmatch-cpp17",
     ],
 )
@@ -96,6 +97,7 @@ cc_test(
         "@com_google_gtest//:gtest_main",
         "@donner//donner/svg",
         "@donner//donner/svg/renderer",
+        "@donner//tools/svg_suite:image_compare_stb",
         "@pixelmatch-cpp17",
     ],
 )

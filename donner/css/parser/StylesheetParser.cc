@@ -216,7 +216,8 @@ std::optional<FontFaceSource> TryParseFontFaceSourceFromUrl(std::string_view url
   using donner::parser::DataUrlParser;
   using donner::parser::DataUrlParserError;
 
-  // A data URL is only recognized without the white space in front of it.
+  // INVARIANT: Strip the white space first. DataUrlParser::Parse() takes a URL that does not start
+  // with "data:" for an external one.
   std::string storage;
   url = StripUrlWhitespace(url, storage);
   if (url.empty()) {
@@ -359,8 +360,9 @@ void ApplyFontFaceSources(std::span<const ComponentValue> values, FontFace& font
     }
     itemStart = i + 1;
   }
-  // SPEC: CSS Fonts 4 section 4.3: retain earlier valid src declarations so capability-aware
-  // layers fall back when a later src has only unsupported hints; ignore empty declarations.
+  // SPEC: CSS Fonts 4, section 4.3.1 (Parsing the src descriptor): a src without a supported entry
+  // is a parse error, so an earlier src applies. Keep the earlier ones, because only the layers
+  // above know what they support.
   if (!sources.empty()) {
     if (!fontFace.sources.empty()) {
       fontFace.fallbackSourceLists.push_back(std::move(fontFace.sources));
@@ -1078,17 +1080,20 @@ const char* InvalidImportReason(ImportPreludeKind kind) {
 /**
  * Whether an at-rule ends the leading section in which `@import` is valid. `@charset` is consumed
  * before rule parsing, and unknown or malformed at-rules are invalid and therefore dropped without
- * effect. Layer and conditional rules have their own handling.
+ * effect. Of the at-rules below, only `@namespace` and `@layer` are valid without a block. A layer
+ * statement ends the section only after an `@import`, which the caller has to check.
  */
-bool AtRuleEndsImportSection(const AtRule& atRule) {
-  if (atRule.name.equalsLowercase("namespace")) {
-    return !atRule.block.has_value();
+bool AtRuleEndsImportSection(const RcString& name, bool hasBlock) {
+  if (name.equalsLowercase("namespace")) {
+    return !hasBlock;
   }
-  // The remaining known at-rules are valid only with a block.
-  if (!atRule.block.has_value()) {
+  if (!hasBlock) {
     return false;
   }
-  constexpr std::array<std::string_view, 11> kBlockAtRules = {"font-face",
+  constexpr std::array<std::string_view, 14> kBlockAtRules = {"media",
+                                                              "supports",
+                                                              "layer",
+                                                              "font-face",
                                                               "keyframes",
                                                               "page",
                                                               "counter-style",
@@ -1100,7 +1105,7 @@ bool AtRuleEndsImportSection(const AtRule& atRule) {
                                                               "starting-style",
                                                               "view-transition"};
   return std::any_of(kBlockAtRules.begin(), kBlockAtRules.end(),
-                     [&](std::string_view name) { return atRule.name.equalsLowercase(name); });
+                     [&](std::string_view known) { return name.equalsLowercase(known); });
 }
 
 /// Where a rule is nested.
@@ -1137,8 +1142,8 @@ struct StylesheetParseState {
 
 void RecordLayerEvent(StylesheetParseState& state, LayerEvent event) {
   if (state.layers.events.empty()) {
-    // Plain import-only sheets can keep the order implicit in imports(). Once a layer needs
-    // an explicit stream, record those earlier import positions too.
+    // INVARIANT: The first event also records the imports before it. Once a sheet has events, they
+    // alone give the order, and a sheet whose events miss an import is refused.
     for (std::size_t i = 0; i < state.imports.size(); ++i) {
       state.layers.events.push_back({LayerEvent::Kind::Import, static_cast<std::uint32_t>(i)});
     }
@@ -1669,7 +1674,7 @@ void HandleAtRule(std::string_view source, AtRule& atRule, StylesheetParseState&
   } else if (atRule.name.equalsLowercase("supports")) {
     HandleSupportsRule(source, atRule, state, warningSink, context);
   } else {
-    if (AtRuleEndsImportSection(atRule)) {
+    if (AtRuleEndsImportSection(atRule.name, atRule.block.has_value())) {
       state.importsAllowed = false;
     }
     HandleFontFaceRule(atRule, state, context);
@@ -1887,6 +1892,28 @@ void HandleStyleBlockContents(std::string_view source, const Selector& selector,
                         context);
 }
 
+/// Apply the effect that a rule dropped by a limit has on the rules that may follow it. The rule
+/// has the effect of a valid rule, unless its name or block shows that it is invalid.
+void HandleDroppedRule(const InvalidRule& rule, StylesheetParseState& state) {
+  const RcString& name = rule.atRuleName;
+  if (name.equalsLowercase("import")) {
+    state.sawImport |= !rule.atRuleHasBlock;
+    return;
+  }
+  if (name.equalsLowercase("layer") && !rule.atRuleHasBlock) {
+    state.importsAllowed &= !state.sawImport;
+    return;
+  }
+  const bool isStyleRule = name.empty();
+  if (!isStyleRule && !AtRuleEndsImportSection(name, rule.atRuleHasBlock)) {
+    return;
+  }
+  state.importsAllowed = false;
+  if (!name.equalsLowercase("namespace")) {
+    state.namespacesAllowed = false;
+  }
+}
+
 void HandleRule(std::string_view source, Rule& rule, StylesheetParseState& state,
                 ParseWarningSink& warningSink, RuleContext context) {
   if (auto* qualified = std::get_if<QualifiedRule>(&rule.value)) {
@@ -1910,6 +1937,9 @@ void HandleRule(std::string_view source, Rule& rule, StylesheetParseState& state
                              warningSink, context);
   } else if (auto* atRule = std::get_if<AtRule>(&rule.value)) {
     HandleAtRule(source, *atRule, state, warningSink, context);
+  } else if (const auto& invalid = std::get<InvalidRule>(rule.value);
+             invalid.type == InvalidRule::Type::OverLimit) {
+    HandleDroppedRule(invalid, state);
   }
 }
 
@@ -1922,21 +1952,44 @@ void HandleRule(std::string_view source, Rule& rule, StylesheetParseState& state
 
 namespace {
 
+FileOffset RuleStart(const Rule& rule) {
+  if (const auto* atRule = std::get_if<AtRule>(&rule.value)) {
+    return atRule->sourceOffset;
+  }
+  if (const auto* qualified = std::get_if<QualifiedRule>(&rule.value)) {
+    return qualified->prelude.empty() ? qualified->block.sourceOffset
+                                      : qualified->prelude.front().sourceOffset();
+  }
+  return FileOffset::EndOfString();
+}
+
 Stylesheet ParseStylesheetRules(std::string_view str, std::span<Rule> rules,
                                 const RuleParser::SecurityStats& ruleStats,
                                 ParseWarningSink& warningSink,
                                 const StylesheetParserOptions& options) {
   StylesheetParseState state(options);
-  state.securityStats.rejected = ruleStats.rejected;
-  state.securityStats.componentValues = ruleStats.componentValues;
+  state.securityStats.componentValues =
+      ruleStats.componentValues - ruleStats.droppedComponentValues;
   state.securityStats.rawRules = ruleStats.rules;
 
   state.nestedRulesRemaining = RuleParser::kMaximumRules - rules.size();
+  std::optional<FileOffset> firstDropped = ruleStats.firstDroppedRule;
   for (Rule& rule : rules) {
+    const FileOffset ruleStart = RuleStart(rule);
     HandleRule(str, rule, state, warningSink, RuleContext{});
     if (state.securityStats.rejected) {
+      if (!firstDropped || ruleStart.offset < firstDropped->offset) {
+        firstDropped = ruleStart;
+      }
       break;
     }
+  }
+  state.securityStats.rejected |= ruleStats.rejected;
+  if (firstDropped) {
+    warningSink.add([&] {
+      return ParseDiagnostic::Warning(
+          "CSS stylesheet exceeds a parser limit; some rules are ignored", *firstDropped);
+    });
   }
   auto layers = state.layers.nodes.empty()
                     ? nullptr
@@ -2111,6 +2164,20 @@ bool ReanchorQualifiedEditRules(std::span<Rule> raw, std::size_t start) {
   return anchor.valid;
 }
 
+/// Whether \p parsed, the parse of an edit window, equals the same part of a full parse. Each of
+/// the \p count raw rules must give one style rule that ends no later than \p end.
+bool CanSpliceWindow(const Stylesheet& parsed, std::size_t count, std::size_t end) {
+  // INVARIANT: Refuse nested rules. A window is parsed without the options that decide a nested
+  // @media or @supports, and SpliceEditWindow() keeps no conditions, layers or nested-rule flags.
+  if (parsed.securityStats().hasNestedRule || parsed.securityStats().rejected ||
+      parsed.rules().size() != count) {
+    return false;
+  }
+  return std::ranges::all_of(parsed.rules(), [&](const SelectorRule& rule) {
+    return rule.ruleSourceRange.end.offset && *rule.ruleSourceRange.end.offset <= end;
+  });
+}
+
 std::optional<ParsedEditWindow> ParseEditWindow(std::string_view source, std::size_t start,
                                                 std::size_t end) {
   const std::string_view text = source.substr(start, end - start);
@@ -2130,16 +2197,11 @@ std::optional<ParsedEditWindow> ParseEditWindow(std::string_view source, std::si
     return std::nullopt;
   }
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  // Compute typed source ranges with the same complete source view as the full parser.
-  // The window holds only qualified rules, which no option affects.
+  // INVARIANT: Pass the whole source. The offsets in the rules are positions in it, not in the
+  // window.
   Stylesheet parsed = ParseStylesheetRules(source, raw, stats, warnings, {});
-  if (parsed.securityStats().rejected || parsed.rules().size() != count) {
+  if (!CanSpliceWindow(parsed, count, end)) {
     return std::nullopt;
-  }
-  for (const auto& rule : parsed.rules()) {
-    if (!rule.ruleSourceRange.end.offset || *rule.ruleSourceRange.end.offset > end) {
-      return std::nullopt;
-    }
   }
   return ParsedEditWindow{std::move(parsed), count};
 }
@@ -2181,8 +2243,8 @@ std::optional<RuleWindow> LocateEditWindow(std::span<const SelectorRule> rules, 
     ++last;
   }
   const std::size_t ruleStart = *rules[first].ruleSourceRange.start.offset;
-  // A prefix edit may be inside a comment. Begin at the sheet boundary until a retained rule
-  // provides a verified token boundary.
+  // INVARIANT: For an edit before the first retained rule, start at the sheet boundary and not at
+  // the edit. The edit may be inside a comment, whose text would then be read as rules.
   return RuleWindow{first, last, start < ruleStart ? 0 : ruleStart,
                     std::max(end, *rules[last].ruleSourceRange.end.offset)};
 }
@@ -2210,7 +2272,8 @@ std::optional<Stylesheet> SpliceEditWindow(const Stylesheet& old, RuleWindow win
   const auto& oldStats = old.securityStats();
   const auto rawCount =
       UpdatedCount(oldStats.rawRules, before.rawRules, after.rawRules, RuleParser::kMaximumRules);
-  // At the raw-rule limit, a full parse can still reject trailing input, including trivia.
+  // INVARIANT: Leave a sheet at the raw-rule limit to a full parse, which alone decides whether
+  // that limit drops content.
   if (!rawCount || *rawCount == RuleParser::kMaximumRules) {
     return std::nullopt;
   }

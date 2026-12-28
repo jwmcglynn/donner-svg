@@ -815,11 +815,11 @@ class MacosCacheKeyParityTest(unittest.TestCase):
                 "build:ci-macos %s/Users/runner\n" % CI_MACOS_HOME, 1), None,
                 "must set %s exactly once" % CI_MACOS_HOME),
             "ci-macos stops naming its default test lane": (None, self.bazelrc.replace(
-                "test:ci-macos %s\n" % CI_MACOS_LANE, "", 1), None,
+                "build:ci-macos %s\n" % CI_MACOS_LANE, "", 1), None,
                 "must set %s exactly once" % CI_MACOS_LANE),
             "ci-macos changes its default test lane": (None, self.bazelrc.replace(
-                "test:ci-macos %s\n" % CI_MACOS_LANE,
-                "test:ci-macos --test_env=DONNER_CI_MACOS_LANE=desktop\n", 1), None,
+                "build:ci-macos %s\n" % CI_MACOS_LANE,
+                "build:ci-macos --test_env=DONNER_CI_MACOS_LANE=desktop\n", 1), None,
                 "must set %s exactly once" % CI_MACOS_LANE),
             "a step drops the lane flags": (
                 None, None, lane(HOSTED, lane_view.replacing(lanes.MACOS_BUILD[-1]), "test"),

@@ -123,11 +123,11 @@ FontMetrics fontMetricsForElement(Registry& registry, Entity entity,
       metrics.viewportSize = Vector2d(static_cast<double>(ctx->canvasSize->x),
                                       static_cast<double>(ctx->canvasSize->y));
     }
-    // Root font-size for rem units.
     if (ctx->rootEntity != entt::null) {
       if (const auto* rootStyle = registry.try_get<ComputedStyleComponent>(ctx->rootEntity)) {
         if (rootStyle->properties()) {
-          // Use default FontMetrics for resolving root font-size (avoids circular dependency).
+          // SPEC: CSS Values 4, section 6.1.1 (Font-relative Lengths): a relative font size on the
+          // root element resolves against the initial font size, not against itself.
           metrics.rootFontSize = rootStyle->properties()->fontSize.get().value().toPixels(
               Box2d(), FontMetrics(), Lengthd::Extent::Mixed);
           metrics.rootVerticalWritingMode =
@@ -207,7 +207,7 @@ std::optional<StrokeStyle> StrokeStyleFor(EntityHandle handle, double widthScale
 }
 
 bool ReservePathGeometry(CircleClipGeometryBudget* budget, const Path& path) {
-  // Reserve separately so a combined command/point count cannot overflow before admission.
+  // INVARIANT: Reserve the two counts separately. Their sum could overflow and pass the limit.
   return !budget ||
          (budget->reserve(path.commands().size()) && budget->reserve(path.points().size()));
 }
@@ -289,11 +289,11 @@ std::optional<StrokeOutline> MakeStrokeOutline(EntityHandle styleHandle, const P
   }
   const Transform2d worldFromOutline = hostSpace ? Transform2d() : worldFromGeometry;
   bool usedCoarserOutline = false;
-  bool refused = false;
+  StrokeRefusal refusal;
   Path outline = strokeSource->strokeToFill(
-      *strokeStyle, StrokeFlattenToleranceFor(worldFromOutline), &usedCoarserOutline, &refused);
+      *strokeStyle, StrokeFlattenToleranceFor(worldFromOutline), &usedCoarserOutline, &refusal);
   if (outline.empty()) {
-    if (refused) {
+    if (refusal.refused()) {
       RejectGeometry(budget, failed);
     }
     return std::nullopt;
@@ -417,7 +417,8 @@ bool SampleShapeProperty(EntityHandle handle, const Properties& bases,
     if (!sampled) {
       return false;
     }
-    // `auto` is the initial value of these properties.
+    // SPEC: SVG 2, section 7 (Geometry Properties): `auto` is the initial value of rx, ry, width
+    // and height.
     value = sampled->isAuto ? destination.getInitialFn() : sampled->length;
   } else {
     value = SampleContextualLengthRecipe(*recipe, base.getOr(Lengthd()), context);
@@ -437,8 +438,8 @@ bool SampleShapeProperty(EntityHandle handle, const Properties& bases,
 #endif
 #endif
 
-// The prepared shape kernels are shared by ordinary and retained rendering. Limit size
-// optimization to preparation, leaving bounds, clipping, and hit testing at the normal level.
+// INVARIANT: Keep bounds, clipping and hit testing out of this region, or they are built for size
+// instead of speed.
 #if defined(DONNER_APPLE_PREPARATION_MINSIZE)
 #pragma clang attribute push(__attribute__((minsize)), apply_to = function)
 #endif
@@ -573,17 +574,16 @@ ComputedPathComponent* emplaceComputedPathIfChanged(
   }
   if (auto* existing = handle.try_get<ComputedPathComponent>()) {
     if (existing->spline == newPath) {
-      // Assign through the reference rather than re-emplacing, so the unchanged-geometry case
-      // still does not fire on_update<ComputedPathComponent>.
+      // INVARIANT: Assign in place. Another emplace would fire on_update<ComputedPathComponent>,
+      // and the renderers would drop their caches for unchanged geometry.
       existing->sourcePathData = std::move(sourcePathData);
       return existing;
     }
   }
 
-  // Aggregate-initialize the component complete with its key, rather than filling the key in
-  // afterwards: `on_construct` and `on_update` listeners run inside `emplace_or_replace`, and a
-  // two-step write would let them observe a keyless component. The arguments are positional, so
-  // they track ComputedPathComponent's member order.
+  // INVARIANT: Pass the path-data key here. Listeners run inside emplace_or_replace(), and would
+  // see a component without its key if the key was set later. The arguments follow the member order
+  // of ComputedPathComponent.
   return &handle.emplace_or_replace<ComputedPathComponent>(
       std::move(newPath), /*cachedLocalBounds=*/std::nullopt, std::move(sourcePathData));
 }
@@ -676,7 +676,8 @@ bool IsFiniteCircle(const Vector2d& center, double radius) {
 }
 
 bool IsFiniteEllipse(const Vector2d& center, double rx, double ry) {
-  // The path builder also adds endpoints and subtracts bounds to obtain its center and radii.
+  // INVARIANT: Check the doubled values too. PathBuilder::addEllipse() adds and subtracts opposite
+  // edges, which can overflow although each edge is finite.
   const std::array<double, 8> coordinates = {center.x - rx, center.x + rx, center.y - ry,
                                              center.y + ry, center.x * 2,  center.y * 2,
                                              rx * 2,        ry * 2};
@@ -1023,7 +1024,6 @@ public:
     if (failed_ || accumulateText(child) || failed_) {
       return false;
     }
-    // Children that are never rendered on their own, such as foreignObject content, add nothing.
     return !RendersWithoutChildren(light.try_get<RenderingBehaviorComponent>());
   }
 
@@ -1112,10 +1112,9 @@ private:
       std::shared_ptr<const Path> shared =
           collector_->paths.share(*source.registry(), source.entity(), path, collector_->budget);
       if (!shared) {
-        // Past the allowance, or on a rare hash collision, the path's own box stands in for it.
-        // Under a rotation or skew that box bounds the path more loosely, so objectBoundingBox
-        // effects scale against a larger box than in-document: an intended degradation, and the
-        // bound still contains the path.
+        // INVARIANT: The path's own box replaces a path that share() refuses, over the allowance or
+        // after a hash collision, because the bounds must still contain the path. Under a rotation
+        // or skew the box gives larger bounds.
         addBox(path.bounds(), targetFromPath);
         return;
       }
@@ -1136,8 +1135,8 @@ private:
 
   ComputedPathComponent* referencePath(EntityHandle child) {
     if (const auto* shadow = child.try_get<ShadowEntityComponent>()) {
-      // Reference bounds do not need the renderer's cache-sharing identity. Selecting the
-      // occurrence's prepared path directly avoids an unadmitted full-path equality scan.
+      // INVARIANT: Do not use geometryHandle() here. It compares whole paths, and no budget admits
+      // that work.
       const Entity owner =
           child.all_of<ComputedInstanceGeometryComponent>() ? child.entity() : shadow->lightEntity;
       return child.registry()->try_get<ComputedPathComponent>(owner);
@@ -1152,7 +1151,8 @@ private:
     if (!path) {
       return;
     }
-    // Even a fill-only reference box scans the entire path; admit that scan before it begins.
+    // INVARIANT: Charge the path before its bounds are taken, also without a stroke, because that
+    // scans the whole path.
     if (!ReservePathGeometry(budget_, path->spline)) {
       RejectGeometry(budget_, failed_);
       return;
@@ -1199,7 +1199,7 @@ private:
     }
   }
 
-  /// Per SVG 2 section 7.12, never-rendered elements and their subtrees do not contribute to an
+  /// Per SVG 2 section 8.10, never-rendered elements and their subtrees do not contribute to an
   /// ancestor's bounding box, while container elements still bound their own children when queried
   /// directly (for example CSS basic-shape `clip-path` reference boxes on `<clipPath>`).
   static bool IsNonrenderedForBounds(EntityHandle child, EntityHandle light, bool isRoot) {
@@ -1235,8 +1235,8 @@ private:
         (type->type() != ElementType::Image && type->type() != ElementType::ForeignObject)) {
       return;
     }
-    // Structural type and fallback dimensions live on the light element. Any instance sizing
-    // wins, while the caller always supplies the occurrence's transform.
+    // INVARIANT: Prefer the size of the instance, or a <use> with its own size gets the bounds of
+    // the light element.
     if (const auto* sized = child.try_get<ComputedShadowSizedElementComponent>()) {
       addBox(sized->bounds, targetFromChild);
     } else if (const auto* sized = child.try_get<ComputedSizedElementComponent>()) {
@@ -1313,8 +1313,8 @@ private:
                               const Transform2d* rootFromChild = nullptr) {
     const Transform2d worldFromText = ResolveTextTransform(transformEntity, rootFromChild);
     if (!budget_ && !includeStroke_ && !styleContext) {
-      // Preserve the existing public object-bounds query; circle reference queries always carry
-      // a budget and must not enter this painted-cache construction path.
+      // INVARIANT: Only a query without a budget may come here. computedObjectBoundingBox() can lay
+      // out the text, and charges no budget for it.
       const Box2d bounds = textEngine.computedObjectBoundingBox(geometryEntity);
       if (!bounds.isEmpty()) {
         addBox(bounds, worldFromText * targetFromWorld_);
@@ -1379,7 +1379,8 @@ EntityHandle ShapeSystem::geometryHandle(EntityHandle instance) {
   }
   const auto* instancePath = instance.try_get<ComputedPathComponent>();
   const auto* lightPath = light.try_get<ComputedPathComponent>();
-  // Identical instance geometry retains the source's renderer cache and batching identity.
+  // INVARIANT: Return the light element for identical geometry, or its instances lose the shared
+  // renderer cache and batching.
   return instancePath && lightPath && HasIdenticalPathData(instancePath->spline, lightPath->spline)
              ? light
              : instance;
@@ -1415,8 +1416,6 @@ ComputedPathComponent* ShapeSystem::createComputedPathIfShape(EntityHandle handl
       const ComputedStyleComponent& style = StyleSystem().computeStyle(handle, warningSink);
       computedPath = createComputedShapeWithStyle(handle, handle.get<ShapeComponent>(), style,
                                                   fontMetrics, warningSink);
-      // Note the computedPath may be null if the shape failed to instantiate due to an error (like
-      // having zero points), when this occurs no other shapes will match and we should exit early.
       shouldExit = true;
     }
 
@@ -1441,7 +1440,8 @@ void ShapeSystem::preparePendingGeometryForPublicQuery(Registry& registry) {
 void ShapeSystem::preparePendingGeometryForPublicQuery(EntityHandle handle) {
   Registry& registry = *handle.registry();
   preparePendingGeometryForPublicQuery(registry);
-  // During a pending full restyle, createComputedPathIfShape() computes the path again anyway.
+  // INVARIANT: Skipping is safe while a full restyle is pending only because
+  // createComputedPathIfShape() computes the path again then.
   const auto* renderState = registry.ctx().find<RenderTreeState>();
   const auto* dirty = handle.try_get<DirtyFlagsComponent>();
   if ((renderState && renderState->needsFullStyleRecompute) || !dirty ||
@@ -1665,7 +1665,8 @@ Path ShapeSystem::insetClipPath(EntityHandle handle, const InsetClipPath& inset,
   if (!std::all_of(coordinates.begin(), coordinates.end(), IsRenderableClipCoordinate)) {
     return {};
   }
-  // Proportional reduction of oversized opposing insets has zero area for clipping.
+  // SPEC: CSS Shapes 1, section 3.1 (Supported Shapes): opposite insets that add up to more than
+  // the box are reduced in proportion to 100%, which leaves no area.
   if (right <= left || bottom <= top) {
     return {};
   }
@@ -1703,7 +1704,8 @@ Path ShapeSystem::pathClipPath(EntityHandle handle, const PathClipPath& path,
     budget.reject();
     return {};
   }
-  // Charge validation, translated copies and an implicit close for every possible contour.
+  // INVARIANT: Charge both passes over the path, and a closing command for each contour, before
+  // they run.
   if (!budget.reserve(2 * points + 2 * commands + 1)) {
     return {};
   }
@@ -1727,7 +1729,14 @@ std::optional<Box2d> ShapeSystem::getCircleReferenceBox(EntityHandle handle,
       return getTransformedShapeBounds(handle, localFromWorld, false, &budget);
     case CircleClipPath::Box::Stroke:
       return getTransformedShapeBounds(handle, localFromWorld, true, &budget);
-    case CircleClipPath::Box::View: return LayoutSystem().getViewBox(handle);
+    case CircleClipPath::Box::View: {
+      const Box2d viewBox = LayoutSystem().getViewBox(handle);
+      // SPEC: CSS Masking 1, section 5.1 (the clip-path property): `view-box` is positioned at the
+      // origin of the coordinate system that the `viewBox` establishes, not at its min-x and min-y.
+      return LayoutSystem().overridesViewBox(geometryHandle(handle))
+                 ? viewBox
+                 : Box2d::WithSize(viewBox.size());
+    }
   }
   return std::nullopt;
 }
@@ -1921,11 +1930,8 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const PathComponent
   } else if (data) {
     const RcString& pathData = *data;
 
-    // Reuse the retained spline when it was parsed from this exact string. The shape pass runs
-    // over every shape on every prepare, and re-parsing path data that has not changed is the
-    // single most expensive thing it does. `pathData` is resolved fresh here from the current
-    // presentation attribute and the current computed style, so any change to either - however
-    // it was made - produces a different string and falls through to the parse below.
+    // INVARIANT: Compare the string that animation and style resolve to, or a change to either
+    // keeps the old path.
     if (ComputedPathComponent* existing = FindRetainedPathForData(handle, pathData)) {
       return existing;
     }
@@ -1933,14 +1939,12 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const PathComponent
     auto maybePath = parser::PathParser::Parse(pathData);
     const bool hadDiagnostic = maybePath.hasError();
     if (hadDiagnostic) {
-      // Propagate warnings, which may be set on success too.
       warningSink.add(std::move(maybePath.error()));
     }
 
     if (maybePath.hasResult() && !maybePath.result().empty()) {
-      // Success: Return path. Only remember the source string when the parse was clean; path
-      // data that produces a diagnostic must be re-parsed by every pass so the diagnostic keeps
-      // reaching the sink for as long as the malformed data is present.
+      // INVARIANT: Keep no key for data with a diagnostic. Every pass has to parse it again, or
+      // only the first one reports the diagnostic.
       std::optional<RcString> cacheKey;
       if (!hadDiagnostic) {
         cacheKey = pathData;
@@ -1950,7 +1954,6 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const PathComponent
     }
   }
 
-  // Failed: Could not parse path
   output.erase(handle);
   return nullptr;
 }
@@ -1963,7 +1966,6 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const PolyComponent
   const auto* animated = handle.try_get<AnimatedPolyComponent>();
   const std::vector<Vector2d>& points = animated ? animated->points : poly.points;
   if (points.empty()) {
-    // Without a path, the element has no bounding box either.
     output.erase(handle);
     return nullptr;
   }
@@ -2008,20 +2010,17 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const RectComponent
           Clamp(std::get<1>(effective->calculateRx(viewport, fontMetrics)), 0.0, size.x * 0.5),
           Clamp(std::get<1>(effective->calculateRy(viewport, fontMetrics)), 0.0, size.y * 0.5));
 
-      // Success: Draw a rect with rounded corners.
       Path path = PathBuilder().addRoundedRect(Box2d(pos, pos + size), radius.x, radius.y).build();
 
       return output.set(handle, std::move(path));
 
     } else {
-      // Success: Draw a rect with sharp corners
       Path path = PathBuilder().addRect(Box2d(pos, pos + size)).build();
 
       return output.set(handle, std::move(path));
     }
   }
 
-  // Failed: Invalid width or height, don't generate a path.
   output.erase(handle);
   return nullptr;
 }
@@ -2139,8 +2138,8 @@ public:
     if (!shrink) {
       return false;
     }
-    // The contextual work allowance belongs to serialized preparation; all stage admissions
-    // succeeded against this same counter and no other consumer runs between them and commit.
+    // INVARIANT: Nothing else may charge this counter between a stage and the commit, or the assert
+    // stops the program. Every stage was admitted against it.
     if (contextualWork_ != 0) {
       UTILS_RELEASE_ASSERT(contextualBudget_->reserveContextualWork(contextualWork_));
     }
@@ -2196,7 +2195,8 @@ ComputedPathComponent* ShapeSystem::createComputedShapeWithStyle(
 
 LineComponent ShapeSystem::computeEffectiveLine(EntityHandle handle, const LineComponent& line,
                                                 ParseWarningSink& warningSink) {
-  // A query admits the same bounded work as preparation without drawing on the frame's allowance.
+  // INVARIANT: Do not charge the budget of the frame here, or repeated queries use it up, and later
+  // queries and preparations get the base values. ShapeRecipeWork() limits the work of each query.
   struct QueryAdmission {
     static bool admitRecipeWork(EntityHandle handle, const ComputedStyleComponent& style) {
       return handle.registry()->ctx().contains<AnimationResourceBudget>() &&
@@ -2280,10 +2280,8 @@ ParseResult<bool> ParsePathPresentationAttribute(EntityHandle handle, std::strin
     if (maybeError) {
       return std::move(maybeError).value();
     } else {
-      // Property found and parsed successfully. Drop any previously instantiated
-      // computed path so on-demand readers (computedSpline, worldBounds, editor
-      // overlay chrome) see the new geometry instead of a stale cache - matching
-      // SVGPathElement::setD().
+      // INVARIANT: Drop the computed path, or readers such as computedSpline() and worldBounds()
+      // return the old geometry.
       RemoveComputedPath(handle);
       return true;
     }

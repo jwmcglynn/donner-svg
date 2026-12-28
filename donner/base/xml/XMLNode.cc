@@ -40,6 +40,8 @@ using donner::components::TreeComponent;
 
 namespace {
 
+/// Where the parser found a node and its parts. A \ref donner::components::TreeObserver gives the
+/// position in a source that can change.
 struct ParsedNodeLocation {
   std::optional<FileOffset> startOffset;
   std::optional<FileOffset> endOffset;
@@ -125,7 +127,7 @@ std::optional<ResolvedSourceSpan> SiblingInTextSpan(EntityHandle text,
 }
 
 /// Characters inserted at an edge of a text node belong to it, so its anchors move outwards. Leave
-/// a sibling that was inserted there out of \p range.
+/// a sibling that was inserted there out of \p range. A position that changes has no line number.
 SourceRange TextRangeWithoutSiblings(EntityHandle text, const SourceRange& range) {
   if (!range.start.offset || !range.end.offset || *range.start.offset >= *range.end.offset) {
     return range;
@@ -133,11 +135,11 @@ SourceRange TextRangeWithoutSiblings(EntityHandle text, const SourceRange& range
   const ResolvedSourceSpan span{*range.start.offset, *range.end.offset};
   const auto before = SiblingInTextSpan(text, span, false);
   const auto after = SiblingInTextSpan(text, span, true);
-  // Siblings that were reordered only in the tree can be on the wrong side.
+  // INVARIANT: Siblings that were reordered only in the tree can be on the wrong side. Keep the
+  // range then, or it would be reversed.
   if (before && after && before->end > after->start) {
     return range;
   }
-  // Only a position that changes loses its line information.
   return SourceRange{before ? FileOffset::Offset(before->end) : range.start,
                      after ? FileOffset::Offset(after->start) : range.end};
 }
@@ -959,39 +961,77 @@ bool IsSameOrAncestorEntity(EntityHandle maybeAncestor, EntityHandle node) {
   return false;
 }
 
-bool CanInsertXmlChild(EntityHandle parent, EntityHandle newNode, EntityHandle referenceNode) {
-  if (parent.registry() != newNode.registry() || IsSameOrAncestorEntity(newNode, parent)) {
-    return false;
+Expected<void, DomError> CheckIsXmlChild(EntityHandle parent, EntityHandle node) {
+  if (node.registry() != parent.registry() ||
+      node.get<TreeComponent>().parent() != parent.entity()) {
+    return Unexpected(
+        DomError{DomErrorType::NotFoundError, RcString("The node is not a child of this node")});
   }
-  if (referenceNode && (referenceNode.registry() != parent.registry() ||
-                        referenceNode.get<TreeComponent>().parent() != parent.entity())) {
-    return false;
+  return {};
+}
+
+Expected<void, DomError> CheckCanInsertXmlChild(EntityHandle parent, EntityHandle newNode,
+                                                EntityHandle referenceNode) {
+  if (parent.registry() != newNode.registry()) {
+    return Unexpected(DomError{DomErrorType::WrongDocumentError,
+                               RcString("Cannot insert a node from another document")});
   }
-  return true;
+  if (IsSameOrAncestorEntity(newNode, parent)) {
+    return Unexpected(DomError{DomErrorType::HierarchyRequestError,
+                               RcString("Cannot insert a node into itself or its descendant")});
+  }
+  return referenceNode ? CheckIsXmlChild(parent, referenceNode) : Expected<void, DomError>();
+}
+
+bool IsText(const XMLNode& node) {
+  return node.type() == XMLNode::Type::Data || node.type() == XMLNode::Type::CData;
+}
+
+/// Empty the value of the parent of \p node if \p node is the last text in it and is about to
+/// leave. The value is a copy of the text, and a reader would take it for text that is still there.
+///
+/// @param node Node that is about to be removed or moved.
+/// @param newParent Parent that \p node moves to, or null if it is removed.
+void EmptyValueOfParentLeftByText(const XMLNode& node, Entity newParent = entt::null) {
+  const std::optional<XMLNode> parent = node.parentElement();
+  if (!IsText(node) || !parent || parent->entityHandle().entity() == newParent ||
+      parent->value().value_or(RcString()).empty()) {
+    return;
+  }
+  for (auto sibling = node.nextSibling(); sibling; sibling = sibling->nextSibling()) {
+    if (IsText(*sibling)) {
+      return;
+    }
+  }
+  for (auto sibling = node.previousSibling(); sibling; sibling = sibling->previousSibling()) {
+    if (IsText(*sibling)) {
+      return;
+    }
+  }
+  const EntityHandle handle = parent->entityHandle();
+  handle.registry()->ctx().get<donner::components::TreeMutationContext>().setValue(handle, "");
 }
 
 }  // namespace
 
-// `TreeMutationContext` is an invariant of any registry created through the document facades
-// (XMLDocument's ctor installs the basic XML defaults; a document model built on top may override
-// them). We can therefore call through the context unconditionally instead of
-// gating on `find<TreeMutationContext>()` + falling back to a direct TreeComponent path.
-void XMLNode::insertBeforeWithoutReport(const XMLNode& newNode,
-                                        std::optional<XMLNode> referenceNode) {
+// INVARIANT: Every registry that a document facade creates has a `TreeMutationContext`. The
+// constructor of XMLDocument installs the XML defaults, and a document model can replace them.
+Expected<void, DomError> XMLNode::insertBeforeWithoutReport(const XMLNode& newNode,
+                                                            std::optional<XMLNode> referenceNode) {
   const EntityHandle handle = liveHandle();
   const EntityHandle newHandle = newNode.liveHandle();
   const EntityHandle refHandle = referenceNode ? referenceNode->liveHandle() : EntityHandle();
-  if (!CanInsertXmlChild(handle, newHandle, refHandle) ||
-      newHandle.entity() == refHandle.entity()) {
-    return;
+  Expected<void, DomError> result = CheckCanInsertXmlChild(handle, newHandle, refHandle);
+  if (!result || newHandle.entity() == refHandle.entity()) {
+    return result;
   }
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   if (mutations.observer != nullptr) {
     std::vector<donner::components::TreeChange> group{
         donner::components::TreeChange::InsertNode(handle, newHandle, refHandle)};
-    (void)ExecuteTreeChanges(*handle.registry(), group);
-    return;
+    return ExecuteTreeChanges(*handle.registry(), group);
   }
+  EmptyValueOfParentLeftByText(newNode, handle.entity());
   mutations.insertBefore(handle, newHandle, refHandle);
   if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
     xmlCtx->attachedCountsValid = false;
@@ -1004,21 +1044,23 @@ void XMLNode::insertBeforeWithoutReport(const XMLNode& newNode,
       mutations.modelHooks.applyContents(newHandle);
     }
   }
+  return result;
 }
 
-void XMLNode::appendChildWithoutReport(const XMLNode& child) {
+Expected<void, DomError> XMLNode::appendChildWithoutReport(const XMLNode& child) {
   const EntityHandle handle = liveHandle();
   const EntityHandle childHandle = child.liveHandle();
-  if (!CanInsertXmlChild(handle, childHandle, EntityHandle())) {
-    return;
+  Expected<void, DomError> result = CheckCanInsertXmlChild(handle, childHandle, EntityHandle());
+  if (!result) {
+    return result;
   }
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   if (mutations.observer != nullptr) {
     std::vector<donner::components::TreeChange> group{
         donner::components::TreeChange::InsertNode(handle, childHandle)};
-    (void)ExecuteTreeChanges(*handle.registry(), group);
-    return;
+    return ExecuteTreeChanges(*handle.registry(), group);
   }
+  EmptyValueOfParentLeftByText(child, handle.entity());
   mutations.appendChild(handle, childHandle);
   if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
     xmlCtx->attachedCountsValid = false;
@@ -1031,15 +1073,17 @@ void XMLNode::appendChildWithoutReport(const XMLNode& child) {
       mutations.modelHooks.applyContents(childHandle);
     }
   }
+  return result;
 }
 
-void XMLNode::replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& oldChild) {
+Expected<void, DomError> XMLNode::replaceChildWithoutReport(const XMLNode& newChild,
+                                                            const XMLNode& oldChild) {
   const EntityHandle handle = liveHandle();
   const EntityHandle newHandle = newChild.liveHandle();
   const EntityHandle oldHandle = oldChild.liveHandle();
-  if (!CanInsertXmlChild(handle, newHandle, oldHandle) ||
-      newHandle.entity() == oldHandle.entity()) {
-    return;
+  Expected<void, DomError> result = CheckCanInsertXmlChild(handle, newHandle, oldHandle);
+  if (!result || newHandle.entity() == oldHandle.entity()) {
+    return result;
   }
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   if (mutations.observer != nullptr) {
@@ -1052,9 +1096,10 @@ void XMLNode::replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& 
     std::vector<donner::components::TreeChange> group{
         donner::components::TreeChange::RemoveNode(handle, oldHandle),
         donner::components::TreeChange::InsertNode(handle, newHandle, nextHandle)};
-    (void)ExecuteTreeChanges(*handle.registry(), group);
-    return;
+    return ExecuteTreeChanges(*handle.registry(), group);
   }
+  EmptyValueOfParentLeftByText(newChild, handle.entity());
+  EmptyValueOfParentLeftByText(oldChild);
   mutations.replaceChild(handle, newHandle, oldHandle);
   if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
     xmlCtx->attachedCountsValid = false;
@@ -1067,6 +1112,7 @@ void XMLNode::replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& 
       mutations.modelHooks.applyContents(newHandle);
     }
   }
+  return result;
 }
 
 namespace {
@@ -1076,7 +1122,6 @@ namespace {
 /// still exist, because the callback can lock the document first.
 void ReportInsertion(const XMLNode& inserted, const std::function<void()>& change) {
   const Registry* registry = inserted.entityHandle().registry();
-  // An XMLNode that was moved from has no registry.
   const auto* mutations =
       registry ? &registry->ctx().get<donner::components::TreeMutationContext>() : nullptr;
   if (mutations && mutations->directChange) {
@@ -1088,44 +1133,49 @@ void ReportInsertion(const XMLNode& inserted, const std::function<void()>& chang
 
 }  // namespace
 
-void XMLNode::insertBefore(const XMLNode& newNode, std::optional<XMLNode> referenceNode) {
+Expected<void, DomError> XMLNode::insertBefore(const XMLNode& newNode,
+                                               std::optional<XMLNode> referenceNode) {
   const EntityHandle refHandle = referenceNode ? referenceNode->liveHandle() : EntityHandle();
-  if (!CanInsertXmlChild(liveHandle(), newNode.liveHandle(), refHandle) ||
-      newNode.liveHandle().entity() == refHandle.entity()) {
-    return;
+  Expected<void, DomError> result =
+      CheckCanInsertXmlChild(liveHandle(), newNode.liveHandle(), refHandle);
+  if (result && newNode.liveHandle().entity() != refHandle.entity()) {
+    ReportInsertion(newNode, [&] { result = insertBeforeWithoutReport(newNode, referenceNode); });
   }
-  ReportInsertion(newNode, [&] { insertBeforeWithoutReport(newNode, referenceNode); });
+  return result;
 }
 
-void XMLNode::appendChild(const XMLNode& child) {
-  if (!CanInsertXmlChild(liveHandle(), child.liveHandle(), EntityHandle())) {
-    return;
+Expected<void, DomError> XMLNode::appendChild(const XMLNode& child) {
+  Expected<void, DomError> result =
+      CheckCanInsertXmlChild(liveHandle(), child.liveHandle(), EntityHandle());
+  if (result) {
+    ReportInsertion(child, [&] { result = appendChildWithoutReport(child); });
   }
-  ReportInsertion(child, [&] { appendChildWithoutReport(child); });
+  return result;
 }
 
-void XMLNode::replaceChild(const XMLNode& newChild, const XMLNode& oldChild) {
-  if (!CanInsertXmlChild(liveHandle(), newChild.liveHandle(), oldChild.liveHandle()) ||
-      newChild.liveHandle().entity() == oldChild.liveHandle().entity()) {
-    return;
+Expected<void, DomError> XMLNode::replaceChild(const XMLNode& newChild, const XMLNode& oldChild) {
+  Expected<void, DomError> result =
+      CheckCanInsertXmlChild(liveHandle(), newChild.liveHandle(), oldChild.liveHandle());
+  if (result && newChild.liveHandle().entity() != oldChild.liveHandle().entity()) {
+    ReportInsertion(newChild, [&] { result = replaceChildWithoutReport(newChild, oldChild); });
   }
-  ReportInsertion(newChild, [&] { replaceChildWithoutReport(newChild, oldChild); });
+  return result;
 }
 
-void XMLNode::removeChild(const XMLNode& child) {
+Expected<void, DomError> XMLNode::removeChild(const XMLNode& child) {
   const EntityHandle handle = liveHandle();
   const EntityHandle childHandle = child.liveHandle();
-  if (childHandle.registry() != handle.registry() ||
-      childHandle.get<TreeComponent>().parent() != handle.entity()) {
-    return;
+  Expected<void, DomError> result = CheckIsXmlChild(handle, childHandle);
+  if (!result) {
+    return result;
   }
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   if (mutations.observer != nullptr) {
     std::vector<donner::components::TreeChange> group{
         donner::components::TreeChange::RemoveNode(handle, childHandle)};
-    (void)ExecuteTreeChanges(*handle.registry(), group);
-    return;
+    return ExecuteTreeChanges(*handle.registry(), group);
   }
+  EmptyValueOfParentLeftByText(child);
   mutations.removeChild(handle, childHandle);
   if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
     xmlCtx->attachedCountsValid = false;
@@ -1138,6 +1188,7 @@ void XMLNode::removeChild(const XMLNode& child) {
       mutations.modelHooks.applyContents(childHandle);
     }
   }
+  return result;
 }
 
 void XMLNode::remove() {
@@ -1151,6 +1202,7 @@ void XMLNode::remove() {
     (void)ExecuteTreeChanges(*handle.registry(), group);
     return;
   }
+  EmptyValueOfParentLeftByText(*this);
   mutations.remove(handle);
   if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
     xmlCtx->attachedCountsValid = false;
