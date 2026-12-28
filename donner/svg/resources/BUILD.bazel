@@ -73,7 +73,6 @@ donner_cc_library(
         "//donner/base",
         "//donner/base/encoding:url_decode",
         "//donner/base/parser",
-        "@stb//:image",
     ],
 )
 
@@ -290,7 +289,6 @@ donner_cc_library(
         "//donner/css:core",
         "//donner/svg/core",
         "//third_party/public-sans",
-        "@stb//:truetype",
     ],
     # Compiles with DONNER_TEXT_WOFF2_ENABLED and the WOFF2 parser headers in the full text tier.
     variant_neutral = False,
@@ -385,7 +383,6 @@ donner_cc_test(
         "//donner/svg/text:text_tier_test_utils",
         "//third_party/public-sans",
         "@com_google_gtest//:gtest_main",
-        "@stb//:truetype",
     ],
 )
 
