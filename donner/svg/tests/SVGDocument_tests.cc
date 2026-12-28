@@ -2677,9 +2677,38 @@ TEST(SVGDocument, CommentValueEditAppliesWithoutProjectionDiagnostic) {
   EXPECT_THAT(document.querySelector("#r"), Optional(ElementIdEq("r")));
 }
 
-TEST(SVGDocument, StyleTextEditWithElementChildReportsDiagnostic) {
-  // Insert an element child into a <style> element, then edit the style text: reprojecting the
-  // stylesheet encounters the unexpected element child.
+/// A `<style>` whose element child has text that would be a rule for `#r` if it were read.
+constexpr std::string_view kStyleWithElementChild =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">)"
+    R"(<style id="s">rect { fill: red }<title id="skipped">rect { fill: blue }</title></style>)"
+    R"(<rect id="r" width="9" height="9"/></svg>)";
+
+/// The CSS text that the stylesheet of `#s` was parsed from.
+std::string StylesheetText(SVGDocument& document) {
+  const std::optional<SVGElement> style = document.querySelector("#s");
+  const auto* stylesheet =
+      style ? style->entityHandle().try_get<components::StylesheetComponent>() : nullptr;
+  return stylesheet != nullptr ? stylesheet->text.str() : "<no stylesheet>";
+}
+
+/// The computed fill of `#r`.
+std::optional<PaintServer> FillOfRect(SVGDocument& document) {
+  return document.querySelector("#r")->getComputedStyle().fill.get();
+}
+
+testing::Matcher<std::optional<PaintServer>> IsFillColor(css::RGBA color) {
+  return Optional(Eq(PaintServer(PaintServer::Solid(css::Color(color)))));
+}
+
+/// Expect that \p document has the stylesheet and the fill that parsing its source gives.
+void ExpectSameStyleAfterReload(SVGDocument& document) {
+  SCOPED_TRACE(document.source());
+  SVGDocument reloaded = ParseSVG(document.source());
+  EXPECT_THAT(StylesheetText(document), Eq(StylesheetText(reloaded)));
+  EXPECT_THAT(FillOfRect(document), Eq(FillOfRect(reloaded)));
+}
+
+TEST(SVGDocument, StyleTextEditWithInsertedElementChildUpdatesStylesheet) {
   auto document = ParseSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
       <style id="s">rect { fill: red; }</style>
@@ -2689,20 +2718,191 @@ TEST(SVGDocument, StyleTextEditWithElementChildReportsDiagnostic) {
   SVGElement style = document.querySelector("#s").value();
   SVGRectElement inserted = SVGRectElement::Create(document);
   inserted.setId("inserted");
-  ASSERT_TRUE(document.insertElement(style, inserted).applied);
+  ASSERT_THAT(document.insertElement(style, inserted).applied, testing::IsTrue());
 
-  const std::size_t valueOffset = document.source().find("red");
-  ASSERT_NE(valueOffset, std::string_view::npos);
+  const xml::ApplySourceEditResult result = ReplaceInSource(document, "red", "lime");
 
-  xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(valueOffset), FileOffset::Offset(valueOffset + 3)},
-      .replacement = "blue",
+  EXPECT_THAT(result.applied, testing::IsTrue());
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(StylesheetText(document), Eq("rect { fill: lime; }"));
+  EXPECT_THAT(FillOfRect(document), IsFillColor(css::RGBA(0, 255, 0, 255)));
+  ExpectSameStyleAfterReload(document);
+}
+
+TEST(SVGDocument, StyleTextEditWithParsedElementChildUpdatesStylesheet) {
+  SVGDocument document = ParseSVG(kStyleWithElementChild);
+
+  const xml::ApplySourceEditResult result = ReplaceInSource(document, "red", "lime");
+
+  EXPECT_THAT(result.applied, testing::IsTrue());
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(StylesheetText(document), Eq("rect { fill: lime }"));
+  EXPECT_THAT(FillOfRect(document), IsFillColor(css::RGBA(0, 255, 0, 255)));
+  ExpectSameStyleAfterReload(document);
+}
+
+TEST(SVGDocument, ElementTypedBetweenStyleRulesKeepsBothRules) {
+  SVGDocument document = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+      R"(<style id="s">circle { fill: blue }rect { fill: red }</style><rect id="r"/></svg>)");
+
+  const xml::ApplySourceEditResult result =
+      ReplaceInSource(document, "}rect", "}<g>rect { fill: blue }</g>rect");
+
+  EXPECT_THAT(result.applied, testing::IsTrue());
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(StylesheetText(document), Eq("circle { fill: blue }rect { fill: red }"));
+  EXPECT_THAT(FillOfRect(document), IsFillColor(css::RGBA(255, 0, 0, 255)));
+  ExpectSameStyleAfterReload(document);
+}
+
+TEST(SVGDocument, TextTypedAfterTheOnlyElementChildOfAStyleIsParsed) {
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+               R"(<style id="s"><g>rect { fill: blue }</g></style><rect id="r"/></svg>)");
+  ASSERT_THAT(FillOfRect(document), IsFillColor(css::RGBA(0, 0, 0, 255)));
+
+  const xml::ApplySourceEditResult result =
+      ReplaceInSource(document, "</g>", "</g>rect { fill: red }");
+
+  EXPECT_THAT(result.applied, testing::IsTrue());
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(StylesheetText(document), Eq("rect { fill: red }"));
+  EXPECT_THAT(FillOfRect(document), IsFillColor(css::RGBA(255, 0, 0, 255)));
+  ExpectSameStyleAfterReload(document);
+}
+
+TEST(SVGDocument, RemovedStyleTextStaysRemovedNextToAnElementChild) {
+  SVGDocument document = ParseSVG(kStyleWithElementChild);
+  const auto style = xml::XMLNode::TryCast(document.querySelector("#s")->entityHandle());
+  ASSERT_THAT(style->firstChild()->type(), Eq(xml::XMLNode::Type::Data));
+  style->firstChild()->remove();
+  ASSERT_THAT(StylesheetText(document), Eq(""));
+
+  const xml::ApplySourceEditResult result =
+      ReplaceInSource(document, "<svg ", "<svg xmlns:x=\"urn:x\" ");
+
+  EXPECT_THAT(result.applied, testing::IsTrue());
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(StylesheetText(document), Eq(""));
+  EXPECT_THAT(FillOfRect(document), IsFillColor(css::RGBA(0, 0, 0, 255)));
+}
+
+TEST(SVGDocument, RemovedStyleTextStaysRemoved) {
+  for (const std::string_view rest : {"", "<!--c-->", "<?pi x?>"}) {
+    for (const bool addNodes : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "'" << rest << "'" << (addNodes ? " and new nodes" : ""));
+      SVGDocument document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s">)"
+                                      "rect { fill: red }" +
+                                      std::string(rest) + R"(</style><rect id="r"/></svg>)");
+      auto style = xml::XMLNode::TryCast(document.querySelector("#s")->entityHandle());
+      ASSERT_THAT(style->firstChild()->type(), Eq(xml::XMLNode::Type::Data));
+      style->firstChild()->remove();
+      if (addNodes) {
+        xml::XMLDocument xmlDocument = document.xmlDocument();
+        style->appendChild(xml::XMLNode::CreateCommentNode(xmlDocument, "c"));
+        style->appendChild(xml::XMLNode::CreateProcessingInstructionNode(xmlDocument, "pi", "x"));
+      }
+      ASSERT_THAT(StylesheetText(document), Eq(""));
+
+      const xml::ApplySourceEditResult result =
+          ReplaceInSource(document, "<svg ", "<svg xmlns:x=\"urn:x\" ");
+
+      EXPECT_THAT(result.applied, testing::IsTrue());
+      EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+      EXPECT_THAT(StylesheetText(document), Eq(""));
+      EXPECT_THAT(FillOfRect(document), IsFillColor(css::RGBA(0, 0, 0, 255)));
+    }
+  }
+}
+
+// The edit stores the text only as the value of the element, which then has no text node.
+TEST(SVGDocument, TextTypedIntoAnEmptiedStyleStaysWhenTheStyleIsReadAgain) {
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+               R"(<style id="s">rect { fill: red }</style><rect id="r"/></svg>)");
+  SVGElement style = document.querySelector("#s").value();
+  ASSERT_THAT(style.setTextContent(""), Succeeds());
+  const std::size_t offset = document.source().find("</style>");
+  ASSERT_THAT(offset, testing::Ne(std::string_view::npos));
+  const xml::ApplySourceEditResult typed = document.applySourceEdit(xml::XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(offset), FileOffset::Offset(offset)},
+      .replacement = "rect { fill: lime }",
       .sourceVersion = document.sourceVersion(),
   });
+  ASSERT_THAT(typed.applied, testing::IsTrue());
+  ASSERT_THAT(typed.diagnostic, Eq(std::nullopt));
+  ASSERT_THAT(xml::XMLNode::TryCast(style.entityHandle())->firstChild(), Eq(std::nullopt));
+  const auto expectTypedRule = [&document](std::string_view step) {
+    SCOPED_TRACE(step);
+    EXPECT_THAT(StylesheetText(document), Eq("rect { fill: lime }"));
+    EXPECT_THAT(FillOfRect(document), IsFillColor(css::RGBA(0, 255, 0, 255)));
+    ExpectSameStyleAfterReload(document);
+  };
+  expectTypedRule("typed");
 
-  EXPECT_TRUE(result.applied);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("Unexpected <style> element contents"));
+  EXPECT_THAT(ReplaceInSource(document, "<svg ", "<svg xmlns:x=\"urn:x\" ").diagnostic,
+              Eq(std::nullopt));
+  expectTypedRule("read again");
+
+  ASSERT_THAT(style.appendChild(SVGTitleElement::Create(document)), Succeeds());
+  EXPECT_THAT(ReplaceInSource(document, "<svg ", "<svg xmlns:y=\"urn:y\" ").diagnostic,
+              Eq(std::nullopt));
+  expectTypedRule("read again with an element child");
+}
+
+TEST(SVGDocument, AppendingAnElementToAStyleKeepsTheStylesheet) {
+  SVGDocument document = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">)"
+      R"(<style id="s">rect { fill: red }</style><rect id="r" width="9" height="9"/></svg>)");
+  const auto draw = [](SVGDocument& drawn) {
+    Renderer renderer;
+    renderer.draw(drawn);
+    return renderer.takeSnapshot();
+  };
+  const RendererBitmap before = draw(document);
+
+  SVGTitleElement title = SVGTitleElement::Create(document);
+  ASSERT_THAT(title.setTextContent("rect { fill: blue }"), Succeeds());
+  ASSERT_THAT(document.querySelector("#s")->appendChild(title), Succeeds());
+
+  EXPECT_THAT(document.source(), testing::HasSubstr("<title>rect { fill: blue }</title></style>"));
+  EXPECT_THAT(StylesheetText(document), Eq("rect { fill: red }"));
+  ExpectSameStyleAfterReload(document);
+  editor::tests::CompareBitmapToBitmap(draw(document), before, "style_child_appended",
+                                       editor::tests::PixelmatchIdentityParams());
+  SVGDocument reloaded = ParseSVG(document.source());
+  editor::tests::CompareBitmapToBitmap(draw(reloaded), before, "style_child_reloaded",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(SVGDocument, ChangesInsideASkippedStyleChildKeepTheStylesheet) {
+  SVGDocument document = ParseSVG(kStyleWithElementChild);
+  SVGElement skipped = document.querySelector("#skipped").value();
+  const auto expectUnchanged = [&](std::string_view step) {
+    SCOPED_TRACE(step);
+    EXPECT_THAT(StylesheetText(document), Eq("rect { fill: red }"));
+    EXPECT_THAT(FillOfRect(document), IsFillColor(css::RGBA(255, 0, 0, 255)));
+    ExpectSameStyleAfterReload(document);
+  };
+  expectUnchanged("parsed");
+
+  ASSERT_THAT(ReplaceInSource(document, "blue", "lime").applied, testing::IsTrue());
+  expectUnchanged("text edited in the source");
+
+  ASSERT_THAT(skipped.setTextContent("rect { fill: white }"), Succeeds());
+  expectUnchanged("text replaced");
+
+  SVGTitleElement title = SVGTitleElement::Create(document);
+  ASSERT_THAT(title.setTextContent("rect { fill: blue }"), Succeeds());
+  ASSERT_THAT(skipped.appendChild(title), Succeeds());
+  expectUnchanged("element added");
+
+  title.remove();
+  expectUnchanged("element removed");
+
+  skipped.remove();
+  expectUnchanged("skipped child removed");
 }
 
 TEST(SVGDocument, SubtreeEditWithInvalidAttributeReportsProjectionDiagnostic) {

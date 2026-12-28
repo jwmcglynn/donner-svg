@@ -29,6 +29,7 @@
 #include "donner/editor/repro/ReplayResourceBudget.h"
 #include "donner/editor/repro/ReproFile.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "gmock/gmock.h"
@@ -1565,7 +1566,13 @@ TEST(EditorControlSessionTest, SourcePaneMalformedEditKeepsPreviewStale) {
 TEST(EditorControlSessionTest, SourcePaneSvgProjectionFailureKeepsPreviewStale) {
   constexpr std::string_view kScene =
       "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 20'><g/></svg>";
-  constexpr std::string_view kInvalidStyle = "<style><rect/></style>";
+  // This is well-formed XML, but the SVG document refuses a stylesheet in so many pieces.
+  std::string refusedStyle = "<style>";
+  for (std::size_t i = 0; i <= svg::parser::SVGParser::kDefaultMaximumContentProjectionChunks;
+       ++i) {
+    refusedStyle += "<![CDATA[ ]]>";
+  }
+  refusedStyle += "</style>";
   EditorControlSession session;
   const ToolCallResult loaded = session.handleToolCall(
       "load_svg", json{{"svg_source", std::string(kScene)}, {"render_after_load", false}});
@@ -1581,16 +1588,18 @@ TEST(EditorControlSessionTest, SourcePaneSvgProjectionFailureKeepsPreviewStale) 
              {"render_after_edit", false}});
   };
 
-  const ToolCallResult broken = edit(4, kInvalidStyle);
+  const ToolCallResult broken = edit(4, refusedStyle);
   ASSERT_FALSE(broken.isError) << broken.body.dump(2);
   EXPECT_TRUE(broken.body["source_diagnostic"].is_null()) << broken.body.dump(2);
   ASSERT_TRUE(broken.body["parse_diagnostic"].is_string()) << broken.body.dump(2);
+  EXPECT_THAT(broken.body["parse_diagnostic"].get<std::string>(),
+              testing::HasSubstr("too many content chunks"));
   EXPECT_TRUE(broken.body["source"].value("preview_stale", false)) << broken.body.dump(2);
   EXPECT_EQ(broken.body["source"]["last_parse_error"], broken.body["parse_diagnostic"]);
   EXPECT_EQ(broken.body["source"]["loaded_source_revision"],
             loaded.body["source"]["loaded_source_revision"]);
 
-  const ToolCallResult repaired = edit(kInvalidStyle.size(), "<g/>");
+  const ToolCallResult repaired = edit(refusedStyle.size(), "<g/>");
   ASSERT_FALSE(repaired.isError) << repaired.body.dump(2);
   EXPECT_TRUE(repaired.body["parse_diagnostic"].is_null()) << repaired.body.dump(2);
   EXPECT_FALSE(repaired.body["source"].value("preview_stale", true)) << repaired.body.dump(2);
