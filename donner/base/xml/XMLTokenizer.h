@@ -22,6 +22,7 @@
 #include <string_view>
 
 #include "donner/base/xml/XMLTokenType.h"
+#include "donner/base/xml/internal/DoctypeScanner.h"
 
 namespace donner::xml {
 
@@ -170,6 +171,7 @@ private:
     return false;
   }
 
+  /// Whether an XML declaration starts here: `<?xml` in any ASCII case, then whitespace or `?>`.
   bool isXmlDeclarationStart() const {
     if (pos_ + 5 >= size_ || source_[pos_] != '<' || source_[pos_ + 1] != '?') {
       return false;
@@ -230,7 +232,6 @@ private:
     using T = XMLTokenType;
     const std::size_t tagStart = pos_;
 
-    // Comment: <!--
     if (pos_ + 3 < size_ && source_[pos_ + 1] == '!' && source_[pos_ + 2] == '-' &&
         source_[pos_ + 3] == '-') {
       pos_ += 4;
@@ -239,7 +240,6 @@ private:
       return;
     }
 
-    // CDATA: <![CDATA[
     if (pos_ + 8 < size_ && source_.substr(pos_, 9) == "<![CDATA[") {
       pos_ += 9;
       const bool found = scanUntil("]]>");
@@ -247,27 +247,15 @@ private:
       return;
     }
 
-    // DOCTYPE: <!DOCTYPE
     if (pos_ + 8 < size_ && source_.substr(pos_, 9) == "<!DOCTYPE") {
       pos_ += 9;
-      int bracket = 0;
-      while (pos_ < size_) {
-        if (source_[pos_] == '[') {
-          ++bracket;
-        } else if (source_[pos_] == ']') {
-          --bracket;
-        } else if (source_[pos_] == '>' && bracket <= 0) {
-          ++pos_;
-          emit(fn, T::Doctype, tagStart, pos_);
-          return;
-        }
-        ++pos_;
-      }
-      emit(fn, T::ErrorRecovery, tagStart, pos_);
+      const std::string_view rest = source_.substr(pos_);
+      const internal::DoctypeExtent extent = internal::FindDoctypeExtent(rest, rest.size());
+      pos_ += extent.end;
+      emit(fn, extent.foundEnd ? T::Doctype : T::ErrorRecovery, tagStart, pos_);
       return;
     }
 
-    // XML declaration: <?xml (any ASCII case) followed by XML whitespace or ?>
     if (isXmlDeclarationStart()) {
       pos_ += 5;
       const bool found = scanUntil("?>");
@@ -275,7 +263,6 @@ private:
       return;
     }
 
-    // Processing instruction: <?name ... ?>
     if (pos_ + 1 < size_ && source_[pos_ + 1] == '?') {
       pos_ += 2;
       const bool found = scanUntil("?>");
@@ -283,7 +270,6 @@ private:
       return;
     }
 
-    // Closing tag: </name>
     if (pos_ + 1 < size_ && source_[pos_ + 1] == '/') {
       emit(fn, T::TagOpen, pos_, pos_ + 2);
       pos_ += 2;
@@ -291,7 +277,6 @@ private:
       return;
     }
 
-    // Opening tag: <name attrs... > or <name attrs... />
     emit(fn, T::TagOpen, pos_, pos_ + 1);
     ++pos_;
     tokenizeTagInterior(fn, false);

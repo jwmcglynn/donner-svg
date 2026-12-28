@@ -362,7 +362,7 @@ literals, excluding tests and benchmarks.
 | Location | What it does | Rules it bypasses |
 | --- | --- | --- |
 | `donner/base/xml/XMLTokenizer.h` (whole file; declaration at :250-253, PI at :258-260) | Separate error-recovering tokenizer for editor highlighting and source-range lookup. | Everything; by design it never fails. Treats any `<?xml...` prefix as an XML declaration token, the same prefix confusion as the parser, but without failing. |
-| `donner/base/xml/internal/DoctypeScanner.h` | Finds the end of the DOCTYPE and of each declaration in the internal subset; the parser finds entity declarations by the literal text `<!ENTITY`. | The grammar of declarations and unexpected text between them (see feat:xml/prod-28a-29-intSubset). |
+| `donner/base/xml/internal/DoctypeScanner.h` | Finds the end of the DOCTYPE and of each declaration in the internal subset; the parser finds entity declarations by the literal text `<!ENTITY`. The parser and the error-recovering tokenizer both use it. | The grammar of declarations and unexpected text between them (see feat:xml/prod-28a-29-intSubset). |
 | `donner/base/xml/XMLDocument.cc:99-125` FindOpeningTagEnd | Scans from `<` to the first `>` outside quotes for incremental edits. | Does not know comments, CDATA, PIs or DOCTYPE; only meant for element start tags. |
 | `donner/base/xml/XMLDocument.cc:128-143` FindDirtyOpeningTagEnd | First `>` after a start offset, ignoring quotes. | A `>` inside an attribute value ends the tag early. |
 | `donner/base/xml/XMLDocument.cc:145-156` FindClosingTagStart | `rfind("</")` before the node end. | `</` inside a comment, CDATA section or attribute value. |

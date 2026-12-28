@@ -27,7 +27,9 @@ enum class DoctypeTokenType : std::uint8_t {
 /// A part of a DOCTYPE, or the error that stopped the scan.
 struct DoctypeToken {
   DoctypeTokenType type;  ///< Kind of token.
-  std::size_t start;      ///< Offset of the first character of the construct.
+  /// Offset of the first character of the construct. For `TextAfterIdentifier`, the offset of the
+  /// first quoted identifier.
+  std::size_t start;
   /// Offset after the last character. For an error, the offset of the character to report.
   std::size_t end;
 };
@@ -103,7 +105,7 @@ private:
   /// Move to the '[' or '>' after the name and the external identifier, or to the end of the text.
   /// Return an error if the identifier is malformed.
   std::optional<DoctypeToken> skipExternalIdentifier() {
-    bool hasLiteral = false;
+    std::optional<std::size_t> firstLiteral;
     while (pos_ < size_ && source_[pos_] != '[' && source_[pos_] != '>') {
       const std::size_t start = pos_;
       const char ch = source_[pos_++];
@@ -113,11 +115,11 @@ private:
         if (!skipPast(std::string_view(&ch, 1))) {
           return DoctypeToken{DoctypeTokenType::UnterminatedIdentifier, start, start};
         }
-        hasLiteral = true;
-      } else if (hasLiteral && !isWhitespace(ch)) {
+        firstLiteral = firstLiteral.value_or(start);
+      } else if (firstLiteral.has_value() && !isWhitespace(ch)) {
         // INVARIANT: Reject this text. If a quote is not closed, a later apostrophe in the document
         // can close it, and the DOCTYPE would silently take in the elements before it.
-        return DoctypeToken{DoctypeTokenType::TextAfterIdentifier, start, start};
+        return DoctypeToken{DoctypeTokenType::TextAfterIdentifier, *firstLiteral, start};
       } else if (ch == '<') {
         return DoctypeToken{DoctypeTokenType::UnexpectedMarkup, start, start};
       }
@@ -188,7 +190,7 @@ private:
         return {DoctypeTokenType::Declaration, start, pos_};
       }
       if (ch == '<') {
-        return {DoctypeTokenType::UnexpectedMarkup, charStart, charStart};
+        return {DoctypeTokenType::UnexpectedMarkup, start, charStart};
       }
       // SPEC: XML 1.0, section 2.3 (EntityValue, AttValue, SystemLiteral): only the same quote ends
       // a quoted value, so it can contain '[', ']' and '>'.
@@ -205,5 +207,73 @@ private:
   std::size_t bracketLevel_ = 0;
   bool externalIdentifierDone_ = false;
 };
+
+/// The extent of a DOCTYPE for code that continues after an error.
+struct DoctypeExtent {
+  std::size_t end;  ///< Offset after the DOCTYPE, or where to continue after an error.
+  bool foundEnd;    ///< Whether the scan found the end without an error.
+};
+
+/**
+ * Find where to continue after an error in a DOCTYPE.
+ *
+ * @param source Text after `<!DOCTYPE`.
+ * @param size Number of characters in \p source.
+ * @param error Error from \ref DoctypeScanner.
+ */
+template <typename CharSource>
+std::size_t FindDoctypeRecoveryEnd(const CharSource& source, std::size_t size,
+                                   const DoctypeToken& error) {
+  std::size_t pos = size;
+  bool stopAtMarkup = false;
+  switch (error.type) {
+    case DoctypeTokenType::UnterminatedIdentifier:
+    case DoctypeTokenType::UnterminatedDeclaration: pos = error.end; break;
+    case DoctypeTokenType::TextAfterIdentifier:
+    case DoctypeTokenType::UnexpectedMarkup:
+      // INVARIANT: Start before the quoted text, not at the error. If a quote is not closed, a
+      // later apostrophe in the document can close it, and the elements before that would have no
+      // tokens.
+      pos = error.start;
+      stopAtMarkup = true;
+      break;
+    default: break;
+  }
+
+  for (; pos < size; ++pos) {
+    if (source[pos] == '>') {
+      return pos + 1;
+    }
+    if (stopAtMarkup && pos >= error.end && source[pos] == '<') {
+      return pos;
+    }
+  }
+  return size;
+}
+
+/**
+ * Find the extent of a DOCTYPE, also if it is malformed. After an error, it ends:
+ *
+ * - For a quote that is not closed, or text after a quoted identifier: after the next '>'.
+ * - For a '<' that is not allowed there: before that '<'.
+ * - For a comment or a processing instruction that is not closed, or if there is no '>': at the end
+ *   of the text.
+ *
+ * @param source Text after `<!DOCTYPE`.
+ * @param size Number of characters in \p source.
+ */
+template <typename CharSource>
+DoctypeExtent FindDoctypeExtent(const CharSource& source, std::size_t size) {
+  DoctypeScanner scanner(source, size);
+  DoctypeToken token = scanner.next();
+  while (token.type == DoctypeTokenType::SubsetStart ||
+         token.type == DoctypeTokenType::Declaration) {
+    token = scanner.next();
+  }
+  if (token.type == DoctypeTokenType::End) {
+    return {token.end, true};
+  }
+  return {FindDoctypeRecoveryEnd(source, size, token), false};
+}
 
 }  // namespace donner::xml::internal

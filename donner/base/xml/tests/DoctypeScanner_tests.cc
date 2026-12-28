@@ -102,4 +102,31 @@ TEST(DoctypeScanner, WorkIsLinear) {
   }
 }
 
+/// @test The work stays linear if each DOCTYPE in a text is malformed and the scan continues after
+/// each error.
+TEST(DoctypeScanner, RecoveryWorkIsLinear) {
+  constexpr std::string_view kDoctype = "<!DOCTYPE";
+  constexpr std::size_t kCount = 3000;
+  constexpr std::size_t kMaxReadsPerCharacter = 16;
+
+  for (const std::string_view unit :
+       {"", " '>", " \">", " a [", " a [<!A '>", " a [<!A \">", " a [<!A '\">", " a [<!--",
+        " a [<!", " a [<![", " a [<?", " a [<!A", " a 'b' c", " a []", " 'a' \"b\">",
+        " a [<!A 'b' \"c\">", " a [<!A> '", " <"}) {
+    SCOPED_TRACE(testing::Message() << "unit: " << unit);
+    const std::string text = Repeat(std::string(kDoctype) + std::string(unit), kCount);
+    std::size_t reads = 0;
+    std::size_t pos = text.find(kDoctype);
+    while (pos != std::string::npos) {
+      const std::string_view rest = std::string_view(text).substr(pos + kDoctype.size());
+      const CountingSource source(rest);
+      const DoctypeExtent extent = FindDoctypeExtent(source, rest.size());
+      reads += source.reads();
+      ASSERT_THAT(extent.end, Le(rest.size()));
+      pos = text.find(kDoctype, pos + kDoctype.size() + extent.end);
+    }
+    EXPECT_THAT(reads, Le(kMaxReadsPerCharacter * text.size()));
+  }
+}
+
 }  // namespace donner::xml::internal
