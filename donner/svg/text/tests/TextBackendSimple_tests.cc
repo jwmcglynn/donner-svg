@@ -1244,7 +1244,8 @@ std::vector<uint8_t> MakeBracketFontData() {
                           {')', ')', 2},
                           {'A', 'A', 3},
                           {0x3008, 0x3008, 1},
-                          {0x3009, 0x3009, 2}})},
+                          {0x3009, 0x3009, 2},
+                          {0x65E5, 0x65E5, 1}})},
       {"glyf", QuadGlyphData()},
       {"head", HeadTable(1000)},
       {"hhea", HheaTable(800, -200, 100, 4)},
@@ -1258,34 +1259,39 @@ TEST_F(TextBackendSimpleTest, SidewaysRtlBracketsKeepHorizontalMirroringAndSourc
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const FontHandle font = loadFont(MakeBracketFontData());
   ASSERT_THAT(font, testing::Not(testing::Eq(FontHandle())));
-  constexpr std::string_view text = "(A)";
-  const auto covered = backend_.shapeRunNoKerning(font, 100, text, 0, text.size(), false,
-                                                  FontVariant::Normal, false);
-  ASSERT_THAT(covered.glyphs, ElementsAre(GlyphIndexIs(1), GlyphIndexIs(3), GlyphIndexIs(2)));
-  TextBackend::ShapingContext::WorkBudget work{4096, 64};
-  TextBackend::ShapingContext context;
-  context.byteLength = text.size();
-  context.work = &work;
-  context.rightToLeft = true;
-  const auto horizontal =
-      backend_.shapeRunInContext(font, 100, text, context, 0, text.size(), false,
-                                 TextOrientation::Mixed, FontVariant::Normal, false);
-  ASSERT_THAT(
-      horizontal.glyphs,
-      ElementsAre(AllOf(GlyphIndexIs(1), Field("cluster", &TextBackend::ShapedGlyph::cluster, 2)),
-                  AllOf(GlyphIndexIs(3), Field("cluster", &TextBackend::ShapedGlyph::cluster, 1)),
-                  AllOf(GlyphIndexIs(2), Field("cluster", &TextBackend::ShapedGlyph::cluster, 0))));
-  for (const auto orientation : {TextOrientation::Mixed, TextOrientation::Sideways}) {
-    SCOPED_TRACE(orientation);
-    const auto vertical = backend_.shapeRunInContext(font, 100, text, context, 0, text.size(), true,
-                                                     orientation, FontVariant::Normal, false);
-    ASSERT_THAT(work.rejected, testing::IsFalse());
-    ASSERT_THAT(vertical.glyphs, SizeIs(horizontal.glyphs.size()));
-    EXPECT_THAT(vertical.backward, testing::Optional(testing::IsTrue()));
-    for (size_t i = 0; i < vertical.glyphs.size(); ++i) {
-      EXPECT_THAT(vertical.glyphs[i].glyphIndex, testing::Eq(horizontal.glyphs[i].glyphIndex));
-      EXPECT_THAT(vertical.glyphs[i].cluster, testing::Eq(horizontal.glyphs[i].cluster));
-      EXPECT_THAT(vertical.glyphs[i].yAdvance, DoubleNear(horizontal.glyphs[i].xAdvance, 1e-4));
+  // `mixed` rotates the ASCII brackets (R), and also U+3008 and U+3009 (Tr), because this backend
+  // has no vertical alternates. Both are then composed as in a horizontal line.
+  for (const auto& [text, clusters] :
+       {std::pair{std::string_view("(A)"), std::vector<uint32_t>{2, 1, 0}},
+        std::pair{std::string_view("〈A〉"), std::vector<uint32_t>{4, 3, 0}}}) {
+    SCOPED_TRACE(text);
+    const auto covered = backend_.shapeRunNoKerning(font, 100, text, 0, text.size(), false,
+                                                    FontVariant::Normal, false);
+    ASSERT_THAT(covered.glyphs, ElementsAre(GlyphIndexIs(1), GlyphIndexIs(3), GlyphIndexIs(2)));
+    TextBackend::ShapingContext::WorkBudget work{4096, 64};
+    TextBackend::ShapingContext context;
+    context.byteLength = text.size();
+    context.work = &work;
+    context.rightToLeft = true;
+    const auto horizontal =
+        backend_.shapeRunInContext(font, 100, text, context, 0, text.size(), false,
+                                   TextOrientation::Mixed, FontVariant::Normal, false);
+    ASSERT_THAT(horizontal.glyphs, ElementsAre(GlyphIndexIs(1), GlyphIndexIs(3), GlyphIndexIs(2)));
+    for (size_t i = 0; i < clusters.size(); ++i) {
+      EXPECT_THAT(horizontal.glyphs[i].cluster, testing::Eq(clusters[i]));
+    }
+    for (const auto orientation : {TextOrientation::Mixed, TextOrientation::Sideways}) {
+      SCOPED_TRACE(orientation);
+      const auto vertical = backend_.shapeRunInContext(
+          font, 100, text, context, 0, text.size(), true, orientation, FontVariant::Normal, false);
+      ASSERT_THAT(work.rejected, testing::IsFalse());
+      ASSERT_THAT(vertical.glyphs, SizeIs(horizontal.glyphs.size()));
+      EXPECT_THAT(vertical.backward, testing::Optional(testing::IsTrue()));
+      for (size_t i = 0; i < vertical.glyphs.size(); ++i) {
+        EXPECT_THAT(vertical.glyphs[i].glyphIndex, testing::Eq(horizontal.glyphs[i].glyphIndex));
+        EXPECT_THAT(vertical.glyphs[i].cluster, testing::Eq(horizontal.glyphs[i].cluster));
+        EXPECT_THAT(vertical.glyphs[i].yAdvance, DoubleNear(horizontal.glyphs[i].xAdvance, 1e-4));
+      }
     }
   }
 }
@@ -1294,15 +1300,13 @@ TEST_F(TextBackendSimpleTest, UprightAndMixedCjkContextRetainTheirVerticalShapin
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const FontHandle font = loadFont(MakeBracketFontData());
   ASSERT_THAT(font, testing::Not(testing::Eq(FontHandle())));
-  for (const auto& [text, orientation, clusters] :
-       {std::tuple{std::string_view("(A)"), TextOrientation::Upright,
+  // `upright` forces left-to-right text. One upright character keeps a mixed run in source order.
+  for (const auto& [text, orientation, glyphs, clusters] :
+       {std::tuple{std::string_view("(A)"), TextOrientation::Upright, std::vector<int>{1, 3, 2},
                    std::vector<uint32_t>{0, 1, 2}},
-        std::tuple{std::string_view("〈A〉"), TextOrientation::Mixed,
-                   std::vector<uint32_t>{0, 3, 4}}}) {
+        std::tuple{std::string_view("日A"), TextOrientation::Mixed, std::vector<int>{1, 3},
+                   std::vector<uint32_t>{0, 3}}}) {
     SCOPED_TRACE(text);
-    const auto covered = backend_.shapeRunNoKerning(font, 100, text, 0, text.size(), true,
-                                                    orientation, FontVariant::Normal, false);
-    ASSERT_THAT(covered.glyphs, ElementsAre(GlyphIndexIs(1), GlyphIndexIs(3), GlyphIndexIs(2)));
     TextBackend::ShapingContext::WorkBudget work{4096, 64};
     TextBackend::ShapingContext context;
     context.byteLength = text.size();
@@ -1311,10 +1315,10 @@ TEST_F(TextBackendSimpleTest, UprightAndMixedCjkContextRetainTheirVerticalShapin
     const auto contextual = backend_.shapeRunInContext(
         font, 100, text, context, 0, text.size(), true, orientation, FontVariant::Normal, false);
     ASSERT_THAT(work.rejected, testing::IsFalse());
-    ASSERT_THAT(contextual.glyphs, SizeIs(3));
+    ASSERT_THAT(contextual.glyphs, SizeIs(glyphs.size()));
     EXPECT_THAT(contextual.backward, testing::Optional(testing::IsFalse()));
     for (size_t i = 0; i < contextual.glyphs.size(); ++i) {
-      EXPECT_THAT(contextual.glyphs[i].glyphIndex, testing::Eq(covered.glyphs[i].glyphIndex));
+      EXPECT_THAT(contextual.glyphs[i].glyphIndex, testing::Eq(glyphs[i]));
       EXPECT_THAT(contextual.glyphs[i].cluster, testing::Eq(clusters[i]));
     }
   }

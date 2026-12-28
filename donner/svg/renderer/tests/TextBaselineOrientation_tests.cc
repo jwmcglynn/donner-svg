@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -274,6 +275,21 @@ TEST_P(TextBaselineOrientationTest, BracketsRotateWithoutAVerticalAlternate) {
   EXPECT_THAT(
       layout("<text font-size='20' writing-mode='vertical-rl'>&#x300C;</text>", kMplus).rotations(),
       ElementsAre(expected));
+}
+
+TEST_P(TextBaselineOrientationTest, RightToLeftRunsReverseWhetherOrNotTheirBracketsRotate) {
+  // U+202E overrides the direction of the text up to U+202C. Only the full backend has upright
+  // brackets here. The second text has an upright character between them on both backends.
+  for (const std::string_view content : {"&#x3008;A&#x3009;", "&#x3008;&#x65E5;&#x3009;"}) {
+    SCOPED_TRACE(content);
+    const auto text = layout("<text font-size='20' writing-mode='vertical-rl'>&#x202E;" +
+                                 std::string(content) + "&#x202C;</text>",
+                             kMplus);
+    ASSERT_THAT(text.characterEdges, SizeIs(6));
+    const auto y = [&](size_t character) { return text.characterEdges[character].origin.y; };
+    EXPECT_THAT(y(0), testing::Gt(y(1)));
+    EXPECT_THAT(y(1), testing::Gt(y(2)));
+  }
 }
 
 /// Text content and attributes that `sideways-*` lays out like horizontal text.
