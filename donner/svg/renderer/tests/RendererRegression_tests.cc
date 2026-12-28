@@ -17469,6 +17469,43 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
   }
 }
 
+/// A stroked line has an object bounding box without a height. A mask in user space does not need
+/// that box, so it masks the line. A mask in object bounding box units covers nothing.
+TEST_F(RendererRegressionTests, MaskOfAStrokedLineUsesItsContent) {
+  struct Case {
+    const char* maskStyle;
+    bool leftVisible;
+    bool rightVisible;
+  };
+  for (const Case& c : {
+           Case{"mask-image: url(#right)", false, true},
+           Case{"mask-image: url(#right), none", false, true},
+           Case{"mask-image: url(#all), url(#right); mask-composite: subtract", true, false},
+           Case{"mask-image: url(#all), url(#objectBox); mask-composite: subtract", true, true},
+           Case{"mask-image: url(#objectBox)", false, false},
+           Case{"mask-image: url(#objectBoxContent)", false, false},
+       }) {
+    SCOPED_TRACE(c.maskStyle);
+    const RendererBitmap actual = RenderFullSvgDocument64(
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+            <mask id="all" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+              <rect width="64" height="64" fill="white"/>
+            </mask>
+            <mask id="right" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+              <rect x="32" width="32" height="64" fill="white"/>
+            </mask>
+            <mask id="objectBox"><rect width="64" height="64" fill="white"/></mask>
+            <mask id="objectBoxContent" maskUnits="userSpaceOnUse" x="0" y="0" width="64"
+                  height="64" maskContentUnits="objectBoundingBox">
+              <rect width="1" height="1" fill="white"/>
+            </mask>
+          </defs><path d="M0 32h64" stroke="green" stroke-width="16" style=")svg") +
+        c.maskStyle + R"svg("/></svg>)svg");
+    EXPECT_THAT(PixelAt(actual, 16, 32)[3], testing::Eq(c.leftVisible ? 255 : 0));
+    EXPECT_THAT(PixelAt(actual, 48, 32)[3], testing::Eq(c.rightVisible ? 255 : 0));
+  }
+}
+
 // Percentages of gradients, patterns and markers with userSpaceOnUse resolve against the viewport
 // around their definition, ignoring any enclosing <symbol> definition.
 TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPatternsAndMarkers) {
