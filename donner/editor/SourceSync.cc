@@ -437,13 +437,23 @@ DispatchSourceTextChangeResult DispatchSourceEditIntents(
 
 namespace {
 
+/// Whether the document can take \p edit, whose range is in the pane's text.
 bool CanCommitDocumentSourceEdit(EditorApp& app, const SourceEditIntent& edit) {
   if (!app.structuredEditingEnabled() || !app.hasDocument() || !app.document().hasSourceView() ||
-      app.document().hasPendingMutations() || app.document().hasDrafts()) {
+      app.document().hasPendingMutations()) {
     return false;
   }
-  const std::size_t size = app.document().sourceText().size();
-  return edit.offset <= size && edit.removedLength <= size - edit.offset;
+  const svg::source::SourceView& view = app.document().sourceView();
+  const std::size_t size = view.paneSize();
+  if (edit.offset > size || edit.removedLength > size - edit.offset || view.hasLimitError()) {
+    return false;
+  }
+  // INVARIANT: Refuse an edit of text that is not accepted. The document would keep the edit as
+  // unaccepted text too, instead of applying it.
+  const std::size_t start = view.paneToDocumentOffset(edit.offset);
+  const std::size_t end = view.paneToDocumentOffset(edit.offset + edit.removedLength);
+  return view.documentToPaneOffset(start) == edit.offset && end - start == edit.removedLength &&
+         !view.drafts().overlaps(start, end);
 }
 
 bool ProjectCommittedSource(EditorApp& app, const xml::ApplySourceEditResult& result,
