@@ -383,6 +383,11 @@ bool EditorShell::synchronizeSourceBeforeSave(std::string* error, bool* retryWhe
     return false;
   }
 
+  // INVARIANT: A new URL raises the frame version. Apply a waiting one before a browser save stores
+  // that version, or the save looks older than the document.
+  if (app_.document().applyPendingDocumentUrl()) {
+    presentDocumentUrlChange();
+  }
   return true;
 }
 
