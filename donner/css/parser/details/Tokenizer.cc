@@ -256,7 +256,8 @@ static std::tuple<RcString, size_t> consumeName(std::string_view remaining) {
 
 }  // namespace
 
-Tokenizer::Tokenizer(std::string_view str) : str_(str), remaining_(str) {}
+Tokenizer::Tokenizer(std::string_view str, std::size_t startOffset)
+    : str_(str), remaining_(str.substr(startOffset)) {}
 
 Tokenizer::~Tokenizer() = default;
 

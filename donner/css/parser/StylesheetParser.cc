@@ -1887,6 +1887,23 @@ void HandleStyleBlockContents(std::string_view source, const Selector& selector,
                         context);
 }
 
+/// Apply the effect that a rule dropped by a limit has on the rules that may follow it. The rule
+/// may have been valid, so this is the effect of a valid rule.
+void HandleDroppedRule(const InvalidRule& rule, StylesheetParseState& state) {
+  if (rule.atRuleName.equalsLowercase("import")) {
+    state.sawImport = true;
+    return;
+  }
+  const bool isNamespace = rule.atRuleName.equalsLowercase("namespace");
+  const bool isLayerStatement = rule.atRuleName.equalsLowercase("layer") && !rule.atRuleHasBlock;
+  if (!isLayerStatement || state.sawImport) {
+    state.importsAllowed = false;
+  }
+  if (!isNamespace && !isLayerStatement) {
+    state.namespacesAllowed = false;
+  }
+}
+
 void HandleRule(std::string_view source, Rule& rule, StylesheetParseState& state,
                 ParseWarningSink& warningSink, RuleContext context) {
   if (auto* qualified = std::get_if<QualifiedRule>(&rule.value)) {
@@ -1910,6 +1927,9 @@ void HandleRule(std::string_view source, Rule& rule, StylesheetParseState& state
                              warningSink, context);
   } else if (auto* atRule = std::get_if<AtRule>(&rule.value)) {
     HandleAtRule(source, *atRule, state, warningSink, context);
+  } else if (const auto& invalid = std::get<InvalidRule>(rule.value);
+             invalid.type == InvalidRule::Type::OverLimit) {
+    HandleDroppedRule(invalid, state);
   }
 }
 
@@ -1938,7 +1958,8 @@ Stylesheet ParseStylesheetRules(std::string_view str, std::span<Rule> rules,
                                 ParseWarningSink& warningSink,
                                 const StylesheetParserOptions& options) {
   StylesheetParseState state(options);
-  state.securityStats.componentValues = ruleStats.componentValues;
+  state.securityStats.componentValues =
+      ruleStats.componentValues - ruleStats.droppedComponentValues;
   state.securityStats.rawRules = ruleStats.rules;
 
   state.nestedRulesRemaining = RuleParser::kMaximumRules - rules.size();

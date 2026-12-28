@@ -33,12 +33,20 @@ struct ComponentValueParsingBudget {
   [[nodiscard]] bool resourceLimitExceeded() const { return resourceLimitExceeded_; }
   void reject() { resourceLimitExceeded_ = true; }
 
-  /// Record that a limit drops the rule that starts at \p ruleStart.
-  void dropRule(const FileOffset& ruleStart) {
+  /// Record that a limit drops the rule that starts at \p ruleStart, of which \p componentValues
+  /// are charged so far.
+  void dropRule(const FileOffset& ruleStart, std::size_t componentValues) {
+    droppedComponentValues_ += componentValues;
     if (!firstDroppedRule_) {
       firstDroppedRule_ = ruleStart;
     }
   }
+
+  /// Record that one more charged value belongs to a dropped rule.
+  void dropValue() { ++droppedComponentValues_; }
+
+  /// Part of \ref componentValues that belongs to dropped rules, so nothing of it is kept.
+  [[nodiscard]] std::size_t droppedComponentValues() const { return droppedComponentValues_; }
 
   /// Start of the first rule that a limit dropped, if any.
   [[nodiscard]] const std::optional<FileOffset>& firstDroppedRule() const {
@@ -47,6 +55,7 @@ struct ComponentValueParsingBudget {
 
 private:
   std::size_t componentValues_ = 0;
+  std::size_t droppedComponentValues_ = 0;
   bool resourceLimitExceeded_ = false;
   std::optional<FileOffset> firstDroppedRule_;
 };
@@ -123,9 +132,12 @@ struct ComponentValueParsingContext {
 
   /// Record that this construct is over a limit.
   void exceedLimit() {
+    if (resourceLimitExceeded_) {
+      return;
+    }
     resourceLimitExceeded_ = true;
     if (isRule()) {
-      aggregateBudget_->dropRule(*ruleStart_);
+      aggregateBudget_->dropRule(*ruleStart_, componentValues_);
     } else if (aggregateBudget_ != nullptr) {
       aggregateBudget_->reject();
     }
@@ -150,6 +162,9 @@ struct ComponentValueParsingContext {
       return false;
     }
     ++componentValues_;
+    if (resourceLimitExceeded_) {
+      aggregateBudget_->dropValue();
+    }
     return true;
   }
 

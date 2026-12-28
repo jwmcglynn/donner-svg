@@ -24,10 +24,16 @@ public:
 
   /// Parsing work observed before a rule list finishes or reaches a limit.
   struct SecurityStats {
-    std::size_t rules = 0;  ///< Rule-list entries emitted, including invalid placeholders.
-    std::size_t componentValues = 0;  ///< Component values consumed so far.
-    bool rejected = false;            ///< Whether a parsing limit rejected input.
-    std::optional<FileOffset> firstDroppedRule;  ///< Start of the first rule a limit dropped.
+    /// Rule-list entries emitted, including invalid placeholders.
+    std::size_t rules = 0;
+    /// Component values consumed so far.
+    std::size_t componentValues = 0;
+    /// Part of \ref componentValues that belongs to rules that a limit dropped.
+    std::size_t droppedComponentValues = 0;
+    /// Whether a parsing limit rejected input.
+    bool rejected = false;
+    /// Start of the first rule that a limit dropped.
+    std::optional<FileOffset> firstDroppedRule;
   };
 
   /**
@@ -35,10 +41,10 @@ public:
    * https://www.w3.org/TR/css-syntax-3/#parse-stylesheet.
    *
    * A rule holds at most 16,384 component values, nested at most 64 deep. One that is over such a
-   * limit becomes an \ref InvalidRule, and the rules around it are kept. A rule in the block of an
-   * `@media`, `@supports` or `@layer` rule has the same limits of its own, and is left out of that
-   * block if it is over one. Parsing stops at the limits of the whole list, \ref kMaximumRules and
-   * \ref kMaximumComponentValues, which also count the dropped rules.
+   * limit becomes an \ref InvalidRule of type `OverLimit`, and the rules around it are kept. A rule
+   * in the block of an `@media`, `@supports` or `@layer` rule has the same limits of its own, and is
+   * left out of that block if it is over one. Parsing stops at the limits of the whole list, \ref
+   * kMaximumRules and \ref kMaximumComponentValues, which also count the dropped rules.
    *
    * NOTE: This does not parse selectors, in most cases you should use \ref StylesheetParser
    * instead which handles selectors and returns a \ref Stylesheet object to match against.

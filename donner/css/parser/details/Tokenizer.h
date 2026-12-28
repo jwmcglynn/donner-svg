@@ -31,8 +31,10 @@ public:
    * tokenizer. Returned tokens own their values.
    *
    * @param str The string to tokenize.
+   * @param startOffset Offset in \p str of the first token, at most the size of \p str. The offsets
+   *   of tokens are always relative to the start of \p str.
    */
-  explicit Tokenizer(std::string_view str UTILS_LIFETIME_BOUND);
+  explicit Tokenizer(std::string_view str UTILS_LIFETIME_BOUND, std::size_t startOffset = 0);
 
   /// Destructor.
   ~Tokenizer();

@@ -14,8 +14,9 @@ using details::ParseMode;
 
 class RuleParserImpl {
 public:
-  RuleParserImpl(std::string_view str, RuleParser::SecurityStats* securityStats = nullptr)
-      : tokenizer_(str), securityStats_(securityStats) {}
+  explicit RuleParserImpl(std::string_view str, std::size_t startOffset = 0,
+                          RuleParser::SecurityStats* securityStats = nullptr)
+      : tokenizer_(str, startOffset), securityStats_(securityStats) {}
 
   std::vector<Rule> parseListOfRules(ListOfRulesFlags flags) {
     return consumeListOfRules(tokenizer_, flags, securityStats_);
@@ -38,26 +39,26 @@ public:
     return result;
   }
 
-  /// Remove a @charset token following the guidelines at
-  /// https://www.w3.org/TR/css-syntax-3/#determine-the-fallback-encoding
-  static std::string_view maybeRemoveCharset(std::string_view str) {
+  /// Return the offset just past a leading @charset token, or 0 if there is none, following the
+  /// guidelines at https://www.w3.org/TR/css-syntax-3/#determine-the-fallback-encoding
+  static std::size_t charsetEnd(std::string_view str) {
     using namespace std::literals;
 
     constexpr std::string_view kCharsetStart = "@charset \""sv;
     if (!str.starts_with(kCharsetStart)) {
-      return str;
+      return 0;
     }
 
     const size_t charsetRegion = std::min(str.size(), size_t(1024));
     for (size_t i = kCharsetStart.size(); i < charsetRegion; ++i) {
       if (str.substr(i).starts_with("\";")) {
-        return str.substr(i + 2);
+        return i + 2;
       } else if (str[i] == 0x22 || static_cast<uint8_t>(str[i]) > 0x7F) {
         break;
       }
     }
 
-    return str;
+    return 0;
   }
 
   /// Consume a list of rules, per https://www.w3.org/TR/css-syntax-3/#consume-list-of-rules
@@ -72,7 +73,7 @@ public:
         continue;
       }
       if (result.size() >= RuleParser::kMaximumRules) {
-        budget.dropRule(token.offset());
+        budget.dropRule(token.offset(), 0);
         break;
       }
       result.emplace_back(consumeRule(tokenizer, std::move(token), budget));
@@ -81,6 +82,7 @@ public:
     if (securityStats != nullptr) {
       securityStats->rules = result.size();
       securityStats->componentValues = budget.componentValues();
+      securityStats->droppedComponentValues = budget.droppedComponentValues();
       securityStats->rejected = budget.firstDroppedRule().has_value();
       securityStats->firstDroppedRule = budget.firstDroppedRule();
     }
@@ -107,8 +109,7 @@ private:
   static Rule consumeRule(details::Tokenizer& tokenizer, Token&& firstToken,
                           details::ComponentValueParsingBudget& budget) {
     if (!firstToken.is<Token::AtKeyword>()) {
-      auto maybeQualifiedRule = consumeQualifiedRule(tokenizer, std::move(firstToken), budget);
-      return maybeQualifiedRule ? Rule(std::move(*maybeQualifiedRule)) : Rule(InvalidRule());
+      return consumeQualifiedRule(tokenizer, std::move(firstToken), budget);
     }
 
     const FileOffset ruleStart = firstToken.offset();
@@ -116,16 +117,21 @@ private:
     AtRule atRule = consumeAtRule(tokenizer, std::move(firstToken.get<Token::AtKeyword>()),
                                   ParseMode::Keep, parsingContext);
     atRule.sourceOffset = ruleStart;
-    if (parsingContext.resourceLimitExceeded() || atRule.name.equalsLowercase("charset")) {
+    if (atRule.name.equalsLowercase("charset")) {
       return Rule(InvalidRule());
+    }
+    if (parsingContext.resourceLimitExceeded()) {
+      InvalidRule dropped(InvalidRule::Type::OverLimit);
+      dropped.atRuleName = atRule.name;
+      dropped.atRuleHasBlock = atRule.block.has_value();
+      return Rule(std::move(dropped));
     }
     return Rule(std::move(atRule));
   }
 
   /// Consume a qualified rule, per https://www.w3.org/TR/css-syntax-3/#consume-qualified-rule
-  static std::optional<QualifiedRule> consumeQualifiedRule(
-      details::Tokenizer& tokenizer, Token&& firstToken,
-      details::ComponentValueParsingBudget& budget) {
+  static Rule consumeQualifiedRule(details::Tokenizer& tokenizer, Token&& firstToken,
+                                   details::ComponentValueParsingBudget& budget) {
     std::vector<ComponentValue> prelude;
     auto parsingContext =
         details::ComponentValueParsingContext::ForRule(budget, firstToken.offset());
@@ -136,9 +142,9 @@ private:
         SimpleBlock block =
             consumeSimpleBlock(tokenizer, std::move(token), ParseMode::Keep, parsingContext);
         if (parsingContext.resourceLimitExceeded()) {
-          return std::nullopt;
+          return Rule(InvalidRule(InvalidRule::Type::OverLimit));
         }
-        return QualifiedRule(std::move(prelude), std::move(block));
+        return Rule(QualifiedRule(std::move(prelude), std::move(block)));
       }
 
       auto component =
@@ -148,43 +154,23 @@ private:
       }
       token = tokenizer.next();
     }
-    return std::nullopt;
+    return Rule(InvalidRule());
   }
 
   details::Tokenizer tokenizer_;
   RuleParser::SecurityStats* securityStats_ = nullptr;
 };
 
-std::vector<Rule> RebaseAtRuleSourceOffsets(std::vector<Rule> rules, std::size_t prefixBytes) {
-  for (Rule& rule : rules) {
-    if (auto* atRule = std::get_if<AtRule>(&rule.value)) {
-      atRule->sourceOffset = atRule->sourceOffset.addParentOffset(FileOffset::Offset(prefixBytes));
-    }
-  }
-  return rules;
-}
-
-std::vector<Rule> ParseRulesAfterCharset(std::string_view str, ListOfRulesFlags flags,
-                                         RuleParser::SecurityStats* securityStats) {
-  const std::string_view body = RuleParserImpl::maybeRemoveCharset(str);
-  const std::size_t prefixBytes = str.size() - body.size();
-  RuleParserImpl parser(body, securityStats);
-  auto rules = RebaseAtRuleSourceOffsets(parser.parseListOfRules(flags), prefixBytes);
-  if (securityStats != nullptr && securityStats->firstDroppedRule) {
-    securityStats->firstDroppedRule =
-        securityStats->firstDroppedRule->addParentOffset(FileOffset::Offset(prefixBytes));
-  }
-  return rules;
-}
-
 }  // namespace
 
 std::vector<Rule> RuleParser::ParseStylesheet(std::string_view str, SecurityStats* securityStats) {
-  return ParseRulesAfterCharset(str, ListOfRulesFlags::TopLevel, securityStats);
+  RuleParserImpl parser(str, RuleParserImpl::charsetEnd(str), securityStats);
+  return parser.parseListOfRules(ListOfRulesFlags::TopLevel);
 }
 
 std::vector<Rule> RuleParser::ParseListOfRules(std::string_view str, SecurityStats* securityStats) {
-  return ParseRulesAfterCharset(str, ListOfRulesFlags::None, securityStats);
+  RuleParserImpl parser(str, RuleParserImpl::charsetEnd(str), securityStats);
+  return parser.parseListOfRules(ListOfRulesFlags::None);
 }
 
 std::optional<Rule> RuleParser::ParseRule(std::string_view str) {

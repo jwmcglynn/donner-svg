@@ -160,19 +160,27 @@ struct QualifiedRule {
  * The `@charset` is a valid at-rule, but it is missing a semicolon at the end, so it is invalid.
  *
  * The InvalidRule may have a more specific type, such as `ExtraInput`, depending on how the error
- * was triggered.
+ * was triggered. A rule of type `OverLimit` may have been valid, so it still affects which rules
+ * may follow it.
  */
 struct InvalidRule {
   /**
    * Type of the invalid rule.
    */
   enum class Type {
-    Default,    ///< Default type, no specific information.
-    ExtraInput  ///< The rule had extra input after the end of the rule.
+    Default,     ///< Default type, no specific information.
+    ExtraInput,  ///< The rule had extra input after the end of the rule.
+    OverLimit    ///< A parser limit dropped the rule.
   };
 
   /// Type of the invalid rule.
   Type type;
+
+  /// Name of an at-rule of type `OverLimit`. Empty for any other rule.
+  RcString atRuleName;
+
+  /// Whether the at-rule \ref atRuleName has a block.
+  bool atRuleHasBlock = false;
 
   /**
    * Construct an InvalidRule with the given type.
@@ -182,7 +190,7 @@ struct InvalidRule {
   explicit InvalidRule(Type type = Type::Default) : type(type) {}
 
   /// Equality operator.
-  bool operator==(const InvalidRule& other) const { return type == other.type; }
+  bool operator==(const InvalidRule& other) const = default;
 
   /**
    * Output a human-readable parsed representation of InvalidRule to the given stream.
@@ -196,6 +204,8 @@ struct InvalidRule {
     os << "InvalidRule";
     if (invalidRule.type == InvalidRule::Type::ExtraInput) {
       os << "(ExtraInput)";
+    } else if (invalidRule.type == InvalidRule::Type::OverLimit) {
+      os << "(OverLimit)";
     }
     return os;
   }

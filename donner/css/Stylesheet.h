@@ -153,6 +153,7 @@ public:
   struct SecurityStats {
     std::size_t rules = 0;
     std::size_t declarations = 0;
+    /// Component values in the parsed rules, without those of rules that a limit dropped.
     std::size_t componentValues = 0;
     /// A parsing limit dropped some content. The rest of the stylesheet still applies.
     bool rejected = false;
