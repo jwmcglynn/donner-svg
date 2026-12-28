@@ -8863,10 +8863,19 @@ TEST_F(RendererGeodeTest, LongDashedStrokesDrawTheDashesInView) {
   }};
   for (const LongDashCase& dashCase : cases) {
     SCOPED_TRACE(dashCase.label);
-    ExpectGeodeMatchesTinySkia(LongDashTestDocument(dashCase.body),
-                               LongDashTestDocument(dashCase.reference),
-                               "long_dashed_stroke_" + std::string(dashCase.label),
-                               editor::tests::PixelmatchIdentityParams());
+    std::optional<SVGDocument> document;
+    std::optional<SVGDocument> referenceDocument;
+    ASSERT_NO_FATAL_FAILURE(
+        ParseDocumentWithoutWarnings(LongDashTestDocument(dashCase.body), document));
+    ASSERT_NO_FATAL_FAILURE(
+        ParseDocumentWithoutWarnings(LongDashTestDocument(dashCase.reference), referenceDocument));
+    RendererGeode renderer = createRenderer();
+    renderer.draw(*document);
+    EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(),
+                                         RenderWithTinySkia(*referenceDocument),
+                                         "long_dashed_stroke_" + std::string(dashCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
