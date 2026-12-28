@@ -9057,9 +9057,7 @@ TEST(TextEngineTest, LineRelativeAlignmentUsesTheAdjustedSizeOfTheRootBox) {
           tspan { font-size: 10px; font-size-adjust: none; vertical-align: )" +
                               std::string(alignment) + R"(; }
         </style><text id="t" y="100"><tspan>A&#10;B</tspan></text></svg>)";
-      TextLayoutParams params = MakeTextParams(20.0);
-      params.fontSizeAdjust = 1.0;
-      return ScriptedLetterPositions(svg, params);
+      return ScriptedLetterPositions(svg, MakeTextParams(20.0));
     };
     const auto aligned = positions("top");
     const auto baseline = positions("baseline");

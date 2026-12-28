@@ -669,6 +669,7 @@ donner_cc_test(
     ],
     deps = [
         ":mock_renderer_interface",
+        "//donner/base:base_test_utils",
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer:placed_text_geometry",
@@ -676,6 +677,7 @@ donner_cc_test(
         "//donner/svg/resources:font_manager",
         "//donner/svg/tests:parser_test_utils",
         "//donner/svg/text:open_type_svg_glyph",
+        "//donner/svg/text:text_engine",
         "//donner/svg/text:text_tier_test_utils",
         "//third_party/public-sans",
         "//third_party/roboto",

@@ -2065,10 +2065,12 @@ DominantBaseline ResolveAlignmentBaseline(Registry& registry, Entity entity,
              : ResolveSpanDominantBaseline(registry, entity, properties);
 }
 
-/// Resolves the alignment of the root's own inline box, which line-relative shifts measure.
-void ResolveRootAlignmentBaseline(Registry& registry, components::ComputedTextComponent& text,
-                                  const TextStyleContext* styleContext) {
+/// Resolves the alignment and the size adjustment of the root's own inline box, which line-relative
+/// shifts measure.
+void ResolveRootBoxStyle(Registry& registry, components::ComputedTextComponent& text,
+                         const TextStyleContext* styleContext) {
   text.rootAlignmentBaseline = DominantBaseline::Auto;
+  text.rootFontSizeAdjust.reset();
   const auto span = std::find_if(text.spans.begin(), text.spans.end(), [](const auto& candidate) {
     return FindLineRelativeShift(candidate).has_value();
   });
@@ -2084,6 +2086,7 @@ void ResolveRootAlignmentBaseline(Registry& registry, components::ComputedTextCo
       entity != entt::null ? registry.try_get<components::ComputedStyleComponent>(entity) : nullptr;
   if (style && style->properties()) {
     text.rootAlignmentBaseline = ResolveAlignmentBaseline(registry, entity, *style->properties());
+    text.rootFontSizeAdjust = style->properties()->fontSizeAdjust.get().value();
   }
 }
 
@@ -2578,7 +2581,7 @@ void ResolvePerSpanLayoutStyles(
     ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics,
                         pseudoOverridesBaselineShift);
   }
-  ResolveRootAlignmentBaseline(registry, text, styleContext);
+  ResolveRootBoxStyle(registry, text, styleContext);
 
   const auto resolveOwnerMetrics = [&](Entity owner) {
     const ResolvedSpanStyle resolved = FindSpanStyle(registry, owner, styleContext);
@@ -11515,7 +11518,7 @@ private:
   /// Extent of the text root's own inline box, which every line contains even without root text.
   LineExtent rootLineExtent() const {
     const float usedSizePx =
-        AdjustFontSize(backend_, baseFont_, baseFontSizePx_, params_.fontSizeAdjust);
+        AdjustFontSize(backend_, baseFont_, baseFontSizePx_, text_.rootFontSizeAdjust);
     const double shift =
         alignmentCrossShift(text_.rootAlignmentBaseline, backend_.fontVMetrics(baseFont_),
                             UsedSpanEmScale(backend_, baseFont_, usedSizePx));
