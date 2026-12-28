@@ -3869,6 +3869,8 @@ TEST_F(RenderingContextTest, TransformQueriesAfterMovesLeaveDocumentStyleBudgetU
 
 /// The transform of an element that is not rendered is computed by the query itself, not by the
 /// preparation before it. That measures the text of a sibling again after each move.
+/// The `<a>` is needed: a `<use>` in `<defs>` with only `<g>` elements between them has no shadow
+/// tree, so its text would not be measured.
 TEST_F(RenderingContextTest, QueriesNextToUnrenderedTextLeaveDocumentStyleBudgetUnchanged) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = ParseSVG(R"svg(
@@ -3878,7 +3880,7 @@ TEST_F(RenderingContextTest, QueriesNextToUnrenderedTextLeaveDocumentStyleBudget
       <g id="moved">
         <defs>
           <g transform="scale(2)" style="transform-box: fill-box">
-            <use href="#t"/>
+            <a><use href="#t"/></a>
             <rect id="source" width="20" height="20"/>
             <svg id="nested" width="20" height="20"><rect id="inside" width="5" height="5"/></svg>
           </g>
