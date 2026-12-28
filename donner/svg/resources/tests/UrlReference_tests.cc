@@ -184,6 +184,14 @@ TEST(DocumentUrl, FileUrlKeepsTheMeaningOfThePath) {
   EXPECT_EQ(ResolveDocumentUrl("", url), url);
 }
 
+TEST(DocumentUrl, FileNameWithoutADirectoryIsARelativeUrl) {
+  const std::string url = UrlFromFileName("50%20?#1 a.svg");
+  EXPECT_EQ(url, "50%2520%3F%231%20a.svg");
+  EXPECT_EQ(ResolveDocumentUrl("", url), url);
+  EXPECT_TRUE(IsSameDocumentUrl(url, "50%2520%3F%231 a.svg#b"));
+  EXPECT_FALSE(IsSameDocumentUrl(url, "../50%2520%3F%231%20a.svg#b"));
+}
+
 TEST(UrlReference, TrailingDotSegmentsKeepADirectory) {
   EXPECT_EQ(Resolve("a/b/main.css", "."), "a/b/");
   EXPECT_EQ(Resolve("a/b/main.css", ".."), "a/");

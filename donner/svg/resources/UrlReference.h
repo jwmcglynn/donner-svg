@@ -81,8 +81,15 @@ inline constexpr std::size_t kMaximumDocumentReferenceBytes = 4096;
 bool IsSameDocumentUrl(std::string_view documentUrl, std::string_view reference);
 
 /**
- * Get the `file:` URL of a local file, with the characters of its name percent-encoded that have a
- * meaning in a URL.
+ * Get the relative URL of a file whose directory is unknown, with the characters of its name
+ * percent-encoded that have a meaning in a URL.
+ *
+ * @param name File name.
+ */
+std::string UrlFromFileName(std::string_view name);
+
+/**
+ * Get the `file:` URL of a local file, with its name percent-encoded as in \ref UrlFromFileName.
  *
  * @param absolutePath Absolute path without `.` and `..` segments.
  */

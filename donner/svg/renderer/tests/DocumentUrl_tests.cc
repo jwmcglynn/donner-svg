@@ -1,6 +1,8 @@
 /// @file
 /// References that name the document itself through its own URL, with and without a document URL in
 /// \ref donner::svg::SVGDocument::Settings.
+#include "donner/svg/internal/DocumentUrl.h"
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -441,6 +443,28 @@ TEST_F(DocumentUrlTest, UseCanChangeBetweenTheDocumentAndAnother) {
   EXPECT_THAT(use.setAttribute("href", "other.svg#b"), Succeeds());
   EXPECT_THAT(PixelAt(RenderDocumentWithActiveBackend(document), 5, 5), IsBlue());
   EXPECT_THAT(requests_, ElementsAre("other.svg"));
+}
+
+TEST_F(DocumentUrlTest, UrlOfAnOpenDocumentCanChange) {
+  files_ = {{"other.svg", kOtherFile}};
+  SVGDocument document = parse(
+      R"svg(<defs><rect id="b" width="10" height="5" fill="lime"/>
+           <linearGradient id="g"><stop stop-color="lime"/></linearGradient></defs>
+         <use href="other.svg#b"/>
+         <rect y="5" width="10" height="5" fill="url('other.svg#g')"/>)svg",
+      "drawing.svg");
+  const RendererBitmap before = RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(PixelAt(before, 5, 2), IsBlue());
+  EXPECT_FALSE(internal::SetDocumentUrl(document, "./drawing.svg"));
+
+  EXPECT_TRUE(internal::SetDocumentUrl(document, "other.svg"));
+  const RendererBitmap own = RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(PixelAt(own, 5, 2), IsLime());
+  EXPECT_THAT(PixelAt(own, 5, 7), IsLime());
+
+  EXPECT_TRUE(internal::SetDocumentUrl(document, "drawing.svg"));
+  CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document), before, "document_url_restored",
+                        PixelmatchIdentityParams());
 }
 
 }  // namespace

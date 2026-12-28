@@ -118,6 +118,17 @@ RcString Reference::sameDocumentId() const {
   return isExternal() ? RcString() : decodedFragment();
 }
 
+RcString Reference::sameDocumentId(const Registry& registry) const {
+  return isExternal(registry) ? RcString() : decodedFragment();
+}
+
+RcString Reference::withId(std::string_view id) const {
+  const RcString stripped = url();
+  const std::string_view view(stripped);
+  return RcString(std::string(view.substr(0, FindFragmentDelimiter(stripped))) +
+                  UrlForId(id).str());
+}
+
 std::optional<ResolvedReference> Reference::resolve(Registry& registry) const {
   return isExternal(registry) ? std::nullopt : resolveFragment(registry);
 }

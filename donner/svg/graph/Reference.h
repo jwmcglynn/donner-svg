@@ -168,6 +168,22 @@ struct Reference {
   RcString sameDocumentId() const;
 
   /**
+   * Returns the id of the element that this reference in the document of \p registry names. Unlike
+   * the other overload, this includes a reference to the document's own URL.
+   *
+   * @param registry The Registry of the document that contains the reference.
+   */
+  RcString sameDocumentId(const Registry& registry) const;
+
+  /**
+   * Returns \ref url with a fragment that names \p id, see \ref UrlForId. The part before the
+   * fragment stays as authored.
+   *
+   * @param id Element id, valid UTF-8 without NUL.
+   */
+  RcString withId(std::string_view id) const;
+
+  /**
    * Attempts to resolve the reference as a same-document reference using the provided registry.
    * Looks for the element whose id is \ref decodedFragment.
    *

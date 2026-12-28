@@ -309,11 +309,15 @@ bool IsSameDocumentUrl(std::string_view documentUrl, std::string_view reference)
          ResolveDocumentUrl(documentUrl, reference) == documentUrl;
 }
 
+std::string UrlFromFileName(std::string_view name) {
+  std::string result;
+  AppendPercentEncoded(result, name, std::string(kEncodedInPath) + "%\\");
+  return result;
+}
+
 std::string FileUrlFromPath(const std::filesystem::path& absolutePath) {
   const std::string path = absolutePath.generic_string();
-  std::string result = path.starts_with('/') ? "file://" : "file:///";
-  AppendPercentEncoded(result, path, std::string(kEncodedInPath) + "%\\");
-  return result;
+  return (path.starts_with('/') ? "file://" : "file:///") + UrlFromFileName(path);
 }
 
 }  // namespace donner::svg
