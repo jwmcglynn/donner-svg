@@ -1242,6 +1242,35 @@ TEST(SVGAnimationElementTests, MaskLonghandSetAnimationAppliesToComputedStyle) {
   EXPECT_FALSE(rawAttr.parseAnimatedCssProperty("font", "24px serif"));
 }
 
+// Donner animates only presentation attributes and the mask longhands, so an animation that names
+// `vertical-align` has no effect yet. SVG Animations allows any CSS property here. An animated
+// longhand still overrides the value the shorthand declared.
+TEST(SVGAnimationElementTests, VerticalAlignAnimatesThroughItsLonghandsOnly) {
+  auto document = ParseContent(R"svg(
+    <style>tspan { vertical-align: middle 3px }</style>
+    <text>
+      <tspan id="shorthand">a<animate attributeName="vertical-align"
+          values="text-top 7px;text-top 7px" begin="0s" dur="2s"/></tspan>
+      <tspan id="longhand">b<animate attributeName="baseline-shift"
+          values="7px;7px" begin="0s" dur="2s"/></tspan>
+    </text>)svg");
+
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+  components::AnimationSystem().advance(document.registry(), 1.0);
+
+  for (const auto& [selector, shift] : {std::pair{"#shorthand", Lengthd(3.0, Lengthd::Unit::Px)},
+                                        std::pair{"#longhand", Lengthd(7.0, Lengthd::Unit::Px)}}) {
+    SCOPED_TRACE(selector);
+    const auto element = document.querySelector(selector);
+    ASSERT_THAT(element, Optional(testing::_));
+    const PropertyRegistry& computed = element->getComputedStyle();
+    EXPECT_THAT(computed.alignmentBaseline.get(), Optional(DominantBaseline::Middle));
+    EXPECT_THAT(computed.baselineShift.get(), Optional(BaselineShift(shift)));
+  }
+}
+
 TEST(SVGAnimationElementTests, MaskSizeToOnlyAnimationInterpolatesFromSingleLengthBase) {
   // Sample each timestamp on a fresh document because removing and recomputing
   // ComputedStyleComponent folds the animated override back into the cached base.

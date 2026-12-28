@@ -409,7 +409,7 @@ ParseResult<PaintOrder> ParsePaintOrder(std::span<const css::ComponentValue> com
 
 bool RequiresCssLengthUnits(std::string_view name) {
   return name == "filter" || name == "clip-path" || name == "text-decoration" ||
-         name == "text-decoration-thickness";
+         name == "text-decoration-thickness" || name == "vertical-align";
 }
 
 ParseDiagnostic InvalidDecoration() {
@@ -845,6 +845,96 @@ ParseResult<BaselineShift> ParseBaselineShift(std::span<const css::ComponentValu
     return std::move(parsed.error());
   }
   return BaselineShift(parsed.result());
+}
+
+/// Keywords of `vertical-align`. Those from the `alignment-baseline` grammar have a baseline.
+constexpr std::pair<std::string_view, std::optional<DominantBaseline>> kVerticalAlignKeywords[] = {
+    // SPEC: CSS Inline Layout 3 section 4.2.2.1: the legacy SVG `alignment-baseline` keywords are
+    // not allowed here.
+    {"baseline", DominantBaseline::Auto},
+    {"text-bottom", DominantBaseline::TextBottom},
+    {"alphabetic", DominantBaseline::Alphabetic},
+    {"ideographic", DominantBaseline::Ideographic},
+    {"middle", DominantBaseline::Middle},
+    {"central", DominantBaseline::Central},
+    {"mathematical", DominantBaseline::Mathematical},
+    {"text-top", DominantBaseline::TextTop},
+    {"sub", std::nullopt},
+    {"super", std::nullopt},
+    {"first", std::nullopt},
+    {"last", std::nullopt},
+};
+
+/// Longhand values of one `vertical-align` declaration. Omitted components keep the initial value.
+struct ParsedVerticalAlign {
+  DominantBaseline alignment = DominantBaseline::Auto;
+  BaselineShift shift;
+  bool alignmentSpecified = false;
+  bool shiftSpecified = false;
+  /// `first` or `last` was given. This sets `baseline-source`, which chooses between the baseline
+  /// sets of a box with several lines. No box in SVG text has more than one, so nothing stores it.
+  bool sourceSpecified = false;
+};
+
+bool ParseVerticalAlignComponent(const css::ComponentValue& component, ParsedVerticalAlign& parsed,
+                                 bool allowUserUnits) {
+  if (const auto* ident = component.tryGetToken<css::Token::Ident>()) {
+    if (ident->value.equalsLowercase("first") || ident->value.equalsLowercase("last")) {
+      return !std::exchange(parsed.sourceSpecified, true);
+    }
+    if (const auto baseline =
+            LookupKeyword(ident->value, kVerticalAlignKeywords).value_or(std::nullopt)) {
+      parsed.alignment = *baseline;
+      return !std::exchange(parsed.alignmentSpecified, true);
+    }
+  }
+  auto shift = ParseBaselineShift(std::span(&component, 1), allowUserUnits);
+  if (shift.hasError() || std::exchange(parsed.shiftSpecified, true)) {
+    return false;
+  }
+  parsed.shift = std::move(shift.result());
+  return true;
+}
+
+/// Parse `vertical-align`:
+/// `[ first | last ] || <'alignment-baseline'> || <'baseline-shift'>`.
+ParseResult<ParsedVerticalAlign> ParseVerticalAlign(std::span<const css::ComponentValue> components,
+                                                    bool allowUserUnits) {
+  ParsedVerticalAlign parsed;
+  bool any = false;
+  for (const auto& component : components) {
+    if (component.isToken<css::Token::Whitespace>()) {
+      continue;
+    }
+    if (!ParseVerticalAlignComponent(component, parsed, allowUserUnits)) {
+      ParseDiagnostic err;
+      err.reason = "Invalid vertical-align value";
+      err.range.start = component.sourceOffset();
+      return err;
+    }
+    any = true;
+  }
+  if (!any) {
+    ParseDiagnostic err;
+    err.reason = "Empty vertical-align value";
+    return err;
+  }
+  return parsed;
+}
+
+std::optional<ParseDiagnostic> ApplyVerticalAlign(PropertyRegistry& registry,
+                                                  const parser::PropertyParseFnParams& params) {
+  ParsedVerticalAlign values;
+  if (params.explicitState == PropertyState::NotSet) {
+    auto parsed = ParseVerticalAlign(params.components(), params.allowUserUnits());
+    if (parsed.hasError()) {
+      return std::move(parsed.error());
+    }
+    values = std::move(parsed.result());
+  }
+  ApplyShorthandLonghand(registry.alignmentBaseline, params, std::optional(values.alignment));
+  ApplyShorthandLonghand(registry.baselineShift, params, std::optional(std::move(values.shift)));
+  return std::nullopt;
 }
 
 /// Parse "normal | <length>" for letter-spacing and word-spacing.
@@ -2822,9 +2912,8 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                      return maybeError;
                    }
 
-                   // From https://www.w3.org/TR/css-color-3/#currentcolor:
-                   // If the 'currentColor' keyword is set on the 'color' property itself, it is
-                   // treated as `color: inherit`.
+                   // SPEC: CSS Color 3, section 4.4 ('currentColor' color keyword): on the `color`
+                   // property itself, `currentColor` is treated as `color: inherit`.
                    if (registry.color.isSpecified() &&
                        registry.color.get().value().isCurrentColor()) {
                      registry.color.set(PropertyState::Inherit, registry.color.specificity);
@@ -3140,7 +3229,8 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                          return ParseAlignmentBaseline(params.components());
                        },
                        &registry.alignmentBaseline);
-                 }},  //
+                 }},                                     //
+                {"vertical-align", ApplyVerticalAlign},  //
                 {"writing-mode",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
                    return Parse(
@@ -3765,6 +3855,7 @@ std::span<const std::string_view> PropertyRegistry::keywordValues(std::string_vi
           {"text-transform", KeywordNames<kTextTransformKeywords>},
           {"unicode-bidi", KeywordNames<kUnicodeBidiKeywords>},
           {"vector-effect", KeywordNames<kVectorEffectKeywords>},
+          {"vertical-align", KeywordNames<kVerticalAlignKeywords>},
           {"visibility", KeywordNames<kVisibilityKeywords>},
           {"white-space", KeywordNames<kWhiteSpaceKeywords>},
           {"word-wrap", KeywordNames<kOverflowWrapKeywords>},

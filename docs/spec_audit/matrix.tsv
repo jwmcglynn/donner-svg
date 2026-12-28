@@ -427,7 +427,7 @@ text_layout	val:alignment-baseline/before-edge	legacy	low	S	yes
 text_layout	val:alignment-baseline/after-edge	legacy	low	S	yes
 text_layout	prop:baseline-shift	partial	low	S	yes
 text_layout	val:baseline-shift/baseline	legacy	low	S	yes
-text_layout	prop:vertical-align	missing	low	S	no
+text_layout	prop:vertical-align	partial	low	S	yes
 text_layout	prop:glyph-orientation-horizontal	not-applicable	-	-	yes
 text_layout	prop:glyph-orientation-vertical	conformant	-	-	yes
 text_layout	val:glyph-orientation-vertical/auto	conformant	-	-	yes
@@ -2401,10 +2401,10 @@ text_font_properties	val:baseline-shift/top	partial	low	S	yes
 text_font_properties	val:baseline-shift/center	partial	low	S	yes
 text_font_properties	val:baseline-shift/bottom	partial	low	S	yes
 text_font_properties	val:baseline-shift/baseline	legacy	low	-	yes
-text_font_properties	prop:vertical-align	missing	medium	S	no
-text_font_properties	val:vertical-align/first | last	missing	low	S	no
-text_font_properties	val:vertical-align/<'alignment-baseline'>	missing	low	S	no
-text_font_properties	val:vertical-align/<'baseline-shift'>	missing	low	S	no
+text_font_properties	prop:vertical-align	partial	low	S	yes
+text_font_properties	val:vertical-align/first | last	conformant	low	-	yes
+text_font_properties	val:vertical-align/<'alignment-baseline'>	conformant	low	-	yes
+text_font_properties	val:vertical-align/<'baseline-shift'>	partial	low	S	yes
 text_font_properties	prop:baseline-source	not-applicable	low	-	no
 text_font_properties	val:baseline-source/auto	not-applicable	low	-	no
 text_font_properties	val:baseline-source/first	not-applicable	low	-	no
@@ -2413,9 +2413,9 @@ text_font_properties	feat:css-inline-3/baseline-metrics	conformant	-	-	yes
 text_font_properties	feat:css-inline-3/nested-shift-accumulation	conformant	low	-	yes
 text_font_properties	prop:line-height	partial	low	M	yes
 text_font_properties	val:line-height/normal	conformant	low	-	yes
-text_font_properties	val:line-height/<number [0,inf]>	conformant-untested	low	-	no
-text_font_properties	val:line-height/<length [0,inf]>	conformant-untested	low	-	no
-text_font_properties	val:line-height/<percentage [0,inf]>	conformant-untested	low	-	no
+text_font_properties	val:line-height/<number [0,inf]>	conformant	low	-	yes
+text_font_properties	val:line-height/<length [0,inf]>	conformant	low	-	yes
+text_font_properties	val:line-height/<percentage [0,inf]>	conformant	low	-	yes
 text_font_properties	prop:line-fit-edge	missing	low	S	no
 text_font_properties	val:line-fit-edge/leading	missing	low	S	no
 text_font_properties	val:line-fit-edge/<text-edge>	missing	low	S	no
@@ -2600,7 +2600,7 @@ styling_properties	feat:svg2/styling-required/text-decoration-style	conformant-u
 styling_properties	feat:svg2/styling-required/text-decoration-color	conformant-untested	-	-	no
 styling_properties	feat:svg2/styling-required/text-align	missing	low	M	no
 styling_properties	feat:svg2/styling-required/text-align-last	missing	low	M	no
-styling_properties	feat:svg2/styling-required/vertical-align	missing	medium	M	no
+styling_properties	feat:svg2/styling-required/vertical-align	conformant	-	-	yes
 styling_properties	feat:svg2/styling-required/font-feature-settings	missing	low	M	no
 styling_properties	feat:svg2/styling-required/font-variant-ligatures	missing	low	M	no
 styling_properties	feat:svg2/styling-required/font-variant-caps	missing	low	M	no

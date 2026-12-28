@@ -25,7 +25,6 @@
 
 namespace donner {
 
-// Forward declaration, #include "donner/base/ParseResult.h"
 template <typename T>
 class ParseResult;
 
@@ -44,13 +43,10 @@ class CapturedPresentation;
 
 namespace donner::svg {
 
-// Forward declaration, #include "donner/svg/SVGDocument.h"
 class SVGDocument;
 
-// Forward declaration, #include "donner/svg/properties/PropertyRegistry.h"
 class PropertyRegistry;
 
-// Forward declaration, #include "donner/svg/DonnerController.h"
 class DonnerController;
 
 namespace components {
@@ -61,14 +57,12 @@ struct NodeExternalRefState;
 
 namespace parser {
 
-// Forward declaration, for friend internal data access.
 class SVGParserImpl;
 
 }  // namespace parser
 
 namespace details {
 
-// Forward declaration, for friend access to element factories.
 class ElementFactory;
 
 }  // namespace details
@@ -593,8 +587,11 @@ public:
    * @return `InvalidCharacterError` if \p name cannot be written as an attribute name in XML, such
    *   as `""`, `"a b"` or `"1a"`. The DOM accepts some of these names, such as `"1a"`.
    *   `OperationError` if the element is in the source text of the document and the source cannot
-   *   be updated, for example because \p value contains a control character. The DOM has no such
-   *   limit. After an error, the element and the source are unchanged.
+   *   be updated, for example because \p value contains a control character. Also
+   *   `OperationError` if the document would exceed its limit for parsed values, \ref
+   *   parser::SVGParser::Options::maximumParsedPayloadSize. For an element that is not in the
+   *   source text, only the "style" and "mask" attributes count toward that limit. The DOM has no
+   *   such limits. After an error, the element and the source are unchanged.
    */
   Expected<void, DomError> setAttribute(const xml::XMLQualifiedNameRef& name,
                                         std::string_view value);
@@ -711,8 +708,8 @@ public:
    * is bound with \ref donner::svg::SVGForeignObjectElement::setRenderTarget.
    *
    * Inserting the copy below an element that is in the source writes its tag names as they are, so
-   * their prefixes must be declared at that place. A stylesheet that would exceed the resource
-   * limits of the document is copied without its text.
+   * their prefixes must be declared at that place. A \ref xml_style element of any type whose text
+   * would exceed the resource limits of the document is copied without its text.
    *
    * Comments and processing instructions are not copied. The text of elements that never render it,
    * such as \ref xml_g, is copied and written when the copy is inserted below an element that is in
@@ -730,9 +727,6 @@ public:
    * append the child.
    *
    * If \p newNode is already in the tree, it is first removed from its parent before reinsertion.
-   *
-   * @pre \p newNode must not be an ancestor of this element (inserting a parent as a child of its
-   * descendant would create a cycle, which is undefined behavior).
    *
    * @param newNode New node to insert.
    * @param referenceNode A child of this node to insert \p newNode before, or \c std::nullopt.
@@ -833,9 +827,6 @@ public:
       static_assert(std::is_same_v<std::remove_cvref_t<decltype(Derived::Type)>, ElementType>,
                     "Derived::Type must be an ElementType");
       return Derived::Type == type();
-
-      // If there is a Derived::IsBaseOf(ElementType) method, we're casting to a base class. Call it
-      // to ensure we can.
     } else if constexpr (requires { Derived::IsBaseOf(ElementType{}); }) {
       return Derived::IsBaseOf(type());
     } else {
@@ -852,7 +843,7 @@ public:
   template <typename Derived>
   Derived cast() {
     UTILS_RELEASE_ASSERT(isa<Derived>());
-    // Derived must inherit from SVGElement, and have no additional members.
+    // INVARIANT: Derived must not have members of its own, or the cast would read past this object.
     static_assert(std::is_base_of_v<SVGElement, Derived>);
     static_assert(sizeof(SVGElement) == sizeof(Derived));
     return *reinterpret_cast<Derived*>(this);  // NOLINT: Reinterpret cast validated by assert.
@@ -867,7 +858,7 @@ public:
   template <typename Derived>
   Derived cast() const {
     UTILS_RELEASE_ASSERT(isa<Derived>());
-    // Derived must inherit from SVGElement, and have no additional members.
+    // INVARIANT: Derived must not have members of its own, or the cast would read past this object.
     static_assert(std::is_base_of_v<SVGElement, Derived>);
     static_assert(sizeof(SVGElement) == sizeof(Derived));
     // NOLINTNEXTLINE: Reinterpret cast validated by assert.

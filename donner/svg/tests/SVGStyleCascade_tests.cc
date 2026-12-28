@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <iterator>
 #include <optional>
 #include <ostream>
@@ -986,6 +987,41 @@ TEST(SVGStyleCascadeTests, InlineSourceRefreshKeepsAcceptedShorthandAndLonghandU
   const auto& markers = path->getComputedStyle();
   EXPECT_THAT(markers.markerStart.get(), Optional(Reference(RcString("#original"))));
   EXPECT_THAT(markers.markerEnd.get(), Optional(Reference(RcString("#changed"))));
+}
+
+TEST(SVGStyleCascadeTests, VerticalAlignResolvesVariablesAndPresentationAttributes) {
+  auto doc = instantiateSubtree(R"svg(
+    <style>
+      text { --valid: middle super; --unsupported: middle top }
+      #variable { vertical-align: var(--valid) }
+      #override { vertical-align: var(--valid); baseline-shift: 2px }
+      #invalid { vertical-align: central 2px; vertical-align: var(--unsupported) }
+      #rule { vertical-align: middle }
+    </style>
+    <text><tspan id="variable"/><tspan id="override"/><tspan id="invalid"/>
+      <tspan id="rule" alignment-baseline="central" baseline-shift="2px"/>
+      <tspan id="attribute" vertical-align="super"/></text>
+  )svg");
+  struct TestCase {
+    std::string_view selector;
+    DominantBaseline alignment;
+    BaselineShift shift;
+  };
+  const BaselineShift kNoShift;
+  for (const auto& [selector, alignment, shift] : std::initializer_list<TestCase>{
+           {"#variable", DominantBaseline::Middle, BaselineShift::Super()},
+           {"#override", DominantBaseline::Middle, BaselineShift(Lengthd(2, Lengthd::Unit::Px))},
+           {"#invalid", DominantBaseline::Auto, kNoShift},
+           {"#rule", DominantBaseline::Middle, kNoShift},
+           {"#attribute", DominantBaseline::Auto, kNoShift},
+       }) {
+    SCOPED_TRACE(selector);
+    const auto element = doc.querySelector(selector);
+    ASSERT_THAT(element, Optional(testing::_));
+    const PropertyRegistry& style = element->getComputedStyle();
+    EXPECT_THAT(style.alignmentBaseline.get(), Optional(alignment));
+    EXPECT_THAT(style.baselineShift.get(), Optional(shift));
+  }
 }
 
 TEST(SVGStyleCascadeTests, UpdatingAnInlineStyleTerminatesEofRecoveredConstructs) {

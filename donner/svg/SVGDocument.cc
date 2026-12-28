@@ -225,8 +225,6 @@ std::optional<std::size_t> ProspectiveStylePayloadBytes(const SVGElement& elemen
 std::optional<ParseDiagnostic> CheckAttributePayloadBudget(
     const SVGElement& element, const xml::XMLQualifiedNameRef& name,
     std::optional<std::string_view> newValue) {
-  const std::optional<std::size_t> currentBytes =
-      ProspectiveAttributePayloadBytes(element, xml::XMLQualifiedNameRef(""), std::nullopt);
   const std::optional<std::size_t> prospectiveBytes =
       ProspectiveAttributePayloadBytes(element, name, newValue);
   auto& budget =
@@ -246,17 +244,44 @@ std::optional<ParseDiagnostic> CheckAttributePayloadBudget(
                                   FallbackRange());
   }
   const bool attrFits =
-      (prospectiveBytes.has_value() && currentBytes.has_value() &&
-       *prospectiveBytes <= *currentBytes) ||
-      (prospectiveBytes.has_value() &&
-       budget.canReserve(entity, *prospectiveBytes,
-                         components::ParsedPayloadResourceBudget::Category::Attribute));
+      prospectiveBytes.has_value() &&
+      budget.canReserve(entity, *prospectiveBytes,
+                        components::ParsedPayloadResourceBudget::Category::Attribute);
   if (!attrFits) {
     budget.recordRejection();
     return ParseDiagnostic::Error("Attributes exceed the document parsed-payload budget",
                                   FallbackRange());
   }
   return std::nullopt;
+}
+
+/// Like \ref CheckAttributePayloadBudget, for an element that is not in the source. Its attribute
+/// text is not reserved, so only the values whose parsed form is reserved can be refused.
+std::optional<ParseDiagnostic> CheckStylePayloadBudget(const SVGElement& element,
+                                                       const xml::XMLQualifiedNameRef& name,
+                                                       std::string_view newValue) {
+  if (name != xml::XMLQualifiedNameRef("style") && name != xml::XMLQualifiedNameRef("mask")) {
+    return std::nullopt;
+  }
+  const EntityHandle handle = element.entityHandle();
+  auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+  const std::optional<std::size_t> styleBytes =
+      ProspectiveStylePayloadBytes(element, name, newValue);
+  if (!styleBytes ||
+      FitsCombinedAttributeAndStylePayload(budget, handle.entity(), std::nullopt, *styleBytes)) {
+    return std::nullopt;
+  }
+  budget.recordRejection();
+  return ParseDiagnostic::Error("Style attribute exceeds the document parsed-payload budget",
+                                FallbackRange());
+}
+
+/// The result of an attribute edit that was refused before it changed anything.
+xml::ApplySourceEditResult RefusedAttributeEdit(ParseDiagnostic diagnostic) {
+  xml::ApplySourceEditResult result;
+  result.scope = xml::ReparseScope::ElementSubtree;
+  result.diagnostic = std::move(diagnostic);
+  return result;
 }
 
 std::optional<ParseDiagnostic> ReserveProjectedAttributes(EntityHandle handle,
@@ -1143,6 +1168,8 @@ ProjectedStyleContents ReadStyleProjection(const xml::XMLNode& node, std::size_t
 
   if (!foundTextChild) {
     combined = node.value().value_or(RcString(""));
+    // INVARIANT: Keep the source range of the value, or the editor cannot find the rules in the
+    // source.
     AddProjectedSourceSegment(sourceMap, node.getValueLocation(), 0, combined.size());
   }
   sourceMap.setCssLength(combined.size());
@@ -2659,11 +2686,7 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
     if (IsInSource(element.handle_)) {
       if (std::optional<ParseDiagnostic> refusal =
               CheckAttributePayloadBudget(element, name, value)) {
-        xml::ApplySourceEditResult result;
-        result.applied = false;
-        result.scope = xml::ReparseScope::ElementSubtree;
-        result.diagnostic = std::move(refusal);
-        return result;
+        return RefusedAttributeEdit(*std::move(refusal));
       }
       components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
       xml::ApplySourceEditResult result = xmlDocument().setAttribute(*xmlNode, name, value);
@@ -2672,6 +2695,9 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
     }
   }
 
+  if (std::optional<ParseDiagnostic> refusal = CheckStylePayloadBudget(element, name, value)) {
+    return RefusedAttributeEdit(*std::move(refusal));
+  }
   xml::ApplySourceEditResult result;
   SVGElement mutableElement(element.handle_);
   result.diagnostic = setAttributeLikeParse(
@@ -3345,11 +3371,9 @@ std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
     return diagnostic;
   }
 
-  if (std::optional<ParseDiagnostic> diagnostic =
-          ReserveProjectedAttributes(handle, mutation.node)) {
-    diagnostic->range = MutationRange(source(), mutation);
-    return diagnostic;
-  }
+  // INVARIANT: A removal only frees memory, so it is never refused. If the other attributes are
+  // still over the limit, the element keeps the charge that it had.
+  (void)ReserveProjectedAttributes(handle, mutation.node);
   element.removeAttributeFromXMLMutation(mutation.attributeName);
   std::optional<ParseDiagnostic> diagnostic =
       ApplyEditedTypedAttribute(element, mutation.attributeName);

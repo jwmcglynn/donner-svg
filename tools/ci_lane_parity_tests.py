@@ -1220,7 +1220,7 @@ _HOSTED_MAC_PHASES = {
     "Build and test": ("8cf75d3e862db050", {"darwin-build", "darwin-test", "metal-profile", "metal-preflight",
                                          "metal-native", "metal-compiler"}),
     "Qualify pinned Chromium archive": ("59fe472e847f161e", {"browser-archive"}),
-    "Test (browser targets)": ("e185bbac84efecf9", {"headless-browser", "desktop-browser"}),
+    "Test (browser targets)": ("837d9018b1bb3453", {"headless-browser", "desktop-browser"}),
     "Test (Geode editor lane)": ("12a64d17b63054fa", {"geode"}),
 }
 
@@ -2105,17 +2105,23 @@ class CiLaneParityTest(unittest.TestCase):
 
     def test_deferred_lane_failures_are_advisory(self):
         # A phase that runs past a failed command (a diagnostic comparison) still exits with that
-        # failure; only a step that cannot fail its job may run one.
+        # failure; only a step that cannot fail its job may defer every failure. The hosted browser
+        # phase defers only a target that did not build, so its other tests still report, and its
+        # step fails the job.
         jobs = _jobs(self.workflows["main.yml"])
-        deferring = set()
+        deferring = {}
         for job_name, job in jobs.items():
             for step in job.get("steps") or []:
-                if lane_phase(step) and any(action.get("defer") for action in
-                                            lane_description(step)["actions"]):
-                    deferring.add((job_name, _step_name(step)))
-                    self.assertEqual(str(step.get("continue-on-error")), "true", step)
-        self.assertEqual(deferring, {("macos", "Compare browser GPU tests (serial)"),
-                                     ("macos", "Compare browser GPU tests (parallel)")})
+                deferred = [action["defer"] for action in lane_description(step)["actions"]
+                            if action.get("defer")] if lane_phase(step) else []
+                if deferred:
+                    deferring[job_name, _step_name(step)] = deferred
+                    advisory = str(step.get("continue-on-error")) == "true"
+                    self.assertEqual(advisory, True in deferred, step)
+        self.assertEqual(deferring, {
+            ("macos", "Test (browser targets)"): [lanes.BUILD_FAILED],
+            ("macos", "Compare browser GPU tests (serial)"): [True, True],
+            ("macos", "Compare browser GPU tests (parallel)"): [True, True]})
 
     def test_reader_rejects_what_it_cannot_parse(self):
         with self.assertRaisesRegex(ValueError, "unsupported YAML"):
@@ -2160,6 +2166,7 @@ class CiLaneParityTest(unittest.TestCase):
             ("linux-self-hosted", "Build", "build"), ("linux-self-hosted", "Test", "test"),
             ("linux-self-hosted", "Test Linux and macOS with native platform transitions", "test"),
             *[("macos", name, "test") for name in _HOSTED_MAC_PHASES],
+            ("macos", "Test (browser targets)", "build"),
             ("macos", "Compare browser GPU tests (serial)", "test"),
             ("macos", "Compare browser GPU tests (parallel)", "test"),
         }

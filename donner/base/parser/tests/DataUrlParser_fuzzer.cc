@@ -5,6 +5,56 @@
 
 namespace donner::parser {
 
+namespace {
+
+using ParsedUrl = std::variant<DataUrlParser::Result, DataUrlParserError>;
+
+/// Abort unless both results are errors, or have the same type and data.
+void CheckSameResult(const ParsedUrl& first, const ParsedUrl& second) {
+  const auto* firstData = std::get_if<DataUrlParser::Result>(&first);
+  const auto* secondData = std::get_if<DataUrlParser::Result>(&second);
+  if (first.index() != second.index()) {
+    std::abort();
+  }
+  if (firstData && secondData &&
+      (firstData->payload != secondData->payload || firstData->mimeType != secondData->mimeType)) {
+    std::abort();
+  }
+}
+
+/// Neither percent-encoding data without a '%' nor another spelling of the base64 marker changes
+/// the result.
+void CheckEquivalentUrl(std::string_view url, const ParsedUrl& result) {
+  constexpr std::string_view kMarker = ";base64";
+  constexpr std::string_view kHexDigits = "0123456789ABCDEF";
+  const std::string_view withoutFragment = url.substr(0, url.find('#'));
+  const size_t comma = withoutFragment.find(',');
+  if (!url.starts_with("data:") || comma == std::string_view::npos ||
+      url.size() > DataUrlParser::kDefaultMaximumInputSize) {
+    return;
+  }
+
+  std::string other(withoutFragment.substr(0, comma));
+  if (other.ends_with(kMarker)) {
+    other.replace(other.size() - kMarker.size(), kMarker.size(), ";  BaSe64 ");
+  }
+  other += ',';
+  const std::string_view data = withoutFragment.substr(comma + 1);
+  if (data.find('%') == std::string_view::npos) {
+    for (const char c : data) {
+      const auto byte = static_cast<unsigned char>(c);
+      other += {'%', kHexDigits[byte >> 4], kHexDigits[byte & 0xF]};
+    }
+  } else {
+    other += data;
+  }
+  if (other.size() <= DataUrlParser::kDefaultMaximumInputSize) {
+    CheckSameResult(result, DataUrlParser::Parse(other));
+  }
+}
+
+}  // namespace
+
 /// Fuzzer entry point, see https://llvm.org/docs/LibFuzzer.html
 ///
 /// Exercises data: URL parsing (base64 and percent-encoded payloads) and plain external URL
@@ -42,16 +92,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   constexpr std::string_view kFragment = "#,A";
   if (buffer.starts_with("data:") &&
       size + kFragment.size() <= DataUrlParser::kDefaultMaximumInputSize) {
-    const auto withFragment = DataUrlParser::Parse(std::string(buffer).append(kFragment));
-    if (withFragment.index() != result.index()) {
-      std::abort();
-    }
-    if (const auto* parsed = std::get_if<DataUrlParser::Result>(&result);
-        parsed && (std::get<DataUrlParser::Result>(withFragment).payload != parsed->payload ||
-                   std::get<DataUrlParser::Result>(withFragment).mimeType != parsed->mimeType)) {
-      std::abort();
-    }
+    CheckSameResult(result, DataUrlParser::Parse(std::string(buffer).append(kFragment)));
   }
+  CheckEquivalentUrl(buffer, result);
 
   DataUrlParser::Options limitedOptions;
   limitedOptions.maximumInputSize = size / 2;

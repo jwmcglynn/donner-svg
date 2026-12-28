@@ -186,6 +186,9 @@ public:
  * | `text-decoration-color` | \ref textDecorationColor | (declaring element's fill) |
  * | `text-decoration-thickness` | \ref textDecorationThickness | `auto` |
  * | `dominant-baseline` | \ref dominantBaseline | `auto` |
+ * | `vertical-align` | shorthand for the two longhands below | `baseline` |
+ * | `alignment-baseline` | \ref alignmentBaseline | `baseline` |
+ * | `baseline-shift` | \ref baselineShift | `0` |
  * | `inline-size` | \ref inlineSize | `0` |
  * | `text-indent` | \ref textIndent | `0px` |
  */
