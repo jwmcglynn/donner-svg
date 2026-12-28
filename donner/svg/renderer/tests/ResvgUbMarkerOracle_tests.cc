@@ -907,10 +907,11 @@ TEST_F(ResvgUbMarkerOracleTests, FilterFillAndStrokePaint) {
       ReplaceAll(readCorpusText(gradPath), R"(in="FillPaint")", R"(in="SourceGraphic")"), gradPath);
   ExpectBitmapsDiffer(gradActual, gradSourceGraphic,
                       "fill_paint_gradient_differs_from_source_graphic");
-  // WORKAROUND: #2937 objectBoundingBox maps [0, 1] through Scale(120) * Translate(40) whose
-  // 32-bit float inverse (-40.0f / 120.0f) differs from userSpaceOnUse (x - 40.0f) / 120.0f by
-  // <= 1e-7, flipping exact .5 blue-channel rounding boundaries (168 / 120 = 7 / 5) by <= 2 LSB
-  // after linearRGB Gaussian blur. Subcase 8 verifies exact bit identity without Gaussian blur.
+  // WORKAROUND: objectBoundingBox maps [0, 1] through Scale(120) * Translate(40) whose 32-bit float
+  // inverse (-40.0f / 120.0f) differs from userSpaceOnUse (x - 40.0f) / 120.0f by <= 1e-7, flipping
+  // exact .5 blue-channel rounding boundaries (168 / 120 = 7 / 5) by <= 2 LSB after linearRGB
+  // Gaussian blur. Subcase 8 of ResvgUbMarkerOracleTests.FilterFillAndStrokePaint pins bit identity
+  // without the blur. Remove the tolerance when both units give the same float gradient position.
   editor::tests::CompareBitmapToBitmap(gradActual, gradExpected,
                                        "fill_paint_gradient_matches_filter_region",
                                        editor::tests::ApprovedPixelToleranceParams(0.01f, 0, true));

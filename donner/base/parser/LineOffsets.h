@@ -28,8 +28,6 @@ public:
    */
   explicit LineOffsets(std::string_view input,
                        size_t maximumStoredOffsets = kMaximumStoredLineOffsets) {
-    // Compute the offsets for the start of each line. The line isn't considered started until
-    // *after* the line break characters.
     for (size_t i = 0; i < input.size(); ++i) {
       if (input[i] == '\n') {
         if (offsets_.size() >= maximumStoredOffsets) {
@@ -38,7 +36,6 @@ public:
         }
         offsets_.push_back(i + 1);
       } else if (input[i] == '\r') {
-        // If there is a \r\n, it should only count as one line, skip over the \n if it exists.
         if (i + 1 < input.size() && input[i + 1] == '\n') {
           ++i;
         }
