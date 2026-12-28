@@ -436,8 +436,8 @@ and browser tests consume the same size-optimized Geode package.
 Chromium smoke, startup and presentation are separate test actions. Firefox compatibility, Firefox
 runtime selection, WebKit carousel and the two composited projects each run on a Darwin worker with a
 desktop session. Bazel can reuse passing test results. The receipt checks the executed case count for
-each selected browser target. A full selection requires all eight browser targets and six configured
-package checks.
+each selected browser target. A full selection requires every browser target and configured package
+check that `tools/ci/verify_unified_tests.py` lists.
 Synthetic drag classification and readback bookkeeping run under Node. Gesture policy runs in C++.
 
 The hosted Editor WASM workflow runs nightly (`schedule`) and on manual `workflow_dispatch` (gated
