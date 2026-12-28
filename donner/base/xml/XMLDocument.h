@@ -19,6 +19,12 @@
 
 namespace donner::xml {
 
+/// An attribute to add to an element that does not have it.
+struct XMLNewAttribute {
+  XMLQualifiedName name;  ///< Attribute name.
+  RcString value;         ///< Unescaped value.
+};
+
 /// Result of locating an attribute at a source offset.
 struct XMLAttributeAtSourceOffset {
   XMLNode node;               ///< Element node that owns the attribute.
@@ -330,6 +336,18 @@ public:
    */
   ApplySourceEditResult insertNode(XMLNode parent, XMLNode node,
                                    std::optional<XMLNode> referenceNode = std::nullopt);
+
+  /**
+   * Move a source-backed element like \ref insertNode does, and add attributes to its opening tag
+   * in the same source change, such as namespace declarations for its new place.
+   *
+   * @param parent Element node to receive \p node as a child.
+   * @param node Source-backed element to move.
+   * @param referenceNode Optional existing child to insert before.
+   * @param newAttributes Attributes that \p node does not have yet.
+   */
+  ApplySourceEditResult moveNode(XMLNode parent, XMLNode node, std::optional<XMLNode> referenceNode,
+                                 std::span<const XMLNewAttribute> newAttributes);
 
   /**
    * Remove a source-backed XML node through this document.
