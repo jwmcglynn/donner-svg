@@ -1217,6 +1217,10 @@ void Renderer::endFrameResourceScope() {
   impl_->endFrameResourceScope();
 }
 
+std::function<void()> Renderer::frameUsageRestorer() {
+  return impl_->frameUsageRestorer();
+}
+
 void Renderer::beginFrame(const RenderViewport& viewport) {
   impl_->beginFrame(viewport);
 }

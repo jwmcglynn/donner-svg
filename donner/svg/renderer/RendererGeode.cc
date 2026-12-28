@@ -10829,6 +10829,16 @@ void RendererGeode::endFrameResourceScope() {
   --impl_->frameResourceScopeDepth;
 }
 
+std::function<void()> RendererGeode::frameUsageRestorer() {
+  return [impl = impl_.get(), draws = *impl_->drawBudget, geometry = *impl_->geometryBudget,
+          text = *impl_->textMaterializationBudget, filters = *impl_->filterExecutionBudget] {
+    *impl->drawBudget = draws;
+    *impl->geometryBudget = geometry;
+    *impl->textMaterializationBudget = text;
+    *impl->filterExecutionBudget = filters;
+  };
+}
+
 int RendererGeode::width() const {
   return impl_->pixelWidth;
 }

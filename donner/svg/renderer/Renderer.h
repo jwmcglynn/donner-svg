@@ -214,6 +214,7 @@ public:
 
   void beginFrameResourceScope() override;
   void endFrameResourceScope() override;
+  [[nodiscard]] std::function<void()> frameUsageRestorer() override;
 
   /**
    * Begins a render pass for the given viewport.

@@ -2170,6 +2170,17 @@ void RendererTinySkia::endFrameResourceScope() {
   --frameResourceScopeDepth_;
 }
 
+std::function<void()> RendererTinySkia::frameUsageRestorer() {
+  return [this, draws = *drawBudget_, dashes = *dashedPathWorkBudget_, polygons = *polygonBudget_,
+          text = *textMaterializationBudget_, filters = *filterExecutionBudget_] {
+    *drawBudget_ = draws;
+    *dashedPathWorkBudget_ = dashes;
+    *polygonBudget_ = polygons;
+    *textMaterializationBudget_ = text;
+    *filterExecutionBudget_ = filters;
+  };
+}
+
 void RendererTinySkia::beginFrame(const RenderViewport& viewport) {
   viewport_ = viewport;
   if (frameResourceScopeDepth_ == 0) {

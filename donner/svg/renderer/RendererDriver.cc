@@ -3592,18 +3592,21 @@ public:
   explicit UsageBeforeCapture(RendererDriver& driver)
       : driver_(driver),
         filters_(driver.filterPreparationBudget_->frameUsage()),
-        styles_(driver.externalUseStyleWork_->frameUsage()) {}
+        styles_(driver.externalUseStyleWork_->frameUsage()),
+        restoreRenderer_(driver.renderer_.frameUsageRestorer()) {}
 
   /// Gives back what was used since construction. Call it only when the captured snapshot is gone.
   void restore() const {
     driver_.filterPreparationBudget_->restoreFrameUsage(filters_);
     driver_.externalUseStyleWork_->restoreFrameUsage(styles_);
+    restoreRenderer_();
   }
 
 private:
   RendererDriver& driver_;
   RendererFilterPreparationBudget::FrameUsage filters_;
   components::StyleResourceBudget::FrameUsage styles_;
+  std::function<void()> restoreRenderer_;
 };
 
 void RendererDriver::resetOwnedSecurityBudgets() {

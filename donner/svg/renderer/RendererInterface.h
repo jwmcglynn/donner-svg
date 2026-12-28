@@ -1380,6 +1380,18 @@ public:
   virtual void endFrameResourceScope() {}
 
   /**
+   * Reads what this frame's budgets for draws, geometry, text and filter execution have used so
+   * far. \ref surfaceBudget and \ref filterPreparationBudget are not part of it.
+   *
+   * @return Function that gives back all that was used since, and lifts refusals latched since.
+   * Call it in the same frame, between render passes, when what was drawn since then is gone. It
+   * must not outlive the renderer.
+   */
+  [[nodiscard]] virtual std::function<void()> frameUsageRestorer() {
+    return [] {};
+  }
+
+  /**
    * Begins a render pass with the given viewport. Implementations may allocate or reset
    * backend-specific frame resources here.
    */
