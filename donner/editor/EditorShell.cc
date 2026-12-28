@@ -1362,7 +1362,7 @@ LayerInspectorStatusReadback EditorShell::layerInspectorStatusForReadback() cons
   const Vector2i viewportDesiredCanvas = viewport.desiredCanvasSize();
   const bool workerBusy = renderCoordinator_.renderWorker().isBusy();
   const Vector2i documentCanvas = (!workerBusy && app_.hasDocument())
-                                      ? app_.document().document().canvasSize()
+                                      ? app_.document().presentedDocument().canvasSize()
                                       : renderCoordinator_.renderWorker().lastDocumentCanvasSize();
   const Vector2i compositorCanvas = renderCoordinator_.renderWorker().compositorState().canvasSize;
   const CanvasFreshness freshness =
@@ -2260,7 +2260,7 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
   const ImVec2 paneOriginImGui = ImGui::GetCursorScreenPos();
   const std::optional<Box2d> documentViewBox =
       app_.hasDocument()
-          ? ResolveDocumentViewBoxForFrame(app_.document().document(),
+          ? ResolveDocumentViewBoxForFrame(app_.document().presentedDocument(),
                                            renderCoordinator_.renderWorker().isBusy())
           : std::nullopt;
   interactionController_.updatePaneLayout(Vector2d(paneOriginImGui.x, paneOriginImGui.y),
@@ -3041,6 +3041,12 @@ void EditorShell::renderCompactTopBar() {
   ImGui::End();
 }
 
+EditorApp* EditorShell::liveAppForLayers(bool rendererBusy) {
+  // INVARIANT: The Layers panel must not edit during Preview. ImGui does not disable its keys, and
+  // the canvas may show a copy, which hides the change.
+  return rendererBusy || animationPreview_ ? nullptr : &app_;
+}
+
 void EditorShell::renderSidebars() {
   const bool compactSheet = adaptiveUiLayout_.compactTouch() && compactPanelVisible_;
   if (adaptiveUiLayout_.compactTouch() && !compactSheet) {
@@ -3215,7 +3221,7 @@ void EditorShell::renderSidebars() {
   }
   layersPanel_.setToolSessionOwnsKeyboard(toolSessionOwnedKeyboardThisFrame());
   layersPanel_.render(
-      liveAppForClicks,
+      liveAppForLayers(rendererBusy),
       compactSheet ? LayersPanel::ThumbnailTextureProvider{} : thumbnailTextureProvider,
       layerIconTextureProvider, compactSheet ? 44.0f : 0.0f,
       compactSheet ? LayersPanel::ThumbnailTextureSnapshotProvider{}
@@ -4183,7 +4189,7 @@ void EditorShell::refreshDocumentViewBoxCache() {
     documentViewBoxCacheDocument_.reset();
     documentViewBoxCache_.reset();
   } else {
-    svg::SVGDocument& document = app_.document().document();
+    svg::SVGDocument& document = app_.document().presentedDocument();
     const svg::SVGDocumentHandle documentHandle = document.handle();
     if (documentViewBoxCacheDocument_ != documentHandle) {
       documentViewBoxCacheDocument_ = documentHandle;
@@ -4278,7 +4284,7 @@ void EditorShell::layoutDockViewport(const FramePaneLayout& layout, const Vector
   }
   const std::optional<Box2d> documentViewBox =
       app_.hasDocument()
-          ? ResolveDocumentViewBoxForFrame(app_.document().document(),
+          ? ResolveDocumentViewBoxForFrame(app_.document().presentedDocument(),
                                            renderCoordinator_.renderWorker().isBusy())
           : std::nullopt;
   interactionController_.updatePaneLayout(renderPaneOrigin, renderPaneSize, documentViewBox,

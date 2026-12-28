@@ -467,13 +467,32 @@ DonnerController::PointerEventResult DonnerController::dispatchPointerEvent(
   PointerPath path;
   if (!IsLeaving(action)) {
     if (target && IsAttached(target->element)) {
-      path.instances = target->instancePath;
-      path.elements = InclusiveAncestors(target->element);
+      path = pathInText(point, *target)
+                 .value_or(PointerPath{.instances = target->instancePath,
+                                       .elements = InclusiveAncestors(target->element)});
     } else {
       path.elements.push_back(document_.svgElement());
     }
   }
   return dispatchToPath(action, point, input, std::move(path));
+}
+
+std::optional<DonnerController::PointerPath> DonnerController::pathInText(
+    const Vector2d& point, const PointerTarget& target) {
+  const bool isInstance = !target.instancePath.empty();
+  const SVGElement hit = isInstance ? target.instancePath.front() : SVGElement(target.element);
+  if (hit.type() != ElementType::Text) {
+    return std::nullopt;
+  }
+  PointerPath path = pathAt(point);
+  if (isInstance ? path.elements.front() != target.element : !path.instances.empty()) {
+    return std::nullopt;
+  }
+  const std::vector<SVGElement>& candidates = isInstance ? path.instances : path.elements;
+  if (std::ranges::find(candidates, hit) == candidates.end()) {
+    return std::nullopt;
+  }
+  return path;
 }
 
 DonnerController::PointerEventResult DonnerController::dispatchToPath(PointerAction action,

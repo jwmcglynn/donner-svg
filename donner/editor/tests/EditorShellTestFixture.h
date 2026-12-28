@@ -26,6 +26,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -453,6 +454,20 @@ public:
   static void SeekMotionFrame(EditorShell& shell, int frame) { shell.seekMotionFrame(frame); }
   static void ToggleMotionPlayback(EditorShell& shell) { shell.toggleMotionPlayback(); }
   static void SetMotionLoop(EditorShell& shell, bool loop) { shell.motionLoop_ = loop; }
+  /// Removes the last key of the active timeline row. Returns false if there is none to remove.
+  static bool RemoveLastMotionKey(EditorShell& shell) {
+    const MotionLayer* layer = shell.activeMotionLayer();
+    if (layer == nullptr || !layer->keys || layer->keys->size() < 2) {
+      return false;
+    }
+    auto keys = *layer->keys;
+    keys.erase(std::prev(keys.end()));
+    shell.commitMotionKeys(*layer, std::move(keys));
+    return true;
+  }
+  static bool HasPendingMotionKey(const EditorShell& shell) {
+    return shell.pendingMotionKey_.has_value();
+  }
   static void SetMotionRecording(EditorShell& shell, bool recording) {
     shell.motionRecording_ = recording;
   }
@@ -541,6 +556,11 @@ public:
   static void DrainOutputFonts(EditorShell& shell) { shell.drainOutputFontDemand(); }
   static std::size_t OutputFontDemandCount(const EditorShell& shell) {
     return shell.outputFontDemand_.size();
+  }
+
+  static bool LoadSource(EditorShell& shell, std::string_view source) {
+    std::string error;
+    return shell.tryLoadSource(source, std::nullopt, &error);
   }
 
   static bool TryOpenPath(EditorShell& shell, std::string_view path, std::string* error) {

@@ -101,10 +101,10 @@ error inside the engine itself.** See [Security](#security-and-privacy).
         describe scripts, their risk and both ways to turn them off
   - [x] Every place in the editor that parses a file turns scripts off: a rule in
         `check_banned_patterns.py`, with `check_banned_patterns_tests`
-  - [ ] Preview in the editor. `AsyncSVGDocument::setAnimationTime` has to call `setTime` without holding
-        access to the document
+  - [x] Preview in the editor, with `async_svg_document_tests` and `editor_shell_tests`
   - [ ] The setting `DONNER_SCRIPTING` for CMake
-  - [ ] Turn the setting on in the Full configuration and the editor
+  - [x] Turn the setting on in the editor
+  - [ ] Turn the setting on in the Full configuration
 
 ## Proposed Architecture
 
@@ -329,16 +329,25 @@ the user's file has to parse it with `runScripts = false`, or it saves what the 
 
 Scripting is built into the editor, but the editor parses the document that the user is editing with
 `runScripts = false`. Otherwise a script would change the user's file, and undo would have to replay
-it. A preview runs the scripts on a copy of the document that is thrown away afterwards.
+it.
+
+Preview runs the scripts in a copy of the document that is thrown away afterwards.
+`AsyncSVGDocument::startPreview` parses the source again with `PreviewCopyParseOptions()`, and keeps the
+copy only if it has scripts. `AsyncSVGDocument::presentedDocument` is then the copy, and only the
+canvas uses it: saving, undo, the source and the panels stay with the user's document. Starting and
+ending the copy change the document generation, so that results for the other document are
+dropped. Pointer events go through `DonnerController`, to the element that was at the position in the
+frame that the user saw. Seeking back in Preview does not undo what
+scripts did, and runs only their animation frames. Starting Preview again starts the scripts again.
 
 The editor calls the parser in several places. All of them use the options from
-`EditorParseOptions()`, which turns scripts off. The lint check fails if a source file in
-`donner/editor` calls `ParseSVG` or `ParseXMLDocument` without them.
+`EditorParseOptions()`, which turns scripts off, or those for the copy. The lint check fails if a
+source file in `donner/editor` calls `ParseSVG` or `ParseXMLDocument` without them.
 
 The command-line tool `donner-svg` runs scripts if it is built with scripting, because its image should
 look like a browser's. `--no-scripts` turns them off. A PNG shows the document after its `load` event.
-Timers and animation frames run for `--gif`, which sets a time for each frame, and for `--preview`,
-which draws a frame when a timer is due.
+Timers and animation frames run for `--gif`, which sets a time for each frame, and for `--preview`
+in a terminal or with `--end`, which draws a frame when a timer is due.
 
 ## Limits
 

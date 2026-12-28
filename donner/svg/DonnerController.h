@@ -391,7 +391,9 @@ public:
    * \overload
    *
    * For an application that shows frames later than it changes the document. The events go to what
-   * was at the position in the frame that the user saw, not to what is there now.
+   * was at the position in the frame that the user saw, not to what is there now. If this is a
+   * `<text>` that is still there, they go to the element that owns the character there now, such as
+   * a `<tspan>`.
    *
    * @param action What the pointer did.
    * @param point Position in document coordinates.
@@ -548,6 +550,10 @@ private:
 
   /// Get what is at a position: the frontmost element, or the root element if there is none.
   PointerPath pathAt(const Vector2d& point);
+
+  /// Get what is at a position if \p target, a target in an earlier frame, is a `<text>` that is
+  /// still there. The result then starts with the element that owns the character.
+  std::optional<PointerPath> pathInText(const Vector2d& point, const PointerTarget& target);
 
   /**
    * Send one event to listeners and to the declarative animations that wait for it.
