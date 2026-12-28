@@ -363,8 +363,10 @@ public:
     size_t byteLength = 0;  ///< Length of the context.
     /// Backend-defined shaping properties detected for the whole context.
     struct Detected {
-      bool valid = false;              ///< Whether the fields below have been filled.
-      bool vertical = false;           ///< Whether the context is shaped vertically.
+      bool valid = false;     ///< Whether the fields below have been filled.
+      bool vertical = false;  ///< Whether the context is shaped vertically.
+      /// Whether mixed vertical text has a character that is upright in every font.
+      bool hasUprightCharacter = false;
       uint32_t direction = 0;          ///< Backend direction value.
       uint32_t script = 0;             ///< Backend script value.
       const void* language = nullptr;  ///< Backend language value.

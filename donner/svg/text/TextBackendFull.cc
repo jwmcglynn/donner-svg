@@ -1555,37 +1555,44 @@ namespace {
 
 struct RunScriptProperties {
   bool vertical;
+  /// Whether mixed vertical text has a character that is upright in every font.
+  bool hasUprightCharacter;
   hb_direction_t direction;
   hb_script_t script;
   hb_language_t language;
 };
 
+/// Orientations of the characters of mixed vertical text.
+struct MixedOrientations {
+  bool allRotated = true;            //!< Whether every font rotates every character.
+  bool hasUprightCharacter = false;  //!< Whether every font keeps some character upright.
+};
+
+MixedOrientations FindMixedOrientations(std::string_view text) {
+  MixedOrientations result;
+  for (size_t i = 0; i < text.size() && !result.hasUprightCharacter;) {
+    const auto [codepoint, length] = Utf8::NextCodepoint(text.substr(i));
+    const VerticalOrientation orientation =
+        LookupVerticalOrientation(static_cast<uint32_t>(codepoint));
+    result.allRotated = result.allRotated && orientation == VerticalOrientation::R;
+    result.hasUprightCharacter =
+        orientation == VerticalOrientation::U || orientation == VerticalOrientation::Tu;
+    i += static_cast<size_t>(std::max(length, 1));
+  }
+  return result;
+}
+
 /// Detects the direction, script, and language used by every subrange of one run.
 RunScriptProperties DetectRunScript(const char* chunkData, size_t byteLength, bool isVertical,
                                     TextOrientation textOrientation) {
   const int chunkLen = static_cast<int>(byteLength);
-  bool useVerticalShaping = false;
-  if (isVertical && textOrientation == TextOrientation::Upright) {
-    useVerticalShaping = true;
-  } else if (isVertical && textOrientation == TextOrientation::Mixed) {
-    for (size_t i = 0; i < byteLength;) {
-      const uint32_t cp = decodeCodepointAt(std::string_view(chunkData, byteLength), i);
-      if (LookupVerticalOrientation(cp) != VerticalOrientation::R) {
-        useVerticalShaping = true;
-        break;
-      }
-
-      const auto byte = static_cast<uint8_t>(chunkData[i]);
-      if (byte >= 0xF0) {
-        i += 4;
-      } else if (byte >= 0xE0) {
-        i += 3;
-      } else if (byte >= 0xC0) {
-        i += 2;
-      } else {
-        i += 1;
-      }
-    }
+  bool useVerticalShaping = isVertical && textOrientation == TextOrientation::Upright;
+  bool hasUprightCharacter = false;
+  if (isVertical && textOrientation == TextOrientation::Mixed) {
+    const MixedOrientations orientations =
+        FindMixedOrientations(std::string_view(chunkData, byteLength));
+    useVerticalShaping = !orientations.allRotated;
+    hasUprightCharacter = orientations.hasUprightCharacter;
   }
 
   hb_buffer_t* detectBuf = hb_buffer_create();
@@ -1599,7 +1606,8 @@ RunScriptProperties DetectRunScript(const char* chunkData, size_t byteLength, bo
   const hb_language_t detectedLanguage = hb_buffer_get_language(detectBuf);
   hb_buffer_destroy(detectBuf);
 
-  return {useVerticalShaping, detectedDirection, detectedScript, detectedLanguage};
+  return {useVerticalShaping, hasUprightCharacter, detectedDirection, detectedScript,
+          detectedLanguage};
 }
 
 /// Detects the context's shaping properties on first use and reuses them for its other ranges.
@@ -1612,10 +1620,15 @@ RunScriptProperties DetectContextScript(std::string_view spanText,
     detectedContextBytes += context.byteLength;
     const RunScriptProperties properties = DetectRunScript(
         spanText.data() + context.byteOffset, context.byteLength, isVertical, textOrientation);
-    detected = {true, properties.vertical, static_cast<uint32_t>(properties.direction),
-                static_cast<uint32_t>(properties.script), properties.language};
+    detected = {true,
+                properties.vertical,
+                properties.hasUprightCharacter,
+                static_cast<uint32_t>(properties.direction),
+                static_cast<uint32_t>(properties.script),
+                properties.language};
   }
-  return {detected.vertical, static_cast<hb_direction_t>(detected.direction),
+  return {detected.vertical, detected.hasUprightCharacter,
+          static_cast<hb_direction_t>(detected.direction),
           static_cast<hb_script_t>(detected.script), static_cast<hb_language_t>(detected.language)};
 }
 
@@ -1659,6 +1672,7 @@ RunScriptProperties DetectRangeScriptInContext(std::string_view spanText,
     range.vertical = true;
     range.direction = HB_DIRECTION_TTB;
   }
+  range.hasUprightCharacter = contextProperties.hasUprightCharacter;
   return range;
 }
 
@@ -1780,6 +1794,8 @@ struct ShapedGlyphInfo {
   bool isSynthSmallCap;
   /// Whether the base glyph of this glyph's cluster is a vertical form.
   bool hasVerticalForm = false;
+  /// Whether vertical text rotates this glyph, whose metrics are then those of horizontal text.
+  bool isSideways = false;
 };
 
 using NominalGlyphLookup = std::function<hb_codepoint_t(uint32_t)>;
@@ -1800,38 +1816,16 @@ bool UsesSidewaysMetrics(TextOrientation orientation, uint32_t codepoint) {
          LookupVerticalOrientation(codepoint) == VerticalOrientation::R;
 }
 
-/// Font-scaled horizontal advance of one glyph.
-using HorizontalAdvance = std::function<hb_position_t(hb_codepoint_t)>;
-
-/// Converts sideways glyph metrics while retaining upright vertical shaping offsets.
-void AdjustVerticalGlyph(TextBackend::ShapedGlyph& glyph, const ShapedGlyphInfo& sg,
-                         const HorizontalAdvance& horizontalAdvance, double pixelScaleX,
-                         std::string_view spanText, TextOrientation textOrientation) {
-  const uint32_t codepoint = decodeCodepointAt(spanText, glyph.cluster);
-  bool sideways = UsesSidewaysMetrics(textOrientation, codepoint);
-  if (textOrientation == TextOrientation::Mixed &&
-      LookupVerticalOrientation(codepoint) == VerticalOrientation::Tr) {
-    sideways = !sg.hasVerticalForm;
-    glyph.verticalTrSideways = sideways;
-  }
-  if (sideways) {
-    glyph.xAdvance = static_cast<double>(horizontalAdvance(sg.info.codepoint)) * pixelScaleX;
-    glyph.yAdvance = 0.0;
-    glyph.xOffset = 0.0;
-    glyph.yOffset = 0.0;
-  }
-}
-
 /// Converts font-scaled shaping output to document-pixel advances, offsets, and clusters.
 TextBackend::ShapedRun ConvertShapedRun(const std::vector<ShapedGlyphInfo>& allGlyphs,
-                                        const HorizontalAdvance& horizontalAdvance,
                                         double pixelScaleX, double pixelScaleY,
                                         std::string_view spanText, size_t byteOffset,
-                                        bool isVertical, bool useVerticalShaping,
-                                        TextOrientation textOrientation, bool forceLogicalOrder) {
+                                        bool useVerticalShaping, TextOrientation textOrientation,
+                                        bool forceLogicalOrder) {
   // Convert shaped glyphs to ShapedRun output.
   TextBackend::ShapedRun result;
   result.glyphs.reserve(allGlyphs.size());
+  const bool isMixedVertical = useVerticalShaping && textOrientation == TextOrientation::Mixed;
 
   for (const auto& sg : allGlyphs) {
     TextBackend::ShapedGlyph glyph;
@@ -1845,8 +1839,9 @@ TextBackend::ShapedRun ConvertShapedRun(const std::vector<ShapedGlyphInfo>& allG
     glyph.cluster = sg.info.cluster + static_cast<uint32_t>(byteOffset);
     glyph.fontSizeScale = sg.isSynthSmallCap ? kSmallCapScale : 1.0f;
 
-    if (isVertical && useVerticalShaping) {
-      AdjustVerticalGlyph(glyph, sg, horizontalAdvance, pixelScaleX, spanText, textOrientation);
+    if (isMixedVertical && LookupVerticalOrientation(decodeCodepointAt(spanText, glyph.cluster)) ==
+                               VerticalOrientation::Tr) {
+      glyph.verticalTrSideways = sg.isSideways;
     }
 
     result.glyphs.push_back(glyph);
@@ -2281,6 +2276,11 @@ bool AdmitContextualShaping(const TextBackend::ShapingContext* context, size_t b
          context->work->consume(bytes, context->detected.valid ? 0 : context->byteLength);
 }
 
+/// Charges \p context for shaping \p bytes of an admitted range again.
+bool AdmitRepeatedShaping(const TextBackend::ShapingContext* context, size_t bytes) {
+  return !context || !context->work || context->work->consume(bytes);
+}
+
 /// A context that adds no characters leaves the range shaped as without one.
 const TextBackend::ShapingContext* ContextWithInformation(
     const TextBackend::ShapingContext* context, size_t bytes) {
@@ -2575,6 +2575,89 @@ void MarkVerticalForms(std::vector<ShapedGlyphInfo>& glyphs, std::string_view te
   }
 }
 
+/// Direction of horizontal shaping of \p range, by the rules of horizontal text.
+hb_direction_t SidewaysDirection(const TextBackend::ShapingContext* context, hb_script_t script,
+                                 const RangeBuffer& range, bool inContext) {
+  const hb_direction_t scriptDirection = hb_script_get_horizontal_direction(script);
+  return ResolvedShapingDirection(
+      context, scriptDirection == HB_DIRECTION_INVALID ? HB_DIRECTION_LTR : scriptDirection,
+      /*vertical=*/false, hb_buffer_get_length(range.buffer.get()), inContext);
+}
+
+/// Features to shape rotated clusters of vertical text with. Text in which every character rotates
+/// is shaped like horizontal text. Rotated letters in text with an upright character are not kerned
+/// and form no optional ligatures.
+/// @param features Features of the text.
+/// @param properties Properties of the text.
+/// @param isWholeRange Whether the clusters are all of the shaped range.
+std::vector<hb_feature_t> SidewaysFeatures(std::span<const hb_feature_t> features,
+                                           const RunScriptProperties& properties,
+                                           bool isWholeRange) {
+  const bool isAllRotated = isWholeRange && !properties.hasUprightCharacter;
+  return isAllRotated ? std::vector<hb_feature_t>(features.begin(), features.end())
+                      : WithoutHorizontalForms(features);
+}
+
+/// Puts the clusters of horizontally shaped glyphs in the order of vertical shaping, and keeps the
+/// order of the glyphs in each cluster, on which the offsets of its marks depend.
+std::vector<ShapedGlyphInfo> ClustersInLogicalOrder(std::vector<ShapedGlyphInfo> glyphs) {
+  std::stable_sort(glyphs.begin(), glyphs.end(),
+                   [](const ShapedGlyphInfo& a, const ShapedGlyphInfo& b) {
+                     return a.info.cluster < b.info.cluster;
+                   });
+  return glyphs;
+}
+
+/// Whether \p glyph, of mixed vertical text, belongs to a cluster that vertical text rotates.
+bool IsInSidewaysCluster(const ShapedGlyphInfo& glyph, std::string_view text) {
+  const uint32_t codepoint = decodeCodepointAt(text, glyph.info.cluster);
+  return UsesSidewaysMetrics(TextOrientation::Mixed, codepoint) ||
+         (LookupVerticalOrientation(codepoint) == VerticalOrientation::Tr &&
+          !glyph.hasVerticalForm);
+}
+
+/**
+ * Replaces the glyphs of rotated clusters by those of horizontal shaping, whose kerning and mark
+ * placement hold along the rotated line.
+ *
+ * INVARIANT: Adjacent rotated clusters are shaped together, so every cluster is shaped at most once
+ * more.
+ *
+ * @param glyphs Vertically shaped glyphs with marked vertical forms. HarfBuzz returns them in
+ *   ascending cluster order. Their clusters are offsets in \p text.
+ * @param text Shaped text.
+ * @param textEnd End in \p text of the range that \p glyphs come from.
+ * @param shapeHorizontally Shapes a \ref ByteRange as horizontal text. Its second argument tells
+ *   whether the range is all of the glyphs' text.
+ */
+template <typename Shape>
+std::vector<ShapedGlyphInfo> ReshapeSidewaysClusters(std::span<const ShapedGlyphInfo> glyphs,
+                                                     std::string_view text, size_t textEnd,
+                                                     const Shape& shapeHorizontally) {
+  std::vector<ShapedGlyphInfo> result;
+  result.reserve(glyphs.size());
+  for (size_t first = 0; first < glyphs.size();) {
+    const bool sideways = IsInSidewaysCluster(glyphs[first], text);
+    size_t last = first + 1;
+    while (last < glyphs.size() && IsInSidewaysCluster(glyphs[last], text) == sideways) {
+      ++last;
+    }
+    if (sideways) {
+      const ByteRange range{glyphs[first].info.cluster,
+                            last < glyphs.size() ? glyphs[last].info.cluster : textEnd};
+      for (ShapedGlyphInfo& glyph : shapeHorizontally(range, last - first == glyphs.size())) {
+        glyph.isSideways = true;
+        result.push_back(glyph);
+      }
+    } else {
+      const auto upright = glyphs.subspan(first, last - first);
+      result.insert(result.end(), upright.begin(), upright.end());
+    }
+    first = last;
+  }
+  return result;
+}
+
 }  // namespace
 
 TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
@@ -2644,16 +2727,16 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
                         hb_feature_t* features, unsigned int numFeatures) {
     const std::span<const hb_feature_t> rangeFeatures(features, numFeatures);
     variationGuard.syncHarfBuzz();
-    const auto makeBuffer = [&] {
+    const auto makeBuffer = [&](ByteRange bytes) {
       RangeBuffer range{HbBufferOwner(hb_buffer_create(), &hb_buffer_destroy), 0};
-      range.clusterOffset = AddShapingRange(range.buffer.get(), text, rangeStart, rangeEnd,
+      range.clusterOffset = AddShapingRange(range.buffer.get(), text, bytes.start, bytes.end,
                                             spanText, byteOffset, shapingContext);
       hb_buffer_set_script(range.buffer.get(), detectedScript);
       hb_buffer_set_language(range.buffer.get(), detectedLanguage);
       return range;
     };
 
-    const RangeBuffer range = makeBuffer();
+    const RangeBuffer range = makeBuffer({rangeStart, rangeEnd});
     const auto direction = ResolvedShapingDirection(
         featureContext, detectedDirection, useVerticalShaping,
         hb_buffer_get_length(range.buffer.get()), shapingContext != nullptr);
@@ -2664,11 +2747,26 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
       MarkVerticalForms(glyphs, spanText.substr(byteOffset), NominalGlyphs(hbFont), [&] {
         metricAdmission.glyphsOnly = true;
         std::vector<ShapedGlyphInfo> reference = ShapeRangeBuffer(
-            hbFont, makeBuffer(), HB_DIRECTION_LTR, WithoutHorizontalForms(rangeFeatures),
-            isSmallCapRange, metricAdmission);
+            hbFont, makeBuffer({rangeStart, rangeEnd}), HB_DIRECTION_LTR,
+            WithoutHorizontalForms(rangeFeatures), isSmallCapRange, metricAdmission);
         metricAdmission.glyphsOnly = false;
         return reference;
       });
+      const auto shapeHorizontally = [&](ByteRange bytes, bool isWholeRange) {
+        const size_t length = bytes.end - bytes.start;
+        if (!AdmitRepeatedShaping(featureContext, length)) {
+          return std::vector<ShapedGlyphInfo>();
+        }
+        shapedBytes_ += length;
+        const RangeBuffer buffer = makeBuffer(bytes);
+        return ClustersInLogicalOrder(ShapeRangeBuffer(
+            hbFont, buffer,
+            SidewaysDirection(featureContext, detectedScript, buffer, shapingContext != nullptr),
+            SidewaysFeatures(rangeFeatures, scriptProperties, isWholeRange), isSmallCapRange,
+            metricAdmission));
+      };
+      glyphs =
+          ReshapeSidewaysClusters(glyphs, spanText.substr(byteOffset), rangeEnd, shapeHorizontally);
     }
     allGlyphs.insert(allGlyphs.end(), glyphs.begin(), glyphs.end());
   };
@@ -2686,16 +2784,8 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
     return {};
   }
 
-  metricAdmission.selectSize(hbFont);
-  const HorizontalAdvance horizontalAdvance = [&](hb_codepoint_t glyph) {
-    return metricAdmission.horizontalAdvance(hbFont, glyph);
-  };
-  auto result =
-      ConvertShapedRun(allGlyphs, horizontalAdvance, pixelScaleX, pixelScaleY, spanText, byteOffset,
-                       isVertical, useVerticalShaping, textOrientation, forceLogicalOrder);
-  if (metricAdmission.rejected()) {
-    return {};
-  }
+  auto result = ConvertShapedRun(allGlyphs, pixelScaleX, pixelScaleY, spanText, byteOffset,
+                                 useVerticalShaping, textOrientation, forceLogicalOrder);
   result.backward = order.output(forceLogicalOrder);
   return result;
 }
