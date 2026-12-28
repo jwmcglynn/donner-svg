@@ -13434,6 +13434,145 @@ TEST_F(RendererRegressionTests, UseInsideResourceContentKeepsItsSize) {
   }
 }
 
+/// The patterns of the cases below, \p target as a definition, and \p content.
+std::string UsePatternMarkup(std::string_view target, std::string_view content) {
+  constexpr std::string_view kDefinitions = R"svg(
+    <pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">
+      <rect width="4" height="8" fill="white"/>
+    </pattern>
+    <pattern id="b" width="0.5" height="1"><rect width="4" height="64" fill="white"/></pattern>
+    <filter id="paint" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
+      <feOffset in="FillPaint"/>
+    </filter>
+  )svg";
+  return "<defs>" + std::string(kDefinitions) + std::string(target) + "</defs>" +
+         std::string(content);
+}
+
+RendererBitmap RenderUsePattern(std::string_view target, std::string_view content) {
+  return RenderReferenceContract(UsePatternMarkup(target, content));
+}
+
+/// A `<use>` with a pattern as its fill or stroke, and the same picture without a `<use>`.
+/// All views refer to string literals.
+struct UsePatternCase {
+  std::string_view label;
+  std::string_view target;
+  std::string_view use;
+  std::string_view expected;
+};
+constexpr UsePatternCase kUsePatternCases[] = {
+    {"shape", R"svg(<rect id="s" width="24" height="32"/>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"user_space_of_a_moved_shape", R"svg(<rect id="s" width="24" height="32"/>)svg",
+     R"svg(<use href="#s" x="4" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" transform="translate(4)" fill="url(#p)"/>)svg"},
+    {"box_of_a_transformed_shape",
+     R"svg(<rect id="s" width="12" height="16" transform="scale(2)"/>)svg",
+     R"svg(<use href="#s" fill="url(#b)"/>)svg",
+     R"svg(<rect width="12" height="16" transform="scale(2)" fill="url(#b)"/>)svg"},
+    {"group", R"svg(<g id="s"><rect width="24" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"symbol", R"svg(<symbol id="s"><rect width="24" height="32"/></symbol>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"svg", R"svg(<svg id="s"><rect width="24" height="32"/></svg>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"stroke",
+     R"svg(<symbol id="s"><path d="M0 16H48" fill="none" stroke-width="16"/></symbol>)svg",
+     R"svg(<use href="#s" stroke="url(#p)"/>)svg",
+     R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
+    {"box_of_each_shape",
+     R"svg(<g id="s"><rect width="16" height="32"/><rect x="24" width="32" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#b)"/>)svg",
+     R"svg(<rect width="16" height="32" fill="url(#b)"/>
+             <rect x="24" width="32" height="32" fill="url(#b)"/>)svg"},
+    {"user_space_of_the_symbol",
+     R"svg(<symbol id="s" viewBox="0 0 16 16"><rect width="16" height="16"/></symbol>)svg",
+     R"svg(<use href="#s" x="8" width="32" height="32" fill="url(#p)"/>)svg",
+     R"svg(<rect width="16" height="16" transform="translate(8) scale(2)"
+                  fill="url(#p)"/>)svg"},
+    {"two_patterns", R"svg(<g id="s"><rect width="24" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/><use href="#s" x="32" fill="url(#b)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>
+             <rect width="24" height="32" transform="translate(32)" fill="url(#b)"/>)svg"},
+    {"own_pattern_of_a_shape",
+     R"svg(<g id="s"><rect width="16" height="32" fill="url(#b)"/>
+             <rect x="24" width="24" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="16" height="32" fill="url(#b)"/>
+             <rect x="24" width="24" height="32" fill="url(#p)"/>)svg"},
+    {"filter_input_of_a_group",
+     R"svg(<g id="s"><g filter="url(#paint)"><rect width="24" height="32"/></g></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<g filter="url(#paint)" fill="url(#p)"><rect width="24" height="32"/></g>)svg"},
+    {"filter_input_of_the_use", R"svg(<g id="s"><rect width="24" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)" filter="url(#paint)"/>)svg",
+     R"svg(<g filter="url(#paint)" fill="url(#p)"><rect width="24" height="32"/></g>)svg"},
+    {"text", R"svg(<text id="s" y="40" font-size="48">H</text>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<text y="40" font-size="48" fill="url(#p)">H</text>)svg"},
+    {"through_two_uses",
+     R"svg(<g id="r"><rect width="24" height="32"/></g><g id="s"><use href="#r"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+};
+
+// SVG 2 section 5.5: the content of a `<use>` inherits styles from the `<use>`. Its shapes are
+// painted with an inherited pattern like shapes that refer to the pattern themselves:
+// `objectBoundingBox` is the box of each shape and `userSpaceOnUse` its user space.
+TEST_F(RendererRegressionTests, UseContentInheritsAPatternFromTheUse) {
+  for (const UsePatternCase& testCase : kUsePatternCases) {
+    if (testCase.label == "text" && !IsTextBuiltIn()) {
+      continue;
+    }
+    const std::string label = "use_pattern_" + std::string(testCase.label);
+    const RendererBitmap expected = RenderUsePattern(testCase.target, testCase.expected);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(RenderUsePattern(testCase.target, testCase.use), expected,
+                                         label, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The instances of a pattern follow an edit of the `<use>`, of the pattern's content and of the
+// referenced element after the first draw.
+TEST_F(RendererRegressionTests, UseContentFollowsEditsOfItsPattern) {
+  constexpr std::string_view kTargets = R"svg(
+    <g id="s"><rect width="24" height="32"/></g>
+    <symbol id="t"><rect x="8" width="48" height="16"/></symbol>)svg";
+  SVGDocument document = instantiateSubtree(
+      UsePatternMarkup(kTargets, R"svg(<use id="u" href="#s" fill="url(#p)"/>)svg"), {},
+      Vector2i(64, 64));
+  const auto expectPicture = [&](std::string_view expectedContent, const std::string& label) {
+    const RendererBitmap expected = RenderUsePattern(kTargets, expectedContent);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, label,
+        editor::tests::PixelmatchIdentityParams());
+  };
+  const auto edit = [&](std::string_view selector, std::string_view name, std::string_view value) {
+    std::optional<SVGElement> element = document.querySelector(selector);
+    ASSERT_THAT(element, testing::Ne(std::nullopt)) << selector;
+    element->setAttribute(name, value);
+  };
+
+  expectPicture(R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg", "use_edit_before");
+  edit("#u", "fill", "url(#b)");
+  expectPicture(R"svg(<rect width="24" height="32" fill="url(#b)"/>)svg", "use_edit_fill");
+  edit("#u", "href", "#t");
+  expectPicture(R"svg(<rect x="8" width="48" height="16" fill="url(#b)"/>)svg", "use_edit_href");
+  edit("#u", "fill", "url(#p)");
+  edit("#p rect", "height", "4");
+  expectPicture(R"svg(<pattern id="edited" patternUnits="userSpaceOnUse" width="8" height="8">
+                        <rect width="4" height="4" fill="white"/>
+                      </pattern>
+                      <rect x="8" width="48" height="16" fill="url(#edited)"/>)svg",
+                "use_edit_content");
+}
+
 // The size and position of an instance can depend on its styles: CSS `x` and `y` of an `<svg>`,
 // font-relative lengths and `var()`.
 TEST_F(RendererRegressionTests, StyledUseInsideResourceContentKeepsItsPlaceAndSize) {
