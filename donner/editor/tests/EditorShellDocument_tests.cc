@@ -999,6 +999,60 @@ TEST(EditorShellTest, SavedFileHasTextTypedDuringARenderBesideBrokenText) {
   EXPECT_FALSE(app.isDirty());
 }
 
+// The pane is longer than the document while it has broken text, so positions in the two differ.
+TEST(EditorShellTest, SelectionBehindBrokenTextHighlightsItsSource) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kTypingSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  TypeBefore(shell, "<rect", "<x y");
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasDrafts());
+  const std::optional<svg::SVGElement> second =
+      app.document().document().querySelector("#second");
+  ASSERT_THAT(second, testing::Ne(std::nullopt));
+
+  app.setSelection(*second);
+  EXPECT_TRUE(EditorShellTestAccess::HighlightSelectionSourceIfNeeded(shell));
+
+  constexpr std::string_view kSecondMarkup = R"(<text id="second" x="10" y="120">Second</text>)";
+  EXPECT_THAT(EditorShellTestAccess::Source(shell).getSelectedText(), testing::Eq(kSecondMarkup));
+  const std::size_t start = EditorShellTestAccess::Source(shell).getText().find(kSecondMarkup);
+  EXPECT_THAT(EditorShellTestAccess::SourceHoverRangesForElements(shell, {*second}),
+              testing::ElementsAre(SourceByteRange{start, start + kSecondMarkup.size()}));
+}
+
+TEST(EditorShellTest, CaretInAStyleRuleBehindBrokenTextFindsItsElements) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <circle r="5"/>
+  <style>.a { fill: red }</style>
+  <rect id="r1" class="a" width="30" height="30"/>
+</svg>)svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const svg::SVGElement rect = app.document().document().querySelector("#r1").value();
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  const auto elementsAtCaret = [&shell, &source]() {
+    source.setCursorPosition(source.getCoordinatesAtByteOffset(source.getText().find("fill:")));
+    const std::optional<StyleFocus> focus = EditorShellTestAccess::StyleFocusAtSourceCursor(shell);
+    return focus ? focus->impactedElements : std::vector<svg::SVGElement>();
+  };
+  EXPECT_THAT(elementsAtCaret(), testing::ElementsAre(rect));
+
+  TypeBefore(shell, "/>", " broken");
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasDrafts());
+
+  EXPECT_THAT(elementsAtCaret(), testing::ElementsAre(rect));
+}
+
 TEST(EditorShellTest, SaveIsRefusedAfterDragsBetweenBrokenTextAndTextOverALimit) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
