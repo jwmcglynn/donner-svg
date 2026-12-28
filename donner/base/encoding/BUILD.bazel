@@ -1,4 +1,4 @@
-load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
+load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test", "donner_perf_sensitive_cc_library")
 load("//build_defs:visibility.bzl", "donner_internal_visibility")
 
 donner_cc_library(
@@ -40,6 +40,15 @@ donner_cc_library(
     ],
 )
 
+# Decoding filters and converts every byte of an image.
+donner_perf_sensitive_cc_library(
+    name = "png_decoder",
+    srcs = ["PngDecoder.cc"],
+    hdrs = ["PngDecoder.h"],
+    visibility = donner_internal_visibility(),
+    deps = ["//third_party:zlib"],
+)
+
 donner_cc_test(
     name = "base64_tests",
     srcs = [
@@ -58,6 +67,34 @@ donner_cc_test(
     deps = [
         ":decompress",
         "//donner/base:base_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_library(
+    name = "png_test_file",
+    testonly = True,
+    hdrs = ["tests/PngTestFile.h"],
+    deps = [
+        ":png_decoder",
+        "//donner/base",
+        "//donner/svg/renderer:renderer_image",
+    ],
+)
+
+donner_cc_test(
+    name = "png_decoder_tests",
+    srcs = [
+        "tests/PngDecoder_tests.cc",
+        "tests/PngExtraData_tests.cc",
+        "tests/PngShortPalette_tests.cc",
+    ],
+    deps = [
+        ":png_decoder",
+        ":png_test_file",
+        "//donner/base",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/renderer:renderer_image",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -89,6 +126,16 @@ donner_cc_fuzzer(
     srcs = ["tests/Base64_fuzzer.cc"],
     corpus = "tests/base64_corpus",
     deps = [":base64"],
+)
+
+donner_cc_fuzzer(
+    name = "png_decoder_structured_fuzzer",
+    srcs = ["tests/PngDecoder_structured_fuzzer.cc"],
+    corpus = "tests/png_decoder_structured_corpus",
+    deps = [
+        ":png_decoder",
+        "//third_party:zlib",
+    ],
 )
 
 donner_cc_fuzzer(
