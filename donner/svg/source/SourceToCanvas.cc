@@ -1065,24 +1065,6 @@ void DiffMatchedElement(xml::XMLDocument& dstDoc, Entity oldEntity, const xml::X
   }
 }
 
-bool MarkKeptEntitiesMatched(const xml::XMLNode& node, const SiblingRun& run,
-                             PendingCommitState& state,
-                             const std::vector<Entity>* oldChildren = nullptr,
-                             std::size_t* oldIdx = nullptr) {
-  const std::optional<std::size_t> keepIdx = ParseKeepIndex(node, run);
-  if (!keepIdx.has_value() || *keepIdx >= run.kept.size()) {
-    return false;
-  }
-  for (const Entity keptEntity : run.kept[*keepIdx].entities) {
-    state.matchedOld.insert(keptEntity);
-    if (oldChildren != nullptr && oldIdx != nullptr && *oldIdx < oldChildren->size() &&
-        (*oldChildren)[*oldIdx] == keptEntity) {
-      ++(*oldIdx);
-    }
-  }
-  return true;
-}
-
 void AppendUnmatchedRemovals(Registry& reg, Entity parent, std::span<const Entity> oldEntities,
                              PendingCommitState& state) {
   bool removedAny = false;
@@ -1432,11 +1414,21 @@ bool HasKeptChildOf(const Registry& reg, const xml::XMLNode& newEl, Entity oldEl
   return false;
 }
 
+/// Mark \p oldEl as kept if \p kept stands for it alone. The placeholder can stand for other nodes,
+/// such as those behind the run. Then the bytes of \p oldEl are gone, and it has to go too.
+bool TryKeepSingleNode(Entity oldEl, const KeptPlaceholder& kept, PendingCommitState& state) {
+  if (kept.entities.size() != 1 || kept.entities.front() != oldEl) {
+    return false;
+  }
+  state.matchedOld.insert(oldEl);
+  return true;
+}
+
 bool TryDiffSingleReplacement(xml::XMLDocument& dstDoc, Entity oldEl, const xml::XMLNode& newEl,
                               const SiblingRun& run, PendingCommitState& state) {
   Registry& reg = dstDoc.registry();
-  if (MarkKeptEntitiesMatched(newEl, run, state)) {
-    return true;
+  if (const std::optional<std::size_t> keepIndex = ParseKeepIndex(newEl, run)) {
+    return TryKeepSingleNode(oldEl, run.kept[*keepIndex], state);
   }
   if (MatchSameTagOrValue(reg, oldEl, newEl)) {
     DiffMatchedElement(dstDoc, oldEl, newEl, run, state);
@@ -1668,9 +1660,7 @@ void ClearModelHookDiagnostic(Registry& registry) {
   }
 }
 
-void ApplyRunLengthUpdates(Registry& reg, const SiblingRun& run, const PendingCommitState& state,
-                           const std::optional<std::size_t>& dirtyBlockMin,
-                           const std::optional<std::size_t>& dirtyBlockMax) {
+void StoreUpdatedLengths(Registry& reg, const PendingCommitState& state) {
   for (const auto& [entity, lengths] : state.lengthUpdates) {
     if (!reg.valid(entity)) {
       continue;
@@ -1682,6 +1672,12 @@ void ApplyRunLengthUpdates(Registry& reg, const SiblingRun& run, const PendingCo
     }
     reg.emplace_or_replace<SourceNodeLengths>(entity, updated);
   }
+}
+
+void ApplyRunLengthUpdates(Registry& reg, const SiblingRun& run, const PendingCommitState& state,
+                           const std::optional<std::size_t>& dirtyBlockMin,
+                           const std::optional<std::size_t>& dirtyBlockMax) {
+  StoreUpdatedLengths(reg, state);
   if (dirtyBlockMin.has_value() && dirtyBlockMax.has_value()) {
     RechunkDirtyChildBlocks(reg, run.parent, *dirtyBlockMin, *dirtyBlockMax);
   } else {
@@ -2436,15 +2432,27 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
   return run;
 }
 
+/// Bring the lengths of the root element and its descendants up to date after \p run was committed.
+void UpdateLengthsAfterRootRun(SourceViewImpl& impl, const SiblingRun& run,
+                               const xml::XMLNode& parsedRoot, const PendingCommitState& state) {
+  const std::optional<xml::XMLNode> firstChild = parsedRoot.firstChild();
+  const bool childrenChanged =
+      run.lastIndex > 0 || (firstChild.has_value() && !ParseKeepIndex(*firstChild, run));
+  if (childrenChanged) {
+    InvalidateChildByteBlocks(impl.registry(), run.parent);
+  }
+  FinalizeParentLengthsAfterRun(impl, run, state, ParsedRunHasUnlocatedElement(parsedRoot, run));
+  if (childrenChanged && impl.lengthsValid) {
+    EnsureChildByteBlocksForWideParent(impl.registry(), run.parent);
+  }
+}
+
 bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
                           const xml::XMLNode& parsedRoot, std::size_t newOpenBytes,
                           std::size_t editDocStart, std::size_t editDocEnd,
                           std::size_t editReplacementSize, bool insertBeforePointDraft,
                           SourceEditResult& outResult) {
-  if (auto* mutCtx = impl.registry().ctx().find<donner::components::TreeMutationContext>();
-      mutCtx != nullptr && mutCtx->freeRemovedNodes) {
-    mutCtx->freeRemovedNodes();
-  }
+  FreeDeferredNodesIfConfigured(impl.registry());
   xml::XMLDocument dstDoc =
       xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
   PendingCommitState state;
@@ -2468,12 +2476,7 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
     ++impl.domMutationCount;
   }
   Registry& mutReg = impl.registry();
-  for (const auto& [entity, lengths] : state.lengthUpdates) {
-    if (mutReg.valid(entity)) {
-      InvalidateChildByteBlocks(mutReg, entity);
-      mutReg.emplace_or_replace<SourceNodeLengths>(entity, lengths);
-    }
-  }
+  StoreUpdatedLengths(mutReg, state);
   const std::string acceptedBytes = ReconstructAcceptedRunBytes(impl, run, nullptr);
   const std::size_t keptTailBytes =
       run.kept.empty() ? 0 : (run.kept.back().docEnd - run.kept.back().docStart);
@@ -2487,6 +2490,7 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
   rootLengths.totalBytes =
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(rootLengths.totalBytes) + delta);
   impl.sourceText.replace(run.docStart, oldLen, acceptedSlice);
+  UpdateLengthsAfterRootRun(impl, run, parsedRoot, state);
   const std::size_t runPaneStart = impl.drafts.documentToPaneOffset(run.docStart);
   impl.appendPendingByteDelta(SourceByteDelta{.start = run.docStart,
                                               .paneStart = runPaneStart,
