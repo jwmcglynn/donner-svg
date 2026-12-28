@@ -1491,8 +1491,11 @@ private:
       if (!isSpanRendered(computed_.spans[i])) {
         continue;
       }
-      const std::string_view text(computed_.spans[i].text);
-      const std::size_t newlinePos = text.find('\n');
+      // SPEC: SVG 2 section 11.8: text on a path is like a single line of pre-formatted text, so a
+      // line feed in it does not end the first line.
+      const std::size_t newlinePos = computed_.spans[i].pathSpline
+                                         ? std::string_view::npos
+                                         : std::string_view(computed_.spans[i].text).find('\n');
       if (newlinePos != std::string_view::npos) {
         if (newlinePos > 0) {
           splitSpanAtByte(i, newlinePos);
