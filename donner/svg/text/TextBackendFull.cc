@@ -27,6 +27,7 @@
 #include "donner/base/Utf8.h"
 #include "donner/svg/text/BitmapGlyphUtils.h"
 #include "donner/svg/text/CbdtGlyph.h"
+#include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/OpenTypeBaseTable.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/SbixGlyph.h"
@@ -2293,27 +2294,87 @@ struct ShapingOrder {
   }
 };
 
-struct ShapingFeatures {
-  std::array<hb_feature_t, 8> values;
-  unsigned int count = 0;
+/// Bytes of a shaped text.
+struct ByteRange {
+  size_t start;
+  size_t end;
+};
 
-  /// Turns features off for the whole range.
+/// Features to shape a text with. The ranges of partial features are byte offsets in that text.
+struct ShapingFeatures {
+  std::vector<hb_feature_t> values;
+
+  /// Turns features off for the whole text.
   void disable(std::initializer_list<hb_tag_t> tags) {
     for (const hb_tag_t tag : tags) {
-      values[count++] = {tag, 0, 0, UINT_MAX};
+      values.push_back({tag, 0, 0, UINT_MAX});
+    }
+  }
+
+  /// Turns features off in \p range of a text of \p textLength bytes.
+  void disableRange(std::initializer_list<hb_tag_t> tags, ByteRange range, size_t textLength) {
+    if (range.start == 0 && range.end == textLength) {
+      disable(tags);
+      return;
+    }
+    for (const hb_tag_t tag : tags) {
+      values.push_back(
+          {tag, 0, static_cast<unsigned int>(range.start), static_cast<unsigned int>(range.end)});
     }
   }
 };
 
-/// Whether \p text has an emoji of several characters: a joined sequence, a skin tone, or a flag.
-bool HasEmojiSequence(std::string_view text) {
-  uint32_t previous = 0;
-  for (size_t offset = 0; offset < text.size();) {
+/// Moves the ranges of partial features from offsets in the shaped text to cluster values that are
+/// smaller by \p clusterOffset.
+std::vector<hb_feature_t> FeaturesForClusters(std::span<const hb_feature_t> features,
+                                              int64_t clusterOffset) {
+  std::vector<hb_feature_t> result;
+  result.reserve(features.size());
+  for (hb_feature_t feature : features) {
+    if (feature.start != 0 || feature.end != UINT_MAX) {
+      const int64_t start = static_cast<int64_t>(feature.start) - clusterOffset;
+      const int64_t end = static_cast<int64_t>(feature.end) - clusterOffset;
+      if (end <= 0) {
+        continue;
+      }
+      feature.start = static_cast<unsigned int>(std::max<int64_t>(start, 0));
+      feature.end = static_cast<unsigned int>(end);
+    }
+    result.push_back(feature);
+  }
+  return result;
+}
+
+/// End of the grapheme cluster that starts at \p start.
+size_t GraphemeEnd(std::string_view text, size_t start) {
+  GraphemeBreaker breaker;
+  size_t offset = start;
+  while (offset < text.size()) {
     const auto [codepoint, length] = Utf8::NextCodepointLenient(text.substr(offset));
-    const bool joined = previous == 0x200D && codepoint >= 0x2190 && codepoint < 0x20000;
-    const bool skinTone = codepoint >= 0x1F3FB && codepoint <= 0x1F3FF;
-    const bool flag = codepoint >= 0x1F1E6 && codepoint <= 0x1F1FF;
-    if (joined || skinTone || flag) {
+    if (breaker.breakBefore(codepoint) && offset != start) {
+      break;
+    }
+    offset += static_cast<size_t>(std::max(length, 1));
+  }
+  return offset;
+}
+
+/// Whether \p codepoint, after \p previous in one grapheme cluster, composes an emoji.
+bool ComposesEmoji(uint32_t previous, uint32_t codepoint) {
+  const bool joined = previous == 0x200D && codepoint >= 0x2190 && codepoint < 0x20000;
+  const bool skinTone = codepoint >= 0x1F3FB && codepoint <= 0x1F3FF;
+  const bool regionalIndicator = codepoint >= 0x1F1E6 && codepoint <= 0x1F1FF;
+  const bool keycap = codepoint == 0x20E3;
+  const bool tag = codepoint >= 0xE0020 && codepoint <= 0xE007F;
+  return joined || skinTone || regionalIndicator || keycap || tag;
+}
+
+/// Whether letter spacing leaves the optional ligatures of a grapheme cluster on.
+bool KeepsLigaturesWhenSpaced(std::string_view cluster) {
+  uint32_t previous = 0;
+  for (size_t offset = 0; offset < cluster.size();) {
+    const auto [codepoint, length] = Utf8::NextCodepointLenient(cluster.substr(offset));
+    if ((offset == 0 && isCursiveScript(codepoint)) || ComposesEmoji(previous, codepoint)) {
       return true;
     }
     previous = codepoint;
@@ -2322,32 +2383,63 @@ bool HasEmojiSequence(std::string_view text) {
   return false;
 }
 
+/// Most ranges of one text in which letter spacing turns ligatures off.
+/// INVARIANT: HarfBuzz visits every character once for each partial feature, so without a limit the
+/// time to shape untrusted text is quadratic. The rest of a longer text keeps its ligatures, which
+/// keeps its emoji whole.
+constexpr size_t kMaximumSpacedRanges = 64;
+
+/// Ranges of \p text in which letter spacing turns optional ligatures off.
+///
+/// SPEC: CSS Text 3 section 7.2 adds spacing between typographic character units and turns optional
+/// ligatures off there. An emoji of several characters is one unit, and some fonts compose it with
+/// `liga`. Section 7.2.1 adds no spacing between the letters of cursive scripts.
+std::vector<ByteRange> SpacedRanges(std::string_view text) {
+  std::vector<ByteRange> result;
+  for (size_t start = 0; start < text.size();) {
+    const size_t end = GraphemeEnd(text, start);
+    if (!KeepsLigaturesWhenSpaced(text.substr(start, end - start))) {
+      if (!result.empty() && result.back().end == start) {
+        result.back().end = end;
+      } else if (result.size() < kMaximumSpacedRanges) {
+        result.push_back({start, end});
+      } else {
+        break;
+      }
+    }
+    start = end;
+  }
+  return result;
+}
+
 /// @param smallCaps Whether to apply the font's small capitals.
 /// @param kerning Whether to kern.
-/// @param context Context of the shaped range, or null.
-/// @param rangeText Text of the shaped range.
+/// @param context Context of the shaped text, or null.
+/// @param text Shaped text.
 ShapingFeatures MakeShapingFeatures(bool smallCaps, bool kerning,
                                     const TextBackend::ShapingContext* context,
-                                    std::string_view rangeText) {
+                                    std::string_view text) {
   ShapingFeatures result;
   if (smallCaps) {
-    result.values[result.count++] = {HB_TAG('s', 'm', 'c', 'p'), 1, 0, UINT_MAX};
+    result.values.push_back({HB_TAG('s', 'm', 'c', 'p'), 1, 0, UINT_MAX});
   }
   if (!kerning) {
-    result.values[result.count++] = {HB_TAG('k', 'e', 'r', 'n'), 0, 0, UINT_MAX};
+    result.disable({HB_TAG('k', 'e', 'r', 'n')});
   }
   if (context && context->suppressOptionalSubstitutions) {
     result.disable({HB_TAG('l', 'i', 'g', 'a'), HB_TAG('c', 'l', 'i', 'g'),
                     HB_TAG('c', 'a', 'l', 't'), HB_TAG('d', 'l', 'i', 'g'),
                     HB_TAG('h', 'l', 'i', 'g')});
-  } else if (context && context->suppressOptionalLigatures && !HasEmojiSequence(rangeText)) {
-    // SPEC: CSS Text 3 section 7.2 adds letter spacing between typographic character units. An
-    // emoji sequence is one unit, and some fonts compose it with `liga`.
-    result.disable({HB_TAG('l', 'i', 'g', 'a'), HB_TAG('c', 'l', 'i', 'g'),
-                    HB_TAG('d', 'l', 'i', 'g'), HB_TAG('h', 'l', 'i', 'g')});
+  } else if (context && context->suppressOptionalLigatures) {
+    // INVARIANT: HarfBuzz enables no other optional ligatures by itself, so `dlig` and `hlig` are
+    // already off.
+    for (const ByteRange range : SpacedRanges(text)) {
+      result.disableRange({HB_TAG('l', 'i', 'g', 'a'), HB_TAG('c', 'l', 'i', 'g')}, range,
+                          text.size());
+    }
   }
   if (context && context->suppressRligForAnalysis) {
-    result.values[result.count++] = {HB_TAG('r', 'l', 'i', 'g'), 0, 0, UINT_MAX};
+    result.disable({HB_TAG('r', 'l', 'i', 'g')});
   }
   return result;
 }
@@ -2383,6 +2475,12 @@ struct RangeBuffer {
 };
 
 /// Shapes \p range in \p direction and returns its glyphs, or none when a limit rejects it.
+/// @param font Font to shape with.
+/// @param range Text to shape.
+/// @param direction Direction to shape in.
+/// @param features Features, whose partial ranges are offsets in the shaped chunk.
+/// @param isSynthSmallCap Whether the glyphs are synthesized small capitals.
+/// @param admission Work limits of the call.
 std::vector<ShapedGlyphInfo> ShapeRangeBuffer(hb_font_t* font, const RangeBuffer& range,
                                               hb_direction_t direction,
                                               std::span<const hb_feature_t> features,
@@ -2390,9 +2488,11 @@ std::vector<ShapedGlyphInfo> ShapeRangeBuffer(hb_font_t* font, const RangeBuffer
                                               GlyphMetricAdmission& admission) {
   hb_buffer_t* buffer = range.buffer.get();
   hb_buffer_set_direction(buffer, direction);
+  const std::vector<hb_feature_t> bufferFeatures =
+      FeaturesForClusters(features, range.clusterOffset);
   std::vector<ShapedGlyphInfo> result;
-  if (!ShapeWithMetricAdmission(font, buffer, features.data(),
-                                static_cast<unsigned int>(features.size()), admission)) {
+  if (!ShapeWithMetricAdmission(font, buffer, bufferFeatures.data(),
+                                static_cast<unsigned int>(bufferFeatures.size()), admission)) {
     return result;
   }
 
@@ -2531,8 +2631,8 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
 
   auto shapeRange = [&](const char* text, size_t rangeStart, size_t rangeEnd, bool isSmallCapRange,
                         hb_feature_t* features, unsigned int numFeatures) {
-    variationGuard.syncHarfBuzz();
     const std::span<const hb_feature_t> rangeFeatures(features, numFeatures);
+    variationGuard.syncHarfBuzz();
     const auto makeBuffer = [&] {
       RangeBuffer range{HbBufferOwner(hb_buffer_create(), &hb_buffer_destroy), 0};
       range.clusterOffset = AddShapingRange(range.buffer.get(), text, rangeStart, rangeEnd,
@@ -2563,7 +2663,8 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
                                       std::string_view(chunkData, byteLength));
 
   if (!ShapeVariantRanges(ftFace, hbFont, fontSizePx, chunkData, byteLength, smallCaps,
-                          features.values.data(), features.count, shapeRange)) {
+                          features.values.data(), static_cast<unsigned int>(features.values.size()),
+                          shapeRange)) {
     return {};
   }
 

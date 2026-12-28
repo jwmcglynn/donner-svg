@@ -374,8 +374,9 @@ public:
 
     /// Analysis-only shaping suppresses optional substitutions to propose emergency boundaries.
     bool suppressOptionalSubstitutions = false;
-    /// CSS Text 3 `letter-spacing != 0` suppresses optional ligatures (`liga`, `clig`, `dlig`,
-    /// `hlig`) while preserving required ligatures (`rlig`) and cursive shaping.
+    /// Whether the text has a nonzero `letter-spacing`, which turns optional ligatures off between
+    /// spaced characters. Required ligatures (`rlig`), emoji of several characters, and cursive
+    /// text, which gets no spacing, are not affected.
     bool suppressOptionalLigatures = false;
     /// Analysis-only rlig comparison for font-dependent lam-alef candidate groups.
     bool suppressRligForAnalysis = false;

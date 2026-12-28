@@ -426,6 +426,7 @@ donner_cc_library(
     deps = [
         ":bitmap_glyph_utils",
         ":cbdt_glyph",
+        ":grapheme_break",
         ":open_type_variations",
         ":sbix_glyph",
         ":text_backend",
