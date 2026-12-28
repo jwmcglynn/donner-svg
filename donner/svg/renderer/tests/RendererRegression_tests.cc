@@ -16220,10 +16220,12 @@ components::FilterGraph IdentityFilterGraph(std::size_t nodeCount) {
   return graph;
 }
 
-/// Draws with the active renderer, directly or through a recorded snapshot.
+/// Draws with the active renderer, directly or through a recorded snapshot. \p refusals receives
+/// the number of pieces of work that the frame refused.
 RendererBitmap DrawDirectlyOrThroughSnapshot(bool throughSnapshot,
                                              const std::function<void(RendererInterface&)>& draw,
-                                             std::optional<std::size_t> maximumSurfaces = {}) {
+                                             std::optional<std::size_t> maximumSurfaces = {},
+                                             std::uint64_t* refusals = nullptr) {
   const std::unique_ptr<RendererInterface> renderer =
       CreateRendererInstance(ActiveRendererBackend());
   if (maximumSurfaces) {
@@ -16238,7 +16240,226 @@ RendererBitmap DrawDirectlyOrThroughSnapshot(bool throughSnapshot,
   } else {
     draw(*renderer);
   }
+  if (refusals != nullptr) {
+    *refusals = renderer->cssMaskWorkBudget()->refusals;
+  }
   return renderer->takeSnapshot();
+}
+
+struct MaskCompositeModeCase {
+  const char* name;
+  MaskComposite mode;
+};
+constexpr MaskCompositeModeCase kMaskCompositeModes[] = {
+    {"add", MaskComposite::Add},
+    {"subtract", MaskComposite::Subtract},
+    {"intersect", MaskComposite::Intersect},
+    {"exclude", MaskComposite::Exclude},
+};
+
+struct ClipCase {
+  const char* name;
+  ResolvedClip clip;
+  Transform2d deviceFromClip;
+};
+
+/// A clip along the pixel grid, one along a rotated rectangle, and one along a curved path.
+std::vector<ClipCase> ClipCases() {
+  ResolvedClip rect;
+  rect.clipRect = Box2d::FromXYWH(8.0, 8.0, 40.0, 40.0);
+  ResolvedClip path;
+  path.clipPaths.push_back({.path = PathBuilder().addCircle(Vector2d(32.0, 32.0), 20.3).build()});
+  return {{"rect", rect, Transform2d()},
+          {"rotated_rect", rect, Transform2d::Rotate(0.3) * Transform2d::Translate(10.0, -5.0)},
+          {"path", path, Transform2d()}};
+}
+
+void PushClipCase(RendererInterface& renderer, const ClipCase& c) {
+  renderer.setTransform(c.deviceFromClip);
+  renderer.pushClip(c.clip);
+  renderer.setTransform(Transform2d());
+}
+
+/// Draws a green canvas through the alpha mask that \p drawMask draws in white, then a blue box.
+void DrawGreenThroughMaskThenBlueBox(RendererInterface& renderer,
+                                     const std::function<void(RendererInterface&)>& drawMask) {
+  renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+  renderer.pushMask(std::nullopt, MaskType::Alpha);
+  renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+  drawMask(renderer);
+  renderer.transitionMaskToContent();
+  renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+  renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+  renderer.popMask();
+  renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 255, 255)));
+  renderer.drawRect(Box2d::FromXYWH(54.0, 54.0, 8.0, 8.0), StrokeParams{});
+  renderer.endFrame();
+}
+
+/// A mask layer that opens inside an active clip is refused, and the mask then hides its content.
+TEST_F(RendererRegressionTests, AMaskCompositeLayerInsideAClipHidesTheContent) {
+  const RendererBitmap onlyBlueBox =
+      DrawDirectlyOrThroughSnapshot(false, [](RendererInterface& renderer) {
+        renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+        renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 255, 255)));
+        renderer.drawRect(Box2d::FromXYWH(54.0, 54.0, 8.0, 8.0), StrokeParams{});
+        renderer.endFrame();
+      });
+
+  for (const ClipCase& clip : ClipCases()) {
+    for (const MaskCompositeModeCase& c : kMaskCompositeModes) {
+      for (const bool throughSnapshot : {false, true}) {
+        SCOPED_TRACE(testing::Message()
+                     << c.name << " clip=" << clip.name << " throughSnapshot=" << throughSnapshot);
+        std::uint64_t refusals = 0;
+        // The mask below covers x = [20, 64), and the layer covers x = [0, 44).
+        const RendererBitmap actual = DrawDirectlyOrThroughSnapshot(
+            throughSnapshot,
+            [&](RendererInterface& renderer) {
+              DrawGreenThroughMaskThenBlueBox(renderer, [&](RendererInterface& mask) {
+                mask.drawRect(Box2d::FromXYWH(20.0, 0.0, 44.0, 64.0), StrokeParams{});
+                PushClipCase(mask, clip);
+                mask.pushMaskCompositeLayer(c.mode);
+                mask.drawRect(Box2d::FromXYWH(0.0, 0.0, 44.0, 64.0), StrokeParams{});
+                mask.popMaskCompositeLayer();
+                mask.popClip();
+              });
+            },
+            /*maximumSurfaces=*/{}, &refusals);
+        EXPECT_THAT(refusals, testing::Gt(0u));
+        editor::tests::CompareBitmapToBitmap(actual, onlyBlueBox,
+                                             std::string("mask_layer_inside_clip_") + c.name + "_" +
+                                                 clip.name + (throughSnapshot ? "_snapshot" : ""),
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+/// The clip around a refused mask layer clips the draws after the layer, until its own pop.
+TEST_F(RendererRegressionTests, TheClipAroundARefusedMaskCompositeLayerStaysActive) {
+  const auto draw = [](RendererInterface& renderer, const ClipCase& clip,
+                       std::optional<MaskComposite> layer) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    PushClipCase(renderer, clip);
+    if (layer) {
+      renderer.setPaint(SolidFillPaint(css::RGBA(255, 0, 0, 255)));
+      renderer.pushMaskCompositeLayer(*layer);
+      renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+      renderer.popMaskCompositeLayer();
+    }
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popClip();
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 255, 255)));
+    renderer.drawRect(Box2d::FromXYWH(54.0, 54.0, 8.0, 8.0), StrokeParams{});
+    renderer.endFrame();
+  };
+
+  for (const ClipCase& clip : ClipCases()) {
+    const RendererBitmap expected = DrawDirectlyOrThroughSnapshot(
+        false, [&](RendererInterface& renderer) { draw(renderer, clip, std::nullopt); });
+    ASSERT_THAT(PixelAt(expected, 32, 32), testing::ElementsAre(0, 128, 0, 255));
+    ASSERT_THAT(PixelAt(expected, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+    for (const MaskCompositeModeCase& c : kMaskCompositeModes) {
+      SCOPED_TRACE(testing::Message() << c.name << " clip=" << clip.name);
+      std::uint64_t refusals = 0;
+      const RendererBitmap actual = DrawDirectlyOrThroughSnapshot(
+          false, [&](RendererInterface& renderer) { draw(renderer, clip, c.mode); },
+          /*maximumSurfaces=*/{}, &refusals);
+      EXPECT_THAT(refusals, testing::Gt(0u));
+      editor::tests::CompareBitmapToBitmap(
+          actual, expected, std::string("clip_after_refused_layer_") + c.name + "_" + clip.name,
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A clip that begins inside a mask layer covers the draws of the layer. One that is still open at
+/// the end of the layer ends with it.
+TEST_F(RendererRegressionTests, AClipInsideAMaskCompositeLayerCoversOnlyTheLayer) {
+  const Box2d kCanvas = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  const Box2d kCorner = Box2d::FromXYWH(0.0, 0.0, 6.0, 6.0);
+  for (const ClipCase& clip : ClipCases()) {
+    const RendererBitmap expected =
+        DrawDirectlyOrThroughSnapshot(false, [&](RendererInterface& renderer) {
+          DrawGreenThroughMaskThenBlueBox(renderer, [&](RendererInterface& mask) {
+            PushClipCase(mask, clip);
+            mask.drawRect(kCanvas, StrokeParams{});
+            mask.popClip();
+            mask.drawRect(kCorner, StrokeParams{});
+          });
+        });
+    ASSERT_THAT(PixelAt(expected, 32, 32), testing::ElementsAre(0, 128, 0, 255));
+    ASSERT_THAT(PixelAt(expected, 62, 2), testing::ElementsAre(0, 0, 0, 0));
+
+    for (const MaskCompositeModeCase& c : kMaskCompositeModes) {
+      for (const bool popClipInLayer : {true, false}) {
+        SCOPED_TRACE(testing::Message()
+                     << c.name << " clip=" << clip.name << " popClipInLayer=" << popClipInLayer);
+        std::uint64_t refusals = 0;
+        const RendererBitmap actual = DrawDirectlyOrThroughSnapshot(
+            false,
+            [&](RendererInterface& renderer) {
+              DrawGreenThroughMaskThenBlueBox(renderer, [&](RendererInterface& mask) {
+                if (c.mode == MaskComposite::Intersect) {
+                  mask.drawRect(kCanvas, StrokeParams{});
+                }
+                mask.pushMaskCompositeLayer(c.mode);
+                PushClipCase(mask, clip);
+                mask.drawRect(kCanvas, StrokeParams{});
+                if (popClipInLayer) {
+                  mask.popClip();
+                }
+                mask.popMaskCompositeLayer();
+                mask.drawRect(kCorner, StrokeParams{});
+              });
+            },
+            /*maximumSurfaces=*/{}, &refusals);
+        EXPECT_THAT(refusals, testing::Eq(0u));
+        editor::tests::CompareBitmapToBitmap(actual, expected,
+                                             std::string("clip_inside_mask_layer_") + c.name + "_" +
+                                                 clip.name + (popClipInLayer ? "" : "_open"),
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+/// A mask without surfaces can leave the outer clip active for its layers. The refused layer then
+/// clears nothing of what is already on the canvas.
+TEST_F(RendererRegressionTests, AMaskCompositeLayerInARefusedMaskKeepsTheCanvas) {
+  const auto draw = [](RendererInterface& renderer, bool withMask) {
+    ResolvedClip clip;
+    clip.clipRect = Box2d::FromXYWH(0.0, 0.0, 48.0, 64.0);
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    renderer.pushClip(clip);
+    renderer.setPaint(SolidFillPaint(css::RGBA(255, 0, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 32.0), StrokeParams{});
+    if (withMask) {
+      renderer.pushMask(std::nullopt, MaskType::Alpha);
+      renderer.pushMaskCompositeLayer(MaskComposite::Add);
+      renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+      renderer.popMaskCompositeLayer();
+      renderer.transitionMaskToContent();
+      renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+      renderer.popMask();
+    }
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 255, 255)));
+    renderer.drawRect(Box2d::FromXYWH(40.0, 40.0, 24.0, 8.0), StrokeParams{});
+    renderer.popClip();
+    renderer.endFrame();
+  };
+  const RendererBitmap expected = DrawDirectlyOrThroughSnapshot(
+      false, [&](RendererInterface& renderer) { draw(renderer, false); });
+  std::uint64_t refusals = 0;
+  // The canvas and one of the two surfaces of the mask fit.
+  const RendererBitmap actual = DrawDirectlyOrThroughSnapshot(
+      false, [&](RendererInterface& renderer) { draw(renderer, true); },
+      /*maximumSurfaces=*/2u, &refusals);
+  EXPECT_THAT(refusals, testing::Gt(0u));
+  editor::tests::CompareBitmapToBitmap(actual, expected, "mask_layer_in_refused_mask",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 /// A mask whose black shape has a filter that the renderer refuses must not show the content that
