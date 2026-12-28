@@ -11253,15 +11253,14 @@ TEST_F(RendererRegressionTests, BitmapGlyphUnderSpanOpacityMatchesSoftwareRender
   for (const RendererBackend backend : {RendererBackend::Geode, RendererBackend::TinySkia}) {
     SCOPED_TRACE(RendererBackendName(backend));
     const RendererBitmap halfOpacity = RenderBitmapGlyphScene(kHalfOpacity, backend);
-    EXPECT_THAT(editor::tests::IdentityMismatchCount(halfOpacity,
-                                                     RenderBitmapGlyphScene(kWithoutEmoji, backend),
-                                                     "span_opacity_emoji_removed"),
-                testing::Gt(kMinimumEmojiPixels));
+    const std::string suffix = "_" + std::string(RendererBackendName(backend));
+    editor::tests::ExpectMismatchCountAbove(
+        halfOpacity, RenderBitmapGlyphScene(kWithoutEmoji, backend),
+        "span_opacity_emoji_removed" + suffix, kMinimumEmojiPixels);
     // The opacity applies: the strike at full opacity differs nearly everywhere it covers.
-    EXPECT_THAT(
-        editor::tests::IdentityMismatchCount(
-            halfOpacity, RenderBitmapGlyphScene(kFullOpacity, backend), "span_opacity_applied"),
-        testing::Gt(kMinimumEmojiPixels));
+    editor::tests::ExpectMismatchCountAbove(halfOpacity,
+                                            RenderBitmapGlyphScene(kFullOpacity, backend),
+                                            "span_opacity_applied" + suffix, kMinimumEmojiPixels);
   }
 }
 
@@ -11339,11 +11338,12 @@ TEST_F(RendererRegressionTests, BitmapGlyphsMatchTheirStrikesDrawnAsImages) {
                                                std::string(RendererBackendName(backend)) + "_" +
                                                std::string(scene.label),
                                            editor::tests::PixelmatchIdentityParams());
-      EXPECT_THAT(
-          editor::tests::IdentityMismatchCount(RenderBitmapGlyphScene(scene.text, backend),
-                                               RenderBitmapGlyphScene(withoutEmoji, backend),
-                                               "bitmap_glyph_removed_" + std::string(scene.label)),
-          testing::Gt(kMinimumEmojiPixels));
+      editor::tests::ExpectMismatchCountAbove(RenderBitmapGlyphScene(scene.text, backend),
+                                              RenderBitmapGlyphScene(withoutEmoji, backend),
+                                              "bitmap_glyph_removed_" +
+                                                  std::string(RendererBackendName(backend)) + "_" +
+                                                  std::string(scene.label),
+                                              kMinimumEmojiPixels);
     }
   }
 }
@@ -11397,11 +11397,9 @@ TEST_F(RendererRegressionTests, BitmapGlyphOfAFallbackFaceMatchesItsStrikeDrawnA
                                        editor::tests::PixelmatchIdentityParams());
   for (const RendererBackend backend : {ActiveRendererBackend(), RendererBackend::TinySkia}) {
     SCOPED_TRACE(RendererBackendName(backend));
-    EXPECT_THAT(
-        editor::tests::IdentityMismatchCount(RenderBitmapGlyphScene(kScene, backend),
-                                             RenderBitmapGlyphScene(outlines.str(), backend),
-                                             "bitmap_glyph_removed_fallback_face"),
-        testing::Gt(500));
+    editor::tests::ExpectMismatchCountAbove(
+        RenderBitmapGlyphScene(kScene, backend), RenderBitmapGlyphScene(outlines.str(), backend),
+        "bitmap_glyph_removed_fallback_face_" + std::string(RendererBackendName(backend)), 500);
   }
 }
 

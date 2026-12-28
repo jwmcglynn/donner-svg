@@ -14,6 +14,7 @@
 ///   export UPDATE_GOLDEN_IMAGES_DIR=$(bazel info workspace)
 ///   bazel run //donner/editor/tests:rnr_replay_tests
 
+#include <source_location>
 #include <string_view>
 
 #include "donner/svg/renderer/RendererImage.h"
@@ -98,6 +99,21 @@ void CompareBitmapToBitmap(const svg::RendererBitmap& actual, const svg::Rendere
 [[nodiscard]] int IdentityMismatchCount(const svg::RendererBitmap& actual,
                                         const svg::RendererBitmap& expected,
                                         std::string_view testLabel);
+
+/// Requires more than \p pixels pixels to differ, by the count of \ref IdentityMismatchCount. Use
+/// when a test requires a difference of some size. Fails at the caller's line if no more
+/// than that differ, and then writes the images that \ref CompareBitmapToBitmap writes. Bitmaps
+/// that cannot be compared fail as well, without images.
+///
+/// @param actual The bitmap under test.
+/// @param expected The bitmap to compare it with.
+/// @param testLabel Identifies the comparison in a failure message and in the image names.
+/// @param pixels Number of differing pixels that is not enough.
+/// @param caller Where the check was made; defaults to the call site.
+void ExpectMismatchCountAbove(const svg::RendererBitmap& actual,
+                              const svg::RendererBitmap& expected, std::string_view testLabel,
+                              int pixels,
+                              std::source_location caller = std::source_location::current());
 
 /// Copies the \p size window of \p bitmap at \p origin, keeping its alpha convention. Use to
 /// compare a render against the matching region of a larger oracle render.

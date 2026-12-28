@@ -910,7 +910,10 @@ void ExpectBitmapsDiffer(const RendererBitmap& actual, const RendererBitmap& exp
     return;
   }
   const svg_suite::ComparisonResult comparison = CompareBitmapPixels(actual, expected);
-  ASSERT_TRUE(comparison.mismatchedPixels.has_value()) << label << ": " << comparison.error;
+  if (!comparison.mismatchedPixels.has_value()) {
+    ADD_FAILURE_AT(caller.file_name(), caller.line()) << label << ": " << comparison.error;
+    return;
+  }
   if (*comparison.mismatchedPixels == 0) {
     ADD_FAILURE_AT(caller.file_name(), caller.line())
         << label << ": expected the renders to differ, but they are pixel-identical";

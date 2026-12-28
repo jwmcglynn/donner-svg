@@ -492,6 +492,16 @@ TEST(ImageComparisonTestFixtureTests, IdenticalBitmapsFailTheDifferCheck) {
                           "same: expected the renders to differ, but they are pixel-identical");
 }
 
+TEST(ImageComparisonTestFixtureTests, BitmapsThatCannotBeComparedFailTheDifferCheck) {
+  // The buffer has all pixels, but ends before the padding of the last row.
+  RendererBitmap unpaddedLastRow = OpaqueRedBitmap();
+  unpaddedLastRow.rowBytes = 16;
+  unpaddedLastRow.pixels.resize(24, 255);
+
+  EXPECT_NONFATAL_FAILURE(ExpectBitmapsDiffer(unpaddedLastRow, unpaddedLastRow, "unpadded"),
+                          "unpadded: RGBA byte length does not match stride and height");
+}
+
 TEST(ImageComparisonTestFixtureTests, OnePixelOfDifferencePassesTheDifferCheck) {
   RendererBitmap oneBluePixel = OpaqueRedBitmap();
   oneBluePixel.pixels[0] = 0;

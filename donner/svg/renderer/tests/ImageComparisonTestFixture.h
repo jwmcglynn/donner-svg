@@ -593,8 +593,9 @@ void ExpectBitmapsIdentical(const RendererBitmap& actual, const RendererBitmap& 
  * For a check that a change alters output, so an equivalence test cannot pass by having neither
  * render draw the thing under test. An empty bitmap on either side fails the test at the caller's
  * line, outside the comparison, because its failure inside the comparison would read as a
- * difference. Two identical bitmaps fail the test at the caller's line. A difference passes, so no
- * images are written for it.
+ * difference. Bitmaps with a different size, row stride or buffer size count as different without a
+ * comparison of their pixels. Two identical bitmaps fail the test at the caller's line, and so do
+ * bitmaps that the comparison rejects. A difference passes, so no images are written for it.
  *
  * @param actual The bitmap under test.
  * @param expected The bitmap it must differ from.

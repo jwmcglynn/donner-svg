@@ -114,6 +114,20 @@ TEST_F(BitmapCompareArtifactTest, AnUnexpectedDifferenceKeepsItsImages) {
                                             "diff_changed.png", "side_by_side_changed.png"));
 }
 
+TEST_F(BitmapCompareArtifactTest, ALargeEnoughDifferenceWritesNoImages) {
+  ExpectMismatchCountAbove(BitmapWithTwoChangedPixels(), OpaqueWhiteBitmap(), "changed", 1);
+  EXPECT_THAT(artifacts(), testing::IsEmpty());
+}
+
+TEST_F(BitmapCompareArtifactTest, ATooSmallDifferenceKeepsItsImages) {
+  EXPECT_NONFATAL_FAILURE(
+      ExpectMismatchCountAbove(BitmapWithTwoChangedPixels(), OpaqueWhiteBitmap(), "changed", 2),
+      "[changed] 2 pixels differ, but more than 2 must");
+  EXPECT_THAT(artifacts(),
+              testing::UnorderedElementsAre("actual_changed.png", "expected_changed.png",
+                                            "diff_changed.png", "side_by_side_changed.png"));
+}
+
 // A bitmap whose buffer or row stride does not match its dimensions cannot be compared, so the
 // comparison must fail rather than report fewer mismatched pixels than the limit.
 TEST(BitmapGoldenCompareTest, BitmapToBitmapFailsForATruncatedActualBitmap) {
@@ -149,6 +163,12 @@ TEST(BitmapGoldenCompareTest, IdentityMismatchCountFailsForBitmapsItCannotCompar
   EXPECT_NONFATAL_FAILURE(count = IdentityMismatchCount(OpaqueWhiteBitmap(), shorter, "sizes"),
                           "[sizes] dimensions mismatch (actual=4x4, expected=4x3)");
   EXPECT_THAT(count, testing::Eq(-1));
+}
+
+TEST(BitmapGoldenCompareTest, ExpectMismatchCountAboveFailsForBitmapsItCannotCompare) {
+  EXPECT_NONFATAL_FAILURE(
+      ExpectMismatchCountAbove(OpaqueWhiteBitmap(), svg::RendererBitmap(), "empty", 0),
+      "[empty] expected bitmap is empty");
 }
 
 TEST(BitmapGoldenCompareTest, FlattenSanitizesDisallowedArtifactCharactersAndCapsLength) {
