@@ -16838,6 +16838,10 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatHasNothingToDrawShowsItsConten
        R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="32" cy="32" r="8" fr="8">
              <stop/><stop offset="1"/></radialGradient>
              <rect width="64" height="64" fill="url(#g)"/>)svg"},
+      {"small_gradient_of_two_equal_circles",
+       R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="3.2e8" cy="3.2e8" r="8e7"
+              fr="8e7" gradientTransform="scale(1e-7)"><stop/><stop offset="1"/></radialGradient>
+             <rect width="64" height="64" fill="url(#g)"/>)svg"},
       {"small_gradient_on_a_shape_outside_the_surface",
        R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"
               gradientTransform="scale(1e-7)"><stop/><stop offset="1"/></linearGradient>

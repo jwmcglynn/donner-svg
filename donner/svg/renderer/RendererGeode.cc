@@ -1056,6 +1056,14 @@ bool AdmitRadialGradient(double radius, double focalRadius, std::size_t stops,
   return charge.admit(stops);
 }
 
+/// Whether \p radial paints nothing with any transform: a radius is negative, or both circles are
+/// the same.
+bool RadialPaintsNothing(const components::ComputedRadialGradientComponent& radial) {
+  return radial.r.value < 0.0 || radial.fr.value < 0.0 ||
+         (radial.r == radial.fr && radial.fx.value_or(radial.cx) == radial.cx &&
+          radial.fy.value_or(radial.cy) == radial.cy);
+}
+
 /// Same shape as @ref resolveLinearGradientParams, but for radial gradients.
 /// Returns `nullopt` if the referenced entity isn't a radial gradient. If it
 /// IS a radial gradient but is degenerate (zero outer radius), returns a
@@ -1088,7 +1096,7 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
   if (!frame.has_value()) {
     // Recognized as radial but frame is degenerate (singular transform, etc).
     // Drop the draw - no meaningful output possible.
-    charge.lost = charge.lost && radial->r.value >= 0.0 && radial->fr.value >= 0.0;
+    charge.lost = charge.lost && !RadialPaintsNothing(*radial);
     return ResolvedRadialGradient{};
   }
 
