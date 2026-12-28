@@ -67,6 +67,7 @@ donner_cc_library(
     # INVARIANT: Backend golden and same-process comparisons share pixelmatch so both
     # compare against the same pixel contract.
     visibility = [
+        "//donner/base/encoding:__pkg__",
         "//donner/gpu:__subpackages__",
         "//donner/svg/compositor:__pkg__",
         "//donner/svg/renderer/geode:__pkg__",

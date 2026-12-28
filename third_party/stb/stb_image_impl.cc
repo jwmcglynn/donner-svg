@@ -1,7 +1,5 @@
-// Donner decodes only PNG, JPEG and GIF: ImageLoader rejects any input without one of their
-// signatures before stb_image runs. Keep in sync with the `image` target in third_party/BUILD.stb.
-#define STBI_ONLY_PNG
+// Donner's libraries do not use stb_image. tools/svg_suite compiles its header for PNG on its own.
+// Keep in sync with the `image` target in third_party/BUILD.stb.
 #define STBI_ONLY_JPEG
-#define STBI_ONLY_GIF
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"

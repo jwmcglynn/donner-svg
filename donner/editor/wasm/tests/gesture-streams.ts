@@ -231,6 +231,12 @@ interface StreamPlan {
   y: number;
   minProbeSamples?: number;
   maxLegs?: number;
+  /**
+   * Continue from the current time when the stream is more than one interval behind, instead of
+   * sending the missed events in a burst. Without this, a page stall is followed by events far
+   * above the requested rate.
+   */
+  dropMissedTime?: boolean;
 }
 
 /**
@@ -267,6 +273,7 @@ async function runStreamPlan(page: Page, plan: StreamPlan): Promise<GestureStrea
 
     const start = performance.now();
     let previous = start;
+    let nextAt = start;
     const dispatch = async (event: StreamPlanEvent, direction: number): Promise<void> => {
       const clientX = plan.x + event.jitterX;
       const clientY = plan.y + event.jitterY;
@@ -311,7 +318,7 @@ async function runStreamPlan(page: Page, plan: StreamPlan): Promise<GestureStrea
 
       // Pace against the stream's own start rather than accumulating a fresh
       // timeout per event, so a slow frame does not permanently stretch the
-      // cadence.
+      // cadence. With `dropMissedTime`, a delay of more than one interval does.
       //
       // ALWAYS yield, even when the stream is already behind schedule. Skipping
       // the yield to catch up turns the whole stream into ONE synchronous task
@@ -328,7 +335,10 @@ async function runStreamPlan(page: Page, plan: StreamPlan): Promise<GestureStrea
       const now = performance.now();
       intervals.push(now - previous);
       previous = now;
-      const nextAt = start + intervals.length * plan.intervalMs;
+      nextAt += plan.intervalMs;
+      if (plan.dropMissedTime === true && now - nextAt > plan.intervalMs) {
+        nextAt = now + plan.intervalMs;
+      }
       const waitMs = Math.max(0, nextAt - now);
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     };
@@ -541,6 +551,7 @@ export async function panStream(
       y: at.y,
       minProbeSamples: options.minProbeSamples,
       maxLegs: options.maxLegs,
+      dropMissedTime: true,
     });
   }
   return runStreamPlan(page, {
@@ -548,6 +559,7 @@ export async function panStream(
     intervalMs,
     x: at.x,
     y: at.y,
+    dropMissedTime: true,
   });
 }
 

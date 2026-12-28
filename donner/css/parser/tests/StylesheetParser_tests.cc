@@ -3,7 +3,9 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -13,6 +15,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/RuleParser.h"
 #include "donner/css/parser/tests/TokenTestUtils.h"
 #include "donner/css/tests/SelectorTestUtils.h"
@@ -1518,6 +1521,47 @@ TEST(StylesheetTextEdit, ReachingRawRuleLimitRequiresFullParse) {
   EXPECT_THAT(atLimit, testing::Eq(std::nullopt));
 }
 
+TEST(StylesheetTextEdit, InsertedNestedRulesEqualAFullParse) {
+  constexpr std::string_view before = "a{fill:red} b{fill:red}";
+  const std::size_t offset = before.find('}');
+  const StylesheetParserOptions options{.supportsDeclaration = &SupportsFill};
+  for (const std::string_view inserted : {
+           ";@supports (fill:red){fill:blue}",
+           ";@supports (unknown:red){fill:blue}",
+           ";@media screen{fill:blue}",
+           ";@media screen{}",
+           ";@media print{fill:blue}",
+           ";@layer base{}",
+           ";& c{}",
+       }) {
+    SCOPED_TRACE(inserted);
+    std::string after(before);
+    after.insert(offset, inserted);
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    const Stylesheet original = StylesheetParser::Parse(before, warnings, options);
+    const Stylesheet full = StylesheetParser::Parse(after, warnings, options);
+    ASSERT_THAT(full.securityStats().hasNestedRule, testing::IsTrue()) << "Premise: nested rule";
+    // Without a result, the caller parses the whole stylesheet text.
+    const Stylesheet updated =
+        StylesheetParser::TryReparseTextEdit(original, before, after, {offset, 0, inserted.size()})
+            .value_or(full);
+
+    EXPECT_THAT(SelectorTexts(after, updated), ElementsAreArray(SelectorTexts(after, full)));
+    for (std::size_t i = 0; i < std::min(updated.rules().size(), full.rules().size()); ++i) {
+      EXPECT_THAT(updated.rules()[i].declarations, ElementsAreArray(full.rules()[i].declarations));
+    }
+    EXPECT_THAT(updated.rulesInAnyMedia(), testing::SizeIs(full.rulesInAnyMedia().size()));
+    EXPECT_EQ(updated.layers() == nullptr, full.layers() == nullptr);
+    const Stylesheet::SecurityStats& actual = updated.securityStats();
+    const Stylesheet::SecurityStats& expected = full.securityStats();
+    EXPECT_EQ(actual.hasNestedRule, expected.hasNestedRule);
+    EXPECT_EQ(actual.hasConditionalRule, expected.hasConditionalRule);
+    EXPECT_EQ(actual.rules, expected.rules);
+    EXPECT_EQ(actual.declarations, expected.declarations);
+    EXPECT_EQ(actual.componentValues, expected.componentValues);
+  }
+}
+
 TEST(StylesheetTextEdit, UnterminatedRuleFallsBack) {
   constexpr std::string_view before = "rect{fill:red} circle{fill:blue}";
   const std::size_t start = before.find('}');
@@ -1799,6 +1843,381 @@ TEST(StylesheetParser, NestedSelectorFiltersPseudoElementsFromParentIs) {
   EXPECT_TRUE(selector.entries[0].isValid());
   // Outer .group survives both nesting levels while text::first-letter is excluded from :is().
   EXPECT_EQ(Specificity(selector.maxSpecificity()), Specificity::FromABC(0, 1, 2));
+}
+
+/// Three small rules, which come before the content that is over a limit.
+constexpr std::string_view kSmallRules =
+    "a { fill: red; }\nb { fill: green; }\nc { fill: blue; }\n";
+
+/// A rule for \p selector whose block holds about twice \p identifiers component values.
+std::string RuleWithIdentifiers(std::string_view selector, std::size_t identifiers) {
+  std::string rule = std::string(selector) + " { x-values:";
+  for (std::size_t i = 0; i < identifiers; ++i) {
+    rule += " v";
+  }
+  return rule + "; }\n";
+}
+
+/// More identifiers than one rule can hold, in a stylesheet that is far below its own limit.
+constexpr std::size_t kOversizedRuleIdentifiers = 10'000;
+
+/// \p count rules with three declarations each, formatted as authors and tools write them. Each
+/// rule is 24 component values.
+std::string OrdinaryRules(std::size_t count) {
+  std::string rules;
+  for (std::size_t i = 0; i < count; ++i) {
+    rules += "\n  .r" + std::to_string(i) +
+             " {\n    fill: #ff0000;\n    stroke: #000000;\n    stroke-width: 2px;\n  }";
+  }
+  return rules;
+}
+
+TEST(StylesheetParser, RulesBeforeAnOversizedRuleAreKept) {
+  const std::string source = std::string(kSmallRules) +
+                             RuleWithIdentifiers("big", kOversizedRuleIdentifiers) +
+                             "last { fill: red; }";
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  const std::vector<std::string> selectors = SelectorTexts(source, sheet);
+  ASSERT_THAT(selectors, testing::SizeIs(testing::Ge(3u)));
+  EXPECT_THAT(std::vector<std::string>(selectors.begin(), selectors.begin() + 3),
+              ElementsAre("a", "b", "c"));
+}
+
+TEST(StylesheetParser, RuleAfterAnOversizedRuleIsKept) {
+  // CSS Syntax 3 reads each rule on its own, so a rule that is dropped does not end the
+  // stylesheet: https://www.w3.org/TR/css-syntax-3/#consume-list-of-rules
+  const std::string source = std::string(kSmallRules) +
+                             RuleWithIdentifiers("big", kOversizedRuleIdentifiers) +
+                             "last { fill: red; }";
+  ASSERT_LT(2 * kOversizedRuleIdentifiers + 100, RuleParser::kMaximumComponentValues)
+      << "Premise: the stylesheet is below its own limit";
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(SelectorTexts(source, sheet), testing::Contains("last"));
+}
+
+TEST(StylesheetParser, OversizedRuleDoesNotKeepPartOfAValue) {
+  // A value that was cut can be valid and mean something else. Keep all of it or none of it.
+  const std::string source = RuleWithIdentifiers("big", kOversizedRuleIdentifiers);
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  for (const SelectorRule& rule : sheet.rules()) {
+    for (const Declaration& declaration : rule.declarations) {
+      const auto identifiers = std::ranges::count_if(
+          declaration.values,
+          [](const ComponentValue& value) { return value.isToken<Token::Ident>(); });
+      EXPECT_EQ(static_cast<std::size_t>(identifiers), kOversizedRuleIdentifiers);
+    }
+  }
+}
+
+TEST(StylesheetParser, OrdinaryMediaBlockBelowTheRuleLimitIsKept) {
+  constexpr std::size_t kRules = 682;
+  const std::string source = "@media screen {" + OrdinaryRules(kRules) + "\n}";
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(sheet.securityStats().rejected, testing::IsFalse());
+  EXPECT_EQ(sheet.securityStats().componentValues, 4 + 24 * kRules);
+  EXPECT_THAT(sheet.rules(), testing::SizeIs(kRules));
+}
+
+TEST(StylesheetParser, RulesBeforeALargeMediaBlockAreKept) {
+  const std::string source = std::string(kSmallRules) + "@media screen {" + OrdinaryRules(700) +
+                             "\n}\nlast { fill: red; }";
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  const std::vector<std::string> selectors = SelectorTexts(source, sheet);
+  ASSERT_THAT(selectors, testing::SizeIs(testing::Ge(3u)));
+  EXPECT_THAT(std::vector<std::string>(selectors.begin(), selectors.begin() + 3),
+              ElementsAre("a", "b", "c"));
+}
+
+TEST(StylesheetParser, LargeMediaBlockIsReadLikeTheSameRulesOutsideIt) {
+  constexpr std::size_t kRules = 700;
+  const std::string rules = OrdinaryRules(kRules) + "\n";
+  ParseWarningSink warnings;
+  const Stylesheet plain = StylesheetParser::Parse(rules, warnings);
+  ASSERT_THAT(plain.securityStats().rejected, testing::IsFalse()) << "Premise: the rules fit";
+  ASSERT_THAT(plain.rules(), testing::SizeIs(kRules));
+
+  const std::string source = "@media screen {" + rules + "}\nlast { fill: red; }";
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(sheet.rules(), testing::SizeIs(kRules + 1));
+}
+
+TEST(StylesheetParser, DroppedContentIsReported) {
+  struct Case {
+    std::string_view name;
+    std::string source;
+  };
+  std::string tooManyRules;
+  for (std::size_t i = 0; i <= RuleParser::kMaximumRules; ++i) {
+    tooManyRules += "x{}";
+  }
+  const std::array<Case, 3> cases = {{
+      {"one oversized rule", RuleWithIdentifiers("big", kOversizedRuleIdentifiers)},
+      {"too many values in the stylesheet", OrdinaryRules(3000)},
+      {"too many rules", tooManyRules},
+  }};
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    ParseWarningSink warnings;
+    const Stylesheet sheet = StylesheetParser::Parse(testCase.source, warnings);
+    ASSERT_THAT(sheet.securityStats().rejected, testing::IsTrue()) << "Premise: over a limit";
+    EXPECT_THAT(warnings.warnings(), testing::Not(IsEmpty()));
+  }
+}
+
+TEST(StylesheetParser, StylesheetLimitStopsManyRulesOfAnySize) {
+  std::string oversizedRules;
+  for (int i = 0; i < 20; ++i) {
+    oversizedRules += RuleWithIdentifiers("big", kOversizedRuleIdentifiers);
+  }
+  for (const std::string& rules : {OrdinaryRules(4000), oversizedRules}) {
+    const std::string source = rules + "\nlast { fill: red; }";
+    ParseWarningSink warnings;
+    const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+    EXPECT_THAT(sheet.securityStats().rejected, testing::IsTrue());
+    EXPECT_LE(sheet.securityStats().componentValues, RuleParser::kMaximumComponentValues);
+    EXPECT_THAT(SelectorTexts(source, sheet), testing::Not(testing::Contains("last")));
+
+    std::size_t keptValues = 0;
+    for (const SelectorRule& rule : sheet.rules()) {
+      for (const Declaration& declaration : rule.declarations) {
+        keptValues += declaration.values.size();
+      }
+    }
+    EXPECT_LE(keptValues, RuleParser::kMaximumComponentValues);
+  }
+}
+
+TEST(StylesheetParser, OversizedRuleInsideAGroupingRuleDropsOnlyItself) {
+  const std::string big = RuleWithIdentifiers("big", kOversizedRuleIdentifiers);
+  const std::string source = "@media screen { a { fill: red; } " + big +
+                             "b { fill: red; } @layer x { c { fill: red; } " + big +
+                             "d { fill: red; } } e { fill: red; } } last { fill: red; }";
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(sheet.securityStats().rejected, testing::IsTrue());
+  EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("a", "b", "c", "d", "e", "last"));
+}
+
+TEST(StylesheetParser, OversizedRuleIsSkippedToItsRealEnd) {
+  std::string big = "big { x-values:";
+  for (std::size_t i = 0; i < kOversizedRuleIdentifiers; ++i) {
+    big += " v";
+  }
+  // Everything after the limit still belongs to the rule. A brace inside another kind of block,
+  // a function, a string or a comment does not end it.
+  big += "; & inner { fill: red; } y: [ } ] f( } ) \"}\" /* } */; stray { { } } }";
+  const std::string source = "a { fill: red; } " + big + " last { fill: red; }";
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("a", "last"));
+}
+
+TEST(StylesheetParser, TooDeeplyNestedRuleDropsOnlyItself) {
+  constexpr std::size_t kDepth = 100;
+  const auto repeat = [](std::string_view text) {
+    std::string result;
+    for (std::size_t i = 0; i < kDepth; ++i) {
+      result += text;
+    }
+    return result;
+  };
+  const std::array<std::string, 3> tooDeep = {
+      "big { x: " + repeat("{") + repeat("}") + " }",
+      "big { x: " + repeat("f(") + "}" + repeat(")") + " }",
+      repeat("@media screen {") + "b { fill: red; }" + repeat("}"),
+  };
+  for (const std::string& deep : tooDeep) {
+    SCOPED_TRACE(deep.substr(0, 40));
+    const std::string source = "a { fill: red; } " + deep + " last { fill: red; }";
+    ParseWarningSink warnings;
+    const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+    EXPECT_THAT(sheet.securityStats().rejected, testing::IsTrue());
+    EXPECT_THAT(warnings.warnings(), testing::SizeIs(1));
+    EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("a", "last"));
+  }
+}
+
+TEST(StylesheetParser, DroppedRulesGiveOneWarningAtTheFirstDroppedRule) {
+  for (const std::string_view prefix : {"", "@charset \"utf-8\";"}) {
+    SCOPED_TRACE(prefix);
+    const std::string before = std::string(prefix) + std::string(kSmallRules);
+    const std::string source = before + RuleWithIdentifiers("big", kOversizedRuleIdentifiers) +
+                               RuleWithIdentifiers("bigger", kOversizedRuleIdentifiers);
+    ParseWarningSink warnings;
+    std::ignore = StylesheetParser::Parse(source, warnings);
+    EXPECT_THAT(warnings.warnings(),
+                ElementsAre(ParseDiagnostic::Warning(
+                    "CSS stylesheet exceeds a parser limit; some rules are ignored",
+                    FileOffset::Offset(before.size()))));
+  }
+}
+
+TEST(StylesheetParser, WhitespaceAfterTheLastAllowedRuleDropsNothing) {
+  std::string source;
+  for (std::size_t i = 0; i < RuleParser::kMaximumRules; ++i) {
+    source += "x{}";
+  }
+  source += "\n";
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(sheet.securityStats().rejected, testing::IsFalse());
+  EXPECT_THAT(warnings.warnings(), IsEmpty());
+  EXPECT_THAT(sheet.rules(), testing::SizeIs(RuleParser::kMaximumRules));
+}
+
+/// \p start, more identifiers than one rule can hold, and \p end.
+std::string Oversized(std::string_view start, std::string_view end) {
+  std::string result(start);
+  for (std::size_t i = 0; i < kOversizedRuleIdentifiers; ++i) {
+    result += " v";
+  }
+  return result + std::string(end);
+}
+
+/// \p start, parentheses that are nested too deeply, and \p end.
+std::string TooDeep(std::string_view start, std::string_view end) {
+  return std::string(start) + std::string(100, '(') + std::string(100, ')') + std::string(end);
+}
+
+TEST(StylesheetParser, ImportAndNamespaceDoNotFollowARuleThatALimitDrops) {
+  // The dropped rule may have been valid, and then neither of these rules may follow it.
+  const std::array<std::string, 5> dropped = {
+      Oversized("a { x:", "; }"),
+      TooDeep("a { x: ", "; }"),
+      Oversized("@font-face { x:", "; }"),
+      TooDeep("@media ", " { a { fill: red; } }"),
+      Oversized("@layer", " { a { fill: red; } }"),
+  };
+  for (const std::string& rule : dropped) {
+    SCOPED_TRACE(rule.substr(0, 20));
+    ParseWarningSink warnings;
+    const Stylesheet imports = StylesheetParser::Parse(rule + " @import 'x.css';", warnings);
+    EXPECT_THAT(imports.securityStats().rejected, testing::IsTrue()) << "Premise: over a limit";
+    EXPECT_THAT(imports.imports(), IsEmpty());
+    EXPECT_THAT(warnings.warnings(), testing::Contains(Field("reason", &ParseDiagnostic::reason,
+                                                             Eq(RcString(kImportNotFirst)))));
+
+    const Stylesheet namespaces =
+        StylesheetParser::Parse(rule + " @namespace p url(urn:a); p|b { fill: red; }", warnings);
+    EXPECT_THAT(namespaces.rules(), IsEmpty()) << "The prefix must not be declared";
+  }
+}
+
+TEST(StylesheetParser, StatementThatALimitDropsKeepsItsEffectOnLaterImports) {
+  struct Case {
+    std::string before;
+    std::vector<std::string> imports;
+  };
+  const std::array<Case, 7> cases = {{
+      {Oversized("@import 'a.css'", ";"), {"x.css"}},
+      {TooDeep("@import 'a.css' ", ";"), {"x.css"}},
+      {Oversized("@charset", ";"), {"x.css"}},
+      {Oversized("@layer", ";"), {"x.css"}},
+      // CSS Cascade 5: a layer statement after an import ends the imports.
+      {"@import 'a.css'; " + Oversized("@layer", ";"), {"a.css"}},
+      {Oversized("@import 'a.css'", ";") + Oversized("@layer", ";"), {}},
+      // CSS Namespaces 3: a namespace rule follows every import.
+      {Oversized("@namespace p", ";"), {}},
+  }};
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.before.substr(0, 40));
+    ParseWarningSink warnings;
+    const Stylesheet sheet =
+        StylesheetParser::Parse(testCase.before + " @import 'x.css';", warnings);
+    EXPECT_THAT(sheet.securityStats().rejected, testing::IsTrue()) << "Premise: over a limit";
+    std::vector<std::string> imports;
+    for (const ImportRule& rule : sheet.imports()) {
+      imports.push_back(rule.url.str());
+    }
+    EXPECT_THAT(imports, ElementsAreArray(testCase.imports));
+  }
+}
+
+TEST(StylesheetParser, NamespaceMayFollowStatementsThatALimitDrops) {
+  const std::array<std::string, 3> statements = {
+      Oversized("@import 'a.css'", ";"),
+      Oversized("@layer", ";"),
+      Oversized("@namespace q", ";"),
+  };
+  for (const std::string& statement : statements) {
+    SCOPED_TRACE(statement.substr(0, 20));
+    ParseWarningSink warnings;
+    const Stylesheet sheet = StylesheetParser::Parse(
+        statement + " @namespace p url(urn:a); p|b { fill: red; }", warnings);
+    EXPECT_THAT(sheet.rules(), testing::SizeIs(1));
+  }
+}
+
+TEST(StylesheetParser, InvalidAtRuleThatALimitDropsHasNoEffectOnLaterRules) {
+  const std::array<std::string, 7> dropped = {
+      Oversized("@unknown", ";"),
+      Oversized("@unknown { x:", "; }"),
+      Oversized("@media", ";"),
+      Oversized("@supports", ";"),
+      Oversized("@font-face", ";"),
+      Oversized("@namespace p", " {}"),
+      Oversized("@import 'a.css'", " {}"),
+  };
+  for (const std::string& rule : dropped) {
+    SCOPED_TRACE(rule.substr(0, 20));
+    ParseWarningSink warnings;
+    // The layer statement would end the imports if the dropped rule counted as an import.
+    const Stylesheet sheet = StylesheetParser::Parse(
+        rule + " @layer base; @import 'x.css'; @namespace p url(urn:a); p|b { fill: red; }",
+        warnings);
+    EXPECT_THAT(sheet.securityStats().rejected, testing::IsTrue()) << "Premise: over a limit";
+    EXPECT_THAT(sheet.imports(),
+                ElementsAre(Field("url", &ImportRule::url, Eq(RcString("x.css")))));
+    EXPECT_THAT(sheet.rules(), testing::SizeIs(1)) << "The prefix must be declared";
+  }
+}
+
+TEST(StylesheetParser, DroppedRulesDoNotCountAsKeptValues) {
+  const std::string big = RuleWithIdentifiers("big", kOversizedRuleIdentifiers);
+  const auto keptValues = [](const std::string& source) {
+    ParseWarningSink warnings;
+    return StylesheetParser::Parse(source, warnings).securityStats().componentValues;
+  };
+  const std::string small(kSmallRules);
+  EXPECT_EQ(keptValues(small + big + TooDeep("deep { x: ", "; }")), keptValues(small));
+  EXPECT_EQ(keptValues("@media screen {a{}" + big + "}"), keptValues("@media screen {a{}\n}"));
+}
+
+/// A rule with more declarations than one rule can hold, but few enough component values.
+std::string RuleWithTooManyDeclarations() {
+  std::string rule = "many {";
+  for (std::size_t i = 0; i <= DeclarationListParser::kMaximumDeclarations; ++i) {
+    rule += "x:;";
+  }
+  return rule + "}";
+}
+
+TEST(StylesheetParser, OffsetsAfterACharsetPrefixAreInTheWholeSource) {
+  const std::string before = "@charset \"utf-8\";" + std::string(kSmallRules);
+  const std::string source = before + RuleWithTooManyDeclarations();
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("a", "b", "c"));
+  EXPECT_THAT(warnings.warnings(),
+              ElementsAre(ParseDiagnostic::Warning(
+                  "CSS stylesheet exceeds a parser limit; some rules are ignored",
+                  FileOffset::Offset(before.size()))));
+}
+
+TEST(StylesheetParser, WarningAfterALongCharsetPrefixIsAtTheFirstDroppedRule) {
+  const std::string before = "@charset \"" + std::string(500, 'x') + "\";";
+  const std::string source = before + TooDeep("deep { x: ", "; }") + RuleWithTooManyDeclarations();
+  ParseWarningSink warnings;
+  std::ignore = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(warnings.warnings(),
+              ElementsAre(ParseDiagnostic::Warning(
+                  "CSS stylesheet exceeds a parser limit; some rules are ignored",
+                  FileOffset::Offset(before.size()))));
 }
 
 }  // namespace donner::css::parser
