@@ -138,8 +138,7 @@ TEST(ElementContent, RemoveElementsKeepsItForALaterInsertion) {
 TEST(ElementContent, HeldTextNodeCanBeChangedAfterAnEmptyTextIsAppended) {
   SourceView view = OpenView(InSvg("<text id=\"e\">old</text>"));
   SVGElement element = Find(view.document(), "#e");
-  xml::XMLNode held =
-      xml::XMLNode::TryCast(element.entityHandle()).value().firstChild().value();
+  xml::XMLNode held = xml::XMLNode::TryCast(element.entityHandle()).value().firstChild().value();
 
   element.cast<SVGTextElement>().appendText("");
   held.setValue("tree");
