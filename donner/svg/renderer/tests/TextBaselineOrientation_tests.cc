@@ -440,6 +440,33 @@ TEST_P(TextBaselineOrientationTest, NormalLineHeightEnclosesFallbackGlyphs) {
                           DoubleNear(-65.6, kTolerance)));
 }
 
+TEST_P(TextBaselineOrientationTest, LineRelativeShiftsAlignEachLineOfReorderedText) {
+  // `ab` and `cd` belong to one element, on lines whose tallest boxes differ: `H` is 102.4 above
+  // the baseline of the first line, and U+3042 of M+ 1p is 53.75 above that of the second.
+  constexpr std::string_view kContent =
+      "<tspan font-size='100'>H</tspan>"
+      "<tspan font-size='20' baseline-shift='top'>ab&#10;cd</tspan>A&#x3042;";
+  for (const std::string_view order : {"", "direction='rtl' unicode-bidi='bidi-override'"}) {
+    SCOPED_TRACE(order);
+    const auto text = layoutWithFont(
+        "<text font-family='Test Face, Fallback Face' font-size='50' style='white-space:pre' " +
+            std::string(order) + ">" + std::string(kContent) + "</text>",
+        ReadFont(kSourceSans), ReadFont(kMplus));
+    // The start of each of the 8 characters, then the end of each.
+    ASSERT_THAT(text.characterEdges, SizeIs(16));
+    const auto y = [&](size_t character) { return text.characterEdges[character].origin.y; };
+    const double secondLine = y(6);
+    EXPECT_THAT(secondLine, testing::Gt(50.0));
+    EXPECT_THAT(y(0), DoubleNear(0.0, kTolerance));
+    EXPECT_THAT(y(7), DoubleNear(secondLine, kTolerance));
+    // The 20px box is 20.48 high above its baseline.
+    EXPECT_THAT(y(1), DoubleNear(-81.92, kTolerance));
+    EXPECT_THAT(y(2), DoubleNear(-81.92, kTolerance));
+    EXPECT_THAT(y(4) - secondLine, DoubleNear(-33.27, kTolerance));
+    EXPECT_THAT(y(5) - secondLine, DoubleNear(-33.27, kTolerance));
+  }
+}
+
 TEST_P(TextBaselineOrientationTest, LineRelativeShiftMovesNestedContentAsOneUnit) {
   EXPECT_THAT(layout("<text font-size='100'>A<tspan font-size='50' baseline-shift='top'>b"
                      "<tspan font-size='20'>c</tspan></tspan></text>")
@@ -849,6 +876,19 @@ TEST_P(TextSubstitutionTest, SpacingDisablesLigaturesOnlyBetweenSpacedCharacters
   constexpr std::string_view kArabicText = "&#x633;&#x645;";
   EXPECT_THAT(glyphs("", kArabicText), ElementsAre(kSeenMeem));
   EXPECT_THAT(glyphs("letter-spacing='2'", kArabicText), ElementsAre(kSeenMeem));
+}
+
+TEST_P(TextSubstitutionTest, WrappingBetweenLettersKeepsLigaturesOfSpacedReorderedText) {
+  // Two Arabic letters, then two keycaps, in an area too narrow for any of them.
+  const auto text = layoutWithFont(
+      "<text font-size='20' letter-spacing='2' style='inline-size:1px;overflow-wrap:anywhere'>"
+      "&#x633;&#x645;1&#x20E3;1&#x20E3;</text>",
+      LigatureFont());
+  EXPECT_THAT(text.glyphIndices(), ElementsAre(kSeenMeem, kKeycap, kKeycap));
+  const std::vector<double> y = text.yPositions();
+  ASSERT_THAT(y, SizeIs(3));
+  EXPECT_THAT(y[1], testing::Gt(y[0] + 10.0));
+  EXPECT_THAT(y[2], testing::Gt(y[1] + 10.0));
 }
 
 TEST_P(TextSubstitutionTest, SpacingKeepsEveryEmojiOfLongTextWhole) {
