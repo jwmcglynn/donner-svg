@@ -139,7 +139,7 @@ TEST(TextBuffer, InsertTextAtConsumesInvalidUtf8Byte) {
   EXPECT_EQ(buffer.getCoordinatesAtByteOffset(2), Coordinates(0, 2));
 }
 
-TEST(TextBuffer, InsertTextAtWithIndentSkipsCarriageReturnsAndUnindentsClosingBrace) {
+TEST(TextBuffer, InsertTextAtWithIndentKeepsCarriageReturnsAndUnindentsClosingBrace) {
   TextBuffer buffer;
   buffer.setText("    {tail");
 
@@ -148,7 +148,7 @@ TEST(TextBuffer, InsertTextAtWithIndentSkipsCarriageReturnsAndUnindentsClosingBr
 
   EXPECT_EQ(insertedLines, 1);
   EXPECT_EQ(pos, Coordinates(1, 3));
-  EXPECT_EQ(buffer.getText(), "    {\n  }tail");
+  EXPECT_EQ(buffer.getText(), "    {\r\n  }tail");
 }
 
 TEST(TextBuffer, InsertTextAtWithIndentAccountsForExplicitLeadingWhitespace) {

@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "donner/base/ChunkedString.h"
@@ -242,29 +243,29 @@ struct NoParameterEntityPredicate {
   static bool test(char ch) { return kLookupNoEntity[static_cast<unsigned char>(ch)] != 0; }
 };
 
-enum class DetectedInputEncoding {
-  Utf8,
-  Utf16LeBom,
-  Utf16BeBom,
-  Utf16LeNoBom,
-  Utf16BeNoBom,
-};
-
-DetectedInputEncoding DetectInputEncoding(std::string_view source) {
+XMLSourceEncoding DetectInputEncoding(std::string_view source) {
   using std::string_view_literals::operator""sv;
   if (source.starts_with("\xFF\xFE"sv)) {
-    return DetectedInputEncoding::Utf16LeBom;
+    return XMLSourceEncoding::Utf16LeBom;
   }
   if (source.starts_with("\xFE\xFF"sv)) {
-    return DetectedInputEncoding::Utf16BeBom;
+    return XMLSourceEncoding::Utf16BeBom;
   }
   if (source.starts_with("\x3C\x00\x3F\x00"sv)) {
-    return DetectedInputEncoding::Utf16LeNoBom;
+    return XMLSourceEncoding::Utf16LeNoBom;
   }
   if (source.starts_with("\x00\x3C\x00\x3F"sv)) {
-    return DetectedInputEncoding::Utf16BeNoBom;
+    return XMLSourceEncoding::Utf16BeNoBom;
   }
-  return DetectedInputEncoding::Utf8;
+  return XMLSourceEncoding::Utf8;
+}
+
+bool IsLittleEndian(XMLSourceEncoding encoding) {
+  return encoding == XMLSourceEncoding::Utf16LeBom || encoding == XMLSourceEncoding::Utf16LeNoBom;
+}
+
+bool HasUtf16Bom(XMLSourceEncoding encoding) {
+  return encoding == XMLSourceEncoding::Utf16LeBom || encoding == XMLSourceEncoding::Utf16BeBom;
 }
 
 uint16_t ReadUtf16CodeUnit(std::string_view input, std::size_t offset, bool littleEndian) {
@@ -274,14 +275,14 @@ uint16_t ReadUtf16CodeUnit(std::string_view input, std::size_t offset, bool litt
                       : static_cast<uint16_t>((b0 << 8) | b1);
 }
 
-bool IsCompatibleDeclaredEncoding(DetectedInputEncoding detected, const RcString& declared) {
+bool IsCompatibleDeclaredEncoding(XMLSourceEncoding detected, const RcString& declared) {
   switch (detected) {
-    case DetectedInputEncoding::Utf8: return declared.equalsLowercase("utf-8");
-    case DetectedInputEncoding::Utf16LeBom:
-    case DetectedInputEncoding::Utf16LeNoBom:
+    case XMLSourceEncoding::Utf8: return declared.equalsLowercase("utf-8");
+    case XMLSourceEncoding::Utf16LeBom:
+    case XMLSourceEncoding::Utf16LeNoBom:
       return declared.equalsLowercase("utf-16") || declared.equalsLowercase("utf-16le");
-    case DetectedInputEncoding::Utf16BeBom:
-    case DetectedInputEncoding::Utf16BeNoBom:
+    case XMLSourceEncoding::Utf16BeBom:
+    case XMLSourceEncoding::Utf16BeNoBom:
       return declared.equalsLowercase("utf-16") || declared.equalsLowercase("utf-16be");
   }
   return false;
@@ -330,15 +331,10 @@ std::size_t Utf8EncodedLength(char32_t codepoint) {
   return 4;
 }
 
-ParseResult<std::string> TranscodeUtf16ToUtf8(std::string_view input,
-                                              DetectedInputEncoding encoding,
+ParseResult<std::string> TranscodeUtf16ToUtf8(std::string_view input, XMLSourceEncoding encoding,
                                               std::size_t maximumOutputSize) {
-  const bool littleEndian = (encoding == DetectedInputEncoding::Utf16LeBom ||
-                             encoding == DetectedInputEncoding::Utf16LeNoBom);
-  const std::size_t startOffset = (encoding == DetectedInputEncoding::Utf16LeBom ||
-                                   encoding == DetectedInputEncoding::Utf16BeBom)
-                                      ? 2
-                                      : 0;
+  const bool littleEndian = IsLittleEndian(encoding);
+  const std::size_t startOffset = HasUtf16Bom(encoding) ? 2 : 0;
   if ((input.size() - startOffset) % 2 != 0) {
     return ParseDiagnostic::Error("Invalid UTF-16 sequence: odd byte count",
                                   FileOffset::Offset(input.size() - 1));
@@ -365,6 +361,45 @@ ParseResult<std::string> TranscodeUtf16ToUtf8(std::string_view input,
     Utf8::Append(codepoint, std::back_inserter(output));
   }
 
+  return output;
+}
+
+void AppendUtf16CodeUnit(std::string& output, uint16_t unit, bool littleEndian) {
+  const char high = static_cast<char>(unit >> 8);
+  const char low = static_cast<char>(unit & 0xFF);
+  output.push_back(littleEndian ? low : high);
+  output.push_back(littleEndian ? high : low);
+}
+
+ParseResult<std::string> TranscodeUtf8ToUtf16(std::string_view source, XMLSourceEncoding encoding,
+                                              std::size_t maximumOutputSize) {
+  const bool littleEndian = IsLittleEndian(encoding);
+  std::string output;
+  output.reserve(std::min(source.size() * 2 + 2, maximumOutputSize));
+  // INVARIANT: Without a byte order mark, only a leading `<?` shows that the bytes are UTF-16.
+  if (HasUtf16Bom(encoding) || !source.starts_with("<?")) {
+    AppendUtf16CodeUnit(output, 0xFEFF, littleEndian);
+  }
+
+  std::size_t offset = 0;
+  while (offset < source.size()) {
+    const auto [codepoint, length] = Utf8::NextCodepoint(source.substr(offset, 4));
+    if (codepoint == Utf8::kUnicodeReplacementCharacter && length == 1) {
+      return ParseDiagnostic::Error("Invalid UTF-8 sequence",
+                                    parser::LineOffsets(source).fileOffset(offset));
+    }
+    if (codepoint > 0xFFFF) {
+      const char32_t value = codepoint - 0x10000;
+      AppendUtf16CodeUnit(output, static_cast<uint16_t>(0xD800 + (value >> 10)), littleEndian);
+      AppendUtf16CodeUnit(output, static_cast<uint16_t>(0xDC00 + (value & 0x3FF)), littleEndian);
+    } else {
+      AppendUtf16CodeUnit(output, static_cast<uint16_t>(codepoint), littleEndian);
+    }
+    if (output.size() > maximumOutputSize) {
+      return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0));
+    }
+    offset += static_cast<std::size_t>(length);
+  }
   return output;
 }
 
@@ -419,7 +454,7 @@ private:
   ChunkedString remaining_;
 
   XMLParser::Options options_;
-  DetectedInputEncoding detectedEncoding_ = DetectedInputEncoding::Utf8;
+  XMLSourceEncoding detectedEncoding_ = XMLSourceEncoding::Utf8;
   std::optional<parser::LineOffsets> lineOffsets_;
 
   static constexpr uint64_t kTotalAllocatedNodesMultiplier = 3;
@@ -458,7 +493,7 @@ private:
 
 public:
   explicit XMLParserImpl(std::string_view text, const XMLParser::Options& options,
-                         DetectedInputEncoding detectedEncoding = DetectedInputEncoding::Utf8,
+                         XMLSourceEncoding detectedEncoding = XMLSourceEncoding::Utf8,
                          ParseWarningSink* warningSink = nullptr)
       : entityCtx_(document_.registry().ctx().emplace<components::EntityDeclarationsContext>()),
         str_(text),
@@ -477,6 +512,7 @@ public:
         warningSink_(warningSink) {
     document_.setSource(std::string(text), options.maximumInputSize);
     auto& documentContext = document_.registry().ctx().get<components::XMLDocumentContext>();
+    documentContext.sourceEncoding = detectedEncoding;
     documentContext.maximumSourceEditTreeNodes = options.maxElements;
     documentContext.maximumSourceEditTreeDepth = options.maxNestingDepth;
     documentContext.maximumSourceEditTotalAttributes = options.maxTotalAttributes;
@@ -1419,7 +1455,7 @@ private:
   // INVARIANT: Skip a BOM only in UTF-8 input. Transcoding already removed the one from UTF-16, so
   // a U+FEFF that is still here is content and must not be dropped silently.
   void parseBOM() {
-    if (detectedEncoding_ == DetectedInputEncoding::Utf8) {
+    if (detectedEncoding_ == XMLSourceEncoding::Utf8) {
       (void)tryConsume(remaining_, "\xEF\xBB\xBF");
     }
   }
@@ -2369,7 +2405,48 @@ void SkipWhitespace(std::string_view& text) {
   text.remove_prefix(std::min(text.find_first_not_of(" \t\r\n"), text.size()));
 }
 
+/// The encoding that the XML declaration of \p source names, if the declaration is well-formed.
+std::optional<RcString> DeclaredEncoding(std::string_view source) {
+  std::ignore = ConsumeText(source, "\xEF\xBB\xBF");
+  const std::optional<XMLOpeningTagLocation> tag = XMLParser::GetOpeningTagLocation(
+      source, 0, XMLQualifiedNameRef("xml"), XMLNode::Type::XMLDeclaration);
+  if (!tag.has_value()) {
+    return std::nullopt;
+  }
+
+  std::string_view data = source.substr(0, tag->closeStart);
+  std::ignore = ConsumeText(data, "<?xml");
+  const auto attributes = XMLParser::ParsePseudoAttributes(data);
+  if (!attributes.has_value()) {
+    return std::nullopt;
+  }
+  for (const XMLParser::XMLPseudoAttribute& attribute : *attributes) {
+    if (attribute.name == "encoding") {
+      return attribute.value;
+    }
+  }
+  return std::nullopt;
+}
+
 }  // namespace
+
+ParseResult<std::string> XMLParser::EncodeSource(std::string_view source,
+                                                 XMLSourceEncoding encoding,
+                                                 const Options& options) {
+  if (const std::optional<RcString> declared = DeclaredEncoding(source);
+      declared.has_value() && !IsCompatibleDeclaredEncoding(encoding, *declared)) {
+    return ParseDiagnostic::Error(
+        "The encoding in the XML declaration is not the encoding of the file",
+        FileOffset::Offset(0));
+  }
+  if (encoding != XMLSourceEncoding::Utf8) {
+    return TranscodeUtf8ToUtf16(source, encoding, options.maximumInputSize);
+  }
+  if (source.size() > options.maximumInputSize) {
+    return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0));
+  }
+  return std::string(source);
+}
 
 ParseResult<XMLDocument> XMLParser::Parse(std::string_view str, const Options& options) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
@@ -2383,10 +2460,10 @@ ParseResult<XMLDocument> XMLParser::Parse(std::string_view str, ParseWarningSink
     return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0));
   }
 
-  const DetectedInputEncoding detectedEncoding = DetectInputEncoding(str);
+  const XMLSourceEncoding detectedEncoding = DetectInputEncoding(str);
   std::string transcodedUtf8;
   std::string_view utf8Source = str;
-  if (detectedEncoding != DetectedInputEncoding::Utf8) {
+  if (detectedEncoding != XMLSourceEncoding::Utf8) {
     auto maybeTranscoded = TranscodeUtf16ToUtf8(str, detectedEncoding, options.maximumInputSize);
     if (maybeTranscoded.hasError()) {
       return std::move(maybeTranscoded.error());
@@ -2408,7 +2485,7 @@ std::optional<std::vector<XMLParser::XMLPseudoAttribute>> XMLParser::ParsePseudo
   if (data.size() > options.maximumInputSize || ValidateXmlSource(data).has_value()) {
     return std::nullopt;
   }
-  XMLParserImpl parser(data, options, DetectedInputEncoding::Utf8);
+  XMLParserImpl parser(data, options, XMLSourceEncoding::Utf8);
   return parser.parsePseudoAttributes(maxAttributes);
 }
 

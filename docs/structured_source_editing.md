@@ -128,8 +128,8 @@ no-op positions.
   sync path under the deterministic replay/stress harness (see
   [Deterministic Replay Testing](deterministic_replay_testing.md)).
 - **`//donner/editor/tests:source_structural_move_tests`** covers DOM-first source
-  moves, cross-parent ordering, lock/cycle/root/no-op rejection, terminal-newline
-  canonicalization, and stale-plan rejection.
+  moves, cross-parent ordering, lock/cycle/root/no-op rejection, source with a
+  final newline, and stale-plan rejection.
 - **`//donner/editor/tests:text_editor_tests`** covers source-gutter drag event
   routing, non-mutating preview decoration, and cancellation cleanup.
 
