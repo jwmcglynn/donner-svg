@@ -17,20 +17,30 @@ Clang reports only a failure, never a count. To re-derive a count after a progra
 each source with that toolchain and no `-O` while bisecting `-fconstexpr-steps=N` between a
 failing and a passing value. Targets without an entry here use Clang's default of 1,048,576; each
 of them compiles there within 1,048,576 / 1.5 steps.
+
+GCC does not know the flag. It limits the operations of one evaluation instead, and counts more of
+them: with GCC 13, the Slug fill program needs more than its default of 33,554,432. Its budget is
+the Clang one times 64, which is enough for every program here and was not measured further.
 """
 
+def _constexpr_budget(clang_steps):
+    return select({
+        "@rules_cc//cc/compiler:gcc": ["-fconstexpr-ops-limit={}".format(clang_steps * 64)],
+        "//conditions:default": ["-fconstexpr-steps={}".format(clang_steps)],
+    })
+
 # Image blit: parsing the 25 KB program takes 1.84M to 1.89M steps (libc++: 1.47M to 1.68M).
-IMAGE_BLIT_CONSTEXPR_COPTS = ["-fconstexpr-steps=4194304"]
+IMAGE_BLIT_CONSTEXPR_COPTS = _constexpr_budget(4194304)
 
 # Slug mask: 2.52M to 2.62M steps (libc++: 1.68M to 2.10M).
-SLUG_MASK_CONSTEXPR_COPTS = ["-fconstexpr-steps=4194304"]
+SLUG_MASK_CONSTEXPR_COPTS = _constexpr_budget(4194304)
 
 # Slug fill, the ray-event program: 3.78M to 4.19M steps (libc++: 3.36M to 4.19M).
-SLUG_FILL_CONSTEXPR_COPTS = ["-fconstexpr-steps=8388608"]
+SLUG_FILL_CONSTEXPR_COPTS = _constexpr_budget(8388608)
 
 # Slug gradient: 3.36M to 3.57M steps (libc++: 2.52M to 2.94M).
-SLUG_GRADIENT_CONSTEXPR_COPTS = ["-fconstexpr-steps=8388608"]
+SLUG_GRADIENT_CONSTEXPR_COPTS = _constexpr_budget(8388608)
 
 # Gaussian blur emitted to every projection at once (its all-projection probe, test artifact and
 # compiler tests): 0.68M to 0.73M steps (libc++: 0.52M to 0.63M).
-GAUSSIAN_BLUR_ALL_PROJECTIONS_CONSTEXPR_COPTS = ["-fconstexpr-steps=2097152"]
+GAUSSIAN_BLUR_ALL_PROJECTIONS_CONSTEXPR_COPTS = _constexpr_budget(2097152)

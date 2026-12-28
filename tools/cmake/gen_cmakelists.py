@@ -1524,9 +1524,11 @@ def _scope_for_target(kind: str, has_concrete_sources: bool) -> str:
 
 
 def _cmake_compile_option(option: str) -> str:
-    """Keep positive Clang evaluator budgets local to compatible CMake compilers."""
+    """Pass the budgets for constant evaluation only to the compilers that know them."""
     if re.fullmatch(r"-fconstexpr-steps=[1-9][0-9]*", option):
         return f"$<$<CXX_COMPILER_ID:Clang,AppleClang>:{option}>"
+    if re.fullmatch(r"-fconstexpr-ops-limit=[1-9][0-9]*", option):
+        return f"$<$<CXX_COMPILER_ID:GNU>:{option}>"
     return option
 
 
