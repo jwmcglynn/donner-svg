@@ -218,6 +218,9 @@ struct SiblingRun {
   /// Whether elements that the edit does not touch are read as placeholders.
   bool keepsElements = true;
   bool wrapsSingleOpeningTag = false;
+  /// Whether a tag in \ref runText has no end in front of a placeholder, so that the text of the
+  /// placeholder can have it.
+  bool tagEndsInPlaceholder = false;
   Entity wrappedElement = entt::null;
 };
 
@@ -782,6 +785,8 @@ void AssembleRunText(const SourceViewImpl& impl, SiblingRun& run, std::size_t ed
       impl.doctypeDeclaration + BuildNamespaceWrapperOpen(impl.registry(), run.parent, run.runTag);
   run.runText.clear();
   run.kept.clear();
+  run.wrapsSingleOpeningTag = false;
+  run.wrappedElement = entt::null;
   if (!TryOpeningTagOnlyOptimization(impl, run, editStart, editEnd, replacement)) {
     if (run.firstIndex == run.lastIndex) {
       bool editApplied = false;
@@ -2011,6 +2016,25 @@ ParseDiagnostic MapWrappedDiagnostic(const SourceViewImpl& impl, const SiblingRu
   return diag;
 }
 
+/// Whether \p error is inside of a placeholder of \p run or at the end of the text. This is where a
+/// value without a closing quote fails, because it goes over the next tag.
+bool IsErrorOfTagInPlaceholder(const SiblingRun& run, const ParseDiagnostic& error) {
+  if (run.kept.empty() || IsLimitDiagnostic(error) || !error.range.start.offset.has_value()) {
+    return false;
+  }
+  const std::size_t offset = *error.range.start.offset;
+  return offset >= run.wrappedText.size() ||
+         std::ranges::any_of(run.kept, [offset](const KeptPlaceholder& kept) {
+           return offset > kept.wrappedStart && offset < kept.wrappedEnd;
+         });
+}
+
+void ClearFailure(SourceEditResult& result) {
+  result.diagnostic = std::nullopt;
+  result.failureReason = SourceEditFailureReason::None;
+  result.limitExceeded = false;
+}
+
 /// Whether every placeholder of \p run is a node below \p parsedRunRoot. One in a comment or a
 /// CDATA section is only text.
 bool AllKeptAreNodes(const xml::XMLNode& parsedRunRoot, const SiblingRun& run) {
@@ -2035,7 +2059,7 @@ bool AllKeptAreNodes(const xml::XMLNode& parsedRunRoot, const SiblingRun& run) {
 }
 
 /// Parse the text of \p run, unless the edit has read more than \p maxBytes then.
-std::optional<xml::XMLDocument> ParseRunText(SourceViewImpl& impl, const SiblingRun& run,
+std::optional<xml::XMLDocument> ParseRunText(SourceViewImpl& impl, SiblingRun& run,
                                              std::size_t maxBytes, std::size_t& bytesParsedThisEdit,
                                              SourceEditResult& outResult) {
   if (bytesParsedThisEdit > 0 && bytesParsedThisEdit + run.wrappedText.size() > maxBytes) {
@@ -2049,6 +2073,7 @@ std::optional<xml::XMLDocument> ParseRunText(SourceViewImpl& impl, const Sibling
   impl.bytesRead += run.wrappedText.size();
   auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildFragmentXmlOptions(impl));
   if (xmlParsed.hasError()) {
+    run.tagEndsInPlaceholder = IsErrorOfTagInPlaceholder(run, xmlParsed.error());
     RecordDiagnosticFailure(MapWrappedDiagnostic(impl, run, std::move(xmlParsed.error())),
                             outResult);
     return std::nullopt;
@@ -2085,8 +2110,9 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
   AssembleRunText(impl, *run, editDocStart, editDocEnd, replacement);
   std::optional<xml::XMLDocument> parsed =
       ParseRunText(impl, *run, maxIncrementalParseBytes, bytesParsedThisEdit, outResult);
-  if (parsed.has_value() && !AllKeptAreNodes(parsed->root(), *run)) {
+  if (parsed.has_value() ? !AllKeptAreNodes(parsed->root(), *run) : run->tagEndsInPlaceholder) {
     run->keepsElements = false;
+    ClearFailure(outResult);
     AssembleRunText(impl, *run, editDocStart, editDocEnd, replacement);
     parsed = ParseRunText(impl, *run, maxIncrementalParseBytes, bytesParsedThisEdit, outResult);
   }
@@ -2480,9 +2506,29 @@ std::size_t RootOpeningContentEnd(const SourceDraftList& drafts, std::size_t doc
   return contentEnd;
 }
 
+/// The number of text nodes at the start of the content in \p run that become a part of the opening
+/// tag or of new text, if the end of the tag moves. Zero if a draft starts in the text, because the
+/// tag can be correct while the draft is not.
+std::size_t CountLeadingText(const Registry& reg, const SourceDraftList& drafts,
+                             const SiblingRun& run) {
+  std::size_t count = 0;
+  while (count < run.children.size() && IsDataNode(reg, run.children[count]) &&
+         !IsEntityExpandedNode(reg, run.children[count])) {
+    ++count;
+  }
+  const std::size_t textEnd = count > 0 ? run.childEnds[count - 1] : run.parentOpenEnd;
+  const bool hasDraft = std::ranges::any_of(drafts.entries(), [&](const SourceDraft& draft) {
+    return draft.start >= run.parentOpenEnd && draft.start < textEnd;
+  });
+  return hasDraft ? 0 : count;
+}
+
+/// If \p readsAllContent is false, only the children that the edit reaches and the text behind the
+/// tag are read.
 SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                                std::string_view replacement, std::size_t openStart,
-                               std::size_t openEnd, std::size_t closeStart, std::size_t closeEnd) {
+                               std::size_t openEnd, std::size_t closeStart, std::size_t closeEnd,
+                               bool readsAllContent) {
   const Registry& reg = impl.registry();
   SiblingRun run;
   run.parent = impl.rootEntity();
@@ -2508,6 +2554,11 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
   if (run.lastIndex > 0) {
     ExtendRunOverAdjacentTextAndDrafts(reg, impl.drafts, run);
     run.firstIndex = 0;
+  } else {
+    run.lastIndex = CountLeadingText(reg, impl.drafts, run);
+  }
+  if (readsAllContent) {
+    run.lastIndex = run.children.size();
   }
   run.docStart = openStart;
   run.docEnd = run.children.empty() ? closeStart : openEnd;
@@ -2518,6 +2569,9 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
     }
   }
   run.wrappedPrefix = impl.doctypeDeclaration;
+  run.keepTag = ChooseAbsentTag(
+      kKeepTag, std::string_view(impl.sourceText).substr(openStart, run.docEnd - openStart),
+      replacement);
   bool editApplied = false;
   run.runText = SpliceSliceWithDraftsAndEdit(impl, run.docStart, run.docEnd, docStart, docEnd,
                                              replacement, editApplied);
@@ -2647,6 +2701,47 @@ bool HasExpectedRootOpeningOffset(const xml::XMLNode& parsedRoot, std::size_t ex
   return newOpenBytes > 0 && openLoc.has_value() && openLoc->start.offset == expectedStart;
 }
 
+/// Whether text behind \p run can complete the text in front of its placeholder: a tag that has no
+/// end there, or a comment, CDATA section or instruction. An element cannot continue a tag.
+bool CanContentCompleteRootRun(const Registry& reg, const SiblingRun& run,
+                               const ParseDiagnostic& error) {
+  if (run.kept.empty() || IsLimitDiagnostic(error)) {
+    return false;
+  }
+  const std::string_view reason(error.reason);
+  const KeptPlaceholder& content = run.kept.back();
+  return IsErrorOfTagInPlaceholder(run, error) ||
+         reason.find("does not end") != std::string_view::npos ||
+         (error.range.start.offset == content.wrappedStart &&
+          IsDataNode(reg, content.entities.front()));
+}
+
+/// Read the opening tag of the root element with the edit. All of the content is read only if it
+/// can complete the tag, and at most once.
+std::optional<xml::XMLDocument> ParseRootOpeningRun(SourceViewImpl& impl, std::size_t docStart,
+                                                    std::size_t docEnd,
+                                                    std::string_view replacement,
+                                                    const SourceRange& rootOpen,
+                                                    const SourceRange& rootClose, SiblingRun& run,
+                                                    SourceEditResult& outResult) {
+  for (const bool readsAllContent : {false, true}) {
+    run = BuildRootOpeningRun(impl, docStart, docEnd, replacement, *rootOpen.start.offset,
+                              *rootOpen.end.offset, *rootClose.start.offset, *rootClose.end.offset,
+                              readsAllContent);
+    impl.bytesRead += run.wrappedText.size();
+    auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildFragmentXmlOptions(impl));
+    if (!xmlParsed.hasError()) {
+      ClearFailure(outResult);
+      return std::move(xmlParsed.result());
+    }
+    RecordDiagnosticFailure(xmlParsed.error(), outResult);
+    if (!CanContentCompleteRootRun(impl.registry(), run, xmlParsed.error())) {
+      break;
+    }
+  }
+  return std::nullopt;
+}
+
 bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                              std::string_view replacement, bool insertBeforePointDraft,
                              bool& needsFullReparse, SourceEditResult& outResult) {
@@ -2655,19 +2750,15 @@ bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::si
   if (!IsRootOpeningEditSpan(impl, docStart, docEnd, rootOpen, rootClose)) {
     return false;
   }
-  const SiblingRun run =
-      BuildRootOpeningRun(impl, docStart, docEnd, replacement, *rootOpen->start.offset,
-                          *rootOpen->end.offset, *rootClose->start.offset, *rootClose->end.offset);
-  impl.bytesRead += run.wrappedText.size();
-  auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildFragmentXmlOptions(impl));
-  if (xmlParsed.hasError()) {
-    RecordDiagnosticFailure(xmlParsed.error(), outResult);
+  SiblingRun run;
+  const std::optional<xml::XMLDocument> xmlParsed = ParseRootOpeningRun(
+      impl, docStart, docEnd, replacement, *rootOpen, *rootClose, run, outResult);
+  if (!xmlParsed.has_value()) {
     return false;
   }
   const std::string rootTag =
       impl.registry().get<TreeComponent>(impl.rootEntity()).tagName().toString();
-  const std::optional<xml::XMLNode> parsedRoot =
-      UniqueWrapperElement(xmlParsed.result().root(), rootTag);
+  const std::optional<xml::XMLNode> parsedRoot = UniqueWrapperElement(xmlParsed->root(), rootTag);
   const std::size_t newOpenBytes =
       parsedRoot.has_value() ? RangeByteLength(parsedRoot->getOpeningTagLocation()) : 0;
   if (!parsedRoot.has_value() || !HasOnlyValidEpilogSiblings(*parsedRoot) ||
