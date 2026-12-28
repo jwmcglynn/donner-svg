@@ -714,8 +714,8 @@ public:
    * is bound with \ref donner::svg::SVGForeignObjectElement::setRenderTarget.
    *
    * Inserting the copy below an element that is in the source writes its tag names as they are, so
-   * their prefixes must be declared at that place. A stylesheet that would exceed the resource
-   * limits of the document is copied without its text.
+   * their prefixes must be declared at that place. A \ref xml_style element of any type whose text
+   * would exceed the resource limits of the document is copied without its text.
    *
    * Comments and processing instructions are not copied. The text of elements that never render it,
    * such as \ref xml_g, is copied and written when the copy is inserted below an element that is in
