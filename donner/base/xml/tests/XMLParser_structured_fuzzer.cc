@@ -25,8 +25,9 @@ namespace donner::xml {
 
 namespace {
 
-/// Maximum number of entity declarations to emit.  Kept well below the
-/// parser's kMaxEntityDepth (10) to avoid pathological run-time cost.
+/// Maximum number of entity declarations to emit. An entity can only refer to earlier ones, so this
+/// also keeps the expansion depth far below the default `XMLParser::Options::maxEntityDepth` and
+/// bounds the run time.
 static constexpr int kMaxEntities = 8;
 
 /// Valid XML 1.0 name characters, kept small for speed.
@@ -99,6 +100,36 @@ std::string EmitEntityDecl(FuzzedDataProvider& provider, std::string& outDoctype
   return entName;
 }
 
+/// Emit an external identifier for the DOCTYPE, e.g. ` SYSTEM "a.dtd"`. The quoted text can contain
+/// '[' and '>'.
+void EmitDoctypeExternalId(FuzzedDataProvider& provider, std::string& xml) {
+  const bool isPublic = provider.ConsumeBool();
+  xml += isPublic ? " PUBLIC" : " SYSTEM";
+  for (int i = 0; i < (isPublic ? 2 : 1); ++i) {
+    const char quote = provider.ConsumeBool() ? '"' : '\'';
+    xml.push_back(' ');
+    xml.push_back(quote);
+    xml += provider.ConsumeRandomLengthString(16);
+    xml.push_back(quote);
+  }
+}
+
+/// Emit a comment, a processing instruction, an attribute-list declaration or a parameter entity
+/// reference for the internal subset. The text in it can look like markup.
+void EmitSubsetText(FuzzedDataProvider& provider, std::string& internalSubset) {
+  static constexpr std::string_view kText[] = {"]",    "[",  "]>", "'", "\"", "<!ENTITY a 'b'>",
+                                               "<!--", "<?", "-",  "?"};
+  std::string text = provider.ConsumeRandomLengthString(16);
+  text += provider.PickValueInArray(kText);
+
+  switch (provider.ConsumeIntegralInRange<int>(0, 3)) {
+    case 0: internalSubset += "<!--" + text + "-->"; break;
+    case 1: internalSubset += "<?pi " + text + "?>"; break;
+    case 2: internalSubset += "<!ATTLIST svg a CDATA \"" + text + "\">"; break;
+    default: internalSubset += "%" + ConsumeName(provider, /*withNamespacePrefix=*/false) + ";";
+  }
+}
+
 /// Generate a random attribute string " name="value"" (leading space included).
 void EmitAttribute(FuzzedDataProvider& provider, std::string& out) {
   out.push_back(' ');
@@ -117,6 +148,36 @@ void EmitAttribute(FuzzedDataProvider& provider, std::string& out) {
     out += provider.ConsumeRandomLengthString(16);
   }
   out.push_back(quote);
+}
+
+/// Emit a DOCTYPE with random declarations.
+/// @param declaredEntities Receives the names of the declared entities.
+void EmitDoctype(FuzzedDataProvider& provider, std::string& xml,
+                 std::vector<std::string>& declaredEntities) {
+  xml.append("<!DOCTYPE ");
+  const std::string rootName = ConsumeName(provider, /*ns*/ false);
+  xml += rootName;
+  if (provider.ConsumeBool()) {
+    EmitDoctypeExternalId(provider, xml);
+  }
+
+  std::string internalSubset;
+  const int numEntities = provider.ConsumeIntegralInRange<int>(0, kMaxEntities);
+  for (int i = 0; i < numEntities; ++i) {
+    if (provider.ConsumeBool()) {
+      EmitSubsetText(provider, internalSubset);
+    }
+    declaredEntities.emplace_back(EmitEntityDecl(provider, internalSubset, declaredEntities));
+  }
+  if (provider.ConsumeBool()) {
+    EmitSubsetText(provider, internalSubset);
+  }
+  if (!internalSubset.empty()) {
+    xml.append(" [");
+    xml.append(internalSubset);
+    xml.push_back(']');
+  }
+  xml.append(">");
 }
 
 /// Assemble a complete XML document string.
@@ -146,21 +207,7 @@ std::string BuildXmlString(FuzzedDataProvider& provider) {
   // 3. Optional DOCTYPE + entity declarations
   std::vector<std::string> declaredEntities;
   if (provider.ConsumeBool()) {
-    xml.append("<!DOCTYPE ");
-    const std::string rootName = ConsumeName(provider, /*ns*/ false);
-    xml += rootName;
-
-    std::string internalSubset;
-    const int numEntities = provider.ConsumeIntegralInRange<int>(0, kMaxEntities);
-    for (int i = 0; i < numEntities; ++i) {
-      declaredEntities.emplace_back(EmitEntityDecl(provider, internalSubset, declaredEntities));
-    }
-    if (!internalSubset.empty()) {
-      xml.append(" [");
-      xml.append(internalSubset);
-      xml.push_back(']');
-    }
-    xml.append(">");
+    EmitDoctype(provider, xml, declaredEntities);
   }
 
   // 4. Root element
