@@ -43,8 +43,8 @@ PNG rows keep citing it. The Third Edition (2025) was compared for what a static
 - cICP has the highest precedence among the color chunks when a decoder understands it. Donner reads no color chunk,
   so a PNG tagged as PQ or HLG is drawn as if it were sRGB and looks wrong. This is the gap already recorded in
   `feat:css-color-4/tagged-images` and `feat:png/color-profile-iccp-srgb`.
-- One new requirement is not met: a palette index past the end of PLTE must be opaque black, and here it is
-  transparent black. It affects only malformed files and is noted on `feat:png/color-types`.
+- A palette index past the end of PLTE must be opaque black, and it is. It affects only malformed files and is noted on
+  `feat:png/color-types`.
 
 No PNG row was added, because no other Third Edition requirement binds a static decoder beyond the Second Edition rows.
 
@@ -509,7 +509,7 @@ Row keys by group:
 | `feat:svg2-embedded/rgb-image-to-rgba` | conformant | https://www.w3.org/TR/2026/CR-SVG2-20261006/embedded.html#ImageElement | A three-channel image is treated as RGBA with alpha 1. | n/a | donner/svg/resources/ImageLoader.cc:194-197 (decode with four requested channels) | resvg structure/image/external-jpeg.svg (active on TinyGolden and GeodeGolden) | - | - | - |
 | `feat:svg2-embedded/grayscale-image-to-rgba` | conformant-untested | https://www.w3.org/TR/2026/CR-SVG2-20261006/embedded.html#ImageElement | A single-channel image supplies all three color channels, alpha 1. | n/a | donner/svg/resources/ImageLoader.cc:194-197 (the decoder replicates gray into RGB) | donner/svg/resources/tests/ImageLoader_tests.cc:347 decodes a grayscale-with-alpha PNG but asserts only its size; no pixel assertion for a gray image | - | - | - |
 | `feat:svg2-conform/srgb-accuracy` | conformant | https://www.w3.org/TR/2026/CR-SVG2-20261006/conform.html#ConformingSVGViewers | sRGB color computations are accurate to within one 8-bit component value. | n/a | see feat:css-color-4/lab-lch-to-srgb-conversion and feat:css-color-4/opacity-multiply-rounding | the resvg suite thresholds (donner/svg/renderer/tests/resvg_test_suite.cc) | - | - | The known one-step truncation in Color::resolve stays inside this tolerance. |
-| `feat:png/color-types` | conformant | https://www.w3.org/TR/2003/REC-PNG-20031110/#13Decoders | Decoders shall support every valid combination of color type (grayscale, truecolor, indexed, grayscale with alpha, truecolor with alpha), bit depth and interlace method. | n/a | donner/base/encoding/PngDecoder.cc (`IsValidFormat`, `WriteRow`) | donner/base/encoding/tests/PngDecoder_tests.cc (`PngDecoderFormatTest`, AcceptsOnlyTheFormatsOfTheSpecification) | - | - | A palette index past the end of PLTE is transparent black; the Third Edition requires opaque black for it. donner/base/encoding/tests/PngShortPalette_tests.cc covers the current behavior. |
+| `feat:png/color-types` | conformant | https://www.w3.org/TR/2003/REC-PNG-20031110/#13Decoders | Decoders shall support every valid combination of color type (grayscale, truecolor, indexed, grayscale with alpha, truecolor with alpha), bit depth and interlace method. | n/a | donner/base/encoding/PngDecoder.cc (`IsValidFormat`, `WriteRow`) | donner/base/encoding/tests/PngDecoder_tests.cc (`PngDecoderFormatTest`, AcceptsOnlyTheFormatsOfTheSpecification) | - | - | A palette index past the end of PLTE is opaque black, as the Third Edition requires (donner/base/encoding/tests/PngShortPalette_tests.cc). |
 | `feat:png/bit-depths` | conformant | https://www.w3.org/TR/2003/REC-PNG-20031110/#11IHDR | Bit depths 1, 2, 4, 8 and 16 as allowed per color type. | n/a | donner/base/encoding/PngDecoder.cc (`IsValidFormat`, `SampleAt`; `WriteRow` keeps the high byte of 16-bit samples) | donner/base/encoding/tests/PngDecoder_tests.cc (`PngDecoderFormatTest`); resvg structure/image/embedded-16bit-png.svg (active on TinyGolden and GeodeGolden) | - | - | 16-bit precision is discarded, which the 8-bit pipeline cannot use anyway. |
 | `feat:png/transparency-trns` | conformant | https://www.w3.org/TR/2003/REC-PNG-20031110/#11tRNS | tRNS supplies palette alpha or a transparent color key. | n/a | donner/base/encoding/PngDecoder.cc (`AddTransparency`, `IsTransparent`) | donner/base/encoding/tests/PngDecoder_tests.cc (`Transparency/PngDecoderFormatTest`) | - | - | - |
 | `feat:png/interlace-adam7` | conformant | https://www.w3.org/TR/2003/REC-PNG-20031110/#13Progressive-display | Decoders are required to be able to read interlaced (Adam7) images. | n/a | donner/base/encoding/PngDecoder.cc (`kAdam7Passes`, `DecodePass`) | donner/base/encoding/tests/PngDecoder_tests.cc (`PngDecoderInterlaceTest`) | - | - | - |
@@ -550,7 +550,6 @@ Row keys by group:
 - `feat:svg2-embedded/grayscale-image-to-rgba`: a render test with a grayscale image. `donner/base/encoding/tests/PngDecoder_tests.cc` covers decoding one.
 - `feat:png/gamma-gama`, `feat:png/color-profile-iccp-srgb`, `feat:css-color-4/tagged-images`: a PNG with gAMA 1.0 and one with a display-p3 iCCP profile, expected values decided first.
 - `feat:png/crc-and-ancillary-chunks`: a PNG with a corrupted IDAT CRC.
-- `feat:png/color-types`: change `donner/base/encoding/tests/PngShortPalette_tests.cc` with the decoder if a palette index past the end of PLTE becomes opaque black.
 - `feat:jpeg/progressive`, `feat:jpeg/cmyk-ycck`: progressive, grayscale and Adobe CMYK JPEG decode tests.
 
 ## Unverified / could not fetch

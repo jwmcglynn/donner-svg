@@ -180,8 +180,7 @@ std::optional<ImageHeader> ReadImageHeader(std::span<const std::uint8_t> data) {
 /// What the chunks of a file say about its image.
 struct ImageLayout {
   ImageHeader header;
-  /// Every 8-bit index has an entry, so that no index in the pixel data needs a check. Entries that
-  /// the file does not define are transparent black.
+  /// Every 8-bit index has an entry, so that no index in the pixel data needs a check.
   std::array<Pixel, 256> palette{};
   std::size_t paletteSize = 0;  //!< Number of entries that the file defines.
   /// Samples of the color that is transparent, in an image without a palette or alpha channel.
@@ -194,7 +193,9 @@ std::optional<Error> AddPalette(std::span<const std::uint8_t> data, ImageLayout&
   if (data.size() > layout.palette.size() * 3u || data.size() % 3u != 0) {
     return Error::InvalidPalette;
   }
-  layout.palette.fill(Pixel{});
+  // SPEC: PNG 3, section 13.1 (Error handling): an index past the end of the palette is shown as
+  // opaque black.
+  layout.palette.fill(Pixel{0, 0, 0, 255});
   layout.paletteSize = data.size() / 3u;
   for (std::size_t i = 0; i < layout.paletteSize; ++i) {
     layout.palette[i] = Pixel{data[i * 3u], data[i * 3u + 1u], data[i * 3u + 2u], 255};

@@ -228,7 +228,7 @@ std::array<std::uint8_t, 4> ExpectedPixel(const FileSpec& spec, std::size_t x, s
     default: {
       const std::size_t index = spec.sample(x, y, 0);
       if (index >= spec.paletteSize) {
-        return {0, 0, 0, 0};
+        return {0, 0, 0, 255};
       }
       const bool hasAlpha = spec.hasTransparency && index < spec.transparency.size();
       return {spec.palette[index * 3u], spec.palette[index * 3u + 1u],
