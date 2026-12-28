@@ -618,8 +618,8 @@ Expected<std::string, WriteError> WriteXmlEntity(EntityHandle root, XmlEntityWri
   std::string out;
   const RcString* parentDefaultUri =
       options.parentDefaultNamespaceUri.has_value() ? &*options.parentDefaultNamespaceUri : nullptr;
-  if (std::optional<WriteError> err =
-          WriteEntityRecursive(*root.registry(), root.entity(), options, parentDefaultUri, 0, out)) {
+  if (std::optional<WriteError> err = WriteEntityRecursive(*root.registry(), root.entity(), options,
+                                                           parentDefaultUri, 0, out)) {
     return Unexpected(std::move(*err));
   }
   return out;

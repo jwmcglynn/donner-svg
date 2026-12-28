@@ -3446,6 +3446,9 @@ void EditorApp::endUndoGesture() {
   }
   pendingDocumentSourceUndo_ = std::move(undoGesture_);
   undoGesture_.reset();
+  if (!document_.hasPendingMutations()) {
+    consumePendingDocumentSourceUndo();
+  }
 }
 
 void EditorApp::refreshFirstSelectionCache() {

@@ -212,46 +212,14 @@ bool PaneMatchesPreviousSource(const svg::source::SourceView& sourceView,
   return matches(sourceView.paneText());
 }
 
-bool TouchesSpecialDoctypeOrEntityBytes(std::string_view text) {
-  if (text.find('&') != std::string_view::npos || text.find('%') != std::string_view::npos) {
-    return true;
-  }
-  bool sawDeclaration = false;
-  xml::Tokenize(text, [&](const xml::XMLToken& token) {
-    if (token.type == xml::XMLTokenType::Doctype || token.type == xml::XMLTokenType::Comment ||
-        token.type == xml::XMLTokenType::CData ||
-        token.type == xml::XMLTokenType::ProcessingInstruction) {
-      sawDeclaration = true;
-    }
-  });
-  return sawDeclaration;
-}
-
-bool DoctypeInternalSubsetRequiresFullReparse(const svg::source::SourceView& view,
-                                              std::size_t offset, std::size_t removedLength,
-                                              std::string_view replacement) {
-  if (!view.document().xmlDocument().declaresDoctypeInternalSubset()) {
-    return false;
-  }
-  if (offset < view.prologBytes() || TouchesSpecialDoctypeOrEntityBytes(replacement)) {
-    return true;
-  }
-  const std::string_view src = view.sourceText();
-  const std::size_t docStart = view.paneToDocumentOffset(offset);
-  const std::size_t docEnd =
-      std::min(src.size(), view.paneToDocumentOffset(offset + removedLength));
-  return docStart < docEnd && docStart < src.size() &&
-         TouchesSpecialDoctypeOrEntityBytes(src.substr(docStart, docEnd - docStart));
-}
-
 bool CanRunStructuredSourceEdit(const EditorApp& app, std::string_view previousSource,
                                 const SourceTextEdit& edit) {
+  (void)edit;
   if (!app.structuredEditingEnabled() || !app.hasDocument() || !app.document().hasSourceView()) {
     return false;
   }
   const svg::source::SourceView& sourceView = app.document().sourceView();
-  if (DoctypeInternalSubsetRequiresFullReparse(sourceView, edit.offset, edit.removedLength,
-                                               edit.replacement) ||
+  if (sourceView.document().xmlDocument().declaresDoctypeInternalSubset() ||
       ContainsCompleteDoctype(edit.replacement)) {
     return false;
   }
@@ -385,20 +353,12 @@ bool ApplyRefusedBatchAsOneEdit(EditorApp& app, std::string_view newSource,
 bool IntentBatchRequiresFullReparse(const EditorApp& app,
                                     const std::vector<SourceEditIntent>& intents,
                                     std::string_view newSource) {
+  (void)intents;
   if (!app.hasDocument() || !app.document().hasSourceView()) {
     return false;
   }
-  if (ContainsCompleteDoctype(newSource)) {
-    return true;
-  }
-  const svg::source::SourceView& view = app.document().sourceView();
-  if (!view.document().xmlDocument().declaresDoctypeInternalSubset()) {
-    return false;
-  }
-  return std::ranges::any_of(intents, [&view](const SourceEditIntent& intent) {
-    return DoctypeInternalSubsetRequiresFullReparse(view, intent.offset, intent.removedLength,
-                                                    intent.replacement);
-  });
+  return app.document().sourceView().document().xmlDocument().declaresDoctypeInternalSubset() ||
+         ContainsCompleteDoctype(newSource);
 }
 
 /// Apply each edit intent through `SourceView`.

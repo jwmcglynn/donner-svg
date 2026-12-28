@@ -425,9 +425,10 @@ std::string DefaultNamespaceAtNode(
   return {};
 }
 
-std::string ResolveNodeDefaultNamespace(
-    const Registry& registry, Entity cur, const std::string& inheritedDefault,
-    std::unordered_map<Entity, std::string>& defaultOverrides, std::vector<TreeChange>& out) {
+std::string ResolveNodeDefaultNamespace(const Registry& registry, Entity cur,
+                                        const std::string& inheritedDefault,
+                                        std::unordered_map<Entity, std::string>& defaultOverrides,
+                                        std::vector<TreeChange>& out) {
   if (const auto it = defaultOverrides.find(cur); it != defaultOverrides.end()) {
     return it->second;
   }
@@ -903,9 +904,9 @@ bool IsAsciiWhitespaceByte(char ch) {
 }
 
 Expected<void, DomError> AppendOutsideRootAttribute(SourceViewImpl& impl, Pending& pending,
-                                                      std::size_t start, std::string_view probe,
-                                                      const xml::XMLQualifiedNameRef& attrName,
-                                                      std::string_view value) {
+                                                    std::size_t start, std::string_view probe,
+                                                    const xml::XMLQualifiedNameRef& attrName,
+                                                    std::string_view value) {
   const std::optional<RcString> escaped = xml::EscapeAttributeValue(value, '"');
   const std::optional<std::size_t> relInsert = FindOpeningTagInsertOffset(probe, 0, probe.size());
   if (!escaped.has_value() || !relInsert.has_value()) {
@@ -1560,8 +1561,8 @@ bool ExceedsMaxSourceSize(const SourceViewImpl& impl, const Pending& pending) {
   return newTotal > impl.options.maximumSourceSize && newTotal > currentTotal;
 }
 
-std::optional<std::pair<std::size_t, std::size_t>> ComputeCanvasRetryScope(const Pending& pending,
-                                                                            std::size_t prologBytes) {
+std::optional<std::pair<std::size_t, std::size_t>> ComputeCanvasRetryScope(
+    const Pending& pending, std::size_t prologBytes) {
   if (pending.removedDoctype || pending.byteDeltas.empty()) {
     return std::nullopt;
   }

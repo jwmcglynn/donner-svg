@@ -1210,32 +1210,83 @@ void MatchRemainingNodes(Registry& reg, std::span<const Entity> oldSlice,
   }
 }
 
-void AdvanceOldCursorPastKept(const xml::XMLNode& newNode, const SiblingRun& run,
-                              std::span<const Entity> oldSlice, std::size_t& oldCursor) {
-  const std::size_t keepIdx = *ParseKeepIndex(newNode, run);
-  if (run.kept[keepIdx].entities.empty()) {
+Entity EmitRenamedElement(xml::XMLDocument& dstDoc, Entity oldEl, const xml::XMLNode& newEl,
+                          const SiblingRun& run, PendingCommitState& state) {
+  Registry& reg = dstDoc.registry();
+  xml::XMLNode replacement = CreateNodeOfType(dstDoc, newEl);
+  const Entity replacementEntity = replacement.entityHandle().entity();
+  state.matchedOld.insert(oldEl);
+  state.lengthUpdates.push_back({replacementEntity, LengthsForParsedNode(newEl, run)});
+  state.changes.push_back(TreeChange::ReplaceElementKeepingChildren(EntityHandle(reg, oldEl),
+                                                                    replacement.entityHandle()));
+  state.toProject.push_back({replacementEntity, true});
+  DiffElementChildren(dstDoc, newEl, oldEl, replacementEntity, run, state);
+  return replacementEntity;
+}
+
+void AdvanceUnmatchedOrPlacedCursor(std::span<const Entity> oldSlice,
+                                    const std::vector<bool>& matchedOld,
+                                    const std::vector<bool>& placedOld, std::size_t& oldCursor) {
+  while (oldCursor < oldSlice.size() && (!matchedOld[oldCursor] || placedOld[oldCursor])) {
+    ++oldCursor;
+  }
+}
+
+void MarkOneKeptEntityPlaced(Entity keptEntity, std::span<const Entity> oldSlice,
+                             std::vector<bool>& placedOld, std::size_t& keptScan) {
+  while (keptScan < oldSlice.size() && oldSlice[keptScan] != keptEntity) {
+    ++keptScan;
+  }
+  if (keptScan < oldSlice.size()) {
+    placedOld[keptScan] = true;
+    ++keptScan;
     return;
   }
-  const Entity lastKept = run.kept[keepIdx].entities.back();
-  for (std::size_t oi = oldCursor; oi < oldSlice.size(); ++oi) {
-    if (oldSlice[oi] == lastKept) {
-      oldCursor = oi + 1;
+  for (std::size_t oi = 0; oi < oldSlice.size(); ++oi) {
+    if (oldSlice[oi] == keptEntity) {
+      placedOld[oi] = true;
       return;
     }
   }
 }
 
-void EmitRenamedElement(xml::XMLDocument& dstDoc, Entity oldEl, const xml::XMLNode& newEl,
-                        const SiblingRun& run, PendingCommitState& state) {
+bool MarkKeptPlaceholderPlaced(const xml::XMLNode& newNode, const SiblingRun& run,
+                               std::span<const Entity> oldSlice, PendingCommitState& state,
+                               std::vector<bool>& placedOld, std::size_t& keptScan) {
+  const std::optional<std::size_t> keepIdx = ParseKeepIndex(newNode, run);
+  if (!keepIdx.has_value() || *keepIdx >= run.kept.size()) {
+    return false;
+  }
+  for (const Entity keptEntity : run.kept[*keepIdx].entities) {
+    state.matchedOld.insert(keptEntity);
+    MarkOneKeptEntityPlaced(keptEntity, oldSlice, placedOld, keptScan);
+  }
+  return true;
+}
+
+bool PlaceMatchedSibling(xml::XMLDocument& dstDoc, Entity targetParent,
+                         std::span<const Entity> oldSlice, std::size_t oi,
+                         const xml::XMLNode& newNode, EntityHandle refAfter, const SiblingRun& run,
+                         PendingCommitState& state, std::vector<bool>& placedOld,
+                         std::size_t& oldCursor) {
   Registry& reg = dstDoc.registry();
-  xml::XMLNode replacement = CreateNodeOfType(dstDoc, newEl);
-  state.matchedOld.insert(oldEl);
-  state.lengthUpdates.push_back(
-      {replacement.entityHandle().entity(), LengthsForParsedNode(newEl, run)});
-  state.changes.push_back(TreeChange::ReplaceElementKeepingChildren(EntityHandle(reg, oldEl),
-                                                                    replacement.entityHandle()));
-  state.toProject.push_back({replacement.entityHandle().entity(), true});
-  DiffElementChildren(dstDoc, newEl, oldEl, replacement.entityHandle().entity(), run, state);
+  const Entity oldEntity = oldSlice[oi];
+  Entity liveEntity = oldEntity;
+  if (MatchSameTagOrValue(reg, oldEntity, newNode)) {
+    DiffMatchedElement(dstDoc, oldEntity, newNode, run, state);
+  } else {
+    liveEntity = EmitRenamedElement(dstDoc, oldEntity, newNode, run, state);
+  }
+  placedOld[oi] = true;
+  if (oi == oldCursor) {
+    ++oldCursor;
+    return false;
+  }
+  const EntityHandle ref =
+      oldCursor < oldSlice.size() ? EntityHandle(reg, oldSlice[oldCursor]) : refAfter;
+  state.changes.push_back(
+      TreeChange::InsertNode(EntityHandle(reg, targetParent), EntityHandle(reg, liveEntity), ref));
+  return true;
 }
 
 void DiffSiblingSlice(xml::XMLDocument& dstDoc, Entity targetParent,
@@ -1244,26 +1295,24 @@ void DiffSiblingSlice(xml::XMLDocument& dstDoc, Entity targetParent,
   Registry& reg = dstDoc.registry();
   std::vector<std::optional<std::size_t>> matchOfNew(newNodes.size());
   std::vector<bool> matchedOld(oldSlice.size(), false);
+  std::vector<bool> placedOld(oldSlice.size(), false);
   MarkKeptInPlan(oldSlice, newNodes, run, matchedOld);
   MatchPrefixAndSuffix(reg, oldSlice, newNodes, run, matchOfNew, matchedOld);
   MatchRemainingNodes(reg, oldSlice, newNodes, run, matchOfNew, matchedOld);
 
   std::size_t oldCursor = 0;
+  std::size_t keptScan = 0;
   bool insertedAny = false;
   for (std::size_t ni = 0; ni < newNodes.size(); ++ni) {
+    AdvanceUnmatchedOrPlacedCursor(oldSlice, matchedOld, placedOld, oldCursor);
     const xml::XMLNode& newNode = newNodes[ni];
-    if (MarkKeptEntitiesMatched(newNode, run, state)) {
-      AdvanceOldCursorPastKept(newNode, run, oldSlice, oldCursor);
+    if (MarkKeptPlaceholderPlaced(newNode, run, oldSlice, state, placedOld, keptScan)) {
       continue;
     }
     if (matchOfNew[ni].has_value()) {
-      const Entity oldEntity = oldSlice[*matchOfNew[ni]];
-      if (MatchSameTagOrValue(reg, oldEntity, newNode)) {
-        DiffMatchedElement(dstDoc, oldEntity, newNode, run, state);
-      } else {
-        EmitRenamedElement(dstDoc, oldEntity, newNode, run, state);
-      }
-      oldCursor = std::max(oldCursor, *matchOfNew[ni] + 1);
+      insertedAny = PlaceMatchedSibling(dstDoc, targetParent, oldSlice, *matchOfNew[ni], newNode,
+                                        refAfter, run, state, placedOld, oldCursor) ||
+                    insertedAny;
       continue;
     }
     const Entity inserted = CloneParsedSubtree(dstDoc, newNode, run, state);
@@ -1464,13 +1513,13 @@ bool HasInvalidStyleElementChild(const xml::XMLNode& node, const SiblingRun& run
                        tag.name == "style";
   for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
        child = child->nextSibling()) {
-    if (child->type() != xml::XMLNode::Type::Element) {
+    if (child->type() != xml::XMLNode::Type::Element || ParseKeepIndex(*child, run).has_value()) {
       continue;
     }
     if (isStyle) {
       return true;
     }
-    if (!ParseKeepIndex(*child, run).has_value() && HasInvalidStyleElementChild(*child, run)) {
+    if (HasInvalidStyleElementChild(*child, run)) {
       return true;
     }
   }
@@ -2841,9 +2890,9 @@ std::size_t SourceViewImpl::retryDraftsImpl(
       256u * 1024u,
       std::max<std::uint64_t>(4096u, static_cast<std::uint64_t>(sourceText.size()) * 2u));
   std::size_t totalAccepted = 0;
-  while (!drafts.empty() && (bytesRead - startBytesRead) < maxRetryBytes &&
-         RetryOneDraftPass(*this, startBytesRead, maxRetryBytes, allowFullDocumentReparse,
-                           docScope)) {
+  while (
+      !drafts.empty() && (bytesRead - startBytesRead) < maxRetryBytes &&
+      RetryOneDraftPass(*this, startBytesRead, maxRetryBytes, allowFullDocumentReparse, docScope)) {
     ++totalAccepted;
   }
   retryingDrafts = false;
@@ -2938,8 +2987,8 @@ bool TryMatchDraftGap(const SourceDraft& draft, std::size_t docCursor, std::size
   return true;
 }
 
-bool TryMatchTrailingCleanGap(std::size_t sourceSize, std::size_t docCursor,
-                              std::size_t paneCursor, std::size_t paneStart, std::size_t paneEnd,
+bool TryMatchTrailingCleanGap(std::size_t sourceSize, std::size_t docCursor, std::size_t paneCursor,
+                              std::size_t paneStart, std::size_t paneEnd,
                               std::string_view replacement,
                               SourceDraftList::ResolvedPaneEdit& outResolved) {
   const std::size_t cleanLen = sourceSize > docCursor ? sourceSize - docCursor : 0;

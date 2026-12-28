@@ -85,7 +85,6 @@ Expected<std::string, xml::WriteError> WriteSvg(const SVGDocument& document) {
   DocumentReadAccess access = document.readAccess();
   xml::internal::XmlEntityWriteOptions options = SvgWriteOptions();
   options.rootNamespaceUri = xml::components::kSvgNamespaceUri;
-  options.isInRootNamespace = &IsInSvgNamespace;
 
   const EntityHandle rootHandle = document.rootEntityHandle();
   std::string out;

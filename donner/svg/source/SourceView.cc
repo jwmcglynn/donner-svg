@@ -560,9 +560,8 @@ private:
 
 }  // namespace
 
-bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity,
-                                    std::string_view source, bool* outHasEntityExpanded,
-                                    bool allowEntityExpanded) {
+bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity, std::string_view source,
+                                    bool* outHasEntityExpanded, bool allowEntityExpanded) {
   bool rootWasBlockHead = false;
   if (const auto* existing = registry.try_get<SourceNodeLengths>(rootEntity)) {
     rootWasBlockHead = existing->isBlockHead;
