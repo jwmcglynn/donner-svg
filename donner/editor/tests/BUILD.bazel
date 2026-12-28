@@ -707,6 +707,7 @@ donner_cc_test(
     srcs = ["SourcePaneKeepsDocument_tests.cc"],
     deps = [
         "//donner/base",
+        "//donner/editor:command_queue",
         "//donner/editor:document_sync_controller",
         "//donner/editor:editor_app",
         "//donner/editor:source_edit_intent",
