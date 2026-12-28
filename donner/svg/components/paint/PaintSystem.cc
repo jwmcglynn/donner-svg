@@ -381,22 +381,16 @@ void PaintSystem::initializeComputedPattern(EntityHandle handle,
 
   Registry& registry = *handle.registry();
 
-  //
-  // 1. Inherit attributes following the `href` attribute inheritance chain.
-  //
   const std::vector<Entity> inheritanceChain = getInheritanceChain(handle, warningSink);
   for (auto it = inheritanceChain.rbegin(); it != inheritanceChain.rend(); ++it) {
     ApplyPatternAttributes(EntityHandle(registry, *it), computedPattern);
   }
   InheritPaintTransform(handle, inheritanceChain);
 
-  //
-  // 2. Resolve the pattern size attributes
-  //
   const auto& style = handle.get<ComputedStyleComponent>();
 
-  // If patternUnits are objectBoundingBox, we want to evaluate percentages to [0, 1]. Otherwise
-  // evaluate to userUnits.
+  // SPEC: SVG 2 section 14.3.1 (Attributes of pattern): with `objectBoundingBox`, the lengths and
+  // percentages are fractions of the bounding box.
   const Box2d tileViewBox = (computedPattern.patternUnits == PatternUnits::ObjectBoundingBox)
                                 ? Box2d(Vector2d(), Vector2d(1.0, 1.0))
                                 : LayoutSystem().getViewBoxAround(handle);

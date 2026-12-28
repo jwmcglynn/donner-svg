@@ -1296,8 +1296,8 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
   }
 
   const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
-  // For paints inherited via `context-fill` / `context-stroke`, objectBoundingBox units resolve
-  // against the context element's bounding box instead of the consuming shape's.
+  // SPEC: SVG 2 section 13.2 (Specifying paint): a paint server used through `context-fill` or
+  // `context-stroke` has the coordinate space and the bounding box of the context element.
   const Box2d pathBounds =
       ref.contextRemap
           ? ref.contextRemap->contextBounds
@@ -1318,15 +1318,13 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
   const Transform2d patternContentFromPatternTile =
       PatternContentFromPatternTile(pattern, rect, pathBounds);
 
-  // Resolve the pattern's own transform (patternTransform attribute).
   const auto* maybeTransformComponent =
       target.try_get<components::ComputedLocalTransformComponent>();
   Transform2d contextFromPattern;
   if (maybeTransformComponent) {
     const Vector2d origin = maybeTransformComponent->transformOrigin;
-    // Pivot order matches shapes (LayoutSystem::getEntityFromParentTransform, #609):
-    // `Translate(-origin)*M*Translate(origin)` (left-first `operator*`). The reversed order
-    // offsets the pattern tile away from its `transform-origin` pivot (#621).
+    // INVARIANT: The order of the pivot is that of shapes. The reversed order moves the tile away
+    // from its `transform-origin` (#621).
     const FontMetrics patternFontMetrics =
         components::LayoutSystem::resolveFontMetrics(*target.registry(), target.entity(), viewBox);
     const std::optional<Transform2d> maybeParentFromEntity =
@@ -1339,8 +1337,6 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
         Transform2d::Translate(-origin) * *maybeParentFromEntity * Transform2d::Translate(origin);
   }
 
-  // Context paints are positioned in the context element's user space, then remapped into the
-  // consuming entity's local space.
   const Transform2d entityFromContextTransform =
       ref.contextRemap ? ref.contextRemap->entityFromContextTransform : Transform2d();
   const Transform2d targetFromPattern =

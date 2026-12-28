@@ -54,7 +54,6 @@ gpu::Texture GeodeTextureEncoder::uploadRgba8Texture(const GeodeGpuContext& cont
   const gpu::Extent2d writeSize{width, height};
 
   if (unpaddedBytesPerRow == paddedBytesPerRow) {
-    // Fast path - source rows already carry the required pitch. Upload directly.
     const size_t byteCount = static_cast<size_t>(unpaddedBytesPerRow) * height;
     const gpu::Status written = context.gpuDevice->writeTexture(
         texture, std::span<const uint8_t>(rgbaPixels, byteCount), layout, writeSize);
@@ -62,10 +61,6 @@ gpu::Texture GeodeTextureEncoder::uploadRgba8Texture(const GeodeGpuContext& cont
       return gpu::Texture();
     }
   } else {
-    // Slow path - copy into a padded staging buffer. `std::vector` is the
-    // allowed allocation path (stdlib, not raw malloc/free). We size-cap on
-    // the same uint32_t x uint32_t x 4 that the GPU already accepted for
-    // the texture, so overflow is not a concern here.
     std::vector<uint8_t> staging(static_cast<size_t>(paddedBytesPerRow) * height, 0u);
     for (uint32_t y = 0; y < height; ++y) {
       std::memcpy(staging.data() + static_cast<size_t>(y) * paddedBytesPerRow,
@@ -399,8 +394,8 @@ bool FillTexelMapping(gpu::Device& device, const gpu::Texture& texture, const fl
     return true;
   }
 #ifndef NDEBUG
-  // Linear, nearest, cubic, and anchored sampling map pixels back through targetFromLocal, which
-  // must be the mapping the MVP rasterizes the quad with.
+  // INVARIANT: The sampling maps the pixels back through targetFromLocal, so that must be the
+  // mapping of the MVP.
   float expectedMvp[16];
   GeodeTextureEncoder::BuildClipFromLocal(params.targetFromLocal, targetWidth, targetHeight,
                                           expectedMvp);
@@ -411,7 +406,7 @@ bool FillTexelMapping(gpu::Device& device, const gpu::Texture& texture, const fl
   (void)targetWidth;
   (void)targetHeight;
 #endif
-  // A texture this device can draw always has a descriptor.
+  // INVARIANT: A texture that this device can draw always has a descriptor.
   const gpu::Result<gpu::TextureDescriptor> descriptor = device.textureDescriptor(texture);
   assert(descriptor.hasResult() && "texel mapping needs the source texture's dimensions");
   if (descriptor.hasError()) {
