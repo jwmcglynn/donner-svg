@@ -26,7 +26,6 @@ struct ClassSelector {
   /// Destructor.
   ~ClassSelector() noexcept = default;
 
-  // Moveable and copyable.
   /// Move constructor.
   ClassSelector(ClassSelector&&) = default;
   /// Move assignment operator.
@@ -50,7 +49,6 @@ struct ClassSelector {
    */
   template <ElementLike T>
   bool matches(const T& element, SelectorTraversalBudget* traversalBudget = nullptr) const {
-    // Matching is equivalent to `[class=~name]`.
     const RcString className = element.className();
     return details::MatchesWhitespaceTokenBudgeted(
         std::string_view(className), traversalBudget,

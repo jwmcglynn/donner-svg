@@ -135,7 +135,6 @@ private:
         lastOffset_ = token.offset();
 
         if (token.is<Token::Whitespace>()) {
-          // Skip.
           components_ = components_.subspan(1);
         } else {
           next_ = std::move(token);
@@ -228,10 +227,8 @@ public:
       } else if (token.is<Token::Ident>()) {
         auto ident = std::move(token.get<Token::Ident>());
 
-        // Comparisons are case-insensitive, convert token to lowercase.
         const std::string name = StringUtils::ToLowerAscii(ident.value);
 
-        // TODO: <system-color>
         if (auto color = Color::ByName(name)) {
           return color.value();
         } else {
@@ -310,7 +307,6 @@ public:
                               std::span<const css::ComponentValue> components) {
     FunctionParameterParser rgbParams(functionName, components);
 
-    // A comma after the first component selects the legacy syntax.
     const bool redIsNone = rgbParams.trySkipNone();
     std::optional<Token> firstToken;
     if (!redIsNone) {
@@ -426,9 +422,8 @@ public:
     return unexpectedTokenError(functionName, token);
   }
 
-  // Returns the hue in degrees if set.
-  // Based on https://www.w3.org/TR/css-color-4/#hue-syntax and
-  // https://www.w3.org/TR/css-values-3/#angles
+  /// Parse a hue and return it in degrees, per https://www.w3.org/TR/css-color-4/#hue-syntax and
+  /// https://www.w3.org/TR/css-values-3/#angles.
   ParseResult<double> parseHue(FunctionParameterParser& params) {
     auto angleResult = params.next();
     if (angleResult.hasError()) {
@@ -439,7 +434,6 @@ public:
     if (angleToken.is<Token::Number>()) {
       return angleToken.get<Token::Number>().value;
     } else if (angleToken.is<Token::Dimension>()) {
-      // TODO: Factor this out into a DimensionUtils or Angle type.
       const auto& dimension = angleToken.get<Token::Dimension>();
       const RcString suffix = dimension.suffixString;
 
@@ -476,7 +470,6 @@ public:
       return std::move(hueResult.error());
     }
 
-    // A comma after the first component selects the legacy syntax.
     const bool isLegacy = hslParams.trySkipComma();
     if (isLegacy && hueIsNone) {
       return noneInLegacySyntaxError(functionName);
@@ -529,7 +522,6 @@ public:
       return 0xFF;
     }
 
-    // Parse alpha, but first skip either a comma if commas are used, or a '/' if not.
     if (auto error = (isLegacy ? params.requireComma() : params.requireSlash())) {
       return std::move(error.value());
     }
@@ -752,8 +744,9 @@ private:
   static double clampUnitInterval(double value) { return clampRange(value, 0.0, 1.0); }
 
   static double normalizeAngleDegrees(double angleDegrees) {
-    // Beyond 2^53 turns, IEEE-754 double spacing exceeds 360deg; clamp out-of-range angles to a
-    // multiple of 360deg per CSS Values 4 section 5.
+    // SPEC: CSS Values 4, section 5 (Numeric Data Types): an angle outside the supported range is
+    // clamped to a multiple of 360deg. From 2^53 turns on, adjacent doubles are more than 360deg
+    // apart, so the position within the turn is lost.
     constexpr double kMaxPeriodicAngleDegrees = 360.0 * 9007199254740992.0;
     if (!std::isfinite(angleDegrees) || std::abs(angleDegrees) >= kMaxPeriodicAngleDegrees) {
       return 0.0;
@@ -770,14 +763,10 @@ private:
   }
 
   static uint8_t percentageToChannel(double number) {
-    // Convert 100 -> 255.
     return RoundToChannel(number / 100.0 * 255.0);
   }
 
-  static uint8_t numberToAlpha(double number) {
-    // Like RoundToChannel, except in the range of [0, 1].
-    return RoundToChannel(number * 255.0);
-  }
+  static uint8_t numberToAlpha(double number) { return RoundToChannel(number * 255.0); }
 
   static unsigned int fromHex(unsigned char ch) {
     assert(std::isxdigit(static_cast<unsigned char>(ch)));

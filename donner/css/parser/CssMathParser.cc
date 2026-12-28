@@ -999,7 +999,8 @@ ParseResult<int> ParseMathInteger(const css::ComponentValue& component, int minC
     return MathError("CSS math integer cannot depend on layout-relative units",
                      component.sourceOffset());
   }
-  // CSS Values 4 #combine-integers: round to nearest integer, half toward +infinity.
+  // SPEC: CSS Values 4, section 5.2 (Integers): a value halfway between two integers is rounded
+  // toward +infinity, also when it is negative.
   const double rounded = std::floor(numberResult.result().constantValue + 0.5);
   return static_cast<int>(
       std::clamp(rounded, static_cast<double>(minClamp), static_cast<double>(maxClamp)));

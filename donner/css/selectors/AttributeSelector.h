@@ -225,7 +225,6 @@ struct AttributeSelector {
   /// Destructor.
   ~AttributeSelector() noexcept = default;
 
-  // Moveable and copyable.
   /// Move constructor.
   AttributeSelector(AttributeSelector&&) noexcept = default;
   /// Move assignment operator.
@@ -263,7 +262,6 @@ struct AttributeSelector {
       return false;
     }
 
-    // If there's no additional condition, the attribute existing constitutes a match.
     return !matcher || valueMatches(matcher.value(), maybeValue.value(), traversalBudget);
   }
 
@@ -340,7 +338,6 @@ private:
       const std::optional<RcString> maybeValue = element.getAttribute(attributeName);
       assert(maybeValue.has_value() && "Element should exist from findMatchingAttributes");
 
-      // If there's no additional condition, the attribute existing constitutes a match.
       if (!matcher || valueMatches(matcher.value(), maybeValue.value(), traversalBudget)) {
         return true;
       }

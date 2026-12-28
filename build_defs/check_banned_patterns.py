@@ -1124,10 +1124,7 @@ _UNLINKED_TODO_REMEDIATION = (
 _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/base/xml/tests/XMLNode_tests.cc": 1,
     "donner/base/xml/tests/XMLParser_tests.cc": 1,
-    "donner/css/parser/ColorParser.cc": 2,
-    "donner/css/parser/SelectorParser.cc": 4,
     "donner/css/parser/tests/SelectorParser_tests.cc": 1,
-    "donner/css/selectors/TypeSelector.h": 1,
     "donner/editor/TextEditor.cc": 3,
     "donner/editor/TextEditor.h": 1,
     "donner/svg/ElementAttributeApply.cc": 3,
@@ -1164,6 +1161,7 @@ _CLASSIFIED_COMMENT_PATHS: Tuple[str, ...] = (
     "donner/base/fonts/",
     "donner/base/parser/",
     "donner/base/tasks/",
+    "donner/css/",
 )
 
 

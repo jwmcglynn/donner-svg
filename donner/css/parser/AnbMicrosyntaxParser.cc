@@ -134,9 +134,9 @@ public:
 
     const bool hasLeadingPlus = firstTokenResult.result().type == AnbToken::Type::Plus;
     if (hasLeadingPlus) {
-      // From the spec: When a plus sign (+) precedes an ident starting with "n", there must be no
-      // whitespace between the two tokens, or else the tokens do not match the above grammar.
-      // Whitespace is valid (and ignored) between any other two tokens.
+      // SPEC: CSS Syntax 3, section 6.2 (The <a-n-plus-b> type): no whitespace is allowed between a
+      // plus sign and an ident that starts with "n", so it is not skipped here. It is allowed
+      // between any other two tokens.
       firstTokenResult = consumeToken();
     }
 
@@ -149,66 +149,46 @@ public:
     const std::optional<AnbToken::Type> maybeSecondTokenType = peekNextTokenType();
 
     if (!hasLeadingPlus) {
-      // odd | even |
       if (firstToken.type == AnbToken::Type::Odd) {
         return AnbValue{2, 1};
       } else if (firstToken.type == AnbToken::Type::Even) {
         return AnbValue{2, 0};
-      }
-      // <integer> |
-      else if (firstToken.type == AnbToken::Type::SignedInteger ||
-               firstToken.type == AnbToken::Type::SignlessInteger) {
+      } else if (firstToken.type == AnbToken::Type::SignedInteger ||
+                 firstToken.type == AnbToken::Type::SignlessInteger) {
         return AnbValue{0, firstToken.value.value()};
-      }
-
-      // <n-dimension> |
-      else if (firstToken.type == AnbToken::Type::NDimension) {
+      } else if (firstToken.type == AnbToken::Type::NDimension) {
         if (!maybeSecondTokenType.has_value()) {
           return AnbValue{firstToken.value.value(), 0};
-        }
-        // <n-dimension> <signed-integer> |
-        else if (maybeSecondTokenType == AnbToken::Type::SignedInteger) {
+        } else if (maybeSecondTokenType == AnbToken::Type::SignedInteger) {
           return AnbValue{firstToken.value.value(), consumeToken().result().value.value()};
-        }
-        // <n-dimension> ['+' | '-'] <signless-integer>
-        else if (maybeSecondTokenType == AnbToken::Type::Plus ||
-                 maybeSecondTokenType == AnbToken::Type::Minus) {
+        } else if (maybeSecondTokenType == AnbToken::Type::Plus ||
+                   maybeSecondTokenType == AnbToken::Type::Minus) {
           const AnbToken secondToken = consumeToken().result();
           skipWhitespace();
 
           if (peekNextTokenType() == AnbToken::Type::SignlessInteger) {
             const AnbToken thirdToken = consumeToken().result();
 
-            // A is the dimension's value. B is the integer's value. If a '-'
-            // was provided between the two, B is instead the negation of the
-            // integer's value.
             return AnbValue{firstToken.value.value(), secondToken.type == AnbToken::Type::Minus
                                                           ? -thirdToken.value.value()
                                                           : thirdToken.value.value()};
           }
         }
-      }
-      // -n |
-      else if (firstToken.type == AnbToken::Type::MinusN) {
+      } else if (firstToken.type == AnbToken::Type::MinusN) {
         if (!maybeSecondTokenType.has_value()) {
           return AnbValue{-1, 0};
         } else {
-          // -n <signed-integer> |
           if (maybeSecondTokenType == AnbToken::Type::SignedInteger) {
             const AnbToken secondToken = consumeToken().result();
             return AnbValue{-1, secondToken.value.value()};
-          }
-          // -n ['+' | '-'] <signless-integer>
-          else if (maybeSecondTokenType == AnbToken::Type::Plus ||
-                   maybeSecondTokenType == AnbToken::Type::Minus) {
+          } else if (maybeSecondTokenType == AnbToken::Type::Plus ||
+                     maybeSecondTokenType == AnbToken::Type::Minus) {
             const AnbToken secondToken = consumeToken().result();
             skipWhitespace();
 
             if (peekNextTokenType() == AnbToken::Type::SignlessInteger) {
               const AnbToken thirdToken = consumeToken().result();
 
-              // A is -1. B is the integer's value. If a '-' was provided between
-              // the two, B is instead the negation of the integer's value.
               return AnbValue{-1, secondToken.type == AnbToken::Type::Minus
                                       ? -thirdToken.value.value()
                                       : thirdToken.value.value()};
@@ -218,49 +198,31 @@ public:
             }
           }
         }
-      }
-
-      // <ndashdigit-dimension> |
-      else if (firstToken.type == AnbToken::Type::NDashDigitDimension) {
+      } else if (firstToken.type == AnbToken::Type::NDashDigitDimension) {
         return AnbValue{firstToken.value.value(), -firstToken.digitValue.value()};
-      }
-      // <dashndashdigit-ident> |
-      else if (firstToken.type == AnbToken::Type::DashNDashDigitIdent) {
+      } else if (firstToken.type == AnbToken::Type::DashNDashDigitIdent) {
         return AnbValue{-1, -firstToken.digitValue.value()};
-      }
-
-      // <ndash-dimension> <signless-integer> |
-      else if (firstToken.type == AnbToken::Type::NDashDimension &&
-               maybeSecondTokenType == AnbToken::Type::SignlessInteger) {
+      } else if (firstToken.type == AnbToken::Type::NDashDimension &&
+                 maybeSecondTokenType == AnbToken::Type::SignlessInteger) {
         return AnbValue{firstToken.value.value(), -consumeToken().result().value.value()};
-      }
-      // -n- <signless-integer> |
-      else if (firstToken.type == AnbToken::Type::MinusNMinus &&
-               maybeSecondTokenType == AnbToken::Type::SignlessInteger) {
+      } else if (firstToken.type == AnbToken::Type::MinusNMinus &&
+                 maybeSecondTokenType == AnbToken::Type::SignlessInteger) {
         return AnbValue{-1, -consumeToken().result().value.value()};
       }
     }
 
-    // Either does or does not have leading plus.
-    // If there is a leading plus, firstToken will be the first non-'+' token.
-
-    // '+'? <ndashdigit-ident> |
     if (firstToken.type == AnbToken::Type::NDashDigitIdent) {
       return AnbValue{1, -firstToken.digitValue.value()};
     } else if (firstToken.type == AnbToken::Type::N) {
-      // '+'? n
       if (!maybeSecondTokenType.has_value()) {
         return AnbValue{1, 0};
       }
 
-      // '+'? n <signed-integer> |
       if (maybeSecondTokenType == AnbToken::Type::SignedInteger) {
         const AnbToken secondToken = consumeToken().result();
         return AnbValue{1, secondToken.value.value()};
-      }
-      // '+'? n ['+' | '-'] <signless-integer> |
-      else if (maybeSecondTokenType == AnbToken::Type::Plus ||
-               maybeSecondTokenType == AnbToken::Type::Minus) {
+      } else if (maybeSecondTokenType == AnbToken::Type::Plus ||
+                 maybeSecondTokenType == AnbToken::Type::Minus) {
         const AnbToken secondToken = consumeToken().result();
         skipWhitespace();
 
@@ -268,16 +230,12 @@ public:
             maybeThirdTokenType == AnbToken::Type::SignlessInteger) {
           const AnbToken thirdToken = consumeToken().result();
 
-          // A is 1, respectively. B is the integer's value. If a '-' was provided
-          // between the two, B is instead the negation of the integer's value.
           return AnbValue{1, secondToken.type == AnbToken::Type::Minus ? -thirdToken.value.value()
                                                                        : thirdToken.value.value()};
         }
       }
-    }
-    // '+'? n- <signless-integer> |
-    else if (firstToken.type == AnbToken::Type::NMinus &&
-             maybeSecondTokenType == AnbToken::Type::SignlessInteger) {
+    } else if (firstToken.type == AnbToken::Type::NMinus &&
+               maybeSecondTokenType == AnbToken::Type::SignlessInteger) {
       return AnbValue{1, -consumeToken().result().value.value()};
     }
 
@@ -336,7 +294,6 @@ private:
     if (token.is<Token::Delim>()) {
       const auto& delim = token.get<Token::Delim>();
 
-      // '+' or '-'
       if (delim.value == '+') {
         return AnbToken(AnbToken::Type::Plus);
       } else if (delim.value == '-') {
@@ -346,17 +303,11 @@ private:
       auto dimension = std::move(token.get<Token::Dimension>());
 
       if (dimension.type == NumberType::Integer) {
-        // <n-dimension> is a <dimension-token> with its type flag set to
-        // "integer", and a unit that is an ASCII case-insensitive match for "n"
         if (dimension.suffixString.equalsLowercase("n")) {
           return makeIntegerToken(AnbToken::Type::NDimension, dimension.value, tokenOffset);
-        }
-        // <ndashdigit-dimension> is a <dimension-token> with its type flag set
-        // to "integer", and a unit that is an ASCII case-insensitive match for
-        // "n-*", where "*" is a series of one or more digits
-        else if (StringUtils::StartsWith<StringComparison::IgnoreCase>(dimension.suffixString,
-                                                                       std::string_view("n-")) &&
-                 isAllDigits(dimension.suffixString.substr(2))) {
+        } else if (StringUtils::StartsWith<StringComparison::IgnoreCase>(dimension.suffixString,
+                                                                         std::string_view("n-")) &&
+                   isAllDigits(dimension.suffixString.substr(2))) {
           const auto digitValue = parseDigits(dimension.suffixString.substr(2));
           if (!digitValue.has_value()) {
             return integerOutOfRange(tokenOffset);
@@ -364,25 +315,18 @@ private:
 
           return makeIntegerToken(AnbToken::Type::NDashDigitDimension, dimension.value, tokenOffset,
                                   digitValue);
-        }
-        // <ndash-dimension> is a <dimension-token> with its type flag set to
-        // "integer", and a unit that is an ASCII case-insensitive match for
-        // "n-"
-        else if (StringUtils::EqualsLowercase(dimension.suffixString, std::string_view("n-"))) {
+        } else if (StringUtils::EqualsLowercase(dimension.suffixString, std::string_view("n-"))) {
           return makeIntegerToken(AnbToken::Type::NDashDimension, dimension.value, tokenOffset);
         }
       }
     } else if (token.is<Token::Ident>()) {
       auto ident = std::move(token.get<Token::Ident>());
 
-      // Parse strings such as 'odd' and 'even'
       if (ident.value.equalsLowercase("odd")) {
         return AnbToken(AnbToken::Type::Odd, std::nullopt);
       } else if (ident.value.equalsLowercase("even")) {
         return AnbToken(AnbToken::Type::Even, std::nullopt);
-      }
-      // Parse constant ident strings, such as 'n', '-n', and '-n-'
-      else if (ident.value.equalsLowercase("n")) {
+      } else if (ident.value.equalsLowercase("n")) {
         return AnbToken(AnbToken::Type::N, std::nullopt);
       } else if (ident.value.equalsLowercase("-n")) {
         return AnbToken(AnbToken::Type::MinusN, std::nullopt);
@@ -390,23 +334,15 @@ private:
         return AnbToken(AnbToken::Type::MinusNMinus, std::nullopt);
       } else if (ident.value.equalsLowercase("n-")) {
         return AnbToken(AnbToken::Type::NMinus, std::nullopt);
-      }
-      // <ndashdigit-ident> is an <ident-token> whose value is an ASCII
-      // case-insensitive match for "n-*", where "*" is a series of one or more
-      // digits
-      else if (StringUtils::StartsWith(ident.value, std::string_view("n-")) &&
-               isAllDigits(ident.value.substr(2))) {
+      } else if (StringUtils::StartsWith(ident.value, std::string_view("n-")) &&
+                 isAllDigits(ident.value.substr(2))) {
         if (const auto digitValue = parseDigits(ident.value.substr(2)); digitValue.has_value()) {
           return AnbToken(AnbToken::Type::NDashDigitIdent, std::nullopt, digitValue);
         }
 
         return integerOutOfRange(tokenOffset);
-      }
-      // <dashndashdigit-ident> is an <ident-token> whose value is an ASCII
-      // case-insensitive match for "-n-*", where "*" is a series of one or more
-      // digits
-      else if (StringUtils::StartsWith(ident.value, std::string_view("-n-")) &&
-               isAllDigits(ident.value.substr(3))) {
+      } else if (StringUtils::StartsWith(ident.value, std::string_view("-n-")) &&
+                 isAllDigits(ident.value.substr(3))) {
         if (const auto digitValue = parseDigits(ident.value.substr(3)); digitValue.has_value()) {
           return AnbToken(AnbToken::Type::DashNDashDigitIdent, std::nullopt, digitValue);
         }
@@ -421,15 +357,10 @@ private:
       const std::string_view numberStr(number.valueString);
 
       if (number.type == NumberType::Integer) {
-        // <signed-integer> is a <number-token> with its type flag set to
-        // "integer", and whose representation starts with "+" or "-"
         if (number.type == NumberType::Integer &&
             (numberStr.starts_with('+') || numberStr.starts_with('-'))) {
           return makeIntegerToken(AnbToken::Type::SignedInteger, number.value, tokenOffset);
-        }
-        // <signless-integer> is a <number-token> with its type flag set to
-        // "integer", and whose representation starts with a digit
-        else {
+        } else {
           assert(isAsciiDigit(numberStr[0]));
           return makeIntegerToken(AnbToken::Type::SignlessInteger, number.value, tokenOffset);
         }

@@ -56,7 +56,6 @@ struct Declaration {
   /// Destructor.
   ~Declaration() = default;
 
-  // Copy and move constructors and assignment operators.
   /// Copy constructor.
   Declaration(const Declaration& other) = default;
   /// Move constructor.

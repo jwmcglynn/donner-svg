@@ -71,12 +71,12 @@ Specificity::ABC ComplexSelector::computeSpecificity() const {
               result.b += pseudoAbc.b;
               result.c += pseudoAbc.c;
             } else if constexpr (std::is_same_v<Type, TypeSelector>) {
-              // Ignore the universal selector.
               if (!v.isUniversal()) {
                 ++result.c;
               }
             } else if constexpr (std::is_same_v<Type, NestingSelector>) {
-              // An unresolved top-level `&` has specificity (0, 0, 0) per CSS Nesting 1.
+              // SPEC: CSS Nesting 1, section 4 (Nesting Selector): the specificity of `&` is zero
+              // when there is no parent rule.
             } else {
               static_assert(std::is_same_v<Type, PseudoElementSelector>);
               ++result.c;

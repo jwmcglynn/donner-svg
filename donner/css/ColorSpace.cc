@@ -13,8 +13,8 @@ namespace {
 
 using Matrix3 = std::array<std::array<double, 3>, 3>;
 
-// The matrices and transfer functions are those of the CSS Color 4 sample code,
-// https://www.w3.org/TR/css-color-4/#color-conversion-code.
+// SPEC: CSS Color 4, section 19 (Sample code for Color Conversions): the matrices and transfer
+// functions below are those of the sample code.
 
 constexpr Matrix3 kXyzD65FromLinearSRGB = {{
     {506752.0 / 1228815.0, 87881.0 / 245763.0, 12673.0 / 70218.0},
@@ -118,8 +118,8 @@ double DecodeProPhotoRGB(double value) {
 }
 
 ColorComponents LabToXyzD50(const ColorComponents& lab) {
-  constexpr double kKappa = 24389.0 / 27.0;     // 29^3 / 3^3
-  constexpr double kEpsilon = 216.0 / 24389.0;  // 6^3 / 29^3
+  constexpr double kKappa = 24389.0 / 27.0;
+  constexpr double kEpsilon = 216.0 / 24389.0;
   constexpr double kWhiteX = 0.3457 / 0.3585;
   constexpr double kWhiteZ = (1.0 - 0.3457 - 0.3585) / 0.3585;
 
@@ -204,8 +204,8 @@ ColorComponents GamutMapToLinearSRGB(const ColorComponents& xyzD65) {
 
   const double originChroma = std::hypot(origin[1], origin[2]);
   double minChroma = 0.0;
-  // The most colorful sRGB color has a chroma below 0.33, so the result is always below 1. Starting
-  // there bounds the number of steps for any input.
+  // INVARIANT: The starting chroma must stay well above 0.33, the highest of any sRGB color, or the
+  // result loses chroma. The bound limits the number of steps for any input.
   double maxChroma = std::min(originChroma, 1.0);
   bool minInGamut = true;
   while (maxChroma - minChroma > kEpsilon) {
@@ -272,9 +272,9 @@ ColorComponents XyzD65ToOklab(const ColorComponents& xyz) {
 }
 
 RGBA ColorToSRGB(ColorSpace space, const ColorComponents& components, uint8_t alpha) {
-  // Lab and Oklab colors with a lightness of 0% are black and those with 100% are white, whatever
-  // their hue and chroma are. Gamut mapping alone does not do it for Lab, whose lightness differs
-  // from the Oklab lightness: https://www.w3.org/TR/css-color-4/#specifying-lab-lch.
+  // SPEC: CSS Color 4, sections 9.3 (Specifying Lab and LCH) and 9.4 (Specifying Oklab and OkLCh):
+  // a lightness of 0% is black and 100% is white, whatever the hue and chroma are. Gamut mapping
+  // alone does not do this for Lab, whose lightness differs from the Oklab lightness.
   if (space == ColorSpace::Lab || space == ColorSpace::Oklab) {
     const double whiteLightness = space == ColorSpace::Lab ? 100.0 : 1.0;
     if (components[0] >= whiteLightness) {

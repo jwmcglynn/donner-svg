@@ -4,7 +4,6 @@
 
 namespace donner::css {
 
-// Forward declaration.
 struct Token;
 
 }  // namespace donner::css

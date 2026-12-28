@@ -270,8 +270,9 @@ private:
   }
 
   static constexpr std::uint32_t EncodePriority(SpecialType origin, std::uint16_t layerRank) {
-    // The low bit gives inheritance a cheap zero-rank check. It cannot affect precedence
-    // because it differs only when the normalized 16-bit rank already differs.
+    // INVARIANT: The low bit marks a zero rank, for a cheap check in inheritance. It must not
+    // affect precedence, and it does not, because it differs only when the normalized 16-bit ranks
+    // above it differ.
     return (static_cast<std::uint32_t>(origin) << 17) |
            (static_cast<std::uint32_t>(NormalizeLayerOrder(origin, layerRank)) << 1) |
            static_cast<std::uint32_t>(layerRank == 0);

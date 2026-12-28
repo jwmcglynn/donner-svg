@@ -54,7 +54,6 @@ bool IsElementLocalPseudoClass(const RcString& ident) {
 }
 
 bool PseudoClassDependsOnTreePosition(const PseudoClassSelector& pseudoClass) {
-  // `:is()`, `:not()` and `:where()` are as positional as the selectors inside them.
   if (pseudoClass.ident.equalsLowercase("is") || pseudoClass.ident.equalsLowercase("not") ||
       pseudoClass.ident.equalsLowercase("where")) {
     return pseudoClass.selector && SelectorDependsOnTreePosition(*pseudoClass.selector);
@@ -77,10 +76,10 @@ bool CompoundDependsOnTreePosition(const CompoundSelector& compound) {
 bool SelectorDependsOnTreePosition(const Selector& selector) {
   for (const ComplexSelector& complexSelector : selector.entries) {
     if (complexSelector.entries.size() > 1) {
-      return true;  // A combinator matches on ancestors or siblings.
+      return true;
     }
-    // A relative selector such as `> div` is matched against a reference element, so it is
-    // positional even with a single compound. A regular selector list stores Descendant here,
+    // INVARIANT: A relative selector such as `> div` is matched against a reference element, so it
+    // is positional even with a single compound. A regular selector list stores Descendant here,
     // where the leading combinator has no effect.
     if (!complexSelector.entries.empty() &&
         complexSelector.entries.front().combinator != Combinator::Descendant) {

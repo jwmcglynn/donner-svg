@@ -785,13 +785,8 @@ struct Token {
   Token(TokenValue&& value, size_t offset, size_t sourceByteLength = 0)
       : value_(std::move(value)), offset_(offset), sourceByteLength_(sourceByteLength) {}
 
-  // Special members are declared here and defaulted in Token.cc. Token.h is included
-  // across most of the codebase, and implicit (inline) special members instantiate the
-  // 26-alternative `std::variant` copy/move/destroy machinery in every translation unit
-  // that copies, moves, or destroys a Token. Out-of-line definitions confine that
-  // instantiation to Token.cc.
-
-  /// Copy constructor.
+  /// Copy constructor. Like the other special members, it is defined in Token.cc, so that the
+  /// `std::variant` members are not instantiated in every translation unit that includes this file.
   Token(const Token& other);
   /// Move constructor.
   Token(Token&& other) noexcept;

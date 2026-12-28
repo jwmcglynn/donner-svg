@@ -36,7 +36,6 @@ struct CompoundSelector {
   /// Destructor.
   ~CompoundSelector() noexcept = default;
 
-  // Moveable and copyable.
   /// Copy constructor.
   CompoundSelector(const CompoundSelector&) = default;
   /// Move constructor.

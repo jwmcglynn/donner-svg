@@ -2,11 +2,6 @@
 
 namespace donner::css {
 
-// The special members are defaulted here rather than in the header so the
-// 26-alternative `std::variant` copy/move/destroy machinery is instantiated once,
-// in this translation unit, instead of in every TU that includes Token.h.
-// See the declarations in Token.h for the rationale.
-
 static_assert(std::is_nothrow_move_constructible_v<Token::TokenValue>,
               "TokenValue must be nothrow-move-constructible: Token's out-of-line move "
               "constructor is declared noexcept, and containers rely on noexcept moves.");
@@ -80,7 +75,6 @@ std::string Token::toCssText() const {
     } else if constexpr (std::is_same_v<T, Token::CloseCurlyBracket>) {
       return "}";
     } else {
-      // BadString, BadUrl, ErrorToken, EofToken
       return "";
     }
   });

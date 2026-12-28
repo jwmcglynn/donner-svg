@@ -35,7 +35,7 @@ struct AnbValue {
       return index == b;
     }
 
-    // Widen before subtracting so extreme coefficients cannot overflow.
+    // INVARIANT: Widen before subtracting, or extreme coefficients overflow.
     const int64_t delta = int64_t(index) - b;
     return delta % a == 0 && delta / a >= 0;
   }
