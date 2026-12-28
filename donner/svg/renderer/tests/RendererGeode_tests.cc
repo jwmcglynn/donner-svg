@@ -17194,6 +17194,40 @@ TEST_F(RendererGeodeTest, MaskWithARefusedBlackShapeDoesNotShowWhatItHides) {
   EXPECT_THAT(PixelAt(limited.takeSnapshot(), 48, 32), IsTransparent());
 }
 
+// An feImage lost a gradient to the frame's draw limits. The image must not be kept: in the next
+// frame nothing is refused, and the mask would show what the gradient hides.
+TEST_F(RendererGeodeTest, MaskWithAnIncompleteFilterImageStaysHidden) {
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+        <linearGradient id="black"><stop stop-color="black"/><stop offset="1"/></linearGradient>
+        <g id="shape"><rect x="32" width="32" height="64" fill="url(#black)"/></g>
+        <filter id="image" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <feImage href="#shape"/>
+        </filter>
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="white"/>
+          <rect width="64" height="64" filter="url(#image)"/>
+        </mask>
+      </defs><rect width="64" height="64" fill="green" mask="url(#m)"/></svg>)svg";
+  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    SCOPED_TRACE(testing::Message() << "snapshot " << (mode == ThreadingMode::ConcurrentDom));
+    SVGDocument document = ParseDocumentOrFail(std::string(kSource));
+    document.setThreadingMode(mode);
+    RendererGeode complete = createRenderer();
+    complete.draw(document);
+    ASSERT_THAT(PixelAt(complete.takeSnapshot(), 16, 32), RgbaEq(0, 128, 0, 255));
+    ASSERT_THAT(PixelAt(complete.takeSnapshot(), 48, 32), IsTransparent());
+
+    RendererGeode limited = createRenderer();
+    limited.setGradientStopBudgetForTesting(1);
+    for (int frame = 1; frame <= 2; ++frame) {
+      SCOPED_TRACE(testing::Message() << "frame " << frame);
+      limited.draw(document);
+      EXPECT_THAT(PixelAt(limited.takeSnapshot(), 48, 32), IsTransparent());
+    }
+  }
+}
+
 /// Draws a green square through a mask in which \p image covers and hides the right half. With
 /// \p layered, the image is in the bottom layer of the mask and a second layer subtracts it.
 void drawThroughMaskWithImage(RendererInterface& renderer, const ImageResource& image,

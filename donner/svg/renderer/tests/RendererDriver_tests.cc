@@ -1954,6 +1954,52 @@ TEST_F(RendererDriverTest, TextureCompositingHostLeavesAnUnusableCaptureEmpty) {
   }
 }
 
+/// A mask must not show what the content of an `feImage` could hide. When a backend draws no image
+/// for the filter, the driver clears the mask itself, because the renderer does not know what is
+/// missing.
+TEST_F(RendererDriverTest, MissingFilterImageClearsTheMaskThatContainsIt) {
+  struct Case {
+    std::string_view name;
+    bool hasOffscreen;
+    RendererBitmap snapshot;
+    int clears;
+  };
+  const std::array<Case, 3> cases = {{
+      {"complete image", true, MockRendererInterface::makeDummyBitmap(), 0},
+      {"no offscreen renderer", false, RendererBitmap(), 1},
+      {"failed snapshot", true, RendererBitmap(), 1},
+  }};
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.name);
+    SVGDocument document = makeDocument(R"svg(
+      <defs>
+        <filter id="filter" x="0" y="0" width="1" height="1"><feImage href="#source"/></filter>
+        <rect id="source" width="1" height="1" fill="black"/>
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="1" height="1">
+          <rect width="1" height="1" fill="white"/>
+          <rect width="1" height="1" filter="url(#filter)"/>
+        </mask>
+      </defs>
+      <rect width="1" height="1" mask="url(#m)"/>
+    )svg",
+                                        Vector2i(1, 1));
+    ::testing::NiceMock<MockRendererInterface> host;
+    ON_CALL(host, createOffscreenInstance())
+        .WillByDefault([&]() -> std::unique_ptr<RendererInterface> {
+          if (!test.hasOffscreen) {
+            return nullptr;
+          }
+          auto offscreen = std::make_unique<::testing::NiceMock<MockRendererInterface>>();
+          ON_CALL(*offscreen, takeSnapshot()).WillByDefault(::testing::Return(test.snapshot));
+          return offscreen;
+        });
+    EXPECT_CALL(host, pushFilterLayer(_, _)).Times(1);
+    EXPECT_CALL(host, pushMaskCompositeLayer(MaskComposite::Intersect)).Times(test.clears);
+    RendererDriver hostDriver(host);
+    hostDriver.draw(document);
+  }
+}
+
 TEST_F(RendererDriverTest, PreparedFeImageCacheReusesAndInvalidatesSoftwareRaster) {
   SVGDocument document = makeDocument(kOnePixelFragmentImageSvg, Vector2i(1, 1));
   RendererFilterPreparationBudget budget;
@@ -4344,6 +4390,17 @@ TEST_F(RendererDriverTest, BackendMaskCompositeRejectionStopsRemainingCompositeP
   // 3 pushes up to rejection plus 1 fail-closed clear on the tripping element; all remaining
   // layers and subsequent elements push zero composite layers.
   EXPECT_EQ(maskCompositeLayerPushes, 4);
+}
+
+/// A layer that reports a failure may have drawn a part of itself, so the driver clears the mask.
+TEST_F(RendererDriverTest, FailedFirstMaskLayerClearsTheMask) {
+  // The middle of this gradient is too far from the origin for the float coordinates of a draw.
+  SVGDocument document = makeDocument(
+      R"svg(<rect width="8" height="8" style="mask-image: linear-gradient(white 60%, transparent);
+                  mask-size: 1e25px 1e25px; mask-position: center"/>)svg",
+      Vector2i(16, 16));
+  EXPECT_CALL(renderer, pushMaskCompositeLayer(MaskComposite::Intersect)).Times(1);
+  driver.draw(document);
 }
 
 TEST_F(RendererDriverTest, CssMaskGradientExhaustionSkipsSubsequentMaskPassesAndDraws) {

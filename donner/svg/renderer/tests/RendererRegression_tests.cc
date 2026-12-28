@@ -17343,6 +17343,42 @@ TEST_F(RendererRegressionTests, TinySkiaMaskWithARefusedGradientDoesNotShowAnIma
   EXPECT_THAT(PixelAt(limited.takeSnapshot(), 48, 32), testing::ElementsAre(0, 0, 0, 0));
 }
 
+/// A mask whose right half is hidden by an `feImage` of a gradient.
+constexpr std::string_view kGradientImageInMaskSvg =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+      <linearGradient id="black"><stop stop-color="black"/><stop offset="1"/></linearGradient>
+      <g id="shape"><rect x="32" width="32" height="64" fill="url(#black)"/></g>
+      <filter id="image" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <feImage href="#shape"/>
+      </filter>
+      <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <rect width="64" height="64" fill="white"/>
+        <rect width="64" height="64" filter="url(#image)"/>
+      </mask>
+    </defs><rect width="64" height="64" fill="green" mask="url(#m)"/></svg>)svg";
+
+// An feImage lost a gradient to the frame's draw limits. The image must not be kept: in the next
+// frame nothing is refused, and the mask would show what the gradient hides.
+TEST_F(RendererRegressionTests, TinySkiaMaskWithAnIncompleteFilterImageStaysHidden) {
+  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    SCOPED_TRACE(testing::Message() << "snapshot " << (mode == ThreadingMode::ConcurrentDom));
+    SVGDocument document = ParseSvg(kGradientImageInMaskSvg);
+    document.setThreadingMode(mode);
+    RendererTinySkia complete;
+    complete.draw(document);
+    ASSERT_THAT(PixelAt(complete.takeSnapshot(), 16, 32), testing::ElementsAre(0, 128, 0, 255));
+    ASSERT_THAT(PixelAt(complete.takeSnapshot(), 48, 32), testing::ElementsAre(0, 0, 0, 0));
+
+    RendererTinySkia limited;
+    limited.setGradientStopBudgetForTesting(1);
+    for (int frame = 1; frame <= 2; ++frame) {
+      SCOPED_TRACE(testing::Message() << "frame " << frame);
+      limited.draw(document);
+      EXPECT_THAT(PixelAt(limited.takeSnapshot(), 48, 32), testing::ElementsAre(0, 0, 0, 0));
+    }
+  }
+}
+
 /// A mask, and a mask inside a mask layer, that gets no surface hides its content instead of
 /// drawing it unmasked.
 TEST_F(RendererRegressionTests, MaskPastTheSurfaceLimitHidesItsContent) {
@@ -17389,9 +17425,70 @@ TEST_F(RendererRegressionTests, MaskPastTheSurfaceLimitHidesItsContent) {
   }
 }
 
+/// A filter `id` in user space whose only primitive is \p primitive.
+std::string UserSpaceFilter(std::string_view id, std::string_view primitive) {
+  return R"svg(<filter id=")svg" + std::string(id) +
+         R"svg(" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg" +
+         std::string(primitive) + "</filter>";
+}
+
+/// A black shape `id` that covers the right half of a 64 by 64 canvas, with \p attributes.
+std::string BlackRightHalf(std::string_view id, std::string_view attributes) {
+  return R"svg(<g id=")svg" + std::string(id) +
+         R"svg("><rect x="32" width="32" height="64" fill="black" )svg" + std::string(attributes) +
+         "/></g>";
+}
+
+/// Filters over the limits of one primitive or of one filter, and filters whose `feImage` draws
+/// content that is over a limit. \p tooManyLayers is the `mask-image` of that content.
+std::string FiltersThatLoseContent(const std::string& tooManyLayers) {
+  std::string mergeNodes;
+  for (std::size_t i = 0; i <= components::kMaximumFilterMergeInputs; ++i) {
+    mergeNodes += R"svg(<feMergeNode in="SourceGraphic"/>)svg";
+  }
+  std::string tableValues = "0";
+  for (std::size_t i = 0; i < components::kMaximumFilterTableValues; ++i) {
+    tableValues += " 0";
+  }
+  std::string offsets;
+  for (std::size_t i = 0; i <= components::kMaximumFilterGraphNodes; ++i) {
+    offsets += "<feOffset/>";
+  }
+  const std::string order = std::to_string(components::kMaximumFilterConvolveOrder + 1);
+  const std::string refusedMask = R"svg(style="mask-image: )svg" + tooManyLayers + R"svg(")svg";
+  const std::string refusedSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">)svg" +
+      BlackRightHalf("g", refusedMask) + "</svg>";
+  const std::vector<uint8_t> refusedSvgBytes(refusedSvg.begin(), refusedSvg.end());
+  std::string result =
+      UserSpaceFilter("merge", "<feMerge>" + mergeNodes + "</feMerge>") +
+      UserSpaceFilter("table", R"svg(<feComponentTransfer><feFuncR type="table" tableValues=")svg" +
+                                   tableValues + R"svg("/></feComponentTransfer>)svg") +
+      UserSpaceFilter("convolve", R"svg(<feConvolveMatrix order=")svg" + order +
+                                      R"svg(" kernelMatrix="1"/>)svg") +
+      UserSpaceFilter("primitives", offsets) + BlackRightHalf("shape", "") +
+      UserSpaceFilter("shape-image", R"svg(<feImage href="#shape"/>)svg") +
+      BlackRightHalf("refused", refusedMask) +
+      UserSpaceFilter("refused-image", R"svg(<feImage href="#refused"/>)svg") +
+      UserSpaceFilter("refused-document", R"svg(<feImage href="data:image/svg+xml;base64,)svg" +
+                                              EncodeBase64Data(refusedSvgBytes) + R"svg("/>)svg") +
+      BlackRightHalf("link0", "");
+  // An feImage inside an feImage, and so on, further than the renderer follows.
+  constexpr int kLinks = 40;
+  for (int i = 1; i <= kLinks; ++i) {
+    const std::string filterId = "chain" + std::to_string(i);
+    result += UserSpaceFilter(filterId, R"svg(<feImage href="#link)svg" + std::to_string(i - 1) +
+                                            R"svg("/>)svg") +
+              BlackRightHalf("link" + std::to_string(i), "filter=\"url(#" + filterId + ")\"");
+  }
+  return result + UserSpaceFilter("deep-image", R"svg(<feImage href="#link)svg" +
+                                                    std::to_string(kLinks) + R"svg("/>)svg");
+}
+
 /// A group whose mask lost a shape to a limit of this frame, or of any frame, is hidden: showing
 /// it could show what the missing shape hides. Each case draws directly and through a snapshot,
-/// with one `<mask>` and with several layers. The rect after the group still draws.
+/// with one `<mask>` and with several layers. The second frame can reuse what the first one kept.
+/// The rect after the group still draws.
 TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
   std::string tooManyLayers = "linear-gradient(white, white)";
   for (std::size_t i = 0; i < kMaxMaskLayers; ++i) {
@@ -17405,8 +17502,11 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
     const char* name;
     std::string shapeStyle;  ///< Style of the black shape that hides the right half.
     void (*setLimits)(RendererInterface&);
+    /// Style of the shape in a document within the limits.
+    const char* completeStyle = "";
   };
   const auto noLimit = [](RendererInterface&) {};
+  const std::string filters = FiltersThatLoseContent(tooManyLayers);
   for (const Case& c : {
            Case{"layers over the limit of one mask", "mask-image: " + tooManyLayers, noLimit},
            Case{"gradient stops of the frame",
@@ -17423,22 +17523,32 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
                   renderer.filterPreparationBudget()->setLimitsForTesting({.nodes = 0});
                 }},
            Case{"clip geometry of the frame", "clip-path: url(#over)", noLimit},
+           Case{"inputs of an feMerge", "filter: url(#merge)", noLimit},
+           Case{"values of a transfer table", "filter: url(#table)", noLimit},
+           Case{"order of an feConvolveMatrix", "filter: url(#convolve)", noLimit},
+           Case{"primitives of a filter", "filter: url(#primitives)", noLimit},
+           Case{"mask layers in an feImage", "filter: url(#refused-image)", noLimit,
+                "filter: url(#shape-image)"},
+           Case{"mask layers in the document of an feImage", "filter: url(#refused-document)",
+                noLimit, "filter: url(#shape-image)"},
+           Case{"depth of feImage", "filter: url(#deep-image)", noLimit,
+                "filter: url(#shape-image)"},
        }) {
     for (const char* hostMask : {"url(#m)", "url(#m), none"}) {
       for (const ThreadingMode mode :
            {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
         SCOPED_TRACE(testing::Message() << c.name << ", " << hostMask << ", snapshot "
                                         << (mode == ThreadingMode::ConcurrentDom));
-        const auto draw = [&](bool limited) {
+        const auto drawTwoFrames = [&](bool limited) {
           SVGDocument document = ParseSvg(
-              R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
-                <mask id="full"><rect width="64" height="64" fill="white"/></mask>
+              R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg" +
+              filters + R"svg(<mask id="full"><rect width="64" height="64" fill="white"/></mask>
                 <filter id="offset"><feOffset/></filter><clipPath id="over">)svg" +
               (limited ? clipPaths : std::string()) + R"svg(</clipPath>
                 <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
                   <rect width="64" height="64" fill="white"/>
                   <rect x="32" width="32" height="64" fill="black" style=")svg" +
-              (limited ? c.shapeStyle : std::string()) +
+              (limited ? c.shapeStyle : std::string(c.completeStyle)) +
               R"svg("/></mask></defs><rect width="64" height="48" fill="green"
                     style="mask-image: )svg" +
               hostMask + R"svg("/><rect y="48" width="64" height="16" fill="green"/></svg>)svg");
@@ -17447,23 +17557,57 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
           const std::unique_ptr<RendererInterface> renderer =
               CreateRendererInstance(ActiveRendererBackend());
           RendererDriver driver(*renderer);
-          renderer->beginFrameResourceScope();
-          if (limited) {
-            c.setLimits(*renderer);
+          std::vector<RendererBitmap> frames;
+          for (int i = 0; i < 2; ++i) {
+            renderer->beginFrameResourceScope();
+            if (limited) {
+              c.setLimits(*renderer);
+            }
+            driver.draw(document);
+            renderer->endFrameResourceScope();
+            frames.push_back(renderer->takeSnapshot());
           }
-          driver.draw(document);
-          renderer->endFrameResourceScope();
-          return renderer->takeSnapshot();
+          return frames;
         };
 
-        const RendererBitmap complete = draw(/*limited=*/false);
-        ASSERT_THAT(PixelAt(complete, 16, 24), testing::ElementsAre(0, 128, 0, 255));
-        ASSERT_THAT(PixelAt(complete, 48, 24), testing::ElementsAre(0, 0, 0, 0));
+        for (const RendererBitmap& complete : drawTwoFrames(/*limited=*/false)) {
+          ASSERT_THAT(PixelAt(complete, 16, 24), testing::ElementsAre(0, 128, 0, 255));
+          ASSERT_THAT(PixelAt(complete, 48, 24), testing::ElementsAre(0, 0, 0, 0));
+        }
+        int frame = 0;
+        for (const RendererBitmap& actual : drawTwoFrames(/*limited=*/true)) {
+          SCOPED_TRACE(testing::Message() << "frame " << ++frame);
+          EXPECT_THAT(PixelAt(actual, 48, 24), testing::ElementsAre(0, 0, 0, 0));
+          EXPECT_THAT(PixelAt(actual, 16, 24), testing::ElementsAre(0, 0, 0, 0));
+          EXPECT_THAT(PixelAt(actual, 48, 56), testing::ElementsAre(0, 128, 0, 255));
+        }
+      }
+    }
+  }
+}
 
-        const RendererBitmap actual = draw(/*limited=*/true);
-        EXPECT_THAT(PixelAt(actual, 48, 24), testing::ElementsAre(0, 0, 0, 0));
-        EXPECT_THAT(PixelAt(actual, 16, 24), testing::ElementsAre(0, 0, 0, 0));
-        EXPECT_THAT(PixelAt(actual, 48, 56), testing::ElementsAre(0, 128, 0, 255));
+// SPEC: Filter Effects 1, section 5: a reference to an element that does not exist, or that is not
+// a filter, makes the whole chain an invalid reference. The element then draws without a filter, so
+// a mask that contains it is complete.
+TEST_F(RendererRegressionTests, MaskWithAnInvalidFilterReferenceShowsItsElement) {
+  for (const char* filter : {"url(#missing)", "blur(1px) url(#missing)", "url(#shape)"}) {
+    for (const char* hostMask : {"url(#m)", "url(#m), none"}) {
+      for (const ThreadingMode mode :
+           {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+        SCOPED_TRACE(testing::Message() << filter << ", " << hostMask << ", snapshot "
+                                        << (mode == ThreadingMode::ConcurrentDom));
+        SVGDocument document = ParseSvg(
+            std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+              <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                <rect id="shape" width="32" height="64" fill="white" style="filter: )svg") +
+            filter + R"svg("/></mask></defs><rect width="64" height="64" fill="green"
+                  style="mask-image: )svg" +
+            hostMask + R"svg("/></svg>)svg");
+        document.setThreadingMode(mode);
+        document.setCanvasSize(64, 64);
+        const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
+        EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAre(0, 128, 0, 255));
+        EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAre(0, 0, 0, 0));
       }
     }
   }
