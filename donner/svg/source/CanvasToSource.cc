@@ -645,12 +645,60 @@ void SpliceInsertIntoIndentedParent(SourceViewImpl& impl, const TreeChange& chan
   expanded.push_back(std::move(moved));
 }
 
+/// The spaces and tabs in front of \p element if it is the first one on its line. The root element
+/// counts as not indented.
+std::optional<std::string> LineIndentOf(const SourceViewImpl& impl, Entity element) {
+  if (element == impl.rootEntity()) {
+    return std::string();
+  }
+  const Registry& registry = impl.registry();
+  const std::optional<std::string> text =
+      NewlineIndentValue(registry, registry.get<TreeComponent>(element).previousSibling());
+  if (!text.has_value()) {
+    return std::nullopt;
+  }
+  return text->substr(text->find_last_of("\r\n") + 1);
+}
+
+/// What the line of \p child is indented more than the line of \p parent.
+std::optional<std::string> AddedIndent(const SourceViewImpl& impl, Entity parent, Entity child) {
+  const std::optional<std::string> parentIndent = LineIndentOf(impl, parent);
+  const std::optional<std::string> childIndent = LineIndentOf(impl, child);
+  if (!parentIndent.has_value() || !childIndent.has_value() ||
+      childIndent->size() <= parentIndent->size() || !childIndent->starts_with(*parentIndent)) {
+    return std::nullopt;
+  }
+  return childIndent->substr(parentIndent->size());
+}
+
+/// The indentation of one level near \p element: that of the element in its parent, or that of the
+/// content of a sibling. If there is none, a tab for an element behind a tab, or else two spaces.
+std::string IndentUnitNear(const SourceViewImpl& impl, Entity element) {
+  const Registry& registry = impl.registry();
+  const Entity parent = registry.get<TreeComponent>(element).parent();
+  if (const std::optional<std::string> unit = AddedIndent(impl, parent, element)) {
+    return *unit;
+  }
+  for (Entity sibling = registry.get<TreeComponent>(parent).firstChild(); sibling != entt::null;
+       sibling = registry.get<TreeComponent>(sibling).nextSibling()) {
+    const Entity text = registry.get<TreeComponent>(sibling).firstChild();
+    const Entity content =
+        text != entt::null ? registry.get<TreeComponent>(text).nextSibling() : Entity(entt::null);
+    if (content == entt::null) {
+      continue;
+    }
+    if (const std::optional<std::string> unit = AddedIndent(impl, sibling, content)) {
+      return *unit;
+    }
+  }
+  return LineIndentOf(impl, element).value_or("").find('\t') != std::string::npos ? "\t" : "  ";
+}
+
 void SpliceInsertIntoEmptyMultilineParent(SourceViewImpl& impl, const TreeChange& change,
                                           const std::string& parentIndent,
                                           std::vector<TreeChange>& expanded) {
   Registry& registry = impl.registry();
-  const std::string unit = parentIndent.find('\t') != std::string::npos ? "\t" : "  ";
-  const std::string childIndent = parentIndent + unit;
+  const std::string childIndent = parentIndent + IndentUnitNear(impl, change.node.entity());
   xml::XMLDocument xmlDoc =
       xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
   xml::XMLNode leadNode = xml::XMLNode::CreateDataNode(xmlDoc, std::string_view(childIndent));
