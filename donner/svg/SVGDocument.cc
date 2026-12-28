@@ -1141,8 +1141,10 @@ void AddProjectedSourceSegment(components::StylesheetSourceMap& sourceMap,
   }
 }
 
-ParseResult<ProjectedStyleContents> ReadStyleProjection(const xml::XMLNode& node,
-                                                        std::size_t contentBytes) {
+/// Read the child text content of \p node. Text inside other children, such as elements, is not
+/// part of it. Without a text child, the text is the value of \p node: a source edit stores text
+/// only there if the element was emptied before.
+ProjectedStyleContents ReadStyleProjection(const xml::XMLNode& node, std::size_t contentBytes) {
   std::string combined;
   combined.reserve(contentBytes);
   components::StylesheetSourceMap sourceMap;
@@ -1161,20 +1163,13 @@ ParseResult<ProjectedStyleContents> ReadStyleProjection(const xml::XMLNode& node
 
         AddProjectedSourceSegment(sourceMap, childValueLocation, cssStartOffset, value->size());
       }
-    } else if (child->type() == xml::XMLNode::Type::Comment) {
-      continue;
-    } else {
-      return ParseDiagnostic::Error(
-          "Unexpected <style> element contents",
-          child->getNodeLocation().value_or(node.getNodeLocation().value_or(
-              SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)})));
     }
   }
 
   if (!foundTextChild) {
     combined = node.value().value_or(RcString(""));
     // INVARIANT: Keep the source range of the value, or the editor cannot find the rules in the
-    // source. A <style> without a text node takes its text from the value of the element.
+    // source.
     AddProjectedSourceSegment(sourceMap, node.getValueLocation(), 0, combined.size());
   }
   sourceMap.setCssLength(combined.size());
@@ -1316,10 +1311,8 @@ ParseResult<ProjectedStyleContents> ReadStyleWithinLimits(EntityHandle handle,
     return StylesheetBudgetError(node);
   }
 
-  auto contents = ReadStyleProjection(node, contentBytes);
-  if (contents.hasResult()) {
-    contents.result().sourceBytes = *projectedSourceBytes;
-  }
+  ProjectedStyleContents contents = ReadStyleProjection(node, contentBytes);
+  contents.sourceBytes = *projectedSourceBytes;
   return contents;
 }
 
