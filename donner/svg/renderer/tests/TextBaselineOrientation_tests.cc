@@ -53,6 +53,7 @@ constexpr double kTolerance = 0.02;
 constexpr std::string_view kSourceSans = "SourceSansPro-Regular.ttf";
 constexpr std::string_view kMplus = "MPLUS1p-Regular.ttf";
 constexpr std::string_view kAmiri = "Amiri-Regular.ttf";
+constexpr std::string_view kNotoMono = "NotoMono-Regular.ttf";
 constexpr std::string_view kTwemoji =
     "case-scoped/text/color-font/svg-font/TwitterColorEmoji.subset.ttf";
 
@@ -550,6 +551,23 @@ TEST_P(TextBaselineOrientationTest, CombiningMarksTakeTheOrientationOfTheirBase)
               AllOf(SizeIs(2), Each(GetParam() == Backend::Full ? 0.0 : 90.0)));
 }
 
+TEST_P(TextBaselineOrientationTest, RotatedQuotationMarksShapeLikeSidewaysText) {
+  // Neither font has a `vert` alternate of the quotation marks, so every character rotates.
+  for (const std::string_view content :
+       {"&#x201C;&#x301;", "&#x201C;&#x301;&#x301;", "&#x201C;x&#x301;AVA&#x201D;"}) {
+    for (const std::string_view fontFile : {kNotoMono, kSourceSans}) {
+      SCOPED_TRACE(std::string(content) + " in " + std::string(fontFile));
+      const auto place = [&](std::string_view orientation) {
+        return layout("<text font-size='100' writing-mode='vertical-rl' text-orientation='" +
+                          std::string(orientation) + "'>" + std::string(content) + "</text>",
+                      fontFile)
+            .placements();
+      };
+      EXPECT_THAT(place("mixed"), Pointwise(PlacedNear(kTolerance), place("sideways")));
+    }
+  }
+}
+
 TEST_P(TextBaselineOrientationTest, RightToLeftRunsReverseWhetherOrNotTheirBracketsRotate) {
   // U+202E overrides the direction of the text up to U+202C. Only the full backend has upright
   // brackets here. The second text has an upright character between them on both backends.
@@ -944,6 +962,135 @@ TEST_P(TextSubstitutionTest, SpacingKeepsLigaturesAfterTheLimitOfSpacedRanges) {
                              LigatureFont())
                   .glyphIndices(),
               testing::ElementsAreArray(expected));
+}
+
+/// Glyph, cluster, advances and offsets of a shaped glyph.
+using ShapedRecord = std::tuple<int, uint32_t, double, double, double, double>;
+
+std::vector<ShapedRecord> Records(const TextBackend::ShapedRun& run) {
+  std::vector<ShapedRecord> result;
+  for (const auto& glyph : run.glyphs) {
+    result.emplace_back(glyph.glyphIndex, glyph.cluster, glyph.xAdvance, glyph.yAdvance,
+                        glyph.xOffset, glyph.yOffset);
+  }
+  return result;
+}
+
+/// Mixed vertical text shaped by the full backend. The engine turns the horizontal advances and
+/// offsets of rotated glyphs, so they must be those of horizontal text.
+class RotatedShapingTest : public testing::Test {
+protected:
+  static constexpr float kFontSize = 1000.0f;
+
+  FontHandle load(std::string_view fontFile) {
+    const FontHandle font = fonts_.loadFontData(ReadFont(fontFile), FontDataTrust::Trusted);
+    EXPECT_THAT(static_cast<bool>(font), testing::IsTrue()) << fontFile;
+    return font;
+  }
+
+  TextBackend::ShapedRun shape(FontHandle font, std::string_view text, bool vertical) const {
+    return backend_.shapeRun(font, kFontSize, text, 0, text.size(), vertical,
+                             TextOrientation::Mixed, FontVariant::Normal, false);
+  }
+
+  Registry registry_;
+  FontManager fonts_{registry_};
+  TextBackendFull backend_{fonts_, registry_};
+};
+
+TEST_F(RotatedShapingTest, MarksOfRotatedQuotationMarksKeepTheirPlacement) {
+  const FontHandle font = load(kNotoMono);
+  for (const std::string_view text : {"\xE2\x80\x9C\xCC\x81", "\xE2\x80\x9C\xCC\x81\xCC\x81"}) {
+    SCOPED_TRACE(text);
+    const auto horizontal = shape(font, text, false);
+    ASSERT_THAT(
+        horizontal.glyphs,
+        Contains(AllOf(
+            testing::Field("xAdvance", &TextBackend::ShapedGlyph::xAdvance, testing::DoubleEq(0)),
+            testing::Field("xOffset", &TextBackend::ShapedGlyph::xOffset, testing::Lt(0)),
+            testing::Field("yOffset", &TextBackend::ShapedGlyph::yOffset, testing::Lt(0)))));
+    EXPECT_THAT(Records(shape(font, text, true)), testing::ElementsAreArray(Records(horizontal)));
+  }
+}
+
+TEST_F(RotatedShapingTest, RotatedQuotationMarksKeepTheShapingOfTheLettersAroundThem) {
+  // The accent after `x` has an offset, the font kerns `AVA`, and it has a ligature of `ff`.
+  const FontHandle font = load(kSourceSans);
+  for (const std::string_view text : {"\xE2\x80\x9Cx\xCC\x81\xE2\x80\x9D",
+                                      "\xE2\x80\x9C"
+                                      "AVA\xE2\x80\x9D",
+                                      "\xE2\x80\x9Coff\xE2\x80\x9D"}) {
+    SCOPED_TRACE(text);
+    EXPECT_THAT(Records(shape(font, text, true)),
+                testing::ElementsAreArray(Records(shape(font, text, false))));
+  }
+}
+
+TEST_F(RotatedShapingTest, MarksOfRotatedLettersNextToUprightCharactersKeepTheirPlacement) {
+  // U+00A9 is upright. The letter and its accent after it are not.
+  const FontHandle font = load(kSourceSans);
+  constexpr std::string_view kText = "\xC2\xA9x\xCC\x81";
+  auto expected = Records(shape(font, kText.substr(2), false));
+  ASSERT_THAT(expected, SizeIs(2));
+  for (ShapedRecord& record : expected) {
+    std::get<1>(record) += 2;
+  }
+  auto actual = Records(shape(font, kText, true));
+  ASSERT_THAT(actual, SizeIs(3));
+  EXPECT_THAT(std::get<3>(actual.front()), testing::Gt(0.0)) << "U+00A9 advances vertically";
+  actual.erase(actual.begin());
+  EXPECT_THAT(actual, testing::ElementsAreArray(expected));
+}
+
+TEST_F(RotatedShapingTest, RightToLeftRotatedClustersKeepTheirPlacementInLogicalOrder) {
+  const FontHandle font = load(kNotoMono);
+  constexpr std::string_view kText = "\xE2\x80\x9C\xCC\x81\xE2\x80\x9D";
+  TextBackend::ShapingContext context{0, kText.size()};
+  context.rightToLeft = true;
+  const auto shapeInContext = [&](bool vertical) {
+    context.detected = {};
+    return Records(backend_.shapeRunInContext(font, kFontSize, kText, context, 0, kText.size(),
+                                              vertical, TextOrientation::Mixed, FontVariant::Normal,
+                                              true));
+  };
+  auto expected = shapeInContext(false);
+  ASSERT_THAT(expected, SizeIs(3));
+  ASSERT_THAT(std::get<1>(expected.front()), testing::Gt(std::get<1>(expected.back())))
+      << "horizontal clusters are in visual order";
+  std::stable_sort(
+      expected.begin(), expected.end(),
+      [](const ShapedRecord& a, const ShapedRecord& b) { return std::get<1>(a) < std::get<1>(b); });
+  EXPECT_THAT(shapeInContext(true), testing::ElementsAreArray(expected));
+}
+
+TEST_F(RotatedShapingTest, RotatedClustersAreChargedOnceMore) {
+  const auto callsFor = [&](std::string_view fontFile, std::string_view text) {
+    TextBackend::ShapingContext::WorkBudget work{4096, 16};
+    TextBackend::ShapingContext context{0, text.size()};
+    context.work = &work;
+    const auto run =
+        backend_.shapeRunInContext(load(fontFile), kFontSize, text, context, 0, text.size(), true,
+                                   TextOrientation::Mixed, FontVariant::Normal, true);
+    EXPECT_THAT(run.glyphs, Not(testing::IsEmpty()));
+    EXPECT_THAT(work.rejected, testing::IsFalse());
+    return 16 - work.calls;
+  };
+  // Adjacent rotated clusters share one call. M PLUS 1p has a `vert` alternate of U+201C.
+  EXPECT_THAT(callsFor(kSourceSans, "\xE2\x80\x9C\xCC\x81\xE2\x80\x9C\xCC\x81"), testing::Eq(2u));
+  EXPECT_THAT(callsFor(kSourceSans, "\xE2\x80\x9C\xC2\xA9\xE2\x80\x9C"), testing::Eq(3u));
+  EXPECT_THAT(callsFor(kMplus, "\xE2\x80\x9C"), testing::Eq(1u));
+}
+
+TEST_F(RotatedShapingTest, RejectedRepeatedShapingReturnsNoPartialRun) {
+  constexpr std::string_view kText = "\xE2\x80\x9C\xCC\x81";
+  TextBackend::ShapingContext::WorkBudget work{4096, 1};
+  TextBackend::ShapingContext context{0, kText.size()};
+  context.work = &work;
+  const auto run =
+      backend_.shapeRunInContext(load(kNotoMono), kFontSize, kText, context, 0, kText.size(), true,
+                                 TextOrientation::Mixed, FontVariant::Normal, true);
+  EXPECT_THAT(run.glyphs, testing::IsEmpty());
+  EXPECT_THAT(work.rejected, testing::IsTrue());
 }
 
 /// Only the full backend applies ligatures.
