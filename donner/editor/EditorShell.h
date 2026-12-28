@@ -730,6 +730,11 @@ private:
   };
   void adoptPresentedSample();
   void flushIdleDocumentMutations();
+  /// Refresh what depends on the references of a document whose URL changed: its pixels, the
+  /// selection bounds, and the reference counts, links and highlight of the source pane.
+  void presentDocumentUrlChange();
+  /// Set the file that the document was saved to, which can change what its references name.
+  void setSavedFilePath(std::string path);
   void refreshDocumentViewBoxCache();
   FramePaneLayout computeFramePaneLayout(const Vector2i& windowSize);
   void layoutDockViewport(const FramePaneLayout& layout, const Vector2i& windowSize);

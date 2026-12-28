@@ -4114,6 +4114,27 @@ void EditorShell::adoptPresentedSample() {
   }
 }
 
+void EditorShell::presentDocumentUrlChange() {
+  if (!renderCoordinator_.renderWorker().isBusy()) {
+    renderCoordinator_.refreshSelectionBoundsCache(app_);
+  }
+  // INVARIANT: A URL change keeps the generation and the source version. No document has
+  // generation 0, so a pending result that used the old URL is discarded.
+  styleSourceAnnotationPendingDocumentGeneration_ = 0;
+  styleSourceDecorationsValid_ = false;
+  lastReferenceHighlightSelection_.clear();
+  if (!sourceFocusOriginatedInStyle_) {
+    updateSourceFocusView(/*scrollToSelection=*/false);
+  }
+  requestRenderAtEndOfFrame_ = !showSamplePicker_ || samplePresentationPending_;
+}
+
+void EditorShell::setSavedFilePath(std::string path) {
+  if (app_.setCurrentFilePath(std::move(path))) {
+    presentDocumentUrlChange();
+  }
+}
+
 void EditorShell::flushIdleDocumentMutations() {
   if (!renderCoordinator_.renderWorker().isBusy()) {
     if (activeTool_ == ToolId::Pen) {
@@ -4128,6 +4149,9 @@ void EditorShell::flushIdleDocumentMutations() {
       // INVARIANT: Request matching pixels when queued UI edits flush. Exclude the welcome
       // placeholder, whose render can race the selected sample and expose the wrong viewport.
       requestRenderAtEndOfFrame_ = !showSamplePicker_ || samplePresentationPending_;
+    }
+    if (app_.document().applyPendingDocumentUrl()) {
+      presentDocumentUrlChange();
     }
   }
 }

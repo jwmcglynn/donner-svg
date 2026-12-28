@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstddef>
 
-#include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/editor/EditorParseOptions.h"
@@ -15,6 +14,7 @@
 #include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/internal/AnimationSchedule.h"
+#include "donner/svg/internal/DocumentUrl.h"
 #include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/parser/SVGParser.h"
 
@@ -496,6 +496,36 @@ bool AsyncSVGDocument::dispatchMouseEvent(svg::EventType type, const svg::SVGEle
   return true;
 }
 
+bool AsyncSVGDocument::setDocumentUrl(std::string_view url) {
+  documentUrl_ = RcString(url);
+  documentUrlPending_ = true;
+  return applyPendingDocumentUrl();
+}
+
+bool AsyncSVGDocument::applyPendingDocumentUrl() {
+  if (!documentUrlPending_ || !document_) {
+    return false;
+  }
+  const auto access = document_->tryWriteAccess();
+  if (!access.has_value()) {
+    return false;
+  }
+  documentUrlPending_ = false;
+  if (!svg::internal::SetDocumentUrl(*document_, documentUrl_)) {
+    return false;
+  }
+  frameVersion_.fetch_add(1, std::memory_order_release);
+  ++nonTransformRevision_;
+  return true;
+}
+
+ParseResult<svg::SVGDocument> AsyncSVGDocument::parse(std::string_view source,
+                                                      ParseWarningSink& sink) const {
+  svg::SVGDocument::Settings settings;
+  settings.documentUrl = documentUrl_;
+  return svg::parser::SVGParser::ParseSVG(source, sink, EditorParseOptions(), std::move(settings));
+}
+
 bool AsyncSVGDocument::restartAnimations() {
   if (!document_) {
     return false;
@@ -627,7 +657,7 @@ void AsyncSVGDocument::discardRefusedEditDiagnostic() {
 
 bool AsyncSVGDocument::loadFromString(std::string_view svgBytes) {
   ParseWarningSink sink;
-  auto result = svg::parser::SVGParser::ParseSVG(svgBytes, sink, EditorParseOptions());
+  auto result = parse(svgBytes, sink);
   if (result.hasError()) {
     // Stash the diagnostic so the source pane can show a line marker.
     // Leave the existing document in place - the user can keep editing
@@ -664,8 +694,7 @@ void AsyncSVGDocument::applyReplacementBatch(const EditorCommand& command) {
     // Fail-safe for a broken edit invariant: removal of a checked original or the exact revert of
     // its own insertions was refused. Earlier edits in this flush are incorporated in sourceBefore.
     ParseWarningSink rollbackSink;
-    auto rollbackParsed =
-        svg::parser::SVGParser::ParseSVG(sourceBefore, rollbackSink, EditorParseOptions());
+    auto rollbackParsed = parse(sourceBefore, rollbackSink);
     if (rollbackParsed.hasError()) {
       publishParseDiagnostics(CopyWarnings(rollbackSink), std::move(rollbackParsed.error()));
       return;
@@ -733,7 +762,7 @@ void AsyncSVGDocument::applyPasteShapes(const EditorCommand& command) {
 
 void AsyncSVGDocument::applyReplaceDocument(const EditorCommand& command) {
   ParseWarningSink sink;
-  auto result = svg::parser::SVGParser::ParseSVG(command.bytes, sink, EditorParseOptions());
+  auto result = parse(command.bytes, sink);
   if (result.hasError()) {
     publishParseDiagnostics(CopyWarnings(sink), std::move(result.error()));
     return;

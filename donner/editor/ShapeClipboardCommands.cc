@@ -468,31 +468,33 @@ std::optional<std::size_t> findUrlFunctionStringArg(const std::vector<TokenSpan>
   return std::nullopt;
 }
 
-/// The id that \p url names in its own document, or an empty string if it names none.
-std::string SameDocumentId(std::string_view url) {
+/// The id that \p url names in the document of \p registry, or an empty string if it names none.
+std::string SameDocumentId(const Registry& registry, std::string_view url) {
   if (url.size() > svg::Reference::kMaximumHrefBytes) {
     return std::string();
   }
-  return svg::Reference{RcString(url)}.sameDocumentId().str();
+  return svg::Reference{RcString(url)}.sameDocumentId(registry).str();
 }
 
-/// Add the id that \p url names in its own document to \p out, if it names one.
-void InsertSameDocumentId(std::string_view url, VectorSet<std::string>& out) {
-  if (std::string id = SameDocumentId(url); !id.empty()) {
+/// Add the id that \p url names in the document of \p registry to \p out, if it names one.
+void InsertSameDocumentId(const Registry& registry, std::string_view url,
+                          VectorSet<std::string>& out) {
+  if (std::string id = SameDocumentId(registry, url); !id.empty()) {
     out.insert(std::move(id));
   }
 }
 
 /// Collect every internal `#id` referenced by `url(#id)`, `url("#id")`, or `url('#id')`
 /// in \p cssText using the CSS tokenizer (which ignores CSS comments).
-void scanCssUrlReferences(std::string_view cssText, VectorSet<std::string>& out) {
+void scanCssUrlReferences(const Registry& registry, std::string_view cssText,
+                          VectorSet<std::string>& out) {
   const std::vector<TokenSpan> tokens = tokenizeCss(cssText);
   for (std::size_t i = 0; i < tokens.size(); ++i) {
     if (tokens[i].token.is<css::Token::Url>()) {
-      InsertSameDocumentId(tokens[i].token.get<css::Token::Url>().value, out);
+      InsertSameDocumentId(registry, tokens[i].token.get<css::Token::Url>().value, out);
     } else if (isUrlFunction(tokens[i].token)) {
       if (const std::optional<std::size_t> argIdx = findUrlFunctionStringArg(tokens, i)) {
-        InsertSameDocumentId(tokens[*argIdx].token.get<css::Token::String>().value, out);
+        InsertSameDocumentId(registry, tokens[*argIdx].token.get<css::Token::String>().value, out);
       }
     }
   }
@@ -534,27 +536,29 @@ struct CssTextReplacement {
 };
 
 std::optional<CssTextReplacement> makeUrlTokenReplacement(
-    const TokenSpan& span, const VectorMap<std::string, std::string>& renames) {
-  const auto it = renames.find(SameDocumentId(span.token.get<css::Token::Url>().value));
+    const Registry& registry, const TokenSpan& span,
+    const VectorMap<std::string, std::string>& renames) {
+  const RcString& url = span.token.get<css::Token::Url>().value;
+  const auto it = renames.find(SameDocumentId(registry, url));
   if (it == renames.end()) {
     return std::nullopt;
   }
   return CssTextReplacement{
       .start = span.urlRange.first,
       .end = span.urlRange.second,
-      .bytes = css::SerializeUrlTokenValue(svg::Reference::UrlForId(it->second)),
+      .bytes = css::SerializeUrlTokenValue(svg::Reference(url).withId(it->second)),
   };
 }
 
 std::optional<CssTextReplacement> makeUrlFunctionReplacement(
-    std::string_view cssText, const std::vector<TokenSpan>& tokens, std::size_t fnIndex,
-    const VectorMap<std::string, std::string>& renames) {
+    const Registry& registry, std::string_view cssText, const std::vector<TokenSpan>& tokens,
+    std::size_t fnIndex, const VectorMap<std::string, std::string>& renames) {
   const std::optional<std::size_t> argIdx = findUrlFunctionStringArg(tokens, fnIndex);
   if (!argIdx.has_value()) {
     return std::nullopt;
   }
-  const auto it =
-      renames.find(SameDocumentId(tokens[*argIdx].token.get<css::Token::String>().value));
+  const RcString& url = tokens[*argIdx].token.get<css::Token::String>().value;
+  const auto it = renames.find(SameDocumentId(registry, url));
   if (it == renames.end()) {
     return std::nullopt;
   }
@@ -567,7 +571,7 @@ std::optional<CssTextReplacement> makeUrlFunctionReplacement(
       .start = strTok.start,
       .end = strTok.end,
       .bytes = std::string(1, quote) +
-               css::SerializeStringContents(svg::Reference::UrlForId(it->second), quote) + quote,
+               css::SerializeStringContents(svg::Reference(url).withId(it->second), quote) + quote,
   };
 }
 
@@ -607,8 +611,9 @@ std::string applyCssTextReplacements(std::string_view cssText,
 }
 
 /// Rewrite CSS `url(#oldId)`, `url("#oldId")`, `url('#oldId')`, and (for `<style>` text)
-/// selector `#oldId` tokens according to \p renames.
-std::string rewriteCssReferences(std::string_view cssText,
+/// selector `#oldId` tokens according to \p renames. \p registry is that of the document that
+/// \p cssText becomes part of, here and below.
+std::string rewriteCssReferences(const Registry& registry, std::string_view cssText,
                                  const VectorMap<std::string, std::string>& renames,
                                  bool rewriteHashSelectors) {
   if (renames.empty()) {
@@ -620,9 +625,9 @@ std::string rewriteCssReferences(std::string_view cssText,
   for (std::size_t i = 0; i < tokens.size(); ++i) {
     std::optional<CssTextReplacement> replacement;
     if (tokens[i].token.is<css::Token::Url>()) {
-      replacement = makeUrlTokenReplacement(tokens[i], renames);
+      replacement = makeUrlTokenReplacement(registry, tokens[i], renames);
     } else if (isUrlFunction(tokens[i].token)) {
-      replacement = makeUrlFunctionReplacement(cssText, tokens, i, renames);
+      replacement = makeUrlFunctionReplacement(registry, cssText, tokens, i, renames);
     } else if (rewriteHashSelectors && tokens[i].token.is<css::Token::Hash>()) {
       replacement = makeHashSelectorReplacement(tokens, i, renames);
     }
@@ -667,18 +672,22 @@ std::string rewriteAnimationTimingReferences(std::string_view value,
   return applyCssTextReplacements(value, replacements);
 }
 
-std::string rewriteAnimatedHrefReferences(const xml::XMLQualifiedNameRef& attrName,
+std::string rewriteAnimatedHrefReferences(const Registry& registry,
+                                          const xml::XMLQualifiedNameRef& attrName,
                                           std::string_view value,
                                           const VectorMap<std::string, std::string>& renames) {
   std::vector<CssTextReplacement> replacements;
-  VisitAnimatedHrefReferences(attrName, value, [&](const AnimatedHrefReference& reference) {
-    if (const auto rename = renames.find(reference.id); rename != renames.end()) {
-      replacements.push_back({.start = reference.start,
-                              .end = reference.end,
-                              .bytes = AnimatedHrefForId(attrName, rename->second)});
-    }
-    return true;
-  });
+  VisitAnimatedHrefReferences(
+      registry, attrName, value, [&](const AnimatedHrefReference& reference) {
+        if (const auto rename = renames.find(reference.id); rename != renames.end()) {
+          const std::string_view url =
+              value.substr(reference.start, reference.end - reference.start);
+          replacements.push_back({.start = reference.start,
+                                  .end = reference.end,
+                                  .bytes = AnimatedHrefWithId(attrName, url, rename->second)});
+        }
+        return true;
+      });
   return applyCssTextReplacements(value, replacements);
 }
 
@@ -695,21 +704,23 @@ bool isTextOrCDataNode(const xml::XMLNode& node) {
   return node.type() == xml::XMLNode::Type::Data || node.type() == xml::XMLNode::Type::CData;
 }
 
-void collectAttributeReferences(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& attrName,
-                                std::string_view value, VectorSet<std::string>& referencedIds) {
+void collectAttributeReferences(const Registry& registry, const xml::XMLNode& node,
+                                const xml::XMLQualifiedNameRef& attrName, std::string_view value,
+                                VectorSet<std::string>& referencedIds) {
   if (isHrefAttribute(attrName)) {
-    InsertSameDocumentId(value, referencedIds);
+    InsertSameDocumentId(registry, value, referencedIds);
   } else if (isAnimationTimingAttribute(attrName) && isAnimationElement(node)) {
     for (const std::string& id : svg::AnimationTimingSourceIds(value)) {
       referencedIds.insert(id);
     }
   } else if (IsAnimatedHrefAttribute(node, attrName)) {
-    VisitAnimatedHrefReferences(attrName, value, [&](const AnimatedHrefReference& reference) {
-      referencedIds.insert(std::string(reference.id));
-      return true;
-    });
+    VisitAnimatedHrefReferences(registry, attrName, value,
+                                [&](const AnimatedHrefReference& reference) {
+                                  referencedIds.insert(std::string(reference.id));
+                                  return true;
+                                });
   } else {
-    scanCssUrlReferences(value, referencedIds);
+    scanCssUrlReferences(registry, value, referencedIds);
   }
 }
 
@@ -726,7 +737,7 @@ IdSet ChangedReferenceAttributes(std::span<const svg::SVGElement> elements, cons
         continue;
       }
       VectorSet<std::string> references;
-      collectAttributeReferences(*node, name, *value, references);
+      collectAttributeReferences(*node->entityHandle().registry(), *node, name, *value, references);
       if (std::ranges::any_of(references, [&](const auto& id) { return ids.contains(id); })) {
         result.insert(std::string(name.name));
       }
@@ -735,7 +746,7 @@ IdSet ChangedReferenceAttributes(std::span<const svg::SVGElement> elements, cons
   return result;
 }
 
-void collectElementAttributeIdsAndRefs(const xml::XMLNode& node,
+void collectElementAttributeIdsAndRefs(const Registry& registry, const xml::XMLNode& node,
                                        std::vector<std::string>& definedIds,
                                        VectorSet<std::string>& referencedIds) {
   for (const xml::XMLQualifiedNameRef& attrName : node.attributes()) {
@@ -750,47 +761,52 @@ void collectElementAttributeIdsAndRefs(const xml::XMLNode& node,
       }
     } else if (!IsAnimatedHrefAttribute(node, attrName)) {
       // An animation may name a missing element; its other values still apply.
-      collectAttributeReferences(node, attrName, sv, referencedIds);
+      collectAttributeReferences(registry, node, attrName, sv, referencedIds);
     }
   }
 }
 
-/// Walk the parsed fragment XML subtree to collect defined element `id`s and referenced `#id`s.
-void collectFragmentIdsAndRefs(const xml::XMLNode& node, std::vector<std::string>& definedIds,
+/// Walk the parsed fragment XML subtree to collect defined element `id`s and referenced `#id`s, as
+/// part of the document of \p registry.
+void collectFragmentIdsAndRefs(const Registry& registry, const xml::XMLNode& node,
+                               std::vector<std::string>& definedIds,
                                VectorSet<std::string>& referencedIds) {
   if (node.type() != xml::XMLNode::Type::Element) {
     return;
   }
-  collectElementAttributeIdsAndRefs(node, definedIds, referencedIds);
+  collectElementAttributeIdsAndRefs(registry, node, definedIds, referencedIds);
 
   const bool inStyle = isStyleElement(node);
   for (auto child = node.firstChild(); child.has_value(); child = child->nextSibling()) {
     if (inStyle && isTextOrCDataNode(*child)) {
       if (const std::optional<RcString> text = child->value()) {
-        scanCssUrlReferences(*text, referencedIds);
+        scanCssUrlReferences(registry, *text, referencedIds);
       }
     } else if (child->type() == xml::XMLNode::Type::Element) {
-      collectFragmentIdsAndRefs(*child, definedIds, referencedIds);
+      collectFragmentIdsAndRefs(registry, *child, definedIds, referencedIds);
     }
   }
 }
 
-/// Add the ids that animations of `href` in the subtree of \p node name to \p ids.
-void collectAnimatedHrefIds(const xml::XMLNode& node, std::unordered_set<std::string>& ids) {
+/// Add the ids that animations of `href` in the subtree of \p node name to \p ids, as part of the
+/// document of \p registry.
+void collectAnimatedHrefIds(const Registry& registry, const xml::XMLNode& node,
+                            std::unordered_set<std::string>& ids) {
   if (node.type() != xml::XMLNode::Type::Element) {
     return;
   }
   for (const xml::XMLQualifiedNameRef& attrName : node.attributes()) {
     const std::optional<RcString> value = node.getAttribute(attrName);
     if (value.has_value() && IsAnimatedHrefAttribute(node, attrName)) {
-      VisitAnimatedHrefTargets(attrName, *value, [&ids](const AnimatedHrefReference& reference) {
-        ids.insert(std::string(reference.id));
-        return true;
-      });
+      VisitAnimatedHrefTargets(registry, attrName, *value,
+                               [&ids](const AnimatedHrefReference& reference) {
+                                 ids.insert(std::string(reference.id));
+                                 return true;
+                               });
     }
   }
   for (auto child = node.firstChild(); child.has_value(); child = child->nextSibling()) {
-    collectAnimatedHrefIds(*child, ids);
+    collectAnimatedHrefIds(registry, *child, ids);
   }
 }
 
@@ -806,26 +822,30 @@ void copySingleAttributeWithRenames(xml::XMLNode& cloned, const xml::XMLQualifie
     cloned.setAttribute(attrName, it != renames.end() ? std::string_view(it->second) : sv);
     return;
   }
+  const Registry& registry = *cloned.entityHandle().registry();
   if (isHrefAttribute(attrName)) {
-    const auto it = renames.find(SameDocumentId(sv));
+    const auto it = renames.find(SameDocumentId(registry, sv));
     if (it != renames.end()) {
-      cloned.setAttribute(attrName, svg::Reference::UrlForId(it->second));
+      cloned.setAttribute(attrName, svg::Reference(RcString(sv)).withId(it->second));
     } else {
       cloned.setAttribute(attrName, sv);
     }
     return;
   }
-  cloned.setAttribute(attrName, rewriteCssReferences(sv, renames, /*rewriteHashSelectors=*/false));
+  cloned.setAttribute(attrName,
+                      rewriteCssReferences(registry, sv, renames, /*rewriteHashSelectors=*/false));
 }
 
 void copyElementAttributesWithRenames(const xml::XMLNode& srcNode, xml::XMLNode& cloned,
                                       const VectorMap<std::string, std::string>& renames) {
+  const Registry& registry = *cloned.entityHandle().registry();
   for (const xml::XMLQualifiedNameRef& attrName : srcNode.attributes()) {
     if (const std::optional<RcString> value = srcNode.getAttribute(attrName)) {
       if (isAnimationTimingAttribute(attrName) && isAnimationElement(srcNode)) {
         cloned.setAttribute(attrName, rewriteAnimationTimingReferences(*value, renames));
       } else if (IsAnimatedHrefAttribute(srcNode, attrName)) {
-        cloned.setAttribute(attrName, rewriteAnimatedHrefReferences(attrName, *value, renames));
+        cloned.setAttribute(attrName,
+                            rewriteAnimatedHrefReferences(registry, attrName, *value, renames));
       } else {
         copySingleAttributeWithRenames(cloned, attrName, *value, renames);
       }
@@ -836,7 +856,9 @@ void copyElementAttributesWithRenames(const xml::XMLNode& srcNode, xml::XMLNode&
 xml::XMLNode cloneStyleTextNode(xml::XMLDocument& destXml, const xml::XMLNode& srcChild,
                                 const VectorMap<std::string, std::string>& renames) {
   const RcString text = srcChild.value().value_or(RcString());
-  const std::string rewritten = rewriteCssReferences(text, renames, /*rewriteHashSelectors=*/true);
+  const std::string rewritten =
+      rewriteCssReferences(*destXml.root().entityHandle().registry(), text, renames,
+                           /*rewriteHashSelectors=*/true);
   return srcChild.type() == xml::XMLNode::Type::CData
              ? xml::XMLNode::CreateCDataNode(destXml, std::string_view(rewritten))
              : xml::XMLNode::CreateDataNode(destXml, std::string_view(rewritten));
@@ -858,7 +880,8 @@ void copyElementContentsWithRenames(xml::XMLDocument& destXml, const xml::XMLNod
     const auto snapshot = styleSnapshots->find(srcNode.entityHandle().entity());
     if (snapshot != styleSnapshots->end()) {
       std::string style =
-          rewriteCssReferences(snapshot->second, renames, /*rewriteHashSelectors=*/false);
+          rewriteCssReferences(*cloned.entityHandle().registry(), snapshot->second, renames,
+                               /*rewriteHashSelectors=*/false);
       if (const auto existing = cloned.getAttribute("style"); existing && !existing->empty()) {
         style += *existing;
       }
@@ -1474,7 +1497,7 @@ xml::XMLNode InlineRecordingArtwork(xml::XMLDocument& doc, std::string_view id,
                                     const xml::XMLNode& root) {
   std::vector<std::string> ids;
   VectorSet<std::string> refs;
-  collectFragmentIdsAndRefs(root, ids, refs);
+  collectFragmentIdsAndRefs(*root.entityHandle().registry(), root, ids, refs);
   VectorMap<std::string, std::string> names;
   for (const auto& original : ids) {
     names.insertOrAssign(original, std::string(id) + "-" + original);
@@ -1658,7 +1681,7 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
   VectorSet<std::string> referencedIds;
   for (auto child = fragment->rootNode.firstChild(); child.has_value();
        child = child->nextSibling()) {
-    collectFragmentIdsAndRefs(*child, fragmentIds, referencedIds);
+    collectFragmentIdsAndRefs(document.unsafeRegistry(), *child, fragmentIds, referencedIds);
   }
   IdSet fragmentIdSet;
   fragmentIdSet.reserve(fragmentIds.size());
@@ -1685,7 +1708,7 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
   // its limits only reserves what it saw; Paste keeps working on very large documents.
   ReferencedIds reserved = CollectReferencedIds(document);
   // An animation in the fragment may name a missing element, which no pasted element may become.
-  collectAnimatedHrefIds(fragment->rootNode, reserved.ids);
+  collectAnimatedHrefIds(document.unsafeRegistry(), fragment->rootNode, reserved.ids);
   IdSet taken = existingIds;
   const VectorMap<std::string, std::string> renames =
       buildPasteIdRenames(fragmentIds, existingIds, taken, kPastedIdSuffix, &reserved);
@@ -1770,7 +1793,7 @@ std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
   for (const std::optional<xml::XMLNode>& sourceNode : sourceNodes) {
     std::vector<std::string> definedIds;
     VectorSet<std::string> referencedIds;
-    collectFragmentIdsAndRefs(*sourceNode, definedIds, referencedIds);
+    collectFragmentIdsAndRefs(document.unsafeRegistry(), *sourceNode, definedIds, referencedIds);
     const VectorMap<std::string, std::string> renames =
         buildPasteIdRenames(definedIds, existingIds, taken, kDuplicatedIdSuffix, &reserved);
     // The copy's root is an element with its XML node created on its entity, so it can be inserted

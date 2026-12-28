@@ -417,7 +417,7 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
     return false;
   }
 
-  app_.setCurrentFilePath(std::string(path));
+  setSavedFilePath(std::string(path));
   // INVARIANT: Clear sample identity when the file obtains a backing path so the picker and
   // published active sample cannot display its old catalog identity.
   activeSampleId_.clear();
@@ -1214,12 +1214,13 @@ void EditorShell::finishBrowserSave(const BrowserFileDialog::Result& result) {
       app_.hasDocument() && documentSessionId_ == browserSaveSessionId_ &&
       saveTarget_ == SaveTarget::Document) {
     const std::string currentSource = textEditor_.getText();
-    app_.setCurrentFilePath(result.name);
+    const bool changedSinceSave =
+        app_.document().currentFrameVersion() != browserSavedFrameVersion_;
+    setSavedFilePath(result.name);
     app_.setCleanSourceText(CanonicalizeForTextEditor(*browserSavedSource_));
     app_.syncDirtyFromSource(currentSource);
     if (app_.document().hasPendingMutations() || app_.document().hasUnmirroredSourceDeltas() ||
-        documentSyncController_.hasPendingWritebacks() ||
-        app_.document().currentFrameVersion() != browserSavedFrameVersion_) {
+        documentSyncController_.hasPendingWritebacks() || changedSinceSave) {
       app_.markDirty();
     }
     activeSampleId_.clear();

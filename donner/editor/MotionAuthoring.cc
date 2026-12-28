@@ -165,7 +165,20 @@ std::optional<Keys> DecodeTransformKeys(const std::string& values, const std::st
   return keys;
 }
 
-std::optional<Keys> DecodeDrawingKeys(const std::string& values, const std::string& times) {
+/// The drawing in the document of \p registry that \p href names, as `#id` even if the reference
+/// goes through the URL of the document, or an empty string for any other reference.
+std::string LocalDrawingRef(const Registry& registry, std::string_view href) {
+  const svg::Reference reference{RcString(href)};
+  const std::string url = reference.url().str();
+  if (url.starts_with('#')) {
+    return url;
+  }
+  const RcString id = reference.sameDocumentId(registry);
+  return id.empty() ? std::string() : svg::Reference::UrlForId(id).str();
+}
+
+std::optional<Keys> DecodeDrawingKeys(const Registry& registry, const std::string& values,
+                                      const std::string& times) {
   const auto refs = StringUtils::Split(values, ';');
   const auto offsets = StringUtils::Split(times, ';');
   if (refs.empty() || refs.size() > kMotionLastFrame + 1u || offsets.size() != refs.size()) {
@@ -174,9 +187,8 @@ std::optional<Keys> DecodeDrawingKeys(const std::string& values, const std::stri
   Keys keys;
   for (std::size_t i = 0; i < refs.size(); ++i) {
     const auto frame = KeyFrame(offsets[i]);
-    const std::string ref = svg::Reference(RcString(refs[i])).url().str();
-    if (!frame || ref.empty() || ref.front() != '#' ||
-        (!keys.empty() && keys.rbegin()->first >= *frame)) {
+    const std::string ref = LocalDrawingRef(registry, refs[i]);
+    if (!frame || ref.empty() || (!keys.empty() && keys.rbegin()->first >= *frame)) {
       return std::nullopt;
     }
     Pose pose;
@@ -198,7 +210,9 @@ std::optional<Keys> ReadKeys(const svg::SVGElement& track, MotionChannelKind cha
     return std::nullopt;
   }
   if (channel == MotionChannelKind::Drawing) {
-    return IsSupportedDrawingTrack(track) ? DecodeDrawingKeys(values, times) : std::nullopt;
+    return IsSupportedDrawingTrack(track)
+               ? DecodeDrawingKeys(*track.entityHandle().registry(), values, times)
+               : std::nullopt;
   }
   const bool rotation = channel == MotionChannelKind::Rotation;
   return IsSupportedTransformTrack(track, rotation)
@@ -239,8 +253,7 @@ std::string DefaultDrawingRef(const svg::SVGElement& target) {
     const auto xlink = target.getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
     href = xlink ? xlink->str() : std::string();
   }
-  const std::string url = svg::Reference(RcString(href)).url().str();
-  return url.starts_with('#') ? url : std::string();
+  return LocalDrawingRef(*target.entityHandle().registry(), href);
 }
 
 std::vector<std::string> CollectDefsDrawings(svg::SVGDocument& doc) {
