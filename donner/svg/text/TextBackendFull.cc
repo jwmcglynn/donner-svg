@@ -2407,12 +2407,15 @@ std::vector<ByteRange> SpacedRanges(std::string_view text) {
   for (size_t start = 0; start < text.size();) {
     const size_t end = GraphemeEnd(text, start);
     if (!KeepsLigaturesWhenSpaced(text.substr(start, end - start))) {
+      // INVARIANT: The characters around a space have their own ranges, so a space needs none. The
+      // spaces between words of a cursive script would otherwise use up the ranges.
       if (!result.empty() && result.back().end == start) {
         result.back().end = end;
-      } else if (result.size() < kMaximumSpacedRanges) {
+      } else if (text[start] != ' ') {
+        if (result.size() == kMaximumSpacedRanges) {
+          break;
+        }
         result.push_back({start, end});
-      } else {
-        break;
       }
     }
     start = end;
