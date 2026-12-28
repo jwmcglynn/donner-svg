@@ -1277,7 +1277,8 @@ test("Firefox hands a blocked thumbnail renderer to a foreground sample load", a
   const fatalMessages = await openEditor(page, {
     postInitializationDwellMs: 0,
     sampleThumbnailRendererCreationRequest: 2,
-    sampleThumbnailRendererCreationDelayMs: 5000,
+    // The click's render request ends the hold. This limit only bounds a handoff that never comes.
+    sampleThumbnailRendererCreationDelayMs: 15_000,
   });
   const canvas = page.locator("canvas#canvas");
   const bounds = await canvas.boundingBox();
@@ -1307,6 +1308,10 @@ test("Firefox hands a blocked thumbnail renderer to a foreground sample load", a
   const completedBefore = await page.evaluate(
     () => window.__donnerWorkerStats?.completedResults ?? 0,
   );
+  expect(
+    await page.evaluate(() => window.__donnerSampleThumbnailStats?.foregroundHandoffWaits),
+    "no foreground request may end the hold before the click",
+  ).toBe(0);
   await page.mouse.click(bounds.x + bounds.width * 0.24, bounds.y + 282);
   await expect(canvas).toHaveAttribute("data-active-sample-id", "donner-splash", {
     timeout: scaledMs(1000),
