@@ -2300,6 +2300,195 @@ TEST(PropertyRegistry, CursorUrlFallbackListIsTyped) {
   }
 }
 
+TEST(PropertyRegistry, CursorImageSetIsTyped) {
+  const css::Declaration declaration =
+      css::CSS::ParseStyleAttribute(
+          R"(cursor: image-set("a.png", url(b.png) 2x type("image/png"),
+                               url('c.avif')type( 'image/avif' )288dpi) 2 3, url(d.cur), pointer)")
+          .at(0);
+  PropertyRegistry registry;
+  EXPECT_EQ(registry.parseProperty(declaration, Specificity()), std::nullopt);
+  EXPECT_TRUE(PropertyRegistry::supportsDeclaration(declaration));
+
+  const Cursor expected{.images = {{.hotspot = Vector2d(2.0, 3.0),
+                                    .imageSet = {{.url = RcString("a.png")},
+                                                 {.url = RcString("b.png"),
+                                                  .resolution = 2.0,
+                                                  .type = RcString("image/png")},
+                                                 {.url = RcString("c.avif"),
+                                                  .resolution = 3.0,
+                                                  .type = RcString("image/avif")}}},
+                                   {.url = RcString("d.cur")}},
+                        .fallback = CursorType::Pointer};
+  EXPECT_THAT(registry.cursor.get(), Optional(expected));
+}
+
+TEST(PropertyRegistry, CursorImageSetNamesIgnoreCaseAndAcceptThePrefix) {
+  const Cursor expected{.images = {{.imageSet = {{.url = RcString("a.png"),
+                                                  .resolution = 1.0,
+                                                  .type = RcString("image/png")}}}}};
+  for (const char* name : {"image-set", "Image-SET", "-webkit-image-set"}) {
+    SCOPED_TRACE(name);
+    PropertyRegistry registry;
+    registry.parseStyle(std::string("cursor: ") + name + "('a.png' 1X TYPE('image/png')), auto");
+    EXPECT_THAT(registry.cursor.get(), Optional(expected));
+  }
+}
+
+TEST(PropertyRegistry, CursorImageSetResolutionUnits) {
+  const std::pair<const char*, double> cases[] = {
+      {"0x", 0.0},      {"1.5x", 1.5},
+      {"2dppx", 2.0},   {"192DPI", 2.0},
+      {"96dpcm", 2.54}, {"1e999dpcm", std::numeric_limits<double>::max() / 96.0 * 2.54},
+  };
+  for (const auto& [resolution, dppx] : cases) {
+    SCOPED_TRACE(resolution);
+    PropertyRegistry registry;
+    registry.parseStyle(std::string("cursor: image-set('a.png' ") + resolution + "), auto");
+    ASSERT_THAT(registry.cursor.get(),
+                Optional(testing::Field(&Cursor::images, testing::SizeIs(1))));
+    EXPECT_THAT(registry.cursor.get()->images[0].imageSet,
+                testing::ElementsAre(testing::Field(&CursorImageSetOption::resolution,
+                                                    Optional(testing::DoubleEq(dppx)))));
+  }
+}
+
+// Repeated resolutions and unsupported types only matter when an option is chosen, which needs to
+// know what the host supports. They do not make the declaration invalid.
+TEST(PropertyRegistry, CursorImageSetKeepsOptionsThatSelectionSkips) {
+  PropertyRegistry registry;
+  registry.parseStyle(
+      "cursor: image-set('a' type('image/unknown'), 'b' type('not a type'), 'c' 2x, 'd' 2x, "
+      "'' 192dpi), auto");
+  const Cursor expected{
+      .images = {{.imageSet = {{.url = RcString("a"), .type = RcString("image/unknown")},
+                               {.url = RcString("b"), .type = RcString("not a type")},
+                               {.url = RcString("c"), .resolution = 2.0},
+                               {.url = RcString("d"), .resolution = 2.0},
+                               {.url = RcString(""), .resolution = 2.0}}}}};
+  EXPECT_THAT(registry.cursor.get(), Optional(expected));
+}
+
+TEST(PropertyRegistry, CursorImageSetRejectsInvalidOptions) {
+  for (const char* arguments :
+       {// Missing or misplaced options.
+        "", " ", ",", "'a',", ",'a'", "'a',,'b'", "'a' 'b'", "'a' 1x url(b)", "1x", "1x 'a'",
+        "type('image/png') 'a'",
+        // Resolutions.
+        "'a' -1x", "'a' -96dpi", "'a' 2", "'a' 2px", "'a' 2pid", "'a' 1x 1x", "'a' 1x 2dppx",
+        "'a' infinite", "'a' calc(2 - 1)",
+        // Types.
+        "'a' type()", "'a' type(image/png)", "'a' type(url('image/png'))",
+        "'a' type('image/png' 'image/png')", "'a' type('image/png') type('image/png')",
+        "'a' 1xtype('image/png')", "'a' format('image/png')",
+        // Images other than URLs.
+        "none", "url('a' b)", "linear-gradient(red, blue) 1x", "image('a') 1x", "image-set('a') 2x",
+        "-webkit-image-set('a') 2x", "'a' 1x, image-set('b' 1x) 2x"}) {
+    SCOPED_TRACE(arguments);
+    PropertyRegistry registry;
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute(std::string("cursor: image-set(") + arguments + "), auto")
+            .at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, Specificity()),
+                ParseErrorIs("Invalid image-set() value"));
+    EXPECT_THAT(registry.cursor.getStoredValue(), testing::IsNull());
+  }
+}
+
+TEST(PropertyRegistry, CursorImageSetErrorPointsAtTheInvalidPart) {
+  const auto errorOffset = [](std::string_view style) -> std::optional<std::size_t> {
+    PropertyRegistry registry;
+    const auto error =
+        registry.parseProperty(css::CSS::ParseStyleAttribute(style).at(0), Specificity());
+    return error ? error->range.start.offset : std::nullopt;
+  };
+  EXPECT_THAT(errorOffset("cursor: image-set('a' 1x, 'b' -2x), auto"), Optional(Eq(30u)));
+  EXPECT_THAT(errorOffset("cursor: url(a), image-set('a',), auto"), Optional(Eq(16u)));
+}
+
+TEST(PropertyRegistry, CursorImageSetNeedsCommaAndFallbackKeyword) {
+  const std::pair<const char*, const char*> cases[] = {
+      {"image-set('a' 1x)", "Cursor image must be followed by a comma and fallback keyword"},
+      {"image-set('a' 1x) auto", "Cursor image must be followed by a comma and fallback keyword"},
+      {"image-set('a' 1x) 4, auto", "Cursor hotspot requires two numbers"},
+      {"image-set('a' 1x),", "Invalid cursor value"},
+  };
+  for (const auto& [value, reason] : cases) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute(std::string("cursor: ") + value).at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, Specificity()), ParseErrorIs(reason));
+  }
+}
+
+TEST(PropertyRegistry, CursorRejectsImageFunctionsOtherThanImageSet) {
+  for (const char* image : {"imageset('a' 1x)", "-moz-image-set('a' 1x)", "image('a')",
+                            "linear-gradient(red, blue)", "cross-fade(url(a), url(b))"}) {
+    SCOPED_TRACE(image);
+    PropertyRegistry registry;
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute(std::string("cursor: ") + image + ", auto").at(0);
+    EXPECT_THAT(registry.parseProperty(declaration, Specificity()),
+                ParseErrorIs("Invalid cursor value"));
+  }
+}
+
+TEST(PropertyRegistry, CursorImageSetFollowsTheCascade) {
+  const Cursor imageSet{.images = {{.imageSet = {{.url = RcString("a"), .resolution = 2.0}}}},
+                        .fallback = CursorType::Copy};
+
+  PropertyRegistry invalidLast;
+  invalidLast.parseStyle("cursor: image-set('a' 2x), copy; cursor: image-set('b' -2x), move");
+  EXPECT_THAT(invalidLast.cursor.get(), Optional(imageSet));
+
+  PropertyRegistry validLast;
+  validLast.parseStyle("cursor: url(b), move; cursor: image-set('a' 2x), copy");
+  EXPECT_THAT(validLast.cursor.get(), Optional(imageSet));
+
+  PropertyRegistry attribute;
+  EXPECT_THAT(attribute.parsePresentationAttribute("cursor", "image-set('a' 2x), copy"),
+              ParseResultIs(true));
+  EXPECT_THAT(attribute.cursor.get(), Optional(imageSet));
+
+  PropertyRegistry child;
+  EXPECT_THAT(child.inheritFrom(attribute).cursor.get(), Optional(imageSet));
+}
+
+TEST(PropertyRegistry, CursorDeclarationKeySeesImageSetOptions) {
+  const auto parse = [](std::string_view options) {
+    PropertyRegistry registry;
+    registry.parseStyle("cursor: image-set(" + std::string(options) + "), auto");
+    return registry;
+  };
+  const PropertyRegistry base = parse("'a' 1x");
+  ASSERT_THAT(base.localDeclarationKey(), Optional(testing::_));
+  EXPECT_THAT(parse("'a' 1dppx").localDeclarationKey(), Eq(base.localDeclarationKey()));
+  for (const char* options : {"'a'", "'b' 1x", "'a' 2x", "'a' 1x type('')", "'a' 1x, 'a' 1x"}) {
+    SCOPED_TRACE(options);
+    EXPECT_THAT(parse(options).localDeclarationKey(), testing::Ne(base.localDeclarationKey()));
+    EXPECT_FALSE(parse(options).exactlyEquals(base));
+  }
+}
+
+TEST(PropertyRegistry, ComplexPropertyBytesChargesCursorImages) {
+  PropertyRegistry registry;
+  Cursor cursor;
+  cursor.images.reserve(4);
+  cursor.images.push_back(CursorImage{RcString("a.png"), std::nullopt});
+  cursor.images.push_back(CursorImage{});
+  cursor.images[1].imageSet.reserve(8);
+  cursor.images[1].imageSet.push_back({.url = RcString("b.png"), .type = RcString("image/png")});
+  const std::size_t imageCapacity = cursor.images.capacity();
+  const std::size_t optionCapacity = cursor.images[1].imageSet.capacity();
+  registry.cursor.set(std::move(cursor), Specificity());
+
+  const std::size_t textBytes = std::string_view("a.pngb.pngimage/png").size();
+  EXPECT_EQ(registry.complexPropertyBytes(), imageCapacity * sizeof(CursorImage) +
+                                                 optionCapacity * sizeof(CursorImageSetOption) +
+                                                 textBytes);
+}
+
 TEST(PropertyRegistry, EmptyComponentDeclarationsReportPropertySpecificErrors) {
   const std::pair<const char*, const char*> cases[] = {
       {"display", "Invalid display value"},

@@ -315,6 +315,27 @@ TEST_F(DonnerControllerTest, CursorAtReturnsInheritedTypedValue) {
   EXPECT_EQ(controller.cursorAt(Vector2d(5, 5)), std::nullopt);
 }
 
+/// @test An `image-set()` cursor reaches the host with every option, through inheritance and
+/// `var()`.
+TEST_F(DonnerControllerTest, CursorAtReturnsImageSetOptions) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <style>
+        g { --large: url(large.png) 2x; cursor: image-set("small.png" 1x, var(--large)) 3 4, copy }
+      </style>
+      <g><rect x="10" y="10" width="80" height="80" fill="red"/></g>
+    </svg>
+  )");
+  DonnerController controller(document);
+
+  const Cursor expected{
+      .images = {{.hotspot = Vector2d(3.0, 4.0),
+                  .imageSet = {{.url = RcString("small.png"), .resolution = 1.0},
+                               {.url = RcString("large.png"), .resolution = 2.0}}}},
+      .fallback = CursorType::Copy};
+  EXPECT_THAT(controller.cursorAt(Vector2d(50, 50)), Optional(expected));
+}
+
 // --- Hover affordances: the app drives the same query on pointer-move ---
 
 /// @test Hovering inside a link reports it (same query as click), so the app can show a pointer
