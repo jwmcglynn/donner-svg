@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "donner/script/QuickJsSymbols.h"
@@ -72,6 +73,10 @@ public:
    * @param time New time.
    */
   void advance(JSContext* context, DomObjects& objects, ScriptTime time);
+
+  /// The time for which the next function waits. This is \ref now for an animation frame. Empty if
+  /// no function waits.
+  std::optional<ScriptTime> nextTime() const;
 
   /// Forget all functions after the engine freed all objects.
   void releaseAll() { timers_.clear(); }

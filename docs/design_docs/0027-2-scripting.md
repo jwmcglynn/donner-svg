@@ -337,8 +337,8 @@ The editor calls the parser in several places. All of them use the options from
 
 The command-line tool `donner-svg` runs scripts if it is built with scripting, because its image should
 look like a browser's. `--no-scripts` turns them off. A PNG shows the document after its `load` event.
-Timers and animation frames run for `--gif`, which sets a time for each frame. `--preview` sets one only
-while a declarative animation plays.
+Timers and animation frames run for `--gif`, which sets a time for each frame, and for `--preview`,
+which draws a frame when a timer is due.
 
 ## Limits
 

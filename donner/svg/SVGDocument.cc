@@ -2006,6 +2006,11 @@ void SVGDocument::setTime(double seconds) {
   }
 }
 
+std::optional<double> SVGDocument::nextScriptTime() {
+  DocumentScriptHost* const scriptHost = documentState_->scriptHost();
+  return scriptHost != nullptr ? scriptHost->nextTime() : std::nullopt;
+}
+
 std::vector<ParseDiagnostic> SVGDocument::takeScriptDiagnostics() {
   DocumentScriptHost* const scriptHost = documentState_->scriptHost();
   return scriptHost != nullptr ? scriptHost->takeDiagnostics() : std::vector<ParseDiagnostic>();

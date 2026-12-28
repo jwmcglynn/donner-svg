@@ -394,9 +394,10 @@ void DonnerController::sendBoundaryEvents(std::string_view prefix, const Pointer
 
 DonnerController::PointerChange DonnerController::updatePointer(PointerAction action,
                                                                 const Vector2d& point,
-                                                                const PointerInput& input) {
+                                                                const PointerInput& input,
+                                                                PointerPath path) {
   PointerChange change;
-  change.to = IsLeaving(action) ? PointerPath() : pathAt(point);
+  change.to = std::move(path);
   PointerState& state = pointers_[input.pointerId];
   change.from = std::exchange(state.hoverPath, change.to);
 
@@ -454,6 +455,31 @@ bool DonnerController::sendActionEvents(PointerAction action, const PointerInput
 
 DonnerController::PointerEventResult DonnerController::dispatchPointerEvent(
     PointerAction action, const Vector2d& point, const PointerInput& input) {
+  if (!acceptsInput()) {
+    return PointerEventResult();
+  }
+  return dispatchToPath(action, point, input, IsLeaving(action) ? PointerPath() : pathAt(point));
+}
+
+DonnerController::PointerEventResult DonnerController::dispatchPointerEvent(
+    PointerAction action, const Vector2d& point, const PointerInput& input,
+    const std::optional<PointerTarget>& target) {
+  PointerPath path;
+  if (!IsLeaving(action)) {
+    if (target && IsAttached(target->element)) {
+      path.instances = target->instancePath;
+      path.elements = InclusiveAncestors(target->element);
+    } else {
+      path.elements.push_back(document_.svgElement());
+    }
+  }
+  return dispatchToPath(action, point, input, std::move(path));
+}
+
+DonnerController::PointerEventResult DonnerController::dispatchToPath(PointerAction action,
+                                                                      const Vector2d& point,
+                                                                      const PointerInput& input,
+                                                                      PointerPath path) {
   if (!acceptsInput() ||
       (IsButtonAction(action) && (input.button < 0 || input.button >= kButtonCount))) {
     return PointerEventResult();
@@ -462,7 +488,7 @@ DonnerController::PointerEventResult DonnerController::dispatchPointerEvent(
   const InputScope inputScope(*this);
   // INVARIANT: The state is complete before the first event, and not used after it. A listener can
   // call this function again.
-  const PointerChange change = updatePointer(action, point, input);
+  const PointerChange change = updatePointer(action, point, input, std::move(path));
   PointerEventResult result;
   if (!change.to.elements.empty()) {
     result.target = change.to.elements.front();

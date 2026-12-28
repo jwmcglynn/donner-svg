@@ -85,6 +85,28 @@ protected:
   std::vector<std::string> log;
 };
 
+TEST_P(DonnerControllerEventsTest, EventsGoToTheTargetOfAnEarlierFrame) {
+  const auto frame = controller.captureHitTest();
+  SVGElement moved = element("a");
+  moved.setAttribute("x", "60");
+  record({"pointerdown", "click"});
+  controller.dispatchPointerEvent(Action::Down, kInA, Input(), frame->pointerTargetAt(kInA));
+  EXPECT_THAT(
+      controller.dispatchPointerEvent(Action::Up, kInA, Input(), frame->pointerTargetAt(kInA))
+          .clicked,
+      Optional(moved));
+  EXPECT_THAT(takeLog(), ElementsAre("pointerdown a", "click a"));
+
+  controller.dispatchPointerEvent(Action::Down, kInUse, Input(), frame->pointerTargetAt(kInUse));
+  EXPECT_THAT(takeLog(), ElementsAre("pointerdown use"));
+
+  moved.remove();
+  controller.dispatchPointerEvent(Action::Down, kInA, Input(), frame->pointerTargetAt(kInA));
+  controller.dispatchPointerEvent(Action::Down, kEmpty, Input(), frame->pointerTargetAt(kEmpty));
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Leave, kInA, Input(), std::nullopt).target,
+              Eq(std::nullopt));
+}
+
 TEST_P(DonnerControllerEventsTest, MoveEntersAndLeavesElements) {
   record({"pointerover", "pointerenter", "pointermove", "pointerout", "pointerleave", "mouseover",
           "mouseenter", "mousemove", "mouseout", "mouseleave"});

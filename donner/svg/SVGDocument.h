@@ -493,6 +493,17 @@ public:
   void setTime(double seconds);
 
   /**
+   * Return the document time for which the next timer or animation frame of the document's scripts
+   * waits, so that an application can call \ref setTime then. The current time, or an earlier one,
+   * means that a script wants to run again with the next frame.
+   *
+   * The same rule for access to the document applies as for \ref setTime.
+   *
+   * @return Document time in seconds. Empty if no script waits.
+   */
+  std::optional<double> nextScriptTime();
+
+  /**
    * Return the errors of the document's scripts since the last call, oldest first. Errors during
    * parsing go to the \ref donner::ParseWarningSink instead. At most 100 errors are kept.
    *
