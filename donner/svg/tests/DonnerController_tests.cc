@@ -673,4 +673,38 @@ TEST_F(DonnerControllerTest, LinkHitReportsTarget) {
   EXPECT_THAT(targetAt(10, 50), Optional(RcString("help")));
 }
 
+/// @test A captured hit snapshot retains immutable clip-path and ancestor overflow clips.
+TEST_F(DonnerControllerTest, CapturedHitSnapshotRespectsClipPathAndAncestorOverflow) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <clipPath id="cp"><rect id="cpRect" x="0" y="0" width="40" height="40"/></clipPath>
+      </defs>
+      <rect id="bg" x="0" y="0" width="100" height="100" fill="gray"/>
+      <g clip-path="url(#cp)">
+        <rect id="target" x="0" y="0" width="80" height="80" fill="red"/>
+      </g>
+      <svg x="60" y="10" width="25" height="25" overflow="hidden">
+        <rect id="nested" x="0" y="0" width="50" height="50" fill="blue"/>
+      </svg>
+    </svg>
+  )svg");
+  DonnerController controller(document);
+  const SVGElement bg = *document.querySelector("#bg");
+  const SVGElement target = *document.querySelector("#target");
+  const SVGElement nested = *document.querySelector("#nested");
+
+  const auto snapshot = controller.captureHitTest();
+  ASSERT_TRUE(snapshot->complete());
+  EXPECT_THAT(snapshot->findIntersecting(Vector2d(20, 20)), Optional(target));
+  EXPECT_THAT(snapshot->findIntersecting(Vector2d(50, 20)), Optional(bg));
+  EXPECT_THAT(snapshot->findIntersecting(Vector2d(70, 20)), Optional(nested));
+  EXPECT_THAT(snapshot->findIntersecting(Vector2d(90, 20)), Optional(bg));
+
+  // Mutating the clip path after capture does not change the immutable snapshot.
+  document.querySelector("#cpRect")->setAttribute("width", "10");
+  EXPECT_THAT(snapshot->findIntersecting(Vector2d(20, 20)), Optional(target));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(20, 20)), Optional(bg));
+}
+
 }  // namespace donner::svg
