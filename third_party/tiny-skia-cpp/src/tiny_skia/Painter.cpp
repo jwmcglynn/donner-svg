@@ -174,7 +174,7 @@ bool tryStrokeRectangleRing(MutablePixmapView& pixmap, const Path& path, const P
                       selectBlitter(wrapper, *blitter, paintCopy));
   } else {
     detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), Path::fromRect(*outer), paintCopy,
-                                     pixmap.size(), detail::PathDraw::Fill);
+                                     pixmap.size());
   }
   return true;
 }
@@ -224,10 +224,12 @@ struct PathExtent {
     return of(corners, transform);
   }
 
-  /// Whether the area can change a pixel. One covered by less than half of a level cannot.
-  bool hasVisibleArea() const {
+  /// Whether the area, with a line of \p lineWidth around it, can change a pixel. One covered by
+  /// less than half of a level cannot.
+  bool hasVisibleArea(float lineWidth) const {
     constexpr float kSmallestCoverage = 0.5f / 255.0f;
-    return std::min(right - left, 1.0f) * std::min(bottom - top, 1.0f) >= kSmallestCoverage;
+    return std::min(right - left + lineWidth, 1.0f) * std::min(bottom - top + lineWidth, 1.0f) >=
+           kSmallestCoverage;
   }
 
   bool reaches(const IntSize& size, float outset) const {
@@ -280,15 +282,15 @@ void detail::recordPathIfLost(LinearPathBudget* budget, const Path& path,
 }
 
 void detail::recordPathIfShaderIsLost(LinearPathBudget* budget, const Path& path,
-                                      const Paint& paint, IntSize size, PathDraw draw) {
+                                      const Paint& paint, IntSize size, float hairlineWidth) {
   const std::optional<Rect> bounds = path.finiteBounds();
   if (budget == nullptr || !bounds.has_value() || paint.blendMode == BlendMode::Destination ||
-      hasInvertibleTransform(paint.shader)) {
+      !losesShaderTransform(paint.shader)) {
     return;
   }
   const PathExtent extent = PathExtent::of(*bounds, Transform::identity());
-  const bool hairline = draw == PathDraw::Hairline;
-  if (extent.reaches(size, hairline ? 1.0f : 0.0f) && (hairline || extent.hasVisibleArea())) {
+  if (extent.reaches(size, hairlineWidth > 0.0f ? 1.0f : 0.0f) &&
+      extent.hasVisibleArea(hairlineWidth)) {
     budget->recordLostPath();
   }
 }
@@ -344,7 +346,7 @@ void Painter::fillRect(MutablePixmapView& pixmap, const Rect& rect, const Paint&
     auto blitter = pipeline::RasterPipelineBlitter::create(paint, submaskOpt, &subpix);
     if (!blitter.has_value()) {
       detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), Path::fromRect(rect), paint,
-                                       pixmap.size(), detail::PathDraw::Fill);
+                                       pixmap.size());
       return;
     }
 
@@ -392,8 +394,7 @@ void paintPath(MutablePixmapView& pixmap, const Path& path, const Paint& paint, 
     }
 
     if (auto tiler = detail::DrawTiler::create(pixmap.width(), pixmap.height())) {
-      detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), path, paint, pixmap.size(),
-                                       detail::PathDraw::Fill);
+      detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), path, paint, pixmap.size());
       auto pathCopy = path;
       auto paintCopy = paint;
 
@@ -454,8 +455,7 @@ void paintPath(MutablePixmapView& pixmap, const Path& path, const Paint& paint, 
       auto subpix = pixmap.subpixmap();
       auto blitter = pipeline::RasterPipelineBlitter::create(paint, submaskOpt, &subpix);
       if (!blitter.has_value()) {
-        detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), path, paint, pixmap.size(),
-                                         detail::PathDraw::Fill);
+        detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), path, paint, pixmap.size());
         return;
       }
 
@@ -594,7 +594,7 @@ void Painter::strokePath(MutablePixmapView& pixmap, const Path& path, const Pain
         pathCopy = std::move(*transformed);
       }
       detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), pathCopy, paintCopy, pixmap.size(),
-                                       detail::PathDraw::Hairline);
+                                       *coverage);
 
       while (auto tile = tiler->next()) {
         const auto ts = Transform::fromTranslate(-static_cast<float>(tile->x()),
@@ -633,11 +633,11 @@ void Painter::strokePath(MutablePixmapView& pixmap, const Path& path, const Pain
           return;
         }
         detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), *transformed, paintCopy,
-                                         pixmap.size(), detail::PathDraw::Hairline);
+                                         pixmap.size(), *coverage);
         strokeHairline(*transformed, paintCopy, stroke.lineCap, submaskOpt, subpix, wrapper);
       } else {
         detail::recordPathIfShaderIsLost(pixmap.polygonBudget(), *pathPtr, paintCopy, pixmap.size(),
-                                         detail::PathDraw::Hairline);
+                                         *coverage);
         strokeHairline(*pathPtr, paintCopy, stroke.lineCap, submaskOpt, subpix, wrapper);
       }
     }

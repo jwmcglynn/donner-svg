@@ -85,7 +85,9 @@ comparisons skip a NaN after the first point.
 A gradient or pattern whose transform has no inverse makes no blitter, so its
 path is not drawn either. `detail::recordPathIfShaderIsLost()` counts it if a
 pixel of the destination shows it. A paint that keeps the destination, such as
-`BlendMode::Destination`, makes no blitter too, but loses nothing.
+`BlendMode::Destination`, makes no blitter too, but loses nothing. Neither does
+a transform that maps the plane to a line or a point (`losesShaderTransform()`),
+or a hairline that covers less than half of a level.
 
 - [x] Count lost fills, hairlines, stroke outlines, rectangles without
   antialiasing and mask fills.
