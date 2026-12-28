@@ -83,6 +83,17 @@ TEST(InlineSizeWrap, FitsOnOneLineReturnsFalse) {
   EXPECT_THAT(glyphs(s)[4].yPosition, DoubleNear(kBaseline, kEps));
 }
 
+TEST(InlineSizeWrap, LinesWithoutAFirstLineRuleAreAtExactMultiplesOfTheLineHeight) {
+  Synth s = makeSingleSpan("aaa bbb ccc ddd eee fff ggg");
+  // Without fused multiply-add, 24.1 + 5 * 24.1 and 6 * 24.1 round to different values.
+  constexpr double kLineHeight = 24.1;
+  ASSERT_TRUE(applyInlineSizeWrap(s.runs, s.text, makeParams(35.0), 35.0, kLineHeight, s.work));
+  for (size_t line = 0; line < 7; ++line) {
+    const double offset = static_cast<double>(line) * kLineHeight;
+    EXPECT_EQ(glyphs(s)[line * 4].yPosition, kBaseline + offset) << "line " << line;
+  }
+}
+
 TEST(InlineSizeWrap, GreedyWrapAtSpaces) {
   // "aaa bbb ccc": each word is 30 wide; measure 35 forces one word per line.
   Synth s = makeSingleSpan("aaa bbb ccc");
