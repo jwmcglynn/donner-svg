@@ -137,8 +137,8 @@ bool IsInstanceRoot(const Registry& registry, Entity entity) {
 
 /// Whether a sized element has a zero size, or a `viewBox` with one, which disables its rendering.
 bool IsSizedElementEmpty(const Registry& registry, Entity treeEntity, EntityHandle dataHandle) {
-  // INVARIANT: Do not test the authored viewBox of a pattern. It can come from a template, so the
-  // resolved value decides whether the pattern is drawn.
+  // INVARIANT: Leave out patterns. A pattern can take its viewBox from a template, so the resolved
+  // value decides when it is drawn.
   if (const auto* type = dataHandle.try_get<ElementTypeComponent>();
       (!type || type->type() != ElementType::Pattern) &&
       ViewBoxDisablesRendering(PresentedViewBox(*dataHandle.registry(), dataHandle.entity()))) {
@@ -276,9 +276,8 @@ public:
       userLanguages_ = documentContext.userLanguages;
       supportedExtensions_ = documentContext.supportedExtensions;
 
-      // INVARIANT: Zoom and pan move the content of the root, but not the viewport that clips it.
-      // They apply after the root's own transform, which moves both, so take that transform out
-      // again.
+      // INVARIANT: Zoom and pan move the root's content, but not the viewport that clips it. They
+      // apply after the root's own transform, which moves both, so take that one out again.
       if (documentContext.hasZoomOrPan()) {
         const EntityHandle root(registry_, documentContext.rootEntity);
         Transform2d canvasFromClipViewport;
@@ -291,8 +290,8 @@ public:
         const Transform2d clipViewportFromCanvas = canvasFromClipViewport.inverse();
         const Transform2d clipViewportFromDocumentWorld =
             canvasFromDocumentWorldTransform_ * clipViewportFromCanvas;
-        // INVARIANT: The root's transform can have no usable inverse. Keep the root viewBox
-        // transform then, not one with infinite or NaN values.
+        // INVARIANT: Keep the previous value if the root's transform has no usable inverse. The
+        // result is not finite then.
         if (isFiniteClipTransform(clipViewportFromDocumentWorld)) {
           clipViewportFromDocumentWorld_ = clipViewportFromDocumentWorld;
         }
@@ -400,9 +399,8 @@ public:
   };
 
   Box2d localViewportClip(Entity treeEntity, const Box2d& bounds) const {
-    // INVARIANT: Layout reports viewport bounds before the viewBox mapping. Return them in the
-    // viewport's own user space, because each renderer applies its actual surface transform to
-    // them.
+    // INVARIANT: Layout reports viewport bounds before the viewBox mapping. Store them in the
+    // viewport's own user space, so that each renderer can use its actual surface transform.
     const Transform2d viewportFromContent =
         treeEntity == registry_.ctx().get<SVGDocumentContext>().rootEntity
             ? clipViewportFromDocumentWorld_
@@ -484,8 +482,9 @@ public:
   /// children are traversed. Keeping this large operation out of the recursive
   /// DFS bounds native/WASM call-frame usage on browsers with small stacks.
   std::optional<PreparedTraversalNode> prepareTraversalNode(Entity treeEntity) {
-    // INVARIANT: Only this entity can take the text span root. Mask, pattern and marker content is
-    // instantiated from inside this function, and is not a text span of the element that uses it.
+    // INVARIANT: Take the value out, so that it applies to this entity alone. Mask, pattern and
+    // marker content is instantiated from inside this function, and it is not a text span of the
+    // element that uses it.
     const Entity textSpanRoot = std::exchange(currentTextSpanRoot_, entt::null);
 
     const auto* shadowEntityComponent = registry_.try_get<ShadowEntityComponent>(treeEntity);
@@ -504,16 +503,16 @@ public:
       return std::nullopt;
     }
 
-    // SPEC: SVG 2, section 5.6.1: requiredExtensions and systemLanguage disable an element with its
-    // whole subtree, but have no effect on never-rendered elements that are referenced, such as
-    // gradients, patterns, markers, masks and clip paths.
+    // SPEC: SVG 2 section 5.6.1 (Conditional processing overview): an element is treated as
+    // `display: none` if one of its tests is false. This has no effect on elements that are never
+    // rendered but referenced, such as gradients, patterns, markers, masks and clip paths.
     if (!passesConditionalProcessing(treeEntity) && !isReferencedResource(treeEntity)) {
       return std::nullopt;
     }
 
-    // INVARIANT: The children of a <mask> or <pattern> only render in its shadow trees. Do not
-    // resolve a mask or clip path on it in the light tree, or that consumes the shadow tree
-    // entities that the users of the mask need.
+    // INVARIANT: Elements such as `<mask>` and `<pattern>` draw their content only in shadow trees.
+    // Do not resolve a mask or clip path on them in the light tree, or its content is built for an
+    // element that draws nothing.
     bool isShadowOnlyInLightTree = false;
 
     if (const auto* behavior = dataHandle.try_get<RenderingBehaviorComponent>()) {
@@ -605,8 +604,8 @@ public:
       }
     }
 
-    // INVARIANT: Resolve fill and stroke before markers. Marker content takes them through
-    // `context-fill` and `context-stroke`, because the shape is its context element.
+    // INVARIANT: Resolve fill and stroke before the markers, whose content can inherit them through
+    // `context-fill` and `context-stroke`.
     const ShadowTreeComponent* shadowTree = dataHandle.try_get<ShadowTreeComponent>();
     const bool setsContextColors = shadowTree && shadowTree->setsContextColors;
 
@@ -642,6 +641,8 @@ public:
     }
 
     if (isShape) {
+      // SPEC: SVG 2 section 13.2 (Specifying paint): the shape that references a marker is the
+      // context element of the marker's content.
       const ContextPaintServers savedForMarkers = contextPaintServers_;
       contextPaintServers_.contextFill = instance.resolvedFill;
       contextPaintServers_.contextStroke = instance.resolvedStroke;
@@ -1316,8 +1317,8 @@ public:
       };
     }
 
-    // INVARIANT: An element without a path has no modeled box here. Keep its nested clip in the
-    // space where it is defined, because returning no mapping makes the whole clip path invalid.
+    // INVARIANT: An element without a path, such as a container, has no box here. Keep the
+    // definition space for its nested clip, or the whole clip would be rejected.
     if (!clipPathData) {
       if (!isFiniteClipTransform(userFromTargetClipPath)) {
         return std::nullopt;
@@ -1630,8 +1631,8 @@ public:
     }
     const auto& [dataEntity, textEntity, clipPathData, computedStyle, isTextClipChild] = *geometry;
     const auto& style = *computedStyle->properties();
-    // INVARIANT: Text glyphs are separate shapes, so that evenodd applies to each. Reject a nested
-    // clip on text, because it would not apply to those shapes as one group.
+    // INVARIANT: Reject text with a clip path of its own. Its glyphs are separate entries, so that
+    // `evenodd` works, and the layers cannot group them under one nested clip.
     if (isTextClipChild && style.clipPath.getStoredValue()) {
       collection.valid = false;
       return;
@@ -1859,9 +1860,9 @@ public:
 
     Entity firstEntity = computedShadowTree->offscreenShadowRoot(maybeShadowIndex.value());
 
-    // INVARIANT: Reuse a subtree that is already traversed. Shadow entities can share an offscreen
-    // branch of their light entity, and a second traversal would emplace RenderingInstanceComponent
-    // twice. This is not a cycle check: resolveMask detects mask recursion.
+    // INVARIANT: Reuse a subtree that was traversed before, for example by another shadow entity
+    // with the same light entity. A second traversal would emplace duplicate instances, which
+    // asserts. `resolveMask` finds mask recursion before this.
     if (const auto* root = registry_.try_get<RenderingInstanceComponent>(firstEntity)) {
       const Entity lastEntity = root->subtreeLastEntity;
       return SubtreeInfo{firstEntity, lastEntity != entt::null ? lastEntity : firstEntity, 0};
@@ -1874,8 +1875,8 @@ public:
     traverseTree(firstEntity, &lastEntity);
     onIsolatedSpine_ = savedOnIsolatedSpine;
     offscreenRoot_ = savedOffscreenRoot;
-    // INVARIANT: Only the element that uses this content draws it, so the content must not end the
-    // tree of that element.
+    // INVARIANT: Restore the last rendered entity. Only the element that uses this content draws
+    // it, so it must not end the tree of that element.
     lastRenderedEntity_ = savedLastRenderedEntity;
 
     if (lastEntity != entt::null) {
@@ -1999,15 +2000,16 @@ public:
 
     PaintResolvedReference augmented = *ref;
     if (augmented.contextRemap && augmented.contextRemap->resolveAtDrawTime) {
-      // INVARIANT: Keep the stored remap. It belongs to a marker context that the renderer driver
-      // resolves at draw time, through all intermediate hops.
+      // INVARIANT: Do not compose a transform here, and keep the original context bounds. The
+      // renderer driver computes the transform from the active marker context at draw time, and
+      // would overwrite it.
       return augmented;
     }
 
     if (contextPaintServers_.resolveAtDrawTime) {
-      // INVARIANT: Do not compute the transform here. The offscreen space of the marker is placed
-      // at each path vertex at draw time. Keep the original bounds of a paint that was itself
-      // inherited.
+      // INVARIANT: Marker content is placed per path vertex at draw time, so the driver computes
+      // the transform then. A paint that was itself inherited keeps its original context bounds, or
+      // its `objectBoundingBox` units would refer to the wrong element.
       const Box2d contextBounds = augmented.contextRemap ? augmented.contextRemap->contextBounds
                                                          : contextPaintServers_.contextBounds;
       augmented.contextRemap = PaintContextRemap{contextBounds, Transform2d(),
@@ -2016,8 +2018,8 @@ public:
       const Transform2d entityFromContextTransform =
           contextPaintServers_.worldFromContextTransform * worldFromEntity.inverse();
       if (augmented.contextRemap) {
-        // INVARIANT: Keep the original context bounds of an inherited paint, and extend its chain
-        // from the original context through the context element to this entity.
+        // INVARIANT: A paint that was itself inherited keeps its original context bounds. Its
+        // transform goes on from there: originalContext -> contextElement -> thisEntity.
         augmented.contextRemap->entityFromContextTransform =
             augmented.contextRemap->entityFromContextTransform * entityFromContextTransform;
       } else {
@@ -2246,6 +2248,8 @@ public:
         activeOffscreenReferenceDepth() >= kMaximumOffscreenReferenceDepth) {
       return true;
     }
+    // INVARIANT: Look one mask ahead. A mask whose own mask is already active is part of a cycle,
+    // so the reference to it is invalid too.
     const auto* maskStyle = maskHandle.try_get<ComputedStyleComponent>();
     if (!maskStyle || !maskStyle->properties()) {
       return false;
@@ -2511,8 +2515,8 @@ struct HitTestConfig {
   bool requirePaintedStroke;  ///< Whether stroke must be non-none.
 };
 
-/// Returns the hit-test configuration for a given PointerEvents value. `none` and `bounding-box`
-/// test neither fill nor stroke, so the caller handles them apart from this.
+/// Returns the hit-test configuration for a given PointerEvents value. That of `none` and
+/// `bounding-box` tests neither fill nor stroke, because the caller handles these values itself.
 HitTestConfig configFromPointerEvents(PointerEvents pe) {
   switch (pe) {
     case PointerEvents::Auto:
@@ -2554,8 +2558,6 @@ bool IsUnpresentedDefinition(const Registry& registry, Entity entity) {
 }
 
 void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSink) {
-  // INVARIANT: Start one admission pass for the whole rebuild, so that each external document is
-  // admitted once, however many uses refer to it.
   registry.ctx().get<ResourceManagerContext>().beginExternalSVGAdmissionPass();
   for (auto view = registry.view<ShadowTreeComponent>(); auto entity : view) {
     auto [shadowTreeComponent] = view.get(entity);
@@ -2564,6 +2566,8 @@ void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSin
     }
     if (auto targetEntity = shadowTreeComponent.mainTargetEntity(registry)) {
       auto& shadow = registry.get_or_emplace<ComputedShadowTreeComponent>(entity);
+      // INVARIANT: Keep a main branch that exists already. `populateInstance` asserts that there is
+      // only one.
       if (shadow.mainBranch) {
         continue;
       }
@@ -2571,8 +2575,8 @@ void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSin
           EntityHandle(registry, entity), shadow, ShadowBranchType::Main, targetEntity.value(),
           shadowTreeComponent.mainHref().value(), warningSink);
 
-      // INVARIANT: Flag the new clones here. populateInstance gives each an empty computed style
-      // that later passes read without a check, and the style pass can visit only dirty entities.
+      // INVARIANT: Flag the new entities. Each has an empty computed style that the passes below
+      // dereference, and the style pass may visit only dirty entities.
       if (shadow.mainBranch) {
         for (const Entity shadowEntity : shadow.mainBranch->shadowEntities) {
           registry.get_or_emplace<DirtyFlagsComponent>(shadowEntity)
@@ -2765,8 +2769,8 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
                                                           ParseWarningSink& warningSink,
                                                           const std::function<bool()>& shouldCancel,
                                                           StylePassScheduler scheduler) {
-  // INVARIANT: Collect before the deferral starts. A callback of the last frame can have released
-  // elements.
+  // INVARIANT: Collect before anything reads the tree, because a callback of the last frame can
+  // have released elements.
   NodeLifetimeCollector::CollectPutOff(registry_);
   const auto deferral = DeferDetachedNodeCollection(registry_);
   if (IsPreparationCancelled(shouldCancel)) {
@@ -2902,15 +2906,16 @@ RenderingContext::ComputedComponentsResult RenderingContext::rebuildComputedComp
   }
   registry_.clear<ComputedShadowTreeComponent>();
   ShadowTreeSystem::destroyOrphanedInstances(registry_);
-  // INVARIANT: Shadow trees and layout read view boxes on demand. The size of an <svg>, or the
-  // <svg> of an element, may have changed, so keep none from the frame before.
+  // INVARIANT: Shadow trees and layout read these view boxes on demand, so none may be left from
+  // the frame before. The size of an `<svg>`, or the `<svg>` an element is in, may have changed.
   registry_.clear<ComputedViewBoxComponent>();
   registry_.clear<RenderingInstanceComponent>();
   ClearComputedClipPaths(registry_);
   registry_.clear<FontPaintDependenciesComponent>();
 
-  // INVARIANT: With animation overrides, the cached computed styles hold animated values. Compute
-  // them all again, or this pass takes animated values as the base of the animation.
+  // INVARIANT: `ApplyAnimationPresentation` writes animated values into the cached computed styles.
+  // A document with such values needs a whole restyle, or the next pass would start from animated
+  // styles instead of the base ones.
   if (!registry_.view<AnimatedValuesComponent>().empty()) {
     renderState.requestFullStyleRecompute();
   }
@@ -2971,9 +2976,9 @@ bool IsOutOfReach(const StrokeHitPath& hitPath, const Vector2d& point, double re
          (hitPath.bounds && IsFurtherFromBox(*hitPath.bounds, point, reach));
 }
 
-/// Furthest that a stroke paints from its path, or infinity if that is too far for a number.
+/// Furthest that a stroke paints from its path, or infinity if that is too far for a number. Round
+/// caps and joins reach as far as butt caps and bevel joins.
 double StrokeReach(const StrokeStyle& stroke) {
-  // INVARIANT: Round caps and joins reach as far as butt caps and bevel joins, so these cover them.
   return StrokeCullHalfExtent(
       stroke.width, stroke.cap == LineCap::Square ? StrokeLinecap::Square : StrokeLinecap::Butt,
       stroke.join == LineJoin::Miter ? StrokeLinejoin::Miter : StrokeLinejoin::Bevel,
@@ -2984,8 +2989,8 @@ double StrokeReach(const StrokeStyle& stroke) {
 /// commands of the path and the outline are charged to \p budget.
 StrokePart StrokePartNearPoint(const StrokeHitPath& hitPath, const StrokeStyle& stroke,
                                const Vector2d& point, double margin, StrokeHitBudget& budget) {
-  // INVARIANT: No cap or join may reach past this distance, because the rest of the path is left
-  // out.
+  // INVARIANT: No cap or join reaches past this distance, so the rest of the path cannot affect the
+  // result.
   const double reach = StrokeReach(stroke) + margin;
   if (IsOutOfReach(hitPath, point, reach)) {
     return StrokePart{};
@@ -2997,18 +3002,18 @@ StrokePart StrokePartNearPoint(const StrokeHitPath& hitPath, const StrokeStyle& 
     return part;
   }
   bool usedCoarserOutline = false;
-  bool outlineRefused = false;
+  StrokeRefusal refusal;
   Path outline = part.centerline.strokeToFill(
       stroke, StrokeHitFlattenTolerance(part.centerline.bounds(), stroke.width),
-      &usedCoarserOutline, &outlineRefused);
+      &usedCoarserOutline, &refusal);
   if (!outline.empty()) {
     budget.spendOutline(outline.points().size(), usedCoarserOutline);
     part.outline = std::move(outline);
-  } else if (!outlineRefused) {
-    // INVARIANT: An empty outline that was not refused is valid, such as that of a zero-length
-    // stroke without caps. Clear the centerline, or the caller hits a stroke that paints nothing.
+  } else if (!refusal.refused()) {
     part.centerline = Path();
   } else {
+    // INVARIANT: A refused outline costs as much as the largest one, whatever the cause. Otherwise
+    // a query could repeat the work of refused outlines without a limit.
     budget.spend(Path::kMaximumStrokeOutputPoints);
   }
   return part;
@@ -3065,8 +3070,8 @@ bool PathIsWithinDocumentDistance(const StrokeHitPath& hitPath, const Vector2d& 
   };
   Vector2d current;
   for (const Path::Command& command : hitPath.path.commands()) {
-    // INVARIANT: A ClosePath has no points of its own, but refers to the start of its subpath, so
-    // read at least one point.
+    // INVARIANT: A ClosePath has no points of its own, but refers to the start of its subpath. Take
+    // that one point, or points.back() below reads out of bounds.
     const std::span<const Vector2d> points = hitPath.path.points().subspan(
         command.pointIndex, std::max<std::size_t>(1, Path::pointsPerVerb(command.verb)));
     if (command.verb != Path::Verb::MoveTo &&
@@ -3104,15 +3109,15 @@ bool StrokeIsWithinDocumentDistance(const StrokeHitPath& path, const StrokeStyle
                                     const Transform2d& entityFromDocument, double tolerance,
                                     bool buildOutline, StrokeHitBudget& budget) {
   // INVARIANT: Use the largest scale. The document distance reaches furthest in the entity where
-  // the entity is drawn smallest.
+  // the entity is drawn smallest, so a smaller margin would miss points there.
   const double largestScale = LargestScale(entityFromDocument);
   const double margin = tolerance * largestScale;
   if (!std::isnormal(entityFromDocument.determinant()) || !std::isfinite(margin) || margin <= 0.0) {
     return false;
   }
   // INVARIANT: Without an outline, take the stroke as equally wide in all directions, at its
-  // narrowest in the document. A larger width would hit points further than the tolerance from the
-  // stroke. This leaves out caps and joins, and can miss a point near a wide side of the stroke.
+  // narrowest in the document. This can miss caps, joins and, under an uneven scale, a point near a
+  // wide side. A wider one would hit points further than the tolerance from the stroke.
   const double distanceWithoutOutline = stroke.width * 0.5 / largestScale + tolerance;
   if (!buildOutline) {
     return PathIsWithinDocumentDistance(path, documentPoint, entityFromDocument,
@@ -3148,8 +3153,8 @@ bool FillContains(const Path& path, FillRule fillRule, const Vector2d& documentP
           ? std::min(tolerance, kMaximumEntityDistance * LargestScale(documentFromEntity))
           : 0.0;
 
-  // INVARIANT: This rules out most points before the path is copied. The distance must never be too
-  // small for the tests below.
+  // INVARIANT: This distance must never be too small for the tests below, or it rules out a hit. It
+  // only saves copying the path for the many points that are far from the fill.
   const double reach = std::max(
       nearDistance, 2.0 * FillBoundaryTolerance(documentFromEntity.transformBox(path.bounds())));
   if (!path.isInside(entityFromDocument.transformPosition(documentPoint), fillRule,
@@ -3324,8 +3329,8 @@ bool HitGeometryContainsShape(const RenderingContext::HitGeometry& geometry, con
   if (!geometry.testStroke || !(geometry.stroke.width > 0.0)) {
     return false;
   }
-  // INVARIANT: Decide once. Both tests must use the same method, even if the first one spends the
-  // budget.
+  // INVARIANT: Decide this once. Both tests below must use the same method, also if the first one
+  // spends the budget.
   const bool buildOutline = budget.allowsOutlineOf(path.commands().size());
   const StrokeHitPath hitPath{.path = path, .bounds = geometry.pathBounds};
   if (StrokeContains(hitPath, geometry.stroke, localPoint, buildOutline, budget)) {
@@ -3375,8 +3380,8 @@ std::optional<Box2d> TextHitBounds([[maybe_unused]] Registry& registry,
                                    [[maybe_unused]] Entity entity,
                                    [[maybe_unused]] EntityHandle textData) {
 #ifdef DONNER_TEXT_ENABLED
-  // INVARIANT: Read the text root from textData. Shadow text keeps that component on its light
-  // entity.
+  // INVARIANT: Look for the text root on the light entity. Shadow text has no such component of its
+  // own.
   if (textData.all_of<TextRootComponent>() && registry.ctx().contains<TextEngine>()) {
     TextEngine& textEngine = registry.ctx().get<TextEngine>();
     if (registry.all_of<ShadowEntityComponent>(entity)) {
@@ -3628,9 +3633,8 @@ bool IsHitTestableInstance(const Registry& registry, const RenderingInstanceComp
 }  // namespace
 
 Entity RenderingContext::EventTargetEntity(const Registry& registry, Entity entity) {
-  // INVARIANT: Follow parents, not light entities. A <use> shadow root is attached under the
-  // element that instantiated it, while offscreen roots are detached, so only <use> content has a
-  // target.
+  // INVARIANT: A `<use>` shadow root is attached under the element that instantiated it, while
+  // offscreen roots are detached. So only `<use>` content leaves its shadow tree here.
   while (entity != entt::null && registry.all_of<ShadowEntityComponent>(entity)) {
     const auto* tree = registry.try_get<donner::components::TreeComponent>(entity);
     entity = tree != nullptr ? tree->parent() : Entity(entt::null);
@@ -3866,7 +3870,7 @@ bool BoxCrossesRect(const Box2d& bounds, const Box2d& rect) {
 
 bool BoxEnclosedByRect(const Box2d& bounds, const Box2d& rect) {
   // INVARIANT: Allow for rounding in the transform between the two spaces, or a box with the same
-  // edges as the rectangle does not match.
+  // edges as the rectangle can count as outside.
   const Box2d tolerantRect = rect.inflatedBy(1e-6);
   return tolerantRect.contains(bounds.topLeft) && tolerantRect.contains(bounds.bottomRight);
 }
@@ -3883,8 +3887,8 @@ bool FilledPathMatchesRect(const Path& path, FillRule fillRule, const Transform2
   if (match == RectMatch::Marquee) {
     return FilledPathIntersectsRect(path, fillRule, rectFromPath, rect);
   }
-  // INVARIANT: FilledPathIntersectsRect skips a rectangle that lies wholly inside the fill. Any one
-  // of its corners is inside then, so test one.
+  // INVARIANT: Test a corner too. `FilledPathIntersectsRect` skips a rectangle that is wholly
+  // inside the fill, and all its corners are inside then.
   const Path pathInRectSpace = path.transformed(rectFromPath);
   return FilledPathIntersectsRect(pathInRectSpace, fillRule, Transform2d(), rect) ||
          IsPointInFillArea(pathInRectSpace, fillRule, rect.topLeft);
@@ -3908,7 +3912,7 @@ std::optional<bool> FilledAreaMatchesRect(const Path& path, FillRule fillRule,
   const bool encloses = match == RectMatch::Encloses;
   const Box2d aroundPath = bounds.inflatedBy(1.0);
 
-  // INVARIANT: Any area inside the rectangle proves an intersection, and any area outside it rules
+  // INVARIANT: Any area inside the rectangle settles an intersection, and any area outside it rules
   // out an enclosure. If the whole path is inside, any area at all settles both.
   const bool pathInside = BoxEnclosedByRect(bounds, rect);
   const RectSide side = encloses && !pathInside ? RectSide::Outside : RectSide::Inside;
@@ -3919,8 +3923,8 @@ std::optional<bool> FilledAreaMatchesRect(const Path& path, FillRule fillRule,
   const FilledArea area =
       FindFilledArea(path, fillRule, rectFromPath, encloses ? aroundPath : rect);
   if (area.tooComplex) {
-    // INVARIANT: With too many edges near the rectangle to tell, assume that the path fills some
-    // area there, or a complex shape is never found.
+    // INVARIANT: The area is unknown if too many edges are near the rectangle. Assume that the path
+    // fills some there, or a shape that intersects it could be missed.
     return !encloses || pathInside;
   }
   if (!area.bounds) {
@@ -3940,8 +3944,8 @@ bool StrokeMayReachRect(const ComputedStyleComponent& style, const Path& path,
   if (!std::isfinite(reach)) {
     return true;
   }
-  // INVARIANT: The width applies in local space, or in document space for a non-scaling stroke.
-  // Cover both, or this rules out strokes that reach the rectangle.
+  // INVARIANT: Cover both spaces. The width applies in local space, or in document space for a
+  // non-scaling stroke, and either can reach further.
   const Box2d documentBounds =
       Box2d::Union(documentFromLocal.transformBox(path.bounds().inflatedBy(reach)),
                    path.transformedBounds(documentFromLocal).inflatedBy(reach));
@@ -3954,7 +3958,7 @@ bool WidenedSegmentsMatchRect(const Path& path, const Transform2d& documentFromL
                               double strokeWidth, const Box2d& rect,
                               const Transform2d& rectFromDocument, RectMatch match) {
   const Transform2d rectFromLocal = documentFromLocal * rectFromDocument;
-  // INVARIANT: The width can apply in local or in document space, so use the larger scale.
+  // INVARIANT: Use the larger scale, because the width can apply in either space.
   const double halfWidth =
       0.5 * strokeWidth * std::max(LargestScale(rectFromLocal), LargestScale(rectFromDocument));
   if (match == RectMatch::Encloses) {
@@ -3962,8 +3966,8 @@ bool WidenedSegmentsMatchRect(const Path& path, const Transform2d& documentFromL
   }
   Vector2d current;
   for (const Path::Command& command : path.commands()) {
-    // INVARIANT: A ClosePath has no points of its own, but refers to the start of its subpath, so
-    // read at least one point.
+    // INVARIANT: A ClosePath has no points of its own, but refers to the start of its subpath. Take
+    // that one point, or points.back() below reads out of bounds.
     const std::span<const Vector2d> points = path.points().subspan(
         command.pointIndex, std::max<std::size_t>(1, Path::pointsPerVerb(command.verb)));
     if (command.verb != Path::Verb::MoveTo &&
@@ -3985,8 +3989,8 @@ bool StrokeMatchesRect(EntityHandle child, const Path& path, const Transform2d& 
   }
   if (budget.allowsOutlineOf(path.commands().size())) {
     budget.spend(path.commands().size());
-    // INVARIANT: Include unpainted strokes. The caller already accounts for the paint, and
-    // `pointer-events: stroke` also tests strokes without one.
+    // INVARIANT: Include unpainted strokes, which `pointer-events: stroke` tests. The caller
+    // already accounts for the paint.
     bool usedCoarserOutline = false;
     bool outlineRefused = false;
     const Path outline = ShapeSystem().strokeOutlineInWorld(child, path, documentFromLocal,
@@ -4062,8 +4066,8 @@ bool HitGeometryMatchesRect(EntityHandle child, const RenderingContext::HitGeome
     if (match == RectMatch::Marquee) {
       return geometry.boundsOnly && BoxCrossesRect(geometry.documentBounds, rect);
     }
-    // INVARIANT: Test the element type. `pointer-events: bounding-box` also gives bounds to groups,
-    // but the DOM queries only test graphics elements, which leaves `foreignObject`.
+    // INVARIANT: The DOM queries only test graphics elements, but `pointer-events: bounding-box`
+    // also gives groups bounds. What is left without a path is `foreignObject`.
     Registry& registry = *child.registry();
     const EntityHandle data = child.get<RenderingInstanceComponent>().dataHandle(registry);
     return geometry.boundsOnly &&
@@ -4108,8 +4112,8 @@ std::vector<Entity> RenderingContext::findUseIntersections(Entity use, const Box
 bool RenderingContext::matchesRect(Entity entity, const Box2d& rect,
                                    const Transform2d& rectFromDocument, RectMatch match,
                                    StrokeHitBudget& budget) {
-  // INVARIANT: Intersecting outlines needs an area in common. This negligible margin gives a line
-  // or a point one, and finds shapes that only touch the rectangle, like Chromium does.
+  // INVARIANT: Outlines intersect only if they share an area. Without a small margin, a line, a
+  // point or a shape that only touches the rectangle is missed, unlike in Chromium.
   constexpr double kTouchMargin = 1e-3;
   const Box2d testRect = match == RectMatch::Intersects ? rect.inflatedBy(kTouchMargin) : rect;
   Entity root = entity;
@@ -4164,7 +4168,7 @@ bool PrepareHitGeometryWithCache(Registry& registry, Entity entity,
     return false;
   }
   geometry.documentBounds = bounds->inflatedBy(geometry.stroke.width);
-  // INVARIANT: A frame bound to a `foreignObject` paints the whole rectangle, so test its bounds.
+  // INVARIANT: A frame bound to a `foreignObject` paints the whole rectangle, so all of it is hit.
   geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox ||
                         instance->dataHandle(registry).all_of<RenderTargetComponent>();
   if (const auto* computed = ShapeSystem().createComputedPathIfShape(EntityHandle(registry, entity),
@@ -4354,7 +4358,8 @@ std::vector<Entity> RenderingContext::findIntersectingRect(const Box2d& rect) {
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
     const auto& instance = view.get<RenderingInstanceComponent>(*it);
-    // INVARIANT: Skip feImage fragments. They are drawn only into their fragment, not the document.
+    // INVARIANT: feImage fragment instances are drawn only into their fragment, not into the
+    // document, so they must not be hit.
     if (instance.dataEntity == entt::null || instance.feImageFragment) {
       continue;
     }
@@ -4465,8 +4470,8 @@ void PopulateOffscreenPaintTrees(Registry& registry, ParseWarningSink& warningSi
 
 void InstantiateNestedMarkerTrees(Registry& registry, ParseWarningSink& warningSink) {
   {
-    // INVARIANT: Collect the work first. Instantiating a marker tree changes the registry, which
-    // must not happen while its views are iterated.
+    // INVARIANT: Collect the work first. Adding components while iterating over the views would
+    // invalidate them.
     struct MarkerWork {
       Entity shadowEntity;
       ShadowBranchType branchType;
@@ -4579,8 +4584,8 @@ bool ComputeFrameStyles(Registry& registry, ParseWarningSink& warningSink,
     return false;
   }
 
-  // INVARIANT: Advance SMIL before computing clone styles, layout and geometry, or they use the
-  // values without animation.
+  // INVARIANT: Advance the animations before computing clone styles, layout and geometry, which use
+  // the animated values.
   ApplyAnimationPresentation(registry, AnimationPass::BeforeResources);
   PaintSystem().createShadowTrees(registry, warningSink);
   InstantiateMainShadowTrees(registry, warningSink);
@@ -4611,8 +4616,8 @@ void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarnin
       fallback->used = false;
     }
     // INVARIANT: Keep the shadow trees of the first pass, because font metrics do not change what a
-    // reference refers to. Layout sizes the instances after this. Start animations from the values
-    // without them, as in the first pass, or they apply twice.
+    // reference refers to. The animations must start from the values without them, as in the first
+    // pass.
     RestoreAnimationPresentation(registry);
     registry.ctx().get<AnimationStyleContext>().enabled = false;
     StyleSystem().computeAllStyles(registry, warningSink, StyleSystem::FullRestyle::ComputeMissing,
@@ -4638,9 +4643,9 @@ void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarnin
 RenderingContext::ComputedComponentsResult RenderingContext::computeFrameStylesForRebuild(
     RenderTreeState& renderState, ParseWarningSink& warningSink, StylePassScheduler scheduler,
     const std::function<bool()>& shouldCancel) {
-  // INVARIANT: Load stylesheet imports before computing any style. Reloading them changes which
-  // rules match anywhere in the document, so discard every cached style, including those that
-  // queries computed before the first render.
+  // INVARIANT: Load the stylesheet imports before any style is computed. They change which rules
+  // match anywhere in the document, so discard every cached style, also those that queries computed
+  // before the first render.
   const bool importsReloaded =
       registry_.ctx().get<components::ResourceManagerContext>().loadStylesheetImports(warningSink);
   if (IsPreparationCancelled(shouldCancel)) {
@@ -4649,8 +4654,9 @@ RenderingContext::ComputedComponentsResult RenderingContext::computeFrameStylesF
   if (importsReloaded) {
     renderState.requestFullStyleRecompute();
   }
-  // INVARIANT: Discard all styles once, here. Both style passes below compute only entities without
-  // a style: first the document tree, then the shadow tree clones instantiated after it.
+  // INVARIANT: Discard the computed styles only here, or the document tree is computed twice. Both
+  // style passes below compute only entities without a computed style: the first the document tree,
+  // the second the shadow-tree clones instantiated after it.
   if (renderState.hasBeenBuilt && renderState.needsFullStyleRecompute) {
     StyleSystem::discardComputedStylesForFullRestyle(registry_);
   } else if (importsReloaded) {
@@ -4671,8 +4677,8 @@ RenderingContext::ComputedComponentsResult RenderingContext::computeFrameStylesF
 bool RenderingContext::prepareFontAndTextContext(ParseWarningSink& warningSink,
                                                  StylePassScheduler scheduler,
                                                  const std::function<bool()>& shouldCancel) {
-  // INVARIANT: Synchronize @font-face rules before loading fonts, or rules of a removed or edited
-  // stylesheet stay in use.
+  // INVARIANT: Synchronize the `@font-face` rules before loading font resources, or removed and
+  // edited stylesheets would still apply.
   StyleSystem::synchronizeDocumentFontFaces(registry_);
   registry_.ctx().get<components::ResourceManagerContext>().loadResources(
       warningSink, TextEngine::fontSourceCheck(registry_));
@@ -4682,7 +4688,7 @@ bool RenderingContext::prepareFontAndTextContext(ParseWarningSink& warningSink,
   AdvanceNewlyLoadedAnimatedImages(registry_);
 
 #ifdef DONNER_TEXT_ENABLED
-  // INVARIANT: Create the font manager after loadResources(), or it has no @font-face data.
+  // INVARIANT: Set up the fonts after loadResources(), which loads the `@font-face` data.
   {
     auto& resourceManager = registry_.ctx().get<components::ResourceManagerContext>();
     auto& fontManager = registry_.ctx().emplace<FontManager>(registry_);
@@ -4745,8 +4751,8 @@ bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSi
         LayoutSystem().instantiateAllComputedComponents(reg, sink);
         DropCachedTextLayouts(reg);
       },
-      // INVARIANT: Compute shapes before text. A <textPath> that refers to a basic shape, such as a
-      // <rect>, needs the equivalent path of that shape.
+      // INVARIANT: Compute shapes before text. A `<textPath>` that references a basic shape needs
+      // the equivalent path of that shape.
       [](Registry& reg, ParseWarningSink& sink) {
         ShapeSystem().instantiateAllComputedPaths(reg, sink);
       },
@@ -4830,9 +4836,9 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   auto& computedShadow = registry_.get_or_emplace<ComputedShadowTreeComponent>(hostEntity);
 
-  // INVARIANT: Keep at most one branch for each target. The render tree and its fragment trees
-  // survive frames in which nothing is dirty, so building another branch in every frame leaks the
-  // entities and instances of the old one.
+  // INVARIANT: Keep at most one branch per target. The render tree and these branches stay while
+  // nothing is dirty, so building another every frame would leave the entities and instances of the
+  // old one behind.
   for (size_t index = 0; index < computedShadow.offscreenShadowCount(); ++index) {
     auto& branch = computedShadow.branches[index];
     if (branch.branchType != ShadowBranchType::OffscreenFeImage ||
@@ -4847,8 +4853,8 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
             FeImageBranchRange(registry_, branch, root)) {
       return retained;
     }
-    // INVARIANT: The rendering instances were cleared while the shadow tree survived. Tear the
-    // branch down and build it again below, because styles may have changed.
+    // INVARIANT: Build the branch again if its instances were cleared while the shadow tree stayed.
+    // Its styles may have changed, so it cannot be used as it is.
     ComputedShadowTreeComponent stale;
     stale.branches.push_back(std::move(branch));
     computedShadow.branches.erase(computedShadow.branches.begin() +
@@ -4931,8 +4937,8 @@ bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
     bool verbose, const std::function<bool()>& shouldCancel) {
   invalidateRenderTree();
 
-  // INVARIANT: An external use draws only its instance, which renders whether or not this document
-  // does, so start there.
+  // INVARIANT: An external use draws only its instance, whether or not this document itself is
+  // rendered.
   const Entity instanceRoot = ExternalUseInstanceRoot(registry_);
   const Entity rootEntity = instanceRoot != entt::null
                                 ? instanceRoot

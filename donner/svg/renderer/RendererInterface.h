@@ -39,6 +39,7 @@
 #include "donner/svg/core/TextAnchor.h"
 #include "donner/svg/core/TextDecoration.h"
 #include "donner/svg/core/WritingMode.h"
+#include "donner/svg/renderer/DashWork.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/RendererImage.h"
 #include "donner/svg/renderer/StrokeParams.h"
@@ -628,6 +629,8 @@ public:
   /// 25 times what a dense page emits: 11,800 glyphs and 4,000 circles stroked 2 units wide emit
   /// about 650,000 points on the CPU backend.
   static constexpr std::size_t kMaximumStrokeOutputPoints = 16 * 1024 * 1024;
+  /// Maximum dash work units of the strokes in one frame, as \ref DashWorkCounter estimates them.
+  static constexpr std::size_t kMaximumDashWorkUnits = svg::kMaximumDashWorkUnits;
 
   /// Work charged to the shared budget by one draw operation or batch.
   struct Cost {
@@ -660,6 +663,7 @@ public:
     drawCalls_ = 0;
     pathCommands_ = 0;
     strokeOutputPoints_ = 0;
+    dashWorkUnits_ = 0;
     pathMeasurementWorkUnits_ = 0;
     gradientStops_ = 0;
     imageDraws_ = 0;
@@ -677,6 +681,10 @@ public:
   void setStrokeOutputPointLimitForTesting(std::size_t maximum) {
     strokeOutputPointLimit_ = std::min(strokeOutputPointLimit_, maximum);
   }
+  /// Tightens the frame's dash work cap for a test without raising it.
+  void setDashWorkLimitForTesting(std::size_t maximum) {
+    dashWorkLimit_ = std::min(dashWorkLimit_, maximum);
+  }
 
   /// Stroke outline points the frame may still emit; zero once the budget is rejected.
   [[nodiscard]] std::size_t remainingStrokeOutputPoints() const {
@@ -692,6 +700,23 @@ public:
       return false;
     }
     strokeOutputPoints_ += points;
+    return true;
+  }
+
+  /**
+   * Charges the dash work of a stroke, or latches rejection past the frame cap. Called before the
+   * stroke is dashed, so a stroke past the cap costs no more than its estimate.
+   *
+   * @param units Estimate of \ref DashWorkCounter, or nullopt if the work cannot be estimated,
+   *   which also latches rejection.
+   */
+  [[nodiscard]] bool reserveDashWork(std::optional<std::size_t> units) {
+    if (rejected_ || !units.has_value() || dashWorkUnits_ > dashWorkLimit_ ||
+        *units > dashWorkLimit_ - dashWorkUnits_) {
+      rejected_ = true;
+      return false;
+    }
+    dashWorkUnits_ += *units;
     return true;
   }
 
@@ -780,6 +805,8 @@ public:
   [[nodiscard]] std::uint64_t imageBytes() const { return imageBytes_; }
   /// Stroke outline points charged in this frame.
   [[nodiscard]] std::size_t strokeOutputPoints() const { return strokeOutputPoints_; }
+  /// Dash work units charged in this frame.
+  [[nodiscard]] std::size_t dashWorkUnits() const { return dashWorkUnits_; }
   /// Whether any draw charge or external draw work failed.
   [[nodiscard]] bool rejected() const { return rejected_; }
 
@@ -791,8 +818,10 @@ private:
   std::size_t imageDraws_ = 0;
   std::uint64_t imageBytes_ = 0;
   std::size_t strokeOutputPoints_ = 0;
+  std::size_t dashWorkUnits_ = 0;
   std::size_t gradientStopLimit_ = kMaximumGradientStops;
   std::size_t strokeOutputPointLimit_ = kMaximumStrokeOutputPoints;
+  std::size_t dashWorkLimit_ = kMaximumDashWorkUnits;
   bool pathMeasurementReservationActive_ = false;
   bool rejected_ = false;
 };
@@ -802,9 +831,9 @@ class RendererTextMaterializationBudget {
 public:
   /// Default cap on glyph occurrences and unique glyph resources admitted per frame.
   static constexpr std::size_t kDefaultMaximumGlyphs = 64 * 1024;
-  // The default aggregate limits admit about ten dense pages of text per frame on a backend that
-  // charges every glyph occurrence its outline decode.
-  /// Default cap on charged path-command bounds per frame.
+  /// Default cap on charged path-command bounds per frame. This and the default caps below admit
+  /// about ten dense pages of text per frame on a backend that charges every glyph occurrence its
+  /// outline decode.
   static constexpr std::size_t kMaximumCommands = 16 * 1024 * 1024;
   /// Default cap on charged path-point bounds per frame.
   static constexpr std::size_t kMaximumPoints = 32 * 1024 * 1024;
@@ -1028,6 +1057,8 @@ struct RendererResourceStats {
   std::size_t imageDraws = 0;
   std::uint64_t imageBytes = 0;
   std::size_t strokeOutputPoints = 0;
+  /// Estimated dashes of the strokes drawn in this frame, in \ref DashWorkCounter units.
+  std::size_t dashWorkUnits = 0;
   /// Curve-measurement steps the CPU renderer's dashes took in this frame.
   std::size_t dashMeasureSteps = 0;
   bool drawBudgetRejected = false;
@@ -1282,7 +1313,8 @@ struct TextParams {
   /// Computed CSS first-line start margin for a positive inline-size area; paths ignore it.
   double textIndentPx = 0.0;
 
-  // Later fields go last so positional initializers of the earlier fields stay valid.
+  // INVARIANT: Add new fields at the end, or positional initializers of the earlier fields set the
+  // wrong ones.
 
   /// CSS `direction` of this text element, the base direction of its bidi paragraphs.
   Direction direction = Direction::Ltr;
