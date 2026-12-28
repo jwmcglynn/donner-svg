@@ -1192,8 +1192,8 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
   /// by the linear and radial gradient paths. `u` is filled in by the
   /// caller except for the grid params, which this writes from `encoded`.
   void submitGradientDraw(GradientUniforms& u, const EncodedPath& encoded) {
-    // A gradient with more stops than the uniform carries binds its stop ramp; any other binds a
-    // placeholder the shader never reads.
+    // INVARIANT: The bind group always has a stop ramp. A gradient that fits into the uniform binds
+    // a placeholder that the shader does not read.
     std::shared_ptr<const GeodeGradientRamp> ramp;
     if (u.stopCount > kMaxGradientStops) {
       ramp = acquireDrawRamp();
@@ -1298,14 +1298,6 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
     }
     return false;
   }
-
-  // Dummy texture / sampler resources are now owned by `GeodeDevice`
-  // and shared across every GeoEncoder - see
-  // `GeodeDevice::dummyPatternTexture()`. Access them via
-  // `*gpuContext->dummyPatternTextureView`, etc. The bind-group layout
-  // always includes the pattern + clip-mask slots so the pipeline can
-  // be shared between solid/pattern/gradient/masked draws; the device
-  // dummies fill the unused slots.
 
   // Currently-bound clip mask state. When
   // `activeClipMaskView` is non-null, `hasClipMask == 1` in the
@@ -2539,10 +2531,8 @@ void GeoEncoder::Impl::populateInstanceRecord(InstanceRecord& r, const EncodedPa
   r.gridXBase = encoded.xBase;
   r.gridVStride = encoded.vStride;
   r.gridVBandCount = encoded.vBandCount;
-  // Geometry bases are element offsets relative to the bound buffer
-  // range's start. Single-draw bind groups bind each arena allocation at
-  // its own offset, so every base is zero; batched draws bind whole
-  // scene-class regions and fill the bases in per instance.
+  // INVARIANT: The bases are relative to the range that the bind group binds. A draw that binds
+  // whole regions must set them for each instance.
   r.bandBase = 0u;
   r.curveBase = 0u;
   r.vBandBase = 0u;
@@ -2551,10 +2541,8 @@ void GeoEncoder::Impl::populateInstanceRecord(InstanceRecord& r, const EncodedPa
   r.vGridBase = 0u;
   r.hRefsBase = 0u;
   r.vRefsBase = 0u;
-  // The clip rectangle is draw state, not geometry, so it is snapshotted
-  // here for every draw form. A solo draw is additionally scissored by the
-  // rasterizer and the two tests agree exactly; a batched draw runs with the
-  // scissor opened to the full target and relies on this value alone.
+  // INVARIANT: Every record has the clip rectangle. A batched draw opens the scissor to the full
+  // target and relies on this value alone.
   writeClipRect(r.clipRect, r.clipRectActive);
 }
 
@@ -3162,9 +3150,8 @@ void GeoEncoder::fillPathInstanced(const EncodedPath& encoded, const css::RGBA& 
   if (encoded.empty() || instanceTransforms.empty()) {
     return;
   }
-  // Caller packs 8 floats per instance - two vec4f rows of a row-major
-  // affine. Malformed inputs drop silently rather than tripping a
-  // validation error mid-frame.
+  // INVARIANT: Each instance has eight floats. An incomplete one would be read past the end of the
+  // span.
   const size_t totalFloats = instanceTransforms.size();
   const uint32_t instanceCount = static_cast<uint32_t>(totalFloats / 8u);
   if (instanceCount == 0u || totalFloats != static_cast<size_t>(instanceCount) * 8u) {
@@ -3172,9 +3159,6 @@ void GeoEncoder::fillPathInstanced(const EncodedPath& encoded, const css::RGBA& 
   }
 
   FillDrawArgs args = {};
-  // `args.path` stays null - with a precomputed encode the submit path
-  // never re-encodes, so the raw Path isn't needed. Gradient/pattern
-  // variants aren't batchable in this PR; pure solid only.
   args.path = nullptr;
   args.rule = rule;
   args.precomputedEncoded = &encoded;
@@ -3203,9 +3187,6 @@ void GeoEncoder::fillPathInstanced(const EncodedPath& encoded, const css::RGBA& 
     return;
   }
 
-  // submitFillDraw builds the per-instance records itself: it copies the
-  // base record (shared color / rule / grid / bounding polygon / geometry
-  // bases) per instance and overwrites each copy's transform.
   args.instanceCount = instanceCount;
 
   submitFillDraw(args, instanceTransforms);
@@ -3949,9 +3930,8 @@ void GeoEncoder::Impl::buildResidentGradientBindGroup(GeodeResidentGradientSlot&
 
 bool GeoEncoder::Impl::submitResidentGradientDraw(GeodeResidentGradientSlot& slot,
                                                   const EncodedPath& encoded, GradientUniforms& u) {
-  // The grid parameters and the bounding polygon are derived from the
-  // encode, not the paint; fill them exactly like the arena path so a
-  // draw that flips between the two stays byte-identical.
+  // INVARIANT: Fill these fields as the per-frame path does, so that a draw that changes between
+  // the two looks the same.
   u.gridYBase = encoded.yBase;
   u.gridHStride = encoded.hStride;
   u.gridHBandCount = encoded.hBandCount;
@@ -3965,7 +3945,6 @@ bool GeoEncoder::Impl::submitResidentGradientDraw(GeodeResidentGradientSlot& slo
   }
   bindGradientPipeline();
 
-  // Same residence / invalidation guards as `submitResidentFillDraw`.
   const uint64_t fingerprint = residentFingerprint(encoded);
   const bool needUpload = !slot.resident || !slot.buffer.isValid() || slot.encodedKey != &encoded ||
                           slot.encodedFingerprint != fingerprint ||
@@ -3976,8 +3955,6 @@ bool GeoEncoder::Impl::submitResidentGradientDraw(GeodeResidentGradientSlot& slo
     slot.encodedFingerprint = fingerprint;
   }
 
-  // Upload failure: report it so the caller routes the draw through the
-  // per-frame arena path.
   if (!slot.resident || !slot.buffer.isValid()) {
     return false;
   }
@@ -4414,7 +4391,8 @@ bool GeoEncoder::drawImage(const svg::ImageResource& image, const Box2d& destRec
     return !HasImageContent(image, destRect);
   }
 
-  // Interpolation happens in premultiplied space so transparent colored texels cannot fringe.
+  // INVARIANT: Interpolate premultiplied colors, or the color of a transparent texel would bleed
+  // into its neighbors.
   return drawPremultipliedImage(
       svg::ImageResource{svg::PremultiplyRgba(image.data), image.width, image.height}, destRect,
       opacity, imageRendering);

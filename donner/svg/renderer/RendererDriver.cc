@@ -1297,8 +1297,8 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
   }
 
   const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
-  // For paints inherited via `context-fill` / `context-stroke`, objectBoundingBox units resolve
-  // against the context element's bounding box instead of the consuming shape's.
+  // SPEC: SVG 2 section 13.2 (Specifying paint): a paint server used through `context-fill` or
+  // `context-stroke` has the coordinate space and the bounding box of the context element.
   const Box2d pathBounds =
       ref.contextRemap
           ? ref.contextRemap->contextBounds
@@ -1319,15 +1319,13 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
   const Transform2d patternContentFromPatternTile =
       PatternContentFromPatternTile(pattern, rect, pathBounds);
 
-  // Resolve the pattern's own transform (patternTransform attribute).
   const auto* maybeTransformComponent =
       target.try_get<components::ComputedLocalTransformComponent>();
   Transform2d contextFromPattern;
   if (maybeTransformComponent) {
     const Vector2d origin = maybeTransformComponent->transformOrigin;
-    // Pivot order matches shapes (LayoutSystem::getEntityFromParentTransform, #609):
-    // `Translate(-origin)*M*Translate(origin)` (left-first `operator*`). The reversed order
-    // offsets the pattern tile away from its `transform-origin` pivot (#621).
+    // INVARIANT: The order of the pivot is that of shapes. The reversed order moves the tile away
+    // from its `transform-origin` (#621).
     const FontMetrics patternFontMetrics =
         components::LayoutSystem::resolveFontMetrics(*target.registry(), target.entity(), viewBox);
     const std::optional<Transform2d> maybeParentFromEntity =
@@ -1340,8 +1338,6 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
         Transform2d::Translate(-origin) * *maybeParentFromEntity * Transform2d::Translate(origin);
   }
 
-  // Context paints are positioned in the context element's user space, then remapped into the
-  // consuming entity's local space.
   const Transform2d entityFromContextTransform =
       ref.contextRemap ? ref.contextRemap->entityFromContextTransform : Transform2d();
   const Transform2d targetFromPattern =
@@ -7685,29 +7681,81 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
   renderer_.endPatternTile(forStroke, spanSlot);
 }
 
+namespace {
+
+/// Whether an element with \p style can show a paint server in its fill or stroke: it can name one,
+/// and the opacity of that paint is not 0.
+bool CanShowPaintServer(const components::ComputedStyleComponent& style, bool forStroke) {
+  const PropertyRegistry& properties = *style.properties();
+  const double opacity =
+      (forStroke ? properties.strokeOpacity : properties.fillOpacity).get().value();
+  const PaintServer paint = (forStroke ? properties.stroke : properties.fill).get().value();
+  const bool isInherited = forStroke ? style.externalStroke : style.externalFill;
+  return opacity > 0.0 &&
+         (isInherited || !(paint.is<PaintServer::None>() || paint.is<PaintServer::Solid>()));
+}
+
+/// Whether \p element, which belongs to \p root, has a stroke with a width.
+bool HasStrokeWidth(const EntityHandle& root, const EntityHandle& element,
+                    const components::ComputedStyleComponent& style) {
+  return components::LayoutSystem::resolveStrokeWidth(
+             root, element, style.properties()->strokeWidth.get().value()) > 0.0;
+}
+
+/// Whether the fill or stroke of \p instance, or of a span in its text, can show a pattern. A
+/// pattern that no one sees is not rendered, so a mask loses nothing if its tile cannot be drawn.
+bool CanShowPattern(Registry& registry, const components::RenderingInstanceComponent& instance,
+                    bool drawsElement, bool forStroke) {
+  // INVARIANT: The filter inputs `FillPaint` and `StrokePaint` show the paint of an element that is
+  // not drawn or has no stroke width, too.
+  const bool feedsFilter = instance.resolvedFilter.has_value();
+  if (!drawsElement && !feedsFilter) {
+    return false;
+  }
+  const EntityHandle root = instance.styleHandle(registry);
+  const bool isText = InstanceTextRootEntity(registry, instance) != entt::null;
+  bool canShow = false;
+  donner::components::ForAllChildrenRecursivePruned(root, [&](EntityHandle element) {
+    const auto* style = element.try_get<components::ComputedStyleComponent>();
+    canShow = canShow ||
+              (style != nullptr && style->properties() && CanShowPaintServer(*style, forStroke) &&
+               (!forStroke || feedsFilter || HasStrokeWidth(root, element, *style)));
+    return isText && !canShow;
+  });
+  return canShow;
+}
+
+}  // namespace
+
 void RendererDriver::renderPaintPatterns(RenderingInstanceView& view, Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
                                          bool drawsElement) {
   const bool suppressed = isMaskedInstanceSuppressed(instance);
+  const auto canShow = [&](bool forStroke) {
+    return !suppressed && CanShowPattern(registry, instance, drawsElement, forStroke);
+  };
   for (const bool forStroke : {false, true}) {
     const auto* ref = std::get_if<components::PaintResolvedReference>(
         forStroke ? &instance.resolvedStroke : &instance.resolvedFill);
-    if (ref != nullptr && ref->subtreeInfo &&
-        ref->reference.handle.try_get<components::ComputedPatternComponent>()) {
-      if (suppressed) {
-        skipPatternContent(view, registry, instance, *ref);
-      } else {
-        renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
-      }
+    if (ref == nullptr || !ref->subtreeInfo ||
+        !ref->reference.handle.try_get<components::ComputedPatternComponent>()) {
+      continue;
+    }
+    if (canShow(forStroke)) {
+      renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
+    } else {
+      skipPatternContent(view, registry, instance, *ref);
     }
   }
   if (instance.spanPatternPaints.empty()) {
     return;
   }
+  const std::array<bool, 2> spanCanShow = {canShow(/*forStroke=*/false),
+                                           canShow(/*forStroke=*/true)};
   const std::uint64_t slotBase = textFrameCache_->spanPatternSlotBase(registry, instance);
   for (std::size_t slot = 0; slot < instance.spanPatternPaints.size(); ++slot) {
     const components::SpanPatternPaint& span = instance.spanPatternPaints[slot];
-    if (drawsElement && !suppressed) {
+    if (drawsElement && spanCanShow[static_cast<std::size_t>(span.forStroke)]) {
       renderPattern(view, registry, instance, span.reference, span.forStroke,
                     slotBase | static_cast<std::uint64_t>(slot));
     } else {

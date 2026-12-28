@@ -3,8 +3,15 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <initializer_list>
 #include <limits>
 #include <string_view>
+#include <utility>
+
+#include "donner/base/EcsRegistry.h"
+#include "donner/css/Color.h"
+#include "donner/svg/components/paint/GradientComponent.h"
+#include "donner/svg/renderer/RendererInterface.h"
 
 namespace donner::svg {
 namespace {
@@ -90,6 +97,151 @@ TEST(PaintLoss, EmptyPatternTilesAndFlatPatternsAreNotLost) {
   EXPECT_THAT(PatternTileIsLost(tile, Transform2d::Scale(0.0)), testing::IsFalse());
   EXPECT_THAT(PatternTileIsLost(Box2d::FromXYWH(0.0, 0.0, 0.0, 8.0), Transform2d::Scale(1e160)),
               testing::IsFalse());
+}
+
+constexpr css::RGBA kBlack(0, 0, 0, 255);
+constexpr css::RGBA kClear(0, 0, 0, 0);
+
+components::ResolvedPaintServer SolidPaint(const css::Color& color) {
+  return PaintServer::Solid{color};
+}
+
+/// A reference to a new gradient in \p registry with a stop for each of \p stopColors.
+components::PaintResolvedReference GradientPaint(Registry& registry,
+                                                 std::initializer_list<css::RGBA> stopColors,
+                                                 float stopOpacity = 1.0f) {
+  const EntityHandle handle(registry, registry.create());
+  auto& gradient = handle.emplace<components::ComputedGradientComponent>();
+  for (const css::RGBA& color : stopColors) {
+    gradient.stops.push_back(GradientStop{0.0f, css::Color(color), stopOpacity});
+  }
+  components::PaintResolvedReference paint;
+  paint.reference.handle = handle;
+  return paint;
+}
+
+TEST(PaintLoss, OnlyAPaintThatIsNotTransparentCanLeaveAMark) {
+  Registry registry;
+  components::PaintResolvedReference pattern;
+  pattern.reference.handle = EntityHandle(registry, registry.create());
+  components::PaintResolvedReference clearWithFallback = GradientPaint(registry, {kClear});
+  clearWithFallback.fallback = css::Color(kBlack);
+  components::PaintResolvedReference clearWithClearFallback = GradientPaint(registry, {kClear});
+  clearWithClearFallback.fallback = css::Color(kClear);
+
+  struct Case {
+    std::string_view label;
+    components::ResolvedPaintServer paint;
+    css::RGBA currentColor = kBlack;
+    double opacity = 1.0;
+    bool leavesMark = false;
+  };
+  const Case cases[] = {
+      {.label = "none", .paint = PaintServer::None{}},
+      {.label = "black", .paint = SolidPaint(css::Color(kBlack)), .leavesMark = true},
+      {.label = "black at opacity 0", .paint = SolidPaint(css::Color(kBlack)), .opacity = 0.0},
+      {.label = "black below one level", .paint = SolidPaint(css::Color(kBlack)), .opacity = 1e-3},
+      {.label = "transparent", .paint = SolidPaint(css::Color(kClear))},
+      {.label = "current color",
+       .paint = SolidPaint(css::Color(css::Color::CurrentColor{})),
+       .leavesMark = true},
+      {.label = "transparent current color",
+       .paint = SolidPaint(css::Color(css::Color::CurrentColor{})),
+       .currentColor = kClear},
+      {.label = "pattern", .paint = pattern, .leavesMark = true},
+      {.label = "pattern at opacity 0", .paint = pattern, .opacity = 0.0},
+      {.label = "gradient", .paint = GradientPaint(registry, {kClear, kBlack}), .leavesMark = true},
+      {.label = "gradient at opacity 0",
+       .paint = GradientPaint(registry, {kBlack, kBlack}),
+       .opacity = 0.0},
+      {.label = "gradient of transparent colors",
+       .paint = GradientPaint(registry, {kClear, kClear})},
+      {.label = "gradient of stops with opacity 0",
+       .paint = GradientPaint(registry, {kBlack, kBlack}, 0.0f)},
+      {.label = "gradient without stops", .paint = GradientPaint(registry, {})},
+      {.label = "transparent gradient with a fallback",
+       .paint = clearWithFallback,
+       .leavesMark = true},
+      {.label = "transparent gradient with a transparent fallback",
+       .paint = clearWithClearFallback},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    EXPECT_THAT(CanLeaveMark(c.paint, c.currentColor, c.opacity), testing::Eq(c.leavesMark));
+  }
+}
+
+TEST(PaintLoss, AShapeLeavesAMarkOnlyWithThePartsThatItDraws) {
+  PaintParams paint;
+  paint.fill = SolidPaint(css::Color(kBlack));
+  paint.stroke = SolidPaint(css::Color(kBlack));
+  EXPECT_THAT(FillCanLeaveMark(paint), testing::IsTrue());
+  EXPECT_THAT(StrokeCanLeaveMark(paint, 1.0), testing::IsTrue());
+  EXPECT_THAT(StrokeCanLeaveMark(paint, 0.0), testing::IsFalse());
+
+  paint.drawFillComponent = false;
+  EXPECT_THAT(FillCanLeaveMark(paint), testing::IsFalse());
+  EXPECT_THAT(StrokeCanLeaveMark(paint, 1.0), testing::IsTrue());
+
+  paint.drawStrokeComponent = false;
+  EXPECT_THAT(StrokeCanLeaveMark(paint, 1.0), testing::IsFalse());
+}
+
+TEST(PaintLoss, ATextRunUsesThePaintOfItsSpan) {
+  PaintParams paint;
+  paint.fill = SolidPaint(css::Color(kBlack));
+  paint.stroke = SolidPaint(css::Color(kBlack));
+
+  components::ComputedTextComponent text;
+  text.spans.resize(3);
+  text.spans[0].hasComputedPaint = true;
+  text.spans[1].hasComputedPaint = true;
+  text.spans[1].resolvedFill = SolidPaint(css::Color(kBlack));
+  text.spans[1].resolvedStroke = SolidPaint(css::Color(kBlack));
+  text.spans[2].hasComputedPaint = true;
+  text.spans[2].resolvedFill = SolidPaint(css::Color(kBlack));
+  text.spans[2].resolvedStroke = SolidPaint(css::Color(kBlack));
+  text.spans[2].opacity = 0.0;
+  const auto leavesMark = [&](std::size_t runIndex) {
+    return std::pair(TextRunFillCanLeaveMark(paint, text, runIndex),
+                     TextRunStrokeCanLeaveMark(paint, text, runIndex));
+  };
+  EXPECT_THAT(leavesMark(0), testing::Pair(false, false));
+  EXPECT_THAT(leavesMark(1), testing::Pair(true, true));
+  EXPECT_THAT(leavesMark(2), testing::Pair(false, false));
+  EXPECT_THAT(leavesMark(3), testing::Pair(true, true));
+
+  EXPECT_THAT(TextElementFillIsUsed(text, 3), testing::IsFalse());
+  EXPECT_THAT(TextElementStrokeIsUsed(text, 3), testing::IsFalse());
+  EXPECT_THAT(TextElementFillIsUsed(text, 4), testing::IsTrue());
+  EXPECT_THAT(TextElementStrokeIsUsed(text, 4), testing::IsTrue());
+
+  text.spans[0].hasComputedPaint = false;
+  EXPECT_THAT(TextElementFillIsUsed(text, 3), testing::IsTrue());
+  EXPECT_THAT(leavesMark(0), testing::Pair(true, false));
+}
+
+TEST(PaintLoss, OnlyAScopeThatLeavesNoMarkDropsItsRefusals) {
+  RendererCssMaskWorkBudget budget;
+  budget.recordRefusal();
+  {
+    const PaintLossScope visible(budget, /*canLeaveMark=*/true);
+    budget.recordRefusal();
+    const PaintLossScope invisible(budget, /*canLeaveMark=*/false);
+    budget.recordRefusal();
+  }
+  EXPECT_THAT(budget.refusals, testing::Eq(2u));
+
+  {
+    PaintLossScope ended(budget, /*canLeaveMark=*/false);
+    budget.recordRefusal();
+    ended.end();
+    budget.recordRefusal();
+  }
+  EXPECT_THAT(budget.refusals, testing::Eq(3u));
+
+  { const PaintLossScope fromTheStart(budget, /*canLeaveMark=*/false, /*refusalsBefore=*/1); }
+  EXPECT_THAT(budget.refusals, testing::Eq(1u));
 }
 
 }  // namespace

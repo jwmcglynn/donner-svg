@@ -450,7 +450,13 @@ donner_cc_library(
     srcs = ["PaintLoss.cc"],
     hdrs = ["PaintLoss.h"],
     visibility = ["//donner/svg:__subpackages__"],
-    deps = ["//donner/base"],
+    deps = [
+        ":renderer_interface",
+        "//donner/base",
+        "//donner/css:core",
+        "//donner/svg/components",
+        "//donner/svg/core",
+    ],
 )
 
 donner_cc_library(

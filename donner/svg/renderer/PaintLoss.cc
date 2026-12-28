@@ -2,6 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
+#include <variant>
+
+#include "donner/base/MathUtils.h"
+#include "donner/svg/components/paint/GradientComponent.h"
+#include "donner/svg/core/Gradient.h"
 
 namespace donner::svg {
 namespace {
@@ -24,7 +30,92 @@ bool HasVisibleArea(const Vector2d& size) {
   return std::min(size.x, 1.0) * std::min(size.y, 1.0) >= kSmallestCoverage;
 }
 
+/// Whether \p color at \p opacity is not transparent.
+bool IsVisibleColor(const css::Color& color, const css::RGBA& currentColor, float opacity) {
+  return color.resolve(currentColor, opacity).a != 0;
+}
+
 }  // namespace
+
+bool CanLeaveMark(const components::PaintResolvedReference& paint, const css::RGBA& currentColor,
+                  double opacity) {
+  if (opacity <= 0.0) {
+    return false;
+  }
+  const float narrowOpacity = NarrowToFloat(opacity);
+  if (paint.fallback.has_value() && IsVisibleColor(*paint.fallback, currentColor, narrowOpacity)) {
+    return true;
+  }
+  const auto* gradient =
+      paint.reference.handle
+          ? paint.reference.handle.try_get<components::ComputedGradientComponent>()
+          : nullptr;
+  return gradient == nullptr || std::ranges::any_of(gradient->stops, [&](const GradientStop& stop) {
+           return IsVisibleColor(stop.color, currentColor, stop.opacity * narrowOpacity);
+         });
+}
+
+bool CanLeaveMark(const components::ResolvedPaintServer& paint, const css::RGBA& currentColor,
+                  double opacity) {
+  if (const auto* solid = std::get_if<PaintServer::Solid>(&paint)) {
+    return opacity > 0.0 && IsVisibleColor(solid->color, currentColor, NarrowToFloat(opacity));
+  }
+  const auto* reference = std::get_if<components::PaintResolvedReference>(&paint);
+  return reference != nullptr && CanLeaveMark(*reference, currentColor, opacity);
+}
+
+bool FillCanLeaveMark(const PaintParams& paint) {
+  return paint.drawFillComponent && CanLeaveMark(paint.fill, paint.currentColor, paint.fillOpacity);
+}
+
+bool StrokeCanLeaveMark(const PaintParams& paint, double strokeWidth) {
+  return paint.drawStrokeComponent && !(strokeWidth <= 0.0) &&
+         CanLeaveMark(paint.stroke, paint.currentColor, paint.strokeOpacity);
+}
+
+bool ShapeCanLeaveMark(const PaintParams& paint, double strokeWidth) {
+  return FillCanLeaveMark(paint) || StrokeCanLeaveMark(paint, strokeWidth);
+}
+
+bool TextRunFillCanLeaveMark(const PaintParams& paint,
+                             const components::ComputedTextComponent& text, std::size_t runIndex) {
+  if (runIndex >= text.spans.size()) {
+    return FillCanLeaveMark(paint);
+  }
+  const components::ComputedTextComponent::TextSpan& span = text.spans[runIndex];
+  return span.ownsFill()
+             ? CanLeaveMark(span.resolvedFill, paint.currentColor, span.fillOpacity * span.opacity)
+             : span.opacity > 0.0 && FillCanLeaveMark(paint);
+}
+
+bool TextRunStrokeCanLeaveMark(const PaintParams& paint,
+                               const components::ComputedTextComponent& text,
+                               std::size_t runIndex) {
+  if (runIndex >= text.spans.size()) {
+    return CanLeaveMark(paint.stroke, paint.currentColor, paint.strokeOpacity);
+  }
+  const components::ComputedTextComponent::TextSpan& span = text.spans[runIndex];
+  return CanLeaveMark(span.resolvedStroke, paint.currentColor, span.strokeOpacity * span.opacity);
+}
+
+bool TextElementFillIsUsed(const components::ComputedTextComponent& text, std::size_t runCount) {
+  return runCount > text.spans.size() ||
+         std::ranges::any_of(text.spans,
+                             [](const components::ComputedTextComponent::TextSpan& span) {
+                               return !span.ownsFill();
+                             });
+}
+
+bool TextElementStrokeIsUsed(const components::ComputedTextComponent& text, std::size_t runCount) {
+  return runCount > text.spans.size();
+}
+
+void PaintLossScope::end() {
+  if (!canLeaveMark_) {
+    budget_.refusals = refusalsBefore_;
+    canLeaveMark_ = true;
+  }
+}
 
 bool IsSingular(const Transform2d& transform) {
   constexpr double kTolerance = 1e-14;

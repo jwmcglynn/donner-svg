@@ -3,11 +3,101 @@
 /// Tells a paint that a renderer cannot evaluate from one that has nothing to paint. Only the first
 /// is a refusal for the masks.
 
+#include <cstddef>
+#include <cstdint>
+
 #include "donner/base/Box.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
+#include "donner/css/Color.h"
+#include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/text/ComputedTextComponent.h"
+#include "donner/svg/renderer/RendererInterface.h"
 
 namespace donner::svg {
+
+/**
+ * Whether something that is painted with \p paint can leave a mark. It cannot if the paint is
+ * absent or transparent, and then a mask loses nothing when a renderer cannot draw it. Black leaves
+ * a mark, although a luminance mask gets no coverage from it, because it can hide what is below.
+ * A pattern leaves a mark if \p opacity permits it, because its content is not looked at.
+ *
+ * @param paint Fill or stroke.
+ * @param currentColor Value of `currentColor`.
+ * @param opacity All opacities that apply to the paint, multiplied.
+ */
+bool CanLeaveMark(const components::ResolvedPaintServer& paint, const css::RGBA& currentColor,
+                  double opacity);
+
+/// \copydoc CanLeaveMark
+bool CanLeaveMark(const components::PaintResolvedReference& paint, const css::RGBA& currentColor,
+                  double opacity);
+
+/// Whether the fill that a shape gets from \p paint can leave a mark.
+bool FillCanLeaveMark(const PaintParams& paint);
+
+/// Whether the stroke that a shape gets from \p paint can leave a mark.
+/// @param strokeWidth Width of the stroke.
+bool StrokeCanLeaveMark(const PaintParams& paint, double strokeWidth);
+
+/// Whether a shape that is drawn with \p paint can leave a mark with its fill or its stroke.
+/// @param strokeWidth Width of the stroke.
+bool ShapeCanLeaveMark(const PaintParams& paint, double strokeWidth);
+
+/// Whether the fill of the glyphs of run \p runIndex of \p text can leave a mark. A run without a
+/// span that has its own fill uses \p paint, the paint of the text element.
+bool TextRunFillCanLeaveMark(const PaintParams& paint,
+                             const components::ComputedTextComponent& text, std::size_t runIndex);
+
+/// Whether the stroke of the glyphs of run \p runIndex of \p text can leave a mark. A run without a
+/// span uses \p paint, the paint of the text element.
+bool TextRunStrokeCanLeaveMark(const PaintParams& paint,
+                               const components::ComputedTextComponent& text, std::size_t runIndex);
+
+/// Whether one of the \p runCount runs of \p text is filled with the paint of the text element,
+/// because it has no span with a fill of its own.
+bool TextElementFillIsUsed(const components::ComputedTextComponent& text, std::size_t runCount);
+
+/// Whether one of the \p runCount runs of \p text is stroked with the paint of the text element,
+/// because it has no span.
+bool TextElementStrokeIsUsed(const components::ComputedTextComponent& text, std::size_t runCount);
+
+/**
+ * Covers a piece of drawing work. If the work cannot leave a mark, the refusals in it do not count
+ * for the open masks. The work itself is the same in both cases, and a limit that it closes stays
+ * closed.
+ *
+ * INVARIANT: Nothing that is drawn before the scope may record a refusal in it.
+ */
+class PaintLossScope {
+public:
+  /// Begins the work.
+  /// @param budget Budget that counts the refusals.
+  /// @param canLeaveMark Whether the work can leave a mark, see \ref CanLeaveMark.
+  PaintLossScope(RendererCssMaskWorkBudget& budget, bool canLeaveMark)
+      : PaintLossScope(budget, canLeaveMark, budget.refusals) {}
+
+  /// Continues work that began when the count of refusals was \p refusalsBefore.
+  PaintLossScope(RendererCssMaskWorkBudget& budget, bool canLeaveMark, std::uint64_t refusalsBefore)
+      : budget_(budget), canLeaveMark_(canLeaveMark), refusalsBefore_(refusalsBefore) {}
+
+  /// Ends the work, if \ref end did not.
+  ~PaintLossScope() { end(); }
+
+  /// Not copyable or movable, because the end of a copy would end the work.
+  PaintLossScope(const PaintLossScope&) = delete;
+  PaintLossScope& operator=(const PaintLossScope&) = delete;
+  PaintLossScope(PaintLossScope&&) = delete;
+  PaintLossScope& operator=(PaintLossScope&&) = delete;
+
+  /// Ends the work.
+  void end();
+
+private:
+  RendererCssMaskWorkBudget& budget_;
+  bool canLeaveMark_;
+  std::uint64_t refusalsBefore_;
+};
 
 /**
  * Whether \p transform maps the plane to a line or a point, whatever its scale. SVG paints nothing

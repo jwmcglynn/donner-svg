@@ -17906,6 +17906,17 @@ TEST_F(RendererRegressionTests, MaskWithABitmapGlyphThatCannotBeDrawnDoesNotShow
   ExpectMiddlePixelInEachFrame(document, {0, 0, 0, 0});
 }
 
+/// The same glyph is no loss in a span with no opacity.
+TEST_F(RendererRegressionTests, MaskWithAnInvisibleBitmapGlyphThatCannotBeDrawnShowsItsContent) {
+  DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+  SVGDocument document = DocumentWithMask(
+      R"svg(<rect width="64" height="64" fill="white"/>
+            <text x="-1" y="1" font-family="Noto Color Emoji" font-size="2"
+                  transform="scale(1e39)"><tspan opacity="0">&#x1F600;</tspan></text>)svg");
+  RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+  ExpectMiddlePixelInEachFrame(document, {0, 128, 0, 255});
+}
+
 /// A white stroke whose dashes cannot be followed is drawn solid. A mask must not show the content
 /// in its gaps.
 TEST_F(RendererRegressionTests, MaskWithADashListThatCannotBeFollowedDoesNotShowTheGaps) {
@@ -18122,6 +18133,190 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatHasNothingToDrawShowsItsConten
   }
 }
 
+/// Paint servers and other elements that cannot be drawn, for the masks that use them where nothing
+/// can be seen. `clear` is a gradient that cannot be evaluated, with transparent stops.
+constexpr std::string_view kDefinitionsThatCannotBeDrawn = R"svg(
+    <linearGradient id="lost" gradientUnits="userSpaceOnUse" x2="6.4e8"
+                    gradientTransform="rotate(30) scale(1e-7)"><stop/><stop offset="1"/>
+    </linearGradient>
+    <linearGradient id="clear" gradientUnits="userSpaceOnUse" x2="6.4e8"
+                    gradientTransform="rotate(30) scale(1e-7)"><stop stop-opacity="0"/>
+      <stop offset="1" stop-color="transparent"/></linearGradient>
+    <pattern id="tile" x="1e20" width="1e5" height="64" patternUnits="userSpaceOnUse">
+      <rect x="1e20" width="1e5" height="64"/></pattern>
+    <clipPath id="clip"><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/></clipPath>
+    <filter id="fill" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <feOffset in="FillPaint"/></filter>
+    <marker id="marker" markerWidth="8" markerHeight="8" overflow="visible">
+      <rect x="-1" y="-1" width="2" height="2" transform="scale(1e39)" fill-opacity="0"/>
+    </marker>)svg";
+
+/// What cannot be drawn is no loss where it would leave no mark, because its paint is absent or
+/// transparent, or because an element around it is.
+TEST_F(RendererRegressionTests, MaskWithSomethingInvisibleThatCannotBeDrawnShowsItsContent) {
+  struct InvisibleCase {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr InvisibleCase kCases[] = {
+      {"fill_opacity_0",
+       R"svg(<rect x="-1" y="-1" width="2" height="2" transform="scale(1e39)" fill-opacity="0"/>)svg"},
+      {"fill_none",
+       R"svg(<rect x="-1" y="-1" width="2" height="2" transform="scale(1e39)" fill="none"/>)svg"},
+      {"fill_transparent",
+       R"svg(<rect x="-1" y="-1" width="2" height="2" transform="scale(1e39)"
+              fill="transparent"/>)svg"},
+      {"fill_current_color_transparent",
+       R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z" color="transparent"
+              fill="currentColor"/>)svg"},
+      {"gradient_fill_opacity_0_past_integers",
+       R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z" fill="url(#lost)" fill-opacity="0"/>)svg"},
+      {"gradient_with_transparent_stops",
+       R"svg(<rect width="64" height="64" fill="url(#clear)"/>)svg"},
+      {"gradient_with_transparent_stops_and_a_transparent_fallback",
+       R"svg(<rect width="64" height="64" fill="url(#clear) transparent"/>)svg"},
+      {"gradient_with_transparent_stops_on_a_stroke",
+       R"svg(<path d="M0 32H64" stroke="url(#clear)" stroke-width="64"/>)svg"},
+      {"gradient_with_transparent_stops_past_integers",
+       R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z" fill="url(#clear)"/>)svg"},
+      {"stroke_opacity_0",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e300" stroke-opacity="0"/>)svg"},
+      {"stroke_transparent",
+       R"svg(<path d="M0 32H64" stroke="transparent" stroke-width="1e12"/>)svg"},
+      {"stroke_past_float_opacity_0",
+       R"svg(<path d="M-1e39 32H1e39" stroke="black" stroke-width="64" stroke-opacity="0"/>)svg"},
+      {"dashes_stroke_opacity_0",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="64" stroke-dasharray="0 1e39"
+              stroke-opacity="0"/>)svg"},
+      {"element_opacity_0",
+       R"svg(<rect x="-1" y="-1" width="2" height="2" transform="scale(1e39)" opacity="0"/>)svg"},
+      {"group_opacity_0", R"svg(<g opacity="0"><path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/></g>)svg"},
+      {"clip_path_in_a_group_with_opacity_0",
+       R"svg(<g opacity="0"><g opacity="0.5"><rect width="64" height="64" clip-path="url(#clip)"/>
+             </g></g>)svg"},
+      {"gradient_in_a_group_with_opacity_0",
+       R"svg(<g opacity="0"><rect width="64" height="64" fill="url(#lost)"/></g>)svg"},
+      {"pattern_in_a_group_with_opacity_0",
+       R"svg(<g opacity="0"><rect width="64" height="64" fill="url(#tile)"/></g>)svg"},
+      {"pattern_on_an_element_with_opacity_0",
+       R"svg(<rect width="64" height="64" fill="url(#tile)" opacity="0"/>)svg"},
+      {"pattern_fill_opacity_0",
+       R"svg(<rect width="64" height="64" fill="url(#tile)" fill-opacity="0"/>)svg"},
+      {"pattern_stroke_opacity_0",
+       R"svg(<path d="M0 32H64" stroke="url(#tile)" stroke-width="64" stroke-opacity="0"/>)svg"},
+      {"pattern_on_a_stroke_without_a_width",
+       R"svg(<path d="M0 32H64" stroke="url(#tile)" stroke-width="0"/>)svg"},
+      {"pattern_on_a_hidden_element",
+       R"svg(<rect width="64" height="64" fill="url(#tile)" visibility="hidden"/>)svg"},
+      {"pattern_on_an_element_outside_the_surface",
+       R"svg(<rect x="100" width="64" height="64" fill="url(#tile)"/>)svg"},
+      {"pattern_on_text_fill_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="url(#tile)" fill-opacity="0">MM</text>)svg"},
+      {"pattern_on_a_text_span_fill_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="none"><tspan fill="url(#tile)"
+              fill-opacity="0">MM</tspan></text>)svg"},
+      {"text_fill_opacity_0",
+       R"svg(<text x="-1" y="1" font-size="2" transform="scale(1e39)" fill-opacity="0">M</text>)svg"},
+      {"text_gradient_fill_opacity_0",
+       R"svg(<text x="-1" y="1" font-size="2" transform="scale(1e39)" fill="url(#lost)"
+              fill-opacity="0">M</text>)svg"},
+      {"text_gradient_with_transparent_stops",
+       R"svg(<text y="48" font-size="40" fill="url(#clear)">MM</text>)svg"},
+      {"text_span_gradient_with_transparent_stops",
+       R"svg(<text y="48" font-size="40" fill="none"><tspan fill="url(#clear)">MM</tspan></text>)svg"},
+      {"text_stroke_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="black" stroke-width="1e300"
+              stroke-opacity="0">MM</text>)svg"},
+      {"text_gradient_stroke_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="url(#lost)" stroke-width="1e300"
+              stroke-opacity="0">MM</text>)svg"},
+      {"text_dashes_stroke_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="black" stroke-width="64"
+              stroke-dasharray="0 1e39" stroke-opacity="0">MM</text>)svg"},
+      {"text_fill_that_no_span_uses",
+       R"svg(<text y="48" font-size="40" fill="url(#lost)"><tspan fill="white">MM</tspan></text>)svg"},
+      {"text_stroke_that_no_span_uses",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="url(#lost)" stroke-width="4"><tspan
+              stroke="none">MM</tspan></text>)svg"},
+      {"text_decoration_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="black" stroke-width="1e300"
+              stroke-opacity="0" text-decoration="underline"><tspan
+              stroke="none">MM</tspan></text>)svg"},
+      {"text_decoration_gradient_with_transparent_stops",
+       R"svg(<text y="48" font-size="40" fill="url(#clear)" text-decoration="underline"><tspan
+              fill="white">MM</tspan></text>)svg"},
+      {"text_decoration_gradient_on_a_stroke_without_a_width",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="url(#lost)" stroke-width="0"
+              text-decoration="underline"><tspan stroke="none">MM</tspan></text>)svg"},
+      {"marker_content", R"svg(<path d="M8 8H64" marker-start="url(#marker)"/>)svg"},
+  };
+  for (const InvisibleCase& invisibleCase : kCases) {
+    SCOPED_TRACE(invisibleCase.label);
+    ExpectMaskedPixelInEachFrame(
+        std::string(kDefinitionsThatCannotBeDrawn) + std::string(invisibleCase.element),
+        {0, 128, 0, 255});
+  }
+}
+
+/// The same for the paint input of a filter.
+TEST_F(RendererRegressionTests, MaskWithAnInvisibleFilterPaintShowsItsContent) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  for (const std::string_view element : {
+           R"svg(<rect width="8" height="8" fill="url(#clear)" filter="url(#fill)"/>)svg",
+           R"svg(<rect width="8" height="8" fill="url(#lost)" fill-opacity="0"
+                       filter="url(#fill)"/>)svg",
+           R"svg(<rect width="8" height="8" fill="url(#tile)" fill-opacity="0"
+                       filter="url(#fill)"/>)svg",
+           R"svg(<g opacity="0"><rect width="8" height="8" fill="url(#lost)"
+                                      filter="url(#fill)"/></g>)svg",
+       }) {
+    SCOPED_TRACE(element);
+    ExpectMaskedPixelInEachFrame(std::string(kDefinitionsThatCannotBeDrawn) + std::string(element),
+                                 {0, 128, 0, 255});
+  }
+}
+
+/// Something invisible that cannot be drawn does not hide the loss of something visible.
+TEST_F(RendererRegressionTests, MaskWithAVisibleLossNextToAnInvisibleOneDoesNotShowWhatItHides) {
+  struct MixedCase {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr MixedCase kCases[] = {
+      {"transparent_fill_and_a_lost_stroke",
+       R"svg(<path d="M-1e39 32H1e39V33H-1e39Z" fill-opacity="0" stroke="black"
+              stroke-width="64"/>)svg"},
+      {"lost_fill_and_a_transparent_stroke",
+       R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z" stroke="black" stroke-width="8"
+              stroke-opacity="0"/>)svg"},
+      {"lost_shape_before_an_invisible_one",
+       R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/>
+             <path d="M-1e12 -1e12H1e12V1e12H-1e12Z" fill-opacity="0"/>)svg"},
+      {"lost_shape_after_an_invisible_group",
+       R"svg(<g opacity="0"><path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/></g>
+             <path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/>)svg"},
+      {"lost_shape_before_an_invisible_group",
+       R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/>
+             <g opacity="0"><path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/></g>)svg"},
+      {"gradient_with_one_visible_stop",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"
+              gradientTransform="rotate(30) scale(1e-7)"><stop stop-opacity="0"/><stop offset="1"/>
+             </linearGradient><rect width="64" height="64" fill="url(#g)"/>)svg"},
+      {"text_fill_that_one_run_uses",
+       R"svg(<text y="48" font-size="40" fill="url(#lost)"><tspan fill="white">M</tspan>M</text>)svg"},
+      {"pattern_that_one_span_shows",
+       R"svg(<text y="48" font-size="40" fill="url(#tile)" fill-opacity="0"><tspan
+              fill-opacity="1">MM</tspan></text>)svg"},
+  };
+  for (const MixedCase& mixedCase : kCases) {
+    SCOPED_TRACE(mixedCase.label);
+    ExpectMaskedPixelInEachFrame(
+        std::string(kDefinitionsThatCannotBeDrawn) + std::string(mixedCase.element), {0, 0, 0, 0});
+  }
+}
+
 /// White shapes that a renderer draws as specified show the content, however unusual they are.
 TEST_F(RendererRegressionTests, MaskWithAWhiteShapeThatIsDrawnShowsItsContent) {
   struct WhiteCase {
@@ -18146,13 +18341,41 @@ TEST_F(RendererRegressionTests, MaskWithAWhiteShapeThatIsDrawnShowsItsContent) {
   }
 }
 
+/// A drawing call that takes a box.
+struct BoxCase {
+  std::string_view label;
+  std::function<void(RendererInterface&, const Box2d&)> draw;
+};
+
+/// Draws a green rectangle behind a mask of a white rectangle and \p boxCase, with boxes that no
+/// renderer can draw, and expects \p expected in the middle.
+void ExpectPixelBehindMaskWithHugeBox(const BoxCase& boxCase,
+                                      const std::array<uint8_t, 4>& expected) {
+  for (const double extent :
+       {1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e20, 1e30, 1e37, 1e39, 1e300}) {
+    SCOPED_TRACE(testing::Message() << boxCase.label << " extent=" << extent);
+    const RendererBitmap masked =
+        DrawDirectlyOrThroughSnapshot(false, [&](RendererInterface& renderer) {
+          renderer.beginFrame(
+              RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+          renderer.pushMask(std::nullopt, MaskType::Luminance);
+          renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+          renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+          renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+          boxCase.draw(renderer, Box2d(Vector2d(-extent, -extent), Vector2d(extent, extent)));
+          renderer.transitionMaskToContent();
+          renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+          renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+          renderer.popMask();
+          renderer.endFrame();
+        });
+    EXPECT_THAT(PixelAt(masked, 32, 32), testing::ElementsAreArray(expected));
+  }
+}
+
 /// The same loss as \ref MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatItHides, for the drawing
 /// calls that take a box.
 TEST_F(RendererRegressionTests, MaskWithABoxThatCannotBeDrawnDoesNotShowWhatItHides) {
-  struct BoxCase {
-    std::string_view label;
-    std::function<void(RendererInterface&, const Box2d&)> draw;
-  };
   const BoxCase kCases[] = {
       {"rect", [](RendererInterface& renderer,
                   const Box2d& box) { renderer.drawRect(box, StrokeParams{}); }},
@@ -18173,27 +18396,55 @@ TEST_F(RendererRegressionTests, MaskWithABoxThatCannotBeDrawnDoesNotShowWhatItHi
        }},
   };
   for (const BoxCase& boxCase : kCases) {
-    for (const double extent :
-         {1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e20, 1e30, 1e37, 1e39, 1e300}) {
-      SCOPED_TRACE(testing::Message() << boxCase.label << " extent=" << extent);
-      const RendererBitmap masked =
-          DrawDirectlyOrThroughSnapshot(false, [&](RendererInterface& renderer) {
-            renderer.beginFrame(
-                RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
-            renderer.pushMask(std::nullopt, MaskType::Luminance);
-            renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
-            renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
-            renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
-            boxCase.draw(renderer, Box2d(Vector2d(-extent, -extent), Vector2d(extent, extent)));
-            renderer.transitionMaskToContent();
-            renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
-            renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
-            renderer.popMask();
-            renderer.endFrame();
-          });
-      EXPECT_THAT(PixelAt(masked, 32, 32), testing::ElementsAre(0, 0, 0, 0));
-    }
+    ExpectPixelBehindMaskWithHugeBox(boxCase, {0, 0, 0, 0});
   }
+}
+
+/// The same boxes lose nothing without a paint that leaves a mark.
+TEST_F(RendererRegressionTests, MaskWithAnInvisibleBoxThatCannotBeDrawnShowsItsContent) {
+  const auto withPaint = [](components::ResolvedPaintServer fill,
+                            components::ResolvedPaintServer stroke) {
+    PaintParams paint;
+    paint.fill = std::move(fill);
+    paint.stroke = std::move(stroke);
+    return paint;
+  };
+  const PaintServer::Solid black(css::Color(css::RGBA(0, 0, 0, 255)));
+  const PaintServer::Solid clear(css::Color(css::RGBA(0, 0, 0, 0)));
+  PaintParams withoutOpacity = withPaint(black, black);
+  withoutOpacity.fillOpacity = 0.0;
+  withoutOpacity.strokeOpacity = 0.0;
+  const std::pair<std::string_view, PaintParams> paints[] = {
+      {"none", withPaint(PaintServer::None{}, PaintServer::None{})},
+      {"transparent", withPaint(clear, clear)},
+      {"opacity_0", withoutOpacity},
+  };
+  StrokeParams stroke;
+  stroke.strokeWidth = 1.0;
+  for (const auto& [label, paint] : paints) {
+    SCOPED_TRACE(label);
+    ExpectPixelBehindMaskWithHugeBox(
+        {"rect",
+         [&, &paint = paint](RendererInterface& renderer, const Box2d& box) {
+           renderer.setPaint(paint);
+           renderer.drawRect(box, stroke);
+         }},
+        {0, 128, 0, 255});
+    ExpectPixelBehindMaskWithHugeBox(
+        {"ellipse",
+         [&, &paint = paint](RendererInterface& renderer, const Box2d& box) {
+           renderer.setPaint(paint);
+           renderer.drawEllipse(box, stroke);
+         }},
+        {0, 128, 0, 255});
+  }
+  ExpectPixelBehindMaskWithHugeBox({"image",
+                                    [](RendererInterface& renderer, const Box2d& box) {
+                                      const ImageResource black{{0, 0, 0, 255}, 1, 1};
+                                      renderer.drawImage(
+                                          black, ImageParams{.targetRect = box, .opacity = 0.0});
+                                    }},
+                                   {0, 128, 0, 255});
 }
 
 /// Only the corners that the GPU gets are close to the target. What each pixel shows still comes

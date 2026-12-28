@@ -677,8 +677,8 @@ private:
   void drawImagePixmap(const tiny_skia::PixmapView& source, int sourceWidth, int sourceHeight,
                        const ImageParams& params);
   /// Whether a mask or a mask layer that opened at \p refusalsBefore may have lost coverage. The
-  /// draw and text limits stay closed for the rest of the frame, and later draws are skipped
-  /// without a refusal of their own.
+  /// draw and text limits stay closed for the rest of the frame, and so does drawing after a clip
+  /// mask was refused. Later draws are skipped without a refusal of their own.
   [[nodiscard]] bool lostMaskCoverage(std::uint64_t refusalsBefore) const;
   /// Whether the frame closed a limit that stays closed until the next frame.
   [[nodiscard]] bool skipsLaterDraws() const;
