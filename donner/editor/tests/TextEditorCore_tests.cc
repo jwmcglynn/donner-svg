@@ -1273,7 +1273,19 @@ TEST_F(TextEditorCoreTests, EnterTabCanInsertLiteralTab) {
   editor_.enterCharacter('\t', false);
 
   EXPECT_THAT(editor_.getText(), Eq("\t"));
-  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 1));
+  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 2));
+}
+
+TEST_F(TextEditorCoreTests, TextTypedAfterALiteralTabKeepsItsOrder) {
+  editor_.setText("x");
+  editor_.setInsertSpaces(false);
+  editor_.setCursorPosition(Coordinates(0, 0));
+
+  for (const char32_t character : {U'\t', U'a', U'b'}) {
+    editor_.enterCharacter(character, /*shift=*/false);
+  }
+
+  EXPECT_THAT(editor_.getText(), Eq("\tabx"));
 }
 
 TEST_F(TextEditorCoreTests, RegularCharacterHelperCanExpandTabUtf8Payload) {
