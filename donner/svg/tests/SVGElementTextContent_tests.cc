@@ -539,9 +539,16 @@ TEST(SVGElementTextContent, SetterKeepsAnElementSplitOffInTheSource) {
       const std::string source(view.sourceText());
       const std::string rest = source.substr(view.nodeRange(element).value().end.offset.value());
 
-      EXPECT_THAT(element.setTextContent(text), Succeeds());
+      // A `<g>` can only be emptied.
+      const bool takesText = text.empty() || element.type() == ElementType::Text;
+      if (takesText) {
+        EXPECT_THAT(element.setTextContent(text), Succeeds());
+        EXPECT_THAT(element.textContent(), Eq(text));
+      } else {
+        EXPECT_THAT(element.setTextContent(text), IsDomError(DomErrorType::OperationError));
+        EXPECT_THAT(view.sourceText(), Eq(source));
+      }
 
-      EXPECT_THAT(element.textContent(), Eq(text));
       EXPECT_THAT(document.querySelector("#u"), Eq(split));
       EXPECT_THAT(split->textContent(), Eq(splitText));
       const std::string written(view.sourceText());
