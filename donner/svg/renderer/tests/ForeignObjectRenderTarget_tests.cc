@@ -27,6 +27,7 @@
 #include "donner/svg/renderer/RenderSnapshot.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
+#include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
@@ -285,6 +286,9 @@ TEST(ForeignObjectRenderTargetTests, ClipPathAndMaskApplyToFrame) {
 }
 
 TEST(ForeignObjectRenderTargetTests, OverflowClipDoesNotClipFilterOutput) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   // The rectangle clips the frame's draw only: a filter that moves the frame outside the
   // rectangle still shows it there, whatever the overflow.
   constexpr std::string_view kShift =

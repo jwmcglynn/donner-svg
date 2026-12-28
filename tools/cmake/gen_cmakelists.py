@@ -94,7 +94,13 @@ _FEATURE_CONFIGS: Tuple[CMakeConfig, ...] = (
     CMakeConfig("default", (), text=True, text_full=False, filters=True),
     CMakeConfig("no_text", ("--config=no-text",), text=False, text_full=False, filters=True),
     CMakeConfig("no_filters", ("--config=no-filters",), text=True, text_full=False, filters=False),
-    CMakeConfig("tiny", ("--config=tiny",), text=False, text_full=False, filters=False),
+    CMakeConfig(
+        "no_text_no_filters",
+        ("--config=no-text", "--config=no-filters"),
+        text=False,
+        text_full=False,
+        filters=False,
+    ),
     CMakeConfig("text_full", ("--config=text-full",), text=True, text_full=True, filters=True),
     CMakeConfig(
         "text_full_no_filters",

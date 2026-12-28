@@ -390,40 +390,19 @@ Open follow-ups from the v0.8 reviews:
 - [ ] **Compile time**: Reduce build times. Audit heavy template instantiations, consider
       explicit template instantiation, forward declarations, and pimpl patterns where header
       fan-out is excessive.
-- [ ] **SVG engine build profiles**: A minimal-footprint SVG engine tier that strips text, filters,
-      animation, and JavaScript, producing the smallest possible binary for embedded/constrained
-      environments. Each feature is independently opt-in through build flags (CMake options / Bazel
-      configs), so users can compose exactly the feature set they need. Document the size impact of
-      each optional module and provide pre-defined profiles: `tiny` (core rendering only), `standard`
-      (current default), `full` (everything including JS). The `tiny` engine profile keeps the SVG
-      DOM and CSS cascade; the Donner Tiny runtime below drops the SVG stack entirely. Bazel
-      already provides `--config=tiny` (filters and text off), the default, `--config=text-full`,
-      `--config=no-filters`, and `--config=no-text`.
+### Donner Tiny
 
-### Embeddable Runtime: Donner Tiny
+The smallest configuration of the SVG engine: the parser, DOM and CSS with the tiny-skia renderer and
+basic text, and without filters or scripting. This section does not gate the v1.0 release criteria.
+See [0067](design_docs/0067-donner_tiny.md) and
+[#2248](https://github.com/jwmcglynn/donner-svg/issues/2248).
 
-A small embeddable vector runtime in ThorVG's class, built from Donner's renderer layer instead of
-its SVG document stack. Donner Tiny does not parse SVG; SVG content goes through the SVG engine in
-any of its build profiles, so there is only one SVG front end to keep conformant. This section does
-not gate the v1.0 release criteria. See [0067](design_docs/0067-donner_tiny.md).
-
-- [ ] **Renderer core**: Factor a renderer core out of the current renderer backend interface:
-      paths, paints, clips, and transforms, with no SVG components or ECS types. tiny-skia and
-      Geode implement it, and the SVG renderer is built on it.
-- [ ] **Canvas-style 2D API**: An immediate-mode path, paint, gradient, clip, and transform API over
-      the renderer core, comparable to an HTML canvas 2D context.
-- [ ] **Lottie player (probable)**: Play Lottie animations through the same runtime, using the
-      ECS-free Lottie module shared with the Lottie item under SVG Animation.
-- [ ] **Backends**: tiny-skia software rendering by default, with its SIMD paths and no external
-      dependencies; Geode as an optional GPU backend for hosts that already own a GPU device.
-- [ ] **Footprint target**: Measure the minimal Donner Tiny build against ThorVG's minimal build and
-      target the same size class, using LTO, dead-section elimination, and per-module size
-      accounting published with each release.
-- [ ] **Embedding surface**: A stable C++ API plus a C API for language bindings, with WebAssembly
-      and embedded targets. Consumers do not depend on the SVG parser, CSS engine, or ECS.
-- [ ] **ThorVG comparison**: Publish a reproducible comparison against ThorVG covering binary size,
-      render time, memory use, and output quality for the shared vector-drawing and Lottie feature
-      set.
+- [x] **Configuration**: `--config=tiny` and the `tiny` test variant.
+- [ ] **Optional filters**: Tiny links no filter code, and still reads, edits and saves documents
+      that contain filters.
+- [ ] **Settings**: A project that depends on Donner selects Tiny with `donner.tiny()` in its
+      `MODULE.bazel` and adds features back one at a time.
+- [ ] **Size budget**: CI enforces the size of a native program and of the WebAssembly module.
 
 ### Ecosystem
 

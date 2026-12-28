@@ -193,10 +193,11 @@ build:wasm --cxxopt=-fconstexpr-steps=10000000
 build:wasm --config=no-perf-opt
 
 # Product tiers
-common:tiny --//donner/svg/renderer:filters=false --//donner/svg/renderer:text=false
+common:tiny --//donner/svg/renderer:renderer_backend=tiny_skia --//donner/svg/renderer:filters=false
+common:tiny --//donner/svg/renderer:text=true --//donner/svg/renderer:text_full=false
 # donner (default) = no extra config needed (filters=true, text=true by default)
 # donner-max     = --config=text-full (filters=true, text=true, text_full=true)
-# donner-tiny    = --config=tiny (filters=false, text=false)
+# donner-tiny    = --config=tiny (tiny-skia, text=true, text_full=false, filters=false)
 
 # Filter effects
 common:no-filters --//donner/svg/renderer:filters=false

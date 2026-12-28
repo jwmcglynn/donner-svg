@@ -167,6 +167,7 @@ donner_cc_test(
     # SVGBoundingBox_tests exercises getBBox on text elements across text tiers.
     variants = [
         "tiny",
+        "no_text",
         "text_full",
     ],
     deps = [
@@ -211,6 +212,7 @@ donner_cc_test(
     # SVGInvalidation_tests exercises pinned-font text queries across text tiers.
     variants = [
         "tiny",
+        "no_text",
         "text_full",
     ],
     deps = [
@@ -243,6 +245,7 @@ donner_cc_test(
     opens_gpu_device = True,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -346,6 +349,7 @@ donner_cc_test(
     shard_count = 4,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -483,6 +487,7 @@ donner_cc_test(
     shard_count = 4,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],

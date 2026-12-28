@@ -927,7 +927,7 @@ def _resolve_label(value: str, package: str) -> str | None:
 # transitioned test's remote-CI wrapper, and a cc test's implicit `.stripped` and `.dwp` outputs
 # plus its build-variant wrappers (`_VARIANT_SPECS` in build_defs/rules.bzl), each of which may
 # carry its own remote-CI wrapper. Plain rules generate nothing.
-_CC_TEST_VARIANTS = ("tiny", "text_full", "geode")
+_CC_TEST_VARIANTS = ("tiny", "no_text", "text_full", "geode")
 GENERATED_TARGET_SUFFIXES = {
     "configured_dependency_audit_test": ("_checker",),
     "donner_multi_transitioned_test": ("_ci_remote",),

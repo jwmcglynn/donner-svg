@@ -25,6 +25,7 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
+#include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 
@@ -254,6 +255,9 @@ TEST(SubDocumentFiltersTest, WholeDocumentUseKeepsHostGroupLayerAndFilters) {
 /// A host filter can pull a referenced document's off-surface content into view, so that content
 /// must still be drawn into the filter's input. The content starts 8 units clear of the surface.
 TEST(SubDocumentFiltersTest, ReferencedContentUnderHostFilterIsNotCulled) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   const std::string scene =
       "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
       "<rect width='16' height='16' fill='#2050d0'/></svg>";
@@ -287,6 +291,9 @@ TEST(SubDocumentFiltersTest, ReferencedContentUnderHostFilterIsNotCulled) {
 /// A filter on a host group whose only content is external `<use>` occurrences resolves its default
 /// object-bounding-box region from the content those occurrences draw.
 TEST(SubDocumentFiltersTest, HostGroupFilterAroundExternalUseMatchesInDocument) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   const auto host = [](std::string_view href, bool inlineSprites) {
     return std::string(
                "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='16'>"
@@ -357,6 +364,9 @@ std::size_t ExternalInstanceWork(SVGDocument& document,
 /// Measuring external content for a host effect charges no external-use work: a frame with an
 /// effect around many occurrences admits exactly the work drawing them admits, and draws them all.
 TEST(SubDocumentFiltersTest, EffectsAroundManyExternalUsesChargeNoExtraWork) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   std::string uses;
   for (int y = 0; y < 4; ++y) {
     for (int x = 0; x < 8; ++x) {
@@ -552,6 +562,9 @@ TEST(SubDocumentFiltersTest, SymbolTargetViewportUnderBoxClip) {
 /// A referenced document that itself references a third: its filters and its own external content
 /// draw, and a host box effect covers all of it, as the same three levels do in one document.
 TEST(SubDocumentFiltersTest, NestedExternalUsesUnderBoxEffects) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   const std::string leafDefs =
       "<filter id='leaf-glow' filterUnits='userSpaceOnUse' x='0' y='0' width='32' height='32'>"
       "<feGaussianBlur stdDeviation='1'/></filter>"
@@ -838,6 +851,9 @@ TEST(SubDocumentFiltersTest, ManyUsesOfOnePathRetainOneCopy) {
 /// path's box stands in for it: either way the effect still bounds every occurrence, as
 /// in-document.
 TEST(SubDocumentFiltersTest, GeometryAllowanceFallsBackToThePathBox) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   const std::string head = "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'>";
   const Documents documents = {{"sheet.svg", head + "<defs>" + LargePathDefs() + "</defs></svg>"}};
   const std::string host = LargePathHost(4);

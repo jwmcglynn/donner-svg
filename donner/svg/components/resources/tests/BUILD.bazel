@@ -9,6 +9,7 @@ donner_cc_test(
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],

@@ -1166,6 +1166,9 @@ TEST(RendererAnimation, ToOnlyGeometryUsesStylesheetUnderlyingValue) {
 }
 
 TEST(RendererAnimation, FilterOffsetAnimationRendersAndRestores) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   auto document = parseAnimated(R"svg(
     <defs><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
       <feOffset dx="0"><animate attributeName="dx" from="0" to="8" dur="2s"/></feOffset>
@@ -1253,6 +1256,9 @@ TEST(RendererAnimation, TypedLineEditDuringPlaybackSurvivesRemoval) {
 }
 
 TEST(RendererAnimation, TypedFilterEditDuringPlaybackSurvivesRemoval) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   auto document = parseAnimated(R"svg(
     <defs><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
       <feOffset id="s" dx="0"><set attributeName="dx" to="4" dur="1s"/></feOffset>

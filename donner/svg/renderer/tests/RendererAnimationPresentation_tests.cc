@@ -978,6 +978,9 @@ TEST(RendererAnimationPresentation, PatternTileWidthRendersAndRestores) {
 }
 
 TEST(RendererAnimationPresentation, FilterRegionWidthRendersAndRestores) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   auto document = ParsePresentation(R"svg(
     <defs><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="4" height="16">
       <set attributeName="width" to="12" dur="1s"/><feOffset/>
@@ -991,6 +994,9 @@ TEST(RendererAnimationPresentation, FilterRegionWidthRendersAndRestores) {
 }
 
 TEST(RendererAnimationPresentation, FilterPrimitiveWidthRendersAndRestores) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   auto document = ParsePresentation(R"svg(
     <defs><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
       <feFlood x="0" y="0" width="4" height="16" flood-color="black">
@@ -1820,6 +1826,9 @@ TEST(RendererAnimationPresentation, GradientToOnlyUsesTheDefaultEndpoint) {
 }
 
 TEST(RendererAnimationPresentation, FilterImageFragmentHrefAnimatesAndRestores) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   auto document = ParsePresentation(R"svg(
     <defs><rect id="a" width="16" height="16" fill="red"/>
       <rect id="b" width="16" height="16" fill="blue"/>

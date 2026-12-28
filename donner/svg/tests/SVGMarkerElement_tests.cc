@@ -665,6 +665,9 @@ TEST(SVGMarkerElementRenderingTests, EmptyPolylineMarkerContentIsNotDrawn) {
  * objectBoundingBox units is empty, which disables the element.
  */
 TEST(SVGMarkerElementRenderingTests, FilterHiddenPathMarkerContentIsNotDrawn) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   const AsciiImage generatedAscii = RendererTestUtils::renderToAsciiImage(R"-(
         <pattern id="n" patternUnits="userSpaceOnUse" width="4" height="4">
           <rect width="4" height="4" fill="black" />

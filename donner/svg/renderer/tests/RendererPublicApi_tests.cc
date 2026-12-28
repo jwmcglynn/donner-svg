@@ -1611,6 +1611,10 @@ TEST(RendererPublicApiTest, ExternalUsePercentageFollowsTheNestedViewport) {
   const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   for (const Case& testCase : cases) {
     SCOPED_TRACE(testCase.description);
+    if (testCase.description == "feImage" &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
     const ExternalUseRenderResult actual =
         RenderExternalUse(document(testCase.content),
                           R"svg(<svg xmlns="http://www.w3.org/2000/svg">
@@ -1658,6 +1662,10 @@ TEST(RendererPublicApiTest, ExternalUsePercentageFollowsTheInstance) {
   ASSERT_THAT(expected.pixels, testing::Contains(testing::Ne(0))) << "nothing is drawn";
   for (const Case& testCase : kCases) {
     SCOPED_TRACE(testCase.description);
+    if (testCase.description == "feImage" &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
     const ExternalUseRenderResult actual = RenderExternalUse(
         document(std::string(testCase.open) + R"svg(<use href="#a" width="40" height="40"/>)svg" +
                  std::string(testCase.close)),
@@ -7612,6 +7620,9 @@ TEST(RendererTinySkiaSecurityTest, PolygonChecksSpanMasksAndOffscreenDrawsUntilT
 }
 
 TEST(RendererTinySkiaSecurityTest, PolygonChecksIncludeBothTransformedFilterPaintCaptures) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   using components::FilterStandardInput;
   for (const auto input : {FilterStandardInput::FillPaint, FilterStandardInput::StrokePaint}) {
     SCOPED_TRACE(input == FilterStandardInput::FillPaint ? "FillPaint" : "StrokePaint");
@@ -8209,6 +8220,9 @@ TEST(RendererPublicApiTest, RasterFeImageAsymmetricQuarterTurnMatchesLiteralPlac
 }
 
 TEST(RendererPublicApiTest, FeImageFragmentUsesItsOwnSubregionOrigin) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   struct PlacementCase {
     std::string_view attributes;
     Vector2i origin;
