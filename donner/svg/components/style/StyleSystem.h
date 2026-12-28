@@ -875,9 +875,10 @@ public:
   /**
    * Same as \ref resolveOccurrencePseudoStyle, except it charges the base registry copy against
    * the active render operation's \ref StyleResourceBudget when inside an
-   * \ref StyleResourceBudget::ActiveRegistryScope (falling back to the document's budget for
-   * standalone callers) before copying \p occurrenceStyle, and returns `std::nullopt` without
-   * copying when rejected or when no pseudo styles exist.
+   * \ref StyleResourceBudget::ActiveRegistryScope or \ref StyleResourceBudget::ScopedOccurrenceWork
+   * (falling back to the document's budget for standalone callers) before copying \p
+   * occurrenceStyle, and returns `std::nullopt` without copying when rejected or when no pseudo
+   * styles exist.
    */
   static std::optional<PropertyRegistry> tryResolveOccurrencePseudoStyle(
       Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,

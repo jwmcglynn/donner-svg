@@ -1317,7 +1317,7 @@ private:
                               const Transform2d* rootFromChild = nullptr) {
     const Transform2d worldFromText = ResolveTextTransform(transformEntity, rootFromChild);
     if (!budget_ && !includeStroke_ && !styleContext) {
-      // INVARIANT: Reference queries always carry a budget and must not take this path, which
+      // INVARIANT: Circle reference queries carry a budget and must not take this path, which
       // builds the painted geometry cache without charging it.
       const Box2d bounds = textEngine.computedObjectBoundingBox(geometryEntity);
       if (!bounds.isEmpty()) {

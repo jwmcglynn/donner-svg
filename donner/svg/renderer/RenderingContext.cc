@@ -4366,7 +4366,6 @@ std::vector<Entity> RenderingContext::findUseIntersections(Entity use, const Box
 bool RenderingContext::matchesRect(Entity entity, const Box2d& rect,
                                    const Transform2d& rectFromDocument, RectMatch match,
                                    StrokeHitBudget& budget) {
-  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   // INVARIANT: Outlines intersect only if they share an area. Without a small margin, a line, a
   // point or a shape that only touches the rectangle is missed, unlike in Chromium.
   constexpr double kTouchMargin = 1e-3;

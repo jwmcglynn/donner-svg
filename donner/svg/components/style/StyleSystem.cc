@@ -246,7 +246,7 @@ StyleResourceBudget& GetStyleResourceBudget(Registry& registry) {
   return budget;
 }
 
-/// Returns the active render operation's style work budget when inside an ActiveRegistryScope,
+/// Returns the active style work budget when inside an ActiveRegistryScope or ScopedOccurrenceWork,
 /// falling back to the registry's persistent style budget for standalone callers.
 StyleResourceBudget& GetOccurrencePseudoStyleBudget(Registry& registry) {
   if (const auto* active = registry.ctx().find<ActiveRenderStyleWorkContext>();
