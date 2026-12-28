@@ -58,6 +58,45 @@ export const kFailureEvidenceBudgetMs = 3 * kFailureEvidenceStepMs;
 /** Longest edge of the readback PNG, in pixels; larger canvases are scaled down. */
 const kReadbackMaxEdge = 1600;
 
+/**
+ * When a case clicked a sample and waited for it to open, in Node epoch milliseconds. Beside the
+ * editor's own activation time these place a failed wait: a click that took long to return points
+ * at input delivery, an activation long after the click returned at the page or the editor, and a
+ * wait that overran its bound at Node itself. An activation inside the wait points at reads that
+ * went unanswered only if the canvas carries the sample's id at capture; without the id, the reads
+ * may have been answered with a missing attribute.
+ */
+export interface SampleOpenTimes {
+  clickSentAt: number;
+  clickReturnedAt?: number;
+  waitEndedAt?: number;
+}
+const sampleOpenTimes = new Map<string, SampleOpenTimes>();
+
+/**
+ * Click a sample and wait for it to open, keeping the times for the failure evidence. It adds no
+ * wait and no bound of its own.
+ *
+ * @param testInfo The case's test info.
+ * @param click Sends the click.
+ * @param wait Waits for the sample to open; starts once the click has returned.
+ */
+export async function timeSampleOpen(
+  testInfo: Pick<TestInfo, "testId">,
+  click: () => Promise<void>,
+  wait: () => Promise<void>,
+): Promise<void> {
+  const times: SampleOpenTimes = { clickSentAt: Date.now() };
+  sampleOpenTimes.set(testInfo.testId, times);
+  await click();
+  times.clickReturnedAt = Date.now();
+  try {
+    await wait();
+  } finally {
+    times.waitEndedAt = Date.now();
+  }
+}
+
 const armedPages = new Map<string, Page>();
 /** Startup phase marks of the running cases, epoch milliseconds, keyed by test id. */
 const startupMarks = new Map<string, Record<string, number>>();
@@ -439,6 +478,8 @@ async function captureCanvasReadback(
  * @param stepMs Bound for each step.
  * @param fatal The fatal messages the armed case's page reported, if any.
  * @param marks The case's startup phase marks, if it kept any.
+ * @param gpuSession The GPU trace and acquisition lines the armed case's page printed, if any.
+ * @param sampleOpen When the case clicked a sample and waited for it, if it timed that.
  */
 export async function captureFailureCanvasEvidence(
   page: EvidencePage,
@@ -447,6 +488,7 @@ export async function captureFailureCanvasEvidence(
   fatal?: FatalRecord,
   marks?: Record<string, number>,
   gpuSession?: GpuSessionRecord,
+  sampleOpen?: SampleOpenTimes,
 ): Promise<void> {
   const record: Record<string, unknown> = { stepMs };
   let deviceLost = false;
@@ -464,6 +506,8 @@ export async function captureFailureCanvasEvidence(
   const state = await bounded(
     page.evaluate(() => {
       const w = window as unknown as Record<string, unknown>;
+      // The element and attribute that the waits for an open sample read.
+      const canvas = document.querySelector("canvas#canvas");
       return {
         timeOrigin: performance.timeOrigin,
         nowMs: performance.now(),
@@ -477,6 +521,10 @@ export async function captureFailureCanvasEvidence(
         viewport: w.__donnerViewportStats ?? null,
         overlay: w.__donnerOverlayStats ?? null,
         interaction: w.__donnerInteractionStats ?? null,
+        activeSample: w.__donnerActiveSampleStats ?? null,
+        canvasSample: canvas === null
+          ? { error: "no canvas#canvas" }
+          : { id: canvas.getAttribute("data-active-sample-id") },
         firstFramePresented: w.__donnerFirstFramePresented ?? null,
         schedulerStartup: w.__donnerTaskSchedulerStartup ?? null,
         // Abort and uncaught worker error records, with the failing thread's stack.
@@ -496,6 +544,20 @@ export async function captureFailureCanvasEvidence(
       navigationTimeOrigin: pageTimeOrigin,
       now: startedAt,
     });
+  }
+  if (sampleOpen !== undefined) {
+    // On the page clock when the page answered, like the activation time; otherwise epoch times.
+    const times = Object.fromEntries(
+      Object.entries(sampleOpen).map(([step, time]) => [
+        step,
+        pageTimeOrigin === null ? time : onPageClock(time, pageTimeOrigin),
+      ]),
+    );
+    const { activeSample, canvasSample } = typeof state === "object" && "activeSample" in state
+      ? state
+      : { activeSample: null, canvasSample: null };
+    record.sampleOpen = { ...times, activeSample, canvasSample };
+    console.log(`failure-sample-open ${JSON.stringify(record.sampleOpen)}`);
   }
   const workers = await workersAnswer;
   const alignedWorkers = pageTimeOrigin === null
@@ -644,10 +706,12 @@ export function installFailureCanvasEvidence(test: typeof baseTest): void {
     const fatal = fatalRecords.get(testInfo.testId);
     const marks = startupMarks.get(testInfo.testId);
     const gpuSession = gpuSessionRecords.get(testInfo.testId);
+    const sampleOpen = sampleOpenTimes.get(testInfo.testId);
     armedPages.delete(testInfo.testId);
     fatalRecords.delete(testInfo.testId);
     startupMarks.delete(testInfo.testId);
     gpuSessionRecords.delete(testInfo.testId);
+    sampleOpenTimes.delete(testInfo.testId);
     if (testInfo.status === testInfo.expectedStatus) return;
     const report = marks === undefined ? null : startupPhaseReport(marks, testInfo.timeout);
     if (report !== null) console.log(`failure-startup-phases ${JSON.stringify(report)}`);
@@ -660,6 +724,7 @@ export function installFailureCanvasEvidence(test: typeof baseTest): void {
           fatal,
           marks,
           gpuSession,
+          sampleOpen,
         );
       } catch (error) {
         console.error(`failure canvas evidence capture failed: ${String(error)}`);

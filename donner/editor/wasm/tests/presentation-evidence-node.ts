@@ -8,7 +8,11 @@ export {
   readEditorPixelBoundsFromPng,
   readEditorResizePixelBounds,
 } from "./canvas-color-stats";
-export { captureFailureCanvasEvidence, kFailureEvidenceBudgetMs } from "./failure-canvas-evidence";
+export {
+  captureFailureCanvasEvidence,
+  kFailureEvidenceBudgetMs,
+  timeSampleOpen,
+} from "./failure-canvas-evidence";
 export { compareOverlayBitmap, comparePngBuffers } from "./overlay-bitmap-compare";
 export { cropLocalCssPng } from "./png-crop";
 export { hasSuccessfulDiagnosticRequest, wgpuDiagnosticOutcome } from "./browser-runtime-diagnostics";
