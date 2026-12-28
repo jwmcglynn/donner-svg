@@ -59,7 +59,7 @@ public:
   /**
    * Decodes an image to tightly packed RGBA with 8 bits per channel and unpremultiplied alpha.
    * Samples of 16 bits keep their high byte, and a palette index past the end of the palette is
-   * transparent black. Data after the last row is ignored.
+   * opaque black. Data after the last row is ignored.
    *
    * @param encoded The PNG file.
    * @param rgba Receives the pixels: exactly `width * height * 4` bytes for the size from
