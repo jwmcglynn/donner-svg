@@ -676,6 +676,76 @@ TEST_P(TextSubstitutionTest, OnlyVerticalAlternatesKeepTransformedCharactersUpri
   EXPECT_THAT(vertical.rotations(), ElementsAre(0.0));
 }
 
+/// Glyphs of \ref LigatureFont. Glyphs up to 10 are single characters, the others are ligatures.
+enum LigatureGlyph : uint16_t {
+  kF = 2,
+  kI = 3,
+  kOne = 4,
+  kKeycapMark = 5,
+  kFlag = 6,
+  kTagG = 7,
+  kTagEnd = 8,
+  kSeen = 9,
+  kMeem = 10,
+  kFi = 20,
+  kKeycap = 21,
+  kTagFlag = 22,
+  kSeenMeem = 23,
+};
+
+/// A font that forms every ligature with `liga`.
+std::vector<uint8_t> LigatureFont() {
+  return GeneratedFont({{U' ', 1},
+                        {U'1', kOne},
+                        {U'f', kF},
+                        {U'i', kI},
+                        {U'\u0633', kSeen},
+                        {U'\u0645', kMeem},
+                        {U'\u20E3', kKeycapMark},
+                        {U'\U0001F3F4', kFlag},
+                        {U'\U000E0067', kTagG},
+                        {U'\U000E007F', kTagEnd}},
+                       {{"liga", {kF, kI}, kFi},
+                        {"liga", {kOne, kKeycapMark}, kKeycap},
+                        {"liga", {kFlag, kTagG, kTagEnd}, kTagFlag},
+                        {"liga", {kSeen, kMeem}, kSeenMeem}});
+}
+
+TEST_P(TextSubstitutionTest, SpacingDisablesLigaturesOnlyBetweenSpacedCharacters) {
+  const auto glyphs = [&](std::string_view attributes, std::string_view content) {
+    return layoutWithFont("<text font-size='20' " + std::string(attributes) + ">" +
+                              std::string(content) + "</text>",
+                          LigatureFont())
+        .glyphIndices();
+  };
+  // A keycap, U+0031 U+20E3, between letters.
+  constexpr std::string_view kKeycapText = "fi1&#x20E3;fi";
+  EXPECT_THAT(glyphs("", kKeycapText), ElementsAre(kFi, kKeycap, kFi));
+  EXPECT_THAT(glyphs("letter-spacing='2'", kKeycapText), ElementsAre(kF, kI, kKeycap, kF, kI));
+
+  // A flag of tag characters after letters.
+  constexpr std::string_view kTagFlagText = "fi&#x1F3F4;&#xE0067;&#xE007F;";
+  EXPECT_THAT(glyphs("", kTagFlagText), ElementsAre(kFi, kTagFlag));
+  EXPECT_THAT(glyphs("letter-spacing='2'", kTagFlagText), ElementsAre(kF, kI, kTagFlag));
+
+  // Arabic letters get no spacing.
+  constexpr std::string_view kArabicText = "&#x633;&#x645;";
+  EXPECT_THAT(glyphs("", kArabicText), ElementsAre(kSeenMeem));
+  EXPECT_THAT(glyphs("letter-spacing='2'", kArabicText), ElementsAre(kSeenMeem));
+}
+
+TEST_P(TextSubstitutionTest, SpacingKeepsEveryEmojiOfLongTextWhole) {
+  constexpr size_t kKeycaps = 200;
+  std::string content;
+  for (size_t i = 0; i < kKeycaps; ++i) {
+    content += "f1&#x20E3;";
+  }
+  EXPECT_THAT(layoutWithFont("<text font-size='20' letter-spacing='2'>" + content + "</text>",
+                             LigatureFont())
+                  .glyphIndices(),
+              testing::Contains(int{kKeycap}).Times(static_cast<int>(kKeycaps)));
+}
+
 /// Only the full backend applies ligatures.
 class TextLetterSpacingLigatureTest : public TextBaselineOrientationTest {};
 
