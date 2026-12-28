@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/RuleParser.h"
 #include "donner/css/parser/tests/TokenTestUtils.h"
 #include "donner/css/tests/SelectorTestUtils.h"
@@ -2026,6 +2027,132 @@ TEST(StylesheetParser, WhitespaceAfterTheLastAllowedRuleDropsNothing) {
   EXPECT_THAT(sheet.securityStats().rejected, testing::IsFalse());
   EXPECT_THAT(warnings.warnings(), IsEmpty());
   EXPECT_THAT(sheet.rules(), testing::SizeIs(RuleParser::kMaximumRules));
+}
+
+/// \p start, more identifiers than one rule can hold, and \p end.
+std::string Oversized(std::string_view start, std::string_view end) {
+  std::string result(start);
+  for (std::size_t i = 0; i < kOversizedRuleIdentifiers; ++i) {
+    result += " v";
+  }
+  return result + std::string(end);
+}
+
+/// \p start, parentheses that are nested too deeply, and \p end.
+std::string TooDeep(std::string_view start, std::string_view end) {
+  return std::string(start) + std::string(100, '(') + std::string(100, ')') + std::string(end);
+}
+
+TEST(StylesheetParser, ImportAndNamespaceDoNotFollowARuleThatALimitDrops) {
+  // The dropped rule may have been valid, and then neither of these rules may follow it.
+  const std::array<std::string, 5> dropped = {
+      Oversized("a { x:", "; }"),
+      TooDeep("a { x: ", "; }"),
+      Oversized("@font-face { x:", "; }"),
+      TooDeep("@media ", " { a { fill: red; } }"),
+      Oversized("@layer", " { a { fill: red; } }"),
+  };
+  for (const std::string& rule : dropped) {
+    SCOPED_TRACE(rule.substr(0, 20));
+    ParseWarningSink warnings;
+    const Stylesheet imports = StylesheetParser::Parse(rule + " @import 'x.css';", warnings);
+    EXPECT_THAT(imports.securityStats().rejected, testing::IsTrue()) << "Premise: over a limit";
+    EXPECT_THAT(imports.imports(), IsEmpty());
+    EXPECT_THAT(warnings.warnings(), testing::Contains(Field("reason", &ParseDiagnostic::reason,
+                                                             Eq(RcString(kImportNotFirst)))));
+
+    const Stylesheet namespaces =
+        StylesheetParser::Parse(rule + " @namespace p url(urn:a); p|b { fill: red; }", warnings);
+    EXPECT_THAT(namespaces.rules(), IsEmpty()) << "The prefix must not be declared";
+  }
+}
+
+TEST(StylesheetParser, StatementThatALimitDropsKeepsItsEffectOnLaterImports) {
+  struct Case {
+    std::string before;
+    std::vector<std::string> imports;
+  };
+  const std::array<Case, 7> cases = {{
+      {Oversized("@import 'a.css'", ";"), {"x.css"}},
+      {TooDeep("@import 'a.css' ", ";"), {"x.css"}},
+      {Oversized("@charset", ";"), {"x.css"}},
+      {Oversized("@layer", ";"), {"x.css"}},
+      // CSS Cascade 5: a layer statement after an import ends the imports.
+      {"@import 'a.css'; " + Oversized("@layer", ";"), {"a.css"}},
+      {Oversized("@import 'a.css'", ";") + Oversized("@layer", ";"), {}},
+      // CSS Namespaces 3: a namespace rule follows every import.
+      {Oversized("@namespace p", ";"), {}},
+  }};
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.before.substr(0, 40));
+    ParseWarningSink warnings;
+    const Stylesheet sheet =
+        StylesheetParser::Parse(testCase.before + " @import 'x.css';", warnings);
+    EXPECT_THAT(sheet.securityStats().rejected, testing::IsTrue()) << "Premise: over a limit";
+    std::vector<std::string> imports;
+    for (const ImportRule& rule : sheet.imports()) {
+      imports.push_back(rule.url.str());
+    }
+    EXPECT_THAT(imports, ElementsAreArray(testCase.imports));
+  }
+}
+
+TEST(StylesheetParser, NamespaceMayFollowStatementsThatALimitDrops) {
+  const std::array<std::string, 3> statements = {
+      Oversized("@import 'a.css'", ";"),
+      Oversized("@layer", ";"),
+      Oversized("@namespace q", ";"),
+  };
+  for (const std::string& statement : statements) {
+    SCOPED_TRACE(statement.substr(0, 20));
+    ParseWarningSink warnings;
+    const Stylesheet sheet = StylesheetParser::Parse(
+        statement + " @namespace p url(urn:a); p|b { fill: red; }", warnings);
+    EXPECT_THAT(sheet.rules(), testing::SizeIs(1));
+  }
+}
+
+TEST(StylesheetParser, DroppedRulesDoNotCountAsKeptValues) {
+  const std::string big = RuleWithIdentifiers("big", kOversizedRuleIdentifiers);
+  const auto keptValues = [](const std::string& source) {
+    ParseWarningSink warnings;
+    return StylesheetParser::Parse(source, warnings).securityStats().componentValues;
+  };
+  const std::string small(kSmallRules);
+  EXPECT_EQ(keptValues(small + big + TooDeep("deep { x: ", "; }")), keptValues(small));
+  EXPECT_EQ(keptValues("@media screen {a{}" + big + "}"), keptValues("@media screen {a{}\n}"));
+}
+
+/// A rule with more declarations than one rule can hold, but few enough component values.
+std::string RuleWithTooManyDeclarations() {
+  std::string rule = "many {";
+  for (std::size_t i = 0; i <= DeclarationListParser::kMaximumDeclarations; ++i) {
+    rule += "x:;";
+  }
+  return rule + "}";
+}
+
+TEST(StylesheetParser, OffsetsAfterACharsetPrefixAreInTheWholeSource) {
+  const std::string before = "@charset \"utf-8\";" + std::string(kSmallRules);
+  const std::string source = before + RuleWithTooManyDeclarations();
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("a", "b", "c"));
+  EXPECT_THAT(warnings.warnings(),
+              ElementsAre(ParseDiagnostic::Warning(
+                  "CSS stylesheet exceeds a parser limit; some rules are ignored",
+                  FileOffset::Offset(before.size()))));
+}
+
+TEST(StylesheetParser, WarningAfterALongCharsetPrefixIsAtTheFirstDroppedRule) {
+  const std::string before = "@charset \"" + std::string(500, 'x') + "\";";
+  const std::string source = before + TooDeep("deep { x: ", "; }") + RuleWithTooManyDeclarations();
+  ParseWarningSink warnings;
+  std::ignore = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(warnings.warnings(),
+              ElementsAre(ParseDiagnostic::Warning(
+                  "CSS stylesheet exceeds a parser limit; some rules are ignored",
+                  FileOffset::Offset(before.size()))));
 }
 
 }  // namespace donner::css::parser
