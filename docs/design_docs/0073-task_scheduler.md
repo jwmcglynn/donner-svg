@@ -2340,9 +2340,8 @@ none is in this document's estimate.
    parallel parse into per-entity slots, serial commit in the existing storage order with the same
    budget calls and warnings, so listeners and warning order do not change.
 3. **Image decode.** Fetch, header probe and budget admission stay serial in document order; the
-   `stbi_load_from_memory` decodes run in parallel into slots; the emplace and the failure records
-   are committed serially. Whether stb_image's failure-reason global is thread-local in this build
-   is to be verified first.
+   pixel decodes run in parallel into slots; the emplace and the failure records are committed
+   serially. The PNG and JPEG decoders have no global state.
 
 **Unsafe, or not worth it:**
 

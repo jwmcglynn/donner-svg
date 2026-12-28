@@ -20,7 +20,14 @@ module.exports = {
       use: {
         browserName: "firefox",
         headless: false,
-        launchOptions: { ...firefoxLaunchOptions(process.env), timeout: 15000 },
+        launchOptions: {
+          ...firefoxLaunchOptions(process.env),
+          executablePath: path.resolve(
+            process.env.DONNER_FIREFOX_DIRECTORY,
+            "firefox/Nightly.app/Contents/MacOS/firefox",
+          ),
+          timeout: 15000,
+        },
       },
     },
   ],

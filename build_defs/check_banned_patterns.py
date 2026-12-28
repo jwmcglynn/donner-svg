@@ -1124,14 +1124,12 @@ _UNLINKED_TODO_REMEDIATION = (
 _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/base/FileOffset.h": 1,
     "donner/base/fonts/WoffParser.cc": 1,
-    "donner/base/xml/XMLNode.cc": 1,
     "donner/base/xml/XMLParser.cc": 1,
     "donner/base/xml/components/TreeComponent.h": 1,
     "donner/base/xml/tests/XMLNode_tests.cc": 1,
     "donner/base/xml/tests/XMLParser_tests.cc": 1,
     "donner/css/parser/ColorParser.cc": 2,
     "donner/css/parser/SelectorParser.cc": 4,
-    "donner/css/parser/details/ComponentValueParser.h": 2,
     "donner/css/parser/tests/SelectorParser_tests.cc": 1,
     "donner/css/selectors/TypeSelector.h": 1,
     "donner/editor/TextBuffer.h": 2,
@@ -1153,7 +1151,6 @@ _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/svg/parser/tests/PointsListParser_tests.cc": 1,
     "donner/svg/parser/tests/SVGParser_tests.cc": 3,
     "donner/svg/properties/PropertyRegistry.cc": 1,
-    "donner/svg/renderer/RenderingContext.cc": 1,
     "donner/svg/tests/SVGFilterElement_tests.cc": 2,
     "donner/svg/tests/SVGPatternElement_tests.cc": 2,
 }

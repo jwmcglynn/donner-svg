@@ -22,7 +22,8 @@ using donner::tests::PollUntil;
 using donner::tests::WaitUntil;
 
 /// A test-injected render or thumbnail delay that no test waits out. Work held by it ends only by
-/// cancellation, so seeing it end shows the cancellation happened, not that the host was fast.
+/// cancellation, or by a release if the test holds it through cancellation. Seeing it end shows
+/// that this happened, not that the host was fast.
 constexpr std::chrono::milliseconds kUnelapsedDelay = std::chrono::hours(1);
 
 /**
