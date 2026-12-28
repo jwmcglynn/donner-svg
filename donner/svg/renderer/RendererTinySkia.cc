@@ -153,6 +153,24 @@ std::optional<std::size_t> EstimateDashWorkUnits(const tiny_skia::Path& path,
 }
 
 /**
+ * Charges the dash work of a path's stroke before the path is stroked.
+ *
+ * @param dash The stroke's dash, if any.
+ * @param strokePath Returns the path to stroke. Called only for a dashed stroke.
+ * @param drawBudget Charged, and rejected when the work is not admitted.
+ * @return True when the path may be stroked.
+ */
+template <typename StrokePath>
+bool ReserveTinyPathDashWork(const std::optional<tiny_skia::StrokeDash>& dash,
+                             const StrokePath& strokePath, RendererDrawBudget& drawBudget) {
+  if (drawBudget.rejected()) {
+    return false;
+  }
+  return !dash.has_value() ||
+         drawBudget.reserveDashWork(EstimateDashWorkUnits(strokePath(), *dash));
+}
+
+/**
  * The tiny-skia dash for `stroke-dasharray` lengths and a `stroke-dashoffset`: an odd-length
  * array is repeated once, as SVG specifies. Returns no dash when there are no lengths or tiny-skia
  * rejects the pattern.
@@ -3283,9 +3301,7 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
       return *resolvedDashSeamPath;
     };
 
-    if (drawBudget_->rejected() ||
-        (tinyStroke.dash.has_value() &&
-         !drawBudget_->reserveDashWork(EstimateDashWorkUnits(strokePath(), *tinyStroke.dash)))) {
+    if (!ReserveTinyPathDashWork(tinyStroke.dash, strokePath, *drawBudget_)) {
       return;
     }
 

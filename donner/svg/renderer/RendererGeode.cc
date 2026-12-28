@@ -7399,6 +7399,33 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         opacity, ImageRendering::Auto);
     encoder->setTransform(deviceFromLocalTransform);
   }
+
+  /**
+   * Strokes the glyphs of one text run, one text chunk after the other. The dash work of the whole
+   * run is charged first, so a refused run draws no part of its stroke.
+   *
+   * @param glyphs Placed glyph outlines of the run.
+   * @param chunks Text chunks of the run.
+   * @param style Stroke of the run.
+   * @param shapes The text draw's retained shapes, which each drawn shape takes the next of.
+   * @param draw Paints a shape; see \ref drawTextStrokeOutlines.
+   */
+  template <typename DrawFn>
+  void strokeTextRun(std::span<const Path> glyphs, const TextChunkRanges& chunks,
+                     const StrokeStyle& style, TextShapeCursor& shapes, const DrawFn& draw) {
+    if (!reserveRunDashWork(glyphs, style)) {
+      return;
+    }
+    // INVARIANT: The glyph strokes of one text chunk share one winding and one draw, so stroke
+    // opacity applies once where they overlap. Each outline is flattened for the current transform.
+    // The GPU scales it afterwards, so a fixed tolerance would show segments at high zoom.
+    for (const auto& [begin, end] : chunks.ranges(glyphs.size())) {
+      const std::vector<Path> outlines =
+          strokeGlyphOutlines(glyphs.subspan(begin, end - begin), style);
+      drawTextStrokeOutlines(outlines, shapes, draw);
+      releaseTextStrokeOutlines(outlines);
+    }
+  }
 #endif  // DONNER_TEXT_ENABLED
 
   /// Most stroke outline points joined into one text stroke shape: far below the path encoder's
@@ -12605,22 +12632,8 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       }
     };
     const auto drawRunStroke = [&]() {
-      if (!hasStrokePaint) {
-        return;
-      }
-      // INVARIANT: The glyph strokes of one text chunk share one winding and one draw, so stroke
-      // opacity applies once where they overlap. Each outline is flattened for the current
-      // transform. The GPU scales it afterwards, so a fixed tolerance would show segments at high
-      // zoom.
-      const std::span<const Path> paths(runGlyphPaths);
-      if (!impl_->reserveRunDashWork(paths, *strokeStyle)) {
-        return;
-      }
-      for (const auto& [begin, end] : runChunks.ranges(paths.size())) {
-        const std::vector<Path> outlines =
-            impl_->strokeGlyphOutlines(paths.subspan(begin, end - begin), *strokeStyle);
-        impl_->drawTextStrokeOutlines(outlines, textShapes, drawStrokeShape);
-        impl_->releaseTextStrokeOutlines(outlines);
+      if (hasStrokePaint) {
+        impl_->strokeTextRun(runGlyphPaths, runChunks, *strokeStyle, textShapes, drawStrokeShape);
       }
     };
 
