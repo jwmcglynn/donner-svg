@@ -343,6 +343,26 @@ TEST(SourceEditNodes, EditsInsideAReadAccessFreeRemovedNodes) {
   EXPECT_THAT(view.sourceText(), Eq(InSvg("<path/>")));
 }
 
+/// An edit that needs a new document must not take away the document that the caller reads.
+TEST(SourceEditNodes, EditInsideAReadAccessKeepsTheDocument) {
+  SourceView view = OpenView(InSvg("<rect/>"));
+  const TextEdit addDoctype{"<svg", "<!DOCTYPE svg [<!ENTITY a \"b\">]><svg"};
+  const std::string edited = ApplyToText(view.paneText(), addDoctype);
+  view.document().setThreadingMode(ThreadingMode::ConcurrentDom);
+  const DocumentState* const read = view.document().handle().get();
+  view.document().withReadAccess([&](DocumentReadAccess& access) {
+    const SourceEditResult result = ApplyToPane(view, addDoctype);
+    EXPECT_FALSE(result.accepted);
+    EXPECT_THAT(result.failureReason, Eq(SourceEditFailureReason::RequiresFullDocumentReparse));
+    EXPECT_THAT(view.document().handle().get(), Eq(read));
+    EXPECT_THAT(&access.documentState(), Eq(read));
+  });
+  view.document().setThreadingMode(ThreadingMode::SingleThreaded);
+  EXPECT_THAT(view.paneText(), Eq(edited));
+  EXPECT_THAT(view.retryDrafts(), testing::Ge(1u));
+  EXPECT_THAT(view.sourceText(), Eq(edited));
+}
+
 /// As above, for a node that a change of the tree replaces.
 TEST(SourceEditNodes, ReplacementInsideAReadAccessFreesTheNode) {
   SourceView view = OpenView(InSvg("<g><rect/></g>"));

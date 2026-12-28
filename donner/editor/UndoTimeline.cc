@@ -191,7 +191,7 @@ std::optional<UndoStep> UndoTimeline::undo() {
     undoCursor_ = chainStart_ - 1u;
   }
 
-  // Copy before appending so reallocation cannot invalidate references.
+  // INVARIANT: Copy the entry before push_back(), which can move the storage of entries_.
   const std::size_t cursorAtEntry = undoCursor_;
   const UndoEntry targetCopy = entries_[cursorAtEntry];
   UndoStep reversedStep = targetCopy.step.reversed();

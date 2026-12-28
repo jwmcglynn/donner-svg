@@ -4,12 +4,14 @@
 #include <limits>
 #include <ostream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "donner/base/encoding/Decompress.h"
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLTokenizer.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -842,6 +844,24 @@ std::optional<SourceRange> SourceViewImpl::closingTagRange(Entity entity) const 
   return ComputeClosingTagRange(registry(), rootEntity(), entity, prologBytes);
 }
 
+namespace {
+
+/// The part of \p range, the bytes of a node in \p source, between the first \p open and the last
+/// \p close bytes. White space at its start is left out if \p skipSpace is set.
+SourceRange WithoutDelimiters(const SourceRange& range, std::size_t open, std::size_t close,
+                              std::string_view source, bool skipSpace) {
+  const std::size_t start = range.start.offset.value();
+  const std::size_t size = range.end.offset.value() - start;
+  const std::size_t valueEnd = start + size - std::min(close, size);
+  std::size_t valueStart = std::min(start + open, valueEnd);
+  if (skipSpace) {
+    valueStart = std::min(source.find_first_not_of(" \t\r\n", valueStart), valueEnd);
+  }
+  return SourceRange{FileOffset::Offset(valueStart), FileOffset::Offset(valueEnd)};
+}
+
+}  // namespace
+
 std::optional<SourceRange> SourceViewImpl::valueRange(Entity entity) const {
   if (!hasLengthsInsideSource()) {
     return std::nullopt;
@@ -850,7 +870,27 @@ std::optional<SourceRange> SourceViewImpl::valueRange(Entity entity) const {
       lengths != nullptr && lengths->fromEntityExpansion) {
     return std::nullopt;
   }
-  return ComputeValueRange(registry(), rootEntity(), entity, prologBytes);
+  const auto* nodeType = registry().try_get<xml::components::XMLNodeTypeComponent>(entity);
+  const auto withoutDelimiters = [&](std::size_t open, std::size_t close, bool skipSpace) {
+    const std::optional<SourceRange> range = nodeRange(entity);
+    return range ? std::make_optional(WithoutDelimiters(*range, open, close, sourceText, skipSpace))
+                 : std::nullopt;
+  };
+  switch (nodeType != nullptr ? nodeType->type() : xml::XMLNode::Type::Element) {
+    case xml::XMLNode::Type::CData:
+      return withoutDelimiters(std::string_view("<![CDATA[").size(), std::string_view("]]>").size(),
+                               /*skipSpace=*/false);
+    case xml::XMLNode::Type::Comment:
+      return withoutDelimiters(std::string_view("<!--").size(), std::string_view("-->").size(),
+                               /*skipSpace=*/false);
+    case xml::XMLNode::Type::ProcessingInstruction: {
+      const std::size_t nameBytes =
+          registry().get<TreeComponent>(entity).tagName().toString().size();
+      return withoutDelimiters(std::string_view("<?").size() + nameBytes,
+                               std::string_view("?>").size(), /*skipSpace=*/true);
+    }
+    default: return ComputeValueRange(registry(), rootEntity(), entity, prologBytes);
+  }
 }
 
 std::optional<SourceRange> SourceViewImpl::attributeRange(

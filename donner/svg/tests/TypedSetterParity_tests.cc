@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -956,6 +957,23 @@ source::SourceView OpenWithSmallLimit(std::string_view source) {
   return std::move(opened).result();
 }
 
+TEST(TypedSetterParityTests, EditOfAnImageWithADataUrlKeepsItsTypedValues) {
+  // The URL fits as opaque data, but would be over the limit if each byte counted like other text.
+  const std::string href = "data:image/png;base64," + std::string(1000, 'A');
+  source::SourceView view = OpenWithSmallLimit(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><image width="10" height="10" href=")" + href +
+      R"("/></svg>)");
+  auto image = view.document().querySelector("image")->cast<SVGImageElement>();
+  ASSERT_THAT(image.width(), testing::Optional(testing::Eq(Lengthd(10))));
+
+  ASSERT_THAT(image.setAttribute("x", "1"), Succeeds());
+  EXPECT_THAT(image.x(), testing::Eq(Lengthd(1)));
+  EXPECT_THAT(image.width(), testing::Optional(testing::Eq(Lengthd(10))));
+  EXPECT_THAT(image.href(), testing::Eq(std::string_view(href)));
+  EXPECT_THAT(ReservedAttributeBytes(view.document()),
+              testing::Eq(ReservedAttributeBytes(ParseOrFail(view.sourceText()))));
+}
+
 /// Open \p source with \ref OpenWithSmallLimit. Then edit the source so that the value of its
 /// `data-x="0"` takes that element over the limit. The text keeps the value and the user is told.
 /// The element then has no typed values, like after opening that text.
@@ -1069,6 +1087,61 @@ TEST(TypedSetterParityTests, RemoveStyleWithoutRoomForTheOtherPropertiesRemovesT
   editor::tests::CompareBitmapToBitmap(RenderDocument(document), RenderDocument(expected),
                                        "remove_style_without_room_for_other_properties",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+/// The text of a style can grow into the bytes that its old value needed in parsed form.
+TEST(TypedSetterParityTests, LongerStyleFitsInTheBytesOfALargerParsedStyle) {
+  source::SourceView view = OpenWithSmallLimit(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                                               R"(<rect width="10" height="8"/></svg>)");
+  SVGDocument& document = view.document();
+  auto rect = document.querySelector("rect")->cast<SVGRectElement>();
+
+  std::string layers = "mask: 0";
+  while (rect.setAttribute("style", layers).has_value()) {
+    ASSERT_THAT(layers.size(), testing::Lt(kSmallPayloadLimit));
+    layers += ",0";
+  }
+  const std::size_t oldLength = rect.getAttribute("style").value().size();
+
+  using Budget = components::ParsedPayloadResourceBudget;
+  const auto& budget = document.registry().ctx().get<Budget>();
+  const std::size_t bytesLeft = kSmallPayloadLimit - budget.securityStats().retainedBytes;
+  const std::size_t styleBytes =
+      budget.reservedBytes(rect.entityHandle().entity(), Budget::Category::StylePayload);
+  const std::size_t addedLength =
+      (bytesLeft + styleBytes / 2) / Budget::kAttributeBytesPerSourceByte;
+  ASSERT_THAT(addedLength * Budget::kAttributeBytesPerSourceByte, testing::Gt(bytesLeft));
+  std::string longer = "fill: red;";
+  longer.resize(std::max(longer.size(), oldLength + addedLength), ' ');
+
+  ASSERT_THAT(rect.setAttribute("style", longer), Succeeds());
+  EXPECT_THAT(rect.width(), testing::Eq(Lengthd(10)));
+  EXPECT_THAT(ReservedAttributeBytes(document),
+              testing::Eq(ReservedAttributeBytes(ParseOrFail(view.sourceText()))));
+  ExpectParity(view, "longer style with a smaller parsed form");
+}
+
+TEST(TypedSetterParityTests, SetTransformOverPayloadLimitChangesNothing) {
+  source::SourceView view = OpenWithSmallLimit(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                                               R"(<rect width="10" height="8"/></svg>)");
+  SVGDocument& document = view.document();
+  auto rect = document.querySelector("rect")->cast<SVGRectElement>();
+
+  // Fill the limit, so that no other attribute fits.
+  using Budget = components::ParsedPayloadResourceBudget;
+  const auto& budget = document.registry().ctx().get<Budget>();
+  const std::size_t bytesLeft = kSmallPayloadLimit - budget.securityStats().retainedBytes;
+  const std::size_t valueLength =
+      (bytesLeft - Budget::kBytesPerAttribute) / Budget::kAttributeBytesPerSourceByte -
+      std::string_view("data-x").size();
+  ASSERT_THAT(rect.setAttribute("data-x", std::string(valueLength, 'x')), Succeeds());
+  const std::string sourceBefore(view.sourceText());
+
+  rect.setTransform(Transform2d::Translate(7.0, 9.0));
+  EXPECT_THAT(view.sourceText(), testing::Eq(sourceBefore));
+  EXPECT_THAT(rect.getAttribute("transform"), testing::Eq(std::nullopt));
+  EXPECT_THAT(rect.transform(), testing::Eq(Transform2d()));
+  EXPECT_THAT(rect.width(), testing::Eq(Lengthd(10)));
 }
 
 /// Where the element of a \ref StylePayloadLimitCase is.

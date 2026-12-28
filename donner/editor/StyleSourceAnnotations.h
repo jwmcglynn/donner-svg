@@ -68,12 +68,12 @@ struct StyleSourceAnnotations {
 /// One annotation contribution detached from a document registry.
 ///
 /// Background annotation work cannot return SVG element handles to the UI
-/// thread. Stable writeback targets preserve chip-action identity without
+/// thread. The opening-tag offsets of the elements keep chip-action identity without
 /// sharing the parsed worker document.
 struct DetachedStyleSourceContribution {
   /// Captured style contribution without retaining live element handles.
   StyleSourceContribution contribution;
-  /// Indices into the detached annotation set's elementTargets array.
+  /// Indices into \ref DetachedStyleSourceAnnotations::elementOpeningOffsets.
   std::vector<std::size_t> matchedElementTargetIndices;
 };
 
@@ -105,7 +105,7 @@ struct DetachedStyleSourceAnnotations {
 /**
  * Parse source in an isolated document and compute registry-independent style annotations.
  *
- * Intended for background editor work. The returned element locators must be
+ * Intended for background editor work. The returned element offsets must be
  * resolved against the current UI document after its source revision is
  * revalidated.
  *

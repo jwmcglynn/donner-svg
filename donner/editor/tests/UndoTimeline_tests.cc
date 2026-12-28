@@ -1,7 +1,11 @@
 #include "donner/editor/UndoTimeline.h"
 
 #include <cstdint>
+#include <optional>
+#include <random>
 #include <string>
+#include <string_view>
+#include <utility>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -187,6 +191,56 @@ TEST(UndoTimelineTest, NextUndoLabelTracksUndoChainCursorAndClearResets) {
   timeline.clear();
   EXPECT_EQ(timeline.entryCount(), 0u);
   EXPECT_FALSE(timeline.canUndo());
+}
+
+TEST(UndoTimelineTest, HistoryByteLimitDropsTheOldestSteps) {
+  UndoTimeline timeline;
+  timeline.setMaxHistoryBytes(3 * std::string_view("Axy").size());
+  timeline.record("A", MakeStep(0, "0", "1"));
+  timeline.record("B", MakeStep(0, "1", "2"));
+  timeline.record("C", MakeStep(0, "2", "3"));
+  EXPECT_THAT(timeline.entryCount(), testing::Eq(3u));
+
+  timeline.record("D", MakeStep(0, "3", "4"));
+  EXPECT_THAT(timeline.entryCount(), testing::Eq(3u));
+  EXPECT_THAT(timeline.nextUndoLabel(), testing::Optional(std::string_view("D")));
+
+  timeline.setMaxHistoryBytes(1);
+  EXPECT_THAT(timeline.entryCount(), testing::Eq(1u)) << "The last step can always be undone";
+  EXPECT_THAT(timeline.undo(), testing::Optional(MakeStep(0, "4", "3")));
+}
+
+/// Dropped steps move the indices of the others. Each step must still fit the text, whatever the
+/// mix of edits, undo and redo was.
+TEST(UndoTimelineTest, StepsFitTheTextWhenTheLimitDropsOthers) {
+  for (std::size_t limit = 0; limit < 400; limit += 7) {
+    SCOPED_TRACE(testing::Message() << "limit " << limit);
+    std::mt19937 random(static_cast<std::uint32_t>(limit));
+    UndoTimeline timeline;
+    timeline.setMaxHistoryBytes(limit);
+    std::string text = "text";
+    for (int i = 0; i < 400; ++i) {
+      std::optional<UndoStep> step;
+      switch (random() % 8) {
+        case 0:
+        case 1:
+        case 2: step = timeline.undo(); break;
+        case 3:
+        case 4: step = timeline.redo(); break;
+        case 5: timeline.breakUndoChain(); break;
+        default: {
+          const std::size_t offset = random() % (text.size() + 1);
+          step = MakeStep(offset, text.substr(offset, random() % 4),
+                          std::string(random() % 5, static_cast<char>('a' + random() % 26)));
+          timeline.record("Edit", *step);
+        }
+      }
+      if (step.has_value()) {
+        ASSERT_NO_FATAL_FAILURE(ApplyStepToBuffer(text, *step)) << "after " << i << " steps";
+      }
+      ASSERT_TRUE(timeline.retainedBytes() <= limit || timeline.entryCount() == 1u);
+    }
+  }
 }
 
 }  // namespace

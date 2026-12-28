@@ -295,19 +295,6 @@ public:
       XMLNode::Type type);
 
   /**
-   * Locate the value of an attribute whose source range is known.
-   *
-   * @param source XML source text.
-   * @param attributeRange Range of the attribute, such as `fill="red"`.
-   * @param attributeName Expected name of the attribute.
-   * @return Location of the attribute and its value, or std::nullopt if the range is not exactly
-   *   one quoted attribute with this name.
-   */
-  static std::optional<XMLAttributeSourceLocation> GetAttributeValueLocation(
-      std::string_view source, const SourceRange& attributeRange,
-      const XMLQualifiedNameRef& attributeName);
-
-  /**
    * Check that a string is exactly one complete opening tag, such as `<rect fill="red"/>`, or one
    * complete XML declaration.
    *

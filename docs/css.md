@@ -56,7 +56,8 @@ frozen order is shared by serial and prepared parallel cascade work.
 
 ### Incremental source editing and invalidation
 
-`SVGDocument::applySourceEdit` projects XML edits into stylesheet-local offsets.
+`svg::source::SourceView::applyEdit` changes the text of a `<style>` element in place, and the
+document maps that change to stylesheet-local offsets.
 `StylesheetComponent::applyTextEdit` reparses and splices a verified rule window; edits that cannot
 be mapped or resynchronized use a full stylesheet parse. `SelectorDependencySummary` and the old
 and new rule windows identify affected elements. `StyleSystem::computeStylesFor` recomputes that

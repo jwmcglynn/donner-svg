@@ -123,38 +123,6 @@ std::optional<std::size_t> ProjectedContentBytes(std::size_t contentBytes, std::
                                                                                 chunkCount);
 }
 
-bool IsHrefDataUrl(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& name,
-                   std::string_view value) {
-  if (name.name != "href") {
-    return false;
-  }
-  if (!name.namespacePrefix.empty() &&
-      node.getNamespaceUri(name.namespacePrefix) != xml::components::kXLinkNamespaceUri) {
-    return false;
-  }
-  return components::ParsedPayloadResourceBudget::isDataUrlValue(value);
-}
-
-std::optional<std::size_t> AttributePayloadBytes(const xml::XMLNode& node) {
-  std::size_t sourceBytes = 0;
-  std::size_t opaqueDataBytes = 0;
-  std::size_t attributeCount = 0;
-  for (const xml::XMLQualifiedNameRef& name : node.attributes()) {
-    const std::optional<RcString> value = node.getAttribute(name);
-    if (!value.has_value() || !CheckedAddProjectionSize(sourceBytes, name.namespacePrefix.size()) ||
-        !CheckedAddProjectionSize(sourceBytes, name.name.size())) {
-      return std::nullopt;
-    }
-    std::size_t& target = IsHrefDataUrl(node, name, *value) ? opaqueDataBytes : sourceBytes;
-    if (!CheckedAddProjectionSize(target, value->size())) {
-      return std::nullopt;
-    }
-    ++attributeCount;
-  }
-  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(
-      sourceBytes, opaqueDataBytes, attributeCount);
-}
-
 bool FitsCombinedAttributeAndStylePayload(const components::ParsedPayloadResourceBudget& budget,
                                           Entity entity,
                                           std::optional<std::size_t> prospectiveAttrBytes,
@@ -183,7 +151,7 @@ bool FitsCombinedAttributeAndStylePayload(const components::ParsedPayloadResourc
                             newTotal - retained);
 }
 
-std::optional<components::StyleComponent> TryBuildStyleCandidate(const SVGElement& element,
+std::optional<components::StyleComponent> TryBuildStyleCandidate(EntityHandle handle,
                                                                  std::string_view attrName,
                                                                  std::string_view newValue) {
   if (attrName == "transform") {
@@ -192,7 +160,7 @@ std::optional<components::StyleComponent> TryBuildStyleCandidate(const SVGElemen
     return std::nullopt;
   }
   components::StyleComponent candidate;
-  if (const auto* existing = element.entityHandle().try_get<components::StyleComponent>()) {
+  if (const auto* existing = handle.try_get<components::StyleComponent>()) {
     candidate = *existing;
   }
   if (attrName == "style") {
@@ -203,7 +171,7 @@ std::optional<components::StyleComponent> TryBuildStyleCandidate(const SVGElemen
   return (!res.hasError() && res.result()) ? std::optional(std::move(candidate)) : std::nullopt;
 }
 
-std::optional<std::size_t> ProspectiveStylePayloadBytes(const SVGElement& element,
+std::optional<std::size_t> ProspectiveStylePayloadBytes(EntityHandle handle,
                                                         const xml::XMLQualifiedNameRef& name,
                                                         std::optional<std::string_view> newValue) {
   if (!name.namespacePrefix.empty() || !newValue.has_value()) {
@@ -213,7 +181,7 @@ std::optional<std::size_t> ProspectiveStylePayloadBytes(const SVGElement& elemen
     return std::nullopt;
   }
   const std::optional<components::StyleComponent> candidate =
-      TryBuildStyleCandidate(element, name.name, *newValue);
+      TryBuildStyleCandidate(handle, name.name, *newValue);
   if (!candidate.has_value()) {
     return std::nullopt;
   }
@@ -229,7 +197,7 @@ std::optional<ParseDiagnostic> CheckAttributePayloadBudget(
       element.unsafeEntityHandle().registry()->ctx().get<components::ParsedPayloadResourceBudget>();
   const Entity entity = element.unsafeEntityHandle().entity();
   const std::optional<std::size_t> complexStyleBytes =
-      ProspectiveStylePayloadBytes(element, name, newValue);
+      ProspectiveStylePayloadBytes(element.entityHandle(), name, newValue);
   if (complexStyleBytes.has_value()) {
     const bool combinedFits =
         prospectiveBytes.has_value() &&
@@ -265,7 +233,7 @@ std::optional<ParseDiagnostic> CheckStylePayloadBudget(const SVGElement& element
   const EntityHandle handle = element.entityHandle();
   auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
   const std::optional<std::size_t> styleBytes =
-      ProspectiveStylePayloadBytes(element, name, newValue);
+      ProspectiveStylePayloadBytes(handle, name, newValue);
   if (!styleBytes ||
       FitsCombinedAttributeAndStylePayload(budget, handle.entity(), std::nullopt, *styleBytes)) {
     return std::nullopt;
@@ -285,7 +253,7 @@ xml::ApplySourceEditResult RefusedAttributeEdit(ParseDiagnostic diagnostic) {
 std::optional<ParseDiagnostic> ReserveProjectedAttributes(EntityHandle handle,
                                                           const xml::XMLNode& node) {
   auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
-  const std::optional<std::size_t> bytes = AttributePayloadBytes(node);
+  const std::optional<std::size_t> bytes = AttributePayloadBytes(handle);
   if (bytes.has_value() &&
       budget.reserve(handle.entity(), *bytes,
                      components::ParsedPayloadResourceBudget::Category::Attribute)) {
@@ -1275,22 +1243,7 @@ void RecordModelHookDiagnostic(Registry& registry, ParseDiagnostic diagnostic) {
 
 bool SyncAttributeBudgetForEntity(EntityHandle handle, bool recordDiagnostic = true) {
   auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
-  const auto* attrs = handle.try_get<donner::components::AttributesComponent>();
-  if (attrs == nullptr) {
-    (void)budget.reserve(handle.entity(), 0,
-                         components::ParsedPayloadResourceBudget::Category::Attribute);
-    return true;
-  }
-  std::size_t sourceBytes = 0;
-  std::size_t count = 0;
-  for (const xml::XMLQualifiedNameRef& attrName : attrs->attributes()) {
-    if (const std::optional<RcString> val = attrs->getAttribute(attrName)) {
-      sourceBytes += attrName.namespacePrefix.size() + attrName.name.size() + val->size();
-      ++count;
-    }
-  }
-  const std::optional<std::size_t> bytes =
-      components::ParsedPayloadResourceBudget::estimateAttributeBytes(sourceBytes, count);
+  const std::optional<std::size_t> bytes = AttributePayloadBytes(handle);
   if (bytes.has_value() &&
       budget.reserve(handle.entity(), *bytes,
                      components::ParsedPayloadResourceBudget::Category::Attribute)) {
@@ -1450,6 +1403,29 @@ bool EnsureAttributeBudgetOrClear(EntityHandle handle,
   return true;
 }
 
+/// Reserve the bytes of the style that the new value of \p name gives to \p handle, if the style
+/// gets smaller. Both the style and the text count toward one budget, and a longer text can fit
+/// only after the bytes of the old style are free.
+void ReserveSmallerStylePayload(EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
+  constexpr auto kStylePayload = components::ParsedPayloadResourceBudget::Category::StylePayload;
+  auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+  const std::size_t reserved = budget.reservedBytes(handle.entity(), kStylePayload);
+  const auto* attributes = handle.try_get<donner::components::AttributesComponent>();
+  if (reserved == 0 || attributes == nullptr) {
+    return;
+  }
+  const std::optional<RcString> value = attributes->getAttribute(name);
+  const std::optional<std::size_t> attributeBytes = AttributePayloadBytes(handle);
+  if (!value.has_value() || !attributeBytes.has_value()) {
+    return;
+  }
+  const std::optional<std::size_t> styleBytes = ProspectiveStylePayloadBytes(handle, name, *value);
+  if (styleBytes.has_value() && *styleBytes < reserved &&
+      FitsCombinedAttributeAndStylePayload(budget, handle.entity(), attributeBytes, *styleBytes)) {
+    (void)budget.reserve(handle.entity(), *styleBytes, kStylePayload);
+  }
+}
+
 void ApplySvgModelAttribute(const std::weak_ptr<DocumentState>& weakState, EntityHandle handle,
                             const xml::XMLQualifiedNameRef& name, bool removed,
                             bool markSettledTransformPaint,
@@ -1460,6 +1436,7 @@ void ApplySvgModelAttribute(const std::weak_ptr<DocumentState>& weakState, Entit
   if (!handle.valid() || !handle.all_of<components::ElementTypeComponent>()) {
     return;
   }
+  ReserveSmallerStylePayload(handle, name);
   if (!EnsureAttributeBudgetOrClear(handle, setAttributeFromMutation, removeAttributeFromMutation,
                                     applyTypedAttribute)) {
     return;
@@ -2737,7 +2714,7 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
   xml::ApplySourceEditResult result;
   if (hasObserver) {
     std::vector<donner::components::TreeChange> group{donner::components::TreeChange::SetAttribute(
-        element.handle_.resolve(), name, RcString(value))};
+        element.handle_.resolve(), name, RcString(value), markSettledTransformPaint)};
     if (const Expected<void, DomError> ok =
             donner::components::ExecuteTreeChanges(documentState_->registry(), group);
         !ok.has_value()) {

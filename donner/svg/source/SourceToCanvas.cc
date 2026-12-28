@@ -1567,6 +1567,15 @@ void RecordDraft(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
 
 bool TryFullDocumentReparse(SourceViewImpl& impl, const std::string& candidatePaneText,
                             SourceEditResult& outResult, ParseWarningSink& warnings) {
+  // INVARIANT: Do not replace the document inside a read access of the caller. The access refers to
+  // the state of this document, which can be freed with it.
+  if (impl.document.handle()->currentThreadHasReadAccess()) {
+    outResult.failureReason = SourceEditFailureReason::RequiresFullDocumentReparse;
+    outResult.diagnostic = ParseDiagnostic::Error(
+        "Edit requires full document reparse",
+        SourceRange{FileOffset::Offset(0), FileOffset::Offset(impl.sourceText.size())});
+    return false;
+  }
   impl.bytesRead += candidatePaneText.size();
   xml::XMLParser::Options fullXmlOpts = BuildFragmentXmlOptions(impl);
   parser::SVGParser::Options parseOpts = impl.options.parseOptions;
@@ -3413,7 +3422,10 @@ void ReconcilePaneMismatch(const SourceViewImpl& impl, const std::string& candid
 
 std::optional<DocumentWriteAccess> AcquireSourceViewWriteAccess(const SVGDocumentHandle& heldState,
                                                                 SourceEditResult& result) {
-  if (heldState->currentThreadHasReadAccess() && !heldState->currentThreadHasWriteAccess()) {
+  if (heldState->currentThreadHasReadAccess()) {
+    if (std::optional<DocumentWriteAccess> access = heldState->tryWrite()) {
+      return access;
+    }
     result.refused = true;
     result.failureReason = SourceEditFailureReason::LockedByCurrentThreadReader;
     result.diagnostic =

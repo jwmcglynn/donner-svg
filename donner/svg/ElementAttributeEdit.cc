@@ -536,4 +536,21 @@ std::optional<std::size_t> ProspectiveAttributePayloadBytes(
       sourceBytes, opaqueDataBytes, attributeCount);
 }
 
+std::optional<std::size_t> AttributePayloadBytes(EntityHandle handle) {
+  std::size_t sourceBytes = 0;
+  std::size_t opaqueDataBytes = 0;
+  std::size_t attributeCount = 0;
+  if (const auto* attributes = handle.try_get<donner::components::AttributesComponent>()) {
+    for (const xml::XMLQualifiedNameRef& name : attributes->attributes()) {
+      const std::optional<RcString> value = attributes->getAttribute(name);
+      if (!value.has_value() ||
+          !AddPayloadBytes(sourceBytes, opaqueDataBytes, attributeCount, handle, name, *value)) {
+        return std::nullopt;
+      }
+    }
+  }
+  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(
+      sourceBytes, opaqueDataBytes, attributeCount);
+}
+
 }  // namespace donner::svg

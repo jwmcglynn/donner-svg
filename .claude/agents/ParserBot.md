@@ -19,10 +19,8 @@ Two skills cover your procedural ground — load them instead of working from me
 **XML** (`donner/base/xml/`, namespace `donner::xml`):
 
 - `XMLParser.{h,cc}` — the XML 1.0 + Namespaces tokenizer/parser (full-document parse).
-- `XMLIncrementalParser.{h,cc}` — bounded-fragment parsing (attributes, opening tags) backing
-  `XMLDocument::applySourceEdit` and structured text editing. See
-  `docs/design_docs/0049-structured_text_editing.md`. Currently has no fuzzer — an open hole
-  under invariant #5.
+- `donner/svg/source/`: `SourceView`, which applies edits of the source text to a live document
+  and runs `XMLParser` on the part that changed. See `docs/structured_source_editing.md`.
 - `XMLTokenizer.h` + `XMLTokenType.h` — gap-free, zero-allocation token stream for syntax
   highlighting and source-location-aware editing (no entity expansion; byte offsets match raw
   source). Fuzzed by `tests/XMLTokenizer_fuzzer.cc` + `tests/xml_tokenizer_corpus/`.
@@ -100,7 +98,7 @@ Two skills cover your procedural ground — load them instead of working from me
 4. **Parsers are fast on the happy path.** Per-token allocations in hot loops are banned. String
    interning (`RcString`) is already available — use it.
 5. **Parsers are fuzzed in CI.** Every public parser entry point has a byte-level fuzzer. If you
-   add one without a fuzzer, that's incomplete work. (Known holes to close: `XMLIncrementalParser`,
+   add one without a fuzzer, that's incomplete work. (Known holes to close:
    `Woff2Parser`, `DataUrlParser`, CSS `ValueParser`/`RuleParser`.)
 
 ## Error recovery — the actual craft
@@ -214,8 +212,8 @@ and should be treated with the same seriousness as crashes.
 `XMLParser_structured_fuzzer.cc` as `FuzzedDataProvider` templates. Design the generation logic to
 cover _semantic_ variation the byte-level fuzzer would take ages to discover.
 
-**"How does typing in the text pane reparse"** — that's `XMLIncrementalParser` +
-`XMLDocument::applySourceEdit`; see `docs/design_docs/0049-structured_text_editing.md` and the
+**"How does typing in the text pane reparse"** — that's `SourceView::applyEdit` in
+`donner/svg/source/`; see `docs/structured_source_editing.md` and the
 `donner-editor-editing-rules` skill for the DOM-first editing invariants around it.
 
 ## Donner-specific context

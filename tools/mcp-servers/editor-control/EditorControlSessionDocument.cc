@@ -323,7 +323,8 @@ std::optional<std::string> EditorControlSession::sourcePaneDispatchError(
   if (!edits) {
     return "dispatch 'source_pane' requires edits";
   }
-  // Keystrokes continue from the document's pane bytes, which a draft keystroke still updates.
+  // INVARIANT: The edit offsets are positions in the pane text of the document, which also has the
+  // keystrokes that the document did not accept.
   if (!app_.hasDocument() || !app_.document().hasSourceView() ||
       app_.document().paneText() != currentSourceText_) {
     return "dispatch 'source_pane' requires a document whose source matches the draft";

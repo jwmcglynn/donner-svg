@@ -123,9 +123,8 @@ XMLQualifiedName toQualifiedName(std::string_view name) {
              : XMLQualifiedName(RcString(name.substr(0, colon)), RcString(name.substr(colon + 1)));
 }
 
-/// Drive the functions that structured editing runs at a possibly stale offset, with the name that
-/// is in the text there.
-void fuzzStructuredEditLocations(std::string_view source) {
+/// Locate each tag in the text with the name that it has there.
+void fuzzOpeningTags(std::string_view source) {
   std::size_t tagStart = source.find('<');
   for (int i = 0; i < 16 && tagStart != std::string_view::npos; ++i) {
     const std::string_view tag = source.substr(tagStart);
@@ -143,14 +142,6 @@ void fuzzStructuredEditLocations(std::string_view source) {
           location->end > source.size()) {
         std::abort();
       }
-      const std::size_t attributeStart = std::min(tagStart + nameEnd + 1, location->closeStart);
-      const std::string_view attribute = source.substr(attributeStart);
-      const std::string_view attributeName =
-          attribute.substr(0, std::min(attribute.find('='), attribute.size()));
-      (void)XMLParser::GetAttributeValueLocation(
-          source,
-          SourceRange{FileOffset::Offset(attributeStart), FileOffset::Offset(location->closeStart)},
-          toQualifiedName(attributeName));
     }
     tagStart = source.find('<', tagStart + 1);
   }
@@ -189,7 +180,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // editing. The inner helper previously release-asserted on malformed
   // input; this arm of the fuzzer is the regression net for that fix.
   fuzzGetAttributeLocation(str, data, size);
-  fuzzStructuredEditLocations(str);
+  fuzzOpeningTags(str);
 
   return 0;
 }

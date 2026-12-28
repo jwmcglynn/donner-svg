@@ -1764,12 +1764,6 @@ void SVGElement::setAttributeWithoutSettledTransformPaint(const xml::XMLQualifie
 
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   SVGDocument document = ownerDocument();
-  if (HasTreeObserver(*document.handle()->sharedRegistry())) {
-    std::vector<donner::components::TreeChange> group{donner::components::TreeChange::SetAttribute(
-        handle_.resolve(), name, RcString(value), /*markSettledTransformPaint=*/false)};
-    (void)donner::components::ExecuteTreeChanges(*document.handle()->sharedRegistry(), group);
-    return;
-  }
   (void)document.setElementAttributeImpl(*this, name, value, /*markSettledTransformPaint=*/false);
 }
 

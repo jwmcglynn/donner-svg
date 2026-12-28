@@ -76,13 +76,11 @@ donner_cc_library(
     name = "xml",
     srcs = [
         "XMLDocument.cc",
-        "XMLIncrementalParser.cc",
         "XMLNode.cc",
         "XMLParser.cc",
     ],
     hdrs = [
         "XMLDocument.h",
-        "XMLIncrementalParser.h",
         "XMLNode.h",
         "XMLParser.h",
         "XMLTokenType.h",
@@ -158,16 +156,6 @@ donner_cc_test(
     ],
 )
 
-donner_cc_test(
-    name = "xml_incremental_limits_tests",
-    srcs = ["tests/XMLIncrementalLimits_tests.cc"],
-    deps = [
-        ":xml",
-        "//donner/base:base_test_utils",
-        "@com_google_gtest//:gtest_main",
-    ],
-)
-
 donner_cc_fuzzer(
     name = "xml_parser_fuzzer",
     srcs = [
@@ -197,17 +185,6 @@ donner_cc_fuzzer(
         "tests/XMLTokenizer_fuzzer.cc",
     ],
     corpus = "tests/xml_tokenizer_corpus",
-    deps = [
-        ":xml",
-    ],
-)
-
-donner_cc_fuzzer(
-    name = "xml_incremental_parser_fuzzer",
-    srcs = [
-        "tests/XMLIncrementalParser_fuzzer.cc",
-    ],
-    corpus = "tests/xml_incremental_parser_corpus",
     deps = [
         ":xml",
     ],

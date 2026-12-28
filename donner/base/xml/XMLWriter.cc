@@ -469,11 +469,9 @@ RcString DefaultNamespaceUri(const Registry& registry, Entity entity,
   return belongs ? RcString(options.rootNamespaceUri) : RcString();
 }
 
-/// Append the namespace declarations that \p options ask for and that \p root does not have.
-/// \p defaultUri receives the default namespace, if a name in the subtree uses it.
-std::optional<WriteError> AppendMissingNamespaces(const Registry& registry, Entity root,
-                                                  const internal::XmlEntityWriteOptions& options,
-                                                  RcString& defaultUri, std::string& out) {
+/// Prefixes and URIs of the namespace declarations that \p options ask for at \p root.
+std::map<RcString, RcString> WantedNamespaces(const Registry& registry, Entity root,
+                                              const internal::XmlEntityWriteOptions& options) {
   std::map<RcString, RcString> declarations;
   if (options.inheritedNamespaceScope != entt::null) {
     std::set<RcString> prefixes;
@@ -488,8 +486,21 @@ std::optional<WriteError> AppendMissingNamespaces(const Registry& registry, Enti
     declarations.insert_or_assign(RcString(SplitName(tag).prefix.value_or("")),
                                   RcString(options.rootNamespaceUri));
   }
-  if (const auto it = declarations.find(RcString()); it != declarations.end()) {
-    it->second = defaultUri = DefaultNamespaceUri(registry, root, options, it->second);
+  return declarations;
+}
+
+/// Append the namespace declarations that \p options ask for and that \p root does not have.
+/// \p defaultUri receives the default namespace for the children of \p root.
+std::optional<WriteError> AppendMissingNamespaces(const Registry& registry, Entity root,
+                                                  const internal::XmlEntityWriteOptions& options,
+                                                  RcString& defaultUri, std::string& out) {
+  std::map<RcString, RcString> declarations = WantedNamespaces(registry, root, options);
+  const auto defaultDeclaration = declarations.find(RcString());
+  const bool needsDefault = defaultDeclaration != declarations.end();
+  defaultUri = DefaultNamespaceUri(registry, root, options,
+                                   needsDefault ? defaultDeclaration->second : RcString());
+  if (needsDefault) {
+    defaultDeclaration->second = defaultUri;
   }
 
   for (const auto& [prefix, uri] : declarations) {

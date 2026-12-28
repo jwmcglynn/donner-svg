@@ -306,12 +306,6 @@ std::optional<RcString> XMLNode::value() const {
   }
 }
 
-void XMLNode::setValueWithoutReport(const RcStringOrRef& value) {
-  const EntityHandle handle = liveHandle();
-  auto& ctx = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
-  ctx.setValue(handle, value);
-}
-
 void XMLNode::setValue(const RcStringOrRef& value) {
   const EntityHandle handle = liveHandle();
   auto& ctx = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
@@ -821,18 +815,6 @@ std::optional<RcString> XMLNode::getNamespaceUri(const RcString& prefix) const {
   const EntityHandle handle = liveHandle();
   return handle.registry()->ctx().get<XMLNamespaceContext>().getNamespaceUri(
       *handle.registry(), handle.entity(), prefix);
-}
-
-void XMLNode::setAttributeWithoutReport(const XMLQualifiedNameRef& name, std::string_view value) {
-  const EntityHandle handle = liveHandle();
-  handle.get_or_emplace<AttributesComponent>().setAttribute(*handle.registry(), name,
-                                                            RcString(value));
-}
-
-void XMLNode::removeAttributeWithoutReport(const XMLQualifiedNameRef& name) {
-  const EntityHandle handle = liveHandle();
-  clearAttributeSourceLocation(name);
-  handle.get_or_emplace<AttributesComponent>().removeAttribute(*handle.registry(), name);
 }
 
 void XMLNode::setAttribute(const XMLQualifiedNameRef& name, std::string_view value) {
