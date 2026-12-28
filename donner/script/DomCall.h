@@ -114,9 +114,17 @@ public:
    */
   bool optionalElement(std::size_t index, std::optional<svg::SVGElement>& result);
 
-  /// Count text that is about to be written. If it is too much, returns false, and the function has
-  /// to return \ref limitReached.
-  bool countWritten(std::size_t bytes) { return objects_.engine().countWritten(bytes); }
+  /**
+   * Count text that is about to be written to the document.
+   *
+   * @param bytes Length of the names, values and texts.
+   * @param attributes Number of attributes, if there are any.
+   * @return False if it is too much. The function has to return \ref limitReached then.
+   */
+  bool countWritten(std::size_t bytes, std::size_t attributes = 0) {
+    return objects_.engine().countWritten(bytes) &&
+           objects_.reserveText(context_, document_, bytes, attributes);
+  }
 
   /// Count and set an attribute. Returns the result of the function.
   JSValue writeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name,

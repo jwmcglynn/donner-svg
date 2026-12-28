@@ -142,6 +142,19 @@ public:
   bool reserveNodes(JSContext* context, const svg::SVGDocument& document, std::size_t count);
 
   /**
+   * Check that a script may add text to the document, in the same way as \ref reserveNodes.
+   * Reaches \ref ScriptErrorType::WriteLimit if not.
+   *
+   * @param context Context of the engine.
+   * @param document The document.
+   * @param bytes Length of the new names, values and texts.
+   * @param attributes Number of new attributes.
+   * @return Whether they can be added.
+   */
+  bool reserveText(JSContext* context, const svg::SVGDocument& document, std::size_t bytes,
+                   std::size_t attributes);
+
+  /**
    * Count the copy of an argument that a running call makes. Reaches
    * \ref ScriptErrorType::MemoryLimit if the copies of all running calls take too much memory.
    *
@@ -205,14 +218,33 @@ private:
   static void FinalizeView(JSRuntime* runtime, JSValueConst value);
   static void MarkView(JSRuntime* runtime, JSValueConst value, JS_MarkFunc* mark);
 
+  /// How much of something scripts can add to the document.
+  struct Quota {
+    /// Function that measures how much there is in a document.
+    using Measure = std::size_t (*)(const svg::SVGDocument& document);
+
+    /// Create a quota for \p document. The limit is set later.
+    Quota(const svg::SVGDocument& document, Measure measure, ScriptErrorType error)
+        : measure(measure), initial(measure(document)), maximum(initial), error(error) {}
+
+    Measure measure;      ///< Measures how much there is.
+    std::size_t initial;  ///< How much there was before the first script.
+    /// How much there is, or more. \ref reserve measures it only if it has to, so what other code
+    /// added since the last time is missing.
+    std::size_t maximum;
+    std::size_t limit = 0;  ///< How much scripts can add.
+    ScriptErrorType error;  ///< What to report if they add more.
+  };
+
+  /// Count \p count more in \p quota. Returns false if that is too much.
+  bool reserve(JSContext* context, const svg::SVGDocument& document, Quota& quota,
+               std::size_t count);
+
   std::weak_ptr<svg::DocumentState> document_;
-  std::size_t initialNodeCount_;
-  /// Number of nodes in the document, or more. \ref reserveNodes counts them only if it has to, so
-  /// nodes that other code added since the last count are missing.
-  std::size_t maximumNodeCount_;
+  Quota nodeQuota_;
+  Quota textQuota_;
   std::size_t argumentBytes_ = 0;  ///< Size of the arguments that running calls have copied.
   ScriptEngine* engine_ = nullptr;
-  std::size_t maximumNodes_ = 0;
   std::size_t collectAtBytes_ = 0;  ///< Memory use at which \ref wrap calls \ref collect.
   JSClassID elementClass_ = 0;
   std::array<JSClassID, kElementViewCount> viewClasses_ = {};

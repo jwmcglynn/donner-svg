@@ -147,7 +147,8 @@ bool DomCall::optionalElement(std::size_t index, std::optional<svg::SVGElement>&
 
 JSValue DomCall::writeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name,
                                 std::string_view value) {
-  if (!countWritten(name.namespacePrefix.size() + name.name.size() + value.size())) {
+  if (!countWritten(name.namespacePrefix.size() + name.name.size() + value.size(),
+                    /*attributes=*/1)) {
     return limitReached();
   }
   return result(element.setAttribute(name, value));

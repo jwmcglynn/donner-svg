@@ -14,12 +14,26 @@ std::size_t MinimumCollectBytes(std::size_t memoryLimit) {
   return std::min(kMinimumBytes, memoryLimit / 2);
 }
 
+std::size_t MeasureNodes(const svg::SVGDocument& document) {
+  return document.nodeCount();
+}
+
+/// What this much text counts in \ref ScriptLimits::textBytes.
+std::size_t CountText(std::size_t bytes, std::size_t attributes) {
+  return bytes + attributes * ScriptLimits::kAttributeBytes;
+}
+
+std::size_t MeasureText(const svg::SVGDocument& document) {
+  const svg::SVGDocument::ContentSize size = document.contentSize();
+  return CountText(size.bytes, size.attributes);
+}
+
 }  // namespace
 
 DomObjects::DomObjects(const svg::SVGDocument& document)
     : document_(document.handle()),
-      initialNodeCount_(document.nodeCount()),
-      maximumNodeCount_(initialNodeCount_) {}
+      nodeQuota_(document, &MeasureNodes, ScriptErrorType::NodeLimit),
+      textQuota_(document, &MeasureText, ScriptErrorType::WriteLimit) {}
 
 DomObjects::~DomObjects() {
   releaseAll();
@@ -31,7 +45,8 @@ DomObjects& DomObjects::Of(JSContext* context) {
 
 bool DomObjects::start(JSContext* context, ScriptEngine& engine) {
   engine_ = &engine;
-  maximumNodes_ = engine.limits().nodes;
+  nodeQuota_.limit = engine.limits().nodes;
+  textQuota_.limit = engine.limits().textBytes;
   collectAtBytes_ = MinimumCollectBytes(engine.limits().memoryBytes);
   JS_SetContextOpaque(context, this);
 
@@ -131,25 +146,35 @@ std::optional<svg::SVGElement> DomObjects::viewElement(const svg::SVGDocument& d
   return node != nullptr ? std::make_optional(node->element.get(document)) : std::nullopt;
 }
 
-bool DomObjects::reserveNodes(JSContext* context, const svg::SVGDocument& document,
-                              std::size_t count) {
+bool DomObjects::reserve(JSContext* context, const svg::SVGDocument& document, Quota& quota,
+                         std::size_t count) {
   const auto fits = [&] {
-    const std::size_t added = maximumNodeCount_ - std::min(maximumNodeCount_, initialNodeCount_);
-    return added <= maximumNodes_ && count <= maximumNodes_ - added;
+    const std::size_t added = quota.maximum - std::min(quota.maximum, quota.initial);
+    return added <= quota.limit && count <= quota.limit - added;
   };
   if (!fits()) {
-    maximumNodeCount_ = document.nodeCount();
+    quota.maximum = quota.measure(document);
   }
   if (!fits()) {
     collect(context, document);
-    maximumNodeCount_ = document.nodeCount();
+    quota.maximum = quota.measure(document);
   }
   if (!fits()) {
-    engine_->reachLimit(ScriptErrorType::NodeLimit);
+    engine_->reachLimit(quota.error);
     return false;
   }
-  maximumNodeCount_ += count;
+  quota.maximum += count;
   return true;
+}
+
+bool DomObjects::reserveNodes(JSContext* context, const svg::SVGDocument& document,
+                              std::size_t count) {
+  return reserve(context, document, nodeQuota_, count);
+}
+
+bool DomObjects::reserveText(JSContext* context, const svg::SVGDocument& document,
+                             std::size_t bytes, std::size_t attributes) {
+  return reserve(context, document, textQuota_, CountText(bytes, attributes));
 }
 
 bool DomObjects::reserveArgumentBytes(std::size_t bytes) {

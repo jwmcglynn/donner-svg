@@ -578,9 +578,10 @@ JSValue Closest(DomCall& call) {
 
 /// Size of an element with everything below it.
 struct TreeSize {
-  std::size_t nodes = 0;   ///< Number of elements and texts.
-  std::size_t bytes = 0;   ///< Length of the names, values and text.
-  std::size_t height = 0;  ///< Number of levels below the element.
+  std::size_t nodes = 0;       ///< Number of elements and texts.
+  std::size_t attributes = 0;  ///< Number of attributes.
+  std::size_t bytes = 0;       ///< Length of the names, values and text.
+  std::size_t height = 0;      ///< Number of levels below the element.
 };
 
 /// Add an element without its content to \p size.
@@ -588,7 +589,9 @@ void AddElement(TreeSize& size, const SVGElement& element) {
   ++size.nodes;
   size.bytes += JoinName(element.tagName()).size();
   for (const XMLQualifiedNameRef& name : element.attributes()) {
-    size.bytes += name.name.size() + element.getAttribute(name).value_or(RcString()).size();
+    ++size.attributes;
+    size.bytes += name.namespacePrefix.size() + name.name.size() +
+                  element.getAttribute(name).value_or(RcString()).size();
   }
 }
 
@@ -627,7 +630,7 @@ JSValue CloneNode(DomCall& call) {
   } else {
     AddElement(size, *element);
   }
-  if (!call.countWritten(size.bytes) ||
+  if (!call.countWritten(size.bytes, size.attributes) ||
       !call.objects().reserveNodes(call.context(), call.document(), size.nodes)) {
     return DomCall::limitReached();
   }
@@ -753,7 +756,7 @@ JSValue ChangeClasses(DomCall& call,
     return call.fail(*error);
   }
   for (const std::string& name : names) {
-    if (!call.countWritten(element->className().size() + name.size())) {
+    if (!call.countWritten(element->className().size() + name.size(), /*attributes=*/1)) {
       return DomCall::limitReached();
     }
     const Expected<void, DomError> result = ((*element).*change)(name);
@@ -778,7 +781,7 @@ JSValue ToggleClass(DomCall& call) {
   if (!name) {
     return JS_EXCEPTION;
   }
-  return call.countWritten(element->className().size() + name->size())
+  return call.countWritten(element->className().size() + name->size(), /*attributes=*/1)
              ? call.result(element->toggleClass(*name, ForceArgument(call)))
              : DomCall::limitReached();
 }

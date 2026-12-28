@@ -316,6 +316,8 @@ application can change them.
 | Pending promise jobs                         |     10,000 | Jobs that run for one outermost call       | The wrapper              |
 | Elements and texts created by scripts        |     20,000 | Those that exist at the same time          | The bindings             |
 | Text and attribute bytes written by scripts  |     16 MiB | Bytes written in one outermost call        | The bindings             |
+| Text and attributes added by scripts         |     16 MiB | Those that exist at the same time          | The bindings             |
+| Copies of arguments in C++                   |     16 MiB | All calls that are active                  | The bindings             |
 | Listeners and pending timers                 | 4,096 each | Those that exist at the same time          | The bindings             |
 | Events sent inside a listener                |    32 deep | Calls that are active                      | The bindings             |
 
@@ -330,8 +332,8 @@ one selector query, one copy, one move of an element with everything in it, or o
 limits on the document, on new elements and on
 written text bound their size.
 
-The limit for written text applies to one outermost call. There is no limit for all calls together, so
-a script can make the document larger with each event.
+The limit for written text applies to one outermost call. The limits for elements and text count what
+exists at the same time, so a script cannot make the document larger and larger with each event.
 
 The binding limits are needed because the DOM lives outside JavaScript memory: a short loop that
 creates elements uses almost none of the engine's 16 MiB. Text that a script compiles with `eval` counts
