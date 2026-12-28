@@ -67,6 +67,7 @@
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
+#include "donner/svg/renderer/ImportedGradients.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
@@ -2629,7 +2630,12 @@ std::optional<PaintServer> SVGElement::resolvedFillPaint() const {
 
   const auto& resolved = std::get<components::PaintResolvedReference>(instance->resolvedFill);
   RcString href;
-  if (resolved.reference.valid()) {
+  if (const auto* imported =
+          resolved.reference.valid()
+              ? resolved.reference.handle.try_get<components::ImportedGradientComponent>()
+              : nullptr) {
+    href = imported->href;
+  } else if (resolved.reference.valid()) {
     const SVGElement target(resolved.reference.handle);
     if (const RcString id = target.id(); !id.empty()) {
       href = Reference::UrlForId(id);

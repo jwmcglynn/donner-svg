@@ -341,7 +341,8 @@ public:
 
   /**
    * Set what the document's CSS media queries are evaluated against, and invalidate the rendering
-   * tree if that changes which stylesheet rules apply.
+   * tree if that changes which stylesheet rules apply, here or in a document whose gradients this
+   * one paints with.
    *
    * @param settings Host settings.
    * @param viewport Viewport of a document drawn inside another one, or std::nullopt to use the
@@ -472,11 +473,12 @@ private:
    * Creates all rendering instances for the document, the final step before it can be rendered.
    *
    * @param verbose If true, enable verbose logging.
+   * @param warningSink Receives warnings about paint servers in other documents.
    * @param shouldCancel Optional cancellation callback polled during tree traversal.
    * @return True when traversal completed, false when cancellation stopped it early.
    */
   [[nodiscard]] bool instantiateRenderTreeWithPrecomputedTree(
-      bool verbose, const std::function<bool()>& shouldCancel = {});
+      bool verbose, ParseWarningSink& warningSink, const std::function<bool()>& shouldCancel = {});
 
 private:
   /// Reference to the registry containing the render tree.

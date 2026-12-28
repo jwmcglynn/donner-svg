@@ -18,7 +18,8 @@ namespace donner::svg::components {
 class SubDocumentAdmission;
 
 /**
- * Cache for parsed SVG sub-documents referenced by `<image>` or `<use>` elements.
+ * Cache for parsed SVG sub-documents referenced by `<image>` or `<use>` elements, or by the `fill`
+ * and `stroke` properties.
  *
  * Default sub-document parsing uses \ref ProcessingMode::SecureStatic, which blocks external
  * fetching. Nested data resources also pass shared family admission and bounded cycle checks.

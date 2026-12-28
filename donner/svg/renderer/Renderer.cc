@@ -35,6 +35,7 @@
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/properties/PaintServer.h"
+#include "donner/svg/renderer/ImportedGradients.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/RendererInternal.h"
@@ -438,7 +439,10 @@ components::ResolvedPaintServer ResolveTextPaintServerForBounds(Registry& regist
   }
   if (paint.is<PaintServer::ElementReference>()) {
     const auto& ref = paint.get<PaintServer::ElementReference>();
-    const auto resolvedRef = ref.reference.resolve(registry);
+    auto resolvedRef = ref.reference.resolve(registry);
+    if (!resolvedRef) {
+      resolvedRef = components::ImportedGradients::Find(registry, ref.reference);
+    }
     if (resolvedRef && resolvedRef->handle &&
         resolvedRef->handle.any_of<components::ComputedGradientComponent,
                                    components::ComputedPatternComponent>()) {

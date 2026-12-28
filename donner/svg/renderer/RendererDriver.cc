@@ -84,6 +84,7 @@
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/FilterRegionContext.h"
 #include "donner/svg/renderer/ImageSampling.h"
+#include "donner/svg/renderer/ImportedGradients.h"
 #include "donner/svg/renderer/PatternTile.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/renderer/PlacedTextGeometry.h"
@@ -887,6 +888,9 @@ components::ResolvedPaintServer resolvePaintServer(Registry& registry, const Pai
     // Only a gradient or pattern paints; a reference to any other element takes the fallback or
     // paints nothing, as for a shape.
     auto resolvedRef = ref.reference.resolve(registry);
+    if (!resolvedRef) {
+      resolvedRef = components::ImportedGradients::Find(registry, ref.reference);
+    }
     if (resolvedRef && resolvedRef->handle &&
         resolvedRef->handle.any_of<components::ComputedGradientComponent,
                                    components::ComputedPatternComponent>()) {

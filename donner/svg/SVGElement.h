@@ -1066,7 +1066,8 @@ public:
    *
    * Resolved paint-server references are reported as
    * \ref donner::svg::PaintServer::ElementReference carrying the \ref Reference::UrlForId of
-   * the referenced element (empty href if the target has no id) and the resolved fallback color.
+   * the referenced element (empty href if the target has no id), or the authored URL if the
+   * element is in a `data:` URL, and the resolved fallback color.
    * Never computes anything; diagnostics-safe.
    */
   std::optional<PaintServer> resolvedFillPaint() const;

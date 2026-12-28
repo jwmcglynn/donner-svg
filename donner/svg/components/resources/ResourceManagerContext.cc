@@ -1509,6 +1509,119 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadAdmittedExternalSVG
   return document;
 }
 
+namespace {
+
+/// Decode the SVG document in the `data:` URL \p url.
+std::variant<std::vector<uint8_t>, UrlLoaderError> DecodeSvgDataUrl(
+    const RcString& url, size_t& remainingResourceBytes) {
+  NullResourceLoader nullLoader;
+  UrlLoader urlLoader(nullLoader, UrlLoader::kDefaultMaximumResourceSize, &remainingResourceBytes);
+  auto result = urlLoader.fromUri(url);
+  if (const auto* error = std::get_if<UrlLoaderError>(&result)) {
+    return *error;
+  }
+  auto& content = std::get<UrlLoader::Result>(result);
+  if (!content.mimeType.empty() && content.mimeType != "image/svg+xml") {
+    return UrlLoaderError::UnsupportedFormat;
+  }
+  return std::move(content.data);
+}
+
+/// Wrap \p callback so that it fails for a document that is not in secure static mode.
+SubDocumentCache::ParseCallback RequireSecureStatic(SubDocumentCache::ParseCallback callback) {
+  return [callback = std::move(callback)](
+             const std::vector<uint8_t>& content,
+             ParseWarningSink& warningSink) -> std::optional<SVGDocumentHandle> {
+    std::optional<SVGDocumentHandle> document = callback(content, warningSink);
+    if (document && *document) {
+      const DocumentReadAccess access(**document);
+      const auto* resources = access.registry().ctx().find<ResourceManagerContext>();
+      // SPEC: SVG 2 section 2.3. A document referenced by a style property must be processed in
+      // secure static mode.
+      if (resources == nullptr || resources->processingMode() != ProcessingMode::SecureStatic) {
+        warningSink.add(ParseDiagnostic::Warning(
+            "The SVG parse callback must use ProcessingMode::SecureStatic for paint servers",
+            FileOffset::Offset(0)));
+        return std::nullopt;
+      }
+    }
+    return document;
+  };
+}
+
+}  // namespace
+
+bool ResourceManagerContext::isParserBlockedByWriteAccess() const {
+  const auto* context = registry_.ctx().find<SVGDocumentContext>();
+  return !svgParseCallbackIsBuiltIn_ && context != nullptr &&
+         context->currentThreadHasWriteAccess();
+}
+
+void ResourceManagerContext::warnAboutPaintServerLimit(ParseWarningSink& warningSink) {
+  if (paintServerLimitReported_ || !warningSink.isEnabled()) {
+    return;
+  }
+  paintServerLimitReported_ = true;
+  warningSink.add(ParseDiagnostic::Warning(
+      "Paint servers in data: URLs exceed a resource limit, and the rest use their fallback",
+      FileOffset::Offset(0)));
+}
+
+std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument(
+    const Reference& reference, ParseWarningSink& warningSink) {
+  if (!svgParseCallback_) {
+    return std::nullopt;
+  }
+  const ImageTarget target(reference);
+  const RcString key(target.url + "#");
+  auto& cache = PrepareSubDocumentCache(registry_);
+  auto document = cache.get(key);
+  const bool isNew = !document && !cache.contains(key) && !cache.isRejected(key);
+  if (isNew && isParserBlockedByWriteAccess()) {
+    cache.rememberFailure(key);
+    warningSink.add(ParseDiagnostic::Warning(
+        "A paint server in a data: URL needs the SVG parse callback, which cannot run while the "
+        "document is locked",
+        FileOffset::Offset(0)));
+    return std::nullopt;
+  }
+  if (isNew) {
+    document = parsePaintServerDocument(target.url, key, warningSink);
+  }
+  if (document) {
+    return document;
+  }
+
+  cache.rememberFailure(key);
+  if (cache.securityStats().rejected || remainingResourceBytes_ == 0) {
+    warnAboutPaintServerLimit(warningSink);
+  } else if (isNew) {
+    WarnAboutUnescapedHash(target, warningSink);
+  }
+  return std::nullopt;
+}
+
+std::optional<SVGDocumentHandle> ResourceManagerContext::parsePaintServerDocument(
+    const RcString& url, const RcString& key, ParseWarningSink& warningSink) {
+  const auto content = DecodeSvgDataUrl(url, remainingResourceBytes_);
+  if (const auto* error = std::get_if<UrlLoaderError>(&content)) {
+    if (*error == UrlLoaderError::ResourceTooLarge) {
+      warnAboutPaintServerLimit(warningSink);
+    } else {
+      warningSink.add(
+          ParseDiagnostic::Warning(RcString("Failed to load a paint server from a data: URL: " +
+                                            std::string(ToString(*error))),
+                                   FileOffset::Offset(0)));
+    }
+    return std::nullopt;
+  }
+
+  const SubDocumentCache::ParseCallback parseCallback = RequireSecureStatic(
+      GuardSvgParseCallback(registry_, url, svgParseCallback_, remainingResourceBytes_));
+  return registry_.ctx().get<SubDocumentCache>().getOrParse(
+      key, std::get<std::vector<uint8_t>>(content), parseCallback, warningSink);
+}
+
 std::vector<Entity> ResourceManagerContext::importingStylesheets() const {
   std::vector<Entity> result;
   for (auto view = registry_.view<StylesheetComponent>(); const Entity entity : view) {

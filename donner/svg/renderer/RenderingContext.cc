@@ -94,6 +94,7 @@
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
+#include "donner/svg/renderer/ImportedGradients.h"
 #include "donner/svg/renderer/RetainedRenderTreeUpdate.h"
 #include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/TextEngine.h"
@@ -287,13 +288,14 @@ const ComputedTextComponent::TextSpan::PseudoPropertyMask& PseudoPaintOnlyMask()
 
 class RenderingContextImpl {
 public:
-  explicit RenderingContextImpl(Registry& registry, bool verbose,
+  explicit RenderingContextImpl(Registry& registry, bool verbose, ParseWarningSink& warningSink,
                                 const ContextPaintServers& initialContext = {},
                                 bool ignoreNonrenderable = false,
                                 const std::function<bool()>* shouldCancel = nullptr,
                                 std::span<const Entity> isolatedSpine = {})
       : registry_(registry),
         verbose_(verbose),
+        warningSink_(warningSink),
         ignoreNonrenderable_(ignoreNonrenderable),
         contextPaintServers_(initialContext),
         shouldCancel_(shouldCancel),
@@ -852,12 +854,22 @@ public:
     return std::nullopt;
   }
 
-  /// Records a direct `url(#...)` pattern reference on a text span.
+  /// Resolves the reference of a `fill` or `stroke` to an element of this document, or to the copy
+  /// of a gradient in a `data:` URL.
+  std::optional<ResolvedReference> resolvePaintServerReference(const Reference& reference) {
+    if (auto resolved = reference.resolve(registry_)) {
+      return resolved;
+    }
+    return ImportedGradients::Acquire(registry_, reference, warningSink_);
+  }
+
+  /// Records a direct `url(#...)` pattern reference on a text span. A gradient in a `data:` URL is
+  /// imported here, because spans resolve their paint again while they are drawn.
   void collectDirectSpanPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
                                 ShadowBranchType branch,
                                 const PaintServer::ElementReference& elementRef,
                                 TextSpanWalk& walk) {
-    const auto resolved = elementRef.reference.resolve(registry_);
+    const auto resolved = resolvePaintServerReference(elementRef.reference);
     if (!resolved || !IsValidPaintServer(resolved->handle) ||
         !resolved->handle.all_of<ComputedPatternComponent>()) {
       return;
@@ -2153,7 +2165,7 @@ public:
     }
     if (paint.is<PaintServer::ElementReference>()) {
       const PaintServer::ElementReference& ref = paint.get<PaintServer::ElementReference>();
-      if (auto resolvedRef = ref.reference.resolve(*dataHandle.registry());
+      if (auto resolvedRef = resolvePaintServerReference(ref.reference);
           resolvedRef && IsValidPaintServer(resolvedRef->handle)) {
         if (resolvedRef->handle.all_of<ComputedPatternComponent>()) {
           return resolvePatternReference(branchType, dataHandle, ref, resolvedRef.value());
@@ -2605,6 +2617,7 @@ private:
   const std::shared_ptr<const Path> emptyClipGeometry_ = std::make_shared<const Path>();
   CircleClipGeometryBudget circleClipBudget_;  //!< Shared by all basic-shape clips in this pass.
   bool verbose_;                               //!< If true, enable verbose logging.
+  ParseWarningSink& warningSink_;              //!< Receives warnings about external paint.
   bool ignoreNonrenderable_;                   //!< If true, skip the Nonrenderable behavior check.
 
   int drawOrder_ = 0;             //!< The current draw order index.
@@ -3034,7 +3047,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
 
   ++renderState.counters.instanceRebuilds;
   if (IsPreparationCancelled(shouldCancel) ||
-      !instantiateRenderTreeWithPrecomputedTree(verbose, shouldCancel)) {
+      !instantiateRenderTreeWithPrecomputedTree(verbose, warningSink, shouldCancel)) {
     StyleSystem::discardComputedStylesForFullRestyle(registry_);
     renderState.needsFullRebuild = true;
     renderState.requestFullStyleRecompute();
@@ -4653,9 +4666,12 @@ void RenderingContext::invalidateRenderTree() {
 bool RenderingContext::setMedia(const css::MediaSettings& settings,
                                 std::optional<Vector2d> viewport) {
   auto& documentContext = registry_.ctx().get<SVGDocumentContext>();
+  const css::MediaEnvironment previous = DocumentMediaEnvironment(registry_);
   documentContext.mediaSettings = settings;
   documentContext.mediaViewport = viewport;
-  if (!UpdateStylesheetMedia(registry_)) {
+  const bool importsMayChange =
+      ImportedGradients::HasAny(registry_) && previous != DocumentMediaEnvironment(registry_);
+  if (!UpdateStylesheetMedia(registry_) && !importsMayChange) {
     return false;
   }
   invalidateRenderTree();
@@ -5460,7 +5476,7 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
     return std::nullopt;
   }
 
-  RenderingContextImpl impl(registry_, verbose);
+  RenderingContextImpl impl(registry_, verbose, disabledSink);
   impl.beginFeImageFragment();
   Entity lastEntity = entt::null;
   impl.traverseTree(shadowRoot, &lastEntity);
@@ -5512,8 +5528,9 @@ std::vector<Entity> BuildIsolatedTargetSpine(const Registry& registry, Entity ro
 }  // namespace
 
 bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
-    bool verbose, const std::function<bool()>& shouldCancel) {
+    bool verbose, ParseWarningSink& warningSink, const std::function<bool()>& shouldCancel) {
   invalidateRenderTree();
+  ImportedGradients::BeginPass(registry_);
 
   // INVARIANT: An external use draws only its instance, whether or not this document itself is
   // rendered.
@@ -5537,14 +5554,16 @@ bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
     return true;
   }
 
-  RenderingContextImpl impl(registry_, verbose, initialContext, /*ignoreNonrenderable=*/false,
-                            shouldCancel ? &shouldCancel : nullptr, isolatedSpine);
+  RenderingContextImpl impl(registry_, verbose, warningSink, initialContext,
+                            /*ignoreNonrenderable=*/false, shouldCancel ? &shouldCancel : nullptr,
+                            isolatedSpine);
   impl.traverseTree(rootEntity);
   if (impl.wasCancelled()) {
     invalidateRenderTree();
     StyleSystem::discardComputedStylesForFullRestyle(registry_);
     return false;
   }
+  ImportedGradients::EndPass(registry_);
 
   registry_.sort<RenderingInstanceComponent>(
       [](const RenderingInstanceComponent& lhs, const RenderingInstanceComponent& rhs) {

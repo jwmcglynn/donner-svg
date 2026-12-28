@@ -173,6 +173,11 @@ const std::vector<PaintUse>& PaintUses() {
                 "stroke=\"" +
                 std::string(paint) + "\">B</tspan></text>";
        }},
+      {"decoration",
+       [](std::string_view paint) {
+         return "<text x=\"1\" y=\"24\" font-size=\"28\" text-decoration=\"underline\" fill=\"" +
+                std::string(paint) + "\"><tspan fill=\"black\">AB</tspan></text>";
+       }},
       {"use",
        [](std::string_view paint) {
          return "<defs><rect id=\"r\" width=\"20\" height=\"20\"/></defs>"
@@ -545,6 +550,34 @@ TEST(ExternalPaintServerTests, UsesTheParserOfTheApplicationUnlessTheDocumentIsL
     EXPECT_EQ(calls, locked ? 0 : 1);
     EXPECT_THAT(warnings.warnings(), SizeIs(locked ? 1 : 0));
   }
+}
+
+/// SVG 2 requires secure static mode for a document that a style property references.
+TEST(ExternalPaintServerTests, RefusesAParserThatIsNotSecureStatic) {
+  const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+  SVGDocument::Settings settings;
+  settings.resourceFamilyBudget = family;
+  settings.svgParseCallback = [family](
+                                  const std::vector<uint8_t>& bytes,
+                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+    SVGDocument::Settings childSettings;
+    childSettings.processingMode = ProcessingMode::SecureAnimated;
+    childSettings.resourceFamilyBudget = family;
+    auto parsed =
+        parser::SVGParser::ParseSVG(std::string(bytes.begin(), bytes.end()), warnings,
+                                    parser::SVGParser::Options(), std::move(childSettings));
+    return parsed.hasError() ? std::nullopt : std::make_optional(parsed.result().handle());
+  };
+  SVGDocument document = Parse(Host("<rect width=\"32\" height=\"32\" fill=\"" +
+                                    PaintUrl(Linear("red", "blue")) + " lime\"/>"),
+                               std::move(settings));
+  ParseWarningSink warnings;
+  Renderer renderer;
+  renderer.draw(document, warnings);
+  CompareBitmapToBitmap(renderer.takeSnapshot(),
+                        DrawHost("<rect width=\"32\" height=\"32\" fill=\"lime\"/>"),
+                        "external_paint_not_secure", PixelmatchIdentityParams());
+  EXPECT_THAT(warnings.warnings(), SizeIs(1));
 }
 
 /// A layer that the compositor keeps between frames is drawn again when its gradient changes.
