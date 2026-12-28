@@ -84,7 +84,8 @@ bool IsSameDocumentUrl(std::string_view documentUrl, std::string_view reference)
 
 /**
  * Get the relative URL of a file whose directory is unknown, with the characters of its name
- * percent-encoded that have a meaning in a URL.
+ * percent-encoded that have a meaning in a URL. A name with a `:` gets the prefix `./`, because
+ * `a:b.svg` alone is a URL with the scheme `a`.
  *
  * @param name File name.
  */

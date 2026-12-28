@@ -247,6 +247,13 @@ void LowercaseSchemeAndHost(std::string& url) {
   }
 }
 
+/// Percent-encode the characters of the file path \p path that have a meaning in a URL.
+std::string EncodeFilePath(std::string_view path) {
+  std::string result;
+  AppendPercentEncoded(result, path, std::string(kEncodedInPath) + "%\\");
+  return result;
+}
+
 std::uint64_t& BaseUrlBytesRead() {
   thread_local std::uint64_t bytes = 0;
   return bytes;
@@ -332,14 +339,12 @@ bool IsSameDocumentUrl(std::string_view documentUrl, std::string_view reference)
 }
 
 std::string UrlFromFileName(std::string_view name) {
-  std::string result;
-  AppendPercentEncoded(result, name, std::string(kEncodedInPath) + "%\\");
-  return result;
+  return ResolveDocumentUrl("", "./" + EncodeFilePath(name));
 }
 
 std::string FileUrlFromPath(const std::filesystem::path& absolutePath) {
   const std::string path = absolutePath.generic_string();
-  return (path.starts_with('/') ? "file://" : "file:///") + UrlFromFileName(path);
+  return (path.starts_with('/') ? "file://" : "file:///") + EncodeFilePath(path);
 }
 
 }  // namespace donner::svg
