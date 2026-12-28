@@ -31,8 +31,8 @@ Guarantees callers can rely on:
 
 - **Two guarded write seams.** Canvas, tool, and application commands enter through
   `EditorApp::applyMutation(EditorCommand)` and its command queue. Incremental source-pane edits
-  enter through `AsyncSVGDocument::applySourceEdit()` so the XML source store and live SVG
-  projection change together. Tools may configure detached elements while constructing a command,
+  enter through `AsyncSVGDocument::applySourceEdit()` so the source text and the live document
+  change together. Tools may configure detached elements while constructing a command,
   but never mutate an element already attached to the live document.
 - **Edits cannot race the renderer.** Queued commands are flushed only while the render worker
   reports `!isBusy()`, except that an in-canvas text session flushes its own edits immediately.
@@ -135,7 +135,7 @@ flowchart TB
   commandSeam["EditorApp::applyMutation<br/>canvas and application command seam"]
   queue["CommandQueue<br/>coalesce and preserve order"]
   sourceSeam["AsyncSVGDocument::applySourceEdit<br/>incremental source seam"]
-  document["AsyncSVGDocument<br/>live DOM, source store, versions"]
+  document["AsyncSVGDocument<br/>live DOM, source text, versions"]
 
   input -->|"canvas and tool commands"| commandSeam
   sourceSync -->|"incremental source edit"| sourceSeam
@@ -274,9 +274,10 @@ Attached live-DOM writes enter through two explicit, guarded paths:
   immediately. Tools can build and configure detached elements as command payloads, but do not call
   mutation methods on attached live elements.
 - **Incremental source-pane edits** flow from `DocumentSyncController` through the source-sync
-  helpers to `AsyncSVGDocument::applySourceEdit()`. That path updates XML source bytes and the SVG
-  semantic projection together under `SVGDocument`'s concurrent-DOM write guard, then advances the
-  frame version. Because source dispatch is immediate rather than queued, it can block the UI thread
+  helpers to `AsyncSVGDocument::applySourceEdit()`. That path updates the source text and the
+  live document together through `svg::source::SourceView`, under `SVGDocument`'s concurrent-DOM
+  write guard, then advances the frame version. Because source dispatch is immediate rather than
+  queued, it can block the UI thread
   while an in-flight render holds the document guard. If an edit cannot be handled incrementally,
   source sync falls back to a queued `ReplaceDocument` command through
   `EditorApp::applyMutation()`.
@@ -287,8 +288,8 @@ Attached live-DOM writes enter through two explicit, guarded paths:
   also after idle-gated inspector and tool actions, and immediately during an in-canvas text
   session (including before a save), and bumps a `frameVersion` counter; full document
   replacements bump a separate `documentGeneration`. Both are atomics the render worker can
-  poll. `applySourceEdit()` routes incremental XML-source edits
-  through `donner/base/xml` for structured editing.
+  poll. `applySourceEdit()` routes incremental source edits
+  through `svg::source::SourceView`.
 - **`CommandQueue`** (`donner/editor/CommandQueue.h`) is UI-thread-only and
   coalesces on flush: `ReplaceDocument` is exclusive and drops earlier commands, and
   `PasteShapes` is exclusive the same way; repeated `SetTransform` on the
@@ -419,9 +420,9 @@ describes the editor's consumption of it.
   \ref StructuredSourceEditing.
 - **Source style annotations** are computed from an immutable source copy on a
   separate worker. The worker owns an isolated parsed document and returns cascade
-  metadata plus deduplicated `AttributeWritebackTarget` locators, never live
+  metadata plus the deduplicated opening-tag offsets of the matched elements, never live
   `SVGElement` handles. `EditorShell` applies a result only when both document
-  generation and source version still match, then resolves all locators in one
+  generation and source version still match, then resolves all offsets in one
   read-guarded document traversal.
 - **Source reveal layout** preserves the document point under the render-pane center.
   `ViewportState` selects a pane-bounded raster only when its pixel area is smaller

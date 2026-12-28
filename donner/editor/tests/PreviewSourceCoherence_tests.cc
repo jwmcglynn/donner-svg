@@ -193,8 +193,8 @@ TEST(PreviewSourceCoherence, MatchesAfterEachCommittedOperation) {
   // (a) Initial load.
   ExpectPreviewMatchesReloadedSource(async, "initial_load");
 
-  // (b) Move a shape. The editor commits a move as an attribute writeback into
-  // the XML source store (the live drag fast-path's transform is folded back to
+  // (b) Move a shape. The editor commits a move as an attribute edit that also
+  // changes the source text (the live drag fast-path's transform is folded back to
   // the `transform` attribute at commit time). We drive that committed form
   // directly via SetAttribute, which `AsyncSVGDocument::applyOne` routes through
   // `document_->setElementAttribute(...)` - mutating BOTH the live DOM and the
