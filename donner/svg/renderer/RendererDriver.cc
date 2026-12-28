@@ -8437,8 +8437,19 @@ bool HasStrokeWidth(const EntityHandle& root, const EntityHandle& element,
              root, element, style.properties()->strokeWidth.get().value()) > 0.0;
 }
 
+/// Whether \p textRoot, which can be null, has styles for its `::first-line` or `::first-letter`.
+bool HasPseudoElementStyles(const Registry& registry, Entity textRoot) {
+  if (textRoot == entt::null) {
+    return false;
+  }
+  const auto* shadow = registry.try_get<components::ShadowEntityComponent>(textRoot);
+  return registry.all_of<components::ComputedTextPseudoStylesComponent>(
+      shadow != nullptr ? shadow->lightEntity : textRoot);
+}
+
 /// Whether the fill or stroke of \p instance, or of a span in its text, can show a pattern. A
 /// pattern that no one sees is not rendered, so a mask loses nothing if its tile cannot be drawn.
+/// The paints of `::first-line` and `::first-letter` are not looked at, so with them it can.
 bool CanShowPattern(Registry& registry, const components::RenderingInstanceComponent& instance,
                     bool drawsElement, bool forStroke) {
   // INVARIANT: The filter inputs `FillPaint` and `StrokePaint` show the paint of an element that is
@@ -8448,8 +8459,9 @@ bool CanShowPattern(Registry& registry, const components::RenderingInstanceCompo
     return false;
   }
   const EntityHandle root = instance.styleHandle(registry);
-  const bool isText = InstanceTextRootEntity(registry, instance) != entt::null;
-  bool canShow = false;
+  const Entity textRoot = InstanceTextRootEntity(registry, instance);
+  const bool isText = textRoot != entt::null;
+  bool canShow = HasPseudoElementStyles(registry, textRoot);
   donner::components::ForAllChildrenRecursivePruned(root, [&](EntityHandle element) {
     const auto* style = element.try_get<components::ComputedStyleComponent>();
     canShow = canShow ||
