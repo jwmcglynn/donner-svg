@@ -18,7 +18,6 @@
 
 namespace donner::xml {
 
-// Forward declaration, #include "donner/base/xml/XMLDocument.h"
 class XMLDocument;
 class XMLSourceStore;
 namespace internal {
