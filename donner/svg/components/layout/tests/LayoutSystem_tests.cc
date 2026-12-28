@@ -582,6 +582,25 @@ TEST_F(LayoutSystemTest, DoesNotOverrideViewBoxOnRect) {
   EXPECT_FALSE(layoutSystem.overridesViewBox(document.querySelector("#r")->entityHandle()));
 }
 
+/// An element with its own `viewBox` has that rectangle as its `view-box` reference box. For other
+/// elements, the box starts at the origin.
+TEST_F(LayoutSystemTest, ViewBoxReferenceBoxOfTheViewportElementAndItsContent) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="16 8 32 24">
+      <rect id="r" width="50" height="50"/>
+      <svg id="nested" x="4" y="2" width="10" height="12"/>
+    </svg>
+  )");
+
+  EXPECT_THAT(layoutSystem.getViewBoxReferenceBox(document.rootEntityHandle()),
+              BoxEq(Vector2d(16, 8), Vector2d(48, 32)));
+  EXPECT_THAT(layoutSystem.getViewBoxReferenceBox(document.querySelector("#r")->entityHandle()),
+              BoxEq(Vector2d(0, 0), Vector2d(32, 24)));
+  EXPECT_THAT(
+      layoutSystem.getViewBoxReferenceBox(document.querySelector("#nested")->entityHandle()),
+      BoxEq(Vector2d(0, 0), Vector2d(10, 12)));
+}
+
 // --- Invalidate ---
 
 TEST_F(LayoutSystemTest, InvalidateAndRecompute) {

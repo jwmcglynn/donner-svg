@@ -820,7 +820,7 @@ clipping_masking	val:mask-clip/padding-box	conformant	-	-	yes
 clipping_masking	val:mask-clip/border-box	conformant	-	-	yes
 clipping_masking	val:mask-clip/fill-box	conformant	-	-	yes
 clipping_masking	val:mask-clip/stroke-box	conformant	-	-	yes
-clipping_masking	val:mask-clip/view-box	conformant	-	-	yes
+clipping_masking	val:mask-clip/view-box	partial	low	S	yes
 clipping_masking	val:mask-clip/no-clip	conformant	-	-	yes
 clipping_masking	prop:mask-origin	conformant	-	-	yes
 clipping_masking	val:mask-origin/content-box	conformant	-	-	yes
@@ -828,7 +828,7 @@ clipping_masking	val:mask-origin/padding-box	conformant	-	-	yes
 clipping_masking	val:mask-origin/border-box	conformant	-	-	yes
 clipping_masking	val:mask-origin/fill-box	conformant	-	-	yes
 clipping_masking	val:mask-origin/stroke-box	conformant	-	-	yes
-clipping_masking	val:mask-origin/view-box	conformant	-	-	yes
+clipping_masking	val:mask-origin/view-box	partial	low	S	yes
 clipping_masking	prop:mask-size	conformant	-	-	yes
 clipping_masking	val:mask-size/auto	conformant	-	-	yes
 clipping_masking	val:mask-size/cover	conformant	-	-	yes

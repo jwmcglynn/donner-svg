@@ -6986,7 +6986,7 @@ bool IsIdentityNoneMaskLayer(const components::ResolvedMaskLayer& layer, MaskCom
 struct RendererDriver::MaskLayerContext {
   Box2d fillBox;                  ///< Object bounding box of the masked element.
   Box2d strokeBox;                ///< Stroke bounding box of the masked element.
-  Box2d viewBox;                  ///< Nearest SVG viewport.
+  Box2d viewBox;                  ///< The `view-box` reference box of the masked element.
   Box2d coverBox;                 ///< Area that covers everything the element can paint.
   Transform2d surfaceFromEntity;  ///< Placement of the masked element.
 };
@@ -7318,9 +7318,7 @@ RendererDriver::MaskLayerContext RendererDriver::resolveMaskLayerContext(
   context.fillBox = RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d());
   context.strokeBox =
       components::ShapeSystem().getStrokeBounds(styleHandle).value_or(context.fillBox);
-  // SPEC: CSS Masking 1, sections 7.5 and 7.6: `view-box` starts at the origin of the coordinate
-  // system of the `viewBox` attribute, whatever its `min-x` and `min-y`.
-  context.viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry)).toOrigin();
+  context.viewBox = components::LayoutSystem().getViewBoxReferenceBox(styleHandle);
   context.surfaceFromEntity = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
   context.coverBox =
       MaskCoverBox(context.viewBox, context.strokeBox,

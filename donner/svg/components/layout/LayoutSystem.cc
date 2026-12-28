@@ -1073,6 +1073,15 @@ bool LayoutSystem::overridesViewBox(EntityHandle entity) const {
   return PresentedViewBox(*entity.registry(), entity.entity()).has_value();
 }
 
+Box2d LayoutSystem::getViewBoxReferenceBox(EntityHandle entity) {
+  const Box2d viewBox = getViewBox(entity);
+  // SPEC: CSS Masking 1, sections 5.1, 7.5 and 7.6: `view-box` is positioned at the origin of the
+  // coordinate system that the `viewBox` establishes, not at its min-x and min-y. The exception for
+  // the `viewBox` of the element itself is a choice of Donner: the text is not clear for a nested
+  // `svg` or a `symbol`, and a box at the origin would cut content that is inside the viewport.
+  return overridesViewBox(LightElement(entity)) ? viewBox : viewBox.toOrigin();
+}
+
 static bool IsCleanRenderTreeForCachedCanvasSize(const Registry& registry) {
   const auto* state = registry.ctx().find<RenderTreeState>();
   if (!state || !state->hasBeenBuilt || state->hasUnrenderedChanges || state->needsFullRebuild ||
