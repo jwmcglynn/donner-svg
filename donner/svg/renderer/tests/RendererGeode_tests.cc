@@ -11880,8 +11880,13 @@ TEST_F(RendererGeodeTest, SubmissionBoundariesDoNotChangePixels) {
 
   RendererGeode byDefault = createRenderer();
   byDefault.draw(document);
-  EXPECT_THAT(byDefault.lastFrameTimings().counters.commandBuffers,
-              testing::Eq(aloneCounters.commandBuffers));
+  const geode::GeodeCounters defaultCounters = byDefault.lastFrameTimings().counters;
+  EXPECT_THAT(defaultCounters.commandBuffers, testing::Eq(aloneCounters.commandBuffers));
+  if (sharedDevice()->isVulkan()) {
+    ASSERT_THAT(defaultCounters.commandBuffers, testing::Le(64u))
+        << "premise: the scene fits in one submission on Vulkan";
+    EXPECT_THAT(defaultCounters.submits, testing::Eq(1u));
+  }
   editor::tests::CompareBitmapToBitmap(byDefault.takeSnapshot(), expected, "default_submissions",
                                        editor::tests::PixelmatchIdentityParams());
 }
