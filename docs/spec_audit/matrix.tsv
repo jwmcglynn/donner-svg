@@ -1641,7 +1641,7 @@ interactivity_accessibility	feat:svg2/interact-use-instance-listeners	conformant
 interactivity_accessibility	feat:svg2/interact-a-link-hit-region	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-a-nested-links-inert	divergent	low	S	yes
 interactivity_accessibility	feat:svg2/interact-a-activation	partial	low	M	yes
-interactivity_accessibility	feat:svg2/interact-a-link-in-text	conformant	-	-	yes
+interactivity_accessibility	feat:svg2/interact-a-link-in-text	partial	low	S	yes
 interactivity_accessibility	feat:svg2/interact-focus-model	missing	low	M	no
 interactivity_accessibility	feat:svg2/interact-focus-focusable-set	missing	low	M	no
 interactivity_accessibility	feat:svg2/interact-focus-sequential-order	missing	low	M	no

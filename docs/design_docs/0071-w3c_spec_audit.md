@@ -432,7 +432,7 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         [text_font_properties](../spec_audit/text_font_properties.md).
 - [ ] **Milestone 9: interaction, accessibility and animation (16 to 29 days)**
   - [ ] Per-character text hit testing; the nested link rule (4 to 7 days).
-        `feat:svg2/interact-hit-text-character-cells`,
+        `feat:svg2/interact-hit-text-character-cells`, `feat:svg2/interact-a-link-in-text`,
         `feat:svg2/interact-a-nested-links-inert` in
         [interactivity_accessibility](../spec_audit/interactivity_accessibility.md).
   - [ ] A focus model with `tabindex` order (4 to 8 days). `feat:svg2/interact-focus-*` in
@@ -948,6 +948,7 @@ attributes are not applicable without a script engine.
 | `feat:svg2/interact-hit-stroke-region`                                                     | partial   | low    | M      | Dash gaps are hit, and point hit tests ignore `vector-effect: non-scaling-stroke`.                                  |
 | `feat:svg2/interact-hit-text-paint-and-visibility`                                         | divergent | low    | S      | Text with `fill="none" stroke="none"` still hits under the painted values.                                          |
 | `feat:svg2/interact-a-nested-links-inert`                                                  | divergent | low    | S      | A nested link resolves to the innermost link.                                                                       |
+| `feat:svg2/interact-a-link-in-text`                                                        | partial   | low    | S      | An `a` inside `text` is found, but not if `pointer-events="none"` on the `text` stops the hit.                      |
 | `feat:css-ui-4/cursor-ua-link-rule`                                                        | divergent | low    | S      | The built-in `:link` cursor rule is discarded by the selector parser.                                               |
 
 ### Painting properties
