@@ -1309,7 +1309,9 @@ std::optional<ParseDiagnostic> SVGElement::setStyleImpl(std::string_view style) 
     candidate = *existing;
   }
   const bool parsed = candidate.setStyle(style);
-  if (parsed && !SyncExpandedStylePayload(handle_, candidate)) {
+  // INVARIANT: Removing the style only frees memory, so it is never refused. If the properties that
+  // remain do not fit, the element keeps the charge that it had.
+  if (parsed && !SyncExpandedStylePayload(handle_, candidate) && !style.empty()) {
     if (auto* existing = handle_.try_get<components::StyleComponent>(access)) {
       existing->styleParseRejected = true;
     }
