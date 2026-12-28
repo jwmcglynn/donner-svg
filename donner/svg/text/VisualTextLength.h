@@ -27,8 +27,8 @@ struct VisualLengthCell {
  * negative shifts can make overlap. Its length is the distance between the outer edges of its
  * cells. Adjust an element after its descendants: from then on the cells of an adjusted element
  * keep their size, and those of one island keep their distances. Cells of other elements between
- * the islands keep their size too. Text after the element moves with its end, up to the next
- * absolute position.
+ * the islands keep their size too, and `spacingAndGlyphs` leaves the gaps around them alone. Text
+ * after the element moves with its end, up to the next absolute position.
  *
  * @see https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm
  */
@@ -86,8 +86,12 @@ private:
 
   bool spend(size_t visits);
   bool sameBlock(size_t first, size_t second) const;
-  /// The distance from the end of the previous cell. One adjusted element keeps its inner gaps.
-  Linear gapBefore(size_t index) const;
+  /// The distance from the end of the previous cell. It takes a scale when both cells are \p inside
+  /// the element that is adjusted, unless one adjusted descendant owns them.
+  Linear gapBefore(size_t index, bool inside) const;
+  /// The advance of a cell, which takes a scale when it is \p inside the element that is adjusted
+  /// and no adjusted descendant owns it.
+  Linear lengthOf(size_t index, bool inside) const;
   std::optional<double> startOf(size_t index);
 
   /// Calls \p fn with both edges of every member, relative to the start of the first one, when the

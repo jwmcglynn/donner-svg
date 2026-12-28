@@ -403,6 +403,24 @@ TEST(SVGBidiTextTests, NestedTextLengthMayBeSplitByReordering) {
   check("", "<textPath href='#p'>" + std::string(kContent) + "</textPath>");
 }
 
+TEST(SVGBidiTextTests, SplitTextLengthKeepsTheSpacingOfOtherText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The child holds `b` and `C`, and the spaced letters `D` and `E` lie between them.
+  const auto layOut = [](std::string_view length) {
+    return LayOut("x='50' y='40'", "a<tspan " + std::string(length) +
+                                       ">bC</tspan><tspan letter-spacing='5'>DE</tspan>f");
+  };
+  const TextGeometry natural = layOut("");
+  const TextGeometry adjusted = layOut("textLength='90' lengthAdjust='spacingAndGlyphs'");
+  EXPECT_THAT(adjusted.visualLines("abCDEf"), ElementsAre("abEDCf"));
+  EXPECT_THAT(adjusted.inlineLength(1, 2), DoubleNear(90.0, 1e-6));
+  EXPECT_THAT(adjusted.inlineLength(3, 2), DoubleNear(natural.inlineLength(3, 2), 1e-6))
+      << "the distance between D and E";
+  EXPECT_THAT(adjusted.inlineSpan(2, 1).first - adjusted.inlineSpan(3, 1).second,
+              DoubleNear(natural.inlineSpan(2, 1).first - natural.inlineSpan(3, 1).second, 1e-6))
+      << "the distance between D and C";
+}
+
 TEST(SVGBidiTextTests, NestedTextLengthMayMoveBackward) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // The shift moves the Hebrew letters of the child back over its first letter.

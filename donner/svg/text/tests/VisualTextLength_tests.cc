@@ -79,6 +79,18 @@ TEST_F(VisualTextLengthTest, IslandsReachTheLengthAroundOtherText) {
                                           Edges(100.0 / 3, 130.0 / 3), Edges(130.0 / 3, 60)));
 }
 
+TEST_F(VisualTextLengthTest, ScalingKeepsTheGapsAroundOtherText) {
+  // The second and third character belong to another element, which has letter spacing.
+  VisualTextLength text = lengths({{.start = 0, .length = 10},
+                                   {.start = 10, .length = 10},
+                                   {.start = 25, .length = 10},
+                                   {.start = 40, .length = 10}});
+  const std::vector<size_t> members = {0, 3};
+  ASSERT_TRUE(text.adjust(members, 90, LengthAdjust::SpacingAndGlyphs));
+  EXPECT_THAT(text.extent(members), Optional(DoubleNear(90, kTolerance)));
+  EXPECT_THAT(text.place(), ElementsAre(Edges(0, 30), Edges(30, 40), Edges(45, 55), Edges(60, 90)));
+}
+
 TEST_F(VisualTextLengthTest, ParentKeepsTheCharactersOfAnInterleavedChild) {
   for (const LengthAdjust mode : {LengthAdjust::Spacing, LengthAdjust::SpacingAndGlyphs}) {
     SCOPED_TRACE(mode);

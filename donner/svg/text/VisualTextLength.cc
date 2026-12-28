@@ -42,10 +42,16 @@ std::optional<double> VisualTextLength::startOf(size_t index) {
   return cells_[current].value.start + distance;
 }
 
-VisualTextLength::Linear VisualTextLength::gapBefore(size_t index) const {
+VisualTextLength::Linear VisualTextLength::gapBefore(size_t index, bool inside) const {
   const Cell& cell = cells_[index];
-  return sameBlock(index - 1, index) ? Linear{cell.gap, 0}
-                                     : Linear{cell.fixedGap, cell.gap - cell.fixedGap};
+  return inside && !sameBlock(index - 1, index) ? Linear{cell.fixedGap, cell.gap - cell.fixedGap}
+                                                : Linear{cell.gap, 0};
+}
+
+VisualTextLength::Linear VisualTextLength::lengthOf(size_t index, bool inside) const {
+  const Cell& cell = cells_[index];
+  return inside && cell.block == kNoBlock ? Linear{0, cell.value.length}
+                                          : Linear{cell.value.length, 0};
 }
 
 template <typename Fn>
@@ -58,8 +64,10 @@ bool VisualTextLength::visit(std::span<const size_t> members, const Fn& fn) {
   std::optional<double> origin;
   Linear end;
   auto member = members.begin();
+  bool previousOwned = false;
   for (size_t index = first; index <= last; ++index) {
     const Cell& cell = cells_[index];
+    const bool owned = *member == index;
     Linear start;
     if (index != first && cell.value.absolute) {
       if (!origin && !(origin = startOf(first))) {
@@ -67,15 +75,14 @@ bool VisualTextLength::visit(std::span<const size_t> members, const Fn& fn) {
       }
       start.constant = cell.value.start - *origin;
     } else if (index != first) {
-      start = end + gapBefore(index);
+      start = end + gapBefore(index, previousOwned && owned);
     }
-    const bool owned = *member == index;
-    const bool adjustable = owned && cell.block == kNoBlock;
-    end = start + (adjustable ? Linear{0, cell.value.length} : Linear{cell.value.length, 0});
+    end = start + lengthOf(index, owned);
     if (owned) {
       fn(start, end);
       ++member;
     }
+    previousOwned = owned;
   }
   return true;
 }
@@ -158,18 +165,15 @@ bool VisualTextLength::addSpacing(std::span<const size_t> members, double target
 }
 
 void VisualTextLength::scaleCells(std::span<const size_t> members, double scale) {
-  auto member = members.begin();
-  for (size_t index = members.front(); index <= members.back(); ++index) {
+  for (size_t position = 0; position < members.size(); ++position) {
+    const size_t index = members[position];
     Cell& cell = cells_[index];
-    if (index != members.front() && !sameBlock(index - 1, index)) {
-      cell.gap = cell.fixedGap + (cell.gap - cell.fixedGap) * scale;
+    if (position > 0 && members[position - 1] + 1 == index) {
+      cell.gap = gapBefore(index, /*inside=*/true).at(scale);
     }
-    if (*member == index) {
-      ++member;
-      if (cell.block == kNoBlock) {
-        cell.value.length *= scale;
-        cell.value.scale *= scale;
-      }
+    if (cell.block == kNoBlock) {
+      cell.value.length *= scale;
+      cell.value.scale *= scale;
     }
   }
 }
