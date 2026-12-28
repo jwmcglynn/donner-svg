@@ -629,6 +629,16 @@ public:
   bool dispatchAnimationEvent(std::string_view name, const SVGElement& target, bool bubbles = true,
                               std::span<const SVGElement> instancePath = {});
 
+  /**
+   * Deliver a named event to declarative timing at exactly the given elements. Use this if event
+   * listeners ran before, because they can move or remove the elements that the event reaches.
+   *
+   * @param name Event name, at most 128 bytes.
+   * @param path Elements of this document that the event reaches, found before the listeners ran.
+   * @return Whether a runtime timing instance was retained; secure documents reject events.
+   */
+  bool dispatchAnimationEventToPath(std::string_view name, std::span<const SVGElement> path);
+
   /** Schedule a begin instance for an attached animation element. An end that was scheduled for the
    * same time before, and ended no interval, does not apply to the new one.
    * @param animation Animation element in this document.

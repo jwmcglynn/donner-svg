@@ -484,6 +484,15 @@ private:
   PointerPath pathAt(const Vector2d& point);
 
   /**
+   * Get the elements at which declarative animations get an event.
+   *
+   * @param scopes Where the event is sent, not empty.
+   * @param bubbles Whether the event bubbles.
+   */
+  static std::vector<SVGElement> AnimationPath(std::span<const DomEvent::Scope> scopes,
+                                               bool bubbles);
+
+  /**
    * Send one event to listeners and to the declarative animations that wait for it.
    *
    * @param type Name of the event.

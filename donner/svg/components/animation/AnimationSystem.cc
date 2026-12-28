@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "donner/base/VectorMap.h"
@@ -883,8 +884,8 @@ Entity ResolveAnimationEventSource(Registry& registry, const AnimationTimeSpecif
 
 bool StageMatchingEvents(Registry& registry, Entity animation,
                          const std::optional<std::string>& value, Entity defaultTarget,
-                         std::string_view event, const VectorSet<Entity>& path, double time,
-                         bool begin, bool futureOnly, AnimationResourceBudget& budget,
+                         std::string_view event, const std::unordered_set<Entity>& path,
+                         double time, bool begin, bool futureOnly, AnimationResourceBudget& budget,
                          std::vector<PendingAnimationEvent>& pending) {
   if (!value) {
     return true;
@@ -913,7 +914,7 @@ bool StageMatchingEvents(Registry& registry, Entity animation,
 
 bool StageAnimationMouseEvent(Registry& registry, Entity entity,
                               const AnimationTimingComponent& timing, std::string_view eventName,
-                              const VectorSet<Entity>& path, double time,
+                              const std::unordered_set<Entity>& path, double time,
                               AnimationResourceBudget& budget,
                               std::vector<PendingAnimationEvent>& pending) {
   const auto& state = registry.get<AnimationStateComponent>(entity);
@@ -1102,8 +1103,20 @@ bool AnimationSystem::dispatchMouseEvent(Registry& registry, Entity targetEntity
 bool AnimationSystem::dispatchEvent(Registry& registry, Entity targetEntity, std::string_view name,
                                     bool bubbles, double documentTime,
                                     std::span<const Entity> instancePath) {
-  if (name.empty() || name.size() > 128 || !registry.valid(targetEntity) ||
-      !std::isfinite(documentTime)) {
+  if (!registry.valid(targetEntity)) {
+    return false;
+  }
+  VectorSet<Entity> path = MouseEventPath(registry, targetEntity, bubbles);
+  for (Entity instanceSource : instancePath) {
+    path.insert(instanceSource);
+  }
+  return dispatchEventToPath(registry, std::span<const Entity>(path.begin(), path.end()), name,
+                             documentTime);
+}
+
+bool AnimationSystem::dispatchEventToPath(Registry& registry, std::span<const Entity> path,
+                                          std::string_view name, double documentTime) {
+  if (name.empty() || name.size() > 128 || !std::isfinite(documentTime)) {
     return false;
   }
   const auto animations =
@@ -1112,10 +1125,7 @@ bool AnimationSystem::dispatchEvent(Registry& registry, Entity targetEntity, std
   if (!ResolveAnimationTimeline(registry, animations, documentTime, budget)) {
     return false;
   }
-  auto path = MouseEventPath(registry, targetEntity, bubbles);
-  for (Entity instanceSource : instancePath) {
-    path.insert(instanceSource);
-  }
+  const std::unordered_set<Entity> reached(path.begin(), path.end());
   std::vector<PendingAnimationEvent> pending;
   for (Entity entity : animations) {
     const auto& timing = registry.get<AnimationTimingComponent>(entity);
@@ -1123,7 +1133,7 @@ bool AnimationSystem::dispatchEvent(Registry& registry, Entity targetEntity, std
     AddOptionalAnimationSourceBytes(timing.beginValue, sourceBytes);
     AddOptionalAnimationSourceBytes(timing.endValue, sourceBytes);
     if (!budget.reserveAnimation(sourceBytes) ||
-        !StageAnimationMouseEvent(registry, entity, timing, name, path, documentTime, budget,
+        !StageAnimationMouseEvent(registry, entity, timing, name, reached, documentTime, budget,
                                   pending)) {
       return false;
     }
