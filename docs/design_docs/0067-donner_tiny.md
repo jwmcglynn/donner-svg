@@ -11,7 +11,7 @@ budget covers it.\
 
 Donner Tiny is the smallest configuration of Donner's SVG engine, for programs that show SVG files
 and cannot spend much space on it. It keeps the SVG parser, the DOM and CSS, draws with the CPU
-renderer, and leaves out the large optional parts:
+renderer, and leaves out the large optional parts. This is the goal for both configurations:
 
 | Feature                 | Donner Tiny           | Full Donner                     | Setting that changes it |
 | ----------------------- | --------------------- | ------------------------------- | ----------------------- |
@@ -20,6 +20,11 @@ renderer, and leaves out the large optional parts:
 | Text                    | Basic                 | Full: HarfBuzz, FreeType, WOFF2 | `text`, `text_full`     |
 | Filters                 | Not linked            | Included                        | `filters`               |
 | Scripting               | Not linked            | Included                        | `scripting`             |
+
+Today, Tiny does not draw filters but still links the code that reads them (Milestone 2). Full Donner
+is not the default yet ([#3855](https://github.com/jwmcglynn/donner-svg/issues/3855)): without
+settings, a build has tiny-skia, basic text and filters. The `scripting` setting does not exist yet
+([0027-2](0027-2-scripting.md)).
 
 Tiny is a set of defaults, not a fork. Each feature can be added back on its own, and there is one
 parser, one DOM and one renderer interface to maintain.
@@ -47,7 +52,7 @@ parser, one DOM and one renderer interface to maintain.
 
 ## Next Steps
 
-- Record the baseline in [Size](#size).
+- Measure `donner_wasm` for the baseline in [Size](#size).
 - Split the filters into their own library (Milestone 2).
 
 ## Implementation Plan
@@ -56,7 +61,9 @@ parser, one DOM and one renderer interface to maintain.
   - [x] `--config=tiny` selects tiny-skia and basic text, without filters
   - [x] The `tiny` test variant builds the same configuration, and a `no_text` variant covers the
         tests whose results depend on text
-  - [ ] Measure the baseline
+  - [x] Measure the native baseline
+  - [ ] Measure the WebAssembly baseline, with `text=true`: `--config=wasm` turns text off, so its
+        size profile does not measure Tiny as defined here
 - [ ] Milestone 2: Filters as an optional library
   - [ ] Link `FilterSystem` and the filter graph only when filters are built in
   - [ ] Move the `SVGFilterElement` and `SVGFE*Element` classes into an optional target
@@ -116,10 +123,24 @@ that Arabic and Indic scripts need. `text_full = True` adds it.
 
 ## Size
 
-Not measured yet. The baseline will record the revision, platform and flags for:
+The baseline for `//examples:svg_to_png`, a native program that parses, draws and writes a PNG file:
 
-- `svg_to_png`, a native program that parses, draws and writes a PNG file; and
-- `donner_wasm`, the WebAssembly renderer module.
+| Configuration        |     Bytes | Difference from Tiny |
+| -------------------- | --------: | -------------------: |
+| `--config=tiny`      | 5,285,815 |                      |
+| Tiny without text    | 4,829,863 |             -455,952 |
+| Tiny without WebP    | 5,182,871 |             -102,944 |
+| Tiny with filters    | 5,423,843 |             +138,028 |
+| Default              | 5,423,843 |             +138,028 |
+| `--config=text-full` | 6,325,459 |           +1,039,644 |
+
+Tiny with filters and the default configuration are the same program. Tiny still
+links the filter elements and `FilterSystem`, which are part of the core libraries; Milestone 2 removes
+them.
+
+Built for x86-64 Linux at revision `01033021c` with the changes that introduce this table, using `-c opt`,
+`-Os`, `-ffunction-sections`, `-fdata-sections`, `-fvisibility-inlines-hidden`, `--gc-sections` and
+`--icf=safe`, with Tracy off. `donner_wasm`, the WebAssembly renderer module, is not measured yet.
 
 `tools/ci/native_linked_size.py` measures the native program. It counts the bytes of the program itself
 and leaves out symbols and debug information. [Design 0055](0055-binary_size.md) describes the flags
@@ -132,7 +153,8 @@ that reduce the size of any configuration.
 | Unit tests pass in Tiny                               | The `tiny` variant of `donner_cc_test`, part of `bazel test //...`                     |
 | Unit tests pass without text                          | The `no_text` variant                                                                  |
 | Tiny links no omitted feature                         | `tiny_dependency_audit_test`, a `configured_dependency_audit_test` (Milestone 2)       |
-| A document with filters survives reading and saving   | `document_parity_tests` in the `tiny` variant                                          |
+| A document with filters survives reading and saving   | DOM tests in the `tiny` variant (Milestone 2)                                          |
+| `donner.tiny()` and `--config=tiny` agree             | `tiny_settings_test`                                                                   |
 | The settings work in a project that depends on Donner | BCR Preflight, which builds an external module (Milestone 3)                           |
 | The size stays within its budget                      | `native_linked_size_budget_test` and the WebAssembly package size checks (Milestone 4) |
 
@@ -141,7 +163,10 @@ Until Milestones 2 to 4 are complete, their rows are plans and not guarantees.
 ## Security and Privacy
 
 Tiny reads the same untrusted files with the same parser and limits as Full Donner. It has less code
-that processes them: no filter graph, no FreeType, HarfBuzz or WOFF2 decoder, and no script engine.
+that processes them: no FreeType, HarfBuzz or WOFF2 decoder, and no script engine. Until Milestone 2,
+it still builds the graph of each filter and loads the images that the graph uses, within the same
+limits, although it draws neither. An element whose filter exceeds a limit is hidden, as in every
+configuration.
 
 ## Reversibility
 
@@ -159,7 +184,7 @@ The setting is a build option. An application that needs a feature back changes 
 
 ## Open Questions
 
-- **Does Tiny include WebP images and threads?** Both are on by default in Full Donner. The baseline
-  shows what they cost.
+- **Does Tiny include WebP images and threads?** Both are on by default in Full Donner. WebP costs
+  102,944 bytes; threads are not measured yet.
 - **Should animation be optional too?** It is part of Tiny now. If the baseline shows that it is one
   of the largest parts, it could become a setting like filters.
