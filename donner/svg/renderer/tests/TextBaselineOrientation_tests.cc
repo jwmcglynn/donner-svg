@@ -331,6 +331,41 @@ TEST_P(TextBaselineOrientationTest, BaselineShiftBottomAlignsWithTheLineUnderEdg
               ElementsAre(DoubleNear(0.0, kTolerance), DoubleNear(20.0, kTolerance)));
 }
 
+TEST_P(TextBaselineOrientationTest, LineRelativeShiftsAlignLayoutBoundsWithLeading) {
+  // Half of the leading, `line-height` less ascent and descent, is on each side of a box.
+  struct Case {
+    std::string_view textLineHeight;
+    std::string_view spanLineHeight;
+    double top;
+    double center;
+    double bottom;
+  };
+  for (const Case& c : {
+           // The line spans [-131.2, 68.8] and `b` spans [-65.6, 34.4].
+           Case{"2", "inherit", -65.6, -15.6, 34.4},
+           // Both boxes are 200px high; `b` spans [-115.6, 84.4].
+           Case{"200px", "inherit", -15.6, -15.6, -15.6},
+           // Negative leading: the line spans [-81.2, 18.8] and `b` spans [-40.6, 9.4].
+           Case{"1", "inherit", -40.6, -15.6, 9.4},
+           // The line spans [-102.4, 40] and `b` spans [-25.6, -5.6].
+           Case{"normal", "20px", -76.8, -15.6, 45.6},
+       }) {
+    SCOPED_TRACE(std::string(c.textLineHeight) + " / " + std::string(c.spanLineHeight));
+    const auto place = [&](std::string_view shift) {
+      return layout("<text font-size='100' style='line-height:" + std::string(c.textLineHeight) +
+                    "'>A<tspan font-size='50' style='line-height:" + std::string(c.spanLineHeight) +
+                    "' baseline-shift='" + std::string(shift) + "'>b</tspan></text>")
+          .yPositions();
+    };
+    EXPECT_THAT(place("top"),
+                ElementsAre(DoubleNear(0.0, kTolerance), DoubleNear(c.top, kTolerance)));
+    EXPECT_THAT(place("center"),
+                ElementsAre(DoubleNear(0.0, kTolerance), DoubleNear(c.center, kTolerance)));
+    EXPECT_THAT(place("bottom"),
+                ElementsAre(DoubleNear(0.0, kTolerance), DoubleNear(c.bottom, kTolerance)));
+  }
+}
+
 TEST_P(TextBaselineOrientationTest, LineRelativeShiftMovesNestedContentAsOneUnit) {
   EXPECT_THAT(layout("<text font-size='100'>A<tspan font-size='50' baseline-shift='top'>b"
                      "<tspan font-size='20'>c</tspan></tspan></text>")
