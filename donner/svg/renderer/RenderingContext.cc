@@ -512,8 +512,8 @@ public:
     }
 
     // INVARIANT: Elements such as `<mask>` and `<pattern>` draw their content only in shadow trees.
-    // Do not resolve a mask or clip path on them in the light tree, or they take the shadow tree
-    // entities that the real users of that mask need.
+    // Do not resolve a mask or clip path on them in the light tree, or its content is built for an
+    // element that draws nothing.
     bool isShadowOnlyInLightTree = false;
 
     if (const auto* behavior = dataHandle.try_get<RenderingBehaviorComponent>()) {
@@ -2001,9 +2001,9 @@ public:
 
     PaintResolvedReference augmented = *ref;
     if (augmented.contextRemap && augmented.contextRemap->resolveAtDrawTime) {
-      // INVARIANT: Keep the stored remap of a draw-time marker context unchanged. The renderer
-      // driver goes through the contexts in between at draw time, so a change here would apply
-      // twice.
+      // INVARIANT: Do not compose a transform here, and keep the original context bounds. The
+      // renderer driver computes the transform from the active marker context at draw time, and
+      // would overwrite it.
       return augmented;
     }
 
@@ -3088,7 +3088,7 @@ bool PathIsWithinDocumentDistance(const StrokeHitPath& hitPath, const Vector2d& 
   Vector2d current;
   for (const Path::Command& command : hitPath.path.commands()) {
     // INVARIANT: A ClosePath has no points of its own, but refers to the start of its subpath. Take
-    // that one point, or its closing line would be missed.
+    // that one point, or points.back() below reads out of bounds.
     const std::span<const Vector2d> points = hitPath.path.points().subspan(
         command.pointIndex, std::max<std::size_t>(1, Path::pointsPerVerb(command.verb)));
     if (command.verb != Path::Verb::MoveTo &&
@@ -3984,7 +3984,7 @@ bool WidenedSegmentsMatchRect(const Path& path, const Transform2d& documentFromL
   Vector2d current;
   for (const Path::Command& command : path.commands()) {
     // INVARIANT: A ClosePath has no points of its own, but refers to the start of its subpath. Take
-    // that one point, or its closing line would be missed.
+    // that one point, or points.back() below reads out of bounds.
     const std::span<const Vector2d> points = path.points().subspan(
         command.pointIndex, std::max<std::size_t>(1, Path::pointsPerVerb(command.verb)));
     if (command.verb != Path::Verb::MoveTo &&
@@ -4671,9 +4671,9 @@ RenderingContext::ComputedComponentsResult RenderingContext::computeFrameStylesF
   if (importsReloaded) {
     renderState.requestFullStyleRecompute();
   }
-  // INVARIANT: Discard the computed styles only here. Both style passes below compute only entities
-  // without a computed style: the first the document tree, the second the shadow-tree clones
-  // instantiated after it.
+  // INVARIANT: Discard the computed styles only here, or the document tree is computed twice. Both
+  // style passes below compute only entities without a computed style: the first the document tree,
+  // the second the shadow-tree clones instantiated after it.
   if (renderState.hasBeenBuilt && renderState.needsFullStyleRecompute) {
     StyleSystem::discardComputedStylesForFullRestyle(registry_);
   } else if (importsReloaded) {
