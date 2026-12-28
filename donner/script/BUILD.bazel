@@ -41,8 +41,10 @@ donner_cc_test(
     srcs = ["tests/ScriptEngine_tests.cc"],
     shard_count = 4,
     deps = [
+        ":quickjs_symbols",
         ":script_engine",
         "@com_google_gtest//:gtest_main",
+        "@quickjs-ng//:quickjs",
     ],
 )
 

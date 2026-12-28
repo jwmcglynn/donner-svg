@@ -59,7 +59,7 @@ error inside the engine itself.** See [Security](#security-and-privacy).
 
 ## Next Steps
 
-- Complete Milestone 4, starting with nested calls into the engine.
+- Complete Milestone 4 with the DOM bindings.
 
 ## Implementation Plan
 
@@ -74,9 +74,9 @@ error inside the engine itself.** See [Security](#security-and-privacy).
   - [x] `SVGScriptElement` in every build. It keeps its text and is never rendered:
         `SVGScriptElement_tests.cc` in `svg_core_render_tests`
 - [ ] Milestone 4: Reading and changing the document from a script
-  - [ ] Calls into the engine from inside a call, and the lifetime and threading rules:
-        `script_lifetime_tests` and `script_concurrency_tests`
-  - [ ] `document`, elements, attributes, text and tree changes
+  - [x] Calls into the engine from inside a call, from one thread at a time: `script_engine_tests`
+  - [ ] `document`, elements, attributes, text and tree changes, with the lifetime rules:
+        `script_dom_tests`, `script_lifetime_tests` and `script_concurrency_tests`
   - [ ] Selectors, `classList` and `style`
   - [ ] `script_dom_fuzzer`: random scripts over random documents
 - [ ] Milestone 5: Events in scripts
@@ -401,7 +401,7 @@ end the application, which is an accepted risk; `script_engine_fuzzer` looks for
 | Each limit of one run stops the script and reports itself, also if the script catches the exception                                       | `script_engine_tests`, one test per limit                                                                                      |
 | Long built-in calls, text searches, sorting and parsing reach the time limit                                                              | `ScriptBuiltInTimeTest` in `script_engine_tests`                                                                               |
 | Each limit of the bindings does so too, and leaves the document usable                                                                    | `script_dom_tests`                                                                                                             |
-| A limit that is reached inside a nested call ends the engine only when the outermost call returns                                         | `script_lifetime_tests`                                                                                                        |
+| A limit that is reached inside a nested call ends the engine only when the outermost call returns                                         | `script_engine_tests`                                                                                                          |
 | The document is freed although a script keeps elements and listeners in global variables                                                  | `script_lifetime_tests`                                                                                                        |
 | An event reaches the script listeners of an element that is removed while the event is sent                                               | `script_lifetime_tests`                                                                                                        |
 | Creating, listening to and removing elements again and again, also in one call, stays within the limits                                   | `script_lifetime_tests`                                                                                                        |
