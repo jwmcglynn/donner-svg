@@ -21,7 +21,6 @@
 #include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementFactory.h"
-#include "donner/svg/ElementText.h"
 #include "donner/svg/FilterAttributes.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGQuerySelector.h"
@@ -1551,7 +1550,7 @@ void UpdateDescriptiveAncestorWithinBudget(EntityHandle ancestor) {
     ResetOverLimitDescriptiveComponent(ancestor, "Descriptive text content has too many chunks");
     return;
   }
-  const RcString text(details::ReadTextContent(ancestor));
+  const RcString text(components::ReadTextContent(ancestor));
   auto& budget = ancestor.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
   const std::optional<std::size_t> bytes =
       components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(text.size(),
