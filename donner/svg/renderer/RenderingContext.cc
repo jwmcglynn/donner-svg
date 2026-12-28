@@ -4790,7 +4790,6 @@ void PopulateAndStyleOffscreenBranch(Registry& registry, Entity entity, ShadowBr
   const std::optional<size_t> maybeInstanceIndex = createShadowTreeSystem().populateInstance(
       EntityHandle(registry, entity), computedShadow, branchType, targetEntity, href, warningSink);
   if (maybeInstanceIndex) {
-    // Apply styles to the tree.
     const std::span<const Entity> shadowEntities =
         computedShadow.offscreenShadowEntities(maybeInstanceIndex.value());
     StyleSystem().computeStylesFor(registry, shadowEntities, warningSink);
