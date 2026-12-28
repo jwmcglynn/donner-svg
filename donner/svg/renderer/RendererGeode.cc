@@ -6363,14 +6363,26 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return geode::StrokeFlattenToleranceFor(deviceFromLocalTransform);
   }
 
-  /// Record a freshly flattened stroke outline for the perf/regression
-  /// counters. Cache hits do not call this, so the counter measures the
-  /// flattening work a frame actually performed - and, because the point count
-  /// scales with the flattening density, it is the observable signal that the
-  /// tolerance tracked the device scale.
-  void countStrokeOutline(const Path& strokedOutline) {
-    ++counters.strokeOutlineFlattens;
-    counters.strokeOutlinePoints += strokedOutline.points().size();
+  /// Builds the stroke outline of \p geometry and records it for the perf/regression counters.
+  /// Cache hits do not call this, so the counters measure the flattening work a frame actually
+  /// performed - and, because the point count scales with the flattening density, it is the
+  /// observable signal that the tolerance tracked the device scale.
+  /// @param geometry Path to stroke.
+  /// @param style Stroke to expand.
+  /// @param flattenTolerance Tolerance in the space of \p geometry; see \ref
+  ///   strokeFlattenTolerance.
+  /// @return The outline, or an empty path when the stroke has no area or was refused.
+  Path buildStrokeOutline(const Path& geometry, const StrokeStyle& style, double flattenTolerance) {
+    bool refused = false;
+    Path outline =
+        geometry.strokeToFill(style, flattenTolerance, /*usedCoarserOutline=*/nullptr, &refused);
+    if (refused) {
+      ++counters.strokeOutlinesRefused;
+    } else if (!outline.empty()) {
+      ++counters.strokeOutlineFlattens;
+      counters.strokeOutlinePoints += outline.points().size();
+    }
+    return outline;
   }
 
   // --------------------------------------------------------------------
@@ -7047,11 +7059,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (geometryBudget->rejected()) {
         break;
       }
-      Path stroked = glyph.strokeToFill(style, strokeFlattenTolerance());
+      Path stroked = buildStrokeOutline(glyph, style, strokeFlattenTolerance());
       if (stroked.empty()) {
         continue;
       }
-      countStrokeOutline(stroked);
       const std::optional<std::size_t> bytes = stroked.retainedBytes();
       if (!bytes.has_value() || !geometryBudget->reserve(0u, 0u, *bytes)) {
         geometryBudget->reject();
@@ -7252,11 +7263,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       }
       // Device-aware flattening, as in every other renderer-side stroke.
       const Path stroked =
-          path.strokeToFill(*decorationPaint.strokeStyle, strokeFlattenTolerance());
+          buildStrokeOutline(path, *decorationPaint.strokeStyle, strokeFlattenTolerance());
       if (stroked.empty()) {
         return;
       }
-      countStrokeOutline(stroked);
       const TextShape shape = textShape(shapes, stroked);
       if (decorationPaint.gradientStroke != nullptr) {
         drawPaintedPathAgainst(textBoundsPath, stroked, *decorationPaint.gradientStroke,
@@ -9501,11 +9511,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         return fromVariant(cache, *hit);
       }
 
-      Path stroked = geometry.strokeToFill(strokeStyle, flattenTolerance);
+      Path stroked = buildStrokeOutline(geometry, strokeStyle, flattenTolerance);
       if (stroked.empty()) {
         return result;  // strokedPath stays null.
       }
-      countStrokeOutline(stroked);
       const FillRule fillRule = FillRule::NonZero;
       std::optional<geode::EncodedPath> encoded = encodeGeometry(stroked, fillRule);
       if (!encoded.has_value()) {
@@ -9534,11 +9543,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return result;
     }
     // No-entity fallback: compute and admit into Impl-local scratch buffers.
-    strokeScratchPath = geometry.strokeToFill(strokeStyle, flattenTolerance);
+    strokeScratchPath = buildStrokeOutline(geometry, strokeStyle, flattenTolerance);
     if (strokeScratchPath.empty()) {
       return result;
     }
-    countStrokeOutline(strokeScratchPath);
     result.strokedPath = &strokeScratchPath;
     result.fillRule = FillRule::NonZero;
     strokeScratchEncode = encodeGeometry(strokeScratchPath, result.fillRule);

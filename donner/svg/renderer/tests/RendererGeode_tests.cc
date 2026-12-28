@@ -8591,6 +8591,67 @@ TEST_F(RendererGeodeTest, DrawsBeforeAGradientStopRefusalAreKept) {
   }
 }
 
+/// A refused stroke ends the frame as on the CPU renderer: what was drawn before it stays, its own
+/// fill included, and nothing after it is drawn.
+TEST_F(RendererGeodeTest, RefusedStrokeEndsTheFrameLikeTinySkia) {
+  struct StrokeCase {
+    std::string_view label;
+    std::string_view fill;  // What the refused element draws before its stroke.
+    std::string_view element;
+  };
+  const std::array<StrokeCase, 7> cases = {{
+      {"many_dashes", "",
+       R"svg(<path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.05"/>)svg"},
+      {"many_dashes_of_a_filled_shape",
+       R"svg(<rect x="40" y="8" width="32" height="32" fill="#20a020"/>)svg",
+       R"svg(<rect x="40" y="8" width="32" height="32" fill="#20a020" stroke="red" stroke-width="4" stroke-dasharray="0.00001"/>)svg"},
+      {"many_dashes_by_path_length", "",
+       R"svg(<path d="M4 24H124" pathLength="1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/>)svg"},
+      {"many_dashes_in_a_layer", "",
+       R"svg(<g opacity="0.5"><path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.05"/></g>)svg"},
+      {"many_dashes_of_text", "",
+       R"svg(<text x="40" y="40" font-size="40" fill="none" stroke="red" stroke-dasharray="0.00001">ab</text>)svg"},
+      {"dash_length_is_not_finite", "",
+       R"svg(<path d="M-1e308 24H1e308" stroke="red" stroke-width="8" stroke-dasharray="5"/>)svg"},
+      {"many_outline_points", "",
+       R"svg(<path d="M0 24H60000" stroke="red" stroke-width="40" stroke-linecap="round" stroke-dasharray="1"/>)svg"},
+  }};
+  constexpr std::string_view kBefore = R"svg(<rect width="32" height="48" fill="#2020d0"/>)svg";
+  constexpr std::string_view kAfter =
+      R"svg(<rect x="96" width="32" height="48" fill="#d0d020"/>)svg";
+  for (const StrokeCase& strokeCase : cases) {
+    SCOPED_TRACE(strokeCase.label);
+    const std::string source = GradientTestDocument(
+        "", std::string(kBefore) + std::string(strokeCase.element) + std::string(kAfter));
+    const std::string prefix =
+        GradientTestDocument("", std::string(kBefore) + std::string(strokeCase.fill));
+
+    std::optional<SVGDocument> document;
+    std::optional<SVGDocument> referenceDocument;
+    std::optional<SVGDocument> prefixDocument;
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, referenceDocument));
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(prefix, prefixDocument));
+
+    RendererTinySkia reference;
+    reference.draw(*referenceDocument);
+    RendererGeode renderer = createRenderer();
+    renderer.draw(*document);
+    EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
+    EXPECT_TRUE(reference.resourceStats().drawBudgetRejected);
+    EXPECT_TRUE(renderer.resourceStats().drawBudgetRejected);
+
+    const RendererBitmap actual = renderer.takeSnapshot();
+    editor::tests::CompareBitmapToBitmap(actual, RenderWithTinySkia(*prefixDocument),
+                                         "refused_stroke_keeps_" + std::string(strokeCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(
+        actual, reference.takeSnapshot(),
+        "refused_stroke_matches_cpu_" + std::string(strokeCase.label),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// A draw the frame's geometry budget refuses keeps the draws before it too: a solid rect, then a
 /// path with more encoded items than the lowered frame limit leaves, then another rect. The frame
 /// must equal the unbounded rendering of the first rect alone.

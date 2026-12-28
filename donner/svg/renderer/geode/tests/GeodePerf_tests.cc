@@ -1876,6 +1876,47 @@ TEST_F(GeodePerfTest, ManyStopGradient_StopConversionsStayWithinTheFrameBudget) 
   }
 }
 
+/// A frame stops at the first stroke whose outline is refused, however many follow it. A dash count
+/// above the frame's limit is known before any outline is built. The other strokes have few enough
+/// dashes, and their outlines are refused for their points, so the first one is built.
+TEST_F(GeodePerfTest, RefusedStrokes_FrameStopsAtTheFirst) {
+  auto device = sharedDevice();
+  ASSERT_TRUE(device) << "GeodeDevice::CreateHeadless failed";
+  struct RefusedStroke {
+    const char* label;
+    const char* element;
+    std::uint64_t refusedOutlines;
+  };
+  for (const RefusedStroke& refused :
+       {RefusedStroke{"too many dashes",
+                      R"svg(<path d="M-1000000 50H1000000" stroke="red" stroke-width="2"
+                                  stroke-linecap="round" stroke-dasharray="0.05"/>)svg",
+                      0u},
+        RefusedStroke{"too many outline points",
+                      R"svg(<path d="M0 50H60000" stroke="red" stroke-width="40"
+                                  stroke-linecap="round" stroke-dasharray="1"/>)svg",
+                      1u}}) {
+    SCOPED_TRACE(refused.label);
+    std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">)svg";
+    for (int i = 0; i < 100; ++i) {
+      source += refused.element;
+    }
+    source += "</svg>";
+    SVGDocument document = ParsePerfDocument(source);
+    RendererGeode renderer(device);
+    for (int frame = 0; frame < 2; ++frame) {
+      SCOPED_TRACE(frame);
+      renderer.draw(document);
+      const geode::GeodeCounters c = renderer.lastFrameTimings().counters;
+      printCounters("RefusedStrokes", c);
+      EXPECT_EQ(c.strokeOutlinesRefused, refused.refusedOutlines);
+      EXPECT_EQ(c.strokeOutlineFlattens, 0u);
+      EXPECT_TRUE(renderer.resourceStats().drawBudgetRejected);
+    }
+  }
+}
+
 /// A gradient the fill batch resolved but did not take is drawn from that resolution, so its
 /// stops are converted once. A `<use>` repeats a rect filled with a 3-stop gradient in the same
 /// frame; the batch declines the repeat, which is then drawn directly.
