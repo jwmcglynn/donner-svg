@@ -50,12 +50,10 @@ void* ReallocateFilled(void* memory, std::size_t oldSize, std::size_t newSize) {
 }  // namespace
 }  // namespace donner::svg
 
-// The same decoders as in third_party/BUILD.stb.
+// The same decoder as in third_party/BUILD.stb.
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
-#define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
-#define STBI_ONLY_GIF
 #define STBI_MALLOC(size) donner::svg::AllocateFilled(size)
 #define STBI_REALLOC_SIZED(memory, oldSize, newSize) \
   donner::svg::ReallocateFilled(memory, oldSize, newSize)
