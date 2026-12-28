@@ -961,6 +961,24 @@ TEST(OpenTypeSvgGlyphRendererTest, ForbiddenOrUnboundableContentMakesTheGlyphIne
   }
 }
 
+TEST(OpenTypeSvgGlyphRendererTest, PaintInADataUrlUsesItsFallback) {
+  // The limits of a glyph document cover its own bytes, so it must not parse another document.
+  constexpr std::string_view kGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect y="-2048" width="1024" height="2048" fill="url(data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3ClinearGradient%20id=%22g%22%3E%3Cstop%20stop-color=%22red%22/%3E%3C/linearGradient%3E%3C/svg%3E#g) lime"/>
+      <rect x="1024" y="-2048" width="1024" height="2048" fill="url(data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3ClinearGradient%20id=%22g%22%3E%3Cstop%20stop-color=%22red%22/%3E%3C/linearGradient%3E%3C/svg%3E#g)"/>
+    </svg>)svg";
+  const RendererBitmap bitmap =
+      RenderGlyphDocument(kGlyph, SolidGlyphContext(css::RGBA(0, 0, 255, 255)));
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(bitmap, Vector2i(30, 40), Vector2i(4, 4)),
+      SolidPatch({0, 255, 0, 255}), "svg_glyph_data_url_fallback",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(bitmap, Vector2i(62, 40), Vector2i(4, 4)), SolidPatch({0, 0, 0, 0}),
+      "svg_glyph_data_url_without_fallback", editor::tests::PixelmatchIdentityParams());
+}
+
 /// A glyph document of exactly \p elements elements: the root, one square and empty groups. The
 /// groups carry no attributes, so the element bound applies before the parsed payload bound.
 std::string DocumentWithElements(std::size_t elements) {

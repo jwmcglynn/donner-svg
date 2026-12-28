@@ -68,6 +68,7 @@ std::vector<uint64_t> SubDocumentCache::admissionFingerprint(
 
 bool SubDocumentCache::bindFamily(Registry& registry) {
   familyBound_ = true;
+  ++familyBinds_;
   admission_ = SubDocumentAdmission::Bind(registry, limits_);
   if (!admission_) {
     securityStats_.rejected = true;

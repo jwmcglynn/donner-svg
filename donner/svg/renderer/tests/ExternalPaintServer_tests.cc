@@ -23,16 +23,25 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
+#include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/paint/LinearGradientComponent.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 
+using testing::_;
+using testing::AllOf;
+using testing::ElementsAre;
+using testing::Field;
+using testing::Gt;
 using testing::IsEmpty;
+using testing::IsTrue;
 using testing::Le;
 using testing::Lt;
+using testing::Ne;
 using testing::Optional;
 using testing::SizeIs;
 
@@ -134,6 +143,25 @@ components::SubDocumentCache::SecurityStats CacheStats(SVGDocument& document) {
   return cache != nullptr ? cache->securityStats() : components::SubDocumentCache::SecurityStats();
 }
 
+/// How often each of three frames of \p document walks everything that the document retains, to
+/// check the limits for embedded documents. A shape changes before each frame but the first.
+std::vector<size_t> FamilyBindsPerFrame(SVGDocument& document) {
+  std::vector<size_t> result;
+  size_t before = 0;
+  for (int frame = 0; frame < 3; ++frame) {
+    if (frame != 0) {
+      Get(document, "rect").setAttribute("width", std::to_string(frame));
+    }
+    Draw(document);
+    const DocumentReadAccess access = document.readAccess();
+    const auto* cache = access.registry().ctx().find<components::SubDocumentCache>();
+    const size_t after = cache != nullptr ? cache->familyBinds() : 0;
+    result.push_back(after - before);
+    before = after;
+  }
+  return result;
+}
+
 /// A linear gradient from \p from to \p to.
 std::string Linear(std::string_view from, std::string_view to, std::string_view attributes = "") {
   return "<linearGradient id=\"g\" " + std::string(attributes) + "><stop stop-color=\"" +
@@ -145,10 +173,11 @@ std::string Linear(std::string_view from, std::string_view to, std::string_view 
 struct PaintUse {
   std::string_view label;
   std::function<std::string(std::string_view paint)> content;
+  bool drawsText = false;
 };
 
-const std::vector<PaintUse>& PaintUses() {
-  static const std::vector<PaintUse> uses = {
+std::vector<PaintUse> PaintUses() {
+  std::vector<PaintUse> uses = {
       {"fill",
        [](std::string_view paint) {
          return "<rect x=\"2\" y=\"4\" width=\"28\" height=\"20\" fill=\"" + std::string(paint) +
@@ -163,23 +192,27 @@ const std::vector<PaintUse>& PaintUses() {
        [](std::string_view paint) {
          return "<text x=\"1\" y=\"26\" font-size=\"28\" fill=\"" + std::string(paint) +
                 "\">AB</text>";
-       }},
+       },
+       /*drawsText=*/true},
       {"span_fill",
        [](std::string_view paint) {
          return "<text x=\"1\" y=\"26\" font-size=\"28\">A<tspan fill=\"" + std::string(paint) +
                 "\">B</tspan></text>";
-       }},
+       },
+       /*drawsText=*/true},
       {"span_stroke",
        [](std::string_view paint) {
          return "<text x=\"1\" y=\"26\" font-size=\"28\">A<tspan fill=\"none\" stroke-width=\"3\" "
                 "stroke=\"" +
                 std::string(paint) + "\">B</tspan></text>";
-       }},
+       },
+       /*drawsText=*/true},
       {"decoration",
        [](std::string_view paint) {
          return "<text x=\"1\" y=\"24\" font-size=\"28\" text-decoration=\"underline\" fill=\"" +
                 std::string(paint) + "\"><tspan fill=\"black\">AB</tspan></text>";
-       }},
+       },
+       /*drawsText=*/true},
       {"use",
        [](std::string_view paint) {
          return "<defs><rect id=\"r\" width=\"20\" height=\"20\"/></defs>"
@@ -195,6 +228,9 @@ const std::vector<PaintUse>& PaintUses() {
                 std::string(paint) + "\"/>";
        }},
   };
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+    std::erase_if(uses, [](const PaintUse& use) { return use.drawsText; });
+  }
   return uses;
 }
 
@@ -218,7 +254,7 @@ TEST(ExternalPaintServerTests, PaintsLikeAGradientInTheDocument) {
       const std::string label = std::string(gradient.label) + "_" + std::string(use.label);
       SCOPED_TRACE(label);
       const std::string expected = gradient.gradient + use.content("url(#g)");
-      EXPECT_TRUE(DrawHost(expected).pixels != DrawHost(use.content("none")).pixels)
+      EXPECT_THAT(DrawHost(expected).pixels, Ne(DrawHost(use.content("none")).pixels))
           << "The gradient must be visible for the comparison to mean anything";
       ExpectSameDrawing(use.content(PaintUrl(gradient.gradient)), expected, label);
     }
@@ -495,7 +531,7 @@ TEST(ExternalPaintServerTests, PreparesAnUnchangedDocumentOnce) {
   };
 
   Draw(document);
-  ASSERT_TRUE(parsedDocument.has_value());
+  ASSERT_THAT(parsedDocument, Optional(_));
   EXPECT_EQ(LinearGradientCount(document), static_cast<size_t>(kGradients));
   // The first preparation can make the document larger, so the next frame may admit it again.
   Get(document, "rect").setAttribute("width", "29");
@@ -515,6 +551,56 @@ TEST(ExternalPaintServerTests, PreparesAnUnchangedDocumentOnce) {
   changed.replace(changed.find("red"), 3, "lime");
   ExpectDraws(document, changed + rects(local, 25), "changed_document");
   EXPECT_EQ(preparations(), 2u);
+}
+
+/// The walk over the document can be long, so neither more URLs nor more IDs may repeat it.
+TEST(ExternalPaintServerTests, ChecksTheLimitsOnceInAFrameForAnyNumberOfUrls) {
+  constexpr size_t kFilters = 200;
+  std::string filters;
+  for (size_t i = 0; i < kFilters; ++i) {
+    filters += "<filter id=\"f" + std::to_string(i) + "\"><feOffset/></filter>";
+  }
+  const auto rects = [](const std::function<std::string(const std::string&)>& paint, int count) {
+    std::string result;
+    for (int i = 0; i < count; ++i) {
+      result += "<rect width=\"9\" height=\"9\" fill=\"" + paint(std::to_string(i)) + "\"/>";
+    }
+    return result;
+  };
+  const std::string gradient = Linear("red", "blue");
+  const struct {
+    std::string_view label;
+    std::function<std::string(const std::string& number)> paint;
+    size_t documents;
+  } cases[] = {
+      {"broken_data",
+       [](const std::string& number) {
+         return "url(data:image/svg+xml;base64,!!!!" + number + "#g)";
+       },
+       0},
+      {"broken_documents",
+       [](const std::string& number) { return "url(data:image/svg+xml,%3Ca" + number + "#g)"; }, 0},
+      {"ids_of_a_broken_url",
+       [](const std::string& number) {
+         return "url(data:image/svg+xml;base64,!!!!#g" + number + ")";
+       },
+       0},
+      {"ids_of_a_document",
+       [&](const std::string& number) { return PaintUrl(gradient, "g" + number); }, 1},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.label);
+    SVGDocument one = Parse(Host(filters + rects(test.paint, 1)));
+    SVGDocument many = Parse(Host(filters + rects(test.paint, 300)));
+    const std::vector<size_t> expected = FamilyBindsPerFrame(one);
+    EXPECT_THAT(expected, ElementsAre(1u, Le(1u), 0u));
+    EXPECT_EQ(FamilyBindsPerFrame(many), expected);
+    EXPECT_EQ(CacheStats(many).documents, test.documents);
+
+    const DocumentReadAccess access = many.readAccess();
+    EXPECT_EQ(access.registry().view<const components::ComputedFilterComponent>().size(), kFilters)
+        << "The walk must have something to visit";
+  }
 }
 
 TEST(ExternalPaintServerTests, UrlsPastTheDocumentLimitUseTheFallback) {
@@ -537,9 +623,10 @@ TEST(ExternalPaintServerTests, UrlsPastTheDocumentLimitUseTheFallback) {
   renderer.draw(document, warnings);
 
   const components::SubDocumentCache::SecurityStats stats = CacheStats(document);
-  EXPECT_TRUE(stats.rejected);
-  ASSERT_GT(stats.documents, 0u);
-  ASSERT_THAT(stats.documents, Lt(static_cast<size_t>(kCount)));
+  using Stats = components::SubDocumentCache::SecurityStats;
+  ASSERT_THAT(stats, AllOf(Field("rejected", &Stats::rejected, IsTrue()),
+                           Field("documents", &Stats::documents,
+                                 AllOf(Gt(0u), Lt(static_cast<size_t>(kCount))))));
   const std::string expected =
       Linear("red", "red") +
       cells([&](int i) { return static_cast<size_t>(i) < stats.documents ? "url(#g)" : "lime"; });
@@ -655,6 +742,45 @@ TEST(ExternalPaintServerTests, RefusesAParserThatIsNotSecureStatic) {
                         DrawHost("<rect width=\"32\" height=\"32\" fill=\"lime\"/>"),
                         "external_paint_not_secure", PixelmatchIdentityParams());
   EXPECT_THAT(warnings.warnings(), SizeIs(1));
+}
+
+/// `feImage` draws its element after the render tree is complete, unless the element is in the
+/// tree itself.
+TEST(ExternalPaintServerTests, ReachesAnElementThatFeImageDraws) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not available";
+  }
+  const std::string redBlue = Linear("red", "blue");
+  const std::string limeBlack = Linear("lime", "black", "gradientTransform=\"rotate(45)\"");
+  for (const bool inTree : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "in the render tree " << inTree);
+    const auto content = [inTree](std::string_view paint, std::string_view width) {
+      const std::string shape =
+          "<rect id=\"s\" x=\"2\" y=\"2\" width=\"12\" height=\"20\" fill=\"" + std::string(paint) +
+          "\"/>";
+      // The white cover leaves only the drawing of the filter to see.
+      return (inTree ? shape : "<defs>" + shape + "</defs>") +
+             "<rect width=\"32\" height=\"24\" fill=\"white\"/>"
+             "<filter id=\"f\" filterUnits=\"userSpaceOnUse\" width=\"32\" height=\"32\">"
+             "<feImage href=\"#s\"/></filter>"
+             "<rect width=\"32\" height=\"32\" filter=\"url(#f)\"/>"
+             "<rect id=\"other\" y=\"26\" width=\"" +
+             std::string(width) + "\" height=\"4\" fill=\"purple\"/>";
+    };
+    ASSERT_THAT(DrawHost(redBlue + content("url(#g)", "8")).pixels,
+                Ne(DrawHost(content("none", "8")).pixels));
+
+    SVGDocument document = Parse(Host(content(PaintUrl(redBlue), "8")));
+    ExpectDraws(document, redBlue + content("url(#g)", "8"), "fe_image");
+    EXPECT_EQ(LinearGradientCount(document), 1u);
+    Get(document, "#other").setAttribute("width", "20");
+    ExpectDraws(document, redBlue + content("url(#g)", "20"), "fe_image_unrelated_change");
+    ExpectDraws(document, redBlue + content("url(#g)", "20"), "fe_image_no_change");
+    EXPECT_EQ(LinearGradientCount(document), 1u);
+    Get(document, "#s").setAttribute("fill", PaintUrl(limeBlack));
+    ExpectDraws(document, limeBlack + content("url(#g)", "20"), "fe_image_new_fill");
+    EXPECT_EQ(LinearGradientCount(document), 1u);
+  }
 }
 
 /// A layer that the compositor keeps between frames is drawn again when its gradient changes.
