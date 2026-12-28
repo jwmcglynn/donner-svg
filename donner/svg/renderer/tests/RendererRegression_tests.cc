@@ -16880,5 +16880,25 @@ TEST_F(RendererRegressionTests, DynamicNestedViewportEditUpdatesUserSpaceGradien
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// SPEC: CSS Masking 1, `view-box`: the reference box is positioned at the origin of the coordinate
+// system that the `viewBox` attribute establishes, and has the size of the `viewBox`.
+TEST_F(RendererRegressionTests, ClipPathViewBoxStartsAtTheOrigin) {
+  for (const char* clipPath : {"view-box", "inset(0) view-box",
+                               "polygon(0 0, 100% 0, 100% 100%, "
+                               "0 100%) view-box"}) {
+    SCOPED_TRACE(clipPath);
+    // The box spans 0 to 32 in user space, and the canvas shows 16 to 48.
+    const RendererBitmap actual = RenderFullSvgDocument64(
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"
+             viewBox="16 16 32 32"><rect x="16" y="16" width="32" height="32" fill="#008000"
+             style="clip-path: )svg") +
+        clipPath + R"svg("/></svg>)svg");
+    EXPECT_THAT(PixelAt(actual, 16, 16), testing::ElementsAre(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 48, 16), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(actual, 16, 48), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(actual, 48, 48), testing::ElementsAre(0, 0, 0, 0));
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
