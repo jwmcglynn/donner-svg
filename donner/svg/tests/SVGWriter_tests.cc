@@ -377,7 +377,7 @@ TEST_P(SVGWriterInsertedNamespaceTests, NewElementsStayInTheSvgNamespace) {
   const auto written = WriteSvg(document);
   ASSERT_THAT(written, HoldsValue(HasSubstr(GetParam().expected)));
 
-  const SVGDocument reparsed = ParseOrFail(written.value());
+  SVGDocument reparsed = ParseOrFail(written.value());
   const std::optional<SVGElement> rect = reparsed.querySelector("#to > g > rect");
   ASSERT_THAT(rect, testing::Ne(std::nullopt)) << written.value();
   EXPECT_THAT(rect->type(), testing::Eq(ElementType::Rect)) << written.value();
