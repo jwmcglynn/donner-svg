@@ -147,13 +147,23 @@ donner_cc_fuzzer(
     deps = [":base64"],
 )
 
+# Shared by the fuzzers of the PNG decoder and of the image loader.
+donner_cc_library(
+    name = "png_fuzz_file",
+    testonly = True,
+    hdrs = ["tests/PngFuzzFile.h"],
+    visibility = ["//donner/svg/resources:__pkg__"],
+    deps = ["//third_party:zlib"],
+)
+
 donner_cc_fuzzer(
     name = "png_decoder_structured_fuzzer",
+    testonly = True,
     srcs = ["tests/PngDecoder_structured_fuzzer.cc"],
     corpus = "tests/png_decoder_structured_corpus",
     deps = [
         ":png_decoder",
-        "//third_party:zlib",
+        ":png_fuzz_file",
     ],
 )
 
