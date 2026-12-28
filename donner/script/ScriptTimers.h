@@ -14,8 +14,9 @@ namespace donner::script {
 class ClassBuilder;
 class DomObjects;
 
-/// Time of a document, from its start.
-using ScriptTime = std::chrono::duration<double>;
+/// Time of a document, from its start. This is a whole number, because sums of rounded numbers
+/// would drift, and an interval would then miss a time that it should reach.
+using ScriptTime = std::chrono::duration<std::int64_t, std::micro>;
 
 /// What a script asked for.
 enum class TimerKind : std::uint8_t {

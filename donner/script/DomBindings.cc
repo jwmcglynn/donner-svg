@@ -55,7 +55,9 @@ std::optional<ScriptError> DomBindings::setTime(std::chrono::duration<double> ti
   constexpr std::chrono::duration<double> kMaximum(9e9);
   const std::optional<ScriptError> error = engine_->call([&](JSContext* context) {
     if (const std::optional<svg::SVGDocument> document = objects_->document()) {
-      objects_->timers().advance(context, *objects_, std::clamp(time, -kMaximum, kMaximum));
+      objects_->timers().advance(
+          context, *objects_,
+          std::chrono::round<ScriptTime>(std::clamp(time, -kMaximum, kMaximum)));
     }
     return true;
   });

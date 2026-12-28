@@ -30,7 +30,7 @@ std::vector<JSValue> ElementsOf(JSContext* context, JSValueConst array) {
 }
 
 /// Run the callback of a timer. Returns whether there was no exception.
-bool RunCallback(JSContext* context, DomObjects& objects, JSValueConst callback,
+bool RunCallback(JSContext* context, DomObjects& objects, TimerKind kind, JSValueConst callback,
                  JSValueConst arguments) {
   if (JS_IsString(callback)) {
     std::size_t length = 0;
@@ -43,8 +43,13 @@ bool RunCallback(JSContext* context, DomObjects& objects, JSValueConst callback,
     return true;
   }
   std::vector<JSValue> values = ElementsOf(context, arguments);
+  // SPEC: HTML, "timer initialization steps": `this` is the global object. "Run the animation frame
+  // callbacks" gives no value for it.
+  const JSValue self =
+      kind == TimerKind::AnimationFrame ? JS_UNDEFINED : JS_GetGlobalObject(context);
   const JSValue result =
-      JS_Call(context, callback, JS_UNDEFINED, static_cast<int>(values.size()), values.data());
+      JS_Call(context, callback, self, static_cast<int>(values.size()), values.data());
+  JS_FreeValue(context, self);
   for (const JSValue& value : values) {
     JS_FreeValue(context, value);
   }
@@ -90,7 +95,8 @@ JSValue AddTimer(DomCall& call) {
     JS_FreeValue(context, arguments);
     return DomCall::limitReached();
   }
-  return JS_NewInt64(context, timers.add(kKind, code, arguments, Milliseconds(std::max(delay, 0))));
+  return JS_NewInt64(
+      context, timers.add(kKind, code, arguments, std::chrono::milliseconds(std::max(delay, 0))));
 }
 
 /// `clearTimeout`, which is the same as `clearInterval`, and `cancelAnimationFrame`.
@@ -168,20 +174,21 @@ bool ScriptTimers::run(JSContext* context, DomObjects& objects, std::int64_t id)
   }
   const JSValue callback = JS_DupValue(context, timer->callback);
   JSValue arguments = JS_DupValue(context, timer->arguments);
-  if (timer->kind == TimerKind::Interval) {
+  const TimerKind kind = timer->kind;
+  if (kind == TimerKind::Interval) {
     // INVARIANT: The times keep their distance, except after a jump over several of them.
     const ScriptTime next = timer->due + timer->interval;
     timer->due = next > now_ ? next : now_ + timer->interval;
   } else {
-    if (timer->kind == TimerKind::AnimationFrame) {
+    if (kind == TimerKind::AnimationFrame) {
       JS_FreeValue(context, arguments);
       JSValue time = JS_NewFloat64(context, Milliseconds(now_).count());
       arguments = JS_NewArrayFrom(context, 1, &time);
     }
-    remove(context, timer->kind == TimerKind::AnimationFrame, id);
+    remove(context, kind == TimerKind::AnimationFrame, id);
   }
   const bool succeeded =
-      !JS_IsException(arguments) && RunCallback(context, objects, callback, arguments);
+      !JS_IsException(arguments) && RunCallback(context, objects, kind, callback, arguments);
   JS_FreeValue(context, callback);
   JS_FreeValue(context, arguments);
   return succeeded;

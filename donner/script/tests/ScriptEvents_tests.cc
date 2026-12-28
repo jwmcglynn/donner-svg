@@ -62,6 +62,19 @@ TEST_F(ScriptEventsTest, ListenersRunInTheOrderOfTheDom) {
                         "document up 3"));
 }
 
+TEST_F(ScriptEventsTest, RemovingAListenerReadsOnlyTheCaptureOption) {
+  EXPECT_THAT(run("const read = [];"
+                  "const options = { get capture() { read.push('capture'); return true; },"
+                  "  get once() { read.push('once'); }, get passive() { read.push('passive'); } };"
+                  "const f = () => log('f');"
+                  "rect.addEventListener('click', f, options); read.push('remove');"
+                  "rect.removeEventListener('click', f, options);"),
+              Eq(std::nullopt));
+  EXPECT_THAT(evaluate("read.join()"), Eq("capture,once,passive,remove,capture"));
+  send("click");
+  EXPECT_THAT(log(), Eq(""));
+}
+
 TEST_F(ScriptEventsTest, EventShowsWhereItIs) {
   run("group.addEventListener('click', function(e) {"
       "log(e.type, e.target === rect, e.currentTarget === group, this === group, e.isTrusted); });"

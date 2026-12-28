@@ -115,6 +115,7 @@ struct ListenerArguments {
   svg::EventListenerOptions options;
 };
 
+/// Read what identifies a listener. The other options keep their default values.
 std::optional<ListenerArguments> ReadListenerArguments(DomCall& call) {
   std::optional<std::string> type = call.text(0);
   if (!type) {
@@ -131,9 +132,19 @@ std::optional<ListenerArguments> ReadListenerArguments(DomCall& call) {
     result.options.capture = JS_ToBool(call.context(), options) == 1;
     return result;
   }
-  if (!ReadFlag(call.context(), options, "capture", result.options.capture) ||
-      !ReadFlag(call.context(), options, "once", result.options.once) ||
-      !ReadFlag(call.context(), options, "passive", result.options.passive)) {
+  if (!ReadFlag(call.context(), options, "capture", result.options.capture)) {
+    return std::nullopt;
+  }
+  return result;
+}
+
+/// Read the arguments of `addEventListener`.
+std::optional<ListenerArguments> ReadNewListenerArguments(DomCall& call) {
+  std::optional<ListenerArguments> result = ReadListenerArguments(call);
+  const JSValueConst options = call.argument(2);
+  if (result && JS_IsObject(options) &&
+      (!ReadFlag(call.context(), options, "once", result->options.once) ||
+       !ReadFlag(call.context(), options, "passive", result->options.passive))) {
     return std::nullopt;
   }
   return result;
@@ -154,7 +165,7 @@ std::vector<ScriptListener>::iterator FindListener(JSContext* context,
 JSValue AddEventListener(DomCall& call) {
   std::optional<Target> target = ThisTarget(call);
   const std::optional<ListenerArguments> arguments =
-      target ? ReadListenerArguments(call) : std::nullopt;
+      target ? ReadNewListenerArguments(call) : std::nullopt;
   if (!arguments) {
     return JS_EXCEPTION;
   }

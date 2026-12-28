@@ -67,6 +67,26 @@ TEST_F(ScriptTimersTest, IntervalKeepsItsDistance) {
   EXPECT_THAT(logAt(20), Eq("20"));
 }
 
+/// The sums of these steps are not exact, neither here nor in the application.
+TEST_F(ScriptTimersTest, IntervalRunsAtEachOfItsTimes) {
+  EXPECT_THAT(run("var count = 0; setInterval(() => ++count, 10)"), Eq(std::nullopt));
+  std::chrono::duration<double> time(0);
+  for (int i = 1; i <= 1000; ++i) {
+    time += std::chrono::duration<double>(0.01);
+    EXPECT_THAT(bindings->setTime(time), Eq(std::nullopt));
+    ASSERT_THAT(evaluate("count"), Eq(std::to_string(i)));
+  }
+}
+
+TEST_F(ScriptTimersTest, OnlyTimersGetTheGlobalObjectAsThis) {
+  EXPECT_THAT(
+      run("function strict(name) { 'use strict'; log(name, this === globalThis); }"
+          "setTimeout(strict, 1, 'timeout'); setInterval(strict, 1, 'interval');"
+          "requestAnimationFrame(function() { 'use strict'; log('frame', this === undefined); })"),
+      Eq(std::nullopt));
+  EXPECT_THAT(logAt(1), Eq("timeout true,interval true,frame true"));
+}
+
 TEST_F(ScriptTimersTest, IntervalRunsOnceAfterAJump) {
   EXPECT_THAT(run("setInterval(() => log(performance.now()), 10)"), Eq(std::nullopt));
   EXPECT_THAT(logAt(1000), Eq("1000"));
