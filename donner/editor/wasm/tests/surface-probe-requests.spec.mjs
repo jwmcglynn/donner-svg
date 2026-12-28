@@ -44,6 +44,20 @@ class Worker extends EventEmitter {
     this.emit("close");
   }
 }
+class Page extends EventEmitter {
+  constructor(workers) {
+    super();
+    this.current = workers;
+  }
+  workers() {
+    return [...this.current];
+  }
+  /** Report the crash and drop the workers, as Playwright does. */
+  crash() {
+    this.current = [];
+    this.emit("crash");
+  }
+}
 function fixture(context, workers, controls = []) {
   context.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 5000 });
   context.after(async () => {
@@ -51,15 +65,7 @@ function fixture(context, workers, controls = []) {
     for (const control of controls) control.resolve(false);
     await setImmediate();
   });
-  return {
-    registry: createSurfaceProbeRegistry(1000),
-    page: {
-      current: workers,
-      workers() {
-        return [...this.current];
-      },
-    },
-  };
+  return { registry: createSurfaceProbeRegistry(1000), page: new Page(workers) };
 }
 async function advance(context, milliseconds) {
   context.mock.timers.tick(milliseconds);
@@ -199,4 +205,44 @@ test("ordinary observations do not reuse a late discovery sample", async (contex
   assert.deepEqual(await registry.evaluate([worker], readProbe), [{ frames: 2 }]);
   assert.equal(worker.calls.length, 3);
   assert.equal(worker.maximumPending, 1);
+});
+
+test("a page crash during installation fails the request at once", async (context) => {
+  const reply = deferred();
+  const worker = new Worker({ replies: new Map([[installProbe, [reply]]]) });
+  const { registry, page } = fixture(context, [worker], [reply]);
+  const installation = registry.install(page, installProbe);
+  reply.reject(new Error("worker.evaluate: Page crashed"));
+  await assert.rejects(installation, /Page crashed/);
+});
+
+test("a page crash during an observation fails the request at once", async (context) => {
+  const reply = deferred();
+  const worker = new Worker({ replies: new Map([[readProbe, [reply]]]) });
+  const { registry, page } = fixture(context, [worker], [reply]);
+  assert.equal(await registry.install(page, installProbe), 1);
+  const observation = registry.evaluate([worker], readProbe);
+  reply.reject(new Error("worker.evaluate: Target crashed"));
+  await assert.rejects(observation, /Target crashed/);
+});
+
+test("a crash that leaves no workers still fails every later request", async (context) => {
+  const worker = new Worker();
+  const { registry, page } = fixture(context, [worker]);
+  assert.equal(await registry.install(page, installProbe), 1);
+  page.crash();
+  await assert.rejects(registry.install(page, installProbe), /Page crashed/);
+  await assert.rejects(registry.findOwner(page, readOwner), /Page crashed/);
+  assert.throws(() => registry.workers(page), /Page crashed/);
+});
+
+test("a worker that closes or fails without a page crash still answers null", async (context) => {
+  const worker = new Worker({ replies: new Map([[readProbe, [deferred()]]]) });
+  const [reply] = worker.replies.get(readProbe);
+  const { registry, page } = fixture(context, [worker], [reply]);
+  assert.equal(await registry.install(page, installProbe), 1);
+  const observation = registry.evaluate([worker], readProbe);
+  reply.reject(new Error("worker.evaluate: ReferenceError: probe is not defined"));
+  assert.deepEqual(await observation, [null]);
+  assert.equal(await registry.install(page, installProbe), 1);
 });

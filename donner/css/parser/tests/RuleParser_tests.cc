@@ -128,4 +128,13 @@ TEST(RuleParser, ParseStylesheet) {
   EXPECT_THAT(RuleParser::ParseStylesheet("-->"), ElementsAre());
 }
 
+TEST(RuleParser, ParseRuleKeepsNoPartOfAnOversizedRule) {
+  std::string rule = "rule { x:";
+  for (int i = 0; i < 10'000; ++i) {
+    rule += " v";
+  }
+  rule += "; }";
+  EXPECT_THAT(RuleParser::ParseRule(rule), Optional(InvalidRuleType()));
+}
+
 }  // namespace donner::css::parser
