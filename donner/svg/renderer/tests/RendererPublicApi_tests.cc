@@ -7847,7 +7847,7 @@ TEST(RendererTinySkiaSecurityTest, PathMeasurementQueriesStopAtExactAggregateCap
   renderer.endFrame();
 }
 
-TEST(RendererTinySkiaSecurityTest, ClipMaskAllocationsStopAtTheSurfaceCountCap) {
+TEST(RendererTinySkiaSecurityTest, OpenClipMasksStopAtTheSurfaceCountCap) {
   RendererTinySkia renderer;
   renderer.beginFrame(RenderViewport{.size = Vector2d(1.0, 1.0), .devicePixelRatio = 1.0});
 
@@ -7855,7 +7855,6 @@ TEST(RendererTinySkiaSecurityTest, ClipMaskAllocationsStopAtTheSurfaceCountCap) 
   clip.clipRect = Box2d::FromXYWH(0.0, 0.0, 1.0, 1.0);
   for (std::size_t i = 1; i < RendererSurfaceBudget::kMaximumSurfaces; ++i) {
     renderer.pushClip(clip);
-    renderer.popClip();
   }
 
   RendererResourceStats stats = renderer.resourceStats();
@@ -7864,10 +7863,40 @@ TEST(RendererTinySkiaSecurityTest, ClipMaskAllocationsStopAtTheSurfaceCountCap) 
   EXPECT_FALSE(stats.surfaceBudgetRejected);
 
   renderer.pushClip(clip);
-  renderer.popClip();
   stats = renderer.resourceStats();
   EXPECT_EQ(stats.surfaceCount, RendererSurfaceBudget::kMaximumSurfaces);
   EXPECT_TRUE(stats.surfaceBudgetRejected);
+  for (std::size_t i = 0; i < RendererSurfaceBudget::kMaximumSurfaces; ++i) {
+    renderer.popClip();
+  }
+  renderer.endFrame();
+}
+
+/// Rectangle clips that follow each other take turns with one mask. A clip path keeps its own.
+TEST(RendererTinySkiaSecurityTest, SiblingRectangleClipsShareOneMask) {
+  RendererTinySkia renderer;
+  renderer.beginFrame(RenderViewport{.size = Vector2d(4.0, 4.0), .devicePixelRatio = 1.0});
+
+  ResolvedClip clip;
+  clip.clipRect = Box2d::FromXYWH(0.0, 0.0, 2.0, 2.0);
+  for (std::size_t i = 0; i < 2u * RendererSurfaceBudget::kMaximumSurfaces; ++i) {
+    renderer.pushClip(clip);
+    renderer.pushClip(clip);
+    renderer.popClip();
+    renderer.popClip();
+  }
+  RendererResourceStats stats = renderer.resourceStats();
+  EXPECT_THAT(stats.surfaceCount, testing::Eq(3u)) << "the frame and two nested clips";
+  EXPECT_THAT(stats.surfaceBudgetRejected, testing::IsFalse());
+
+  ResolvedClip pathClip;
+  pathClip.clipPaths.push_back(
+      {.path = PathBuilder().addEllipse(Box2d::FromXYWH(0.0, 0.0, 4.0, 4.0)).build()});
+  for (int i = 0; i < 2; ++i) {
+    renderer.pushClip(pathClip);
+    renderer.popClip();
+  }
+  EXPECT_THAT(renderer.resourceStats().surfaceCount, testing::Eq(5u));
   renderer.endFrame();
 }
 
@@ -7963,12 +7992,13 @@ TEST(RendererTinySkiaSecurityTest, RetainedClipEpochMasksHaveAFrameSurfaceEnvelo
       RendererSurfaceBudget::kMaximumSurfaces - 1u - kRetainedClipMasks;
   for (std::size_t i = 0; i < admittedClipMasks; ++i) {
     renderer.pushClip(clip);
-    renderer.popClip();
   }
   EXPECT_EQ(renderer.resourceStats().surfaceCount, RendererSurfaceBudget::kMaximumSurfaces);
   renderer.pushClip(clip);
-  renderer.popClip();
   EXPECT_TRUE(renderer.resourceStats().surfaceBudgetRejected);
+  for (std::size_t i = 0; i <= admittedClipMasks; ++i) {
+    renderer.popClip();
+  }
   renderer.endFrame();
 
   beginAndCheckEnvelope();

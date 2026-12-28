@@ -15892,6 +15892,77 @@ TEST_F(RendererRegressionTests, NestedViewportsClipInsideTurnedMarkers) {
   EXPECT_THAT(PixelAt(slanted, 38, 30), test::RgbaEq(0, 0, 0, 0)) << "right of the viewport";
 }
 
+/// One path with 300 vertices, 20 to a row, and a 2x2 marker at each. A blue square follows it.
+/// @param markerAttributes Attributes of the marker besides its size.
+/// @param markerContent Content of the marker, in a viewport of 2x2.
+std::string DocumentWith300Markers(std::string_view markerAttributes,
+                                   std::string_view markerContent) {
+  std::string document =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>"
+      "<marker id='m' markerUnits='userSpaceOnUse' markerWidth='2' markerHeight='2' ";
+  document += std::string(markerAttributes) + ">" + std::string(markerContent) + "</marker>";
+  document +=
+      "<path fill='none' marker-start='url(#m)' marker-mid='url(#m)' "
+      "marker-end='url(#m)' d='";
+  for (int i = 0; i < 300; ++i) {
+    document += (i == 0 ? "M" : "L") + std::to_string(i % 20 * 3 + 2) + " " +
+                std::to_string(i / 20 * 3 + 2);
+  }
+  return document + "'/><rect x='56' y='56' width='8' height='8' fill='blue'/></svg>";
+}
+
+/// Each marker clips its content to its viewport, and a clip that has ended does not count
+/// against the clips after it.
+TEST_F(RendererRegressionTests, EveryClippedMarkerOfALongPathIsDrawn) {
+  // The content fits the viewport, so clipping it changes nothing.
+  constexpr std::string_view kFits = "<rect width='2' height='2' fill='red'/>";
+  const RendererBitmap unclipped =
+      RenderFullSvgDocument64(DocumentWith300Markers("overflow='visible'", kFits));
+  EXPECT_THAT(PixelAt(unclipped, 2, 2), test::RgbaEq(255, 0, 0, 255)) << "first marker";
+  EXPECT_THAT(PixelAt(unclipped, 59, 44), test::RgbaEq(255, 0, 0, 255)) << "last marker";
+  EXPECT_THAT(PixelAt(unclipped, 60, 60), test::RgbaEq(0, 0, 255, 255)) << "after the path";
+
+  editor::tests::CompareBitmapToBitmap(RenderFullSvgDocument64(DocumentWith300Markers("", kFits)),
+                                       unclipped, "clipped_markers_that_fit",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // The content is larger than the viewport, so each clip has to cut it, and only there.
+  constexpr std::string_view kLarger = "<rect x='-8' y='-8' width='32' height='32' fill='red'/>";
+  editor::tests::CompareBitmapToBitmap(RenderFullSvgDocument64(DocumentWith300Markers("", kLarger)),
+                                       unclipped, "clipped_markers_that_are_cut",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// The clip of a turned marker is not aligned with the pixels.
+TEST_F(RendererRegressionTests, EveryClippedMarkerOfALongPathIsDrawnWhenTurned) {
+  const RendererBitmap turned = RenderFullSvgDocument64(DocumentWith300Markers(
+      "orient='30' refX='1' refY='1'", "<rect x='-8' y='-8' width='32' height='32' fill='red'/>"));
+  for (int i = 0; i < 300; ++i) {
+    // The vertex is a pixel corner in the middle of the marker.
+    const int x = i % 20 * 3 + 2;
+    const int y = i / 20 * 3 + 2;
+    EXPECT_THAT(PixelAt(turned, x, y)[3], testing::Gt(128)) << "marker " << i;
+  }
+  EXPECT_THAT(PixelAt(turned, 60, 60), test::RgbaEq(0, 0, 255, 255)) << "after the path";
+}
+
+/// The same holds for the viewports of nested `<svg>` elements.
+TEST_F(RendererRegressionTests, EveryNestedViewportOfManyIsDrawn) {
+  std::string nested = "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>";
+  std::string plain = nested;
+  for (int i = 0; i < 300; ++i) {
+    const std::string place = " x='" + std::to_string(i % 20 * 3) + "' y='" +
+                              std::to_string(i / 20 * 3) + "' width='2' height='2'";
+    nested += "<svg" + place + "><rect width='9' height='9' fill='red'/></svg>";
+    plain += "<rect" + place + " fill='red'/>";
+  }
+  const RendererBitmap expected = RenderFullSvgDocument64(plain + "</svg>");
+  EXPECT_THAT(PixelAt(expected, 57, 42), test::RgbaEq(255, 0, 0, 255)) << "last viewport";
+  editor::tests::CompareBitmapToBitmap(RenderFullSvgDocument64(nested + "</svg>"), expected,
+                                       "many_nested_viewports",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 /// The viewport clips the content and the filter applies to the clipped result, so a blur reaches
 /// outside the viewport. The other effects apply after the filter.
 TEST_F(RendererRegressionTests, FiltersReachOutsideTheirNestedViewport) {
