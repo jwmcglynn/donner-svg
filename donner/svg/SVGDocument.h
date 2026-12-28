@@ -578,9 +578,22 @@ public:
    * \ref donner::svg::ProcessingMode::SecureStatic keep their clock but never apply animated
    * values.
    *
+   * If the document runs scripts, this also runs their timers and animation frames that waited for
+   * the time, each at most once. They can change the document. With
+   * \ref donner::svg::ThreadingMode::ConcurrentDom, they do not run while the thread holds access
+   * to the document, and \ref takeScriptDiagnostics reports that.
+   *
    * @param seconds Document time in seconds.
    */
   void setTime(double seconds);
+
+  /**
+   * Return the errors of the document's scripts since the last call, oldest first. Errors during
+   * parsing go to the \ref donner::ParseWarningSink instead. At most 100 errors are kept.
+   *
+   * A script controls the text of its exceptions, so do not trust it.
+   */
+  std::vector<ParseDiagnostic> takeScriptDiagnostics();
 
   /**
    * Get the current document time in seconds.
@@ -912,6 +925,9 @@ private:
    * @param path Elements of this document, found before the listeners ran.
    */
   void dispatchAnimationEventToPath(std::string_view name, std::span<const SVGElement> path);
+
+  /// Set the time for everything but scripts. See \ref setTime.
+  void setAnimationTime(double seconds);
 
   bool scheduleAnimationBoundary(const SVGElement& animation, double offset, bool begin);
   /**
@@ -1248,6 +1264,10 @@ struct SVGDocument::Settings {
    * other in a circle, directly or through others. A thread that draws a document, or refreshes its
    * fonts, keeps the access of that document while it waits for the access of the documents in it,
    * so threads that use documents of such a circle can wait for each other forever.
+   *
+   * Images do not run scripts, so \ref donner::svg::parser::SVGParser runs none while it is called
+   * from this callback. A callback that parses on another thread must set
+   * `SVGParser::Options::runScripts` to false.
    */
   SvgParseCallback svgParseCallback;
 

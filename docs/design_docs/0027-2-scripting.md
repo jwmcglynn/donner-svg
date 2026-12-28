@@ -1,6 +1,7 @@
 # Design: Scripting
 
-**Status:** Draft. Events work in C++, and the engine exists. Documents do not run scripts yet.\
+**Status:** Draft. In builds with the `scripting` setting, documents run their scripts. The setting is
+off by default.\
 **Author:** Claude Opus 5.6\
 **Requested by:** Jeff McGlynn\
 **Created:** 2026-04-12\
@@ -8,8 +9,8 @@
 
 ## Summary
 
-SVG files can contain `<script>` elements and event attributes such as `onclick`. Donner ignores
-both, so interactive drawings are static. This design adds JavaScript as an optional part of Donner:
+SVG files can contain `<script>` elements and event attributes such as `onclick`. Without them,
+interactive drawings are static. This design adds JavaScript as an optional part of Donner:
 
 - **An event system in C++**, useful without any script: `addEventListener` on elements and
   documents, and pointer, focus and document events sent through `DonnerController`.
@@ -59,7 +60,7 @@ error inside the engine itself.** See [Security](#security-and-privacy).
 
 ## Next Steps
 
-- Start Milestone 6 with `DocumentScripts` and event attributes.
+- Measure interactive documents to confirm the default limits.
 
 ## Implementation Plan
 
@@ -83,19 +84,22 @@ error inside the engine itself.** See [Security](#security-and-privacy).
   - [x] `addEventListener`, `dispatchEvent` and event objects: `script_dom_tests`
   - [x] Timers and animation frames: `script_dom_tests`
 - [ ] Milestone 6: Running a document's scripts
-  - [ ] `DocumentScripts` runs `<script>` elements, and `SVGParser` starts it unless
-        `Options::runScripts` is false
-  - [ ] Event attributes such as `onclick`
-  - [ ] The `scripting` setting and the `//donner/script:scripting` flag, off by default
-  - [ ] `--no-scripts` for the `donner-svg` tool
-  - [ ] Golden images for a set of interactive documents, on tiny-skia and Geode
+  - [x] `DocumentScripts` runs `<script>` elements, and `SVGParser` starts it unless
+        `Options::runScripts` is false: `document_scripts_tests`
+  - [x] Event attributes such as `onclick`: `document_scripts_tests`
+  - [x] The `scripting` setting and the `//donner/script:scripting` flag, off by default:
+        `script_dependency_audit_test` and `no_script_dependency_audit_test`
+  - [x] `--no-scripts` for the `donner-svg` tool: `donner_svg_tool_scripts_tests`
+  - [x] Interactive documents look like documents without scripts that show the expected result, on
+        tiny-skia and Geode: `interactive_documents_tests_tiny_skia` and `_geode`
   - [ ] Default limits confirmed with measurements of those documents
 - [ ] Milestone 7: On by default in the Full configuration
-  - [ ] The [threat model](../threat-model.md) and the [getting started page](../getting_started.md)
+  - [x] The [threat model](../threat-model.md) and the [getting started page](../getting_started.md)
         describe scripts, their risk and both ways to turn them off
   - [ ] Every place in the editor that parses a user's file turns scripts off, checked by a test
   - [ ] Preview in the editor. `AsyncSVGDocument::setAnimationTime` has to call `setTime` without holding
         access to the document
+  - [ ] The setting `DONNER_SCRIPTING` for CMake
   - [ ] Turn the setting on in the Full configuration and the editor
 
 ## Proposed Architecture
@@ -179,15 +183,19 @@ options.runScripts = false;            // <script> elements stay in the document
   script here can see the entire document, a script that looks for a later element finds it here and
   does not find it in a browser. Images and fonts are not loaded yet when `load` is sent.
 - **Which scripts run.** `<script>` elements with a JavaScript `type` or none. `type="module"` is
-  skipped with a warning. A `<script>` that is added after parsing does not run.
-- **Event attributes.** An attribute such as `onclick` is an ordinary listener of its element. The
-  host first adds those in the file, in document order and before any script runs. Later it adds one
-  when the attribute is set and removes it with the attribute, so it keeps its place among the other
-  listeners, as in HTML. The event attributes of a copy that `cloneNode` makes, and of elements that a
-  source edit adds, are added too, although other listeners are not copied. Its text is compiled when
-  the event first arrives. The handler can call the event `evt`, as SVG does, or `event`, as HTML
-  does. With the parser option `disableUserAttributes`, these attributes are not kept and therefore do
+  skipped with a warning, and any other type is data. Only text directly in the element counts, so a
+  `<script>` inside another one is a script of its own. A `<script>` that is added after parsing does
   not run.
+- **Event attributes.** An attribute such as `onclick` is looked up when an event reaches its element,
+  and its text is compiled then. Copies made by `cloneNode`, changed attributes and source edits
+  therefore need no special treatment. The attribute runs before the other listeners of its element
+  that are not capturing. In HTML, it keeps the place among them that it had when it was set. The
+  handler can call the event `evt`, as SVG does, or `event`, as HTML does. As in HTML, a name stands
+  for a property of the element, then of the document, and then for a global variable. If the handler
+  returns `false`, the default action is prevented. Only a fixed list of pointer, mouse, `wheel`,
+  keyboard, focus and `load` events has such an attribute. The application sends keyboard events and
+  `contextmenu` itself. With the parser option `disableUserAttributes`, these attributes are not kept
+  and therefore do not run.
 - **Which documents run scripts.** Those that `ParseSVG` or `ParseXMLDocument` creates with
   `runScripts`, which is on by default, and with `ProcessingMode::DynamicInteractive`. The engine is
   created only there, and only if the file has a `<script>` or an event attribute. An event attribute
@@ -283,8 +291,8 @@ Scripts see some differences from a browser:
 - Lists of elements, such as `children` and the result of `getElementsByTagName`, are arrays that do
   not change with the document.
 - Text and comments are not nodes. `textContent` reads and writes the text of an element.
-- `createElementNS` creates only elements in the SVG namespace, and an attribute in a namespace needs
-  a name with a prefix.
+- `createElementNS` creates only elements in the SVG namespace, and there is no `createElement`. An
+  attribute in a namespace needs a name with a prefix.
 - `style` keeps shorthand properties such as `font` as one declaration, and shows the names of the
   CSS properties that Donner supports. A value stays as the script wrote it. Properties that Donner
   does not know are kept.
@@ -312,7 +320,9 @@ The editor calls the parser in several places. All of them that read a user's fi
 `donner/editor` calls `ParseSVG` or `ParseXMLDocument` without them.
 
 The command-line tool `donner-svg` runs scripts if it is built with scripting, because its image should
-look like a browser's. `--no-scripts` turns them off.
+look like a browser's. `--no-scripts` turns them off. A PNG shows the document after its `load` event.
+Timers and animation frames run for `--gif`, which sets a time for each frame. `--preview` sets one only
+while a declarative animation plays.
 
 ## Limits
 
@@ -347,6 +357,9 @@ one selector query, one copy, one move of an element with everything in it, or o
 limits on the document, on new elements and on
 written text bound their size.
 
+The limit for loading is checked before each script. The last script and the `load` event can each add
+the time for one script.
+
 The limits for promise jobs and written text count for one script, input or `setTime` call as well.
 The limits for elements and text count what exists at the same time, so a script cannot make the
 document larger and larger with each input.
@@ -363,6 +376,8 @@ What happens at a limit depends on the kind:
 - **Length of a script:** the script does not run. Nothing went wrong in the engine, so the others run.
 - **Stack:** the script gets a `RangeError` that it can handle, as in browsers. Other scripts go on. This
   also ends a listener that sends its own event again without end.
+- **Time to load:** the remaining `<script>` elements do not run. Listeners, event attributes and timers
+  still do.
 - **Everything else ends scripting for that document.** The engine is destroyed when the outermost call
   returns, its listeners are removed and a diagnostic names the limit. The changes already made to the
   document stay.
@@ -458,16 +473,16 @@ end the application, which is an accepted risk; `script_engine_fuzzer` looks for
 | `runScripts = false`, images, and images from an application's own callback never start an engine, with `ParseSVG` and `ParseXMLDocument` | `document_scripts_tests`                                                                                                       |
 | A document without a script or event attribute never creates an engine                                                                    | `document_scripts_tests`                                                                                                       |
 | After an exception, the next script or listener runs                                                                                      | `document_scripts_tests`                                                                                                       |
-| Event attributes keep their place, also in copies, and `evt` and `event` both work                                                        | `document_scripts_tests`                                                                                                       |
+| Event attributes run before other listeners, also in copies, and `evt` and `event` both work                                              | `document_scripts_tests`                                                                                                       |
 | With `ConcurrentDom`, `setTime` while the thread holds access runs no script and does not stop the program                                | `document_scripts_tests`                                                                                                       |
 | A script with `href`, a module, and a script added later do not run                                                                       | `document_scripts_tests`                                                                                                       |
 | Timers follow the rules for repeats and for time that moves back                                                                          | `script_dom_tests`                                                                                                             |
 | The editor never runs scripts of the file that is being edited                                                                            | `editor_parse_options_test`                                                                                                    |
-| `donner-svg --no-scripts` runs none                                                                                                       | `donner_svg_tool_tests`                                                                                                        |
-| No engine code without the setting, and `quickjs-libc.c` in no build                                                                      | `script_dependency_audit_test`, a `configured_dependency_audit_test`                                                           |
-| Core libraries do not depend on scripting                                                                                                 | `svg_systems_facade_boundary_audit_test`, with `//donner/script` added to its list                                             |
+| `donner-svg --no-scripts` runs none                                                                                                       | `donner_svg_tool_scripts_tests`                                                                                                |
+| No engine code without the setting                                                                                                        | `script_dependency_audit_test` and `no_script_dependency_audit_test`                                                           |
+| Core libraries do not depend on scripting                                                                                                 | `svg_systems_facade_boundary_audit_test`, which forbids `//donner/script`                                                       |
 | No crash, leak or hang for any script                                                                                                     | `script_engine_fuzzer` and `script_dom_fuzzer` with AddressSanitizer                                                           |
-| Interactive documents look right                                                                                                          | Golden images on tiny-skia and Geode                                                                                           |
+| Interactive documents look right                                                                                                          | `interactive_documents_tests_tiny_skia` and `_geode`                                                                           |
 
 `script_dom_fuzzer` also checks after each run that no element is left that cannot be reached from the
 root.
@@ -490,7 +505,8 @@ depends on Donner does not fetch the archive if scripting is off.
 [Issue #3855](https://github.com/jwmcglynn/donner-svg/issues/3855) tracks these settings.
 `scripting = False` in `MODULE.bazel` or `--@donner//donner/script:scripting=false` turns it off. The
 event system and `Options::runScripts` are always present; without the engine, the option has no
-effect. CMake gets the same setting, `DONNER_SCRIPTING`.
+effect. The setting `DONNER_SCRIPTING` for CMake
+is part of Milestone 7.
 
 Turning the setting off is also the way back if scripting causes problems: no other library changes.
 

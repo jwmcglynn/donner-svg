@@ -16,6 +16,7 @@
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
+#include "donner/script/DocumentScripts.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/ElementFactory.h"
@@ -517,6 +518,10 @@ std::optional<ParseDiagnostic> ParseAttributeList(SVGParserContext& context, SVG
     if (ShouldSkipForeignNamespaceAttribute(context, element, node, attributeName)) {
       continue;
     }
+    if (attributeName.namespacePrefix.empty() &&
+        std::string_view(attributeName.name).starts_with("on")) {
+      context.setHasScripts();
+    }
     const RcString value = node.getAttribute(attributeName).value();
 
     AttributeParseContext attrContext;
@@ -560,6 +565,9 @@ std::optional<ParseDiagnostic> ParseNodeContents(SVGParserContext& context,
 /// Parse the attributes, then the contents, of \p element.
 ParseResult<SVGElement> ParseAttributes(SVGParserContext& context, SVGElement element,
                                         const XMLNode& node) {
+  if (element.type() == ElementType::Script) {
+    context.setHasScripts();
+  }
   if (!ReserveAttributePayload(context, element.entityHandle(), node)) {
     return std::move(element);
   }
@@ -1046,6 +1054,18 @@ SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
   return settings;
 }
 
+/// Run the scripts of a document that was just parsed, if they are enabled.
+void RunScripts(SVGDocument& document, const SVGParserContext& context,
+                ProcessingMode processingMode, ParseWarningSink& warningSink) {
+  // SPEC: SVG Integration, section 2: images never run scripts, also those that an application
+  // parses itself.
+  if (context.hasScripts() && context.options().runScripts &&
+      processingMode == ProcessingMode::DynamicInteractive &&
+      !components::ResourceManagerContext::IsInSvgParseCallback()) {
+    script::RunDocumentScripts(document, context.options().scriptLimits, warningSink);
+  }
+}
+
 /// The ids assigned while parsing are part of the new document, not edits of it: clear the
 /// record of them, so that a compositor that adopts the document with its cached content (a
 /// structural remap after a reparse) sees only the edits made after this point.
@@ -1099,6 +1119,7 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
 
   const bool usesBuiltInImageParser = !settings.svgParseCallback;
   settings = PrepareDocumentSettings(options, std::move(settings));
+  const ProcessingMode processingMode = settings.processingMode;
   auto maybeXmlDocument = ParseXmlDocument(source, warningSink, options);
   if (maybeXmlDocument.hasError()) {
     return std::move(maybeXmlDocument.error());
@@ -1116,6 +1137,7 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
     if (usesBuiltInImageParser) {
       registry.ctx().get<components::ResourceManagerContext>().markSvgParseCallbackBuiltIn();
     }
+    RunScripts(*maybeDocument, context, processingMode, warningSink);
     return std::move(maybeDocument.value());
   } else {
     ParseDiagnostic err;
@@ -1130,6 +1152,7 @@ ParseResult<SVGDocument> SVGParser::ParseXMLDocument(xml::XMLDocument&& xmlDocum
                                                      SVGParser::Options options,
                                                      SVGDocument::Settings settings) noexcept {
   xmlDocument.setSourceEditTreeLimits(options.maximumTreeNodes, options.maximumTreeDepth);
+  const ProcessingMode processingMode = settings.processingMode;
   SVGParserContext context(std::string_view(), warningSink, options);
   SVGParserImpl parser(context, xmlDocument.sharedRegistry(), std::move(settings));
   if (auto error = parser.walkChildren(std::nullopt, xmlDocument.root(), 0)) {
@@ -1138,6 +1161,7 @@ ParseResult<SVGDocument> SVGParser::ParseXMLDocument(xml::XMLDocument&& xmlDocum
 
   if (auto maybeDocument = parser.document()) {
     ForgetParsedIdEdits(*xmlDocument.sharedRegistry());
+    RunScripts(*maybeDocument, context, processingMode, warningSink);
     return std::move(maybeDocument.value());
   } else {
     ParseDiagnostic err;

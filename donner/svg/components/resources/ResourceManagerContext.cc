@@ -157,6 +157,22 @@ void ErasePrechargedCredit(VectorMap<std::string, size_t>* prechargedBytes, std:
   }
 }
 
+/// Whether this thread runs a callback that parses an SVG image.
+thread_local bool isInSvgParseCallback = false;
+
+/// Sets \ref isInSvgParseCallback while it exists.
+class SvgParseCallbackScope {
+public:
+  SvgParseCallbackScope() : previous_(std::exchange(isInSvgParseCallback, true)) {}
+  ~SvgParseCallbackScope() { isInSvgParseCallback = previous_; }
+
+  SvgParseCallbackScope(const SvgParseCallbackScope&) = delete;
+  SvgParseCallbackScope& operator=(const SvgParseCallbackScope&) = delete;
+
+private:
+  bool previous_;
+};
+
 /// URL of the document of \p registry, or an empty string if it has none.
 RcString DocumentUrl(const Registry& registry) {
   const auto* context = registry.ctx().find<const SVGDocumentContext>();
@@ -190,6 +206,7 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
             ? std::optional<DetachedNodeCollectionDeferral>()
             : PrepareForUserCallback(
                   registry, "SVG parse callback must not run while document write access is held");
+    const SvgParseCallbackScope scope;
 
     // INVARIANT: Only a document from the built-in callback changes here. One from the host's
     // callback has the settings that the host chose, and other documents may already use it.
@@ -888,6 +905,10 @@ void MapImportWarnings(ParseWarningSink& warnings, const StylesheetSourceMap& so
 }
 
 }  // namespace
+
+bool ResourceManagerContext::IsInSvgParseCallback() {
+  return isInSvgParseCallback;
+}
 
 ResourceManagerContext::ResourceManagerContext(Registry& registry,
                                                size_t maximumAggregateResourceSize,

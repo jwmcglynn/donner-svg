@@ -9,7 +9,7 @@ structure	el:desc	conformant	-	-	yes
 structure	el:title	partial	low	S	yes
 structure	el:metadata	conformant	-	-	yes
 structure	el:style	partial	medium	M	yes
-structure	el:script	not-applicable	-	-	yes
+structure	el:script	partial	low	M	yes
 structure	el:a	partial	low	S	yes
 structure	el:view	partial	low	M	yes
 structure	el:foreignObject	partial	medium	L	yes
@@ -36,7 +36,7 @@ structure	attr:timelinebegin@svg	missing	low	S	no
 structure	attr:title@style	missing	low	S	no
 structure	attr:transform@svg	conformant	-	-	yes
 structure	attr:type@a	not-applicable	-	-	no
-structure	attr:type@script	not-applicable	-	-	no
+structure	attr:type@script	partial	low	M	yes
 structure	attr:type@style	conformant	-	-	yes
 structure	attr:autofocus@a, animate, animateMotion, animateTransform, circle, clipPath, defs, desc, ellipse, feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDistantLight, feDropShadow, feFlood, feFuncA, feFuncB, feFuncG, feFuncR, feGaussianBlur, feImage, feMerge, feMergeNode, feMorphology, feOffset, fePointLight, feSpecularLighting, feSpotLight, feTile, feTurbulence, filter, foreignObject, g, image, line, linearGradient, marker, mask, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	not-applicable	-	-	no
 structure	attr:class@a, animate, animateMotion, animateTransform, circle, clipPath, defs, desc, ellipse, feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDistantLight, feDropShadow, feFlood, feFuncA, feFuncB, feFuncG, feFuncR, feGaussianBlur, feImage, feMerge, feMergeNode, feMorphology, feOffset, fePointLight, feSpecularLighting, feSpotLight, feTile, feTurbulence, filter, foreignObject, g, image, line, linearGradient, marker, mask, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	partial	low	S	yes

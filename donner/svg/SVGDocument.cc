@@ -1705,6 +1705,20 @@ void SVGDocument::setTime(double seconds) {
   if (!std::isfinite(seconds)) {
     return;
   }
+  setAnimationTime(seconds);
+  // INVARIANT: A function of a script can release the last handle to the document.
+  const SVGDocumentHandle documentState = documentState_;
+  if (DocumentScriptHost* const scriptHost = documentState->scriptHost()) {
+    scriptHost->setTime(seconds);
+  }
+}
+
+std::vector<ParseDiagnostic> SVGDocument::takeScriptDiagnostics() {
+  DocumentScriptHost* const scriptHost = documentState_->scriptHost();
+  return scriptHost != nullptr ? scriptHost->takeDiagnostics() : std::vector<ParseDiagnostic>();
+}
+
+void SVGDocument::setAnimationTime(double seconds) {
   DocumentMutationBatch mutation(*documentState_, true);
   DocumentWriteAccess& access = mutation.access();
   Registry& registry = access.registry();

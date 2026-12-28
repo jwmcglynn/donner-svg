@@ -81,11 +81,40 @@ references, shadow trees, and retained computed state have independent cardinali
 Checked arithmetic protects sizes, offsets, and aggregate reservations.
 
 SVGZ inflation uses the same maximum as plain SVG input. External XML entities are not fetched or
-expanded. Scripts and `foreignObject` content are not executed.
+expanded. `foreignObject` content is not executed. Scripts run only in builds with the `scripting`
+setting; see [Scripts](#ThreatModelScripts).
 
 Resource limits are part of the public security behavior. An embedder may choose stricter parser
 options but must not assume that increasing one limit safely increases related recursion, work, or
 retained-memory limits.
+
+### Scripts {#ThreatModelScripts}
+
+The `scripting` setting is off by default. Without it, a program that uses Donner contains no script
+engine. With it, parsing a document runs the document's scripts, unless the application sets
+`SVGParser::Options::runScripts` to false. Scripts never run in the secure processing modes, in SVG
+images, or in the editor.
+
+A script is as untrusted as the rest of the document. It gets the DOM of its own document and the
+JavaScript language, and nothing else: no files, network, processes, modules, real time, or other
+documents. Each document has its own engine. Limits bound the time of each call, the memory and stack
+of the engine, and the elements, text, listeners and timers that a script adds. Reaching one
+leaves the document usable. Most of them end the scripts of that document.
+
+These risks remain:
+
+- The engine, QuickJS-NG, is a large C library that runs in the process of the application. A memory
+  error in it can give a document control of that process. An application that opens files from
+  strangers and does not need scripts should build without them. One that needs them should run Donner
+  in a process with few rights.
+- A script can change what the document shows at any time, also in answer to the user's input. An
+  application must not treat a picture as proof of what the file contains, and should set
+  `runScripts` to false before it saves a document.
+- Each event and each `setTime` call can use its whole time limit. An application with many documents
+  should use lower limits in `SVGParser::Options::scriptLimits`.
+- A script can set an address, for example of an image. The application's resource loader, if there is
+  one, gets it like an address in the file, so it can carry data of the document.
+- A script controls the text of its errors. Escape it like any other text of the document.
 
 ### References and nested documents {#ThreatModelReferences}
 

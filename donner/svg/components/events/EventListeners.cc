@@ -1,9 +1,12 @@
 #include "donner/svg/components/events/EventListeners.h"
 
 #include <algorithm>
+#include <array>
+#include <string>
 #include <utility>
 
 #include "donner/base/VectorUtils.h"
+#include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -22,6 +25,27 @@ auto FindComponent(RegistryType& registry, Entity target)
   }
   auto* listeners = registry.ctx().template find<DocumentEventListeners>();
   return listeners != nullptr ? &listeners->document : nullptr;
+}
+
+/// Whether event attributes of the document run.
+bool HasScripts(const Registry& registry) {
+  const auto* context = registry.ctx().find<SVGDocumentContext>();
+  return context != nullptr && context->hasScriptHost();
+}
+
+/// Whether there is an event attribute for events with this name.
+bool HasEventAttribute(std::string_view type) {
+  // SPEC: SVG 2, section 15.8 (Event attributes): only these names have one, so an event with a
+  // name of the application never runs an attribute.
+  static constexpr std::array kTypes = std::to_array<std::string_view>({
+      "auxclick",   "blur",          "click",       "contextmenu",  "dblclick",     "focus",
+      "focusin",    "focusout",      "keydown",     "keypress",     "keyup",        "load",
+      "mousedown",  "mouseenter",    "mouseleave",  "mousemove",    "mouseout",     "mouseover",
+      "mouseup",    "pointercancel", "pointerdown", "pointerenter", "pointerleave", "pointermove",
+      "pointerout", "pointerover",   "pointerup",   "wheel",
+  });
+  static_assert(std::ranges::is_sorted(kTypes));
+  return std::ranges::binary_search(kTypes, type);
 }
 
 }  // namespace
@@ -71,9 +95,21 @@ bool HasEventListener(const Registry& registry, Entity target, ListenerHandle ha
 
 bool HasEventListener(const Registry& registry, Entity target, std::string_view type) {
   const EventListenersComponent* component = FindComponent(registry, target);
-  return component != nullptr &&
-         std::ranges::any_of(component->listeners,
-                             [&](const auto& listener) { return listener->type == type; });
+  const bool hasListener =
+      component != nullptr && std::ranges::any_of(component->listeners, [&](const auto& listener) {
+        return listener->type == type;
+      });
+  return hasListener || FindEventAttribute(registry, target, type);
+}
+
+std::optional<RcString> FindEventAttribute(const Registry& registry, Entity target,
+                                           std::string_view type) {
+  if (!registry.valid(target) || !HasScripts(registry) || !HasEventAttribute(type)) {
+    return std::nullopt;
+  }
+  const auto* attributes = registry.try_get<donner::components::AttributesComponent>(target);
+  const std::string name = "on" + std::string(type);
+  return attributes != nullptr ? attributes->getAttribute(std::string_view(name)) : std::nullopt;
 }
 
 std::vector<std::shared_ptr<const EventListener>> FindEventListeners(const Registry& registry,
@@ -92,7 +128,7 @@ std::vector<std::shared_ptr<const EventListener>> FindEventListeners(const Regis
 }
 
 bool HasEventListeners(const Registry& registry) {
-  return registry.ctx().contains<DocumentEventListeners>();
+  return registry.ctx().contains<DocumentEventListeners>() || HasScripts(registry);
 }
 
 std::vector<Entity> EventPath(const Registry& registry, Entity target) {

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -19,6 +20,11 @@
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::script {
+
+/// Print an error in the message of a failed test.
+inline void PrintTo(const ScriptError& error, std::ostream* os) {
+  *os << error.type << " in line " << error.line.value_or(0) << ": " << error.message;
+}
 
 /// Parse a document with \p contents in its root element.
 inline svg::SVGDocument Parse(std::string_view contents) {
