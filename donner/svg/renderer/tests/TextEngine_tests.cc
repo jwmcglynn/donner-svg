@@ -6406,7 +6406,6 @@ TEST(TextEngineTest, BaselineShiftTopGroupsPerWrappedLineBox) {
   auto params = MakeTextParams(24.0);
   params.inlineSizePx = 200.0;
   params.lineHeightPx = 50.0;
-  params.whiteSpace = WhiteSpace::Pre;
 
   const auto runs = engine.layout(text, params);
   ASSERT_THAT(runs, SizeIs(4));
@@ -6604,7 +6603,6 @@ TEST(TextEngineTest, SidewaysLrTextAnchorAndMultiLineBlockStacking) {
     params.writingMode = mode;
     params.inlineSizePx = 200.0;
     params.lineHeightPx = 30.0;
-    params.whiteSpace = WhiteSpace::Pre;
     return engine.layout(text, params);
   };
   const auto rlLines = layoutTwoLines(WritingMode::SidewaysRl);
