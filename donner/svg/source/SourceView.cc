@@ -423,14 +423,59 @@ struct LengthAssigner {
   }
 };
 
+/// Start and end of a part of a text.
+using ByteRange = std::pair<std::size_t, std::size_t>;
+
+/// The first document type declaration that the parser found, if it is in a text of \p size bytes.
+std::optional<ByteRange> ParsedDoctypeRange(const Registry& registry, std::size_t size) {
+  const auto* context = registry.ctx().find<xml::components::XMLDocumentContext>();
+  if (context == nullptr || context->doctypeRanges.empty()) {
+    return std::nullopt;
+  }
+  const SourceRange& range = context->doctypeRanges.front();
+  if (!range.start.offset.has_value() || !range.end.offset.has_value() ||
+      *range.start.offset > *range.end.offset || *range.end.offset > size) {
+    return std::nullopt;
+  }
+  return ByteRange(*range.start.offset, *range.end.offset);
+}
+
+/// Call \p sink for each token of \p source between \p start and \p end.
+template <typename Sink>
+void TokenizePart(std::string_view source, std::size_t start, std::size_t end, const Sink& sink) {
+  xml::detail::XMLTokenizerImpl tokenizer(source.substr(start, end - start));
+  tokenizer.run([&](const XMLToken& token) {
+    const SourceRange& range = token.range;
+    if (range.start.offset.has_value() && range.end.offset.has_value()) {
+      sink(XMLToken{token.type, SourceRange{FileOffset::Offset(start + *range.start.offset),
+                                            FileOffset::Offset(start + *range.end.offset)}});
+    }
+  });
+}
+
+/// Call \p sink for each token of \p source, which has a document type declaration at \p doctype.
+template <typename Sink>
+void TokenizeDocument(std::string_view source, const std::optional<ByteRange>& doctype,
+                      const Sink& sink) {
+  if (!doctype.has_value()) {
+    TokenizePart(source, 0, source.size(), sink);
+    return;
+  }
+  // INVARIANT: Do not let the tokenizer look for the end of the declaration. It counts the brackets
+  // in the values of entities, and the parser does not.
+  TokenizePart(source, 0, doctype->first, sink);
+  sink(XMLToken{XMLTokenType::Doctype, SourceRange{FileOffset::Offset(doctype->first),
+                                                   FileOffset::Offset(doctype->second)}});
+  TokenizePart(source, doctype->second, source.size(), sink);
+}
+
 bool AssignLengthsFromTokens(Registry& registry, Entity rootEntity, std::string_view source,
                              std::size_t& outPrologBytes, std::size_t& outEpilogBytes,
-                             bool allowEntityExpanded = false,
-                             bool* outHasEntityExpanded = nullptr) {
+                             bool allowEntityExpanded, bool* outHasEntityExpanded,
+                             const std::optional<ByteRange>& doctype) {
   LengthAssigner assigner{registry, rootEntity, source};
   assigner.allowEntityExpanded = allowEntityExpanded;
-  xml::detail::XMLTokenizerImpl tokenizer(source);
-  tokenizer.run([&](const XMLToken& token) { assigner.onToken(token); });
+  TokenizeDocument(source, doctype, [&](const XMLToken& token) { assigner.onToken(token); });
   if (!assigner.ok || !assigner.rootStart.has_value() || !assigner.rootEnd.has_value() ||
       !assigner.stack.empty()) {
     return false;
@@ -568,20 +613,9 @@ bool StartsInsideEntity(const xml::XMLNode& node) {
 }
 
 std::string ExtractParsedDoctypeDeclarations(const Registry& reg, std::string_view source) {
-  const auto* xmlCtx = reg.ctx().find<xml::components::XMLDocumentContext>();
-  if (xmlCtx == nullptr || xmlCtx->doctypeRanges.empty()) {
-    return {};
-  }
-  const SourceRange& range = xmlCtx->doctypeRanges.front();
-  if (!range.start.offset.has_value() || !range.end.offset.has_value()) {
-    return {};
-  }
-  const std::size_t start = *range.start.offset;
-  const std::size_t end = *range.end.offset;
-  if (start <= end && end <= source.size()) {
-    return std::string(source.substr(start, end - start));
-  }
-  return {};
+  const std::optional<ByteRange> range = ParsedDoctypeRange(reg, source.size());
+  return range.has_value() ? std::string(source.substr(range->first, range->second - range->first))
+                           : std::string();
 }
 
 std::string ExtractDoctypeDeclaration(std::string_view prolog) {
@@ -633,7 +667,8 @@ bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity, std::
   std::size_t prolog = 0;
   std::size_t epilog = 0;
   const bool ok = AssignLengthsFromTokens(registry, rootEntity, source, prolog, epilog,
-                                          allowEntityExpanded, outHasEntityExpanded);
+                                          allowEntityExpanded, outHasEntityExpanded,
+                                          /*doctype=*/std::nullopt);
   if (ok && rootWasBlockHead) {
     registry.get<SourceNodeLengths>(rootEntity).isBlockHead = true;
   }
@@ -770,7 +805,8 @@ bool SourceViewImpl::initializeLengthsFromSource() {
   hasEntityExpandedElements = false;
   const bool ok =
       AssignLengthsFromTokens(registry(), rootEntity(), sourceText, prologBytes, epilogBytes,
-                              /*allowEntityExpanded=*/true, &hasEntityExpandedElements);
+                              /*allowEntityExpanded=*/true, &hasEntityExpandedElements,
+                              ParsedDoctypeRange(registry(), sourceText.size()));
   lengthsValid = ok && VerifyNodeLengthSums(registry(), rootEntity());
   if (ok) {
     doctypeDeclaration = ExtractParsedDoctypeDeclarations(registry(), sourceText);
@@ -790,13 +826,12 @@ bool SourceViewImpl::hasLengthsInsideSource() const {
 }
 
 std::optional<SourceRange> FindNthTokenRange(std::string_view slice, std::size_t baseOffset,
-                                             XMLTokenType wantedType, std::size_t targetIndex) {
+                                             XMLTokenType wantedType, std::size_t targetIndex,
+                                             const std::optional<ByteRange>& doctype) {
   std::size_t seen = 0;
   std::optional<SourceRange> found;
-  xml::detail::XMLTokenizerImpl tokenizer(slice);
-  tokenizer.run([&](const XMLToken& token) {
-    if (found.has_value() || token.type != wantedType || !token.range.start.offset.has_value() ||
-        !token.range.end.offset.has_value()) {
+  TokenizeDocument(slice, doctype, [&](const XMLToken& token) {
+    if (found.has_value() || token.type != wantedType) {
       return;
     }
     if (seen == targetIndex) {
@@ -867,7 +902,8 @@ std::optional<SourceRange> ComputeOutsideRootNodeRange(const SourceViewImpl& imp
   const std::size_t base = slot->inEpilog ? (impl.sourceText.size() - impl.epilogBytes) : 0;
   const std::size_t len = slot->inEpilog ? impl.epilogBytes : impl.prologBytes;
   return FindNthTokenRange(std::string_view(impl.sourceText).substr(base, len), base, *wantedType,
-                           slot->index);
+                           slot->index,
+                           slot->inEpilog ? std::nullopt : ParsedDoctypeRange(reg, len));
 }
 
 std::optional<SourceRange> SourceViewImpl::nodeRange(Entity entity) const {
