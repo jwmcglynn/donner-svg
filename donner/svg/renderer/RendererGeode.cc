@@ -4138,6 +4138,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     /// `releaseTexture`.
     gpu::TextureDescriptor layerDesc = {};
     double opacity = 1.0;
+    /// \ref RendererCssMaskWorkBudget::refusals when the layer opened.
+    std::uint64_t refusalsBefore = 0;
     /// SVG `mix-blend-mode`. `Normal` (default) keeps the
     /// plain premultiplied source-over compositing path;
     /// anything else drives `popIsolatedLayer` through the blend-blit
@@ -7520,7 +7522,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     bool pattern = false;  //!< Whether the run fills with \ref patternTile.
     /// Staged pattern tile for the run's fill, or null when none was staged.
     const PatternPaintSlot* patternTile = nullptr;
-    double opacity = 1.0;  //!< Opacity of a gradient or pattern fill.
+    double opacity = 1.0;    //!< Opacity of a gradient or pattern fill.
+    bool leavesMark = true;  //!< Whether the fill can leave a mark, see \ref CanLeaveMark.
   };
 
   /// The paint of one text decoration origin's lines. Gradients map onto the text element's
@@ -7532,12 +7535,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     /// Staged pattern tile for the fill, or null when the fill is not a pattern.
     const PatternPaintSlot* patternFill = nullptr;
     double fillOpacity = 1.0;              //!< Opacity of a gradient or pattern fill.
+    bool fillLeavesMark = true;            //!< Whether the fill can leave a mark.
     std::optional<css::RGBA> solidStroke;  //!< Solid stroke color, when stroked with one.
     /// Gradient stroke server, or null when the stroke is not a gradient.
     const components::ResolvedPaintServer* gradientStroke = nullptr;
     /// Staged pattern tile for the stroke, or null when the stroke is not a pattern.
     const PatternPaintSlot* patternStroke = nullptr;
     double strokeOpacity = 1.0;              //!< Opacity of a gradient or pattern stroke.
+    bool strokeLeavesMark = true;            //!< Whether the stroke can leave a mark.
     std::optional<StrokeStyle> strokeStyle;  //!< Set when the decoration is stroked.
     PaintOrder paintOrder;                   //!< Order of the decoration's fill and stroke.
   };
@@ -7577,9 +7582,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       result.gradientFill = runFill->gradient;
       result.patternFill = runFill->pattern ? runFill->patternTile : nullptr;
       result.fillOpacity = runFill->opacity;
+      result.fillLeavesMark = runFill->leavesMark;
       return;
     }
     result.fillOpacity = decoration.fillOpacity * spanOpacity;
+    result.fillLeavesMark = CanLeaveMark(decoration.fill, paint.currentColor, result.fillOpacity);
     if (paintReferenceIsGradient(decoration.fill)) {
       result.gradientFill = &decoration.fill;
     } else if (const PatternPaintSlot* tile =
@@ -7605,6 +7612,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return;
     }
     result.strokeOpacity = decoration.strokeOpacity * spanOpacity;
+    result.strokeLeavesMark =
+        CanLeaveMark(decoration.stroke, paint.currentColor, result.strokeOpacity);
     if (paintReferenceIsGradient(decoration.stroke)) {
       result.gradientStroke = &decoration.stroke;
     } else if (const PatternPaintSlot* tile =
@@ -7639,6 +7648,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return;
     }
     const auto fillDecoration = [&]() {
+      const PaintLossScope losses(*cssMaskWorkBudget, decorationPaint.fillLeavesMark);
       if (decorationPaint.gradientFill != nullptr) {
         const TextShape shape = textShape(shapes, path);
         drawPaintedPathAgainst(textBoundsPath, path, *decorationPaint.gradientFill,
@@ -7663,6 +7673,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (!decorationPaint.strokeStyle.has_value()) {
         return;
       }
+      const PaintLossScope losses(*cssMaskWorkBudget, decorationPaint.strokeLeavesMark);
       const Path stroked =
           buildStrokeOutline(path, *decorationPaint.strokeStyle, strokeFlattenTolerance());
       if (stroked.empty()) {
@@ -7748,16 +7759,19 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   /// Draw a decoded bitmap strike as a textured quad without GPU readback.
   void drawBitmapGlyph(const TextGlyph& glyph, TextBackend::BitmapGlyph bitmap, double opacity) {
+    if (opacity <= 0.0) {
+      return;
+    }
     const Transform2d deviceFromBitmap =
         text_engine_detail::computeLocalFromBitmapGlyph(glyph, bitmap) * deviceFromLocalTransform;
     const Box2d bitmapRect(Vector2d::Zero(), Vector2d(bitmap.width, bitmap.height));
-    // Resident outline fills are deferred; emit them before this immediate bitmap quad.
+    // INVARIANT: The outlines before this glyph can still wait in the batch, and the image is drawn
+    // at once, so the batch is drawn first.
     flushPendingBatch();
     refuseShapeBeyondFloat(bitmapRect, deviceFromBitmap);
     encoder->setTransform(deviceFromBitmap);
-    // No specification governs resampling a glyph strike: `image-rendering` applies to images,
-    // not glyphs. Strikes use the kernel of an `<image>` with the default `image-rendering:
-    // auto`, as the software renderer does.
+    // INVARIANT: A glyph image is resampled like an `<image>` with `image-rendering: auto`, as on
+    // the CPU renderer. `image-rendering` itself does not apply to glyphs.
     if (!encoder->drawPremultipliedImage(
             ImageResource{std::move(bitmap.rgbaPixels), bitmap.width, bitmap.height}, bitmapRect,
             opacity, ImageRendering::Auto)) {
@@ -10084,8 +10098,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                                paint.currentColor, opacity, stops, charge);
     }
     out.refused = charge.refused;
-    if (IsGradientLost(charge, out, geometryBounds) && opacity > 0.0f &&
-        isVisibleOnTarget(paintedPath)) {
+    if (IsGradientLost(charge, out, geometryBounds) &&
+        CanLeaveMark(ref, paint.currentColor, opacity) && isVisibleOnTarget(paintedPath)) {
       cssMaskWorkBudget->recordRefusal();
     }
   }
@@ -10133,12 +10147,19 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// converting their stops, as the CPU renderer does when it builds the element's paints. A run
   /// that paints with the element's paint draws from these and is not charged again.
   /// @param textBounds The text element's bounds, which the gradients map against.
+  /// @param text The text element.
+  /// @param runCount Number of runs, which can be more than the spans of \p text.
   /// @param stroked Whether the element's stroke has a positive width.
   /// @param patternFill Whether the driver staged a pattern for the element's fill.
-  void resolveTextElementGradients(const Box2d& textBounds, bool stroked, bool patternFill,
+  void resolveTextElementGradients(const Box2d& textBounds,
+                                   const components::ComputedTextComponent& text,
+                                   std::size_t runCount, bool stroked, bool patternFill,
                                    TextElementGradients& out) {
+    PaintLossScope fillLosses(*cssMaskWorkBudget, TextElementFillIsUsed(text, runCount));
     resolvePaintGradient(!patternFill, paint.fill, textBounds, paint.fillOpacity, out.fillStops,
                          out.fill);
+    fillLosses.end();
+    const PaintLossScope strokeLosses(*cssMaskWorkBudget, TextElementStrokeIsUsed(text, runCount));
     resolvePaintGradient(stroked && !patternStrokePaint.has_value(), paint.stroke, textBounds,
                          paint.strokeOpacity, out.strokeStops, out.stroke);
   }
@@ -11620,6 +11641,7 @@ void RendererGeode::pushIsolatedLayer(double opacity, MixBlendMode blendMode) {
   frame.layerTexture = std::move(layerTexture);
   frame.layerDesc = td;
   frame.opacity = opacity;
+  frame.refusalsBefore = impl_->cssMaskWorkBudget->refusals;
   frame.blendMode = blendMode;
   frame.compositeIndex = compositeIndex;
 
@@ -11644,9 +11666,12 @@ void RendererGeode::popIsolatedLayer() {
   Impl::LayerStackFrame frame = std::move(impl_->layerStack.back());
   impl_->layerStack.pop_back();
 
+  // INVARIANT: The content of a layer that got no texture was drawn into the target below, so its
+  // refusals stay.
   if (!frame.layerTexture.isValid()) {
-    return;  // Placeholder frame from the headless/error path.
+    return;
   }
+  const PaintLossScope losses(*impl_->cssMaskWorkBudget, frame.opacity > 0.0, frame.refusalsBefore);
   if (!impl_->clipStack.empty()) {
     impl_->clipStack.pop_back();
   }
@@ -12420,6 +12445,7 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   const Impl::AdmittedEncode fillAdmission =
       impl_->getFillEncodeForPaint(path.sourceEntity, drawPathGeometry, path.fillRule);
   const geode::EncodedPath* fillEncoded = fillAdmission.encoded;
+  PaintLossScope fillLosses(*impl_->cssMaskWorkBudget, FillCanLeaveMark(impl_->paint));
   impl_->refuseShapeBeyondFloat(fillEncoded->pathBounds, impl_->deviceFromLocalTransform);
 
   const bool hasStroke = !(stroke.strokeWidth <= 0.0 ||
@@ -12488,6 +12514,8 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
     }
   }
 
+  fillLosses.end();
+
   if (!impl_->encoder) {
     return;
   }
@@ -12497,6 +12525,8 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
     return;
   }
 
+  const PaintLossScope strokeLosses(*impl_->cssMaskWorkBudget,
+                                    StrokeCanLeaveMark(impl_->paint, stroke.strokeWidth));
   const StrokeStyle strokeStyle = toStrokeStyle(stroke);
   const Impl::StrokeDerived strokeDerived =
       impl_->getStrokeDerived(path.sourceEntity, drawPathGeometry, strokeStyle, path.hostFromLocal);
@@ -12763,8 +12793,9 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   const bool hasPatternStroke = impl_->patternStrokePaint.has_value();
   const css::RGBA currentColor = impl_->paint.currentColor;
   Impl::TextElementGradients elementGradients;
-  impl_->resolveTextElementGradients(textBounds, params.strokeParams.strokeWidth > 0.0,
-                                     hasPatternFill, elementGradients);
+  impl_->resolveTextElementGradients(textBounds, text, runs.size(),
+                                     params.strokeParams.strokeWidth > 0.0, hasPatternFill,
+                                     elementGradients);
 
   std::optional<css::RGBA> defaultFill =
       TextSolidPaint(impl_->paint.fill, impl_->paint.fillOpacity, currentColor, hasPatternFill);
@@ -13012,6 +13043,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       }
     }
 
+    const bool fillLeavesMark = TextRunFillCanLeaveMark(impl_->paint, text, runIndex);
     const auto drawRunFill = [&]() -> bool {
       const auto drawResident = [&](std::size_t outline) {
         const RunGlyphOccurrence& occurrence = runGlyphOccurrences[outline];
@@ -13028,6 +13060,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                              recordSlot, recordCache);
       };
       const auto drawPlaced = [&](std::size_t outline) {
+        const PaintLossScope losses(*impl_->cssMaskWorkBudget, fillLeavesMark);
         const Path& placed = runGlyphPaths[outline];
         if (fillIsGradient) {
           const Impl::TextShape shape = impl_->textShape(textShapes, placed);
@@ -13083,6 +13116,8 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     };
     const auto drawRunStroke = [&]() {
       if (hasStrokePaint) {
+        const PaintLossScope losses(*impl_->cssMaskWorkBudget,
+                                    TextRunStrokeCanLeaveMark(impl_->paint, text, runIndex));
         impl_->strokeTextRun(runGlyphPaths, runChunks, *strokeStyle, textShapes, drawStrokeShape);
       }
     };
@@ -13102,8 +13137,9 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       const auto origins = span.decorations
                                ? span.decorations->origins()
                                : std::span<const components::TextDecorationOrigin>(&fallback, 1);
-      const Impl::TextRunFillPaint runFill{spanFill, fillIsGradient ? &fillServer : nullptr,
-                                           usePatternFill, fillTile, fillOpacity};
+      const Impl::TextRunFillPaint runFill{spanFill,       fillIsGradient ? &fillServer : nullptr,
+                                           usePatternFill, fillTile,
+                                           fillOpacity,    fillLeavesMark};
       ForEachEmittingOrigin(
           origins, emittedLines, [&](const components::TextDecorationOrigin& decoration) {
             const Impl::TextDecorationPaint decorationPaint = impl_->resolveTextDecorationPaint(

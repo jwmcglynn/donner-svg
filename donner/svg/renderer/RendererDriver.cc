@@ -7084,24 +7084,78 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
   renderer_.endPatternTile(forStroke, spanSlot);
 }
 
+namespace {
+
+/// Whether an element with \p style can show a paint server in its fill or stroke: it can name one,
+/// and the opacity of that paint is not 0.
+bool CanShowPaintServer(const components::ComputedStyleComponent& style, bool forStroke) {
+  const PropertyRegistry& properties = *style.properties();
+  const double opacity =
+      (forStroke ? properties.strokeOpacity : properties.fillOpacity).get().value();
+  const PaintServer paint = (forStroke ? properties.stroke : properties.fill).get().value();
+  const bool isInherited = forStroke ? style.externalStroke : style.externalFill;
+  return opacity > 0.0 &&
+         (isInherited || !(paint.is<PaintServer::None>() || paint.is<PaintServer::Solid>()));
+}
+
+/// Whether \p element, which belongs to \p root, has a stroke with a width.
+bool HasStrokeWidth(const EntityHandle& root, const EntityHandle& element,
+                    const components::ComputedStyleComponent& style) {
+  return components::LayoutSystem::resolveStrokeWidth(
+             root, element, style.properties()->strokeWidth.get().value()) > 0.0;
+}
+
+/// Whether the fill or stroke of \p instance, or of a span in its text, can show a pattern. A
+/// pattern that no one sees is not rendered, so a mask loses nothing if its tile cannot be drawn.
+bool CanShowPattern(Registry& registry, const components::RenderingInstanceComponent& instance,
+                    bool drawsElement, bool forStroke) {
+  // INVARIANT: The filter inputs `FillPaint` and `StrokePaint` show the paint of an element that is
+  // not drawn or has no stroke width, too.
+  const bool feedsFilter = instance.resolvedFilter.has_value();
+  if (!drawsElement && !feedsFilter) {
+    return false;
+  }
+  const EntityHandle root = instance.styleHandle(registry);
+  const bool isText = InstanceTextRootEntity(registry, instance) != entt::null;
+  bool canShow = false;
+  donner::components::ForAllChildrenRecursivePruned(root, [&](EntityHandle element) {
+    const auto* style = element.try_get<components::ComputedStyleComponent>();
+    canShow = canShow ||
+              (style != nullptr && style->properties() && CanShowPaintServer(*style, forStroke) &&
+               (!forStroke || feedsFilter || HasStrokeWidth(root, element, *style)));
+    return isText && !canShow;
+  });
+  return canShow;
+}
+
+}  // namespace
+
 void RendererDriver::renderPaintPatterns(RenderingInstanceView& view, Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
                                          bool drawsElement) {
   for (const bool forStroke : {false, true}) {
     const auto* ref = std::get_if<components::PaintResolvedReference>(
         forStroke ? &instance.resolvedStroke : &instance.resolvedFill);
-    if (ref != nullptr && ref->subtreeInfo &&
-        ref->reference.handle.try_get<components::ComputedPatternComponent>()) {
+    if (ref == nullptr || !ref->subtreeInfo ||
+        !ref->reference.handle.try_get<components::ComputedPatternComponent>()) {
+      continue;
+    }
+    if (CanShowPattern(registry, instance, drawsElement, forStroke)) {
       renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
+    } else {
+      skipPatternContent(view, registry, instance, *ref);
     }
   }
   if (instance.spanPatternPaints.empty()) {
     return;
   }
+  const std::array<bool, 2> canShow = {
+      CanShowPattern(registry, instance, drawsElement, /*forStroke=*/false),
+      CanShowPattern(registry, instance, drawsElement, /*forStroke=*/true)};
   const std::uint64_t slotBase = textFrameCache_->spanPatternSlotBase(registry, instance);
   for (std::size_t slot = 0; slot < instance.spanPatternPaints.size(); ++slot) {
     const components::SpanPatternPaint& span = instance.spanPatternPaints[slot];
-    if (drawsElement) {
+    if (drawsElement && canShow[static_cast<std::size_t>(span.forStroke)]) {
       renderPattern(view, registry, instance, span.reference, span.forStroke,
                     slotBase | static_cast<std::uint64_t>(slot));
     } else {
