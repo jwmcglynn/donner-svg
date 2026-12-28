@@ -4553,8 +4553,47 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     pushRejectedFilterFrame();
   }
 
+  /**
+   * Submits the frame's work so far when that frees the memory that a mask operator needs, as
+   * \ref admitFilterLayer does for a filter layer.
+   *
+   * @param graph Filter of the operator.
+   * @param extent Size of the mask.
+   * @param maskTarget Target that the submitted work and the operator draw to.
+   * @return False when the submission failed, which abandons the frame.
+   */
+  [[nodiscard]] bool submitChunkForMaskComposite(const components::FilterGraph& graph,
+                                                 const gpu::Extent2d& extent,
+                                                 const gpu::Texture& maskTarget) {
+    if (!filterBudgetChunkAvailable()) {
+      return true;
+    }
+    const Box2d region = Box2d::FromXYWH(0.0, 0.0, extent.width, extent.height);
+    const GeodeFilterBuffer buffer{region, static_cast<int>(extent.width),
+                                   static_cast<int>(extent.height), 0, 0};
+    const GeodeFilterPlan plan = PlanGeodeFilter(graph, region, Transform2d(), buffer,
+                                                 filterEngine(), /*allowLocalPlan=*/false);
+    if (GeodeFilterPlanRefusal(graph, plan, *filterExecutionBudget, *surfaceBudget,
+                               filterEngine()) !=
+        components::FilterExecutionBudget::RejectionReason::MemoryLimit) {
+      return true;
+    }
+    reopenMaskCompositeTarget(maskTarget, /*clearTarget=*/false);
+    filterExecutionBudget->requireMemoryChunk();
+    (void)submitFilterBudgetChunk();
+    retireActiveEncoder();
+    return !frameRecordingAbandoned;
+  }
+
   void compositeMaskLayerWithFilter(MaskCompositeStackFrame& frame) {
     const gpu::Extent2d extent = frame.layerDesc.size;
+    const components::FilterGraph graph = MakeMaskCompositeFilterGraph(frame.mode);
+    if (!submitChunkForMaskComposite(graph, extent, frame.savedTarget)) {
+      target = aliasOf(frame.savedTarget);
+      replaceActiveEncoder(nullptr);
+      retainTextureAfterAbandonedFrame(std::move(frame.layerTexture), frame.layerDesc);
+      return;
+    }
     if (!canCopyFrom(frame.savedTarget) || !ensureMaskCompositeBackdrop(extent)) {
       // INVARIANT: Without its backdrop or filter work, the operator clears the mask. Keeping the
       // coverage below it reveals content that `subtract`, `intersect` or `exclude` hides.
@@ -4568,7 +4607,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         frameGpuEncoder->copyTextureToTexture(frame.savedTarget, maskCompositeBackdrop, extent);
     UTILS_RELEASE_ASSERT_MSG(!copied.hasError(), "Failed to copy mask composite backdrop texture");
 
-    const components::FilterGraph graph = MakeMaskCompositeFilterGraph(frame.mode);
     geode::FilterExecutionResult filtered;
     if (suspendFrameForFilter()) {
       const Box2d pixelRegion = Box2d::FromXYWH(0.0, 0.0, extent.width, extent.height);
@@ -11756,23 +11794,11 @@ void RendererGeode::popMaskCompositeLayer() {
     return;
   }
   if (frame.mode == MaskComposite::Add) {
-    const gpu::Extent2d extent = frame.layerDesc.size;
-    const std::uint64_t pixels =
-        static_cast<std::uint64_t>(extent.width) * static_cast<std::uint64_t>(extent.height);
-    const components::FilterGraph blitGraph = Impl::MakeMaskCompositeFilterGraph(frame.mode);
-    auto reservation = impl_->filterExecutionBudget->reserve(
-        blitGraph, pixels, components::FilterMemoryModel::GpuAllNodes, /*captureBytes=*/0,
-        /*retainedGpuBufferBytes=*/0, pixels, /*executions=*/1);
-    if (!reservation.has_value()) {
-      impl_->cssMaskWorkBudget->recordRefusal();
-      impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
-      impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
-      return;
-    }
+    // INVARIANT: `add` only draws the layer onto the mask below it. The surface budget holds its
+    // texture, so it takes nothing from the filter budget.
     impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/false);
     impl_->encoder->blitFullTarget(frame.layerTexture, 1.0);
     impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
-    impl_->filterExecutionBudget->release(*reservation);
     return;
   }
   impl_->compositeMaskLayerWithFilter(frame);
