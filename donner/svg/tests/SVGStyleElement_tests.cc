@@ -652,5 +652,30 @@ TEST(SVGStyleElementTests, RefusedDisabledStyleCloneKeepsDisabledState) {
   EXPECT_TRUE(clone.disabled());
 }
 
+TEST(SVGStyleElementTests, OversizedRuleDoesNotShowAnElementThatAnEarlierRuleHides) {
+  // One CSS rule holds at most 16384 component values, and this one has more.
+  std::string oversizedRule = ".unused { x-values:";
+  for (int i = 0; i < 10'000; ++i) {
+    oversizedRule += " v";
+  }
+  oversizedRule += "; }";
+
+  for (const std::string& lastRule : {std::string(), oversizedRule}) {
+    SCOPED_TRACE(lastRule.empty() ? "control" : "with the oversized rule");
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><style>
+             rect { fill: green; }
+             #hidden { display: none; })" +
+            lastRule + R"(</style><rect id="hidden" width="10" height="10"/></svg>)",
+        warnings);
+    ASSERT_FALSE(parsed.hasError());
+    SVGDocument document = std::move(parsed.result());
+    auto hidden = document.querySelector("#hidden");
+    ASSERT_THAT(hidden, testing::Ne(std::nullopt));
+    EXPECT_THAT(hidden->getComputedStyle().display.get(), testing::Optional(Display::None));
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

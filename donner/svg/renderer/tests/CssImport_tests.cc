@@ -465,6 +465,24 @@ TEST_F(CssImportTest, ParsedSizeIsBoundedAcrossImportedStylesheets) {
   EXPECT_THAT(warningReasons(), ElementsAre(HasSubstr("parsed size exceeds")));
 }
 
+TEST_F(CssImportTest, RuleThatALimitDropsDoesNotUseTheSharedParsedBudget) {
+  const auto rule = [](std::string_view selector, std::size_t identifiers) {
+    std::string text = std::string(selector) + " { x-values:";
+    for (std::size_t i = 0; i < identifiers; ++i) {
+      text += " v";
+    }
+    return text + "; }";
+  };
+  // One rule holds at most 16,384 component values, and each identifier here is two.
+  respond("a.css", rule("a", 30'000) + "#r { fill: red; }");
+  respond("b.css", rule("a", 5'000) + "#r { fill: green; }");
+  SVGDocument document =
+      parse("<style>@import 'a.css'; @import 'b.css';</style>" + std::string(kRect));
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+  EXPECT_THAT(warnings_.warnings(), IsEmpty());
+}
+
 TEST_F(CssImportTest, MissingLoaderIsDiagnosedWithoutFetching) {
   SVGDocument document = parse(
       "<style>@import 'theme.css'; rect { fill: green; }</style>" + std::string(kRect), false);

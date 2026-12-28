@@ -4552,7 +4552,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     /// stays valid while the owning clip entry is moved between the live stack and a filter
     /// frame's saved stack, which a vector's reallocation would not survive.
     std::deque<PendingRelease> maskLayerTextures;
-    /// The clip state of the stack up to and including this entry; set by \ref pushClipEntry.
+    /// The clip state of the stack up to and including this entry; set by \ref pushClipEntry and
+    /// \ref pushLayerClipEntry.
     ClipFold fold;
   };
 
@@ -6211,9 +6212,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   /// Pushes \p entry onto `clipStack`, caching on it the fold of the stack it tops. Every push
-  /// goes through here, including an entry moved back from a saved stack, whose cached fold
-  /// described the stack it was pushed onto before. Restoring a whole saved stack keeps each
-  /// entry over the entries it was folded with, so their folds stay valid.
+  /// except the one in \ref pushLayerClipEntry goes through here. That includes an entry moved back
+  /// from a saved stack, whose cached fold described the stack it was pushed onto before. Restoring
+  /// a whole saved stack keeps each entry over the entries it was folded with, so their folds stay
+  /// valid.
   void pushClipEntry(ClipStackEntry&& entry) {
     ClipVertices overflowPolygon;
     const bool canRasterizeOverflow = device && encoder && pixelWidth > 0 && pixelHeight > 0;
@@ -6237,6 +6239,21 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   const ClipFold& clipStackFold() const {
     static const ClipFold kUnclipped;
     return clipStack.empty() ? kUnclipped : clipStack.back().fold;
+  }
+
+  /// Pushes the clip state that the contents of a new isolated layer draw under: the current state
+  /// without its clip mask. \ref popIsolatedLayer pops it and applies the mask to the composite.
+  ///
+  /// The rectangle and the polygon stay, so the layer draws nothing outside them. The composite
+  /// does not cover their edges again, see \ref geode::GeoEncoder::ClipEdges::AlreadyCovered.
+  void pushLayerClipEntry() {
+    ClipStackEntry entry;
+    entry.fold = clipStackFold();
+    // INVARIANT: The composite applies this mask to all that the layer holds. A draw or a nested
+    // clip that applied it too would multiply partly covered edge pixels by it twice.
+    entry.fold.maskTexture = nullptr;
+    entry.fold.maskView = nullptr;
+    clipStack.push_back(std::move(entry));
   }
 
   /// Sends \p active to the encoder, repeating the last vertex of a triangle: the zero-length edge
@@ -11231,8 +11248,7 @@ void RendererGeode::pushIsolatedLayer(double opacity, MixBlendMode blendMode) {
   newEncoder->clear(css::RGBA(0, 0, 0, 0));
   impl_->replaceActiveEncoder(std::move(newEncoder));
   impl_->layerStack.push_back(std::move(frame));
-  // The layer inherits the outer clip stack - reapply it to the new
-  // encoder so scissors carry through.
+  impl_->pushLayerClipEntry();
   impl_->updateEncoderScissor();
 }
 
@@ -11247,6 +11263,9 @@ void RendererGeode::popIsolatedLayer() {
 
   if (!frame.layerTexture.isValid()) {
     return;  // Placeholder frame from the headless/error path.
+  }
+  if (!impl_->clipStack.empty()) {
+    impl_->clipStack.pop_back();
   }
   // Finish the layer's render pass so the texture contents are ready. Closing it can fail, which
   // abandons the frame, so everything below is gated on the check after it rather than before.

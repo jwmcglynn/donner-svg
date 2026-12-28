@@ -619,7 +619,8 @@ test.describe("composited output invariants", () => {
     ).toBeGreaterThan(0);
 
     // Judge pan motion by wheel events rather than animation-frame fraction.
-    // Whole-page stalls stop wheel delivery too, so they add nothing here,
+    // Whole-page stalls stop wheel delivery too, and `panStream` does not send
+    // the missed events in a burst afterwards, so they add nothing here,
     // whereas an epoch-pinned or jumping pan accumulates events without moving.
     // Measured on healthy Chromium pans at normal cadence: at most 7 unmoved
     // wheel events (median 2). A 350 ms jumping pan accumulates ~31 events per
