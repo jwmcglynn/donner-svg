@@ -1936,6 +1936,9 @@ void EditorShell::advanceVisiblePreviews() {
       // INVARIANT: An input frame submits no sample preview but leaves submitted work running (a
       // foreground render preempts it); the retry wake brings a quiet frame once input stops.
       sampleThumbnailRetryPending_ = !sampleThumbnailLaneDrained(SampleThumbnailRenderStats{});
+      // INVARIANT: Publish here too. This frame can register the last card, and then no later frame
+      // would publish it.
+      publishSampleThumbnailStats();
       return;
     }
     ensureSampleThumbnails();
@@ -2035,7 +2038,13 @@ void EditorShell::initializeSampleThumbnailSlots(std::size_t sampleCount) {
 bool EditorShell::sampleThumbnailPresentationPending() {
   if (sampleThumbnailPresentationAdmission_.has_value()) {
     if (window_.completedPresentationAdmissionSequence() < *sampleThumbnailPresentationAdmission_) {
-      // The admission wake brings the next frame; a timer would only spin while frames stall.
+      // INVARIANT: Request the wake here, where preview work waits. A finished carousel must stay
+      // parked, and a card that scrolls into view later must still get its frame. A timer would
+      // only spin while frames stall.
+      if (!sampleThumbnailLaneDrained(
+              renderCoordinator_.renderWorker().sampleThumbnailRenderStats())) {
+        window_.requestWakeAfterPresentationAdmission(*sampleThumbnailPresentationAdmission_);
+      }
       sampleThumbnailRetryPending_ = false;
       return true;
     }
@@ -2350,7 +2359,6 @@ void EditorShell::applySampleThumbnailRegistration(
     sampleThumbnailRegistrationPending_[index] = false;
     // Only the GPU presentation path admits and completes submission fences.
     sampleThumbnailPresentationAdmission_ = window_.presentationAdmissionSequence() + 1u;
-    window_.requestWakeAfterPresentationAdmission(*sampleThumbnailPresentationAdmission_);
   }
 }
 
