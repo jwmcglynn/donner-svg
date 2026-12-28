@@ -883,6 +883,39 @@ TEST_F(DonnerControllerTest, InlineLinkInTextPath) {
   }
 }
 
+/// @test A link far along a long, curved, stretched path is found where the path places it. The
+/// checks that the text around the link and the empty space beside it are no link also pass without
+/// support for links inside text. They show that the link is not found too widely.
+TEST_F(DonnerControllerTest, InlineLinkFarAlongStretchedPath) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  std::string waves = "M0 200q100 -60 200 0";
+  for (int i = 0; i < 19; ++i) {
+    waves += "t200 0";
+  }
+  const std::string around(20, 'n');
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4000 400">
+      <path id="p" d=")svg" + waves +
+                                  R"svg(" fill="none"/>
+      <text font-size="20"><textPath id="t" href="#p" method="stretch" startOffset="3500">)svg" +
+                                  around + R"svg(<a id="link" href="#x">nnnnnnnnnn</a>)svg" +
+                                  around + R"svg(</textPath></text>
+    </svg>)svg");
+  DonnerController controller(document);
+
+  for (const std::size_t charnum : {0u, 5u, 9u}) {
+    const Vector2d point = CharacterPoint(document, "#link", charnum);
+    ASSERT_THAT(point.x, testing::Gt(3000.0)) << "the link is not far along the path";
+    EXPECT_THAT(LinkIdAt(controller, point), Optional(Eq("link"))) << charnum << ": " << point;
+    const Vector2d beside = point + Vector2d(0.0, 60.0);
+    EXPECT_THAT(LinkIdAt(controller, beside), Eq(std::nullopt)) << charnum << ": " << beside;
+  }
+  for (const std::size_t charnum : {0u, 19u, 30u, 49u}) {
+    const Vector2d point = CharacterPoint(document, "#t", charnum);
+    EXPECT_THAT(LinkIdAt(controller, point), Eq(std::nullopt)) << charnum << ": " << point;
+  }
+}
+
 /// @test A character without a glyph still has a cell where a stretched path places it.
 TEST_F(DonnerControllerTest, InlineLinkOverMissingGlyphOnStretchedPath) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
