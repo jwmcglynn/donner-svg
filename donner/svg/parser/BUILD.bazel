@@ -150,12 +150,28 @@ donner_cc_test(
     ],
 )
 
+# Uses the classes of the filter elements, so it has no Tiny variant.
+donner_cc_test(
+    name = "filter_attribute_parser_tests",
+    srcs = [
+        "tests/AttributeParserTestUtils.h",
+        "tests/FilterAttributeParser_tests.cc",
+    ],
+    deps = [
+        ":parser",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_test(
     name = "parser_tests",
     srcs = [
         "tests/AnimateElement_tests.cc",
         "tests/AnimateMotionElement_tests.cc",
         "tests/AnimateTransformElement_tests.cc",
+        "tests/AttributeParserTestUtils.h",
         "tests/AttributeParser_tests.cc",
         "tests/SVGParserContext_tests.cc",
         "tests/SVGParser_tests.cc",
@@ -181,6 +197,7 @@ donner_cc_test(
         "//donner/svg/components/animation:value_sampler",
         "//donner/svg/components/text:text_content_projection",
         "//donner/svg/renderer:renderer_utils",
+        "//donner/svg/tests:parser_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )

@@ -29,6 +29,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/resources/NullResourceLoader.h"
 #include "donner/svg/resources/UrlLoader.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/TextTier.h"
 
 namespace donner::svg::components {
@@ -2231,6 +2232,9 @@ TEST_F(ResourceManagerContextTest, GetLoadedImageComponentLoadsDataUriWithoutRes
 }
 
 TEST_F(ResourceManagerContextTest, GetLoadedImageComponentReturnsNullForSvgDataUri) {
+  if (!BuildHasFilters()) {
+    GTEST_SKIP() << "This build has no filters";
+  }
   const Entity imageEntity = addImage(
       "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=");
 
@@ -2446,6 +2450,9 @@ TEST(SubDocumentAdmissionTest, CacheAliasesMovesAndRawRegistryOwnersRetainOneLea
 }
 
 TEST(SubDocumentAdmissionTest, ForeignFilterOnlyGraphCannotEscapeDocumentAdmission) {
+  if (!BuildHasFilters()) {
+    GTEST_SKIP() << "This build has no filters";
+  }
   SVGDocument root;
   auto& cache = BindAdmissionCache(root, SubDocumentCache::Limits{
                                              .maximumDocuments = 1,
@@ -2471,6 +2478,9 @@ TEST(SubDocumentAdmissionTest, ForeignFilterOnlyGraphCannotEscapeDocumentAdmissi
 }
 
 TEST(SubDocumentAdmissionTest, CrossFamilyFailureLeavesNoPartialChargesOrMemberships) {
+  if (!BuildHasFilters()) {
+    GTEST_SKIP() << "This build has no filters";
+  }
   SVGDocument root;
   auto& cache = BindAdmissionCache(root, SubDocumentCache::Limits{
                                              .maximumDocuments = 4,
@@ -2507,6 +2517,9 @@ TEST(SubDocumentAdmissionTest, CrossFamilyFailureLeavesNoPartialChargesOrMembers
 }
 
 TEST(SubDocumentAdmissionTest, CyclicReturnedGraphAndOwnerReferenceAreRejected) {
+  if (!BuildHasFilters()) {
+    GTEST_SKIP() << "This build has no filters";
+  }
   SVGDocument root;
   auto& cache = BindAdmissionCache(root);
   SVGDocument foreign;
@@ -2532,6 +2545,9 @@ TEST(SubDocumentAdmissionTest, CyclicReturnedGraphAndOwnerReferenceAreRejected) 
 }
 
 TEST(SubDocumentAdmissionTest, NestedReferenceToTheOwnerIsRejectedWithoutItsAccess) {
+  if (!BuildHasFilters()) {
+    GTEST_SKIP() << "This build has no filters";
+  }
   if (!kThreadingEnabled) {
     GTEST_SKIP() << "Documents have no locks without threading";
   }
@@ -2555,6 +2571,9 @@ TEST(SubDocumentAdmissionTest, NestedReferenceToTheOwnerIsRejectedWithoutItsAcce
 }
 
 TEST(SubDocumentAdmissionTest, WalkHoldsNoDocumentWhileItWaitsForAnother) {
+  if (!BuildHasFilters()) {
+    GTEST_SKIP() << "This build has no filters";
+  }
   if (!kThreadingEnabled) {
     GTEST_SKIP() << "Documents have no locks without threading";
   }
@@ -2603,6 +2622,9 @@ TEST(SubDocumentAdmissionTest, WalkHoldsNoDocumentWhileItWaitsForAnother) {
 }
 
 TEST(SubDocumentAdmissionTest, TraversalBoundsAliasedEdgesAsWellAsDistinctDocuments) {
+  if (!BuildHasFilters()) {
+    GTEST_SKIP() << "This build has no filters";
+  }
   SVGDocument root;
   auto& cache = BindAdmissionCache(root, SubDocumentCache::Limits{
                                              .maximumDocuments = 2,

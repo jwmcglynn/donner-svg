@@ -166,10 +166,7 @@ donner_cc_test(
     srcs = [
         "tests/FilterSystem_tests.cc",
     ],
-    # Variant lanes: tiny / text_full / geode
-    # wrappers run automatically under `bazel test //...`.
     variants = [
-        "tiny",
         "text_full",
         "geode",
     ],
@@ -187,10 +184,7 @@ donner_cc_test(
     srcs = [
         "tests/FilterComponent_tests.cc",
     ],
-    # Variant lanes: tiny / text_full / geode
-    # wrappers run automatically under `bazel test //...`.
     variants = [
-        "tiny",
         "text_full",
         "geode",
     ],
