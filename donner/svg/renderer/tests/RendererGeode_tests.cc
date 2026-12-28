@@ -8218,6 +8218,40 @@ TEST_F(RendererGeodeTest, PathClipCoversIsolatedLayerContentsOnce) {
   }
 }
 
+/// A filter that reads `BackgroundImage` inside an isolated layer sees what the layer already
+/// holds, also outside a clip path around the layer, and the clip applies once to the finished
+/// layer.
+///
+/// The expected colors follow from Filter Effects 1, `BackgroundImage`, and CSS Masking 1: the
+/// green bar lies outside the clip, the filter copies it 20 pixels to the left, and only then are
+/// the opacity of the group and the clip, which ends in the middle of column 32, applied.
+TEST_F(RendererGeodeTest, BackgroundImageInAnIsolatedLayerIgnoresTheClipAroundTheLayer) {
+  ASSERT_THAT(sharedDevice(), testing::NotNull());
+  // The extra point on the lower side keeps the clip in a mask.
+  const RendererBitmap actual = RenderFreshGeode(
+      sharedDevice(), R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+          <clipPath id="c"><path d="M0 0 H32.5 V64 H16 H0 Z"/></clipPath>
+          <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"
+              color-interpolation-filters="sRGB">
+            <feOffset in="BackgroundImage" dx="-20"/>
+          </filter></defs>
+        <rect width="64" height="64" fill="white"/>
+        <g clip-path="url(#c)"><g opacity="0.5">
+          <rect x="40" width="24" height="64" fill="rgb(0,192,64)"/>
+          <rect width="64" height="64" fill="red" filter="url(#f)"/>
+        </g></g></svg>)svg");
+  ASSERT_FALSE(actual.empty());
+
+  const auto white = RgbaEq(255, 255, 255, 255);
+  EXPECT_THAT(PixelAt(actual, 10, 32), white) << "the layer holds nothing at column 30";
+  EXPECT_THAT(PixelAt(actual, 26, 32), Rgba(Near(128, 2), Near(224, 2), Near(160, 2), 255))
+      << "the copy of the bar, at the opacity of the group";
+  EXPECT_THAT(PixelAt(actual, 32, 32), Rgba(Near(191, 2), Near(239, 2), Near(207, 2), 255))
+      << "the clip covers half of this column, once";
+  EXPECT_THAT(PixelAt(actual, 38, 32), white) << "the copy outside the clip";
+  EXPECT_THAT(PixelAt(actual, 52, 32), white) << "the bar itself, outside the clip";
+}
+
 /// Turned viewports whose intersection has more than four edges clip through a mask, as a path
 /// does, and that mask covers an isolated layer once. The reference draws without a layer.
 TEST_F(RendererGeodeTest, OverflowPolygonMaskCoversAnIsolatedLayerOnce) {
