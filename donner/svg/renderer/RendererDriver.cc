@@ -1670,7 +1670,7 @@ Entity OccurrenceTextRootEntity(const Registry& registry, Entity textRootEntity,
 ResolvedPseudoDecoration ResolveLightTreePseudoDecoration(
     const components::ComputedTextComponent::TextSpan::PseudoDecorationStyle& decStyle,
     Entity provider) {
-  if (!decStyle.style || decStyle.style->textDecoration.get().value() == TextDecoration::None) {
+  if (!decStyle.style || !hasDrawableDecoration(decStyle.style->textDecoration.get().value())) {
     return {};
   }
   return {decStyle.style.get(), provider, decStyle.overridesFill, decStyle.overridesStroke};
@@ -1791,7 +1791,7 @@ ResolvedPseudoDecoration ComputeOccurrencePseudoDecoration(
   }
   const TextDecoration layerDec =
       isFirstLine ? occMeta.firstLineDecoration : occMeta.firstLetterDecoration;
-  if (layerDec == TextDecoration::None) {
+  if (!hasDrawableDecoration(layerDec)) {
     outEntry.mergedStyle.reset();
     outEntry.valid = false;
     return {};
