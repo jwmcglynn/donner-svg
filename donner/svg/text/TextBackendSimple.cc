@@ -16,6 +16,7 @@
 #include "donner/base/Utf8.h"
 #include "donner/svg/text/BidiParagraph.h"
 #include "donner/svg/text/CbdtGlyph.h"
+#include "donner/svg/text/NonSpacing.h"
 #include "donner/svg/text/OpenTypeBaseTable.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/SbixGlyph.h"
@@ -1265,8 +1266,25 @@ struct SimpleShapingMetrics {
     return advanceWidth;
   }
 
-  TextBackend::ShapedGlyph glyph(SimpleScalar scalar, int previousGlyph,
-                                 const TextBackend::ShapedGlyph* uprightBase,
+  /// The orientation of the glyph for \p codepoint in vertical text, \ref TextOrientation::Upright
+  /// or \ref TextOrientation::Sideways. \p previous is the orientation of the glyph before it.
+  TextOrientation glyphOrientation(uint32_t codepoint,
+                                   std::optional<TextOrientation> previous) const {
+    if (!vertical) {
+      return orientation;
+    }
+    // SPEC: UAX #50 section 3.2.1 gives a grapheme cluster one orientation, that of its base.
+    if (previous && IsNonSpacingCodepoint(codepoint)) {
+      return *previous;
+    }
+    return UsesSidewaysMetrics(orientation, codepoint) ? TextOrientation::Sideways
+                                                       : TextOrientation::Upright;
+  }
+
+  /// Measures the glyph for \p scalar in \p glyphOrientation. \p uprightBase is the glyph before it
+  /// if that one is upright; an upright glyph without an advance is placed on it.
+  TextBackend::ShapedGlyph glyph(SimpleScalar scalar, TextOrientation glyphOrientation,
+                                 int previousGlyph, const TextBackend::ShapedGlyph* uprightBase,
                                  int replacement = 0) const {
     const bool nativeSmallCaps = smallCaps && !smallCaps->empty();
     const bool smallCap = variant == FontVariant::SmallCaps && !nativeSmallCaps &&
@@ -1289,9 +1307,6 @@ struct SimpleShapingMetrics {
     stbtt_GetGlyphHMetrics(info, index, &baseAdvanceWidth, &lsb);
     const double advanceWidth = horizontalAdvance(index, baseAdvanceWidth);
     const float glyphScale = smallCap ? scale * kSmallCapScale : scale;
-    // SPEC: UAX #50 section 3.2.1 gives a grapheme cluster one orientation, that of its base.
-    const TextOrientation glyphOrientation =
-        uprightBase && advanceWidth == 0 ? TextOrientation::Upright : orientation;
     const Vector2d pair =
         SimplePairKerning(info, previousGlyph, index, scale, vertical, glyphOrientation,
                           scalar.codepoint, kerning, variations);
@@ -1304,14 +1319,6 @@ struct SimpleShapingMetrics {
     SetSimpleGlyphAdvance(result, vertical, glyphOrientation, scalar.codepoint, info,
                           verticalMetrics, uprightBase, index, advanceWidth, glyphScale);
     return result;
-  }
-
-  /// Whether \p glyph, shaped from \p codepoint, is upright in vertical text. A mark is upright if
-  /// the glyph before it is, which \p afterUpright tells.
-  bool isUpright(const TextBackend::ShapedGlyph& glyph, uint32_t codepoint,
-                 bool afterUpright) const {
-    return vertical &&
-           (!UsesSidewaysMetrics(orientation, codepoint) || (afterUpright && glyph.yAdvance == 0));
   }
 };
 
@@ -1457,20 +1464,24 @@ void ApplyJoinedColorGlyphs(std::vector<TextBackend::ShapedGlyph>& glyphs,
   const std::vector<bool> candidates = JoinedColorCandidateStarts(glyphs, text);
   size_t output = 0;
   int previous = 0;
-  bool upright = false;
+  std::optional<TextOrientation> previousOrientation;
   for (size_t i = 0; i < glyphs.size();) {
     auto glyph = glyphs[i];
     const auto joined =
         candidates[i] ? ligatures.match(std::span(glyphs).subspan(i), text) : std::nullopt;
     size_t byte = glyph.cluster;
     const SimpleScalar scalar{byte, decodeUtf8(text, byte)};
+    const TextOrientation orientation =
+        metrics.glyphOrientation(scalar.codepoint, previousOrientation);
     if (joined || output != i) {
-      const auto* base = upright ? &glyphs[output - 1] : nullptr;
-      glyph = metrics.glyph(scalar, previous, base, joined ? joined->glyph : glyph.glyphIndex);
+      const auto* base =
+          previousOrientation == TextOrientation::Upright ? &glyphs[output - 1] : nullptr;
+      glyph = metrics.glyph(scalar, orientation, previous, base,
+                            joined ? joined->glyph : glyph.glyphIndex);
     }
     glyphs[output++] = glyph;
     previous = glyph.glyphIndex;
-    upright = metrics.isUpright(glyph, scalar.codepoint, upright);
+    previousOrientation = orientation;
     i += joined ? joined->length : 1;
   }
   glyphs.resize(output);
@@ -1522,12 +1533,15 @@ TextBackend::ShapedRun ShapeSimpleRun(SimpleScalarSequence& sequence,
   TextBackend::ShapedRun result;
   result.backward = backward;
   int previousGlyph = 0;
-  bool previousUpright = false;
+  std::optional<TextOrientation> previousOrientation;
   while (const auto scalar = sequence.next()) {
-    result.glyphs.push_back(
-        metrics.glyph(*scalar, previousGlyph, previousUpright ? &result.glyphs.back() : nullptr));
+    const TextOrientation orientation =
+        metrics.glyphOrientation(scalar->codepoint, previousOrientation);
+    const auto* base =
+        previousOrientation == TextOrientation::Upright ? &result.glyphs.back() : nullptr;
+    result.glyphs.push_back(metrics.glyph(*scalar, orientation, previousGlyph, base));
     previousGlyph = result.glyphs.back().glyphIndex;
-    previousUpright = metrics.isUpright(result.glyphs.back(), scalar->codepoint, previousUpright);
+    previousOrientation = orientation;
   }
   return result;
 }
