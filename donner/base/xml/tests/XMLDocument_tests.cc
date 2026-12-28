@@ -3012,6 +3012,30 @@ TEST_F(XMLDocumentTests, TagsTypedInTwoTextsWrapTheElementBetweenThem) {
   EXPECT_THAT(doc.sourceDiagnostic(), Eq(std::nullopt));
 }
 
+TEST_F(XMLDocumentTests, RenameWhileACommentIsOpenKeepsTheChildren) {
+  XMLDocument doc =
+      ParseDocument("<svg><g id='g'><rect/></g><path/></svg>", XMLParser::Options::ParseAll());
+  const XMLNode svg = doc.root().firstChild().value();
+  const XMLNode child = svg.firstChild()->firstChild().value();
+  const std::size_t path = doc.source().find("<path/>");
+  EXPECT_THAT(ReplaceSource(doc, path, path, "<!--").diagnostic, testing::Ne(std::nullopt));
+
+  const ApplySourceEditResult opening = CompleteClosingFirstGroupRename(doc);
+
+  EXPECT_THAT(opening.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(opening.scope, Eq(ReparseScope::OpeningTag));
+  const XMLNode renamed = svg.firstChild().value();
+  EXPECT_THAT(renamed.tagName(), Eq(XMLQualifiedNameRef("a")));
+  EXPECT_THAT(renamed.firstChild(), Optional(child));
+
+  const std::size_t end = doc.source().find("</svg>");
+  ReplaceAndCompare(doc, end, end, "-->");
+
+  EXPECT_THAT(doc.source(), Eq("<svg><a id='g'><rect/></a><!--<path/>--></svg>"));
+  EXPECT_THAT(svg.firstChild(), Optional(renamed));
+  EXPECT_THAT(renamed.firstChild(), Optional(child));
+}
+
 TEST_F(XMLDocumentTests, TextThatDoesNotParseClearsItsDiagnosticWhenFixed) {
   XMLDocument doc = ParseDocument("<svg><g>ab</g></svg>");
 

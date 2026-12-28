@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -608,6 +609,36 @@ INSTANTIATE_TEST_SUITE_P(
       return std::string(std::get<0>(info.param).name) + "_" +
              testing::PrintToString(std::get<1>(info.param));
     });
+
+// Only the edits that add the two ends of the comment parse the content of the root element.
+TEST(DocumentParityTests, EditsWhileACommentIsOpenKeepTheirScope) {
+  using xml::ReparseScope;
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="a" width="7"/><g id="g"><rect id="b" height="9"/></g><text id="t">hi</text></svg>)");
+  EXPECT_THAT(ReplaceFirstInSource(doc, R"(rect id="a")", R"(!--<rect id="a")").scope,
+              Eq(ReparseScope::ElementSubtree));
+  ASSERT_THAT(doc.xmlDocument().sourceDiagnostic(), Not(Eq(std::nullopt)));
+
+  for (const auto& [before, after, scope] :
+       std::vector<std::tuple<std::string_view, std::string_view, ReparseScope>>{
+           {"7", "8", ReparseScope::AttributeValue},
+           {"9", "5", ReparseScope::AttributeValue},
+           {" height", R"( y="4" height)", ReparseScope::OpeningTag},
+           {"hi", "ho", ReparseScope::TextNode},
+           {" width", R"( y="6" width)", ReparseScope::OpeningTag},
+           {"!--<", "!--x<", ReparseScope::OpeningTag}}) {
+    SCOPED_TRACE(after);
+    const auto result = ReplaceFirstInSource(doc, before, after);
+    EXPECT_TRUE(result.applied);
+    EXPECT_THAT(result.scope, Eq(scope));
+  }
+
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  EXPECT_THAT(ReplaceFirstInSource(doc, "<g", "--><g").scope, Eq(ReparseScope::ElementSubtree));
+  EXPECT_THAT(doc.xmlDocument().sourceDiagnostic(), Eq(std::nullopt));
+  EXPECT_THAT(doc.querySelector("#a"), Eq(std::nullopt));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
+}
 
 TEST(DocumentParityTests, CareCase_OutsideRootElementCommentsAndWhitespace) {
   SVGDocument doc = MustParseSVG(
