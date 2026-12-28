@@ -1069,7 +1069,9 @@ void SVGElement::setIdImpl(std::string_view id) {
 }
 
 RcString SVGElement::className() const {
-  if (const auto* component = handle_.try_get<components::ClassComponent>()) {
+  DocumentReadAccess access = handle_.readAccess();
+  if (const auto* component =
+          access.registry().try_get<components::ClassComponent>(handle_.entity())) {
     return component->className;
   } else {
     return "";

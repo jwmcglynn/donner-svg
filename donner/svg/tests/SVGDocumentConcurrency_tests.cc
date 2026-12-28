@@ -1798,5 +1798,13 @@ TEST(SVGDocumentConcurrencyTests, TextGettersLoadExternalFontOutsideWriteAccess)
   EXPECT_FALSE(pathSawWriteAccess.load(std::memory_order_relaxed));
 }
 
+/// The function has to take access by itself.
+TEST(SVGDocumentConcurrency, ReadsTheClassNameWithoutAccess) {
+  SVGDocument document;
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  document.svgElement().setClassName("a b");
+  EXPECT_EQ(document.svgElement().className(), "a b");
+}
+
 }  // namespace
 }  // namespace donner::svg
