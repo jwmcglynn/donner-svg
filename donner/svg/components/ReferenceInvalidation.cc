@@ -1054,10 +1054,26 @@ void MarkRetargetedStyleHolders(Registry& registry,
   }
 }
 
-/// Mark the texts whose `::first-line` or `::first-letter` style names one of \p changedIds, and
-/// their `<use>` copies.
+/// Mark the instances of the spans that paint apart from their text, because they have a
+/// `clip-path`, `mask` or `filter` of their own, for each text in \p texts.
+void MarkSpanInstancesOfTexts(Registry& registry, const std::unordered_set<Entity>& texts) {
+  if (texts.empty()) {
+    return;
+  }
+  for (const auto& [entity, instance] : registry.view<const RenderingInstanceComponent>().each()) {
+    if (texts.contains(instance.textSpanRoot)) {
+      MarkRetargetedEntity(registry, entity);
+    }
+  }
+}
+
+/// Mark the texts whose `::first-line` or `::first-letter` style names one of \p changedIds, with
+/// their spans that have an instance of their own, and their `<use>` copies. The copies of a text
+/// with `var()` in such a paint are marked for any id, because each copy resolves the variable for
+/// itself and the result is not stored.
 void MarkRetargetedPseudoElementHolders(Registry& registry,
                                         const std::unordered_set<RcString>& changedIds) {
+  std::unordered_set<Entity> matchedTexts;
   std::unordered_set<Entity> copiedTexts;
   for (const auto& [entity, styles] :
        registry.view<const ComputedTextPseudoStylesComponent>().each()) {
@@ -1065,6 +1081,7 @@ void MarkRetargetedPseudoElementHolders(Registry& registry,
           return PaintServerReferencesChangedId(paint, changedIds);
         })) {
       MarkRetargetedEntity(registry, entity);
+      matchedTexts.insert(entity);
       copiedTexts.insert(entity);
     } else if (HasVariablePseudoElementPaint(styles)) {
       copiedTexts.insert(entity);
@@ -1073,6 +1090,7 @@ void MarkRetargetedPseudoElementHolders(Registry& registry,
   if (copiedTexts.empty()) {
     return;
   }
+  MarkSpanInstancesOfTexts(registry, matchedTexts);
   for (const auto& [entity, shadow] : registry.view<const ShadowEntityComponent>().each()) {
     if (copiedTexts.contains(shadow.lightEntity)) {
       MarkRetargetedEntity(registry, entity);
