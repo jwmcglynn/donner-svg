@@ -254,7 +254,8 @@ public:
    *
    * This is the incremental editing entry point. It validates the caller's source version, applies
    * the source change through \ref XMLSourceStore, chooses the smallest implemented reparse scope,
-   * and emits XML mutations for scopes that can update the live tree.
+   * and emits XML mutations for scopes that can update the live tree. If the edit covers a tag of
+   * the document element without changing it, the source delta leaves that tag out.
    *
    * Implemented local scopes keep source bytes current and either update the live tree or return a
    * scoped diagnostic so callers can preserve the last valid semantic projection while the edited
