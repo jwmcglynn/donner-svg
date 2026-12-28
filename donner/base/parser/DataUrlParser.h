@@ -3,6 +3,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
@@ -38,6 +40,9 @@ inline std::string_view ToString(DataUrlParserError err) {
  *
  * The data of a data URL ends at the first `#`, which starts the URL's fragment. A `#` that is part
  * of the data is written as `%23`. An external URL keeps its fragment.
+ *
+ * All data is percent-decoded. If the URL has a base64 marker, see \ref WithoutBase64Marker, the
+ * result is then decoded as base64.
  *
  * @see https://fetch.spec.whatwg.org/#data-url-processor
  */
@@ -92,6 +97,16 @@ public:
   /// Parse with an explicit encoded-input limit.
   static std::variant<Result, DataUrlParserError> Parse(std::string_view uri,
                                                         const Options& options);
+
+  /**
+   * Remove the marker that says that the data of a `data:` URL is base64: a `;`, any number of
+   * spaces, and `base64` in any case. White space after the marker is ignored.
+   *
+   * @param metadata The part of the URL between `data:` and the first comma.
+   * @return The part of \p metadata before the marker, or `std::nullopt` if it has no marker.
+   */
+  static std::optional<std::string_view> WithoutBase64Marker(
+      std::string_view metadata UTILS_LIFETIME_BOUND);
 };
 
 }  // namespace donner::parser

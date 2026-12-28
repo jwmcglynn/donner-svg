@@ -277,7 +277,9 @@ gui::EditorWindow MakeHiddenWindow(double contentScale) {
 
 std::filesystem::path TempPathForTest(std::string_view suffix) {
   const testing::TestInfo* testInfo = testing::UnitTest::GetInstance()->current_test_info();
-  const std::string testName = testInfo != nullptr ? testInfo->name() : "unknown";
+  std::string testName = testInfo != nullptr ? testInfo->name() : "unknown";
+  // The name of a parameterized test contains a slash.
+  std::replace(testName.begin(), testName.end(), '/', '_');
   const char* testTmpDir = std::getenv("TEST_TMPDIR");
   const std::filesystem::path writableTempDirectory = testTmpDir != nullptr && testTmpDir[0] != '\0'
                                                           ? std::filesystem::path(testTmpDir)
