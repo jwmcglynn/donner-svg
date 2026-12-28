@@ -3376,6 +3376,12 @@ bool RendererTinySkia::applyPathLengthAdjustment(const Path& path, StrokeParams&
     return false;
   }
 
+  if (measured.pathLength() == 0.0) {
+    // INVARIANT: Dashes scaled by zero give a solid stroke, like no dashes. The stroke loses none.
+    stroke.dashArray.clear();
+    return true;
+  }
+
   const double dashUnitsScale = measured.pathLength() / stroke.pathLength;
   for (double& dash : stroke.dashArray) {
     dash *= dashUnitsScale;
@@ -3472,7 +3478,7 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
 
     bool dashHasOnlyZeroLengthGaps = false;
     tinyStroke.dash = ToTinyStrokeDash(adjustedStroke, dashHasOnlyZeroLengthGaps);
-    if (LosesDashes(tinyStroke.dash, stroke.dashArray)) {
+    if (!adjustedStroke.dashArray.empty() && LosesDashes(tinyStroke.dash, stroke.dashArray)) {
       cssMaskWorkBudget_->recordRefusal();
     }
 
