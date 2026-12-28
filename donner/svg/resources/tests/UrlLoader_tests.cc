@@ -109,6 +109,25 @@ TEST(UrlLoader, RejectsDecodedDataUrlLargerThanConfiguredLimit) {
               VariantWith<UrlLoaderError>(UrlLoaderError::ResourceTooLarge));
 }
 
+/// @test that the limits count the decoded bytes, not the longer percent-encoded base64.
+TEST(UrlLoader, LimitsCountDecodedBytesOfPercentEncodedBase64) {
+  constexpr std::string_view kUrl = "data:text/plain;base64,%64%47%56%7A%64%41%3D%3D";
+  InProcResourceLoader loader;
+  size_t remainingResourceBytes = 7;
+  UrlLoader urlLoader(loader, /*maximumResourceSize=*/4, &remainingResourceBytes);
+  EXPECT_THAT(urlLoader.fromUri(kUrl),
+              VariantWith<UrlLoader::Result>(
+                  Field(&UrlLoader::Result::data, ElementsAre('t', 'e', 's', 't'))));
+  EXPECT_EQ(remainingResourceBytes, 3u);
+  EXPECT_THAT(urlLoader.fromUri(kUrl),
+              VariantWith<UrlLoaderError>(UrlLoaderError::ResourceTooLarge));
+  EXPECT_EQ(remainingResourceBytes, 0u);
+
+  UrlLoader smallUrlLoader(loader, /*maximumResourceSize=*/3);
+  EXPECT_THAT(smallUrlLoader.fromUri(kUrl),
+              VariantWith<UrlLoaderError>(UrlLoaderError::ResourceTooLarge));
+}
+
 TEST(UrlLoader, RejectsExternalResourceLargerThanConfiguredLimit) {
   InProcResourceLoader loader;
   UrlLoader urlLoader(loader, 3);
