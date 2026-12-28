@@ -17026,6 +17026,22 @@ TEST_F(RendererRegressionTests, DynamicNestedViewportEditUpdatesUserSpaceGradien
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, FirstLetterColorAppliesToCurrentColorFillStrokeAndDecoration) {
+  const RendererBitmap actual = RenderColorDocument(
+      "",
+      R"svg(<style>text::first-letter { color: red; text-decoration: underline; }</style>
+         <text x="4" y="40" font-size="32" color="black" fill="currentColor"
+               stroke="currentColor" stroke-width="2">Hi</text>)svg");
+  const RendererBitmap expected = RenderColorDocument("", R"svg(<style>
+           text::first-letter { fill: red; stroke: red; text-decoration: underline; }
+         </style>
+         <text x="4" y="40" font-size="32" fill="black" stroke="black"
+               stroke-width="2">Hi</text>)svg");
+  ExpectVisibleBitmap(expected, "first_letter_current_color_expected");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "first_letter_current_color",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 // SPEC: CSS Masking 1, `view-box`: the reference box is positioned at the origin of the coordinate
 // system that the `viewBox` attribute establishes, and has the size of the `viewBox`.
 TEST_F(RendererRegressionTests, ClipPathViewBoxStartsAtTheOrigin) {

@@ -1,10 +1,6 @@
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -1 +1,3 @@
-+load("@rules_cc//cc:cc_library.bzl", "cc_library")
-+
- licenses(["notice"])
-@@ -55,8 +57,10 @@
+@@ -58,8 +58,10 @@
      copts = [
          "-DFT2_BUILD_LIBRARY",
          "-UDEBUG",

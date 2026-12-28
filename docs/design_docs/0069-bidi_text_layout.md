@@ -360,9 +360,8 @@ Other relevant facts:
 - `direction` and `unicode-bidi` appear in `PropertyRegistry.cc` only in the list of recognized
   presentation attributes that have no typed property.
 - Bidi control characters in source text are addressable today and consume positioning values.
-- The simple tier is the default and the only tier available to Bazel Central Registry consumers,
-  because HarfBuzz and WOFF2 are dev-only dependencies of the Donner module. The standalone
-  renderer Wasm module is built without text; the editor Wasm package uses the full tier.
+- The simple tier is the default, also in modules that depend on Donner. The standalone renderer
+  Wasm module is built without text; the editor Wasm package uses the full tier.
 
 ### Spec contract
 

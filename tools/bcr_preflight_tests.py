@@ -23,6 +23,8 @@ TARGETS = ["//tools/ci:release_svg", "//tools/ci:release_svg_notice",
            "//tools/ci:release_compiler_identity", "//tools/ci:release_cli_resources"]
 LIBRARIES = ["@donner//donner/base:base", "@donner//donner/css:css",
              "@donner//donner/svg:svg", "@donner//donner/svg/renderer:renderer"]
+FULL_TEXT = ["--@donner//donner/svg/renderer:text_full=true", *LIBRARIES,
+             "@donner//third_party/licenses:notice_text_full"]
 
 # Each stand-in records its name, arguments and working directory, then exits with the status
 # named for it in FAIL (`tool=status`, `tool:first-argument=status`, or
@@ -132,6 +134,7 @@ class BcrPreflightTest(unittest.TestCase):
              "--output", f"{temp}/donner-bcr/consumer-test", "--commit", COMMIT, workspace],
             ["bazelisk", "test", *flags, "//:all", consumer],
             ["bazelisk", "build", *flags, *LIBRARIES, consumer],
+            ["bazelisk", "build", *flags, *FULL_TEXT, consumer],
             ["git", "-C", workspace, "rev-parse", "HEAD", consumer],
             ["bazelisk", "cquery", *flags, "deps(%s)" % " + ".join(LIBRARIES),
              "--output=label_kind", consumer],
@@ -151,8 +154,8 @@ class BcrPreflightTest(unittest.TestCase):
         # The audit reads the query's output, written where the workflow wrote it.
         self.assertEqual((self.temp / "donner-bcr/consumer-closure.labels").read_text(),
                          "cc_library rule @donner//donner/base:base (abc)\n")
-        self.assertEqual(result.stdout.count("::group::"), 6)
-        self.assertEqual(result.stdout.count("::endgroup::"), 6)
+        self.assertEqual(result.stdout.count("::group::"), 7)
+        self.assertEqual(result.stdout.count("::endgroup::"), 7)
         summary = self.summary.read_text(encoding="utf-8")
         self.assertIn("### BCR consumer", summary)
         self.assertIn("| Audit the configured closure | passed |", summary)
@@ -162,14 +165,15 @@ class BcrPreflightTest(unittest.TestCase):
         self._make_consumer_directory()
         result, calls = self._run("consumer", head="f" * 40)
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(calls, self._consumer_commands()[:4])
+        self.assertEqual(calls, self._consumer_commands()[:5])
         self.assertIn("failed (exit 1)", self.summary.read_text())
 
     def test_a_failing_command_stops_the_lane_with_its_status(self):
         commands = self._consumer_commands()
         for fail, count in (("python3:-B=3", 1), ("bazelisk:test=4", 2),
-                            ("bazelisk:build=5", 3), ("git=6", 4),
-                            ("bazelisk:cquery=7", 5)):
+                            ("bazelisk:build=5", 3),
+                            ("bazelisk~text_full=8", 4), ("git=6", 5),
+                            ("bazelisk:cquery=7", 6)):
             with self.subTest(fail=fail):
                 shutil.rmtree(self.temp)
                 self.temp.mkdir()

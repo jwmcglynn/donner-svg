@@ -64,6 +64,9 @@ FORBIDDEN_PACKAGES = (
     "//donner/svg/renderer/geode",
     "//third_party/webgpu-cpp",
 )
+# Repositories that only full text uses. Every module that depends on Donner can select full text, so
+# these are not development-only, and the default configuration must not reach them.
+FULL_TEXT_REPOSITORIES = frozenset({"brotli", "freetype", "harfbuzz", "woff2"})
 # `cquery --output=label_kind` lines the check must reject once appended to a passing closure: an
 # in-tree Rust rule and Rust sources, and the rule set, toolchain and crate repositories under Bazel
 # 8 (`+`) and Bazel 7 (`~`) names.
@@ -291,8 +294,10 @@ def check_external_repositories(labels: set[str], dev_repositories: set[str]) ->
         for label in labels for part in repository_parts(label)
     ):
         raise ValueError("closure includes Rust or WebGPU repositories")
-    if any("freetype" in repository_parts(label) for label in labels):
-        raise ValueError("base text includes the full-text FreeType dependency")
+    full_text = sorted({part for label in labels for part in repository_parts(label)}
+                       & FULL_TEXT_REPOSITORIES)
+    if full_text:
+        raise ValueError(f"base text includes full-text dependencies: {', '.join(full_text)}")
     if any(repository_parts(label) & dev_repositories for label in labels):
         raise ValueError("closure includes development-only repositories")
 

@@ -393,6 +393,14 @@ struct ComputedTextComponent {
     BaselineShiftKeyword baselineShiftKeyword = BaselineShiftKeyword::Length;
     /// Element whose style supplies \ref baselineShift; null until resolved.
     entt::entity baselineShiftElement = entt::null;
+    /// A box of \ref baselineShiftElement that can declare a `baseline-shift`.
+    enum class BaselineShiftBox : uint8_t {
+      Element,      ///< The element's own box.
+      FirstLine,    ///< Its `::first-line` pseudo-element.
+      FirstLetter,  ///< Its `::first-letter` pseudo-element.
+    };
+    /// Box that declares \ref baselineShift.
+    BaselineShiftBox baselineShiftBox = BaselineShiftBox::Element;
 
     /// Unresolved baseline-shift values from ancestor tspan elements. Each entry is the ancestor's
     /// (baseline-shift keyword, baseline-shift Lengthd, font metrics). Layout engines
@@ -545,6 +553,8 @@ struct ComputedTextComponent {
   /// True when `::first-line` styling was applied before `inline-size` soft wrapping and must
   /// be trimmed to the first formatted line once layout computes wrap breaks.
   bool needsWrappedFirstLineTrim = false;
+  /// True when any span carries at least one authored per-character x/y/dx/dy position value.
+  bool hasAuthoredPositionLists = false;
 };
 
 /// Overlays only the properties marked in \p overrideMask from \p pseudoStyle onto \p occurrence.

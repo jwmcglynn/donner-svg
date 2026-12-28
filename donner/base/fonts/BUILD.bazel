@@ -78,9 +78,7 @@ donner_cc_test(
 
 # woff2_parser is only used from the text-full path
 # (donner/svg/resources/BUILD.bazel selects it under :text_full_enabled).
-# Gate the target itself so its @woff2 dep is only resolved when text_full is
-# enabled — this is a prerequisite for BCR consumers, where @woff2 is not
-# declared (it lives in the dev-only non_bcr_deps module extension).
+# Gate the target itself so that it does not add @woff2 to a build without text_full.
 donner_cc_library(
     name = "woff2_parser",
     # Compatible only in the full text tier, where it is backend-neutral.

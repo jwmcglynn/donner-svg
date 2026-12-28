@@ -1,7 +1,9 @@
 #pragma once
 /// @file
 
+#include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "donner/base/Box.h"
@@ -11,6 +13,7 @@
 #include "donner/base/Path.h"
 #include "donner/base/RelativeLengthMetrics.h"
 #include "donner/base/Transform.h"
+#include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/core/NonScalingStroke.h"
@@ -27,9 +30,13 @@ public:
    * @param style Entity whose font metrics resolve font-relative lengths.
    * @param viewBox Viewport that percentages and viewport-relative lengths resolve against.
    * @param scale Factor applied to every resolved length.
+   * @param fontProperties Style whose font resolves font-relative lengths, such as the style that a
+   *   `::first-letter` rule gives a run of text. Null uses the computed style of \p style. Must
+   *   outlive the resolver.
    */
-  StrokeLengthResolver(EntityHandle style, const Box2d& viewBox, double scale = 1.0)
-      : style_(style), viewBox_(viewBox), scale_(scale) {}
+  StrokeLengthResolver(EntityHandle style, const Box2d& viewBox, double scale = 1.0,
+                       const PropertyRegistry* fontProperties UTILS_LIFETIME_BOUND = nullptr)
+      : style_(style), viewBox_(viewBox), scale_(scale), fontProperties_(fontProperties) {}
 
   /// Resolves \p length to user units, multiplied by the scale.
   double operator()(const Lengthd& length);
@@ -38,7 +45,60 @@ private:
   EntityHandle style_;
   Box2d viewBox_;
   double scale_;
+  const PropertyRegistry* fontProperties_;
   std::optional<FontMetrics> metrics_;
+};
+
+/**
+ * Style that strokes a run of text in place of the computed style of its element, because a
+ * `::first-line` or `::first-letter` rule changed it. The glyphs with that style share one object,
+ * which resolves the font metrics for the stroke width once.
+ */
+class StrokeStyleOverride {
+public:
+  /**
+   * Constructor.
+   *
+   * @param source Element that the text comes from.
+   * @param properties Style of the run. Must outlive this object.
+   */
+  StrokeStyleOverride(EntityHandle source, const PropertyRegistry& properties UTILS_LIFETIME_BOUND);
+
+  /**
+   * The style of the run.
+   *
+   * @return Reference to the style that the constructor received. Do not use it after this object
+   *   or that style is destroyed.
+   */
+  const PropertyRegistry& properties() const UTILS_LIFETIME_BOUND { return properties_; }
+
+  /// `stroke-width` in user units.
+  double strokeWidth() { return toPixels_(properties_.strokeWidth.get().value()); }
+
+private:
+  const PropertyRegistry& properties_;
+  StrokeLengthResolver toPixels_;
+};
+
+/**
+ * The \ref StrokeStyleOverride of each style in the text that one query measures. Runs with the
+ * same style need not follow each other, so all styles are kept: each one searches its fonts once.
+ */
+class StrokeStyleOverrides {
+public:
+  /**
+   * Returns the override for a glyph.
+   *
+   * @param source Element that the glyph comes from.
+   * @param properties Style of the glyph's run, or null if it has the style of \p source. Must
+   *   outlive this object, which identifies the style by its address.
+   * @return Pointer to an override that this object owns, or null if \p properties is null.
+   */
+  StrokeStyleOverride* forGlyph(EntityHandle source,
+                                const PropertyRegistry* properties) UTILS_LIFETIME_BOUND;
+
+private:
+  std::map<std::pair<Entity, const PropertyRegistry*>, StrokeStyleOverride> overrides_;
 };
 
 /// A shape's stroke lengths in the space its centerline is stroked in.
