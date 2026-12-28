@@ -118,7 +118,7 @@ void RechunkDirtyChildBlocks(Registry& registry, Entity parent, std::size_t bMin
                                                                 std::size_t prologBytes);
 
 /// Compute the content/value byte range of \p node (inner content for elements, full bytes for
-/// text/CDATA nodes).
+/// nodes without tags, with their delimiters).
 [[nodiscard]] std::optional<SourceRange> ComputeValueRange(const Registry& registry,
                                                            Entity rootEntity, Entity node,
                                                            std::size_t prologBytes);

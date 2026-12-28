@@ -677,6 +677,17 @@ void CompareCoalescedDataNodePositions(const LogicalChild& editedEntry,
   }
 }
 
+/// Range between the tags of \p element, or `std::nullopt` if it closes itself. A parsed document
+/// records the last text of an element instead, so its value range cannot be compared directly.
+std::optional<SourceRange> ContentRangeBetweenTags(const XMLNode& element) {
+  const std::optional<SourceRange> opening = element.getOpeningTagLocation();
+  const std::optional<SourceRange> closing = element.getClosingTagLocation();
+  if (!opening || !closing) {
+    return std::nullopt;
+  }
+  return SourceRange{opening->end, closing->start};
+}
+
 void CompareSingleNodePositions(const LogicalChild& editedEntry, const LogicalChild& freshEntry,
                                 std::size_t sourceSize, const std::string& path,
                                 ParityReport& report) {
@@ -694,9 +705,15 @@ void CompareSingleNodePositions(const LogicalChild& editedEntry, const LogicalCh
                       freshNode.getOpeningTagLocation(), sourceSize, path, report);
     CompareNamedRange("closingTagLocation", editedNode.getClosingTagLocation(),
                       freshNode.getClosingTagLocation(), sourceSize, path, report);
+    CompareNamedRange("contentLocation", editedNode.getValueLocation(),
+                      ContentRangeBetweenTags(freshNode), sourceSize, path, report);
     CompareElementAttributePositions(editedNode, freshNode, sourceSize, path, report);
   }
-  if (!RangeInBounds(editedNode.getValueLocation(), sourceSize)) {
+  if (editedEntry.type == XMLNode::Type::Comment || editedEntry.type == XMLNode::Type::CData ||
+      editedEntry.type == XMLNode::Type::ProcessingInstruction) {
+    CompareNamedRange("valueLocation", editedNode.getValueLocation(), freshNode.getValueLocation(),
+                      sourceSize, path, report);
+  } else if (!RangeInBounds(editedNode.getValueLocation(), sourceSize)) {
     Record(report, ParityMismatchCategory::NodePositions, path,
            "valueLocation out of bounds: " + FormatRange(editedNode.getValueLocation()));
   }

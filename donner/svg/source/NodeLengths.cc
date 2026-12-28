@@ -4,7 +4,6 @@
 #include <vector>
 
 #include "donner/base/xml/XMLNode.h"
-#include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
@@ -451,12 +450,6 @@ std::optional<SourceRange> ComputeValueRange(const Registry& registry, Entity ro
     return std::nullopt;
   }
   if (lengths->openingTagBytes == 0) {
-    const auto* nodeType = registry.try_get<xml::components::XMLNodeTypeComponent>(node);
-    if (nodeType != nullptr && nodeType->type() == xml::XMLNode::Type::CData &&
-        lengths->totalBytes >= 12) {
-      return SourceRange{FileOffset::Offset(*start + 9),
-                         FileOffset::Offset(*start + lengths->totalBytes - 3)};
-    }
     return SourceRange{FileOffset::Offset(*start),
                        FileOffset::Offset(*start + lengths->totalBytes)};
   }

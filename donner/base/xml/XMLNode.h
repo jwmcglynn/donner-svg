@@ -320,8 +320,9 @@ public:
    * Get this node's value source location.
    *
    * For a data node this is the raw PCDATA span. For comments, CDATA, doctype, and processing
-   * instructions this excludes the XML delimiters. For an element it is the text that its value
-   * comes from, without child nodes that were inserted next to it.
+   * instructions this excludes the XML delimiters. For an element of a document with a source view
+   * it is everything between its tags, and otherwise the text that its value comes from, without
+   * child nodes that were inserted next to it.
    *
    * @return Resolved source range, or \c std::nullopt if unavailable.
    */

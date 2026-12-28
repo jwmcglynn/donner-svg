@@ -5,8 +5,10 @@
 
 #include <chrono>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLNode.h"
@@ -17,6 +19,7 @@
 namespace donner::svg::source {
 namespace {
 
+using testing::ElementsAre;
 using testing::Eq;
 using testing::HasSubstr;
 using testing::Not;
@@ -168,6 +171,27 @@ TEST(SourceViewTests, RemovingChildBetweenTextRunsGivesParentTheRangeOfTheJoined
   EXPECT_THAT(fresh.valueRange(fresh.document().querySelector("#t").value()),
               Optional(Eq(expected)));
   EXPECT_TRUE(view.verifyLengthSumsForTesting());
+}
+
+TEST(SourceViewTests, ValueRangesLeaveOutDelimiters) {
+  SourceView view = OpenOrFail(
+      R"(<!--before--><?pi p v?><svg xmlns="http://www.w3.org/2000/svg"><!--note--><![CDATA[data]]><?name  value?><?bare?><?n:a?b c ?>text<g/></svg><!--after-->)");
+  const auto valuesFrom = [&view](std::optional<xml::XMLNode> node) {
+    std::vector<std::string> values;
+    for (; node; node = node->nextSibling()) {
+      const std::optional<SourceRange> range = node->getValueLocation();
+      values.emplace_back(range
+                              ? view.sourceText().substr(*range->start.offset,
+                                                         *range->end.offset - *range->start.offset)
+                              : "none");
+    }
+    return values;
+  };
+  const xml::XMLNode root = view.document().xmlDocument().root();
+  EXPECT_THAT(valuesFrom(root.firstChild()), ElementsAre("before", "p v", testing::_, "after"));
+  EXPECT_THAT(
+      valuesFrom(xml::XMLNode::TryCast(view.document().svgElement().entityHandle())->firstChild()),
+      ElementsAre("note", "data", "value", "", "?b c ", "text", "none"));
 }
 
 TEST(SourceViewTests, OpenWithProcessingInstructionPreservesLengths) {
