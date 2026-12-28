@@ -1308,20 +1308,18 @@ std::optional<Transform2d> resolveGradientTransform(
   return pivotedParentFromEntity;
 }
 
+/// Whether \p bounds has no size on an axis, so that objectBoundingBox units do not exist in it.
+bool HasNoObjectBoundingBox(const Box2d& bounds) {
+  constexpr double kDegenerateBBoxTolerance = 1e-6;
+  return NearZero(bounds.width(), kDegenerateBBoxTolerance) ||
+         NearZero(bounds.height(), kDegenerateBBoxTolerance);
+}
+
+/// Resolves the transform from gradient units to the path.
+/// @return The transform, or nullopt if it is not finite.
 std::optional<Transform2d> resolveGradientPathTransform(
     EntityHandle handle, const components::PaintResolvedReference& ref, bool objectBoundingBox,
-    const Box2d& pathBounds, const Box2d& viewBox, const FontMetrics& fontMetrics) {
-  // Paints inherited through `context-fill` / `context-stroke` are evaluated in the context
-  // element's space: objectBoundingBox units resolve against the context element's bounding box,
-  // and the gradient is remapped from the context element's user space into path-local space.
-  const Box2d& referenceBounds = ref.contextRemap ? ref.contextRemap->contextBounds : pathBounds;
-
-  constexpr double kDegenerateBBoxTolerance = 1e-6;
-  if (objectBoundingBox && (NearZero(referenceBounds.width(), kDegenerateBBoxTolerance) ||
-                            NearZero(referenceBounds.height(), kDegenerateBBoxTolerance))) {
-    return std::nullopt;
-  }
-
+    const Box2d& referenceBounds, const Box2d& viewBox, const FontMetrics& fontMetrics) {
   Transform2d pathFromGradientUnits;
   if (objectBoundingBox) {
     const std::optional<Transform2d> maybeUnitBoxFromGradientUnits =
@@ -1355,11 +1353,12 @@ std::optional<Transform2d> resolveGradientPathTransform(
   return pathFromGradientUnits;
 }
 
+/// @param[out] lost Set if the gradient cannot be evaluated in floats.
 std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
     const components::ComputedLinearGradientComponent& linear,
     const components::ComputedGradientComponent& computedGradient, const Box2d& bounds,
     bool numbersArePercent, std::vector<tiny_skia::GradientStop> stops,
-    const tiny_skia::Transform& shaderTransform) {
+    const tiny_skia::Transform& shaderTransform, bool& lost) {
   const Vector2d start = resolveGradientCoords(linear.x1, linear.y1, bounds, numbersArePercent,
                                                computedGradient.fontMetrics);
   const Vector2d end = resolveGradientCoords(linear.x2, linear.y2, bounds, numbersArePercent,
@@ -1368,6 +1367,7 @@ std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
   const tiny_skia::Point tinyEnd = toTinyPoint(end);
   const float length = (tinyEnd - tinyStart).length();
   if (!std::isfinite(length)) {
+    lost = true;
     return std::nullopt;
   }
   if (length <= tiny_skia::kDegenerateThreshold) {
@@ -1379,6 +1379,7 @@ std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
       tinyStart, tinyEnd, std::move(stops), toTinySpreadMode(computedGradient.spreadMethod),
       shaderTransform);
   if (!shader.has_value()) {
+    lost = true;
     return std::nullopt;
   }
 
@@ -1389,11 +1390,13 @@ std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
       std::move(*shader));
 }
 
+/// @param[out] lost Set if the gradient cannot be evaluated in floats. A radius past them still
+///   gives a shader, which does not have the right colors.
 std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
     const components::ComputedRadialGradientComponent& radial,
     const components::ComputedGradientComponent& computedGradient, const Box2d& bounds,
     bool numbersArePercent, std::vector<tiny_skia::GradientStop> stops,
-    const tiny_skia::Transform& shaderTransform) {
+    const tiny_skia::Transform& shaderTransform, bool& lost) {
   const double radius =
       resolveGradientCoord(radial.r, bounds, numbersArePercent, computedGradient.fontMetrics);
   const Vector2d center = resolveGradientCoords(radial.cx, radial.cy, bounds, numbersArePercent,
@@ -1418,6 +1421,8 @@ std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
       toTinyPoint(focalCenter), NarrowToFloat(focalRadius), toTinyPoint(center),
       NarrowToFloat(radius), std::move(stops), toTinySpreadMode(computedGradient.spreadMethod),
       shaderTransform);
+  lost = !shader.has_value() || !std::isfinite(NarrowToFloat(radius)) ||
+         !std::isfinite(NarrowToFloat(focalRadius));
   if (!shader.has_value()) {
     return std::nullopt;
   }
@@ -1429,9 +1434,31 @@ std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
       std::move(*shader));
 }
 
+/// Whether \p gradient has nothing to paint for a shape with \p referenceBounds: it has no stops, a
+/// negative radius, or objectBoundingBox units without a bounding box.
+bool GradientPaintsNothing(EntityHandle handle,
+                           const components::ComputedGradientComponent& gradient,
+                           const Box2d& referenceBounds) {
+  if (gradient.stops.empty() || (gradient.gradientUnits == GradientUnits::ObjectBoundingBox &&
+                                 HasNoObjectBoundingBox(referenceBounds))) {
+    return true;
+  }
+  // Invalid radial radii must not reach the single-stop or near-zero solid-color shortcuts.
+  // All supported length units preserve the sign, so validate the computed lengths directly.
+  const auto* radial = handle.try_get<components::ComputedRadialGradientComponent>();
+  return radial != nullptr && (radial->r.value < 0.0 || radial->fr.value < 0.0);
+}
+
+/// Makes the shader of the gradient that \p ref names.
+///
+/// @param[out] lost Set if the gradient has something to paint, but its numbers cannot be used. A
+///   singular transform or two equal circles paint nothing. A budget counts what it refuses itself.
+/// @return The shader, or nullopt for a paint server that is not a gradient or paints nothing here.
 std::optional<tiny_skia::Shader> instantiateGradientShader(
     RendererDrawBudget& drawBudget, const components::PaintResolvedReference& ref,
-    const Box2d& pathBounds, const Box2d& viewBox, const css::RGBA& currentColor, float opacity) {
+    const Box2d& pathBounds, const Box2d& viewBox, const css::RGBA& currentColor, float opacity,
+    bool& lost) {
+  lost = false;
   const EntityHandle handle = ref.reference.handle;
   const auto* computedGradient =
       handle ? handle.try_get<components::ComputedGradientComponent>() : nullptr;
@@ -1439,24 +1466,26 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
     return std::nullopt;
   }
 
+  // Paints inherited through `context-fill` / `context-stroke` are evaluated in the context
+  // element's space: objectBoundingBox units resolve against the context element's bounding box,
+  // and the gradient is remapped from the context element's user space into path-local space.
+  const Box2d& referenceBounds = ref.contextRemap ? ref.contextRemap->contextBounds : pathBounds;
+  if (GradientPaintsNothing(handle, *computedGradient, referenceBounds)) {
+    return std::nullopt;
+  }
+
   const bool objectBoundingBox =
       computedGradient->gradientUnits == GradientUnits::ObjectBoundingBox;
   const Box2d& userSpaceViewBox = computedGradient->userSpaceViewBox.value_or(viewBox);
-  const std::optional<Transform2d> pathFromGradientUnits = resolveGradientPathTransform(
-      handle, ref, objectBoundingBox, pathBounds, userSpaceViewBox, computedGradient->fontMetrics);
+  const std::optional<Transform2d> pathFromGradientUnits =
+      resolveGradientPathTransform(handle, ref, objectBoundingBox, referenceBounds,
+                                   userSpaceViewBox, computedGradient->fontMetrics);
   if (!pathFromGradientUnits.has_value()) {
+    lost = true;
     return std::nullopt;
   }
 
-  // Invalid radial radii must not reach the single-stop or near-zero solid-color shortcuts.
-  // All supported length units preserve the sign, so validate the computed lengths directly.
-  if (const auto* radial = handle.try_get<components::ComputedRadialGradientComponent>();
-      radial && (radial->r.value < 0.0 || radial->fr.value < 0.0)) {
-    return std::nullopt;
-  }
-
-  if (computedGradient->stops.empty() ||
-      !drawBudget.reserve({.gradientStops = computedGradient->stops.size()})) {
+  if (!drawBudget.reserve({.gradientStops = computedGradient->stops.size()})) {
     return std::nullopt;
   }
   std::vector<tiny_skia::GradientStop> stops;
@@ -1473,15 +1502,21 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
   const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
   const tiny_skia::Transform shaderTransform = toTinyTransform(*pathFromGradientUnits);
 
+  std::optional<tiny_skia::Shader> shader;
   if (const auto* linear = handle.try_get<components::ComputedLinearGradientComponent>()) {
-    return instantiateLinearGradientShader(*linear, *computedGradient, bounds, objectBoundingBox,
-                                           std::move(stops), shaderTransform);
+    shader = instantiateLinearGradientShader(*linear, *computedGradient, bounds, objectBoundingBox,
+                                             std::move(stops), shaderTransform, lost);
+  } else if (const auto* radial = handle.try_get<components::ComputedRadialGradientComponent>()) {
+    shader = instantiateRadialGradientShader(*radial, *computedGradient, bounds, objectBoundingBox,
+                                             std::move(stops), shaderTransform, lost);
   }
-  if (const auto* radial = handle.try_get<components::ComputedRadialGradientComponent>()) {
-    return instantiateRadialGradientShader(*radial, *computedGradient, bounds, objectBoundingBox,
-                                           std::move(stops), shaderTransform);
-  }
-  return std::nullopt;
+  lost = lost && !IsSingular(*pathFromGradientUnits);
+  return shader;
+}
+
+/// Furthest box that a stroke of \p bounds can reach.
+Box2d StrokeBounds(const Box2d& bounds, const StrokeParams& stroke) {
+  return bounds.inflatedBy(stroke.strokeWidth * std::max(1.0, stroke.miterLimit));
 }
 
 tiny_skia::Paint makeBasePaint(bool antialias) {
@@ -2927,7 +2962,7 @@ void RendererTinySkia::populateFilterPaintInputs(SurfaceFrame& frame,
       frame.filterGraph.elementBoundingBox.value_or(Box2d()));
   const tiny_skia::Transform transform = toTinyTransform(captureFromLocal);
   if (admission.usesFillPaint && frame.fillPaintPixmap.has_value()) {
-    if (std::optional<tiny_skia::Paint> fillPaint = makeFillPaint(objectBounds)) {
+    if (std::optional<tiny_skia::Paint> fillPaint = makeFillPaint(objectBounds, std::nullopt)) {
       auto fillView = frame.fillPaintPixmap->mutableView(polygonBudget_.get());
       tiny_skia::Painter::fillRect(fillView, *tinyRegion, *fillPaint, transform, nullptr);
     }
@@ -2935,7 +2970,8 @@ void RendererTinySkia::populateFilterPaintInputs(SurfaceFrame& frame,
   if (admission.usesStrokePaint && frame.strokePaintPixmap.has_value()) {
     StrokeParams paintStroke;
     paintStroke.strokeWidth = 1.0;
-    if (std::optional<tiny_skia::Paint> strokePaint = makeStrokePaint(objectBounds, paintStroke)) {
+    if (std::optional<tiny_skia::Paint> strokePaint =
+            makeStrokePaint(objectBounds, paintStroke, std::nullopt)) {
       auto strokeView = frame.strokePaintPixmap->mutableView(polygonBudget_.get());
       tiny_skia::Painter::fillRect(strokeView, *tinyRegion, *strokePaint, transform, nullptr);
     }
@@ -3349,8 +3385,9 @@ void RendererTinySkia::drawPathFill(const PathShape& path,
                                     const std::function<const tiny_skia::Path&()>& tinyPath,
                                     const RetainedTarget& retained) {
   const bool usedPatternFill = patternFillPaint_.has_value();
+  const Box2d pathBounds = path.pathOrEmpty().bounds();
   std::optional<tiny_skia::Paint> fillPaint =
-      paint_.drawFillComponent ? makeFillPaint(path.pathOrEmpty().bounds()) : std::nullopt;
+      paint_.drawFillComponent ? makeFillPaint(pathBounds, pathBounds) : std::nullopt;
   if (fillPaint) {
     const auto deviceClip = rectangularAaClip(*fillPaint);
     const tiny_skia::Rect* aaClip = deviceClip ? &*deviceClip : nullptr;
@@ -3419,8 +3456,10 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
 
   const bool usedPatternStroke = patternStrokePaint_.has_value();
   std::optional<tiny_skia::Paint> strokePaint =
-      paint_.drawStrokeComponent ? makeStrokePaint(pathGeometry.bounds(), adjustedStroke)
-                                 : std::nullopt;
+      paint_.drawStrokeComponent
+          ? makeStrokePaint(pathGeometry.bounds(), adjustedStroke,
+                            StrokeBounds(pathGeometry.bounds(), adjustedStroke))
+          : std::nullopt;
   if (strokePaint) {
     tiny_skia::Stroke tinyStroke;
     tinyStroke.width = NarrowToFloat(adjustedStroke.strokeWidth);
@@ -3502,7 +3541,7 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
 void RendererTinySkia::drawRectFill(const Box2d& rect, const tiny_skia::Rect& tinyRect) {
   const bool usedPatternFill = patternFillPaint_.has_value();
   std::optional<tiny_skia::Paint> fillPaint =
-      paint_.drawFillComponent ? makeFillPaint(rect) : std::nullopt;
+      paint_.drawFillComponent ? makeFillPaint(rect, rect) : std::nullopt;
   if (fillPaint) {
     const auto intersection = intersectRectangularFill(rect);
     const auto fillRect = intersection ? toTinyRect(*intersection) : std::optional(tinyRect);
@@ -3536,7 +3575,8 @@ void RendererTinySkia::drawRect(const Box2d& rect, const StrokeParams& stroke) {
 
   const bool usedPatternStroke = patternStrokePaint_.has_value();
   std::optional<tiny_skia::Paint> strokePaint =
-      paint_.drawStrokeComponent ? makeStrokePaint(rect, stroke) : std::nullopt;
+      paint_.drawStrokeComponent ? makeStrokePaint(rect, stroke, StrokeBounds(rect, stroke))
+                                 : std::nullopt;
   if (strokePaint) {
     const tiny_skia::Path path = tiny_skia::Path::fromRect(*tinyRect);
     tiny_skia::Stroke tinyStroke;
@@ -3575,7 +3615,7 @@ void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stro
 
   const bool usedPatternFill = patternFillPaint_.has_value();
   std::optional<tiny_skia::Paint> fillPaint =
-      paint_.drawFillComponent ? makeFillPaint(bounds) : std::nullopt;
+      paint_.drawFillComponent ? makeFillPaint(bounds, bounds) : std::nullopt;
   if (fillPaint) {
     auto pixmapView = currentPixmapView();
     tiny_skia::Painter::fillPath(pixmapView, path, *fillPaint, tiny_skia::FillRule::Winding,
@@ -3587,7 +3627,8 @@ void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stro
 
   const bool usedPatternStroke = patternStrokePaint_.has_value();
   std::optional<tiny_skia::Paint> strokePaint =
-      paint_.drawStrokeComponent ? makeStrokePaint(bounds, stroke) : std::nullopt;
+      paint_.drawStrokeComponent ? makeStrokePaint(bounds, stroke, StrokeBounds(bounds, stroke))
+                                 : std::nullopt;
   if (strokePaint) {
     tiny_skia::Stroke tinyStroke;
     tinyStroke.width = NarrowToFloat(stroke.strokeWidth);
@@ -3929,8 +3970,7 @@ std::optional<tiny_skia::Paint> RendererTinySkia::resolveTextDecorationPaint(
   if (!ref) {
     return std::nullopt;
   }
-  if (auto shader = instantiateGradientShader(*drawBudget_, *ref, textBounds, paint_.viewBox,
-                                              spanCurrentColor, combinedOpacity)) {
+  if (auto shader = makeGradientShader(*ref, textBounds, combinedOpacity, std::nullopt)) {
     tiny_skia::Paint paint = makeBasePaint(antialias_);
     paint.shader = std::move(*shader);
     return paint;
@@ -3972,8 +4012,7 @@ std::optional<tiny_skia::Paint> RendererTinySkia::resolveSpanFillPaint(
   if (const auto* ref = std::get_if<components::PaintResolvedReference>(&span.resolvedFill)) {
     // A span's gradient maps objectBoundingBox units against the text element's bbox: a tspan has
     // no bbox of its own.
-    if (auto shader = instantiateGradientShader(*drawBudget_, *ref, textBounds, paint_.viewBox,
-                                                currentColor, opacity)) {
+    if (auto shader = makeGradientShader(*ref, textBounds, opacity, std::nullopt)) {
       tiny_skia::Paint paint = makeBasePaint(antialias_);
       paint.shader = std::move(*shader);
       return paint;
@@ -4022,7 +4061,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   float scale = 0.0f;
   const tiny_skia::Mask* mask = currentClipCoverage();
 
-  std::optional<tiny_skia::Paint> fillPaint = makeFillPaint(textBounds);
+  std::optional<tiny_skia::Paint> fillPaint = makeFillPaint(textBounds, std::nullopt);
   // INVARIANT: The layer of the text element applies its `opacity`, so glyph alpha never contains
   // `paint_.opacity`. A span's opacity and its fill or stroke opacity are multiplied before
   // `Color::resolve` quantizes once, so text gets the same alpha as a path.
@@ -4041,7 +4080,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   bool dashHasOnlyZeroLengthGaps = false;
   bool losesDashes = false;
   if (hasStroke) {
-    strokePaint = makeStrokePaint(textBounds, params.strokeParams);
+    strokePaint = makeStrokePaint(textBounds, params.strokeParams, std::nullopt);
     tinyStroke.width = NarrowToFloat(params.strokeParams.strokeWidth);
     tinyStroke.miterLimit = NarrowToFloat(params.strokeParams.miterLimit);
     tinyStroke.lineCap = toTinyLineCap(params.strokeParams.lineCap);
@@ -4107,9 +4146,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
               makeSolidPaint(solid->color.resolve(spanCurrentColor, spanStrokeOpacity));
         } else if (const auto* ref =
                        std::get_if<components::PaintResolvedReference>(&span.resolvedStroke)) {
-          if (auto shader =
-                  instantiateGradientShader(*drawBudget_, *ref, textBounds, paint_.viewBox,
-                                            spanCurrentColor, spanStrokeOpacity)) {
+          if (auto shader = makeGradientShader(*ref, textBounds, spanStrokeOpacity, std::nullopt)) {
             tiny_skia::Paint paint = makeBasePaint(antialias_);
             paint.shader = std::move(*shader);
             spanStrokePaint = paint;
@@ -4600,7 +4637,23 @@ std::optional<tiny_skia::Mask> RendererTinySkia::buildClipMask(const ResolvedCli
   return result;
 }
 
-std::optional<tiny_skia::Paint> RendererTinySkia::makeFillPaint(const Box2d& bounds) {
+std::optional<tiny_skia::Shader> RendererTinySkia::makeGradientShader(
+    const components::PaintResolvedReference& ref, const Box2d& bounds, float opacity,
+    const std::optional<Box2d>& paintedBounds) {
+  bool lost = false;
+  std::optional<tiny_skia::Shader> shader = instantiateGradientShader(
+      *drawBudget_, ref, bounds, paint_.viewBox, paint_.currentColor, opacity, lost);
+  if (lost && opacity > 0.0f &&
+      (!paintedBounds.has_value() ||
+       IsVisibleOnSurface(*paintedBounds, deviceFromLocalTransform_,
+                          Vector2d(currentPixmap().width(), currentPixmap().height())))) {
+    cssMaskWorkBudget_->recordRefusal();
+  }
+  return shader;
+}
+
+std::optional<tiny_skia::Paint> RendererTinySkia::makeFillPaint(
+    const Box2d& bounds, const std::optional<Box2d>& paintedBounds) {
   if (std::holds_alternative<PaintServer::None>(paint_.fill)) {
     return std::nullopt;
   }
@@ -4624,8 +4677,8 @@ std::optional<tiny_skia::Paint> RendererTinySkia::makeFillPaint(const Box2d& bou
   }
 
   if (const auto* ref = std::get_if<components::PaintResolvedReference>(&paint_.fill)) {
-    if (std::optional<tiny_skia::Shader> shader = instantiateGradientShader(
-            *drawBudget_, *ref, bounds, paint_.viewBox, currentColor, fillOpacity)) {
+    if (std::optional<tiny_skia::Shader> shader =
+            makeGradientShader(*ref, bounds, fillOpacity, paintedBounds)) {
       paint.shader = std::move(*shader);
       return paint;
     }
@@ -4639,8 +4692,8 @@ std::optional<tiny_skia::Paint> RendererTinySkia::makeFillPaint(const Box2d& bou
   return std::nullopt;
 }
 
-std::optional<tiny_skia::Paint> RendererTinySkia::makeStrokePaint(const Box2d& bounds,
-                                                                  const StrokeParams& stroke) {
+std::optional<tiny_skia::Paint> RendererTinySkia::makeStrokePaint(
+    const Box2d& bounds, const StrokeParams& stroke, const std::optional<Box2d>& paintedBounds) {
   if (std::holds_alternative<PaintServer::None>(paint_.stroke) || stroke.strokeWidth <= 0.0) {
     return std::nullopt;
   }
@@ -4664,8 +4717,8 @@ std::optional<tiny_skia::Paint> RendererTinySkia::makeStrokePaint(const Box2d& b
   }
 
   if (const auto* ref = std::get_if<components::PaintResolvedReference>(&paint_.stroke)) {
-    if (std::optional<tiny_skia::Shader> shader = instantiateGradientShader(
-            *drawBudget_, *ref, bounds, paint_.viewBox, currentColor, strokeOpacity)) {
+    if (std::optional<tiny_skia::Shader> shader =
+            makeGradientShader(*ref, bounds, strokeOpacity, paintedBounds)) {
       paint.shader = std::move(*shader);
       return paint;
     }

@@ -604,9 +604,19 @@ private:
                            FontHandle font, int glyphIndex, const FontVariationSettings& variations,
                            bool warped, bool& hasComplexity);
   bool admitPlacedGlyph(bool hasPredecodeComplexity, const Path& path);
-  [[nodiscard]] std::optional<tiny_skia::Paint> makeFillPaint(const Box2d& bounds);
-  [[nodiscard]] std::optional<tiny_skia::Paint> makeStrokePaint(const Box2d& bounds,
-                                                                const StrokeParams& stroke);
+  /// Shader of the gradient that \p ref names for a shape with \p bounds. A gradient whose numbers
+  /// cannot be evaluated counts as a refusal of \ref cssMaskWorkBudget_ if it can be seen.
+  /// @param paintedBounds Local box that is painted, or nullopt if it is not known.
+  /// @return The shader, or nullopt if there is none and a fallback applies.
+  [[nodiscard]] std::optional<tiny_skia::Shader> makeGradientShader(
+      const components::PaintResolvedReference& ref, const Box2d& bounds, float opacity,
+      const std::optional<Box2d>& paintedBounds);
+  /// @param paintedBounds See \ref makeGradientShader.
+  [[nodiscard]] std::optional<tiny_skia::Paint> makeFillPaint(
+      const Box2d& bounds, const std::optional<Box2d>& paintedBounds);
+  /// @param paintedBounds See \ref makeGradientShader.
+  [[nodiscard]] std::optional<tiny_skia::Paint> makeStrokePaint(
+      const Box2d& bounds, const StrokeParams& stroke, const std::optional<Box2d>& paintedBounds);
   /**
    * The paint the glyphs of \p span fill with: the span's own solid, gradient or pattern fill, or
    * its fallback color, at the product of its `fill-opacity` and `opacity`; no paint when the
