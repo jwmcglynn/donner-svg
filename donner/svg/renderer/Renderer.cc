@@ -453,8 +453,10 @@ components::ResolvedPaintServer ResolveTextPaintServerForBounds(Registry& regist
 /// Style that paints one layout run of a text root.
 struct TextRunStyleForBounds {
   Entity styleEntity = entt::null;  ///< Element that the run's lengths resolve against.
-  const PropertyRegistry* properties = nullptr;  ///< Style of the run, or null if it has none.
-  bool externalStroke = false;                   ///< Whether an external `<use>` host strokes it.
+  /// Style of the run, or null if it has none. It belongs to the text's geometry component or to
+  /// the element's computed style.
+  const PropertyRegistry* properties = nullptr;
+  bool externalStroke = false;   ///< Whether an external `<use>` host strokes it.
   bool isPseudoElement = false;  ///< Whether \ref properties is not the style of the element.
 };
 

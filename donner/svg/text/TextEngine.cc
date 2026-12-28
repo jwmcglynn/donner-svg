@@ -1833,7 +1833,8 @@ public:
   /// Returns cached font metrics, resolved pixel `font-size`, and pseudo `line-height` for a
   /// pseudo-styled span, keyed by `(entity, pseudoStyle, flags, measured)` and deduplicated across
   /// spans and `<use>` occurrences with identical canonical font-metric inputs so repeated chunks,
-  /// `<tspan>`s, and `<use>` occurrences measure fonts only once.
+  /// `<tspan>`s, and `<use>` occurrences measure fonts only once. The reference is valid while this
+  /// cache exists.
   const ResolvedPseudoMetrics& getPseudo(
       Entity entity, const PropertyRegistry* pseudoStyle,
       const std::shared_ptr<const SmallVector<RcString, 1>>& fontFamilies, bool hasFirstLine,
@@ -2401,9 +2402,9 @@ using OccurrenceLayoutStyleCache =
     std::unordered_map<OccurrenceLayoutStyleKey, CachedOccurrenceLayoutStyle,
                        OccurrenceLayoutStyleKeyHash>;
 
-/// The style that lays out \p span in one occurrence: \p occurrenceProperties with the
-/// pseudo-element rules of the span applied. The result is \p occurrenceProperties or an entry of
-/// \p occurrenceStyleCache, and must not outlive either.
+/// The style that lays out \p span in one occurrence: \p occurrenceProperties, which must not be
+/// null, with the pseudo-element rules of the span applied. The result is \p occurrenceProperties
+/// or an entry of \p occurrenceStyleCache, and must not outlive either.
 const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
     Registry& registry, Entity textRootEntity,
     const components::ComputedTextPseudoStylesComponent* pseudoStyles,
@@ -2462,9 +2463,10 @@ const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
   return inserted->second.merged ? inserted->second.merged.get() : occurrenceProperties;
 }
 
-/// The style that lays out \p span, with or without pseudo-element rules, or null if \p styleEntity
-/// is null. The result is \p occurrenceProperties, the pseudo-element style that \p span owns, or
-/// an entry of \p occurrenceStyleCache, and must not outlive any of them.
+/// The style that lays out \p span, with or without pseudo-element rules. Null if \p styleEntity is
+/// null, or if \p span has no pseudo-element style and \p occurrenceProperties is null. The result
+/// is \p occurrenceProperties, the pseudo-element style that \p span owns, or an entry of \p
+/// occurrenceStyleCache, and must not outlive any of them.
 const PropertyRegistry* ResolveSpanLayoutProperties(
     Registry& registry, Entity textRootEntity,
     const components::ComputedTextPseudoStylesComponent* pseudoStyles,

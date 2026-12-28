@@ -268,7 +268,7 @@ bool HasPotentialPseudoPatternPaint(const PropertyRegistry& raw) {
          raw.unparsedProperties.contains("fill") || raw.unparsedProperties.contains("stroke");
 }
 
-/// The properties of a pseudo-element that change only paint. The mask is never destroyed.
+/// Mask of the `fill` and `stroke` properties. It is never destroyed.
 const ComputedTextComponent::TextSpan::PseudoPropertyMask& PseudoPaintOnlyMask() {
   static const ComputedTextComponent::TextSpan::PseudoPropertyMask kMask = []() {
     ComputedTextComponent::TextSpan::PseudoPropertyMask mask;
@@ -4886,7 +4886,7 @@ void CollectFirstLetterCandidatesRecursive(Registry& registry, Entity cur, bool 
 
 /// Returns the cached set of light-tree entities that may participate in `::first-letter` for
 /// \p textRootEntity. The returned reference aliases an entry stored in \p cache and must not
-/// outlive \p cache or survive rehashes of \p cache.
+/// outlive \p cache.
 const std::unordered_set<Entity>& GetFirstLetterCandidateEntities(
     Registry& registry, Entity textRootEntity, FirstLetterScanCache& cache UTILS_LIFETIME_BOUND) {
   auto [it, inserted] = cache.candidates.try_emplace(textRootEntity);

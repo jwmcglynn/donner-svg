@@ -280,7 +280,7 @@ struct DecorationFontCache {
 
   /// Looks up or inserts a bounded canonical entry guarded by \p families and \p rootStyle, or
   /// returns null if the cache is full. The entry belongs to this cache and is valid until the next
-  /// call.
+  /// call, \ref eraseRegistry or \ref clear.
   ResolvedEntry* getOrInsertCanonical(
       const CanonicalKey& key, const std::shared_ptr<const SmallVector<RcString, 1>>& families,
       const std::shared_ptr<const components::ComputedStyle>& rootStyle) UTILS_LIFETIME_BOUND {
@@ -306,7 +306,8 @@ struct DecorationFontCache {
   }
 
   /// Looks up or inserts a bounded entity-keyed entry guarded by \p rootStyle, or returns null if
-  /// the cache is full. The entry belongs to this cache and is valid until the next call.
+  /// the cache is full. The entry belongs to this cache and is valid until the next call, \ref
+  /// eraseRegistry or \ref clear.
   ResolvedEntry* getOrInsertEntity(
       const EntityKey& key,
       const std::shared_ptr<const components::ComputedStyle>& rootStyle) UTILS_LIFETIME_BOUND {
@@ -1062,7 +1063,9 @@ std::shared_ptr<const SmallVector<RcString, 1>> SelectPseudoFamilyOwner(
 struct SpanDecorationDrawCache {
   using PseudoPropertyMask = components::ComputedTextComponent::TextSpan::PseudoPropertyMask;
 
-  explicit SpanDecorationDrawCache(DecorationFontCache& frame) : frameCache(frame) {}
+  /// Constructor. \p frame must outlive this cache.
+  explicit SpanDecorationDrawCache(DecorationFontCache& frame UTILS_LIFETIME_BOUND)
+      : frameCache(frame) {}
 
   struct OverrideKey {
     Entity provider = entt::null;
@@ -1389,7 +1392,8 @@ FontMetrics ComputeDecorationMetricsUncached(
 }
 
 /// Looks up or inserts the entry of \p frameCache that elements with the same font inputs share, or
-/// returns null if there is no key for these inputs. The entry belongs to \p frameCache.
+/// returns null if the inputs cannot be cached or the cache is full. The entry belongs to \p
+/// frameCache; \ref DecorationFontCache::getOrInsertCanonical says how long it is valid.
 DecorationFontCache::ResolvedEntry* LookupCanonicalDecorationEntry(
     const Registry& registry, const DecorationDocumentContext& docContext, Entity provider,
     const PropertyRegistry& paintAndFontOverride, const Box2d& viewBox,
@@ -1409,7 +1413,8 @@ DecorationFontCache::ResolvedEntry* LookupCanonicalDecorationEntry(
 }
 
 /// Looks up or inserts the entry for \p paintAndFontOverride, or returns null if the override is
-/// absent or temporary. The entry belongs to the cache that \p cacheCtx points to.
+/// absent or temporary, or the cache is full. The entry belongs to the cache that \p cacheCtx
+/// points to.
 DecorationFontCache::ResolvedEntry* FallbackOverrideCacheEntry(
     const DecorationCacheContext* cacheCtx, Entity provider,
     const PropertyRegistry* paintAndFontOverride) {
@@ -1420,7 +1425,8 @@ DecorationFontCache::ResolvedEntry* FallbackOverrideCacheEntry(
 }
 
 /// Finds the cache entry for the decoration metrics of \p provider, or returns null if they cannot
-/// be cached. The entry belongs to the cache that \p cacheCtx points to.
+/// be cached. The entry belongs to the cache that \p cacheCtx points to, or to its frame cache. Use
+/// it only until the next lookup.
 DecorationFontCache::ResolvedEntry* FindDecorationCacheEntry(
     const Registry& registry, Entity provider, const Box2d& viewBox,
     const PropertyRegistry* paintAndFontOverride, const FontMetrics& baseFm,
@@ -1620,6 +1626,8 @@ Entity DecorationProvider(Registry& registry, Entity origin, Entity nearestText)
 }
 
 struct ResolvedPseudoDecoration {
+  /// Style of the decoration, or null if there is none. It belongs to the span, to the
+  /// \ref SpanDecorationDrawCache or to the storage that the caller passed.
   const PropertyRegistry* properties = nullptr;
   Entity provider = entt::null;
   bool overridesFill = false;
@@ -2196,6 +2204,8 @@ components::ResolvedPaintServer ResolveSpanPaintWithContext(
 }
 
 struct ResolvedSpanPaintContext {
+  /// Style that paints the span, or null if there is none. It belongs to the element's computed
+  /// style, to the span or to the \ref SpanDecorationDrawCache.
   const PropertyRegistry* properties = nullptr;
   bool externalFill = false;
   bool externalStroke = false;
@@ -2203,8 +2213,7 @@ struct ResolvedSpanPaintContext {
 };
 
 /// Returns the cached paint-style override entry for one occurrence text span. The returned
-/// reference aliases an entry stored in \p decorationCache and must not outlive \p decorationCache
-/// or survive rehashes of its map.
+/// reference aliases an entry stored in \p decorationCache and must not outlive \p decorationCache.
 const SpanDecorationDrawCache::PaintStyleEntry& LookupOrResolveOccurrencePaintStyle(
     Registry& registry, Entity textRootEntity,
     const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
@@ -4656,8 +4665,8 @@ bool IsDrawCancelled(const std::function<bool()>& shouldCancel) {
   return shouldCancel && shouldCancel();
 }
 
-/// The computed style of the text root, or null if it has no properties. The result is \p style or
-/// the component of \p textRootHandle, and must not outlive it.
+/// The computed style of the text root, or null if it has none or it has no properties. The result
+/// is \p style or the component of \p textRootHandle, and must not outlive it.
 const components::ComputedStyleComponent* ResolveTextRootStyle(
     EntityHandle textRootHandle, const components::RenderingInstanceComponent& instance,
     const components::ComputedStyleComponent& style UTILS_LIFETIME_BOUND) {
