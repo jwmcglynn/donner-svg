@@ -315,6 +315,27 @@ TEST(SVGInsertedXmlElement, TextChangeUpdatesEmptyRules) {
   EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Eq(Lengthd(1))));
 }
 
+TEST(SVGInsertedXmlElement, InsertedAndMovedTextUpdatesEmptyRules) {
+  SVGDocument document =
+      ParseSVG(Source(R"(<style>wrapper:empty + rect { stroke-width: 7 }</style>)"
+                      R"(<other id="o"/><wrapper id="w"/><rect id="r"/>)"));
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  const SVGElement rect = document.querySelector("#r").value();
+  xml::XMLNode wrapper = XmlNode(document.querySelector("#w").value());
+  xml::XMLNode other = XmlNode(document.querySelector("#o").value());
+  (void)Render(document);
+  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Eq(Lengthd(7))));
+
+  xml::XMLNode text = xml::XMLNode::CreateDataNode(xmlDocument, "x");
+  wrapper.appendChild(text);
+  (void)Render(document);
+  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Eq(Lengthd(1))));
+
+  other.appendChild(text);
+  (void)Render(document);
+  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Eq(Lengthd(7))));
+}
+
 // A document parsed from an XML tree has no source text, so SVGElement changes the tree directly.
 TEST(SVGInsertedXmlElement, InsertingATypedElementBuildsItsXmlChildren) {
   for (const bool hasSource : {false, true}) {

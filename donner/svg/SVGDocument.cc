@@ -374,7 +374,6 @@ bool DropReplacedText(EntityHandle handle, const xml::ApplySourceEditResult& res
   }
   if (emptied && result.applied) {
     components::ResetSelectorTextContent(handle);
-    components::TreeMutation::InvalidateTextContentStyles(handle);
   }
   return !emptied;
 }
@@ -2818,6 +2817,12 @@ xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
   xml::ApplySourceEditResult result;
   {
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
+    // INVARIANT: An inserted element updates all styles, so its texts do not have to look for
+    // stylesheets that depend on them. An inserted text does.
+    std::optional<components::ScopedSkipTextContentStyles> skipStyles;
+    if (node.type() == xml::XMLNode::Type::Element) {
+      skipStyles.emplace(documentState_->registry());
+    }
     result = document.insertNode(parent, node, sourceReference);
     applyXMLMutations(result);
   }
@@ -3078,6 +3083,7 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
+    components::ScopedSkipTextContentStyles skipStyles(documentState_->registry());
     result = xmlDocument().replaceElementContent(*elementNode, text);
     if (DropReplacedText(handle, result, text.empty())) {
       applyXMLMutations(result);
@@ -3085,6 +3091,9 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
     if (result.applied) {
       mutation.access().bumpMutationRevision();
     }
+  }
+  if (result.applied) {
+    components::TreeMutation::InvalidateTextContentStyles(handle);
   }
   components::NodeLifetimeCollector::Collect(documentState_->registry());
   return result;

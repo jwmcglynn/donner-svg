@@ -228,6 +228,20 @@ TEST_F(SVGElementTests, EmptySelectorTracksRawTextValueChanges) {
   EXPECT_THAT(QueriedId(doc.querySelector("#target:empty")), Optional(testing::_));
 }
 
+TEST_F(SVGElementTests, EmptySelectorTracksTextAfterTheRootMovedIntoAnotherElement) {
+  auto doc = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>g { opacity: .2 } g:empty { opacity: .8 }</style><g id="target"/>
+  </svg>)svg");
+  auto target = doc.querySelector("#target").value();
+  auto parent = SVGGElement::Create(doc);
+  parent.appendChild(doc.svgElement());
+  EXPECT_THAT(target.getComputedStyle().opacity.get(), Optional(.8));
+  auto xmlDocument = doc.xmlDocument();
+  auto text = xml::XMLNode::CreateDataNode(xmlDocument, "word");
+  xml::XMLNode::TryCast(target.unsafeEntityHandle())->appendChild(text);
+  EXPECT_THAT(target.getComputedStyle().opacity.get(), Optional(.2));
+}
+
 TEST_F(SVGElementTests, EmptySelectorTracksRawTextUnderTypedElements) {
   auto doc = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>text:empty, title:empty { opacity: .8 } text, title { opacity: .2 }</style>

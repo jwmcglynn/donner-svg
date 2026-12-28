@@ -2239,6 +2239,9 @@ SVGElement SVGElement::cloneNode(bool deep) const {
       }
     }
   }
+  // INVARIANT: The copies were never in the document, so they have no styles to update. Checking
+  // that for each text takes quadratic time.
+  const components::ScopedSkipTextContentStyles skipStyles(*root.registry());
   std::vector<std::pair<EntityHandle, EntityHandle>> textClones;
   if (deep) {
     textClones.reserve(clones.size());

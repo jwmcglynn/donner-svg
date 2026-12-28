@@ -27,7 +27,8 @@ public:
 
   /**
    * Invalidate nonlocal selector results after an element's emptiness changes. Does nothing when
-   * no stylesheet has a selector that depends on text content.
+   * no stylesheet has a selector that depends on text content, or while a
+   * \ref ScopedSkipTextContentStyles exists.
    * @param element Modified element; the caller holds document write access.
    */
   static void InvalidateTextContentStyles(EntityHandle element);

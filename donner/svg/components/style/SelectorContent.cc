@@ -13,6 +13,7 @@
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 
@@ -123,10 +124,18 @@ void CompleteSelectorContentProjection(EntityHandle parent, bool contentsReparse
 
 void ResetSelectorTextContent(EntityHandle parent) {
   parent.remove<SelectorRejectedTextTag>();
-  ScopedSuppressProjectedContentRefresh suppressRefresh(*parent.registry());
-  for (xml::XMLNode& text : RawTextChildren(parent)) {
-    text.remove();
+  std::vector<xml::XMLNode> texts = RawTextChildren(parent);
+  if (texts.empty()) {
+    return;
   }
+  {
+    ScopedSuppressProjectedContentRefresh suppressRefresh(*parent.registry());
+    ScopedSkipTextContentStyles skipStyles(*parent.registry());
+    for (xml::XMLNode& text : texts) {
+      text.remove();
+    }
+  }
+  TreeMutation::InvalidateTextContentStyles(parent);
 }
 
 bool IsSelectorEmpty(const Registry& registry, Entity dataEntity,

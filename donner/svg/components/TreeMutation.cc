@@ -549,11 +549,7 @@ void UpdateAfterInsertion(EntityHandle parent, EntityHandle child) {
     if (xmlNode->type() == xml::XMLNode::Type::Data ||
         xmlNode->type() == xml::XMLNode::Type::CData) {
       RefreshParentProjectedContent(parent);
-      // INVARIANT: A tree outside of the document needs no styles until it is inserted, which
-      // updates all of them. The check looks at every stylesheet, so do not repeat it for each text
-      // of a copy.
-      const auto* lifetime = parent.try_get<components::NodeLifetimeComponent>();
-      if ((lifetime == nullptr || lifetime->isAttached()) && HasNonWhitespaceValue(child)) {
+      if (HasNonWhitespaceValue(child)) {
         TreeMutation::InvalidateTextContentStyles(parent);
       }
     }
@@ -601,6 +597,12 @@ void TreeMutation::RefreshTextContent(EntityHandle element) {
 }
 
 void TreeMutation::InvalidateTextContentStyles(EntityHandle element) {
+  if (auto* context = element.registry()->ctx().find<SVGDocumentContext>()) {
+    if (context->skipTextContentStylesDepth > 0) {
+      return;
+    }
+    ++context->textContentStyleChecks;
+  }
   const auto stylesheets = element.registry()->view<StylesheetComponent>();
   if (std::none_of(stylesheets.begin(), stylesheets.end(), [&stylesheets](Entity entity) {
         const auto& stylesheet = stylesheets.get<StylesheetComponent>(entity);

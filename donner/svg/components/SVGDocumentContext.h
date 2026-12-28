@@ -182,6 +182,12 @@ public:
   /// \ref TreeMutation.
   std::uint32_t suppressProjectedContentRefreshDepth = 0;
 
+  /// Number of active \ref ScopedSkipTextContentStyles.
+  std::uint32_t skipTextContentStylesDepth = 0;
+
+  /// How often \ref TreeMutation::InvalidateTextContentStyles looked at the stylesheets, for tests.
+  std::uint64_t textContentStyleChecks = 0;
+
   /**
    * Get the entity with the given ID, using the internal id-to-entity mapping.
    *
@@ -349,6 +355,33 @@ public:
   ScopedSuppressProjectedContentRefresh(const ScopedSuppressProjectedContentRefresh&) = delete;
   ScopedSuppressProjectedContentRefresh& operator=(const ScopedSuppressProjectedContentRefresh&) =
       delete;
+
+private:
+  SVGDocumentContext* context_ = nullptr;
+};
+
+/// While it exists, \ref TreeMutation::InvalidateTextContentStyles does nothing. That function
+/// looks at every stylesheet, so use this around a loop that adds or removes texts. Call the
+/// function for the changed element afterwards, unless the element was never in the document.
+class ScopedSkipTextContentStyles {
+public:
+  /// Begin skipping on \p registry, if it has an \ref SVGDocumentContext.
+  explicit ScopedSkipTextContentStyles(Registry& registry)
+      : context_(registry.ctx().find<SVGDocumentContext>()) {
+    if (context_ != nullptr) {
+      ++context_->skipTextContentStylesDepth;
+    }
+  }
+
+  /// Destructor.
+  ~ScopedSkipTextContentStyles() {
+    if (context_ != nullptr) {
+      --context_->skipTextContentStylesDepth;
+    }
+  }
+
+  ScopedSkipTextContentStyles(const ScopedSkipTextContentStyles&) = delete;
+  ScopedSkipTextContentStyles& operator=(const ScopedSkipTextContentStyles&) = delete;
 
 private:
   SVGDocumentContext* context_ = nullptr;

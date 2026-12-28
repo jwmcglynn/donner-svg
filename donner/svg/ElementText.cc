@@ -134,6 +134,7 @@ void ReplaceContentWithText(EntityHandle element, const RcString& text) {
   const bool wasEmpty = components::IsSelectorEmpty(registry, element.entity(), nullptr);
   {
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(registry);
+    components::ScopedSkipTextContentStyles skipStyles(registry);
     for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;) {
       const Entity next = registry.get<TreeComponent>(child).nextSibling();
       if (!registry.all_of<components::ShadowEntityComponent>(child)) {
