@@ -216,7 +216,8 @@ std::optional<FontFaceSource> TryParseFontFaceSourceFromUrl(std::string_view url
   using donner::parser::DataUrlParser;
   using donner::parser::DataUrlParserError;
 
-  // A data URL is only recognized without the white space in front of it.
+  // INVARIANT: Strip the white space first. DataUrlParser::Parse() takes a URL that does not start
+  // with "data:" for an external one.
   std::string storage;
   url = StripUrlWhitespace(url, storage);
   if (url.empty()) {
@@ -359,8 +360,9 @@ void ApplyFontFaceSources(std::span<const ComponentValue> values, FontFace& font
     }
     itemStart = i + 1;
   }
-  // SPEC: CSS Fonts 4 section 4.3: retain earlier valid src declarations so capability-aware
-  // layers fall back when a later src has only unsupported hints; ignore empty declarations.
+  // SPEC: CSS Fonts 4, section 4.3.1 (Parsing the src descriptor): a src without a supported entry
+  // is a parse error, so an earlier src applies. Keep the earlier ones, because only the layers
+  // above know what they support.
   if (!sources.empty()) {
     if (!fontFace.sources.empty()) {
       fontFace.fallbackSourceLists.push_back(std::move(fontFace.sources));
@@ -1140,8 +1142,8 @@ struct StylesheetParseState {
 
 void RecordLayerEvent(StylesheetParseState& state, LayerEvent event) {
   if (state.layers.events.empty()) {
-    // Plain import-only sheets can keep the order implicit in imports(). Once a layer needs
-    // an explicit stream, record those earlier import positions too.
+    // INVARIANT: The first event also records the imports before it. Once a sheet has events, they
+    // alone give the order, and a sheet whose events miss an import is refused.
     for (std::size_t i = 0; i < state.imports.size(); ++i) {
       state.layers.events.push_back({LayerEvent::Kind::Import, static_cast<std::uint32_t>(i)});
     }
@@ -2181,8 +2183,8 @@ std::optional<ParsedEditWindow> ParseEditWindow(std::string_view source, std::si
     return std::nullopt;
   }
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  // Compute typed source ranges with the same complete source view as the full parser.
-  // The window holds only qualified rules, which no option affects.
+  // INVARIANT: Pass the whole source. The offsets in the rules are positions in it, not in the
+  // window.
   Stylesheet parsed = ParseStylesheetRules(source, raw, stats, warnings, {});
   if (parsed.securityStats().rejected || parsed.rules().size() != count) {
     return std::nullopt;
@@ -2232,8 +2234,8 @@ std::optional<RuleWindow> LocateEditWindow(std::span<const SelectorRule> rules, 
     ++last;
   }
   const std::size_t ruleStart = *rules[first].ruleSourceRange.start.offset;
-  // A prefix edit may be inside a comment. Begin at the sheet boundary until a retained rule
-  // provides a verified token boundary.
+  // INVARIANT: For an edit before the first retained rule, start at the sheet boundary and not at
+  // the edit. The edit may be inside a comment, whose text would then be read as rules.
   return RuleWindow{first, last, start < ruleStart ? 0 : ruleStart,
                     std::max(end, *rules[last].ruleSourceRange.end.offset)};
 }
