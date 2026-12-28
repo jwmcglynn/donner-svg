@@ -6365,7 +6365,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return geode::StrokeFlattenToleranceFor(deviceFromLocalTransform);
   }
 
-  /// Refuses a stroke and with it the rest of the frame, as the CPU renderer does.
+  /// Refuses a stroke and with it the rest of the frame, as the CPU renderer does with a stroke
+  /// past one of its own limits. Two limits here are lower. A dashed stroke takes at most 262,144
+  /// lines, dashes and gaps in \ref Path::strokeToFill, which counts those of text out of view too.
+  /// The points of the flattened path count towards the points of the outline.
   void refuseStroke() {
     drawBudget->reject();
     geometryBudget->reject();
@@ -6408,6 +6411,37 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         glyphs, [&](const Path& glyph) { return reserveDashWork(glyph, style).has_value(); });
   }
 
+  /// Area of the active target in the space of the geometry being drawn, or nullopt when the
+  /// current transform has no usable inverse.
+  /// @param padding Part of the target's size to add on each side.
+  [[nodiscard]] std::optional<Box2d> localTargetBounds(double padding) const {
+    const Transform2d localFromDevice = deviceFromLocalTransform.inverse();
+    if (!fitsGpuFloat(localFromDevice)) {
+      return std::nullopt;
+    }
+    constexpr double kAntialiasMargin = 1.0;
+    const gpu::Extent2d extent = targetExtent();
+    const Vector2d size(extent.width, extent.height);
+    const Vector2d margin = size * padding + Vector2d(kAntialiasMargin, kAntialiasMargin);
+    return localFromDevice.transformBox(Box2d(-margin, size + margin));
+  }
+
+  /// Area where a draw can show dashes of \p style, or nullopt for a stroke that is not dashed or
+  /// an area that is not known.
+  [[nodiscard]] std::optional<Box2d> visibleDashBounds(const StrokeStyle& style) const {
+    return style.isDashed() ? localTargetBounds(/*padding=*/0.0) : std::nullopt;
+  }
+
+  /// Area to build the dashes of a stroke for, or nullopt for all of them. Only a stroke with more
+  /// dashes than one outline may hold depends on the view. It gets the dashes around the view too,
+  /// so a small pan reuses the outline.
+  /// @param dashWorkUnits Result of \ref EstimateDashWorkUnits for the stroke.
+  [[nodiscard]] std::optional<Box2d> dashBoundsFor(std::size_t dashWorkUnits) const {
+    constexpr double kPanPadding = 0.5;
+    return dashWorkUnits > Path::kMaximumDashesPerSubpath ? localTargetBounds(kPanPadding)
+                                                          : std::nullopt;
+  }
+
   /// Builds the stroke outline of \p geometry and records it for the perf/regression counters.
   /// Cache hits do not call this, so the counters measure the flattening work a frame actually
   /// performed - and, because the point count scales with the flattening density, it is the
@@ -6416,17 +6450,19 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// @param style Stroke to expand.
   /// @param flattenTolerance Tolerance in the space of \p geometry; see \ref
   ///   strokeFlattenTolerance.
+  /// @param dashBounds Area to build the dashes for; see \ref Path::strokeToFill.
   /// @return The outline, or an empty path when the stroke has no area or is refused. Past a limit
   ///   for one stroke, the rest of the frame is refused too. An outline that cannot be represented
   ///   refuses only its stroke, until the points discarded that way pass the frame's cap for stroke
   ///   outlines. Nothing is built once the frame's geometry has been refused.
-  Path buildStrokeOutline(const Path& geometry, const StrokeStyle& style, double flattenTolerance) {
+  Path buildStrokeOutline(const Path& geometry, const StrokeStyle& style, double flattenTolerance,
+                          const std::optional<Box2d>& dashBounds = std::nullopt) {
     if (geometryBudget->rejected()) {
       return Path();
     }
     StrokeRefusal refusal;
-    Path outline =
-        geometry.strokeToFill(style, flattenTolerance, /*usedCoarserOutline=*/nullptr, &refusal);
+    Path outline = geometry.strokeToFill(style, flattenTolerance, /*usedCoarserOutline=*/nullptr,
+                                         &refusal, dashBounds);
     if (refusal.refused()) {
       ++counters.strokeOutlinesRefused;
       if (refusal.cause == StrokeRefusal::Cause::Limit ||
@@ -9558,13 +9594,13 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   /// Stroke-side of the cache. Builds (or reuses) the `strokeToFill` output and its encode in
   /// one of `source`'s `GeodePathCacheComponent::strokeVariants`, keyed by the stroke style, the
-  /// device-derived flattening tolerance, and the host transform of a `non-scaling-stroke`
-  /// centerline. Returns a `StrokeDerived` pointing into the cached variant, or into
-  /// `strokeScratchPath` for a draw with no entity, past the document budget, or past the
-  /// variants when every one may still be read by an open frame. The dash work is charged to the
-  /// frame whether or not the outline is cached, so a frame is refused or not in the same way each
-  /// time it is drawn. The caller must check `strokedPath == nullptr`, for a stroke with no area
-  /// and for a refused one.
+  /// device-derived flattening tolerance, the host transform of a `non-scaling-stroke` centerline,
+  /// and for a stroke with very many dashes the area it was built for. Returns a `StrokeDerived`
+  /// pointing into the cached variant, or into `strokeScratchPath` for a draw with no entity, past
+  /// the document budget, or past the variants when every one may still be read by an open frame.
+  /// The dash work is charged to the frame whether or not the outline is cached, so a frame is
+  /// refused or not in the same way each time it is drawn. The caller must check
+  /// `strokedPath == nullptr`, for a stroke with no area and for a refused one.
   StrokeDerived getStrokeDerived(EntityHandle source, const Path& geometry,
                                  const StrokeStyle& strokeStyle,
                                  const std::optional<Transform2d>& hostFromLocal) {
@@ -9587,8 +9623,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (source) {
       ensureCacheInvalidationWired(*source.registry());
       auto& cache = source.get_or_emplace<geode::GeodePathCacheComponent>();
-      if (const std::optional<std::size_t> hit =
-              cache.strokeVariantFor(strokeStyle, flattenTolerance, hostFromLocal)) {
+      if (const std::optional<std::size_t> hit = cache.strokeVariantFor(
+              strokeStyle, flattenTolerance, hostFromLocal, visibleDashBounds(strokeStyle))) {
         return reserveDashWork(cache.strokeVariants[*hit]->dashWorkUnits) ? fromVariant(cache, *hit)
                                                                           : result;
       }
@@ -9597,7 +9633,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (!dashWorkUnits.has_value()) {
         return result;
       }
-      Path stroked = buildStrokeOutline(geometry, strokeStyle, flattenTolerance);
+      const std::optional<Box2d> dashBounds = dashBoundsFor(*dashWorkUnits);
+      Path stroked = buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBounds);
       if (stroked.empty()) {
         return result;
       }
@@ -9611,6 +9648,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
               .strokeKey = strokeStyle,
               .flattenTolerance = flattenTolerance,
               .hostFromLocal = hostFromLocal,
+              .dashBounds = dashBounds,
               .strokedPath = std::move(stroked),
               .strokedEncode = std::move(*encoded),
               .strokeFillRule = fillRule,
@@ -9628,10 +9666,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       result.fillRule = fillRule;
       return result;
     }
-    if (!reserveDashWork(geometry, strokeStyle).has_value()) {
+    const std::optional<std::size_t> dashWorkUnits = reserveDashWork(geometry, strokeStyle);
+    if (!dashWorkUnits.has_value()) {
       return result;
     }
-    strokeScratchPath = buildStrokeOutline(geometry, strokeStyle, flattenTolerance);
+    strokeScratchPath =
+        buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBoundsFor(*dashWorkUnits));
     if (strokeScratchPath.empty()) {
       return result;
     }

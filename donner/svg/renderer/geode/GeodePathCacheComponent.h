@@ -22,6 +22,7 @@
 #include <memory>
 #include <optional>
 
+#include "donner/base/Box.h"
 #include "donner/base/Path.h"
 #include "donner/base/Transform.h"
 #include "donner/svg/renderer/geode/GeodeFillVariants.h"
@@ -99,7 +100,8 @@ struct GeodePathCacheComponent {
   /// One cached stroke outline: the `Path::strokeToFill` output of the entity's geometry for one
   /// stroke key, and its encode. The key is everything the outline depends on besides the
   /// geometry, whose changes remove the whole component: the stroke style, the device-derived
-  /// flattening tolerance, and the host transform of a `non-scaling-stroke` centerline.
+  /// flattening tolerance, the host transform of a `non-scaling-stroke` centerline, and the area a
+  /// stroke with very many dashes was built for.
   struct StrokeVariant {
     /// Stroke parameters the outline was built with: width, cap, join, miter limit, dash array,
     /// dash offset, and `pathLength`.
@@ -116,6 +118,10 @@ struct GeodePathCacheComponent {
     /// invalidation only watches the spline, so a transform-only attribute write, a canvas
     /// resize, or another `<use>` instance would otherwise be served another CTM's geometry.
     std::optional<Transform2d> hostFromLocal;
+
+    /// Area that the outline has the dashes of, in the space of the stroked geometry. Unset when
+    /// the outline is not limited to an area.
+    std::optional<Box2d> dashBounds;
 
     /// Cached `Path::strokeToFill` output.
     Path strokedPath;
@@ -150,10 +156,18 @@ struct GeodePathCacheComponent {
     /// @param tolerance Device-derived flattening tolerance of the draw.
     /// @param drawHostFromLocal Host transform of a `non-scaling-stroke` draw, or nullopt for a
     ///   local-space draw.
+    /// @param visibleBounds Area the draw can show, in the space of the stroked geometry, or
+    ///   nullopt when it is not known.
     bool serves(const StrokeStyle& style, double tolerance,
-                const std::optional<Transform2d>& drawHostFromLocal) const {
+                const std::optional<Transform2d>& drawHostFromLocal,
+                const std::optional<Box2d>& visibleBounds) const {
       if (hostFromLocal.has_value() != drawHostFromLocal.has_value() ||
           (hostFromLocal.has_value() && !(*hostFromLocal == *drawHostFromLocal))) {
+        return false;
+      }
+      if (dashBounds.has_value() &&
+          !(visibleBounds.has_value() && dashBounds->contains(visibleBounds->topLeft) &&
+            dashBounds->contains(visibleBounds->bottomRight))) {
         return false;
       }
       return flattenTolerance == tolerance && strokeKey == style;
@@ -188,10 +202,10 @@ struct GeodePathCacheComponent {
   /// cannot evict each other and a pending batch never loses the outline it points at.
   static constexpr std::size_t kStrokeVariantCount = kGeodeStrokeVariantCount;
 
-  /// Most outlines one stroke style keeps across tolerance buckets and host transforms, the same
-  /// bound fills keep across tolerance buckets: a rest scale and an animated one. Zooming through
-  /// further scale buckets replaces the style's own least recently used outline instead of
-  /// filling the cache.
+  /// Most outlines one stroke style keeps across tolerance buckets, host transforms and dash
+  /// bounds, the same bound fills keep across tolerance buckets: a rest scale and an animated one.
+  /// Zooming through further scale buckets replaces the style's own least recently used outline
+  /// instead of filling the cache.
   static constexpr std::size_t kStrokeVariantsPerStyle = kGeodeFillVariantCount;
 
   /// Stroke outlines, one per recently drawn stroke key. Each is allocated on first use, so an
@@ -206,11 +220,13 @@ struct GeodePathCacheComponent {
   /// @param style Stroke parameters of the draw.
   /// @param tolerance Device-derived flattening tolerance of the draw.
   /// @param hostFromLocal Host transform of a `non-scaling-stroke` draw, or nullopt.
-  std::optional<std::size_t> strokeVariantFor(
-      const StrokeStyle& style, double tolerance,
-      const std::optional<Transform2d>& hostFromLocal) const {
+  /// @param visibleBounds Area the draw can show, or nullopt; see \ref StrokeVariant::serves.
+  std::optional<std::size_t> strokeVariantFor(const StrokeStyle& style, double tolerance,
+                                              const std::optional<Transform2d>& hostFromLocal,
+                                              const std::optional<Box2d>& visibleBounds) const {
     for (std::size_t i = 0; i < strokeVariants.size(); ++i) {
-      if (strokeVariants[i] && strokeVariants[i]->serves(style, tolerance, hostFromLocal)) {
+      if (strokeVariants[i] &&
+          strokeVariants[i]->serves(style, tolerance, hostFromLocal, visibleBounds)) {
         return i;
       }
     }

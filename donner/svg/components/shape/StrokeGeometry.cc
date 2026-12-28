@@ -463,7 +463,9 @@ bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& pro
   style.dashOffset = lengths.dashOffset;
 
   const double tolerance = StrokeHitFlattenTolerance(centerline.bounds(), lengths.width);
-  const Path outline = centerline.strokeToFill(style, tolerance);
+  const Path outline =
+      centerline.strokeToFill(style, tolerance, /*usedCoarserOutline=*/nullptr, /*refusal=*/nullptr,
+                              Box2d::CreateEmpty(strokePoint).inflatedBy(tolerance));
   if (outline.empty()) {
     return false;
   }

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <utility>
@@ -3059,6 +3060,8 @@ struct ResolvedDashPattern {
   double totalLength = 0.0;     ///< Sum of all entries.
   double startPhase = 0.0;      ///< Phase within [0, totalLength) to begin the walk.
   bool pointHasDash = false;    ///< Whether a subpath without a length has a dash on its point.
+  /// Only dashes that touch this box are stroked, or all of them when it is unset.
+  std::optional<Box2d> reachableBox;
 };
 
 /// Whether the entry of \p pattern at its start phase is a dash, by the rule of SVG 2 section
@@ -3164,6 +3167,33 @@ private:
   bool exhausted_ = false;
 };
 
+/// Part of a line or a subpath, from \ref start to \ref end.
+struct PathRange {
+  double start = 0.0;
+  double end = 0.0;
+};
+
+/// Part of the line from \p a to \p b that is in \p box, as fractions of the line, or nullopt if
+/// there is none.
+std::optional<PathRange> LineRangeInBox(const Vector2d& a, const Vector2d& b, const Box2d& box) {
+  PathRange range{0.0, 1.0};
+  const auto clipAxis = [&range](double from, double to, double low, double high) {
+    if (from == to) {
+      return from >= low && from <= high;
+    }
+    const double atLow = (low - from) / (to - from);
+    const double atHigh = (high - from) / (to - from);
+    range.start = std::max(range.start, std::min(atLow, atHigh));
+    range.end = std::min(range.end, std::max(atLow, atHigh));
+    return range.start <= range.end;
+  };
+  if (!clipAxis(a.x, b.x, box.topLeft.x, box.bottomRight.x) ||
+      !clipAxis(a.y, b.y, box.topLeft.y, box.bottomRight.y)) {
+    return std::nullopt;
+  }
+  return range;
+}
+
 /** Cumulative arc-length index for one flattened subpath. */
 class FlatSubpathArcIndex {
 public:
@@ -3208,6 +3238,31 @@ public:
     const auto segment = segmentAt(distance);
     return segment.has_value() ? subpath_.points[*segment + 1] - subpath_.points[*segment]
                                : Vector2d();
+  }
+
+  /// Arc lengths where the subpath is in \p box, in order, or all of them without a box.
+  std::vector<PathRange> rangesInBox(const std::optional<Box2d>& box) const {
+    if (!box.has_value()) {
+      return {PathRange{0.0, totalLength()}};
+    }
+    std::vector<PathRange> result;
+    for (std::size_t i = 0; i + 1 < subpath_.points.size(); ++i) {
+      const std::optional<PathRange> inLine =
+          LineRangeInBox(subpath_.points[i], subpath_.points[i + 1], *box);
+      if (!inLine.has_value()) {
+        continue;
+      }
+      const double lineStart = cumulativeLengths_[i];
+      const double lineEnd = cumulativeLengths_[i + 1];
+      const double start = std::lerp(lineStart, lineEnd, inLine->start);
+      const double end = std::lerp(lineStart, lineEnd, inLine->end);
+      if (!result.empty() && start <= result.back().end) {
+        result.back().end = std::max(result.back().end, end);
+      } else {
+        result.push_back(PathRange{start, end});
+      }
+    }
+    return result;
   }
 
   FlatSubpath extractRange(double startDistance, double endDistance) const {
@@ -3315,65 +3370,100 @@ std::optional<DashPatternStart> FindDashPatternStart(const ResolvedDashPattern& 
 }
 
 /// Walks a dash pattern along one subpath, one pattern entry per step, and strokes each ON
-/// interval as its own open subpath with its own pair of caps.
+/// interval that touches one of its visible ranges as its own open subpath with its own pair of
+/// caps.
 class DashPatternWalk {
 public:
+  /// @param visibleRanges Arc lengths to stroke the dashes of, in order.
   DashPatternWalk(const DashStrokeTarget& target, const ResolvedDashPattern& pattern,
-                  const DashPatternStart& start)
+                  const DashPatternStart& start, std::span<const PathRange> visibleRanges)
       : target_(target),
         pattern_(pattern),
+        visibleRanges_(visibleRanges),
         index_(start.index),
         remainingInEntry_(start.remainingInEntry) {}
 
   /// Arc length where the next pattern entry begins.
   double cursor() const { return cursor_; }
 
+  /// Drops the visible ranges that the walk has passed, and skips the pattern repeats that end
+  /// before the next one. Returns false when no range is left. Must return true before each call of
+  /// \ref advance.
+  bool seekVisibleRange() {
+    while (!visibleRanges_.empty() && visibleRanges_.front().end < cursor_) {
+      visibleRanges_ = visibleRanges_.subspan(1);
+    }
+    if (visibleRanges_.empty()) {
+      return false;
+    }
+    const double repeat =
+        std::floor((visibleRanges_.front().start + pattern_.startPhase) / pattern_.totalLength);
+    if (std::isfinite(repeat) && repeat > repeat_) {
+      startRepeat(repeat);
+    }
+    return true;
+  }
+
   /// Consumes one pattern entry, returning a final result when the walk must stop.
   std::optional<DashedStrokeResult> advance(double totalArc) {
     const double entryLength =
         remainingInEntry_ > 0.0 ? remainingInEntry_ : pattern_.lengths[index_];
-    const bool isOn = index_ % 2u == 0u;
-    // Only the first entry resumes partway through.
-    remainingInEntry_ = 0.0;
-    index_ = (index_ + 1u) % pattern_.lengths.size();
-    if (entryLength <= 0.0) {
-      return advanceZeroLength(isOn);
+    const std::optional<DashedStrokeResult> result =
+        entryLength > 0.0 ? advanceLength(entryLength, totalArc) : advanceZeroLength();
+    if (result.has_value()) {
+      return result;
     }
+    remainingInEntry_ = 0.0;
+    ++index_;
+    if (index_ == pattern_.lengths.size()) {
+      startRepeat(repeat_ + 1.0);
+    }
+    return std::nullopt;
+  }
+
+private:
+  /// Moves to the start of a repeat of the pattern, where zero is the one that covers the start of
+  /// the subpath.
+  void startRepeat(double repeat) {
+    // INVARIANT: The position comes from the repeat alone. A sum of the entries before it would
+    // place a dash differently, by rounding, after a skip than after a walk.
+    cursor_ = repeat * pattern_.totalLength - pattern_.startPhase;
+    repeat_ = repeat;
+    index_ = 0;
+    remainingInEntry_ = 0.0;
+  }
+
+  bool isOn() const { return index_ % 2u == 0u; }
+
+  /// Whether a dash from the cursor to arc length \p end touches the next visible range.
+  bool isVisible(double end) const { return end >= visibleRanges_.front().start; }
+
+  /// Walks over an entry with a length, and strokes it if it is a visible dash.
+  std::optional<DashedStrokeResult> advanceLength(double entryLength, double totalArc) {
     iterationsWithoutProgress_ = 0;
     const double next = cursor_ + entryLength;
     if (!std::isfinite(next) || next <= cursor_) {
       return DashedStrokeResult::Rejected;
     }
-    if (isOn) {
+    // SPEC: SVG 2 section 13.5.7 (Computing the shape of an element's stroke): dash positions end
+    // at the length of the subpath. The last dash of a closed subpath does not continue past its
+    // start.
+    const double dashEnd = std::min(next, totalArc);
+    if (isOn() && isVisible(dashEnd)) {
       if (!countDash()) {
         return DashedStrokeResult::Emitted;
       }
-      // Truncate the dash at `totalArc` for both closed and open
-      // subpaths. For closed subpaths, the first dash emitted by the
-      // loop (at `cursor == 0`) already covers the head-of-path
-      // region, so wrapping the final dash across the seam would
-      // produce two overlapping stroke polygons at arc [0, next -
-      // totalArc]. The resulting dashed path has multiple subpaths
-      // and is rendered with EvenOdd (see
-      // `RendererGeode::drawPath`'s subpath-count heuristic), so the
-      // overlap cancels out to a visible GAP at the seam - the
-      // symptom on resvg's `stroke-dasharray/even-count` where the
-      // wrap dash appears as two disconnected arcs with a butt-cap
-      // notch at angle 0°. Truncating at `totalArc` and letting the
-      // first dash cover the head region matches tiny-skia's
-      // behavior and produces the expected continuous visual.
-      strokeRange(cursor_, std::min(next, totalArc));
+      strokeRange(cursor_, dashEnd);
     }
     cursor_ = next;
     return std::nullopt;
   }
 
-private:
   /// A zero-length ON dash is invisible with butt caps, but round and square caps produce a
   /// circle or square centered at the current path position. A degenerate two-point subpath gets
   /// the zero-length-subpath cap handling of strokeSubpath without advancing the cursor.
-  std::optional<DashedStrokeResult> advanceZeroLength(bool isOn) {
-    if (isOn && target_.style.cap != LineCap::Butt) {
+  std::optional<DashedStrokeResult> advanceZeroLength() {
+    if (isOn() && target_.style.cap != LineCap::Butt && isVisible(cursor_)) {
       if (!countDash()) {
         return DashedStrokeResult::Emitted;
       }
@@ -3384,8 +3474,9 @@ private:
       dash.zeroLengthTangent = target_.arcIndex.tangentAt(cursor_);
       strokeSubpath(dash, target_.style, target_.flattenTolerance, target_.builder);
     }
-    // A full cycle of zero-length entries cannot advance the cursor, so stop rather than loop.
-    // The resolver guarantees a positive pattern length, so a full cycle plus slack suffices.
+    // INVARIANT: A cycle of zero-length entries cannot advance the cursor, so the walk stops
+    // instead of looping. The resolver guarantees a positive pattern length, so a full cycle plus
+    // slack suffices.
     if (++iterationsWithoutProgress_ >= pattern_.lengths.size() + 2) {
       return DashedStrokeResult::Rejected;
     }
@@ -3401,16 +3492,15 @@ private:
   }
 
   /// Counts one more dash, returning false once a subpath exceeds the dash limit. More dashes
-  /// than this on one subpath come from a pathological or crafted dash array.
-  bool countDash() {
-    constexpr size_t kMaxDashes = 65536;
-    return ++dashesEmitted_ <= kMaxDashes;
-  }
+  /// than this on the visible part of one subpath come from a pathological or crafted dash array.
+  bool countDash() { return ++dashesEmitted_ <= Path::kMaximumDashesPerSubpath; }
 
   const DashStrokeTarget& target_;
   const ResolvedDashPattern& pattern_;
+  std::span<const PathRange> visibleRanges_;  ///< Ranges that end at the cursor or after it.
   size_t index_;
   double remainingInEntry_;
+  double repeat_ = 0.0;  ///< Whole number of the pattern repeat that the cursor is in.
   double cursor_ = 0.0;
   size_t dashesEmitted_ = 0;
   size_t iterationsWithoutProgress_ = 0;
@@ -3432,8 +3522,10 @@ DashedStrokeResult strokeDashedSubpath(const DashStrokeTarget& target,
   if (!start.has_value()) {
     return DashedStrokeResult::Rejected;
   }
-  DashPatternWalk walk(target, pattern, *start);
-  while (walk.cursor() < totalArc && !target.builder.exceededMaximumPoints()) {
+  const std::vector<PathRange> visibleRanges = target.arcIndex.rangesInBox(pattern.reachableBox);
+  DashPatternWalk walk(target, pattern, *start, visibleRanges);
+  while (walk.seekVisibleRange() && walk.cursor() < totalArc &&
+         !target.builder.exceededMaximumPoints()) {
     if (!workBudget.consume()) {
       return DashedStrokeResult::Rejected;
     }
@@ -3442,6 +3534,15 @@ DashedStrokeResult strokeDashedSubpath(const DashStrokeTarget& target,
     }
   }
   return DashedStrokeResult::Emitted;
+}
+
+/// Furthest that a stroke paints from its path: the corner of a square cap or the tip of a miter.
+double StrokeReach(const StrokeStyle& style) {
+  double halfWidths = style.cap == LineCap::Square ? std::numbers::sqrt2 : 1.0;
+  if (style.join == LineJoin::Miter) {
+    halfWidths = std::max(halfWidths, style.miterLimit);
+  }
+  return halfWidths * style.width * 0.5;
 }
 
 std::size_t CountSubpathPoints(std::span<const FlatSubpath> subpaths) {
@@ -3553,7 +3654,8 @@ void PopulateZeroLengthSubpathTangents(std::span<FlatSubpath> subpaths) {
 
 Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subpaths,
                         std::size_t maximumOutputPoints, const StrokeStyle& style,
-                        double flattenTolerance, StrokeRefusal& refusal) {
+                        double flattenTolerance, const std::optional<Box2d>& dashBounds,
+                        StrokeRefusal& refusal) {
   computeCurveBoundaryOverrides(originalPath, subpaths);
   PopulateZeroLengthSubpathTangents(subpaths);
 
@@ -3572,10 +3674,13 @@ Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subp
   if (!dashArcIndexes.has_value()) {
     return refuse();
   }
-  const std::optional<ResolvedDashPattern> dashPattern =
+  std::optional<ResolvedDashPattern> dashPattern =
       style.isDashed()
           ? resolveDashPattern(style.dashArray, style.dashOffset, totalPathArc, style.pathLength)
           : std::nullopt;
+  if (dashPattern.has_value() && dashBounds.has_value()) {
+    dashPattern->reachableBox = dashBounds->inflatedBy(StrokeReach(style));
+  }
   for (std::size_t i = 0; i < subpaths.size(); ++i) {
     const FlatSubpathArcIndex* arcIndex = hasDashes ? &(*dashArcIndexes)[i] : nullptr;
     if (!StrokePreparedSubpath(subpaths[i], style, flattenTolerance, arcIndex, dashPattern,
@@ -3846,7 +3951,7 @@ void SetOptionalFlag(bool* flag, bool value) {
 }  // namespace
 
 Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance, bool* usedCoarserOutline,
-                        StrokeRefusal* refusal) const {
+                        StrokeRefusal* refusal, const std::optional<Box2d>& dashBounds) const {
   SetOptionalFlag(usedCoarserOutline, false);
   if (refusal != nullptr) {
     *refusal = StrokeRefusal{};
@@ -3857,11 +3962,11 @@ Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance, bool*
 
   const double halfWidth = style.width * 0.5;
   StrokeRefusal result;
-  Path outline = strokeFlattened(style, flattenTolerance, halfWidth, result);
+  Path outline = strokeFlattened(style, flattenTolerance, halfWidth, dashBounds, result);
   if (result.refused() && hasCurveShorterThan(halfWidth)) {
     // INVARIANT: A path with very many small curves can exceed the point limit with the finer
     // tolerance that they get. It then gets a coarser outline, or it would not be drawn.
-    outline = strokeFlattened(style, flattenTolerance, /*curveHalfWidth=*/0.0, result);
+    outline = strokeFlattened(style, flattenTolerance, /*curveHalfWidth=*/0.0, dashBounds, result);
     SetOptionalFlag(usedCoarserOutline, !outline.empty());
   }
   if (refusal != nullptr && result.refused()) {
@@ -3871,7 +3976,7 @@ Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance, bool*
 }
 
 Path Path::strokeFlattened(const StrokeStyle& style, double flattenTolerance, double curveHalfWidth,
-                           StrokeRefusal& refusal) const {
+                           const std::optional<Box2d>& dashBounds, StrokeRefusal& refusal) const {
   refusal.cause = StrokeRefusal::Cause::None;
   // INVARIANT: The flattened path, its subpaths and the outline share one point limit. Without the
   // limit here, each cubic can expand to 1024 points before the outline is refused.
@@ -3896,7 +4001,7 @@ Path Path::strokeFlattened(const StrokeStyle& style, double flattenTolerance, do
     return Path();
   }
   return BuildStrokeOutline(*this, *maybeSubpaths, extractionBudget - extractedPoints, style,
-                            flattenTolerance, refusal);
+                            flattenTolerance, dashBounds, refusal);
 }
 
 // ============================================================================

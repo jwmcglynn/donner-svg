@@ -189,6 +189,9 @@ public:
   /// on every backend.
   static constexpr std::size_t kMaximumStrokeOutputPoints = 1024 * 1024;
 
+  /// Maximum dashes that \ref strokeToFill strokes on one subpath. Later ones are left out.
+  static constexpr std::size_t kMaximumDashesPerSubpath = 65536;
+
   /// Maximum zero-based recursion depth used by adaptive arc-length subdivision.
   static constexpr int kMaximumArcLengthSubdivisionDepth = 19;
 
@@ -596,13 +599,19 @@ public:
    * @param refusal If not null, set to why the outline was refused and how many points that took. A
    * path that legitimately has no stroke area is not refused (empty path, non-positive or
    * non-finite width or tolerance, zero-length stroke with no caps, or a path inside a dash gap).
+   * @param dashBounds Area, in this path's coordinate space, that the outline of a dashed stroke is
+   * needed for. Dashes that cannot paint in it are left out. Repeats of the dash pattern away from
+   * it count towards no limit and cannot refuse the outline, but the flattened path and its length
+   * still have to fit. A dash that is kept is the same for every area. Unset keeps all dashes. A
+   * stroke that is not dashed ignores it.
    *
    * @return A new Path representing the filled outline of the stroke. Returns an empty Path when
    *   this path is empty, when the stroke width or \p flattenTolerance is not a positive finite
    *   number, when the stroke has no area, or when the outline is refused; see \ref StrokeRefusal.
    */
   Path strokeToFill(const StrokeStyle& style, double flattenTolerance,
-                    bool* usedCoarserOutline = nullptr, StrokeRefusal* refusal = nullptr) const;
+                    bool* usedCoarserOutline = nullptr, StrokeRefusal* refusal = nullptr,
+                    const std::optional<Box2d>& dashBounds = std::nullopt) const;
 
   /// @}
 
@@ -722,9 +731,10 @@ private:
   bool hasCurveShorterThan(double length) const;
 
   /// Outline the stroke of the path flattened with \ref flattenInto, which gets \p curveHalfWidth
-  /// as its half width. Sets the cause of \p refusal and adds the points built to it.
+  /// as its half width. Sets the cause of \p refusal and adds the points built to it. See
+  /// \ref strokeToFill for \p dashBounds.
   Path strokeFlattened(const StrokeStyle& style, double flattenTolerance, double curveHalfWidth,
-                       StrokeRefusal& refusal) const;
+                       const std::optional<Box2d>& dashBounds, StrokeRefusal& refusal) const;
 
   std::vector<Vector2d> points_;
   std::vector<Command> commands_;
