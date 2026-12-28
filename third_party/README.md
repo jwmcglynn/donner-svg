@@ -56,6 +56,11 @@ git subtree pull https://github.com/jwmcglynn/css-parsing-tests --prefix third_p
 
 - `stb_image.h`: the PNG `IDAT` reader skips the copy for a zero-length chunk instead of calling
   `stbi__getn` with a length of 0.
+- `stb_image.h`: PNG image data is inflated into a buffer of the exact size that the dimensions, bit
+  depth, channels and interlacing need, and inflating stops at the first byte that does not fit.
+  Extra bytes after the last row are still ignored, and errors that follow the first of them no
+  longer fail the image.
+  `//donner/svg/resources:png_extra_data_tests` covers this.
 - `stb_truetype.h`: GPOS pair kerning also follows Extension lookups (type 9) whose extension type
   is pair adjustment, which fonts such as Source Sans Pro use for all of their kerning. A 32-bit
   extension offset that leaves the GPOS table is skipped, and an Extension-wrapped PairPos
