@@ -58,6 +58,8 @@ void fillMaskRegion(const Path& path, FillRule fillRule, bool antiAlias,
 void Mask::fillPath(const Path& path, FillRule fillRule, bool antiAlias, Transform transform,
                     LinearPathBudget* polygonBudget) {
   if (transform.isIdentity()) {
+    detail::recordPathIfLost(polygonBudget, path, transform, size_, detail::PathDraw::Fill);
+
     // Skip empty paths and horizontal/vertical lines.
     const auto pathBounds = path.bounds();
     if (isNearlyZero(pathBounds.width()) || isNearlyZero(pathBounds.height())) {
@@ -105,6 +107,7 @@ void Mask::fillPath(const Path& path, FillRule fillRule, bool antiAlias, Transfo
   } else {
     auto transformed = path.transform(transform);
     if (!transformed.has_value()) {
+      detail::recordPathIfLost(polygonBudget, path, transform, size_, detail::PathDraw::Fill);
       return;
     }
     fillPath(*transformed, fillRule, antiAlias, Transform::identity(), polygonBudget);

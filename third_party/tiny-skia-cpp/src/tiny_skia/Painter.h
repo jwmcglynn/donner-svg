@@ -9,6 +9,7 @@
 
 #include "tiny_skia/Blitter.h"
 #include "tiny_skia/Geom.h"
+#include "tiny_skia/LinearPathBudget.h"
 #include "tiny_skia/Mask.h"
 #include "tiny_skia/Paint.h"
 #include "tiny_skia/Path.h"
@@ -80,6 +81,23 @@ class DrawTiler {
 /// @internal
 /// Returns true if the path's bounds are too large for fixed-point math.
 [[nodiscard]] bool isTooBigForMath(const Path& path);
+
+/// @internal
+/// How a path is drawn, for \ref recordPathIfLost.
+enum class PathDraw : std::uint8_t {
+  Fill,      ///< The area inside the path.
+  Hairline,  ///< A line of at most one pixel along the path.
+};
+
+/// @internal
+/// Donner addition: counts \p path in \p budget if it covers part of a destination of \p size, but
+/// the scan converters draw nothing of it. That happens when, after \p transform, its coordinates
+/// are not finite, are too large for the curve math, or span more pixels than fit in 32-bit
+/// integers. A path without an area to fill, or outside the destination, loses nothing. A
+/// coordinate that is not a number counts as lost, because it has no position. Does nothing
+/// without a budget.
+void recordPathIfLost(LinearPathBudget* budget, const Path& path, const Transform& transform,
+                      IntSize size, PathDraw draw);
 
 /// @internal
 /// Determines if a stroke should be treated as a hairline.

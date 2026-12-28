@@ -2,9 +2,14 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <string_view>
 
 #include "tiny_skia/Color.h"
 #include "tiny_skia/Geom.h"
+#include "tiny_skia/LinearPathBudget.h"
 #include "tiny_skia/Mask.h"
 #include "tiny_skia/Painter.h"
 #include "tiny_skia/Path.h"
@@ -1233,4 +1238,190 @@ TEST(PainterTest, LargeCoordinateReflexPolygonKeepsStrokeBoundary) {
   const auto pixel = pixmap->pixel(73, 34);
   ASSERT_THAT(pixel, ::testing::Optional(::testing::_));
   EXPECT_EQ(pixel->alpha(), 255u);
+}
+
+// ---- Lost paths (Donner addition) ----
+
+namespace {
+
+constexpr float kInfinity = std::numeric_limits<float>::infinity();
+constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+
+Path boxPath(float left, float top, float right, float bottom) {
+  PathBuilder pb;
+  pb.moveTo(left, top);
+  pb.lineTo(right, top);
+  pb.lineTo(right, bottom);
+  pb.lineTo(left, bottom);
+  pb.close();
+  return pb.finish().value();
+}
+
+Path linePath(Point start, Point end) {
+  PathBuilder pb;
+  pb.moveTo(start.x, start.y);
+  pb.lineTo(end.x, end.y);
+  return pb.finish().value();
+}
+
+}  // namespace
+
+TEST(LostPathTest, FillCountsOnlyPathsThatCoverTheDestinationAndCannotBeDrawn) {
+  struct Case {
+    std::string_view label;
+    Path path;
+    Transform transform = Transform::identity();
+    bool lost = false;
+  };
+  const Case cases[] = {
+      {.label = "ordinary", .path = boxPath(2.0f, 2.0f, 8.0f, 8.0f)},
+      {.label = "large", .path = boxPath(-1e8f, -1e8f, 1e8f, 1e8f)},
+      {.label = "past integers", .path = boxPath(-1e12f, -1e12f, 1e12f, 1e12f), .lost = true},
+      {.label = "past the curve math", .path = boxPath(-1.0f, -1.0f, 3e38f, 3e38f), .lost = true},
+      {.label = "infinite",
+       .path = boxPath(-kInfinity, -kInfinity, kInfinity, kInfinity),
+       .lost = true},
+      {.label = "not a number", .path = boxPath(0.0f, 0.0f, 8.0f, kNaN), .lost = true},
+      {.label = "past float after the transform",
+       .path = boxPath(-1e30f, -1e30f, 1e30f, 1e30f),
+       .transform = Transform::fromScale(1e30f, 1e30f),
+       .lost = true},
+      {.label = "past integers after the transform",
+       .path = boxPath(-1.0f, -1.0f, 1.0f, 1.0f),
+       .transform = Transform::fromScale(1e12f, 1e12f),
+       .lost = true},
+      {.label = "outside", .path = boxPath(1e12f, 1e12f, 2e12f, 2e12f)},
+      {.label = "infinite outside", .path = boxPath(-kInfinity, -8.0f, -1e12f, 8.0f)},
+      {.label = "no area", .path = boxPath(-1e12f, 4.0f, 1e12f, 4.0f)},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    std::uint64_t lost = 0;
+    tiny_skia::LinearPathBudget budget;
+    budget.countLostPathsIn(&lost);
+    auto pixmap = Pixmap::fromSize(10, 10);
+    ASSERT_THAT(pixmap, ::testing::Optional(::testing::_));
+    auto view = pixmap->mutableView(&budget);
+    Paint paint;
+    paint.setColorRgba8(255, 0, 0, 255);
+
+    tiny_skia::Painter::fillPath(view, c.path, paint, FillRule::Winding, c.transform);
+    EXPECT_EQ(lost, c.lost ? 1u : 0u);
+
+    auto mask = Mask::fromSize(10, 10);
+    ASSERT_THAT(mask, ::testing::Optional(::testing::_));
+    mask->fillPath(c.path, FillRule::Winding, /*antiAlias=*/true, c.transform, &budget);
+    EXPECT_EQ(lost, c.lost ? 2u : 0u);
+  }
+}
+
+TEST(LostPathTest, RectangleWithoutAntialiasingIsCounted) {
+  std::uint64_t lost = 0;
+  tiny_skia::LinearPathBudget budget;
+  budget.countLostPathsIn(&lost);
+  auto pixmap = Pixmap::fromSize(10, 10);
+  ASSERT_THAT(pixmap, ::testing::Optional(::testing::_));
+  auto view = pixmap->mutableView(&budget);
+  const auto rect = Rect::fromLTRB(-1e12f, -1e12f, 1e12f, 1e12f);
+  ASSERT_THAT(rect, ::testing::Optional(::testing::_));
+  Paint paint;
+  paint.setColorRgba8(255, 0, 0, 255);
+
+  tiny_skia::Painter::fillRect(view, *rect, paint);
+  EXPECT_EQ(lost, 0u) << "antialiased rectangles are cut to the destination";
+  EXPECT_EQ(pixmap->pixel(5, 5)->alpha(), 255u);
+
+  paint.antiAlias = false;
+  tiny_skia::Painter::fillRect(view, *rect, paint);
+  EXPECT_EQ(lost, 1u);
+}
+
+TEST(LostPathTest, StrokeCountsOutlinesAndHairlinesThatCannotBeDrawn) {
+  struct Case {
+    std::string_view label;
+    Path path;
+    float width;
+    bool lost;
+  };
+  const Case cases[] = {
+      {"ordinary", linePath({0.0f, 5.0f}, {10.0f, 5.0f}), 4.0f, false},
+      {"wide", linePath({0.0f, 5.0f}, {10.0f, 5.0f}), 1e12f, true},
+      {"long hairline", linePath({-1e12f, 5.0f}, {1e12f, 5.0f}), 1.0f, true},
+      {"long hairline outside", linePath({-1e12f, 50.0f}, {1e12f, 50.0f}), 1.0f, false},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    std::uint64_t lost = 0;
+    tiny_skia::LinearPathBudget budget;
+    budget.countLostPathsIn(&lost);
+    auto pixmap = Pixmap::fromSize(10, 10);
+    ASSERT_THAT(pixmap, ::testing::Optional(::testing::_));
+    auto view = pixmap->mutableView(&budget);
+    Paint paint;
+    paint.setColorRgba8(255, 0, 0, 255);
+    Stroke stroke;
+    stroke.width = c.width;
+
+    tiny_skia::Painter::strokePath(view, c.path, paint, stroke);
+    EXPECT_EQ(lost, c.lost ? 1u : 0u);
+  }
+}
+
+TEST(LostPathTest, ResetKeepsTheCounter) {
+  std::uint64_t lost = 0;
+  tiny_skia::LinearPathBudget budget;
+  budget.recordLostPath();
+  budget.countLostPathsIn(&lost);
+  budget.recordLostPath();
+  budget.reset();
+  budget.recordLostPath();
+  EXPECT_EQ(lost, 2u);
+}
+
+TEST(LostPathTest, StrokeLimitsReportStrokesThatProduceNoPath) {
+  struct Case {
+    std::string_view label;
+    Path path;
+    float width = 4.0f;
+    std::optional<StrokeDash> dash;
+    bool lost = false;
+  };
+  const Path line = linePath({0.0f, 5.0f}, {10.0f, 5.0f});
+  const Path longLine = linePath({0.0f, 5.0f}, {3e6f, 5.0f});
+  const Path endlessLine = linePath({-3e38f, 5.0f}, {3e38f, 5.0f});
+  const Case cases[] = {
+      {.label = "ordinary", .path = line},
+      {.label = "zero width", .path = line, .width = 0.0f},
+      {.label = "infinite width", .path = line, .width = kInfinity, .lost = true},
+      {.label = "in a gap", .path = line, .dash = StrokeDash::create({10.0f, 1000.0f}, 500.0f)},
+      {.label = "too many dashes",
+       .path = longLine,
+       .dash = StrokeDash::create({1.0f, 1e-9f}, 0.0f),
+       .lost = true},
+      {.label = "length past float",
+       .path = endlessLine,
+       .dash = StrokeDash::create({1.0f, 1.0f}, 0.0f),
+       .lost = true},
+      {.label = "pattern length past float",
+       .path = line,
+       .dash = StrokeDash{.array = {3e38f, 3e38f}},
+       .lost = true},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    auto pixmap = Pixmap::fromSize(10, 10);
+    ASSERT_THAT(pixmap, ::testing::Optional(::testing::_));
+    auto view = pixmap->mutableView();
+    Paint paint;
+    paint.setColorRgba8(255, 0, 0, 255);
+    Stroke stroke;
+    stroke.width = c.width;
+    stroke.dash = c.dash;
+    tiny_skia::StrokeLimits limits;
+
+    tiny_skia::Painter::strokePath(view, c.path, paint, stroke, Transform::identity(), nullptr,
+                                   nullptr, &limits);
+    EXPECT_EQ(limits.lost, c.lost);
+    EXPECT_FALSE(limits.exceeded);
+  }
 }

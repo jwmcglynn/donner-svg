@@ -794,6 +794,9 @@ float PathStroker::computeResolutionScale(const Transform& ts) {
 std::optional<Path> PathStroker::stroke(const Path& path, const Stroke& stroke,
                                         float resolutionScale, StrokeLimits* limits) {
   if (stroke.width <= 0.0f || !std::isfinite(stroke.width)) {
+    if (limits != nullptr && !(stroke.width <= 0.0f)) {
+      limits->lost = true;
+    }
     return std::nullopt;
   }
   limits_ = limits;

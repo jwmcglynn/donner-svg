@@ -187,6 +187,75 @@ bool detail::isTooBigForMath(const Path& path) {
   return !(b.left() >= -kMax && b.top() >= -kMax && b.right() <= kMax && b.bottom() <= kMax);
 }
 
+namespace {
+
+/// Donner addition: the box around the points of a transformed path, which may be infinite.
+struct PathExtent {
+  float left = std::numeric_limits<float>::infinity();
+  float top = std::numeric_limits<float>::infinity();
+  float right = -std::numeric_limits<float>::infinity();
+  float bottom = -std::numeric_limits<float>::infinity();
+  bool hasNaN = false;
+
+  static PathExtent of(const Path& path, const Transform& transform) {
+    PathExtent result;
+    const bool identity = transform.isIdentity();
+    for (Point point : path.points()) {
+      if (!identity) {
+        transform.mapPoints({&point, 1});
+      }
+      result.hasNaN = result.hasNaN || std::isnan(point.x) || std::isnan(point.y);
+      result.left = std::min(result.left, point.x);
+      result.top = std::min(result.top, point.y);
+      result.right = std::max(result.right, point.x);
+      result.bottom = std::max(result.bottom, point.y);
+    }
+    return result;
+  }
+
+  bool reaches(const IntSize& size, float outset) const {
+    return right > -outset && bottom > -outset &&
+           left < static_cast<float>(size.width()) + outset &&
+           top < static_cast<float>(size.height()) + outset;
+  }
+
+  /// Whether the scan converters draw the path. They make the same checks.
+  bool isDrawable(float limit, float outset) const {
+    if (!(left >= -limit && top >= -limit && right <= limit && bottom <= limit)) {
+      return false;
+    }
+    const auto bounds =
+        Rect::fromLTRB(left - outset, top - outset, right + outset, bottom + outset);
+    return bounds.has_value() && bounds->roundOut().has_value();
+  }
+};
+
+}  // namespace
+
+void detail::recordPathIfLost(LinearPathBudget* budget, const Path& path,
+                              const Transform& transform, IntSize size, PathDraw draw) {
+  if (budget == nullptr || path.points().empty()) {
+    return;
+  }
+  const PathExtent extent = PathExtent::of(path, transform);
+  if (extent.hasNaN) {
+    budget->recordLostPath();
+    return;
+  }
+
+  // INVARIANT: A hairline with caps reaches two pixels past its path, and its cubic coefficients
+  // are up to 12 times its coordinates. With a smaller outset or a larger limit, a hairline that is
+  // not drawn would not be counted.
+  const bool hairline = draw == PathDraw::Hairline;
+  const float outset = hairline ? 2.0f : 0.0f;
+  const float limit = hairline ? kScalarMax / 16.0f : kScalarMax / 4.0f;
+  const bool hasArea = hairline || !(isNearlyZero(extent.right - extent.left) ||
+                                     isNearlyZero(extent.bottom - extent.top));
+  if (hasArea && extent.reaches(size, outset) && !extent.isDrawable(limit, outset)) {
+    budget->recordLostPath();
+  }
+}
+
 std::optional<float> detail::treatAsHairline(const Paint& paint, float strokeWidth, Transform ts) {
   if (strokeWidth == 0.0f) {
     return 1.0f;
@@ -244,6 +313,10 @@ void Painter::fillRect(MutablePixmapView& pixmap, const Rect& rect, const Paint&
     if (paint.antiAlias) {
       scan::fillRectAa(rect, clip, target);
     } else {
+      if (!rect.round().has_value()) {
+        detail::recordPathIfLost(pixmap.polygonBudget(), Path::fromRect(rect), transform,
+                                 pixmap.size(), detail::PathDraw::Fill);
+      }
       scan::fillRect(rect, clip, target);
     }
   } else {
@@ -264,6 +337,11 @@ void paintPath(MutablePixmapView& pixmap, const Path& path, const Paint& paint, 
     return;
   }
   if (transform.isIdentity()) {
+    // INVARIANT: The check comes before the first return, because a path that is not finite has
+    // empty bounds and would look like a path without an area.
+    detail::recordPathIfLost(pixmap.polygonBudget(), path, transform, pixmap.size(),
+                             detail::PathDraw::Fill);
+
     // Skip empty paths and horizontal/vertical lines.
     const auto pathBounds = path.bounds();
     if (isNearlyZero(pathBounds.width()) || isNearlyZero(pathBounds.height())) {
@@ -349,6 +427,8 @@ void paintPath(MutablePixmapView& pixmap, const Path& path, const Paint& paint, 
   } else {
     auto transformed = path.transform(transform);
     if (!transformed.has_value()) {
+      detail::recordPathIfLost(pixmap.polygonBudget(), path, transform, pixmap.size(),
+                               detail::PathDraw::Fill);
       return;
     }
 
@@ -448,6 +528,8 @@ void Painter::strokePath(MutablePixmapView& pixmap, const Path& path, const Pain
   auto coverage = detail::treatAsHairline(paint, stroke.width, transform);
   if (coverage.has_value()) {
     // Hairline path.
+    detail::recordPathIfLost(pixmap.polygonBudget(), *pathPtr, transform, pixmap.size(),
+                             detail::PathDraw::Hairline);
     auto paintCopy = paint;
     if (*coverage == 1.0f) {
       // No changes to paint.
