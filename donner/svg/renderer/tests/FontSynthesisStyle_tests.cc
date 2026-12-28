@@ -140,10 +140,14 @@ protected:
     fonts().addFontFace(face);
   }
 
-  void setPolicy(std::string_view id, std::string_view value) {
+  void setStyle(std::string_view id, std::string_view style) {
     auto element = document_->querySelector("#" + std::string(id));
     ASSERT_THAT(element, Optional(_));
-    element->setAttribute("style", "font-synthesis-style:" + std::string(value));
+    element->setAttribute("style", style);
+  }
+
+  void setPolicy(std::string_view id, std::string_view value) {
+    setStyle(id, "font-synthesis-style:" + std::string(value));
   }
 
   SynthesisStyleProvider provider_;
@@ -290,6 +294,42 @@ TEST_F(FontSynthesisStyleTest, SlantAxisReplacesSyntheticOblique) {
   EXPECT_THAT(synthesisAllowed.outline.points(), Not(ElementsAreArray(regular.outline.points())));
   EXPECT_THAT(synthesisAllowed.outline.points(),
               ElementsAreArray(synthesisForbidden.outline.points()));
+}
+
+TEST_F(FontSynthesisStyleTest, ObliqueAngleSetsTheSlantAxis) {
+  provider_.regular =
+      ReadSynthesisFont("case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf");
+  ASSERT_THAT(provider_.regular, Not(IsEmpty()));
+  setStyle("fresh", "font-style:oblique 5deg");
+  const auto angle = observe("fresh");
+  setStyle("fresh", "font-style:oblique; font-variation-settings:'slnt' -5");
+  const auto axis = observe("fresh");
+  ASSERT_THAT(axis.outline.points(), Not(IsEmpty()));
+  EXPECT_THAT(angle.outline.points(), ElementsAreArray(axis.outline.points()));
+  EXPECT_THAT(angle.outline.points(), Not(ElementsAreArray(observe("regular").outline.points())));
+}
+
+TEST_F(FontSynthesisStyleTest, ObliqueAngleSelectsTheFace) {
+  provider_.nativeItalic = true;
+  setStyle("fresh", "font-style:oblique 5deg");
+  EXPECT_THAT(fonts().fontData(observe("fresh").font), BytesEqual(provider_.italic));
+  for (const char* style : {"font-style:oblique 0deg", "font-style:oblique -20deg"}) {
+    SCOPED_TRACE(style);
+    setStyle("fresh", style);
+    EXPECT_THAT(fonts().fontData(observe("fresh").font), BytesEqual(provider_.regular));
+  }
+}
+
+TEST_F(FontSynthesisStyleTest, OnlyAClockwiseObliqueAngleIsSynthesized) {
+  const auto regular = observe("regular");
+  const auto oblique = observe("only-oblique");
+  setStyle("fresh", "font-style:oblique 5deg");
+  EXPECT_THAT(observe("fresh").outline.points(), ElementsAreArray(oblique.outline.points()));
+  for (const char* style : {"font-style:oblique 0deg", "font-style:oblique -20deg"}) {
+    SCOPED_TRACE(style);
+    setStyle("fresh", style);
+    EXPECT_THAT(observe("fresh").outline.points(), ElementsAreArray(regular.outline.points()));
+  }
 }
 
 TEST_F(FontSynthesisStyleTest, VariableFaceWithoutSlantAxisKeepsSyntheticOblique) {

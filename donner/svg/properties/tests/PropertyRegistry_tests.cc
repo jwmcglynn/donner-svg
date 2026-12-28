@@ -1075,6 +1075,88 @@ TEST(PropertyRegistry, FontStyle) {
   }
 }
 
+TEST(PropertyRegistry, FontStyleObliqueAngle) {
+  for (const auto& [value, expected] : std::initializer_list<std::pair<const char*, const char*>>{
+           {"oblique", "oblique"},
+           {"oblique 14deg", "oblique"},
+           {"oblique 20deg", "oblique 20deg"},
+           {"OBLIQUE -7.5DEG", "oblique -7.5deg"},
+           {"oblique 90deg", "oblique 90deg"},
+           {"oblique -90deg", "oblique -90deg"},
+           {"oblique 10grad", "oblique 9deg"},
+           {"oblique 1rad", "oblique 57.29577951308232deg"},
+           {"oblique 0.125turn", "oblique 45deg"},
+           {"oblique calc(30deg * 2)", "oblique 60deg"},
+           // The range limits the result of a math function, but makes a literal invalid.
+           {"oblique calc(100deg)", "oblique 90deg"},
+           {"oblique calc(-100deg)", "oblique -90deg"},
+           {"oblique 0deg", "normal"},
+           {"oblique calc(10deg - 10deg)", "normal"},
+       }) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("font-style: italic");
+    registry.parseStyle(std::string("font-style: ") + value);
+    EXPECT_THAT(registry.fontStyle.get(), Optional(ToStringIs(expected)));
+
+    PropertyRegistry attribute;
+    EXPECT_THAT(attribute.parsePresentationAttribute("font-style", value), ParseResultIs(true));
+    EXPECT_THAT(attribute.fontStyle.get(), Optional(ToStringIs(expected)));
+  }
+}
+
+TEST(PropertyRegistry, FontStyleRejectsInvalidObliqueAngles) {
+  for (const char* value :
+       {"oblique 91deg", "oblique -91deg", "oblique 1turn", "oblique 1e300deg", "oblique 0",
+        "oblique 10", "oblique 10px", "oblique 10deg 20deg", "oblique calc(1px)", "oblique foo",
+        "10deg", "10deg oblique", "italic 10deg", "normal 0deg"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("font-style: italic");
+    registry.parseStyle(std::string("font-style: ") + value);
+    EXPECT_THAT(registry.fontStyle.get(), Optional(ToStringIs("italic")));
+  }
+}
+
+TEST(PropertyRegistry, FontStyleObliqueAngleCascades) {
+  PropertyRegistry parent;
+  parent.parseStyle("font-style: oblique -15deg");
+  for (const char* style : {"", "font-style: inherit", "font-style: unset"}) {
+    SCOPED_TRACE(style);
+    PropertyRegistry child;
+    child.parseStyle(style);
+    EXPECT_THAT(child.inheritFrom(parent).fontStyle.get(), Optional(ToStringIs("oblique -15deg")));
+  }
+
+  PropertyRegistry important;
+  important.parseStyle("font-style: oblique 20deg !important; font-style: italic");
+  EXPECT_THAT(important.fontStyle.get(), Optional(ToStringIs("oblique 20deg")));
+
+  PropertyRegistry attribute;
+  EXPECT_THAT(attribute.parsePresentationAttribute("font-style", "oblique 12deg"),
+              ParseResultIs(true));
+  EXPECT_EQ(attribute.clearPresentationAttribute("font-style"),
+            PropertyRegistry::PresentationAttributeClear::Cleared);
+  EXPECT_THAT(attribute.fontStyle.get(), Optional(ToStringIs("normal")));
+}
+
+// Elements with equal declaration keys share one computed style.
+TEST(PropertyRegistry, FontStyleObliqueAngleIsPartOfTheDeclarationKey) {
+  const auto parse = [](std::string_view value) {
+    PropertyRegistry registry;
+    registry.parseStyle("font-style: " + std::string(value));
+    return registry;
+  };
+  const PropertyRegistry first = parse("oblique 10deg");
+  const PropertyRegistry second = parse("oblique 30deg");
+  ASSERT_THAT(first.fontStyle.get(), Optional(ToStringIs("oblique 10deg")));
+  ASSERT_THAT(first.localDeclarationKey(), Optional(testing::_));
+  EXPECT_THAT(parse("oblique 10deg").localDeclarationKey(), Eq(first.localDeclarationKey()));
+  EXPECT_THAT(second.localDeclarationKey(), Ne(first.localDeclarationKey()));
+  EXPECT_EQ(first, parse("oblique 10deg"));
+  EXPECT_NE(first, second);
+}
+
 TEST(PropertyRegistry, FontVariationSettingsParseCascadeAndCanonicalize) {
   constexpr uint32_t kGrad = 0x47524144u;
   constexpr uint32_t kWeight = 0x77676874u;
@@ -1301,6 +1383,68 @@ TEST(PropertyRegistry, FontShorthandReusesLonghandValues) {
               Optional(testing::ElementsAre(RcString(""), RcString("serif"))));
   registry.parseStyle("font: bolder 12px serif");
   EXPECT_THAT(registry.fontWeight.get(), Optional(PropertyRegistry::kFontWeightBolder));
+}
+
+TEST(PropertyRegistry, FontShorthandAcceptsAnObliqueAngle) {
+  for (const auto& [value, expected] : std::initializer_list<std::pair<const char*, const char*>>{
+           {"oblique 20deg 16px serif", "oblique 20deg"},
+           {"bold oblique -15deg 16px serif", "oblique -15deg"},
+           {"oblique calc(100deg) bold 16px serif", "oblique 90deg"},
+           {"oblique 25deg small-caps 753 condensed 16px serif", "oblique 25deg"},
+           {"oblique 16px serif", "oblique"},
+       }) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle(std::string("font: ") + value);
+    EXPECT_THAT(registry.fontStyle.get(), Optional(ToStringIs(expected)));
+    EXPECT_THAT(registry.fontSize.get(), Optional(Lengthd(16, Lengthd::Unit::Px)));
+  }
+
+  for (const char* value : {"oblique 100deg 24px serif", "oblique bold 20deg 24px serif",
+                            "20deg oblique 24px serif", "oblique 10deg 20deg 24px serif"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("font: italic 18px serif");
+    registry.parseStyle(std::string("font: ") + value);
+    EXPECT_THAT(registry.fontStyle.get(), Optional(ToStringIs("italic")));
+    EXPECT_THAT(registry.fontSize.get(), Optional(Lengthd(18, Lengthd::Unit::Px)));
+  }
+}
+
+TEST(PropertyRegistry, FontShorthandAcceptsSystemFontKeywords) {
+  for (const char* keyword :
+       {"caption", "icon", "menu", "message-box", "small-caption", "status-bar", "MENU"}) {
+    SCOPED_TRACE(keyword);
+    PropertyRegistry registry;
+    registry.parseStyle(
+        "font: italic small-caps bold condensed 24px/32px serif; "
+        "font-kerning: none; font-size-adjust: 0.4");
+    registry.parseStyle(std::string("font: ") + keyword);
+    EXPECT_THAT(registry.fontStyle.get(), Optional(ToStringIs("normal")));
+    EXPECT_THAT(registry.fontVariant.get(), Optional(FontVariant::Normal));
+    EXPECT_THAT(registry.fontWeight.get(), Optional(400));
+    EXPECT_THAT(registry.fontStretch.get(), Optional(static_cast<int>(FontStretch::Normal)));
+    EXPECT_THAT(registry.fontSize.get(), Eq(PropertyRegistry().fontSize.get()));
+    EXPECT_THAT(registry.lineHeight.get(), Optional(LineHeight::Normal()));
+    EXPECT_THAT(registry.fontFamily.get(), Optional(testing::ElementsAre(RcString("sans-serif"))));
+    EXPECT_THAT(registry.fontKerning.get(), Optional(FontKerning::Auto));
+    EXPECT_THAT(registry.fontSizeAdjust.get(), Optional(std::optional<double>()));
+  }
+}
+
+// In any other position a system font keyword is a family name.
+TEST(PropertyRegistry, FontShorthandSystemFontKeywordsStandAlone) {
+  PropertyRegistry registry;
+  registry.parseStyle("font: large menu");
+  EXPECT_THAT(registry.fontFamily.get(), Optional(testing::ElementsAre(RcString("menu"))));
+
+  for (const char* value : {"menu 12px serif", "italic menu", "menu, serif", "'menu'"}) {
+    SCOPED_TRACE(value);
+    registry.parseStyle("font: italic 18px preserved");
+    registry.parseStyle(std::string("font: ") + value);
+    EXPECT_THAT(registry.fontStyle.get(), Optional(ToStringIs("italic")));
+    EXPECT_THAT(registry.fontFamily.get(), Optional(testing::ElementsAre(RcString("preserved"))));
+  }
 }
 
 TEST(PropertyRegistry, FontKerningPreservesComputedKeyword) {
@@ -1581,50 +1725,6 @@ TEST(PropertyRegistry, FontWeight) {
 
   {
     PropertyRegistry registry;
-    registry.parseStyle("font-weight: bolder");
-    EXPECT_THAT(registry.fontWeight.get(), Optional(PropertyRegistry::kFontWeightBolder));
-    registry.resolveFontWeight(300);
-    EXPECT_THAT(registry.fontWeight.get(), Optional(400));
-  }
-
-  {
-    PropertyRegistry registry;
-    registry.parseStyle("font-weight: bolder");
-    registry.resolveFontWeight(500);
-    EXPECT_THAT(registry.fontWeight.get(), Optional(700));
-  }
-
-  {
-    PropertyRegistry registry;
-    registry.parseStyle("font-weight: bolder");
-    registry.resolveFontWeight(800);
-    EXPECT_THAT(registry.fontWeight.get(), Optional(900));
-  }
-
-  {
-    PropertyRegistry registry;
-    registry.parseStyle("font-weight: lighter");
-    EXPECT_THAT(registry.fontWeight.get(), Optional(PropertyRegistry::kFontWeightLighter));
-    registry.resolveFontWeight(500);
-    EXPECT_THAT(registry.fontWeight.get(), Optional(100));
-  }
-
-  {
-    PropertyRegistry registry;
-    registry.parseStyle("font-weight: lighter");
-    registry.resolveFontWeight(600);
-    EXPECT_THAT(registry.fontWeight.get(), Optional(400));
-  }
-
-  {
-    PropertyRegistry registry;
-    registry.parseStyle("font-weight: lighter");
-    registry.resolveFontWeight(900);
-    EXPECT_THAT(registry.fontWeight.get(), Optional(700));
-  }
-
-  {
-    PropertyRegistry registry;
     registry.parseStyle("font-weight: invalid");
     EXPECT_FALSE(registry.fontWeight.isSpecified());
   }
@@ -1633,6 +1733,42 @@ TEST(PropertyRegistry, FontWeight) {
     PropertyRegistry registry;
     EXPECT_THAT(registry.parsePresentationAttribute("font-weight", "bold"), ParseResultIs(true));
     EXPECT_THAT(registry.fontWeight.get(), Optional(700));
+  }
+}
+
+TEST(PropertyRegistry, RelativeFontWeightsFollowTheInheritedWeight) {
+  struct Case {
+    int inherited;
+    int bolder;
+    int lighter;
+  };
+  for (const Case& expected : {
+           Case{1, 400, 1},
+           Case{99, 400, 99},
+           Case{100, 400, 100},
+           Case{349, 400, 100},
+           Case{350, 700, 100},
+           Case{549, 700, 100},
+           Case{550, 900, 400},
+           Case{749, 900, 400},
+           Case{750, 900, 700},
+           Case{899, 900, 700},
+           Case{900, 900, 700},
+           Case{950, 950, 700},
+           Case{1000, 1000, 700},
+       }) {
+    SCOPED_TRACE(expected.inherited);
+    PropertyRegistry bolder;
+    bolder.parseStyle("font-weight: bolder");
+    EXPECT_THAT(bolder.fontWeight.get(), Optional(PropertyRegistry::kFontWeightBolder));
+    bolder.resolveFontWeight(expected.inherited);
+    EXPECT_THAT(bolder.fontWeight.get(), Optional(expected.bolder));
+
+    PropertyRegistry lighter;
+    lighter.parseStyle("font-weight: lighter");
+    EXPECT_THAT(lighter.fontWeight.get(), Optional(PropertyRegistry::kFontWeightLighter));
+    lighter.resolveFontWeight(expected.inherited);
+    EXPECT_THAT(lighter.fontWeight.get(), Optional(expected.lighter));
   }
 }
 

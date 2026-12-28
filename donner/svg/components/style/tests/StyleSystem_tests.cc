@@ -441,6 +441,27 @@ TEST_F(StyleSystemTest, AnimatedFontSizeAcceptsNegativeDeltasWithCssEscapesComme
   }
 }
 
+TEST_F(StyleSystemTest, AnimatedFontStyleStartsFromTheObliqueAngle) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <text id="t" font-style="oblique 20deg">a
+        <animate attributeName="font-style" to="oblique 30deg" dur="10s" fill="freeze"/>
+      </text>
+    </svg>)svg");
+  auto& registry = document.registry();
+  const auto target = document.querySelector("#t")->entityHandle();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  registry.ctx().emplace<AnimationStyleContext>().enabled = true;
+  for (const auto& [time, expected] : std::initializer_list<std::pair<double, const char*>>{
+           {1.0, "oblique 20deg"}, {10.0, "oblique 30deg"}}) {
+    SCOPED_TRACE(time);
+    AnimationSystem().advance(registry, time, nullptr);
+    styleSystem.invalidateComputed(target);
+    const auto& properties = *styleSystem.computeStyle(target, warnings).properties();
+    EXPECT_THAT(properties.fontStyle.get(), testing::Optional(ToStringIs(expected)));
+  }
+}
+
 TEST_F(StyleSystemTest, ComputeAllStylesCreatesComponents) {
   auto document = ParseAndComputeStyles(R"(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
@@ -5125,6 +5146,28 @@ TEST_F(StyleSystemTest, TextPseudoElementsResolveVarDeclarations) {
   EXPECT_THAT(
       pseudo->firstLine->fill.get(),
       testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))))));
+}
+
+TEST_F(StyleSystemTest, TextPseudoElementsKeepTheObliqueAngle) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { font-style: oblique 5deg; }
+        text::first-letter { font-style: oblique 30deg; }
+        text::first-line { font-style: inherit; }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  ASSERT_THAT(pseudo->firstLine, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontStyle.get(), testing::Optional(ToStringIs("oblique 30deg")));
+  EXPECT_THAT(pseudo->firstLine->fontStyle.get(), testing::Optional(ToStringIs("oblique 5deg")));
 }
 
 TEST_F(StyleSystemTest, TextPseudoElementsResolveRelativeFontSizeAgainstInheritedFont) {
