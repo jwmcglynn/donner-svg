@@ -291,6 +291,31 @@ TEST(XMLTokenizer, DoctypeWithUnclosedQuoteKeepsRoot) {
   ExpectDoctypeRecovery("<!DOCTYPE svg PUBLIC \"a\" \"b\" junk>");
 }
 
+/// @test If neither the quote nor the '>' of a DOCTYPE is there yet, the root element keeps its
+/// tokens, also if a quote in its start tag closes the open one.
+TEST(XMLTokenizer, DoctypeWithUnclosedQuoteAndNoEndKeepsRoot) {
+  for (const std::string_view doctype : {
+           "<!DOCTYPE svg SYSTEM \"a\n",
+           "<!DOCTYPE svg PUBLIC \"-//W3C\n",
+           "<!DOCTYPE svg PUBLIC \"a\" \"b\n",
+           "<!DOCTYPE svg [<!ENTITY a \"b\n",
+           "<!DOCTYPE svg [<!ATTLIST g a CDATA \"b\" c CDATA \"d\n",
+       }) {
+    for (const std::string_view root : {
+             "<svg>text</svg>",
+             "<svg xmlns=\"http://www.w3.org/2000/svg\">text</svg>",
+             "<svg id=\"\"/>",
+             "<svg id=\"\" class=\"a\"><g id=\"b\"/></svg>",
+         }) {
+      SCOPED_TRACE(testing::Message() << "DOCTYPE: " << doctype << " root: " << root);
+      std::vector<TokenWithText> expected = TokenizeWithText(root);
+      expected.insert(expected.begin(), {T::ErrorRecovery, std::string(doctype)});
+      EXPECT_THAT(TokenizeWithText(std::string(doctype) + std::string(root)),
+                  ElementsAreArray(expected));
+    }
+  }
+}
+
 /// @test If the '>' or the "]>" of a DOCTYPE is missing, the root element keeps its tokens.
 TEST(XMLTokenizer, DoctypeWithoutEndKeepsRoot) {
   ExpectDoctypeRecovery("<!DOCTYPE svg\n");
