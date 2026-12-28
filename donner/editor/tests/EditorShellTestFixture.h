@@ -611,6 +611,10 @@ public:
 
   static void ResetFileDialogInput(EditorShell& shell) { shell.resetFileDialogInput(); }
 
+  static bool SynchronizeSourceBeforeSave(EditorShell& shell, std::string* error) {
+    return shell.synchronizeSourceBeforeSave(error);
+  }
+
   static void StageBrowserSave(EditorShell& shell) {
     shell.browserSavedSource_ = std::string(shell.app_.document().document().source());
     shell.browserSaveSessionId_ = shell.documentSessionId_;

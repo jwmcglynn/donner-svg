@@ -1075,6 +1075,36 @@ TEST(EditorShellTest, SaveUnderAnotherNameChangesReferencesButNotTheSource) {
   EXPECT_EQ(ReadTextFile(path), std::string(app.document().document().source()));
 }
 
+// The name from one save can wait for document access until the next save. It must not look like an
+// edit that the next save misses.
+TEST(EditorShellTest, BrowserSaveIncludesANameThatWaitsForDocumentAccess) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "first.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  app.document().document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  std::promise<void> acquired;
+  std::promise<void> release;
+  auto released = release.get_future();
+  std::jthread reader([&] {
+    const auto access = app.document().document().readAccess();
+    acquired.set_value();
+    released.wait();
+  });
+  acquired.get_future().wait();
+  EXPECT_FALSE(app.setCurrentFilePath("saved.svg")) << "document access is busy";
+  release.set_value();
+  reader.join();
+
+  std::string error;
+  ASSERT_TRUE(EditorShellTestAccess::SynchronizeSourceBeforeSave(shell, &error)) << error;
+  EditorShellTestAccess::StageBrowserSave(shell);
+  EXPECT_FALSE(app.document().applyPendingDocumentUrl()) << "as in the next idle frame";
+  EditorShellTestAccess::CompleteBrowserSave(shell);
+  EXPECT_FALSE(app.isDirty());
+}
+
 TEST(EditorShellTest, SaveUnderAnotherNameRefreshesReferenceCountsAndHighlight) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
