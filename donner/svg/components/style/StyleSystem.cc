@@ -6714,9 +6714,18 @@ void RecordOccurrencePseudoDecoration(const PropertyRegistry& activeLayer,
   }
 }
 
+/// True if the height of an inline box depends on \p prop, a member of \p layer.
+template <typename PropType>
+bool SetsInlineBoxHeight(const PropertyRegistry& layer, const PropType& prop) {
+  const void* const address = &prop;
+  return address == &layer.fontFamily || address == &layer.fontSize ||
+         address == &layer.fontSizeAdjust || address == &layer.lineHeight;
+}
+
 template <typename PropType>
 void RecordOccurrencePseudoOverrideProp(const PropertyRegistry& resolvedLayer, const PropType& prop,
                                         StyleSystem::OccurrencePseudoMetadata& outMeta) {
+  outMeta.firstLetterOverridesLineHeight |= SetsInlineBoxHeight(resolvedLayer, prop);
   if constexpr (std::is_same_v<PropType, decltype(resolvedLayer.fill)>) {
     if (&prop == &resolvedLayer.fill) {
       outMeta.overridesFill = true;
@@ -7007,6 +7016,10 @@ std::shared_ptr<const CustomPropertyMap> ApplyOccurrenceFirstLineLayer(
       /*allowAllResolvedVars=*/isRootSpan,
       /*allowInheritedResolvedVars=*/!isRootSpan, currentCustomProperties, merged, outMeta,
       outMeta ? &outMeta->firstLineDecoration : nullptr, metricsResolver);
+  if (outMeta != nullptr) {
+    // INVARIANT: only an override by the later `::first-letter` layer counts.
+    outMeta->firstLetterOverridesLineHeight = false;
+  }
   if (GetOccurrencePseudoStyleBudget(registry).rejected()) {
     return nullptr;
   }

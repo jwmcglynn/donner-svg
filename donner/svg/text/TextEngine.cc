@@ -2174,27 +2174,6 @@ const components::ComputedTextComponent::TextSpan::PseudoPropertyMask& LineHeigh
   return kMask;
 }
 
-/// True when the `::first-letter` rule of \p span sets a property in \ref LineHeightPropertyMask. A
-/// value with `var()` may be valid only for a `<use>` occurrence, so it always counts there.
-bool FirstLetterSetsLineHeight(const components::ComputedTextPseudoStylesComponent* pseudoStyles,
-                               const components::ComputedTextComponent::TextSpan& span,
-                               Entity styleEntity) {
-  if (!span.hasFirstLetterPseudoStyle) {
-    return false;
-  }
-  if ((span.firstLetterOverrideMask & LineHeightPropertyMask()).any()) {
-    return true;
-  }
-  if (styleEntity == span.sourceEntity || !pseudoStyles || !pseudoStyles->firstLetterRaw) {
-    return false;
-  }
-  constexpr std::array<std::string_view, 5> kNames = {"font", "font-family", "font-size",
-                                                      "font-size-adjust", "line-height"};
-  const auto& unparsed = pseudoStyles->firstLetterRaw->unparsedProperties;
-  return std::any_of(kNames.begin(), kNames.end(),
-                     [&](std::string_view name) { return unparsed.contains(RcString(name)); });
-}
-
 void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent::TextSpan& span,
                            Entity styleEntity, const PropertyRegistry& properties,
                            const components::ComputedTextPseudoStylesComponent* pseudoStyles,
@@ -2215,7 +2194,6 @@ void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent
   span.fontSize = properties.fontSize.get().value();
   span.hasResolvedFontSize = true;
   ResolveSpanTextLength(registry, span);
-  span.firstLetterSetsLineHeight = FirstLetterSetsLineHeight(pseudoStyles, span, styleEntity);
   if (span.pseudoStyle) {
     if (!PseudoOverridesFontFamily(pseudoStyles, span, styleEntity)) {
       span.fontFamilies = fontFamilyLists.listFor(styleEntity, properties);
@@ -2438,9 +2416,16 @@ struct OccurrenceLayoutStyleKeyHash {
   }
 };
 
+/// What the pseudo-element rules that apply to a span override.
+struct PseudoLayoutOverrides {
+  bool baselineShift = false;
+  /// True if `::first-letter` overrides a property in \ref LineHeightPropertyMask.
+  bool firstLetterLineHeight = false;
+};
+
 struct CachedOccurrenceLayoutStyle {
   std::shared_ptr<const PropertyRegistry> merged;
-  bool overridesBaselineShift = false;
+  PseudoLayoutOverrides overrides;
 };
 
 using OccurrenceLayoutStyleCache =
@@ -2456,7 +2441,7 @@ const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
     const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
     const PropertyRegistry* occurrenceProperties UTILS_LIFETIME_BOUND, SpanMetricsCache& metrics,
     OccurrenceLayoutStyleCache& occurrenceStyleCache UTILS_LIFETIME_BOUND,
-    bool& overridesBaselineShift,
+    PseudoLayoutOverrides& overrides,
     std::shared_ptr<const PropertyRegistry>* effectivePseudoStyle = nullptr) {
   auto firstLineMask = span.firstLineOverrideMask;
   auto firstLetterMask = span.firstLetterOverrideMask;
@@ -2470,7 +2455,7 @@ const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
                                      firstLineMask,
                                      firstLetterMask};
   if (const auto found = occurrenceStyleCache.find(key); found != occurrenceStyleCache.end()) {
-    overridesBaselineShift = found->second.overridesBaselineShift;
+    overrides = found->second.overrides;
     if (effectivePseudoStyle != nullptr) {
       *effectivePseudoStyle = found->second.merged;
     }
@@ -2493,15 +2478,18 @@ const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
       registry, textRootEntity, span.sourceEntity, styleEntity, *occurrenceProperties,
       span.hasFirstLinePseudoStyle, span.hasFirstLetterPseudoStyle, firstLineMask, firstLetterMask,
       &occMeta, &metricsResolver);
-  const bool overridesBaseline = merged.has_value() && occMeta.overridesBaselineShift;
+  const PseudoLayoutOverrides applied{
+      .baselineShift = merged.has_value() && occMeta.overridesBaselineShift,
+      .firstLetterLineHeight = merged.has_value() && occMeta.firstLetterOverridesLineHeight,
+  };
   std::shared_ptr<const PropertyRegistry> sharedMerged;
   if (merged.has_value()) {
     sharedMerged = std::make_shared<const PropertyRegistry>(std::move(*merged));
   }
   auto [inserted, ok] = occurrenceStyleCache.emplace(
-      key, CachedOccurrenceLayoutStyle{std::move(sharedMerged), overridesBaseline});
+      key, CachedOccurrenceLayoutStyle{std::move(sharedMerged), applied});
   (void)ok;
-  overridesBaselineShift = inserted->second.overridesBaselineShift;
+  overrides = inserted->second.overrides;
   if (effectivePseudoStyle != nullptr) {
     *effectivePseudoStyle = inserted->second.merged;
   }
@@ -2519,9 +2507,9 @@ const PropertyRegistry* ResolveSpanLayoutProperties(
     Entity styleEntity, const PropertyRegistry* occurrenceProperties UTILS_LIFETIME_BOUND,
     SpanMetricsCache& metrics,
     OccurrenceLayoutStyleCache& occurrenceStyleCache UTILS_LIFETIME_BOUND,
-    bool& overridesBaselineShift,
+    PseudoLayoutOverrides& overrides,
     std::shared_ptr<const PropertyRegistry>* effectivePseudoStyle = nullptr) {
-  overridesBaselineShift = false;
+  overrides = {};
   if (effectivePseudoStyle != nullptr) {
     effectivePseudoStyle->reset();
   }
@@ -2534,11 +2522,15 @@ const PropertyRegistry* ResolveSpanLayoutProperties(
   if (styleEntity != span.sourceEntity && occurrenceProperties != nullptr) {
     return LookupOrResolveOccurrenceLayoutStyle(
         registry, textRootEntity, pseudoStyles, span, styleEntity, occurrenceProperties, metrics,
-        occurrenceStyleCache, overridesBaselineShift, effectivePseudoStyle);
+        occurrenceStyleCache, overrides, effectivePseudoStyle);
   }
   const std::size_t baselineIdx = BaselineShiftPropertyIndex();
-  overridesBaselineShift = span.firstLineOverrideMask.test(baselineIdx) ||
-                           span.firstLetterOverrideMask.test(baselineIdx);
+  overrides = {
+      .baselineShift = span.firstLineOverrideMask.test(baselineIdx) ||
+                       span.firstLetterOverrideMask.test(baselineIdx),
+      .firstLetterLineHeight = span.hasFirstLetterPseudoStyle &&
+                               (span.firstLetterOverrideMask & LineHeightPropertyMask()).any(),
+  };
   if (effectivePseudoStyle != nullptr) {
     *effectivePseudoStyle = span.pseudoStyle;
   }
@@ -2559,11 +2551,11 @@ void ResolveSpanLayoutStyle(Registry& registry, Entity textRootEntity,
   }
 
   const ResolvedSpanStyle resolved = FindSpanStyle(registry, span.sourceEntity, styleContext);
-  bool pseudoOverridesBaselineShift = false;
-  const PropertyRegistry* propertiesPtr = ResolveSpanLayoutProperties(
-      registry, textRootEntity, pseudoStyles, span, resolved.entity,
-      resolved.style ? resolved.style->properties() : nullptr, metrics, occurrenceStyleCache,
-      pseudoOverridesBaselineShift, effectivePseudoStyle);
+  PseudoLayoutOverrides overrides;
+  const PropertyRegistry* propertiesPtr =
+      ResolveSpanLayoutProperties(registry, textRootEntity, pseudoStyles, span, resolved.entity,
+                                  resolved.style ? resolved.style->properties() : nullptr, metrics,
+                                  occurrenceStyleCache, overrides, effectivePseudoStyle);
   if (!propertiesPtr) {
     return;
   }
@@ -2572,9 +2564,10 @@ void ResolveSpanLayoutStyle(Registry& registry, Entity textRootEntity,
 
   ResolveSpanTypography(registry, span, resolved.entity, properties, pseudoStyles, viewBox,
                         fontFamilyLists, metrics);
+  span.firstLetterSetsLineHeight = overrides.firstLetterLineHeight;
 
   ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics,
-                      pseudoOverridesBaselineShift);
+                      overrides.baselineShift);
 }
 
 void ResolvePerSpanLayoutStyles(
