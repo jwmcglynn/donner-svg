@@ -42,9 +42,9 @@ public:
    *
    * A rule holds at most 16,384 component values, nested at most 64 deep. One that is over such a
    * limit becomes an \ref InvalidRule of type `OverLimit`, and the rules around it are kept. A rule
-   * in the block of an `@media`, `@supports` or `@layer` rule has the same limits of its own, and is
-   * left out of that block if it is over one. Parsing stops at the limits of the whole list, \ref
-   * kMaximumRules and \ref kMaximumComponentValues, which also count the dropped rules.
+   * in the block of an `@media`, `@supports` or `@layer` rule has the same limits of its own, and
+   * is left out of that block if it is over one. Parsing stops at the limits of the whole list,
+   * \ref kMaximumRules and \ref kMaximumComponentValues, which also count the dropped rules.
    *
    * NOTE: This does not parse selectors, in most cases you should use \ref StylesheetParser
    * instead which handles selectors and returns a \ref Stylesheet object to match against.

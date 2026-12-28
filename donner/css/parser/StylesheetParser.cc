@@ -1078,13 +1078,13 @@ const char* InvalidImportReason(ImportPreludeKind kind) {
 /**
  * Whether an at-rule ends the leading section in which `@import` is valid. `@charset` is consumed
  * before rule parsing, and unknown or malformed at-rules are invalid and therefore dropped without
- * effect. A layer statement does so only after an `@import`, which the caller has to check.
+ * effect. Of the at-rules below, only `@namespace` is valid without a block. A layer statement ends
+ * the section only after an `@import`, which the caller has to check.
  */
 bool AtRuleEndsImportSection(const RcString& name, bool hasBlock) {
   if (name.equalsLowercase("namespace")) {
     return !hasBlock;
   }
-  // SPEC: The remaining known at-rules are valid only with a block.
   if (!hasBlock) {
     return false;
   }
