@@ -378,16 +378,17 @@ donner_cc_library(
 # //donner/svg.
 donner_cc_library(
     name = "svg_core",
+    implementation_deps = select({
+        "//donner/svg/renderer:filters_enabled": [":svg_filter_elements"],
+        "//conditions:default": [":svg_filter_elements_none"],
+    }),
     visibility = [
         "//donner/svg/parser:__pkg__",
     ],
     deps = [
         ":svg_element_impl",
         ":svg_system_implementations",
-    ] + select({
-        "//donner/svg/renderer:filters_enabled": [":svg_filter_elements"],
-        "//conditions:default": [":svg_filter_elements_none"],
-    }),
+    ],
 )
 
 donner_cc_library(

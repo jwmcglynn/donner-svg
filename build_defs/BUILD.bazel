@@ -384,6 +384,57 @@ configured_dependency_audit_test(
     target = "//donner/svg/renderer",
 )
 
+# The code of features that Donner Tiny leaves out.
+_FILTER_LIBRARIES = [
+    "//donner/svg:svg_filter_elements",
+    "//donner/svg/components/animation:animation_filter_attributes",
+    "//donner/svg/components/animation:animation_filter_values_impl",
+    "//donner/svg/components/filter:computed_filter_resource_budget",
+    "//donner/svg/components/filter:filter_attributes",
+    "//donner/svg/components/filter:filter_support_impl",
+    "//donner/svg/components/filter:filter_system",
+    "//donner/svg/renderer:filter_graph_executor",
+    "//donner/svg/renderer:filter_region_context",
+]
+
+configured_dependency_audit_test(
+    name = "tiny_dependency_audit_test",
+    filters = "false",
+    forbidden = _FILTER_LIBRARIES,
+    forbidden_packages = [
+        "//donner/gpu",
+        "//donner/script",
+        "//donner/svg/renderer/geode",
+        "@freetype//",
+        "@harfbuzz//",
+        "@quickjs-ng//",
+        "@woff2//",
+    ],
+    renderer_backend = "tiny_skia",
+    required = [
+        "//donner/svg:svg_filter_elements_none",
+        "//donner/svg/components/animation:animation_filter_values_none",
+        "//donner/svg/components/filter:filter_support_none",
+    ],
+    target = "//donner/svg/renderer",
+    text_configuration = "basic",
+)
+
+# Shows that the audit above finds each library when filters are built in.
+configured_dependency_audit_test(
+    name = "filter_libraries_dependency_test",
+    filters = "true",
+    forbidden = [
+        "//donner/svg:svg_filter_elements_none",
+        "//donner/svg/components/animation:animation_filter_values_none",
+        "//donner/svg/components/filter:filter_support_none",
+    ],
+    renderer_backend = "tiny_skia",
+    required = _FILTER_LIBRARIES,
+    target = "//donner/svg/renderer",
+    text_configuration = "basic",
+)
+
 sh_test(
     name = "configured_link_input_audit_negative_tests",
     size = "small",
