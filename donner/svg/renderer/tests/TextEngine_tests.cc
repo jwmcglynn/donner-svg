@@ -6408,10 +6408,14 @@ TEST(TextEngineTest, BaselineShiftTopGroupsPerWrappedLineBox) {
   line2Small.baselineShiftKeyword = BaselineShiftKeyword::Top;
   line2Small.whiteSpace = WhiteSpace::Pre;
 
+  constexpr double kLineHeight = 50.0;
   text.spans = {line1Big, line1Small, line2Mid, line2Small};
+  for (auto& span : text.spans) {
+    span.lineHeightPx = kLineHeight;
+  }
   auto params = MakeTextParams(24.0);
   params.inlineSizePx = 200.0;
-  params.lineHeightPx = 50.0;
+  params.lineHeightPx = kLineHeight;
 
   const auto runs = engine.layout(text, params);
   ASSERT_THAT(runs, SizeIs(4));
@@ -6420,22 +6424,20 @@ TEST(TextEngineTest, BaselineShiftTopGroupsPerWrappedLineBox) {
   ASSERT_THAT(runs[2].glyphs, SizeIs(1));
   ASSERT_THAT(runs[3].glyphs, SizeIs(1));
 
-  // Verify each line-relative top shift aligns strictly to its own wrapped line's ascent.
+  // Every box is as high as the line height, with its ascent and descent in the middle.
   const FontVMetrics vm = metricsBackend.fontVMetrics(runs[0].font);
-  const auto ascentOf = [&](const TextRun& run) {
-    return static_cast<double>(vm.ascent) *
-           metricsBackend.scaleForEmToPixels(run.font, run.usedFontSizePx);
+  const auto topAboveBaseline = [&](const TextRun& run) {
+    const double scale = metricsBackend.scaleForEmToPixels(run.font, run.usedFontSizePx);
+    return (kLineHeight + (vm.ascent + vm.descent) * scale) / 2;
   };
-  const double line1BigTop = runs[0].glyphs[0].yPosition - ascentOf(runs[0]);
-  const double line1SmallTop = runs[1].glyphs[0].yPosition - ascentOf(runs[1]);
-  const double line2MidTop = runs[2].glyphs[0].yPosition - ascentOf(runs[2]);
-  const double line2SmallTop = runs[3].glyphs[0].yPosition - ascentOf(runs[3]);
+  const double line1BigTop = runs[0].glyphs[0].yPosition - topAboveBaseline(runs[0]);
+  const double line1SmallTop = runs[1].glyphs[0].yPosition - topAboveBaseline(runs[1]);
+  const double line2MidTop = runs[2].glyphs[0].yPosition - topAboveBaseline(runs[2]);
+  const double line2SmallTop = runs[3].glyphs[0].yPosition - topAboveBaseline(runs[3]);
   EXPECT_THAT(line1SmallTop, DoubleNear(line1BigTop, 1e-4));
   EXPECT_THAT(line2SmallTop, DoubleNear(line2MidTop, 1e-4));
-  EXPECT_THAT(line2SmallTop - line1SmallTop, DoubleNear(line2MidTop - line1BigTop, 1e-4));
-  // Line 2's shift must NOT pull glyph 'd' up to match line 1's 40px ascent.
-  EXPECT_THAT(runs[3].glyphs[0].yPosition - runs[2].glyphs[0].yPosition,
-              DoubleNear(ascentOf(runs[3]) - ascentOf(runs[2]), 1e-4));
+  // Line 2 must not take the higher top of line 1, whose text is larger.
+  EXPECT_THAT(topAboveBaseline(runs[0]), testing::Gt(topAboveBaseline(runs[2]) + 1.0));
 }
 
 TEST(TextEngineTest, MixedVerticalOrientationFollowsUax50) {

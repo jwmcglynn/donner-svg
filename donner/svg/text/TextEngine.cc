@@ -1324,6 +1324,8 @@ void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent
   span.hasResolvedFontSize = true;
   ResolveSpanTextLength(registry, span);
   span.fontMetrics = metrics.get(styleEntity, SpanNeedsMeasuredFont(span, properties));
+  span.lineHeightPx =
+      properties.lineHeight.get().value().isNormal() ? std::nullopt : span.fontMetrics->lhPx;
   span.fontFamilies = fontFamilyLists.listFor(styleEntity, properties);
   span.visibility = properties.visibility.get().value();
   span.letterSpacingPx = properties.letterSpacing.get().value().toPixels(viewBox, *span.fontMetrics,
@@ -9374,14 +9376,27 @@ private:
                       : (uint64_t{1} << 32) + spanIndex};
   }
 
-  /// Extent of a font's ascent and descent when its box is shifted by \p crossShift.
-  LineExtent fontLineExtent(FontHandle font, float fontSizePx, double crossShift) const {
+  /// Layout bounds of an inline box: the ascent and descent of its font, with leading.
+  ///
+  /// SPEC: CSS Inline 3 section 5.3 adds half of the leading, which is what `line-height` leaves
+  /// after ascent and descent, on each side. `line-height: normal` has no leading here; the font's
+  /// line gap is optional.
+  ///
+  /// @param font Font of the box.
+  /// @param fontSizePx Font size in pixels.
+  /// @param crossShift Shift of the box toward line-over.
+  /// @param lineHeightPx Used line height, or unset for `normal`.
+  LineExtent layoutBounds(FontHandle font, float fontSizePx, double crossShift,
+                          std::optional<double> lineHeightPx) const {
     const FontVMetrics metrics = backend_.fontVMetrics(font);
     const float scale = UsedSpanEmScale(backend_, font, fontSizePx);
     const double origin =
         usesCentralLineBaseline() ? verticalCentralOriginOffset(metrics, scale) : 0.0;
-    return {static_cast<double>(metrics.ascent) * scale - origin + crossShift,
-            static_cast<double>(metrics.descent) * scale - origin + crossShift};
+    const double ascent = static_cast<double>(metrics.ascent) * scale;
+    const double descent = static_cast<double>(metrics.descent) * scale;
+    const double halfLeading = lineHeightPx ? (*lineHeightPx - (ascent - descent)) * 0.5 : 0.0;
+    return {ascent + halfLeading - origin + crossShift,
+            descent - halfLeading - origin + crossShift};
   }
 
   /// Extent of the text root's own inline box, which every line contains even without root text.
@@ -9389,7 +9404,7 @@ private:
     const double shift =
         alignmentCrossShift(text_.rootAlignmentBaseline, backend_.fontVMetrics(baseFont_),
                             UsedSpanEmScale(backend_, baseFont_, baseFontSizePx_));
-    return fontLineExtent(baseFont_, baseFontSizePx_, shift);
+    return layoutBounds(baseFont_, baseFontSizePx_, shift, params_.lineHeightPx);
   }
 
   /// Unwrapped text is one line: SVG repositions its glyphs only after line layout.
@@ -9468,7 +9483,8 @@ private:
       if (run.glyphs.empty() || !run.font) {
         continue;
       }
-      const LineExtent extent = fontLineExtent(run.font, run.usedFontSizePx, runCrossShifts_[i]);
+      const LineExtent extent = layoutBounds(run.font, run.usedFontSizePx, runCrossShifts_[i],
+                                             text_.spans[i].lineHeightPx);
       const auto shift = FindLineRelativeShift(text_.spans[i]);
       for (size_t gi = 0; gi < run.glyphs.size(); ++gi) {
         const size_t line = glyphLine(i, gi);
