@@ -15919,6 +15919,70 @@ TEST_F(RendererRegressionTests, RecursiveUsePaintsOnlyExpectedCopies) {
       "recursive_use_mutual_dom_edit", editor::tests::PixelmatchIdentityParams());
 }
 
+/// Drawing the `feImage` takes more surfaces than the frame allows, so the image can be incomplete.
+/// The rest of the document must draw in every frame, also when the document is captured first.
+TEST_F(RendererRegressionTests, FilterImageOverTheSurfaceLimitDoesNotBlankTheDocument) {
+  std::string nested;
+  for (int i = 0; i < 8; ++i) {
+    nested += R"svg(<g opacity="0.5"><rect width="64" height="64" fill="blue"/>)svg";
+  }
+  for (int i = 0; i < 8; ++i) {
+    nested += "</g>";
+  }
+  const std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+        <g id="shape">)svg" +
+      nested + R"svg(</g>
+        <filter id="image" filterUnits="userSpaceOnUse" x="32" y="0" width="32" height="64">
+          <feImage href="#shape"/>
+        </filter>
+      </defs>
+      <rect width="32" height="64" fill="green"/>
+      <rect x="32" width="32" height="64" filter="url(#image)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  struct Case {
+    std::string_view name;
+    ThreadingMode mode;
+    bool drawWithViewport;
+    std::size_t maximumSnapshotCommands;
+  };
+  for (const Case& c : {
+           Case{"direct", ThreadingMode::SingleThreaded, false, 1024u},
+           Case{"snapshot", ThreadingMode::ConcurrentDom, false, 1024u},
+           Case{"snapshot with a viewport", ThreadingMode::ConcurrentDom, true, 1024u},
+           Case{"over the snapshot limit", ThreadingMode::ConcurrentDom, false, 1u},
+           Case{"over the snapshot limit with a viewport", ThreadingMode::ConcurrentDom, true, 1u},
+       }) {
+    SCOPED_TRACE(c.name);
+    SVGDocument document = ParseSvg(svg);
+    document.setThreadingMode(c.mode);
+    document.setCanvasSize(64, 64);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    renderer->replaceSurfaceBudgetLimitsForTesting(
+        {.bytes = RendererSurfaceBudget::kMaximumBytes, .surfaces = 4});
+    RendererDriver driver(*renderer);
+    driver.setMaximumSnapshotCommandsForTesting(c.maximumSnapshotCommands);
+    for (int frame = 1; frame <= 2; ++frame) {
+      SCOPED_TRACE(testing::Message() << "frame " << frame);
+      if (c.drawWithViewport) {
+        driver.draw(document, viewport, Transform2d());
+      } else {
+        driver.draw(document);
+      }
+      if (c.mode == ThreadingMode::SingleThreaded && frame == 1) {
+        ASSERT_TRUE(renderer->resourceStats().surfaceBudgetRejected)
+            << "the image must take more surfaces than the frame allows";
+      }
+      const RendererBitmap actual = renderer->takeSnapshot();
+      EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAre(0, 128, 0, 255));
+    }
+  }
+}
+
 /// A document that is too large for a render snapshot must still draw.
 TEST_F(RendererRegressionTests, ConcurrentDocumentOverTheSnapshotLimitDrawsDirectly) {
   SVGDocument document = ParseSvg(R"svg(
