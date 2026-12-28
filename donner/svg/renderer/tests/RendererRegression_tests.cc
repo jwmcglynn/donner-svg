@@ -18984,6 +18984,115 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
   }
 }
 
+/// Losses that no one sees, because the element or a group around it has opacity 0. They do not
+/// clear a mask, and what follows them is still drawn: the black shape hides the right half. Some
+/// of the losses are found by the renderer and some by the driver, which records a snapshot.
+TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsAnInvisibleLoss) {
+  const RendererBitmap leftHalf =
+      RenderReferenceContract(R"svg(<rect width="32" height="64" fill="green"/>)svg");
+  std::string tooManyLayers = "linear-gradient(white, white)";
+  for (std::size_t i = 0; i < kMaxMaskLayers; ++i) {
+    tooManyLayers += ", linear-gradient(white, white)";
+  }
+  const std::string definitions =
+      FiltersThatLoseContent(tooManyLayers) + std::string(kDefinitionsThatCannotBeDrawn);
+  const std::string blackRightHalf = R"svg(<rect x="32" width="32" height="64"/>)svg";
+  const std::string_view documentWithALoss =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <rect width="64" height="64"/>
+        <g opacity="0"><path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/></g>
+        <rect width="64" height="64" fill="white"/></svg>)svg";
+  const std::vector<uint8_t> documentBytes(documentWithALoss.begin(), documentWithALoss.end());
+
+  struct Case {
+    const char* name;
+    std::string element;
+  };
+  const std::string shape = R"svg(<rect width="64" height="64" )svg";
+  for (const Case& c : {
+           Case{"shape", R"svg(<g opacity="0"><path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/></g>)svg"},
+           Case{"pattern", R"svg(<g opacity="0">)svg" + shape + R"svg(fill="url(#tile)"/></g>)svg"},
+           Case{"filter",
+                R"svg(<g opacity="0">)svg" + shape + R"svg(filter="url(#merge)"/></g>)svg"},
+           Case{"filter on the invisible element",
+                shape + R"svg(opacity="0" filter="url(#merge)"/>)svg"},
+           Case{"filter image on the invisible element",
+                shape + R"svg(opacity="0" filter="url(#refused-image)"/>)svg"},
+           Case{"mask", R"svg(<g opacity="0">)svg" + shape + R"svg(style="mask-image: )svg" +
+                            tooManyLayers + R"svg("/></g>)svg"},
+           Case{"layers inside invisible groups",
+                R"svg(<g opacity="0"><g opacity="0">)svg" + shape +
+                    R"svg(fill="url(#tile)"/></g>)svg" + shape +
+                    R"svg(style="mask-image: url(#full), none"/></g>)svg"},
+           Case{"embedded document",
+                R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
+                    EncodeBase64Data(documentBytes) + R"svg("/>)svg"},
+       }) {
+    for (const char* hostMask :
+         {"url(#m)", "url(#m), none", "url(#m), linear-gradient(transparent, transparent)"}) {
+      for (const ThreadingMode mode :
+           {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+        SCOPED_TRACE(testing::Message() << c.name << ", " << hostMask << ", snapshot "
+                                        << (mode == ThreadingMode::ConcurrentDom));
+        SVGDocument document = ParseSvg(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg" +
+            definitions + R"svg(<mask id="full"><rect width="64" height="64" fill="white"/></mask>
+              <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                <rect width="64" height="64" fill="white"/>)svg" +
+            c.element + blackRightHalf +
+            R"svg(</mask></defs><rect width="64" height="64" fill="green" style="mask-image: )svg" +
+            hostMask + R"svg("/></svg>)svg");
+        document.setThreadingMode(mode);
+        document.setCanvasSize(64, 64);
+        editor::tests::CompareBitmapToBitmap(
+            RenderDocumentWithBackend(document, ActiveRendererBackend()), leftHalf,
+            "mask_layers_with_an_invisible_loss", editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+/// A gradient layer whose tile cannot be drawn covers nothing if its colors are transparent, so it
+/// combines like an empty layer. One visible stop makes it a loss, which hides the element.
+TEST_F(RendererRegressionTests, TransparentMaskGradientThatCannotBeDrawnIsAnEmptyLayer) {
+  const RendererBitmap all =
+      RenderReferenceContract(R"svg(<rect width="64" height="64" fill="green"/>)svg");
+  const RendererBitmap nothing = RenderReferenceContract("");
+  struct Case {
+    const char* stops;
+    const char* composite;
+    const RendererBitmap& expected;
+  };
+  for (const Case& c : {
+           Case{"transparent, transparent", "add", all},
+           Case{"transparent, rgba(0, 0, 0, 0)", "exclude", all},
+           Case{"currentcolor, transparent", "add", all},
+           Case{"transparent, transparent", "intersect", nothing},
+           Case{"transparent, transparent", "subtract", nothing},
+           Case{"transparent, white", "add", nothing},
+           Case{"white, transparent", "exclude", nothing},
+       }) {
+    for (const char* gradient : {"linear-gradient(", "radial-gradient(circle 8px, "}) {
+      for (const ThreadingMode mode :
+           {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+        SCOPED_TRACE(testing::Message() << gradient << c.stops << "), " << c.composite
+                                        << ", snapshot " << (mode == ThreadingMode::ConcurrentDom));
+        SVGDocument document = ParseSvg(
+            std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <rect width="64" height="64" fill="green" color="transparent" style="mask-image: )svg") +
+            gradient + c.stops + R"svg(), linear-gradient(white, white);
+              mask-size: 1e40px 1e40px, auto; mask-composite: )svg" +
+            c.composite + R"svg("/></svg>)svg");
+        document.setThreadingMode(mode);
+        document.setCanvasSize(64, 64);
+        editor::tests::CompareBitmapToBitmap(
+            RenderDocumentWithBackend(document, ActiveRendererBackend()), c.expected,
+            "transparent_mask_gradient", editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
 // SPEC: Filter Effects 1, section 5: a reference to an element that does not exist, or that is not
 // a filter, makes the whole chain an invalid reference. The element then draws without a filter, so
 // a mask that contains it is complete.
