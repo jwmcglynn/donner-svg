@@ -581,6 +581,7 @@ _RENDERER_GEODE_IMPLEMENTATION_DEPS = [
     "//donner/svg/renderer/geode:geode_resident_path_component",
     "//donner/svg/renderer/geode:geode_resource_budget",
     "//donner/svg/renderer/geode:geode_stroke_tolerance",
+    "//donner/svg/renderer/geode:geode_target_clip",
     "//donner/svg/resources:image_resource",
 ] + select({
     ":text_enabled": [

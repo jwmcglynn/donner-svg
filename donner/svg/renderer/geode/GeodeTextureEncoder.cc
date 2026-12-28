@@ -13,6 +13,7 @@
 #include "donner/svg/renderer/geode/GeodeAnchoredSampling.h"
 #include "donner/svg/renderer/geode/GeodeImagePipeline.h"
 #include "donner/svg/renderer/geode/GeodeNearestSampling.h"
+#include "donner/svg/renderer/geode/GeodeTargetClip.h"
 
 namespace donner::geode {
 
@@ -166,6 +167,42 @@ void WriteQuadClip(const GeodeTextureEncoder::QuadParams& params, Uniforms& u) {
   }
 }
 
+/// The sampling mode to draw a quad with. Pixelated sampling interpolates its texture coordinate
+/// over the whole quad and enlarges a texel at most 65536 times. For a larger scale the texel under
+/// the pixel center is the exact result, except in the pixels where two texels meet.
+GeodeTextureEncoder::Filter EffectiveFilter(const GeodeTextureEncoder::QuadParams& params) {
+  constexpr double kMaximumPixelatedScale = 65536.0;
+  const bool isTooLarge =
+      std::max(params.pixelatedScaleX, params.pixelatedScaleY) > kMaximumPixelatedScale;
+  return params.filter == GeodeTextureEncoder::Filter::Pixelated && isTooLarge
+             ? GeodeTextureEncoder::Filter::Nearest
+             : params.filter;
+}
+
+/// Fill the corners of the quad. A quad that reaches far beyond the target is cut to the area
+/// around it. The texture coordinates stay those of the whole quad: all modes but pixelated
+/// sampling map each pixel through it, and only clamp to the source rectangle. A pixelated quad
+/// keeps its size.
+///
+/// @param params Quad parameters.
+/// @param targetSize Size of the target in pixels.
+/// @param u Uniform block receiving the corners.
+void WriteQuadCorners(const GeodeTextureEncoder::QuadParams& params, const Vector2d& targetSize,
+                      Uniforms& u) {
+  const Box2d dest =
+      EffectiveFilter(params) == GeodeTextureEncoder::Filter::Pixelated
+          ? params.destRect
+          : ClipBoxNearTarget(params.destRect, params.targetFromLocal, targetSize).box;
+  u.destRect[0] = static_cast<float>(dest.topLeft.x);
+  u.destRect[1] = static_cast<float>(dest.topLeft.y);
+  u.destRect[2] = static_cast<float>(dest.bottomRight.x);
+  u.destRect[3] = static_cast<float>(dest.bottomRight.y);
+  u.srcRect[0] = static_cast<float>(params.srcRect.topLeft.x);
+  u.srcRect[1] = static_cast<float>(params.srcRect.topLeft.y);
+  u.srcRect[2] = static_cast<float>(params.srcRect.bottomRight.x);
+  u.srcRect[3] = static_cast<float>(params.srcRect.bottomRight.y);
+}
+
 /// Fill the blit shader's uniform block for one quad.
 ///
 /// @param mvp Column-major clip-from-target matrix.
@@ -176,14 +213,7 @@ Uniforms BuildQuadUniforms(const float mvp[16], uint32_t targetWidth, uint32_t t
                            const GeodeTextureEncoder::QuadParams& params) {
   Uniforms u = {};
   std::memcpy(u.mvp, mvp, sizeof(u.mvp));
-  u.destRect[0] = static_cast<float>(params.destRect.topLeft.x);
-  u.destRect[1] = static_cast<float>(params.destRect.topLeft.y);
-  u.destRect[2] = static_cast<float>(params.destRect.bottomRight.x);
-  u.destRect[3] = static_cast<float>(params.destRect.bottomRight.y);
-  u.srcRect[0] = static_cast<float>(params.srcRect.topLeft.x);
-  u.srcRect[1] = static_cast<float>(params.srcRect.topLeft.y);
-  u.srcRect[2] = static_cast<float>(params.srcRect.bottomRight.x);
-  u.srcRect[3] = static_cast<float>(params.srcRect.bottomRight.y);
+  WriteQuadCorners(params, Vector2d(targetWidth, targetHeight), u);
   u.targetSize[0] = static_cast<float>(targetWidth);
   u.targetSize[1] = static_cast<float>(targetHeight);
   u.opacity = static_cast<float>(params.opacity);
@@ -203,7 +233,7 @@ Uniforms BuildQuadUniforms(const float mvp[16], uint32_t targetWidth, uint32_t t
                     static_cast<uint32_t>(GeodeTextureEncoder::Filter::Cubic) == 3u &&
                     static_cast<uint32_t>(GeodeTextureEncoder::Filter::Anchored) == 4u,
                 "Filter values are the image-blit shader's samplingMode values");
-  u.samplingMode = static_cast<uint32_t>(params.filter);
+  u.samplingMode = static_cast<uint32_t>(EffectiveFilter(params));
   u.pixelatedScale[0] = static_cast<float>(params.pixelatedScaleX);
   u.pixelatedScale[1] = static_cast<float>(params.pixelatedScaleY);
   return u;
@@ -365,7 +395,7 @@ bool FillTexelMapping(gpu::Device& device, const gpu::Texture& texture, const fl
                       uint32_t targetWidth, uint32_t targetHeight,
                       const GeodeTextureEncoder::QuadParams& params, Uniforms& u) {
   using Filter = GeodeTextureEncoder::Filter;
-  if (params.filter == Filter::Pixelated) {
+  if (EffectiveFilter(params) == Filter::Pixelated) {
     return true;
   }
 #ifndef NDEBUG

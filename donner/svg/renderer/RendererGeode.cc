@@ -72,6 +72,7 @@
 #include "donner/svg/renderer/geode/GeodeResidentPathComponent.h"
 #include "donner/svg/renderer/geode/GeodeResourceBudget.h"
 #include "donner/svg/renderer/geode/GeodeStrokeTolerance.h"
+#include "donner/svg/renderer/geode/GeodeTargetClip.h"
 #include "donner/svg/resources/ImageResource.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/base/MathUtils.h"
@@ -5376,15 +5377,24 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                        [](double coefficient) { return fitsGpuFloat(coefficient); });
   }
 
+  /// Whether a draw of \p bounds can place its vertices near the target.
+  [[nodiscard]] bool canPlaceNearTarget(const Box2d& bounds,
+                                        const Transform2d& deviceFromLocal) const {
+    const gpu::Extent2d extent = targetExtent();
+    return geode::ClipBoxNearTarget(bounds, deviceFromLocal, Vector2d(extent.width, extent.height))
+               .outcome != geode::TargetClip::Outcome::Lost;
+  }
+
   /// Records a refusal for a shape that covers part of the target but is not drawn, because its
-  /// place in device pixels does not fit in floats. Without this, a mask that lost a black shape
-  /// would show what the shape hides.
+  /// place in device pixels does not fit in floats or cannot be rasterized. Without this, a mask
+  /// that lost a black shape would show what the shape hides.
   /// @param bounds Bounds of the shape in local space. A shape without an area draws nothing.
   /// @param deviceFromLocal Transform that the shape is drawn with.
   void refuseShapeBeyondFloat(const Box2d& bounds, const Transform2d& deviceFromLocal) {
     const Box2d deviceBox = deviceFromLocal.transformBox(bounds);
     const bool fits = fitsGpuFloat(deviceFromLocal) && fitsGpuFloat(deviceBox.topLeft) &&
-                      fitsGpuFloat(deviceBox.bottomRight);
+                      fitsGpuFloat(deviceBox.bottomRight) &&
+                      canPlaceNearTarget(bounds, deviceFromLocal);
     if (fits || !(bounds.width() > 0.0 && bounds.height() > 0.0)) {
       return;
     }
