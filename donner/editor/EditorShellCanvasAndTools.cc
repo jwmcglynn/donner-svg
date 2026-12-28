@@ -1542,35 +1542,42 @@ EditorShell::BufferedClickIntent EditorShell::prepareBufferedClickIntent(
           occludedSelectedPress};
 }
 
+namespace {
+
+std::span<const Box2d> ActiveRedragBounds(const std::vector<Box2d>& displayed,
+                                          const std::vector<Box2d>& pending) {
+  return !displayed.empty() ? std::span<const Box2d>(displayed) : std::span<const Box2d>(pending);
+}
+
+}  // namespace
+
 bool EditorShell::tryBufferedSelectionRedrag(const BufferedClickIntent& intent,
                                              bool documentWriteAvailable) {
   const auto& pendingClick = *interactionController_.pendingClick();
-  const auto& boundsCache = renderCoordinator_.selectionBoundsCache();
-  const auto& redragBoundsDoc = !boundsCache.displayedBoundsDoc.empty()
-                                    ? boundsCache.displayedBoundsDoc
-                                    : boundsCache.pendingBoundsDoc;
-  const auto& redragOccludingBoundsDoc = !boundsCache.displayedOccludingBoundsDoc.empty()
-                                             ? boundsCache.displayedOccludingBoundsDoc
-                                             : boundsCache.pendingOccludingBoundsDoc;
   if (!intent.leftMouseDown && !pendingClick.releasedDragPoint) {
     return false;
   }
-  if (documentWriteAvailable && intent.redragEligible) {
-    documentSyncController_.flushPendingTextEdits(app_, textEditor_);
+  if (!documentWriteAvailable || !intent.redragEligible) {
+    return false;
   }
-  bool tookFastRedrag =
-      documentWriteAvailable && intent.redragEligible &&
-      selectTool_.tryStartRedragOnSelected(app_, pendingClick.documentPoint, pendingClick.modifiers,
-                                           redragBoundsDoc, redragOccludingBoundsDoc);
-  if (!tookFastRedrag && intent.selectDragIntent && documentWriteAvailable &&
-      intent.redragEligible) {
-    // INVARIANT: A held drag of selected artwork keeps priority over broader later-painted bounds.
-    // An un-moved click still reaches normal hit testing.
-    tookFastRedrag = selectTool_.tryStartRedragOnSelected(app_, pendingClick.documentPoint,
-                                                          pendingClick.modifiers, redragBoundsDoc,
-                                                          std::span<const Box2d>());
+  documentSyncController_.flushPendingTextEdits(app_, textEditor_);
+  const auto& boundsCache = renderCoordinator_.selectionBoundsCache();
+  const std::span<const Box2d> redragBoundsDoc =
+      ActiveRedragBounds(boundsCache.displayedBoundsDoc, boundsCache.pendingBoundsDoc);
+  const std::span<const Box2d> redragOccludingBoundsDoc = ActiveRedragBounds(
+      boundsCache.displayedOccludingBoundsDoc, boundsCache.pendingOccludingBoundsDoc);
+  if (selectTool_.tryStartRedragOnSelected(app_, pendingClick.documentPoint, pendingClick.modifiers,
+                                           redragBoundsDoc, redragOccludingBoundsDoc)) {
+    return true;
   }
-  return tookFastRedrag;
+  if (!intent.selectDragIntent) {
+    return false;
+  }
+  // INVARIANT: A held drag of selected artwork keeps priority over broader later-painted bounds.
+  // An un-moved click still reaches normal hit testing.
+  return selectTool_.tryStartRedragOnSelected(app_, pendingClick.documentPoint,
+                                              pendingClick.modifiers, redragBoundsDoc,
+                                              std::span<const Box2d>());
 }
 
 void EditorShell::finishReleasedSelectionDrag(const PendingClick& click) {

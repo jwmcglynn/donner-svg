@@ -456,9 +456,11 @@ TEST(SVGParser, RejectedSetStyleAttributePreservesSourceAttributeAndComputedStyl
   SVGParser::Options options;
   options.maximumParsedPayloadSize = 16 * 1024;
   ParseWarningSink warnings;
+  source::SourceView::Options viewOptions;
+  viewOptions.parseOptions = options;
   auto parsed = source::SourceView::Open(
       "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' style='fill: red'/></svg>", warnings,
-      source::SourceView::Options{.parseOptions = options});
+      viewOptions);
   ASSERT_THAT(parsed, NoParseError());
   source::SourceView view = std::move(parsed).result();
   SVGDocument& document = view.document();
@@ -577,9 +579,11 @@ TEST(SVGParser, RejectedSetTransformAttributeDoesNotMutateLiveTransform) {
   SVGParser::Options options;
   options.maximumParsedPayloadSize = 4096;
   ParseWarningSink warnings;
+  source::SourceView::Options viewOptions;
+  viewOptions.parseOptions = options;
   auto parsed = source::SourceView::Open(
       "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r' transform='translate(5 0)'/></svg>",
-      warnings, source::SourceView::Options{.parseOptions = options});
+      warnings, viewOptions);
   ASSERT_THAT(parsed, NoParseError());
   source::SourceView view = std::move(parsed).result();
   SVGDocument& document = view.document();

@@ -881,6 +881,32 @@ Expected<void, DomError> ReplaceOutsideRootAttribute(SourceViewImpl& impl, Pendi
   return {};
 }
 
+bool IsAsciiWhitespaceByte(char ch) {
+  return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+}
+
+Expected<void, DomError> AppendOutsideRootAttribute(SourceViewImpl& impl, Pending& pending,
+                                                      std::size_t start, std::string_view probe,
+                                                      const xml::XMLQualifiedNameRef& attrName,
+                                                      std::string_view value) {
+  const std::optional<RcString> escaped = xml::EscapeAttributeValue(value, '"');
+  const std::optional<std::size_t> relInsert = FindOpeningTagInsertOffset(probe, 0, probe.size());
+  if (!escaped.has_value() || !relInsert.has_value()) {
+    return Refuse("Cannot insert attribute into XML declaration");
+  }
+  std::size_t trimPos = *relInsert;
+  while (trimPos > 0 && IsAsciiWhitespaceByte(probe[trimPos - 1])) {
+    --trimPos;
+  }
+  const std::size_t trimmedBytes = *relInsert - trimPos;
+  std::string addition = " " + attrName.toString() + "=\"" + escaped->str() + "\"";
+  ApplyTextDelta(impl, pending, start + trimPos, trimmedBytes, addition);
+  RecordOutsideRootDelta(
+      impl, pending, start,
+      static_cast<std::ptrdiff_t>(addition.size()) - static_cast<std::ptrdiff_t>(trimmedBytes));
+  return {};
+}
+
 Expected<void, DomError> CheckOutsideRootSetAttribute(SourceViewImpl& impl, Pending& pending,
                                                       Entity entity, const TreeChange& change) {
   const auto range = impl.nodeRange(entity);
@@ -898,23 +924,8 @@ Expected<void, DomError> CheckOutsideRootSetAttribute(SourceViewImpl& impl, Pend
           FindAttributeInOpeningTag(probe, 0, probe.size(), change.attributeName)) {
     return ReplaceOutsideRootAttribute(impl, pending, start, *existing, change.value);
   }
-  const std::optional<RcString> escaped = xml::EscapeAttributeValue(change.value, '"');
-  const std::optional<std::size_t> relInsert = FindOpeningTagInsertOffset(probe, 0, probe.size());
-  if (!escaped.has_value() || !relInsert.has_value()) {
-    return Refuse("Cannot insert attribute into XML declaration");
-  }
-  std::size_t trimPos = *relInsert;
-  while (trimPos > 0 && (probe[trimPos - 1] == ' ' || probe[trimPos - 1] == '\t' ||
-                         probe[trimPos - 1] == '\r' || probe[trimPos - 1] == '\n')) {
-    --trimPos;
-  }
-  const std::size_t trimmedBytes = *relInsert - trimPos;
-  std::string addition = " " + change.attributeName.toString() + "=\"" + escaped->str() + "\"";
-  ApplyTextDelta(impl, pending, start + trimPos, trimmedBytes, addition);
-  RecordOutsideRootDelta(
-      impl, pending, start,
-      static_cast<std::ptrdiff_t>(addition.size()) - static_cast<std::ptrdiff_t>(trimmedBytes));
-  return {};
+  return AppendOutsideRootAttribute(impl, pending, start, probe, change.attributeName,
+                                    change.value);
 }
 
 Expected<void, DomError> CheckOutsideRootRemoveAttribute(SourceViewImpl& impl, Pending& pending,
@@ -1404,6 +1415,15 @@ void EnsureXmlElementSubtree(xml::XMLDocument& xmlDoc, Registry& reg, Entity roo
   }
 }
 
+void EnsureWideParentBlocksForWorkingLengths(Registry& reg, const Pending& pending) {
+  for (const auto& [entity, lengths] : pending.workingLengths) {
+    if (reg.valid(entity) && !pending.dirtyParentBlocks.contains(entity) &&
+        lengths.openingTagBytes > 0 && !lengths.isSelfClosing()) {
+      EnsureChildByteBlocksForWideParent(reg, entity);
+    }
+  }
+}
+
 void FlushSubtreeLengthsAndBlocks(xml::XMLDocument& xmlDoc, Registry& reg, Pending& pending) {
   for (const auto& [entity, bytes] : pending.initSubtreeBytes) {
     if (reg.valid(entity) && bytes.has_value() && pending.workingLengths.contains(entity)) {
@@ -1416,12 +1436,7 @@ void FlushSubtreeLengthsAndBlocks(xml::XMLDocument& xmlDoc, Registry& reg, Pendi
       RechunkDirtyChildBlocks(reg, parent, range.first, range.second);
     }
   }
-  for (const auto& [entity, lengths] : pending.workingLengths) {
-    if (reg.valid(entity) && !pending.dirtyParentBlocks.contains(entity) &&
-        lengths.openingTagBytes > 0 && !lengths.isSelfClosing()) {
-      EnsureChildByteBlocksForWideParent(reg, entity);
-    }
-  }
+  EnsureWideParentBlocksForWorkingLengths(reg, pending);
 }
 
 void FlushWorkingLengths(xml::XMLDocument xmlDoc, Registry& reg, Pending& pending) {
@@ -1456,17 +1471,24 @@ bool AllChangesShareFastGroupTarget(const std::vector<TreeChange>& group, TreeCh
   return true;
 }
 
+bool IsFastInsertRemoveParent(const Registry& registry, Entity parent) {
+  if (parent == entt::null || IsXmlDocRoot(registry, parent)) {
+    return false;
+  }
+  const auto* parentLengths = registry.try_get<SourceNodeLengths>(parent);
+  return parentLengths != nullptr && !parentLengths->isSelfClosing();
+}
+
 bool CanUseFastInsertRemoveGroup(const Registry& registry, const std::vector<TreeChange>& group) {
   if (group.size() <= 1 || group.size() > 3) {
     return false;
   }
   const TreeChangeKind kind = group.front().kind;
+  if (kind != TreeChangeKind::InsertNode && kind != TreeChangeKind::RemoveNode) {
+    return false;
+  }
   const Entity parent = group.front().node.valid() ? group.front().node.entity() : entt::null;
-  const auto* parentLengths =
-      parent != entt::null ? registry.try_get<SourceNodeLengths>(parent) : nullptr;
-  if ((kind != TreeChangeKind::InsertNode && kind != TreeChangeKind::RemoveNode) ||
-      parent == entt::null || IsXmlDocRoot(registry, parent) || parentLengths == nullptr ||
-      parentLengths->isSelfClosing()) {
+  if (!IsFastInsertRemoveParent(registry, parent)) {
     return false;
   }
   const Entity firstRef =

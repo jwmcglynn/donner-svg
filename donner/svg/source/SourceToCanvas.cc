@@ -416,26 +416,37 @@ void AppendRunChild(const Registry& reg, Entity child, std::size_t& cursor, std:
   }
 }
 
-bool TryPopulateRunFromBlocks(const Registry& reg, const ChildByteBlocks& blockComp,
-                              std::size_t docStart, std::size_t docEnd, SiblingRun& run) {
-  const auto& blocks = blockComp.blocks;
+std::optional<std::pair<std::size_t, std::size_t>> FindOverlappingBlockRange(
+    const std::vector<ChildByteBlock>& blocks, std::size_t parentOpenEnd, std::size_t docStart,
+    std::size_t docEnd) {
   std::size_t firstBlock = blocks.size();
   std::size_t lastBlock = 0;
-  std::size_t bCursor = run.parentOpenEnd;
+  std::size_t bCursor = parentOpenEnd;
   for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
     const std::size_t bEnd = bCursor + blocks[bi].sumBytes;
-    if (RangeOverlaps(docStart, docEnd, bCursor, bEnd) ||
-        (docStart == docEnd && docStart >= bCursor && docStart <= bEnd)) {
+    const bool touches = RangeOverlaps(docStart, docEnd, bCursor, bEnd) ||
+                         (docStart == docEnd && docStart >= bCursor && docStart <= bEnd);
+    if (touches) {
       firstBlock = std::min(firstBlock, bi);
       lastBlock = std::max(lastBlock, bi);
     }
     bCursor = bEnd;
   }
   if (firstBlock >= blocks.size()) {
+    return std::nullopt;
+  }
+  return std::make_pair(firstBlock, lastBlock);
+}
+
+bool TryPopulateRunFromBlocks(const Registry& reg, const ChildByteBlocks& blockComp,
+                              std::size_t docStart, std::size_t docEnd, SiblingRun& run) {
+  const auto& blocks = blockComp.blocks;
+  const auto overlap = FindOverlappingBlockRange(blocks, run.parentOpenEnd, docStart, docEnd);
+  if (!overlap.has_value()) {
     return false;
   }
-  const std::size_t winStartBlock = firstBlock > 0 ? firstBlock - 1 : 0;
-  const std::size_t winEndBlock = std::min(lastBlock + 1, blocks.size() - 1);
+  const std::size_t winStartBlock = overlap->first > 0 ? overlap->first - 1 : 0;
+  const std::size_t winEndBlock = std::min(overlap->second + 1, blocks.size() - 1);
   std::size_t cursor = run.parentOpenEnd;
   for (std::size_t bi = 0; bi < winStartBlock; ++bi) {
     cursor += blocks[bi].sumBytes;
@@ -1100,10 +1111,8 @@ void MarkKeptInPlan(std::span<const Entity> oldSlice, std::span<const xml::XMLNo
   }
 }
 
-void MatchByIdInOrder(Registry& reg, std::span<const Entity> oldSlice,
-                      std::span<const xml::XMLNode> newNodes, const SiblingRun& run,
-                      bool requireSameTag, std::vector<std::optional<std::size_t>>& matchOfNew,
-                      std::vector<bool>& matchedOld) {
+std::unordered_map<std::string, std::vector<std::size_t>> BuildUnmatchedIdMap(
+    Registry& reg, std::span<const Entity> oldSlice, const std::vector<bool>& matchedOld) {
   std::unordered_map<std::string, std::vector<std::size_t>> byId;
   for (std::size_t oi = 0; oi < oldSlice.size(); ++oi) {
     if (matchedOld[oi]) {
@@ -1118,35 +1127,60 @@ void MatchByIdInOrder(Registry& reg, std::span<const Entity> oldSlice,
       byId[std::string(*id)].push_back(oi);
     }
   }
+  return byId;
+}
+
+std::optional<std::size_t> FindMatchingOldIdIndex(Registry& reg, std::span<const Entity> oldSlice,
+                                                  const std::vector<std::size_t>& candidates,
+                                                  bool requireSameTag, std::string_view newTag,
+                                                  const std::vector<bool>& matchedOld) {
+  for (const std::size_t oi : candidates) {
+    if (matchedOld[oi]) {
+      continue;
+    }
+    if (!requireSameTag) {
+      return oi;
+    }
+    const auto oldNode = xml::XMLNode::TryCast(EntityHandle(reg, oldSlice[oi]));
+    if (oldNode.has_value() && oldNode->tagName().toString() == newTag) {
+      return oi;
+    }
+  }
+  return std::nullopt;
+}
+
+void TryMatchNodeById(Registry& reg, std::span<const Entity> oldSlice, const xml::XMLNode& newNode,
+                      const std::unordered_map<std::string, std::vector<std::size_t>>& byId,
+                      bool requireSameTag, std::optional<std::size_t>& outMatch,
+                      std::vector<bool>& matchedOld) {
+  if (newNode.type() != xml::XMLNode::Type::Element) {
+    return;
+  }
+  const std::optional<RcString> newId = newNode.getAttribute("id");
+  if (!newId.has_value() || newId->empty()) {
+    return;
+  }
+  const auto it = byId.find(std::string(*newId));
+  if (it == byId.end()) {
+    return;
+  }
+  const std::string newTag = requireSameTag ? newNode.tagName().toString() : std::string();
+  if (const auto oi =
+          FindMatchingOldIdIndex(reg, oldSlice, it->second, requireSameTag, newTag, matchedOld)) {
+    outMatch = *oi;
+    matchedOld[*oi] = true;
+  }
+}
+
+void MatchByIdInOrder(Registry& reg, std::span<const Entity> oldSlice,
+                      std::span<const xml::XMLNode> newNodes, const SiblingRun& run,
+                      bool requireSameTag, std::vector<std::optional<std::size_t>>& matchOfNew,
+                      std::vector<bool>& matchedOld) {
+  const auto byId = BuildUnmatchedIdMap(reg, oldSlice, matchedOld);
   for (std::size_t ni = 0; ni < newNodes.size(); ++ni) {
-    if (matchOfNew[ni].has_value() || ParseKeepIndex(newNodes[ni], run).has_value() ||
-        newNodes[ni].type() != xml::XMLNode::Type::Element) {
-      continue;
-    }
-    const std::optional<RcString> newId = newNodes[ni].getAttribute("id");
-    if (!newId.has_value() || newId->empty()) {
-      continue;
-    }
-    const auto it = byId.find(std::string(*newId));
-    if (it == byId.end()) {
-      continue;
-    }
-    const std::string newTag = requireSameTag ? newNodes[ni].tagName().toString() : std::string();
-    for (const std::size_t oi : it->second) {
-      if (matchedOld[oi]) {
-        continue;
-      }
-      if (!requireSameTag) {
-        matchOfNew[ni] = oi;
-        matchedOld[oi] = true;
-        break;
-      }
-      if (const auto oldNode = xml::XMLNode::TryCast(EntityHandle(reg, oldSlice[oi]));
-          oldNode.has_value() && oldNode->tagName().toString() == newTag) {
-        matchOfNew[ni] = oi;
-        matchedOld[oi] = true;
-        break;
-      }
+    if (!matchOfNew[ni].has_value() && !ParseKeepIndex(newNodes[ni], run).has_value()) {
+      TryMatchNodeById(reg, oldSlice, newNodes[ni], byId, requireSameTag, matchOfNew[ni],
+                       matchedOld);
     }
   }
 }
@@ -1632,7 +1666,7 @@ bool RunChangesXmlnsAttribute(const PendingCommitState& state, const Registry& r
       continue;
     }
     for (const xml::XMLQualifiedNameRef& name : attrs->attributes()) {
-      if (IsXmlnsAttribute(name)) {
+      if (IsNamespaceAttr(name)) {
         return true;
       }
     }
@@ -2582,27 +2616,23 @@ bool HandleParentEditFailure(SourceViewImpl& impl, std::size_t docStart, std::si
   return false;
 }
 
-bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                           std::string_view replacement, const std::string& candidatePane,
-                           bool allowFullDocumentReparse, SourceEditResult& outResult) {
-  if (!CheckWholeDocumentEntityBudget(impl, docStart, docEnd, replacement, outResult)) {
+bool HandleInvalidLengthsEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
+                              const std::string& candidatePane, bool allowFullDocumentReparse,
+                              ParseWarningSink& warnings, SourceEditResult& outResult) {
+  if (!allowFullDocumentReparse) {
+    outResult.failureReason = SourceEditFailureReason::RequiresFullDocumentReparse;
+    outResult.diagnostic = ParseDiagnostic::Error(
+        "Edit requires full document reparse",
+        SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
     return false;
   }
-  ParseWarningSink warnings = ParseWarningSink::Disabled();
-  if (!impl.lengthsValid) {
-    if (!allowFullDocumentReparse) {
-      outResult.failureReason = SourceEditFailureReason::RequiresFullDocumentReparse;
-      outResult.diagnostic = ParseDiagnostic::Error(
-          "Edit requires full document reparse",
-          SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
-      return false;
-    }
-    return TryFullDocumentReparse(impl, candidatePane, outResult, warnings);
-  }
-  if (TouchesRootTagOrOutside(impl, docStart, docEnd, replacement)) {
-    return TryApplyRootOrOutsideWithFallback(impl, docStart, docEnd, replacement, candidatePane,
-                                             allowFullDocumentReparse, outResult, warnings);
-  }
+  return TryFullDocumentReparse(impl, candidatePane, outResult, warnings);
+}
+
+bool ApplyEditAcrossParents(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
+                            std::string_view replacement, const std::string& candidatePane,
+                            bool allowFullDocumentReparse, ParseWarningSink& warnings,
+                            SourceEditResult& outResult) {
   Entity parent = FindDeepestParentForRange(impl, docStart, docEnd);
   std::size_t bytesParsedThisEdit = 0;
   while (parent != entt::null) {
@@ -2624,6 +2654,25 @@ bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size
   }
   return allowFullDocumentReparse && CanEscalateAfterFailure(outResult) &&
          TryFullDocumentReparse(impl, candidatePane, outResult, warnings);
+}
+
+bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
+                           std::string_view replacement, const std::string& candidatePane,
+                           bool allowFullDocumentReparse, SourceEditResult& outResult) {
+  if (!CheckWholeDocumentEntityBudget(impl, docStart, docEnd, replacement, outResult)) {
+    return false;
+  }
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  if (!impl.lengthsValid) {
+    return HandleInvalidLengthsEdit(impl, docStart, docEnd, candidatePane, allowFullDocumentReparse,
+                                    warnings, outResult);
+  }
+  if (TouchesRootTagOrOutside(impl, docStart, docEnd, replacement)) {
+    return TryApplyRootOrOutsideWithFallback(impl, docStart, docEnd, replacement, candidatePane,
+                                             allowFullDocumentReparse, outResult, warnings);
+  }
+  return ApplyEditAcrossParents(impl, docStart, docEnd, replacement, candidatePane,
+                                allowFullDocumentReparse, warnings, outResult);
 }
 
 bool TryApplyDisjointWithShift(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
@@ -2832,6 +2881,35 @@ void SetCleanResolvedEdit(std::size_t docCursor, std::size_t paneCursor, std::si
   };
 }
 
+bool TryMatchDraftGap(const SourceDraft& draft, std::size_t docCursor, std::size_t paneCursor,
+                      std::size_t cleanLen, std::size_t paneStart, std::size_t paneEnd,
+                      std::string_view replacement,
+                      SourceDraftList::ResolvedPaneEdit& outResolved) {
+  if (paneStart < paneCursor || paneEnd > paneCursor + cleanLen) {
+    return false;
+  }
+  const bool beforePointDraft = draft.start == draft.end && paneEnd == paneCursor + cleanLen;
+  if (paneStart == paneEnd && !beforePointDraft) {
+    return false;
+  }
+  SetCleanResolvedEdit(docCursor, paneCursor, paneStart, paneEnd, replacement, beforePointDraft,
+                       outResolved);
+  return true;
+}
+
+bool TryMatchTrailingCleanGap(std::size_t sourceSize, std::size_t docCursor,
+                              std::size_t paneCursor, std::size_t paneStart, std::size_t paneEnd,
+                              std::string_view replacement,
+                              SourceDraftList::ResolvedPaneEdit& outResolved) {
+  const std::size_t cleanLen = sourceSize > docCursor ? sourceSize - docCursor : 0;
+  if (paneStart < paneEnd && paneStart >= paneCursor && paneEnd <= paneCursor + cleanLen) {
+    SetCleanResolvedEdit(docCursor, paneCursor, paneStart, paneEnd, replacement, false,
+                         outResolved);
+    return true;
+  }
+  return false;
+}
+
 bool TryResolveCleanPaneEdit(const SourceViewImpl& impl, std::size_t paneStart, std::size_t paneEnd,
                              std::string_view replacement,
                              SourceDraftList::ResolvedPaneEdit& outResolved) {
@@ -2842,26 +2920,18 @@ bool TryResolveCleanPaneEdit(const SourceViewImpl& impl, std::size_t paneStart, 
   std::size_t docCursor = 0;
   for (const SourceDraft& draft : impl.drafts.entries()) {
     const std::size_t cleanLen = draft.start > docCursor ? draft.start - docCursor : 0;
-    if (paneStart >= paneCursor && paneEnd <= paneCursor + cleanLen) {
-      const bool beforePointDraft = draft.start == draft.end && paneEnd == paneCursor + cleanLen;
-      if (paneStart == paneEnd && !beforePointDraft) {
-        return false;
-      }
-      SetCleanResolvedEdit(docCursor, paneCursor, paneStart, paneEnd, replacement, beforePointDraft,
-                           outResolved);
+    if (TryMatchDraftGap(draft, docCursor, paneCursor, cleanLen, paneStart, paneEnd, replacement,
+                         outResolved)) {
       return true;
+    }
+    if (paneStart >= paneCursor && paneEnd <= paneCursor + cleanLen) {
+      return false;
     }
     paneCursor += cleanLen + draft.text.size();
     docCursor = draft.end;
   }
-  const std::size_t cleanLen =
-      impl.sourceText.size() > docCursor ? impl.sourceText.size() - docCursor : 0;
-  if (paneStart < paneEnd && paneStart >= paneCursor && paneEnd <= paneCursor + cleanLen) {
-    SetCleanResolvedEdit(docCursor, paneCursor, paneStart, paneEnd, replacement, false,
-                         outResolved);
-    return true;
-  }
-  return false;
+  return TryMatchTrailingCleanGap(impl.sourceText.size(), docCursor, paneCursor, paneStart, paneEnd,
+                                  replacement, outResolved);
 }
 
 bool TryRestoreFoldedDraftToCleanSource(SourceViewImpl& impl,

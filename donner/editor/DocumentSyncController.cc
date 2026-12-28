@@ -365,6 +365,18 @@ bool FinalizeMirroredDeltaText(EditorApp& app, TextEditor& textEditor, std::stri
   return true;
 }
 
+std::vector<xml::XMLSourceDelta> EffectiveSourceDeltasForLimitDraft(
+    const EditorApp& app, bool hasRefusedLimitDraft, std::string_view previousSource,
+    std::string_view targetSource, const std::vector<xml::XMLSourceDelta>& sourceDeltas) {
+  std::vector<xml::XMLSourceDelta> effectiveDeltas = sourceDeltas;
+  if (hasRefusedLimitDraft && !DeltasProduceTarget(previousSource, targetSource, effectiveDeltas)) {
+    for (xml::XMLSourceDelta& delta : effectiveDeltas) {
+      delta.offset = app.document().sourceView().paneToDocumentOffset(delta.offset);
+    }
+  }
+  return effectiveDeltas;
+}
+
 bool ApplyXMLSourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
                                         const std::vector<xml::XMLSourceDelta>& sourceDeltas,
                                         bool sourceTextRefused, bool hasPendingLocalTyping,
@@ -382,12 +394,8 @@ bool ApplyXMLSourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
   const bool hasRefusedLimitDraft = sourceTextRefused && hasLimit;
   const std::string source = CanonicalizeForTextEditor(
       hasRefusedLimitDraft ? std::string(app.document().sourceText()) : app.document().paneText());
-  std::vector<xml::XMLSourceDelta> effectiveDeltas = sourceDeltas;
-  if (hasRefusedLimitDraft && !DeltasProduceTarget(*previousSourceText, source, effectiveDeltas)) {
-    for (xml::XMLSourceDelta& delta : effectiveDeltas) {
-      delta.offset = app.document().sourceView().paneToDocumentOffset(delta.offset);
-    }
-  }
+  const std::vector<xml::XMLSourceDelta> effectiveDeltas = EffectiveSourceDeltasForLimitDraft(
+      app, hasRefusedLimitDraft, *previousSourceText, source, sourceDeltas);
   std::string baselineSource = *previousSourceText;
   std::string workingText = textEditor.getText();
   if (ApplyMappedDeltaList(app, textEditor, effectiveDeltas, source, hasPendingLocalTyping,
@@ -593,6 +601,44 @@ bool HasPendingCanvasOrUnmirroredDeltas(const EditorApp& app) {
           app.document().hasUnmirroredSourceDeltas());
 }
 
+bool TryResolveRefusedRevert(EditorApp& app, std::string_view newSource,
+                             std::string_view beforePaneText, std::string_view previousSourceText,
+                             std::optional<std::size_t> cursorOffset, bool* sourceTextRefused,
+                             std::optional<std::uint64_t>* activeTypingUndoRevision) {
+  if (newSource != previousSourceText) {
+    return false;
+  }
+  if (app.hasDocument()) {
+    app.document().discardRefusedEditDiagnostic();
+  }
+  *sourceTextRefused = false;
+  if (const std::optional<UndoTextChange> change =
+          computeMinimalUndoTextChange(beforePaneText, newSource)) {
+    RecordSourceUndoChange(app, *change, cursorOffset, /*allowCoalesce=*/false,
+                           activeTypingUndoRevision);
+  }
+  return true;
+}
+
+void RecordDispatchedSourceUndo(EditorApp& app, const DispatchSourceTextChangeResult& result,
+                                bool wasRefused, std::string_view beforePaneText,
+                                std::string_view beforeText, std::string_view newSource,
+                                std::string_view previousSourceText,
+                                std::optional<std::size_t> cursorOffset,
+                                std::optional<std::uint64_t>* activeTypingUndoRevision) {
+  const std::string_view undoBefore =
+      (wasRefused || result.refusedAtLimit) ? beforePaneText : beforeText;
+  const std::string_view undoAfter = result.refusedAtLimit ? newSource : previousSourceText;
+  if (result.skippedSelfWriteback || undoAfter == undoBefore) {
+    return;
+  }
+  if (const std::optional<UndoTextChange> change =
+          computeMinimalUndoTextChange(undoBefore, undoAfter)) {
+    RecordSourceUndoChange(app, *change, cursorOffset, /*allowCoalesce=*/true,
+                           activeTypingUndoRevision);
+  }
+}
+
 }  // namespace
 
 void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view newSource,
@@ -612,16 +658,8 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
   std::vector<SourceEditIntent> intents = std::exchange(pendingSourceEditIntents_, {});
   if (wasRefused) {
     intents.clear();
-    if (newSource == previousSourceText_) {
-      if (app.hasDocument()) {
-        app.document().discardRefusedEditDiagnostic();
-      }
-      sourceTextRefused_ = false;
-      if (const std::optional<UndoTextChange> change =
-              computeMinimalUndoTextChange(beforePaneText, newSource)) {
-        RecordSourceUndoChange(app, *change, cursorOffset, /*allowCoalesce=*/false,
-                               &activeTypingUndoRevision_);
-      }
+    if (TryResolveRefusedRevert(app, newSource, beforePaneText, previousSourceText_, cursorOffset,
+                                &sourceTextRefused_, &activeTypingUndoRevision_)) {
       return;
     }
   }
@@ -631,16 +669,8 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
                       : DispatchSourceEditIntents(app, intents, newSource, &previousSourceText_,
                                                   &lastWritebackSourceText_);
   sourceTextRefused_ = result.refusedAtLimit;
-  const std::string_view undoBefore =
-      (wasRefused || result.refusedAtLimit) ? beforePaneText : beforeText;
-  const std::string_view undoAfter = result.refusedAtLimit ? newSource : previousSourceText_;
-  if (!result.skippedSelfWriteback && undoAfter != undoBefore) {
-    if (const std::optional<UndoTextChange> change =
-            computeMinimalUndoTextChange(undoBefore, undoAfter)) {
-      RecordSourceUndoChange(app, *change, cursorOffset, /*allowCoalesce=*/true,
-                             &activeTypingUndoRevision_);
-    }
-  }
+  RecordDispatchedSourceUndo(app, result, wasRefused, beforePaneText, beforeText, newSource,
+                             previousSourceText_, cursorOffset, &activeTypingUndoRevision_);
 }
 
 void DocumentSyncController::flushPendingTextEdits(EditorApp& app, TextEditor& textEditor) {

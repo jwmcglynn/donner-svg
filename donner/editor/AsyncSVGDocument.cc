@@ -1060,35 +1060,119 @@ void ShiftGaps(std::vector<PaneDraftGap>& gaps, std::size_t fromIndex, std::ptrd
   }
 }
 
+bool ApplyCleanNoDraftUndoChanges(svg::source::SourceView& view, const UndoStep& step,
+                                  const std::string& originalPane,
+                                  std::optional<ParseDiagnostic>* outError) {
+  std::string workingPane = originalPane;
+  for (const UndoTextChange& change : step.changes) {
+    if (!PaneMatchesOldBytes(workingPane, change)) {
+      *outError = ParseDiagnostic::Warning("Undo step did not match current source",
+                                           FileOffset::Offset(change.offset));
+      return false;
+    }
+    workingPane.replace(change.offset, change.oldBytes.size(), change.newBytes);
+  }
+  bool isNoOp = false;
+  svg::source::SourceEdit singleEdit =
+      ComputeMinimalPaneFallbackEdit(originalPane, workingPane, &isNoOp);
+  if (isNoOp) {
+    return true;
+  }
+  singleEdit.allowFullDocumentReparse = true;
+  const svg::source::SourceEditResult editResult = view.applyEdit(singleEdit);
+  if (editResult.refused) {
+    *outError = editResult.diagnostic;
+    return false;
+  }
+  return true;
+}
+
+bool ApplySingleUndoChangeOutsideGap(svg::source::SourceView& view, const UndoTextChange& first,
+                                     std::string& workingPane, std::vector<PaneDraftGap>& gaps,
+                                     std::vector<UndoTextChange>& applied,
+                                     std::optional<ParseDiagnostic>* outError) {
+  if (!PaneMatchesOldBytes(workingPane, first)) {
+    RollbackAppliedUndoPrefix(view, applied, applied.size());
+    *outError = ParseDiagnostic::Warning("Undo step did not match current source",
+                                         FileOffset::Offset(first.offset));
+    return false;
+  }
+  const svg::source::SourceEditResult editResult = view.applyEdit(svg::source::SourceEdit{
+      .start = first.offset,
+      .end = first.offset + first.oldBytes.size(),
+      .replacement = first.newBytes,
+      .allowFullDocumentReparse = true,
+  });
+  if (editResult.refused) {
+    RollbackAppliedUndoPrefix(view, applied, applied.size());
+    *outError = editResult.diagnostic;
+    return false;
+  }
+  workingPane.replace(first.offset, first.oldBytes.size(), first.newBytes);
+  gaps = BuildCleanPaneGaps(view, workingPane.size());
+  applied.push_back(first);
+  return true;
+}
+
+bool ApplyUndoChangesInGap(svg::source::SourceView& view, const UndoStep& step, std::size_t& i,
+                           std::size_t gapIdx, std::string& workingPane,
+                           std::vector<PaneDraftGap>& gaps, std::vector<UndoTextChange>& applied,
+                           std::optional<ParseDiagnostic>* outError) {
+  const std::string beforeGap = workingPane;
+  const std::size_t gapStart = gaps[gapIdx].start;
+  std::ptrdiff_t gapDelta = 0;
+  while (i < step.changes.size()) {
+    const UndoTextChange& change = step.changes[i];
+    if (FindGapIndex(gaps, change.offset, change.offset + change.oldBytes.size()) != gapIdx) {
+      break;
+    }
+    if (!PaneMatchesOldBytes(workingPane, change)) {
+      RollbackAppliedUndoPrefix(view, applied, applied.size());
+      *outError = ParseDiagnostic::Warning("Undo step did not match current source",
+                                           FileOffset::Offset(change.offset));
+      return false;
+    }
+    workingPane.replace(change.offset, change.oldBytes.size(), change.newBytes);
+    const std::ptrdiff_t d = static_cast<std::ptrdiff_t>(change.newBytes.size()) -
+                             static_cast<std::ptrdiff_t>(change.oldBytes.size());
+    gapDelta += d;
+    ShiftGaps(gaps, gapIdx, d);
+    ++i;
+  }
+  const std::size_t oldGapEnd =
+      static_cast<std::size_t>(static_cast<std::ptrdiff_t>(gaps[gapIdx].end) - gapDelta);
+  const std::string_view oldGapBytes =
+      std::string_view(beforeGap).substr(gapStart, oldGapEnd - gapStart);
+  const std::string newGapBytes = workingPane.substr(gapStart, gaps[gapIdx].end - gapStart);
+  if (oldGapBytes == newGapBytes) {
+    return true;
+  }
+  const svg::source::SourceEditResult editResult = view.applyEdit(svg::source::SourceEdit{
+      .start = gapStart,
+      .end = oldGapEnd,
+      .replacement = newGapBytes,
+      .allowFullDocumentReparse = true,
+  });
+  if (editResult.refused) {
+    RollbackAppliedUndoPrefix(view, applied, applied.size());
+    *outError = editResult.diagnostic;
+    return false;
+  }
+  applied.push_back(UndoTextChange{
+      .offset = gapStart,
+      .oldBytes = std::string(oldGapBytes),
+      .newBytes = newGapBytes,
+  });
+  return true;
+}
+
 bool ApplyDraftFreeUndoChanges(svg::source::SourceView& view, const UndoStep& step,
                                std::optional<ParseDiagnostic>* outError) {
   const std::string originalPane = view.paneText();
-  std::string workingPane = originalPane;
   if (!view.hasDrafts()) {
-    for (const UndoTextChange& change : step.changes) {
-      if (!PaneMatchesOldBytes(workingPane, change)) {
-        *outError = ParseDiagnostic::Warning("Undo step did not match current source",
-                                             FileOffset::Offset(change.offset));
-        return false;
-      }
-      workingPane.replace(change.offset, change.oldBytes.size(), change.newBytes);
-    }
-    bool isNoOp = false;
-    svg::source::SourceEdit singleEdit =
-        ComputeMinimalPaneFallbackEdit(originalPane, workingPane, &isNoOp);
-    if (isNoOp) {
-      return true;
-    }
-    singleEdit.allowFullDocumentReparse = true;
-    const svg::source::SourceEditResult editResult = view.applyEdit(singleEdit);
-    if (editResult.refused) {
-      *outError = editResult.diagnostic;
-      return false;
-    }
-    return true;
+    return ApplyCleanNoDraftUndoChanges(view, step, originalPane, outError);
   }
-
-  // With pending drafts, group edits into runs that never cross a draft span.
+  std::string workingPane = originalPane;
   std::vector<PaneDraftGap> gaps = BuildCleanPaneGaps(view, originalPane.size());
   std::vector<UndoTextChange> applied;
   for (std::size_t i = 0; i < step.changes.size();) {
@@ -1096,77 +1180,15 @@ bool ApplyDraftFreeUndoChanges(svg::source::SourceView& view, const UndoStep& st
     const std::optional<std::size_t> gapIdx =
         FindGapIndex(gaps, first.offset, first.offset + first.oldBytes.size());
     if (!gapIdx.has_value()) {
-      if (!PaneMatchesOldBytes(workingPane, first)) {
-        RollbackAppliedUndoPrefix(view, applied, applied.size());
-        *outError = ParseDiagnostic::Warning("Undo step did not match current source",
-                                             FileOffset::Offset(first.offset));
+      if (!ApplySingleUndoChangeOutsideGap(view, first, workingPane, gaps, applied, outError)) {
         return false;
       }
-      const svg::source::SourceEditResult editResult = view.applyEdit(svg::source::SourceEdit{
-          .start = first.offset,
-          .end = first.offset + first.oldBytes.size(),
-          .replacement = first.newBytes,
-          .allowFullDocumentReparse = true,
-      });
-      if (editResult.refused) {
-        RollbackAppliedUndoPrefix(view, applied, applied.size());
-        *outError = editResult.diagnostic;
-        return false;
-      }
-      workingPane.replace(first.offset, first.oldBytes.size(), first.newBytes);
-      gaps = BuildCleanPaneGaps(view, workingPane.size());
-      applied.push_back(first);
       ++i;
       continue;
     }
-    const std::string beforeGap = workingPane;
-    const std::size_t gapStart = gaps[*gapIdx].start;
-    std::ptrdiff_t gapDelta = 0;
-    std::size_t j = i;
-    while (j < step.changes.size()) {
-      const UndoTextChange& change = step.changes[j];
-      const std::optional<std::size_t> curGap =
-          FindGapIndex(gaps, change.offset, change.offset + change.oldBytes.size());
-      if (curGap != gapIdx) {
-        break;
-      }
-      if (!PaneMatchesOldBytes(workingPane, change)) {
-        RollbackAppliedUndoPrefix(view, applied, applied.size());
-        *outError = ParseDiagnostic::Warning("Undo step did not match current source",
-                                             FileOffset::Offset(change.offset));
-        return false;
-      }
-      workingPane.replace(change.offset, change.oldBytes.size(), change.newBytes);
-      const std::ptrdiff_t d = static_cast<std::ptrdiff_t>(change.newBytes.size()) -
-                               static_cast<std::ptrdiff_t>(change.oldBytes.size());
-      gapDelta += d;
-      ShiftGaps(gaps, *gapIdx, d);
-      ++j;
+    if (!ApplyUndoChangesInGap(view, step, i, *gapIdx, workingPane, gaps, applied, outError)) {
+      return false;
     }
-    const std::size_t oldGapEnd =
-        static_cast<std::size_t>(static_cast<std::ptrdiff_t>(gaps[*gapIdx].end) - gapDelta);
-    const std::string_view oldGapBytes =
-        std::string_view(beforeGap).substr(gapStart, oldGapEnd - gapStart);
-    const std::string newGapBytes = workingPane.substr(gapStart, gaps[*gapIdx].end - gapStart);
-    if (oldGapBytes != newGapBytes) {
-      const svg::source::SourceEditResult editResult = view.applyEdit(svg::source::SourceEdit{
-          .start = gapStart,
-          .end = oldGapEnd,
-          .replacement = newGapBytes,
-          .allowFullDocumentReparse = true,
-      });
-      if (editResult.refused) {
-        RollbackAppliedUndoPrefix(view, applied, applied.size());
-        *outError = editResult.diagnostic;
-        return false;
-      }
-      applied.push_back(UndoTextChange{
-          .offset = gapStart,
-          .oldBytes = std::string(oldGapBytes),
-          .newBytes = newGapBytes,
-      });
-    }
-    i = j;
   }
   return true;
 }
