@@ -17067,6 +17067,91 @@ TEST_F(RendererGeodeTest, MaskWithARefusedBlackShapeDoesNotShowWhatItHides) {
   EXPECT_THAT(PixelAt(limited.takeSnapshot(), 48, 32), IsTransparent());
 }
 
+/// Draws a green square through a mask in which \p image covers and hides the right half. With
+/// \p layered, the image is in the bottom layer of the mask and a second layer subtracts it.
+void drawThroughMaskWithImage(RendererInterface& renderer, const ImageResource& image,
+                              const Box2d& imageBox, bool layered) {
+  const Box2d canvas = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  const ImageParams imageParams{.targetRect = imageBox};
+  renderer.beginFrame(RenderViewport{.size = canvas.size(), .devicePixelRatio = 1.0});
+  renderer.pushMask(std::nullopt, layered ? MaskType::Alpha : MaskType::Luminance);
+  renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+  if (layered) {
+    renderer.pushMaskCompositeLayer(MaskComposite::Add);
+    renderer.drawImage(image, imageParams);
+    renderer.popMaskCompositeLayer();
+    renderer.pushMaskCompositeLayer(MaskComposite::Subtract);
+    renderer.drawRect(canvas, StrokeParams{});
+    renderer.popMaskCompositeLayer();
+  } else {
+    renderer.drawRect(canvas, StrokeParams{});
+    renderer.drawImage(image, imageParams);
+  }
+  renderer.transitionMaskToContent();
+  renderer.setPaint(solidFill(css::RGBA(0, 128, 0, 255)));
+  renderer.drawRect(canvas, StrokeParams{});
+  renderer.popMask();
+  renderer.endFrame();
+}
+
+/// An opaque black image that is one pixel tall.
+ImageResource blackImageRow(int width) {
+  ImageResource image;
+  image.width = width;
+  image.height = 1;
+  image.data.resize(static_cast<std::size_t>(width) * 4u);
+  for (std::size_t i = 3; i < image.data.size(); i += 4) {
+    image.data[i] = 255;
+  }
+  return image;
+}
+
+// The device cannot hold an image that is wider than its largest texture. A mask that lost such an
+// image must not show content that the image hides. An image without pixels or without a box to
+// draw in paints nothing, so the mask is complete without it.
+TEST_F(RendererGeodeTest, MaskWithAnImageOverTheTextureLimitDoesNotShowWhatItHides) {
+  ASSERT_LT(sharedDevice()->maxTextureDimension2D(),
+            static_cast<uint32_t>(std::numeric_limits<int>::max()));
+  const int overLimitWidth = static_cast<int>(sharedDevice()->maxTextureDimension2D()) + 1;
+  const Box2d rightHalf = Box2d::FromXYWH(32.0, 0.0, 32.0, 64.0);
+  const Box2d emptyBox = Box2d::FromXYWH(32.0, 0.0, 0.0, 64.0);
+  struct Case {
+    std::string_view label;
+    ImageResource image;
+    Box2d box;
+    std::array<uint8_t, 4> left;
+    std::array<uint8_t, 4> right;
+  };
+  constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  const std::array<Case, 4> cases = {{
+      {"within the limit", blackImageRow(4), rightHalf, kShown, kHidden},
+      {"over the limit", blackImageRow(overLimitWidth), rightHalf, kHidden, kHidden},
+      {"no pixels", ImageResource{}, rightHalf, kShown, kShown},
+      {"over the limit in an empty box", blackImageRow(overLimitWidth), emptyBox, kShown, kShown},
+  }};
+  for (const Case& c : cases) {
+    for (const bool layered : {false, true}) {
+      for (const bool throughSnapshot : {false, true}) {
+        SCOPED_TRACE(testing::Message() << c.label << ", layered=" << layered
+                                        << ", throughSnapshot=" << throughSnapshot);
+        RendererGeode renderer = createRenderer();
+        if (throughSnapshot) {
+          RenderSnapshot snapshot;
+          RenderSnapshotRecorder recorder(snapshot, renderer);
+          drawThroughMaskWithImage(recorder, c.image, c.box, layered);
+          snapshot.replay(renderer);
+        } else {
+          drawThroughMaskWithImage(renderer, c.image, c.box, layered);
+        }
+        const RendererBitmap actual = renderer.takeSnapshot();
+        EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAreArray(c.left));
+        EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAreArray(c.right));
+      }
+    }
+  }
+}
+
 /// Draws a green rect of \p size through a mask that \p drawLayers fills with composite layers.
 void drawThroughMaskLayers(RendererGeode& renderer, const Vector2i& size,
                            const std::function<void(RendererGeode&)>& drawLayers) {
