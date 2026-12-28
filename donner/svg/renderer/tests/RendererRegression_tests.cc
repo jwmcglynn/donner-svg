@@ -17066,6 +17066,86 @@ TEST_F(RendererRegressionTests, GeodeDrawsHugeShapesWithTheirOwnColors) {
   }
 }
 
+/// Two draws in a row of one path in large units under a small scale, which Geode can draw as one
+/// batch. \p width is the width of the path in pixels.
+struct RepeatedShapeCase {
+  std::string_view label;
+  bool isClipped = false;     ///< Whether a circle clips the shapes. Geode then needs a clip mask.
+  bool isSecondHuge = false;  ///< Whether the second draw is a million times larger.
+
+  /// The drawing with \p attributes for its shapes, which are \p width pixels wide.
+  std::string drawing(int width, std::string_view attributes) const {
+    return R"svg(<defs><path id="a" transform="scale(3.2e-5)" d="M0 0H)svg" +
+           std::to_string(width * 31250) + R"svg(V2e6H0Z"/></defs>)svg" +
+           group(attributes,
+                 R"svg(<use href="#a"/><use href="#a")svg" +
+                     std::string(isSecondHuge ? R"svg( transform="scale(1e6)")svg" : "") + "/>");
+  }
+
+  /// The same picture from separate shapes with ordinary coordinates.
+  std::string reference(int width, std::string_view attributes) const {
+    const std::string shape =
+        R"svg(<path d="M0 0H)svg" + std::to_string(width) + R"svg(V64H0Z"/>)svg";
+    return group(attributes,
+                 shape + (isSecondHuge ? R"svg(<rect width="64" height="64"/>)svg" : shape));
+  }
+
+private:
+  std::string group(std::string_view attributes, const std::string& shapes) const {
+    return R"svg(<clipPath id="c"><circle cx="32" cy="32" r="30"/></clipPath><g )svg" +
+           std::string(attributes) + (isClipped ? R"svg( clip-path="url(#c)")svg" : "") + ">" +
+           shapes + "</g>";
+  }
+};
+
+constexpr RepeatedShapeCase kRepeatedShapeCases[] = {
+    {.label = "repeated"},
+    {.label = "repeated_in_a_clip", .isClipped = true},
+    {.label = "one_huge", .isSecondHuge = true},
+    {.label = "one_huge_in_a_clip", .isClipped = true, .isSecondHuge = true},
+};
+
+/// The size of a path in its own units does not tell whether it reaches far beyond the target.
+TEST_F(RendererRegressionTests, RepeatedShapeInLargeUnitsDrawsLikeOrdinaryShapes) {
+  // With half of the opacity, each pixel shows how many of the two shapes cover it.
+  constexpr std::string_view kPaint = R"svg(fill="#008000" fill-opacity="0.5")svg";
+  const auto draw = [](const std::string& content) {
+    SVGDocument document =
+        ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+                 content + "</svg>");
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    std::array<RendererBitmap, 2> frames;
+    for (RendererBitmap& frame : frames) {
+      renderer->draw(document);
+      frame = renderer->takeSnapshot();
+    }
+    return frames;
+  };
+  for (const RepeatedShapeCase& shapeCase : kRepeatedShapeCases) {
+    SCOPED_TRACE(shapeCase.label);
+    const RendererBitmap reference = draw(shapeCase.reference(32, kPaint))[0];
+    ASSERT_THAT(PixelAt(reference, 16, 32)[3], testing::Gt(128));
+    const std::array<RendererBitmap, 2> frames = draw(shapeCase.drawing(32, kPaint));
+    for (std::size_t frame = 0; frame < frames.size(); ++frame) {
+      for (const auto& [x, y] : {std::pair(16, 32), std::pair(48, 32), std::pair(16, 12),
+                                 std::pair(48, 52), std::pair(4, 4)}) {
+        SCOPED_TRACE(testing::Message() << "frame=" << frame << " x=" << x << " y=" << y);
+        EXPECT_THAT(PixelAt(frames[frame], x, y),
+                    testing::ElementsAreArray(PixelAt(reference, x, y)));
+      }
+    }
+  }
+}
+
+/// \ref RepeatedShapeInLargeUnitsDrawsLikeOrdinaryShapes for black shapes in a mask.
+TEST_F(RendererRegressionTests, MaskWithARepeatedShapeInLargeUnitsHidesTheContent) {
+  for (const RepeatedShapeCase& shapeCase : kRepeatedShapeCases) {
+    SCOPED_TRACE(shapeCase.label);
+    ExpectMaskedPixelInEachFrame(shapeCase.drawing(64, R"svg(fill="black")svg"), {0, 0, 0, 0});
+  }
+}
+
 /// The same loss for a texture that another frame drew.
 TEST_F(RendererRegressionTests, MaskWithATextureThatCannotBeDrawnDoesNotShowWhatItHides) {
   const std::unique_ptr<RendererInterface> renderer =
