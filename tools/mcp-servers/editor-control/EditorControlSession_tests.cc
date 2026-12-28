@@ -13,9 +13,11 @@
 #include <future>
 #include <initializer_list>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "donner/base/tests/RunfileGate.h"
@@ -3715,6 +3717,415 @@ TEST(EditorControlAgentToolsTest, RenderPixelmatchDiffAttributesWorstTileContrib
           .isError);
 
   std::filesystem::remove_all(tempDir);
+}
+
+constexpr std::string_view kMutateBatchScene =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <g id="parts">
+    <rect id="plate" x="10" y="10" width="40" height="40" fill="#2563eb"/>
+    <rect id="hinge" x="60" y="10" width="20" height="20" transform="translate(4 6)"/>
+  </g>
+  <rect id="lid" x="10" y="70" width="20" height="20" style="transform: translate(2px, 3px)"/>
+</svg>)svg";
+
+void LoadMutateBatchScene(EditorControlSession& session) {
+  const ToolCallResult loaded =
+      session.handleToolCall("document", json{{"op", "load_svg"},
+                                              {"svg_source", kMutateBatchScene},
+                                              {"canvas_width", 240},
+                                              {"canvas_height", 180},
+                                              {"render_after_load", false}});
+  ASSERT_FALSE(loaded.isError) << loaded.body.dump(2);
+}
+
+/// Everything a caller can observe that a rejected batch must leave alone.
+json MutateObservableState(EditorControlSession& session) {
+  EditorApp& app = EditorControlSessionTestAccess::app(session);
+  json selection = json::array();
+  for (const svg::SVGElement& element : app.selectedElements()) {
+    selection.push_back(std::string(element.id()));
+  }
+  const auto label = app.undoTimeline().nextUndoLabel();
+  const Vector2i canvasSize = app.document().document().canvasSize();
+  return json{
+      {"text", SessionSource(session)},
+      {"source", ReadSourceState(&session)},
+      {"selection", std::move(selection)},
+      {"undo_entries", app.undoTimeline().entryCount()},
+      {"next_undo_label", label ? json(std::string(*label)) : json(nullptr)},
+      {"can_redo", app.canRedo()},
+      {"dirty", app.isDirty()},
+      {"canvas", {canvasSize.x, canvasSize.y}},
+      {"time_seconds", app.document().document().currentTime()},
+  };
+}
+
+/// Match a JSON object with the members of \p expected. A mismatch names each member that differs.
+MATCHER_P(HasState, expected, "") {
+  bool matches = arg.size() == expected.size();
+  for (const auto& [name, value] : expected.items()) {
+    const json actual = arg.value(name, json());
+    if (actual != value) {
+      *result_listener << "\n" << name << " is " << actual.dump() << ", expected " << value.dump();
+      matches = false;
+    }
+  }
+  return matches;
+}
+
+/// World bounds of the element with \p id as `[left, top, right, bottom]`.
+std::vector<double> WorldBounds(EditorControlSession& session, std::string_view id) {
+  const ToolCallResult found = session.handleToolCall(
+      "inspect", json{{"op", "selector"}, {"selector", "#" + std::string(id)}});
+  if (found.isError || found.body.at("elements").size() != 1u) {
+    ADD_FAILURE() << "no single match for #" << id << ": " << found.body.dump(2);
+    return {};
+  }
+  const json& bounds = found.body.at("elements")[0].at("world_bounds");
+  return {bounds.at("top_left").at("x"), bounds.at("top_left").at("y"),
+          bounds.at("bottom_right").at("x"), bounds.at("bottom_right").at("y")};
+}
+
+/// World bounds of the element with \p id in a new session that loads \p session's source.
+std::vector<double> ReloadedWorldBounds(EditorControlSession& session, std::string_view id) {
+  EditorControlSession reloaded;
+  const ToolCallResult loaded =
+      reloaded.handleToolCall("document", json{{"op", "load_svg"},
+                                               {"svg_source", SessionSource(session)},
+                                               {"render_after_load", false}});
+  EXPECT_FALSE(loaded.isError) << loaded.body.dump(2);
+  return WorldBounds(reloaded, id);
+}
+
+testing::Matcher<const std::vector<double>&> BoundsNear(double left, double top, double right,
+                                                        double bottom) {
+  constexpr double kTolerance = 1e-6;
+  return testing::ElementsAre(
+      testing::DoubleNear(left, kTolerance), testing::DoubleNear(top, kTolerance),
+      testing::DoubleNear(right, kTolerance), testing::DoubleNear(bottom, kTolerance));
+}
+
+TEST(EditorControlAgentToolsTest, InspectReadsElementsAfterARender) {
+  EditorControlSession session;
+  LoadMutateBatchScene(session);
+  // Rendering moves the document to concurrent access, where unguarded element reads abort.
+  ASSERT_FALSE(session.handleToolCall("render", json{{"include_image", false}}).isError);
+  for (const json& query : {json{{"op", "selector"}, {"selector", "#plate"}},
+                            json{{"op", "pick"}, {"x", 20.0}, {"y", 20.0}}}) {
+    const ToolCallResult found = session.handleToolCall("inspect", query);
+    EXPECT_FALSE(found.isError) << found.body.dump(2);
+    EXPECT_THAT(found.body.dump(), testing::HasSubstr(R"("id":"plate")"));
+  }
+}
+
+TEST(EditorControlAgentToolsTest, MutateBatchWithStructuralOpsIsOneUndoStep) {
+  EditorControlSession session;
+  LoadMutateBatchScene(session);
+  const EditorApp& app = EditorControlSessionTestAccess::app(session);
+  const std::string before = SessionSource(session);
+
+  const ToolCallResult built = session.handleToolCall(
+      "mutate",
+      json{
+          {"label", "Build unit"},
+          {"ops",
+           json::array(
+               {{{"op", "insert"},
+                 {"tag", "circle"},
+                 {"parent_selector", "#parts"},
+                 {"attrs", {{"id", "bolt"}, {"cx", "30"}, {"cy", "30"}, {"r", "5"}}}},
+                {{"op", "group"}, {"selectors", json::array({"#hinge", "#bolt"})}, {"id", "unit"}},
+                {{"op", "transform"}, {"selector", "#unit"}, {"translate_x", 7.0}},
+                {{"op", "reorder"}, {"selector", "#unit"}, {"direction", "backward"}},
+                {{"op", "set_attrs"}, {"selector", "#bolt"}, {"attrs", {{"fill", "#f59e0b"}}}}})}});
+  ASSERT_FALSE(built.isError) << built.body.dump(2);
+  const std::string after = SessionSource(session);
+  EXPECT_THAT(after,
+              testing::AllOf(testing::HasSubstr(R"(id="unit")"), testing::HasSubstr(R"(id="bolt")"),
+                             testing::HasSubstr("#f59e0b")));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(), testing::Optional(testing::Eq("Build unit")));
+
+  ASSERT_FALSE(
+      session.handleToolCall("document", json{{"op", "undo"}, {"render_after", false}}).isError);
+  EXPECT_EQ(SessionSource(session), before);
+  ASSERT_FALSE(
+      session.handleToolCall("document", json{{"op", "redo"}, {"render_after", false}}).isError);
+  EXPECT_EQ(SessionSource(session), after);
+}
+
+TEST(EditorControlAgentToolsTest, MutateOpsSeeTheEditsOfEarlierOpsInTheBatch) {
+  EditorControlSession session;
+  LoadMutateBatchScene(session);
+
+  const ToolCallResult result = session.handleToolCall(
+      "mutate",
+      json{{"ops",
+            json::array(
+                {{{"op", "set_attrs"}, {"selector", "#plate"}, {"attrs", {{"id", "base"}}}},
+                 {{"op", "group"}, {"selectors", json::array({"#base", "#hinge"})}, {"id", "unit"}},
+                 {{"op", "set_attrs"},
+                  {"selector", "#unit > #base"},
+                  {"attrs", {{"fill", "#f59e0b"}}}}})}});
+  ASSERT_FALSE(result.isError) << result.body.dump(2);
+  const ToolCallResult base =
+      session.handleToolCall("inspect", json{{"op", "selector"}, {"selector", "#unit > #base"}});
+  ASSERT_THAT(base.body.at("elements"), testing::SizeIs(1)) << base.body.dump(2);
+  EXPECT_EQ(base.body.at("elements")[0].at("attrs").at("fill"), "#f59e0b");
+}
+
+TEST(EditorControlAgentToolsTest, MutateTransformIsSavedInTheSourceAndUndoable) {
+  EditorControlSession session;
+  LoadMutateBatchScene(session);
+  const std::string before = SessionSource(session);
+
+  // `#hinge` has a transform attribute, which two ops move in turn; `#lid` has a CSS transform.
+  const ToolCallResult moved = session.handleToolCall(
+      "mutate",
+      json{{"ops",
+            json::array({{{"op", "transform"}, {"selector", "#plate"}, {"translate_x", 5.0}},
+                         {{"op", "transform"}, {"selector", "#hinge"}, {"translate_x", 10.0}},
+                         {{"op", "transform"}, {"selector", "#hinge"}, {"translate_y", 20.0}},
+                         {{"op", "transform"}, {"selector", "#lid"}, {"translate_x", 30.0}}})}});
+  ASSERT_FALSE(moved.isError) << moved.body.dump(2);
+
+  for (const auto& [id, bounds] : std::initializer_list<
+           std::pair<std::string_view, testing::Matcher<const std::vector<double>&>>>{
+           {"plate", BoundsNear(15, 10, 55, 50)},
+           {"hinge", BoundsNear(74, 36, 94, 56)},
+           {"lid", BoundsNear(42, 73, 62, 93)}}) {
+    SCOPED_TRACE(id);
+    EXPECT_THAT(WorldBounds(session, id), bounds);
+    EXPECT_THAT(ReloadedWorldBounds(session, id), bounds);
+  }
+
+  ASSERT_FALSE(
+      session.handleToolCall("document", json{{"op", "undo"}, {"render_after", false}}).isError);
+  EXPECT_EQ(SessionSource(session), before);
+}
+
+TEST(EditorControlAgentToolsTest, MutateTransformOfAnimatedElementBuildsOnItsRestPose) {
+  // `#hinge` has a transform attribute and `#lid` a CSS transform. Neither animation has begun when
+  // the source is loaded again, so its bounds there are the rest pose.
+  constexpr std::string_view kAnimatedScene =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <rect id="hinge" x="60" y="10" width="20" height="20" transform="translate(4 6)">
+    <animateTransform attributeName="transform" type="rotate" from="0" to="90" begin="1s" dur="2s"/>
+  </rect>
+  <rect id="lid" x="10" y="70" width="20" height="20" style="transform: translate(2px, 3px)">
+    <animateTransform attributeName="transform" type="rotate" from="0" to="90" begin="1s" dur="2s"/>
+  </rect>
+</svg>)svg";
+  EditorControlSession session;
+  ASSERT_FALSE(session
+                   .handleToolCall("document", json{{"op", "load_svg"},
+                                                    {"svg_source", kAnimatedScene},
+                                                    {"render_after_load", false}})
+                   .isError);
+  ASSERT_FALSE(
+      session.handleToolCall("render", json{{"time_seconds", 1.5}, {"include_image", false}})
+          .isError);
+
+  const ToolCallResult moved = session.handleToolCall(
+      "mutate",
+      json{{"ops",
+            json::array({{{"op", "transform"}, {"selector", "#hinge"}, {"translate_x", 10.0}},
+                         {{"op", "transform"}, {"selector", "#hinge"}, {"translate_y", 20.0}},
+                         {{"op", "transform"}, {"selector", "#lid"}, {"translate_x", 30.0}}})}});
+  ASSERT_FALSE(moved.isError) << moved.body.dump(2);
+
+  EXPECT_THAT(ReloadedWorldBounds(session, "hinge"), BoundsNear(74, 36, 94, 56))
+      << SessionSource(session);
+  EXPECT_THAT(ReloadedWorldBounds(session, "lid"), BoundsNear(42, 73, 62, 93))
+      << SessionSource(session);
+}
+
+TEST(EditorControlAgentToolsTest, MutateTransformRejectsNonFiniteResult) {
+  EditorControlSession session;
+  LoadMutateBatchScene(session);
+  const json before = MutateObservableState(session);
+  const ToolCallResult rejected = session.handleToolCall(
+      "mutate",
+      json{{"ops",
+            json::array({{{"op", "transform"}, {"selector", "#plate"}, {"scale_x", 1e200}},
+                         {{"op", "transform"}, {"selector", "#plate"}, {"scale_x", 1e200}}})}});
+  EXPECT_TRUE(rejected.isError) << rejected.body.dump(2);
+  EXPECT_THAT(MutateObservableState(session), HasState(before));
+}
+
+struct RejectedBatchCase {
+  std::string_view name;
+  json opsBeforeFailure;
+};
+
+void PrintTo(const RejectedBatchCase& testCase, std::ostream* os) {
+  *os << testCase.name;
+}
+
+class RejectedMutateBatchTest : public testing::TestWithParam<RejectedBatchCase> {};
+
+// INVARIANT: A rejected batch leaves everything in MutateObservableState as it was.
+TEST_P(RejectedMutateBatchTest, LeavesTheSessionUnchanged) {
+  EditorControlSession session;
+  LoadMutateBatchScene(session);
+  // One applied step, one undone step and a selection for the rejection to preserve.
+  for (const std::string_view fill : {"#101010", "#202020"}) {
+    const ToolCallResult edited = session.handleToolCall(
+        "mutate",
+        json{{"label", "Fill " + std::string(fill)},
+             {"ops",
+              json::array(
+                  {{{"op", "set_attrs"}, {"selector", "#plate"}, {"attrs", {{"fill", fill}}}}})}});
+    ASSERT_FALSE(edited.isError) << edited.body.dump(2);
+  }
+  const std::string secondFill = SessionSource(session);
+  ASSERT_FALSE(
+      session.handleToolCall("document", json{{"op", "undo"}, {"render_after", false}}).isError);
+  ASSERT_FALSE(
+      session.handleToolCall("render", json{{"time_seconds", 1.5}, {"include_image", false}})
+          .isError);
+  EditorApp& app = EditorControlSessionTestAccess::app(session);
+  const auto selected = app.document().document().querySelector("#hinge");
+  ASSERT_THAT(selected, testing::Optional(testing::_));
+  app.setSelection(*selected);
+  const json before = MutateObservableState(session);
+  ASSERT_THAT(before.at("can_redo"), testing::Eq(json(true)));
+
+  json ops = GetParam().opsBeforeFailure;
+  ops.push_back({{"op", "delete"}, {"selector", "#missing"}});
+  const ToolCallResult rejected = session.handleToolCall("mutate", json{{"ops", ops}});
+  EXPECT_TRUE(rejected.isError);
+  EXPECT_THAT(rejected.body.dump(), testing::HasSubstr("selector matched no element: #missing"));
+  EXPECT_THAT(MutateObservableState(session), HasState(before));
+
+  ASSERT_FALSE(
+      session.handleToolCall("document", json{{"op", "redo"}, {"render_after", false}}).isError);
+  EXPECT_EQ(SessionSource(session), secondFill);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    EditorControlAgentTools, RejectedMutateBatchTest,
+    testing::Values(
+        RejectedBatchCase{"FirstOp", json::array()},
+        RejectedBatchCase{"AfterSelect", json::array({{{"op", "select"}, {"selector", "#plate"}}})},
+        RejectedBatchCase{"AfterAttributes",
+                          json::array({{{"op", "set_attrs"},
+                                        {"selector", "#plate"},
+                                        {"attrs", {{"fill", "#f59e0b"}, {"id", "base"}}}}})},
+        RejectedBatchCase{
+            "AfterTransform",
+            json::array({{{"op", "transform"}, {"selector", "#hinge"}, {"rotate_deg", 30.0}}})},
+        RejectedBatchCase{
+            "AfterInsertAndGroup",
+            json::array({{{"op", "insert"}, {"tag", "rect"}, {"attrs", {{"id", "n"}}}},
+                         {{"op", "group"}, {"selectors", json::array({"#plate", "#hinge"})}}})},
+        RejectedBatchCase{"AfterDeletingTheSelection",
+                          json::array({{{"op", "delete"}, {"selector", "#hinge"}}})}),
+    [](const testing::TestParamInfo<RejectedBatchCase>& info) {
+      return std::string(info.param.name);
+    });
+
+TEST(EditorControlAgentToolsTest, MutateRefusesToJoinAnOpenUndoGesture) {
+  EditorControlSession session;
+  LoadMutateBatchScene(session);
+  EditorApp& app = EditorControlSessionTestAccess::app(session);
+  app.beginUndoGesture("Outer");
+  const json before = MutateObservableState(session);
+
+  const ToolCallResult rejected = session.handleToolCall(
+      "mutate", json{{"ops", json::array({{{"op", "delete"}, {"selector", "#plate"}}})}});
+  EXPECT_THAT(rejected.body.dump(), testing::HasSubstr("another edit is still in progress"));
+  EXPECT_THAT(MutateObservableState(session), HasState(before));
+  EXPECT_TRUE(app.undoGestureOpen()) << "the batch must not end a gesture it did not begin";
+}
+
+TEST(EditorControlAgentToolsTest, UndoAndRejectedBatchKeepCanvasTimeAndCatalogFonts) {
+  constexpr std::string_view kScene =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 100">
+  <text id="label" x="10" y="60" font-size="48" font-family="Bebas Neue">Font selection</text>
+  <text id="other" x="10" y="60" font-size="48" font-family="No Such Font">Font selection</text>
+</svg>)svg";
+  EditorControlSession session;
+  ASSERT_FALSE(session
+                   .handleToolCall("document", json{{"op", "load_svg"},
+                                                    {"svg_source", kScene},
+                                                    {"canvas_width", 240},
+                                                    {"canvas_height", 180},
+                                                    {"render_after_load", false}})
+                   .isError);
+  ASSERT_FALSE(
+      session.handleToolCall("render", json{{"time_seconds", 1.5}, {"include_image", false}})
+          .isError);
+  const auto observe = [&session] {
+    const json state = MutateObservableState(session);
+    return json{{"canvas", state.at("canvas")},
+                {"time_seconds", state.at("time_seconds")},
+                {"label_bounds", WorldBounds(session, "label")}};
+  };
+  const json before = observe();
+  ASSERT_NE(before.at("label_bounds"), json(WorldBounds(session, "other")))
+      << "the bounds must depend on the catalog font";
+
+  const json edit = {{"op", "set_attrs"}, {"selector", "#label"}, {"attrs", {{"fill", "red"}}}};
+  const json missing = {{"op", "delete"}, {"selector", "#missing"}};
+  EXPECT_TRUE(
+      session.handleToolCall("mutate", json{{"ops", json::array({edit, missing})}}).isError);
+  EXPECT_THAT(observe(), HasState(before)) << "after a rejected batch";
+
+  ASSERT_FALSE(session.handleToolCall("mutate", json{{"ops", json::array({edit})}}).isError);
+  for (const std::string_view op : {"undo", "redo"}) {
+    ASSERT_FALSE(
+        session.handleToolCall("document", json{{"op", op}, {"render_after", false}}).isError);
+    EXPECT_THAT(observe(), HasState(before)) << "after " << op;
+  }
+}
+
+/// Leave a two-point pen path open in \p session.
+void StartPenDraft(EditorControlSession& session) {
+  const ToolCallResult pen = session.handleToolCall(
+      "pen_path",
+      json{{"points", json::array({json{{"x", 2.0}, {"y", 12.0}}, json{{"x", 14.0}, {"y", 18.0}}})},
+           {"commit_open", false},
+           {"render_after_path", false}});
+  ASSERT_FALSE(pen.isError) << pen.body.dump(2);
+  ASSERT_TRUE(EditorControlSessionTestAccess::penTool(session).isDrafting());
+}
+
+TEST(EditorControlAgentToolsTest, RejectedMutateKeepsAnOpenPenDraftAsItsOwnUndoStep) {
+  EditorControlSession session;
+  LoadMutateBatchScene(session);
+  const std::string before = SessionSource(session);
+  ASSERT_NO_FATAL_FAILURE(StartPenDraft(session));
+
+  const ToolCallResult rejected = session.handleToolCall(
+      "mutate", json{{"ops", json::array({{{"op", "delete"}, {"selector", "#plate"}},
+                                          {{"op", "delete"}, {"selector", "#missing"}}})}});
+  EXPECT_TRUE(rejected.isError) << rejected.body.dump(2);
+  EXPECT_FALSE(EditorControlSessionTestAccess::penTool(session).isDrafting());
+  EXPECT_THAT(SessionSource(session),
+              testing::AllOf(testing::HasSubstr("<path"), testing::HasSubstr(R"(id="plate")")));
+  EXPECT_EQ(EditorControlSessionTestAccess::app(session).undoTimeline().entryCount(), 1u);
+  ASSERT_FALSE(
+      session.handleToolCall("document", json{{"op", "undo"}, {"render_after", false}}).isError);
+  EXPECT_EQ(SessionSource(session), before);
+}
+
+TEST(EditorControlAgentToolsTest, MutateEndsAnOpenPenDraftAsItsOwnUndoStep) {
+  EditorControlSession session;
+  LoadMutateBatchScene(session);
+  ASSERT_NO_FATAL_FAILURE(StartPenDraft(session));
+
+  const ToolCallResult edited = session.handleToolCall(
+      "mutate", json{{"ops", json::array({{{"op", "set_attrs"},
+                                           {"selector", "#plate"},
+                                           {"attrs", {{"fill", "#f59e0b"}}}}})}});
+  ASSERT_FALSE(edited.isError) << edited.body.dump(2);
+  EXPECT_FALSE(EditorControlSessionTestAccess::penTool(session).isDrafting())
+      << "the draft never outlives the element it holds";
+  ASSERT_FALSE(
+      session.handleToolCall("document", json{{"op", "undo"}, {"render_after", false}}).isError);
+  EXPECT_THAT(SessionSource(session),
+              testing::AllOf(testing::HasSubstr("<path"), testing::HasSubstr("#2563eb")));
 }
 
 }  // namespace

@@ -28,6 +28,9 @@ bazel-bin/tools/mcp-servers/editor-control/editor_control_mcp_server --profile=a
    - Use `pick` (`x`, `y`) to inspect the paint-order hit stack at any document coordinate.
    - Use `cleanliness` before finishing to verify `clean: true` (`embedded_raster_count == 0`, named groups, compact path structure).
 3. **`mutate`** (atomic revision-guarded batch, single Undo step)
+   - Each op sees the edits of the ops before it, so a batch can insert an element, group it, and then style the group.
+   - If any op is rejected, the whole batch is: source, revision, selection, and undo/redo history stay as they were.
+   - A batch first commits an unfinished pen, shape, or text edit as its own Undo step. That step stays even if the batch is then rejected.
    - `ops`: `select`, `set_attrs`, `set_styles`, `insert`, `delete`, `transform`, `group`, `ungroup`, `reorder`, `pathfinder`.
    - Pathfinder `kind`: `union`, `intersect`, `subtract_front`, `subtract_back`, `exclude`, `unbundle`.
    - Security boundary: `<script>`, `on*` event attributes, and external `http(s)://` hrefs are rejected.

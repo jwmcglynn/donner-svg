@@ -372,6 +372,98 @@ TEST(EditorAppTest, UndoGestureWithoutChangesRecordsNothing) {
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
 }
 
+/// Source text, selection and history that cancelling a gesture must restore.
+struct GestureState {
+  std::string source;
+  std::vector<std::string> selectedIds;
+  std::size_t undoEntries = 0;
+  bool canRedo = false;
+
+  friend std::ostream& operator<<(std::ostream& os, const GestureState& state) {
+    return os << "undoEntries=" << state.undoEntries << " canRedo=" << state.canRedo
+              << " selected=" << testing::PrintToString(state.selectedIds) << "\n"
+              << state.source;
+  }
+};
+
+GestureState CaptureGestureState(EditorApp& app) {
+  GestureState state{.source = std::string(app.document().document().source()),
+                     .undoEntries = app.undoTimeline().entryCount(),
+                     .canRedo = app.canRedo()};
+  for (const svg::SVGElement& element : app.selectedElements()) {
+    state.selectedIds.emplace_back(element.id());
+  }
+  return state;
+}
+
+/// Match a state with the values of \p expected. A mismatch names the field that differs.
+testing::Matcher<const GestureState&> HasGestureState(const GestureState& expected) {
+  return testing::AllOf(
+      testing::Field("source", &GestureState::source, testing::Eq(expected.source)),
+      testing::Field("selectedIds", &GestureState::selectedIds,
+                     testing::ElementsAreArray(expected.selectedIds)),
+      testing::Field("undoEntries", &GestureState::undoEntries, testing::Eq(expected.undoEntries)),
+      testing::Field("canRedo", &GestureState::canRedo, testing::Eq(expected.canRedo)));
+}
+
+/// Loads a document with one undone edit, so cancelling a gesture has a redo step to preserve.
+void LoadWithRedoStep(EditorApp& app) {
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  OpenFillGesture(app);
+  app.endUndoGesture();
+  (void)app.flushFrame();
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  ASSERT_TRUE(app.canRedo());
+}
+
+TEST(EditorAppTest, CancelUndoGestureRestoresFlushedEdits) {
+  EditorApp app;
+  LoadWithRedoStep(app);
+  const GestureState before = CaptureGestureState(app);
+
+  app.beginUndoGesture("Batch");
+  const auto target = app.document().document().querySelector("#r1");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  app.applyMutation(EditorCommand::DeleteElementCommand(*target));
+  ASSERT_TRUE(app.flushFrame());
+  app.clearSelection();
+  ASSERT_THAT(CaptureGestureState(app).source, testing::Ne(before.source));
+
+  app.cancelUndoGesture();
+  EXPECT_FALSE(app.undoGestureOpen());
+  (void)app.flushFrame();
+  EXPECT_THAT(CaptureGestureState(app), HasGestureState(before));
+}
+
+TEST(EditorAppTest, CancelUndoGestureDropsQueuedEditsAndKeepsTheDocument) {
+  EditorApp app;
+  LoadWithRedoStep(app);
+  const GestureState before = CaptureGestureState(app);
+  const std::uint64_t generation = app.document().documentGeneration();
+
+  app.beginUndoGesture("Batch");
+  ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#303030"));
+  app.clearSelection();
+  app.cancelUndoGesture();
+  (void)app.flushFrame();
+  EXPECT_THAT(CaptureGestureState(app), HasGestureState(before));
+  EXPECT_EQ(app.document().documentGeneration(), generation)
+      << "nothing was applied, so elements keep their identity";
+}
+
+TEST(EditorAppTest, CancelUndoGestureWithoutAGestureKeepsQueuedEdits) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  const auto target = app.document().document().querySelector("#r1");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  app.setSelection(*target);
+  ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#303030"));
+  app.cancelUndoGesture();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(std::string(app.document().document().source()), testing::HasSubstr("#303030"));
+}
+
 TEST(EditorAppTest, EmptyByDefault) {
   EditorApp app;
   EXPECT_FALSE(app.hasDocument());

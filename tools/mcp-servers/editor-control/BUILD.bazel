@@ -63,6 +63,7 @@ cc_library(
         "//donner/svg/compositor",
         "//donner/svg/internal:presented_root_viewport",
         "//donner/svg/internal:rendering_diagnostics",
+        "//donner/svg/internal:transient_transform",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_image_io",
         "//donner/svg/resources:font_catalog",

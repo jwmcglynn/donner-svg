@@ -196,9 +196,11 @@ private:
   ToolCallResult dispatchSourcePaneEdits(const std::vector<SourceEditIntent>& intents,
                                          const LoadOptions& options);
   [[nodiscard]] bool loadCurrentSourceText(const LoadOptions& options, std::string_view sourcePath,
-                                           bool resetRenderVersion, nlohmann::json* loadInfo,
-                                           std::string* error);
+                                           nlohmann::json* loadInfo, std::string* error);
   void installFontCatalogOnDocument();
+  /// Put the session's font catalog, canvas size and animation time on the document if the last
+  /// flush replaced it, such as to restore an undo snapshot.
+  void restoreSessionStateAfterReplacement();
   [[nodiscard]] nlohmann::json sourceStateJson() const;
 
 public:
@@ -251,6 +253,9 @@ private:
   /// Undo or redo one timeline entry and flush it, as the shell does; false if none applied.
   bool applyHistoryAction(bool undo);
   void syncSourceTextFromDocumentIfChanged();
+  /// Restore the document, selection, canvas and animation time from before a rejected `mutate`
+  /// batch, and mark the document clean unless \p wasDirty. The undo history is not changed.
+  void cancelMutateBatch(bool wasDirty);
   [[nodiscard]] bool setActiveToolForReplay(std::string_view tool, std::string* error);
   /// Finish an open pen draft as a tool switch does, flushing any change.
   void endPenDraft();
