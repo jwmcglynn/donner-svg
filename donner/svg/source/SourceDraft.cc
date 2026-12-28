@@ -267,7 +267,7 @@ SourceDraftList::ResolvedPaneEdit SourceDraftList::resolvePaneEdit(
     const std::size_t cleanLen = draft.start > docCursor ? draft.start - docCursor : 0;
     map.mapClean(paneCursor, docCursor, cleanLen);
     paneCursor += cleanLen;
-    if (draft.start == draft.end && paneEnd <= paneCursor) {
+    if (draft.start == draft.end && paneEnd == paneCursor) {
       insertBeforePointDraft = true;
     }
     map.mapDraft(paneCursor, paneCursor + draft.text.size(), draft);

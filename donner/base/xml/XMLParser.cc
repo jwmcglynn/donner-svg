@@ -1612,7 +1612,24 @@ private:
            remaining_.substr(i, 8) == std::string_view("<!ENTITY");
   }
 
-  ParseResult<size_t> scanDoctypeEnd() {
+  void recordDoctypeInternalSubsetOpen(bool isFirstDoctype, char literalQuote) {
+    if (isFirstDoctype && literalQuote == '\0') {
+      document_.registry()
+          .ctx()
+          .get<components::XMLDocumentContext>()
+          .declaredDoctypeInternalSubset = true;
+    }
+  }
+
+  std::optional<ParseDiagnostic> maybeParseDoctypeEntity(bool isFirstDoctype, size_t& i,
+                                                         bool inInternalSubset) {
+    if (!isFirstDoctype || !startsEntityDeclAt(i, inInternalSubset)) {
+      return std::nullopt;
+    }
+    return parseDoctypeEntityAt(i);
+  }
+
+  ParseResult<size_t> scanDoctypeEnd(bool isFirstDoctype) {
     int bracketLevel = 0;
     bool inInternalSubset = false;
     char literalQuote = '\0';
@@ -1626,19 +1643,14 @@ private:
       if (c == '[') {
         ++bracketLevel;
         inInternalSubset = true;
-        document_.registry()
-            .ctx()
-            .get<components::XMLDocumentContext>()
-            .declaredDoctypeInternalSubset |= (literalQuote == '\0');
+        recordDoctypeInternalSubsetOpen(isFirstDoctype, literalQuote);
       } else if (c == ']') {
         bracketLevel = std::max(0, bracketLevel - 1);
         inInternalSubset = bracketLevel > 0;
       } else if (c == '>' && bracketLevel == 0) {
         return i;
-      } else if (startsEntityDeclAt(i, inInternalSubset)) {
-        if (auto maybeErr = parseDoctypeEntityAt(i)) {
-          return std::move(*maybeErr);
-        }
+      } else if (auto maybeErr = maybeParseDoctypeEntity(isFirstDoctype, i, inInternalSubset)) {
+        return std::move(*maybeErr);
       }
     }
     return createParseError(inInternalSubset ? "Doctype node missing closing ']'"
@@ -1651,9 +1663,9 @@ private:
    * We store the entire doctype text in the node's value(), but also
    * detect `<!ENTITY>` declarations in the internal subset and record them.
    */
-  ParseResult<std::optional<XMLNode>> parseDoctype(FileOffset startOffset) {
+  ParseResult<std::optional<XMLNode>> parseDoctype(FileOffset startOffset, bool isFirstDoctype) {
     const FileOffset valueStartOffset = currentOffset(remaining_);
-    auto maybeEndIndex = scanDoctypeEnd();
+    auto maybeEndIndex = scanDoctypeEnd(isFirstDoctype);
     if (maybeEndIndex.hasError()) {
       return std::move(maybeEndIndex.error());
     }
@@ -1663,8 +1675,10 @@ private:
     ChunkedString doctypeStr = remaining_.substr(0, i);
     remaining_.remove_prefix(i + 1);  // consume the '>' as well
     const FileOffset endOffset = currentOffset(remaining_);
-    document_.registry().ctx().get<components::XMLDocumentContext>().doctypeRanges.push_back(
-        SourceRange{startOffset, endOffset});
+    if (isFirstDoctype) {
+      document_.registry().ctx().get<components::XMLDocumentContext>().doctypeRanges.push_back(
+          SourceRange{startOffset, endOffset});
+    }
 
     if (!options_.parseDoctype) {
       return std::optional<XMLNode>(std::nullopt);
@@ -2080,6 +2094,7 @@ private:
           });
         } else if (tryConsume(remaining_, "!DOCTYPE")) {
           // '<!DOCTYPE' - DOCTYPE
+          const bool isFirstDoctype = !sawDoctype_;
           recordDoctypePlacement(startOffset);
 
           if (!isWhitespace(peek(remaining_).value_or('\0'))) {
@@ -2087,7 +2102,7 @@ private:
           }
 
           skipWhitespace(remaining_);
-          return parseDoctype(startOffset);
+          return parseDoctype(startOffset, isFirstDoctype);
         } else {
           return createParseError("Unrecognized node starting with '<!'");
         }

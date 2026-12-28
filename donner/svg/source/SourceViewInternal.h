@@ -191,6 +191,7 @@ struct SourceViewImpl {
   bool hasEntityExpandedElements = false;
   bool suppressObserver = false;
   bool retryingDrafts = false;
+  bool hasDeferredDraftRetry = false;
   bool lengthsValid = false;
   SourceDraftList drafts;
   std::vector<SourceByteDelta> pendingByteDeltas;

@@ -1114,6 +1114,26 @@ bool ApplySingleUndoChangeOutsideGap(svg::source::SourceView& view, const UndoTe
   return true;
 }
 
+UndoTextChange TrimMinimalGapUndoEdit(std::size_t gapStart, std::string_view oldGapBytes,
+                                      std::string_view newGapBytes) {
+  std::size_t prefix = 0;
+  const std::size_t commonLimit = std::min(oldGapBytes.size(), newGapBytes.size());
+  while (prefix < commonLimit && oldGapBytes[prefix] == newGapBytes[prefix]) {
+    ++prefix;
+  }
+  std::size_t oldEnd = oldGapBytes.size();
+  std::size_t newEnd = newGapBytes.size();
+  while (oldEnd > prefix && newEnd > prefix && oldGapBytes[oldEnd - 1] == newGapBytes[newEnd - 1]) {
+    --oldEnd;
+    --newEnd;
+  }
+  return UndoTextChange{
+      .offset = gapStart + prefix,
+      .oldBytes = std::string(oldGapBytes.substr(prefix, oldEnd - prefix)),
+      .newBytes = std::string(newGapBytes.substr(prefix, newEnd - prefix)),
+  };
+}
+
 bool ApplyUndoChangesInGap(svg::source::SourceView& view, const UndoStep& step, std::size_t& i,
                            std::size_t gapIdx, std::string& workingPane,
                            std::vector<PaneDraftGap>& gaps, std::vector<UndoTextChange>& applied,
@@ -1147,10 +1167,11 @@ bool ApplyUndoChangesInGap(svg::source::SourceView& view, const UndoStep& step, 
   if (oldGapBytes == newGapBytes) {
     return true;
   }
+  const UndoTextChange trimmed = TrimMinimalGapUndoEdit(gapStart, oldGapBytes, newGapBytes);
   const svg::source::SourceEditResult editResult = view.applyEdit(svg::source::SourceEdit{
-      .start = gapStart,
-      .end = oldGapEnd,
-      .replacement = newGapBytes,
+      .start = trimmed.offset,
+      .end = trimmed.offset + trimmed.oldBytes.size(),
+      .replacement = trimmed.newBytes,
       .allowFullDocumentReparse = true,
   });
   if (editResult.refused) {
@@ -1158,11 +1179,7 @@ bool ApplyUndoChangesInGap(svg::source::SourceView& view, const UndoStep& step, 
     *outError = editResult.diagnostic;
     return false;
   }
-  applied.push_back(UndoTextChange{
-      .offset = gapStart,
-      .oldBytes = std::string(oldGapBytes),
-      .newBytes = newGapBytes,
-  });
+  applied.push_back(trimmed);
   return true;
 }
 

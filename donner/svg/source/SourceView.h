@@ -200,6 +200,11 @@ public:
   /// Apply a source-pane edit using the bounded run algorithm and draft tracking.
   SourceEditResult applyEdit(const SourceEdit& edit);
 
+  /// Apply a byte replacement directly to \ref sourceText in accepted document coordinates,
+  /// preserving and shifting any pending drafts without folding or retrying them.
+  SourceEditResult applyAcceptedDocumentEdit(std::size_t docStart, std::size_t docEnd,
+                                             std::string_view replacement);
+
   /// Retry pending drafts until none is accepted; returns the count accepted.
   std::size_t retryDrafts();
 

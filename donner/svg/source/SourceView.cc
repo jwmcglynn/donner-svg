@@ -507,18 +507,16 @@ std::string ExtractParsedDoctypeDeclarations(const Registry& reg, std::string_vi
   if (xmlCtx == nullptr || xmlCtx->doctypeRanges.empty()) {
     return {};
   }
-  std::string combined;
-  for (const SourceRange& range : xmlCtx->doctypeRanges) {
-    if (!range.start.offset.has_value() || !range.end.offset.has_value()) {
-      continue;
-    }
-    const std::size_t start = *range.start.offset;
-    const std::size_t end = *range.end.offset;
-    if (start <= end && end <= source.size()) {
-      combined.append(source.substr(start, end - start));
-    }
+  const SourceRange& range = xmlCtx->doctypeRanges.front();
+  if (!range.start.offset.has_value() || !range.end.offset.has_value()) {
+    return {};
   }
-  return combined;
+  const std::size_t start = *range.start.offset;
+  const std::size_t end = *range.end.offset;
+  if (start <= end && end <= source.size()) {
+    return std::string(source.substr(start, end - start));
+  }
+  return {};
 }
 
 std::string ExtractDoctypeDeclaration(std::string_view prolog) {

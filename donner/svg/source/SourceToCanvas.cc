@@ -105,20 +105,27 @@ bool IsNamespaceAttr(const xml::XMLQualifiedNameRef& attr) {
          (attr.namespacePrefix.empty() && std::string_view(attr.name).starts_with("xmlns:"));
 }
 
+bool IsEntityLimitReason(std::string_view reason) {
+  return reason.find("limit") != std::string_view::npos ||
+         reason.find("exceeded") != std::string_view::npos ||
+         reason.find("budget") != std::string_view::npos ||
+         reason.find("Maximum") != std::string_view::npos;
+}
+
 SourceEditFailureReason ClassifyLimitDiagnostic(const ParseDiagnostic& diagnostic) {
   const std::string_view reason(diagnostic.reason);
   auto hasAny = [reason](std::string_view a, std::string_view b) {
     return reason.find(a) != std::string_view::npos || reason.find(b) != std::string_view::npos;
   };
-  if (hasAny("entity", "Entity")) {
+  if (hasAny("entity", "Entity") && IsEntityLimitReason(reason)) {
     return SourceEditFailureReason::EntitySubstitutionLimit;
+  }
+  if (hasAny("depth", "nesting")) {
+    return SourceEditFailureReason::TreeDepthLimit;
   }
   if (reason.find("node limit") != std::string_view::npos ||
       hasAny("maximum element", "Maximum element")) {
     return SourceEditFailureReason::TreeNodeLimit;
-  }
-  if (hasAny("depth", "nesting")) {
-    return SourceEditFailureReason::TreeDepthLimit;
   }
   if (hasAny("payload", "budget")) {
     return SourceEditFailureReason::ParsedPayloadLimit;
@@ -312,16 +319,46 @@ bool ExpandRunForDrafts(const SourceDraftList& drafts, SiblingRun& run) {
   return expanded;
 }
 
+bool IsEntityExpandedNode(const Registry& reg, Entity entity) {
+  const auto* lengths = reg.try_get<SourceNodeLengths>(entity);
+  return lengths != nullptr && lengths->fromEntityExpansion;
+}
+
+bool ShouldExpandRunLeft(const Registry& reg, const SiblingRun& run) {
+  if (run.firstIndex == 0) {
+    return false;
+  }
+  const Entity left = run.children[run.firstIndex - 1];
+  if (IsDataNode(reg, left)) {
+    return true;
+  }
+  return run.firstIndex < run.lastIndex &&
+         IsEntityExpandedNode(reg, run.children[run.firstIndex]) && IsEntityExpandedNode(reg, left);
+}
+
+bool ShouldExpandRunRight(const Registry& reg, const SiblingRun& run) {
+  if (run.lastIndex >= run.children.size()) {
+    return false;
+  }
+  const Entity right = run.children[run.lastIndex];
+  if (IsDataNode(reg, right)) {
+    return true;
+  }
+  return run.firstIndex < run.lastIndex &&
+         IsEntityExpandedNode(reg, run.children[run.lastIndex - 1]) &&
+         IsEntityExpandedNode(reg, right);
+}
+
 void ExtendRunOverAdjacentTextAndDrafts(const Registry& reg, const SourceDraftList& drafts,
                                         SiblingRun& run) {
   bool expanded = true;
   while (expanded) {
     expanded = false;
-    if (run.firstIndex > 0 && IsDataNode(reg, run.children[run.firstIndex - 1])) {
+    if (ShouldExpandRunLeft(reg, run)) {
       --run.firstIndex;
       expanded = true;
     }
-    if (run.lastIndex < run.children.size() && IsDataNode(reg, run.children[run.lastIndex])) {
+    if (ShouldExpandRunRight(reg, run)) {
       ++run.lastIndex;
       expanded = true;
     }
@@ -481,6 +518,7 @@ std::optional<SiblingRun> BuildRunForParent(const SourceViewImpl& impl, Entity p
   run.parentOpenEnd = *parentOpen->end.offset;
   const auto* blockComp = reg.try_get<ChildByteBlocks>(parent);
   if (blockComp == nullptr || blockComp->blocks.empty() || !impl.drafts.empty() ||
+      impl.hasEntityExpandedElements ||
       !TryPopulateRunFromBlocks(reg, *blockComp, docStart, docEnd, run)) {
     std::vector<Entity> all = CollectChildren(reg, parent);
     run.childStarts.reserve(all.size());
@@ -563,6 +601,9 @@ std::string SpliceSliceWithDraftsAndEdit(const SourceViewImpl& impl, std::size_t
 
 bool ChildCanBeKeptAsPlaceholder(const SourceViewImpl& impl, Entity child, std::size_t cStart,
                                  std::size_t cEnd, std::size_t editStart, std::size_t editEnd) {
+  if (IsEntityExpandedNode(impl.registry(), child)) {
+    return false;
+  }
   const auto node =
       xml::XMLNode::TryCast(EntityHandle(const_cast<Registry&>(impl.registry()), child));
   if (!node.has_value() || node->type() != xml::XMLNode::Type::Element) {
@@ -770,12 +811,33 @@ std::string ReconstructAcceptedRunBytes(const SourceViewImpl& impl, const Siblin
   return out;
 }
 
+void ShiftLeadingPointDraftIfInsertedBefore(SourceDraftList& drafts, std::size_t sliceStart,
+                                            std::size_t editDocStart, std::size_t editDocEnd,
+                                            std::size_t replacementSize,
+                                            bool insertBeforePointDraft) {
+  if (!insertBeforePointDraft || editDocStart != sliceStart || editDocEnd != sliceStart ||
+      replacementSize == 0) {
+    return;
+  }
+  for (SourceDraft& draft : drafts.mutableEntries()) {
+    if (draft.start == sliceStart && draft.end == sliceStart) {
+      draft.start += replacementSize;
+      draft.end = draft.start;
+    }
+  }
+}
+
 void ShiftDraftsForAcceptedRun(SourceDraftList& drafts, const SiblingRun& run,
-                               std::span<const std::size_t> keptNewStarts,
-                               std::size_t acceptedSize) {
+                               std::span<const std::size_t> keptNewStarts, std::size_t acceptedSize,
+                               std::size_t editDocStart, std::size_t editDocEnd,
+                               std::size_t replacementSize, bool insertBeforePointDraft) {
   const std::size_t oldLen = run.docEnd - run.docStart;
   if (run.kept.empty() || keptNewStarts.size() != run.kept.size()) {
-    drafts.shiftAfterDocumentEdit(run.docStart, oldLen, acceptedSize);
+    drafts.shiftAfterDocumentEdit(run.docStart, oldLen, acceptedSize, insertBeforePointDraft);
+    if (oldLen > 0) {
+      ShiftLeadingPointDraftIfInsertedBefore(drafts, run.docStart, editDocStart, editDocEnd,
+                                             replacementSize, insertBeforePointDraft);
+    }
     return;
   }
   const std::ptrdiff_t totalDelta =
@@ -796,6 +858,10 @@ void ShiftDraftsForAcceptedRun(SourceDraftList& drafts, const SiblingRun& run,
         break;
       }
     }
+  }
+  if (oldLen > 0) {
+    ShiftLeadingPointDraftIfInsertedBefore(drafts, run.docStart, editDocStart, editDocEnd,
+                                           replacementSize, insertBeforePointDraft);
   }
 }
 
@@ -1491,6 +1557,7 @@ bool TryFullDocumentReparse(SourceViewImpl& impl, const std::string& candidatePa
   impl.doctypeDeclaration = ExtractParsedDoctypeDeclarations(impl.registry(), impl.sourceText);
   impl.hasDoctypeOrEntities = !impl.doctypeDeclaration.empty();
   impl.drafts.clear();
+  impl.hasDeferredDraftRetry = false;
   impl.attachObserver();
   if (!impl.initializeLengthsFromSource()) {
     impl.lengthsValid = false;
@@ -1766,7 +1833,7 @@ void UpdateLastAcceptedRetryScope(SourceViewImpl& impl, const SiblingRun& run,
 bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
                         const xml::XMLNode& parsedRunRoot, std::size_t editDocStart,
                         std::size_t editDocEnd, std::size_t replacementSize,
-                        SourceEditResult& outResult) {
+                        bool insertBeforePointDraft, SourceEditResult& outResult) {
   bool hasUnlocatedElement = false;
   if (!PrecheckParsedRun(impl, run, parsedRunRoot, hasUnlocatedElement, outResult)) {
     return false;
@@ -1820,7 +1887,8 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
                                               .oldText = std::move(oldText)});
   EraseDraftsOutsideKept(impl.drafts, run);
   EraseActiveFoldedDrafts(impl);
-  ShiftDraftsForAcceptedRun(impl.drafts, run, keptNewStarts, acceptedBytes.size());
+  ShiftDraftsForAcceptedRun(impl.drafts, run, keptNewStarts, acceptedBytes.size(), editDocStart,
+                            editDocEnd, replacementSize, insertBeforePointDraft);
   ++impl.sourceVersion;
 
   const xml::XMLSourceDelta sourceDelta{
@@ -1908,10 +1976,11 @@ bool DraftCrossesOffset(const SourceDraftList& drafts, std::size_t offset) {
 
 bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocStart,
                       std::size_t runDocEnd, std::size_t editDocStart, std::size_t editDocEnd,
-                      std::string_view replacement, std::size_t& bytesParsedThisEdit,
-                      SourceEditResult& outResult) {
+                      std::string_view replacement, bool insertBeforePointDraft,
+                      std::size_t& bytesParsedThisEdit, SourceEditResult& outResult) {
+  const std::size_t singleAttemptFloor = 16u * 1024u + replacement.size() * 2u;
   const std::size_t maxIncrementalParseBytes =
-      std::max<std::size_t>(512u * 1024u, impl.sourceText.size() * 2u);
+      std::max<std::size_t>(singleAttemptFloor, impl.sourceText.size() * 4u);
   std::optional<SiblingRun> run = BuildRunForParent(impl, parent, runDocStart, runDocEnd);
   if (!run.has_value()) {
     return false;
@@ -1950,7 +2019,7 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
     return false;
   }
   return TryCommitParsedRun(impl, *run, *parsedRoot, editDocStart, editDocEnd, replacement.size(),
-                            outResult);
+                            insertBeforePointDraft, outResult);
 }
 
 void FreeDeferredRemovedNodes(Registry& reg) {
@@ -1961,7 +2030,9 @@ void FreeDeferredRemovedNodes(Registry& reg) {
 }
 
 void CommitSimpleSourceSlice(SourceViewImpl& impl, std::size_t sliceStart, std::size_t sliceEnd,
-                             const std::string& replacement, SourceEditResult& outResult) {
+                             const std::string& replacement, std::size_t editDocStart,
+                             std::size_t editDocEnd, std::size_t editReplacementSize,
+                             bool insertBeforePointDraft, SourceEditResult& outResult) {
   FreeDeferredRemovedNodes(impl.registry());
   const std::size_t oldLen = sliceEnd - sliceStart;
   std::string oldText = impl.sourceText.substr(sliceStart, oldLen);
@@ -1975,7 +2046,12 @@ void CommitSimpleSourceSlice(SourceViewImpl& impl, std::size_t sliceStart, std::
   impl.shiftStylesheetSourceMaps(sliceStart, oldLen, replacement.size());
   impl.drafts.eraseWithin(sliceStart, sliceEnd);
   EraseActiveFoldedDrafts(impl);
-  impl.drafts.shiftAfterDocumentEdit(sliceStart, oldLen, replacement.size());
+  impl.drafts.shiftAfterDocumentEdit(sliceStart, oldLen, replacement.size(),
+                                     insertBeforePointDraft);
+  if (oldLen > 0) {
+    ShiftLeadingPointDraftIfInsertedBefore(impl.drafts, sliceStart, editDocStart, editDocEnd,
+                                           editReplacementSize, insertBeforePointDraft);
+  }
   ++impl.domMutationCount;
   ++impl.sourceVersion;
   outResult.accepted = true;
@@ -2148,8 +2224,8 @@ bool HasOnlyValidPrologNodes(const xml::XMLNode& docRoot, std::string_view probe
 }
 
 bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                        std::string_view replacement, bool& needsFullReparse,
-                        SourceEditResult& outResult) {
+                        std::string_view replacement, bool insertBeforePointDraft,
+                        bool& needsFullReparse, SourceEditResult& outResult) {
   if (docEnd > impl.prologBytes || DraftCrossesOffset(impl.drafts, impl.prologBytes)) {
     return false;
   }
@@ -2188,7 +2264,8 @@ bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
   }
   const std::size_t oldProlog = impl.prologBytes;
   impl.prologBytes = candidateProlog.size();
-  CommitSimpleSourceSlice(impl, 0, oldProlog, candidateProlog, outResult);
+  CommitSimpleSourceSlice(impl, 0, oldProlog, candidateProlog, docStart, docEnd, replacement.size(),
+                          insertBeforePointDraft, outResult);
   return true;
 }
 
@@ -2212,7 +2289,8 @@ bool HasOnlyValidEpilogSiblings(const xml::XMLNode& parsedRoot) {
 }
 
 bool TryApplyEpilogEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                        std::string_view replacement, SourceEditResult& outResult) {
+                        std::string_view replacement, bool insertBeforePointDraft,
+                        SourceEditResult& outResult) {
   const std::size_t rootEnd = impl.sourceText.size() - impl.epilogBytes;
   if (docStart < rootEnd || DraftCrossesOffset(impl.drafts, rootEnd)) {
     return false;
@@ -2242,7 +2320,8 @@ bool TryApplyEpilogEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
   }
   const std::size_t oldEnd = impl.sourceText.size();
   impl.epilogBytes = candidateEpilog.size();
-  CommitSimpleSourceSlice(impl, rootEnd, oldEnd, candidateEpilog, outResult);
+  CommitSimpleSourceSlice(impl, rootEnd, oldEnd, candidateEpilog, docStart, docEnd,
+                          replacement.size(), insertBeforePointDraft, outResult);
   return true;
 }
 
@@ -2259,7 +2338,8 @@ std::optional<std::size_t> ValidateClosingTagProbe(const xml::XMLDocument& doc,
 }
 
 bool TryApplyRootClosingEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                             std::string_view replacement, SourceEditResult& outResult) {
+                             std::string_view replacement, bool insertBeforePointDraft,
+                             SourceEditResult& outResult) {
   const Registry& reg = impl.registry();
   const auto rootClose =
       ComputeClosingTagRange(reg, impl.rootEntity(), impl.rootEntity(), impl.prologBytes);
@@ -2299,7 +2379,8 @@ bool TryApplyRootClosingEdit(SourceViewImpl& impl, std::size_t docStart, std::si
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(lengths.totalBytes) + closeDelta);
   const std::size_t oldEnd = impl.sourceText.size();
   impl.epilogBytes = candidateTail.size() - *newCloseBytes;
-  CommitSimpleSourceSlice(impl, closeStart, oldEnd, candidateTail, outResult);
+  CommitSimpleSourceSlice(impl, closeStart, oldEnd, candidateTail, docStart, docEnd,
+                          replacement.size(), insertBeforePointDraft, outResult);
   return true;
 }
 
@@ -2357,6 +2438,8 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
 
 bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
                           const xml::XMLNode& parsedRoot, std::size_t newOpenBytes,
+                          std::size_t editDocStart, std::size_t editDocEnd,
+                          std::size_t editReplacementSize, bool insertBeforePointDraft,
                           SourceEditResult& outResult) {
   if (auto* mutCtx = impl.registry().ctx().find<donner::components::TreeMutationContext>();
       mutCtx != nullptr && mutCtx->freeRemovedNodes) {
@@ -2412,7 +2495,12 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
                                               .oldText = std::move(oldText)});
   EraseDraftsOutsideKept(impl.drafts, run);
   EraseActiveFoldedDrafts(impl);
-  impl.drafts.shiftAfterDocumentEdit(run.docStart, oldLen, acceptedSlice.size());
+  impl.drafts.shiftAfterDocumentEdit(run.docStart, oldLen, acceptedSlice.size(),
+                                     insertBeforePointDraft);
+  if (oldLen > 0) {
+    ShiftLeadingPointDraftIfInsertedBefore(impl.drafts, run.docStart, editDocStart, editDocEnd,
+                                           editReplacementSize, insertBeforePointDraft);
+  }
   ++impl.sourceVersion;
   std::unordered_set<Entity> projectedEntities;
   {
@@ -2456,8 +2544,8 @@ bool HasExpectedRootOpeningOffset(const xml::XMLNode& parsedRoot, std::size_t ex
 }
 
 bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                             std::string_view replacement, bool& needsFullReparse,
-                             SourceEditResult& outResult) {
+                             std::string_view replacement, bool insertBeforePointDraft,
+                             bool& needsFullReparse, SourceEditResult& outResult) {
   std::optional<SourceRange> rootOpen;
   std::optional<SourceRange> rootClose;
   if (!IsRootOpeningEditSpan(impl, docStart, docEnd, rootOpen, rootClose)) {
@@ -2493,14 +2581,16 @@ bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::si
     needsFullReparse = false;
     return false;
   }
-  return CommitRootOpeningRun(impl, run, *parsedRoot, newOpenBytes, outResult);
+  return CommitRootOpeningRun(impl, run, *parsedRoot, newOpenBytes, docStart, docEnd,
+                              replacement.size(), insertBeforePointDraft, outResult);
 }
 
 bool TryApplyRootOrOutsideEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                               std::string_view replacement, bool& needsFullReparse,
-                               SourceEditResult& outResult) {
+                               std::string_view replacement, bool insertBeforePointDraft,
+                               bool& needsFullReparse, SourceEditResult& outResult) {
   if (docEnd <= impl.prologBytes) {
-    return TryApplyPrologEdit(impl, docStart, docEnd, replacement, needsFullReparse, outResult);
+    return TryApplyPrologEdit(impl, docStart, docEnd, replacement, insertBeforePointDraft,
+                              needsFullReparse, outResult);
   }
   const std::size_t rootEnd = impl.sourceText.size() - impl.epilogBytes;
   const Registry& reg = impl.registry();
@@ -2509,15 +2599,19 @@ bool TryApplyRootOrOutsideEdit(SourceViewImpl& impl, std::size_t docStart, std::
   if (docStart >= rootEnd) {
     if (rootClose.has_value() && rootClose->start.offset.has_value() &&
         impl.drafts.overlaps(*rootClose->start.offset, rootEnd)) {
-      return TryApplyRootClosingEdit(impl, docStart, docEnd, replacement, outResult);
+      return TryApplyRootClosingEdit(impl, docStart, docEnd, replacement, insertBeforePointDraft,
+                                     outResult);
     }
-    return TryApplyEpilogEdit(impl, docStart, docEnd, replacement, outResult);
+    return TryApplyEpilogEdit(impl, docStart, docEnd, replacement, insertBeforePointDraft,
+                              outResult);
   }
   if (rootClose.has_value() && rootClose->start.offset.has_value() &&
       docStart >= *rootClose->start.offset) {
-    return TryApplyRootClosingEdit(impl, docStart, docEnd, replacement, outResult);
+    return TryApplyRootClosingEdit(impl, docStart, docEnd, replacement, insertBeforePointDraft,
+                                   outResult);
   }
-  return TryApplyRootOpeningEdit(impl, docStart, docEnd, replacement, needsFullReparse, outResult);
+  return TryApplyRootOpeningEdit(impl, docStart, docEnd, replacement, insertBeforePointDraft,
+                                 needsFullReparse, outResult);
 }
 
 bool TouchesRootTagOrOutside(const SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
@@ -2540,7 +2634,8 @@ bool TouchesRootTagOrOutside(const SourceViewImpl& impl, std::size_t docStart, s
 
 bool TryApplyWithParentDrafts(SourceViewImpl& impl, Entity parent, std::size_t docStart,
                               std::size_t docEnd, std::string_view replacement,
-                              std::size_t& bytesParsedThisEdit, SourceEditResult& outResult) {
+                              bool insertBeforePointDraft, std::size_t& bytesParsedThisEdit,
+                              SourceEditResult& outResult) {
   if (impl.drafts.empty()) {
     return false;
   }
@@ -2564,7 +2659,7 @@ bool TryApplyWithParentDrafts(SourceViewImpl& impl, Entity parent, std::size_t d
     return false;
   }
   return TryApplyAtParent(impl, parent, mergedStart, mergedEnd, docStart, docEnd, replacement,
-                          bytesParsedThisEdit, outResult);
+                          insertBeforePointDraft, bytesParsedThisEdit, outResult);
 }
 
 bool CanEscalateAfterFailure(const SourceEditResult& result) {
@@ -2574,24 +2669,26 @@ bool CanEscalateAfterFailure(const SourceEditResult& result) {
 
 bool TryApplyEditAtParentOrDrafts(SourceViewImpl& impl, Entity parent, std::size_t docStart,
                                   std::size_t docEnd, std::string_view replacement,
-                                  std::size_t& bytesParsedThisEdit, SourceEditResult& outResult) {
+                                  bool insertBeforePointDraft, std::size_t& bytesParsedThisEdit,
+                                  SourceEditResult& outResult) {
   if (TryApplyAtParent(impl, parent, docStart, docEnd, docStart, docEnd, replacement,
-                       bytesParsedThisEdit, outResult)) {
+                       insertBeforePointDraft, bytesParsedThisEdit, outResult)) {
     return true;
   }
   return !outResult.refused && !outResult.limitExceeded &&
-         TryApplyWithParentDrafts(impl, parent, docStart, docEnd, replacement, bytesParsedThisEdit,
-                                  outResult);
+         TryApplyWithParentDrafts(impl, parent, docStart, docEnd, replacement,
+                                  insertBeforePointDraft, bytesParsedThisEdit, outResult);
 }
 
 bool TryApplyRootOrOutsideWithFallback(SourceViewImpl& impl, std::size_t docStart,
                                        std::size_t docEnd, std::string_view replacement,
                                        const std::string& candidatePane,
-                                       bool allowFullDocumentReparse, SourceEditResult& outResult,
-                                       ParseWarningSink& warnings) {
+                                       bool allowFullDocumentReparse, bool insertBeforePointDraft,
+                                       SourceEditResult& outResult, ParseWarningSink& warnings) {
   bool needsFullReparse = docEnd > impl.prologBytes && MightMentionDoctype(replacement);
   if (!needsFullReparse &&
-      TryApplyRootOrOutsideEdit(impl, docStart, docEnd, replacement, needsFullReparse, outResult)) {
+      TryApplyRootOrOutsideEdit(impl, docStart, docEnd, replacement, insertBeforePointDraft,
+                                needsFullReparse, outResult)) {
     return true;
   }
   if (!allowFullDocumentReparse) {
@@ -2713,13 +2810,13 @@ bool HandleInvalidLengthsEdit(SourceViewImpl& impl, std::size_t docStart, std::s
 
 bool ApplyEditAcrossParents(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                             std::string_view replacement, const std::string& candidatePane,
-                            bool allowFullDocumentReparse, ParseWarningSink& warnings,
-                            SourceEditResult& outResult) {
+                            bool allowFullDocumentReparse, bool insertBeforePointDraft,
+                            ParseWarningSink& warnings, SourceEditResult& outResult) {
   Entity parent = FindDeepestParentForRange(impl, docStart, docEnd);
   std::size_t bytesParsedThisEdit = 0;
   while (parent != entt::null) {
     if (TryApplyEditAtParentOrDrafts(impl, parent, docStart, docEnd, replacement,
-                                     bytesParsedThisEdit, outResult)) {
+                                     insertBeforePointDraft, bytesParsedThisEdit, outResult)) {
       return true;
     }
     bool handled = false;
@@ -2740,7 +2837,8 @@ bool ApplyEditAcrossParents(SourceViewImpl& impl, std::size_t docStart, std::siz
 
 bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                            std::string_view replacement, const std::string& candidatePane,
-                           bool allowFullDocumentReparse, SourceEditResult& outResult) {
+                           bool allowFullDocumentReparse, bool insertBeforePointDraft,
+                           SourceEditResult& outResult) {
   if (!CheckWholeDocumentEntityBudget(impl, docStart, docEnd, replacement, outResult)) {
     return false;
   }
@@ -2751,10 +2849,12 @@ bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size
   }
   if (TouchesRootTagOrOutside(impl, docStart, docEnd, replacement)) {
     return TryApplyRootOrOutsideWithFallback(impl, docStart, docEnd, replacement, candidatePane,
-                                             allowFullDocumentReparse, outResult, warnings);
+                                             allowFullDocumentReparse, insertBeforePointDraft,
+                                             outResult, warnings);
   }
   return ApplyEditAcrossParents(impl, docStart, docEnd, replacement, candidatePane,
-                                allowFullDocumentReparse, warnings, outResult);
+                                allowFullDocumentReparse, insertBeforePointDraft, warnings,
+                                outResult);
 }
 
 bool TryApplyDisjointWithShift(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
@@ -2769,7 +2869,8 @@ bool TryApplyDisjointWithShift(SourceViewImpl& impl, std::size_t docStart, std::
   SourceEditResult retryResult;
   retryResult.sourceVersion = impl.sourceVersion;
   const bool applied = ApplyResolvedEditCore(impl, docStart, docEnd, replacement, candidateDoc,
-                                             /*allowFullDocumentReparse=*/false, retryResult);
+                                             /*allowFullDocumentReparse=*/false,
+                                             /*insertBeforePointDraft=*/false, retryResult);
   if (applied) {
     for (std::size_t i = prevDeltasSize; i < impl.pendingByteDeltas.size(); ++i) {
       SourceByteDelta& delta = impl.pendingByteDeltas[i];
@@ -2815,7 +2916,7 @@ bool ApplyResolvedEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t d
                        bool allowFullDocumentReparse, bool insertBeforePointDraft,
                        SourceEditResult& outResult) {
   if (ApplyResolvedEditCore(impl, docStart, docEnd, replacement, candidatePane,
-                            allowFullDocumentReparse, outResult)) {
+                            allowFullDocumentReparse, insertBeforePointDraft, outResult)) {
     return true;
   }
   const bool prologDraftBlocksEntity =
@@ -2849,8 +2950,9 @@ bool TryRetryOneDraft(SourceViewImpl& impl, const SourceDraft& draft,
   impl.activeFoldedDrafts.clear();
   impl.activeFoldedDrafts.emplace_back(draft.start, draft.end);
   SourceEditResult result;
-  const bool applied = ApplyResolvedEditCore(impl, draft.start, draft.end, draft.text,
-                                             candidatePane, allowFullDocumentReparse, result);
+  const bool applied =
+      ApplyResolvedEditCore(impl, draft.start, draft.end, draft.text, candidatePane,
+                            allowFullDocumentReparse, /*insertBeforePointDraft=*/false, result);
   impl.activeFoldedDrafts.clear();
   return applied;
 }
@@ -3024,6 +3126,13 @@ bool TryResolveCleanPaneEdit(const SourceViewImpl& impl, std::size_t paneStart, 
                                   replacement, outResolved);
 }
 
+std::optional<std::pair<std::size_t, std::size_t>> ConsumePendingRetryScope(SourceViewImpl& impl) {
+  if (std::exchange(impl.hasDeferredDraftRetry, false)) {
+    return std::nullopt;
+  }
+  return impl.lastAcceptedRetryScope;
+}
+
 bool TryRestoreFoldedDraftToCleanSource(SourceViewImpl& impl,
                                         const SourceDraftList::ResolvedPaneEdit& resolved,
                                         const std::string& candidatePane,
@@ -3050,8 +3159,10 @@ bool TryRestoreFoldedDraftToCleanSource(SourceViewImpl& impl,
   result.keptAsDraft = false;
   result.limitExceeded = false;
   result.sourceVersion = impl.sourceVersion;
-  if (!deferDraftRetry && !impl.drafts.empty()) {
-    (void)impl.retryDraftsImpl(allowFullDocumentReparse, impl.lastAcceptedRetryScope);
+  if (impl.drafts.empty()) {
+    impl.hasDeferredDraftRetry = false;
+  } else if (!deferDraftRetry) {
+    (void)impl.retryDraftsImpl(allowFullDocumentReparse, ConsumePendingRetryScope(impl));
   }
   return true;
 }
@@ -3099,8 +3210,10 @@ void FinalizeAcceptedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
   if (impl.sourceText == candidatePane) {
     impl.drafts.clear();
   }
-  if (!edit.deferDraftRetry && !impl.drafts.empty()) {
-    (void)impl.retryDraftsImpl(edit.allowFullDocumentReparse, impl.lastAcceptedRetryScope);
+  if (impl.drafts.empty()) {
+    impl.hasDeferredDraftRetry = false;
+  } else if (!edit.deferDraftRetry) {
+    (void)impl.retryDraftsImpl(edit.allowFullDocumentReparse, ConsumePendingRetryScope(impl));
   }
 }
 
@@ -3144,6 +3257,12 @@ void RecordEditAsDraft(SourceViewImpl& impl, const SourceDraftList::ResolvedPane
               resolved.foldedDraftRanges, diagnostic, result.limitExceeded, result);
 }
 
+void RecordDeferredRetryIfNeeded(SourceViewImpl& impl, const SourceEdit& edit) {
+  if (edit.deferDraftRetry && !impl.drafts.empty()) {
+    impl.hasDeferredDraftRetry = true;
+  }
+}
+
 void ApplyPreparedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
                            SourceDraftList::ResolvedPaneEdit& resolved, std::size_t candidateSize,
                            SourceEditResult& result) {
@@ -3185,9 +3304,57 @@ void ApplyPreparedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
       RecordEditAsDraft(impl, resolved, result);
     }
   }
+  RecordDeferredRetryIfNeeded(impl, edit);
 #ifndef NDEBUG
   ReconcilePaneMismatch(impl, ensureCandidatePane());
 #endif
+}
+
+bool ValidateAcceptedDocumentEdit(const SourceViewImpl& impl, std::size_t currentPaneSize,
+                                  std::size_t docStart, std::size_t docEnd,
+                                  std::string_view replacement, SourceEditResult& result) {
+  if (docStart > docEnd || docEnd > impl.sourceText.size()) {
+    result.refused = true;
+    result.failureReason = SourceEditFailureReason::InvalidRange;
+    result.diagnostic = ParseDiagnostic::Error(
+        "Document edit range is out of bounds",
+        SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
+    return false;
+  }
+  const std::size_t removed = docEnd - docStart;
+  const std::size_t newDocSize = impl.sourceText.size() - removed + replacement.size();
+  const std::size_t newPaneSize = currentPaneSize - removed + replacement.size();
+  const std::size_t currentTotal = std::max(impl.sourceText.size(), currentPaneSize);
+  const std::size_t newTotal = std::max(newDocSize, newPaneSize);
+  if (newTotal > impl.options.maximumSourceSize && newTotal > currentTotal) {
+    result.refused = true;
+    result.limitExceeded = true;
+    result.failureReason = SourceEditFailureReason::SourceSizeLimit;
+    result.diagnostic = ParseDiagnostic::Error(
+        "Source text exceeds maximum configured size",
+        SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
+    return false;
+  }
+  return true;
+}
+
+void RewindPendingByteDeltas(SourceViewImpl& impl, std::size_t prevSize, bool prevOverflowed) {
+  if (prevOverflowed || impl.pendingByteDeltasOverflowed) {
+    return;
+  }
+  for (std::size_t i = prevSize; i < impl.pendingByteDeltas.size(); ++i) {
+    const SourceByteDelta& delta = impl.pendingByteDeltas[i];
+    const std::size_t bytes = delta.newText.size() + delta.oldText.size();
+    impl.pendingByteDeltasBytes =
+        impl.pendingByteDeltasBytes >= bytes ? impl.pendingByteDeltasBytes - bytes : 0;
+  }
+  impl.pendingByteDeltas.resize(prevSize);
+}
+
+bool IsAcceptedDocumentNoOp(const SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
+                            std::string_view replacement) {
+  return docEnd - docStart == replacement.size() &&
+         std::string_view(impl.sourceText).substr(docStart, replacement.size()) == replacement;
 }
 
 }  // namespace
@@ -3229,6 +3396,62 @@ SourceEditResult SourceView::applyEdit(const SourceEdit& edit) {
   return result;
 }
 
+SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std::size_t docEnd,
+                                                       std::string_view replacement) {
+  SourceEditResult result;
+  result.sourceVersion = impl_->sourceVersion;
+  SVGDocumentHandle heldState = impl_->document.handle();
+  std::optional<DocumentWriteAccess> access = AcquireSourceViewWriteAccess(heldState, result);
+  if (!access.has_value()) {
+    return result;
+  }
+  const std::uint64_t prevDomMutationCount = impl_->domMutationCount;
+  DocumentMutationBatch batch(access->documentState(), /*commitOnScopeExit=*/true);
+  struct CancelUnchangedBatch {
+    DocumentMutationBatch& batch;
+    const SourceViewImpl& impl;
+    std::uint64_t prevCount;
+    ~CancelUnchangedBatch() {
+      if (impl.domMutationCount == prevCount) {
+        batch.cancel();
+      }
+    }
+  } cancelGuard{batch, *impl_, prevDomMutationCount};
+  const std::size_t currentPane = impl_->drafts.empty() ? impl_->sourceText.size() : paneSize();
+  if (!ValidateAcceptedDocumentEdit(*impl_, currentPane, docStart, docEnd, replacement, result)) {
+    return result;
+  }
+  if (IsAcceptedDocumentNoOp(*impl_, docStart, docEnd, replacement)) {
+    result.accepted = true;
+    return result;
+  }
+  std::string candidateDoc = impl_->sourceText;
+  std::string oldSlice = impl_->sourceText.substr(docStart, docEnd - docStart);
+  const std::size_t prevDeltasSize = impl_->pendingByteDeltas.size();
+  const bool prevDeltasOverflowed = impl_->pendingByteDeltasOverflowed;
+  candidateDoc.replace(docStart, docEnd - docStart, replacement);
+  SourceDraftList savedDrafts = std::move(impl_->drafts);
+  impl_->drafts.clear();
+  const bool applied = ApplyResolvedEdit(*impl_, docStart, docEnd, replacement, candidateDoc,
+                                         /*allowFullDocumentReparse=*/true,
+                                         /*insertBeforePointDraft=*/false, result);
+  if (applied) {
+    const std::size_t paneStart = savedDrafts.documentToPaneOffset(docStart);
+    savedDrafts.shiftAfterDocumentEdit(docStart, docEnd - docStart, replacement.size());
+    RewindPendingByteDeltas(*impl_, prevDeltasSize, prevDeltasOverflowed);
+    impl_->appendPendingByteDelta(SourceByteDelta{.start = docStart,
+                                                  .paneStart = paneStart,
+                                                  .oldLength = docEnd - docStart,
+                                                  .newText = std::string(replacement),
+                                                  .oldText = std::move(oldSlice)});
+  } else {
+    result.accepted = false;
+    result.keptAsDraft = false;
+  }
+  impl_->drafts = std::move(savedDrafts);
+  return result;
+}
+
 std::size_t SourceView::retryDrafts() {
   SVGDocumentHandle heldState = impl_->document.handle();
   if (heldState->currentThreadHasReadAccess() && !heldState->currentThreadHasWriteAccess()) {
@@ -3237,6 +3460,7 @@ std::size_t SourceView::retryDrafts() {
   DocumentWriteAccess access = heldState->write();
   const std::uint64_t prevDomMutationCount = impl_->domMutationCount;
   DocumentMutationBatch batch(access.documentState(), /*commitOnScopeExit=*/true);
+  impl_->hasDeferredDraftRetry = false;
   const std::size_t applied = impl_->retryDraftsImpl();
   if (impl_->domMutationCount == prevDomMutationCount) {
     batch.cancel();

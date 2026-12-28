@@ -640,12 +640,7 @@ void CompareElementAttributePositions(const XMLNode& editedNode, const XMLNode& 
 
 void CompareNamedRange(std::string_view label, const std::optional<SourceRange>& eRange,
                        const std::optional<SourceRange>& fRange, std::size_t sourceSize,
-                       const std::string& path, ParityReport& report,
-                       bool allowMissingWhenFreshMissing = false) {
-  // Entity-expanded Data nodes have no source location in either parse.
-  if (allowMissingWhenFreshMissing && !eRange.has_value() && !fRange.has_value()) {
-    return;
-  }
+                       const std::string& path, ParityReport& report) {
   if (!RangeInBounds(eRange, sourceSize)) {
     Record(report, ParityMismatchCategory::NodePositions, path,
            std::string(label) + " out of bounds: " + FormatRange(eRange));
@@ -693,7 +688,7 @@ void CompareSingleNodePositions(const LogicalChild& editedEntry, const LogicalCh
   const XMLNode& editedNode = editedEntry.rawNodes.front();
   const XMLNode& freshNode = freshEntry.rawNodes.front();
   CompareNamedRange("nodeLocation", editedNode.getNodeLocation(), freshNode.getNodeLocation(),
-                    sourceSize, path, report, editedEntry.type == XMLNode::Type::Data);
+                    sourceSize, path, report);
   if (editedEntry.type == XMLNode::Type::Element) {
     CompareNamedRange("openingTagLocation", editedNode.getOpeningTagLocation(),
                       freshNode.getOpeningTagLocation(), sourceSize, path, report);

@@ -257,6 +257,22 @@ StructuredApplyResult TryApplyStructuredSourceEdit(EditorApp& app, std::string_v
       .keptAsDraft = !result.applied && app.document().lastSourceEditKeptAsDraft()};
 }
 
+std::string_view PaneBaselineForStructuredChange(const EditorApp& app,
+                                                 std::string_view previousSource,
+                                                 std::string_view newSource, std::string& storage) {
+  if (!app.hasDocument() || !app.document().hasSourceView() ||
+      !app.document().sourceView().hasDrafts()) {
+    return previousSource;
+  }
+  storage = app.document().sourceView().paneText();
+  if (!storage.empty() && storage.back() == '\n' &&
+      (newSource.empty() || newSource.back() != '\n') &&
+      (previousSource.empty() || previousSource.back() != '\n')) {
+    storage.pop_back();
+  }
+  return storage;
+}
+
 /// Apply a whole-text change as one edit through `SourceView`.
 StructuredApplyResult TryApplyStructuredSourceChange(EditorApp& app,
                                                      std::string_view previousSource,
@@ -266,12 +282,8 @@ StructuredApplyResult TryApplyStructuredSourceChange(EditorApp& app,
     app.document().discardRefusedEditDiagnostic();
   }
   std::string paneBaseline;
-  std::string_view baseline = previousSource;
-  if (app.hasDocument() && app.document().hasSourceView() &&
-      app.document().sourceView().hasDrafts()) {
-    paneBaseline = app.document().sourceView().paneText();
-    baseline = paneBaseline;
-  }
+  const std::string_view baseline =
+      PaneBaselineForStructuredChange(app, previousSource, newSource, paneBaseline);
   std::optional<SourceTextEdit> edit = BuildSingleSourceTextEdit(baseline, newSource);
   if (!edit.has_value()) {
     return {};

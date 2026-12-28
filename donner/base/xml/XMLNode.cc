@@ -348,13 +348,18 @@ const donner::components::TreeObserver* GetTreeObserver(EntityHandle handle) {
   return ctx != nullptr ? ctx->observer : nullptr;
 }
 
+bool HasConcreteByteOffsets(const std::optional<SourceRange>& range) {
+  return range.has_value() && range->start.offset.has_value() && range->end.offset.has_value();
+}
+
 std::optional<SourceRange> XMLNode::getNodeLocation() const {
   const EntityHandle handle = liveHandle();
   if (const auto* observer = GetTreeObserver(handle)) {
     return observer->nodeRange(handle);
   }
   if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
-    if (loc->startOffset.has_value() && loc->endOffset.has_value()) {
+    if (loc->startOffset.has_value() && loc->endOffset.has_value() &&
+        loc->startOffset->offset.has_value() && loc->endOffset->offset.has_value()) {
       const SourceRange range{*loc->startOffset, *loc->endOffset};
       return type() == Type::Data ? TextRangeWithoutSiblings(handle, range) : range;
     }
@@ -368,7 +373,7 @@ std::optional<SourceRange> XMLNode::getOpeningTagLocation() const {
     return observer->openingTagRange(handle);
   }
   if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
-    return loc->openingTagRange;
+    return HasConcreteByteOffsets(loc->openingTagRange) ? loc->openingTagRange : std::nullopt;
   }
   return std::nullopt;
 }
@@ -379,7 +384,7 @@ std::optional<SourceRange> XMLNode::getClosingTagLocation() const {
     return observer->closingTagRange(handle);
   }
   if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
-    return loc->closingTagRange;
+    return HasConcreteByteOffsets(loc->closingTagRange) ? loc->closingTagRange : std::nullopt;
   }
   return std::nullopt;
 }
@@ -390,7 +395,7 @@ std::optional<SourceRange> XMLNode::getValueLocation() const {
     return observer->valueRange(handle);
   }
   if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
-    if (!loc->valueRange.has_value()) {
+    if (!HasConcreteByteOffsets(loc->valueRange)) {
       return std::nullopt;
     }
     if (type() == Type::Data) {

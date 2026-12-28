@@ -2727,6 +2727,7 @@ bool EditorApp::applyElementMove(svg::SVGElement element, svg::SVGElement parent
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = std::string(undoLabel),
         .beforeSource = std::string(document_.sourceText()),
+        .beforePane = document_.paneText(),
         .selectionBefore = CaptureSelectionOffsets(document_, selection_),
     };
   }
@@ -2859,6 +2860,7 @@ bool EditorApp::renameSelectedElement(std::string_view newId) {
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = "Rename element",
         .beforeSource = std::string(document_.sourceText()),
+        .beforePane = document_.paneText(),
         .selectionBefore = CaptureSelectionOffsets(document_, selection_),
     };
   }
@@ -3287,6 +3289,7 @@ bool EditorApp::applyPathOperation(PathOperationKind operation) {
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = "Path operation",
         .beforeSource = std::string(document_.sourceText()),
+        .beforePane = document_.paneText(),
         .selectionBefore = CaptureSelectionOffsets(document_, selected),
     };
   }
@@ -3376,6 +3379,7 @@ bool EditorApp::unbundleCompoundPath(std::optional<svg::SVGElement> target) {
     pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
         .label = "Unbundle compound path",
         .beforeSource = std::string(document_.sourceText()),
+        .beforePane = document_.paneText(),
         .selectionBefore = CaptureSelectionOffsets(document_, sourceSelection),
     };
   }
