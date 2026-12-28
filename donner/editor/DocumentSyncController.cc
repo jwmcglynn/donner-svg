@@ -22,11 +22,9 @@ namespace {
 
 constexpr float kTextChangeDebounceSeconds = 0.15f;
 
-// Classify the source buffer rather than parsed CSS rules: an author may be creating a new rule
-// or pausing in an incomplete declaration, and those states still need immediate dispatch on the
-// next keystroke. XMLTokenizer recovers from incomplete markup and ignores comment text that
-// merely resembles a <style> tag. This path reads only the editor's text buffer, never the DOM
-// while the render worker may own it.
+/// Whether the cursor is in the text of a `<style>` element. This reads only \p source, never the
+/// DOM, which the render worker may own. It tokenizes the text instead of using the parsed CSS
+/// rules, because a rule that the author has just started must also count.
 bool IsCursorInStylesheetText(std::string_view source, std::size_t cursorOffset) {
   bool inStyle = false;
   bool inTag = false;
@@ -420,7 +418,8 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
   const bool wasRefused = sourceTextRefused_;
   std::vector<SourceEditIntent> intents = std::exchange(pendingSourceEditIntents_, {});
   if (wasRefused) {
-    // The pane also holds edits that the document refused, so the intents do not fit its source.
+    // INVARIANT: Drop the intents. The pane also holds edits that the document refused, so their
+    // offsets do not fit its source.
     intents.clear();
     if (const auto edit = BuildSingleSourceMirrorEdit(previousSourceText_, newSource)) {
       intents.push_back(SourceEditIntent{.offset = edit->offset,
@@ -497,7 +496,8 @@ std::vector<xml::XMLSourceDelta> DocumentSyncController::takeSourceDeltasOrMirro
     return std::move(*sourceDeltas);
   }
 
-  // Too many deltas accumulated to keep; the whole source replaces them.
+  // INVARIANT: Copy the whole source here. The document dropped its deltas because there were too
+  // many, so nothing else brings those edits to the pane.
   (void)mirrorWholeSource(app, textEditor);
   return {};
 }
@@ -585,8 +585,8 @@ std::optional<TextPatch> BuildTransformWritebackPatch(
 void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& selectTool,
                                                     TextEditor& textEditor) {
   const AsyncSVGDocument::FlushResult& lastFlush = app.document().lastFlushResult();
-  // Take every delta flushed since the last mirror, not only the latest flush's: tools flush their
-  // own edits, and any later flush (even a no-op) resets lastFlushResult() before this runs.
+  // INVARIANT: Take every delta since the last mirror, not only those of the last flush. Tools
+  // flush their own edits, and any later flush resets lastFlushResult() before this runs.
   const std::vector<xml::XMLSourceDelta> sourceDeltas =
       takeSourceDeltasOrMirrorWholeSource(app, textEditor);
   bool handledSourceDeltas = false;
@@ -661,7 +661,8 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
 
   if (app.hasDocument() && app.document().document().hasSourceStore()) {
     svg::SVGDocument& document = app.document().document();
-    // Text that the document refused stays in the pane, as long as nothing has to go there.
+    // INVARIANT: Do not copy the whole source over text that the document refused, unless a delta
+    // has to go to the pane. The user would lose that text.
     bool mirroredSourceDeltas = sourceTextRefused_;
     for (const auto& writeback : pendingTransformWritebacks_) {
       std::optional<svg::SVGElement> element =
