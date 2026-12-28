@@ -521,7 +521,7 @@ struct ComputedTextComponent {
   SmallVector<TextSpan, 1> spans;
   /// The box of the text element on the first line, as a span without text that has the
   /// `::first-line` style. It sets the least height of that line, also if all text is in tspans.
-  /// Null without a `::first-line` rule.
+  /// Null without a `::first-line` rule, or if a resource budget refuses the style.
   std::shared_ptr<const TextSpan> firstLineRootBox;
   /// True when some span holds a \ref TextSpan::fillPatternSlot or \ref
   /// TextSpan::strokePatternSlot, so a draw that stages no span pattern has to clear them.

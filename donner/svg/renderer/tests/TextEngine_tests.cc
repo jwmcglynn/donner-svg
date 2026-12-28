@@ -8566,6 +8566,37 @@ TEST(TextEngineTest, RefusedFirstLetterStyleOfAUseOccurrenceDoesNotSetTheLineHei
       << "the tspan's own size does not count";
 }
 
+TEST(TextEngineTest, FirstLineOfAUseOccurrenceIsAtLeastAsTallAsTheTextElementsBoxOnIt) {
+  constexpr std::string_view kSizes =
+      "#t, #u { font-size: 40px; line-height: 1.2; inline-size: 100px; }"
+      "#s, #v { font-size: 10px; }";
+  const auto firstAndSecond = [&](std::string_view rule,
+                                  const components::StyleResourceBudget::Limits& limits = {}) {
+    std::vector<double> distances = OccurrenceLineDistances(
+        std::string(kSizes) + std::string(rule),
+        R"(<tspan id="s">several words that wrap onto a few lines</tspan>)", limits);
+    EXPECT_THAT(distances, testing::SizeIs(testing::Ge(2u)));
+    distances.resize(2);
+    return distances;
+  };
+  const auto near = [](double first, double second) {
+    return testing::ElementsAre(testing::DoubleNear(first, 1e-3),
+                                testing::DoubleNear(second, 1e-3));
+  };
+  constexpr std::string_view kLineHeightRule = "#t::first-line { line-height: 60px; }";
+
+  EXPECT_THAT(firstAndSecond(""), near(48.0, 48.0));
+  EXPECT_THAT(firstAndSecond("#t::first-line { fill: red; }"), near(48.0, 48.0));
+  EXPECT_THAT(firstAndSecond(kLineHeightRule), near(60.0, 48.0));
+
+  // Without the style of the first line, its box is the box of the other lines.
+  EXPECT_THAT(firstAndSecond(kLineHeightRule, NoStyleCopies()), near(48.0, 48.0));
+  EXPECT_THAT(firstAndSecond(kLineHeightRule, NoRuleApplications()), near(48.0, 48.0));
+  components::StyleResourceBudget::Limits noTextCopies;
+  noTextCopies.occurrenceTextCopyBytes = 1;
+  EXPECT_THAT(firstAndSecond(kLineHeightRule, noTextCopies), near(48.0, 48.0));
+}
+
 TEST(TextEngineTest, FirstLineMixedCalcLetterSpacingBindsFontMetricsAtPseudoSize) {
   ParseWarningSink warnings;
   const std::string svg = R"(

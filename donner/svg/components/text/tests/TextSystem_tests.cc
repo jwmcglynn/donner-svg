@@ -2182,6 +2182,7 @@ TEST_F(TextSystemTest, FirstLinePseudoSpansShareSnapshotsAndRespectRetainedStyle
   TextSystem().instantiateComputedComponent(EntityHandle(registry, textEntity), warningSink);
   const auto& rejectedComputed = registry.get<ComputedTextComponent>(textEntity);
   EXPECT_EQ(pseudo->retainedStyleBytes->retainedBytes(), 0u);
+  EXPECT_EQ(rejectedComputed.firstLineRootBox, nullptr);
   for (const auto& span : rejectedComputed.spans) {
     EXPECT_EQ(span.pseudoStyle, nullptr);
     EXPECT_FALSE(span.hasFirstLinePseudoStyle);
