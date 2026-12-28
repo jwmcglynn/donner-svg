@@ -944,17 +944,17 @@ TEST(DocumentParityTests, Issue3410_LinkInTextKeepsWhitespaceInSource) {
   ExpectSameTextAsFreshParse(doc, beforeMove);
 }
 
-TEST(DocumentParityTests, Issue3410_DescriptionKeepsWhitespaceInSource) {
-  for (const std::string_view tag : {"title", "desc"}) {
+TEST(DocumentParityTests, Issue3410_ElementsWithoutDrawnTextKeepWhitespaceInSource) {
+  for (const std::string_view tag : {"title", "desc", "metadata", "style"}) {
     SCOPED_TRACE(tag);
     const std::string name(tag);
     SVGDocument doc = MustParseSVG("<svg xmlns=\"http://www.w3.org/2000/svg\"><" + name +
-                                   " id=\"d\">a\n</" + name + "></svg>");
+                                   " id=\"d\">a{}\n</" + name + "></svg>");
     SVGElement description = *doc.querySelector("#d");
     description.appendChild(CreateTSpan(doc, "s"));
-    EXPECT_THAT(description.textContent(), Eq("a\n"));
+    EXPECT_THAT(description.textContent(), Eq("a{}\n"));
     SVGDocument fresh = MustParseSVG(doc.source());
-    EXPECT_THAT(fresh.querySelector("#d")->textContent(), Eq("a\n"));
+    EXPECT_THAT(fresh.querySelector("#d")->textContent(), Eq("a{}\n"));
   }
 }
 
