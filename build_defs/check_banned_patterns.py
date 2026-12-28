@@ -1152,7 +1152,6 @@ _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/svg/parser/tests/PointsListParser_tests.cc": 1,
     "donner/svg/parser/tests/SVGParser_tests.cc": 3,
     "donner/svg/properties/PropertyRegistry.cc": 1,
-    "donner/svg/renderer/RenderingContext.cc": 1,
     "donner/svg/tests/SVGFilterElement_tests.cc": 2,
     "donner/svg/tests/SVGPatternElement_tests.cc": 2,
 }
