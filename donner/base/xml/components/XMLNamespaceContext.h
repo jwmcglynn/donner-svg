@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -17,7 +18,6 @@
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
 #include "donner/base/Utils.h"
-#include "donner/base/VectorMap.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -86,7 +86,7 @@ public:
     }
 
     const LockGuard lock(mutex_);
-    declarations_[entity].insertOrAssign(prefix.value(), uri);
+    declarations_[entity].insert_or_assign(prefix.value(), uri);
     recordDeclarationMutationLookup(entity);
     invalidateScopes();
   }
@@ -150,7 +150,7 @@ public:
       return prefix == "xml" ? std::make_optional(RcString(kXmlNamespaceUri)) : std::nullopt;
     }
 
-    if (const auto* match = scope.find(prefix); match != scope.end()) {
+    if (const auto match = scope.find(prefix); match != scope.end()) {
       return match->second;
     }
 
@@ -212,8 +212,9 @@ public:
 
 private:
   /// Namespace declarations made by a single element, mapping prefix to URI. The default
-  /// namespace (`xmlns="..."`) uses an empty prefix.
-  using DeclarationMap = VectorMap<RcString, RcString>;
+  /// namespace (`xmlns="..."`) uses an empty prefix. An element can have thousands of them, so a
+  /// lookup must not search all.
+  using DeclarationMap = std::map<RcString, RcString>;
 
   /// Every prefix in scope for an element: its own declarations layered over its ancestors'.
   using ScopeMap = DeclarationMap;
@@ -260,7 +261,7 @@ private:
     Entity current = entity;
     while (current != entt::null && remaining > 0) {
       if (const auto* declarations = findDeclarations(current)) {
-        if (const auto* match = declarations->find(prefix); match != declarations->end()) {
+        if (const auto match = declarations->find(prefix); match != declarations->end()) {
           return match->second;
         }
       }
@@ -452,7 +453,7 @@ private:
     auto extended = std::make_shared<CachedScope>();
     extended->bindings = parentScope->bindings;
     for (const auto& [prefix, uri] : *declarations) {
-      extended->bindings.insertOrAssign(prefix, uri);
+      extended->bindings.insert_or_assign(prefix, uri);
     }
 
     if (extended->bindings.size() > maximumCachedScopeBindings_ - cachedScopeBindings_) {
