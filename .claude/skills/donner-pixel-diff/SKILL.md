@@ -29,6 +29,10 @@ workspace-relative.
   `"donner/editor/tests/testdata/layer_thumbnails/donner_splash_donner.png"`).
 - `CompareBitmapToBitmap(actual, expected, testLabel, params)` — when ground truth is another live
   code path (e.g. replay output vs. a direct `svg::Renderer` render) rather than a committed file.
+- `IdentityMismatchCount(actual, expected, testLabel)` returns how many pixels differ under identity
+  parameters. Use it when a test requires a difference (a premise or a negative control), because it
+  writes no images. Do not capture the failure of `CompareBitmapToBitmap` for that: each expected
+  difference would leave four PNGs in the undeclared outputs of a passing test.
 - Params (`BitmapGoldenCompareParams`): default is `threshold = 0.02`, `maxMismatchedPixels = 100`,
   `includeAntiAliasing = false`. **New tests must use `PixelmatchIdentityParams()`** (threshold 0,
   0 mismatched pixels allowed, anti-aliased pixels counted too). Any looser tolerance must go
