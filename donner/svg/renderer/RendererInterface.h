@@ -416,17 +416,30 @@ public:
     std::size_t shadowEntities = kMaximumShadowEntities;  ///< Shadow entities.
   };
 
+  /// What one frame has used so far.
+  struct FrameUsage {
+    std::size_t attempts = 0;                ///< Graph attempts.
+    std::size_t graphs = 0;                  ///< Graphs whose nodes were reserved.
+    std::size_t nodes = 0;                   ///< Reserved graph nodes.
+    std::uint64_t imageBytes = 0;            ///< Reserved source-image bytes.
+    std::uint64_t materializationBytes = 0;  ///< Reserved materialized-image bytes.
+    std::uint64_t payloadBytes = 0;          ///< Reserved filter payload bytes.
+    std::size_t shadowEntities = 0;          ///< Reserved shadow entities.
+    bool rejected = false;                   ///< Whether a capacity check has failed.
+  };
+
+  /// What this frame has used so far.
+  [[nodiscard]] FrameUsage frameUsage() const { return usage_; }
+
+  /// Gives back everything that was reserved since \p usage was read. Cached images stay. Call it
+  /// only when the prepared graphs since then are gone.
+  /// @param usage Earlier result of \ref frameUsage in the same frame.
+  void restoreFrameUsage(const FrameUsage& usage) { usage_ = usage; }
+
   /// Clears per-frame counters and the sticky rejection state.
   void reset() {
     pruneCachedImages();
-    attempts_ = 0;
-    graphs_ = 0;
-    nodes_ = 0;
-    imageBytes_ = 0;
-    materializationBytes_ = 0;
-    payloadBytes_ = 0;
-    shadowEntities_ = 0;
-    rejected_ = false;
+    usage_ = {};
     cacheHits_ = 0;
     cacheMisses_ = 0;
   }
@@ -451,62 +464,64 @@ public:
 
   /// Records one graph attempt, or latches rejection when the attempt cap is exhausted.
   [[nodiscard]] bool beginGraph() {
-    if (rejected_ || attempts_ >= limits_.graphs) {
-      rejected_ = true;
+    if (usage_.rejected || usage_.attempts >= limits_.graphs) {
+      usage_.rejected = true;
       return false;
     }
-    ++attempts_;
+    ++usage_.attempts;
     return true;
   }
 
   /// Reserves graph nodes and counts a prepared graph on success.
   [[nodiscard]] bool reserveNodes(std::size_t count) {
-    if (!reserveCounter(nodes_, count, limits_.nodes)) {
+    if (!reserveCounter(usage_.nodes, count, limits_.nodes)) {
       return false;
     }
-    ++graphs_;
+    ++usage_.graphs;
     return true;
   }
 
   /// Reserves source-image bytes against the aggregate image limit.
   [[nodiscard]] bool reserveImageBytes(std::uint64_t count) {
-    return reserveCounter(imageBytes_, count, limits_.imageBytes);
+    return reserveCounter(usage_.imageBytes, count, limits_.imageBytes);
   }
 
   /// Reserves bytes for source-image materialization.
   [[nodiscard]] bool reserveMaterializationBytes(std::uint64_t count) {
-    return reserveCounter(materializationBytes_, count, limits_.materializationBytes);
+    return reserveCounter(usage_.materializationBytes, count, limits_.materializationBytes);
   }
 
   /// Reserves retained filter payload bytes.
   [[nodiscard]] bool reservePayloadBytes(std::uint64_t count) {
-    return reserveCounter(payloadBytes_, count, limits_.payloadBytes);
+    return reserveCounter(usage_.payloadBytes, count, limits_.payloadBytes);
   }
 
   /// Reserves entities created while preparing filter shadows.
   [[nodiscard]] bool reserveShadowEntities(std::size_t count) {
-    return reserveCounter(shadowEntities_, count, limits_.shadowEntities);
+    return reserveCounter(usage_.shadowEntities, count, limits_.shadowEntities);
   }
 
   /// Number of graph attempts in this frame.
-  [[nodiscard]] std::size_t attempts() const { return attempts_; }
+  [[nodiscard]] std::size_t attempts() const { return usage_.attempts; }
   /// Number of graphs whose nodes were successfully reserved.
-  [[nodiscard]] std::size_t graphs() const { return graphs_; }
+  [[nodiscard]] std::size_t graphs() const { return usage_.graphs; }
   /// Aggregate reserved graph nodes.
-  [[nodiscard]] std::size_t nodes() const { return nodes_; }
+  [[nodiscard]] std::size_t nodes() const { return usage_.nodes; }
   /// Aggregate reserved source-image bytes.
-  [[nodiscard]] std::uint64_t imageBytes() const { return imageBytes_; }
+  [[nodiscard]] std::uint64_t imageBytes() const { return usage_.imageBytes; }
   /// Aggregate reserved materialized-image bytes.
-  [[nodiscard]] std::uint64_t materializationBytes() const { return materializationBytes_; }
+  [[nodiscard]] std::uint64_t materializationBytes() const { return usage_.materializationBytes; }
   /// Aggregate reserved filter payload bytes.
-  [[nodiscard]] std::uint64_t payloadBytes() const { return payloadBytes_; }
+  [[nodiscard]] std::uint64_t payloadBytes() const { return usage_.payloadBytes; }
   /// Aggregate reserved shadow entities.
-  [[nodiscard]] std::size_t shadowEntities() const { return shadowEntities_; }
+  [[nodiscard]] std::size_t shadowEntities() const { return usage_.shadowEntities; }
   /// Whether a capacity check has failed in this frame.
-  [[nodiscard]] bool rejected() const { return rejected_; }
+  [[nodiscard]] bool rejected() const { return usage_.rejected; }
   /// Source-image bytes that can still be reserved in this frame; zero once a check has failed.
   [[nodiscard]] std::uint64_t remainingImageBytes() const {
-    return rejected_ || imageBytes_ >= limits_.imageBytes ? 0 : limits_.imageBytes - imageBytes_;
+    return usage_.rejected || usage_.imageBytes >= limits_.imageBytes
+               ? 0
+               : limits_.imageBytes - usage_.imageBytes;
   }
 
   /// Tightens test limits without raising any existing capacity.
@@ -594,8 +609,8 @@ private:
 
   template <typename T>
   [[nodiscard]] bool reserveCounter(T& consumed, T count, T limit) {
-    if (rejected_ || consumed > limit || count > limit - consumed) {
-      rejected_ = true;
+    if (usage_.rejected || consumed > limit || count > limit - consumed) {
+      usage_.rejected = true;
       return false;
     }
     consumed += count;
@@ -603,14 +618,7 @@ private:
   }
 
   Limits limits_;
-  std::size_t attempts_ = 0;
-  std::size_t graphs_ = 0;
-  std::size_t nodes_ = 0;
-  std::uint64_t imageBytes_ = 0;
-  std::uint64_t materializationBytes_ = 0;
-  std::uint64_t payloadBytes_ = 0;
-  std::size_t shadowEntities_ = 0;
-  bool rejected_ = false;
+  FrameUsage usage_;
   std::vector<CachedImageEntry> cachedImages_;
   std::uint64_t cachedImageBytes_ = 0;
   std::uint64_t cachedImageLimitBytes_ = kMaximumCachedImageBytes;

@@ -3614,10 +3614,14 @@ void RendererDriver::draw(SVGDocument& document) {
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
   if (document.threadingMode() == ThreadingMode::ConcurrentDom) {
     const ScopedFrameResourceScope resourceScope(renderer_);
+    const RendererFilterPreparationBudget::FrameUsage filterUsageBeforeCapture =
+        filterPreparationBudget_->frameUsage();
     RenderSnapshot snapshot = captureRenderSnapshot(document);
     if (IsIncomplete(snapshot)) {
       // INVARIANT: The limits of a snapshot bound its memory, not what a document shows. A document
-      // over a limit draws directly under document access.
+      // over a limit draws directly under document access, and prepares its filters again.
+      snapshot = RenderSnapshot();
+      filterPreparationBudget_->restoreFrameUsage(filterUsageBeforeCapture);
       std::optional<DocumentWriteAccess> access =
           acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
       if (!access) {
@@ -3784,6 +3788,8 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
   if (document.threadingMode() == ThreadingMode::ConcurrentDom) {
     const ScopedFrameResourceScope resourceScope(renderer_);
+    const RendererFilterPreparationBudget::FrameUsage filterUsageBeforeCapture =
+        filterPreparationBudget_->frameUsage();
     RenderSnapshot snapshot;
     {
       const ScopedCaptureSurfaces captureSurfaces(renderer_);
@@ -3807,6 +3813,8 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
       snapshotDriver.drawPreparedDocument(document, viewport, surfaceFromCanvas);
     }
     if (IsIncomplete(snapshot)) {
+      snapshot = RenderSnapshot();
+      filterPreparationBudget_->restoreFrameUsage(filterUsageBeforeCapture);
       std::optional<DocumentWriteAccess> access =
           acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
       if (!access) {
