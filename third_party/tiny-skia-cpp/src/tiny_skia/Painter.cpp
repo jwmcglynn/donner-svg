@@ -196,6 +196,9 @@ namespace {
 
 /// Donner addition: the box around the points of a transformed path, which may be infinite.
 struct PathExtent {
+  /// Half of a level. A pixel that is covered by less does not change.
+  static constexpr float kSmallestCoverage = 0.5f / 255.0f;
+
   float left = std::numeric_limits<float>::infinity();
   float top = std::numeric_limits<float>::infinity();
   float right = -std::numeric_limits<float>::infinity();
@@ -225,10 +228,8 @@ struct PathExtent {
     return of(corners, transform);
   }
 
-  /// Whether the area, with a line of \p lineWidth around it, can change a pixel. One covered by
-  /// less than half of a level cannot.
+  /// Whether the area, with a line of \p lineWidth around it, can change a pixel.
   bool hasVisibleArea(float lineWidth) const {
-    constexpr float kSmallestCoverage = 0.5f / 255.0f;
     return std::min(right - left + lineWidth, 1.0f) * std::min(bottom - top + lineWidth, 1.0f) >=
            kSmallestCoverage;
   }
@@ -249,6 +250,12 @@ struct PathExtent {
     return bounds.has_value() && bounds->roundOut().has_value();
   }
 };
+
+/// Width in pixels that \ref Painter::strokePath draws a hairline of \p coverage with. It ignores
+/// the coverage for a blend mode that cannot use it as an opacity.
+float drawnHairlineWidth(float coverage, BlendMode blendMode) {
+  return shouldPreScaleCoverage(blendMode) ? coverage : 1.0f;
+}
 
 }  // namespace
 
@@ -283,15 +290,24 @@ void detail::recordPathIfLost(LinearPathBudget* budget, const Path& path,
 }
 
 void detail::recordPathIfShaderIsLost(LinearPathBudget* budget, const Path& path,
-                                      const Paint& paint, IntSize size, float hairlineWidth) {
+                                      const Paint& paint, IntSize size,
+                                      std::optional<float> hairlineCoverage) {
   const std::optional<Rect> bounds = path.finiteBounds();
   if (budget == nullptr || !bounds.has_value() || paint.blendMode == BlendMode::Destination ||
       !losesShaderTransform(paint.shader)) {
     return;
   }
+  float lineWidth = 0.0f;
+  float outset = 0.0f;
+  if (hairlineCoverage.has_value()) {
+    lineWidth = drawnHairlineWidth(*hairlineCoverage, paint.blendMode);
+    outset = 1.0f;
+    if (lineWidth < PathExtent::kSmallestCoverage) {
+      return;
+    }
+  }
   const PathExtent extent = PathExtent::of(*bounds, Transform::identity());
-  if (extent.reaches(size, hairlineWidth > 0.0f ? 1.0f : 0.0f) &&
-      extent.hasVisibleArea(hairlineWidth)) {
+  if (extent.reaches(size, outset) && extent.hasVisibleArea(lineWidth)) {
     budget->recordLostPath();
   }
 }

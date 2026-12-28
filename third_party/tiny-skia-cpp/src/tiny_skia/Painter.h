@@ -104,10 +104,10 @@ void recordPathIfLost(LinearPathBudget* budget, const Path& path, const Transfor
 /// but \p paint has a shader whose transform cannot be inverted, so nothing is drawn. Both are in
 /// the space of the destination. A paint that keeps the destination as it is loses nothing, and
 /// neither does one that is mapped to a line or a point. Does nothing without a budget.
-/// @param hairlineWidth Width in pixels of the hairline that is drawn along the path, or zero if
-///   the path is filled.
+/// @param hairlineCoverage Result of \ref treatAsHairline if a hairline is drawn along the path, or
+///   `std::nullopt` if the path is filled.
 void recordPathIfShaderIsLost(LinearPathBudget* budget, const Path& path, const Paint& paint,
-                              IntSize size, float hairlineWidth = 0.0f);
+                              IntSize size, std::optional<float> hairlineCoverage = std::nullopt);
 
 /// @internal
 /// Donner addition: counts \p path in \p budget if its stroke can reach a destination of \p size,
