@@ -631,7 +631,8 @@ public:
 
   /**
    * Deliver a named event to declarative timing at exactly the given elements. Use this if event
-   * listeners ran before, because they can move or remove the elements that the event reaches.
+   * listeners ran before, because they can move or remove the elements that the event reaches. An
+   * ID in a timing value stands for the element that has it when this is called.
    *
    * @param name Event name, at most 128 bytes.
    * @param path Elements of this document that the event reaches, found before the listeners ran.
