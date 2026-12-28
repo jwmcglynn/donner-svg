@@ -202,8 +202,9 @@ struct SourceEntityKey {
   bool operator==(const SourceEntityKey& other) const = default;
 };
 
-// Font identities use weak ownership, so a destroyed source cannot alias a new source at the
-// same address. The pointer is used only for sources without an installed font-loading domain.
+/// Identifies the font-loading domain of a source. The weak ownership stops a destroyed source from
+/// matching a new one at the same address. The pointer is used only for a source without an
+/// installed domain.
 struct FontDomainKey {
   std::weak_ptr<const void> owner;
   Registry* uninitializedSource = nullptr;
@@ -236,8 +237,8 @@ struct FontSourceKey {
   bool operator==(const FontSourceKey& other) const = default;
 };
 
-// Conservative map-node/control-block allowances supplement the owned value sizes. The cap
-// accounts for weak keys as well as encoded bytes, including domains whose faces are refused.
+/// Conservative size of a map node or control block with its value. The limit counts weak keys as
+/// well as encoded bytes, also for domains whose faces are refused.
 template <typename Value>
 constexpr size_t SnapshotNodeBytes = sizeof(Value) + 4 * sizeof(void*);
 
@@ -354,7 +355,8 @@ public:
     if (!handle) {
       return {};
     }
-    // Entity IDs can collide across subdocuments; capture bytes once per source font.
+    // INVARIANT: Key by document and entity. Two sub-documents can use the same entity id, and one
+    // would replay with the font of the other.
     const FontSourceKey key{GetFontDomainKey(sourceRegistry), handle.entity()};
     if (const auto* it = capturedFonts_.find(key); it != capturedFonts_.end()) {
       return it->second;
@@ -388,8 +390,8 @@ public:
 #endif
 
   ResolvedClip mapClip(ResolvedClip clip) {
-    // Same rule as `drawPath`: a replayed clip must not carry a handle into the live document
-    // registry, so backends replaying a snapshot keep no per-clip state on its source entity.
+    // INVARIANT: A replayed clip carries no handle into the live registry, or a backend keeps state
+    // on an entity that can be gone.
     clip.sourceEntity = EntityHandle();
     if (clip.mask.has_value()) {
       clip.mask = mapMask(*clip.mask);
@@ -400,9 +402,9 @@ public:
   components::FilterGraph mapFilterGraph(components::FilterGraph filterGraph) {
     for (components::FilterNode& node : filterGraph.nodes) {
       if (auto* image = std::get_if<components::filter_primitive::Image>(&node.primitive)) {
-        // Snapshot replay must not lazy-render live SVG documents or same-document fragments.
-        // RendererDriver pre-renders those to imageData during capture when an offscreen backend
-        // is available; if not, replay treats the primitive as an unavailable image.
+        // INVARIANT: Drop the references of the image, or a replay renders a live document. The
+        // driver has already drawn them into `imageData` if the backend can render offscreen;
+        // otherwise the image is unavailable.
         image->svgSubDocument.reset();
         image->fragmentId = RcString();
       }
@@ -508,9 +510,8 @@ std::size_t CountReferenceToRegistry(const components::ResolvedMask& mask,
   return CountReferenceToRegistry(mask.reference, registry);
 }
 
+/// Counts the source entity and the mask of \p clip. Its clip path shapes hold no handles.
 std::size_t CountReferenceToRegistry(const ResolvedClip& clip, const Registry& registry) {
-  // The clip's source entity and its mask chain are the only handles a clip carries; clip path
-  // shapes hold none (see `ClipPathShape`).
   std::size_t count = CountReferenceToRegistry(clip.sourceEntity, registry);
   if (clip.mask.has_value()) {
     count += CountReferenceToRegistry(*clip.mask, registry);
@@ -583,7 +584,8 @@ void LoadPreparedTextFonts(PreparedTextDraw& prepared, const DrawTextCommand& co
       if (glyphFont != command.preparedGlyphFonts.end() && glyphFont->first == glyphOrdinal) {
         glyph.font = LoadSnapshotFont(manager, glyphFont->second, domain);
         if (!glyph.font) {
-          // Without its own face, the glyph id would select an unrelated glyph of the run's face.
+          // INVARIANT: Clear the glyph id with the face, or it selects an unrelated glyph of the
+          // face of the run.
           glyph.glyphIndex = 0;
         }
         ++glyphFont;
@@ -687,8 +689,8 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
             }
           },
           [&](const DrawTextCommand& value) {
-            // A refused domain still emits the command, but cannot borrow any other face or
-            // loading namespace. It has no retained key and is isolated for this draw.
+            // INVARIANT: A draw without a captured domain gets an empty registry of its own, or it
+            // could use the faces of another document.
             auto refusedDomain =
                 value.fontDomain ? nullptr : std::make_unique<SnapshotReplayFontState::Domain>();
             auto& domain =
@@ -1373,9 +1375,8 @@ void RenderSnapshotRecorder::drawPath(const PathShape& path, const StrokeParams&
   if (snapshot_.impl_->commandLimitExceeded) {
     return;
   }
-  // Share immutable snapshot-owned path payloads across repeated draws so instanced geometry does
-  // not duplicate full path buffers per command while staying valid after the source registry is
-  // gone. The source entity is dropped for the same reason.
+  // INVARIANT: The command owns its path and drops the source entity, because the source registry
+  // can be gone at replay. Repeated draws share one copy of the path.
   AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
                         snapshot_.impl_->commandLimitExceeded,
                         DrawPathCommand{pathDeduplicator_->intern(path), path.fillRule, stroke});
@@ -1430,9 +1431,8 @@ void RenderSnapshotRecorder::drawImage(const ImageResource& image, const ImagePa
     }
   }
   ImageParams snapshotParams = params;
-  // Same rule as `drawPath`: a replayed command must not carry a handle into the live document
-  // registry, so backends replaying a snapshot convert the image per draw instead of caching it
-  // on its source entity.
+  // INVARIANT: A replayed command carries no handle into the live registry, or a backend caches the
+  // image on an entity that can be gone.
   snapshotParams.sourceEntity = EntityHandle();
   AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
                         snapshot_.impl_->commandLimitExceeded,
@@ -1480,7 +1480,7 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
                               : SnapshotFont();
   };
   if (params.preparedTextDraw) {
-    // Keep the placed glyphs, but replace every source-registry font handle on replay.
+    // INVARIANT: Replace every font handle of the source registry, which can be gone at replay.
     auto prepared = std::make_shared<PreparedTextDraw>(*params.preparedTextDraw);
     command.preparedFonts.reserve(prepared->runs.size());
     size_t glyphOrdinal = 0;
@@ -1499,10 +1499,8 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
   }
   command.params.svgGlyphSelector = nullptr;
   if (params.svgGlyphSelector && command.fontDomain) {
-    // The selection names source-registry fonts. Record its order with captured faces once per
-    // root, and let every group draw of the root share the selection replay rebuilds from it.
-    // Without a font domain each replayed draw gets a temporary registry of its own, whose font
-    // entities mean nothing to another draw, so such a draw keeps a selection of its own.
+    // INVARIANT: Share a glyph selection only between draws with a font domain. A draw without one
+    // replays in a temporary registry, whose font entities mean nothing to another draw.
     auto& roots = snapshot_.impl_->svgGlyphRoots;
     const auto [root, inserted] = roots.try_emplace(params.svgGlyphSelector.get(),
                                                     snapshot_.impl_->recordedSvgGlyphRoots.size());
