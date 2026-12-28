@@ -427,7 +427,7 @@ text_layout	val:alignment-baseline/before-edge	legacy	low	S	yes
 text_layout	val:alignment-baseline/after-edge	legacy	low	S	yes
 text_layout	prop:baseline-shift	partial	low	S	yes
 text_layout	val:baseline-shift/baseline	legacy	low	S	yes
-text_layout	prop:vertical-align	partial	low	S	yes
+text_layout	prop:vertical-align	conformant	low	-	yes
 text_layout	prop:glyph-orientation-horizontal	not-applicable	-	-	yes
 text_layout	prop:glyph-orientation-vertical	conformant	-	-	yes
 text_layout	val:glyph-orientation-vertical/auto	conformant	-	-	yes
@@ -2401,10 +2401,10 @@ text_font_properties	val:baseline-shift/top	partial	low	S	yes
 text_font_properties	val:baseline-shift/center	partial	low	S	yes
 text_font_properties	val:baseline-shift/bottom	partial	low	S	yes
 text_font_properties	val:baseline-shift/baseline	legacy	low	-	yes
-text_font_properties	prop:vertical-align	partial	low	S	yes
+text_font_properties	prop:vertical-align	conformant	low	-	yes
 text_font_properties	val:vertical-align/first | last	conformant	low	-	yes
 text_font_properties	val:vertical-align/<'alignment-baseline'>	conformant	low	-	yes
-text_font_properties	val:vertical-align/<'baseline-shift'>	partial	low	S	yes
+text_font_properties	val:vertical-align/<'baseline-shift'>	conformant	low	-	yes
 text_font_properties	prop:baseline-source	not-applicable	low	-	no
 text_font_properties	val:baseline-source/auto	not-applicable	low	-	no
 text_font_properties	val:baseline-source/first	not-applicable	low	-	no

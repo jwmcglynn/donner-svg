@@ -861,6 +861,9 @@ constexpr std::pair<std::string_view, std::optional<DominantBaseline>> kVertical
     {"text-top", DominantBaseline::TextTop},
     {"sub", std::nullopt},
     {"super", std::nullopt},
+    {"top", std::nullopt},
+    {"center", std::nullopt},
+    {"bottom", std::nullopt},
     {"first", std::nullopt},
     {"last", std::nullopt},
 };
