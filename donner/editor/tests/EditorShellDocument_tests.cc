@@ -1041,6 +1041,88 @@ TEST(EditorShellTest, BrowserSaveCompletionUsesCanonicalCleanBaseline) {
             EditorShellTestAccess::Source(shell).getText());
 }
 
+TEST(EditorShellTest, SaveUnderAnotherNameChangesReferencesButNotTheSource) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+  <defs><rect id="a" width="10" height="10"/></defs><use href="saved.svg#a"/>
+</svg>)svg";
+  EditorShell shell(window, OptionsWithSource(kSource, "first.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string source = EditorShellTestAccess::Source(shell).getText();
+  const auto named = [&app](const char* href) {
+    const auto element = app.document().document().resolveFragment(href);
+    return element.has_value() ? element->id().str() : std::string();
+  };
+  EXPECT_EQ(named("first.svg#a"), "a");
+  EXPECT_EQ(named("saved.svg#a"), "");
+
+  EditorShellTestAccess::StageBrowserSave(shell);
+  EditorShellTestAccess::CompleteBrowserSave(shell);
+  EXPECT_FALSE(app.isDirty()) << "the new name is not an edit";
+  EXPECT_EQ(named("first.svg#a"), "");
+  EXPECT_EQ(named("saved.svg#a"), "a");
+
+  const auto path = TempPathForTest("second.svg");
+  std::string error;
+  ASSERT_TRUE(EditorShellTestAccess::TrySavePath(shell, path.string(), &error)) << error;
+  EXPECT_FALSE(app.isDirty());
+  EXPECT_EQ(named(("file://" + path.generic_string() + "#a").c_str()), "a");
+  EXPECT_EQ(named("saved.svg#a"), "");
+  EXPECT_EQ(EditorShellTestAccess::Source(shell).getText(), source);
+  EXPECT_EQ(ReadTextFile(path), std::string(app.document().document().source()));
+}
+
+TEST(EditorShellTest, SaveUnderAnotherNameRefreshesReferenceCountsAndHighlight) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+  <linearGradient id="paint"/>
+  <rect id="first" fill="url(first.svg#paint)"/>
+  <rect id="second" fill="url(saved.svg#paint)"/>
+  <rect id="third" fill="url(saved.svg#paint)"/>
+</svg>)svg";
+  EditorShell shell(window, OptionsWithSource(kSource, "first.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto paint = app.document().document().querySelector("#paint");
+  ASSERT_THAT(paint, testing::Optional(testing::_));
+  app.setSelection(*paint);
+  const auto referenceChips = [&shell] {
+    std::vector<std::string> tooltips;
+    for (const auto& decoration : EditorShellTestAccess::Source(shell).sourceStyleDecorations()) {
+      if (decoration.showChip &&
+          decoration.chipKind == TextEditor::SourceStyleChipKind::ReferenceCount) {
+        tooltips.push_back(decoration.chipTooltip);
+      }
+    }
+    return tooltips;
+  };
+  const auto referencingIds = [&shell] {
+    EditorShellTestAccess::RefreshReferenceHighlightSummaryIfNeeded(shell);
+    std::vector<std::string> ids;
+    for (const svg::SVGElement& element :
+         EditorShellTestAccess::ReferenceSummary(shell).referencingElements) {
+      ids.push_back(element.id().str());
+    }
+    return ids;
+  };
+  ASSERT_TRUE(WaitForStyleSourceDecorations(shell));
+  EXPECT_THAT(referenceChips(), testing::ElementsAre("Referenced 1 time"));
+  EXPECT_THAT(referencingIds(), testing::ElementsAre("first"));
+
+  // A result that was computed with the old name must not be adopted.
+  EditorShellTestAccess::StageReadyStyleAnnotationsForCurrentSource(shell);
+  EditorShellTestAccess::StageBrowserSave(shell);
+  EditorShellTestAccess::CompleteBrowserSave(shell);
+  ASSERT_TRUE(WaitForStyleSourceDecorations(shell));
+  EXPECT_THAT(referenceChips(), testing::ElementsAre("Referenced 2 times"));
+  EXPECT_THAT(referencingIds(), testing::ElementsAre("second", "third"));
+}
+
 TEST(EditorShellTest, BrowserSaveCompletionDoesNotRenameAReplacementDocument) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());

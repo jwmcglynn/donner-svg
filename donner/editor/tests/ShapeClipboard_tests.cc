@@ -1541,4 +1541,31 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsNeverGivesTwoCopiesTheSameId)
       << "copies made together share one set of taken ids";
 }
 
+TEST(ShapeClipboardCommands, PasteReadsReferencesAsPartOfTheDestination) {
+  svg::SVGDocument::Settings settings;
+  settings.documentUrl = "drawing.svg";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="g"/></svg>)svg", warnings,
+      {}, std::move(settings));
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  svg::SVGDocument document = std::move(parsed).result();
+  ShapeClipboardPayload payload;
+  payload.svgFragment = R"svg(<linearGradient id="g"/>
+<linearGradient id="derived" href="drawing.svg#g"/>
+<rect id="shape" fill="url(drawing.svg#g)" stroke="url(other.svg#g)"/>)svg";
+  payload.sourceElementIds = {"shape"};
+
+  const PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
+  ASSERT_TRUE(result.ok) << result.error;
+  const std::string source(document.source());
+  EXPECT_THAT(source, HasSubstr("href=\"drawing.svg#g_pasted\""));
+  EXPECT_THAT(source, HasSubstr("fill=\"url(drawing.svg#g_pasted)\""));
+  EXPECT_THAT(source, HasSubstr("stroke=\"url(other.svg#g)\""));
+
+  payload.svgFragment = R"svg(<rect id="late" fill="url(drawing.svg#missing)"/>)svg";
+  EXPECT_FALSE(pasteShapes(document, payload, PastePlacement::EndOfRootOffset).ok)
+      << "a missing element of this document is refused like #missing";
+}
+
 }  // namespace donner::editor
