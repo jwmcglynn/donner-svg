@@ -49,6 +49,7 @@
 #include "donner/svg/core/Gradient.h"
 #include "donner/svg/core/Stroke.h"
 #include "donner/svg/properties/PaintServer.h"
+#include "donner/svg/renderer/DashWork.h"
 #include "donner/svg/renderer/FilterRegionContext.h"
 #include "donner/svg/renderer/HeadlessDevicePool.h"
 #include "donner/svg/renderer/PatternTile.h"
@@ -2731,8 +2732,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   std::shared_ptr<RendererTextMaterializationBudget> textMaterializationBudget =
       std::make_shared<RendererTextMaterializationBudget>();
   bool ownsTextMaterializationBudget = true;
-  /// Charges the frame's gradient stops under the CPU renderer's per-frame cap. Only
-  /// `gradientStops` is charged here.
+  /// Charges the frame's gradient stops and dash work under the CPU renderer's per-frame caps.
+  /// Nothing else is charged here.
   std::shared_ptr<RendererDrawBudget> drawBudget = std::make_shared<RendererDrawBudget>();
   bool ownsDrawBudget = true;
   std::size_t frameResourceScopeDepth = 0;
@@ -6363,6 +6364,37 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return geode::StrokeFlattenToleranceFor(deviceFromLocalTransform);
   }
 
+  /// Refuses a stroke and with it the rest of the frame, as the CPU renderer does.
+  void refuseStroke() {
+    drawBudget->reject();
+    geometryBudget->reject();
+  }
+
+  /// Charges the dash work of one stroke to the frame before its outline is built, as the CPU
+  /// renderer does. Past the frame's cap the stroke is refused.
+  /// @param units Result of \ref EstimateDashWorkUnits.
+  /// @return Whether the draw may proceed.
+  bool reserveDashWork(std::optional<std::size_t> units) {
+    if (geometryBudget->rejected()) {
+      return false;
+    }
+    if (!drawBudget->reserveDashWork(units)) {
+      refuseStroke();
+      return false;
+    }
+    return true;
+  }
+
+  /// Charges the dash work of a text run's glyphs, the whole run before any of it is stroked.
+  /// @param glyphs Placed glyph outlines of the run.
+  /// @param style Stroke of the run.
+  /// @return Whether the run may be stroked.
+  bool reserveRunDashWork(std::span<const Path> glyphs, const StrokeStyle& style) {
+    return std::ranges::all_of(glyphs, [&](const Path& glyph) {
+      return reserveDashWork(EstimateDashWorkUnits(glyph, style));
+    });
+  }
+
   /// Builds the stroke outline of \p geometry and records it for the perf/regression counters.
   /// Cache hits do not call this, so the counters measure the flattening work a frame actually
   /// performed - and, because the point count scales with the flattening density, it is the
@@ -6371,13 +6403,15 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// @param style Stroke to expand.
   /// @param flattenTolerance Tolerance in the space of \p geometry; see \ref
   ///   strokeFlattenTolerance.
-  /// @return The outline, or an empty path when the stroke has no area or was refused.
+  /// @return The outline, or an empty path when the stroke has no area or is refused, which
+  ///   refuses the rest of the frame.
   Path buildStrokeOutline(const Path& geometry, const StrokeStyle& style, double flattenTolerance) {
     bool refused = false;
     Path outline =
         geometry.strokeToFill(style, flattenTolerance, /*usedCoarserOutline=*/nullptr, &refused);
     if (refused) {
       ++counters.strokeOutlinesRefused;
+      refuseStroke();
     } else if (!outline.empty()) {
       ++counters.strokeOutlineFlattens;
       counters.strokeOutlinePoints += outline.points().size();
@@ -9481,8 +9515,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// device-derived flattening tolerance, and the host transform of a `non-scaling-stroke`
   /// centerline. Returns a `StrokeDerived` pointing into the cached variant, or into
   /// `strokeScratchPath` for a draw with no entity, past the document budget, or past the
-  /// variants when every one may still be read by an open frame. The caller must check
-  /// `strokedPath == nullptr` for the "zero-stroke" case.
+  /// variants when every one may still be read by an open frame. The dash work is charged to the
+  /// frame whether or not the outline is cached, so a frame is refused or not in the same way each
+  /// time it is drawn. The caller must check `strokedPath == nullptr`, for a stroke with no area
+  /// and for a refused one.
   StrokeDerived getStrokeDerived(EntityHandle source, const Path& geometry,
                                  const StrokeStyle& strokeStyle,
                                  const std::optional<Transform2d>& hostFromLocal) {
@@ -9508,9 +9544,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       auto& cache = source.get_or_emplace<geode::GeodePathCacheComponent>();
       if (const std::optional<std::size_t> hit =
               cache.strokeVariantFor(strokeStyle, flattenTolerance, hostFromLocal)) {
-        return fromVariant(cache, *hit);
+        return reserveDashWork(cache.strokeVariants[*hit]->dashWorkUnits) ? fromVariant(cache, *hit)
+                                                                          : result;
       }
 
+      const std::optional<std::size_t> dashWorkUnits = EstimateDashWorkUnits(geometry, strokeStyle);
+      if (!reserveDashWork(dashWorkUnits)) {
+        return result;
+      }
       Path stroked = buildStrokeOutline(geometry, strokeStyle, flattenTolerance);
       if (stroked.empty()) {
         return result;  // strokedPath stays null.
@@ -9528,6 +9569,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
               .strokedPath = std::move(stroked),
               .strokedEncode = std::move(*encoded),
               .strokeFillRule = fillRule,
+              .dashWorkUnits = *dashWorkUnits,
           });
       if (const std::optional<std::size_t> stored = storeStrokeVariant(source, cache, candidate)) {
         return fromVariant(cache, *stored);
@@ -9543,6 +9585,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return result;
     }
     // No-entity fallback: compute and admit into Impl-local scratch buffers.
+    if (!reserveDashWork(EstimateDashWorkUnits(geometry, strokeStyle))) {
+      return result;
+    }
     strokeScratchPath = buildStrokeOutline(geometry, strokeStyle, flattenTolerance);
     if (strokeScratchPath.empty()) {
       return result;
@@ -10704,6 +10749,10 @@ void RendererGeode::setGradientStopBudgetForTesting(std::size_t maximumStops) {
   impl_->drawBudget->setGradientStopLimitForTesting(maximumStops);
 }
 
+void RendererGeode::setDashWorkBudgetForTesting(std::size_t maximumWorkUnits) {
+  impl_->drawBudget->setDashWorkLimitForTesting(maximumWorkUnits);
+}
+
 void RendererGeode::setSurfaceBudgetForTesting(std::size_t maximumSurfaces,
                                                std::uint64_t maximumBytes) {
   impl_->surfaceBudget->setLimitsForTesting({.bytes = maximumBytes, .surfaces = maximumSurfaces});
@@ -10767,6 +10816,7 @@ RendererResourceStats RendererGeode::resourceStats() const {
       .surfaceLimitBytes = impl_->surfaceBudget->limitBytes(),
       .surfaceBudgetRejected = impl_->surfaceBudget->rejected(),
       .gradientStops = impl_->drawBudget->gradientStops(),
+      .dashWorkUnits = impl_->drawBudget->dashWorkUnits(),
       .drawBudgetRejected = impl_->drawBudget->rejected(),
       .textMaterializationBudgetSupported = true,
       .textUniqueOutlines = impl_->textMaterializationBudget->uniqueOutlines(),
@@ -12631,6 +12681,9 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       // scaled on the GPU, so the flattening must track the draw transform or stroked glyphs facet
       // at high zoom.
       const std::span<const Path> paths(runGlyphPaths);
+      if (!impl_->reserveRunDashWork(paths, *strokeStyle)) {
+        return;
+      }
       for (const auto& [begin, end] : runChunks.ranges(paths.size())) {
         const std::vector<Path> outlines =
             impl_->strokeGlyphOutlines(paths.subspan(begin, end - begin), *strokeStyle);

@@ -29,6 +29,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/renderer/DashWork.h"
 #ifdef DONNER_FILTERS_ENABLED
 #include "donner/svg/renderer/FilterGraphExecutor.h"
 #include "donner/svg/renderer/FilterRegionContext.h"
@@ -126,128 +127,29 @@ bool TextMayStroke(const components::ComputedTextComponent& text,
 #endif
 
 const Box2d kUnitPathBounds(Vector2d::Zero(), Vector2d(1, 1));
-constexpr std::size_t kMaximumTinySkiaDashWorkUnits = 1000000;
+constexpr std::size_t kMaximumTinySkiaDashMeasureSteps = 1000000;
 
+/// Dash work of dashing \p path with \p dash; see \ref DashWorkCounter::workUnits.
 std::optional<std::size_t> EstimateDashWorkUnits(const tiny_skia::Path& path,
                                                  const tiny_skia::StrokeDash& dash) {
-  double intervalLength = 0.0;
-  for (const float interval : dash.array) {
-    if (!std::isfinite(interval) || interval < 0.0 ||
-        intervalLength > std::numeric_limits<double>::max() - interval) {
-      return std::nullopt;
-    }
-    intervalLength += interval;
-  }
-  if (dash.array.size() < 2 || (dash.array.size() & 1u) != 0u || intervalLength <= 0.0) {
-    return std::nullopt;
-  }
-
+  DashWorkCounter counter{std::span<const float>(dash.array)};
   const std::span<const tiny_skia::Point> points = path.points();
   std::size_t pointIndex = 0;
-  std::optional<tiny_skia::Point> contourStart;
-  std::optional<tiny_skia::Point> current;
-  double contourLength = 0.0;
-  std::size_t workUnits = 0;
-  const std::size_t dashPairCount = dash.array.size() / 2;
-  const auto finishContour = [&]() -> bool {
-    if (contourLength == 0.0) {
-      return true;
-    }
-    const double repeatedWork =
-        std::ceil(contourLength * static_cast<double>(dashPairCount) / intervalLength);
-    contourLength = 0.0;
-    if (!std::isfinite(repeatedWork) || repeatedWork < 0.0) {
-      return false;
-    }
-    if (repeatedWork > static_cast<double>(kMaximumTinySkiaDashWorkUnits) ||
-        dashPairCount > kMaximumTinySkiaDashWorkUnits - static_cast<std::size_t>(repeatedWork)) {
-      workUnits = kMaximumTinySkiaDashWorkUnits + 1;
-      return true;
-    }
-    const std::size_t contourWork = static_cast<std::size_t>(repeatedWork) + dashPairCount;
-    if (workUnits > kMaximumTinySkiaDashWorkUnits ||
-        contourWork > kMaximumTinySkiaDashWorkUnits - workUnits) {
-      workUnits = kMaximumTinySkiaDashWorkUnits + 1;
-    } else {
-      workUnits += contourWork;
-    }
-    return true;
+  const auto takePoint = [&] {
+    const tiny_skia::Point point = points[pointIndex++];
+    return Vector2d(point.x, point.y);
   };
-  const auto addEdge = [&](tiny_skia::Point start, tiny_skia::Point end) -> bool {
-    const double length =
-        std::hypot(static_cast<double>(end.x) - start.x, static_cast<double>(end.y) - start.y);
-    if (!std::isfinite(length) || contourLength > std::numeric_limits<double>::max() - length) {
-      return false;
-    }
-    contourLength += length;
-    return true;
-  };
-
   for (const tiny_skia::PathVerb verb : path.verbs()) {
     switch (verb) {
-      case tiny_skia::PathVerb::Move:
-        if (!finishContour() || pointIndex >= points.size()) {
-          return std::nullopt;
-        }
-        current = points[pointIndex++];
-        contourStart = current;
-        break;
-      case tiny_skia::PathVerb::Line:
-        if (!current.has_value() || pointIndex >= points.size() ||
-            !addEdge(*current, points[pointIndex])) {
-          return std::nullopt;
-        }
-        current = points[pointIndex++];
-        break;
-      case tiny_skia::PathVerb::Quad:
-        if (!current.has_value() || pointIndex > points.size() || points.size() - pointIndex < 2 ||
-            !addEdge(*current, points[pointIndex]) ||
-            !addEdge(points[pointIndex], points[pointIndex + 1])) {
-          return std::nullopt;
-        }
-        current = points[pointIndex + 1];
-        pointIndex += 2;
-        break;
-      case tiny_skia::PathVerb::Cubic:
-        if (!current.has_value() || pointIndex > points.size() || points.size() - pointIndex < 3 ||
-            !addEdge(*current, points[pointIndex]) ||
-            !addEdge(points[pointIndex], points[pointIndex + 1]) ||
-            !addEdge(points[pointIndex + 1], points[pointIndex + 2])) {
-          return std::nullopt;
-        }
-        current = points[pointIndex + 2];
-        pointIndex += 3;
-        break;
-      case tiny_skia::PathVerb::Close:
-        if (current.has_value() && contourStart.has_value() && !addEdge(*current, *contourStart)) {
-          return std::nullopt;
-        }
-        if (!finishContour()) {
-          return std::nullopt;
-        }
-        current = contourStart;
-        break;
+      case tiny_skia::PathVerb::Move: counter.moveTo(takePoint()); break;
+      case tiny_skia::PathVerb::Cubic: counter.lineTo(takePoint()); [[fallthrough]];
+      case tiny_skia::PathVerb::Quad: counter.lineTo(takePoint()); [[fallthrough]];
+      case tiny_skia::PathVerb::Line: counter.lineTo(takePoint()); break;
+      case tiny_skia::PathVerb::Close: counter.closePath(); break;
     }
   }
-  if (!finishContour() || pointIndex != points.size()) {
-    return std::nullopt;
-  }
-  return workUnits;
-}
-
-template <typename ResolvePath, typename Reserve>
-void ReserveEstimatedDashWork(const std::optional<tiny_skia::StrokeDash>& dash,
-                              std::size_t targetCount, ResolvePath&& resolvePath, Reserve&& reserve,
-                              RendererDrawBudget& drawBudget) {
-  if (!dash.has_value()) {
-    return;
-  }
-  const std::optional<std::size_t> workUnits = EstimateDashWorkUnits(resolvePath(), *dash);
-  if (!workUnits.has_value() ||
-      *workUnits > std::numeric_limits<std::size_t>::max() / targetCount ||
-      !reserve(*workUnits * targetCount)) {
-    drawBudget.reject();
-  }
+  counter.endContour();
+  return counter.workUnits();
 }
 
 /**
@@ -320,37 +222,20 @@ void FillTinyTextRun(tiny_skia::MutablePixmapView& pixmap, std::span<const tiny_
                      const tiny_skia::Mask* mask, const RendererDrawBudget& drawBudget);
 
 /**
- * Charges the dash work of a text run's glyph paths through \p reserve, the whole run at once, as
- * a dashed path's work is charged before it is stroked. A run whose dash work cannot be estimated
- * or reserved rejects \p drawBudget.
+ * Charges the dash work of a text run's glyph paths, the whole run before any of it is stroked, as
+ * a dashed path's work is charged before it is stroked.
  *
  * @param dash The run's stroke dash, if any.
  * @param paths The run's glyph paths.
- * @param reserve Reserves dash work units; returns false when the budget is exhausted.
- * @param drawBudget Rejected when the work is not reserved.
+ * @param drawBudget Charged, and rejected when the work is not admitted.
  * @return True when the run may be stroked.
  */
-template <typename Reserve>
 bool ReserveTinyRunDashWork(const std::optional<tiny_skia::StrokeDash>& dash,
-                            std::span<const tiny_skia::Path> paths, Reserve&& reserve,
+                            std::span<const tiny_skia::Path> paths,
                             RendererDrawBudget& drawBudget) {
-  if (!dash.has_value()) {
-    return true;
-  }
-  std::size_t total = 0;
-  for (const tiny_skia::Path& path : paths) {
-    const std::optional<std::size_t> work = EstimateDashWorkUnits(path, *dash);
-    if (!work.has_value() || *work > std::numeric_limits<std::size_t>::max() - total) {
-      drawBudget.reject();
-      return false;
-    }
-    total += *work;
-  }
-  if (!reserve(total)) {
-    drawBudget.reject();
-    return false;
-  }
-  return true;
+  return !dash.has_value() || std::ranges::all_of(paths, [&](const tiny_skia::Path& path) {
+    return drawBudget.reserveDashWork(EstimateDashWorkUnits(path, *dash));
+  });
 }
 
 /**
@@ -762,16 +647,16 @@ TinyTextChunkExpansion ExpandTinyTextChunkStroke(std::span<const tiny_skia::Path
  * \p drawBudget and stops. A dashed run first charges its dash work (see
  * \ref ReserveTinyRunDashWork). A run is not stroked once either budget is rejected.
  */
-template <typename ReserveDashWork, typename NewLimits, typename Charge>
+template <typename NewLimits, typename Charge>
 void StrokeTinyTextRun(tiny_skia::MutablePixmapView& pixmap,
                        std::span<const tiny_skia::Path> glyphs, const TextChunkRanges& chunks,
                        const tiny_skia::Paint& paint, const tiny_skia::Stroke& stroke,
                        const tiny_skia::Transform& transform, const tiny_skia::Mask* mask,
-                       ReserveDashWork&& reserveDashWork, const NewLimits& newLimits,
-                       const Charge& charge, RendererTextMaterializationBudget& textBudget,
+                       const NewLimits& newLimits, const Charge& charge,
+                       RendererTextMaterializationBudget& textBudget,
                        RendererDrawBudget& drawBudget, std::uint64_t& limitedStrokes) {
   if (textBudget.rejected() || drawBudget.rejected() ||
-      !ReserveTinyRunDashWork(stroke.dash, glyphs, reserveDashWork, drawBudget)) {
+      !ReserveTinyRunDashWork(stroke.dash, glyphs, drawBudget)) {
     return;
   }
   if (tiny_skia::detail::treatAsHairline(paint, stroke.width, transform).has_value()) {
@@ -2035,7 +1920,6 @@ std::optional<std::uint64_t> ComputeLocalFilterPixels(const components::FilterGr
 
 struct RendererTinySkia::DashedPathWorkBudget {
   void reset() {
-    workUnits = 0;
     measureSteps = 0;
     rejected = false;
   }
@@ -2055,20 +1939,10 @@ struct RendererTinySkia::DashedPathWorkBudget {
     return true;
   }
 
-  [[nodiscard]] bool reserve(std::size_t count) {
-    if (rejected || workUnits > maximumWorkUnits || count > maximumWorkUnits - workUnits) {
-      rejected = true;
-      return false;
-    }
-    workUnits += count;
-    return true;
-  }
-
-  std::size_t maximumWorkUnits = kMaximumTinySkiaDashWorkUnits;
-  std::size_t workUnits = 0;
-  /// The curve measurement dashes need is counted apart from the dash count above: the units
-  /// differ, and sharing one counter would let measurement crowd out the dashes it serves.
-  std::size_t maximumMeasureSteps = kMaximumTinySkiaDashWorkUnits;
+  /// The curve measurement dashes need is counted apart from \ref
+  /// RendererDrawBudget::reserveDashWork: the units differ, and sharing one counter would let
+  /// measurement crowd out the dashes it serves.
+  std::size_t maximumMeasureSteps = kMaximumTinySkiaDashMeasureSteps;
   std::size_t measureSteps = 0;
   bool rejected = false;
 };
@@ -3412,10 +3286,9 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
       return *resolvedDashSeamPath;
     };
 
-    ReserveEstimatedDashWork(
-        tinyStroke.dash, /*targetCount=*/1u, strokePath,
-        [&](std::size_t work) { return dashedPathWorkBudget_->reserve(work); }, *drawBudget_);
-    if (drawBudget_->rejected()) {
+    if (drawBudget_->rejected() ||
+        (tinyStroke.dash.has_value() &&
+         !drawBudget_->reserveDashWork(EstimateDashWorkUnits(strokePath(), *tinyStroke.dash)))) {
       return;
     }
 
@@ -4234,7 +4107,6 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       StrokeTinyTextRun(
           pixmapView, runGlyphPaths.stroke(), runChunks, *spanStrokePaint, spanTinyStroke,
           toTinyTransform(deviceFromLocalTransform_), mask,
-          [&](std::size_t work) { return dashedPathWorkBudget_->reserve(work); },
           [&] { return frameStrokeLimits(); },
           [&](const tiny_skia::StrokeLimits& limits) { return chargeStroke(limits); },
           *textMaterializationBudget_, *drawBudget_, frameCounters_.limitedStrokes);
@@ -4398,8 +4270,7 @@ void RendererTinySkia::setFrameDashMeasureStepLimitForTesting(std::size_t maximu
 }
 
 void RendererTinySkia::setDashWorkBudgetForTesting(std::size_t maximumWorkUnits) {
-  dashedPathWorkBudget_->maximumWorkUnits =
-      std::min(dashedPathWorkBudget_->maximumWorkUnits, maximumWorkUnits);
+  drawBudget_->setDashWorkLimitForTesting(maximumWorkUnits);
 }
 
 void RendererTinySkia::setGradientStopBudgetForTesting(std::size_t maximumStops) {
@@ -4445,6 +4316,7 @@ RendererResourceStats RendererTinySkia::resourceStats() const {
       .imageDraws = drawBudget_->imageDraws(),
       .imageBytes = drawBudget_->imageBytes(),
       .strokeOutputPoints = drawBudget_->strokeOutputPoints(),
+      .dashWorkUnits = drawBudget_->dashWorkUnits(),
       .dashMeasureSteps = dashedPathWorkBudget_->measureSteps,
       .drawBudgetRejected = drawBudget_->rejected(),
       .textMaterializationBudgetSupported = true,

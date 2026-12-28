@@ -8596,7 +8596,8 @@ TEST_F(RendererGeodeTest, DrawsBeforeAGradientStopRefusalAreKept) {
 TEST_F(RendererGeodeTest, RefusedStrokeEndsTheFrameLikeTinySkia) {
   struct StrokeCase {
     std::string_view label;
-    std::string_view fill;  // What the refused element draws before its stroke.
+    /// What the refused element draws before its stroke.
+    std::string_view fill;
     std::string_view element;
   };
   const std::array<StrokeCase, 7> cases = {{
@@ -8612,7 +8613,7 @@ TEST_F(RendererGeodeTest, RefusedStrokeEndsTheFrameLikeTinySkia) {
       {"many_dashes_of_text", "",
        R"svg(<text x="40" y="40" font-size="40" fill="none" stroke="red" stroke-dasharray="0.00001">ab</text>)svg"},
       {"dash_length_is_not_finite", "",
-       R"svg(<path d="M-1e308 24H1e308" stroke="red" stroke-width="8" stroke-dasharray="5"/>)svg"},
+       R"svg(<path d="M-1e308 24H1e308" fill="none" stroke="red" stroke-width="8" stroke-dasharray="5"/>)svg"},
       {"many_outline_points", "",
        R"svg(<path d="M0 24H60000" stroke="red" stroke-width="40" stroke-linecap="round" stroke-dasharray="1"/>)svg"},
   }};
@@ -8649,6 +8650,64 @@ TEST_F(RendererGeodeTest, RefusedStrokeEndsTheFrameLikeTinySkia) {
         actual, reference.takeSnapshot(),
         "refused_stroke_matches_cpu_" + std::string(strokeCase.label),
         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A path drawn without a document entity has no cached outline. Its stroke is refused as well.
+TEST_F(RendererGeodeTest, RefusedStrokeWithoutAnEntityEndsTheFrame) {
+  RendererGeode renderer = createRenderer();
+  beginFrame(renderer);
+  renderer.setPaint(solidStroke(css::RGBA(255, 0, 0, 255)));
+  const Path path = PathBuilder().moveTo({-1000000, 24}).lineTo({1000000, 24}).build();
+  renderer.drawPath(PathShape{.path = &path},
+                    StrokeParams{.strokeWidth = 8.0, .dashArray = {0.05}});
+  EXPECT_TRUE(renderer.resourceStats().drawBudgetRejected);
+  renderer.setPaint(solidFill(css::RGBA(0, 0, 255, 255)));
+  renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
+  renderer.endFrame();
+  EXPECT_EQ(renderer.lastFrameTimings().counters.strokeOutlinesRefused, 0u);
+  EXPECT_THAT(renderer.takeSnapshot().pixels, testing::Each(0));
+}
+
+/// Dashed strokes charge the same work to the frame as on the CPU renderer, so a cap refuses the
+/// same frames. The second frame draws from cached outlines and is charged like the first.
+TEST_F(RendererGeodeTest, DashWorkBudgetMatchesTinySkia) {
+  const std::string source = GradientTestDocument(
+      R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16"><path d="M0 8H16" stroke="red" stroke-width="4" stroke-dasharray="2 1"/></pattern>)svg",
+      R"svg(<g fill="none" stroke="red" stroke-width="3">)svg"
+      R"svg(<path id="a" d="M4 4H60" stroke-dasharray="3"/><use href="#a" y="6"/><use href="#a" y="12"/>)svg"
+      R"svg(<rect x="70" y="4" width="20" height="20" stroke-dasharray="5 2 1"/>)svg"
+      R"svg(<path d="M4 24H60M4 30H30" pathLength="50" stroke-dasharray="2 1"/>)svg"
+      R"svg(<g opacity="0.5"><path d="M4 40H60" stroke-dasharray="4 2" stroke-linecap="round"/></g>)svg"
+      R"svg(<text x="96" y="40" font-size="30" stroke-width="1" stroke-dasharray="2">b</text>)svg"
+      R"svg(</g><rect x="70" y="28" width="16" height="16" fill="url(#p)"/>)svg");
+  std::optional<SVGDocument> uncapped;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, uncapped));
+  RendererTinySkia uncappedRenderer;
+  uncappedRenderer.draw(*uncapped);
+  const std::size_t work = uncappedRenderer.resourceStats().dashWorkUnits;
+  ASSERT_GT(work, 0u);
+  for (const std::size_t limit : {RendererDrawBudget::kMaximumDashWorkUnits, work, work - 1u}) {
+    SCOPED_TRACE(limit);
+    std::optional<SVGDocument> document;
+    std::optional<SVGDocument> referenceDocument;
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, referenceDocument));
+    RendererTinySkia reference;
+    reference.setDashWorkBudgetForTesting(limit);
+    RendererGeode renderer = createRenderer();
+    renderer.setDashWorkBudgetForTesting(limit);
+    for (int frame = 0; frame < 2; ++frame) {
+      SCOPED_TRACE(frame);
+      reference.draw(*referenceDocument);
+      renderer.draw(*document);
+      EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
+      const RendererResourceStats cpu = reference.resourceStats();
+      const RendererResourceStats gpu = renderer.resourceStats();
+      EXPECT_EQ(cpu.drawBudgetRejected, limit < work);
+      EXPECT_EQ(gpu.drawBudgetRejected, cpu.drawBudgetRejected);
+      EXPECT_EQ(gpu.dashWorkUnits, cpu.dashWorkUnits);
+    }
   }
 }
 

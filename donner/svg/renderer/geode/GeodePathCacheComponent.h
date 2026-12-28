@@ -127,6 +127,9 @@ struct GeodePathCacheComponent {
     /// pieces whose union is encoded with NonZero.
     FillRule strokeFillRule = FillRule::NonZero;
 
+    /// Dash work of the stroke, charged to every frame that draws it; see `EstimateDashWorkUnits`.
+    std::size_t dashWorkUnits = 0;
+
     /// Live retained-byte charge for this variant, as reported by `retainedBytes`.
     GeodeGeometryCacheReservation reservation;
     /// Value of `strokeUseClock` when this variant last served a draw; picks the one to replace.

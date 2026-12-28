@@ -3079,27 +3079,11 @@ bool PointHasDash(const ResolvedDashPattern& pattern) {
   return false;
 }
 
-/// Whether \p rawDashes describes dashes. Any negative value or an all-zero pattern disables
-/// dashing per SVG, as if stroke-dasharray were none. So does a pattern of more than
-/// \ref StrokeStyle::kMaxDashEntries entries, a guardrail against pathological allocations: real
-/// arrays are rarely longer than ~16 entries.
-bool IsUsableDashArray(const std::vector<double>& rawDashes) {
-  double sum = 0.0;
-  for (double v : rawDashes) {
-    if (v < 0.0) {
-      return false;
-    }
-    sum += v;
-  }
-  return sum > 0.0 && std::isfinite(sum) && rawDashes.size() <= StrokeStyle::kMaxDashEntries;
-}
-
 /// Resolve the effective (repeat-doubled) dash pattern and the normalized
 /// dash offset. The returned pattern's total length is strictly positive
-/// (callers should check the result is non-empty). All input sanity cases
-/// (negative values, all-zero values, pathLength scaling) are handled here.
+/// (callers should check the result is non-empty).
 ///
-/// \p rawDashes is the raw stroke-dasharray.
+/// \p rawDashes is the raw stroke-dasharray of a style that \ref StrokeStyle::isDashed.
 /// \p dashOffset is the raw stroke-dashoffset.
 /// \p totalPathArc is the total arc length of the ENTIRE path (sum of all
 ///   subpath lengths). This is the reference length used together with
@@ -3110,10 +3094,6 @@ bool IsUsableDashArray(const std::vector<double>& rawDashes) {
 std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>& rawDashes,
                                                       double dashOffset, double totalPathArc,
                                                       double pathLength) {
-  if (!IsUsableDashArray(rawDashes)) {
-    return std::nullopt;
-  }
-
   ResolvedDashPattern result;
   result.lengths.reserve(rawDashes.size() * 2);
   result.lengths.assign(rawDashes.begin(), rawDashes.end());
@@ -3586,7 +3566,7 @@ Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subp
     return Path();
   }
   const std::optional<ResolvedDashPattern> dashPattern =
-      hasDashes
+      style.isDashed()
           ? resolveDashPattern(style.dashArray, style.dashOffset, totalPathArc, style.pathLength)
           : std::nullopt;
   for (std::size_t i = 0; i < subpaths.size(); ++i) {
@@ -3813,6 +3793,17 @@ std::optional<ArcCubicSegment> ComputeArcCubicSegment(const ArcParameters& arc, 
 }
 
 }  // namespace
+
+bool StrokeStyle::isDashed() const {
+  double sum = 0.0;
+  for (double v : dashArray) {
+    if (v < 0.0) {
+      return false;
+    }
+    sum += v;
+  }
+  return sum > 0.0 && std::isfinite(sum) && dashArray.size() <= kMaxDashEntries;
+}
 
 bool Path::hasCurveShorterThan(double length) const {
   for (size_t i = 0; i < commands_.size(); ++i) {

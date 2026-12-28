@@ -79,6 +79,12 @@ struct StrokeStyle {
   /// Zero (the default) means use the actual path length unchanged.
   double pathLength = 0.0;
 
+  /// Whether \ref dashArray describes dashes. Any negative value or an all-zero pattern disables
+  /// dashing per SVG, as if stroke-dasharray were none. So does a pattern of more than
+  /// \ref kMaxDashEntries entries, a guardrail against pathological allocations: real arrays are
+  /// rarely longer than ~16 entries.
+  [[nodiscard]] bool isDashed() const;
+
   /// Defaulted memberwise equality. Used as a cache key by the Geode
   /// stroke-encode cache: a cached `Path::strokeToFill` result is reused only
   /// when the source `StrokeStyle` still compares equal.
