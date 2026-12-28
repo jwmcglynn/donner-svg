@@ -423,6 +423,11 @@ public:
    * no XML source identity, the tree is not modified and the result is unapplied; use
    * \ref SVGElement::insertBefore or \ref SVGElement::appendChild instead.
    *
+   * SVG elements stay in the SVG namespace, also where their prefix has another meaning. An element
+   * that is new in the source can get another prefix, as \ref SVGElement::CreateElement describes.
+   * An element that moves within the source keeps its names and gets the `xmlns` attributes that it
+   * needs.
+   *
    * @param parent Element that receives \p element as a child.
    * @param element Element to insert.
    * @param referenceElement Optional existing child to insert before.

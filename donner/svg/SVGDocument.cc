@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -2653,6 +2654,162 @@ std::vector<xml::XMLNode> CollectUntypedElements(EntityHandle root, int rootDept
   return untypedElements;
 }
 
+/// The attribute that declares \p prefix, or the default namespace if it is empty.
+xml::XMLQualifiedName NamespaceDeclarationName(const RcString& prefix) {
+  const RcString xmlns("xmlns");
+  return prefix.empty() ? xml::XMLQualifiedName(xmlns) : xml::XMLQualifiedName(xmlns, prefix);
+}
+
+bool IsSvgPrefixAt(const xml::XMLNode& node, const RcString& prefix) {
+  return node.getNamespaceUri(prefix) == xml::components::kSvgNamespaceUri;
+}
+
+/// A prefix that means the SVG namespace at \p node, or `std::nullopt` if there is none. Prefers no
+/// prefix, and then the prefix of \p node.
+std::optional<RcString> FindSvgPrefixAt(const xml::XMLNode& node) {
+  for (const RcString& prefix : {RcString(), node.tagName().namespacePrefix}) {
+    if (IsSvgPrefixAt(node, prefix)) {
+      return prefix;
+    }
+  }
+  for (std::optional<xml::XMLNode> ancestor = node; ancestor;
+       ancestor = ancestor->parentElement()) {
+    for (const xml::XMLQualifiedNameRef& attribute : ancestor->attributes()) {
+      const RcString declaredPrefix(attribute.name);
+      if (attribute.namespacePrefix == "xmlns" &&
+          ancestor->getAttribute(attribute) == xml::components::kSvgNamespaceUri &&
+          IsSvgPrefixAt(node, declaredPrefix)) {
+        return declaredPrefix;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+/**
+ * Keeps the SVG elements of a subtree in the SVG namespace while the subtree is inserted into the
+ * source, where only the names and the declarations in the text decide the namespace.
+ *
+ * An element without source text gets a prefix that means the SVG namespace at the new place. If
+ * there is none, it declares its own prefix. A subtree that moves within the source keeps its text,
+ * so its root declares the prefixes that lose their meaning.
+ */
+class InsertedSvgNames {
+public:
+  /**
+   * Change the names and declarations in \p root as needed.
+   *
+   * @param document Document of \p root.
+   * @param parent Element in the source that will receive \p root as a child.
+   * @param root Subtree to insert. If it has no source text, it must not have a parent.
+   */
+  InsertedSvgNames(const xml::XMLDocument& document, const xml::XMLNode& parent,
+                   const xml::XMLNode& root)
+      : document_(document), parent_(parent), root_(root) {
+    if (HasSourceLocation(root.entityHandle())) {
+      declareInheritedPrefixes();
+    } else {
+      renameElements();
+    }
+  }
+
+  /// Add the source edits of the declarations to \p result, the result of the insertion. If the
+  /// insertion was refused, first restore the names and declarations.
+  void finish(bool inserted, xml::ApplySourceEditResult& result) {
+    if (!inserted) {
+      restore();
+    }
+    result.sourceDeltas.insert(result.sourceDeltas.begin(), sourceDeltas_.begin(),
+                               sourceDeltas_.end());
+  }
+
+private:
+  using NodeAndName = std::pair<xml::XMLNode, xml::XMLQualifiedName>;
+
+  template <typename Visitor>
+  void forEachSvgElement(const Visitor& visit) const {
+    const auto visitIfSvg = [&visit](EntityHandle handle) {
+      const auto* type = handle.try_get<components::ElementTypeComponent>();
+      const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle);
+      if (type != nullptr && type->inSvgNamespace() && node) {
+        visit(*node);
+      }
+    };
+    donner::components::ForAllChildrenRecursive(root_.entityHandle(), visitIfSvg);
+  }
+
+  /// Whether \p prefix will mean the SVG namespace at \p node, which is in the detached subtree.
+  bool willBeSvgPrefixAt(const xml::XMLNode& node, const RcString& prefix) const {
+    return node.getNamespaceUri(prefix).has_value() ? IsSvgPrefixAt(node, prefix)
+                                                    : IsSvgPrefixAt(parent_, prefix);
+  }
+
+  void renameElements() {
+    const std::optional<RcString> svgPrefix = FindSvgPrefixAt(parent_);
+    forEachSvgElement([&](xml::XMLNode node) {
+      const xml::XMLQualifiedName oldName = node.tagName();
+      const xml::XMLQualifiedName declaration = NamespaceDeclarationName(oldName.namespacePrefix);
+      if (willBeSvgPrefixAt(node, oldName.namespacePrefix) || node.hasAttribute(declaration)) {
+        return;
+      }
+      if (svgPrefix && willBeSvgPrefixAt(node, *svgPrefix)) {
+        setTagName(node, xml::XMLQualifiedName(*svgPrefix, oldName.name));
+        renamed_.emplace_back(node, oldName);
+      } else {
+        node.setAttribute(declaration, xml::components::kSvgNamespaceUri);
+        declared_.emplace_back(node, declaration);
+      }
+    });
+  }
+
+  void declareInheritedPrefixes() {
+    std::set<RcString> prefixes;
+    forEachSvgElement(
+        [&prefixes](const xml::XMLNode& node) { prefixes.insert(node.tagName().namespacePrefix); });
+    for (const RcString& prefix : prefixes) {
+      const xml::XMLQualifiedName declaration = NamespaceDeclarationName(prefix);
+      if (IsSvgPrefixAt(parent_, prefix) || !IsSvgPrefixAt(root_, prefix) ||
+          root_.hasAttribute(declaration)) {
+        continue;
+      }
+      const xml::ApplySourceEditResult edit =
+          document_.setAttribute(root_, declaration, xml::components::kSvgNamespaceUri);
+      addSourceDeltas(edit);
+      if (edit.applied) {
+        declared_.emplace_back(root_, declaration);
+      }
+    }
+  }
+
+  void restore() {
+    for (const auto& [node, name] : renamed_) {
+      setTagName(node, name);
+    }
+    for (auto& [node, declaration] : declared_) {
+      if (HasSourceLocation(node.entityHandle())) {
+        addSourceDeltas(document_.removeAttribute(node, declaration));
+      } else {
+        node.removeAttribute(declaration);
+      }
+    }
+  }
+
+  static void setTagName(const xml::XMLNode& node, const xml::XMLQualifiedName& name) {
+    node.entityHandle().get<donner::components::TreeComponent>().setTagName(name);
+  }
+
+  void addSourceDeltas(const xml::ApplySourceEditResult& edit) {
+    sourceDeltas_.insert(sourceDeltas_.end(), edit.sourceDeltas.begin(), edit.sourceDeltas.end());
+  }
+
+  xml::XMLDocument document_;
+  xml::XMLNode parent_;
+  xml::XMLNode root_;
+  std::vector<NodeAndName> renamed_;   //!< Renamed elements with their old names.
+  std::vector<NodeAndName> declared_;  //!< Elements with the declarations that were added.
+  std::vector<xml::XMLSourceDelta> sourceDeltas_;
+};
+
 }  // namespace
 
 bool SVGDocument::IsInSource(EntityHandle handle) {
@@ -2789,10 +2946,11 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
 xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
     const xml::XMLNode& parent, const xml::XMLNode& node,
     const std::optional<xml::XMLNode>& reference) {
-  // INVARIANT: Insert before the next element that is in the source, which has no position for any
-  // other. The order in the tree is corrected below.
+  // INVARIANT: The source has no position for a reference that is not in it, so this inserts before
+  // the next element that is, and then corrects the order in the tree.
   const std::optional<xml::XMLNode> sourceReference = FirstInSource(reference);
 
+  // INVARIANT: An element that is only in the tree is written to the source as a new element.
   const EntityHandle parentHandle = parent.entityHandle();
   const EntityHandle handle = node.entityHandle();
   const auto& tree = handle.get<donner::components::TreeComponent>();
@@ -2804,15 +2962,16 @@ xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
     components::TreeMutation::Remove(handle);
   }
   xml::XMLDocument document = xmlDocument();
+  InsertedSvgNames names(document, parent, node);
   xml::ApplySourceEditResult result;
+  bool inserted = false;
   {
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
     result = document.insertNode(parent, node, sourceReference);
+    inserted = result.applied || !result.diagnostic;
+    names.finish(inserted, result);
     applyXMLMutations(result);
   }
-  // INVARIANT: Do not take a diagnostic as a failure. An applied insertion can have one, such as
-  // for an invalid attribute.
-  const bool inserted = result.applied || !result.diagnostic;
   if (!inserted && treeOnlyParent != entt::null) {
     components::TreeMutation::UndoRemove(EntityHandle(*handle.registry(), treeOnlyParent), handle,
                                          EntityHandle(*handle.registry(), oldNextSibling));

@@ -87,6 +87,14 @@ public:
    */
   const xml::XMLQualifiedName& tagName() const UTILS_LIFETIME_BOUND { return tagName_; }
 
+  /**
+   * Replace the qualified tag name. This does not change source text or any state that was derived
+   * from the old name.
+   *
+   * @param tagName The new tag name.
+   */
+  void setTagName(const xml::XMLQualifiedName& tagName) { tagName_ = tagName; }
+
   /// Get the parent of this node, if it has one. Returns \c entt::null if this is the root.
   Entity parent() const { return parent_; }
 
