@@ -1653,6 +1653,28 @@ std::optional<std::pair<std::size_t, std::size_t>> ComputeCanvasRetryScope(
   return std::make_pair(minStart, maxEnd);
 }
 
+/// Move the stored ranges of the DOCTYPE declarations with \p delta, and drop those that it
+/// removes.
+void MoveDoctypeRanges(Registry& registry, const SourceByteDelta& delta) {
+  auto* context = registry.ctx().find<xml::components::XMLDocumentContext>();
+  if (context == nullptr) {
+    return;
+  }
+  const std::size_t oldEnd = delta.start + delta.oldLength;
+  std::erase_if(context->doctypeRanges, [&](const SourceRange& range) {
+    return delta.oldLength > 0 && delta.start <= range.start.offset.value_or(0) &&
+           range.end.offset.value_or(0) <= oldEnd;
+  });
+  for (SourceRange& range : context->doctypeRanges) {
+    if (range.start.offset.has_value() && range.end.offset.has_value() &&
+        oldEnd <= *range.start.offset) {
+      range.start =
+          FileOffset::Offset(*range.start.offset - delta.oldLength + delta.newText.size());
+      range.end = FileOffset::Offset(*range.end.offset - delta.oldLength + delta.newText.size());
+    }
+  }
+}
+
 }  // namespace
 
 Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& group) {
@@ -1706,6 +1728,7 @@ void SourceViewImpl::commitChanges() {
     if (pending.useInPlaceDeltas) {
       sourceText.replace(delta.start, delta.oldLength, delta.newText);
     }
+    MoveDoctypeRanges(reg, delta);
     shiftStylesheetSourceMaps(delta.start, delta.oldLength, delta.newText.size());
     appendPendingByteDelta(delta, commitDeltasStart);
   }
