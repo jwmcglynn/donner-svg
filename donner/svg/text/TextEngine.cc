@@ -11452,10 +11452,12 @@ private:
 
   /// Extent of the text root's own inline box, which every line contains even without root text.
   LineExtent rootLineExtent() const {
+    const float usedSizePx =
+        AdjustFontSize(backend_, baseFont_, baseFontSizePx_, params_.fontSizeAdjust);
     const double shift =
         alignmentCrossShift(text_.rootAlignmentBaseline, backend_.fontVMetrics(baseFont_),
-                            UsedSpanEmScale(backend_, baseFont_, baseFontSizePx_));
-    return layoutBounds(baseFont_, baseFontSizePx_, shift, params_.lineHeightPx);
+                            UsedSpanEmScale(backend_, baseFont_, usedSizePx));
+    return layoutBounds(baseFont_, usedSizePx, shift, params_.lineHeightPx);
   }
 
   /// Layout bounds of one glyph of a run, given those of the run's own font.
