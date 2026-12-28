@@ -1696,5 +1696,8 @@ void WriteEditorScreenshot(const svg::RendererBitmap& bitmap, std::string_view n
 svg::RendererBitmap CapturePaintWidgetFrame(gui::EditorWindow& window, EditorShell& shell,
                                             const ImVec2& cursor);
 void ClickAt(gui::EditorWindow& window, EditorShell& shell, const ImVec2& pos);
+/// Open the inspector's CSS menu for the item at the caret of the source pane, and click \p item.
+void ClickStructuredCssInspectorItem(gui::EditorWindow& window, EditorShell& shell,
+                                     const char* item);
 
 }  // namespace donner::editor
