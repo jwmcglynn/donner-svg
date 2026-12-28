@@ -216,7 +216,8 @@ void CloneDirectTextChild(xml::XMLDocument& document, EntityHandle clone, Entity
 }  // namespace
 
 bool CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
-  // A running animation can keep its value in place of the authored one.
+  // INVARIANT: A running animation can keep its value in place of the authored one. Without the
+  // restore, the copy would get the animated value.
   components::RestoreAnimationPresentationForMutation(*source.registry(), source.entity());
 
   [&]<typename... Components>(entt::type_list<Components...>) {
