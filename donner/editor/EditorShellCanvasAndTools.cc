@@ -827,7 +827,7 @@ void EditorShell::activateTool(ToolId tool) {
   }
   cancelEyedropper(false);
   activeTool_ = tool;
-  // The tool's palette slot shows it from now on, however it was chosen.
+  // INVARIANT: The palette slot of the tool shows it from now on, however it was chosen.
   slotTools_[static_cast<std::size_t>(DescriptorForTool(tool).slot)] = tool;
   selectTool_.setDirectSelection(tool == ToolId::DirectSelect);
   if (tool == ToolId::Bone && canToggleMotionTimeline()) {
@@ -1676,7 +1676,8 @@ void EditorShell::captureReleasedBufferedDrag() {
   const ImVec2 drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 2.0f);
   if (drag.x != 0.0f || drag.y != 0.0f) {
     const ImVec2 position = ImGui::GetMousePos();
-    // A drawing tool reads Shift and Option at the end of its drag, as they are at the release.
+    // INVARIANT: A drawing tool reads Shift and Option at the end of its drag, as they are at the
+    // release.
     std::optional<MouseModifiers> modifiers;
     if (drawingTool) {
       modifiers = currentPointerModifiers(pending->modifiers.pixelsPerDocUnit);
@@ -1842,7 +1843,8 @@ void EditorShell::dispatchGenericToolPress(Tool& tool, const PendingClick& click
   tool.onMouseDown(app_, click.documentPoint, click.modifiers);
   flashRefusedInsertion(tool.hasActiveDrag());
   if (!leftMouseDown && tool.hasActiveDrag()) {
-    // The button went up before the press was delivered: replay the drag to where it ended.
+    // INVARIANT: Replay the drag to where it ended, because the button went up before the press was
+    // delivered. Otherwise the shape would have no size.
     const Vector2d end = click.releasedDragPoint.value_or(click.documentPoint);
     if (click.releasedDragPoint.has_value()) {
       tool.onMouseDrag(app_, end, click.releasedModifiers.value_or(click.modifiers));
@@ -1862,26 +1864,27 @@ void EditorShell::flashRefusedInsertion(bool toolStarted) {
 }
 
 void EditorShell::settleDocumentBeforeDrawing() {
-  // The gesture goes first, finished with the popup work it still waits on, so neither the text
-  // edit nor the drawing merges into it.
+  // INVARIANT: End the open gesture first, with the popup work that it still waits for, or the text
+  // edit and the drawing merge into it.
   finishPaintPopupGesturesBeforeDrawing();
   app_.recordOpenUndoGestureBeforeDrawing();
   if (!textEditor_.isTextChanged() && !documentSyncController_.hasPendingSourceTextSync()) {
     return;
   }
-  // Dispatch the text now, as a save does, and apply it before the drawing tool captures the
-  // document: otherwise its undo step would start from the source before the text edit, and the
-  // edit's reparse would end the drawing at its first write.
+  // INVARIANT: Apply the typed text before the drawing tool captures the document, as a save does.
+  // Otherwise the undo step of the drawing would start before the text edit, and the reparse of
+  // that edit would end the drawing at its first write.
   documentSyncController_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/1.0f);
   if (!flushQueuedMutationAndRefreshOverlay() && app_.document().hasPendingMutations()) {
-    // The renderer holds the document; wait for it, as finishing a draft does.
+    // INVARIANT: The renderer holds the document. Wait for it, as finishing a draft does, or the
+    // drawing starts before the text is applied.
     (void)app_.flushFrame();
     documentSyncController_.applyPendingWritebacks(app_, selectTool_, textEditor_);
   }
 }
 
 void EditorShell::flashRefusedPenInsertion(const MouseModifiers& modifiers) {
-  // A Cmd press only edits points, so it never asks for a new path.
+  // INVARIANT: A press with Cmd only edits points, so it must not flash the refusal of a new path.
   flashRefusedInsertion(penTool_.isDrafting() || modifiers.command);
 }
 
@@ -1903,7 +1906,8 @@ void EditorShell::dragGenericTool(Tool& tool, const Vector2d& documentPoint,
   if (app_.document().hasPendingMutations()) {
     flushQueuedMutationAndRefreshOverlay();
   } else if (inputChanged) {
-    // The live preview follows the tool's geometry even while the renderer holds the document.
+    // INVARIANT: The live preview follows the geometry of the tool even while the renderer holds
+    // the document.
     requestRenderAtEndOfFrame_ = true;
   }
 }
@@ -1912,8 +1916,8 @@ void EditorShell::releaseGenericTool(Tool& tool, const Vector2d& documentPoint,
                                      const MouseModifiers& modifiers) {
   toolDragReplayDriven_ = false;
   lastToolDragInput_.reset();
-  // The release frame's modifiers and pointer apply to the drag's end: releasing Shift with the
-  // button must not keep the square the previous frame drew.
+  // INVARIANT: Use the pointer and the modifiers of the release frame for the end of the drag.
+  // Releasing Shift with the button must not keep the square of the frame before.
   tool.onMouseDrag(app_, documentPoint, modifiers);
   tool.onMouseUp(app_, documentPoint);
   lastPostedScreenPoint_.reset();
@@ -1927,8 +1931,9 @@ void EditorShell::updateRenderPaneToolDrag(double pointerHitTestPixelsPerDocUnit
   }
   const Vector2d documentPoint = interactionController_.viewport().screenToDocument(
       Vector2d(ImGui::GetMousePos().x, ImGui::GetMousePos().y));
-  // A replayed drag drives the tool with document-space input while the live button stays up.
-  // Otherwise a button that is up ends the drag, even when its release event never arrived.
+  // INVARIANT: A replayed drag sends document positions while the real button is up, so only
+  // another drag may end here. If the button is up, it ends even when its release event never
+  // arrived.
   MouseModifiers modifiers = currentPointerModifiers(pointerHitTestPixelsPerDocUnit);
   modifiers.space = ImGui::IsKeyDown(ImGuiKey_Space);
   if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
