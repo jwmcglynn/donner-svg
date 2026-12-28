@@ -5630,5 +5630,43 @@ TEST_F(RendererDriverTest, UseOccurrenceTextSkipsPositionCloneAndCapsPositionedC
   EXPECT_LE(posDrawCalls, 2);
 }
 
+TEST_F(RendererDriverTest, UseOccurrenceTextChargesTextPathStorage) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The path takes at least 1.6 MB, so the 32 MB that a frame may copy hold at most 20 copies.
+  constexpr int kPoints = 100000;
+  constexpr int kUses = 40;
+  std::string svg = "<defs><path id=\"line\" d=\"M0 0H1";
+  for (int i = 2; i < kPoints; ++i) {
+    svg += i % 2 == 0 ? "V1" : "V0";
+  }
+  svg += "\"/><text id=\"text\" x=\"10\"><textPath href=\"#line\">a</textPath></text></defs>";
+  for (int i = 0; i < kUses; ++i) {
+    svg += "<use href=\"#text\"/>";
+  }
+  SVGDocument document = makeDocument(svg, Vector2i(100, 100));
+
+  int drawCalls = 0;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly([&](Registry&, const components::ComputedTextComponent&, const TextParams&) {
+        ++drawCalls;
+      });
+  driver.draw(document);
+
+  const auto element = document.querySelector("#text");
+  ASSERT_THAT(element, testing::Optional(testing::_));
+  const auto* computed = element->entityHandle().try_get<components::ComputedTextComponent>();
+  ASSERT_THAT(computed, testing::NotNull());
+  EXPECT_TRUE(computed->hasAuthoredPositionLists);
+  const auto hasLongPath = [](const auto& span) {
+    return span.pathSpline.has_value() && span.pathSpline->points().size() >= kPoints;
+  };
+  ASSERT_TRUE(std::any_of(computed->spans.begin(), computed->spans.end(), hasLongPath));
+  EXPECT_THAT(drawCalls, testing::AllOf(testing::Ge(1), testing::Le(20)));
+}
+
 }  // namespace
 }  // namespace donner::svg
