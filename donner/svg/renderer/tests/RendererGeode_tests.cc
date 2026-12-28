@@ -7902,9 +7902,11 @@ TEST_F(RendererGeodeTest, DocumentOverTheSnapshotLimitKeepsItsGradients) {
       ASSERT_NO_FATAL_FAILURE(draw(renderer, ThreadingMode::ConcurrentDom, drawWithViewport));
       EXPECT_FALSE(renderer.resourceStats().drawBudgetRejected);
       EXPECT_EQ(renderer.resourceStats().gradientStops, stops);
-      const RendererBitmap actual = renderer.takeSnapshot();
-      EXPECT_THAT(PixelAt(actual, 16, 32), Rgba(0, 0, 255, 255));
-      EXPECT_THAT(PixelAt(actual, 48, 32), Rgba(0, 255, 0, 255));
+      editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), reference,
+                                           std::string("snapshot_limit_gradients_") +
+                                               std::string(name) +
+                                               (drawWithViewport ? "_viewport" : ""),
+                                           editor::tests::PixelmatchIdentityParams());
     }
   };
   check("geode", [this] { return createRenderer(); });

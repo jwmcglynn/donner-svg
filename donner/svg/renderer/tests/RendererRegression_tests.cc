@@ -16042,9 +16042,10 @@ TEST_F(RendererRegressionTests, DocumentOverTheSnapshotLimitKeepsItsFilters) {
     ASSERT_THAT(PixelAt(reference, 48, 32), testing::ElementsAre(0, 128, 0, 255));
     for (const bool drawWithViewport : {false, true}) {
       SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
-      const RendererBitmap actual = draw(ThreadingMode::ConcurrentDom, drawWithViewport);
-      EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAre(0, 0, 255, 255));
-      EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAre(0, 128, 0, 255));
+      editor::tests::CompareBitmapToBitmap(
+          draw(ThreadingMode::ConcurrentDom, drawWithViewport), reference,
+          drawWithViewport ? "snapshot_limit_filters_viewport" : "snapshot_limit_filters",
+          editor::tests::PixelmatchIdentityParams());
     }
   }
 }
@@ -16463,8 +16464,11 @@ TEST_F(RendererRegressionTests, DocumentOverTheSnapshotLimitKeepsItsExternalUses
       EXPECT_FALSE(actual.rejected);
       EXPECT_EQ(actual.instanceWork, once.instanceWork);
       EXPECT_EQ(actual.measureWork, once.measureWork);
-      EXPECT_THAT(PixelAt(actual.bitmap, 16, 32), testing::ElementsAre(0, 0, 255, 255));
-      EXPECT_THAT(PixelAt(actual.bitmap, 48, 32), testing::ElementsAre(0, 128, 0, 255));
+      editor::tests::CompareBitmapToBitmap(actual.bitmap, reference.bitmap,
+                                           drawWithViewport
+                                               ? "snapshot_limit_external_uses_viewport"
+                                               : "snapshot_limit_external_uses",
+                                           editor::tests::PixelmatchIdentityParams());
     }
   }
 }
