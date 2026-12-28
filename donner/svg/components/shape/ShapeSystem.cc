@@ -1741,7 +1741,14 @@ std::optional<Box2d> ShapeSystem::getCircleReferenceBox(EntityHandle handle,
       return getTransformedShapeBounds(handle, localFromWorld, false, &budget);
     case CircleClipPath::Box::Stroke:
       return getTransformedShapeBounds(handle, localFromWorld, true, &budget);
-    case CircleClipPath::Box::View: return LayoutSystem().getViewBox(handle);
+    case CircleClipPath::Box::View: {
+      const Box2d viewBox = LayoutSystem().getViewBox(handle);
+      // SPEC: CSS Masking 1, section 5.1 (the clip-path property): `view-box` is positioned at the
+      // origin of the coordinate system that the `viewBox` establishes, not at its min-x and min-y.
+      return LayoutSystem().overridesViewBox(geometryHandle(handle))
+                 ? viewBox
+                 : Box2d::WithSize(viewBox.size());
+    }
   }
   return std::nullopt;
 }

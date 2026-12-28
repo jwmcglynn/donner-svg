@@ -72,7 +72,6 @@ int textCharToUtf8(char* buf, char32_t c) {
     buf[4] = '\0';
     return 4;
   }
-  // Invalid - write replacement character.
   buf[0] = '?';
   buf[1] = '\0';
   return 1;
@@ -141,16 +140,8 @@ SourceEditBoundaryBias SelectionEndpointBias(std::size_t point, std::size_t sele
 
 }  // namespace
 
-// ---------------------------------------------------------------------------
-// Construction
-// ---------------------------------------------------------------------------
-
 TextEditorCore::TextEditorCore() = default;
 TextEditorCore::~TextEditorCore() = default;
-
-// ---------------------------------------------------------------------------
-// Language definition + palette
-// ---------------------------------------------------------------------------
 
 void TextEditorCore::setLanguageDefinition(const LanguageDefinition& langDef) {
   languageDefinition_ = langDef;
@@ -160,10 +151,6 @@ void TextEditorCore::setLanguageDefinition(const LanguageDefinition& langDef) {
 void TextEditorCore::setSvgLanguageDefinition() {
   setLanguageDefinition(LanguageDefinition::SVG());
 }
-
-// ---------------------------------------------------------------------------
-// Basic accessors
-// ---------------------------------------------------------------------------
 
 std::string TextEditorCore::getText() const {
   return text_.getText();
@@ -246,8 +233,8 @@ Coordinates TextEditorCore::getActualCursorCoordinates() const {
 }
 
 Coordinates TextEditorCore::sanitizeCoordinates(const Coordinates& value) const {
-  // A position before the first line clamps to the buffer start, mirroring how a position past
-  // the last line clamps to the buffer end; keeping its column would order it after (0, 0).
+  // INVARIANT: A position before the first line becomes the start of the buffer. If it kept its
+  // column, it would sort after (0, 0).
   if (value.line < 0) {
     return Coordinates(0, 0);
   }
@@ -255,14 +242,12 @@ Coordinates TextEditorCore::sanitizeCoordinates(const Coordinates& value) const 
   int line = value.line;
   int column = value.column;
 
-  // Handle out of bounds line numbers
   if (line >= text_.getTotalLines()) {
     line = text_.getTotalLines() - 1;
     column = text_.getLineMaxColumn(line);
     return Coordinates(line, column);
   }
 
-  // Clamp column to valid range
   column = std::max(0, std::min(column, text_.getLineMaxColumn(line)));
 
   return Coordinates(line, column);
@@ -277,12 +262,10 @@ void TextEditorCore::advance(Coordinates& coords) const {
   const auto charIndex = text_.getCharacterIndex(coords);
 
   if (charIndex + 1 < static_cast<int>(line.size())) {
-    // Get length of current UTF-8 sequence at position
     int delta = TextBuffer::glyphByteLength(line, charIndex);
     const int newIndex = std::min(charIndex + delta, static_cast<int>(line.size()) - 1);
     coords.column = text_.getCharacterColumn(coords.line, newIndex);
   } else {
-    // Move to start of next line
     ++coords.line;
     coords.column = 0;
   }
@@ -304,15 +287,9 @@ unsigned int TextEditorCore::getGlyphColor(const Glyph& glyph) const {
   return palette_[static_cast<int>(glyph.colorIndex)];
 }
 
-// ---------------------------------------------------------------------------
-// Buffer mutation wrappers (update fold / error / changed-line bookkeeping
-// owned by the core).
-// ---------------------------------------------------------------------------
-
 void TextEditorCore::deleteRange(const Coordinates& start, const Coordinates& end) {
   text_.deleteRange(start, end);
 
-  // Update scrollbar markers if enabled
   if (scrollbarMarkers_) {
     for (int i = 0; i < changedLines_.size(); i++) {
       if (changedLines_[i] > end.line) {
@@ -330,10 +307,8 @@ void TextEditorCore::deleteRange(const Coordinates& start, const Coordinates& en
 
 int TextEditorCore::insertTextAt(Coordinates& /* inout */ where, std::string_view text,
                                  bool indent) {
-  // Insert the text using TextBuffer, which handles basic insertion
   const int totalLines = text_.insertTextAt(where, text, indent);
 
-  // Handle fold markers which TextBuffer doesn't manage
   for (size_t i = 0; i < text.length(); ++i) {
     if (text[i] == '{') {
       foldBegin_.push_back(where);
@@ -344,14 +319,12 @@ int TextEditorCore::insertTextAt(Coordinates& /* inout */ where, std::string_vie
     }
   }
 
-  // Track changes for scrollbar markers
   if (scrollbarMarkers_) {
     if (std::find(changedLines_.begin(), changedLines_.end(), where.line) == changedLines_.end()) {
       changedLines_.push_back(where.line);
     }
   }
 
-  // Set flags and trigger callback
   textChanged_ = true;
   fireContentUpdate();
 
@@ -363,7 +336,6 @@ void TextEditorCore::removeLine(int start, int end) {
   UTILS_RELEASE_ASSERT(text_.getTotalLines() > static_cast<size_t>(end - start));
   const int removedLineCount = end - start + 1;
 
-  // Update error markers
   ErrorMarkers updatedMarkers;
   for (const auto& marker : errorMarkers_) {
     if (marker.first >= start && marker.first <= end) {
@@ -374,10 +346,8 @@ void TextEditorCore::removeLine(int start, int end) {
   }
   errorMarkers_ = std::move(updatedMarkers);
 
-  // Remove lines from buffer
   text_.removeLine(start, end + 1);
 
-  // Update scrollbar markers
   if (scrollbarMarkers_) {
     for (int i = 0; i < static_cast<int>(changedLines_.size()); i++) {
       if (changedLines_[i] > end) {
@@ -396,7 +366,6 @@ void TextEditorCore::removeLine(int start, int end) {
 void TextEditorCore::removeLine(int index) {
   UTILS_RELEASE_ASSERT(text_.getTotalLines() > 1);
 
-  // Update error markers
   ErrorMarkers updatedMarkers;
   for (const auto& marker : errorMarkers_) {
     int line = marker.first > index ? marker.first - 1 : marker.first;
@@ -407,13 +376,10 @@ void TextEditorCore::removeLine(int index) {
   }
   errorMarkers_ = std::move(updatedMarkers);
 
-  // Remove line from buffer
   text_.removeLine(index);
 
-  // Remove folds
   removeFolds(Coordinates(index, 0), Coordinates(index, 100000));
 
-  // Update scrollbar markers
   if (scrollbarMarkers_) {
     for (int i = 0; i < static_cast<int>(changedLines_.size()); i++) {
       if (changedLines_[i] > index) {
@@ -432,7 +398,6 @@ void TextEditorCore::removeLine(int index) {
 Line& TextEditorCore::insertLine(int index, int column) {
   Line& result = text_.insertLine(index, column);
 
-  // Update fold positions
   for (auto& fold : foldBegin_) {
     if (fold.line > index - 1 || (fold.line == index - 1 && fold.column >= column)) {
       fold.line++;
@@ -445,7 +410,6 @@ Line& TextEditorCore::insertLine(int index, int column) {
     }
   }
 
-  // Update error markers
   ErrorMarkers updatedMarkers;
   for (const auto& marker : errorMarkers_) {
     updatedMarkers.insert({marker.first >= index ? marker.first + 1 : marker.first, marker.second});
@@ -457,12 +421,14 @@ Line& TextEditorCore::insertLine(int index, int column) {
 
 namespace {
 
-// Local helper mirroring TextEditor::updateFoldColumn. It takes an
-// explicit reference to the matching foldEnd marker because the original
-// derived one from pointer arithmetic (`&fold - &foldBegin_[0]`) which
-// implicitly assumed `folds` was `foldBegin_`. Making the dependency
-// explicit avoids the undefined pointer arithmetic without changing the
-// computed result.
+/// Set the column of a fold marker after the text from \p start to \p end is removed.
+///
+/// @param fold Marker to update.
+/// @param matchingEnd End marker of the same fold, which limits the scan.
+/// @param start Start of the removed text.
+/// @param end End of the removed text.
+/// @param text Buffer with the lines.
+/// @param tabSize Width of a tab in columns.
 void updateFoldColumnImpl(Coordinates& fold, const Coordinates& matchingEnd,
                           const Coordinates& start, const Coordinates& end, const TextBuffer& text,
                           int tabSize) {
@@ -516,7 +482,6 @@ void TextEditorCore::removeFolds(std::vector<Coordinates>& folds, const Coordina
       continue;
     }
 
-    // Handle fold on start line
     if (folds[i].line == start.line && start.line != end.line) {
       if (folds[i].column >= start.column) {
         folds.erase(folds.begin() + i);
@@ -526,7 +491,6 @@ void TextEditorCore::removeFolds(std::vector<Coordinates>& folds, const Coordina
       continue;
     }
 
-    // Handle fold on end line
     if (folds[i].line == end.line) {
       if (folds[i].column < end.column) {
         if (end.line != start.line || folds[i].column >= start.column) {
@@ -538,10 +502,8 @@ void TextEditorCore::removeFolds(std::vector<Coordinates>& folds, const Coordina
         if (end.line == start.line) {
           folds[i].column = std::max(0, folds[i].column - (end.column - start.column));
         } else {
-          // The original used `foldEnd_[&fold - &foldBegin_[0]]` to pick
-          // the matching end marker - preserve that semantic when the
-          // folds vector is `foldBegin_` and fall back to the current
-          // fold itself otherwise.
+          // INVARIANT: Only `foldBegin_` has a matching end marker, at the same index in
+          // `foldEnd_`. For any other list, or without that entry, use the marker itself.
           const Coordinates& matchingEnd =
               (&folds == &foldBegin_ && i < static_cast<int>(foldEnd_.size())) ? foldEnd_[i]
                                                                                : folds[i];
@@ -552,16 +514,11 @@ void TextEditorCore::removeFolds(std::vector<Coordinates>& folds, const Coordina
       continue;
     }
 
-    // Handle folds in between
     folds.erase(folds.begin() + i);
     foldSorted_ = false;
     i--;
   }
 }
-
-// ---------------------------------------------------------------------------
-// Undo / redo
-// ---------------------------------------------------------------------------
 
 void TextEditorCore::addUndo(UndoRecord& record) {
   undoBuffer_.resize(static_cast<size_t>(undoIndex_ + 1));
@@ -596,10 +553,6 @@ void TextEditorCore::redo(int steps) {
     fireContentUpdate();
   }
 }
-
-// ---------------------------------------------------------------------------
-// Word boundaries
-// ---------------------------------------------------------------------------
 
 namespace {
 
@@ -649,22 +602,17 @@ std::optional<char32_t> DecodeValidGlyphCodepoint(const Line& line, int glyphSta
 }
 
 WordClass ClassifyCodepoint(char32_t cp) {
+  /// No-break space, Ogham space mark, en quad to hair space, narrow no-break space, medium
+  /// mathematical space and ideographic space.
   static constexpr CodepointRange kUnicodeSpaceRanges[] = {
-      {0x00A0, 0x00A0},  // NO-BREAK SPACE
-      {0x1680, 0x1680},  // OGHAM SPACE MARK
-      {0x2000, 0x200A},  // EN QUAD..HAIR SPACE
-      {0x202F, 0x202F},  // NARROW NO-BREAK SPACE
-      {0x205F, 0x205F},  // MEDIUM MATHEMATICAL SPACE
-      {0x3000, 0x3000},  // IDEOGRAPHIC SPACE
+      {0x00A0, 0x00A0}, {0x1680, 0x1680}, {0x2000, 0x200A},
+      {0x202F, 0x202F}, {0x205F, 0x205F}, {0x3000, 0x3000},
   };
+  /// En and em dash, single quotation marks, double quotation marks, and fullwidth and halfwidth
+  /// punctuation.
   static constexpr CodepointRange kUnicodePunctuationRanges[] = {
-      {0x2013, 0x2014},  // EN DASH, EM DASH
-      {0x2018, 0x2019},  // SINGLE QUOTATION MARKS
-      {0x201C, 0x201D},  // DOUBLE QUOTATION MARKS
-      {0xFF01, 0xFF0F},  // FULLWIDTH EXCLAMATION..SOLIDUS
-      {0xFF1A, 0xFF20},  // FULLWIDTH COLON..COMMERCIAL AT
-      {0xFF3B, 0xFF40},  // FULLWIDTH LEFT SQUARE BRACKET..GRAVE ACCENT
-      {0xFF5B, 0xFF65},  // FULLWIDTH LEFT CURLY BRACKET..HALFWIDTH MIDDLE DOT
+      {0x2013, 0x2014}, {0x2018, 0x2019}, {0x201C, 0x201D}, {0xFF01, 0xFF0F},
+      {0xFF1A, 0xFF20}, {0xFF3B, 0xFF40}, {0xFF5B, 0xFF65},
   };
   if (cp < 0x80) {
     const char ascii = static_cast<char>(cp);
@@ -687,7 +635,7 @@ WordClass ClassifyCodepoint(char32_t cp) {
 
 WordClass ClassifyGlyph(const Line& line, int glyphStart) {
   const std::optional<char32_t> cp = DecodeValidGlyphCodepoint(line, glyphStart);
-  // Malformed bytes stay word characters so they advance without splitting as separators.
+  // INVARIANT: Malformed bytes count as word characters, so that they do not split a word.
   return cp ? ClassifyCodepoint(*cp) : WordClass::Alphanum;
 }
 
@@ -728,7 +676,6 @@ Coordinates TextEditorCore::findWordStart(const Coordinates& from) const {
     return from;
   }
 
-  // Walk backwards while the previous glyph is in the same class as the start glyph.
   const WordClass startClass = ClassifyGlyph(line, charIndex);
   int currentIndex = charIndex;
   while (currentIndex > 0) {
@@ -754,7 +701,6 @@ Coordinates TextEditorCore::findWordEnd(const Coordinates& from) const {
     return from;
   }
 
-  // Walk forward while subsequent glyphs are in the same class as the start glyph.
   const WordClass startClass = ClassifyGlyph(line, charIndex);
   int currentIndex = charIndex;
   while (currentIndex < static_cast<int>(line.size())) {
@@ -777,7 +723,6 @@ Coordinates TextEditorCore::findNextWord(const Coordinates& from) const {
   bool isWord = false;
   bool skip = false;
 
-  // Check initial glyph
   if (current.line < text_.getTotalLines()) {
     const Line& line = text_.getLineGlyphs(current.line);
     if (charIndex < static_cast<int>(line.size())) {
@@ -786,7 +731,6 @@ Coordinates TextEditorCore::findNextWord(const Coordinates& from) const {
     }
   }
 
-  // Find next word start
   while (!isWord || skip) {
     if (current.line >= text_.getTotalLines()) {
       const int lastLine = std::max(0, text_.getTotalLines() - 1);
@@ -878,7 +822,6 @@ Coordinates TextEditorCore::findFirst(std::string_view searchText, const Coordin
   while (found != std::string::npos) {
     const Coordinates current = text_.getCoordinatesAtByteOffset(startOffset + found);
 
-    // Check if this is a word boundary match
     if (getWordAt(current) == searchText) {
       return current;
     }
@@ -888,10 +831,6 @@ Coordinates TextEditorCore::findFirst(std::string_view searchText, const Coordin
 
   return Coordinates(totalLines, 0);
 }
-
-// ---------------------------------------------------------------------------
-// Selection + cursor
-// ---------------------------------------------------------------------------
 
 void TextEditorCore::applySelection(const Coordinates& start, const Coordinates& end,
                                     SelectionMode mode, bool updateInteractiveBounds) {
@@ -925,14 +864,8 @@ void TextEditorCore::applySelection(const Coordinates& start, const Coordinates&
   }
 
   if (updateInteractiveBounds) {
-    // Mirror the new bounds onto `interactiveStart_/End_` so subsequent
-    // shifted arrow-key moves can extend or contract the selection
-    // relative to the right anchor. Without this, callers that build a
-    // selection via `setSelection()` (programmatic select, find/
-    // replace, "select word" double-click, etc.) and then expect a
-    // shifted arrow to grow or shrink it from the cursor side would
-    // see the move logic treat the old selection as if it didn't
-    // exist - see the `ShiftLeftContractsSelection` regression test.
+    // INVARIANT: Copy the bounds of the selection to `interactiveStart_` and `interactiveEnd_`, or
+    // the next arrow key with Shift starts a new selection instead of changing this one.
     interactiveStart_ = state_.selectionStart;
     interactiveEnd_ = state_.selectionEnd;
   }
@@ -941,7 +874,6 @@ void TextEditorCore::applySelection(const Coordinates& start, const Coordinates&
     cursorPositionChanged_ = true;
   }
 
-  // Update replace index for find/replace functionality
   replaceIndex_ = 0;
   for (size_t ln = 0; ln < state_.cursorPosition.line; ln++) {
     replaceIndex_ += text_.getLineCharacterCount(ln) + 1;
@@ -1001,24 +933,7 @@ void TextEditorCore::selectAll() {
   setSelection(Coordinates(0, 0), Coordinates(text_.getTotalLines(), 0));
 }
 
-// ---------------------------------------------------------------------------
-// Editing (insertText / deleteSelection / enterCharacter / backspace / delete)
-// ---------------------------------------------------------------------------
-
 void TextEditorCore::insertText(std::string_view text, bool indent) {
-  // Build a single undo record that covers both the selection
-  // deletion (if any) and the new text insertion. An empty `text`
-  // with a non-empty selection becomes a pure delete (the natural
-  // "replace selection with nothing" form); an empty `text` with no
-  // selection is a no-op and skips the undo entry entirely.
-  //
-  // Pre-refactor (before this fix), this function silently early-
-  // returned on empty text and never deleted the existing selection
-  // before inserting non-empty text either, so every `insertText`
-  // call was effectively dropping selections on the floor and never
-  // landing in the undo buffer. See the `TextEditorTests`
-  // `InsertTextWithSelection` / `DeleteMultipleSelectionsSuccessively`
-  // / `UndoMultipleOperations` regression tests.
   UndoRecord record;
   record.before = state_;
 
@@ -1029,12 +944,20 @@ void TextEditorCore::insertText(std::string_view text, bool indent) {
     deleteSelection();
   }
 
-  if (!text.empty()) {
+  std::string added(text);
+  std::erase(added, '\r');
+  record.added = added;
+  if (!record.added.empty()) {
     auto pos = getActualCursorCoordinates();
-    record.added = std::string(text);
     record.addedStart = pos;
+    const std::size_t startOffset = text_.getByteOffset(pos);
+    const std::size_t lengthBefore = text_.byteLength();
 
-    const int insertedLines = insertTextAt(pos, text, indent);
+    const int insertedLines = insertTextAt(pos, record.added, indent);
+    // INVARIANT: The record holds what the buffer received, with the indentation it added, so that
+    // the document and undo apply the same change.
+    pos = text_.getCoordinatesAtByteOffset(startOffset + text_.byteLength() - lengthBefore);
+    record.added = getText(record.addedStart, pos);
 
     setSelection(pos, pos);
     setCursorPosition(pos);
@@ -1044,7 +967,6 @@ void TextEditorCore::insertText(std::string_view text, bool indent) {
   }
 
   if (record.added.empty() && record.removed.empty()) {
-    // Nothing actually happened - don't pollute the undo stack.
     return;
   }
 
@@ -1070,27 +992,21 @@ void TextEditorCore::deleteSelection() {
 }
 
 void TextEditorCore::handleNewLine(UndoState& state, const Coordinates& coord, bool smartIndent) {
-  Line& newLine = insertLine(coord.line, coord.column);
-  // `insertLine()` calls `lines_.insert()`, which can reallocate the line storage
-  // (`lines_` is a `std::vector<Line>`). Fetch the source line *after* it - holding a `Line&`
-  // across `insertLine()` was a use-after-realloc that crashed on Enter with smartIndent. The
-  // line at `coord.line` is the (now-truncated) head of the split, which is what the auto-indent
-  // copy reads.
+  Line& newLine = insertLine(coord.line, text_.getCharacterIndex(coord));
+  // INVARIANT: Fetch the first line after `insertLine()`, which can reallocate the line storage.
   const Line& line = text_.getLineGlyphs(coord.line);
 
-  // Auto indentation
   size_t whitespaceSize = 0;
   std::string added = "\n";
   if (languageDefinition_.autoIndentation && smartIndent) {
     for (size_t i = 0;
          i < line.size() && IsAscii(line[i].character) && std::isblank(line[i].character); ++i) {
+      newLine.insert(newLine.begin() + whitespaceSize, line[i]);
       ++whitespaceSize;
-      newLine.insert(newLine.begin(), line[i]);
       added.push_back(line[i].character);
     }
   }
 
-  // Update cursor and state
   setCursorPosition(
       Coordinates(coord.line + 1, text_.getCharacterColumn(coord.line + 1, whitespaceSize)));
 
@@ -1099,39 +1015,32 @@ void TextEditorCore::handleNewLine(UndoState& state, const Coordinates& coord, b
 
 void TextEditorCore::handleRegularCharacter(UndoState& state, const Coordinates& coord,
                                             char32_t character) {
-  // Determine where to insert the new character(s)
   int charIndex = text_.getCharacterIndex(coord);
   std::string added;
 
-  // Special handling for tab character if typed alone
   if (character == '\t') {
     text_.mutateLine(coord.line, [&](Line& line) {
       if (insertSpaces_) {
-        // Insert `tabSize_` spaces
         line.insert(line.begin() + charIndex, tabSize_, Glyph(' ', ColorIndex::Default));
         added.append(tabSize_, ' ');
       } else {
-        // Insert a single '\t' character
         line.insert(line.begin() + charIndex, Glyph('\t', ColorIndex::Default));
         added.push_back('\t');
       }
     });
 
-    // Move cursor right by tab size if spaces, else by 1
-    state_.cursorPosition.column += insertSpaces_ ? tabSize_ : 1;
+    state_.cursorPosition.column =
+        text_.getCharacterColumn(coord.line, charIndex + static_cast<int>(added.size()));
 
-    // Record undo state
     state.record.added = added;
     scrollToCursor_ = true;
     return;
   }
 
-  // For other characters, convert to UTF-8
   char buf[5] = {};
   textCharToUtf8(buf, character);
   std::string_view chars(buf);
 
-  // Insert the character(s) at the current cursor position
   text_.mutateLine(coord.line, [&](Line& line) {
     for (char ch : chars) {
       line.insert(line.begin() + charIndex++, Glyph(ch, ColorIndex::Default));
@@ -1139,14 +1048,9 @@ void TextEditorCore::handleRegularCharacter(UndoState& state, const Coordinates&
     }
   });
 
-  // Update cursor position
-  const int advance = static_cast<int>(chars.size());
-  state_.cursorPosition = Coordinates(coord.line, coord.column + advance);
+  state_.cursorPosition = Coordinates(coord.line, coord.column + 1);
 
-  // Record what was added for undo
   state.record.added = added;
-
-  // Ensure the cursor is visible
   scrollToCursor_ = true;
 }
 
@@ -1154,7 +1058,6 @@ void TextEditorCore::enterCharacter(char32_t character, bool shift) {
   UndoState state;
   state.record.before = state_;
 
-  // Handle selection
   if (hasSelection()) {
     if (character == '\t') {
       handleMultiLineTab(state, shift);
@@ -1170,22 +1073,18 @@ void TextEditorCore::enterCharacter(char32_t character, bool shift) {
   state.insertPos = getActualCursorCoordinates();
   state.record.addedStart = state.insertPos;
 
-  // Handle different character types
   if (character == '\n') {
     handleNewLine(state, state.insertPos, smartIndent_);
   } else {
     handleRegularCharacter(state, state.insertPos, character);
   }
 
-  // Update autocomplete
   if (activeAutocomplete_ && IsAutocompleteTriggerCharacter(character)) {
     requestAutocomplete();
   }
 
-  // Update change tracking
   updateChangeTracking();
 
-  // Finalize changes
   textChanged_ = true;
   fireContentUpdate();
 
@@ -1196,17 +1095,12 @@ void TextEditorCore::enterCharacter(char32_t character, bool shift) {
 
   colorize(state.insertPos.line - 1, 3);
 
-  // Ensure cursor is visible after entering a character
   scrollToCursor_ = true;
 
-  // Shell hook for function-declaration tooltips. Brace completion also
-  // used to live in the shell as `handleBraceCompletion`; its logic is
-  // self-contained so it now runs inline below.
   if (functionTooltipHook) {
     functionTooltipHook(character, state.insertPos);
   }
 
-  // Brace completion (moved from `TextEditor::handleBraceCompletion`).
   if (completeBraces_) {
     char32_t closingChar = 0;
     switch (character) {
@@ -1249,7 +1143,6 @@ void TextEditorCore::handleMultiLineTab(UndoState& state, bool shift) {
     std::swap(start, end);
   }
 
-  // Adjust selection to full lines
   start.column = 0;
   if (end.column == 0 && end.line > 0) {
     end.line--;
@@ -1260,7 +1153,6 @@ void TextEditorCore::handleMultiLineTab(UndoState& state, bool shift) {
   }
   end.column = text_.getLineMaxColumn(end.line);
 
-  // Store undo state
   state.record.removedStart = start;
   state.record.removedEnd = end;
   state.record.removed = getText(start, end);
@@ -1294,7 +1186,6 @@ void TextEditorCore::handleMultiLineTab(UndoState& state, bool shift) {
   if (modified) {
     state.record.addedStart = Coordinates(start.line, text_.getCharacterColumn(start.line, 0));
 
-    // Update selection
     Coordinates rangeEnd;
     if (originalEnd.column != 0) {
       end = Coordinates(end.line, text_.getLineMaxColumn(end.line));
@@ -1315,10 +1206,6 @@ void TextEditorCore::handleMultiLineTab(UndoState& state, bool shift) {
     requestEnsureCursorVisible();
   }
 }
-
-// ---------------------------------------------------------------------------
-// Navigation
-// ---------------------------------------------------------------------------
 
 void TextEditorCore::moveUp(int amount, bool select) {
   const auto oldPos = state_.cursorPosition;
@@ -1378,10 +1265,8 @@ void TextEditorCore::moveLeft(int amount, bool select, bool wordMode) {
     if (wordMode) {
       state_.cursorPosition = previousWordStart(state_.cursorPosition);
     } else if (state_.cursorPosition.column > 0) {
-      // Move left within line
       state_.cursorPosition.column--;
     } else {
-      // Move to end of previous line if exists
       if (state_.cursorPosition.line > 0) {
         state_.cursorPosition.line--;
         state_.cursorPosition.column = text_.getLineMaxColumn(state_.cursorPosition.line);
@@ -1404,10 +1289,8 @@ void TextEditorCore::moveLeft(int amount, bool select, bool wordMode) {
     }
     setSelection(interactiveStart_, interactiveEnd_);
   } else {
-    // Non-select arrow: just move the cursor; leave the selection
-    // alone. Callers that want to drop the selection must do so
-    // explicitly via `setSelection`. This matches the
-    // `SelectionPreservesAfterMove` regression test expectation.
+    // INVARIANT: An arrow key without Shift moves only the cursor and keeps the selection. A caller
+    // that wants no selection must call `setSelection`.
     interactiveStart_ = interactiveEnd_ = state_.cursorPosition;
   }
 
@@ -1422,10 +1305,8 @@ void TextEditorCore::moveRight(int amount, bool select, bool wordMode) {
     if (wordMode) {
       state_.cursorPosition = nextWordEnd(state_.cursorPosition);
     } else if (state_.cursorPosition.column < maxCol) {
-      // Move right within line
       state_.cursorPosition.column++;
     } else {
-      // Move to start of next line if exists
       if (state_.cursorPosition.line < text_.getTotalLines() - 1) {
         state_.cursorPosition.line++;
         state_.cursorPosition.column = 0;
@@ -1448,8 +1329,7 @@ void TextEditorCore::moveRight(int amount, bool select, bool wordMode) {
     }
     setSelection(interactiveStart_, interactiveEnd_);
   } else {
-    // Non-select arrow: just move the cursor; leave the selection
-    // alone. See `moveLeft` for the rationale.
+    // INVARIANT: Keep the selection, as in `moveLeft`.
     interactiveStart_ = interactiveEnd_ = state_.cursorPosition;
   }
 
@@ -1503,7 +1383,6 @@ Coordinates TextEditorCore::previousWordStart(const Coordinates& from) const {
 
   int line = std::clamp(from.line, 0, text_.getTotalLines() - 1);
   int index = text_.getCharacterIndex(Coordinates(line, from.column));
-  // Skip the separators before the position, continuing onto earlier lines.
   while (true) {
     const Line& glyphs = text_.getLineGlyphs(line);
     index = std::min(index, static_cast<int>(glyphs.size()));
@@ -1540,7 +1419,6 @@ Coordinates TextEditorCore::nextWordEnd(const Coordinates& from) const {
   const int lastLine = text_.getTotalLines() - 1;
   int line = std::clamp(from.line, 0, lastLine);
   int index = text_.getCharacterIndex(Coordinates(line, from.column));
-  // Skip the separators after the position, continuing onto later lines.
   while (true) {
     const Line& glyphs = text_.getLineGlyphs(line);
     const int size = static_cast<int>(glyphs.size());
@@ -1562,10 +1440,6 @@ Coordinates TextEditorCore::nextWordEnd(const Coordinates& from) const {
   return Coordinates(line, text_.getCharacterColumn(line, index));
 }
 
-// ---------------------------------------------------------------------------
-// Deletion helpers + backspace / delete
-// ---------------------------------------------------------------------------
-
 void TextEditorCore::handleEndOfLineDelete(Coordinates pos, UndoRecord& undo) {
   if (pos.line == text_.getTotalLines() - 1) {
     return;
@@ -1575,7 +1449,6 @@ void TextEditorCore::handleEndOfLineDelete(Coordinates pos, UndoRecord& undo) {
   undo.removedStart = undo.removedEnd = getActualCursorCoordinates();
   advance(undo.removedEnd);
 
-  // Merge lines
   const Line& nextLine = text_.getLineGlyphs(pos.line + 1);
   text_.mutateLine(pos.line,
                    [&](Line& line) { line.insert(line.end(), nextLine.begin(), nextLine.end()); });
@@ -1647,12 +1520,10 @@ void TextEditorCore::handleStartOfLineDelete(const Coordinates& pos, UndoRecord&
   const Line& line = text_.getLineGlyphs(pos.line);
   const int prevSize = text_.getLineMaxColumn(pos.line - 1);
 
-  // Merge lines
   text_.mutateLine(pos.line - 1, [&](Line& prevLine) {
     prevLine.insert(prevLine.end(), line.begin(), line.end());
   });
 
-  // Update error markers
   ErrorMarkers updatedMarkers;
   for (const auto& marker : errorMarkers_) {
     updatedMarkers.insert(
@@ -1665,71 +1536,50 @@ void TextEditorCore::handleStartOfLineDelete(const Coordinates& pos, UndoRecord&
 }
 
 void TextEditorCore::handleMidLineBackspace(const Coordinates& pos, UndoRecord& undo) {
-  // Before removing chars, detect if we're at an indentation boundary.
-  if (pos.column > 0 && pos.column <= tabSize_) {
+  if (insertSpaces_ && pos.column > 0 && pos.column <= tabSize_) {
     const Line& line = text_.getLineGlyphs(pos.line);
     int charIndex = text_.getCharacterIndex(pos);
-    if (insertSpaces_) {
-      int startIndex = charIndex - 1;
-      int countSpaces = 0;
-      for (int i = 0; i < tabSize_ && startIndex - i >= 0; i++) {
-        if (line[startIndex - i].character == ' ') {
-          countSpaces++;
-        } else {
-          break;
-        }
+    int startIndex = charIndex - 1;
+    int countSpaces = 0;
+    for (int i = 0; i < tabSize_ && startIndex - i >= 0; i++) {
+      if (line[startIndex - i].character == ' ') {
+        countSpaces++;
+      } else {
+        break;
       }
-      if (countSpaces == tabSize_) {
-        undo.removedStart = Coordinates(pos.line, pos.column - tabSize_);
-        undo.removedEnd = Coordinates(pos.line, pos.column);
-        undo.removed = getText(undo.removedStart, undo.removedEnd);
-        text_.mutateLine(pos.line, [&](Line& mutableLine) {
-          mutableLine.erase(mutableLine.begin() + (charIndex - tabSize_),
-                            mutableLine.begin() + charIndex);
-        });
-        setCursorPosition(Coordinates(pos.line, pos.column - tabSize_));
-        return;
-      }
-    } else {
-      int prevIndex = charIndex - 1;
-      if (prevIndex >= 0 && line[prevIndex].character == '\t') {
-        undo.removedStart = Coordinates(pos.line, pos.column - 1);
-        undo.removedEnd = Coordinates(pos.line, pos.column);
-        undo.removed = "\t";
-        text_.mutateLine(pos.line, [&](Line& mutableLine) {
-          mutableLine.erase(mutableLine.begin() + prevIndex);
-        });
-        setCursorPosition(Coordinates(pos.line, pos.column - 1));
-        return;
-      }
+    }
+    if (countSpaces == tabSize_) {
+      undo.removedStart = Coordinates(pos.line, pos.column - tabSize_);
+      undo.removedEnd = Coordinates(pos.line, pos.column);
+      undo.removed = getText(undo.removedStart, undo.removedEnd);
+      text_.mutateLine(pos.line, [&](Line& mutableLine) {
+        mutableLine.erase(mutableLine.begin() + (charIndex - tabSize_),
+                          mutableLine.begin() + charIndex);
+      });
+      setCursorPosition(Coordinates(pos.line, pos.column - tabSize_));
+      return;
     }
   }
 
   const Line& line = text_.getLineGlyphs(pos.line);
 
-  // Find the character cluster to remove
   const int charIndex = GlyphStartBefore(line, text_.getCharacterIndex(pos) - 1);
 
   int charLen = TextBuffer::glyphByteLength(line, charIndex);
   int endIndex = std::min(charIndex + charLen, static_cast<int>(line.size()));
 
-  // Calculate column positions before and after the character
   int preColumn = text_.getCharacterColumn(pos.line, charIndex);
   int postColumn = text_.getCharacterColumn(pos.line, endIndex);
-  int remSize = postColumn - preColumn;
 
-  // Set undo information
   undo.removedStart = Coordinates(pos.line, preColumn);
   undo.removedEnd = Coordinates(pos.line, postColumn);
   undo.removed = getText(undo.removedStart, undo.removedEnd);
 
-  // Remove the character cluster
   text_.mutateLine(pos.line, [&](Line& mutableLine) {
     mutableLine.erase(mutableLine.begin() + charIndex, mutableLine.begin() + endIndex);
   });
 
-  // Move cursor back by exactly remSize columns
-  setCursorPosition(Coordinates(pos.line, pos.column - remSize));
+  setCursorPosition(Coordinates(pos.line, preColumn));
 }
 
 void TextEditorCore::backspace() {
@@ -1772,12 +1622,7 @@ void TextEditorCore::backspace() {
   }
 }
 
-// ---------------------------------------------------------------------------
-// setText
-// ---------------------------------------------------------------------------
-
 void TextEditorCore::setText(std::string_view text, bool preserveScroll) {
-  // Clear existing state
   foldBegin_.clear();
   foldEnd_.clear();
   foldSorted_ = false;
@@ -1787,8 +1632,8 @@ void TextEditorCore::setText(std::string_view text, bool preserveScroll) {
 
   text_.setText(text);
 
-  // The cursor and selection still address the previous buffer. Clamp them into the new one so a
-  // later edit of the selection never hands the buffer a coordinate past its text.
+  // INVARIANT: Clamp the cursor and the selection to the new text. They still have positions in the
+  // old text, and an edit at a position outside the buffer fails an assertion.
   const EditorState previousState = state_;
   state_.cursorPosition = sanitizeCoordinates(state_.cursorPosition);
   state_.selectionStart = sanitizeCoordinates(state_.selectionStart);
@@ -1801,12 +1646,9 @@ void TextEditorCore::setText(std::string_view text, bool preserveScroll) {
     cursorPositionChanged_ = true;
   }
 
-  // Update editor state
   textChanged_ = true;
-  // Only request scroll-to-top for "loaded a different document" calls.
-  // In-place edits like the canvas→text writeback pass `preserveScroll`
-  // so the user's view doesn't snap back to line 0 every time they
-  // drag a shape.
+  // INVARIANT: Keep the scroll position if the caller asks for it. Otherwise the view jumps to the
+  // first line each time that a drag on the canvas updates the text.
   if (!preserveScroll) {
     scrollToTop_ = true;
   }
@@ -1854,23 +1696,15 @@ void TextEditorCore::applyExternalSourceEdit(std::size_t offset, std::size_t rem
   textChanged_ = false;
   changedLines_.clear();
   pendingSourceEditIntents_.clear();
-  // Text undo records hold coordinates in the text before this edit; replaying one afterwards
-  // would delete or insert at positions the new text may not have. Drop them, as setText does.
+  // INVARIANT: Drop the undo records, as setText does. They hold positions in the text before this
+  // edit, which the new text may not have.
   undoBuffer_.clear();
   undoIndex_ = 0;
 }
 
-// ---------------------------------------------------------------------------
-// Tab size
-// ---------------------------------------------------------------------------
-
 void TextEditorCore::setTabSize(int size) {
   tabSize_ = std::clamp(size, 0, 32);
 }
-
-// ---------------------------------------------------------------------------
-// Indentation detection
-// ---------------------------------------------------------------------------
 
 void TextEditorCore::detectIndentationStyle() {
   int tabCount = 0;
@@ -1892,17 +1726,14 @@ void TextEditorCore::detectIndentationStyle() {
       }
     }
 
-    // Count total spaces/tabs to guess mode
     spaceCount += leadingSpaces;
     tabCount += leadingTabs;
 
-    // Collect indentation levels for guessing tab size if using spaces
     if (leadingTabs == 0 && leadingSpaces > 0) {
       indentLevels.push_back(leadingSpaces);
     }
   }
 
-  // Decide indent mode
   if (tabCount > spaceCount) {
     indentMode_ = IndentMode::Tabs;
     insertSpaces_ = false;
@@ -1910,7 +1741,6 @@ void TextEditorCore::detectIndentationStyle() {
     indentMode_ = IndentMode::Spaces;
     insertSpaces_ = true;
 
-    // If we have indentation levels, find gcd for tab size guess
     if (!indentLevels.empty()) {
       auto gcd = [](int a, int b) {
         while (b != 0) {
@@ -1935,10 +1765,6 @@ void TextEditorCore::detectIndentationStyle() {
     }
   }
 }
-
-// ---------------------------------------------------------------------------
-// Syntax highlighting
-// ---------------------------------------------------------------------------
 
 void TextEditorCore::colorize(int fromLine, int lines) {
   const int toLine =
@@ -1996,7 +1822,6 @@ void TextEditorCore::colorizeLanguageRange(int fromLine, int toLine) {
   for (int i = fromLine; i < toLine; ++i) {
     const std::span<Glyph> line = text_.getLineGlyphsSpanMutable(i);
 
-    // Build buffer from line
     buffer.resize(line.size());
     for (size_t j = 0; j < line.size(); ++j) {
       buffer[j] = line[j].character;
@@ -2016,14 +1841,12 @@ void TextEditorCore::colorizeLanguageRange(int fromLine, int toLine) {
         continue;
       }
 
-      // Process token
       const size_t tokenLength = tokenEnd - tokenBegin;
       if (tokenColor == ColorIndex::Identifier) {
         tokenColor =
             SourceIdentifierColor(languageDefinition_, std::string_view(tokenBegin, tokenLength));
       }
 
-      // Apply color to token
       const size_t offset = tokenBegin - buffer.data();
       for (size_t j = 0; j < tokenLength; ++j) {
         SetLanguageColor(line[offset + j], tokenColor, preserveCss);
@@ -2036,8 +1859,11 @@ void TextEditorCore::colorizeLanguageRange(int fromLine, int toLine) {
 
 namespace {
 
-// Membership travels with glyphs through insertions and deletions. A markup edit may turn
-// later, untouched lines back into XML (or into CSS) without editing a byte on those lines.
+/// Update which CSS region each glyph of \p line is in. Glyphs keep their region when text is
+/// inserted or deleted, so an edit of the markup can turn later lines into XML or CSS without a
+/// change to those lines.
+///
+/// @return Whether a glyph changed its region.
 bool UpdateCssMembership(std::span<Glyph> line, std::size_t start,
                          std::span<const CssSourceRegion> regions, std::size_t& regionIndex) {
   bool changed = false;
@@ -2077,8 +1903,8 @@ void PaintCssSpan(TextBuffer& text, const std::vector<std::size_t>& lineStarts,
 }  // namespace
 
 namespace {
-// XMLTokenizer supplies source-ordered spans. Advance over each glyph once, even in a
-// single-line document with many attributes. CSS overrides still take precedence.
+/// Paints the spans of `XMLTokenizer`, which come in source order. Visits each glyph once, even in
+/// a document that is one line with many attributes. CSS colors take precedence over these.
 class MarkupColorCursor {
 public:
   explicit MarkupColorCursor(TextBuffer& buffer) : buffer_(buffer) {}
@@ -2134,7 +1960,8 @@ void TextEditorCore::prepareSvgCssColors(int& fromLine, int& toLine) {
   for (const auto& region : regions) {
     if (region.startOffset < region.endOffset && region.startOffset < last &&
         first < region.endOffset) {
-      // Markup gaps such as comments may have replaced formerly painted CSS bytes.
+      // INVARIANT: Clear the colors of the region first. A comment can now cover bytes that were
+      // painted as CSS.
       PaintCssSpan(text_, lineStarts, {region.startOffset, region.endOffset, ColorIndex::Default},
                    false);
       const auto lineAt = [&](std::size_t offset) {
@@ -2152,7 +1979,8 @@ void TextEditorCore::prepareSvgCssColors(int& fromLine, int& toLine) {
 void TextEditorCore::colorizePendingLines() {
   colorRangeMax_ = std::min(colorRangeMax_, text_.getTotalLines());
   if (colorRangeMin_ < colorRangeMax_) {
-    // Refresh the CSS overlay once per edit. Later XML batches preserve those glyph colors.
+    // INVARIANT: Find the CSS colors once for each edit, because this reads the whole text. The
+    // batches after that keep them.
     if (svgColorsDirty_ && languageDefinition_.name == "SVG") {
       prepareSvgCssColors(colorRangeMin_, colorRangeMax_);
       svgColorsDirty_ = false;
@@ -2180,7 +2008,7 @@ void TextEditorCore::colorizeInternal() {
     size_t commentStartIndex = 0;
     bool withinString = false;
     bool withinSingleLineComment = false;
-    bool concatenate = false;  // '\' at end of line
+    bool concatenate = false;
     std::string lineText;
 
     for (size_t currentLine = 0; currentLine < endLine;) {
@@ -2265,10 +2093,6 @@ void TextEditorCore::colorizeInternal() {
   colorizePendingLines();
 }
 
-// ---------------------------------------------------------------------------
-// Hook helpers
-// ---------------------------------------------------------------------------
-
 void TextEditorCore::requestEnsureCursorVisible() {
   if (ensureCursorVisibleHook) {
     ensureCursorVisibleHook();
@@ -2286,10 +2110,6 @@ void TextEditorCore::fireContentUpdate() {
     onContentUpdateInternal();
   }
 }
-
-// ---------------------------------------------------------------------------
-// UndoRecord
-// ---------------------------------------------------------------------------
 
 UndoRecord::UndoRecord(std::string_view added, const Coordinates& addedStart,
                        const Coordinates& addedEnd, std::string_view removed,
@@ -2337,19 +2157,12 @@ void UndoRecord::redo(TextEditorCore* core) {
   core->mutableState() = after;
 }
 
-// ---------------------------------------------------------------------------
-// SVG language definition
-// ---------------------------------------------------------------------------
-
 const LanguageDefinition& LanguageDefinition::SVG() {
   static const LanguageDefinition langDef = [] {
     LanguageDefinition def;
 
-    // SVG element names - used as keywords so tag names like <rect>, <circle>
-    // highlight distinctly from unknown elements. This list is hardcoded
-    // rather than pulled from kSVGElementNames because the text_editor
-    // target must not depend on //donner/svg. Callers that want the full
-    // registry-derived list can add more via `def.keywords.insert(...)`.
+    // INVARIANT: This is a fixed copy of the SVG element names, because this target must not depend
+    // on //donner/svg.
     static constexpr std::array keywords{
         "a",
         "animate",
@@ -2413,7 +2226,6 @@ const LanguageDefinition& LanguageDefinition::SVG() {
     };
     def.keywords.insert(keywords.begin(), keywords.end());
 
-    // Known SVG/CSS attribute names - highlighted as KnownIdentifier.
     static constexpr std::array knownAttrs{
         "id",
         "class",
@@ -2469,7 +2281,6 @@ const LanguageDefinition& LanguageDefinition::SVG() {
       def.identifiers.emplace(attr, Identifier(attr));
     }
 
-    // Custom XML-aware tokenizer.
     def.tokenize = [](const char* inBegin, const char* inEnd, const char*& outBegin,
                       const char*& outEnd, ColorIndex& outColor) -> bool {
       if (inBegin >= inEnd) {
@@ -2479,7 +2290,6 @@ const LanguageDefinition& LanguageDefinition::SVG() {
       const char* p = inBegin;
       const char c = *p;
 
-      // Tag delimiters: <, </, />, >
       if (c == '<') {
         if (p + 1 < inEnd && p[1] == '/') {
           outBegin = p;
@@ -2505,7 +2315,6 @@ const LanguageDefinition& LanguageDefinition::SVG() {
         return true;
       }
 
-      // Quoted strings (attribute values).
       if (c == '"' || c == '\'') {
         outBegin = p;
         outEnd = p + 1;
@@ -2513,7 +2322,6 @@ const LanguageDefinition& LanguageDefinition::SVG() {
         return true;
       }
 
-      // Entity references: &name; or &#digits; or &#xhex;
       if (c == '&') {
         ++p;
         if (p < inEnd && *p == '#') {
@@ -2535,7 +2343,6 @@ const LanguageDefinition& LanguageDefinition::SVG() {
         return true;
       }
 
-      // Numbers
       if ((c >= '0' && c <= '9') || (c == '-' && p + 1 < inEnd && p[1] >= '0' && p[1] <= '9') ||
           (c == '.' && p + 1 < inEnd && p[1] >= '0' && p[1] <= '9')) {
         if (c == '-') {
@@ -2568,7 +2375,6 @@ const LanguageDefinition& LanguageDefinition::SVG() {
         return true;
       }
 
-      // Identifiers
       if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == ':' ||
           static_cast<unsigned char>(c) >= 0x80) {
         ++p;
@@ -2583,7 +2389,6 @@ const LanguageDefinition& LanguageDefinition::SVG() {
         return true;
       }
 
-      // Equals sign (structural, not colored)
       if (c == '=') {
         outBegin = p;
         outEnd = p + 1;

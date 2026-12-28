@@ -123,6 +123,10 @@ SamplePickerThumbnail PresentSampleThumbnail(const GlTextureCache::ThumbnailText
   };
 }
 
+std::string SaveRefusalMessage(const ParseDiagnostic& diagnostic) {
+  return "Cannot save the text in the source pane: " + diagnostic.reason.str() + ".";
+}
+
 }  // namespace
 
 bool EditorShell::tryOpenPath(std::string_view path, std::string* error) {
@@ -152,7 +156,7 @@ bool EditorShell::tryLoadSource(std::string_view source, std::optional<std::stri
   welcomePlaceholderActive_ = false;
   samplePresentationPending_ = false;
   showSamplePicker_ = false;
-  textEditor_.setText(std::string(source));
+  textEditor_.setText(app_.document().document().source());
   textEditor_.resetTextChanged();
   const std::string canonicalSource = textEditor_.getText();
   if (path.has_value()) {
@@ -386,6 +390,36 @@ bool EditorShell::synchronizeSourceBeforeSave(std::string* error, bool* retryWhe
   return true;
 }
 
+std::string EditorShell::refusedSourceTextError() const {
+  const std::optional<ParseDiagnostic>& parseError = app_.document().lastParseError();
+  if (!parseError.has_value()) {
+    return "Cannot save: the document could not apply the text in the source pane.";
+  }
+  return SaveRefusalMessage(*parseError);
+}
+
+std::optional<std::string> EditorShell::prepareDocumentSaveBytes(std::string* error,
+                                                                 bool* retryWhenReady) {
+  if (!synchronizeSourceBeforeSave(error, retryWhenReady)) {
+    return std::nullopt;
+  }
+  if (!app_.document().document().hasSourceStore()) {
+    *error = "The current document has no XML source store.";
+    return std::nullopt;
+  }
+  const std::string source(app_.document().document().source());
+  if (textEditor_.getText() != source) {
+    *error = refusedSourceTextError();
+    return std::nullopt;
+  }
+  ParseResult<std::string> bytes = app_.document().encodeSource(source);
+  if (bytes.hasError()) {
+    *error = SaveRefusalMessage(bytes.error());
+    return std::nullopt;
+  }
+  return std::move(bytes).result();
+}
+
 bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* retryWhenReady) {
   if (retryWhenReady != nullptr) {
     *retryWhenReady = false;
@@ -402,16 +436,13 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
     *error = "No SVG document is loaded.";
     return false;
   }
-  if (!synchronizeSourceBeforeSave(error, retryWhenReady)) {
-    return false;
-  }
-  if (!app_.document().document().hasSourceStore()) {
-    *error = "The current document has no XML source store.";
+  const std::optional<std::string> bytes = prepareDocumentSaveBytes(error, retryWhenReady);
+  if (!bytes.has_value()) {
     return false;
   }
 
-  const DocumentSaveResult result = SaveSourceToPath(std::filesystem::path(std::string(path)),
-                                                     app_.document().document().source());
+  const DocumentSaveResult result =
+      SaveSourceToPath(std::filesystem::path(std::string(path)), *bytes);
   if (!result.ok()) {
     *error = result.message;
     return false;
@@ -1028,7 +1059,8 @@ std::optional<float> EditorShell::nextPasteErrorWake() const {
   if (app_.pasteError().empty()) {
     return std::nullopt;
   }
-  // The message waits while another popup is open, and is drawn from its second frame on.
+  // INVARIANT: Wake after another popup closes and after the first, hidden frame of the message, or
+  // it appears only at the next input.
   const bool canOpen = !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
   return canOpen || pasteErrorAppearing_ ? std::optional(0.0f) : std::nullopt;
 }
@@ -1036,7 +1068,7 @@ std::optional<float> EditorShell::nextPasteErrorWake() const {
 void EditorShell::renderPasteError() {
   constexpr const char* kPasteErrorPopup = "Paste Failed";
   constexpr float kPasteErrorTextWidth = 360.0f;
-  // Opening a popup closes the one that is open, so wait for other dialogs.
+  // INVARIANT: Wait for other dialogs, because opening a popup closes them unanswered.
   if (!app_.pasteError().empty() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
     ImGui::OpenPopup(kPasteErrorPopup);
   }
@@ -1215,7 +1247,7 @@ void EditorShell::finishBrowserSave(const BrowserFileDialog::Result& result) {
       saveTarget_ == SaveTarget::Document) {
     const std::string currentSource = textEditor_.getText();
     app_.setCurrentFilePath(result.name);
-    app_.setCleanSourceText(CanonicalizeForTextEditor(*browserSavedSource_));
+    app_.setCleanSourceText(*browserSavedSource_);
     app_.syncDirtyFromSource(currentSource);
     if (app_.document().hasPendingMutations() || app_.document().hasUnmirroredSourceDeltas() ||
         documentSyncController_.hasPendingWritebacks() ||
@@ -1248,10 +1280,7 @@ std::optional<std::string> EditorShell::prepareBrowserSaveSource(std::string* er
   if (saveTarget_ != SaveTarget::Document) {
     return prepareViewportExportSource(error, retry);
   }
-  if (synchronizeSourceBeforeSave(error, retry)) {
-    return std::string(app_.document().document().source());
-  }
-  return std::nullopt;
+  return prepareDocumentSaveBytes(error, retry);
 }
 
 void EditorShell::servicePendingBrowserSave() {
@@ -1270,7 +1299,7 @@ void EditorShell::servicePendingBrowserSave() {
   browserSavePending_ = false;
   if (source) {
     if (saveTarget_ == SaveTarget::Document) {
-      browserSavedSource_ = *source;
+      browserSavedSource_ = textEditor_.getText();
       browserSavedFrameVersion_ = app_.document().currentFrameVersion();
     }
     if (browserDialogs_.write(*source)) {
@@ -1305,7 +1334,8 @@ bool EditorShell::serviceBrowserDialogs() {
 }
 
 void EditorShell::resetFileDialogInput() {
-  // The dialog swallowed the button release, so finish a tool drag as a release would.
+  // INVARIANT: Finish a tool drag as a button release would, because the dialog swallowed the
+  // release.
   if (Tool* tool = dragTool()) {
     toolDragReplayDriven_ = false;
     lastToolDragInput_.reset();
@@ -1353,6 +1383,42 @@ void EditorShell::resetFileDialogInput() {
   }
 }
 
+std::optional<std::string> EditorShell::nativeSaveRefusal() const {
+  if (saveTarget_ != SaveTarget::Document || !app_.hasDocument()) {
+    return std::nullopt;
+  }
+  if (documentSyncController_.hasRefusedSourceText() && !textEditor_.isTextChanged() &&
+      !documentSyncController_.hasPendingSourceTextSync()) {
+    return refusedSourceTextError();
+  }
+  const ParseResult<std::string> bytes = app_.document().encodeSource(textEditor_.getText());
+  return bytes.hasError() ? std::make_optional(SaveRefusalMessage(bytes.error())) : std::nullopt;
+}
+
+void EditorShell::serviceNativeSaveRequest() {
+  const std::string suggested = dialogPresenter_.pendingSaveFilePath();
+  dialogPresenter_.consumeSaveFileModalRequest();
+  if (const std::optional<std::string> refusal = nativeSaveRefusal()) {
+    nativeDialogs_.showSaveError(window_.rawHandle(), *refusal);
+    resetFileDialogInput();
+    window_.wakeEventLoop();
+    return;
+  }
+
+  const std::optional<std::string> suggestedOpt =
+      suggested.empty() ? std::nullopt : std::make_optional(suggested);
+  const std::optional<std::string> chosen =
+      nativeDialogs_.saveFile(window_.rawHandle(), suggestedOpt);
+  resetFileDialogInput();
+  if (chosen.has_value()) {
+    queueNativeSaveSelection(*chosen);
+    servicePendingNativeSave();
+  } else {
+    saveTarget_ = SaveTarget::Document;
+  }
+  window_.wakeEventLoop();
+}
+
 void EditorShell::serviceNativeDialogs() {
   if (discardDisabledFileDialogRequests()) {
     return;
@@ -1388,20 +1454,7 @@ void EditorShell::serviceNativeDialogs() {
   }
 
   if (dialogPresenter_.saveFileModalRequested()) {
-    const std::string suggested = dialogPresenter_.pendingSaveFilePath();
-    dialogPresenter_.consumeSaveFileModalRequest();
-    const std::optional<std::string> suggestedOpt =
-        suggested.empty() ? std::nullopt : std::make_optional(suggested);
-    const std::optional<std::string> chosen =
-        nativeDialogs_.saveFile(window_.rawHandle(), suggestedOpt);
-    resetFileDialogInput();
-    if (chosen.has_value()) {
-      queueNativeSaveSelection(*chosen);
-      servicePendingNativeSave();
-    } else {
-      saveTarget_ = SaveTarget::Document;
-    }
-    window_.wakeEventLoop();
+    serviceNativeSaveRequest();
   }
 }
 
@@ -1456,7 +1509,8 @@ void EditorShell::applyPendingHistoryActions() {
   if (pendingHistoryActions_.empty() || renderCoordinator_.renderWorker().isBusy()) {
     return;
   }
-  // A finished draft whose flush waited for the renderer lands, with its undo step, before undo.
+  // INVARIANT: A finished draft whose flush waited for the renderer lands, with its undo step,
+  // before undo.
   if (app_.document().hasPendingMutations()) {
     flushQueuedMutationAndRefreshOverlay();
   }
@@ -1465,8 +1519,8 @@ void EditorShell::applyPendingHistoryActions() {
   while (!pendingHistoryActions_.empty()) {
     const HistoryAction action = pendingHistoryActions_.front();
     pendingHistoryActions_.pop_front();
-    // Applied, not requested, is when a draft matters: one can start while a request waits for
-    // the renderer.
+    // INVARIANT: Check for a draft when the action is applied, not when it is requested. A draft
+    // can start while the request waits for the renderer.
     applied = app_.applyHistoryAction(action == HistoryAction::Undo, toolDraftLive(), [this] {
       finishToolDraftsExcept(std::nullopt);
     }) || applied;
@@ -1793,7 +1847,8 @@ void EditorShell::handleSamplePreviewResult(SampleThumbnailRenderResult result, 
       sampleThumbnailBitmaps_[index] = std::move(result.bitmap);
       sampleThumbnailTextureSnapshots_[index] = std::move(result.textureSnapshot);
       sampleThumbnailReady_[index] = false;
-      // The card draws before this poll, so the payload waits for the next frame's registration.
+      // INVARIANT: The card draws before this poll, so the payload waits for the next frame's
+      // registration.
       sampleThumbnailRegistrationPending_[index] = true;
       sampleThumbnailRegistrationFailed_[index] = false;
       samplePreviewIdentities_.insertOrAssign(

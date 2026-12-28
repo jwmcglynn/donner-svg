@@ -302,6 +302,9 @@ private:
                                                  CircleClipGeometryBudget* budget = nullptr);
 
   /// Resolve the selected circle reference box in the element's local coordinate space.
+  /// `view-box` starts at the origin and has the size of the nearest `viewBox`, or of the nearest
+  /// viewport if that has no `viewBox`. The clip of an element that has a `viewBox` applies inside
+  /// it, so the box of such an element is its `viewBox` rectangle.
   /// @param handle Styled element supplying reference geometry.
   /// @param box Reference-box selection.
   /// @param budget Shared geometry work budget.
