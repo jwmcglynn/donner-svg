@@ -1,7 +1,6 @@
 #include "donner/svg/text/TextBackend.h"
 
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -736,10 +735,8 @@ TEST(TextBackendFullCapabilities, PackagedCffFontShapesOutlinesAndRendersThrough
   const auto transparent = RenderDocumentWithActiveBackend(empty);
   ASSERT_THAT(actual.pixels, Not(IsEmpty()));
   ASSERT_THAT(expected.dimensions, testing::Eq(Vector2i(80, 80)));
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(expected, transparent, "cff_visible_outline",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(expected, transparent, "cff_visible_outline"),
+              testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(actual, expected, "cff_text_outline",
                                        editor::tests::PixelmatchIdentityParams());
 }
@@ -817,14 +814,12 @@ TEST(TextBackendFullVerticalOrigin, SvgUprightPlacementUsesAvailableVerticalOrig
   ASSERT_THAT(actual.dimensions, testing::Eq(Vector2i(200, 220)));
   ASSERT_THAT(actual.pixels, Not(IsEmpty()));
   ASSERT_THAT(expected.pixels, Not(IsEmpty()));
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(expected, transparent, "vertical_origin_visible_ink",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(actual, displaced, "vertical_origin_displaced_control",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(
+      editor::tests::IdentityMismatchCount(expected, transparent, "vertical_origin_visible_ink"),
+      testing::Gt(0));
+  EXPECT_THAT(
+      editor::tests::IdentityMismatchCount(actual, displaced, "vertical_origin_displaced_control"),
+      testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(actual, expected, "vertical_origin_svg_placement",
                                        editor::tests::PixelmatchIdentityParams());
 }

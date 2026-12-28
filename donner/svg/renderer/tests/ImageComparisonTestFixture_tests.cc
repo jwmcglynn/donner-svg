@@ -500,6 +500,21 @@ TEST(ImageComparisonTestFixtureTests, OnePixelOfDifferencePassesTheDifferCheck) 
   ExpectBitmapsDiffer(oneBluePixel, OpaqueRedBitmap(), "one_blue_pixel");
 }
 
+/// A check that passes because two renders differ writes no images of the difference.
+TEST(ImageComparisonTestFixtureTests, APassingDifferCheckWritesNoImages) {
+  const std::filesystem::path output = TestTempDir() / "passing-differ-check";
+  std::filesystem::remove_all(output);
+  std::filesystem::create_directories(output);
+  ScopedEnvironmentVariable artifactDirectory("TEST_UNDECLARED_OUTPUTS_DIR",
+                                              output.string().c_str());
+  RendererBitmap oneBluePixel = OpaqueRedBitmap();
+  oneBluePixel.pixels[0] = 0;
+  oneBluePixel.pixels[2] = 255;
+
+  ExpectBitmapsDiffer(oneBluePixel, OpaqueRedBitmap(), "one_blue_pixel");
+  EXPECT_THAT(FileNames(output), testing::IsEmpty());
+}
+
 /// Builds a minimal SFNT byte buffer with a single Windows Unicode BMP `name` table naming
 /// \p familyName at weight 400 (ParseFontMetadata default when OS/2 is absent).
 std::vector<uint8_t> MakeMinimalNamedTtf(std::string_view familyName) {
