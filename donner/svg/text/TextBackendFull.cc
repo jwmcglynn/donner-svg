@@ -1818,6 +1818,8 @@ struct ShapedGlyphInfo {
   hb_glyph_info_t info;
   hb_glyph_position_t pos;
   bool isSynthSmallCap;
+  /// Whether the base glyph of this glyph's cluster is a vertical form.
+  bool hasVerticalForm = false;
 };
 
 using NominalGlyphLookup = std::function<hb_codepoint_t(uint32_t)>;
@@ -1843,17 +1845,13 @@ using HorizontalAdvance = std::function<hb_position_t(hb_codepoint_t)>;
 
 /// Converts sideways glyph metrics while retaining upright vertical shaping offsets.
 void AdjustVerticalGlyph(TextBackend::ShapedGlyph& glyph, const ShapedGlyphInfo& sg,
-                         const HorizontalAdvance& horizontalAdvance,
-                         const NominalGlyphLookup& nominalGlyph, double pixelScaleX,
+                         const HorizontalAdvance& horizontalAdvance, double pixelScaleX,
                          std::string_view spanText, TextOrientation textOrientation) {
   const uint32_t codepoint = decodeCodepointAt(spanText, glyph.cluster);
   bool sideways = UsesSidewaysMetrics(textOrientation, codepoint);
   if (textOrientation == TextOrientation::Mixed &&
       LookupVerticalOrientation(codepoint) == VerticalOrientation::Tr) {
-    // INVARIANT: The shaped glyph decides, because `vert` lookups can depend on script and
-    // language.
-    const hb_codepoint_t nominal = nominalGlyph(codepoint);
-    sideways = (nominal == 0 || sg.info.codepoint == nominal);
+    sideways = !sg.hasVerticalForm;
     glyph.verticalTrSideways = sideways;
   }
   if (sideways) {
@@ -1867,9 +1865,9 @@ void AdjustVerticalGlyph(TextBackend::ShapedGlyph& glyph, const ShapedGlyphInfo&
 /// Converts font-scaled shaping output to document-pixel advances, offsets, and clusters.
 TextBackend::ShapedRun ConvertShapedRun(const std::vector<ShapedGlyphInfo>& allGlyphs,
                                         const HorizontalAdvance& horizontalAdvance,
-                                        const NominalGlyphLookup& nominalGlyph, double pixelScaleX,
-                                        double pixelScaleY, std::string_view spanText,
-                                        size_t byteOffset, bool isVertical, bool useVerticalShaping,
+                                        double pixelScaleX, double pixelScaleY,
+                                        std::string_view spanText, size_t byteOffset,
+                                        bool isVertical, bool useVerticalShaping,
                                         TextOrientation textOrientation, bool forceLogicalOrder) {
   // Convert shaped glyphs to ShapedRun output.
   TextBackend::ShapedRun result;
@@ -1888,8 +1886,7 @@ TextBackend::ShapedRun ConvertShapedRun(const std::vector<ShapedGlyphInfo>& allG
     glyph.fontSizeScale = sg.isSynthSmallCap ? kSmallCapScale : 1.0f;
 
     if (isVertical && useVerticalShaping) {
-      AdjustVerticalGlyph(glyph, sg, horizontalAdvance, nominalGlyph, pixelScaleX, spanText,
-                          textOrientation);
+      AdjustVerticalGlyph(glyph, sg, horizontalAdvance, pixelScaleX, spanText, textOrientation);
     }
 
     result.glyphs.push_back(glyph);
@@ -2415,6 +2412,101 @@ bool TextBackendFull::hasSmallCapsFeatureForRun(FontHandle font, std::string_vie
                          RunLanguage(hbFont, properties.script, HB_LANGUAGE_INVALID, context));
 }
 
+namespace {
+
+using HbBufferOwner = std::unique_ptr<hb_buffer_t, decltype(&hb_buffer_destroy)>;
+
+/// Unshaped text of a range.
+struct RangeBuffer {
+  HbBufferOwner buffer;
+  /// Value to add to the buffer's cluster values to make them relative to the shaped chunk.
+  int64_t clusterOffset;
+};
+
+/// Shapes \p range in \p direction and returns its glyphs, or none when a limit rejects it.
+std::vector<ShapedGlyphInfo> ShapeRangeBuffer(hb_font_t* font, const RangeBuffer& range,
+                                              hb_direction_t direction,
+                                              std::span<const hb_feature_t> features,
+                                              bool isSynthSmallCap,
+                                              GlyphMetricAdmission& admission) {
+  hb_buffer_t* buffer = range.buffer.get();
+  hb_buffer_set_direction(buffer, direction);
+  std::vector<ShapedGlyphInfo> result;
+  if (!ShapeWithMetricAdmission(font, buffer, features.data(),
+                                static_cast<unsigned int>(features.size()), admission)) {
+    return result;
+  }
+
+  unsigned int count = 0;
+  const hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buffer, &count);
+  const hb_glyph_position_t* positions = hb_buffer_get_glyph_positions(buffer, &count);
+  result.reserve(count);
+  for (unsigned int i = 0; i < count; ++i) {
+    hb_glyph_info_t info = infos[i];
+    info.cluster =
+        static_cast<unsigned int>(static_cast<int64_t>(info.cluster) + range.clusterOffset);
+    result.push_back({info, positions[i], isSynthSmallCap});
+  }
+  return result;
+}
+
+/// Adds to \p features what makes left-to-right shaping substitute the same glyphs as vertical
+/// shaping does without vertical forms.
+std::vector<hb_feature_t> WithoutHorizontalForms(std::span<const hb_feature_t> features) {
+  std::vector<hb_feature_t> result(features.begin(), features.end());
+  // INVARIANT: These are the features that HarfBuzz enables by itself only for horizontal text.
+  for (const hb_tag_t tag :
+       {HB_TAG('c', 'a', 'l', 't'), HB_TAG('c', 'l', 'i', 'g'), HB_TAG('k', 'e', 'r', 'n'),
+        HB_TAG('l', 'i', 'g', 'a'), HB_TAG('l', 't', 'r', 'a'), HB_TAG('l', 't', 'r', 'm'),
+        HB_TAG('r', 'c', 'l', 't')}) {
+    result.push_back({tag, 0, 0, UINT_MAX});
+  }
+  return result;
+}
+
+/**
+ * Finds the `Tr` characters of vertically shaped text whose base glyph is a vertical form, and
+ * marks every glyph of their clusters.
+ *
+ * SPEC: UAX #50 section 3.2.1 gives a grapheme cluster one orientation, that of its base.
+ *
+ * @param glyphs Vertically shaped glyphs, whose clusters are offsets in \p text.
+ * @param text Shaped text.
+ * @param nominalGlyph Looks up the glyph that the font maps a character to.
+ * @param shapeWithoutVerticalForms Shapes the same text without vertical forms. Other substitutions
+ *   also replace nominal glyphs, so only this result tells which ones are vertical forms.
+ */
+template <typename Shape>
+void MarkVerticalForms(std::vector<ShapedGlyphInfo>& glyphs, std::string_view text,
+                       const NominalGlyphLookup& nominalGlyph,
+                       const Shape& shapeWithoutVerticalForms) {
+  using ClusterGlyph = std::pair<uint32_t, hb_codepoint_t>;
+  std::optional<std::vector<ClusterGlyph>> reference;
+  const auto isVerticalForm = [&](const hb_glyph_info_t& base) {
+    const uint32_t codepoint = decodeCodepointAt(text, base.cluster);
+    if (LookupVerticalOrientation(codepoint) != VerticalOrientation::Tr ||
+        nominalGlyph(codepoint) == base.codepoint) {
+      return false;
+    }
+    if (!reference) {
+      reference.emplace();
+      for (const ShapedGlyphInfo& glyph : shapeWithoutVerticalForms()) {
+        reference->emplace_back(glyph.info.cluster, glyph.info.codepoint);
+      }
+      std::sort(reference->begin(), reference->end());
+    }
+    return !std::binary_search(reference->begin(), reference->end(),
+                               ClusterGlyph(base.cluster, base.codepoint));
+  };
+  for (size_t i = 0; i < glyphs.size(); ++i) {
+    const bool continuesCluster = i > 0 && glyphs[i].info.cluster == glyphs[i - 1].info.cluster;
+    glyphs[i].hasVerticalForm =
+        continuesCluster ? glyphs[i - 1].hasVerticalForm : isVerticalForm(glyphs[i].info);
+  }
+}
+
+}  // namespace
+
 TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
     FontHandle font, float fontSizePx, std::string_view spanText, size_t byteOffset,
     size_t byteLength, bool isVertical, TextOrientation textOrientation, FontVariant fontVariant,
@@ -2481,31 +2573,31 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
   auto shapeRange = [&](const char* text, size_t rangeStart, size_t rangeEnd, bool isSmallCapRange,
                         hb_feature_t* features, unsigned int numFeatures) {
     variationGuard.syncHarfBuzz();
-    hb_buffer_t* buf = hb_buffer_create();
-    const int64_t clusterOffset =
-        AddShapingRange(buf, text, rangeStart, rangeEnd, spanText, byteOffset, shapingContext);
+    const std::span<const hb_feature_t> rangeFeatures(features, numFeatures);
+    const auto makeBuffer = [&] {
+      RangeBuffer range{HbBufferOwner(hb_buffer_create(), &hb_buffer_destroy), 0};
+      range.clusterOffset = AddShapingRange(range.buffer.get(), text, rangeStart, rangeEnd,
+                                            spanText, byteOffset, shapingContext);
+      hb_buffer_set_script(range.buffer.get(), detectedScript);
+      hb_buffer_set_language(range.buffer.get(), detectedLanguage);
+      return range;
+    };
 
-    const auto direction =
-        ResolvedShapingDirection(featureContext, detectedDirection, useVerticalShaping,
-                                 hb_buffer_get_length(buf), shapingContext != nullptr);
+    const RangeBuffer range = makeBuffer();
+    const auto direction = ResolvedShapingDirection(
+        featureContext, detectedDirection, useVerticalShaping,
+        hb_buffer_get_length(range.buffer.get()), shapingContext != nullptr);
     order.observe(direction);
-    hb_buffer_set_direction(buf, direction);
-    hb_buffer_set_script(buf, detectedScript);
-    hb_buffer_set_language(buf, detectedLanguage);
-    if (!ShapeWithMetricAdmission(hbFont, buf, features, numFeatures, metricAdmission)) {
-      hb_buffer_destroy(buf);
-      return;
+    std::vector<ShapedGlyphInfo> glyphs =
+        ShapeRangeBuffer(hbFont, range, direction, rangeFeatures, isSmallCapRange, metricAdmission);
+    if (useVerticalShaping && textOrientation == TextOrientation::Mixed) {
+      MarkVerticalForms(glyphs, spanText.substr(byteOffset), NominalGlyphs(hbFont), [&] {
+        return ShapeRangeBuffer(hbFont, makeBuffer(), HB_DIRECTION_LTR,
+                                WithoutHorizontalForms(rangeFeatures), isSmallCapRange,
+                                metricAdmission);
+      });
     }
-
-    unsigned int count = 0;
-    const hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buf, &count);
-    const hb_glyph_position_t* positions = hb_buffer_get_glyph_positions(buf, &count);
-    for (unsigned int i = 0; i < count; ++i) {
-      hb_glyph_info_t info = infos[i];
-      info.cluster = static_cast<unsigned int>(static_cast<int64_t>(info.cluster) + clusterOffset);
-      allGlyphs.push_back({info, positions[i], isSmallCapRange});
-    }
-    hb_buffer_destroy(buf);
+    allGlyphs.insert(allGlyphs.end(), glyphs.begin(), glyphs.end());
   };
 
   auto features = MakeShapingFeatures(useSmcpFeature, enableKerning, featureContext,
@@ -2524,9 +2616,9 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
   const HorizontalAdvance horizontalAdvance = [&](hb_codepoint_t glyph) {
     return metricAdmission.horizontalAdvance(hbFont, glyph);
   };
-  auto result = ConvertShapedRun(allGlyphs, horizontalAdvance, NominalGlyphs(hbFont), pixelScaleX,
-                                 pixelScaleY, spanText, byteOffset, isVertical, useVerticalShaping,
-                                 textOrientation, forceLogicalOrder);
+  auto result =
+      ConvertShapedRun(allGlyphs, horizontalAdvance, pixelScaleX, pixelScaleY, spanText, byteOffset,
+                       isVertical, useVerticalShaping, textOrientation, forceLogicalOrder);
   if (metricAdmission.rejected()) {
     return {};
   }
