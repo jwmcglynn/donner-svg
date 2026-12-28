@@ -1077,6 +1077,7 @@ donner_webp_disabled_test(
     dep = ":webp_image_tests",
 )
 
+# Also runs with threading compiled out, as ci_no_threads_renderer_public_api_tests.
 donner_cc_test(
     name = "renderer_public_api_tests",
     srcs = [
