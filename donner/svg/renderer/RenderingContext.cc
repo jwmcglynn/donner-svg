@@ -2628,7 +2628,7 @@ void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSin
     } else if (shadowTreeComponent.mainHref()) {
       // Same-document resolution failed. Check if this is an external reference.
       const RcString href = shadowTreeComponent.mainHref().value();
-      if (Reference(href).isExternal()) {
+      if (Reference(href).isExternal(registry)) {
         AttachExternalUse(registry, entity, href, warningSink);
       } else {
         ParseDiagnostic err;
@@ -2649,7 +2649,7 @@ bool IsDormantDefinitionUse(Registry& registry, Entity entity,
     return false;
   }
   const std::optional<RcString> href = shadowTree.mainHref();
-  if (!href || Reference(*href).isExternal() || !shadowTree.mainTargetEntity(registry)) {
+  if (!href || Reference(*href).isExternal(registry) || !shadowTree.mainTargetEntity(registry)) {
     return false;
   }
   return IsUnpresentedDefinition(registry, entity);

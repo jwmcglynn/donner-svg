@@ -1,5 +1,6 @@
 #include <cstdint>
 #include <cstdlib>
+#include <string>
 #include <string_view>
 
 #include "donner/svg/resources/UrlReference.h"
@@ -27,6 +28,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (!again.has_value() || *again != *resolved) {
       std::abort();
     }
+  }
+
+  const std::string documentUrl = ResolveDocumentUrl(ResolveDocumentUrl("", base), reference);
+  if (ResolveDocumentUrl("", documentUrl) != documentUrl) {
+    std::abort();
   }
   return 0;
 }

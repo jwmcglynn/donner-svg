@@ -98,6 +98,7 @@ donner_cc_library(
         # :donner_svg_excludes_geode_audit below.
         "//donner/svg/renderer:renderer_tiny_skia",
         "//donner/svg/renderer:terminal_image_viewer",
+        "//donner/svg/resources:url_reference",
         "//donner/svg/text:text_tier",
     ],
 )

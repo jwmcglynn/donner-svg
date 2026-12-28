@@ -51,6 +51,7 @@
 #include "donner/svg/renderer/RendererTinySkia.h"
 #include "donner/svg/renderer/TerminalImageViewer.h"
 #include "donner/svg/resources/SandboxedFileResourceLoader.h"
+#include "donner/svg/resources/UrlReference.h"
 #include "donner/svg/text/TextTier.h"
 #include "donner/svg/tool/DonnerSvgToolUtils.h"
 
@@ -587,6 +588,9 @@ std::optional<SVGDocument> ParseDocument(const CliOptions& options, const std::s
       std::filesystem::absolute(options.inputFile, pathError).lexically_normal();
   const auto sandboxRoot =
       pathError ? std::nullopt : ResourceSandboxRootForAbsoluteInput(absoluteInputPath);
+  if (!pathError) {
+    settings.documentUrl = RcString(FileUrlFromPath(absoluteInputPath));
+  }
   if (sandboxRoot) {
     // An input document grants access only to resources beside or below that document. The
     // process working directory may contain unrelated files and is not a trust boundary.

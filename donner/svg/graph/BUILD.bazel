@@ -19,6 +19,8 @@ cc_library(
         "//donner/base/encoding:url_decode",
         "//donner/svg/components:attached_id_lookup",
         "//donner/svg/components:element_type_component",
+        "//donner/svg/components:svg_document_context",
+        "//donner/svg/resources:url_reference",
     ],
 )
 

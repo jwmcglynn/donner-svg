@@ -118,6 +118,59 @@ TEST(UrlReference, ResolvingAResultAgainChangesNothing) {
   }
 }
 
+TEST(DocumentUrl, HasNoFragmentAndIsPercentEncoded) {
+  EXPECT_EQ(ResolveDocumentUrl("", ""), "");
+  EXPECT_EQ(ResolveDocumentUrl("", " ./a.svg#b "), "a.svg");
+  EXPECT_EQ(ResolveDocumentUrl("", "https://example.test/x/../a b.svg#c"),
+            "https://example.test/a%20b.svg");
+  EXPECT_EQ(ResolveDocumentUrl("", "\xC3\xA9\x7F\"<>^`{}|'.svg"),
+            "%C3%A9%7F%22%3C%3E%5E%60%7B%7D|'.svg");
+  EXPECT_EQ(ResolveDocumentUrl("", "a.svg?\xC3\xA9 \"<>^`{}?"), "a.svg?%C3%A9%20%22%3C%3E^`{}?");
+  // Existing escapes stay, also of characters that need none.
+  EXPECT_EQ(ResolveDocumentUrl("", "%41%2f%.svg"), "%41%2f%.svg");
+  EXPECT_EQ(ResolveDocumentUrl("a/b.svg?q", "#c"), "a/b.svg?q");
+  EXPECT_EQ(ResolveDocumentUrl("a/b.svg?q", "lib/c.svg"), "a/lib/c.svg");
+  EXPECT_EQ(ResolveDocumentUrl("urn:a", "b.svg"), "");
+
+  for (const std::string_view url : {"./ a.svg", "a.svg #b", "a?b c", "//host/a b", "urn:a b"}) {
+    const std::string once = ResolveDocumentUrl("", url);
+    EXPECT_EQ(ResolveDocumentUrl("", once), once);
+  }
+}
+
+TEST(DocumentUrl, SameDocumentComparesEverythingButTheFragment) {
+  constexpr std::string_view documentUrl = "https://example.test/icons/a%20b.svg";
+  for (const std::string_view reference :
+       {"", "#c", "a%20b.svg", "a b.svg#c", "./a%20b.svg", "../icons/a%20b.svg#c",
+        "/icons/a%20b.svg", "//example.test/icons/a%20b.svg",
+        "https://example.test/icons/a%20b.svg#c"}) {
+    EXPECT_TRUE(IsSameDocumentUrl(documentUrl, reference)) << reference;
+  }
+  for (const std::string_view reference :
+       {"a%20b.svg?", "a%20b.svg?c", "A%20b.svg", "a%2520b.svg", "a+b.svg", "../a%20b.svg",
+        "a%20b.svg/", "http://example.test/icons/a%20b.svg", "https://EXAMPLE.test/icons/a%20b.svg",
+        "https://example.test:443/icons/a%20b.svg", "data:image/svg+xml,"}) {
+    EXPECT_FALSE(IsSameDocumentUrl(documentUrl, reference)) << reference;
+  }
+  EXPECT_FALSE(IsSameDocumentUrl("", ""));
+  EXPECT_FALSE(IsSameDocumentUrl("", "a.svg"));
+}
+
+TEST(DocumentUrl, LongReferencesAreNotCompared) {
+  const std::string name(kMaximumDocumentReferenceBytes, 'a');
+  EXPECT_TRUE(IsSameDocumentUrl(name, name));
+  EXPECT_FALSE(IsSameDocumentUrl(name, name + "#"));
+}
+
+TEST(DocumentUrl, FileUrlKeepsTheMeaningOfThePath) {
+  EXPECT_EQ(FileUrlFromPath("/home/user/drawing.svg"), "file:///home/user/drawing.svg");
+  EXPECT_EQ(FileUrlFromPath("/a b/50%20?#1.svg "), "file:///a%20b/50%2520%3F%231.svg%20");
+  EXPECT_EQ(FileUrlFromPath("/\xC3\xA9.svg"), "file:///%C3%A9.svg");
+  EXPECT_EQ(FileUrlFromPath("C:/drawing.svg"), "file:///C:/drawing.svg");
+  const std::string url = FileUrlFromPath("/a b/50%20?#1.svg ");
+  EXPECT_EQ(ResolveDocumentUrl("", url), url);
+}
+
 TEST(UrlReference, TrailingDotSegmentsKeepADirectory) {
   EXPECT_EQ(Resolve("a/b/main.css", "."), "a/b/");
   EXPECT_EQ(Resolve("a/b/main.css", ".."), "a/");

@@ -4,6 +4,8 @@
 #include "donner/base/encoding/UrlDecode.h"
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/resources/UrlReference.h"
 
 namespace donner::svg {
 
@@ -43,6 +45,14 @@ bool Reference::isExternal() const {
 
   // Data URLs are inline content, not external document references.
   return !view.empty() && !view.starts_with('#') && !view.starts_with(kDataScheme);
+}
+
+bool Reference::isExternal(const Registry& registry) const {
+  if (!isExternal()) {
+    return false;
+  }
+  const auto* context = registry.ctx().find<const components::SVGDocumentContext>();
+  return context == nullptr || !IsSameDocumentUrl(context->documentUrl, url());
 }
 
 bool Reference::hasSafeRepresentation() const {
@@ -109,7 +119,7 @@ RcString Reference::sameDocumentId() const {
 }
 
 std::optional<ResolvedReference> Reference::resolve(Registry& registry) const {
-  return isExternal() ? std::nullopt : resolveFragment(registry);
+  return isExternal(registry) ? std::nullopt : resolveFragment(registry);
 }
 
 std::optional<ResolvedReference> Reference::resolveFragment(Registry& registry) const {

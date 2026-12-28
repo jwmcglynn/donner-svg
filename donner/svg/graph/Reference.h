@@ -43,6 +43,9 @@ struct ResolvedReference {
  * | `href="file.svg"` | `file.svg` | External (whole document) |
  * | `href="file.svg#id"` | `file.svg#id` | External (element by ID) |
  *
+ * In a document with a URL, see \ref SVGDocument::Settings::documentUrl, a reference to that URL is
+ * also a same-document reference. Only the functions that take a registry know the document.
+ *
  * Same-document references are resolved via \ref resolve(). External references require
  * loading the external document first; use \ref isExternal(), \ref documentUrl(), and
  * \ref fragment() to inspect the reference components, then resolve the fragment against
@@ -86,15 +89,25 @@ struct Reference {
   /**
    * Returns true if this reference points to an external document (i.e., has a document URL
    * component). A reference like `#id` is same-document; `file.svg` or `file.svg#id` is external.
+   *
+   * This only reads the text. Use the other overload for a reference in a document.
    */
   bool isExternal() const;
+
+  /**
+   * Returns true if this reference in the document of \p registry points to another document. A
+   * reference to the document's own URL does not, see \ref SVGDocument::Settings::documentUrl.
+   *
+   * @param registry The Registry of the document that contains the reference.
+   */
+  bool isExternal(const Registry& registry) const;
 
   /// Return true when the href is bounded, NUL-free, and valid UTF-8.
   bool hasSafeRepresentation() const;
 
   /**
    * Returns the document URL component of the reference, or an empty string if this is a
-   * same-document reference.
+   * fragment-only reference. It is not compared with the URL of a document.
    *
    * Examples:
    * - `#id` → `""`
@@ -158,8 +171,8 @@ struct Reference {
    * Attempts to resolve the reference as a same-document reference using the provided registry.
    * Looks for the element whose id is \ref decodedFragment.
    *
-   * Only handles fragment-only references (`#id`). For external references, use \ref isExternal()
-   * and load the external document separately.
+   * Only handles references that are not external for \p registry. For external references, use
+   * \ref isExternal(const Registry&) const and load the external document separately.
    *
    * @param registry The Registry to use for resolution
    * @return An optional ResolvedReference, which is empty if resolution fails

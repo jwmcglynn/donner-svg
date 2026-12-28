@@ -207,6 +207,25 @@ std::string_view WithoutFragment(std::string_view base UTILS_LIFETIME_BOUND,
   return storage;
 }
 
+// SPEC: https://url.spec.whatwg.org/#query-percent-encode-set and #path-percent-encode-set,
+// without the control and non-ASCII characters, which both sets contain.
+constexpr std::string_view kEncodedInQuery = " \"#<>";
+constexpr std::string_view kEncodedInPath = " \"#<>?^`{}";
+
+/// Append \p text to \p result, with each byte percent-encoded that is in \p encoded, a control
+/// character, or not ASCII.
+void AppendPercentEncoded(std::string& result, std::string_view text, std::string_view encoded) {
+  constexpr std::string_view kHexDigits = "0123456789ABCDEF";
+  for (const char c : text) {
+    const auto byte = static_cast<unsigned char>(c);
+    if (byte < 0x20 || byte > 0x7E || encoded.find(c) != std::string_view::npos) {
+      result += {'%', kHexDigits[byte >> 4], kHexDigits[byte & 0xF]};
+    } else {
+      result += c;
+    }
+  }
+}
+
 }  // namespace
 
 std::optional<std::string> ResolveUrlReference(std::string_view base, std::string_view reference) {
@@ -247,6 +266,33 @@ std::optional<std::string> ResolveUrlReference(std::string_view base, std::strin
     path = RemoveDotSegments(MergePaths(baseUrl, ref.path));
   }
   return Recompose(baseUrl.scheme, baseUrl.authority, path, query, ref.fragment);
+}
+
+std::string ResolveDocumentUrl(std::string_view base, std::string_view reference) {
+  std::string storage;
+  std::string_view url = StripUrlWhitespace(reference, storage);
+  url = url.substr(0, url.find('#'));
+  const std::size_t queryStart = std::min(url.find('?'), url.size());
+  std::string encoded;
+  encoded.reserve(url.size());
+  AppendPercentEncoded(encoded, url.substr(0, queryStart), kEncodedInPath);
+  if (queryStart < url.size()) {
+    encoded += '?';
+    AppendPercentEncoded(encoded, url.substr(queryStart + 1), kEncodedInQuery);
+  }
+  return ResolveUrlReference(base, encoded).value_or("");
+}
+
+bool IsSameDocumentUrl(std::string_view documentUrl, std::string_view reference) {
+  return !documentUrl.empty() && reference.size() <= kMaximumDocumentReferenceBytes &&
+         ResolveDocumentUrl(documentUrl, reference) == documentUrl;
+}
+
+std::string FileUrlFromPath(const std::filesystem::path& absolutePath) {
+  const std::string path = absolutePath.generic_string();
+  std::string result = path.starts_with('/') ? "file://" : "file:///";
+  AppendPercentEncoded(result, path, std::string(kEncodedInPath) + "%\\");
+  return result;
 }
 
 }  // namespace donner::svg

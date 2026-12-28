@@ -24,9 +24,9 @@ namespace donner::svg::components {
 
 namespace {
 
-bool IsExternalNestedShadow(const ShadowTreeComponent& nestedShadow) {
+bool IsExternalNestedShadow(const Registry& registry, const ShadowTreeComponent& nestedShadow) {
   const std::optional<RcString> href = nestedShadow.mainHref();
-  return href.has_value() && Reference(*href).isExternal();
+  return href.has_value() && Reference(*href).isExternal(registry);
 }
 
 enum class NestedShadowPreflight : uint8_t {
@@ -46,8 +46,8 @@ NestedShadowPreflight ClassifyNestedShadow(Registry& registry, Entity entity,
   }
   outTarget = nestedShadow->mainTargetEntity(registry);
   if (!outTarget.has_value()) {
-    return IsExternalNestedShadow(*nestedShadow) ? NestedShadowPreflight::ExternalLeaf
-                                                 : NestedShadowPreflight::Skip;
+    return IsExternalNestedShadow(registry, *nestedShadow) ? NestedShadowPreflight::ExternalLeaf
+                                                           : NestedShadowPreflight::Skip;
   }
   if (shadowHostParents.count(outTarget->handle) != 0 ||
       activeReferences.count(outTarget->handle) != 0) {
@@ -598,7 +598,7 @@ Entity ShadowTreeSystem::createShadowAndChildren(
       }
 
       return shadow;
-    } else if (IsExternalNestedShadow(*nestedShadow)) {
+    } else if (IsExternalNestedShadow(registry, *nestedShadow)) {
       // An external `<use>` resolves against an external sub-document rather than a same-document
       // shadow target; create a shadow leaf referencing the light `<use>` so rendering dispatches
       // its `ExternalUseComponent`.

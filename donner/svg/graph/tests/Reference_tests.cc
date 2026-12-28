@@ -146,6 +146,15 @@ TEST(ReferenceTest, SameDocumentId) {
   EXPECT_EQ(Reference("").sameDocumentId(), "");
 }
 
+TEST(ReferenceTest, OnlyFragmentsAreInARegistryWithoutADocument) {
+  const Registry registry;
+  EXPECT_FALSE(Reference("#a").isExternal(registry));
+  EXPECT_FALSE(Reference("").isExternal(registry));
+  EXPECT_FALSE(Reference("data:image/svg+xml,x").isExternal(registry));
+  EXPECT_TRUE(Reference("file.svg#a").isExternal(registry));
+  EXPECT_TRUE(Reference("file.svg").isExternal(registry));
+}
+
 TEST(ReferenceTest, UrlForIdNamesTheId) {
   EXPECT_EQ(Reference::UrlForId("a"), "#a");
   EXPECT_EQ(Reference::UrlForId("a%20b"), "#a%2520b");

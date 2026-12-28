@@ -88,6 +88,7 @@
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/resources/UrlReference.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
@@ -1511,6 +1512,7 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
 
   auto& ctx = registry.ctx().emplace<components::SVGDocumentContext>(
       components::SVGDocumentContext::InternalCtorTag{}, documentState_);
+  ctx.documentUrl = RcString(ResolveDocumentUrl("", settings.documentUrl));
   ctx.invalidateTextLayout = [](EntityHandle handle) {
     (void)components::InvalidateTextLayout(handle);
   };

@@ -1,6 +1,8 @@
 #pragma once
 /// @file
 
+#include <cstddef>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -35,5 +37,40 @@ namespace donner::svg {
  *   non-hierarchical URL such as a `data:` URL.
  */
 std::optional<std::string> ResolveUrlReference(std::string_view base, std::string_view reference);
+
+/**
+ * Get the URL of the document that \p reference names, in the form that \ref IsSameDocumentUrl
+ * compares: resolved against \p base, without the fragment, and with the characters
+ * percent-encoded that the URL parser encodes in a path or a query. Existing escapes stay as they
+ * are, because `a%2Fb` and `a/b` are different URLs. Resolving the result again does not change it.
+ *
+ * @param base Result of this function for the resource containing the reference, or empty if its
+ *   URL is not known.
+ * @param reference The reference.
+ * @return The URL, or an empty string if \p reference cannot be resolved.
+ */
+std::string ResolveDocumentUrl(std::string_view base, std::string_view reference);
+
+/// Longest reference that \ref IsSameDocumentUrl compares.
+inline constexpr std::size_t kMaximumDocumentReferenceBytes = 4096;
+
+/**
+ * Whether \p reference names the document at \p documentUrl, whatever its fragment is. This is the
+ * only place that decides it. URLs that differ in anything else, such as the query or the case of a
+ * letter, are different documents, even if a server gives the same file for both.
+ *
+ * @param documentUrl Result of \ref ResolveDocumentUrl. If it is empty, the result is false.
+ * @param reference Reference in that document. One longer than \ref kMaximumDocumentReferenceBytes
+ *   is never the same document, which bounds the work.
+ */
+bool IsSameDocumentUrl(std::string_view documentUrl, std::string_view reference);
+
+/**
+ * Get the `file:` URL of a local file, with the characters of its name percent-encoded that have a
+ * meaning in a URL.
+ *
+ * @param absolutePath Absolute path without `.` and `..` segments.
+ */
+std::string FileUrlFromPath(const std::filesystem::path& absolutePath);
 
 }  // namespace donner::svg

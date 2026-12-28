@@ -59,21 +59,25 @@ donner_cc_library(
 
 donner_cc_library(
     name = "url_loader",
-    srcs = [
-        "UrlLoader.cc",
-        "UrlReference.cc",
-    ],
-    hdrs = [
-        "UrlLoader.h",
-        "UrlReference.h",
-    ],
+    srcs = ["UrlLoader.cc"],
+    hdrs = ["UrlLoader.h"],
     visibility = ["//donner/svg:__subpackages__"],
     deps = [
         ":resource_loader_interface",
         "//donner/base",
-        "//donner/base/encoding:url_decode",
         "//donner/base/parser",
         "@stb//:image",
+    ],
+)
+
+donner_cc_library(
+    name = "url_reference",
+    srcs = ["UrlReference.cc"],
+    hdrs = ["UrlReference.h"],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = [
+        "//donner/base",
+        "//donner/base/encoding:url_decode",
     ],
 )
 
@@ -475,6 +479,7 @@ donner_cc_test(
     ],
     deps = [
         ":url_loader",
+        ":url_reference",
         "//donner/base:base_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
@@ -484,7 +489,7 @@ donner_cc_fuzzer(
     name = "url_reference_fuzzer",
     srcs = ["tests/UrlReference_fuzzer.cc"],
     corpus = "tests/url_reference_corpus",
-    deps = [":url_loader"],
+    deps = [":url_reference"],
 )
 
 donner_cc_fuzzer(

@@ -30,6 +30,7 @@
 #include "donner/svg/resources/ImageLoader.h"
 #include "donner/svg/resources/NullResourceLoader.h"
 #include "donner/svg/resources/UrlLoader.h"
+#include "donner/svg/resources/UrlReference.h"
 #include "donner/svg/text/TextTier.h"
 
 namespace donner::svg::components {
@@ -156,10 +157,30 @@ void ErasePrechargedCredit(VectorMap<std::string, size_t>* prechargedBytes, std:
   }
 }
 
+/// URL of the document of \p registry, or an empty string if it has none.
+std::string_view DocumentUrl(const Registry& registry) {
+  const auto* context = registry.ctx().find<const SVGDocumentContext>();
+  return context != nullptr ? std::string_view(context->documentUrl) : std::string_view();
+}
+
+/// Tell \p document, which the document of \p parent loaded from \p url, its own URL. Does nothing
+/// if the file could not be parsed.
+void SetSubDocumentUrl(const Registry& parent, const RcString& url,
+                       const std::optional<SVGDocumentHandle>& document) {
+  const std::string_view parentUrl = DocumentUrl(parent);
+  if (!document || parentUrl.empty() || std::string_view(url).starts_with("data:")) {
+    return;
+  }
+  const DocumentWriteAccess access = (*document)->write();
+  (*document)->registry().ctx().get<SVGDocumentContext>().documentUrl =
+      RcString(ResolveDocumentUrl(parentUrl, url));
+}
+
+/// Wrap \p callback, which parses the file at \p url, with the checks that every caller needs.
 SubDocumentCache::ParseCallback GuardSvgParseCallback(
-    Registry& registry, const SubDocumentCache::ParseCallback& callback,
+    Registry& registry, const RcString& url, const SubDocumentCache::ParseCallback& callback,
     size_t& remainingResourceBytes) {
-  return [&registry, &callback, &remainingResourceBytes](
+  return [&registry, url, &callback, &remainingResourceBytes](
              const std::vector<uint8_t>& svgContent,
              ParseWarningSink& warningSink) -> std::optional<SVGDocumentHandle> {
     const auto* resources = registry.ctx().find<ResourceManagerContext>();
@@ -169,6 +190,16 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
             ? std::optional<DetachedNodeCollectionDeferral>()
             : PrepareForUserCallback(
                   registry, "SVG parse callback must not run while document write access is held");
+
+    // INVARIANT: Only a document from the built-in callback changes here. One from the host's
+    // callback has the settings that the host chose, and other documents may already use it.
+    const auto parse = [&](const std::vector<uint8_t>& content) {
+      std::optional<SVGDocumentHandle> document = callback(content, warningSink);
+      if (isBuiltIn) {
+        SetSubDocumentUrl(registry, url, document);
+      }
+      return document;
+    };
 
     if (svgContent.size() >= 2 && svgContent[0] == 0x1f && svgContent[1] == 0x8b) {
       const size_t expandedLimit =
@@ -195,10 +226,10 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
         return std::nullopt;
       }
 
-      return callback(expandedSvg, warningSink);
+      return parse(expandedSvg);
     }
 
-    return callback(svgContent, warningSink);
+    return parse(svgContent);
   };
 }
 
@@ -397,7 +428,7 @@ void LoadSvgImage(Registry& registry, Entity entity, const ImageTarget& target,
 
   auto& cache = PrepareSubDocumentCache(registry);
   auto guardedParseCallback =
-      GuardSvgParseCallback(registry, svgParseCallback, remainingResourceBytes);
+      GuardSvgParseCallback(registry, target.url, svgParseCallback, remainingResourceBytes);
   auto subDocument =
       ParseImageDocument(cache, target, svgContent.data, guardedParseCallback, warningSink);
   if (subDocument) {
@@ -1452,7 +1483,7 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
   }
   auto& data = std::get<UrlLoader::Result>(fetchResult).data;
   SubDocumentCache::ParseCallback guardedParseCallback =
-      GuardSvgParseCallback(registry_, svgParseCallback_, remainingResourceBytes_);
+      GuardSvgParseCallback(registry_, boundedUrl, svgParseCallback_, remainingResourceBytes_);
   return cache.getOrParse(boundedUrl, data, guardedParseCallback, warningSink);
 }
 
