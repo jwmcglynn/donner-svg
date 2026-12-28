@@ -222,6 +222,7 @@ donner_perf_sensitive_cc_library(
     implementation_deps = [
         ":filter_region_context",
         ":image_sampling",
+        ":paint_loss",
         ":pattern_tile",
         ":renderer_utils",
         ":rendering_context",
@@ -425,6 +426,14 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "paint_loss",
+    srcs = ["PaintLoss.cc"],
+    hdrs = ["PaintLoss.h"],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = ["//donner/base"],
+)
+
+donner_cc_library(
     name = "pattern_tile",
     srcs = ["PatternTile.cc"],
     hdrs = ["PatternTile.h"],
@@ -556,6 +565,7 @@ _RENDERER_GEODE_IMPLEMENTATION_DEPS = [
     ":dash_work",
     ":filter_region_context",
     ":headless_device_pool",
+    ":paint_loss",
     ":pattern_tile",
     ":renderer_driver",
     ":texture_hand_out_queue",
@@ -716,6 +726,7 @@ donner_perf_sensitive_cc_library(
     implementation_deps = [
         ":dash_work",
         ":image_sampling",
+        ":paint_loss",
         ":pattern_tile",
         ":pixel_format_utils",
         ":renderer_driver",

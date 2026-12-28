@@ -485,6 +485,15 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "paint_loss_tests",
+    srcs = ["PaintLoss_tests.cc"],
+    deps = [
+        "//donner/svg/renderer:paint_loss",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "pattern_tile_tests",
     srcs = ["PatternTile_tests.cc"],
     deps = [
