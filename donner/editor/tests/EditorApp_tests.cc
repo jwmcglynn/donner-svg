@@ -5086,6 +5086,25 @@ TEST(EditorAppTest, RevertToCleanSourceFailsWithoutCleanSource) {
   EXPECT_FALSE(app.revertToCleanSource());
 }
 
+TEST(EditorAppTest, FailedRevertKeepsSelectionAndUndo) {
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(kTrivialSvg), testing::IsTrue());
+  const std::optional<svg::SVGElement> locked = app.document().document().querySelector("#r1");
+  const std::optional<svg::SVGElement> selected = app.document().document().querySelector("#r2");
+  ASSERT_THAT(locked, testing::Ne(std::nullopt));
+  ASSERT_THAT(selected, testing::Ne(std::nullopt));
+  app.setElementLocked(*locked, true);
+  ASSERT_THAT(app.flushFrame(), testing::IsTrue());
+  app.setSelection(*selected);
+  ASSERT_THAT(app.canUndo(), testing::IsTrue());
+  app.setCleanSourceText("<svg");
+
+  EXPECT_THAT(app.revertToCleanSource(), testing::IsFalse());
+
+  EXPECT_THAT(app.canUndo(), testing::IsTrue());
+  EXPECT_THAT(app.selectedElements(), testing::ElementsAre(*selected));
+}
+
 TEST(EditorAppTest, MoveElementBeforeRejectsInvalidTargets) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">

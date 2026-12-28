@@ -851,28 +851,114 @@ TEST(EditorShellTest, EditAndSaveKeepTheEndingOfTheFile) {
   }
 }
 
-TEST(EditorShellTest, Utf16FileOpensAsTheTextOfTheDocument) {
+/// \p ascii as UTF-16 bytes.
+std::string AsciiAsUtf16(std::string_view ascii, bool littleEndian, bool withBom) {
+  std::string bytes;
+  if (withBom) {
+    bytes = littleEndian ? "\xFF\xFE" : "\xFE\xFF";
+  }
+  for (const char ch : ascii) {
+    bytes.push_back(littleEndian ? ch : '\0');
+    bytes.push_back(littleEndian ? '\0' : ch);
+  }
+  return bytes;
+}
+
+TEST(EditorShellTest, Utf16FileKeepsItsEncodingThroughSaveReopenAndRevert) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
-  const std::string source = std::string(kRedRectSvg) + "\n";
-  std::string utf16 = "\xFF\xFE";
-  for (const char ch : source) {
-    utf16.push_back(ch);
-    utf16.push_back('\0');
-  }
-  const std::filesystem::path path = TempPathForTest("utf16.svg");
-
-  EditorShell shell(window, OptionsWithSource(utf16, path.string()));
+  struct Case {
+    std::string_view name;
+    std::string_view declaration;
+    bool littleEndian;
+    bool withBom;
+  };
+  constexpr std::string_view kDeclaration = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n";
+  constexpr Case kCases[] = {
+      {"little endian", "", true, true},
+      {"big endian", "", false, true},
+      {"little endian with a declaration", kDeclaration, true, true},
+      {"big endian with a declaration", kDeclaration, false, true},
+      {"little endian without a byte order mark", kDeclaration, true, false},
+      {"big endian without a byte order mark", kDeclaration, false, false},
+  };
+  EditorShell shell(window, OptionsWithSource(kRedRectSvg));
   ASSERT_THAT(shell.valid(), testing::IsTrue());
-  ExpectEditAppliesInPlaceAndSaves(shell, path, source);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::filesystem::path path = TempPathForTest("utf16.svg");
+  const auto paneText = [&] { return EditorShellTestAccess::Source(shell).getText(); };
 
-  WriteTextFile(path, utf16);
-  std::string error;
-  ASSERT_THAT(EditorShellTestAccess::TryOpenPath(shell, path.string(), &error), testing::IsTrue())
-      << error;
-  ExpectEditAppliesInPlaceAndSaves(shell, path, source);
+  for (const Case& test : kCases) {
+    SCOPED_TRACE(test.name);
+    const std::string source = std::string(test.declaration) + std::string(kRedRectSvg) + "\n";
+    std::string edited = source;
+    edited.replace(edited.find("red"), 3, "blue");
+    WriteTextFile(path, AsciiAsUtf16(source, test.littleEndian, test.withBom));
+    std::string error;
+    ASSERT_THAT(EditorShellTestAccess::TryOpenPath(shell, path.string(), &error), testing::IsTrue())
+        << error;
+    EXPECT_THAT(paneText(), testing::Eq(source));
+
+    ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, "red", "blue"));
+    app.markDirty();
+    EditorShellTestAccess::RequestRevert(shell);
+    EXPECT_THAT(paneText(), testing::Eq(source)) << "revert before the save";
+
+    ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, "red", "blue"));
+    EXPECT_THAT(EditorShellTestAccess::TrySavePath(shell, path.string(), &error), testing::IsTrue())
+        << error;
+    EXPECT_THAT(ReadTextFile(path),
+                testing::Eq(AsciiAsUtf16(edited, test.littleEndian, test.withBom)));
+
+    ASSERT_THAT(EditorShellTestAccess::TryOpenPath(shell, path.string(), &error), testing::IsTrue())
+        << error;
+    EXPECT_THAT(paneText(), testing::Eq(edited));
+    ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, "blue", "green"));
+    app.markDirty();
+    EditorShellTestAccess::RequestRevert(shell);
+    EXPECT_THAT(paneText(), testing::Eq(edited)) << "revert after the save";
+    EXPECT_THAT(app.isDirty(), testing::IsFalse());
+  }
+}
+
+TEST(EditorShellTest, SaveRefusesADeclarationOfAnotherEncoding) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  const std::string utf8 =
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + std::string(kRedRectSvg);
+  const std::string utf16 = AsciiAsUtf16(
+      "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n" + std::string(kRedRectSvg),
+      /*littleEndian=*/true, /*withBom=*/true);
+  const std::filesystem::path path = TempPathForTest("encoding.svg");
+  EditorShell shell(window, OptionsWithSource(kRedRectSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+
+  const auto expectRefusedUntilRestored = [&](const std::string& file, std::string_view declared,
+                                              std::string_view other) {
+    SCOPED_TRACE(declared);
+    WriteTextFile(path, file);
+    std::string error;
+    ASSERT_THAT(EditorShellTestAccess::TryOpenPath(shell, path.string(), &error), testing::IsTrue())
+        << error;
+
+    ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, declared, other));
+    EXPECT_THAT(EditorShellTestAccess::TrySavePath(shell, path.string(), &error),
+                testing::IsFalse());
+    EXPECT_THAT(error, testing::HasSubstr("encoding"));
+    EXPECT_THAT(ReadTextFile(path), testing::Eq(file));
+    EXPECT_THAT(EditorShellTestAccess::App(shell).isDirty(), testing::IsTrue());
+
+    ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, other, declared));
+    EXPECT_THAT(EditorShellTestAccess::TrySavePath(shell, path.string(), &error), testing::IsTrue())
+        << error;
+    EXPECT_THAT(ReadTextFile(path), testing::Eq(file));
+  };
+  expectRefusedUntilRestored(utf8, "UTF-8", "UTF-16");
+  expectRefusedUntilRestored(utf16, "UTF-16", "UTF-8");
 }
 
 constexpr std::string_view kTooManyPaths = "<path/><path/><path/><path/>";
