@@ -3926,8 +3926,11 @@ TEST_F(RenderingContextTest, QueriesNextToUnrenderedTextLeaveDocumentStyleBudget
     const auto* documentBudget = registry.ctx().find<StyleResourceBudget>();
     ASSERT_THAT(documentBudget, NotNull());
     const std::size_t before = documentBudget->declarationByteWork();
+    const auto fullRebuilds = registry.ctx().get<RenderTreeState>().counters.fullRebuilds;
     query.run();
     EXPECT_THAT(documentBudget->declarationByteWork(), Eq(before));
+    EXPECT_THAT(registry.ctx().get<RenderTreeState>().counters.fullRebuilds, Eq(fullRebuilds))
+        << "A full rebuild resets the budget, so the check above shows nothing.";
     EXPECT_THAT(PseudoStyleBytesOf(registry, query.run), Gt(0u))
         << "This query resolves no pseudo-element style, so the check above shows nothing.";
   }

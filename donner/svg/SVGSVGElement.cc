@@ -264,7 +264,7 @@ void SVGSVGElement::setZoomAndPan(std::optional<double> scale, std::optional<Vec
   context.currentTranslate = newTranslate;
   components::LayoutSystem().invalidate(handle_, /*viewportChanged=*/false);
   // INVARIANT: Everything on the canvas moves or scales, which the dirty flags of the root do not
-  // say. Without a full rebuild, the instances keep their old transforms.
+  // say. Without a full rebuild, the compositor keeps cached layers with the old transform.
   if (auto* renderState = handle_.registry()->ctx().find<components::RenderTreeState>()) {
     renderState->needsFullRebuild = true;
   }
