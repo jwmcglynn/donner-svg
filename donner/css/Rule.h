@@ -160,7 +160,7 @@ struct QualifiedRule {
  * The `@charset` is a valid at-rule, but it is missing a semicolon at the end, so it is invalid.
  *
  * The InvalidRule may have a more specific type, such as `ExtraInput`, depending on how the error
- * was triggered. A rule of type `OverLimit` may have been valid, so it still affects which rules
+ * was triggered. A rule of type `OverLimit` may have been valid, so it can still affect which rules
  * may follow it.
  */
 struct InvalidRule {

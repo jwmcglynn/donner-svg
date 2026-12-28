@@ -114,10 +114,13 @@ a limit in the "One rule" row is dropped alone, and the rules around it apply. E
 rule" and "One stylesheet" rows end the parse and keep the rules before that point. The parser
 reports one warning for a stylesheet that lost content to a limit.
 
-A dropped rule still ends the part of the stylesheet where `@import` and `@namespace` may appear,
-unless it is itself an `@import`, `@namespace` or `@layer` statement, which has its usual effect. The
-component values of a dropped rule count toward the "One stylesheet" limit. They do not count toward
-the import pass or the memory estimate of the document, because none of them are kept.
+A dropped rule may have been valid, so it still ends the part of the stylesheet where `@import` and
+`@namespace` may appear. A dropped `@import`, `@namespace` or `@layer` statement has its usual effect
+on later rules. An at-rule that is invalid at any size, such as an unknown one or an `@media` without
+a block, has no effect.
+
+The component values of a dropped rule count toward the "One stylesheet" limit. They do not count
+toward the import pass or the memory estimate of the document, because none of them are kept.
 
 | Resource | Current limit |
 | --- | ---: |

@@ -1078,17 +1078,20 @@ const char* InvalidImportReason(ImportPreludeKind kind) {
 /**
  * Whether an at-rule ends the leading section in which `@import` is valid. `@charset` is consumed
  * before rule parsing, and unknown or malformed at-rules are invalid and therefore dropped without
- * effect. Layer and conditional rules have their own handling.
+ * effect. A layer statement does so only after an `@import`, which the caller has to check.
  */
-bool AtRuleEndsImportSection(const AtRule& atRule) {
-  if (atRule.name.equalsLowercase("namespace")) {
-    return !atRule.block.has_value();
+bool AtRuleEndsImportSection(const RcString& name, bool hasBlock) {
+  if (name.equalsLowercase("namespace")) {
+    return !hasBlock;
   }
-  // The remaining known at-rules are valid only with a block.
-  if (!atRule.block.has_value()) {
+  // SPEC: The remaining known at-rules are valid only with a block.
+  if (!hasBlock) {
     return false;
   }
-  constexpr std::array<std::string_view, 11> kBlockAtRules = {"font-face",
+  constexpr std::array<std::string_view, 14> kBlockAtRules = {"media",
+                                                              "supports",
+                                                              "layer",
+                                                              "font-face",
                                                               "keyframes",
                                                               "page",
                                                               "counter-style",
@@ -1100,7 +1103,7 @@ bool AtRuleEndsImportSection(const AtRule& atRule) {
                                                               "starting-style",
                                                               "view-transition"};
   return std::any_of(kBlockAtRules.begin(), kBlockAtRules.end(),
-                     [&](std::string_view name) { return atRule.name.equalsLowercase(name); });
+                     [&](std::string_view known) { return name.equalsLowercase(known); });
 }
 
 /// Where a rule is nested.
@@ -1669,7 +1672,7 @@ void HandleAtRule(std::string_view source, AtRule& atRule, StylesheetParseState&
   } else if (atRule.name.equalsLowercase("supports")) {
     HandleSupportsRule(source, atRule, state, warningSink, context);
   } else {
-    if (AtRuleEndsImportSection(atRule)) {
+    if (AtRuleEndsImportSection(atRule.name, atRule.block.has_value())) {
       state.importsAllowed = false;
     }
     HandleFontFaceRule(atRule, state, context);
@@ -1888,18 +1891,23 @@ void HandleStyleBlockContents(std::string_view source, const Selector& selector,
 }
 
 /// Apply the effect that a rule dropped by a limit has on the rules that may follow it. The rule
-/// may have been valid, so this is the effect of a valid rule.
+/// has the effect of a valid rule, unless its name or block shows that it is invalid.
 void HandleDroppedRule(const InvalidRule& rule, StylesheetParseState& state) {
-  if (rule.atRuleName.equalsLowercase("import")) {
-    state.sawImport = true;
+  const RcString& name = rule.atRuleName;
+  if (name.equalsLowercase("import")) {
+    state.sawImport |= !rule.atRuleHasBlock;
     return;
   }
-  const bool isNamespace = rule.atRuleName.equalsLowercase("namespace");
-  const bool isLayerStatement = rule.atRuleName.equalsLowercase("layer") && !rule.atRuleHasBlock;
-  if (!isLayerStatement || state.sawImport) {
-    state.importsAllowed = false;
+  if (name.equalsLowercase("layer") && !rule.atRuleHasBlock) {
+    state.importsAllowed &= !state.sawImport;
+    return;
   }
-  if (!isNamespace && !isLayerStatement) {
+  const bool isStyleRule = name.empty();
+  if (!isStyleRule && !AtRuleEndsImportSection(name, rule.atRuleHasBlock)) {
+    return;
+  }
+  state.importsAllowed = false;
+  if (!name.equalsLowercase("namespace")) {
     state.namespacesAllowed = false;
   }
 }
