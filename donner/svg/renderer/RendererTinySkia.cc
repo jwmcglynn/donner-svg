@@ -4106,8 +4106,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       // path does, so a run past the budget is rejected whole.
       StrokeTinyTextRun(
           pixmapView, runGlyphPaths.stroke(), runChunks, *spanStrokePaint, spanTinyStroke,
-          toTinyTransform(deviceFromLocalTransform_), mask,
-          [&] { return frameStrokeLimits(); },
+          toTinyTransform(deviceFromLocalTransform_), mask, [&] { return frameStrokeLimits(); },
           [&](const tiny_skia::StrokeLimits& limits) { return chargeStroke(limits); },
           *textMaterializationBudget_, *drawBudget_, frameCounters_.limitedStrokes);
     };
