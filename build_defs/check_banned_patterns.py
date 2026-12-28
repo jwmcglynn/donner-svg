@@ -1133,7 +1133,6 @@ _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/css/parser/details/ComponentValueParser.h": 2,
     "donner/css/parser/tests/SelectorParser_tests.cc": 1,
     "donner/css/selectors/TypeSelector.h": 1,
-    "donner/editor/TextBuffer.h": 2,
     "donner/editor/TextEditor.cc": 3,
     "donner/editor/TextEditor.h": 1,
     "donner/svg/ElementAttributeApply.cc": 3,
