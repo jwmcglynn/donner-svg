@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -1086,6 +1087,38 @@ TEST(TypedSetterParityTests, RemoveStyleWithoutRoomForTheOtherPropertiesRemovesT
   editor::tests::CompareBitmapToBitmap(RenderDocument(document), RenderDocument(expected),
                                        "remove_style_without_room_for_other_properties",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+/// The text of a style can grow into the bytes that its old value needed in parsed form.
+TEST(TypedSetterParityTests, LongerStyleFitsInTheBytesOfALargerParsedStyle) {
+  source::SourceView view = OpenWithSmallLimit(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                                               R"(<rect width="10" height="8"/></svg>)");
+  SVGDocument& document = view.document();
+  auto rect = document.querySelector("rect")->cast<SVGRectElement>();
+
+  std::string layers = "mask: 0";
+  while (rect.setAttribute("style", layers).has_value()) {
+    ASSERT_THAT(layers.size(), testing::Lt(kSmallPayloadLimit));
+    layers += ",0";
+  }
+  const std::size_t oldLength = rect.getAttribute("style").value().size();
+
+  using Budget = components::ParsedPayloadResourceBudget;
+  const auto& budget = document.registry().ctx().get<Budget>();
+  const std::size_t bytesLeft = kSmallPayloadLimit - budget.securityStats().retainedBytes;
+  const std::size_t styleBytes =
+      budget.reservedBytes(rect.entityHandle().entity(), Budget::Category::StylePayload);
+  const std::size_t addedLength =
+      (bytesLeft + styleBytes / 2) / Budget::kAttributeBytesPerSourceByte;
+  ASSERT_THAT(addedLength * Budget::kAttributeBytesPerSourceByte, testing::Gt(bytesLeft));
+  std::string longer = "fill: red;";
+  longer.resize(std::max(longer.size(), oldLength + addedLength), ' ');
+
+  ASSERT_THAT(rect.setAttribute("style", longer), Succeeds());
+  EXPECT_THAT(rect.width(), testing::Eq(Lengthd(10)));
+  EXPECT_THAT(ReservedAttributeBytes(document),
+              testing::Eq(ReservedAttributeBytes(ParseOrFail(view.sourceText()))));
+  ExpectParity(view, "longer style with a smaller parsed form");
 }
 
 TEST(TypedSetterParityTests, SetTransformOverPayloadLimitChangesNothing) {
