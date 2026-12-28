@@ -265,6 +265,7 @@ bool PrepareInlineDeclarationInsertion(const css::Declaration& last, std::string
                                        Mapper map) {
   const std::size_t end = *last.sourceOffset.offset + spelling.size();
   if (end < value.size()) {
+    // INVARIANT: The character at end is the semicolon of the declaration. Insert after it.
     return InsertBeforeDiscardedCss(value, end + 1, target, map);
   }
   // INVARIANT: Use the end from the parser, not the range of the selected declaration. The spelling
