@@ -388,7 +388,8 @@ bool CanInspectCssAttribute(const xml::XMLQualifiedNameRef& attr, std::string_vi
   if (attr.name != "style" && !svg::PropertyRegistry::isPresentationAttributeName(attr.name)) {
     return false;
   }
-  // Charge each inspection, including reverse passes and values that produce no references.
+  // INVARIANT: Charge each inspection, including reverse passes and values without references, or a
+  // large document exceeds the budget unnoticed.
   return (!budget || budget->consume(value.size())) && value.find('(') != std::string_view::npos;
 }
 
@@ -616,7 +617,8 @@ void AppendIndexedRuleReferences(const IndexedCssRule& indexed, const svg::SVGEl
       ++i;
       continue;
     }
-    // A cached rule is shared, but fallback availability is a lookup on each subject.
+    // INVARIANT: Decide fallbacks for each subject. The cached rule is shared, but a custom
+    // property can have a value on one subject and none on another.
     if (subject && !budget.consume(reference.name.size())) {
       return;
     }
@@ -1894,8 +1896,9 @@ std::vector<LineRange> HiddenLineRanges(std::string_view source, int lineCount,
   return result;
 }
 
-// A reference under the caret has its own destination even if the rule has no
-// renderable matches, or the reverse links for a broad selector were suppressed.
+/// Append the references of \p rule under the caret at \p offset. They have their own destinations,
+/// even if the rule has no renderable matches or the reverse links of a broad selector were
+/// suppressed.
 void AppendReferenceUnderCaret(const svg::SVGStylesheetRule& rule, const svg::SVGDocument& document,
                                std::size_t offset, const svg::SVGElement* subject,
                                FocusElementCollection& out) {
