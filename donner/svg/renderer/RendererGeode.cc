@@ -6386,14 +6386,26 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return true;
   }
 
+  /// Estimates the dash work of stroking \p geometry and charges it to the frame. Once the frame's
+  /// geometry has been refused nothing is estimated, because an estimate visits the whole path.
+  /// @param geometry Path to stroke.
+  /// @param style Stroke of the path.
+  /// @return The work charged, or nullopt if the stroke is refused.
+  std::optional<std::size_t> reserveDashWork(const Path& geometry, const StrokeStyle& style) {
+    if (geometryBudget->rejected()) {
+      return std::nullopt;
+    }
+    const std::optional<std::size_t> units = EstimateDashWorkUnits(geometry, style);
+    return reserveDashWork(units) ? units : std::nullopt;
+  }
+
   /// Charges the dash work of a text run's glyphs, the whole run before any of it is stroked.
   /// @param glyphs Placed glyph outlines of the run.
   /// @param style Stroke of the run.
   /// @return Whether the run may be stroked.
   bool reserveRunDashWork(std::span<const Path> glyphs, const StrokeStyle& style) {
-    return std::ranges::all_of(glyphs, [&](const Path& glyph) {
-      return reserveDashWork(EstimateDashWorkUnits(glyph, style));
-    });
+    return std::ranges::all_of(
+        glyphs, [&](const Path& glyph) { return reserveDashWork(glyph, style).has_value(); });
   }
 
   /// Builds the stroke outline of \p geometry and records it for the perf/regression counters.
@@ -6407,8 +6419,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// @return The outline, or an empty path when the stroke has no area or is refused. Past a limit
   ///   for one stroke, the rest of the frame is refused too. An outline that cannot be represented
   ///   refuses only its stroke, until the points discarded that way pass the frame's cap for stroke
-  ///   outlines.
+  ///   outlines. Nothing is built once the frame's geometry has been refused.
   Path buildStrokeOutline(const Path& geometry, const StrokeStyle& style, double flattenTolerance) {
+    if (geometryBudget->rejected()) {
+      return Path();
+    }
     StrokeRefusal refusal;
     Path outline =
         geometry.strokeToFill(style, flattenTolerance, /*usedCoarserOutline=*/nullptr, &refusal);
@@ -9578,8 +9593,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                                                           : result;
       }
 
-      const std::optional<std::size_t> dashWorkUnits = EstimateDashWorkUnits(geometry, strokeStyle);
-      if (!reserveDashWork(dashWorkUnits)) {
+      const std::optional<std::size_t> dashWorkUnits = reserveDashWork(geometry, strokeStyle);
+      if (!dashWorkUnits.has_value()) {
         return result;
       }
       Path stroked = buildStrokeOutline(geometry, strokeStyle, flattenTolerance);
@@ -9613,7 +9628,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       result.fillRule = fillRule;
       return result;
     }
-    if (!reserveDashWork(EstimateDashWorkUnits(geometry, strokeStyle))) {
+    if (!reserveDashWork(geometry, strokeStyle).has_value()) {
       return result;
     }
     strokeScratchPath = buildStrokeOutline(geometry, strokeStyle, flattenTolerance);
