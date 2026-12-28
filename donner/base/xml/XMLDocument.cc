@@ -4363,8 +4363,7 @@ struct NodeMovePlan {
 
 /// Why \p node cannot become a child of \p parent before \p referenceNode, if there is a reason.
 std::optional<ParseDiagnostic> InsertionArgumentError(const XMLDocument& document,
-                                                      const XMLNode& parent,
-                                                      const XMLNode& node,
+                                                      const XMLNode& parent, const XMLNode& node,
                                                       const std::optional<XMLNode>& referenceNode) {
   if (!IsDocumentNode(document, parent) || !IsDocumentNode(document, node) ||
       (referenceNode.has_value() && !IsDocumentNode(document, *referenceNode))) {
@@ -4453,8 +4452,8 @@ ApplySourceEditResult XMLDocument::moveNode(XMLNode parent, XMLNode node,
     return result;
   }
   if (IsAncestorOf(node, parent)) {
-    result.diagnostic = MakeEditDiagnostic("Cannot move a node into its descendant",
-                                           MakeNodeDiagnosticRange(node));
+    result.diagnostic =
+        MakeEditDiagnostic("Cannot move a node into its descendant", MakeNodeDiagnosticRange(node));
     return result;
   }
 
