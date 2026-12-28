@@ -1511,8 +1511,8 @@ INSTANTIATE_TEST_SUITE_P(AboveNaturalSize, GeodePerfSiblingSurfacesTest,
                          });
 
 /// On Vulkan a frame that splits its submission waits for the queue to go idle, so a frame of
-/// twenty-four sibling masks or layers has to reach the queue once and never wait. Other backends
-/// split without that wait.
+/// twenty-four sibling masks or layers has to reach the queue once and never wait. Every other
+/// device splits such a frame, and Metal and the browser do so without that wait.
 TEST_F(GeodePerfTest, SiblingSurfaces_FrameTakesOneSubmissionAndNoQueueWait) {
   auto device = sharedDevice();
   ASSERT_THAT(device, testing::NotNull()) << "GeodeDevice::CreateHeadless failed";
