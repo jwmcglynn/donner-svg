@@ -17767,6 +17767,43 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatIt
   }
 }
 
+/// A concurrent document is recorded into a snapshot and drawn from it. The recording finds the
+/// pattern that cannot be placed, so the recorded mask must hide what the pattern would hide.
+TEST_F(RendererRegressionTests, MaskWithALostPatternTileInASnapshotDoesNotShowWhatItHides) {
+  struct PatternCase {
+    std::string_view label;
+    std::string_view pattern;
+    std::array<uint8_t, 4> expected;
+  };
+  constexpr PatternCase kCases[] = {
+      {"ordinary_tile_with_ink_elsewhere",
+       R"svg(<pattern id="p" width="64" height="64" patternUnits="userSpaceOnUse">
+               <rect width="8" height="8"/></pattern>)svg",
+       {0, 128, 0, 255}},
+      {"tile_below_the_smallest_size",
+       R"svg(<pattern id="p" width="1e-17" height="1e-17" patternUnits="userSpaceOnUse">
+               <rect width="1e-17" height="1e-17"/></pattern>)svg",
+       {0, 0, 0, 0}},
+      {"tile_past_the_exact_pixels",
+       R"svg(<pattern id="p" x="1e20" width="1e5" height="64" patternUnits="userSpaceOnUse">
+               <rect x="1e20" width="1e5" height="64"/></pattern>)svg",
+       {0, 0, 0, 0}},
+      {"transform_past_double",
+       R"svg(<pattern id="p" x="1e200" width="64" height="64" patternUnits="userSpaceOnUse"
+                      patternTransform="scale(1e200)">
+               <rect x="1e200" width="64" height="64"/></pattern>)svg",
+       {0, 0, 0, 0}},
+  };
+  for (const PatternCase& patternCase : kCases) {
+    SCOPED_TRACE(patternCase.label);
+    SVGDocument document = DocumentWithMask(
+        R"svg(<rect width="64" height="64" fill="white"/>)svg" + std::string(patternCase.pattern) +
+        R"svg(<rect width="64" height="64" fill="url(#p)"/>)svg");
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);
+    ExpectMiddlePixelInEachFrame(document, patternCase.expected);
+  }
+}
+
 /// A bitmap glyph that cannot be placed is lost from the mask like an outline glyph.
 TEST_F(RendererRegressionTests, MaskWithABitmapGlyphThatCannotBeDrawnDoesNotShowWhatItHides) {
   DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
