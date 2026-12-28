@@ -132,6 +132,10 @@ TEST(DocumentUrl, HasNoFragmentAndIsPercentEncoded) {
   EXPECT_EQ(ResolveDocumentUrl("a/b.svg?q", "#c"), "a/b.svg?q");
   EXPECT_EQ(ResolveDocumentUrl("a/b.svg?q", "lib/c.svg"), "a/lib/c.svg");
   EXPECT_EQ(ResolveDocumentUrl("urn:a", "b.svg"), "");
+  // Only a scheme and a host have no case.
+  EXPECT_EQ(ResolveDocumentUrl("", "HTTPS://User@Example.TEST:8080/A.svg?Q"),
+            "https://User@example.test:8080/A.svg?Q");
+  EXPECT_EQ(ResolveDocumentUrl("", "FILE:///C:/A.svg"), "file:///C:/A.svg");
 
   for (const std::string_view url : {"./ a.svg", "a.svg #b", "a?b c", "//host/a b", "urn:a b"}) {
     const std::string once = ResolveDocumentUrl("", url);
@@ -144,12 +148,13 @@ TEST(DocumentUrl, SameDocumentComparesEverythingButTheFragment) {
   for (const std::string_view reference :
        {"", "#c", "a%20b.svg", "a b.svg#c", "./a%20b.svg", "../icons/a%20b.svg#c",
         "/icons/a%20b.svg", "//example.test/icons/a%20b.svg",
-        "https://example.test/icons/a%20b.svg#c"}) {
+        "https://example.test/icons/a%20b.svg#c", "HTTPS://Example.TEST/icons/a%20b.svg#c",
+        "//EXAMPLE.test/icons/a%20b.svg"}) {
     EXPECT_TRUE(IsSameDocumentUrl(documentUrl, reference)) << reference;
   }
   for (const std::string_view reference :
        {"a%20b.svg?", "a%20b.svg?c", "A%20b.svg", "a%2520b.svg", "a+b.svg", "../a%20b.svg",
-        "a%20b.svg/", "http://example.test/icons/a%20b.svg", "https://EXAMPLE.test/icons/a%20b.svg",
+        "a%20b.svg/", "http://example.test/icons/a%20b.svg", "https://example.test/Icons/a%20b.svg",
         "https://example.test:443/icons/a%20b.svg", "data:image/svg+xml,"}) {
     EXPECT_FALSE(IsSameDocumentUrl(documentUrl, reference)) << reference;
   }

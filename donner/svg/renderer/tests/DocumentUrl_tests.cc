@@ -234,6 +234,7 @@ TEST_F(DocumentUrlTest, EverySpellingOfTheUrlNamesTheDocument) {
       {"parent_directory", kDocumentUrl, "../icons/drawing.svg"},
       {"absolute_path", kDocumentUrl, "/icons/drawing.svg"},
       {"absolute", kDocumentUrl, kDocumentUrl},
+      {"case_of_the_host", kDocumentUrl, "HTTPS://Example.TEST/icons/drawing.svg"},
       {"file_url", "file:///home/user/drawing.svg", "file:///home/user/drawing.svg"},
       {"white_space", kDocumentUrl, " drawing.svg"},
       {"fragment_in_document_url", "https://example.test/icons/drawing.svg#view", "drawing.svg"},
