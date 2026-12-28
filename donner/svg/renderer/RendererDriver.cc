@@ -4514,7 +4514,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     // regression guarded by TightBoundsRotatedEllipseWithRotatingGradient.
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
-    const auto* filterStages = filterStagesToDraw(entity, instance);
+    const auto* filterStages = filterStagesToDraw(entity);
     const std::size_t filterLayerCount = filterStages ? filterStages->size() : 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
     const bool hasIsolatedLayer = pushRangeEntityIsolatedLayer(entity, style, filterHidesElement);
@@ -5449,14 +5449,11 @@ const std::vector<components::FilterGraph>* RendererDriver::preparedFilterStages
   return nullptr;
 }
 
-const std::vector<components::FilterGraph>* RendererDriver::filterStagesToDraw(
-    Entity entity, const components::RenderingInstanceComponent& instance) {
-  const auto* stages = preparedFilterStagesFor(entity);
-  const bool refused = stages ? stages->empty() : filterPreparationBudget_->rejected();
-  if (refused && instance.resolvedFilter.has_value()) {
+const std::vector<components::FilterGraph>* RendererDriver::filterStagesToDraw(Entity entity) {
+  if (filtersWithLostContent_.contains(entity)) {
     cssMaskWorkBudget_->recordRefusal();
   }
-  return stages;
+  return preparedFilterStagesFor(entity);
 }
 
 void RendererDriver::pushFilterStages(Entity entity, std::uint32_t elementLayers) {
@@ -5543,6 +5540,7 @@ bool RendererDriver::reservePreparedFilterShadowTree(Registry& registry, Entity 
   const std::optional<std::size_t> entityCount =
       BoundedShadowTreeEntityCount(registry, targetEntity, kMaximumPreparedFilterShadowEntities);
   if (!entityCount.has_value()) {
+    cssMaskWorkBudget_->recordRefusal();
     return false;
   }
   const bool accepted = filterPreparationBudget_->reserveShadowEntities(*entityCount);
@@ -5694,6 +5692,7 @@ bool RendererDriver::beginPreparedFilterImageDependencyObservation(
     preparedFilterImageDependencyObservations_ = &ownedPreparedFilterImageDependencyObservations_;
   }
   preparedFilterImageDependencyObservations_->push_back(&observation);
+  observation.refusalsBefore = cssMaskWorkBudget_->refusals;
   return ownsObservations;
 }
 
@@ -5715,7 +5714,12 @@ void RendererDriver::finishPreparedFilterImageCandidate(
     RendererFilterImageCacheKey key, const components::filter_primitive::Image& image,
     std::uint64_t bytes) {
   finishPreparedFilterImageDependencyObservation(observation, ownsObservations);
-  if (!observation.cannotReuse) {
+  if (!image.hasPreparedImage()) {
+    cssMaskWorkBudget_->recordRefusal();
+  }
+  // INVARIANT: An image that lost content to a limit is not kept. A later frame would draw it
+  // without a refusal, and a mask that contains it would show what the missing content hides.
+  if (!observation.cannotReuse && cssMaskWorkBudget_->refusals == observation.refusalsBefore) {
     publishPreparedFilterImage(std::move(key), image, bytes);
   }
 }
@@ -5731,21 +5735,6 @@ void RendererDriver::observePreparedFilterImageDocument(const std::weak_ptr<cons
       observation->cannotReuse = true;
     }
   }
-}
-
-const components::RenderingInstanceComponent* RendererDriver::beginPreparingFilterEntity(
-    Registry& registry, Entity entity) {
-  const auto* instance = registry.try_get<components::RenderingInstanceComponent>(entity);
-  if (!instance || !instance->resolvedFilter.has_value()) {
-    return nullptr;
-  }
-  if (!filterPreparationBudget_->beginGraph()) {
-    syncFilterPreparationStats();
-    return nullptr;
-  }
-  syncFilterPreparationStats();
-  const auto& style = instance->styleHandle(registry).get<components::ComputedStyleComponent>();
-  return style.properties() ? instance : nullptr;
 }
 
 bool RendererDriver::configureFilterStages(std::vector<components::FilterGraph>& stages,
@@ -6007,44 +5996,61 @@ void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Ent
   // Each iteration re-reads the component from storage via `storage.get(entity)`, so references
   // are re-bound after any previous iteration's mutation.
   for (const Entity entity : VisibleFilteredEntities(registry, entities)) {
-    const auto* instance = beginPreparingFilterEntity(registry, entity);
-    if (!instance) {
-      continue;
-    }
-    // Even an empty/unsupported URL graph has completed its preparation attempt. Preserve any
-    // referenced-font dependencies until the render tree or prepared pixels are invalidated.
-    const CapturePaintFontDependencies captureFontDependencies(registry, entity,
-                                                               /*preparesReferences=*/true);
-    const auto& style = instance->styleHandle(registry).get<components::ComputedStyleComponent>();
-
-    const Box2d filterViewBox =
-        components::LayoutSystem().getViewBox(instance->dataHandle(registry));
-    const FontMetrics filterFontMetrics = components::LayoutSystem::resolveFontMetrics(
-        registry, instance->styleHandle(registry).entity(), filterViewBox);
-
-    const std::optional<Box2d> elementBounds = filterObjectBounds(registry, entity, *instance);
-    FilterStageResult result = resolveFilterStages(
-        registry, instance->resolvedFilter.value(), *instance,
-        ResolvedCurrentColor(*style.properties()), filterViewBox, filterFontMetrics, elementBounds);
-    if (result.status == FilterStageStatus::PrimitiveLimitExceeded) {
-      if (result.needsWarning) {
-        ReportRenderWarning(
-            warningSink_, verbose_,
-            ParseDiagnostic::Warning("Filter primitive limit exceeded", FileOffset::Offset(0)));
-      }
-      preparedFilterGraphs_[entity] = {};
-      continue;
-    }
-    if (result.status != FilterStageStatus::Resolved) {
-      continue;
-    }
-    if (configureFilterStages(result.stages, filterViewBox, elementBounds) &&
-        materializeFilterStages(result.stages, registry, entity)) {
-      preparedFilterGraphs_[entity] = std::move(result.stages);
+    const std::uint64_t refusalsBefore = cssMaskWorkBudget_->refusals;
+    const bool prepared = prepareFilterGraph(registry, entity);
+    if (!prepared || cssMaskWorkBudget_->refusals != refusalsBefore) {
+      filtersWithLostContent_.insert(entity);
+    } else {
+      filtersWithLostContent_.erase(entity);
     }
   }
   MarkViewportAlignedFilterCaptures(registry, preparedFilterGraphs_);
   MarkFilterSpaceVectorCaptures(registry, surfaceFromCanvasTransform_, preparedFilterGraphs_);
+}
+
+bool RendererDriver::prepareFilterGraph(Registry& registry, Entity entity) {
+  const auto* instance = registry.try_get<components::RenderingInstanceComponent>(entity);
+  if (!instance || !instance->resolvedFilter.has_value()) {
+    return true;
+  }
+  const bool admitted = filterPreparationBudget_->beginGraph();
+  syncFilterPreparationStats();
+  if (!admitted) {
+    return false;
+  }
+  const auto& style = instance->styleHandle(registry).get<components::ComputedStyleComponent>();
+  if (!style.properties()) {
+    return true;
+  }
+  // Even an empty/unsupported URL graph has completed its preparation attempt. Preserve any
+  // referenced-font dependencies until the render tree or prepared pixels are invalidated.
+  const CapturePaintFontDependencies captureFontDependencies(registry, entity,
+                                                             /*preparesReferences=*/true);
+
+  const Box2d filterViewBox = components::LayoutSystem().getViewBox(instance->dataHandle(registry));
+  const FontMetrics filterFontMetrics = components::LayoutSystem::resolveFontMetrics(
+      registry, instance->styleHandle(registry).entity(), filterViewBox);
+
+  const std::optional<Box2d> elementBounds = filterObjectBounds(registry, entity, *instance);
+  FilterStageResult result = resolveFilterStages(
+      registry, instance->resolvedFilter.value(), *instance,
+      ResolvedCurrentColor(*style.properties()), filterViewBox, filterFontMetrics, elementBounds);
+  if (result.status == FilterStageStatus::PrimitiveLimitExceeded) {
+    if (result.needsWarning) {
+      ReportRenderWarning(
+          warningSink_, verbose_,
+          ParseDiagnostic::Warning("Filter primitive limit exceeded", FileOffset::Offset(0)));
+    }
+    preparedFilterGraphs_[entity] = {};
+    return false;
+  }
+  if (result.status != FilterStageStatus::Resolved ||
+      !configureFilterStages(result.stages, filterViewBox, elementBounds) ||
+      !materializeFilterStages(result.stages, registry, entity)) {
+    return false;
+  }
+  preparedFilterGraphs_[entity] = std::move(result.stages);
+  return true;
 }
 
 /// Whether \p mask is one `<mask>` element whose coverage comes from its own `mask-type`.
@@ -6111,7 +6117,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     }
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
-    const auto* filterStages = filterStagesToDraw(entity, instance);
+    const auto* filterStages = filterStagesToDraw(entity);
     const std::size_t filterLayerCount = filterStages ? filterStages->size() : 0;
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
@@ -6323,7 +6329,7 @@ void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& 
   }
   renderer_.setTransform(surfaceFromEntity);
 
-  const auto* filterStages = filterStagesToDraw(entity, instance);
+  const auto* filterStages = filterStagesToDraw(entity);
   const std::size_t filterLayerCount = filterStages ? filterStages->size() : 0;
   const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
   DeferredPop deferred = pushRangeElementLayers(view, registry, entity, instance, style,
@@ -7362,7 +7368,7 @@ void RendererDriver::drawMaskLayers(RenderingInstanceView& replayView, Registry&
                                     const components::RenderingInstanceComponent& instance,
                                     std::span<const components::ResolvedMaskLayer> layers,
                                     const MaskLayerContext& context) {
-  bool drewAnyLayer = false;
+  bool triedAnyLayer = false;
   // SPEC: CSS Masking 1, section 7.8: layers combine from the last to the first, and the operator
   // of the last layer has nothing below it to combine with.
   for (std::size_t idx = layers.size(); idx-- > 0;) {
@@ -7374,14 +7380,15 @@ void RendererDriver::drawMaskLayers(RenderingInstanceView& replayView, Registry&
     const bool cancelled = IsCancelRequested(activeCancelPoll_);
     const bool drawn =
         !cancelled && drawMaskLayer(replayView, registry, instance, layer, op, context);
-    drewAnyLayer = drewAnyLayer || drawn;
+    triedAnyLayer = triedAnyLayer || !cancelled;
     if (!drawn || lostMaskCoverage()) {
       if (!cancelled) {
         recordRefusedMaskWork();
       }
       // INVARIANT: An incomplete stack leaves no coverage, or it reveals content that a missing
-      // layer would hide. Intersecting with an empty layer clears what is there.
-      if (drewAnyLayer) {
+      // layer would hide. A layer that failed can have drawn a part of itself. Intersecting with an
+      // empty layer clears what is there.
+      if (triedAnyLayer) {
         clearMaskCoverage();
       }
       return;
@@ -8836,6 +8843,7 @@ void RendererDriver::forgetAllEffectBounds() {
 
 void RendererDriver::resetFrameEffectState() {
   preparedFilterGraphs_.clear();
+  filtersWithLostContent_.clear();
   cssMaskGradients_.clear();
   forgetAllEffectBounds();
   pushedFilterLayers_ = 0;
@@ -8967,6 +8975,7 @@ void RendererDriver::traverseSubDocument(Registry& registry) {
   // Bounds measured in this registry belong to the layout of another occurrence.
   forgetEffectBounds(registry);
   auto hostFilterGraphs = std::exchange(preparedFilterGraphs_, {});
+  auto hostFiltersWithLostContent = std::exchange(filtersWithLostContent_, {});
   std::vector<DeferredPop> hostSubtreeMarkers = std::exchange(subtreeMarkers_, {});
   // A filter layer the host has open can pull off-surface sub-document content into view, so the
   // sub-document must not cull against the surface while one is open.
@@ -8992,6 +9001,7 @@ void RendererDriver::traverseSubDocument(Registry& registry) {
   insideEnclosingFilterLayer_ = hostInsideFilterLayer;
   subtreeMarkers_ = std::move(hostSubtreeMarkers);
   preparedFilterGraphs_ = std::move(hostFilterGraphs);
+  filtersWithLostContent_ = std::move(hostFiltersWithLostContent);
 }
 
 void RendererDriver::setSubDocumentContextPaint(
@@ -9026,6 +9036,7 @@ void RendererDriver::materializeSvgFeImage(SVGDocument& subDocument,
     if (verbose_) {
       std::cerr << "[preRenderSvgFeImages] Backend does not support offscreen rendering\n";
     }
+    cssMaskWorkBudget_->recordRefusal();
     return;
   }
 
@@ -9184,15 +9195,6 @@ private:
   std::vector<entt::id_type> inserted_;
 };
 
-void ClearUnpreparedFeImageFragments(components::FilterGraph& filterGraph) {
-  for (auto& node : filterGraph.nodes) {
-    if (auto* imageNode = std::get_if<components::filter_primitive::Image>(&node.primitive);
-        imageNode && !imageNode->fragmentId.empty() && !imageNode->hasPreparedImage()) {
-      imageNode->fragmentId = RcString();
-    }
-  }
-}
-
 // A visible `<feImage>` target can be drawn directly only when it was laid out in the same
 // viewport as the filtered element; otherwise it needs an offscreen shadow copy at the host's
 // place so percentages resolve against the filtered element's viewport.
@@ -9261,6 +9263,7 @@ void RendererDriver::renderFeImageFragmentNode(
                             AffordableFeImageBytes(filterGraph, *filterPreparationBudget_)});
   const std::optional<std::uint64_t> imageBytes = reservePreparedFilterImage(window.rasterSize);
   if (!imageBytes.has_value()) {
+    cssMaskWorkBudget_->recordRefusal();
     imageNode.fragmentId = RcString();
     return;
   }
@@ -9310,6 +9313,7 @@ void RendererDriver::renderFeImageFragmentNode(
 
   auto offscreen = renderer_.createOffscreenInstance();
   if (!offscreen) {
+    cssMaskWorkBudget_->recordRefusal();
     return;
   }
 
@@ -9391,11 +9395,6 @@ void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGr
     }
   } ownedGuardReset{feImageFragmentGuard_, ownsGuard};
 
-  if (feImageFragmentDepth_ >= kMaxFeImageFragmentDepth) {
-    ClearUnpreparedFeImageFragments(filterGraph);
-    return;
-  }
-
   const ScopedFeImageHostGuard hostGuard(feImageFragmentGuard_, registry, hostEntity);
   const HostVisibleRegions hostVisible = hostVisibleUserRegions(
       registry, hostEntity, filterGraph, surfaceFromCanvasTransform_, cullingSurfaceSize());
@@ -9409,6 +9408,11 @@ void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGr
         components::FindAttachedEntityByFragment(registry, imageNode->fragmentId);
     if (targetEntity == entt::null ||
         VectorContains(*feImageFragmentGuard_, entt::to_integral(targetEntity))) {
+      imageNode->fragmentId = RcString();
+      continue;
+    }
+    if (feImageFragmentDepth_ >= kMaxFeImageFragmentDepth) {
+      cssMaskWorkBudget_->recordRefusal();
       imageNode->fragmentId = RcString();
       continue;
     }

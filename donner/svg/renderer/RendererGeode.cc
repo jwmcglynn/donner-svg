@@ -4543,8 +4543,22 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// draw, geometry and text limits stay closed for the rest of the frame, and later draws are
   /// skipped without a refusal of their own. Images still draw then, so a mask must hide them.
   [[nodiscard]] bool lostMaskCoverage(std::uint64_t refusalsBefore) const {
-    return cssMaskWorkBudget->refusals != refusalsBefore || drawBudget->rejected() ||
-           geometryBudget->rejected() || textMaterializationBudget->rejected();
+    return cssMaskWorkBudget->refusals != refusalsBefore || skipsLaterDraws();
+  }
+
+  /// Whether the frame closed a limit that stays closed until the next frame.
+  [[nodiscard]] bool skipsLaterDraws() const {
+    return drawBudget->rejected() || geometryBudget->rejected() ||
+           textMaterializationBudget->rejected();
+  }
+
+  /// Records a refusal at the end of a frame that closed a limit.
+  void countClosedLimits() {
+    // INVARIANT: The frame of an offscreen instance that lost a draw counts as refused. A filter
+    // image outlives the frame that closed the limit.
+    if (skipsLaterDraws()) {
+      cssMaskWorkBudget->recordRefusal();
+    }
   }
 
   /// Opens the layer of a filter that the frame refused, which draws nothing.
@@ -11064,6 +11078,7 @@ void RendererGeode::endFrame() {
   // the frame. Without this, the last run of batchable draws in the
   // frame would never emit.
   impl_->flushPendingBatch();
+  impl_->countClosedLimits();
 
   // Before anything is submitted, so a submission failure retains these tiles along with the
   // rest of what the frame named rather than returning them to a pool.

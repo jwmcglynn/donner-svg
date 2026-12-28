@@ -2249,6 +2249,11 @@ void RendererTinySkia::endFrame() {
   if (!surfaceStack_.empty() && verbose_) {
     std::cerr << "RendererTinySkia: unbalanced surface stack at endFrame\n";
   }
+  if (skipsLaterDraws()) {
+    // INVARIANT: The frame of an offscreen instance that lost a draw counts as refused. A filter
+    // image outlives the frame that closed the limit.
+    cssMaskWorkBudget_->recordRefusal();
+  }
 
   surfaceStack_.clear();
   filterLayerStack_.clear();
@@ -3173,9 +3178,12 @@ void RendererTinySkia::popMask() {
   compositePixmap(frame.pixmap, 1.0);
 }
 
+bool RendererTinySkia::skipsLaterDraws() const {
+  return drawBudget_->rejected() || textMaterializationBudget_->rejected();
+}
+
 bool RendererTinySkia::lostMaskCoverage(std::uint64_t refusalsBefore) const {
-  return cssMaskWorkBudget_->refusals != refusalsBefore || drawBudget_->rejected() ||
-         textMaterializationBudget_->rejected();
+  return cssMaskWorkBudget_->refusals != refusalsBefore || skipsLaterDraws();
 }
 
 bool RendererTinySkia::reserveSurfaces(int width, int height, std::size_t surfaceCount) {

@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
@@ -526,8 +527,9 @@ private:
                              const std::optional<Box2d>& elementBounds);
   bool materializeFilterStages(std::vector<components::FilterGraph>& stages, Registry& registry,
                                Entity entity);
-  const components::RenderingInstanceComponent* beginPreparingFilterEntity(Registry& registry,
-                                                                           Entity entity);
+  /// Resolves the filter of \p entity and stores its stages for drawing.
+  /// @return False when a limit refused the filter.
+  [[nodiscard]] bool prepareFilterGraph(Registry& registry, Entity entity);
   bool reservePreparedFilterGraph(const components::FilterGraph& filterGraph);
   bool reservePreparedFilterMaterialization(const components::FilterGraph& filterGraph);
   std::optional<std::uint64_t> reservePreparedFilterImage(Vector2i size);
@@ -559,6 +561,7 @@ private:
   struct PreparedFilterImageDependencyObservation {
     std::weak_ptr<const void> rootDocument;  ///< Immediate source the candidate key covers.
     bool cannotReuse = false;  ///< Revision drift, a descendant document or borrowed styles.
+    std::uint64_t refusalsBefore = 0;  ///< Refusals of the frame when the candidate was started.
   };
   [[nodiscard]] std::optional<RendererFilterPreparedImage> findPreparedFilterImage(
       const RendererFilterImageCacheKey& key);
@@ -584,10 +587,9 @@ private:
   /// Return prepared stages whose storage remains valid until the next preparation pass.
   /// A missing entry indicates preparation failed; an empty vector disables filtering.
   const std::vector<components::FilterGraph>* preparedFilterStagesFor(Entity entity) const;
-  /// Returns the prepared stages of \p entity to draw it with, and records a refusal when a limit
-  /// is the reason that it draws without its filter or not at all.
-  const std::vector<components::FilterGraph>* filterStagesToDraw(
-      Entity entity, const components::RenderingInstanceComponent& instance);
+  /// Returns the prepared stages of \p entity to draw it with, and records a refusal when the
+  /// filter lost content to a limit.
+  const std::vector<components::FilterGraph>* filterStagesToDraw(Entity entity);
   /// Pushes \p entity's prepared filter stages, outermost first. \p elementLayers counts the
   /// isolated and mask layers \p entity pushed before them, which a stage reading the backdrop
   /// skips together with the stages that wrap it.
@@ -1187,6 +1189,9 @@ private:
   /// whose filter produced the graph. Populated in a pre-pass before \ref traverse so the main
   /// traversal never mutates \ref components::RenderingInstanceComponent storage mid-iteration.
   std::unordered_map<Entity, std::vector<components::FilterGraph>> preparedFilterGraphs_;
+  /// Entities that \ref prepareFilterGraphs prepared and whose filter lost content to a limit: the
+  /// filter was refused, or an `feImage` in it is incomplete. An invalid filter is not among them.
+  std::unordered_set<Entity> filtersWithLostContent_;
 
   /// Per-registry object bounding boxes measured this frame; see \ref objectBoundingBox.
   std::unordered_map<const Registry*, std::unordered_map<Entity, std::optional<Box2d>>>

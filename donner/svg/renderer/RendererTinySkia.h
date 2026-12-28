@@ -650,6 +650,8 @@ private:
   /// draw and text limits stay closed for the rest of the frame, and later draws are skipped
   /// without a refusal of their own.
   [[nodiscard]] bool lostMaskCoverage(std::uint64_t refusalsBefore) const;
+  /// Whether the frame closed a limit that stays closed until the next frame.
+  [[nodiscard]] bool skipsLaterDraws() const;
   /// Reserves surfaces of the frame's budget, and records a refusal for the open masks.
   [[nodiscard]] bool reserveSurfaces(int width, int height, std::size_t surfaceCount = 1);
   [[nodiscard]] tiny_skia::Pixmap createTransparentPixmap(int width, int height) const;
