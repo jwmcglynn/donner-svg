@@ -1491,9 +1491,8 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
     return std::nullopt;
   }
 
-  // Paints inherited through `context-fill` / `context-stroke` are evaluated in the context
-  // element's space: objectBoundingBox units resolve against the context element's bounding box,
-  // and the gradient is remapped from the context element's user space into path-local space.
+  // INVARIANT: A paint from `context-fill` or `context-stroke` is evaluated in the space of the
+  // context element, so `objectBoundingBox` refers to the box of that element and not of the path.
   const Box2d& referenceBounds = ref.contextRemap ? ref.contextRemap->contextBounds : pathBounds;
   if (GradientPaintsNothing(handle, *computedGradient, referenceBounds)) {
     return std::nullopt;

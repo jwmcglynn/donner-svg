@@ -12407,64 +12407,23 @@ void RendererGeode::setPaint(const PaintParams& paint) {
 }
 
 void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) {
-  // No-op mode guard (matches drawImage / drawText): with no device or no
-  // active frame encoder, skip cleanly instead of dereferencing a null
-  // device via getFillEncode() -> GeodeDevice::countPathEncode().
   if (!impl_->canRecordGeometry()) {
     return;
   }
 
-  // `<use>`-batch detection: when a `<use>`
-  // draws a path that was also just drawn by the previous call -
-  // same source entity, same paint - this is exactly the case an
-  // instancing pass would collapse into one GPU draw. Count it here
-  // so the benefit of a future batcher is measurable before the
-  // batcher ships. Null source (non-driver callers) never matches,
-  // so editor overlay / convenience `drawRect` calls don't skew the
-  // counter.
   if (path.sourceEntity.entity() != entt::null &&
       path.sourceEntity.entity() == impl_->lastDrawSourceEntity) {
     ++impl_->counters.sameSourceDrawPairs;
   }
   impl_->lastDrawSourceEntity = path.sourceEntity.entity();
 
-  // `PathShape` borrows its geometry; resolve it once here. `pathOrEmpty` substitutes a
-  // shared empty path for a null pointer. Deferred batches require canDeferGeometry(); other
-  // paths are consumed before this call returns, even when they retain a persistent cache key.
   const Path& drawPathGeometry = path.pathOrEmpty();
 
-  // Path-encode cache lookup for the fill. Null `sourceEntity` (editor
-  // overlay, test-harness direct draws) returns nullptr and `GeoEncoder`
-  // falls back to the inline encode path.
   const Impl::AdmittedEncode fillAdmission =
       impl_->getFillEncodeForPaint(path.sourceEntity, drawPathGeometry, path.fillRule);
   const geode::EncodedPath* fillEncoded = fillAdmission.encoded;
   impl_->refuseShapeBeyondFloat(fillEncoded->pathBounds, impl_->deviceFromLocalTransform);
 
-  // Try to append to a pending batch. Preconditions:
-  //  - Source entity valid and geometry stable until the deferred draw flushes.
-  //  - Fill encode cache hit (shared across all instances).
-  //  - Solid paint (gradient / pattern need per-draw uniforms today).
-  //  - No active pattern-fill handoff from the driver.
-  //
-  // When all hold: append this draw's `deviceFromLocalTransform` into the pending
-  // batch (flushing + restarting if the paint/source key differs). A later
-  // state change (pushClip, popLayer, endFrame, setPaint-different-key,
-  // non-batchable draw) flushes as one instanced draw.
-  //
-  // Under ordered cross-entity batching, a stroke on the same element is NOT
-  // a blocker. A stroked outline is itself a solid fill of a separately
-  // cached encode, so it is offered to the batcher immediately after the fill
-  // and lands as the next instance - the same painter order a fill-then-stroke
-  // element requires. That matters a lot on stroke-heavy documents: excluding
-  // stroked elements ends the run at every one of them, so a document that
-  // alternates fill and stroke cannot batch anything at all.
-  //
-  // Without ordered batching the only batch a stroked element's fill could
-  // join is the same-entity instanced one, which draws from the per-frame
-  // arena and has no residence. Merging two otherwise-resident solo fills
-  // into it trades a draw call for a full geometry re-upload every frame, so
-  // that configuration keeps the original exclusion.
   const bool hasStroke = !(stroke.strokeWidth <= 0.0 ||
                            std::holds_alternative<PaintServer::None>(impl_->paint.stroke));
   const bool solidFill = std::holds_alternative<PaintServer::Solid>(impl_->paint.fill);
@@ -12474,23 +12433,10 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
                                   !impl_->patternFillPaint.has_value() &&
                                   impl_->encoder != nullptr && impl_->paint.drawFillComponent;
 
-  // A gradient fill can batch too: the record carries its stop-ramp reference,
-  // gradient transform and spread, so a run that alternates solid and gradient
-  // paint collapses into one draw instead of one draw per shape plus a
-  // pipeline switch at every boundary. The parameters are resolved here rather
-  // than at emit time because the batcher needs them before it can decide.
-  // A fill that leaves the batch draws from this same resolution, so its stops are charged and
-  // converted once. Its parameters point into `gradientStopScratch`, which the next resolution
-  // into that scratch overwrites, so `batchFill` is used only until this fill is drawn. Paints
-  // that must outlive another resolution, such as a text run's fill and stroke, resolve into stop
-  // vectors of their own instead.
+  // INVARIANT: The parameters of `batchFill` point into `gradientStopScratch`, which the next
+  // resolution overwrites, so it is used only until this fill is drawn. A fill that leaves the
+  // batch draws from it too, so its stops are charged and converted once.
   ResolvedGradientPaint batchFill;
-  //
-  // The state-driven reasons a gradient would be declined are cheap to test up
-  // front, and testing them here keeps the ordinary emit path from re-resolving
-  // a gradient the batcher just discarded. The remaining decline is a
-  // same-frame repeat of one entity, which needs the residence slot to detect
-  // and is rare enough not to be worth fetching one for.
   if (kEnableSceneBatching && referenceFill && fillShapeBatchable &&
       !impl_->encoder->hasActiveClipState() && !impl_->encoder->hasOpenMaskPass()) {
     impl_->resolveBatchGradient(drawPathGeometry, impl_->paint.fill, impl_->paint.fillOpacity,
@@ -12498,17 +12444,15 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   }
   const bool gradientFillBatchable = batchFill.batchable();
 
+  // INVARIANT: Without scene batching, the fill of a stroked element does not join a batch. That
+  // batch draws from the frame arena, so two resident fills would upload their geometry again in
+  // each frame.
   const bool fillBatchable = (kEnableSceneBatching || !hasStroke) && fillShapeBatchable &&
                              (solidFill || gradientFillBatchable);
 
-  // GPU residence: a persistent per-entity fill slot.
   geode::GeodeResidentSlot* residentFill = impl_->residentFillSlotForPaint(
       path.sourceEntity, fillAdmission, solidFill, gradientFillBatchable);
 
-  // Gradient residence: a persistent per-entity gradient slot for
-  // gradient-painted fills with a cached encode. Pattern references also
-  // pass through here and simply never use the slot (the resident
-  // gradient methods only run for resolved gradients).
   geode::GeodeResidentGradientSlot* residentGradientFill =
       (fillAdmission.persistent && referenceFill)
           ? impl_->residentGradientFillSlot(path.sourceEntity, fillAdmission.variant)
@@ -12530,35 +12474,22 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
         path.fillRule, fillEncoded, residentFill, /*allowInstancedAppend=*/!hasStroke);
   }
   if (fillAbsorbed) {
-    // A batched fill paints from its paint block, so a gradient ramp its entity's gradient slot
-    // still holds from an earlier frame is no longer bound.
+    // INVARIANT: A batched fill paints from its paint block, so the gradient slot releases the ramp
+    // that it still holds from an earlier frame.
     impl_->releaseGradientRamp(residentGradientFill);
+    // INVARIANT: The stroke can join the same batch. Each path below that draws directly flushes
+    // the batch first, so the fill is painted before the stroke.
     if (!hasStroke) {
       return;
     }
-    // Fall through so the stroke can join the same batch. Every path below
-    // that emits directly flushes first, which drains this fill ahead of the
-    // stroke and preserves painter order.
   } else {
-    // The fill did not join a batch, either because it could never batch or
-    // because a gradient failed the ordered-path gates (it declines rather
-    // than falling back to a paint form the singleton flush cannot express).
-    // Flush whatever is pending, then emit normally.
     impl_->flushPendingBatch();
-    // Honor the driver's paint-order component switch: when paint-order issues a
-    // per-component pass (RendererInterface PaintParams::drawFillComponent), skip
-    // the fill on stroke-only passes so Geode reorders rather than double-paints.
-    // Both default to true, so this is a no-op for ordinary fill-then-stroke draws.
     if (impl_->paint.drawFillComponent) {
       impl_->fillResolved(drawPathGeometry, path.fillRule, fillEncoded, residentFill,
                           residentGradientFill, &batchFill);
     }
   }
 
-  // Mirror fillResolved's no-op safety: if there's no encoder (headless
-  // device init failed, zero-pixel viewport, or draw-before-beginFrame),
-  // the stroke branch must bail too. Otherwise the encoder dereference
-  // below crashes.
   if (!impl_->encoder) {
     return;
   }
@@ -12568,21 +12499,6 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
     return;
   }
 
-  // Dash support is wired through `Path::strokeToFill`.
-  // `toStrokeStyle` plumbs `dashArray`/`dashOffset`/`pathLength` from the
-  // SVG stroke params into the stroke style; `strokeToFill` walks each
-  // subpath, splits it at the dash on/off transitions, and emits one
-  // capped ribbon per on-segment.
-  //
-  // Expand the stroked outline into a filled path and reuse the Slug fill /
-  // gradient-fill / pattern pipeline. `strokeToFill` handles flattening,
-  // cap/join generation, and miter-limit fallback to bevel internally.
-  //
-  // All stroke pieces use NonZero and are composited together once, including
-  // overlapping contours, caps, and dashes.
-  //
-  // The cache (`GeodePathCacheComponent::strokeVariants`) memoizes the `strokeToFill` output, its
-  // encode, and the derived fill rule per stroke key. A cache hit skips all three computations.
   const StrokeStyle strokeStyle = toStrokeStyle(stroke);
   const Impl::StrokeDerived strokeDerived =
       impl_->getStrokeDerived(path.sourceEntity, drawPathGeometry, strokeStyle, path.hostFromLocal);
@@ -12592,44 +12508,25 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   const Path& strokedOutline = *strokeDerived.strokedPath;
   impl_->refuseLostStroke(stroke, strokeDerived.encoded->pathBounds);
 
-  // Pattern dispatch comes first: a stroke pattern slot was populated by the
-  // driver via `endPatternTile(forStroke=true)` and consumed here.
   if (impl_->patternStrokePaint.has_value()) {
     impl_->emitPatternStroke(path.sourceEntity, strokeDerived);
     return;
   }
 
-  // Otherwise dispatch through the shared painted-path routine so stroke
-  // gradients get the same handling as fill gradients (including the
-  // gradient-unit objectBoundingBox transform, which is relative to the
-  // *original* path bounds - we deliberately do NOT use
-  // `strokedOutline.bounds()` here).
   const double effectiveOpacity = impl_->paint.strokeOpacity;
   auto strokeServer = impl_->paint.stroke;
-  // GPU residence for solid strokes (the stroked outline is a solid
-  // fill of the cached stroke encode).
   geode::GeodeResidentSlot* residentStroke =
       (strokeDerived.persistent && std::holds_alternative<PaintServer::Solid>(strokeServer))
           ? impl_->residentStrokeSlot(path.sourceEntity, strokeDerived.variant)
           : nullptr;
-  // Gradient residence for gradient-painted strokes: the cached
-  // stroke-outline encode lives in a gradient slot so an unchanged outline
-  // with an unchanged resolved gradient re-uploads zero geometry.
   geode::GeodeResidentGradientSlot* residentGradientStroke =
       (strokeDerived.persistent &&
        std::holds_alternative<components::PaintResolvedReference>(strokeServer))
           ? impl_->residentGradientStrokeSlot(path.sourceEntity, strokeDerived.variant)
           : nullptr;
 
-  // A solid stroke is a solid fill of the cached stroke encode, so it is
-  // offered to the batcher on the same terms as the fill above. Landing here
-  // right after this element's own fill is what lets a run of stroked
-  // elements collapse: the outline becomes the next instance instead of
-  // ending the run.
-  //
-  // The stroked outline is retained by the batch until it flushes. That is
-  // safe only when the caller permits deferral: an occurrence may replace this entity's
-  // GeodePathCacheComponent::strokeVariants before another draw or the frame's eventual flush.
+  // INVARIANT: The batch keeps the outline until it flushes. That is safe only if the caller
+  // permits it, because another occurrence can replace the cached stroke variants before the flush.
   if (kEnableSceneBatching && residentStroke != nullptr && strokeDerived.persistent &&
       path.canDeferGeometry() && !impl_->patternStrokePaint.has_value()) {
     const auto& solidStroke = std::get<PaintServer::Solid>(strokeServer);
@@ -12644,9 +12541,9 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
     }
   }
 
-  // Non-batchable stroke: drain this element's pending fill first so the
-  // outline paints over it.
   impl_->flushPendingBatch();
+  // INVARIANT: A gradient stroke maps to the bounds of the original path, not to those of its
+  // outline.
   impl_->drawPaintedPathAgainst(drawPathGeometry, strokedOutline, strokeServer, effectiveOpacity,
                                 strokeDerived.fillRule, strokeDerived.encoded, residentStroke,
                                 residentGradientStroke);

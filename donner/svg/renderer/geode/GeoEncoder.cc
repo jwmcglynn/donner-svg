@@ -3525,22 +3525,11 @@ GeoEncoder::FillDrawArgs GeoEncoder::PatternFillArgs(const Path* path, const Enc
 
 void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float> instanceTransforms,
                                 bool requireAdmission) {
-  // Dummy resources are pre-created in the encoder constructor; no
-  // per-draw ensure call is needed.
   if (!impl_->ensurePassOpen()) {
     return;
   }
-  // `bindSolidPipeline` is the single source of truth for the current
-  // pipeline - it issues `setPipeline` only when the tracker reports a
-  // change (from image / gradient / None). Calling `setPipeline`
-  // unconditionally here used to defeat the tracker on every solid
-  // draw.
   impl_->bindSolidPipeline();
 
-  // 1. CPU encode the path into Slug band data - unless the caller
-  // already supplied a precomputed encode via the path-encode cache
-  // (`GeodePathCacheComponent`). Cache hits skip both the encode
-  // work and the `pathEncodes` counter bump.
   EncodedPath ownedEncoded;
   const EncodedPath* encodedPtr =
       impl_->resolveEncodedPath(args.path, args.rule, args.precomputedEncoded, ownedEncoded);
@@ -3549,12 +3538,9 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
   }
   const EncodedPath& encoded = *encodedPtr;
   if ((requireAdmission && !impl_->admitGeometry(encoded, args.instanceCount)) || encoded.empty()) {
-    return;  // Nothing to draw.
+    return;
   }
 
-  // 2. Allocate and upload GPU buffers via the per-encoder arenas. The analytic dual-ray fill
-  // generates one convex bounding fan from vertex_index and binds two band/curve
-  // SSBO sets (horizontal + vertical) plus the dense H/V band grids.
   const auto bandsAlloc = impl_->allocStorageOrDummy(
       impl_->bandArena, encoded.bands.data(), encoded.bands.size() * sizeof(EncodedPath::Band));
   const auto curvesAlloc = impl_->allocStorageOrDummy(impl_->curveArena, encoded.curves.data(),
@@ -3565,10 +3551,6 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
                                                        encoded.vCurves.size() * 6u * sizeof(float));
   const auto gridSpan = impl_->allocGridSpan(encoded);
 
-  // Batch-level uniform + per-instance record. The uniform is shared with
-  // the resident fill path so both produce byte-identical bytes; the record
-  // holds everything that varies per instance (transform, color, rule,
-  // grid parameters, bounding polygon, geometry bases).
   const uint32_t instanceCount = args.instanceCount;
   const bool instanced = instanceCount >= 1 && !instanceTransforms.empty() &&
                          instanceTransforms.size() == static_cast<size_t>(instanceCount) * 8u;
@@ -3578,29 +3560,19 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
   impl_->populateInstanceRecord(record, encoded, args, Transform2d());
   impl_->writeFillBoundingPolygon(record, encoded, instanced);
 
-  // The four grid classes live in one packed allocation; the record carries
-  // each class's element base within it.
   record.hGridBase = gridSpan.hGridBase;
   record.vGridBase = gridSpan.vGridBase;
   record.hRefsBase = gridSpan.hRefsBase;
   record.vRefsBase = gridSpan.vRefsBase;
 
-  // Every instance of this draw shares one paint and one encoded path, so
-  // the parameters ride in the uniform and the fragment stage reads no
-  // record at all.
   copyRecordParamsToUniform(u, record);
 
   const auto uniAlloc =
       impl_->allocInArena(impl_->uniformArena, &u, sizeof(Uniforms), kUniformOffsetAlignment);
 
-  // The instanced path copies the base record and overwrites each copy's
-  // transform so every instance still shares the geometry bases computed
-  // above. Instanced records carry the HOST-COMPOSED orthographic transform
-  // (double precision), and the uniform mvp becomes the identity matrix, so
-  // the vertex stage's float32 multiply is exact and rotated instances
-  // (markers) match the solo path's host-composed bake. A single draw needs
-  // no record of its own: its transform is baked into uniforms.mvp, so it
-  // binds the device's shared identity record and writes nothing.
+  // INVARIANT: Instance records contain the orthographic transform composed in double precision,
+  // and the mvp of the uniform is the identity. So the float32 product in the vertex stage is
+  // exact, and a rotated marker matches the same path drawn alone.
   gpu::BufferRef recordBuf;
   uint64_t recordOffset = 0;
   uint64_t recordSize = 0;
@@ -3610,16 +3582,14 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
     recordOffset = recordAlloc.offset;
     recordSize = recordAlloc.size;
   }
+  // INVARIANT: The uniform of a single draw already contains its transform, so the draw binds the
+  // shared identity record.
   if (!recordBuf.isValid()) {
     recordBuf = *impl_->gpuContext->identityInstanceRecordBuffer;
     recordOffset = 0;
     recordSize = sizeof(InstanceRecord);
   }
 
-  // 3. Bind group - twelve entries: uniforms, H bands SSBO, H curves SSBO,
-  // pattern texture, pattern sampler, clip-mask texture, clip-mask sampler,
-  // per-instance records SSBO, V bands SSBO, V curves SSBO, the combined
-  // dense grid storage, and the gradient paint blocks.
   gpu::Result<gpu::BindGroup> bindGroupResult =
       impl_->gpuContext->gpuDevice->createBindGroup(gpu::BindGroupDescriptor{
           "GeodeBindGroup",
@@ -3658,7 +3628,6 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
   const gpu::BindGroup& bindGroup =
       impl_->transientResources.retain(std::move(bindGroupResult).result());
 
-  // 4. Record the draw call - one convex fan per path.
   impl_->recordGeometryDebugDraw(encoded, instanceTransforms);
   (void)impl_->pass->setBindGroup(0, bindGroup);
   (void)impl_->pass->draw(encoded.boundingDrawVertexCount(), instanceCount, 0, 0);

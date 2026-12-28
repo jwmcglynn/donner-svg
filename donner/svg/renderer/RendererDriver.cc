@@ -7023,8 +7023,6 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     return;
   }
 
-  // Resolve any draw-time context remap (`context-fill` / `context-stroke` inside marker
-  // content) into a concrete transform for this placement.
   const Transform2d surfaceFromEntity =
       instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
   const components::ResolvedPaintServer resolvedPaint =
@@ -7032,9 +7030,9 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
   const components::PaintResolvedReference& ref =
       std::get<components::PaintResolvedReference>(resolvedPaint);
 
-  // A context paint shares the context element's pattern subtree, which sits *before* this
-  // consumer in draw order and has already been consumed from the view; only inline subtrees
-  // (ahead of the cursor) are consumed here.
+  // INVARIANT: A context paint shares the pattern content of the context element, which comes
+  // before this consumer in draw order and was consumed there. Only content ahead of the cursor is
+  // consumed here.
   const bool subtreeAhead =
       registry.get<components::RenderingInstanceComponent>(ref.subtreeInfo->firstRenderedEntity)
           .drawOrder > instance.drawOrder;
@@ -7044,7 +7042,7 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     }
   };
 
-  // A pending host pattern would override the child's fallback paint.
+  // INVARIANT: A pending pattern of the host would override the fallback paint of the child.
   if (instance.dataHandle(registry).all_of<components::ExternalUseComponent>()) {
     skipSubtree();
     return;
@@ -7055,7 +7053,8 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     return;
   }
 
-  // A pattern already being rendered further up closes a cycle: this layer paints nothing.
+  // INVARIANT: A pattern that is already being rendered closes a cycle, so this layer paints
+  // nothing.
   if (isActivePatternTile(registry, target.entity())) {
     skipSubtree();
     return;
