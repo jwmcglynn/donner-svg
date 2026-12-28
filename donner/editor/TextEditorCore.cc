@@ -1022,8 +1022,14 @@ void TextEditorCore::insertText(std::string_view text, bool indent) {
   if (!record.added.empty()) {
     auto pos = getActualCursorCoordinates();
     record.addedStart = pos;
+    const std::size_t startOffset = text_.getByteOffset(pos);
+    const std::size_t lengthBefore = text_.byteLength();
 
     const int insertedLines = insertTextAt(pos, record.added, indent);
+    // INVARIANT: The record holds what the buffer received, with the indentation it added, so that
+    // the document and undo apply the same change.
+    pos = text_.getCoordinatesAtByteOffset(startOffset + text_.byteLength() - lengthBefore);
+    record.added = getText(record.addedStart, pos);
 
     setSelection(pos, pos);
     setCursorPosition(pos);
@@ -1058,27 +1064,21 @@ void TextEditorCore::deleteSelection() {
 }
 
 void TextEditorCore::handleNewLine(UndoState& state, const Coordinates& coord, bool smartIndent) {
-  Line& newLine = insertLine(coord.line, coord.column);
-  // `insertLine()` calls `lines_.insert()`, which can reallocate the line storage
-  // (`lines_` is a `std::vector<Line>`). Fetch the source line *after* it - holding a `Line&`
-  // across `insertLine()` was a use-after-realloc that crashed on Enter with smartIndent. The
-  // line at `coord.line` is the (now-truncated) head of the split, which is what the auto-indent
-  // copy reads.
+  Line& newLine = insertLine(coord.line, text_.getCharacterIndex(coord));
+  // INVARIANT: Fetch the first line after `insertLine()`, which can reallocate the line storage.
   const Line& line = text_.getLineGlyphs(coord.line);
 
-  // Auto indentation
   size_t whitespaceSize = 0;
   std::string added = "\n";
   if (languageDefinition_.autoIndentation && smartIndent) {
     for (size_t i = 0;
          i < line.size() && IsAscii(line[i].character) && std::isblank(line[i].character); ++i) {
+      newLine.insert(newLine.begin() + whitespaceSize, line[i]);
       ++whitespaceSize;
-      newLine.insert(newLine.begin(), line[i]);
       added.push_back(line[i].character);
     }
   }
 
-  // Update cursor and state
   setCursorPosition(
       Coordinates(coord.line + 1, text_.getCharacterColumn(coord.line + 1, whitespaceSize)));
 
@@ -1087,39 +1087,31 @@ void TextEditorCore::handleNewLine(UndoState& state, const Coordinates& coord, b
 
 void TextEditorCore::handleRegularCharacter(UndoState& state, const Coordinates& coord,
                                             char32_t character) {
-  // Determine where to insert the new character(s)
   int charIndex = text_.getCharacterIndex(coord);
   std::string added;
 
-  // Special handling for tab character if typed alone
   if (character == '\t') {
     text_.mutateLine(coord.line, [&](Line& line) {
       if (insertSpaces_) {
-        // Insert `tabSize_` spaces
         line.insert(line.begin() + charIndex, tabSize_, Glyph(' ', ColorIndex::Default));
         added.append(tabSize_, ' ');
       } else {
-        // Insert a single '\t' character
         line.insert(line.begin() + charIndex, Glyph('\t', ColorIndex::Default));
         added.push_back('\t');
       }
     });
 
-    // Move cursor right by tab size if spaces, else by 1
     state_.cursorPosition.column += insertSpaces_ ? tabSize_ : 1;
 
-    // Record undo state
     state.record.added = added;
     scrollToCursor_ = true;
     return;
   }
 
-  // For other characters, convert to UTF-8
   char buf[5] = {};
   textCharToUtf8(buf, character);
   std::string_view chars(buf);
 
-  // Insert the character(s) at the current cursor position
   text_.mutateLine(coord.line, [&](Line& line) {
     for (char ch : chars) {
       line.insert(line.begin() + charIndex++, Glyph(ch, ColorIndex::Default));
@@ -1127,14 +1119,9 @@ void TextEditorCore::handleRegularCharacter(UndoState& state, const Coordinates&
     }
   });
 
-  // Update cursor position
-  const int advance = static_cast<int>(chars.size());
-  state_.cursorPosition = Coordinates(coord.line, coord.column + advance);
+  state_.cursorPosition = Coordinates(coord.line, coord.column + 1);
 
-  // Record what was added for undo
   state.record.added = added;
-
-  // Ensure the cursor is visible
   scrollToCursor_ = true;
 }
 
@@ -1653,71 +1640,50 @@ void TextEditorCore::handleStartOfLineDelete(const Coordinates& pos, UndoRecord&
 }
 
 void TextEditorCore::handleMidLineBackspace(const Coordinates& pos, UndoRecord& undo) {
-  // Before removing chars, detect if we're at an indentation boundary.
-  if (pos.column > 0 && pos.column <= tabSize_) {
+  if (insertSpaces_ && pos.column > 0 && pos.column <= tabSize_) {
     const Line& line = text_.getLineGlyphs(pos.line);
     int charIndex = text_.getCharacterIndex(pos);
-    if (insertSpaces_) {
-      int startIndex = charIndex - 1;
-      int countSpaces = 0;
-      for (int i = 0; i < tabSize_ && startIndex - i >= 0; i++) {
-        if (line[startIndex - i].character == ' ') {
-          countSpaces++;
-        } else {
-          break;
-        }
+    int startIndex = charIndex - 1;
+    int countSpaces = 0;
+    for (int i = 0; i < tabSize_ && startIndex - i >= 0; i++) {
+      if (line[startIndex - i].character == ' ') {
+        countSpaces++;
+      } else {
+        break;
       }
-      if (countSpaces == tabSize_) {
-        undo.removedStart = Coordinates(pos.line, pos.column - tabSize_);
-        undo.removedEnd = Coordinates(pos.line, pos.column);
-        undo.removed = getText(undo.removedStart, undo.removedEnd);
-        text_.mutateLine(pos.line, [&](Line& mutableLine) {
-          mutableLine.erase(mutableLine.begin() + (charIndex - tabSize_),
-                            mutableLine.begin() + charIndex);
-        });
-        setCursorPosition(Coordinates(pos.line, pos.column - tabSize_));
-        return;
-      }
-    } else {
-      int prevIndex = charIndex - 1;
-      if (prevIndex >= 0 && line[prevIndex].character == '\t') {
-        undo.removedStart = Coordinates(pos.line, pos.column - 1);
-        undo.removedEnd = Coordinates(pos.line, pos.column);
-        undo.removed = "\t";
-        text_.mutateLine(pos.line, [&](Line& mutableLine) {
-          mutableLine.erase(mutableLine.begin() + prevIndex);
-        });
-        setCursorPosition(Coordinates(pos.line, pos.column - 1));
-        return;
-      }
+    }
+    if (countSpaces == tabSize_) {
+      undo.removedStart = Coordinates(pos.line, pos.column - tabSize_);
+      undo.removedEnd = Coordinates(pos.line, pos.column);
+      undo.removed = getText(undo.removedStart, undo.removedEnd);
+      text_.mutateLine(pos.line, [&](Line& mutableLine) {
+        mutableLine.erase(mutableLine.begin() + (charIndex - tabSize_),
+                          mutableLine.begin() + charIndex);
+      });
+      setCursorPosition(Coordinates(pos.line, pos.column - tabSize_));
+      return;
     }
   }
 
   const Line& line = text_.getLineGlyphs(pos.line);
 
-  // Find the character cluster to remove
   const int charIndex = GlyphStartBefore(line, text_.getCharacterIndex(pos) - 1);
 
   int charLen = TextBuffer::glyphByteLength(line, charIndex);
   int endIndex = std::min(charIndex + charLen, static_cast<int>(line.size()));
 
-  // Calculate column positions before and after the character
   int preColumn = text_.getCharacterColumn(pos.line, charIndex);
   int postColumn = text_.getCharacterColumn(pos.line, endIndex);
-  int remSize = postColumn - preColumn;
 
-  // Set undo information
   undo.removedStart = Coordinates(pos.line, preColumn);
   undo.removedEnd = Coordinates(pos.line, postColumn);
   undo.removed = getText(undo.removedStart, undo.removedEnd);
 
-  // Remove the character cluster
   text_.mutateLine(pos.line, [&](Line& mutableLine) {
     mutableLine.erase(mutableLine.begin() + charIndex, mutableLine.begin() + endIndex);
   });
 
-  // Move cursor back by exactly remSize columns
-  setCursorPosition(Coordinates(pos.line, pos.column - remSize));
+  setCursorPosition(Coordinates(pos.line, preColumn));
 }
 
 void TextEditorCore::backspace() {
