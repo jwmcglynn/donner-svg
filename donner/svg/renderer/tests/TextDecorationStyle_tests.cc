@@ -74,6 +74,40 @@ TEST(TextDecorationStyle, DashedRepeatsThreeThicknessDashesEveryFive) {
       "decoration_style_dashed", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(TextDecorationStyle, BlinkKeepsTheOtherLinesAndDrawsNothing) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(DecoratedText("underline blink")),
+      RenderDecorationScene("<rect x='10' y='41' width='20' height='2' fill='red'/>" +
+                            std::string(kRedGlyphs)),
+      "decoration_underline_blink", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(RenderDecorationScene(DecoratedText("blink")),
+                                       RenderDecorationScene(kRedGlyphs), "decoration_blink",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// `sideways-*` text is horizontal text turned by a quarter turn, with its decorations.
+TEST(TextDecorationStyle, SidewaysWritingModesTurnHorizontalDecorations) {
+  struct Case {
+    std::string_view mode;
+    std::string_view matrix;
+  };
+  for (const Case& c : {Case{"sideways-rl", "matrix(0 1 -1 0 50 20)"},
+                        Case{"sideways-lr", "matrix(0 -1 1 0 50 20)"}}) {
+    for (const std::string_view line : {"underline", "overline", "line-through"}) {
+      SCOPED_TRACE(std::string(c.mode) + " " + std::string(line));
+      const std::string rest = " font-size='20' fill='red' text-decoration='" + std::string(line) +
+                               "' text-anchor='" + (c.mode == "sideways-lr" ? "end" : "start") +
+                               "'>XX</text>";
+      const std::string sideways =
+          "<text x='50' y='20' writing-mode='" + std::string(c.mode) + "'" + rest;
+      const std::string turned = "<text transform='" + std::string(c.matrix) + "'" + rest;
+      editor::tests::CompareBitmapToBitmap(
+          RenderDecorationScene(sideways), RenderDecorationScene(turned),
+          "decoration_sideways_" + std::string(line), editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// Path data for a unit-radius dot: four cubic quarter-circles with the standard 0.5522847498
 /// control distance. A `<circle>` element may use a backend's own circle primitive instead, so the
 /// scene spells out the curve.
