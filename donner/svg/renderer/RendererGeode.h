@@ -709,6 +709,12 @@ public:
   ///   closes that follow stays armed rather than firing.
   void injectFrameEncoderCloseFailureForTesting(std::size_t successfulCloses = 0);
 
+  /// Split a frame's submission before it carries more than \p commandBuffers command buffers, on
+  /// every backend, instead of at the backend's own limit.
+  /// @param commandBuffers Most command buffers per submission; at least one, and at most
+  ///   \ref gpu::Device::kMaxCommandBuffersPerSubmission.
+  void setMaximumCommandBuffersPerSubmissionForTesting(std::size_t commandBuffers);
+
   /// Run one mid-frame filter-budget split now, without waiting for a budget to ask for one.
   /// @return False, always: the split reports whether the budget can begin a chunk after it, and
   ///   a budget that never rejected anything has nothing to begin. Read the renderer's state to

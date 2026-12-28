@@ -1118,9 +1118,13 @@ TEST_F(RendererGeodeTest, FilterChunkBoundaryInsideAFrameClosesBuffersWithoutSub
       << "the graph's passes must still be spread across several command buffers";
 }
 
-/// Draws a filter whose chunks pass the most command buffers one submission carries, so the
-/// frame has to split. The graph is ordinary; what multiplies its passes is the small working
-/// tile the caller sets on the engine, which keeps the document (and the case) small.
+/// Command buffers one submission carries in the cases that force a frame to split.
+constexpr std::size_t kSplitCommandBuffers = 16;
+
+/// Draws a filter whose chunks pass \ref kSplitCommandBuffers, so the frame has to split once the
+/// caller sets that as the most command buffers one submission carries. The graph is ordinary; what
+/// multiplies its passes is the small working tile the caller sets on the engine, which keeps the
+/// document (and the case) small.
 /// @param renderer Renderer with an open frame, on a device whose maximum tile extent is small.
 void DrawFilterGraphPastTheSubmissionBound(RendererGeode& renderer) {
   using namespace components;
@@ -1147,6 +1151,7 @@ TEST_F(RendererGeodeTest, AFramePastTheSubmissionBoundSplitsAndStillRenders) {
   ASSERT_THAT(device, testing::NotNull());
   device->filterEngine().setMaximumTileExtentForTesting(16);
   RendererGeode renderer(device);
+  renderer.setMaximumCommandBuffersPerSubmissionForTesting(kSplitCommandBuffers);
   beginFrame(renderer);
   ASSERT_THAT(device->counters(), testing::NotNull());
   const geode::GeodeCounters* counters = device->counters();
@@ -1155,7 +1160,7 @@ TEST_F(RendererGeodeTest, AFramePastTheSubmissionBoundSplitsAndStillRenders) {
   renderer.endFrame();
 
   EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
-  EXPECT_THAT(counters->commandBuffers, testing::Gt(16u))
+  EXPECT_THAT(counters->commandBuffers, testing::Gt(kSplitCommandBuffers))
       << "the fixture must actually pass the bound, or it pins nothing";
   EXPECT_THAT(counters->submits, testing::Gt(1u))
       << "a frame past the bound splits across submissions rather than handing the backend a "
@@ -1222,6 +1227,7 @@ TEST_F(RendererGeodeTest, AFrameSplitTakesTheCrossSubmitCompletionWait) {
   }
   device->filterEngine().setMaximumTileExtentForTesting(16);
   RendererGeode renderer(device);
+  renderer.setMaximumCommandBuffersPerSubmissionForTesting(kSplitCommandBuffers);
   beginFrame(renderer);
   ASSERT_THAT(device->counters(), testing::NotNull());
   const geode::GeodeCounters* counters = device->counters();

@@ -1406,9 +1406,8 @@ struct SiblingSurfacesCase {
 /// From 1024 px on, the pool keeps at most sixteen of these canvas-sized surfaces of one size, and
 /// fewer at 2048 px, where its overall budget binds first. So twenty layers or clips still outgrow
 /// it, as do twelve masks of two surfaces each at 1024 px and ten at 2048 px. Every surface costs a
-/// canvas-sized fill on a software adapter, and a frame of many masks also drains the GPU queue
-/// several times (#2711), so the large canvases draw no more siblings than that. The smaller
-/// canvases draw twenty-four.
+/// canvas-sized fill on a software adapter, so the large canvases draw no more siblings than that.
+/// The smaller canvases draw twenty-four.
 /// \ref SingleUseSurfacesOutgrowThePool checks at every size that the scene still outgrows the
 /// pool.
 int SiblingCount(SiblingSurfaceKind kind, int longEdge) {

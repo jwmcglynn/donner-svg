@@ -2687,6 +2687,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// Closes of the frame's recorded draws to let through before one fails, as a backend refusal
   /// would; empty when no failure is armed.
   std::optional<size_t> failFrameEncoderCloseForTesting;
+  /// Replaces \ref maxFrameCommandBuffersPerSubmission when set.
+  std::optional<size_t> maxFrameCommandBuffersForTesting;
   /// One-shot: the next filter-budget split runs without a budget rejection asking for it.
   bool forceFilterBudgetChunkForTesting = false;
   /// Filter graphs this frame ran on a reduced-resolution raster.
@@ -2883,17 +2885,27 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   // a filter executes between the frame's own encoders.
   bool frameRecordingOpen = false;
 
-  // Most command buffers this renderer puts in one submission.
-  //
-  // Well below what the runtime refuses, because the wgpu backend acquires a backend command
-  // buffer per element and commits none of them until the whole span has encoded, while the
-  // backend queue caps how many may be outstanding at once and blocks the encoding thread at
-  // that cap. Measured on the wgpu Metal path (2026-09-21): a span of 54 blocks indefinitely,
-  // and 32 blocks as well, while 16 leaves room for the readback contexts and sibling renderers
-  // sharing the same queue. Ordinary frames run to a handful of buffers, so only a pathological
-  // one - a filter graph of thousands of passes - is split across submissions at all, and the
-  // split keeps recording order because submissions execute in the order they are made.
+  /// Most command buffers this renderer puts in one submission. A frame with more splits, and keeps
+  /// its recording order because submissions execute in the order they are made. Both limits stay
+  /// under \ref gpu::Device::kMaxCommandBuffersPerSubmission, which the runtime refuses to exceed.
+  ///
+  /// A Metal queue caps how many command buffers may be outstanding and blocks the encoding thread
+  /// at that cap, while none of a span's buffers commits before the whole span has encoded.
+  /// Measured through wgpu (2026-09-21), a span of 32 blocks indefinitely, and 16 leaves room for
+  /// the readback contexts and sibling renderers sharing the queue.
   static constexpr size_t kMaxFrameCommandBuffersPerSubmission = 16;
+
+  /// Vulkan has no such cap, but a split there waits for the queue to go idle. A mask closes two
+  /// command buffers and a layer one, so 64 keeps a frame of 31 masks or 63 layers whole. What a
+  /// submission allocates for its passes stays until all of it has finished, so this stays bounded.
+  static constexpr size_t kMaxVulkanFrameCommandBuffersPerSubmission = 64;
+
+  /// Most command buffers a submission of this renderer's device carries.
+  [[nodiscard]] size_t maxFrameCommandBuffersPerSubmission() const {
+    return maxFrameCommandBuffersForTesting.value_or(
+        device->isVulkan() ? kMaxVulkanFrameCommandBuffersPerSubmission
+                           : kMaxFrameCommandBuffersPerSubmission);
+  }
 
   // Runtime command encoder the frame is recording into right now.
   //
@@ -3072,12 +3084,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   /// Add \p commandBuffer to the frame, splitting the submission first when the frame has
-  /// already reached \ref kMaxFrameCommandBuffersPerSubmission.
+  /// already reached \ref maxFrameCommandBuffersPerSubmission.
   [[nodiscard]] bool appendFrameCommandBuffer(gpu::CommandBuffer commandBuffer) override {
     if (frameArenaWriteFailed) {
       return false;
     }
-    if (frameCommandBuffers.size() >= kMaxFrameCommandBuffersPerSubmission &&
+    if (frameCommandBuffers.size() >= maxFrameCommandBuffersPerSubmission() &&
         !splitFrameSubmission()) {
       return false;
     }
@@ -13367,6 +13379,10 @@ void RendererGeode::injectTransformedResampleArenaWriteFailureForTesting() {
 
 void RendererGeode::injectFrameEncoderCloseFailureForTesting(std::size_t successfulCloses) {
   impl_->failFrameEncoderCloseForTesting = successfulCloses;
+}
+
+void RendererGeode::setMaximumCommandBuffersPerSubmissionForTesting(std::size_t commandBuffers) {
+  impl_->maxFrameCommandBuffersForTesting = commandBuffers;
 }
 
 bool RendererGeode::submitFilterBudgetChunkForTesting() {
