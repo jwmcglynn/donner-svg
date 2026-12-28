@@ -1381,16 +1381,36 @@ void EditorShell::resetFileDialogInput() {
   }
 }
 
-bool EditorShell::rejectNativeSaveOfRefusedText() {
+std::optional<std::string> EditorShell::nativeSaveRefusal() const {
   if (saveTarget_ != SaveTarget::Document || !documentSyncController_.hasRefusedSourceText() ||
       textEditor_.isTextChanged() || documentSyncController_.hasPendingSourceTextSync()) {
-    return false;
+    return std::nullopt;
   }
+  return refusedSourceTextError();
+}
+
+void EditorShell::serviceNativeSaveRequest() {
+  const std::string suggested = dialogPresenter_.pendingSaveFilePath();
   dialogPresenter_.consumeSaveFileModalRequest();
-  nativeDialogs_.showSaveError(window_.rawHandle(), refusedSourceTextError());
+  if (const std::optional<std::string> refusal = nativeSaveRefusal()) {
+    nativeDialogs_.showSaveError(window_.rawHandle(), *refusal);
+    resetFileDialogInput();
+    window_.wakeEventLoop();
+    return;
+  }
+
+  const std::optional<std::string> suggestedOpt =
+      suggested.empty() ? std::nullopt : std::make_optional(suggested);
+  const std::optional<std::string> chosen =
+      nativeDialogs_.saveFile(window_.rawHandle(), suggestedOpt);
   resetFileDialogInput();
+  if (chosen.has_value()) {
+    queueNativeSaveSelection(*chosen);
+    servicePendingNativeSave();
+  } else {
+    saveTarget_ = SaveTarget::Document;
+  }
   window_.wakeEventLoop();
-  return true;
 }
 
 void EditorShell::serviceNativeDialogs() {
@@ -1427,21 +1447,8 @@ void EditorShell::serviceNativeDialogs() {
     window_.wakeEventLoop();
   }
 
-  if (dialogPresenter_.saveFileModalRequested() && !rejectNativeSaveOfRefusedText()) {
-    const std::string suggested = dialogPresenter_.pendingSaveFilePath();
-    dialogPresenter_.consumeSaveFileModalRequest();
-    const std::optional<std::string> suggestedOpt =
-        suggested.empty() ? std::nullopt : std::make_optional(suggested);
-    const std::optional<std::string> chosen =
-        nativeDialogs_.saveFile(window_.rawHandle(), suggestedOpt);
-    resetFileDialogInput();
-    if (chosen.has_value()) {
-      queueNativeSaveSelection(*chosen);
-      servicePendingNativeSave();
-    } else {
-      saveTarget_ = SaveTarget::Document;
-    }
-    window_.wakeEventLoop();
+  if (dialogPresenter_.saveFileModalRequested()) {
+    serviceNativeSaveRequest();
   }
 }
 

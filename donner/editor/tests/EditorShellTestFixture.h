@@ -611,6 +611,10 @@ public:
 
   static void ResetFileDialogInput(EditorShell& shell) { shell.resetFileDialogInput(); }
 
+  static std::optional<std::string> NativeSaveRefusal(const EditorShell& shell) {
+    return shell.nativeSaveRefusal();
+  }
+
   static std::optional<std::string> PrepareBrowserSaveSource(EditorShell& shell,
                                                              std::string* error) {
     shell.browserSaveSessionId_ = shell.documentSessionId_;

@@ -1036,10 +1036,13 @@ TEST(EditorShellTest, SaveRequestForRefusedSourceTextAsksWithTheError) {
   WriteTextFile(path, kRedRectSvg);
   EditorShell shell(window, OptionsWithSource(kRedRectSvg, path.string()));
   ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EXPECT_THAT(EditorShellTestAccess::NativeSaveRefusal(shell), testing::Eq(std::nullopt));
   ASSERT_NO_FATAL_FAILURE(TypeRefusedSourceText(shell));
 
   EditorShellTestAccess::RequestSave(shell);
 
+  EXPECT_THAT(EditorShellTestAccess::NativeSaveRefusal(shell),
+              testing::Optional(testing::HasSubstr("tree-node limit")));
   EXPECT_THAT(ReadTextFile(path), testing::Eq(kRedRectSvg));
   EXPECT_THAT(EditorShellTestAccess::App(shell).isDirty(), testing::IsTrue());
   EXPECT_THAT(EditorShellTestAccess::SaveFileModalRequested(shell), testing::IsTrue());
@@ -1063,6 +1066,7 @@ TEST(EditorShellTest, SaveWorksAfterRefusedSourceTextIsCorrected) {
   EXPECT_THAT(EditorShellTestAccess::TrySavePath(shell, path.string(), &error), testing::IsTrue())
       << error;
 
+  EXPECT_THAT(EditorShellTestAccess::NativeSaveRefusal(shell), testing::Eq(std::nullopt));
   EXPECT_THAT(ReadTextFile(path), testing::HasSubstr("/><path/></svg>"));
   EXPECT_THAT(ReadTextFile(path), testing::Eq(EditorShellTestAccess::Source(shell).getText()));
   EXPECT_THAT(EditorShellTestAccess::App(shell).isDirty(), testing::IsFalse());

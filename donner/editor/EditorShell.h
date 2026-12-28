@@ -584,9 +584,11 @@ private:
   std::optional<std::string> prepareDocumentSaveBytes(std::string* error, bool* retryWhenReady);
   /// Why the text in the source pane cannot be saved while the document does not hold it.
   [[nodiscard]] std::string refusedSourceTextError() const;
-  /// Reject a save request in a native alert, instead of asking for a path, if the document refused
-  /// the text in the source pane.
-  bool rejectNativeSaveOfRefusedText();
+  /// The error that a native save request shows instead of asking for a path, if the document
+  /// refused the text in the source pane.
+  [[nodiscard]] std::optional<std::string> nativeSaveRefusal() const;
+  /// Answer the pending save request with a native save panel, or with an alert if it is refused.
+  void serviceNativeSaveRequest();
   void updateWindowTitle();
   void requestHistoryAction(HistoryAction action);
   void applyPendingHistoryActions();
