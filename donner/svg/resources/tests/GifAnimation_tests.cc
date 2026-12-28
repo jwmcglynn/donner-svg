@@ -305,15 +305,21 @@ TEST(GifAnimationTest, LoopCountZeroMeansForeverAndAbsentMeansOnce) {
   EXPECT_THAT(Animation(BuildGif(spec))->loopCount(), Optional(Eq(0)));
 }
 
+/// An application extension that starts with the sub-blocks \p subBlocks and has no terminator.
+std::vector<std::uint8_t> OpenLoopExtension(const std::vector<std::uint8_t>& subBlocks) {
+  const std::string netscape = "NETSCAPE2.0";
+  std::vector<std::uint8_t> extension = {0x21, 0xFF, 11};
+  extension.insert(extension.end(), netscape.begin(), netscape.end());
+  extension.insert(extension.end(), subBlocks.begin(), subBlocks.end());
+  return extension;
+}
+
 TEST(GifAnimationTest, LoopCountIsFoundInAnySubBlockOfTheExtension) {
   const std::vector<std::uint8_t> loop = {3, 1, 5, 0};
   const std::vector<std::uint8_t> buffering = {5, 2, 0, 0, 0, 0};
   const auto loopCountWith = [](const std::vector<std::uint8_t>& first,
                                 const std::vector<std::uint8_t>& second) {
-    std::vector<std::uint8_t> extension = {0x21, 0xFF, 11};
-    const std::string netscape = "NETSCAPE2.0";
-    extension.insert(extension.end(), netscape.begin(), netscape.end());
-    extension.insert(extension.end(), first.begin(), first.end());
+    std::vector<std::uint8_t> extension = OpenLoopExtension(first);
     extension.insert(extension.end(), second.begin(), second.end());
     extension.push_back(0);
     GifSpec spec;
@@ -325,6 +331,38 @@ TEST(GifAnimationTest, LoopCountIsFoundInAnySubBlockOfTheExtension) {
   EXPECT_THAT(loopCountWith(loop, buffering), Optional(Eq(5)));
   EXPECT_THAT(loopCountWith(buffering, loop), Optional(Eq(5)));
   EXPECT_THAT(loopCountWith(buffering, {}), Eq(std::nullopt));
+}
+
+TEST(GifAnimationTest, LastOfTwoLoopExtensionsWins) {
+  GifSpec spec;
+  spec.loopCount = 7;
+  spec.frames = {Solid(0), Solid(1)};
+  spec.frames[0].beforeImage = OpenLoopExtension({3, 1, 5, 0, 0});
+  const std::shared_ptr<const GifAnimation> animation = Animation(BuildGif(spec));
+  ASSERT_THAT(animation, NotNull());
+  EXPECT_THAT(animation->frames(), SizeIs(2));
+  EXPECT_THAT(animation->loopCount(), Optional(Eq(5)));
+}
+
+TEST(GifAnimationTest, FileCutOffInALoopExtensionKeepsItsFrames) {
+  // The count is complete with the last byte. Only the terminator is missing then.
+  const std::vector<std::uint8_t> extension = OpenLoopExtension({3, 1, 5, 0});
+  GifSpec spec;
+  spec.frames = {Solid(0), Solid(1)};
+  std::vector<std::uint8_t> bytes = BuildGif(spec);
+  bytes.pop_back();  // The trailer.
+  for (std::size_t length = 1; length <= extension.size(); ++length) {
+    SCOPED_TRACE(testing::Message() << length << " bytes of the extension");
+    bytes.push_back(extension[length - 1]);
+    const std::shared_ptr<const GifAnimation> animation = Animation(bytes);
+    ASSERT_THAT(animation, NotNull());
+    EXPECT_THAT(animation->frames(), SizeIs(2));
+    if (length < extension.size()) {
+      EXPECT_THAT(animation->loopCount(), Eq(std::nullopt));
+    } else {
+      EXPECT_THAT(animation->loopCount(), Optional(Eq(5)));
+    }
+  }
 }
 
 TEST(GifAnimationTest, DecodesLazilyOneFramePerCall) {
