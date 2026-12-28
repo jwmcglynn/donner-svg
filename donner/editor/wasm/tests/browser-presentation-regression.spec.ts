@@ -5963,17 +5963,19 @@ async function readParkState(page: Page) {
       workerBusy: state?.workerBusy ?? true,
       renderRequestPending: state?.renderRequestPending ?? true,
       viewportSettlePending: state?.viewportSettlePending ?? true,
+      presentationPending: window.__donnerPresentationQueueStats?.framesInFlight !== 0,
     };
   });
 }
 
 // Wait until the demand-driven loop stops running frames and the editor reports no pending work. A
 // slow raster can leave a pause between two frames that is longer than the probe, so the pause alone
-// does not show that the tail has ended. The work must be clear at both ends of a probe that counts
-// no frame. Work that stays pending while no frame runs means that the editor lost a wake, and fails
-// this wait. The render worker keeps waking the loop for a tail after a gesture, so the park is a
-// bounded wait rather than an instant claim; the quiet window the callers assert afterwards is the
-// actual contract.
+// does not show that the tail has ended. The same goes for a presented frame that the GPU has not
+// finished: its completion can wake the loop, and the editor updates that count without running a
+// frame. The work must be clear at both ends of a probe that counts no frame. Work that stays
+// pending while no frame runs means that the editor lost a wake, and fails this wait. The render
+// worker keeps waking the loop for a tail after a gesture, so the park is a bounded wait rather
+// than an instant claim; the quiet window the callers assert afterwards is the actual contract.
 async function waitForFrameLoopToPark(page: Page): Promise<void> {
   await expect
     .poll(
@@ -5986,6 +5988,7 @@ async function waitForFrameLoopToPark(page: Page): Promise<void> {
           workerBusy: start.workerBusy || end.workerBusy,
           renderRequestPending: start.renderRequestPending || end.renderRequestPending,
           viewportSettlePending: start.viewportSettlePending || end.viewportSettlePending,
+          presentationPending: start.presentationPending || end.presentationPending,
         };
       },
       {
@@ -5999,6 +6002,7 @@ async function waitForFrameLoopToPark(page: Page): Promise<void> {
       workerBusy: false,
       renderRequestPending: false,
       viewportSettlePending: false,
+      presentationPending: false,
     });
 }
 
@@ -6019,8 +6023,7 @@ test("a gesture storm runs frames only while the gesture is live", async ({ page
 
   // A gesture storm shaped like a real trackpad pinch: a burst of notches delivered in one task,
   // then a settle window in which the only thing waking the main loop is the render worker
-  // publishing document rasters. The next burst waits for this one's frame, so a slow host cannot
-  // merge two bursts into one frame.
+  // publishing document rasters. Each burst waits for a new input frame before the next one starts.
   for (let burst = 0; burst < kStormBursts; ++burst) {
     const { inputTriggeredFrames } = await readFrameLoopStats(page);
     await pinchZoom(page, paneCenter, burst % 2 === 0 ? 70 : -70, 6);
