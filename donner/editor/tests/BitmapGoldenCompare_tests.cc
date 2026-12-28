@@ -7,6 +7,13 @@
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "donner/base/tests/ScopedEnvironmentVariable.h"
+#include "donner/base/tests/TestTempDir.h"
 #include "donner/editor/tests/BitmapCompareCommon.h"
 #include "donner/svg/renderer/RendererInterface.h"
 
@@ -21,6 +28,37 @@ svg::RendererBitmap OpaqueWhiteBitmap() {
   bitmap.alphaType = svg::AlphaType::Unpremultiplied;
   return bitmap;
 }
+
+/// \ref OpaqueWhiteBitmap with two pixels in another color.
+svg::RendererBitmap BitmapWithTwoChangedPixels() {
+  svg::RendererBitmap bitmap = OpaqueWhiteBitmap();
+  bitmap.pixels[0] = 0;
+  bitmap.pixels[bitmap.rowBytes] = 0;
+  return bitmap;
+}
+
+/// Points the undeclared outputs of a test at an empty directory of its own.
+class BitmapCompareArtifactTest : public testing::Test {
+protected:
+  void SetUp() override {
+    std::filesystem::remove_all(directory_);
+    std::filesystem::create_directories(directory_);
+  }
+
+  /// Names of the files the comparisons of this test have written.
+  std::vector<std::string> artifacts() const {
+    std::vector<std::string> names;
+    for (const auto& entry : std::filesystem::directory_iterator(directory_)) {
+      names.push_back(entry.path().filename().string());
+    }
+    return names;
+  }
+
+private:
+  std::filesystem::path directory_ =
+      TestTempDir() / testing::UnitTest::GetInstance()->current_test_info()->name();
+  ScopedEnvironmentVariable outputs_{"TEST_UNDECLARED_OUTPUTS_DIR", directory_.string().c_str()};
+};
 
 /// A bitmap whose buffer holds one row fewer than its dimensions and row stride describe.
 svg::RendererBitmap TruncatedBitmap() {
@@ -57,6 +95,23 @@ TEST(BitmapGoldenCompareTest, IdenticalBitmapsReportNoMismatchedPixels) {
   CompareBitmapToBitmap(OpaqueWhiteBitmap(), OpaqueWhiteBitmap(), "identical",
                         PixelmatchIdentityParams(), &mismatched);
   EXPECT_EQ(mismatched, 0);
+}
+
+// A test that requires a difference passes with it, so images of it would only cost every passing
+// run their encoding, and the test runner the work it does for each undeclared output.
+TEST_F(BitmapCompareArtifactTest, AnExpectedDifferenceIsCountedWithoutWritingImages) {
+  EXPECT_THAT(IdentityMismatchCount(BitmapWithTwoChangedPixels(), OpaqueWhiteBitmap(), "changed"),
+              testing::Eq(2));
+  EXPECT_THAT(artifacts(), testing::IsEmpty());
+}
+
+TEST_F(BitmapCompareArtifactTest, AnUnexpectedDifferenceKeepsItsImages) {
+  EXPECT_NONFATAL_FAILURE(CompareBitmapToBitmap(BitmapWithTwoChangedPixels(), OpaqueWhiteBitmap(),
+                                                "changed", PixelmatchIdentityParams()),
+                          "[changed] 2 pixels differ");
+  EXPECT_THAT(artifacts(),
+              testing::UnorderedElementsAre("actual_changed.png", "expected_changed.png",
+                                            "diff_changed.png", "side_by_side_changed.png"));
 }
 
 // A bitmap whose buffer or row stride does not match its dimensions cannot be compared, so the

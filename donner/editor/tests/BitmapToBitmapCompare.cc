@@ -9,6 +9,7 @@
 #include "donner/editor/tests/BitmapCompareCommon.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/renderer/RendererImageIO.h"
+#include "gtest/gtest-spi.h"
 #include "gtest/gtest.h"
 #include "tools/svg_suite/ImageCompare.h"
 
@@ -105,6 +106,19 @@ void CompareBitmapToBitmap(const svg::RendererBitmap& actual, const svg::Rendere
     std::fprintf(stderr, "[%s] PASS bitmap-to-bitmap (%d px differ, max %d)\n",
                  std::string(testLabel).c_str(), mismatched, params.maxMismatchedPixels);
   }
+}
+
+int IdentityMismatchCount(const svg::RendererBitmap& actual, const svg::RendererBitmap& expected,
+                          std::string_view testLabel) {
+  int mismatchedPixels = -1;
+  testing::TestPartResultArray differences;
+  {
+    testing::ScopedFakeTestPartResultReporter capture(
+        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
+    CompareBitmapToBitmap(actual, expected, testLabel, PixelmatchIdentityParams(),
+                          &mismatchedPixels);
+  }
+  return mismatchedPixels;
 }
 
 }  // namespace donner::editor::tests

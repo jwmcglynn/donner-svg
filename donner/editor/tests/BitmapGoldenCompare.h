@@ -85,6 +85,20 @@ void CompareBitmapToBitmap(const svg::RendererBitmap& actual, const svg::Rendere
                            std::string_view testLabel, const BitmapGoldenCompareParams& params = {},
                            int* mismatchedPixels = nullptr);
 
+/// Counts the pixels in which \p actual and \p expected differ, by the comparison and parameters of
+/// \ref PixelmatchIdentityParams. Use to require a difference, for example that an edit changes the
+/// rendering: a difference is not a failure here.
+///
+/// Bitmaps that cannot be compared, because one is empty or inconsistent or their sizes differ,
+/// add a gtest failure and return -1.
+///
+/// @param actual The bitmap under test.
+/// @param expected The bitmap to compare it with.
+/// @param testLabel Identifies the comparison in a failure message.
+[[nodiscard]] int IdentityMismatchCount(const svg::RendererBitmap& actual,
+                                        const svg::RendererBitmap& expected,
+                                        std::string_view testLabel);
+
 /// Copies the \p size window of \p bitmap at \p origin, keeping its alpha convention. Use to
 /// compare a render against the matching region of a larger oracle render.
 /// @param bitmap Source bitmap; the window must lie inside it.
