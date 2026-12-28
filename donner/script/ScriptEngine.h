@@ -45,7 +45,9 @@ struct ScriptLimits {
 
   /// How many more bytes the names, attributes and texts of the document can have than when the
   /// engine was created. Each attribute counts as \ref kAttributeBytes more. Counted like
-  /// \ref nodes, so unlike \ref writtenBytes, it does not count text that was replaced.
+  /// \ref nodes, so unlike \ref writtenBytes, it does not count text that is gone. While a value is
+  /// replaced, the old and the new one both count. Donner can need several times as much memory for
+  /// parsed values, such as lists of numbers.
   std::size_t textBytes = 16 * 1024 * 1024;
 
   /// What an attribute counts in \ref textBytes in addition to its name and value.
