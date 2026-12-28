@@ -926,6 +926,7 @@ private:
    * @param node XML element subtree root.
    * @param contentsReparsed Whether a subtree reparse just synced the subtree from source, so an
    *   existing `<title>`, `<desc>` or `<metadata>` element in it parses its text again.
+   * @return The first error. An invalid attribute does not stop the projection.
    */
   std::optional<ParseDiagnostic> projectXMLSubtree(const xml::XMLNode& node, bool contentsReparsed);
 
@@ -991,11 +992,28 @@ private:
    */
   void buildXMLElement(const xml::XMLNode& node);
 
-  /// Project the subtree while the caller handles selector authority on a rejected projection.
-  /// @param node XML element subtree root.
-  /// @param contentsReparsed Whether authored contents were replaced from source.
-  std::optional<ParseDiagnostic> projectXMLSubtreeContents(const xml::XMLNode& node,
-                                                           bool contentsReparsed);
+  /**
+   * Project an XML element and everything in it, as \ref projectXMLSubtree describes. An attribute
+   * that cannot be parsed, or an error in a child, does not affect the rest. If the attributes,
+   * text or styles of an element exceed a limit, the element is left without its new children.
+   *
+   * @param node XML element.
+   * @param contentsReparsed Whether the contents were read from the source again.
+   * @return The first error.
+   */
+  std::optional<ParseDiagnostic> projectXMLElementSubtree(const xml::XMLNode& node,
+                                                          bool contentsReparsed);
+
+  /**
+   * Project the text and styles that are directly in an XML element.
+   *
+   * @param node XML element.
+   * @param builtTypedElement Whether the projection just built the element's type.
+   * @param contentsReparsed Whether the contents were read from the source again.
+   */
+  std::optional<ParseDiagnostic> projectXMLElementText(const xml::XMLNode& node,
+                                                       bool builtTypedElement,
+                                                       bool contentsReparsed);
 
   void assertScopedRegistryAccessAllowed() const {
     UTILS_RELEASE_ASSERT_MSG(
