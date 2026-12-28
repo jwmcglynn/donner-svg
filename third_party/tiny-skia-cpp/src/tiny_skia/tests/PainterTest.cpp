@@ -1367,6 +1367,131 @@ TEST(LostPathTest, StrokeCountsOutlinesAndHairlinesThatCannotBeDrawn) {
   }
 }
 
+// The inverse of a very small transform is not computed, so a gradient or a pattern cannot be
+// sampled under it.
+TEST(LostPathTest, ShaderWithATransformThatCannotBeInvertedIsCounted) {
+  const auto gradient = tiny_skia::LinearGradient::create(
+      Point{0.0f, 0.0f}, Point{1e8f, 0.0f},
+      {tiny_skia::GradientStop::create(0.0f, tiny_skia::Color::black),
+       tiny_skia::GradientStop::create(1.0f, tiny_skia::Color::white)},
+      tiny_skia::SpreadMode::Pad, Transform::identity());
+  ASSERT_THAT(gradient,
+              ::testing::Optional(::testing::VariantWith<tiny_skia::LinearGradient>(::testing::_)));
+  const tiny_skia::Shader gradientShader = std::get<tiny_skia::LinearGradient>(*gradient);
+  const auto tile = Pixmap::fromSize(2, 2);
+  ASSERT_THAT(tile, ::testing::Optional(::testing::_));
+  const tiny_skia::Shader patternShader =
+      tiny_skia::Pattern(tile->view(), tiny_skia::SpreadMode::Repeat,
+                         tiny_skia::FilterQuality::Bilinear, 1.0f, Transform::identity());
+
+  struct Case {
+    std::string_view label;
+    tiny_skia::Shader shader;
+    float scale = 1e-7f;
+    Rect rect = Rect::fromLTRB(0.0f, 0.0f, 1e8f, 1e8f).value();
+    tiny_skia::BlendMode blendMode = tiny_skia::BlendMode::SourceOver;
+    bool drawHairline = true;
+    bool lost = false;
+  };
+  const Case cases[] = {
+      {.label = "gradient", .shader = gradientShader, .lost = true},
+      {.label = "pattern", .shader = patternShader, .lost = true},
+      {.label = "color", .shader = tiny_skia::Color::black},
+      {.label = "gradient at an ordinary scale", .shader = gradientShader, .scale = 1.0f},
+      {.label = "gradient that is not used",
+       .shader = gradientShader,
+       .blendMode = tiny_skia::BlendMode::Destination},
+      {.label = "gradient outside",
+       .shader = gradientShader,
+       .rect = Rect::fromLTRB(2e8f, 0.0f, 3e8f, 1e8f).value()},
+      {.label = "gradient on a path too small to see",
+       .shader = gradientShader,
+       .rect = Rect::fromLTRB(0.0f, 0.0f, 1e5f, 1e5f).value(),
+       .drawHairline = false},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    std::uint64_t lost = 0;
+    tiny_skia::LinearPathBudget budget;
+    budget.countLostPathsIn(&lost);
+    auto pixmap = Pixmap::fromSize(10, 10);
+    ASSERT_THAT(pixmap, ::testing::Optional(::testing::_));
+    auto view = pixmap->mutableView(&budget);
+    Paint paint;
+    paint.shader = c.shader;
+    paint.blendMode = c.blendMode;
+    const Transform transform = Transform::fromScale(c.scale, c.scale);
+
+    tiny_skia::Painter::fillRect(view, c.rect, paint, transform);
+    EXPECT_EQ(lost, c.lost ? 1u : 0u);
+
+    lost = 0;
+    const float middle = (c.rect.top() + c.rect.bottom()) * 0.5f;
+    const Path line = linePath({c.rect.left(), middle}, {c.rect.right(), middle});
+    Stroke stroke;
+    stroke.width = c.rect.height();
+    tiny_skia::Painter::strokePath(view, line, paint, stroke, transform);
+    EXPECT_EQ(lost, c.lost ? 1u : 0u) << "stroke outline";
+
+    if (c.drawHairline) {
+      lost = 0;
+      stroke.width = 0.5f / c.scale;
+      tiny_skia::Painter::strokePath(view, line, paint, stroke, transform);
+      EXPECT_EQ(lost, c.lost ? 1u : 0u) << "hairline";
+    }
+  }
+}
+
+// A tiled destination makes one blitter for each tile, but a path is lost once.
+TEST(LostPathTest, ShaderOfATiledDestinationIsCountedOnce) {
+  const auto gradient = tiny_skia::LinearGradient::create(
+      Point{0.0f, 0.0f}, Point{1e8f, 0.0f},
+      {tiny_skia::GradientStop::create(0.0f, tiny_skia::Color::black),
+       tiny_skia::GradientStop::create(1.0f, tiny_skia::Color::white)},
+      tiny_skia::SpreadMode::Pad, Transform::identity());
+  ASSERT_THAT(gradient,
+              ::testing::Optional(::testing::VariantWith<tiny_skia::LinearGradient>(::testing::_)));
+  std::uint64_t lost = 0;
+  tiny_skia::LinearPathBudget budget;
+  budget.countLostPathsIn(&lost);
+  auto pixmap = Pixmap::fromSize(9000, 1);
+  ASSERT_THAT(pixmap, ::testing::Optional(::testing::_));
+  auto view = pixmap->mutableView(&budget);
+  Paint paint;
+  paint.shader = std::get<tiny_skia::LinearGradient>(*gradient);
+
+  tiny_skia::Painter::fillPath(view, boxPath(0.0f, 0.0f, 1e12f, 1e12f), paint, FillRule::Winding,
+                               Transform::fromScale(1e-7f, 1e-7f));
+  EXPECT_EQ(lost, 1u);
+}
+
+// The bounds of a path do not show a coordinate that is not a number after its first point.
+TEST(LostPathTest, CoordinateThatIsNotANumberIsCountedWhereverItIs) {
+  for (const int position : {0, 1, 2, 3}) {
+    SCOPED_TRACE(position);
+    PathBuilder pb;
+    pb.moveTo(position == 0 ? kNaN : 0.0f, 0.0f);
+    pb.lineTo(8.0f, position == 1 ? kNaN : 0.0f);
+    pb.lineTo(position == 2 ? kNaN : 8.0f, 8.0f);
+    pb.lineTo(0.0f, position == 3 ? kNaN : 8.0f);
+    pb.close();
+    const auto path = pb.finish();
+    ASSERT_THAT(path, ::testing::Optional(::testing::_));
+    for (const Transform& transform : {Transform::identity(), Transform::fromScale(2.0f, 2.0f)}) {
+      std::uint64_t lost = 0;
+      tiny_skia::LinearPathBudget budget;
+      budget.countLostPathsIn(&lost);
+      auto pixmap = Pixmap::fromSize(10, 10);
+      ASSERT_THAT(pixmap, ::testing::Optional(::testing::_));
+      auto view = pixmap->mutableView(&budget);
+      Paint paint;
+      paint.setColorRgba8(255, 0, 0, 255);
+      tiny_skia::Painter::fillPath(view, *path, paint, FillRule::Winding, transform);
+      EXPECT_EQ(lost, 1u);
+    }
+  }
+}
+
 TEST(LostPathTest, ResetKeepsTheCounter) {
   std::uint64_t lost = 0;
   tiny_skia::LinearPathBudget budget;

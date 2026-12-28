@@ -16566,18 +16566,19 @@ TEST_F(RendererRegressionTests, MaskLayerWithARefusedFilterDoesNotShowWhatItHide
   }
 }
 
-/// Draws a green rectangle in a mask of a white rectangle and \p maskElement, three times with one
-/// renderer, and expects \p expected in the middle. The later frames draw from what the renderer
-/// kept of the first.
-void ExpectMaskedPixelInEachFrame(std::string_view maskElement,
-                                  const std::array<uint8_t, 4>& expected) {
-  SVGDocument document = ParseSvg(
+/// A green rectangle in a mask of \p maskContent.
+SVGDocument DocumentWithMask(std::string_view maskContent) {
+  return ParseSvg(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
-        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
-          <rect width="64" height="64" fill="white"/>)svg" +
-      std::string(maskElement) + R"svg(
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg" +
+      std::string(maskContent) + R"svg(
         </mask>
         <rect width="64" height="64" fill="#008000" mask="url(#m)"/></svg>)svg");
+}
+
+/// Draws \p document three times with one renderer, and expects \p expected in the middle. The
+/// later frames draw from what the renderer kept of the first.
+void ExpectMiddlePixelInEachFrame(SVGDocument& document, const std::array<uint8_t, 4>& expected) {
   const std::unique_ptr<RendererInterface> renderer =
       CreateRendererInstance(ActiveRendererBackend());
   for (int frame = 0; frame < 3; ++frame) {
@@ -16585,6 +16586,30 @@ void ExpectMaskedPixelInEachFrame(std::string_view maskElement,
     renderer->draw(document);
     EXPECT_THAT(PixelAt(renderer->takeSnapshot(), 32, 32), testing::ElementsAreArray(expected));
   }
+}
+
+/// \ref ExpectMiddlePixelInEachFrame for \ref DocumentWithMask.
+void ExpectPixelBehindMaskInEachFrame(std::string_view maskContent,
+                                      const std::array<uint8_t, 4>& expected) {
+  SVGDocument document = DocumentWithMask(maskContent);
+  ExpectMiddlePixelInEachFrame(document, expected);
+}
+
+/// \ref ExpectPixelBehindMaskInEachFrame for a mask of a white rectangle and \p maskElement.
+void ExpectMaskedPixelInEachFrame(std::string_view maskElement,
+                                  const std::array<uint8_t, 4>& expected) {
+  ExpectPixelBehindMaskInEachFrame(
+      R"svg(<rect width="64" height="64" fill="white"/>)svg" + std::string(maskElement), expected);
+}
+
+/// A `stroke-dasharray` of \p entries values, with dashes of no length and long gaps. It draws
+/// nothing, but a stroke that ignores it is solid.
+std::string DashListWithoutInk(int entries) {
+  std::string list;
+  for (int i = 0; i < entries; ++i) {
+    list += i % 2 == 0 ? "0 " : "1000 ";
+  }
+  return list;
 }
 
 /// A mask that lost a black shape because its geometry cannot be drawn must not show the content
@@ -16634,10 +16659,159 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatIt
        R"svg(<pattern id="p" x="1e20" width="1e5" height="64" patternUnits="userSpaceOnUse">
                <rect x="1e20" width="1e5" height="64"/></pattern>
              <rect width="64" height="64" fill="url(#p)"/>)svg"},
+      {"pattern_tile_below_the_smallest_size",
+       R"svg(<pattern id="p" width="1e-17" height="1e-17" patternUnits="userSpaceOnUse"
+                      patternTransform="scale(6.4e18)">
+               <rect width="1e-17" height="1e-17"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+      {"pattern_transform_with_a_determinant_past_double",
+       R"svg(<pattern id="p" width="64" height="64" patternUnits="userSpaceOnUse"
+                      patternTransform="scale(1e160)"><rect width="64" height="64"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+      {"pattern_transform_past_double",
+       R"svg(<pattern id="p" x="1e200" width="64" height="64" patternUnits="userSpaceOnUse"
+                      patternTransform="scale(1e200)">
+               <rect x="1e200" width="64" height="64"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+      {"stroke_past_float", R"svg(<path d="M-1e39 32H1e39" stroke="black" stroke-width="64"/>)svg"},
+      {"clip_path_past_float",
+       R"svg(<clipPath id="c"><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/></clipPath>
+             <rect width="64" height="64" clip-path="url(#c)"/>)svg"},
+      {"text_decoration_past_float",
+       R"svg(<text x="-1" y="0" font-size="2" fill="none" text-decoration="underline"
+              transform="scale(1e39)"><tspan fill="black">MMMM</tspan></text>)svg"},
+      {"text_stroke_past_float",
+       R"svg(<text x="-1" y="1" font-size="2" fill="none" stroke="black" stroke-width="2"
+              transform="scale(1e39)">MMMM</text>)svg"},
   };
   for (const ShapeCase& shapeCase : kCases) {
     SCOPED_TRACE(shapeCase.label);
     ExpectMaskedPixelInEachFrame(shapeCase.element, {0, 0, 0, 0});
+  }
+}
+
+/// A bitmap glyph that cannot be placed is lost from the mask like an outline glyph.
+TEST_F(RendererRegressionTests, MaskWithABitmapGlyphThatCannotBeDrawnDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+  SVGDocument document = DocumentWithMask(
+      R"svg(<rect width="64" height="64" fill="white"/>
+            <text x="-1" y="1" font-family="Noto Color Emoji" font-size="2"
+                  transform="scale(1e39)">&#x1F600;</text>)svg");
+  RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+  ExpectMiddlePixelInEachFrame(document, {0, 0, 0, 0});
+}
+
+/// A white stroke whose dashes cannot be followed is drawn solid. A mask must not show the content
+/// in its gaps.
+TEST_F(RendererRegressionTests, MaskWithADashListThatCannotBeFollowedDoesNotShowTheGaps) {
+  struct DashCase {
+    std::string_view label;
+    std::string element;
+  };
+  const DashCase cases[] = {
+      {"more_than_256_entries",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray=")svg" +
+           DashListWithoutInk(258) + R"svg("/>)svg"},
+      {"sum_past_double",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64"
+              stroke-dasharray="0 1e308 0 1e308"/>)svg"},
+      {"path_length_scales_the_sum_past_double",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="0 1e10"
+              pathLength="1e-300"/>)svg"},
+      {"path_length_scales_the_dashes_to_zero",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="0 1e-20"
+              pathLength="1e307"/>)svg"},
+      {"gap_past_float",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="0 1e39"/>)svg"},
+      {"offset_past_float",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="0 1000"
+              stroke-dashoffset="1e39"/>)svg"},
+      {"text_gap_past_float",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="white" stroke-width="64"
+              stroke-dasharray="0 1e39">MM</text>)svg"},
+      {"text_more_than_256_entries",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="white" stroke-width="64"
+              stroke-dasharray=")svg" +
+           DashListWithoutInk(258) + R"svg(">MM</text>)svg"},
+      {"text_span_gap_past_float",
+       R"svg(<text y="48" font-size="40" fill="none"><tspan stroke="white" stroke-width="64"
+              stroke-dasharray="0 1e39">MM</tspan></text>)svg"},
+  };
+  for (const DashCase& dashCase : cases) {
+    SCOPED_TRACE(dashCase.label);
+    ExpectPixelBehindMaskInEachFrame(dashCase.element, {0, 0, 0, 0});
+  }
+}
+
+/// A black gradient that cannot be evaluated leaves its shape out of the mask, or paints it with
+/// the fallback color. A mask must not show the content that the gradient hides.
+TEST_F(RendererRegressionTests, MaskWithAGradientThatCannotBeEvaluatedDoesNotShowWhatItHides) {
+  struct GradientCase {
+    std::string_view label;
+    std::string_view gradient;
+    std::string_view element = R"svg(<rect width="64" height="64" fill="url(#g)"/>)svg";
+  };
+  constexpr std::string_view kSmallTransform =
+      R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"
+             gradientTransform="scale(1e-7)"><stop/><stop offset="1"/></linearGradient>)svg";
+  constexpr GradientCase kCases[] = {
+      {"linear_small_transform", kSmallTransform},
+      {"linear_small_transform_with_a_fallback", kSmallTransform,
+       R"svg(<rect width="64" height="64" fill="url(#g) white"/>)svg"},
+      {"linear_small_transform_on_a_stroke", kSmallTransform,
+       R"svg(<path d="M0 32H64" stroke="url(#g)" stroke-width="64"/>)svg"},
+      {"linear_small_transform_on_text", kSmallTransform,
+       R"svg(<text y="48" font-size="40" fill="none" stroke="url(#g)"
+              stroke-width="64">MM</text>)svg"},
+      {"linear_small_transform_on_a_text_span", kSmallTransform,
+       R"svg(<text y="48" font-size="40" fill="none"><tspan stroke="url(#g)"
+              stroke-width="64">MM</tspan></text>)svg"},
+      {"linear_small_transform_on_a_text_decoration", kSmallTransform,
+       R"svg(<text y="48" font-size="40" fill="white" stroke="url(#g)" stroke-width="64"
+              text-decoration="underline"><tspan stroke="none">MM</tspan></text>)svg"},
+      {"radial_small_transform",
+       R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" r="6.4e8"
+              gradientTransform="scale(1e-7)"><stop/><stop offset="1"/></radialGradient>)svg"},
+      {"linear_transform_past_float",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="1"
+              gradientTransform="scale(1e39)"><stop/><stop offset="1"/></linearGradient>)svg"},
+      {"linear_vector_past_float",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="1e39" x2="0">
+               <stop stop-color="white"/><stop offset="1"/></linearGradient>)svg"},
+      {"linear_vector_with_a_square_past_float",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="1e20" x2="0">
+               <stop stop-color="white"/><stop offset="1"/></linearGradient>)svg"},
+      {"radial_focus_with_a_square_past_float",
+       R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1e20"
+              fx="9e19" fy="0"><stop stop-color="white"/><stop offset="0.4"/>
+              <stop offset="1"/></radialGradient>)svg"},
+      {"shape_with_a_small_transform",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"><stop/>
+              <stop offset="1"/></linearGradient>)svg",
+       R"svg(<path d="M0 0H6.4e8V6.4e8H0Z" transform="scale(1e-7)" fill="url(#g)"/>)svg"},
+  };
+  for (const GradientCase& gradientCase : kCases) {
+    SCOPED_TRACE(gradientCase.label);
+    ExpectMaskedPixelInEachFrame(
+        std::string(gradientCase.gradient) + std::string(gradientCase.element), {0, 0, 0, 0});
+  }
+}
+
+/// The same loss for the paint inputs of a filter, whose result covers the white background.
+TEST_F(RendererRegressionTests, MaskWithAFilterPaintThatCannotBeEvaluatedDoesNotShowWhatItHides) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  for (const std::string_view input : {"FillPaint", "StrokePaint"}) {
+    SCOPED_TRACE(input);
+    ExpectMaskedPixelInEachFrame(
+        R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"
+               gradientTransform="scale(1e-7)"><stop/><stop offset="1"/></linearGradient>
+              <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                <feOffset in=")svg" +
+            std::string(input) + R"svg("/></filter>
+              <rect width="8" height="8" fill="url(#g)" stroke="url(#g)" filter="url(#f)"/>)svg",
+        {0, 0, 0, 0});
   }
 }
 
@@ -16654,10 +16828,61 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatHasNothingToDrawShowsItsConten
       {"path_in_a_dash_gap",
        R"svg(<path d="M0 32H64" stroke="black" stroke-width="64" stroke-dasharray="10 1000"
               stroke-dashoffset="500"/>)svg"},
+      {"gradient_on_an_empty_bounding_box",
+       R"svg(<linearGradient id="g"><stop/><stop offset="1"/></linearGradient>
+             <path d="M0 32H64" stroke="url(#g)" stroke-width="64"/>)svg"},
+      {"gradient_with_a_singular_transform",
+       R"svg(<linearGradient id="g" gradientTransform="scale(0)"><stop/><stop offset="1"/>
+             </linearGradient><rect width="64" height="64" fill="url(#g)"/>)svg"},
+      {"gradient_of_two_equal_circles",
+       R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="32" cy="32" r="8" fr="8">
+             <stop/><stop offset="1"/></radialGradient>
+             <rect width="64" height="64" fill="url(#g)"/>)svg"},
+      {"small_gradient_on_a_shape_outside_the_surface",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"
+              gradientTransform="scale(1e-7)"><stop/><stop offset="1"/></linearGradient>
+             <rect x="100" width="64" height="64" fill="url(#g)"/>)svg"},
+      {"gradient_on_a_shape_too_small_to_see",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64"><stop/>
+              <stop offset="1"/></linearGradient>
+             <rect width="64" height="64" transform="translate(32 32) scale(1e-7)"
+                   fill="url(#g)"/>)svg"},
+      {"pattern_without_a_tile",
+       R"svg(<pattern id="p" width="0" height="64" patternUnits="userSpaceOnUse">
+               <rect width="64" height="64"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+      {"pattern_with_a_singular_transform",
+       R"svg(<pattern id="p" width="64" height="64" patternUnits="userSpaceOnUse"
+                      patternTransform="scale(0)"><rect width="64" height="64"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
   };
   for (const ShapeCase& shapeCase : kCases) {
     SCOPED_TRACE(shapeCase.label);
     ExpectMaskedPixelInEachFrame(shapeCase.element, {0, 128, 0, 255});
+  }
+}
+
+/// White shapes that a renderer draws as specified show the content, however unusual they are.
+TEST_F(RendererRegressionTests, MaskWithAWhiteShapeThatIsDrawnShowsItsContent) {
+  struct WhiteCase {
+    std::string_view label;
+    std::string element;
+  };
+  const WhiteCase cases[] = {
+      {"large_background",
+       R"svg(<rect x="-1e9" y="-1e9" width="2e9" height="2e9" fill="white"/>)svg"},
+      {"dashes_of_no_length",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="0 0"/>)svg"},
+      {"256_dash_entries",
+       R"svg(<rect width="64" height="64" fill="white"/>
+             <path d="M0 32H64" stroke="black" stroke-width="64" stroke-dasharray=")svg" +
+           DashListWithoutInk(256) + R"svg("/>)svg"},
+      {"gradient_without_stops",
+       R"svg(<linearGradient id="g"/><rect width="64" height="64" fill="url(#g) white"/>)svg"},
+  };
+  for (const WhiteCase& whiteCase : cases) {
+    SCOPED_TRACE(whiteCase.label);
+    ExpectPixelBehindMaskInEachFrame(whiteCase.element, {0, 128, 0, 255});
   }
 }
 
@@ -16688,7 +16913,7 @@ TEST_F(RendererRegressionTests, MaskWithABoxThatCannotBeDrawnDoesNotShowWhatItHi
        }},
   };
   for (const BoxCase& boxCase : kCases) {
-    for (const double extent : {1e12, 1e39, 1e300}) {
+    for (const double extent : {1e12, 1e20, 1e30, 1e37, 1e39, 1e300}) {
       SCOPED_TRACE(testing::Message() << boxCase.label << " extent=" << extent);
       const RendererBitmap masked =
           DrawDirectlyOrThroughSnapshot(false, [&](RendererInterface& renderer) {
@@ -16707,6 +16932,41 @@ TEST_F(RendererRegressionTests, MaskWithABoxThatCannotBeDrawnDoesNotShowWhatItHi
           });
       EXPECT_THAT(PixelAt(masked, 32, 32), testing::ElementsAre(0, 0, 0, 0));
     }
+  }
+}
+
+/// The same loss for a texture that another frame drew.
+TEST_F(RendererRegressionTests, MaskWithATextureThatCannotBeDrawnDoesNotShowWhatItHides) {
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  const Box2d surface = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  const auto fillSurface = [&](const css::RGBA& color) {
+    renderer->setPaint(SolidFillPaint(color));
+    renderer->drawRect(surface, StrokeParams{});
+  };
+  const RenderViewport viewport{.size = surface.size(), .devicePixelRatio = 1.0};
+  renderer->beginFrame(viewport);
+  fillSurface(css::RGBA(0, 0, 0, 255));
+  renderer->endFrame();
+  const std::shared_ptr<const RendererTextureSnapshot> black = renderer->takeTextureSnapshot();
+  if (black == nullptr) {
+    GTEST_SKIP() << "Requires texture snapshots";
+  }
+
+  for (const double extent : {32.0, 1e39, 1e300}) {
+    SCOPED_TRACE(testing::Message() << "extent=" << extent);
+    renderer->beginFrame(viewport);
+    renderer->pushMask(std::nullopt, MaskType::Luminance);
+    fillSurface(css::RGBA(255, 255, 255, 255));
+    const Vector2d center(32.0, 32.0);
+    const Vector2d reach(extent, extent);
+    EXPECT_THAT(renderer->drawTextureSnapshot(*black, Box2d(center - reach, center + reach)),
+                testing::IsTrue());
+    renderer->transitionMaskToContent();
+    fillSurface(css::RGBA(0, 128, 0, 255));
+    renderer->popMask();
+    renderer->endFrame();
+    EXPECT_THAT(PixelAt(renderer->takeSnapshot(), 32, 32), testing::ElementsAre(0, 0, 0, 0));
   }
 }
 
