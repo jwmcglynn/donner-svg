@@ -16714,8 +16714,8 @@ TEST_F(RendererRegressionTests, CssMaskTinySkiaSurfaceRejectionStopsRemainingCom
   document.setCanvasSize(16, 16);
 
   RendererTinySkia renderer;
-  // Admit frame target + outer mask (2 surfaces), then reject the first composite layer so
-  // TinySkia latches `maskCompositeExhausted` and `RendererDriver` stops after one clear.
+  // Admit frame target + outer mask (2 surfaces), then reject the first composite layer, so that
+  // `RendererDriver` stops after it.
   renderer.replaceSurfaceBudgetLimitsForTesting(
       {.bytes = RendererSurfaceBudget::kMaximumBytes, .surfaces = 2});
   RendererDriver::SecurityStats stats;
@@ -16724,7 +16724,7 @@ TEST_F(RendererRegressionTests, CssMaskTinySkiaSurfaceRejectionStopsRemainingCom
 
   EXPECT_TRUE(renderer.resourceStats().surfaceBudgetRejected);
   ASSERT_NE(renderer.cssMaskWorkBudget(), nullptr);
-  EXPECT_TRUE(renderer.cssMaskWorkBudget()->maskCompositeExhausted);
+  EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Gt(0u));
   EXPECT_TRUE(stats.cssMaskWorkRejected);
   const RendererBitmap actual = renderer.takeSnapshot();
   ASSERT_EQ(actual.dimensions, Vector2i(16, 16));

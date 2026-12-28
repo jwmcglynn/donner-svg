@@ -4232,6 +4232,9 @@ ResolvedClip RendererDriver::resolveElementClip(
   }
   ResolvedClip clip =
       toResolvedClip(instance, style, registry, *clipGeometryCopyBudget_, securityStats_);
+  if (instance.hasClipPath() && clipGeometryCopyBudget_->rejected()) {
+    cssMaskWorkBudget_->recordRefusal();
+  }
   applyExternalUseClipBounds(clip, registry, instance);
   if (!IsDocumentRoot(registry, instance)) {
     clip.clipRect = std::nullopt;
@@ -4511,7 +4514,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     // regression guarded by TightBoundsRotatedEllipseWithRotatingGradient.
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
-    const auto* filterStages = preparedFilterStagesFor(entity);
+    const auto* filterStages = filterStagesToDraw(entity, instance);
     const std::size_t filterLayerCount = filterStages ? filterStages->size() : 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
     const bool hasIsolatedLayer = pushRangeEntityIsolatedLayer(entity, style, filterHidesElement);
@@ -5181,7 +5184,7 @@ private:
   ScannedRangeBounds evaluateMaskBounds(const components::RenderingInstanceComponent& instance,
                                         const Transform2d& surfaceFromEntity, int depth) {
     if (!IsSingleMaskElement(*instance.mask)) {
-      if (instance.mask->sharedLayers == components::ResolvedMask::RejectedEmptyMaskLayers()) {
+      if (instance.mask->isRejected()) {
         return {};
       }
       return {.bounds = std::nullopt, .unknown = true};
@@ -5444,6 +5447,16 @@ const std::vector<components::FilterGraph>* RendererDriver::preparedFilterStages
     return &it->second;
   }
   return nullptr;
+}
+
+const std::vector<components::FilterGraph>* RendererDriver::filterStagesToDraw(
+    Entity entity, const components::RenderingInstanceComponent& instance) {
+  const auto* stages = preparedFilterStagesFor(entity);
+  const bool refused = stages ? stages->empty() : filterPreparationBudget_->rejected();
+  if (refused && instance.resolvedFilter.has_value()) {
+    cssMaskWorkBudget_->recordRefusal();
+  }
+  return stages;
 }
 
 void RendererDriver::pushFilterStages(Entity entity, std::uint32_t elementLayers) {
@@ -6045,7 +6058,23 @@ bool IsSingleDefaultMaskLayer(const components::ResolvedMask& mask) {
 
 bool RendererDriver::shouldStopTraversal() const {
   return (activeCancelPoll_ != nullptr && *activeCancelPoll_ && (*activeCancelPoll_)()) ||
-         (maskReplayDepth_ > 0 && cssMaskWorkBudget_->anyRejected());
+         (maskReplayDepth_ > 0 && lostMaskCoverage());
+}
+
+bool RendererDriver::lostMaskCoverage() const {
+  return cssMaskWorkBudget_->refusals != maskRefusalsBefore_;
+}
+
+void RendererDriver::recordRefusedMaskWork() {
+  cssMaskWorkBudget_->recordRefusal();
+  if (securityStats_ != nullptr) {
+    securityStats_->cssMaskWorkRejected = true;
+  }
+}
+
+void RendererDriver::clearMaskCoverage() {
+  renderer_.pushMaskCompositeLayer(MaskComposite::Intersect);
+  renderer_.popMaskCompositeLayer();
 }
 
 bool RendererDriver::ShouldStopTraversalThunk(const void* driver) {
@@ -6082,7 +6111,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     }
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
-    const auto* filterStages = preparedFilterStagesFor(entity);
+    const auto* filterStages = filterStagesToDraw(entity, instance);
     const std::size_t filterLayerCount = filterStages ? filterStages->size() : 0;
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
@@ -6297,7 +6326,7 @@ void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& 
   }
   renderer_.setTransform(surfaceFromEntity);
 
-  const auto* filterStages = preparedFilterStagesFor(entity);
+  const auto* filterStages = filterStagesToDraw(entity, instance);
   const std::size_t filterLayerCount = filterStages ? filterStages->size() : 0;
   const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
   DeferredPop deferred = pushRangeElementLayers(view, registry, entity, instance, style,
@@ -6927,12 +6956,6 @@ MaskType ApplyMaskModeOverride(MaskType baseType, MaskMode mode) {
   return baseType;
 }
 
-void RecordMaskWorkRejected(RendererDriver::SecurityStats* securityStats) {
-  if (securityStats != nullptr) {
-    securityStats->cssMaskWorkRejected = true;
-  }
-}
-
 /// The box that a layer may paint where nothing clips it, in user space.
 Box2d MaskCoverBox(const Box2d& viewBox, const Box2d& strokeBox,
                    const std::optional<Box2d>& localSurfaceBounds) {
@@ -7016,12 +7039,18 @@ int RendererDriver::renderSingleMaskElement(RenderingInstanceView& view, Registr
   }
   const Transform2d surfaceFromEntity =
       instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
+  const std::uint64_t savedRefusals =
+      std::exchange(maskRefusalsBefore_, cssMaskWorkBudget_->refusals);
   const Transform2d savedSurfaceFromCanvas = pushMaskElement(*placement, surfaceFromEntity);
   if (mask.subtreeInfo.has_value()) {
     renderMaskContents(view, registry, instance, mask, placement->objectBounds);
   }
 
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
+  if (lostMaskCoverage()) {
+    clearMaskCoverage();
+  }
+  maskRefusalsBefore_ = savedRefusals;
   renderer_.transitionMaskToContent();
   renderer_.setTransform(surfaceFromEntity);
   return 1;
@@ -7077,8 +7106,7 @@ bool RendererDriver::drawMaskElementLayer(RenderingInstanceView& replayView, Reg
   }
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
 
-  replayed =
-      replayed && !IsCancelRequested(activeCancelPoll_) && !cssMaskWorkBudget_->anyRejected();
+  replayed = replayed && !IsCancelRequested(activeCancelPoll_) && !lostMaskCoverage();
   renderer_.transitionMaskToContent();
   if (replayed) {
     PaintParams whitePaint;
@@ -7265,7 +7293,7 @@ bool RendererDriver::drawMaskLayer(RenderingInstanceView& replayView, Registry& 
     drawn = drawMaskElementLayer(replayView, registry, instance, layer, context);
   }
   renderer_.popMaskCompositeLayer();
-  return drawn && !cssMaskWorkBudget_->anyRejected();
+  return drawn;
 }
 
 RendererDriver::MaskLayerContext RendererDriver::resolveMaskLayerContext(
@@ -7290,10 +7318,14 @@ int RendererDriver::renderMaskLayers(RenderingInstanceView& view, Registry& regi
   const bool paintsNothing =
       std::all_of(layers.begin(), layers.end(),
                   [](const components::ResolvedMaskLayer& layer) { return layer.isNone; });
-  const bool overLimit = !paintsNothing && (cssMaskWorkBudget_->anyRejected() ||
-                                            !ReserveMaskGradientStops(layers, *cssMaskWorkBudget_));
+  // INVARIANT: Once the frame has used up its mask work, later elements with mask layers are hidden
+  // without a surface or a pass. An attempt for each of them would be work without a limit.
+  const bool overLimit =
+      mask.isRejected() ||
+      (!paintsNothing && (cssMaskWorkBudget_->anyRejected() ||
+                          !ReserveMaskGradientStops(layers, *cssMaskWorkBudget_)));
   if (overLimit) {
-    RecordMaskWorkRejected(securityStats_);
+    recordRefusedMaskWork();
   }
   if (paintsNothing || overLimit) {
     skipAheadMaskSubtrees(view, registry, instance, mask);
@@ -7313,8 +7345,11 @@ int RendererDriver::renderMaskLayers(RenderingInstanceView& view, Registry& regi
     fullView.emplace(registry);
   }
 
+  const std::uint64_t savedRefusals =
+      std::exchange(maskRefusalsBefore_, cssMaskWorkBudget_->refusals);
   PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
   drawMaskLayers(fullView ? *fullView : view, registry, instance, layers, context);
+  maskRefusalsBefore_ = savedRefusals;
   renderer_.transitionMaskToContent();
   skipAheadMaskSubtrees(view, registry, instance, mask);
   renderer_.setTransform(context.surfaceFromEntity);
@@ -7335,19 +7370,20 @@ void RendererDriver::drawMaskLayers(RenderingInstanceView& replayView, Registry&
       continue;
     }
     const bool cancelled = IsCancelRequested(activeCancelPoll_);
-    if (cancelled || !drawMaskLayer(replayView, registry, instance, layer, op, context)) {
+    const bool drawn =
+        !cancelled && drawMaskLayer(replayView, registry, instance, layer, op, context);
+    drewAnyLayer = drewAnyLayer || drawn;
+    if (!drawn || lostMaskCoverage()) {
       if (!cancelled) {
-        RecordMaskWorkRejected(securityStats_);
+        recordRefusedMaskWork();
       }
       // INVARIANT: An incomplete stack leaves no coverage, or it reveals content that a missing
       // layer would hide. Intersecting with an empty layer clears what is there.
       if (drewAnyLayer) {
-        renderer_.pushMaskCompositeLayer(MaskComposite::Intersect);
-        renderer_.popMaskCompositeLayer();
+        clearMaskCoverage();
       }
       return;
     }
-    drewAnyLayer = true;
   }
 }
 
@@ -7462,6 +7498,7 @@ bool RendererDriver::drawPatternWindow(RenderingInstanceView& view, Registry& re
                                        : kMaxPatternTileRasterDimension,
   });
   if (!window) {
+    cssMaskWorkBudget_->recordRefusal();
     return false;
   }
 
@@ -8921,7 +8958,7 @@ void RendererDriver::traverseSubDocument(Registry& registry) {
     const std::uint64_t subEntities =
         std::max<std::uint64_t>(1u, static_cast<std::uint64_t>(entities.size()));
     if (!cssMaskWorkBudget_->reserveMaskReplay(subEntities)) {
-      RecordMaskWorkRejected(securityStats_);
+      recordRefusedMaskWork();
       return;
     }
   }

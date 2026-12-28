@@ -17179,7 +17179,6 @@ TEST_F(RendererGeodeTest, MaskWithARefusedGradientLayerHidesAnImage) {
   limited.setGradientStopBudgetForTesting(1);
   limited.draw(limitedDocument);
   ASSERT_TRUE(limited.resourceStats().drawBudgetRejected);
-  EXPECT_TRUE(limited.cssMaskWorkBudget()->maskCompositeExhausted);
   const RendererBitmap refused = limited.takeSnapshot();
   EXPECT_THAT(PixelAt(refused, 16, 16), IsTransparent());
   EXPECT_THAT(PixelAt(refused, 48, 16), IsTransparent());

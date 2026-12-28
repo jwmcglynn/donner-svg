@@ -298,7 +298,7 @@ TEST(GeodeFilterEngineFailure, FailedMaskCompositeStopsTheRemainingLayers) {
   ASSERT_THAT(stats.filterExecutions, testing::Ge(1u));
 
   ASSERT_THAT(renderer.cssMaskWorkBudget(), testing::NotNull());
-  EXPECT_TRUE(renderer.cssMaskWorkBudget()->maskCompositeExhausted);
+  EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Gt(0u));
   EXPECT_THAT(stats.filterExecutions, testing::Lt(kExcludeLayers));
 }
 

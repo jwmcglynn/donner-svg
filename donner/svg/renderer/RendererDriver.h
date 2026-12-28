@@ -584,6 +584,10 @@ private:
   /// Return prepared stages whose storage remains valid until the next preparation pass.
   /// A missing entry indicates preparation failed; an empty vector disables filtering.
   const std::vector<components::FilterGraph>* preparedFilterStagesFor(Entity entity) const;
+  /// Returns the prepared stages of \p entity to draw it with, and records a refusal when a limit
+  /// is the reason that it draws without its filter or not at all.
+  const std::vector<components::FilterGraph>* filterStagesToDraw(
+      Entity entity, const components::RenderingInstanceComponent& instance);
   /// Pushes \p entity's prepared filter stages, outermost first. \p elementLayers counts the
   /// isolated and mask layers \p entity pushed before them, which a stage reading the backdrop
   /// skips together with the stages that wrap it.
@@ -1128,6 +1132,8 @@ private:
   Registry cssMaskGradients_;
   /// Number of mask layers whose `<mask>` content is being drawn, one inside the other.
   int maskReplayDepth_ = 0;
+  /// Refusals of the frame when the innermost mask opened that is now being drawn.
+  std::uint64_t maskRefusalsBefore_ = 0;
   /// Instances up to this draw order are hidden because their mask has no coverage.
   int maskSuppressedUntilDrawOrder_ = -1;
   bool currentEntityMaskSuppressed_ = false;
@@ -1143,6 +1149,14 @@ private:
 
   void syncFilterPreparationStats();
   bool shouldStopTraversal() const;
+  /// Whether the frame refused work after the innermost mask opened that is now being drawn. The
+  /// missing work could have hidden something, so that mask must not show anything.
+  [[nodiscard]] bool lostMaskCoverage() const;
+  /// Records that the frame refused work that a mask needs.
+  void recordRefusedMaskWork();
+  /// Removes the coverage that was drawn into the open mask. The renderer does this for work that
+  /// it refused itself. It does not know what this driver left out, least of all in a snapshot.
+  void clearMaskCoverage();
   static bool ShouldStopTraversalThunk(const void* driver);
   void popRemainingSubtrees(std::vector<DeferredPop>& stack);
   bool isMaskedInstanceSuppressed(const components::RenderingInstanceComponent& instance) const;

@@ -211,6 +211,9 @@ struct ResolvedMask {
     return kRejected;
   }
 
+  /// Whether the mask is valid but over a limit, so that the element is hidden.
+  [[nodiscard]] bool isRejected() const { return sharedLayers == RejectedEmptyMaskLayers(); }
+
   /// Returns true if a single `<mask>` reference or any mask layer is present.
   bool valid() const {
     return reference.valid() || (sharedLayers != nullptr && !sharedLayers->empty());
