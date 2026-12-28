@@ -8677,6 +8677,72 @@ TEST_F(RendererGeodeTest, RefusedStrokeWithoutAnEntityEndsTheFrame) {
   EXPECT_THAT(renderer.takeSnapshot().pixels, testing::Each(0));
 }
 
+/// A stroke whose outline cannot be represented is skipped alone, because no limit was reached. The
+/// shapes after it are drawn.
+TEST_F(RendererGeodeTest, StrokeWithoutARepresentableOutlineIsSkippedAlone) {
+  struct StrokeCase {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr std::array<StrokeCase, 3> kCases = {{
+      {"round_cap_overflows",
+       R"svg(<path d="M10 10H20" fill="none" stroke="red" stroke-width="1e300" stroke-linecap="round"/>)svg"},
+      {"text_join_overflows",
+       R"svg(<text x="40" y="40" font-size="40" fill="none" stroke="red" stroke-width="1e300">ab</text>)svg"},
+      {"dash_does_not_advance",
+       R"svg(<path d="M0 24H2e16" fill="none" stroke="red" stroke-width="8" stroke-dasharray="1e16 1"/>)svg"},
+  }};
+  constexpr std::string_view kBefore = R"svg(<rect width="32" height="48" fill="#2020d0"/>)svg";
+  constexpr std::string_view kAfter =
+      R"svg(<rect x="96" width="32" height="48" fill="#d0d020"/>)svg";
+  std::optional<SVGDocument> withoutStroke;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+      GradientTestDocument("", std::string(kBefore) + std::string(kAfter)), withoutStroke));
+  RendererGeode expected = createRenderer();
+  expected.draw(*withoutStroke);
+  const RendererBitmap expectedBitmap = expected.takeSnapshot();
+  for (const StrokeCase& strokeCase : kCases) {
+    SCOPED_TRACE(strokeCase.label);
+    std::optional<SVGDocument> document;
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+        GradientTestDocument(
+            "", std::string(kBefore) + std::string(strokeCase.element) + std::string(kAfter)),
+        document));
+    RendererGeode renderer = createRenderer();
+    renderer.draw(*document);
+    EXPECT_GT(renderer.lastFrameTimings().counters.strokeOutlinesRefused, 0u);
+    EXPECT_THAT(renderer.resourceStats(), testing::Not(DrawBudgetRefused()));
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expectedBitmap,
+                                         "skipped_stroke_" + std::string(strokeCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// Outlines that are built and then discarded because they cannot be represented take their points
+/// from the frame, so many of them end it too. Here all segments are outlined before the cap
+/// overflows.
+TEST_F(RendererGeodeTest, DiscardedStrokeOutlinesShareThePointsOfTheFrame) {
+  constexpr int kSegments = 40000;
+  constexpr std::uint64_t kStrokes = 100;
+  PathBuilder builder;
+  builder.moveTo({0, 24});
+  for (int i = 1; i <= kSegments; ++i) {
+    builder.lineTo({static_cast<double>(i), 24});
+  }
+  const Path path = builder.build();
+  RendererGeode renderer = createRenderer();
+  beginFrame(renderer);
+  renderer.setPaint(solidStroke(css::RGBA(255, 0, 0, 255)));
+  for (std::uint64_t i = 0; i < kStrokes; ++i) {
+    renderer.drawPath(PathShape{.path = &path},
+                      StrokeParams{.strokeWidth = 1e160, .lineCap = StrokeLinecap::Round});
+  }
+  EXPECT_THAT(renderer.resourceStats(), DrawBudgetRefused());
+  renderer.endFrame();
+  EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlinesRefused,
+              testing::AllOf(testing::Gt(1u), testing::Lt(kStrokes)));
+}
+
 /// Dashed strokes charge the same work to the frame as on the CPU renderer, so a cap refuses the
 /// same frames. The second frame draws from cached outlines and is charged like the first.
 TEST_F(RendererGeodeTest, DashWorkBudgetMatchesTinySkia) {
