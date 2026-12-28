@@ -17179,6 +17179,45 @@ TEST_F(RendererRegressionTests, MaskWithSomethingInvisibleThatCannotBeDrawnShows
   }
 }
 
+/// A text with a `::first-line` style is copied when it is drawn, and a frame copies at most 32 MB.
+/// Each character takes at least 100 bytes, so the long text is not drawn. It could have hidden
+/// something, so the mask hides everything, unless no one would have seen the text.
+TEST_F(RendererRegressionTests, MaskWithATextOverTheCopyLimitDoesNotShowWhatTheTextHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto textOf = [](std::size_t characters) {
+    return R"svg(<style>text::first-line { fill: black }</style>
+        <text x="2" y="60" font-size="8" style="inline-size: 60px">A<tspan font-size="0">)svg" +
+           std::string(characters, 'b') + "</tspan></text>";
+  };
+  const auto imageOf = [](const std::string& content) {
+    const std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+        "</svg>";
+    return R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
+           EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg";
+  };
+  const std::string shortText = textOf(4);
+  const std::string longText = textOf(400000);
+  constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  struct Case {
+    const char* label;
+    std::string content;
+    std::array<uint8_t, 4> expected;
+  };
+  for (const Case& c : {
+           Case{"short text", shortText, kShown},
+           Case{"long text", longText, kHidden},
+           Case{"long text that no one sees", R"svg(<g opacity="0">)svg" + longText + "</g>",
+                kShown},
+           Case{"short text in an image", imageOf(shortText), kShown},
+           Case{"long text in an image", imageOf(longText), kHidden},
+       }) {
+    SCOPED_TRACE(c.label);
+    ExpectMaskedPixelInEachFrame(c.content, c.expected);
+  }
+}
+
 /// The same for the paint input of a filter.
 TEST_F(RendererRegressionTests, MaskWithAnInvisibleFilterPaintShowsItsContent) {
   if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
