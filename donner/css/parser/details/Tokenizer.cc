@@ -197,6 +197,8 @@ static std::tuple<RcString, size_t> consumeName(std::string_view remaining) {
     ++i;
   }
 
+  // INVARIANT: Return here without a vector, or each ordinary name allocates and short names lose
+  // the inline storage of RcString.
   if (i == remainingSize || (remaining[i] != '\0' && !isValidEscape(remaining.substr(i)))) {
     return {RcString(remaining.substr(0, i)), i};
   }
