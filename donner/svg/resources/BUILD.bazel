@@ -106,9 +106,9 @@ donner_cc_library(
         ":image_resource",
         ":url_loader",
         "//donner/base",
+        "//donner/base/encoding:jpeg_decoder",
         "//donner/base/encoding:png_decoder",
         "//donner/base/parser",
-        "@stb//:image",
     ],
     # Compiles with DONNER_WEBP_ENABLED, which the variant-neutral configuration would reset.
     variant_neutral = False,
@@ -577,18 +577,6 @@ py_test(
         "@donner_config//:config.bzl",
     ],
     deps = ["@rules_python//python/runfiles"],
-)
-
-donner_cc_test(
-    name = "jpeg_missing_data_tests",
-    srcs = ["tests/JpegMissingData_tests.cc"],
-    deps = [
-        "//donner/base",
-        "//donner/editor/tests:bitmap_golden_compare",
-        "//donner/svg/renderer:renderer_image",
-        "@com_google_gtest//:gtest_main",
-        "@stb//:image",
-    ],
 )
 
 donner_cc_test(

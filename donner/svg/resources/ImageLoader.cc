@@ -1,7 +1,5 @@
 #include "donner/svg/resources/ImageLoader.h"
 
-#include <stb/stb_image.h>
-
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -12,6 +10,7 @@
 #include <variant>
 #include <vector>
 
+#include "donner/base/encoding/JpegDecoder.h"
 #include "donner/base/encoding/PngDecoder.h"
 #include "donner/svg/resources/GifAnimation.h"
 #include "donner/svg/resources/RasterImageDecoder.h"
@@ -73,14 +72,6 @@ bool IsWebp(std::span<const uint8_t> data) {
 /// Returns true if \p data begins with the JPEG magic bytes.
 bool IsJpeg(std::span<const uint8_t> data) {
   return data.size() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;
-}
-
-std::optional<int> StbiInputLength(size_t byteCount) {
-  if (byteCount > static_cast<size_t>(std::numeric_limits<int>::max())) {
-    return std::nullopt;
-  }
-
-  return static_cast<int>(byteCount);
 }
 
 std::optional<size_t> RgbaByteSize(int width, int height) {
@@ -148,22 +139,49 @@ std::variant<details::RasterImageInfo, UrlLoaderError> ReadGifHeader(
   return CheckImageSize(width, height, decodedLimit);
 }
 
-/// Reads the size of a JPEG image without decoding it. After success, the length of the file fits
-/// in an int, as stb_image requires.
-std::variant<details::RasterImageInfo, UrlLoaderError> ReadJpegHeader(
-    std::span<const uint8_t> fileContents, size_t decodedLimit) {
-  const std::optional<int> inputLength = StbiInputLength(fileContents.size());
-  if (!inputLength.has_value()) {
-    return UrlLoaderError::DataCorrupt;
-  }
+/**
+ * Returns how much working memory the loader accepts for a JPEG image whose pixels need at most
+ * \p decodedLimit bytes.
+ *
+ * It is large enough for each such image. \ref JpegDecoder::Header::workingBytes is at most
+ * `25 / 8 * n * (width + 7) * (height + 7) + n * (width + 3) + kFixedWorkingBytes` for `n`
+ * components, and there are at most 4. That is `25 / 8 * (4 * width * height)`, or 25/8 of the size
+ * of the pixels, plus terms that are largest at \ref kMaxImageDimension.
+ */
+std::uint64_t JpegWorkingMemoryLimit(size_t decodedLimit) {
+  constexpr std::uint64_t kDimension = kMaxImageDimension;
+  constexpr std::uint64_t kMaxPixelBytes = 4 * kDimension * kDimension;
+  constexpr std::uint64_t kPaddingBytes = 4 * 7 * (kDimension + kDimension + 7);
+  constexpr std::uint64_t kRowBytes = 4 * (kDimension + 3);
+  const std::uint64_t paddedBytes =
+      std::min<std::uint64_t>(decodedLimit, kMaxPixelBytes) + kPaddingBytes;
+  return 25 * paddedBytes / 8 + kRowBytes + JpegDecoder::kFixedWorkingBytes;
+}
 
-  int width = 0;
-  int height = 0;
-  int channels = 0;
-  if (stbi_info_from_memory(fileContents.data(), *inputLength, &width, &height, &channels) == 0) {
+/// The header of a JPEG image that is within the limits of the loader.
+struct JpegImageInfo {
+  details::RasterImageInfo image;  //!< Size of the image.
+  std::uint64_t workingBytes = 0;  //!< Memory that decoding needs besides the pixels.
+};
+
+/// Reads the size of a JPEG image without decoding it.
+std::variant<JpegImageInfo, UrlLoaderError> ReadJpegHeader(std::span<const uint8_t> fileContents,
+                                                           size_t decodedLimit) {
+  const std::variant<JpegDecoder::Header, JpegDecoder::Error> result =
+      JpegDecoder::ReadHeader(fileContents);
+  const auto* header = std::get_if<JpegDecoder::Header>(&result);
+  if (header == nullptr) {
     return UrlLoaderError::DataCorrupt;
   }
-  return CheckImageSize(width, height, decodedLimit);
+  const auto size = CheckImageSize(static_cast<int>(header->width),
+                                   static_cast<int>(header->height), decodedLimit);
+  if (const auto* error = std::get_if<UrlLoaderError>(&size)) {
+    return *error;
+  }
+  if (header->workingBytes > JpegWorkingMemoryLimit(decodedLimit)) {
+    return UrlLoaderError::ResourceTooLarge;
+  }
+  return JpegImageInfo{std::get<details::RasterImageInfo>(size), header->workingBytes};
 }
 
 /// Limits for an animation whose canvas is admitted at up to \p decodedLimit bytes.
@@ -350,32 +368,21 @@ std::variant<ImageResource, UrlLoaderError> LoadJpegImage(
   if (const auto* error = std::get_if<UrlLoaderError>(&header)) {
     return *error;
   }
-  const details::RasterImageInfo& info = std::get<details::RasterImageInfo>(header);
-  if (decodedImageAdmission && !decodedImageAdmission(info.rgbaBytes)) {
+  const JpegImageInfo& info = std::get<JpegImageInfo>(header);
+  if (decodedImageAdmission && !decodedImageAdmission(info.image.rgbaBytes)) {
     decodedImageAdmissionRefused = true;
     return UrlLoaderError::ResourceTooLarge;
   }
 
-  int width = 0;
-  int height = 0;
-  int channels = 0;
-  uint8_t* data = stbi_load_from_memory(fileContents.data(), static_cast<int>(fileContents.size()),
-                                        &width, &height, &channels, /*desired_channels=*/4);
-  if (!data) {
-    return UrlLoaderError::DataCorrupt;
-  }
-  if (width != info.width || height != info.height) {
-    stbi_image_free(data);
-    return UrlLoaderError::DataCorrupt;
-  }
-
   ImageResource result;
-  result.data = std::vector<uint8_t>(data, data + info.rgbaBytes);
-  result.width = width;
-  result.height = height;
-
-  stbi_image_free(data);
-
+  result.data.resize(info.image.rgbaBytes);
+  result.width = info.image.width;
+  result.height = info.image.height;
+  if (const std::optional<JpegDecoder::Error> error =
+          JpegDecoder::Decode(fileContents, result.data, info.workingBytes)) {
+    return *error == JpegDecoder::Error::WorkingMemoryExceeded ? UrlLoaderError::ResourceTooLarge
+                                                               : UrlLoaderError::DataCorrupt;
+  }
   return result;
 }
 
@@ -429,7 +436,10 @@ std::optional<RasterImageInfo> InspectRasterImage(std::span<const std::uint8_t> 
   } else if (IsGif(encoded)) {
     header = ReadGifHeader(encoded, decodedLimit);
   } else if (IsJpeg(encoded)) {
-    header = ReadJpegHeader(encoded, decodedLimit);
+    const auto jpegHeader = ReadJpegHeader(encoded, decodedLimit);
+    if (const auto* jpeg = std::get_if<JpegImageInfo>(&jpegHeader)) {
+      header = jpeg->image;
+    }
   }
   const auto* info = std::get_if<RasterImageInfo>(&header);
   return info ? std::optional(*info) : std::nullopt;
