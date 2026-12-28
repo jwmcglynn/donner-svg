@@ -2642,6 +2642,7 @@ TEST_F(RendererRegressionTests, ReferenceContractObsoleteIccPaintRejectsWholeDec
 
 // SVG 2 has no `font` presentation attribute, so the attribute leaves the cascade unchanged.
 TEST_F(RendererRegressionTests, ReferenceContractFontAttributeIsIgnored) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument attribute = instantiateSubtree(R"svg(
     <text x="4" y="38" font-family="Noto Sans" font="bold italic 28px Noto Sans">Ab</text>)svg",
                                              {}, Vector2i(64, 64));
@@ -2724,6 +2725,7 @@ TEST_F(RendererRegressionTests, FontVariationSettingsWidthAndOpticalSizingApplyT
 // SVG 2 keeps glyph-orientation-vertical="0" as an alias of text-orientation: upright. Latin
 // letters in vertical text are otherwise set sideways, so that control must differ.
 TEST_F(RendererRegressionTests, GlyphOrientationVerticalZeroDrawsUprightGlyphs) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const auto render = [](std::string_view orientation) {
     SVGDocument document = instantiateSubtree(
         std::string(R"svg(<text x="32" y="4" font-family="Noto Sans" font-size="20"
@@ -2760,6 +2762,7 @@ TEST_F(RendererRegressionTests, GlyphOrientationVerticalZeroDrawsUprightGlyphs) 
 }
 
 TEST_F(RendererRegressionTests, ReferenceContractStyleFontShorthandMatchesLonghands) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument shorthand = instantiateSubtree(R"svg(
     <text x="4" y="38" style="font: bold italic 28px Noto Sans">Ab</text>)svg",
                                              {}, Vector2i(64, 64));
@@ -4457,6 +4460,9 @@ TEST_F(RendererRegressionTests, FeImageDrawsTheLastElementsReferencedContent) {
                R"svg(<text x="-9" y="50" font-size="100"><tspan fill="green">I</tspan>)svg"
                "</text>"},
        }) {
+    if (testCase.name == "text_tspan_pattern" && !IsTextBuiltIn()) {
+      continue;
+    }
     SVGDocument expectedDocument =
         ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)svg" +
                  std::string(testCase.expectedShape) + "</svg>");
@@ -5914,6 +5920,7 @@ TEST_F(RendererRegressionTests, FontPropertiesDoNotChangeReducedCrosshair) {
 }
 
 TEST_F(RendererRegressionTests, FontSizeAdjustMatchesExplicitUsedSize) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument adjusted = instantiateSubtree(R"(
     <svg viewBox="0 0 200 200" font-family="Noto Sans" font-size="64">
       <text x="100" y="100" text-anchor="middle" font-size-adjust="0.3">Text</text>
@@ -6011,6 +6018,7 @@ TEST_F(RendererRegressionTests, AutomaticCanvasFallbackHonorsPreserveAspectRatio
 }
 
 TEST_F(RendererRegressionTests, FontSizeAdjustDecorationMatchesExplicitDeclaringSize) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   for (const std::string decoration : {"underline", "overline", "line-through"}) {
     for (bool childOverride : {false, true}) {
       SCOPED_TRACE(decoration);
@@ -6045,6 +6053,7 @@ TEST_F(RendererRegressionTests, FontSizeAdjustDecorationMatchesExplicitDeclaring
 }
 
 TEST_F(RendererRegressionTests, ZeroAdjustedDecorationDoesNotUseDescendantSize) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument decorated = instantiateSubtree(R"(
     <svg viewBox="0 0 200 200" font-family="Noto Sans">
       <text x="30" y="100" font-size="64" font-size-adjust="0" text-decoration="underline">
@@ -6069,6 +6078,7 @@ TEST_F(RendererRegressionTests, ZeroAdjustedDecorationDoesNotUseDescendantSize) 
 }
 
 TEST_F(RendererRegressionTests, FontShorthandMatchesExpandedLonghands) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument shorthand = instantiateSubtree(R"(
     <svg viewBox="0 0 200 200">
       <g style="font: italic bold 200px serif; font-kerning: none; font-size-adjust: 0.3">
@@ -6099,6 +6109,7 @@ TEST_F(RendererRegressionTests, FontShorthandMatchesExpandedLonghands) {
 // exactly as spans naming each face would. Mplus 1p has CJK and Latin but no Arabic; Amiri has
 // the Arabic word. Each tspan boundary here sits between faces, where no kerning applies.
 TEST_F(RendererRegressionTests, MixedScriptSpanMatchesSpansNamingEachFace) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   constexpr std::string_view kCjk = "&#x65E5;&#x672C; ";
   constexpr std::string_view kArabic = "&#x62F;&#x627;&#x644;";
   for (const std::string_view writingMode : {"horizontal-tb", "vertical-rl"}) {
