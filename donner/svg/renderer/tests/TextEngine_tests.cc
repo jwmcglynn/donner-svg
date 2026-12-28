@@ -8334,10 +8334,81 @@ TEST(TextEngineTest, UseOccurrencesCacheExplicitLineHeightAndTwoLhAndWrapPreflig
   EXPECT_EQ(familyProvider.missingFamilyCalls, 0);
 }
 
+struct FirstLineSplitCase {
+  std::string_view name;
+  int inlineSizePx;
+  std::string_view firstText;
+  std::vector<double> firstDx;
+  std::vector<double> restDx;
+  std::vector<double> firstRotate;
+  std::vector<double> restRotate;
+};
+
+class FirstLineSplitTest : public testing::TestWithParam<FirstLineSplitCase> {};
+
+TEST_P(FirstLineSplitTest, DividesTheListsOfEachCharacterAtTheBreak) {
+  const FirstLineSplitCase& param = GetParam();
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+        <style>text::first-line { fill: red; }</style>
+        <text id="t" font-size="20" dx="0 .01 .02 .03 .04 .05 .06 .07 .08 .09 .1"
+              rotate="1 2 3 4 5 6" style="inline-size: )" +
+          std::to_string(param.inlineSizePx) + R"(px">aaa bbb ccc</text>
+      </svg>)",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  const auto textElement = document.querySelector("#t");
+  ASSERT_THAT(textElement, testing::Optional(testing::_));
+  const EntityHandle root = textElement->entityHandle();
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(root, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(root.entity());
+  engine.resolvePerSpanLayoutStyles(root, text);
+
+  const auto lengths = [](const auto& list) {
+    std::vector<double> values;
+    for (const auto& length : list) {
+      values.push_back(length ? length->value : -1.0);
+    }
+    return values;
+  };
+  ASSERT_THAT(text.spans, SizeIs(2));
+  EXPECT_EQ(std::string_view(text.spans[0].text), param.firstText);
+  EXPECT_THAT(lengths(text.spans[0].dxList),
+              testing::Pointwise(testing::DoubleNear(1e-9), param.firstDx));
+  EXPECT_THAT(lengths(text.spans[1].dxList),
+              testing::Pointwise(testing::DoubleNear(1e-9), param.restDx));
+  EXPECT_THAT(text.spans[0].dxListOwners, SizeIs(param.firstDx.size()));
+  EXPECT_THAT(text.spans[1].dxListOwners, SizeIs(param.restDx.size()));
+  EXPECT_THAT(text.spans[0].rotateList, testing::ElementsAreArray(param.firstRotate));
+  EXPECT_THAT(text.spans[1].rotateList, testing::ElementsAreArray(param.restRotate));
+}
+
+INSTANTIATE_TEST_SUITE_P(Breaks, FirstLineSplitTest,
+                         testing::Values(FirstLineSplitCase{"Early",
+                                                            45,
+                                                            "aaa ",
+                                                            {0, .01, .02, .03},
+                                                            {.04, .05, .06, .07, .08, .09, .1},
+                                                            {1, 2, 3, 4},
+                                                            {5, 6}},
+                                         FirstLineSplitCase{"Late",
+                                                            85,
+                                                            "aaa bbb ",
+                                                            {0, .01, .02, .03, .04, .05, .06, .07},
+                                                            {.08, .09, .1},
+                                                            {1, 2, 3, 4, 5, 6},
+                                                            {6}}),
+                         [](const auto& info) { return std::string(info.param.name); });
+
 TEST(TextEngineTest, MeasuringUseOccurrencesOfWrappedFirstLineTextIsBounded) {
-  // The position lists of the text take about 1 MiB, and each occurrence needs its own.
-  constexpr int kCharacters = 10000;
-  constexpr int kOccurrences = 40;
+  // The position lists of the text take about 70 KiB, and each occurrence needs its own.
+  constexpr int kCharacters = 500;
+  constexpr int kOccurrences = 10;
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300">
@@ -8353,6 +8424,10 @@ TEST(TextEngineTest, MeasuringUseOccurrencesOfWrappedFirstLineTextIsBounded) {
   ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
+  components::StyleResourceBudget::Limits limits;
+  limits.occurrenceTextCopyBytes = 256 * 1024;
+  registry.ctx().erase<components::StyleResourceBudget>();
+  registry.ctx().emplace<components::StyleResourceBudget>(limits);
   FontManager fontManager(registry);
   TextEngine engine = MakeScriptedEngine(registry, fontManager);
   const auto text = document.querySelector("#t");

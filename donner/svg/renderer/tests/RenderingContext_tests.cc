@@ -33,8 +33,10 @@
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGAccessibilityQuery.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/IdComponent.h"
@@ -3798,6 +3800,8 @@ TEST_F(RenderingContextTest, TransformQueriesAfterMovesLeaveDocumentStyleBudgetU
       </defs>
       <g id="moved" style="transform-box: fill-box" clip-path="url(#clip)">
         <use id="inner" href="#t"/>
+        <rect id="box" width="20" height="20"/>
+        <image id="picture" width="20" height="20"/>
       </g>
     </svg>
   )svg");
@@ -3805,6 +3809,8 @@ TEST_F(RenderingContextTest, TransformQueriesAfterMovesLeaveDocumentStyleBudgetU
   RenderingContext context(registry);
   context.instantiateRenderTree(false, warningSink_);
 
+  const SVGGeometryElement box = document.querySelector("#box")->cast<SVGGeometryElement>();
+  const SVGImageElement picture = document.querySelector("#picture")->cast<SVGImageElement>();
   SVGGraphicsElement moved = document.querySelector("#moved")->cast<SVGGraphicsElement>();
   const SVGGraphicsElement inner = document.querySelector("#inner")->cast<SVGGraphicsElement>();
   double offset = 0.0;
@@ -3831,6 +3837,87 @@ TEST_F(RenderingContextTest, TransformQueriesAfterMovesLeaveDocumentStyleBudgetU
          move();
          EXPECT_THAT(moved.resolvedSimpleClipPathOutline(128, 256, 16384),
                      testing::Optional(testing::_));
+       }},
+      {"SVGGeometryElement::worldBounds",
+       [&] {
+         move();
+         EXPECT_THAT(box.worldBounds(), testing::Optional(testing::_));
+       }},
+      {"SVGGeometryElement::isPointInStroke",
+       [&] {
+         move();
+         (void)box.isPointInStroke(Vector2d());
+       }},
+      {"SVGImageElement::worldBounds",
+       [&] {
+         move();
+         EXPECT_THAT(picture.worldBounds(), testing::Optional(testing::_));
+       }},
+  };
+  for (const Query& query : queries) {
+    SCOPED_TRACE(query.name);
+    query.run();
+    const auto* documentBudget = registry.ctx().find<StyleResourceBudget>();
+    ASSERT_THAT(documentBudget, NotNull());
+    const std::size_t before = documentBudget->declarationByteWork();
+    query.run();
+    EXPECT_THAT(documentBudget->declarationByteWork(), Eq(before));
+    EXPECT_THAT(PseudoStyleBytesOf(registry, query.run), Gt(0u))
+        << "This query resolves no pseudo-element style, so the check above shows nothing.";
+  }
+}
+
+/// The transform of an element that is not rendered is computed by the query itself, not by the
+/// preparation before it. That measures the text of a sibling again after each move.
+TEST_F(RenderingContextTest, QueriesNextToUnrenderedTextLeaveDocumentStyleBudgetUnchanged) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <style>text::first-letter { font-size: 100px; }</style>
+      <defs><text id="t" x="10" y="100" font-size="10">AAAA</text></defs>
+      <g id="moved">
+        <defs>
+          <g transform="scale(2)" style="transform-box: fill-box">
+            <use href="#t"/>
+            <rect id="source" width="20" height="20"/>
+            <svg id="nested" width="20" height="20"><rect id="inside" width="5" height="5"/></svg>
+          </g>
+        </defs>
+        <use id="u" href="#source"/>
+        <use id="other" href="#source"/>
+      </g>
+    </svg>
+  )svg");
+  Registry& registry = document.registry();
+  RenderingContext context(registry);
+  context.instantiateRenderTree(false, warningSink_);
+
+  SVGGraphicsElement moved = document.querySelector("#moved")->cast<SVGGraphicsElement>();
+  const SVGUseElement use = document.querySelector("#u")->cast<SVGUseElement>();
+  const SVGSVGElement nested = document.querySelector("#nested")->cast<SVGSVGElement>();
+  const SVGElement inside = *document.querySelector("#inside");
+  double offset = 0.0;
+  const auto move = [&] { moved.setTransform(Transform2d::Translate(++offset, 0.0)); };
+
+  struct Query {
+    std::string_view name;
+    std::function<void()> run;
+  };
+  const std::vector<Query> queries{
+      {"instanceReference",
+       [&] {
+         move();
+         EXPECT_TRUE(use.instanceReference().has_value());
+       }},
+      {"sharedInstanceTransforms",
+       [&] {
+         move();
+         EXPECT_THAT(use.sharedInstanceTransforms(), testing::SizeIs(1));
+       }},
+      {"checkIntersection",
+       [&] {
+         move();
+         (void)nested.checkIntersection(inside, Box2d::FromXYWH(0, 0, 10, 10));
        }},
   };
   for (const Query& query : queries) {
