@@ -14,6 +14,7 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/DonnerController.h"
+#include "donner/svg/SVGAnimationElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/parser/SVGParser.h"
 
@@ -564,6 +565,51 @@ TEST_P(DonnerControllerEventsTest, ClickStartsAnAnimation) {
   EXPECT_THAT(document.animationEvents(-1, 10).events, testing::SizeIs(2));
 }
 
+/// An animation that starts at a click on the first group, and one for the second group.
+class DonnerControllerAnimationPathTest : public DonnerControllerEventsTest {
+protected:
+  void SetUp() override {
+    document = ParseDocument(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" id="root" viewBox="0 0 100 100">
+        <g id="before"><rect id="a" width="20" height="20"/></g>
+        <g id="after"/>
+        <rect y="50" width="20" height="20">
+          <animate id="forBefore" attributeName="x" to="50" dur="1s" begin="before.click"/>
+          <animate id="forAfter" attributeName="y" to="60" dur="1s" begin="after.click"/>
+        </rect>
+      </svg>)");
+    document.setThreadingMode(GetParam());
+    controller = DonnerController(document);
+  }
+
+  void click() {
+    controller.dispatchPointerEvent(Action::Down, kInA);
+    controller.dispatchPointerEvent(Action::Up, kInA);
+  }
+
+  /// Get the start time of an animation, or nullopt if it does not start.
+  std::optional<double> startOf(std::string_view id) {
+    const auto start = element(id).cast<SVGAnimationElement>().getStartTime();
+    return start.has_value() ? std::make_optional(start.value()) : std::nullopt;
+  }
+};
+
+TEST_P(DonnerControllerAnimationPathTest, ListenerThatMovesTheTargetKeepsThePath) {
+  element("a").addEventListener("click", [this](DomEvent&) {
+    EXPECT_THAT(element("after").appendChild(element("a")).has_value(), Eq(true));
+  });
+  click();
+  EXPECT_THAT(startOf("forBefore"), Optional(0.0));
+  EXPECT_THAT(startOf("forAfter"), Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerAnimationPathTest, ListenerThatRemovesTheTargetKeepsThePath) {
+  element("a").addEventListener("click", [this](DomEvent&) { element("a").remove(); });
+  click();
+  EXPECT_THAT(startOf("forBefore"), Optional(0.0));
+  EXPECT_THAT(startOf("forAfter"), Eq(std::nullopt));
+}
+
 /// Two instances of a group that has two shapes, one of them in a link.
 class DonnerControllerUseEventsTest : public DonnerControllerEventsTest {
 protected:
@@ -860,6 +906,7 @@ TEST_P(DonnerControllerNestedUseEventsTest, MoveBetweenAnElementAndItsInstance) 
 }
 
 INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerEventsTest, kThreadingModes);
+INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerAnimationPathTest, kThreadingModes);
 INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerUseEventsTest, kThreadingModes);
 INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerNestedUseEventsTest, kThreadingModes);
 
