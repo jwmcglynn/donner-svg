@@ -6114,7 +6114,22 @@ test("browser File Open uses the native file picker", async ({ page }) => {
   await expect(page).toHaveTitle(/picked-art\.svg/);
 });
 
+/** Whether the page would ask before it is left now. */
+function asksBeforeLeaving(page: Page): Promise<boolean> {
+  return page.evaluate(() =>
+    !window.dispatchEvent(new Event("beforeunload", { cancelable: true }))
+  );
+}
+
 test("leaving the page asks only while there are unsaved edits", async ({ page }) => {
+  await page.addInitScript(() => {
+    const source =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"260\"><rect id=\"picked\" x=\"40\" y=\"40\" width=\"140\" height=\"90\" fill=\"lime\"/></svg>";
+    (window as Window & { showOpenFilePicker?: unknown }).showOpenFilePicker = async () => [{
+      name: "picked-art.svg",
+      getFile: async () => new File([source], "picked-art.svg", { type: "image/svg+xml" }),
+    }];
+  });
   const questions: string[] = [];
   page.on("dialog", async (dialog) => {
     questions.push(dialog.type());
@@ -6122,21 +6137,52 @@ test("leaving the page asks only while there are unsaved edits", async ({ page }
   });
   await openEditor(page, { postInitializationDwellMs: 0 });
   await page.locator("canvas#canvas").focus();
-  const asksBeforeLeaving = () =>
-    page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
-  expect(await asksBeforeLeaving()).toBe(false);
+  await page.keyboard.press("Control+o");
+  await expect(page).toHaveTitle(/picked-art\.svg/);
+  await expectLayerThumbnailsToSettle(page, { message: "the chosen file is drawn", rows: 1 });
+  expect(await asksBeforeLeaving(page)).toBe(false);
 
   await page.keyboard.press("Control+a");
   await page.keyboard.press("Delete");
   await expect(page).toHaveTitle(/^\u25cf /);
-  await expect.poll(asksBeforeLeaving).toBe(true);
+  await expect.poll(() => asksBeforeLeaving(page)).toBe(true);
   await page.close({ runBeforeUnload: true });
   await expect.poll(() => questions).toEqual(["beforeunload"]);
   expect(page.isClosed()).toBe(false);
 
   await page.keyboard.press("Control+z");
   await expect(page).not.toHaveTitle(/^\u25cf /);
-  await expect.poll(asksBeforeLeaving).toBe(false);
+  await expect.poll(() => asksBeforeLeaving(page)).toBe(false);
+});
+
+test("leaving the page asks while a chosen file is being written", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = window as Window & {
+      __finishWrite?: () => void;
+      showSaveFilePicker?: unknown;
+    };
+    state.showSaveFilePicker = async () => ({
+      name: "slow-art.svg",
+      createWritable: async () => ({
+        write: () => new Promise<void>((resolve) => { state.__finishWrite = resolve; }),
+        close: async () => {},
+        abort: async () => {},
+      }),
+    });
+  });
+  await openEditor(page, { postInitializationDwellMs: 0 });
+  await page.locator("canvas#canvas").focus();
+  expect(await asksBeforeLeaving(page)).toBe(false);
+
+  await page.keyboard.press("Control+Shift+s");
+  await expect.poll(() =>
+    page.evaluate(() => typeof (window as Window & { __finishWrite?: () => void }).__finishWrite)
+  ).toBe("function");
+  await expect.poll(() => asksBeforeLeaving(page)).toBe(true);
+
+  await page.evaluate(() => (window as Window & { __finishWrite?: () => void }).__finishWrite!());
+  await expect(page).toHaveTitle(/slow-art\.svg/);
+  await expect.poll(() => asksBeforeLeaving(page)).toBe(false);
 });
 
 test("browser Save As writes through the native save picker", async ({ page }) => {

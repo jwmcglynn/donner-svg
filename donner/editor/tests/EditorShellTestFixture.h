@@ -574,6 +574,10 @@ public:
     return shell.nextPasteErrorWake();
   }
 
+  static std::optional<float> NextDiscardChangesPromptWake(const EditorShell& shell) {
+    return shell.nextDiscardChangesPromptWake();
+  }
+
   static std::size_t SampleThumbnailCursor(const EditorShell& shell) {
     return shell.sampleThumbnailGenerationCursor_;
   }

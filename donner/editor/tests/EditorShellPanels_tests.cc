@@ -1910,47 +1910,128 @@ TEST(EditorShellTest, EscapeCancelsTheCloseQuestion) {
   EXPECT_TRUE(EditorShellTestAccess::App(shell).isDirty());
 }
 
-TEST(EditorShellTest, CloseQuestionWaitsForTheDeleteQuestion) {
-  gui::EditorWindow window(LayersPanelWindowOptions("Close question after delete question"));
-  if (!window.valid()) {
-    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
-  }
-  constexpr std::string_view kReferencedSvg = R"svg(
+constexpr std::string_view kDeleteQuestionSvg = R"svg(
 <svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
   <rect id="target" width="40" height="24"/>
   <use id="copy" href="#target" x="50"/>
 </svg>
 )svg";
-  EditorShell shell(window, OptionsWithSource(kReferencedSvg, "referenced.svg"));
-  ASSERT_TRUE(shell.valid());
+
+/// Mark the document of \ref kDeleteQuestionSvg as edited, and show the Layers panel's question
+/// about deleting its referenced element.
+void ShowDeleteQuestion(gui::EditorWindow& window, EditorShell& shell) {
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
   EditorApp& app = EditorShellTestAccess::App(shell);
   app.markDirty();
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Ne(std::nullopt));
   app.setSelection(*target);
-  LayersPanel& layers = EditorShellTestAccess::Layers(shell);
-  ASSERT_EQ(layers.requestDeleteSelection(app),
+  ASSERT_EQ(EditorShellTestAccess::Layers(shell).requestDeleteSelection(app),
             LayersPanel::DeleteRequestResult::NeedsConfirmation);
   for (int frame = 0; frame < 3; ++frame) {
     RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
   }
+  ASSERT_THAT(ImGui::GetTopMostPopupModal(), testing::NotNull());
+}
+
+TEST(EditorShellTest, CloseQuestionWaitsForTheDeleteQuestion) {
+  gui::EditorWindow window(LayersPanelWindowOptions("Close question after delete question"));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kDeleteQuestionSvg, "referenced.svg"));
+  ASSERT_TRUE(shell.valid());
+  ASSERT_NO_FATAL_FAILURE(ShowDeleteQuestion(window, shell));
   const ImGuiWindow* const deleteQuestion = ImGui::GetTopMostPopupModal();
-  ASSERT_THAT(deleteQuestion, testing::NotNull());
 
   glfwSetWindowShouldClose(window.rawHandle(), GLFW_TRUE);
   ASSERT_FALSE(shell.readyToClose());
   for (int frame = 0; frame < 3; ++frame) {
     RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
     EXPECT_EQ(ImGui::GetTopMostPopupModal(), deleteQuestion);
+    EXPECT_THAT(EditorShellTestAccess::NextDiscardChangesPromptWake(shell),
+                testing::Eq(std::nullopt))
+        << "Nothing changes until the delete question is answered, so frames must not spin.";
   }
   EXPECT_FALSE(IsDialogShown(kDiscardDialog));
 
   ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
   ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
-  EXPECT_THAT(layers.pendingDeletePrompt(), testing::Eq(std::nullopt));
+  EXPECT_THAT(EditorShellTestAccess::Layers(shell).pendingDeletePrompt(),
+              testing::Eq(std::nullopt));
   EXPECT_TRUE(RunFramesUntilDialogShown(window, shell, kDiscardDialog));
+}
+
+TEST(EditorShellTest, CloseAsksAfterThePanelOfTheDeleteQuestionDisappears) {
+  gui::EditorWindow window(LayersPanelWindowOptions("Close question without the delete question"));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kDeleteQuestionSvg, "referenced.svg"));
+  ASSERT_TRUE(shell.valid());
+  ASSERT_NO_FATAL_FAILURE(ShowDeleteQuestion(window, shell));
+  const ImGuiWindow* const deleteQuestion = ImGui::GetTopMostPopupModal();
+
+  // The compact layout has no Layers panel, so nobody can answer the delete question there.
+  glfwSetWindowSize(window.rawHandle(), 320, 400);
+  for (const tests::HangGuard guard; guard.active() && deleteQuestion->Active;) {
+    window.pollEvents();
+    RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  }
+  ASSERT_FALSE(deleteQuestion->Active) << "Premise: the panel is no longer drawn.";
+
+  glfwSetWindowShouldClose(window.rawHandle(), GLFW_TRUE);
+  ASSERT_FALSE(shell.readyToClose());
+  EXPECT_TRUE(RunFramesUntilDialogShown(window, shell, kDiscardDialog));
+}
+
+TEST(EditorShellTest, CloseQuestionAsksForTheFramesItNeeds) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  ASSERT_NO_FATAL_FAILURE(MakeUnsavedEdit(shell));
+  EXPECT_THAT(EditorShellTestAccess::NextDiscardChangesPromptWake(shell),
+              testing::Eq(std::nullopt));
+
+  glfwSetWindowShouldClose(window.rawHandle(), GLFW_TRUE);
+  ASSERT_FALSE(shell.readyToClose());
+  EXPECT_THAT(EditorShellTestAccess::NextDiscardChangesPromptWake(shell), testing::Optional(0.0f));
+  // The first frame only measures the question, so it has to ask for the second one.
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_THAT(EditorShellTestAccess::NextDiscardChangesPromptWake(shell), testing::Optional(0.0f));
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_TRUE(IsDialogShown(kDiscardDialog));
+  EXPECT_THAT(EditorShellTestAccess::NextDiscardChangesPromptWake(shell),
+              testing::Eq(std::nullopt));
+}
+
+TEST(EditorShellTest, FileChosenAfterACloseRequestOpensInsteadOfClosing) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  ASSERT_NO_FATAL_FAILURE(MakeUnsavedEdit(shell));
+
+  glfwSetWindowShouldClose(window.rawHandle(), GLFW_TRUE);
+  ASSERT_FALSE(shell.readyToClose());
+  ASSERT_TRUE(RunFramesUntilDialogShown(window, shell, kDiscardDialog));
+  EditorShellTestAccess::DeliverBrowserFile(shell, "other.svg", std::string(kOtherSvg));
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  ASSERT_NO_FATAL_FAILURE(ClickDiscardButton(window, shell));
+
+  EXPECT_FALSE(window.shouldClose()) << "The later request replaces the earlier one.";
+  EXPECT_FALSE(shell.readyToClose());
+  EXPECT_THAT(EditorShellTestAccess::App(shell).document().document().querySelector("#other"),
+              testing::Ne(std::nullopt));
+  glfwSetWindowShouldClose(window.rawHandle(), GLFW_FALSE);
 }
 
 struct OpenFileCase {

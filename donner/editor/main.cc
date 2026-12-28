@@ -23,7 +23,7 @@
 #include "donner/gpu/browser/BrowserGpuOwner.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 
-// The app pthread's JS context has no `window`, so the frame-scheduling flag,
+// INVARIANT: The app pthread's JS context has no `window`, so the frame-scheduling flag,
 // the frame-loop probe surface, and the pinch policy publication all route
 // through the main-thread bridge instead of `EM_JS`. `callbacks` is counted
 // locally and flushed with the next sample rather than proxied per rAF tick.
@@ -73,10 +73,10 @@ std::string EmbeddedBytesToString(std::span<const unsigned char> bytes) {
 }
 
 #ifndef __EMSCRIPTEN__
-// Scoped per-user path for the ImGui settings (.ini) file that persists the
-// editor's dock layout and window state across sessions. Returns an empty string
-// if no writable config directory can be resolved, in which case the editor
-// keeps its settings in-memory and always starts from the default layout.
+/// Scoped per-user path for the ImGui settings (.ini) file that persists the
+/// editor's dock layout and window state across sessions. Returns an empty string
+/// if no writable config directory can be resolved, in which case the editor
+/// keeps its settings in-memory and always starts from the default layout.
 std::string ScopedImguiIniPath() {
   std::error_code ec;
   std::filesystem::path configDir;
@@ -106,7 +106,7 @@ void RunEditorFrame(
     donner::editor::gui::EditorWindow& window, donner::editor::EditorShell& shell,
     donner::editor::EditorFrameKind frameKind = donner::editor::EditorFrameKind::Scheduled) {
 #ifndef __EMSCRIPTEN__
-  // Desktop frames block here until input or the shell's idle timer. The
+  // INVARIANT: Desktop frames block here until input or the shell's idle timer. The
   // browser build must NOT: its scheduler is the animation-frame tick that
   // called this function, and a blocking wait inside that tick deadlocks the
   // demand-driven loop the first time no DOM event is pending. The wake
@@ -158,11 +158,12 @@ struct WasmEditorLoopState {
   std::unique_ptr<donner::editor::gui::EditorWindow> window;
   std::unique_ptr<donner::editor::EditorShell> shell;
   std::optional<double> nextIdleWakeAtMs;
-  // Reentrancy guard for RunWasmEditorFrame; see the drop-nested-callback
-  // comment there.
+  /// Reentrancy guard for RunWasmEditorFrame; see the drop-nested-callback
+  /// comment there.
   bool frameActive = false;
-  // This must remain an indirect call. Binaryen otherwise folds the entire editor render path into
-  // the requestAnimationFrame callback, which Safari tier-compiles even while the editor is idle.
+  // INVARIANT: This must remain an indirect call. Binaryen otherwise folds the entire editor render
+  // path into the requestAnimationFrame callback, which Safari tier-compiles even while the editor
+  // is idle.
   RenderFrameCallback renderFrame = &RunEditorFrame;
 };
 
@@ -308,8 +309,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE int donner_test_gpu_owner_libc_wait() {
   if (!device) {
     return 0;
   }
-  // Every runtime device of the browser editor is a browser device: its Geode root opens only
-  // browser devices.
+  // INVARIANT: Every runtime device of the browser editor is a browser device: its Geode root opens
+  // only browser devices.
   const auto result = donner::editor::wasm::ExerciseGpuOwnerLibcWaitForTesting(
       std::shared_ptr<donner::gpu::browser::BrowserDevice>(
           device, &static_cast<donner::gpu::browser::BrowserDevice&>(device->runtimeDevice())));
@@ -463,7 +464,7 @@ bool ParseNativeEditorArguments(int argc, char** argv, std::optional<std::string
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg(argv[i]);
     if (arg == "--experimental") {
-      // Developer CLI contract: keep accepting this flag even when it is a
+      // INVARIANT: Developer CLI contract: keep accepting this flag even when it is a
       // no-op. Old repro scripts and launch aliases pass it, and removing it
       // breaks callers.
       continue;
