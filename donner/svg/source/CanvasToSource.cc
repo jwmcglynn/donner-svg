@@ -1785,8 +1785,7 @@ void SourceViewImpl::commitChanges() {
     document.handle()->bumpMutationRevision();
   }
   if (!drafts.empty() && !retryingDrafts) {
-    (void)retryDraftsImpl(/*allowFullDocumentReparse=*/false,
-                          ComputeCanvasRetryScope(pending, prologBytes));
+    (void)retryDraftsImpl(/*readWholeText=*/false, ComputeCanvasRetryScope(pending, prologBytes));
   }
 }
 

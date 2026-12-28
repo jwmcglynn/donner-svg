@@ -377,7 +377,9 @@ class RootContentTest : public testing::TestWithParam<RootCase> {};
 
 TEST_P(RootContentTest, IsReadWithTheTagEnd) {
   SourceView view = OpenView(GetParam().source);
+  const SVGElement root = view.document().svgElement();
   EXPECT_THAT(ApplyToPane(view, GetParam().edit), IsAccepted());
+  EXPECT_THAT(view.document().svgElement(), IsElement(root));
   EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
 }
 

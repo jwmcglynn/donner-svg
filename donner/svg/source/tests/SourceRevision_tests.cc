@@ -196,19 +196,21 @@ struct FullReadCase {
 
 class FullReadNextToADraftTest : public testing::TestWithParam<FullReadCase> {};
 
-/// The new document continues the revisions of the old one, and is one change.
+/// The document stays the same, and all drafts together are one change.
 TEST_P(FullReadNextToADraftTest, GrowsTheRevisionOnce) {
   SourceView view = OpenView(InSvg("<g>one<rect/>two</g><text>ab</text>"));
   Accept(view, {"ab", "cd"});
   Accept(view, {"cd", "ef"});
   GetParam().prepare(view);
   ASSERT_TRUE(view.hasDrafts());
+  const SVGElement text = Find(view.document(), "text");
   const std::uint64_t before = view.document().handle()->revision();
 
   Accept(view, GetParam().edit);
 
   EXPECT_THAT(view.sourceText(), testing::StartsWith("<!DOCTYPE svg>"));
   EXPECT_THAT(view.document().handle()->revision() - before, Eq(1u));
+  EXPECT_THAT(Find(view.document(), "text"), IsElement(text));
   EXPECT_THAT(DifferencesAfterSourceEdits(view, before), testing::IsEmpty());
 }
 

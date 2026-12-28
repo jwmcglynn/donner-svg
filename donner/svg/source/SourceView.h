@@ -45,10 +45,10 @@ struct SourceEdit {
   std::string replacement;
   /// Optional expected source version (`std::nullopt` skips the optimistic check).
   std::optional<std::uint64_t> expectedVersion;
-  /// When true, record a rejected edit as a draft without immediately retrying other drafts.
+  /// When true, record a rejected edit as a draft without retrying the drafts now and without
+  /// reading the whole text. An editor sets it while the user types, and calls
+  /// \ref SourceView::retryDrafts when the user pauses.
   bool deferDraftRetry = false;
-  /// When false, refuse retained-detached budget overflows instead of reparsing the whole document.
-  bool allowFullDocumentReparse = true;
 };
 
 /// Typed reason why a \ref SourceEdit was refused or stayed a draft.
@@ -59,7 +59,8 @@ enum class SourceEditFailureReason : std::uint8_t {
   InvalidRange,
   OverlapsDraft,
   IncrementalBudgetExhausted,
-  RequiresFullDocumentReparse,
+  NeedsWholeText,  ///< Only a read of the whole text can tell. \ref SourceView::retryDrafts does
+                   ///< it.
   SourceSizeLimit,
   TreeNodeLimit,
   TreeDepthLimit,

@@ -1,6 +1,9 @@
 #pragma once
 /// @file
 
+#include <cassert>
+#include <string_view>
+
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
@@ -86,6 +89,20 @@ public:
    * destroyed or its tag name is replaced.
    */
   const xml::XMLQualifiedName& tagName() const UTILS_LIFETIME_BOUND { return tagName_; }
+
+  /**
+   * Replace the qualified tag name to change its namespace prefix.
+   *
+   * The namespace and the local name of an element are part of its identity and must stay the same.
+   * An element whose local name or namespace changes is replaced by a new one instead. The caller
+   * must invalidate the styles, because a selector can name the prefix.
+   *
+   * @param tagName Tag name with the same local name.
+   */
+  void setTagName(const xml::XMLQualifiedNameRef& tagName) {
+    assert(tagName.name == std::string_view(tagName_.name) && "The local name must not change");
+    tagName_ = xml::XMLQualifiedName(RcString(tagName.namespacePrefix), RcString(tagName.name));
+  }
 
   /// Get the parent of this node, if it has one. Returns \c entt::null if this is the root.
   Entity parent() const { return parent_; }

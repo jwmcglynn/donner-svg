@@ -70,6 +70,7 @@ struct ValueCase {
 /// Apply the edits of \p param to \p source and compare after each one.
 void CheckValueCase(const std::string& source, const ValueCase& param) {
   SourceView view = OpenView(source);
+  const SVGElement root = view.document().svgElement();
   std::string expected = source;
   for (const TextEdit& edit : param.edits) {
     SCOPED_TRACE(edit.needle + " -> " + edit.replacement);
@@ -78,6 +79,7 @@ void CheckValueCase(const std::string& source, const ValueCase& param) {
     expected = ApplyToText(expected, edit);
     EXPECT_THAT(view.sourceText(), Eq(expected));
     EXPECT_THAT(DifferencesAfterSourceEdits(view, revision), IsEmpty());
+    EXPECT_THAT(view.document().svgElement(), IsElement(root));
   }
   EXPECT_THAT(ValueOf(view, param.id, param.attribute), Optional(Eq(param.expected)));
 }
@@ -133,6 +135,15 @@ class DoctypeEditTest : public testing::TestWithParam<ValueCase> {};
 
 TEST_P(DoctypeEditTest, HasTheValueOfAFreshParse) {
   CheckValueCase(DoctypeSource(), GetParam());
+}
+
+TEST_P(DoctypeEditTest, KeepsTheOtherElement) {
+  SourceView view = OpenView(DoctypeSource());
+  const SVGElement keep = view.document().querySelector("#keep").value();
+  for (const TextEdit& edit : GetParam().edits) {
+    EXPECT_THAT(ApplyToPane(view, edit), IsAccepted());
+  }
+  EXPECT_THAT(view.document().querySelector("#keep"), Optional(IsElement(keep)));
 }
 
 INSTANTIATE_TEST_SUITE_P(

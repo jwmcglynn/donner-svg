@@ -76,15 +76,6 @@ struct LocatedAttribute {
 /// Return true if any attached node in \p registry carries `fromEntityExpansion`.
 [[nodiscard]] bool RegistryHasEntityExpandedNodes(const Registry& registry, Entity rootEntity);
 
-/// Retained \ref SVGDocument::Settings preserved across any full-document reparse.
-struct RetainedDocumentSettings {
-  ProcessingMode processingMode = ProcessingMode::DynamicInteractive;
-  std::shared_ptr<ResourceLoaderInterface> resourceLoader;
-  std::shared_ptr<components::DocumentResourceFamilyBudget> resourceFamilyBudget;
-  RcString userAgentStylesheet;
-  SVGDocument::SvgParseCallback svgParseCallback;
-};
-
 /// Internal state of \ref SourceView, heap-allocated so moving \ref SourceView keeps the
 /// registered \ref donner::components::TreeObserver pointer valid.
 struct SourceViewImpl {
@@ -149,7 +140,7 @@ struct SourceViewImpl {
   };
 
   SourceViewImpl(SVGDocument doc, std::string text, std::size_t prolog, std::size_t epilog,
-                 const SourceView::Options& opts, RetainedDocumentSettings docSettings = {});
+                 const SourceView::Options& opts);
   ~SourceViewImpl();
 
   Registry& registry();
@@ -162,12 +153,15 @@ struct SourceViewImpl {
   /// Whether there are lengths, and the root element, the text in front of it and the text behind
   /// it fit into \ref sourceText. Then the range of every node is inside of the text.
   [[nodiscard]] bool hasLengthsInsideSource() const;
-  [[nodiscard]] SVGDocument::Settings buildDocumentSettings() const;
 
   Expected<void, DomError> checkChanges(std::vector<donner::components::TreeChange>& group);
   void commitChanges();
+  /// Try to accept drafts, and return how many were accepted.
+  ///
+  /// @param readWholeText Whether to read the whole pane text once if drafts are left at the end.
+  /// @param docScope Range of the accepted text that a draft has to touch to be tried on its own.
   std::size_t retryDraftsImpl(
-      bool allowFullDocumentReparse = true,
+      bool readWholeText,
       std::optional<std::pair<std::size_t, std::size_t>> docScope = std::nullopt);
   std::optional<ParseDiagnostic> projectElementSubtree(
       const xml::XMLNode& node, bool contentsReparsed,
@@ -191,7 +185,6 @@ struct SourceViewImpl {
   std::size_t prologBytes = 0;
   std::size_t epilogBytes = 0;
   SourceView::Options options;
-  RetainedDocumentSettings documentSettings;
   /// Encoding of the file that `sourceText` was decoded from.
   xml::XMLSourceEncoding sourceEncoding = xml::XMLSourceEncoding::Utf8;
   std::uint64_t sourceVersion = 0;
@@ -204,8 +197,6 @@ struct SourceViewImpl {
   bool retryingDrafts = false;
   bool hasDeferredDraftRetry = false;
   bool lengthsValid = false;
-  /// Whether the nodes no longer match the text. Then every edit stays a draft.
-  bool nodesDifferFromSource = false;
   SourceDraftList drafts;
   std::vector<SourceByteDelta> pendingByteDeltas;
   std::size_t pendingByteDeltasBytes = 0;

@@ -229,15 +229,10 @@ StructuredApplyResult TryApplyStructuredSourceEdit(EditorApp& app, std::string_v
       .end = edit.offset + edit.removedLength,
       .replacement = std::string(edit.replacement),
       .expectedVersion = sourceView.sourceVersion(),
-      .allowFullDocumentReparse = false,
   });
 
   if (result.limitExceeded) {
     return StructuredApplyResult{.keptAsDraft = true, .refusedAtLimit = true};
-  }
-  if (!result.applied && app.document().lastSourceEditFailureReason() ==
-                             svg::source::SourceEditFailureReason::RequiresFullDocumentReparse) {
-    return {};
   }
   if (result.applied && !result.diagnostic.has_value()) {
     RemapSelectionAfterStructuredSourceEdit(app, selectionTargets);

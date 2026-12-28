@@ -45,8 +45,9 @@ struct TextEdit {
 std::string ApplyToText(std::string text, const TextEdit& edit);
 
 /// Apply \p edit to the source pane of \p view.
-SourceEditResult ApplyToPane(SourceView& view, const TextEdit& edit,
-                             bool allowFullDocumentReparse = true);
+///
+/// @param whileTyping Whether other drafts and a read of the whole text wait for a pause.
+SourceEditResult ApplyToPane(SourceView& view, const TextEdit& edit, bool whileTyping = false);
 
 /// Print \p result for test failures. Found by GoogleTest.
 void PrintTo(const SourceEditResult& result, std::ostream* os);

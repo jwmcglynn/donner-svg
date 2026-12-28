@@ -28,7 +28,7 @@ std::string Source() {
 
 const TextEdit kSecondReference{"<rect", "<circle stroke='&paint;'"};
 
-/// The parameter tells whether the view may read the whole text again.
+/// The parameter tells whether the user types, so that a read of the whole text has to wait.
 class EntityPolicyTest : public testing::TestWithParam<bool> {};
 
 TEST_P(EntityPolicyTest, RefusesAReferenceOverTheLimit) {
@@ -54,9 +54,9 @@ TEST_P(EntityPolicyTest, RefusesAReferenceOverTheLimit) {
   EXPECT_THAT(DifferencesInContent(view), IsEmpty());
 }
 
-INSTANTIATE_TEST_SUITE_P(FullRead, EntityPolicyTest, testing::Bool(),
+INSTANTIATE_TEST_SUITE_P(Typing, EntityPolicyTest, testing::Bool(),
                          [](const testing::TestParamInfo<bool>& info) {
-                           return info.param ? "Allowed" : "NotAllowed";
+                           return info.param ? "WhileTyping" : "AtOnce";
                          });
 
 /// Without any allowed reference, a document can declare entities, and all other edits work.

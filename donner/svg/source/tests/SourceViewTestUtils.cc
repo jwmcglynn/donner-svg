@@ -193,8 +193,7 @@ std::string ApplyToText(std::string text, const TextEdit& edit) {
   return text.replace(start, edit.needle.size(), edit.replacement);
 }
 
-SourceEditResult ApplyToPane(SourceView& view, const TextEdit& edit,
-                             bool allowFullDocumentReparse) {
+SourceEditResult ApplyToPane(SourceView& view, const TextEdit& edit, bool whileTyping) {
   const std::size_t start = view.paneText().find(edit.needle);
   if (start == std::string::npos) {
     ADD_FAILURE() << "\"" << edit.needle << "\" is not in " << view.paneText();
@@ -205,7 +204,7 @@ SourceEditResult ApplyToPane(SourceView& view, const TextEdit& edit,
       .end = start + edit.needle.size(),
       .replacement = edit.replacement,
       .expectedVersion = view.sourceVersion(),
-      .allowFullDocumentReparse = allowFullDocumentReparse,
+      .deferDraftRetry = whileTyping,
   });
 }
 

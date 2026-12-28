@@ -25,7 +25,6 @@
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
-#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/source/SourceViewInternal.h"
 
 namespace donner::svg::source {
@@ -639,24 +638,6 @@ bool MightMentionDoctype(std::string_view fragment) {
   return fragment.find("DOCTYPE") != std::string_view::npos;
 }
 
-namespace {
-
-class ForwardingResourceLoader final : public ResourceLoaderInterface {
-public:
-  explicit ForwardingResourceLoader(std::shared_ptr<ResourceLoaderInterface> target)
-      : target_(std::move(target)) {}
-
-  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
-      std::string_view url) override {
-    return target_->fetchExternalResource(url);
-  }
-
-private:
-  std::shared_ptr<ResourceLoaderInterface> target_;
-};
-
-}  // namespace
-
 bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity, std::string_view source,
                                     bool* outHasEntityExpanded, bool allowEntityExpanded) {
   bool rootWasBlockHead = false;
@@ -698,31 +679,16 @@ bool RegistryHasEntityExpandedNodes(const Registry& registry, Entity rootEntity)
 // --- SourceView::Impl ---
 
 SourceViewImpl::SourceViewImpl(SVGDocument doc, std::string text, std::size_t prolog,
-                               std::size_t epilog, const SourceView::Options& opts,
-                               RetainedDocumentSettings docSettings)
+                               std::size_t epilog, const SourceView::Options& opts)
     : document(std::move(doc)),
       sourceText(std::move(text)),
       prologBytes(prolog),
       epilogBytes(epilog),
       options(opts),
-      documentSettings(std::move(docSettings)),
       doctypeDeclaration(ExtractParsedDoctypeDeclarations(document.registry(), sourceText)),
       hasDoctypeOrEntities(!doctypeDeclaration.empty()),
       observer(std::make_unique<Observer>(*this)) {
   attachObserver();
-}
-
-SVGDocument::Settings SourceViewImpl::buildDocumentSettings() const {
-  SVGDocument::Settings settings;
-  settings.processingMode = documentSettings.processingMode;
-  if (documentSettings.resourceLoader != nullptr) {
-    settings.resourceLoader =
-        std::make_unique<ForwardingResourceLoader>(documentSettings.resourceLoader);
-  }
-  settings.resourceFamilyBudget = documentSettings.resourceFamilyBudget;
-  settings.userAgentStylesheet = documentSettings.userAgentStylesheet;
-  settings.svgParseCallback = documentSettings.svgParseCallback;
-  return settings;
 }
 
 SourceViewImpl::~SourceViewImpl() {
@@ -1108,24 +1074,13 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
                                  options.parseOptions.maximumTreeDepth);
   parser::SVGParser::Options parseOpts = options.parseOptions;
   parseOpts.maximumInputSize = options.maximumSourceSize;
-  RetainedDocumentSettings retainedSettings;
-  retainedSettings.processingMode = settings.processingMode;
-  if (settings.resourceLoader != nullptr) {
-    retainedSettings.resourceLoader =
-        std::shared_ptr<ResourceLoaderInterface>(std::move(settings.resourceLoader));
-    settings.resourceLoader =
-        std::make_unique<ForwardingResourceLoader>(retainedSettings.resourceLoader);
-  }
-  retainedSettings.resourceFamilyBudget = settings.resourceFamilyBudget;
-  retainedSettings.userAgentStylesheet = settings.userAgentStylesheet;
-  retainedSettings.svgParseCallback = settings.svgParseCallback;
   ParseResult<SVGDocument> parsed = parser::SVGParser::ParseXMLDocument(
       std::move(xmlDoc), warningSink, parseOpts, std::move(settings));
   if (parsed.hasError()) {
     return std::move(parsed.error());
   }
   auto impl = std::make_unique<SourceViewImpl>(std::move(parsed.result()), std::move(ownedSource),
-                                               0, 0, options, std::move(retainedSettings));
+                                               0, 0, options);
   impl->sourceEncoding = encoding;
   if (!impl->initializeLengthsFromSource()) {
     impl->lengthsValid = false;
@@ -1147,13 +1102,8 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
     return Unexpected(DomError{DomErrorType::OperationError,
                                RcString("Serialized SVG exceeds maximum configured source size")});
   }
-  RetainedDocumentSettings retainedSettings;
-  if (const auto* resourceCtx =
-          document.handle()->registry().ctx().find<components::ResourceManagerContext>()) {
-    retainedSettings.processingMode = resourceCtx->processingMode();
-  }
-  auto impl = std::make_unique<SourceViewImpl>(std::move(document), std::move(*written), 0, 0,
-                                               options, std::move(retainedSettings));
+  auto impl =
+      std::make_unique<SourceViewImpl>(std::move(document), std::move(*written), 0, 0, options);
   if (!impl->initializeLengthsFromSource()) {
     impl->lengthsValid = false;
   }
@@ -1507,8 +1457,7 @@ std::ostream& operator<<(std::ostream& os, SourceEditFailureReason reason) {
     case SourceEditFailureReason::OverlapsDraft: return os << "OverlapsDraft";
     case SourceEditFailureReason::IncrementalBudgetExhausted:
       return os << "IncrementalBudgetExhausted";
-    case SourceEditFailureReason::RequiresFullDocumentReparse:
-      return os << "RequiresFullDocumentReparse";
+    case SourceEditFailureReason::NeedsWholeText: return os << "NeedsWholeText";
     case SourceEditFailureReason::SourceSizeLimit: return os << "SourceSizeLimit";
     case SourceEditFailureReason::TreeNodeLimit: return os << "TreeNodeLimit";
     case SourceEditFailureReason::TreeDepthLimit: return os << "TreeDepthLimit";

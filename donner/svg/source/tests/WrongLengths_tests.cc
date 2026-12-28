@@ -119,7 +119,7 @@ TEST_P(PaneEditWithWrongLengthsTest, ChangesTheRightText) {
   for (const TextEdit& edit :
        {param.edit, TextEdit{"id=\"r\"", "id=\"r\" z=\"1\""}, TextEdit{"</text>", "!</text>"}}) {
     text = ApplyToText(text, edit);
-    EXPECT_THAT(ApplyToPane(view, edit, /*allowFullDocumentReparse=*/false), IsAccepted());
+    EXPECT_THAT(ApplyToPane(view, edit, /*whileTyping=*/true), IsAccepted());
     ASSERT_THAT(view.paneText(), Eq(text));
   }
   EXPECT_THAT(view.document().querySelector("#r"), Optional(IsElement(rect)));
@@ -209,20 +209,26 @@ TEST(WrongLengths, ChildOfAnElementWithATooShortTagIsRefused) {
   EXPECT_THAT(view.sourceText(), Eq(Source()));
 }
 
-/// No lengths fit if a node is missing. The edits stay drafts, and the document stays the same.
-TEST(WrongLengths, EditsOfATreeWithoutOneElementAreDrafts) {
+/// No lengths fit if a node is missing. While the user types, the edits stay drafts. Then the whole
+/// text is read, which puts the node back and keeps all others.
+TEST(WrongLengths, EditsOfATreeWithoutOneElementAreDraftsUntilAPause) {
   SourceView view = OpenView(Source());
   const SVGElement rect = Find(view.document(), "#r");
   const Entity missing = Find(view.document(), "a").entityHandle().entity();
   Registry& registry = view.document().registry();
   registry.get<donner::components::TreeComponent>(missing).remove(registry);
 
-  EXPECT_THAT(ApplyToPane(view, {"x=\"1\"", "x=\"2\""}), IsSyntaxDraft());
-  EXPECT_THAT(ApplyToPane(view, {"y=\"1\"", "y=\"2\""}), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, {"x=\"1\"", "x=\"2\""}, /*whileTyping=*/true), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, {"y=\"1\"", "y=\"2\""}, /*whileTyping=*/true), IsSyntaxDraft());
 
   EXPECT_THAT(view.sourceText(), Eq(Source()));
   EXPECT_THAT(view.document().querySelector("#r"), Optional(IsElement(rect)));
   EXPECT_THAT(rect.getAttribute("x"), Optional(Eq("1")));
+
+  EXPECT_THAT(view.retryDrafts(), Eq(2u));
+  EXPECT_THAT(view.document().querySelector("#r"), Optional(IsElement(rect)));
+  EXPECT_THAT(rect.getAttribute("x"), Optional(Eq("2")));
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
 }
 
 /// The positions that a node reports are inside of the text, or it reports none.

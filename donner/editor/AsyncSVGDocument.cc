@@ -843,7 +843,6 @@ svg::source::SourceEdit ComputeMinimalPaneFallbackEdit(std::string_view currentP
       .start = prefix,
       .end = oldEnd,
       .replacement = std::string(targetPane.substr(prefix, newEnd - prefix)),
-      .allowFullDocumentReparse = false,
   };
 }
 
@@ -1021,7 +1020,6 @@ void RollbackAppliedUndoPrefix(svg::source::SourceView& view,
         .start = change.offset,
         .end = change.offset + change.newBytes.size(),
         .replacement = change.oldBytes,
-        .allowFullDocumentReparse = true,
     });
   }
 }
@@ -1106,7 +1104,6 @@ bool ApplyCleanNoDraftUndoChanges(svg::source::SourceView& view, const UndoStep&
   if (isNoOp) {
     return true;
   }
-  singleEdit.allowFullDocumentReparse = true;
   const svg::source::SourceEditResult editResult = view.applyEdit(singleEdit);
   if (editResult.refused) {
     *outError = editResult.diagnostic;
@@ -1129,7 +1126,6 @@ bool ApplySingleUndoChangeOutsideGap(svg::source::SourceView& view, const UndoTe
       .start = first.offset,
       .end = first.offset + first.oldBytes.size(),
       .replacement = first.newBytes,
-      .allowFullDocumentReparse = true,
   });
   if (editResult.refused) {
     RollbackAppliedUndoPrefix(view, applied, applied.size());
@@ -1200,7 +1196,6 @@ bool ApplyUndoChangesInGap(svg::source::SourceView& view, const UndoStep& step, 
       .start = trimmed.offset,
       .end = trimmed.offset + trimmed.oldBytes.size(),
       .replacement = trimmed.newBytes,
-      .allowFullDocumentReparse = true,
   });
   if (editResult.refused) {
     RollbackAppliedUndoPrefix(view, applied, applied.size());

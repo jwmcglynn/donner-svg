@@ -239,7 +239,7 @@ private:
     switch (kind) {
       case 0: typeText(before, /*deferDraftRetry=*/false); return;
       case 1: typeText(before, /*deferDraftRetry=*/true); return;
-      case 2: typeWithoutFullReparse(before); return;
+      case 2: typeWithoutVersion(before); return;
       case 3: typeAtInvalidPlace(before); return;
       case 4: retryDrafts(before); return;
       case 5: clearLimitDrafts(before); return;
@@ -295,10 +295,10 @@ private:
     applyEdit(before, pane, edit, /*canBeRefused=*/false);
   }
 
-  void typeWithoutFullReparse(const ModelText& before) {
+  void typeWithoutVersion(const ModelText& before) {
     const std::string pane = before.pane();
     SourceEdit edit = readEdit(pane);
-    edit.allowFullDocumentReparse = false;
+    edit.deferDraftRetry = true;
     applyEdit(before, pane, edit, /*canBeRefused=*/true);
   }
 
