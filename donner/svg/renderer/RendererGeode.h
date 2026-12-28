@@ -673,6 +673,10 @@ public:
   /// tests; never raises it.
   void setGradientStopBudgetForTesting(std::size_t maximumStops);
 
+  /// Lower the dash work one frame may take (the CPU renderer's per-frame cap) for boundary tests;
+  /// never raises it.
+  void setDashWorkBudgetForTesting(std::size_t maximumWorkUnits);
+
   /// Shrink the aggregate frame-surface budget for boundary tests.
   void setSurfaceBudgetForTesting(std::size_t maximumSurfaces, std::uint64_t maximumBytes);
 
