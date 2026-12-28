@@ -79,10 +79,46 @@ struct StrokeStyle {
   /// Zero (the default) means use the actual path length unchanged.
   double pathLength = 0.0;
 
+  /// Whether \ref dashArray describes dashes. Any negative value or an all-zero pattern disables
+  /// dashing per SVG, as if stroke-dasharray were none. So does a pattern of more than
+  /// \ref kMaxDashEntries entries, a guardrail against pathological allocations: real arrays are
+  /// rarely longer than ~16 entries.
+  [[nodiscard]] bool isDashed() const;
+
   /// Defaulted memberwise equality. Used as a cache key by the Geode
   /// stroke-encode cache: a cached `Path::strokeToFill` result is reused only
   /// when the source `StrokeStyle` still compares equal.
   bool operator==(const StrokeStyle& other) const = default;
+};
+
+/// Why \ref Path::strokeToFill refused an outline, and the work it did for an empty one.
+struct StrokeRefusal {
+  /// Reason for the refusal.
+  enum class Cause : uint8_t {
+    None,      ///< The outline was not refused.
+    Limit,     ///< The outline needs more points or more dash work than one stroke may take.
+    Geometry,  ///< No limit was reached, but the outline cannot be represented: coordinates or
+               ///< corner products overflow, or a dash is too short to advance along the path.
+  };
+
+  /// Ostream output operator for \ref Cause.
+  friend std::ostream& operator<<(std::ostream& os, Cause cause) {
+    switch (cause) {
+      case Cause::None: return os << "None";
+      case Cause::Limit: return os << "Limit";
+      case Cause::Geometry: return os << "Geometry";
+    }
+    return os << "Unknown";
+  }
+
+  Cause cause = Cause::None;  ///< Reason for the refusal.
+  /// Points built and then discarded: those of the flattened path, of its subpaths and of the
+  /// outline, for each tolerance that was tried. Counted for every empty outline, refused or not,
+  /// and zero for an outline that is not empty.
+  std::size_t points = 0;
+
+  /// Whether the outline was refused.
+  [[nodiscard]] bool refused() const { return cause != Cause::None; }
 };
 
 class PathBuilder;
@@ -154,6 +190,9 @@ public:
   /// on every backend.
   static constexpr std::size_t kMaximumStrokeOutputPoints = 1024 * 1024;
 
+  /// Maximum dashes that \ref strokeToFill strokes on one subpath. Later ones are left out.
+  static constexpr std::size_t kMaximumDashesPerSubpath = 65536;
+
   /// Maximum zero-based recursion depth used by adaptive arc-length subdivision.
   static constexpr int kMaximumArcLengthSubdivisionDepth = 19;
 
@@ -169,7 +208,6 @@ public:
   /// Construct an empty path.
   Path() = default;
 
-  // Copyable and movable.
   /// Copy constructor.
   Path(const Path&) = default;
   /// Move constructor.
@@ -558,19 +596,23 @@ public:
    * @param usedCoarserOutline If not null, set to whether the outline with the smaller tolerance
    * was refused for its size and the result is a second one without it. A caller that limits its
    * work has to count both.
-   * @param outlineRefused If not null, set to whether the returned path is empty because a point
-   * or dash work budget was exhausted or intermediate geometry overflowed, as opposed to
-   * legitimately producing no stroke area (empty path, non-positive or non-finite width or
-   * tolerance, zero-length stroke with no caps, or a path inside a dash gap).
+   * @param refusal If not null, set to why the outline was refused and how many points were built
+   * for an empty one. A path that legitimately has no stroke area is not refused (empty path,
+   * non-positive or non-finite width or tolerance, zero-length stroke with no caps, or a path
+   * inside a dash gap).
+   * @param dashBounds Area, in this path's coordinate space, that the outline of a dashed stroke is
+   * needed for. Dashes that cannot paint in it are left out. Repeats of the dash pattern away from
+   * it count towards no limit and cannot refuse the outline, but the flattened path and its length
+   * still have to fit. A dash that is kept is the same for every area. Unset keeps all dashes. A
+   * stroke that is not dashed ignores it.
    *
    * @return A new Path representing the filled outline of the stroke. Returns an empty Path when
    *   this path is empty, when the stroke width or \p flattenTolerance is not a positive finite
-   *   number, when the stroke has no area, or when the outline cannot be represented: the aggregate
-   *   point budget or the dash work budget is exhausted, or a piece's coordinates or corner
-   *   products do not fit a double.
+   *   number, when the stroke has no area, or when the outline is refused; see \ref StrokeRefusal.
    */
   Path strokeToFill(const StrokeStyle& style, double flattenTolerance,
-                    bool* usedCoarserOutline = nullptr, bool* outlineRefused = nullptr) const;
+                    bool* usedCoarserOutline = nullptr, StrokeRefusal* refusal = nullptr,
+                    const std::optional<Box2d>& dashBounds = std::nullopt) const;
 
   /// @}
 
@@ -690,10 +732,10 @@ private:
   bool hasCurveShorterThan(double length) const;
 
   /// Outline the stroke of the path flattened with \ref flattenInto, which gets \p curveHalfWidth
-  /// as its half width. Sets \p refused when a point or dash work budget is exhausted or
-  /// intermediate geometry overflows.
+  /// as its half width. Sets the cause of \p refusal and adds the points built to it. See
+  /// \ref strokeToFill for \p dashBounds.
   Path strokeFlattened(const StrokeStyle& style, double flattenTolerance, double curveHalfWidth,
-                       bool& refused) const;
+                       const std::optional<Box2d>& dashBounds, StrokeRefusal& refusal) const;
 
   std::vector<Vector2d> points_;
   std::vector<Command> commands_;
@@ -808,7 +850,15 @@ public:
   /// building a partial path. \ref build still returns the commands accepted before the
   /// rejection and clears the flag, so a caller that needs a fail-closed result checks
   /// \ref exceededMaximumPoints first and discards the partial path.
-  void rejectRemainingCommands() { exceededMaximumPoints_ = true; }
+  void rejectRemainingCommands() {
+    if (!exceededMaximumPoints_) {
+      rejectedRemainingCommands_ = true;
+      exceededMaximumPoints_ = true;
+    }
+  }
+
+  /// Returns true if \ref rejectRemainingCommands, not the point limit, ended the path.
+  bool rejectedRemainingCommands() const { return rejectedRemainingCommands_; }
 
   /// @}
 
@@ -825,6 +875,7 @@ private:
   bool hasMoveTo_ = false;
   std::size_t maximumPoints_ = std::numeric_limits<std::size_t>::max();
   bool exceededMaximumPoints_ = false;
+  bool rejectedRemainingCommands_ = false;
 };
 
 }  // namespace donner

@@ -153,6 +153,14 @@ struct GeodeCounters {
   /// zoomed-in curves render as visible polygons.
   uint64_t strokeOutlinePoints = 0;
 
+  /// `Path::strokeToFill` calls this frame whose outline was refused, for any cause of
+  /// `StrokeRefusal`. Such a call can cost as much as the largest outline that is not refused.
+  uint64_t strokeOutlinesRefused = 0;
+
+  /// `Path::strokeToFill` calls this frame whose outline was empty without being refused, such as a
+  /// path that is all in one dash gap. No result is cached, so each draw makes such a call again.
+  uint64_t strokeOutlinesEmpty = 0;
+
   /// Text stroke outline bounds tested against an open group's bounds while grouping a text
   /// chunk's strokes into shapes: fewer than two for each outline, however the glyphs overlap.
   uint64_t textStrokeBoundsTests = 0;
@@ -190,7 +198,7 @@ struct GeodeCounters {
   /// Include the completed work of a nested renderer in its owning frame.
   /// @param other Counters from the nested frame, including any of its own nested work.
   void add(const GeodeCounters& other) {
-    static_assert(sizeof(GeodeCounters) == 27 * sizeof(uint64_t),
+    static_assert(sizeof(GeodeCounters) == 29 * sizeof(uint64_t),
                   "Include every counter in the frame total");
     bufferCreates += other.bufferCreates;
     bindgroupCreates += other.bindgroupCreates;
@@ -213,6 +221,8 @@ struct GeodeCounters {
     textureWriteBytes += other.textureWriteBytes;
     strokeOutlineFlattens += other.strokeOutlineFlattens;
     strokeOutlinePoints += other.strokeOutlinePoints;
+    strokeOutlinesRefused += other.strokeOutlinesRefused;
+    strokeOutlinesEmpty += other.strokeOutlinesEmpty;
     textStrokeBoundsTests += other.textStrokeBoundsTests;
     clipPolygonIntersections += other.clipPolygonIntersections;
     fractionalClips += other.fractionalClips;
