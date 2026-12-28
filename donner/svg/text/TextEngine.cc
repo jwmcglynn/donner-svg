@@ -5204,13 +5204,12 @@ public:
       return false;
     }
     for (size_t index = 0; index < text.spans.size(); ++index) {
-      appendSpan(text, index);
+      if (!appendSpan(text, index)) {
+        return false;
+      }
     }
     if (!characters.empty()) {
       paragraphs.back().end = characters.size();
-    }
-    if (!admit(paragraphs.size(), kParagraphBytes)) {
-      return false;
     }
     for (auto& paragraph : paragraphs) {
       if (!resolveParagraph(paragraph, text, isVertical(params.writingMode))) {
@@ -5728,11 +5727,16 @@ private:
     return !IsTypographicMiddle(cp, position, previousJoiner) && (absolute || spanOrigin);
   }
 
-  void appendCharacter(const TextSpan& span, size_t spanIndex, uint32_t position, size_t byte,
+  /// Appends a character, and starts a paragraph if it needs one. Returns false when the memory
+  /// limit refuses the paragraph.
+  bool appendCharacter(const TextSpan& span, size_t spanIndex, uint32_t position, size_t byte,
                        uint32_t sourceByte, char32_t cp, bool previousJoiner, bool pathBoundary) {
     if (startsParagraph(span, byte, position, cp, previousJoiner, pathBoundary)) {
       if (!paragraphs.empty()) {
         paragraphs.back().end = characters.size();
+      }
+      if (!admit(1, kParagraphBytes)) {
+        return false;
       }
       paragraphs.push_back({characters.size(), characters.size(), {}, {}, {}});
     }
@@ -5746,6 +5750,7 @@ private:
     characters.back().positioningGroup = group;
     paragraphs.back().hasAddressable |= !BidiParagraph::IsControl(cp);
     Utf8::Append(cp, std::back_inserter(source));
+    return true;
   }
 
   bool startsPathScope(const components::ComputedTextComponent& text, const TextSpan& span) const {
@@ -5766,12 +5771,13 @@ private:
     }
   }
 
-  void appendSpan(const components::ComputedTextComponent& text, size_t spanIndex) {
+  /// Appends the characters of a span. Returns false when they exceed the memory limit.
+  bool appendSpan(const components::ComputedTextComponent& text, size_t spanIndex) {
     const TextSpan& span = text.spans[spanIndex];
     Span mapping{source.size(), source.size(), characters.size(), characters.size()};
     if (!visibleSpan(span)) {
       spans.push_back(mapping);
-      return;
+      return true;
     }
     const bool pathBoundary = startsPathScope(text, span);
     const std::string_view original(span.text.data() + span.start, span.end - span.start);
@@ -5789,8 +5795,10 @@ private:
       const char32_t decoded = decodeUtf8(value, byte);
       const char32_t cp = IsBlankShapingControl(decoded) ? U' ' : decoded;
       const uint32_t sourceByte = transformed ? transformed->sourceByteOffsets[scalar] : start;
-      appendCharacter(span, spanIndex, position, start, sourceByte, cp, previousJoiner,
-                      pathBoundary && start == 0);
+      if (!appendCharacter(span, spanIndex, position, start, sourceByte, cp, previousJoiner,
+                           pathBoundary && start == 0)) {
+        return false;
+      }
       recordPreservedControl(span, decoded);
       if (!BidiParagraph::IsControl(cp)) {
         previousJoiner = cp == 0x200d;
@@ -5800,6 +5808,7 @@ private:
     mapping.end = characters.size();
     mapping.endByte = source.size();
     spans.push_back(mapping);
+    return true;
   }
 
   void resolveShifts(const components::ComputedTextComponent& text,
