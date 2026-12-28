@@ -112,17 +112,20 @@ void CheckRule(const SelectorRule& actual, const SelectorRule& expected) {
   }
 }
 
-void CheckStylesheet(const Stylesheet& incremental, const Stylesheet& full) {
-  const auto& a = incremental.securityStats();
-  const auto& b = full.securityStats();
+void CheckStats(const Stylesheet::SecurityStats& a, const Stylesheet::SecurityStats& b) {
   Require(a.rules == b.rules && a.declarations == b.declarations &&
           a.componentValues == b.componentValues && a.rawRules == b.rawRules &&
           a.rejected == b.rejected && a.hasImportRule == b.hasImportRule &&
-          a.hasConditionalRule == b.hasConditionalRule);
+          a.hasConditionalRule == b.hasConditionalRule && a.hasNestedRule == b.hasNestedRule);
+}
+
+void CheckStylesheet(const Stylesheet& incremental, const Stylesheet& full) {
+  CheckStats(incremental.securityStats(), full.securityStats());
   Require(!incremental.layers() && !full.layers());
   Require(incremental.imports().empty() && full.imports().empty());
   Require(incremental.fontFaces().empty() && full.fontFaces().empty());
-  Require(incremental.rules().size() == full.rules().size());
+  Require(incremental.rules().size() == full.rules().size() &&
+          incremental.rulesInAnyMedia().size() == full.rulesInAnyMedia().size());
   for (std::size_t i = 0; i < incremental.rules().size(); ++i) {
     CheckRule(incremental.rules()[i], full.rules()[i]);
   }
