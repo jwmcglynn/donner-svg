@@ -17,21 +17,16 @@ namespace donner::svg {
 bool IsSingular(const Transform2d& transform);
 
 /**
- * Whether \p box, seen through \p deviceFromBox, covers enough area to change a pixel with 8 bits
- * per channel. A box that is not finite does.
- */
-bool HasVisibleArea(const Box2d& box, const Transform2d& deviceFromBox);
-
-/**
- * Whether the part of \p box on a surface of \p surfaceSize pixels can be seen. A box that is not
- * finite has no known place, so it counts as visible.
+ * Whether the part of \p box on a surface of \p surfaceSize pixels covers enough area to change a
+ * pixel with 8 bits per channel. A box that is not finite has no known place, so it counts as
+ * visible.
  */
 bool IsVisibleOnSurface(const Box2d& box, const Transform2d& deviceFromBox,
                         const Vector2d& surfaceSize);
 
 /**
- * Whether a pattern tile that has no raster size (\ref ComputePatternTileRasterMetrics) is lost,
- * rather than empty or behind a singular transform.
+ * Whether a pattern tile that cannot be rasterized is lost, rather than empty or behind a singular
+ * transform. Its size does not matter, because the tile repeats.
  *
  * @param tileRect Tile in pattern units.
  * @param deviceFromPattern Transform from pattern units to device pixels.

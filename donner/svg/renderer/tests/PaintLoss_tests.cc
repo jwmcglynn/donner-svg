@@ -63,7 +63,6 @@ TEST(PaintLoss, VisibleAreaIsMeasuredInDevicePixels) {
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.label);
-    EXPECT_THAT(HasVisibleArea(c.box, Transform2d::Scale(c.scale)), testing::Eq(c.visible));
     EXPECT_THAT(IsVisibleOnSurface(c.box, Transform2d::Scale(c.scale), Vector2d(64.0, 64.0)),
                 testing::Eq(c.visible));
   }
@@ -86,6 +85,8 @@ TEST(PaintLoss, EmptyPatternTilesAndFlatPatternsAreNotLost) {
   const Box2d tile = Box2d::FromXYWH(0.0, 0.0, 8.0, 8.0);
   EXPECT_THAT(PatternTileIsLost(tile, Transform2d::Scale(1e160)), testing::IsTrue());
   EXPECT_THAT(PatternTileIsLost(tile, Transform2d::Scale(kInfinity)), testing::IsTrue());
+  EXPECT_THAT(PatternTileIsLost(Box2d::FromXYWH(0.0, 0.0, 1e-17, 1e-17), Transform2d()),
+              testing::IsTrue());
   EXPECT_THAT(PatternTileIsLost(tile, Transform2d::Scale(0.0)), testing::IsFalse());
   EXPECT_THAT(PatternTileIsLost(Box2d::FromXYWH(0.0, 0.0, 0.0, 8.0), Transform2d::Scale(1e160)),
               testing::IsFalse());

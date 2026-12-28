@@ -33,11 +33,6 @@ bool IsSingular(const Transform2d& transform) {
   return std::abs(xAxis.x * yAxis.y - xAxis.y * yAxis.x) < kTolerance;
 }
 
-bool HasVisibleArea(const Box2d& box, const Transform2d& deviceFromBox) {
-  const Box2d deviceBox = deviceFromBox.transformBox(box);
-  return !IsFinite(deviceBox) || HasVisibleArea(deviceBox.size());
-}
-
 bool IsVisibleOnSurface(const Box2d& box, const Transform2d& deviceFromBox,
                         const Vector2d& surfaceSize) {
   const Box2d deviceBox = deviceFromBox.transformBox(box);
