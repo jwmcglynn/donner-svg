@@ -19285,6 +19285,49 @@ TEST_F(RendererRegressionTests, MaskLayersWithATextOverTheCopyLimitHideTheConten
   }
 }
 
+/// On TinySkia, a group with opacity 0 that gets no surface draws nothing, so the mask is complete.
+/// Geode draws the content of such a group into the surface below, which is a loss.
+TEST_F(RendererRegressionTests, MaskLayersIgnoreAnInvisibleGroupPastTheSurfaceLimit) {
+  if (ActiveRendererBackend() != RendererBackend::TinySkia) {
+    GTEST_SKIP() << "Geode hides the content";
+  }
+  const auto draw = [](std::string_view group, std::string_view hostMask, ThreadingMode mode,
+                       std::size_t maximumSurfaces) {
+    SVGDocument document =
+        ParseSvg(std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <rect width="64" height="64" fill="white"/>)svg") +
+                 std::string(group) + R"svg(</mask>
+          <rect width="64" height="64" fill="green" style="mask-image: )svg" +
+                 std::string(hostMask) + R"svg("/></svg>)svg");
+    document.setThreadingMode(mode);
+    document.setCanvasSize(64, 64);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    renderer->replaceSurfaceBudgetLimitsForTesting(
+        {.bytes = RendererSurfaceBudget::kMaximumBytes, .surfaces = maximumSurfaces});
+    renderer->draw(document);
+    return renderer->takeSnapshot();
+  };
+  // The group is refused at one of the limits, where the rest of the frame just fits.
+  constexpr std::size_t kLargestLimit = 8;
+  for (const std::string_view hostMask : {"url(#m)", "url(#m), none"}) {
+    ExpectVisibleBitmap(draw("", hostMask, ThreadingMode::SingleThreaded, kLargestLimit),
+                        "mask_layers_without_a_group");
+    for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+      for (std::size_t limit = 1; limit <= kLargestLimit; ++limit) {
+        SCOPED_TRACE(testing::Message() << hostMask << ", surfaces " << limit << ", snapshot "
+                                        << (mode == ThreadingMode::ConcurrentDom));
+        editor::tests::CompareBitmapToBitmap(
+            draw(R"svg(<g opacity="0"><rect width="64" height="64"/></g>)svg", hostMask, mode,
+                 limit),
+            draw("", hostMask, mode, limit), "mask_layers_with_an_invisible_group",
+            editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
 /// A gradient layer whose tile cannot be drawn covers nothing if its colors are transparent, so it
 /// combines like an empty layer. One visible stop makes it a loss, which hides the element.
 TEST_F(RendererRegressionTests, TransparentMaskGradientThatCannotBeDrawnIsAnEmptyLayer) {
