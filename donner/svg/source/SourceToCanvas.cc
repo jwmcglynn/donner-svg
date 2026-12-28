@@ -722,6 +722,15 @@ bool HasPrematureUnquotedTagClose(std::string_view tagText) {
   return false;
 }
 
+bool DraftCrossesOffset(const SourceDraftList& drafts, std::size_t offset) {
+  for (const SourceDraft& draft : drafts.entries()) {
+    if (draft.start < offset && draft.end > offset) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool TryOpeningTagOnlyOptimization(const SourceViewImpl& impl, SiblingRun& run,
                                    std::size_t docStart, std::size_t docEnd,
                                    std::string_view replacement) {
@@ -733,10 +742,11 @@ bool TryOpeningTagOnlyOptimization(const SourceViewImpl& impl, SiblingRun& run,
   const auto open = ComputeOpeningTagRange(reg, impl.rootEntity(), child, impl.prologBytes);
   const auto close = ComputeClosingTagRange(reg, impl.rootEntity(), child, impl.prologBytes);
   if (!open.has_value() || !close.has_value() ||
-      !ChildrenFillRange(reg, child, *open->end.offset, *close->start.offset)) {
+      !ChildrenFillRange(reg, child, *open->end.offset, *close->start.offset) ||
+      DraftCrossesOffset(impl.drafts, *open->end.offset)) {
     return false;
   }
-  if (docStart < *open->start.offset || docEnd > *open->end.offset || docEnd == *open->end.offset) {
+  if (docStart < *open->start.offset || docEnd >= *open->end.offset) {
     return false;
   }
   if (impl.drafts.overlaps(*close->start.offset, *close->end.offset)) {
@@ -2001,15 +2011,6 @@ ParseDiagnostic MapWrappedDiagnostic(const SourceViewImpl& impl, const SiblingRu
   return diag;
 }
 
-bool DraftCrossesOffset(const SourceDraftList& drafts, std::size_t offset) {
-  for (const SourceDraft& draft : drafts.entries()) {
-    if (draft.start < offset && draft.end > offset) {
-      return true;
-    }
-  }
-  return false;
-}
-
 /// Whether every placeholder of \p run is a node below \p parsedRunRoot. One in a comment or a
 /// CDATA section is only text.
 bool AllKeptAreNodes(const xml::XMLNode& parsedRunRoot, const SiblingRun& run) {
@@ -2466,6 +2467,19 @@ bool TryApplyRootClosingEdit(SourceViewImpl& impl, std::size_t docStart, std::si
   return true;
 }
 
+/// The end of the content that an edit of the opening tag of the root element reads: the end of the
+/// edit, or of a draft that starts in the tag.
+std::size_t RootOpeningContentEnd(const SourceDraftList& drafts, std::size_t docEnd,
+                                  std::size_t openEnd) {
+  std::size_t contentEnd = std::max(docEnd, openEnd);
+  for (const SourceDraft& draft : drafts.entries()) {
+    if (draft.start < openEnd) {
+      contentEnd = std::max(contentEnd, draft.end);
+    }
+  }
+  return contentEnd;
+}
+
 SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                                std::string_view replacement, std::size_t openStart,
                                std::size_t openEnd, std::size_t closeStart, std::size_t closeEnd) {
@@ -2478,6 +2492,7 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
   run.childEnds.reserve(run.children.size());
   run.firstIndex = 0;
   run.lastIndex = 0;
+  const std::size_t contentEnd = RootOpeningContentEnd(impl.drafts, docEnd, openEnd);
   std::size_t cursor = openEnd;
   for (std::size_t i = 0; i < run.children.size(); ++i) {
     const auto* lengths = reg.try_get<SourceNodeLengths>(run.children[i]);
@@ -2485,10 +2500,8 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
     const std::size_t childEnd = lengths != nullptr ? cursor + lengths->totalBytes : cursor;
     run.childStarts.push_back(childStart);
     run.childEnds.push_back(childEnd);
-    if (lengths != nullptr && (docEnd > cursor || impl.drafts.overlaps(cursor, childEnd))) {
-      if (docEnd > cursor) {
-        run.lastIndex = i + 1;
-      }
+    if (lengths != nullptr && contentEnd > cursor) {
+      run.lastIndex = i + 1;
     }
     cursor = childEnd;
   }
@@ -2497,7 +2510,7 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
     run.firstIndex = 0;
   }
   run.docStart = openStart;
-  run.docEnd = openEnd;
+  run.docEnd = run.children.empty() ? closeStart : openEnd;
   if (run.lastIndex > 0) {
     if (const auto lastRange = ComputeNodeRange(
             reg, impl.rootEntity(), run.children[run.lastIndex - 1], impl.prologBytes)) {
