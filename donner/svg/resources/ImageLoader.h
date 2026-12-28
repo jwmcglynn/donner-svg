@@ -26,7 +26,8 @@ struct SvgImageContent {
  */
 class ImageLoader {
 public:
-  /// Default maximum number of decoded RGBA bytes for one raster image.
+  /// Default maximum number of decoded RGBA bytes for one raster image. Decoding a JPEG image can
+  /// temporarily use up to 25/8 of that in addition, plus 3 MiB.
   static constexpr size_t kDefaultMaximumDecodedImageSize = 64 * 1024 * 1024;
 
   /**

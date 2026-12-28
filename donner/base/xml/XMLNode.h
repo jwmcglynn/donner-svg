@@ -18,7 +18,6 @@
 
 namespace donner::xml {
 
-// Forward declaration, #include "donner/base/xml/XMLDocument.h"
 class XMLDocument;
 class XMLSourceStore;
 namespace internal {
@@ -247,6 +246,11 @@ public:
   /**
    * Get the value of this node, which depends on the node type. For nodes without a value, this
    * will return \c std::nullopt.
+   *
+   * The parser and source edits set the value of an element to the text of one of its text nodes,
+   * usually the last one. It is emptied when the last text node is removed or moved to another
+   * element. A source edit that adds text to an element whose text was removed can store that text
+   * only in the value, without a text node.
    */
   std::optional<RcString> value() const;
 

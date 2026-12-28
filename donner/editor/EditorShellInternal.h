@@ -284,15 +284,6 @@ void AddUniqueElements(std::vector<svg::SVGElement>* target,
 /// @param element Element whose tag and identity are displayed.
 [[nodiscard]] std::string ElementContextMenuLabel(const svg::SVGElement& element);
 
-/// Use host-provided initial source, otherwise load the requested file or return empty text.
-/// @param options Initial document source and path options.
-[[nodiscard]] std::string InitialDocumentSyncSource(
-    const ::donner::editor::EditorShellOptions& options);
-
-/// Remove one final newline to match the text editor source representation.
-/// @param source Source text to copy and normalize.
-[[nodiscard]] std::string CanonicalizeForTextEditor(std::string_view source);
-
 /// Resolve the authored viewBox, intrinsic dimensions, canvas size, or unit-box fallback under read
 /// access.
 /// @param document Document whose root geometry is inspected.

@@ -307,6 +307,26 @@ TEST(SVGGeometryElementTests, StrokeDashesWithRoundCaps) {
   EXPECT_THAT(dashed.element, Not(InStroke(Vector2d(30, 50)))) << "between the caps";
 }
 
+TEST(SVGGeometryElementTests, StrokeLongDashedLines) {
+  // Every multiple of 10 starts a dash of 5. The line needs 65,541 dashes, and the last one covers
+  // [90, 95].
+  auto line = ParseGeometry(R"(<path id="g" d="M -655310 50 H 100" stroke-width="2"
+                                    stroke-dasharray="5" />)");
+  EXPECT_THAT(line.element, InStroke(Vector2d(-655308, 50)));
+  EXPECT_THAT(line.element, InStroke(Vector2d(42, 50)));
+  EXPECT_THAT(line.element, InStroke(Vector2d(62, 50)));
+  EXPECT_THAT(line.element, InStroke(Vector2d(92, 50)));
+  EXPECT_THAT(line.element, Not(InStroke(Vector2d(57, 50)))) << "in a gap";
+  EXPECT_THAT(line.element, Not(InStroke(Vector2d(62, 53)))) << "beside the stroke";
+
+  // 176,472 dashes on three lines. In view, dashes cover [4, 12.5] and [21, 29.5].
+  auto lines = ParseGeometry(R"(<path id="g" stroke-width="2" stroke-dasharray="8.5"
+      d="M -500000 40 H 500000 M -500000 50 H 500000 M -500000 60 H 500000" />)");
+  EXPECT_THAT(lines.element, InStroke(Vector2d(8, 40)));
+  EXPECT_THAT(lines.element, InStroke(Vector2d(25, 60)));
+  EXPECT_THAT(lines.element, Not(InStroke(Vector2d(0, 50)))) << "in a gap";
+}
+
 TEST(SVGGeometryElementTests, StrokeOfClosedPoint) {
   // The square cap covers 5 on each side of the point, but only if the point is in a dash.
   const auto parsePoint = [](std::string_view dashes) {

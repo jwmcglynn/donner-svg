@@ -4,18 +4,21 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "donner/base/Vector2.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/GifTestDecoder.h"
+#include "donner/svg/resources/GifAnimation.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
-#include "stb/stb_image.h"
 
 using testing::AllOf;
 using testing::Each;
@@ -93,56 +96,49 @@ DecodedGif ReencodeFrame(const std::vector<uint8_t>& rgba, int width, int height
   return Decode(encoder.finish());
 }
 
-/// A GIF decoded by stb_image, independently of GifTestDecoder.
-struct StbDecodedGif {
-  int width = 0;
-  int height = 0;
-  int frameCount = 0;
-  std::vector<int> delaysMilliseconds;
-  std::vector<uint8_t> rgba;
+/// A GIF decoded by GifFrameDecoder, independently of GifTestDecoder.
+struct PlayedGif {
+  Vector2i size;
+  std::vector<uint32_t> delaysMs;
+  std::vector<std::vector<uint8_t>> frames;  ///< Straight-alpha RGBA8 canvases.
 };
 
-std::optional<StbDecodedGif> DecodeWithStb(std::span<const uint8_t> gif) {
-  if (gif.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
-    ADD_FAILURE() << "GIF is too large for stb_image";
+std::optional<PlayedGif> PlayGif(const std::vector<uint8_t>& gif) {
+  std::optional<GifAnimation> parsed =
+      GifAnimation::Parse(std::make_shared<const std::vector<uint8_t>>(gif));
+  if (!parsed) {
+    ADD_FAILURE() << "GifAnimation rejected the GIF";
+    return std::nullopt;
+  }
+  const auto animation = std::make_shared<const GifAnimation>(std::move(*parsed));
+  const std::unique_ptr<GifFrameDecoder> decoder = GifFrameDecoder::Create(animation, {});
+  if (!decoder) {
+    ADD_FAILURE() << "GifFrameDecoder rejected the GIF";
     return std::nullopt;
   }
 
-  int* delays = nullptr;
-  StbDecodedGif decoded;
-  int components = 0;
-  stbi_uc* rgba =
-      stbi_load_gif_from_memory(gif.data(), static_cast<int>(gif.size()), &delays, &decoded.width,
-                                &decoded.height, &decoded.frameCount, &components, 4);
-  if (!rgba) {
-    ADD_FAILURE() << "stb_image GIF decode failed: " << stbi_failure_reason();
+  PlayedGif result;
+  result.size = animation->size();
+  while (decoder->advance()) {
+    result.delaysMs.push_back(animation->frameDelayMs(result.frames.size()));
+    result.frames.push_back(decoder->canvas());
+  }
+  if (result.frames.size() != animation->frameCount()) {
+    ADD_FAILURE() << "Frame " << result.frames.size() << " does not decode";
     return std::nullopt;
   }
-
-  const size_t frameBytes =
-      static_cast<size_t>(decoded.width) * static_cast<size_t>(decoded.height) * 4;
-  decoded.rgba.assign(rgba, rgba + frameBytes * static_cast<size_t>(decoded.frameCount));
-  if (delays) {
-    decoded.delaysMilliseconds.assign(delays, delays + decoded.frameCount);
-  }
-  stbi_image_free(delays);
-  stbi_image_free(rgba);
-  return decoded;
+  return result;
 }
 
-void ExpectStbFrameIdentical(const StbDecodedGif& gif, int index,
-                             const std::vector<uint8_t>& expected) {
-  ASSERT_GE(index, 0);
-  ASSERT_LT(index, gif.frameCount);
-  const size_t frameBytes = static_cast<size_t>(gif.width) * static_cast<size_t>(gif.height) * 4;
-  ASSERT_EQ(expected.size(), frameBytes);
-  const auto begin = gif.rgba.begin() + static_cast<std::ptrdiff_t>(frameBytes * index);
-  const std::vector<uint8_t> actual(begin, begin + static_cast<std::ptrdiff_t>(frameBytes));
+void ExpectPlayedFrameIdentical(const PlayedGif& gif, size_t index,
+                                const std::vector<uint8_t>& expected) {
+  ASSERT_LT(index, gif.frames.size());
+  ASSERT_EQ(expected.size(), gif.frames[index].size());
   const std::string label =
-      std::string(testing::UnitTest::GetInstance()->current_test_info()->name()) + "_stb_frame" +
+      std::string(testing::UnitTest::GetInstance()->current_test_info()->name()) + "_played_frame" +
       std::to_string(index);
-  editor::tests::CompareBitmapToBitmap(ToBitmap(actual, gif.width, gif.height),
-                                       ToBitmap(expected, gif.width, gif.height), label,
+  editor::tests::CompareBitmapToBitmap(ToBitmap(gif.frames[index], gif.size.x, gif.size.y),
+                                       ToBitmap(expected, gif.size.x, gif.size.y), label,
                                        editor::tests::PixelmatchIdentityParams());
 }
 
@@ -451,12 +447,12 @@ TEST(GifEncoder, KeepsBinaryTransparencyWithoutBackground) {
   EXPECT_THAT(gif.frames, Each(Field(&DecodedGifFrame::disposal, 2)));
   EXPECT_THAT(gif.frames, Each(Field(&DecodedGifFrame::transparentIndex, Optional(0))));
 
-  const std::optional<StbDecodedGif> stb = DecodeWithStb(encoded);
-  ASSERT_TRUE(stb.has_value());
-  EXPECT_THAT(stb->delaysMilliseconds, ElementsAre(20, 20));
-  ExpectStbFrameIdentical(*stb, 0, expectedFirst);
+  const std::optional<PlayedGif> played = PlayGif(encoded);
+  ASSERT_TRUE(played.has_value());
+  EXPECT_THAT(played->delaysMs, ElementsAre(20u, 20u));
+  ExpectPlayedFrameIdentical(*played, 0, expectedFirst);
   std::vector<uint8_t> expectedSecond = {0, 0, 0, 0, 255, 0, 0, 255};
-  ExpectStbFrameIdentical(*stb, 1, expectedSecond);
+  ExpectPlayedFrameIdentical(*played, 1, expectedSecond);
 }
 
 TEST(GifEncoder, OpaqueFramesOfATransparentGifStillDefineATransparentIndex) {
@@ -603,9 +599,9 @@ TEST(GifEncoder, RoundTripsTwoColorImageAcrossLzwDictionaryResets) {
   ASSERT_THAT(gif.frames, SizeIs(1));
   EXPECT_EQ(gif.frames[0].colorTableSize, 2);
   ExpectFrameIdentical(gif, 0, noise.rgba);
-  const std::optional<StbDecodedGif> stb = DecodeWithStb(encoded);
-  ASSERT_TRUE(stb.has_value());
-  ExpectStbFrameIdentical(*stb, 0, noise.rgba);
+  const std::optional<PlayedGif> played = PlayGif(encoded);
+  ASSERT_TRUE(played.has_value());
+  ExpectPlayedFrameIdentical(*played, 0, noise.rgba);
 }
 
 TEST(GifEncoder, QuantizesWithTransparencyReservingTheClearIndex) {
@@ -665,9 +661,9 @@ TEST(GifEncoder, QuantizedOpaqueFramesCropToTheChangedRectangle) {
   expected[changedOffset + 1] = 2;
   expected[changedOffset + 2] = 3;
   ExpectFrameIdentical(gif, 1, expected);
-  const std::optional<StbDecodedGif> stb = DecodeWithStb(encoded);
-  ASSERT_TRUE(stb.has_value());
-  ExpectStbFrameIdentical(*stb, 1, expected);
+  const std::optional<PlayedGif> played = PlayGif(encoded);
+  ASSERT_TRUE(played.has_value());
+  ExpectPlayedFrameIdentical(*played, 1, expected);
 }
 
 TEST(GifEncoder, RejectsEncodedOutputAndWorkspaceAboveConfiguredLimits) {

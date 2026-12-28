@@ -33,7 +33,7 @@ flowchart TD
     A["Element with external href"] --> B[ResourceManagerContext::loadResources]
     B --> C{MIME type?}
     C -->|image/svg+xml| D[SubDocumentCache::getOrParse]
-    C -->|image/png, etc.| E[ImageLoader / stb_image]
+    C -->|image/png, etc.| E[ImageLoader]
     D --> F[SVGParser::ParseSVG in SecureStatic mode]
     F --> G[Cached SVGDocumentHandle]
     G --> H{Element type?}

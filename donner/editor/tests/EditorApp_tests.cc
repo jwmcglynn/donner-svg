@@ -16,8 +16,10 @@
 #include "donner/base/RcString.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/base/tests/ScopedCommaDecimalNumericLocale.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/editor/SourceSync.h"
 #include "donner/svg/DonnerController.h"
@@ -3894,7 +3896,6 @@ TEST(EditorAppRenameTest, RenameDoesNotRemoveChildElementsOfStyleBlock) {
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><style>#grad{fill:red}</style><rect id="grad" width="50" height="50"/></svg>)svg";
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(std::string(kSource)));
-  // The parser refuses a `<style>` with child elements, but scripts can add one.
   svg::SVGDocument& document = app.document().document();
   document.querySelector("style")->appendChild(svg::SVGTitleElement::Create(document));
   const std::string source(document.source());
@@ -5086,6 +5087,25 @@ TEST(EditorAppTest, RevertToCleanSourceFailsWithoutCleanSource) {
   EXPECT_FALSE(app.revertToCleanSource());
 }
 
+TEST(EditorAppTest, FailedRevertKeepsSelectionAndUndo) {
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(kTrivialSvg), testing::IsTrue());
+  const std::optional<svg::SVGElement> locked = app.document().document().querySelector("#r1");
+  const std::optional<svg::SVGElement> selected = app.document().document().querySelector("#r2");
+  ASSERT_THAT(locked, testing::Ne(std::nullopt));
+  ASSERT_THAT(selected, testing::Ne(std::nullopt));
+  app.setElementLocked(*locked, true);
+  ASSERT_THAT(app.flushFrame(), testing::IsTrue());
+  app.setSelection(*selected);
+  ASSERT_THAT(app.canUndo(), testing::IsTrue());
+  app.setCleanSourceText("<svg");
+
+  EXPECT_THAT(app.revertToCleanSource(), testing::IsFalse());
+
+  EXPECT_THAT(app.canUndo(), testing::IsTrue());
+  EXPECT_THAT(app.selectedElements(), testing::ElementsAre(*selected));
+}
+
 TEST(EditorAppTest, MoveElementBeforeRejectsInvalidTargets) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
@@ -5827,27 +5847,46 @@ TEST(EditorAppFileNameReferenceTest, DeletionCountsReferencesThroughTheFileName)
 }
 
 TEST(EditorAppFileNameReferenceTest, EveryParseOfTheFileKeepsItsUrl) {
-  EditorApp app;
-  ASSERT_TRUE(app.loadFromString(kOwnFileNameSvg));
-  app.setCurrentFilePath("drawing.svg");
-  app.setCleanSourceText(kOwnFileNameSvg);
-  EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a");
+  struct FileCase {
+    const char* name;
+    xml::XMLSourceEncoding encoding;
+  };
+  for (const FileCase& test : {FileCase{"UTF-8", xml::XMLSourceEncoding::Utf8},
+                               FileCase{"UTF-16", xml::XMLSourceEncoding::Utf16LeBom}}) {
+    SCOPED_TRACE(test.name);
+    const ParseResult<std::string> file =
+        xml::XMLParser::EncodeSource(kOwnFileNameSvg, test.encoding);
+    ASSERT_THAT(file, NoParseError());
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(file.result()));
+    app.setCurrentFilePath("drawing.svg");
+    app.setCleanSourceText(kOwnFileNameSvg);
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a");
 
-  app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kOwnFileNameSvg)));
-  ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "source edit";
+    app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kOwnFileNameSvg)));
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "source edit";
 
-  SelectById(app, "a");
-  ASSERT_TRUE(app.renameSelectedElement("c"));
-  ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(IdNamedBy(app, "drawing.svg#c"), "c");
-  app.undo();
-  ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(SourceOf(app), kOwnFileNameSvg);
-  EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "undo";
+    app.applyMutation(EditorCommand::ReplaceDocumentCommand("<svg"));
+    (void)app.flushFrame();
+    EXPECT_THAT(app.document().lastParseError(), testing::Ne(std::nullopt));
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "refused text";
+    app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kOwnFileNameSvg)));
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "repaired text";
 
-  ASSERT_TRUE(app.revertToCleanSource());
-  EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "revert";
+    SelectById(app, "a");
+    ASSERT_TRUE(app.renameSelectedElement("c"));
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#c"), "c");
+    app.undo();
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(SourceOf(app), kOwnFileNameSvg);
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "undo";
+
+    ASSERT_TRUE(app.revertToCleanSource());
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "revert";
+  }
 }
 
 TEST(EditorAppFileNameReferenceTest, AnotherPathChangesTheMeaningButNotTheSource) {

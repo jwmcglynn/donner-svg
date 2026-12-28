@@ -153,7 +153,9 @@ public:
   struct SecurityStats {
     std::size_t rules = 0;
     std::size_t declarations = 0;
+    /// Component values in the parsed rules, without those of rules that a limit dropped.
     std::size_t componentValues = 0;
+    /// A parsing limit dropped some content. The rest of the stylesheet still applies.
     bool rejected = false;
     /// An import directive appeared, including one rejected by its position or conditions.
     bool hasImportRule = false;
@@ -212,7 +214,6 @@ public:
              SecurityStats securityStats)
       : conditional_(std::move(content)), securityStats_(securityStats) {}
 
-  // Copyable and moveable.
   /// Copy constructor.
   Stylesheet(const Stylesheet&) = default;
   /// Copy assignment operator.

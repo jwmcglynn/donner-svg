@@ -3,10 +3,13 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,6 +23,7 @@
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/resources/GifAnimation.h"
 #include "donner/svg/resources/NullResourceLoader.h"
+#include "donner/svg/resources/RasterImageDecoder.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 
 namespace donner::svg {
@@ -88,6 +92,67 @@ RendererBitmap BitmapOf(const ImageResource& image) {
   };
 }
 
+std::vector<uint8_t> Concatenate(std::initializer_list<std::vector<uint8_t>> parts) {
+  std::vector<uint8_t> result;
+  for (const std::vector<uint8_t>& part : parts) {
+    result.insert(result.end(), part.begin(), part.end());
+  }
+  return result;
+}
+
+constexpr uint8_t kSequentialJpeg = 0xC0;
+constexpr uint8_t kProgressiveJpeg = 0xC2;
+
+/// A JPEG file up to its frame header, whose marker is \p frameMarker.
+std::vector<uint8_t> JpegHeader(uint8_t frameMarker, int width, int height, int componentCount) {
+  std::vector<uint8_t> data = {0xFF,
+                               0xD8,
+                               0xFF,
+                               frameMarker,
+                               0,
+                               static_cast<uint8_t>(8 + 3 * componentCount),
+                               8,
+                               static_cast<uint8_t>(height >> 8),
+                               static_cast<uint8_t>(height & 0xFF),
+                               static_cast<uint8_t>(width >> 8),
+                               static_cast<uint8_t>(width & 0xFF),
+                               static_cast<uint8_t>(componentCount)};
+  for (int id = 1; id <= componentCount; ++id) {
+    data.insert(data.end(), {static_cast<uint8_t>(id), 0x11, 0});
+  }
+  return data;
+}
+
+/// A quantization table of ones, and Huffman tables with one code each: the bit 0. It means "no
+/// difference" in the first table, and "no more coefficients in this block" in the second.
+const std::vector<uint8_t> kJpegTables = Concatenate({
+    {0xFF, 0xDB, 0, 67, 0},
+    std::vector<uint8_t>(64, 1),
+    {0xFF, 0xC4, 0, 38},
+    {0x00, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    {0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+});
+
+/// A scan of two blocks without coefficients, which are gray (128).
+const std::vector<uint8_t> kGrayJpegScan =
+    Concatenate({kJpegTables, {0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0, 0x0F}});
+
+/// Like \ref kGrayJpegScan, for the first scan of a progressive image.
+const std::vector<uint8_t> kFirstProgressiveJpegScan =
+    Concatenate({kJpegTables, {0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0, 0, 0x3F}});
+
+/// The pixels of the two scans above.
+RendererBitmap GrayBitmap16x8() {
+  std::vector<uint8_t> pixels;
+  for (int i = 0; i < 16 * 8; ++i) {
+    pixels.insert(pixels.end(), {128, 128, 128, 255});
+  }
+  return RendererBitmap{.dimensions = Vector2i(16, 8),
+                        .pixels = std::move(pixels),
+                        .rowBytes = 16 * 4,
+                        .alphaType = AlphaType::Unpremultiplied};
+}
+
 /// Cases that need a WebP decoder; the build without one covers its refusal below.
 class ImageLoaderWebp : public testing::Test {
 protected:
@@ -109,8 +174,8 @@ TEST(ImageLoader, CorruptRasterDataUrlReturnsDataCorrupt) {
 
 TEST(ImageLoader, RejectsMagiclessTgaDecodeBomb) {
   // Regression: an 18-byte TGA header declaring 8000x8000. TGA has no magic
-  // bytes, so stb auto-detects it and its decoder iterates the full declared
-  // pixel grid regardless of input size (CPU-exhaustion decode-bomb). Only
+  // bytes, so a decoder that detects it from its header fields iterates the full
+  // declared pixel grid regardless of input size (CPU-exhaustion decode-bomb). Only
   // PNG/JPEG/GIF/WebP are supported, so this must be rejected before any decode.
   StaticResourceLoader resourceLoader(std::vector<uint8_t>{0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00,
                                                            0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x1F,
@@ -683,14 +748,124 @@ TEST(ImageLoader, ReturnsDataCorruptWhenInfoSucceedsButDecodeFails) {
   ExpectImageLoaderError(imageLoader.fromUri("missing-idat.png"), UrlLoaderError::DataCorrupt);
 }
 
+TEST(ImageLoader, PngAdmissionRunsAfterTheHeaderAndBeforeThePixels) {
+  std::size_t requestedBytes = 0;
+  const auto load = [&requestedBytes](const std::vector<uint8_t>& png, bool admit) {
+    requestedBytes = 0;
+    StaticResourceLoader resourceLoader(png);
+    ImageLoader imageLoader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                            ImageLoader::kDefaultMaximumDecodedImageSize, [&](std::size_t bytes) {
+                              requestedBytes = bytes;
+                              return admit;
+                            });
+    ImageLoader::Result result = imageLoader.fromUri("image.png");
+    EXPECT_THAT(imageLoader.decodedImageAdmissionRefused(),
+                testing::Eq(!admit && requestedBytes != 0));
+    return result;
+  };
+
+  // This file has a valid header, but no pixel data.
+  const std::vector<uint8_t> withoutPixels = PngHeaderWithDimensions(3, 2);
+  ExpectImageLoaderError(load(withoutPixels, /*admit=*/true), UrlLoaderError::DataCorrupt);
+  EXPECT_THAT(requestedBytes, testing::Eq(3u * 2u * 4u));
+  ExpectImageLoaderError(load(withoutPixels, /*admit=*/false), UrlLoaderError::ResourceTooLarge);
+  EXPECT_THAT(requestedBytes, testing::Eq(3u * 2u * 4u));
+
+  std::vector<uint8_t> truncated = withoutPixels;
+  truncated.pop_back();
+  ExpectImageLoaderError(load(truncated, /*admit=*/false), UrlLoaderError::DataCorrupt);
+  EXPECT_THAT(requestedBytes, testing::Eq(0u));
+}
+
+TEST(ImageLoader, LoadsSequentialAndCutOffProgressiveJpeg) {
+  const std::vector<uint8_t> sequential =
+      Concatenate({JpegHeader(kSequentialJpeg, 16, 8, 1), kGrayJpegScan, {0xFF, 0xD9}});
+  // This file has the first of its scans, and no end-of-image marker.
+  const std::vector<uint8_t> cutOff =
+      Concatenate({JpegHeader(kProgressiveJpeg, 16, 8, 1), kFirstProgressiveJpegScan});
+  for (const std::vector<uint8_t>& jpeg : {sequential, cutOff}) {
+    StaticResourceLoader resourceLoader(jpeg);
+    ImageLoader imageLoader(resourceLoader);
+    const ImageLoader::Result result = imageLoader.fromUri("image.jpg");
+    const auto* image = std::get_if<ImageResource>(&result);
+    ASSERT_THAT(image, testing::NotNull());
+    editor::tests::CompareBitmapToBitmap(BitmapOf(*image), GrayBitmap16x8(), "jpeg_gray",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(ImageLoader, JpegAdmissionRunsAfterTheHeaderAndBeforeThePixels) {
+  std::size_t requestedBytes = 0;
+  const auto load = [&requestedBytes](const std::vector<uint8_t>& jpeg, bool admit) {
+    requestedBytes = 0;
+    StaticResourceLoader resourceLoader(jpeg);
+    ImageLoader imageLoader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                            ImageLoader::kDefaultMaximumDecodedImageSize, [&](std::size_t bytes) {
+                              requestedBytes = bytes;
+                              return admit;
+                            });
+    ImageLoader::Result result = imageLoader.fromUri("image.jpg");
+    EXPECT_THAT(imageLoader.decodedImageAdmissionRefused(),
+                testing::Eq(!admit && requestedBytes != 0));
+    return result;
+  };
+
+  // The header of this file is valid, but its scan is for a component that does not exist.
+  const std::vector<uint8_t> invalidScan =
+      Concatenate({JpegHeader(kSequentialJpeg, 3, 2, 1), {0xFF, 0xDA, 0, 8, 1, 9, 0, 0, 63, 0}});
+  ExpectImageLoaderError(load(invalidScan, /*admit=*/true), UrlLoaderError::DataCorrupt);
+  EXPECT_THAT(requestedBytes, testing::Eq(3u * 2u * 4u));
+  ExpectImageLoaderError(load(invalidScan, /*admit=*/false), UrlLoaderError::ResourceTooLarge);
+  EXPECT_THAT(requestedBytes, testing::Eq(3u * 2u * 4u));
+
+  ExpectImageLoaderError(load({0xFF, 0xD8, 0xFF, 0xD9}, /*admit=*/false),
+                         UrlLoaderError::DataCorrupt);
+  EXPECT_THAT(requestedBytes, testing::Eq(0u));
+}
+
+TEST(ImageLoader, RejectsJpegWithTooLargeDimensions) {
+  // The last one also needs more memory than a 32-bit build can address, which must not matter.
+  for (const auto& [width, height] :
+       {std::pair(16385, 1), std::pair(1, 16385), std::pair(65535, 65535)}) {
+    SCOPED_TRACE(testing::Message() << width << "x" << height);
+    StaticResourceLoader resourceLoader(JpegHeader(kProgressiveJpeg, width, height, 4));
+    ImageLoader imageLoader(resourceLoader);
+    ExpectImageLoaderError(imageLoader.fromUri("image.jpg"), UrlLoaderError::DataCorrupt);
+  }
+}
+
+TEST(ImageLoader, WorkingMemoryDoesNotRefuseAJpegWithinTheDecodedLimit) {
+  // Progressive images with four components need the most memory for their pixels. The small ones
+  // need more than 25/8 of the size of the pixels.
+  for (const auto& [width, height] : {std::pair(1, 1), std::pair(9, 9), std::pair(1, 16384),
+                                      std::pair(16384, 1), std::pair(16384, 16)}) {
+    for (const int components : {1, 3, 4}) {
+      SCOPED_TRACE(testing::Message() << width << "x" << height << ", " << components);
+      StaticResourceLoader resourceLoader(JpegHeader(kProgressiveJpeg, width, height, components));
+      const std::size_t rgbaBytes =
+          static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u;
+      ImageLoader imageLoader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                              rgbaBytes);
+      EXPECT_THAT(imageLoader.fromUri("image.jpg"),
+                  testing::VariantWith<ImageResource>(
+                      testing::AllOf(testing::Field("width", &ImageResource::width, width),
+                                     testing::Field("height", &ImageResource::height, height))));
+
+      ImageLoader smallerLoader(resourceLoader, UrlLoader::kDefaultMaximumResourceSize, nullptr,
+                                rgbaBytes - 1u);
+      ExpectImageLoaderError(smallerLoader.fromUri("image.jpg"), UrlLoaderError::ResourceTooLarge);
+    }
+  }
+}
+
 TEST(ImageLoader, RejectsPngWithTruncatedDeclaredIdat) {
   // Regression: a 69-byte truncated PNG whose second IDAT chunk declares a
   // 0x40000000-byte payload while only four payload bytes are present.
-  // stb_image sizes its IDAT accumulation buffer from the declared length
-  // before checking that the data exists, so the decode requests a 2 GiB
-  // allocation and aborts libFuzzer's memory limit (image_loader_fuzzer OOM).
-  // The checked-in corpus seed `regression-png-truncated-idat.png` is the
-  // red-to-green reproducer; this test pins the loader's rejection contract.
+  // A decoder that sizes a buffer from the declared length before checking that
+  // the data exists requests a 2 GiB allocation here and exceeds libFuzzer's
+  // memory limit. The corpus seed `regression-png-truncated-idat.png` of
+  // image_loader_fuzzer is the same file; this test pins the loader's rejection
+  // contract.
   StaticResourceLoader resourceLoader(std::vector<uint8_t>{
       0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,  // PNG signature
       0x00, 0x00, 0x00, 0x0D, 'I',  'H',  'D',  'R',   // IHDR, 13 bytes
@@ -712,8 +887,7 @@ TEST(ImageLoader, RejectsPngWithTruncatedDeclaredIdat) {
 TEST(ImageLoader, LoadsPngWithAncillaryChunkAndSplitIdat) {
   // The declared-length walk must accept well-formed PNGs that carry ancillary
   // chunks and split the zlib stream across multiple IDAT chunks. Both IDAT
-  // chunks carry zero CRCs; stb_image reads and discards chunk CRCs without
-  // verifying them.
+  // chunks carry zero CRCs, which the decoder does not verify.
   StaticResourceLoader resourceLoader(std::vector<uint8_t>{
       0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,  // PNG signature
       0x00, 0x00, 0x00, 0x0D, 'I',  'H',  'D',  'R',   // IHDR, 13 bytes
@@ -721,7 +895,7 @@ TEST(ImageLoader, LoadsPngWithAncillaryChunkAndSplitIdat) {
       0x08, 0x04, 0x00, 0x00, 0x00,                    // bit depth 8, grayscale+alpha
       0xB5, 0x1C, 0x0C, 0x02,                          // IHDR CRC
       0x00, 0x00, 0x00, 0x00, 't',  'E',  'X',  't',   // empty tEXt chunk
-      0x00, 0x00, 0x00, 0x00,                          // CRC (stb_image does not verify it)
+      0x00, 0x00, 0x00, 0x00,                          // CRC (not verified)
       0x00, 0x00, 0x00, 0x05, 'I',  'D',  'A',  'T',   // first IDAT, 5 bytes
       0x78, 0xDA, 0x63, 0xFC, 0xFF, 0x00, 0x00, 0x00, 0x00,
       0x00, 0x00, 0x00, 0x06, 'I',  'D',  'A',  'T',  // second IDAT, 6 bytes
@@ -996,6 +1170,52 @@ TEST(ImageLoader, MultiFrameGifAttachesAnimationAndSingleFrameLeavesNull) {
     EXPECT_THAT(image->animation, testing::IsNull());
     EXPECT_THAT(imageLoader.decodedImageAdmissionRefused(), testing::IsFalse());
   }
+}
+
+TEST(RasterImageDecoder, DecodesAJpegOfTheAdmittedSize) {
+  constexpr std::size_t kMaximumBytes = 16u * 8u * 4u;
+  const std::vector<uint8_t> jpeg =
+      Concatenate({JpegHeader(kSequentialJpeg, 16, 8, 1), kGrayJpegScan, {0xFF, 0xD9}});
+  const std::optional<details::RasterImageInfo> info =
+      details::InspectRasterImage(jpeg, kMaximumBytes);
+  ASSERT_THAT(info, testing::Optional(details::RasterImageInfo{16, 8, kMaximumBytes}));
+  EXPECT_THAT(details::InspectRasterImage(jpeg, kMaximumBytes - 1u), testing::Eq(std::nullopt));
+
+  const std::optional<ImageResource> image = details::DecodeRasterImage(jpeg, *info, kMaximumBytes);
+  ASSERT_TRUE(image.has_value());
+  editor::tests::CompareBitmapToBitmap(BitmapOf(*image), GrayBitmap16x8(), "raster_decoder_jpeg",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const details::RasterImageInfo otherSize{8, 16, kMaximumBytes};
+  EXPECT_FALSE(details::DecodeRasterImage(jpeg, otherSize, kMaximumBytes).has_value());
+}
+
+TEST(RasterImageDecoder, DecodesTheFirstGifFrameWithoutTheAnimation) {
+  constexpr std::size_t kMaximumBytes = 4u * 4u * 4u;
+  const std::vector<uint8_t> gif = MakeSolidTwoFrameGif();
+  const std::optional<details::RasterImageInfo> info =
+      details::InspectRasterImage(gif, kMaximumBytes);
+  ASSERT_THAT(info, testing::Optional(details::RasterImageInfo{4, 4, kMaximumBytes}));
+  EXPECT_THAT(details::InspectRasterImage(gif, kMaximumBytes - 1u), testing::Eq(std::nullopt));
+
+  const std::optional<ImageResource> image = details::DecodeRasterImage(gif, *info, kMaximumBytes);
+  ASSERT_TRUE(image.has_value());
+  EXPECT_THAT(image->animation, testing::IsNull());
+  std::vector<uint8_t> red;
+  for (int i = 0; i < 16; ++i) {
+    red.insert(red.end(), {255, 0, 0, 255});
+  }
+  editor::tests::CompareBitmapToBitmap(BitmapOf(*image),
+                                       RendererBitmap{.dimensions = Vector2i(4, 4),
+                                                      .pixels = std::move(red),
+                                                      .rowBytes = 16,
+                                                      .alphaType = AlphaType::Unpremultiplied},
+                                       "raster_decoder_first_gif_frame",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const std::vector<uint8_t> headerOnly(gif.begin(), gif.begin() + 13);
+  EXPECT_THAT(details::InspectRasterImage(headerOnly, kMaximumBytes), testing::Optional(*info));
+  EXPECT_FALSE(details::DecodeRasterImage(headerOnly, *info, kMaximumBytes).has_value());
 }
 
 }  // namespace

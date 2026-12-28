@@ -130,6 +130,14 @@ donner_cc_library(
     ],
 )
 
+donner_cc_library(
+    name = "dash_work",
+    srcs = ["DashWork.cc"],
+    hdrs = ["DashWork.h"],
+    visibility = ["//donner/svg/renderer:__subpackages__"],
+    deps = ["//donner/base"],
+)
+
 # Construction options of the renderers, and the scheduler they select.
 donner_cc_library(
     name = "renderer_options",
@@ -166,6 +174,7 @@ donner_cc_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        ":dash_work",
         ":pixel_format_utils",
         ":renderer_image",
         ":stroke_params",
@@ -544,6 +553,7 @@ donner_perf_sensitive_cc_library(
 
 # Used only in the renderer's sources, so libraries above the renderer do not see these headers.
 _RENDERER_GEODE_IMPLEMENTATION_DEPS = [
+    ":dash_work",
     ":filter_region_context",
     ":headless_device_pool",
     ":pattern_tile",
@@ -704,6 +714,7 @@ donner_perf_sensitive_cc_library(
         "//conditions:default": [],
     }),
     implementation_deps = [
+        ":dash_work",
         ":image_sampling",
         ":pattern_tile",
         ":pixel_format_utils",

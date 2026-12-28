@@ -550,28 +550,6 @@ TEST(EditorShellInternalTest, FillStrokeWidgetInteractionStateIgnoresBusyHandoff
   EXPECT_TRUE(settled.refreshPaintSnapshot);
 }
 
-TEST(EditorShellInternalTest, SourceHelpersPreferInitialSourceAndCanonicalizeTrailingNewline) {
-  const std::filesystem::path path = TempPathForTest("initial.svg");
-  WriteTextFile(path, "<svg id=\"from-file\"/>\n");
-
-  EditorShellOptions sourceOptions;
-  sourceOptions.svgPath = path.string();
-  sourceOptions.initialSource = "<svg id=\"from-memory\"/>";
-  EXPECT_EQ(internal::InitialDocumentSyncSource(sourceOptions), "<svg id=\"from-memory\"/>");
-
-  EditorShellOptions fileOptions;
-  fileOptions.svgPath = path.string();
-  EXPECT_EQ(internal::InitialDocumentSyncSource(fileOptions), "<svg id=\"from-file\"/>\n");
-
-  EditorShellOptions missingOptions;
-  missingOptions.svgPath = path.string() + ".missing";
-  EXPECT_TRUE(internal::InitialDocumentSyncSource(missingOptions).empty());
-
-  EXPECT_EQ(internal::CanonicalizeForTextEditor("abc\n"), "abc");
-  EXPECT_EQ(internal::CanonicalizeForTextEditor("abc"), "abc");
-  EXPECT_TRUE(internal::CanonicalizeForTextEditor("").empty());
-}
-
 TEST(EditorShellInternalTest, ReferenceHighlightChipLabelCombinesDirections) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kReferencedSvg));
@@ -1459,8 +1437,15 @@ TEST(EditorShellTest, SelectToolDragsAUseInstanceAndUndoRestoresIt) {
   ASSERT_TRUE(settle());
 
   RenderWorker& renderer = shell.renderWorkerForReplay();
+  // INVARIANT: The render stays held until the release below, however long the input frames take.
+  // The guard also ends the hold when an assertion returns early. The shell waits for its worker.
+  const auto releaseRender = [](RenderWorker* held) {
+    held->setReplayRenderDelayForTesting(std::chrono::milliseconds(0));
+    held->setReplayRenderDelayIgnoresCancellationForTesting(false);
+  };
+  std::unique_ptr<RenderWorker, decltype(releaseRender)> heldRender(&renderer, releaseRender);
   renderer.setReplayRenderDelayIgnoresCancellationForTesting(true);
-  renderer.setReplayRenderDelayForTesting(std::chrono::milliseconds(1000));
+  renderer.setReplayRenderDelayForTesting(tests::kUnelapsedDelay);
   EditorShellTestAccess::RequestPresentationRefresh(shell);
   EditorShellTestAccess::SetRequestRenderAtEndOfFrame(shell);
   runFrameWithMouse(Vector2d(20, 20), /*mouseDown=*/false);
@@ -1475,8 +1460,7 @@ TEST(EditorShellTest, SelectToolDragsAUseInstanceAndUndoRestoresIt) {
   runFrameWithMouse(Vector2d(35, 28), /*mouseDown=*/false);
   ASSERT_TRUE(EditorShellTestAccess::HasPendingClick(shell))
       << "The release must happen before the worker yields document access";
-  renderer.setReplayRenderDelayForTesting(std::chrono::milliseconds(0));
-  renderer.setReplayRenderDelayIgnoresCancellationForTesting(false);
+  heldRender.reset();
   ASSERT_TRUE(settle());
 
   ASSERT_THAT(app.selectedElement(), testing::Optional(*use));
