@@ -2445,7 +2445,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
         // stamp-relative bitmap delta is cumulative and belongs only on the
         // cached bitmap's `canvasFromBitmap`.
         const Transform2d worldFromPreviousWorld =
-            res.newWorldFromEntity * instance.worldFromEntityTransform.inverse();
+            instance.worldFromEntityTransform.inverse() * res.newWorldFromEntity;
         instance.worldFromEntityTransform = res.newWorldFromEntity;
 
         // Bitmap-reuse fast path: reuse the cached bitmap by updating

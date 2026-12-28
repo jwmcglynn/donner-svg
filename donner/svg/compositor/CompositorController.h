@@ -1820,10 +1820,10 @@ private:
   /// Fast-path helper: a promoted subtree layer's root just moved by a
   /// world-space delta (translation, scale, or rotation). Descendants' local
   /// transforms are unchanged, so their world transforms change by the same
-  /// delta. Pre-multiply every descendant RIC's `worldFromEntityTransform` by
-  /// @p worldFromPreviousWorld - the per-frame world-from-world delta that
-  /// maps a point at its previous frame's world position to its current world
-  /// position - so subsequent reads (e.g. the settle re-rasterize after the
+  /// delta. Apply @p worldFromPreviousWorld - the per-frame world-from-world
+  /// delta that maps a point at its previous frame's world position to its
+  /// current world position - after every descendant RIC's
+  /// `worldFromEntityTransform`, so subsequent reads (e.g. the settle re-rasterize after the
   /// drag, which draws the layer's entity range straight from the RICs, or
   /// the next frame's fast-path delta computation against a descendant-rooted
   /// layer) see up-to-date world positions. Skipping this for non-translation

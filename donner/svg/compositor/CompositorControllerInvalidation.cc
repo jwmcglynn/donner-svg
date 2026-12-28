@@ -885,7 +885,7 @@ CompositorController::MaskedChildOutcome CompositorController::applyMaskedChildD
   }
   auto& instance = registry.get<components::RenderingInstanceComponent>(resolution->target);
   const Transform2d worldFromPreviousWorld =
-      resolution->newWorldFromEntity * instance.worldFromEntityTransform.inverse();
+      instance.worldFromEntityTransform.inverse() * resolution->newWorldFromEntity;
   instance.worldFromEntityTransform = resolution->newWorldFromEntity;
   propagateFastPathDeltaToSubtree(registry, resolution->target, worldFromPreviousWorld);
   if (composeMaskedOwnerFromPieces(*resolution->owner, resolution->targetOffsetPx, viewport,
@@ -998,14 +998,10 @@ void CompositorController::propagateFastPathDeltaToSubtree(
     stack.pop_back();
 
     if (auto* instance = registry.try_get<components::RenderingInstanceComponent>(descendant)) {
-      // `worldFromEntity` maps entity-local points to world space. Since
-      // only the root's local transform changed - by a world-space delta
-      // (translation or affine) - every descendant's world transform
-      // pre-multiplies by that same delta (root-from-descendant is
-      // unchanged, world-from-root changes by the delta, so
-      // world-from-descendant changes by it too).
+      // INVARIANT: The delta is in world space, so it applies after the descendant's previous world
+      // transform. `A * B` applies A first.
       instance->worldFromEntityTransform =
-          worldFromPreviousWorld * instance->worldFromEntityTransform;
+          instance->worldFromEntityTransform * worldFromPreviousWorld;
       // Invalidate the cached absolute-transform so any later
       // `LayoutSystem::getAbsoluteTransformComponent` query recomputes
       // from the authoritative DOM instead of returning the pre-drag
