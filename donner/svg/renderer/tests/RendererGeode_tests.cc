@@ -7863,6 +7863,136 @@ TEST_F(RendererGeodeTest, ManyStopGradientBetweenBatchedFillsKeepsPaintOrder) {
                              editor::tests::PixelmatchIdentityParams());
 }
 
+/// A linearRGB gradient, in each way Geode draws one: from the stops in a batch's paint block, in
+/// the gradient pipeline, and from a stop ramp. Colors and alpha both change between the stops, and
+/// alpha interpolates without the transfer curve. tiny-skia approximates the curve to within a
+/// twentieth of a level, so a channel can only round to the neighboring level.
+TEST_F(RendererGeodeTest, LinearRgbGradientsMatchTinySkia) {
+  constexpr std::string_view kStops =
+      R"svg(<stop stop-color="#102040"/><stop offset="0.4" stop-color="#f0c010" stop-opacity="0.25"/><stop offset="1" stop-color="#20e0ff"/>)svg";
+  const std::string manyStops = GradientStopElements(20);
+  for (const bool radial : {false, true}) {
+    for (const std::string_view spread : {"pad", "reflect", "repeat"}) {
+      const std::string label =
+          std::string(radial ? "radial" : "linear") + "_linear_rgb_" + std::string(spread);
+      SCOPED_TRACE(label);
+      const auto gradient = [&](std::string_view id, std::string_view stops) {
+        const std::string attributes = " id=\"" + std::string(id) + "\" spreadMethod=\"" +
+                                       std::string(spread) + "\" gradientUnits=\"userSpaceOnUse\" ";
+        return radial ? "<radialGradient" + attributes + "cx=\"40\" cy=\"24\" r=\"30\">" +
+                            std::string(stops) + "</radialGradient>"
+                      : "<linearGradient" + attributes + "x1=\"30\" x2=\"90\">" +
+                            std::string(stops) + "</linearGradient>";
+      };
+      const std::string source = GradientTestDocument(
+          R"svg(<clipPath id="cover"><path d="M-200,-200 L400,-200 L-200,400 Z"/></clipPath><g color-interpolation="linearRGB">)svg" +
+              gradient("few", kStops) + gradient("many", manyStops) + "</g>",
+          R"svg(<rect width="128" height="12" fill="url(#few)"/>)svg"
+          R"svg(<rect y="12" width="128" height="12" fill="#2020d0"/>)svg"
+          R"svg(<rect y="24" width="128" height="12" fill="url(#few)" clip-path="url(#cover)"/>)svg"
+          R"svg(<rect y="36" width="128" height="12" fill="url(#many)"/>)svg");
+      ExpectGeodeMatchesTinySkia(source, source, label, kSteepGradientParams);
+    }
+  }
+}
+
+/// The frame counters of a second, unchanged frame of \p source, after a first frame filled every
+/// cache.
+geode::GeodeCounters WarmFrameCounters(RendererGeode renderer, const std::string& source) {
+  std::optional<SVGDocument> document = ParseFilterDocument(source);
+  EXPECT_THAT(document, testing::Optional(testing::_));
+  if (!document.has_value()) {
+    return {};
+  }
+  renderer.draw(*document);
+  renderer.draw(*document);
+  return renderer.lastFrameTimings().counters;
+}
+
+/// A linearRGB gradient joins the fill batch like any other, so the property costs no draw.
+TEST_F(RendererGeodeTest, LinearRgbGradientKeepsTheBatch) {
+  const auto source = [](std::string_view colorInterpolation) {
+    return GradientTestDocument(
+        "<linearGradient id=\"g\" color-interpolation=\"" + std::string(colorInterpolation) +
+            "\"><stop stop-color=\"red\"/><stop offset=\"1\" stop-color=\"blue\"/>"
+            "</linearGradient>",
+        R"svg(<rect width="40" height="48" fill="#d02020"/>)svg"
+        R"svg(<rect x="32" width="64" height="48" fill="url(#g)"/>)svg"
+        R"svg(<rect x="80" width="48" height="48" fill="#2020d0"/>)svg");
+  };
+  const geode::GeodeCounters srgb = WarmFrameCounters(createRenderer(), source("sRGB"));
+  const geode::GeodeCounters linear = WarmFrameCounters(createRenderer(), source("linearRGB"));
+  EXPECT_EQ(linear.drawCalls, srgb.drawCalls);
+  EXPECT_EQ(linear.pipelineSwitches, srgb.pipelineSwitches);
+  EXPECT_EQ(linear.bufferWrites, srgb.bufferWrites);
+}
+
+/// Shapes with one antialiasing setting share a draw, so `crispEdges` on a whole document, as
+/// barcode generators write it, costs nothing. A change of the setting ends a batch: the cost is
+/// one draw per run of shapes, not per shape. An unchanged frame writes no more in either case.
+TEST_F(RendererGeodeTest, ShapeRenderingSplitsBatchesPerRunNotPerShape) {
+  constexpr int kShapes = 32;
+  const auto source = [](int crispShapes) {
+    std::string text = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\">";
+    for (int i = 0; i < kShapes; ++i) {
+      text += "<circle cx=\"" + std::to_string((i % 8) * 8 + 4) + "\" cy=\"" +
+              std::to_string((i / 8) * 16 + 8) + "\" r=\"6\" fill=\"" +
+              (i % 2 == 0 ? "red" : "blue") + "\"" +
+              (i < crispShapes ? " shape-rendering=\"crispEdges\"/>" : "/>");
+    }
+    return text + "</svg>";
+  };
+  const geode::GeodeCounters smooth = WarmFrameCounters(createRenderer(), source(0));
+  const geode::GeodeCounters crisp = WarmFrameCounters(createRenderer(), source(kShapes));
+  const geode::GeodeCounters mixed = WarmFrameCounters(createRenderer(), source(kShapes / 2));
+  ASSERT_THAT(smooth.drawCalls, testing::Lt(static_cast<std::uint64_t>(kShapes)))
+      << "Premise: the shapes batch";
+  EXPECT_EQ(crisp.drawCalls, smooth.drawCalls);
+  EXPECT_EQ(crisp.bufferWrites, smooth.bufferWrites);
+  EXPECT_EQ(mixed.drawCalls, smooth.drawCalls + 1u);
+  EXPECT_EQ(mixed.bufferWrites, smooth.bufferWrites);
+}
+
+/// A batch paints with the antialiasing of its own shapes, whichever shape makes it flush. Each
+/// square has an edge halfway across a pixel column, so only smooth shapes leave a partial pixel.
+TEST_F(RendererGeodeTest, ShapeRenderingStaysWithTheBatchedShape) {
+  std::string source =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" "
+      "width=\"64\" height=\"64\"><defs><rect id=\"r\" width=\"4.5\" height=\"8\"/></defs>";
+  const auto isCrisp = [](int row, int column) {
+    switch (row) {
+      case 0: return column % 2 == 0;
+      case 1: return column < 4;
+      case 2: return column >= 4;
+      default: return true;
+    }
+  };
+  for (int row = 0; row < 4; ++row) {
+    for (int column = 0; column < 8; ++column) {
+      const std::string position = " x=\"" + std::to_string(column * 8) + "\" y=\"" +
+                                   std::to_string(row * 16) + "\" shape-rendering=\"" +
+                                   (isCrisp(row, column) ? "crispEdges" : "auto") + "\"";
+      source += row == 1 ? "<use href=\"#r\"" + position + "/>"
+                         : "<rect width=\"4.5\" height=\"8\"" + position + "/>";
+    }
+  }
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source + "</svg>", document));
+  RendererGeode renderer = createRenderer();
+  for (const std::string_view frame : {"first", "warm"}) {
+    SCOPED_TRACE(frame);
+    renderer.draw(*document);
+    const RendererBitmap bitmap = renderer.takeSnapshot();
+    for (int row = 0; row < 4; ++row) {
+      for (int column = 0; column < 8; ++column) {
+        const int alpha = PixelAt(bitmap, column * 8 + 4, row * 16 + 4)[3];
+        const bool partial = alpha > 0 && alpha < 255;
+        EXPECT_EQ(partial, !isCrisp(row, column)) << "row " << row << ", column " << column;
+      }
+    }
+  }
+}
+
 /// The frame's gradient stops are charged under the CPU renderer's per-frame cap. Past it the draw
 /// is refused and so is the rest of the frame, on Geode as on tiny-skia: the same document under
 /// the same lowered cap renders the same pixels and the same verdict on both. The 3-stop gradient

@@ -12214,6 +12214,302 @@ TEST(RendererPublicApiTest, LinearRgbMaskUsesTransferToeAndChromaticLuminance) {
   }
 }
 
+int CountPartialAlphaPixels(const RendererBitmap& bitmap, int xStart, int xEnd) {
+  int count = 0;
+  for (int y = 0; y < bitmap.dimensions.y; ++y) {
+    for (int x = xStart; x < xEnd; ++x) {
+      const std::uint8_t alpha = PixelAt(bitmap, x, y)[3];
+      if (alpha > 0 && alpha < 255) {
+        ++count;
+      }
+    }
+  }
+  return count;
+}
+
+/// Renders \p document directly, or through a captured snapshot when \p replaySnapshot is set.
+RendererBitmap RenderDirectlyOrFromSnapshot(SVGDocument& document, bool replaySnapshot) {
+  Renderer renderer;
+  if (replaySnapshot) {
+    RendererDriver driver(renderer);
+    const RenderSnapshot snapshot = driver.captureRenderSnapshot(document);
+    driver.draw(snapshot);
+  } else {
+    renderer.draw(document);
+  }
+  return NormalizeSnapshot(renderer.takeSnapshot());
+}
+
+TEST(RendererPublicApiTest, ShapeRenderingControlsEdgeAntialiasingPerElement) {
+  for (const bool replaySnapshot : {false, true}) {
+    SCOPED_TRACE(replaySnapshot ? "snapshot" : "document");
+    SVGDocument document = ParseDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="320" height="64">
+        <circle cx="32" cy="32" r="24" fill="green" shape-rendering="crispEdges" />
+        <circle cx="96" cy="32" r="24" fill="green" />
+        <circle cx="160" cy="32" r="24" fill="green" shape-rendering="optimizeSpeed" />
+        <g shape-rendering="crispEdges">
+          <circle cx="224" cy="32" r="24" fill="green" shape-rendering="geometricPrecision" />
+          <circle cx="288" cy="32" r="24" fill="green" />
+        </g>
+      </svg>
+    )svg");
+    const RendererBitmap bitmap = RenderDirectlyOrFromSnapshot(document, replaySnapshot);
+    ASSERT_THAT(bitmap.empty(), testing::IsFalse());
+    EXPECT_THAT(CountPartialAlphaPixels(bitmap, 0, 64), testing::Eq(0)) << "crispEdges";
+    EXPECT_THAT(CountPartialAlphaPixels(bitmap, 64, 128), Gt(0)) << "sibling with the default";
+    EXPECT_THAT(CountPartialAlphaPixels(bitmap, 128, 192), testing::Eq(0)) << "optimizeSpeed";
+    EXPECT_THAT(CountPartialAlphaPixels(bitmap, 192, 256), Gt(0))
+        << "geometricPrecision under a crispEdges parent";
+    EXPECT_THAT(CountPartialAlphaPixels(bitmap, 256, 320), testing::Eq(0))
+        << "inherited crispEdges";
+  }
+}
+
+TEST(RendererPublicApiTest, ShapeRenderingCrispEdgesAppliesToEveryPaint) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="320" height="64">
+      <defs>
+        <linearGradient id="gradient">
+          <stop stop-color="red" /><stop offset="1" stop-color="blue" />
+        </linearGradient>
+        <pattern id="pattern" width="8" height="8" patternUnits="userSpaceOnUse">
+          <rect width="8" height="8" fill="green" />
+        </pattern>
+      </defs>
+      <g shape-rendering="crispEdges" stroke-width="5">
+        <line x1="8" y1="8" x2="56" y2="56" stroke="green" />
+        <circle cx="96" cy="32" r="24" fill="url(#gradient)" />
+        <circle cx="160" cy="32" r="22" fill="none" stroke="url(#gradient)" />
+        <circle cx="224" cy="32" r="24" fill="url(#pattern)" />
+        <circle cx="288" cy="32" r="22" fill="none" stroke="url(#pattern)" />
+      </g>
+    </svg>
+  )svg");
+  const RendererBitmap bitmap = RenderDirectlyOrFromSnapshot(document, /*replaySnapshot=*/false);
+  ASSERT_THAT(bitmap.empty(), testing::IsFalse());
+  constexpr std::array kPaints{"solid stroke", "gradient fill", "gradient stroke", "pattern fill",
+                               "pattern stroke"};
+  const std::array kPainted{Vector2i(32, 32), Vector2i(96, 32), Vector2i(138, 32),
+                            Vector2i(224, 32), Vector2i(266, 32)};
+  for (int i = 0; i < static_cast<int>(kPaints.size()); ++i) {
+    SCOPED_TRACE(kPaints[i]);
+    EXPECT_THAT(PixelAt(bitmap, kPainted[i].x, kPainted[i].y), test::Rgba(_, _, _, 255));
+    EXPECT_THAT(CountPartialAlphaPixels(bitmap, i * 64, (i + 1) * 64), testing::Eq(0));
+  }
+}
+
+/// `shape-rendering` is a hint for the shape it is on, so the edge of a clip on that shape keeps
+/// its coverage.
+TEST(RendererPublicApiTest, ShapeRenderingCrispEdgesKeepsClipEdgesSmooth) {
+  const auto render = [](std::string_view clip, std::string_view hint) {
+    const std::string shape =
+        "<rect x='-50' y='-50' width='200' height='200' fill='green' " + std::string(hint) + "/>";
+    std::string source = "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>";
+    if (clip == "path") {
+      source +=
+          "<clipPath id='c'><circle cx='32' cy='32' r='20'/></clipPath>"
+          "<g clip-path='url(#c)'>" +
+          shape + "</g>";
+    } else {
+      source += "<g transform='" + std::string(clip) +
+                "'><svg x='10.5' y='10.5' width='40' height='40'>" + shape + "</svg></g>";
+    }
+    SVGDocument document = ParseDocument(source + "</svg>");
+    return RenderDirectlyOrFromSnapshot(document, /*replaySnapshot=*/false);
+  };
+
+  for (const std::string_view clip : {"path", "rotate(20 32 32)"}) {
+    SCOPED_TRACE(clip);
+    const RendererBitmap crisp = render(clip, "shape-rendering='crispEdges'");
+    ASSERT_THAT(crisp.empty(), testing::IsFalse());
+    EXPECT_THAT(CountPartialAlphaPixels(crisp, 0, 64), Gt(0));
+    editor::tests::CompareBitmapToBitmap(
+        crisp, render(clip, ""), clip == "path" ? "crisp-shape-path-clip" : "crisp-shape-box-clip",
+        editor::tests::PixelmatchIdentityParams());
+  }
+
+  const RendererBitmap fractional = render("translate(0 0)", "shape-rendering='crispEdges'");
+  ASSERT_THAT(fractional.empty(), testing::IsFalse());
+  EXPECT_THAT(PixelAt(fractional, 10, 30),
+              test::Rgba(_, _, _, AllOf(testing::Ge(126), testing::Le(129))));
+  EXPECT_THAT(PixelAt(fractional, 11, 30), test::Rgba(_, _, _, 255));
+}
+
+/// Both renderers keep coverage, uniforms or batches of an unchanged shape across frames, so a
+/// changed hint has to reach the next frame.
+TEST(RendererPublicApiTest, ShapeRenderingEditChangesTheNextFrame) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="128" height="64">
+      <g id="group">
+        <circle cx="32" cy="32" r="24" fill="green" />
+        <circle cx="96" cy="32" r="20" fill="none" stroke="green" stroke-width="5" />
+      </g>
+    </svg>
+  )svg");
+  std::optional<SVGElement> group = document.querySelector("#group");
+  ASSERT_THAT(group, testing::Optional(testing::_));
+  Renderer renderer;
+  const auto partialPixels = [&] {
+    renderer.draw(document);
+    renderer.draw(document);
+    const RendererBitmap bitmap = NormalizeSnapshot(renderer.takeSnapshot());
+    return std::array{CountPartialAlphaPixels(bitmap, 0, 64),
+                      CountPartialAlphaPixels(bitmap, 64, 128)};
+  };
+  const std::array smooth = partialPixels();
+  EXPECT_THAT(smooth, testing::Each(Gt(0)));
+  group->setAttribute("shape-rendering", "crispEdges");
+  EXPECT_THAT(partialPixels(), testing::Each(testing::Eq(0)));
+  group->removeAttribute("shape-rendering");
+  EXPECT_THAT(partialPixels(), testing::ElementsAreArray(smooth));
+}
+
+/// `color-rendering` and `text-rendering` select no cheaper path in either renderer, so every value
+/// draws the same pixels.
+TEST(RendererPublicApiTest, ColorAndTextRenderingHintsKeepThePixels) {
+  const auto render = [](std::string_view colorHint, std::string_view textHint) {
+    SVGDocument document = ParseDocument(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='96' height='48'><g color-rendering='" +
+        std::string(colorHint) + "' text-rendering='" + std::string(textHint) +
+        "'><linearGradient id='g'><stop stop-color='#336699'/>"
+        "<stop offset='1' stop-color='#cc9933'/></linearGradient>"
+        "<rect width='96' height='16' fill='url(#g)'/>"
+        "<text x='4' y='40' font-size='20'>AVfi</text></g></svg>");
+    return RenderDirectlyOrFromSnapshot(document, /*replaySnapshot=*/false);
+  };
+
+  const RendererBitmap expected = render("auto", "auto");
+  ASSERT_THAT(expected.empty(), testing::IsFalse());
+  constexpr std::array<std::array<std::string_view, 2>, 3> kHints{
+      {{"optimizeSpeed", "optimizeSpeed"},
+       {"optimizeQuality", "optimizeLegibility"},
+       {"auto", "geometricPrecision"}}};
+  for (const auto& [colorHint, textHint] : kHints) {
+    editor::tests::CompareBitmapToBitmap(render(colorHint, textHint), expected,
+                                         "hints-" + std::string(textHint),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// Matches the gray level at the middle of a black to white gradient that interpolates in
+/// linearRGB: half the light, which sRGB encodes as 188.
+auto IsLinearRgbMiddle() {
+  return AllOf(testing::Ge(187), testing::Le(190));
+}
+
+/// Matches the gray level at the middle of a black to white gradient that interpolates in sRGB.
+auto IsSrgbMiddle() {
+  return AllOf(testing::Ge(127), testing::Le(130));
+}
+
+/// SVG 2, `color-interpolation`: the property of the gradient element that `fill` or `stroke`
+/// references selects the color space, whatever the gradients it takes its stops from or the
+/// painted element say.
+TEST(RendererPublicApiTest, ColorInterpolationSelectsTheGradientColorSpace) {
+  std::string coincidentStops;
+  for (int i = 0; i < 19; ++i) {
+    coincidentStops += "<stop stop-color='black'/>";
+  }
+  const std::string source =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='80'>"
+      "<defs><g color-interpolation='linearRGB'>"
+      "<linearGradient id='inherited' gradientUnits='userSpaceOnUse' x1='0' x2='100'>"
+      "<stop stop-color='black'/><stop offset='1' stop-color='white'/></linearGradient>"
+      "<linearGradient id='srgb' href='#inherited' color-interpolation='sRGB'/>"
+      "<linearGradient id='auto' href='#inherited' color-interpolation='auto'/></g>"
+      "<linearGradient id='plain' href='#inherited'/>"
+      "<linearGradient id='direct' href='#plain' color-interpolation='linearRGB'/>"
+      "<radialGradient id='radial' gradientUnits='userSpaceOnUse' cx='0' cy='44' r='100' "
+      "color-interpolation='linearRGB'>"
+      "<stop stop-color='black'/><stop offset='1' stop-color='white'/></radialGradient>"
+      "<linearGradient id='ramp' gradientUnits='userSpaceOnUse' x1='0' x2='100' "
+      "color-interpolation='linearRGB'>" +
+      coincidentStops +
+      "<stop offset='1' stop-color='white'/></linearGradient>"
+      "<linearGradient id='reflect' href='#inherited' x2='-100' spreadMethod='reflect' "
+      "color-interpolation='linearRGB'/></defs>"
+      "<rect width='100' height='8' fill='url(#inherited)'/>"
+      "<rect y='8' width='100' height='8' fill='url(#srgb)'/>"
+      "<rect y='16' width='100' height='8' fill='url(#auto)'/>"
+      "<rect y='24' width='100' height='8' fill='url(#plain)' color-interpolation='linearRGB'/>"
+      "<rect y='32' width='100' height='8' fill='url(#direct)'/>"
+      "<rect y='40' width='100' height='8' fill='url(#radial)'/>"
+      "<rect y='48' width='100' height='8' fill='url(#ramp)'/>"
+      "<rect y='56' width='100' height='8' fill='url(#reflect)'/>"
+      "<path d='M0 68H100' stroke='url(#inherited)' stroke-width='8'/>"
+      "<path d='M0 76H100' stroke='url(#plain)' stroke-width='8'/></svg>";
+  for (const bool replaySnapshot : {false, true}) {
+    SCOPED_TRACE(replaySnapshot ? "snapshot" : "document");
+    SVGDocument document = ParseDocument(source);
+    const RendererBitmap bitmap = RenderDirectlyOrFromSnapshot(document, replaySnapshot);
+    ASSERT_THAT(bitmap.empty(), testing::IsFalse());
+    const auto middle = [&](int row) { return PixelAt(bitmap, 50, row * 8 + 4); };
+    const auto linear =
+        test::Rgba(IsLinearRgbMiddle(), IsLinearRgbMiddle(), IsLinearRgbMiddle(), 255);
+    const auto srgb = test::Rgba(IsSrgbMiddle(), IsSrgbMiddle(), IsSrgbMiddle(), 255);
+    EXPECT_THAT(middle(0), linear) << "inherited by the gradient";
+    EXPECT_THAT(middle(1), srgb) << "sRGB over an inherited linearRGB";
+    EXPECT_THAT(middle(2), srgb) << "auto";
+    EXPECT_THAT(middle(3), srgb) << "linearRGB on the template and the painted shape only";
+    EXPECT_THAT(middle(4), linear) << "linearRGB on the referenced gradient, sRGB on its template";
+    EXPECT_THAT(middle(5), linear) << "radial";
+    EXPECT_THAT(middle(6), linear) << "more stops than a draw carries inline";
+    EXPECT_THAT(middle(7), linear) << "reflected";
+    EXPECT_THAT(middle(8), linear) << "stroke";
+    EXPECT_THAT(middle(9), srgb) << "stroke with the default";
+  }
+}
+
+/// The ends of a linearRGB gradient are the stop colors, and colors before and after the stops do
+/// not shift.
+TEST(RendererPublicApiTest, LinearRgbGradientKeepsStopColors) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="8">
+      <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="20" x2="80"
+                      color-interpolation="linearRGB">
+        <stop stop-color="#0a8040" /><stop offset="1" stop-color="#e01808" />
+      </linearGradient>
+      <rect width="100" height="8" fill="url(#g)" />
+    </svg>
+  )svg");
+  const RendererBitmap bitmap = RenderDirectlyOrFromSnapshot(document, /*replaySnapshot=*/false);
+  ASSERT_THAT(bitmap.empty(), testing::IsFalse());
+  const auto closeTo = [](int value) {
+    return AllOf(testing::Ge(value - 1), testing::Le(value + 1));
+  };
+  EXPECT_THAT(PixelAt(bitmap, 4, 4), test::Rgba(closeTo(0x0a), closeTo(0x80), closeTo(0x40), 255));
+  EXPECT_THAT(PixelAt(bitmap, 96, 4), test::Rgba(closeTo(0xe0), closeTo(0x18), closeTo(0x08), 255));
+}
+
+TEST(RendererPublicApiTest, ColorInterpolationEditRepaintsTheGradient) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="16">
+      <defs id="defs">
+        <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="100">
+          <stop stop-color="black" /><stop offset="1" stop-color="white" />
+        </linearGradient>
+      </defs>
+      <rect width="100" height="16" fill="url(#g)" />
+    </svg>
+  )svg");
+  std::optional<SVGElement> defs = document.querySelector("#defs");
+  std::optional<SVGElement> gradient = document.querySelector("#g");
+  ASSERT_THAT(defs, testing::Optional(testing::_));
+  ASSERT_THAT(gradient, testing::Optional(testing::_));
+  Renderer renderer;
+  const auto middle = [&] {
+    renderer.draw(document);
+    renderer.draw(document);
+    return PixelAt(NormalizeSnapshot(renderer.takeSnapshot()), 50, 8);
+  };
+  EXPECT_THAT(middle(), test::Rgba(IsSrgbMiddle(), _, _, 255));
+  defs->setAttribute("color-interpolation", "linearRGB");
+  EXPECT_THAT(middle(), test::Rgba(IsLinearRgbMiddle(), _, _, 255)) << "inherited";
+  gradient->setAttribute("color-interpolation", "sRGB");
+  EXPECT_THAT(middle(), test::Rgba(IsSrgbMiddle(), _, _, 255)) << "overridden";
+}
+
 // 21. Mix-blend-mode triggers isolated layer
 TEST(RendererPublicApiTest, MixBlendModeIsolatedLayer) {
   // Use cyan (#00ffff) over yellow (#ffff00) with multiply blend.
