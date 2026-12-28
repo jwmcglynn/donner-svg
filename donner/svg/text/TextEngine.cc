@@ -9266,6 +9266,18 @@ private:
     if (!firstPathRun_) {
       return;
     }
+    if (exceedsBidiLimits()) {
+      // INVARIANT: The layout in logical order measures the path, and the work for that is limited.
+      discardTextPathRuns();
+    } else {
+      measureTextPath();
+    }
+    resetTextPathState();
+  }
+
+  /// Measures the current path and keeps it for the placement of its text, or drops the text if
+  /// the document has too little memory or work left.
+  void measureTextPath() {
     applyBidiPathOrder();
     const TextSpan& firstSpan = text_.spans[*firstPathRun_];
     constexpr size_t kMappingOverhead = sizeof(StretchedTextPath) + 2u * sizeof(void*);
@@ -9296,7 +9308,6 @@ private:
       }
       discardTextPathRuns();
     }
-    resetTextPathState();
   }
 
   std::vector<RunPenExtent> flatGlyphExtents() const {

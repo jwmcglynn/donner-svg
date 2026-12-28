@@ -4899,6 +4899,35 @@ TEST(TextEngineScriptedTest, TextLengthOverTheBidiWorkLimitKeepsLogicalOrder) {
   EXPECT_THAT(glyphs.back().xPosition, Gt(100000.0)) << "textLength still applies";
 }
 
+TEST(TextEngineScriptedTest, TextPathOverTheBidiWorkLimitIsMeasuredOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const Path path = PathBuilder().moveTo(Vector2d(0.0, 0.0)).lineTo(Vector2d(200.0, 0.0)).build();
+  // The lowest limits refuse the second span after the first one is on the path.
+  for (std::size_t limit = 0; limit < 16; ++limit) {
+    SCOPED_TRACE(limit);
+    Registry registry;
+    components::DocumentResourceFamilyBudget::Limits limits;
+    // Enough to measure one line segment.
+    limits.textPathMeasurementWorkUnits = 2;
+    registry.ctx().emplace<components::DocumentResourceFamilyContext>(
+        std::make_shared<components::DocumentResourceFamilyBudget>(limits));
+    FontManager fonts(registry);
+    TextEngine engine = MakeScriptedEngine(registry, fonts);
+    engine.setBidiRunCandidateLimitForTesting(limit);
+    const Entity source = registry.create();
+    components::ComputedTextComponent text;
+    for (const char* value : {"ab", "\u05D0\u05D1"}) {
+      auto span = MakeSpan(value);
+      span.pathSpline = path;
+      span.textPathSourceEntity = source;
+      span.startsNewChunk = text.spans.empty();
+      text.spans.push_back(std::move(span));
+    }
+    EXPECT_THAT(engine.layout(text, MakeTextParams(20)),
+                ElementsAre(RunGlyphsAre(SizeIs(2)), RunGlyphsAre(SizeIs(2))));
+  }
+}
+
 TEST(TextEngineScriptedTest, PreservedTabsOfBidiTextMeasureTheirStopOnce) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   class TabStopBackend : public ScriptedTextBackend {
