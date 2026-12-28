@@ -35,6 +35,7 @@
 #include "donner/svg/renderer/FilterRegionContext.h"
 #endif
 #include "donner/svg/renderer/ImageSampling.h"
+#include "donner/svg/renderer/PaintLoss.h"
 #include "donner/svg/renderer/PatternTile.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/RendererDriver.h"
@@ -207,6 +208,13 @@ std::optional<tiny_skia::StrokeDash> ToTinyStrokeDash(std::span<const double> le
 std::optional<tiny_skia::StrokeDash> ToTinyStrokeDash(const StrokeParams& stroke,
                                                       bool& onlyZeroLengthGaps) {
   return ToTinyStrokeDash(stroke.dashArray, stroke.dashOffset, onlyZeroLengthGaps);
+}
+
+/// Whether \p lengths stand for dashes, but \p dash has none because a value does not fit in
+/// floats. The stroke is solid then.
+bool LosesDashes(const std::optional<tiny_skia::StrokeDash>& dash,
+                 std::span<const double> lengths) {
+  return !dash.has_value() && StrokeStyle::DescribesDashes(lengths);
 }
 
 bool HasOpenDashSeam(const std::optional<tiny_skia::StrokeDash>& dash,
@@ -3422,6 +3430,9 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
 
     bool dashHasOnlyZeroLengthGaps = false;
     tinyStroke.dash = ToTinyStrokeDash(adjustedStroke, dashHasOnlyZeroLengthGaps);
+    if (LosesDashes(tinyStroke.dash, stroke.dashArray)) {
+      cssMaskWorkBudget_->recordRefusal();
+    }
 
     // INVARIANT: A gap of zero length still ends one dash and starts the next. TinySkia joins the
     // two across ClosePath, so such a stroke closes its contours with lines and gets its caps
@@ -4028,6 +4039,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   std::optional<tiny_skia::Paint> strokePaint;
   tiny_skia::Stroke tinyStroke;
   bool dashHasOnlyZeroLengthGaps = false;
+  bool losesDashes = false;
   if (hasStroke) {
     strokePaint = makeStrokePaint(textBounds, params.strokeParams);
     tinyStroke.width = NarrowToFloat(params.strokeParams.strokeWidth);
@@ -4035,6 +4047,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     tinyStroke.lineCap = toTinyLineCap(params.strokeParams.lineCap);
     tinyStroke.lineJoin = toTinyLineJoin(params.strokeParams.lineJoin);
     tinyStroke.dash = ToTinyStrokeDash(params.strokeParams, dashHasOnlyZeroLengthGaps);
+    losesDashes = LosesDashes(tinyStroke.dash, params.strokeParams.dashArray);
   }
 
   std::size_t decorationWorkRemaining = std::min(
@@ -4057,6 +4070,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     std::optional<tiny_skia::Paint> spanFillPaint = fillPaint;
     std::optional<tiny_skia::Paint> spanStrokePaint = strokePaint;
     tiny_skia::Stroke spanTinyStroke = tinyStroke;
+    bool spanLosesDashes = losesDashes;
     PaintOrder spanPaintOrder;
     double spanOpacity = 1.0;
     const OpenTypeSvgGlyphContextPaint svgGlyphContext = TextRunSvgGlyphContextPaint(
@@ -4083,6 +4097,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       bool spanDashHasOnlyZeroLengthGaps = false;
       spanTinyStroke.dash = ToTinyStrokeDash(span.strokeDashLengths(), span.strokeDashOffset,
                                              spanDashHasOnlyZeroLengthGaps);
+      spanLosesDashes = LosesDashes(spanTinyStroke.dash, span.strokeDashLengths());
       runGlyphPaths.setOpenDashSeam(
           HasOpenDashSeam(spanTinyStroke.dash, spanDashHasOnlyZeroLengthGaps));
 
@@ -4246,6 +4261,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     const auto drawRunStroke = [&]() {
       if (!spanStrokePaint) {
         return;
+      }
+      if (spanLosesDashes) {
+        cssMaskWorkBudget_->recordRefusal();
       }
       // INVARIANT: The glyph strokes of one text chunk are one path, so an overlap of adjacent
       // glyphs is covered once. A dashed run charges the frame's dash work before any of it is
