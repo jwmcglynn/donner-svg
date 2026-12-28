@@ -1004,6 +1004,42 @@ TEST(TypedSetterParityTests, RemoveAttributeOnElementOverPayloadLimitRemovesType
   ExpectParity(document, "remove from an element over the limit");
 }
 
+TEST(TypedSetterParityTests, RemoveStyleWithoutRoomForTheOtherPropertiesRemovesTypedValue) {
+  parser::SVGParser::Options options;
+  options.maximumParsedPayloadSize = 256 * 1024;
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
+      R"(<rect width="10" height="8" style="fill: blue"/></svg>)",
+      sink, options);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  SVGDocument document = std::move(parsed).result();
+  SVGElement rect = document.querySelector("rect").value();
+  std::string dashes = "1";
+  for (int i = 1; i < 300; ++i) {
+    dashes += " 1";
+  }
+  ASSERT_THAT(rect.setAttribute("stroke-dasharray", dashes), Succeeds());
+
+  using Budget = components::ParsedPayloadResourceBudget;
+  const auto& budget = document.registry().ctx().get<Budget>();
+  const std::size_t bytesLeft =
+      options.maximumParsedPayloadSize - budget.securityStats().retainedBytes;
+  const std::size_t valueLength =
+      (bytesLeft - Budget::kBytesPerAttribute) / Budget::kAttributeBytesPerSourceByte -
+      std::string_view("data-x").size();
+  ASSERT_THAT(document.svgElement().setAttribute("data-x", std::string(valueLength, 'x')),
+              Succeeds());
+
+  rect.removeAttribute("style");
+  EXPECT_THAT(rect.getAttribute("style"), testing::Eq(std::nullopt));
+  EXPECT_THAT(document.source(), testing::Not(testing::HasSubstr("style")));
+  SVGDocument expected = ParseOrFail(document.source());
+  editor::tests::CompareBitmapToBitmap(RenderDocument(document), RenderDocument(expected),
+                                       "remove_style_without_room_for_other_properties",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 struct StylePayloadLimitCase {
   std::string_view name;
   std::string_view attribute;
