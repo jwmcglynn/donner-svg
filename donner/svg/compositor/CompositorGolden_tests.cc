@@ -1720,7 +1720,7 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAPaintOfATextPseudoElementRedrawsT
     const char* content;  ///< Has `id="target"` on the element that draws the text.
   };
   constexpr const char* kText = R"svg(<text id="target" x="10" y="75" font-size="60">Hi</text>)svg";
-  constexpr std::array<Case, 9> kCases = {{
+  constexpr std::array<Case, 10> kCases = {{
       {"first_line_fill", "text::first-line { fill: url(#ref) green }", kText},
       {"first_line_stroke", "text::first-line { stroke: url(#ref) green; stroke-width: 4 }", kText},
       {"first_letter_fill", "text::first-letter { fill: url(#ref) green }", kText},
@@ -1740,6 +1740,11 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAPaintOfATextPseudoElementRedrawsT
       {"use_with_variable", "text::first-line { fill: var(--paint, blue) }",
        R"svg(<defs><text id="source" x="10" y="75" font-size="60">Hi</text></defs>
          <use id="target" href="#source" style="--paint: url(#ref) green"/>)svg"},
+      // The mask makes the tspan a layer of its own, which the `<text>` is not part of.
+      {"first_line_masked_tspan", "text::first-line { fill: url(#ref) green }",
+       R"svg(<defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="100">
+           <rect width="200" height="100" fill="white"/></mask></defs>
+         <text x="10" y="75" font-size="60"><tspan id="target" mask="url(#m)">Hi</tspan></text>)svg"},
   }};
   struct Edit {
     const char* name;
