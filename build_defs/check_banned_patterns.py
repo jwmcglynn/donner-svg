@@ -1134,7 +1134,6 @@ _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/editor/TextEditor.cc": 3,
     "donner/editor/TextEditor.h": 1,
     "donner/svg/ElementAttributeApply.cc": 3,
-    "donner/svg/SVGElement.cc": 2,
     "donner/svg/SVGTextContentElement.cc": 1,
     "donner/svg/components/layout/LayoutSystem.cc": 4,
     "donner/svg/components/paint/StopComponent.cc": 1,

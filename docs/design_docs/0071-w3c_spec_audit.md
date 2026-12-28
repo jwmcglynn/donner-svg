@@ -34,18 +34,18 @@ The matrix has 4,141 rows in 17 ledgers:
 
 | Class                 | Rows  | Meaning                                                                |
 | --------------------- | ----- | ---------------------------------------------------------------------- |
-| `conformant`          | 2,119 | The code was read and a named test asserts the behavior.               |
-| `conformant-untested` | 277   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 518   | Implemented with named missing values, cases or sub-features.          |
-| `divergent`           | 150   | Implemented, and behaves differently from the specification.           |
-| `missing`             | 648   | Not implemented.                                                       |
+| `conformant`          | 2,136 | The code was read and a named test asserts the behavior.               |
+| `conformant-untested` | 273   | The code was read and matches; no test asserts it.                     |
+| `partial`             | 519   | Implemented with named missing values, cases or sub-features.          |
+| `divergent`           | 148   | Implemented, and behaves differently from the specification.           |
+| `missing`             | 636   | Not implemented.                                                       |
 | `not-applicable`      | 355   | Outside what a script-free XML renderer must do, with a stated reason. |
 | `spec-ambiguity`      | 44    | The text is unclear, or two normative texts conflict.                  |
 | `legacy`              | 30    | Donner implements something the CR or the dependent TR removed.        |
 
 These counts are not a conformance percentage;
-[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,316
-`partial`, `divergent` and `missing` rows, 2 are rated high impact, 126 medium and 1,188 low. The 2
+[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,303
+`partial`, `divergent` and `missing` rows, 2 are rated high impact, 119 medium and 1,182 low. The 2
 high rows are both about fonts.
 
 The findings that matter most, those against the CR's own chapters first:
@@ -492,14 +492,14 @@ Row counts are an itemization, not a score. Three distortions are known.
   keys matching `feat:svg2/styling-presattr/*` (the presentation attribute table) and 88 with keys
   matching `feat:svg2/styling-required/*` (the required property list). The full property and value
   rows live in the ledger that owns each property. 78 of the 160 are `conformant-untested`, which is
-  why that class is inflated in the styling ledger; the others are 59 `conformant`, 17 `missing`, 5
-  `partial` and 1 `divergent`. Without these rows the matrix has 3,981 rows, of which 199 are
+  why that class is inflated in the styling ledger; the others are 60 `conformant`, 16 `missing`, 5
+  `partial` and 1 `divergent`. Without these rows the matrix has 3,981 rows, of which 195 are
   `conformant-untested`.
 - **One row per value.** A property that is wholly absent contributes its property row and one row
-  per keyword or grammar alternative. 362 of the 648 `missing` rows are value rows and 64 are
-  property rows. In [text_font_properties](../spec_audit/text_font_properties.md), 184 of the 248
-  `missing` rows are value rows spread over 44 properties: 159 belong to the 35 properties that are
-  missing outright, and 25 are missing values of 9 `partial` properties. The same holds for the mask
+  per keyword or grammar alternative. 354 of the 636 `missing` rows are value rows and 62 are
+  property rows. In [text_font_properties](../spec_audit/text_font_properties.md), 176 of the 239
+  `missing` rows are value rows spread over 41 properties: 156 belong to the 34 properties that are
+  missing outright, and 20 are missing values of 7 `partial` properties. The same holds for the mask
   longhands, the math functions, the media features and CSS Color 5. The opposite also occurs: 48
   `partial` rows in [interactivity_accessibility](../spec_audit/interactivity_accessibility.md) are
   the `aria-*` attributes, which share the gaps of the accessibility tree, and 60
@@ -526,7 +526,7 @@ Per ledger:
 | ----------------------------------------------------------------------------- | ----- | ------------ | --------------------- | --------- | ----------- | --------- | ---------------- | ---------------- | -------- | -------------------- | ------ | ----- |
 | [structure](../spec_audit/structure.md)                                       | 214   | 103          | 15                    | 35        | 5           | 14        | 38               | 3                | 1        | 0                    | 2      | 52    |
 | [shapes_paths](../spec_audit/shapes_paths.md)                                 | 156   | 123          | 12                    | 13        | 3           | 0         | 2                | 3                | 0        | 0                    | 0      | 16    |
-| [text_layout](../spec_audit/text_layout.md)                                   | 185   | 127          | 7                     | 17        | 7           | 8         | 8                | 3                | 8        | 0                    | 5      | 27    |
+| [text_layout](../spec_audit/text_layout.md)                                   | 185   | 127          | 7                     | 19        | 7           | 6         | 8                | 3                | 8        | 0                    | 6      | 26    |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) | 199   | 144          | 11                    | 25        | 6           | 6         | 4                | 2                | 1        | 0                    | 0      | 37    |
 | [clipping_masking](../spec_audit/clipping_masking.md)                         | 192   | 80           | 2                     | 18        | 7           | 76        | 5                | 4                | 0        | 0                    | 15     | 86    |
 | [filters_core](../spec_audit/filters_core.md)                                 | 212   | 157          | 20                    | 17        | 5           | 4         | 4                | 4                | 1        | 0                    | 2      | 24    |
@@ -534,14 +534,14 @@ Per ledger:
 | [animation](../spec_audit/animation.md)                                       | 145   | 100          | 7                     | 21        | 2           | 8         | 6                | 1                | 0        | 0                    | 4      | 27    |
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 58           | 6                     | 69        | 9           | 22        | 68               | 1                | 0        | 0                    | 5      | 95    |
 | [painting_properties](../spec_audit/painting_properties.md)                   | 191   | 144          | 12                    | 17        | 2           | 9         | 4                | 3                | 0        | 0                    | 1      | 27    |
-| [text_font_properties](../spec_audit/text_font_properties.md)                 | 566   | 152          | 8                     | 113       | 7           | 248       | 23               | 1                | 14       | 2                    | 59     | 307   |
-| [styling_properties](../spec_audit/styling_properties.md)                     | 375   | 173          | 92                    | 18        | 9           | 59        | 20               | 2                | 2        | 0                    | 7      | 79    |
+| [text_font_properties](../spec_audit/text_font_properties.md)                 | 566   | 168          | 5                     | 111       | 5           | 239       | 23               | 1                | 14       | 2                    | 52     | 301   |
+| [styling_properties](../spec_audit/styling_properties.md)                     | 375   | 174          | 92                    | 18        | 9           | 58        | 20               | 2                | 2        | 0                    | 6      | 79    |
 | [css_syntax_values](../spec_audit/css_syntax_values.md)                       | 355   | 212          | 14                    | 59        | 14          | 26        | 30               | 0                | 0        | 0                    | 6      | 93    |
 | [selectors_cascade](../spec_audit/selectors_cascade.md)                       | 200   | 99           | 4                     | 10        | 12          | 25        | 50               | 0                | 0        | 0                    | 5      | 42    |
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 135          | 36                    | 16        | 14          | 101       | 43               | 5                | 1        | 0                    | 6      | 125   |
-| [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 145          | 26                    | 21        | 4           | 16        | 38               | 4                | 0        | 0                    | 3      | 38    |
+| [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 145          | 25                    | 22        | 4           | 16        | 38               | 4                | 0        | 0                    | 3      | 39    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 66           | 5                     | 31        | 29          | 19        | 10               | 2                | 0        | 0                    | 5      | 74    |
-| **Total**                                                                     | 4,141 | 2,119        | 277                   | 518       | 150         | 648       | 355              | 44               | 30       | 2                    | 126    | 1,188 |
+| **Total**                                                                     | 4,141 | 2,136        | 273                   | 519       | 148         | 636       | 355              | 44               | 30       | 2                    | 119    | 1,182 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -549,15 +549,15 @@ Per ledger:
 | Impact | Rows  | `partial` | `divergent` | `missing` |
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 2     | 2         | 0           | 0         |
-| medium | 126   | 59        | 15          | 52        |
-| low    | 1,188 | 457       | 135         | 596       |
+| medium | 119   | 55        | 14          | 50        |
+| low    | 1,182 | 462       | 134         | 586       |
 
 | Size | S     | M   | L   | XL |
 | ---- | ----- | --- | --- | -- |
-| Rows | 958   | 252 | 100 | 6  |
+| Rows | 953   | 244 | 100 | 6  |
 
-530 of these 1,316 rows have a test that touches the area; 786 have none. Of the 2,396 rows in the
-two conformant classes, 2,119 name an asserting test and 277 do not.
+529 of these 1,303 rows have a test that touches the area; 774 have none. Of the 2,409 rows in the
+two conformant classes, 2,136 name an asserting test and 273 do not.
 
 ## Audit Method
 
@@ -599,7 +599,7 @@ that does not assert the behavior.
   the cited lines.
 - The sample puts the rate of `conformant` rows that are not actually conformant at about 5 percent
   (2 of 42), and the rate of rows whose named test does not assert the behavior at about 5 percent
-  more. The 2,119 `conformant` total should be read with that error rate: outside the sample and the
+  more. The 2,136 `conformant` total should be read with that error rate: outside the sample and the
   rows whose code changed, the class was read once.
 - Test evidence is a named test read far enough to see what it asserts. For resvg cases it is the
   registration in `donner/svg/renderer/tests/resvg_test_suite.cc` (compared, thresholded,
@@ -797,7 +797,7 @@ non-rendering conditions are conformant with tests.
 ### Text layout
 
 Ledger: [text_layout](../spec_audit/text_layout.md). 185 rows: 127 `conformant`, 7
-`conformant-untested`, 17 `partial`, 7 `divergent`, 8 `missing`, 8 `not-applicable`, 3
+`conformant-untested`, 19 `partial`, 7 `divergent`, 6 `missing`, 8 `not-applicable`, 3
 `spec-ambiguity`, 8 `legacy`.
 
 Per-character positioning lists, the layout algorithm (22 of 28 rows conformant), `textLength`, text
@@ -971,12 +971,12 @@ and 38 of 55 feature rows have asserting tests.
 
 ### Text and font properties
 
-Ledger: [text_font_properties](../spec_audit/text_font_properties.md). 566 rows: 152 `conformant`, 8
-`conformant-untested`, 113 `partial`, 7 `divergent`, 248 `missing`, 23 `not-applicable`, 1
+Ledger: [text_font_properties](../spec_audit/text_font_properties.md). 566 rows: 168 `conformant`, 5
+`conformant-untested`, 111 `partial`, 5 `divergent`, 239 `missing`, 23 `not-applicable`, 1
 `spec-ambiguity`, 14 `legacy`.
 
 This ledger audits CSS Fonts 4, CSS Text 3, CSS Text Decoration 3, CSS Writing Modes 4, CSS Inline
-3, UAX #9, the font formats and both WOFF versions, and holds 59 of the 126 medium rows. Font
+3, UAX #9, the font formats and both WOFF versions, and holds 52 of the 119 medium rows. Font
 weight, width and style matching, `font-kerning`, `white-space` processing, text decoration lines,
 styles and colors, `writing-mode` and `text-orientation` for the Level 3 values, the UAX #9 rules
 themselves, and TrueType, CFF and WOFF decoding are conformant. Most `missing` rows are values of
@@ -1000,7 +1000,6 @@ properties that do not exist: the `font-variant` longhands (60), text alignment 
 | `prop:dominant-baseline`                                                                                                                                                                            | partial                  | low          | S      | Has no effect on a text path in `vertical-rl` and `vertical-lr`.                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `prop:alignment-baseline`                                                                                                                                                                           | partial                  | medium       | M      | Reads the font's `BASE` coordinates, but follows the resvg model instead of aligning to the parent's baseline, so a child with another font or size can differ.                                                                                                                                                                                                                                                                                                                           |
 | `val:baseline-shift/top`, `val:baseline-shift/center`, `val:baseline-shift/bottom`                                                                                                                  | partial                  | low          | S      | An inline box without text of its own does not count toward the line or the shifted content.                                                                                                                                                                                                                                                                                                                                                                                              |
-| `prop:vertical-align`                                                                                                                                                                               | missing                  | medium       | S      | The shorthand is not registered, although both of its longhands are.                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `prop:font-size`, `prop:letter-spacing`                                                                                                                                                             | partial                  | medium, low  | S      | The `font-size` keywords `xxx-large` and `math` are missing; `letter-spacing` disables optional ligatures when non-zero, but still keeps trailing space after the last cluster and accepts unitless CSS values.                                                                                                                                                                                                                                                                           |
 | `val:font-weight/bolder`, `val:font-weight/lighter`                                                                                                                                                 | divergent                | low          | S      | The relative weight table is wrong at its edges.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `feat:woff2/reserved-field`                                                                                                                                                                         | divergent                | low          | S      | A nonzero reserved field is rejected, which the Recommendation forbids.                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -1008,16 +1007,16 @@ properties that do not exist: the `font-variant` longhands (60), text alignment 
 
 ### Styling chapter and its properties
 
-Ledger: [styling_properties](../spec_audit/styling_properties.md). 375 rows: 173 `conformant`, 92
-`conformant-untested`, 18 `partial`, 9 `divergent`, 59 `missing`, 20 `not-applicable`, 2
+Ledger: [styling_properties](../spec_audit/styling_properties.md). 375 rows: 174 `conformant`, 92
+`conformant-untested`, 18 `partial`, 9 `divergent`, 58 `missing`, 20 `not-applicable`, 2
 `spec-ambiguity`, 2 `legacy`.
 
 160 of the rows are registration cross-checks, and 78 of the 92 `conformant-untested` rows are among
 them. The rows this ledger owns in full are solid: `display` (21 conformant), `visibility`,
 `opacity`, `overflow` on viewport elements, `isolation`, all `mix-blend-mode` values, inheritance,
 several `style` elements, presentation attribute specificity, `!important`, and the CSS-wide
-keywords `initial`, `inherit` and `unset`. 14 of the 88 required properties are `missing`, among
-them `transform-box`, `vertical-align`, `text-align`, `font-feature-settings` and the `font-variant`
+keywords `initial`, `inherit` and `unset`. 13 of the 88 required properties are `missing`, among
+them `transform-box`, `text-align`, `font-feature-settings` and the `font-variant`
 longhands.
 
 | Key                                                                                                                                   | Class     | Impact | Size   | Gap                                                                                                        |
@@ -1025,7 +1024,7 @@ longhands.
 | `feat:svg2/styling-css-xml-stylesheet-pi`                                                                                             | conformant | -      | -      | Fixed: prolog `<?xml-stylesheet?>` CSS PIs load through the `@import` resource path in document order.     |
 | `feat:svg2/styling-link-element-stylesheet`                                                                                           | conformant | -      | -      | Fixed: XHTML-namespace `<link rel="stylesheet">` loads through the `@import` resource path in document order. |
 | `feat:svg2/styling-css-pseudo-class-link`                                                                                             | conformant | -      | -      | Fixed: `:link`, `:visited`, `:any-link`, `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, and `:lang()` parse and match. |
-| `feat:svg2/styling-required/transform-box`, `feat:svg2/styling-required/vertical-align`                                               | missing   | medium | M      | Required properties with no registry entry.                                                                |
+| `feat:svg2/styling-required/transform-box`                                                                                            | missing   | medium | M      | Required property with no registry entry.                                                                  |
 | `feat:svg2/styling-ua-opentype-root-context`                                                                                          | partial   | medium | M      | SVG glyph documents receive solid context paints only, without the context opacity and stroke metrics.     |
 | `feat:svg2/styling-presattr/transform`                                                                                                | divergent | low    | S      | A plain `transform` attribute on `pattern` or a gradient changes the paint server.                         |
 | `feat:svg2/styling-presattr-extra/inline-size`, `feat:svg2/styling-presattr-extra/text-orientation`                                   | divergent | low    | S      | Accepted as presentation attributes although the CR table does not list them.                              |
@@ -1103,7 +1102,7 @@ system colors and related keywords.
 ### Transforms and coordinate systems
 
 Ledger: [transforms_coordinates](../spec_audit/transforms_coordinates.md). 254 rows: 145
-`conformant`, 26 `conformant-untested`, 21 `partial`, 4 `divergent`, 16 `missing`, 38
+`conformant`, 25 `conformant-untested`, 22 `partial`, 4 `divergent`, 16 `missing`, 38
 `not-applicable`, 4 `spec-ambiguity`.
 
 The `transform` attribute grammar (17 of 22 rows conformant), the 2D transform functions and their
@@ -1148,7 +1147,7 @@ also lists the places outside the parser that scan XML text by hand.
 | `feat:xml/entity-wellformed-replacement`                                                                     | divergent          | low    | M      | An entity value can split an element.                                                                                                    |
 | `feat:xml/entity-included-in-literal`, `feat:xml/avn-entityref-recursive`                                    | divergent, partial | low    | S      | A quote character that comes from an entity ends the attribute value, and the tag then fails to parse.                                   |
 | `feat:xml/prod-76-NDataDecl`                                                                                 | divergent          | low    | S      | A well-formed document that declares an unparsed entity is rejected.                                                                     |
-| `feat:data-url/scheme-and-base64-token-case`                                                                 | divergent          | low    | S      | `DATA:` and `;BASE64` are not recognized.                                                                                                |
+| `feat:data-url/scheme-and-base64-token-case`                                                                 | divergent          | low    | S      | `DATA:` is not recognized.                                                                                                               |
 | `feat:xml/entity-external-not-fetched`                                                                       | partial            | low    | S      | External entities are correctly not fetched, but the literal reference text appears with no warning.                                     |
 | `feat:svgz/multi-member-gzip`                                                                                | divergent          | low    | S      | Later gzip members are ignored.                                                                                                          |
 
@@ -1361,7 +1360,7 @@ pairs with independently reasoned references is the cheapest coverage gain.
 ### Tests named by the ledgers
 
 Each implementation ledger ends with a "Tests to create" list: one item per finding that has no
-test, with the row key, the anchor, the minimal content and the expected result. There are 684 items
+test, with the row key, the anchor, the minimal content and the expected result. There are 673 items
 in all. The `conformant-untested` column counts rows where the code matches the specification and
 nothing asserts it; in [styling_properties](../spec_audit/styling_properties.md) 78 of those are
 registration cross-check rows whose tests belong to the owning ledger.
@@ -1370,7 +1369,7 @@ registration cross-check rows whose tests belong to the owning ledger.
 | --------------------------------------------------------------------------------------------- | --------------- | -------------------------- |
 | [structure](../spec_audit/structure.md#tests-to-create)                                       | 21              | 15                         |
 | [shapes_paths](../spec_audit/shapes_paths.md#tests-to-create)                                 | 16              | 12                         |
-| [text_layout](../spec_audit/text_layout.md#tests-to-create)                                   | 31              | 7                          |
+| [text_layout](../spec_audit/text_layout.md#tests-to-create)                                   | 30              | 7                          |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md#tests-to-create) | 27              | 11                         |
 | [clipping_masking](../spec_audit/clipping_masking.md#tests-to-create)                         | 18              | 2                          |
 | [filters_core](../spec_audit/filters_core.md#tests-to-create)                                 | 16              | 20                         |
@@ -1378,14 +1377,14 @@ registration cross-check rows whose tests belong to the owning ledger.
 | [animation](../spec_audit/animation.md#tests-to-create)                                       | 19              | 7                          |
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md#tests-to-create)   | 26              | 6                          |
 | [painting_properties](../spec_audit/painting_properties.md#tests-to-create)                   | 17              | 12                         |
-| [text_font_properties](../spec_audit/text_font_properties.md#tests-to-create)                 | 287             | 8                          |
+| [text_font_properties](../spec_audit/text_font_properties.md#tests-to-create)                 | 277             | 5                          |
 | [styling_properties](../spec_audit/styling_properties.md#tests-to-create)                     | 33              | 92                         |
 | [css_syntax_values](../spec_audit/css_syntax_values.md#tests-to-create)                       | 26              | 14                         |
 | [selectors_cascade](../spec_audit/selectors_cascade.md#tests-to-create)                       | 21              | 4                          |
 | [color_compositing](../spec_audit/color_compositing.md#tests-to-create)                       | 32              | 36                         |
-| [transforms_coordinates](../spec_audit/transforms_coordinates.md#tests-to-create)             | 21              | 26                         |
+| [transforms_coordinates](../spec_audit/transforms_coordinates.md#tests-to-create)             | 21              | 25                         |
 | [xml_data_formats](../spec_audit/xml_data_formats.md#tests-to-create)                         | 56              | 5                          |
-| **Total**                                                                                     | 684             | 277                        |
+| **Total**                                                                                     | 673             | 273                        |
 
 ### Reference conflicts
 
