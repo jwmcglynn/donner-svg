@@ -391,6 +391,22 @@ canvas.addEventListener("contextmenu", function(event) {
   event.preventDefault();
 });
 
+function AskBeforeLeaving(event) {
+  event.preventDefault();
+  // Browsers released before 2024 show the question only when this is set.
+  event.returnValue = true;
+}
+
+// Registered only while there are unsaved edits, because a page that has this
+// listener can be kept out of the browser's back/forward cache.
+window.__donnerWarnBeforeLeaving = (warn) => {
+  if (warn) {
+    window.addEventListener("beforeunload", AskBeforeLeaving);
+  } else {
+    window.removeEventListener("beforeunload", AskBeforeLeaving);
+  }
+};
+
 if (window.__donnerCanStartWasm) {
   try {
     packagedResources = new window.DonnerPackagedResourceLoader({
