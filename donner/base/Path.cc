@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <utility>
@@ -3658,7 +3659,10 @@ Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subp
       return refuse();
     }
   }
-  refusal.leftOutDashes = dashWorkBudget.leftOutDashes();
+  const bool followsDashes = dashPattern.has_value()
+                                 ? std::isfinite(dashPattern->startPhase)
+                                 : !StrokeStyle::DescribesDashes(style.dashArray);
+  refusal.leftOutDashes = dashWorkBudget.leftOutDashes() || !followsDashes;
   return builder.build();
 }
 
@@ -3878,14 +3882,13 @@ std::optional<ArcCubicSegment> ComputeArcCubicSegment(const ArcParameters& arc, 
 }  // namespace
 
 bool StrokeStyle::isDashed() const {
-  double sum = 0.0;
-  for (double v : dashArray) {
-    if (v < 0.0) {
-      return false;
-    }
-    sum += v;
-  }
-  return sum > 0.0 && std::isfinite(sum) && dashArray.size() <= kMaxDashEntries;
+  return DescribesDashes(dashArray) && dashArray.size() <= kMaxDashEntries &&
+         std::isfinite(std::accumulate(dashArray.begin(), dashArray.end(), 0.0));
+}
+
+bool StrokeStyle::DescribesDashes(std::span<const double> dashArray) {
+  return std::ranges::none_of(dashArray, [](double value) { return value < 0.0; }) &&
+         std::ranges::any_of(dashArray, [](double value) { return value != 0.0; });
 }
 
 bool Path::hasCurveShorterThan(double length) const {

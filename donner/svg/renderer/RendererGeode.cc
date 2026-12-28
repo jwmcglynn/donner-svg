@@ -6654,8 +6654,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   ///   for one stroke, the rest of the frame is refused too. An outline that is empty for another
   ///   reason leaves out only its stroke, until the points discarded that way pass the frame's cap
   ///   for stroke outlines. Nothing is built once the frame's geometry has been refused. A stroke
-  ///   that is left out, or that lacks dashes, counts as a refusal for the masks.
-  /// @param[out] leftOutDashes If not null, set to whether dashes past a limit are missing.
+  ///   that is left out, or that does not follow its dash array, counts as a refusal for the masks.
+  /// @param[out] leftOutDashes If not null, set to \ref StrokeRefusal::leftOutDashes.
   Path buildStrokeOutline(const Path& geometry, const StrokeStyle& style, double flattenTolerance,
                           const std::optional<Box2d>& dashBounds = std::nullopt,
                           bool* leftOutDashes = nullptr) {
