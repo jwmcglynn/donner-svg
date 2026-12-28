@@ -2750,13 +2750,32 @@ ParseResult<FontShorthandValues> ParseFontShorthandValues(
   return FontParseError(components, "Invalid or incomplete font shorthand");
 }
 
-/// Expands a valid font shorthand while respecting each longhand's cascade priority.
+constexpr std::string_view kSystemFontKeywords[] = {
+    "caption", "icon", "menu", "message-box", "small-caption", "status-bar",
+};
+
+/// Whether \p components are a system font keyword on its own, the only place where it is one.
+bool IsSystemFont(std::span<const css::ComponentValue> components) {
+  const std::optional<RcString> ident = parser::TryGetSingleIdent(components);
+  return ident && std::ranges::any_of(kSystemFontKeywords, [&](std::string_view keyword) {
+           return ident->equalsLowercase(keyword);
+         });
+}
+
+/// Expands a valid font shorthand while respecting each longhand's cascade priority. A system font
+/// keyword selects the default `sans-serif` font, because Donner does not read the fonts of the
+/// platform's user interface.
 std::optional<ParseDiagnostic> ParseFontShorthand(PropertyRegistry& registry,
                                                   const parser::PropertyParseFnParams& params) {
   PropertyRegistry parsed;
   if (params.explicitState != PropertyState::NotSet) {
     ForEachFontProperty(
         parsed, [&](auto& property) { property.set(params.explicitState, params.specificity); });
+  } else if (IsSystemFont(params.components())) {
+    ForEachFontProperty(parsed, [&](auto& property) {
+      property.set(PropertyState::ExplicitInitial, params.specificity);
+    });
+    parsed.fontFamily.set(SmallVector<RcString, 1>{RcString("sans-serif")}, params.specificity);
   } else {
     auto result = ParseFontShorthandValues(params.components(), params.allowUserUnits());
     if (result.hasError()) {
