@@ -2204,6 +2204,17 @@ TEST_F(XMLParserTests, ParseDoctypeUnterminatedExternalIdentifierWithLaterQuote)
               AllOf(isUnexpectedText, ParseErrorPos(1, 37)));
 }
 
+/// @test Text after a quoted identifier and an apostrophe in the name are errors in a DOCTYPE that
+/// has an end.
+TEST_F(XMLParserTests, ParseDoctypeTextAroundExternalIdentifier) {
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg PUBLIC \"a\" \"b\" junk><svg/>"),
+              AllOf(ParseErrorIs("Expected '[' or '>' after quoted identifier in DOCTYPE"),
+                    ParseErrorPos(1, 29)));
+  EXPECT_THAT(
+      XMLParser::Parse("<!DOCTYPE it's><svg/>"),
+      AllOf(ParseErrorIs("Unterminated quoted identifier in DOCTYPE"), ParseErrorPos(1, 12)));
+}
+
 /// @test Quotes in the internal subset do not have to be paired, since comments and processing
 /// instructions can contain a single apostrophe.
 TEST_F(XMLParserTests, ParseDoctypeInternalSubsetUnpairedQuotes) {
