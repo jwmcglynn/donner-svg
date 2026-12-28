@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -31,11 +32,14 @@
 #include "donner/svg/text/TextBackendFull.h"
 #include "donner/svg/text/TextBackendSimple.h"
 #include "donner/svg/text/TextEngine.h"
+#include "donner/svg/text/tests/SfntTableTestUtils.h"
 
 namespace donner::svg {
 namespace {
 
+using ::testing::AllOf;
 using ::testing::DoubleNear;
+using ::testing::Each;
 using ::testing::ElementsAre;
 using ::testing::Pair;
 using ::testing::Pointwise;
@@ -110,10 +114,127 @@ struct LaidOutText {
   }
 };
 
+/// Bytes of a font of the resvg test suite.
+std::vector<uint8_t> ReadFont(std::string_view fontFile) {
+  const std::string path =
+      Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts/" + std::string(fontFile));
+  std::ifstream input(path, std::ios::binary);
+  std::vector<uint8_t> bytes(std::istreambuf_iterator<char>(input),
+                             std::istreambuf_iterator<char>{});
+  EXPECT_THAT(bytes, testing::Not(testing::IsEmpty())) << path;
+  return bytes;
+}
+
+/// A substitution of a generated font: \ref glyphs, in logical order, become \ref result.
+struct Substitution {
+  std::string_view feature;
+  std::vector<uint16_t> glyphs;
+  uint16_t result;
+};
+
+void AppendTag(std::vector<uint8_t>& bytes, std::string_view tag) {
+  bytes.insert(bytes.end(), tag.begin(), tag.end());
+}
+
+/// A `GSUB` table with one ligature lookup for each of \p substitutions, in that order.
+std::vector<uint8_t> SubstitutionTable(const std::vector<Substitution>& substitutions) {
+  std::map<std::string_view, std::vector<uint16_t>> lookupsByFeature;
+  std::vector<uint8_t> lookups;
+  std::vector<size_t> lookupOffsets;
+  for (const Substitution& substitution : substitutions) {
+    lookupsByFeature[substitution.feature].push_back(static_cast<uint16_t>(lookupOffsets.size()));
+    lookupOffsets.push_back(2 + 2 * substitutions.size() + lookups.size());
+    // The lookup, its subtable at 8, and in the subtable the coverage at 8 and the ligatures at 14.
+    for (const int value :
+         {4, 0, 1, 8, 1, 8, 1, 14, 1, 1, int{substitution.glyphs.front()}, 1, 4,
+          int{substitution.result}, static_cast<int>(substitution.glyphs.size())}) {
+      tests::AppendBe16(lookups, static_cast<uint16_t>(value));
+    }
+    for (size_t i = 1; i < substitution.glyphs.size(); ++i) {
+      tests::AppendBe16(lookups, substitution.glyphs[i]);
+    }
+  }
+
+  // One default script and language with every feature.
+  const auto featureCount = static_cast<uint16_t>(lookupsByFeature.size());
+  std::vector<uint8_t> scripts;
+  tests::AppendBe16(scripts, 1);
+  AppendTag(scripts, "DFLT");
+  for (const uint16_t value :
+       {uint16_t{8}, uint16_t{4}, uint16_t{0}, uint16_t{0}, uint16_t{0xffff}, featureCount}) {
+    tests::AppendBe16(scripts, value);
+  }
+  for (uint16_t index = 0; index < featureCount; ++index) {
+    tests::AppendBe16(scripts, index);
+  }
+
+  std::vector<uint8_t> records;
+  std::vector<uint8_t> features;
+  for (const auto& [tag, indices] : lookupsByFeature) {
+    AppendTag(records, tag);
+    tests::AppendBe16(records, static_cast<uint16_t>(2 + 6 * featureCount + features.size()));
+    tests::AppendBe16(features, 0);
+    tests::AppendBe16(features, static_cast<uint16_t>(indices.size()));
+    for (const uint16_t index : indices) {
+      tests::AppendBe16(features, index);
+    }
+  }
+
+  constexpr size_t kHeaderSize = 10;
+  const size_t featureList = kHeaderSize + scripts.size();
+  const size_t lookupList = featureList + 2 + records.size() + features.size();
+  std::vector<uint8_t> table;
+  for (const size_t value : {size_t{1}, size_t{0}, kHeaderSize, featureList, lookupList}) {
+    tests::AppendBe16(table, static_cast<uint16_t>(value));
+  }
+  table.insert(table.end(), scripts.begin(), scripts.end());
+  tests::AppendBe16(table, featureCount);
+  table.insert(table.end(), records.begin(), records.end());
+  table.insert(table.end(), features.begin(), features.end());
+  tests::AppendBe16(table, static_cast<uint16_t>(substitutions.size()));
+  for (const size_t offset : lookupOffsets) {
+    tests::AppendBe16(table, static_cast<uint16_t>(offset));
+  }
+  table.insert(table.end(), lookups.begin(), lookups.end());
+  return table;
+}
+
+/// A `cmap` table that maps each character to a glyph.
+std::vector<uint8_t> CharacterMapTable(const std::map<char32_t, uint16_t>& glyphs) {
+  std::vector<uint8_t> table;
+  for (const uint16_t value : {0, 1, 3, 10, 0, 12, 12, 0}) {
+    tests::AppendBe16(table, value);
+  }
+  const auto count = static_cast<uint32_t>(glyphs.size());
+  for (const uint32_t value : {16 + 12 * count, uint32_t{0}, count}) {
+    tests::AppendBe32(table, value);
+  }
+  for (const auto& [character, glyph] : glyphs) {
+    for (const uint32_t value :
+         {static_cast<uint32_t>(character), static_cast<uint32_t>(character), uint32_t{glyph}}) {
+      tests::AppendBe32(table, value);
+    }
+  }
+  return table;
+}
+
+/// Source Sans Pro with only the given characters and substitutions.
+std::vector<uint8_t> GeneratedFont(const std::map<char32_t, uint16_t>& glyphs,
+                                   const std::vector<Substitution>& substitutions) {
+  return tests::WithSfntTable(
+      tests::WithSfntTable(ReadFont(kSourceSans), "cmap", CharacterMapTable(glyphs)), "GSUB",
+      SubstitutionTable(substitutions));
+}
+
 class TextBaselineOrientationTest : public testing::TestWithParam<Backend> {
 protected:
   /// Lays out \p text, the first `<text>` element of a document, in \p fontFile.
   LaidOutText layout(std::string_view text, std::string_view fontFile = kSourceSans) const {
+    return layoutWithFont(text, ReadFont(fontFile));
+  }
+
+  /// Lays out \p text, the first `<text>` element of a document, in the font \p fontBytes.
+  LaidOutText layoutWithFont(std::string_view text, std::vector<uint8_t> fontBytes) const {
     const std::string source =
         "<svg xmlns='http://www.w3.org/2000/svg' width='800' height='800' font-family='Test Face'>"
         "<path id='line' d='M0 0H500'/>" +
@@ -127,7 +248,7 @@ protected:
     SVGDocument document = std::move(parsed).result();
     Registry& registry = document.registry();
     FontManager fonts(registry);
-    addFace(fonts, fontFile);
+    addFace(fonts, std::move(fontBytes));
     TextEngine engine(fonts, registry, makeBackend(fonts, registry));
 
     const EntityHandle root = document.querySelector("text")->unsafeEntityHandle();
@@ -155,17 +276,10 @@ private:
     return std::make_unique<TextBackendSimple>(fonts, registry);
   }
 
-  static void addFace(FontManager& fonts, std::string_view fontFile) {
-    const std::string path = Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts/" +
-                                                            std::string(fontFile));
-    std::ifstream input(path, std::ios::binary);
-    auto data = std::make_shared<const std::vector<uint8_t>>(std::istreambuf_iterator<char>(input),
-                                                             std::istreambuf_iterator<char>());
-    ASSERT_THAT(*data, testing::Not(testing::IsEmpty())) << path;
-
+  static void addFace(FontManager& fonts, std::vector<uint8_t> bytes) {
     css::FontFaceSource source;
     source.kind = css::FontFaceSource::Kind::Data;
-    source.payload = std::move(data);
+    source.payload = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
     source.trusted = true;
     css::FontFace face;
     face.familyName = "Test Face";
@@ -281,6 +395,15 @@ TEST_P(TextBaselineOrientationTest, BracketsRotateWithoutAVerticalAlternate) {
   EXPECT_THAT(
       layout("<text font-size='20' writing-mode='vertical-rl'>&#x300C;</text>", kMplus).rotations(),
       ElementsAre(expected));
+}
+
+TEST_P(TextBaselineOrientationTest, CombiningMarksTakeTheOrientationOfTheirBase) {
+  // U+201C is `Tr`. Source Sans Pro has no `vert` alternate for it and M PLUS 1p has one.
+  constexpr std::string_view kText =
+      "<text font-size='20' writing-mode='vertical-rl'>&#x201C;&#x301;</text>";
+  EXPECT_THAT(layout(kText).rotations(), AllOf(SizeIs(2), Each(90.0)));
+  EXPECT_THAT(layout(kText, kMplus).rotations(),
+              AllOf(SizeIs(2), Each(GetParam() == Backend::Full ? 0.0 : 90.0)));
 }
 
 TEST_P(TextBaselineOrientationTest, RightToLeftRunsReverseWhetherOrNotTheirBracketsRotate) {
@@ -530,6 +653,27 @@ TEST_P(TextBaselineOrientationTest, SidewaysOffsetsMoveAlongDocumentAxes) {
     EXPECT_THAT(std::abs(moved.front().degrees), DoubleNear(90.0, 1e-6));
     EXPECT_THAT(place("dx='5' dy='11'"), Pointwise(PlacedNear(kTolerance), moved));
   }
+}
+
+/// Fonts whose substitutions the test chooses. Only the full backend applies substitutions.
+class TextSubstitutionTest : public TextBaselineOrientationTest {};
+
+INSTANTIATE_TEST_SUITE_P(FullBackend, TextSubstitutionTest, testing::Values(Backend::Full),
+                         [](const auto&) { return "Full"; });
+
+TEST_P(TextSubstitutionTest, OnlyVerticalAlternatesKeepTransformedCharactersUpright) {
+  const auto place = [&](const std::vector<Substitution>& substitutions) {
+    return layoutWithFont("<text font-size='20' writing-mode='vertical-rl'>&#x201C;</text>",
+                          GeneratedFont({{U' ', 1}, {U'\u201C', 2}}, substitutions));
+  };
+  // Composition replaces the glyph in every direction, so it does not make the glyph upright.
+  const auto composed = place({{"ccmp", {2}, 3}});
+  EXPECT_THAT(composed.glyphIndices(), ElementsAre(3));
+  EXPECT_THAT(composed.rotations(), ElementsAre(90.0));
+
+  const auto vertical = place({{"ccmp", {2}, 3}, {"vert", {3}, 4}});
+  EXPECT_THAT(vertical.glyphIndices(), ElementsAre(4));
+  EXPECT_THAT(vertical.rotations(), ElementsAre(0.0));
 }
 
 /// Only the full backend applies ligatures.
