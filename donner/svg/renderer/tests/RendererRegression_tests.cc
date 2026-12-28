@@ -6105,6 +6105,37 @@ TEST_F(RendererRegressionTests, FontShorthandMatchesExpandedLonghands) {
   ExpectBitmapsIdentical(actual, expected, "font_shorthand_expansion");
 }
 
+TEST_F(RendererRegressionTests, VerticalAlignMatchesItsLonghands) {
+  const auto render = [](std::string_view style) {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="80" font-family="Noto Sans" font-size="60">A<tspan style=")svg" +
+            std::string(style) + R"svg(">x</tspan></text>)svg",
+        {}, Vector2i(120, 120));
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  const RendererBitmap unaligned = render("");
+  for (const auto& [name, shorthand, longhands] :
+       {std::tuple{"super", "super", "baseline-shift: super"},
+        std::tuple{"sub", "sub", "baseline-shift: sub"},
+        std::tuple{"length", "-12px", "baseline-shift: -12px"},
+        std::tuple{"text_top", "text-top", "alignment-baseline: text-top"},
+        std::tuple{"text_top_super", "text-top super",
+                   "alignment-baseline: text-top; baseline-shift: super"}}) {
+    SCOPED_TRACE(shorthand);
+    const RendererBitmap expected = render(longhands);
+    int mismatchedPixels = -1;
+    EXPECT_NONFATAL_FAILURE(editor::tests::CompareBitmapToBitmap(
+                                expected, unaligned, std::string("vertical_align_control_") + name,
+                                editor::tests::PixelmatchIdentityParams(), &mismatchedPixels),
+                            "pixels differ");
+    EXPECT_THAT(mismatchedPixels, testing::Gt(0));
+    editor::tests::CompareBitmapToBitmap(render(std::string("vertical-align: ") + shorthand),
+                                         expected, std::string("vertical_align_") + name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // One span whose face lacks some clusters draws each of them in the first face that covers it,
 // exactly as spans naming each face would. Mplus 1p has CJK and Latin but no Arabic; Amiri has
 // the Arabic word. Each tspan boundary here sits between faces, where no kerning applies.

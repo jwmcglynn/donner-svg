@@ -1128,6 +1128,51 @@ TEST(SVGElementClone, NonCssStyleCloneRespectsBudget) {
   }
 }
 
+TEST(SVGElementClone, NonCssStyleCloneDoesNotDependOnTheOriginOfTheText) {
+  constexpr std::string_view kDocumentStart = R"(<svg xmlns="http://www.w3.org/2000/svg">)";
+  constexpr std::string_view kText = "a <b> c";
+  struct TestCase {
+    std::string_view name;
+    std::string_view style;
+    bool setContents;
+  };
+  constexpr TestCase kCases[] = {
+      {"parsed text", R"(<style type="text/plain">a &lt;b&gt; c</style>)", false},
+      {"parsed text and CDATA", R"(<style type="text/plain">a <![CDATA[<b>]]> c</style>)", false},
+      {"setContents", R"(<style type="text/plain"/>)", true},
+  };
+  // INVARIANT: The text reserves 7 bytes and 64 bytes for its node.
+  constexpr std::size_t kTextCharge = kText.size() + 64;
+
+  for (const TestCase& testCase : kCases) {
+    for (const std::size_t limit : {kTextCharge - 1, kTextCharge}) {
+      SCOPED_TRACE(testing::Message() << testCase.name << ", limit " << limit);
+      ParseWarningSink sink = ParseWarningSink::Disabled();
+      auto parsed = parser::SVGParser::ParseSVG(
+          std::string(kDocumentStart) + std::string(testCase.style) + "</svg>", sink);
+      ASSERT_THAT(parsed, NoParseError());
+      SVGDocument document = std::move(parsed).result();
+      SVGStyleElement original = document.querySelector("style")->cast<SVGStyleElement>();
+      if (testCase.setContents) {
+        original.setContents(kText);
+      }
+      ASSERT_THAT(original.textContent(), Eq(kText));
+
+      auto& context = document.registry().ctx();
+      context.erase<components::ParsedPayloadResourceBudget>();
+      components::ParsedPayloadResourceBudget::Limits limits;
+      limits.maximumRetainedBytes = limit;
+      const auto& budget = context.emplace<components::ParsedPayloadResourceBudget>(limits);
+
+      const bool fits = limit >= kTextCharge;
+      const SVGElement clone = original.cloneNode(true);
+      EXPECT_THAT(clone.textContent(), Eq(fits ? kText : std::string_view()));
+      EXPECT_THAT(budget.securityStats().stylesheetBytes, Eq(fits ? kTextCharge : 0u));
+      EXPECT_THAT(original.textContent(), Eq(kText));
+    }
+  }
+}
+
 TEST(SVGElementClone, OverBudgetTitleAndTextClonesKeepText) {
   const std::string payload(1500, 'm');
   for (const std::string_view tag : {"title", "text"}) {

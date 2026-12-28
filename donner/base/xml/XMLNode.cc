@@ -1415,15 +1415,26 @@ bool IsSameOrAncestorEntity(EntityHandle maybeAncestor, EntityHandle node) {
   return false;
 }
 
-bool CanInsertXmlChild(EntityHandle parent, EntityHandle newNode, EntityHandle referenceNode) {
-  if (parent.registry() != newNode.registry() || IsSameOrAncestorEntity(newNode, parent)) {
-    return false;
+Expected<void, DomError> CheckIsXmlChild(EntityHandle parent, EntityHandle node) {
+  if (node.registry() != parent.registry() ||
+      node.get<TreeComponent>().parent() != parent.entity()) {
+    return Unexpected(
+        DomError{DomErrorType::NotFoundError, RcString("The node is not a child of this node")});
   }
-  if (referenceNode && (referenceNode.registry() != parent.registry() ||
-                        referenceNode.get<TreeComponent>().parent() != parent.entity())) {
-    return false;
+  return {};
+}
+
+Expected<void, DomError> CheckCanInsertXmlChild(EntityHandle parent, EntityHandle newNode,
+                                                EntityHandle referenceNode) {
+  if (parent.registry() != newNode.registry()) {
+    return Unexpected(DomError{DomErrorType::WrongDocumentError,
+                               RcString("Cannot insert a node from another document")});
   }
-  return true;
+  if (IsSameOrAncestorEntity(newNode, parent)) {
+    return Unexpected(DomError{DomErrorType::HierarchyRequestError,
+                               RcString("Cannot insert a node into itself or its descendant")});
+  }
+  return referenceNode ? CheckIsXmlChild(parent, referenceNode) : Expected<void, DomError>();
 }
 
 bool IsText(const XMLNode& node) {
@@ -1457,42 +1468,48 @@ void EmptyValueOfParentLeftByText(const XMLNode& node, Entity newParent = entt::
 
 }  // namespace
 
-void XMLNode::insertBeforeWithoutReport(const XMLNode& newNode,
-                                        std::optional<XMLNode> referenceNode) {
+// INVARIANT: Every registry that a document facade creates has a `TreeMutationContext`. The
+// constructor of XMLDocument installs the XML defaults, and a document model can replace them.
+Expected<void, DomError> XMLNode::insertBeforeWithoutReport(const XMLNode& newNode,
+                                                            std::optional<XMLNode> referenceNode) {
   const EntityHandle handle = liveHandle();
   const EntityHandle newHandle = newNode.liveHandle();
   const EntityHandle refHandle = referenceNode ? referenceNode->liveHandle() : EntityHandle();
-  if (!CanInsertXmlChild(handle, newHandle, refHandle) ||
-      newHandle.entity() == refHandle.entity()) {
-    return;
+  Expected<void, DomError> result = CheckCanInsertXmlChild(handle, newHandle, refHandle);
+  if (!result || newHandle.entity() == refHandle.entity()) {
+    return result;
   }
   ClearTextProjectionProvenance(newHandle);
   ClearOverlappingTextProjection(newHandle, handle.entity());
   EmptyValueOfParentLeftByText(newNode, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.insertBefore(handle, newHandle, refHandle);
+  return result;
 }
 
-void XMLNode::appendChildWithoutReport(const XMLNode& child) {
+Expected<void, DomError> XMLNode::appendChildWithoutReport(const XMLNode& child) {
   const EntityHandle handle = liveHandle();
   const EntityHandle childHandle = child.liveHandle();
-  if (!CanInsertXmlChild(handle, childHandle, EntityHandle())) {
-    return;
+  Expected<void, DomError> result = CheckCanInsertXmlChild(handle, childHandle, EntityHandle());
+  if (!result) {
+    return result;
   }
   ClearTextProjectionProvenance(childHandle);
   ClearOverlappingTextProjection(childHandle, handle.entity());
   EmptyValueOfParentLeftByText(child, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.appendChild(handle, childHandle);
+  return result;
 }
 
-void XMLNode::replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& oldChild) {
+Expected<void, DomError> XMLNode::replaceChildWithoutReport(const XMLNode& newChild,
+                                                            const XMLNode& oldChild) {
   const EntityHandle handle = liveHandle();
   const EntityHandle newHandle = newChild.liveHandle();
   const EntityHandle oldHandle = oldChild.liveHandle();
-  if (!CanInsertXmlChild(handle, newHandle, oldHandle) ||
-      newHandle.entity() == oldHandle.entity()) {
-    return;
+  Expected<void, DomError> result = CheckCanInsertXmlChild(handle, newHandle, oldHandle);
+  if (!result || newHandle.entity() == oldHandle.entity()) {
+    return result;
   }
   ClearTextProjectionProvenance(newHandle);
   ClearTextProjectionProvenance(oldHandle);
@@ -1502,6 +1519,7 @@ void XMLNode::replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& 
   EmptyValueOfParentLeftByText(oldChild);
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.replaceChild(handle, newHandle, oldHandle);
+  return result;
 }
 
 namespace {
@@ -1524,42 +1542,48 @@ void ReportInsertion(const XMLNode& inserted, const std::function<void()>& chang
 
 }  // namespace
 
-void XMLNode::insertBefore(const XMLNode& newNode, std::optional<XMLNode> referenceNode) {
+Expected<void, DomError> XMLNode::insertBefore(const XMLNode& newNode,
+                                               std::optional<XMLNode> referenceNode) {
   const EntityHandle refHandle = referenceNode ? referenceNode->liveHandle() : EntityHandle();
-  if (!CanInsertXmlChild(liveHandle(), newNode.liveHandle(), refHandle) ||
-      newNode.liveHandle().entity() == refHandle.entity()) {
-    return;
+  Expected<void, DomError> result =
+      CheckCanInsertXmlChild(liveHandle(), newNode.liveHandle(), refHandle);
+  if (result && newNode.liveHandle().entity() != refHandle.entity()) {
+    ReportInsertion(newNode, [&] { result = insertBeforeWithoutReport(newNode, referenceNode); });
   }
-  ReportInsertion(newNode, [&] { insertBeforeWithoutReport(newNode, referenceNode); });
+  return result;
 }
 
-void XMLNode::appendChild(const XMLNode& child) {
-  if (!CanInsertXmlChild(liveHandle(), child.liveHandle(), EntityHandle())) {
-    return;
+Expected<void, DomError> XMLNode::appendChild(const XMLNode& child) {
+  Expected<void, DomError> result =
+      CheckCanInsertXmlChild(liveHandle(), child.liveHandle(), EntityHandle());
+  if (result) {
+    ReportInsertion(child, [&] { result = appendChildWithoutReport(child); });
   }
-  ReportInsertion(child, [&] { appendChildWithoutReport(child); });
+  return result;
 }
 
-void XMLNode::replaceChild(const XMLNode& newChild, const XMLNode& oldChild) {
-  if (!CanInsertXmlChild(liveHandle(), newChild.liveHandle(), oldChild.liveHandle()) ||
-      newChild.liveHandle().entity() == oldChild.liveHandle().entity()) {
-    return;
+Expected<void, DomError> XMLNode::replaceChild(const XMLNode& newChild, const XMLNode& oldChild) {
+  Expected<void, DomError> result =
+      CheckCanInsertXmlChild(liveHandle(), newChild.liveHandle(), oldChild.liveHandle());
+  if (result && newChild.liveHandle().entity() != oldChild.liveHandle().entity()) {
+    ReportInsertion(newChild, [&] { result = replaceChildWithoutReport(newChild, oldChild); });
   }
-  ReportInsertion(newChild, [&] { replaceChildWithoutReport(newChild, oldChild); });
+  return result;
 }
 
-void XMLNode::removeChild(const XMLNode& child) {
+Expected<void, DomError> XMLNode::removeChild(const XMLNode& child) {
   const EntityHandle handle = liveHandle();
   const EntityHandle childHandle = child.liveHandle();
-  if (childHandle.registry() != handle.registry() ||
-      childHandle.get<TreeComponent>().parent() != handle.entity()) {
-    return;
+  Expected<void, DomError> result = CheckIsXmlChild(handle, childHandle);
+  if (!result) {
+    return result;
   }
   ClearTextProjectionProvenance(childHandle);
   ClearOverlappingTextProjection(childHandle, handle.entity());
   EmptyValueOfParentLeftByText(child);
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.removeChild(handle, childHandle);
+  return result;
 }
 
 void XMLNode::remove() {

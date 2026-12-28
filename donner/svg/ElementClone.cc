@@ -100,6 +100,24 @@ void CopyAttributes(EntityHandle source, EntityHandle target) {
   }
 }
 
+/// The text of the `<style>` element \p source. The parser leaves text that is not CSS only in the
+/// tree, not in \p stylesheet.
+RcString StyleText(EntityHandle source, const components::StylesheetComponent& stylesheet) {
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(source);
+  if (stylesheet.isCssType() || !node) {
+    return stylesheet.text;
+  }
+  std::string text;
+  for (std::optional<xml::XMLNode> child = node->firstChild(); child;
+       child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
+      const RcString value = child->value().value_or(RcString());
+      text.append(value.data(), value.size());
+    }
+  }
+  return RcString(text);
+}
+
 /// Parse the contents again, since the source map of the original does not apply to the copy.
 /// Returns false when the document's payload budget refused the stylesheet or non-CSS style text.
 bool CopyStylesheet(EntityHandle source, EntityHandle target, bool copyText) {
@@ -111,9 +129,9 @@ bool CopyStylesheet(EntityHandle source, EntityHandle target, bool copyText) {
   const RcString type = stylesheet->type;
   const RcString media = stylesheet->media;
   const bool disabled = stylesheet->disabled;
-  // INVARIANT: Set the type before the text, or text that is not CSS is parsed and counted as CSS.
+  // INVARIANT: The type is set before the contents, since it selects how they are charged.
   components::GetOrCreateStylesheet(target).type = type;
-  const RcString textToCopy = copyText ? stylesheet->text : RcString();
+  const RcString textToCopy = copyText ? StyleText(source, *stylesheet) : RcString();
   style->setContents(textToCopy);
   auto& targetStylesheet = components::GetOrCreateStylesheet(target);
   const bool accepted = textToCopy.empty() || targetStylesheet.text == textToCopy;
@@ -179,7 +197,8 @@ bool CloneDirectTextChild(xml::XMLDocument& document, EntityHandle clone, Entity
 }  // namespace
 
 bool CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
-  // INVARIANT: Without this, the copy gets the current value of a running animation.
+  // INVARIANT: A running animation can keep its value in place of the authored one. Without the
+  // restore, the copy would get the animated value.
   components::RestoreAnimationPresentationForMutation(*source.registry(), source.entity());
 
   [&]<typename... Components>(entt::type_list<Components...>) {

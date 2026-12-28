@@ -307,7 +307,7 @@ Conformance under v0.5).
       include `transform-box` ([#1241](https://github.com/jwmcglynn/donner/issues/1241)),
       `text-overflow` ([#1242](https://github.com/jwmcglynn/donner/issues/1242)), the remaining
       CSS Text 3 properties ([#1244](https://github.com/jwmcglynn/donner/issues/1244)),
-      `line-height` and `vertical-align` ([#1245](https://github.com/jwmcglynn/donner/issues/1245)),
+      `line-height` on inline elements ([#1245](https://github.com/jwmcglynn/donner/issues/1245)),
       OpenType feature and variation control
       ([#1247](https://github.com/jwmcglynn/donner/issues/1247)), and the remaining text
       decoration properties ([#1248](https://github.com/jwmcglynn/donner/issues/1248)).
