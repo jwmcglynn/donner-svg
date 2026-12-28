@@ -16,6 +16,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
+#include "donner/base/Utils.h"
 #include "donner/css/FontFace.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
@@ -53,7 +54,8 @@ struct PseudoFontCache;
 /// address during metric and face resolution so callers share the engine face cache.
 class ScopedSharedFontFamilies {
 public:
-  ScopedSharedFontFamilies(const void* propertyAddr,
+  /// Binds \p families to \p propertyAddr, the address of a property that must outlive this guard.
+  ScopedSharedFontFamilies(const void* propertyAddr UTILS_LIFETIME_BOUND,
                            std::shared_ptr<const SmallVector<RcString, 1>> families);
   ~ScopedSharedFontFamilies();
 

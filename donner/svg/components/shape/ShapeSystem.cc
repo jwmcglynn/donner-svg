@@ -13,6 +13,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/SmallVector.h"
+#include "donner/base/Utils.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
@@ -254,8 +255,11 @@ struct StrokeOutline {
   bool usedCoarserOutline = false;  ///< See \ref Path::strokeToFill.
 };
 
-const PropertyRegistry* EffectiveStrokeProperties(EntityHandle styleHandle,
-                                                  const StrokeStyleOverride* styleOverride) {
+/// The style that strokes the geometry: that of \p styleOverride, or the computed style of
+/// \p styleHandle without one. Null if there is no style. The result points into \p styleOverride's
+/// style or into the component of \p styleHandle, and must not outlive either.
+const PropertyRegistry* EffectiveStrokeProperties(
+    EntityHandle styleHandle, const StrokeStyleOverride* styleOverride UTILS_LIFETIME_BOUND) {
   if (styleOverride != nullptr) {
     return &styleOverride->properties();
   }

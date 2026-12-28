@@ -2401,12 +2401,16 @@ using OccurrenceLayoutStyleCache =
     std::unordered_map<OccurrenceLayoutStyleKey, CachedOccurrenceLayoutStyle,
                        OccurrenceLayoutStyleKeyHash>;
 
+/// The style that lays out \p span in one occurrence: \p occurrenceProperties with the
+/// pseudo-element rules of the span applied. The result is \p occurrenceProperties or an entry of
+/// \p occurrenceStyleCache, and must not outlive either.
 const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
     Registry& registry, Entity textRootEntity,
     const components::ComputedTextPseudoStylesComponent* pseudoStyles,
     const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
-    const PropertyRegistry* occurrenceProperties, SpanMetricsCache& metrics,
-    OccurrenceLayoutStyleCache& occurrenceStyleCache, bool& overridesBaselineShift,
+    const PropertyRegistry* occurrenceProperties UTILS_LIFETIME_BOUND, SpanMetricsCache& metrics,
+    OccurrenceLayoutStyleCache& occurrenceStyleCache UTILS_LIFETIME_BOUND,
+    bool& overridesBaselineShift,
     std::shared_ptr<const PropertyRegistry>* effectivePseudoStyle = nullptr) {
   auto firstLineMask = span.firstLineOverrideMask;
   auto firstLetterMask = span.firstLetterOverrideMask;
@@ -2458,12 +2462,17 @@ const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
   return inserted->second.merged ? inserted->second.merged.get() : occurrenceProperties;
 }
 
+/// The style that lays out \p span, with or without pseudo-element rules, or null if \p styleEntity
+/// is null. The result is \p occurrenceProperties, the pseudo-element style that \p span owns, or
+/// an entry of \p occurrenceStyleCache, and must not outlive any of them.
 const PropertyRegistry* ResolveSpanLayoutProperties(
     Registry& registry, Entity textRootEntity,
     const components::ComputedTextPseudoStylesComponent* pseudoStyles,
-    const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
-    const PropertyRegistry* occurrenceProperties, SpanMetricsCache& metrics,
-    OccurrenceLayoutStyleCache& occurrenceStyleCache, bool& overridesBaselineShift,
+    const components::ComputedTextComponent::TextSpan& span UTILS_LIFETIME_BOUND,
+    Entity styleEntity, const PropertyRegistry* occurrenceProperties UTILS_LIFETIME_BOUND,
+    SpanMetricsCache& metrics,
+    OccurrenceLayoutStyleCache& occurrenceStyleCache UTILS_LIFETIME_BOUND,
+    bool& overridesBaselineShift,
     std::shared_ptr<const PropertyRegistry>* effectivePseudoStyle = nullptr) {
   overridesBaselineShift = false;
   if (effectivePseudoStyle != nullptr) {
@@ -13090,10 +13099,10 @@ bool CanReuseGlyphGeometry(const components::ComputedTextGeometryComponent& exis
 }
 
 /// Where layout of the text \p textRootEntity stores the style of each run, or null if the text has
-/// no pseudo-element rules. A text has one layout run per span.
+/// no pseudo-element rules. A text has one layout run per span. The result points into \p geometry.
 std::vector<std::shared_ptr<const PropertyRegistry>>* PseudoStyleByRunOutput(
     const Registry& registry, Entity textRootEntity,
-    components::ComputedTextGeometryComponent& geometry) {
+    components::ComputedTextGeometryComponent& geometry UTILS_LIFETIME_BOUND) {
   return registry.all_of<components::ComputedTextPseudoStylesComponent>(textRootEntity)
              ? &geometry.pseudoStyleByRun
              : nullptr;

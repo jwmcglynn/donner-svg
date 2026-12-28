@@ -62,8 +62,13 @@ public:
    */
   StrokeStyleOverride(EntityHandle source, const PropertyRegistry& properties UTILS_LIFETIME_BOUND);
 
-  /// The style of the run.
-  const PropertyRegistry& properties() const { return properties_; }
+  /**
+   * The style of the run.
+   *
+   * @return Reference to the style that the constructor received. Do not use it after this object
+   *   or that style is destroyed.
+   */
+  const PropertyRegistry& properties() const UTILS_LIFETIME_BOUND { return properties_; }
 
   /// `stroke-width` in user units.
   double strokeWidth() { return toPixels_(properties_.strokeWidth.get().value()); }

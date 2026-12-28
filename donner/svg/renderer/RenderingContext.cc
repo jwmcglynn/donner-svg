@@ -268,6 +268,7 @@ bool HasPotentialPseudoPatternPaint(const PropertyRegistry& raw) {
          raw.unparsedProperties.contains("fill") || raw.unparsedProperties.contains("stroke");
 }
 
+/// The properties of a pseudo-element that change only paint. The mask is never destroyed.
 const ComputedTextComponent::TextSpan::PseudoPropertyMask& PseudoPaintOnlyMask() {
   static const ComputedTextComponent::TextSpan::PseudoPropertyMask kMask = []() {
     ComputedTextComponent::TextSpan::PseudoPropertyMask mask;

@@ -17,6 +17,7 @@
 #include "donner/base/FileOffset.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RelativeLengthMetrics.h"
+#include "donner/base/Utils.h"
 #include "donner/base/VectorSet.h"
 #include "donner/css/Color.h"
 #include "donner/css/Declaration.h"
@@ -282,9 +283,10 @@ public:
   public:
     /**
      * Begin an allowance with the limits of the document's budget, if none is active.
-     * @param registry Mutable storage protected by the caller's document access.
+     * @param registry Mutable storage protected by the caller's document access. Must outlive
+     *   this scope.
      */
-    explicit ScopedOccurrenceWork(Registry& registry);
+    explicit ScopedOccurrenceWork(Registry& registry UTILS_LIFETIME_BOUND);
     ~ScopedOccurrenceWork();
     ScopedOccurrenceWork(const ScopedOccurrenceWork&) = delete;
     ScopedOccurrenceWork& operator=(const ScopedOccurrenceWork&) = delete;

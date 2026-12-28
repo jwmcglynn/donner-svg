@@ -278,10 +278,12 @@ struct DecorationFontCache {
   std::unordered_map<CanonicalKey, CanonicalEntry, CanonicalKeyHash> canonical;
   std::unordered_map<EntityKey, EntityEntry, EntityKeyHash> entities;
 
-  /// Looks up or inserts a bounded canonical entry guarded by \p families and \p rootStyle.
+  /// Looks up or inserts a bounded canonical entry guarded by \p families and \p rootStyle, or
+  /// returns null if the cache is full. The entry belongs to this cache and is valid until the next
+  /// call.
   ResolvedEntry* getOrInsertCanonical(
       const CanonicalKey& key, const std::shared_ptr<const SmallVector<RcString, 1>>& families,
-      const std::shared_ptr<const components::ComputedStyle>& rootStyle) {
+      const std::shared_ptr<const components::ComputedStyle>& rootStyle) UTILS_LIFETIME_BOUND {
     if (const auto it = canonical.find(key); it != canonical.end()) {
       if (it->second.familiesGuard.lock() == families &&
           it->second.rootStyleGuard.lock() == rootStyle) {
@@ -303,9 +305,11 @@ struct DecorationFontCache {
     return &it->second.value;
   }
 
-  /// Looks up or inserts a bounded entity-keyed entry guarded by \p rootStyle.
+  /// Looks up or inserts a bounded entity-keyed entry guarded by \p rootStyle, or returns null if
+  /// the cache is full. The entry belongs to this cache and is valid until the next call.
   ResolvedEntry* getOrInsertEntity(
-      const EntityKey& key, const std::shared_ptr<const components::ComputedStyle>& rootStyle) {
+      const EntityKey& key,
+      const std::shared_ptr<const components::ComputedStyle>& rootStyle) UTILS_LIFETIME_BOUND {
     if (const auto it = entities.find(key); it != entities.end()) {
       if (it->second.rootStyleGuard.lock() == rootStyle) {
         return &it->second.value;
@@ -1140,8 +1144,10 @@ struct SpanDecorationDrawCache {
   std::unordered_map<OccurrenceKey, OccurrenceEntry, OccurrenceKeyHash> occurrenceDecorations;
   std::unordered_map<PaintStyleKey, PaintStyleEntry, PaintStyleKeyHash> occurrencePaintStyles;
 
-  DecorationFontCache::ResolvedEntry* getOrInsertOverride(Entity provider,
-                                                          const PropertyRegistry* overrideProps) {
+  /// Looks up or inserts the entry for \p provider with \p overrideProps, or returns null if the
+  /// cache is full. The entry belongs to this cache and is valid while the cache exists.
+  DecorationFontCache::ResolvedEntry* getOrInsertOverride(
+      Entity provider, const PropertyRegistry* overrideProps) UTILS_LIFETIME_BOUND {
     const OverrideKey key{provider, overrideProps};
     if (const auto it = byOverride.find(key); it != byOverride.end()) {
       return &it->second;
@@ -1382,12 +1388,14 @@ FontMetrics ComputeDecorationMetricsUncached(
   return decMetrics;
 }
 
+/// Looks up or inserts the entry of \p frameCache that elements with the same font inputs share, or
+/// returns null if there is no key for these inputs. The entry belongs to \p frameCache.
 DecorationFontCache::ResolvedEntry* LookupCanonicalDecorationEntry(
     const Registry& registry, const DecorationDocumentContext& docContext, Entity provider,
     const PropertyRegistry& paintAndFontOverride, const Box2d& viewBox,
     const DecorationFontCache::BaseMetricsKey& baseMetrics,
     const std::shared_ptr<const SmallVector<RcString, 1>>& sharedFamilies,
-    DecorationFontCache& frameCache) {
+    DecorationFontCache& frameCache UTILS_LIFETIME_BOUND) {
   const auto* metricsProvider = registry.ctx().find<FontMetricsProvider>();
   if (!metricsProvider || !metricsProvider->resolveForPropertiesReadOnly) {
     return nullptr;
@@ -1400,6 +1408,8 @@ DecorationFontCache::ResolvedEntry* LookupCanonicalDecorationEntry(
   return frameCache.getOrInsertCanonical(*canonicalKey, sharedFamilies, docContext.rootStyle);
 }
 
+/// Looks up or inserts the entry for \p paintAndFontOverride, or returns null if the override is
+/// absent or temporary. The entry belongs to the cache that \p cacheCtx points to.
 DecorationFontCache::ResolvedEntry* FallbackOverrideCacheEntry(
     const DecorationCacheContext* cacheCtx, Entity provider,
     const PropertyRegistry* paintAndFontOverride) {
@@ -1409,6 +1419,8 @@ DecorationFontCache::ResolvedEntry* FallbackOverrideCacheEntry(
   return cacheCtx->cache->getOrInsertOverride(provider, paintAndFontOverride);
 }
 
+/// Finds the cache entry for the decoration metrics of \p provider, or returns null if they cannot
+/// be cached. The entry belongs to the cache that \p cacheCtx points to.
 DecorationFontCache::ResolvedEntry* FindDecorationCacheEntry(
     const Registry& registry, Entity provider, const Box2d& viewBox,
     const PropertyRegistry* paintAndFontOverride, const FontMetrics& baseFm,
@@ -1980,9 +1992,11 @@ std::pair<SpanStrokeLengths, std::vector<double>> ResolveSpanStrokeLengths(
  */
 class SpanStrokeLengthCache {
 public:
-  explicit SpanStrokeLengthCache(Registry& registry) : registry_(registry) {}
+  /// Constructor. \p registry must outlive the cache.
+  explicit SpanStrokeLengthCache(Registry& registry UTILS_LIFETIME_BOUND) : registry_(registry) {}
 
-  Registry& registry() const { return registry_; }
+  /// The registry that the constructor received.
+  Registry& registry() const UTILS_LIFETIME_BOUND { return registry_; }
 
   /// The stroke lengths of the spans styled by \p styleEntity, whose style is \p properties.
   const SpanStrokeLengths& lengthsFor(Entity styleEntity, const PropertyRegistry& properties,
@@ -4642,9 +4656,11 @@ bool IsDrawCancelled(const std::function<bool()>& shouldCancel) {
   return shouldCancel && shouldCancel();
 }
 
+/// The computed style of the text root, or null if it has no properties. The result is \p style or
+/// the component of \p textRootHandle, and must not outlive it.
 const components::ComputedStyleComponent* ResolveTextRootStyle(
     EntityHandle textRootHandle, const components::RenderingInstanceComponent& instance,
-    const components::ComputedStyleComponent& style) {
+    const components::ComputedStyleComponent& style UTILS_LIFETIME_BOUND) {
   const auto* textRootStyle = instance.textSpanRoot != entt::null
                                   ? textRootHandle.try_get<components::ComputedStyleComponent>()
                                   : &style;
