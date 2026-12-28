@@ -1367,6 +1367,63 @@ TEST(LostPathTest, StrokeCountsOutlinesAndHairlinesThatCannotBeDrawn) {
   }
 }
 
+TEST(LostPathTest, StrokeOfAPathPastFloatIsCounted) {
+  const auto lines = [](Point from, Point to, bool afterShortLine) {
+    PathBuilder pb;
+    if (afterShortLine) {
+      pb.moveTo(0.0f, -50.0f);
+      pb.lineTo(5.0f, -50.0f);
+    }
+    pb.moveTo(from.x, from.y);
+    pb.lineTo(to.x, to.y);
+    return pb.finish().value();
+  };
+  struct Case {
+    std::string_view label;
+    Path path;
+    float width = 4.0f;
+    bool lost = false;
+  };
+  const Case cases[] = {
+      {.label = "infinite",
+       .path = lines({-kInfinity, 5.0f}, {kInfinity, 5.0f}, false),
+       .lost = true},
+      {.label = "after a short line",
+       .path = lines({-kInfinity, 5.0f}, {kInfinity, 5.0f}, true),
+       .lost = true},
+      {.label = "length past float",
+       .path = lines({-3e38f, 5.0f}, {3e38f, 5.0f}, false),
+       .lost = true},
+      {.label = "reaches by its width",
+       .path = lines({-kInfinity, -20.0f}, {kInfinity, -20.0f}, false),
+       .width = 60.0f,
+       .lost = true},
+      {.label = "above", .path = lines({-kInfinity, -20.0f}, {kInfinity, -20.0f}, false)},
+      {.label = "to the right", .path = lines({1e30f, 5.0f}, {kInfinity, 5.0f}, false)},
+      {.label = "short", .path = lines({0.0f, 5.0f}, {9.0f, 5.0f}, true)},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    std::uint64_t lost = 0;
+    tiny_skia::LinearPathBudget budget;
+    budget.countLostPathsIn(&lost);
+    auto pixmap = Pixmap::fromSize(10, 10);
+    ASSERT_THAT(pixmap, ::testing::Optional(::testing::_));
+    auto view = pixmap->mutableView(&budget);
+    Paint paint;
+    paint.setColorRgba8(255, 0, 0, 255);
+    Stroke stroke;
+    stroke.width = c.width;
+
+    tiny_skia::Painter::strokePath(view, c.path, paint, stroke);
+    if (c.lost) {
+      EXPECT_THAT(lost, ::testing::Ge(1u));
+    } else {
+      EXPECT_THAT(lost, ::testing::Eq(0u));
+    }
+  }
+}
+
 // A small scale has an inverse, but a transform with a rotation has none when its determinant is
 // close to zero. A gradient or a pattern cannot be sampled under it.
 Transform rotatedScale(float x, float y) {
