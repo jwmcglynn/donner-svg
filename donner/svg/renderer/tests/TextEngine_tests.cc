@@ -8759,6 +8759,15 @@ struct StretchedPathText {
     return engine.ensureComputedTextGeometryComponent(root).runs;
   }
 
+  /// Returns the first run that has glyphs on the stretched path, or null if there is none. Text
+  /// before the `<textPath>` has its own run, even if it is empty.
+  const TextRun* stretchedRun() const {
+    const auto run = std::ranges::find_if(runs(), [](const TextRun& candidate) {
+      return candidate.stretchedTextPath != nullptr && !candidate.glyphs.empty();
+    });
+    return run != runs().end() ? &*run : nullptr;
+  }
+
   Entity sourceOfRun(std::size_t run) const {
     return root.get<components::ComputedTextComponent>().spans[run].sourceEntity;
   }
@@ -8867,11 +8876,11 @@ TEST(TextEngineTest, StretchedPathCharactersAreHitNearTheirCellCorners) {
 /// contain the point.
 TEST(TextEngineTest, StretchedPathCharacterIsNotHitOutsideItsCell) {
   const StretchedPathText text("d='M200 300A60 60 0 0 1 320 300'", "", "", "MMMMM");
-  ASSERT_THAT(text.runs(), Not(IsEmpty()));
-  const TextRun& run = text.runs().front();
-  ASSERT_THAT(run.glyphs, SizeIs(5));
+  const TextRun* run = text.stretchedRun();
+  ASSERT_THAT(run, testing::NotNull()) << "no run has glyphs on the stretched path";
+  ASSERT_THAT(run->glyphs, SizeIs(5));
   for (const double across : {-0.05, 1.05}) {
-    const auto point = text.cellPoint(run, run.glyphs[1], 0.5, across);
+    const auto point = text.cellPoint(*run, run->glyphs[1], 0.5, across);
     ASSERT_THAT(point, testing::Optional(_));
     EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point), IsEmpty()) << *point;
   }
@@ -8880,10 +8889,10 @@ TEST(TextEngineTest, StretchedPathCharacterIsNotHitOutsideItsCell) {
 /// @test The work limit applies to cells that must be warped.
 TEST(TextEngineTest, StretchedPathHitTestStopsAtItsWorkLimit) {
   const StretchedPathText text("d='M200 300A60 60 0 0 1 320 300'", "", "", "MMMMM");
-  ASSERT_THAT(text.runs(), Not(IsEmpty()));
-  const TextRun& run = text.runs().front();
-  ASSERT_THAT(run.glyphs, SizeIs(5));
-  const auto point = text.cellPoint(run, run.glyphs[2], 0.5, 0.5);
+  const TextRun* run = text.stretchedRun();
+  ASSERT_THAT(run, testing::NotNull()) << "no run has glyphs on the stretched path";
+  ASSERT_THAT(run->glyphs, SizeIs(5));
+  const auto point = text.cellPoint(*run, run->glyphs[2], 0.5, 0.5);
   ASSERT_THAT(point, testing::Optional(_));
   EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point), SizeIs(1));
   EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point, nullptr, /*maximumWork=*/1),
@@ -8912,10 +8921,9 @@ TEST(TextEngineTest, StretchedPathHitTestDoesNotLookBelowUnfinishedCells) {
   for (const Case& testCase : kCases) {
     SCOPED_TRACE(testCase.name);
     StretchedPathText text(kArc, "", "", kStretched, kBelow, testCase.above);
-    const auto run = std::ranges::find_if(text.runs(), [](const TextRun& candidate) {
-      return candidate.stretchedTextPath != nullptr && candidate.glyphs.size() == 5u;
-    });
-    ASSERT_THAT(run, testing::Ne(text.runs().end()));
+    const TextRun* run = text.stretchedRun();
+    ASSERT_THAT(run, testing::NotNull()) << "no run has glyphs on the stretched path";
+    ASSERT_THAT(run->glyphs, SizeIs(5));
     const auto point = text.cellPoint(*run, run->glyphs[2], 0.5, 0.5);
     ASSERT_THAT(point, testing::Optional(_));
     EXPECT_THAT(text.linksAt(*point), testing::ElementsAreArray(testCase.allLinks)) << *point;
