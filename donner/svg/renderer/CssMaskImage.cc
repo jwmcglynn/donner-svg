@@ -27,7 +27,13 @@ constexpr std::uint64_t kLayerStopOverhead = 16;
 /// Part of a tile that rounding errors may add to or take from a box measured in tiles.
 constexpr double kRelativeSlack = 1e-9;
 
-/// A color stop on the gradient line, where 0 and 1 are the ends of the line.
+/// The line that color stops are placed on.
+struct GradientLine {
+  double length = 0.0;  ///< Length of 100%, in user units.
+  double unit = 0.0;    ///< Length of the position 1, in user units. Must be positive.
+};
+
+/// A color stop on the gradient line.
 struct LineStop {
   double position = 0.0;
   double coverage = 0.0;
@@ -55,16 +61,17 @@ double Coverage(css::RGBA color, MaskMode mode) {
   return std::clamp(luminance / 255.0 * alpha, 0.0, 1.0);
 }
 
-/// Position of \p length on a gradient line of \p lineLength user units.
-double LinePosition(const Lengthd& length, double lineLength, const FontMetrics& fontMetrics) {
+/// Position of \p length on \p line.
+double LinePosition(const Lengthd& length, const GradientLine& line,
+                    const FontMetrics& fontMetrics) {
   // INVARIANT: Positions stay in a range where the difference of any two is finite and exact enough
   // to divide by, or an extreme authored length produces offsets that are not numbers.
   constexpr double kMaxPosition = 1e9;
-  const Box2d lineBox = Box2d::FromXYWH(0.0, 0.0, lineLength, lineLength);
+  const Box2d lineBox = Box2d::FromXYWH(0.0, 0.0, line.length, line.length);
   const double position =
       !length.hasMathExpr() && length.unit == Lengthd::Unit::Percent
-          ? length.value / 100.0
-          : length.toPixels(lineBox, fontMetrics, Lengthd::Extent::X) / lineLength;
+          ? length.value / 100.0 * (line.length / line.unit)
+          : length.toPixels(lineBox, fontMetrics, Lengthd::Extent::X) / line.unit;
   return std::isfinite(position) ? std::clamp(position, -kMaxPosition, kMaxPosition) : 0.0;
 }
 
@@ -133,18 +140,18 @@ void AppendHintSamples(const LineStop& from, const LineStop& to, std::vector<Lin
 }
 
 /// Resolves the positions and coverage of \p stops, with each transition hint replaced by stops.
-std::vector<LineStop> ResolveLineStops(std::span<const CssGradientStop> stops, double lineLength,
-                                       MaskMode mode, const FontMetrics& fontMetrics,
-                                       css::RGBA currentColor) {
+std::vector<LineStop> ResolveLineStops(std::span<const CssGradientStop> stops,
+                                       const GradientLine& line, MaskMode mode,
+                                       const FontMetrics& fontMetrics, css::RGBA currentColor) {
   std::vector<LineStop> authored;
   authored.reserve(stops.size());
   for (const CssGradientStop& stop : stops) {
     LineStop& resolved = authored.emplace_back();
     resolved.coverage = Coverage(stop.color.resolve(currentColor, 1.0f), mode);
-    resolved.position = stop.position ? LinePosition(*stop.position, lineLength, fontMetrics)
+    resolved.position = stop.position ? LinePosition(*stop.position, line, fontMetrics)
                                       : std::numeric_limits<double>::quiet_NaN();
     if (stop.transitionHint) {
-      resolved.hint = LinePosition(*stop.transitionHint, lineLength, fontMetrics);
+      resolved.hint = LinePosition(*stop.transitionHint, line, fontMetrics);
     }
   }
   if (authored.empty()) {
@@ -154,7 +161,7 @@ std::vector<LineStop> ResolveLineStops(std::span<const CssGradientStop> stops, d
     authored.front().position = 0.0;
   }
   if (std::isnan(authored.back().position)) {
-    authored.back().position = 1.0;
+    authored.back().position = line.length / line.unit;
   }
   MakePositionsMonotonic(authored);
   FillMissingPositions(authored);
@@ -246,8 +253,8 @@ CssMaskGradient ResolveLinear(const CssLinearGradient& gradient, MaskMode mode,
   if (!std::isfinite(lineLength) || !(lineLength > 0.0)) {
     return UniformGradient(0.0);
   }
-  const std::vector<LineStop> stops =
-      ResolveLineStops(gradient.stops, lineLength, mode, fontMetrics, currentColor);
+  const std::vector<LineStop> stops = ResolveLineStops(
+      gradient.stops, GradientLine{lineLength, lineLength}, mode, fontMetrics, currentColor);
   if (stops.empty()) {
     return UniformGradient(0.0);
   }
@@ -378,14 +385,34 @@ CssMaskGradient ResolveRadialRepeat(const std::vector<LineStop>& stops, const Ve
   };
 }
 
-/// Whether an ending shape is too narrow in one direction to draw its stops.
-bool IsDegenerate(const Vector2d& radii) {
-  // SPEC: CSS Images 3, section 3.2.3 (Degenerate Radial Gradients): an ending shape without a
-  // height shows the last color, or the average color when it repeats. The limit keeps the ellipse
-  // transform invertible.
-  constexpr double kMaxAspectRatio = 1e6;
-  return radii.x == 0.0 ||
-         std::max(radii.x, radii.y) > std::min(radii.x, radii.y) * kMaxAspectRatio;
+/// Whether an ending shape is too flat to draw its stops.
+bool IsFlat(const Vector2d& radii) {
+  // SPEC: CSS Images 3, section 3.2.3 (Degenerate Radial Gradients): an ending shape with a width
+  // but no height shows the last color, or the average color when it repeats. The limit keeps the
+  // ellipse transform invertible.
+  constexpr double kMaxWidthToHeight = 1e6;
+  return radii.x > radii.y * kMaxWidthToHeight;
+}
+
+/// The ending shape to draw for a shape of \p radii that is not flat.
+Vector2d DrawnRadii(const Vector2d& radii, CssRadialGradient::Shape shape) {
+  // SPEC: CSS Images 3, section 3.2.3: a circle without a radius is drawn as a very small circle,
+  // and an ellipse without a width as a very narrow and very tall one. Percentages are then at the
+  // center, but stops at absolute positions stay visible. The size returned here is the unit of the
+  // stop positions, so a very small shape is drawn as a shape that is one user unit wide. At the
+  // largest ratio, the sides of the ellipse look like vertical lines at any raster size.
+  constexpr double kMinWidth = 1e-3;
+  constexpr double kMaxHeightToWidth = 1e5;
+  if (radii.x >= kMinWidth && radii.y <= radii.x * kMaxHeightToWidth) {
+    return radii;
+  }
+  const double width = radii.x >= kMinWidth ? radii.x : 1.0;
+  if (shape == CssRadialGradient::Shape::Circle) {
+    return Vector2d(width, width);
+  }
+  const double heightToWidth =
+      radii.x > 0.0 ? std::min(radii.y / radii.x, kMaxHeightToWidth) : kMaxHeightToWidth;
+  return Vector2d(width, width * heightToWidth);
 }
 
 CssMaskGradient ResolveRadial(const CssRadialGradient& gradient, MaskMode mode,
@@ -399,14 +426,14 @@ CssMaskGradient ResolveRadial(const CssRadialGradient& gradient, MaskMode mode,
   if (!IsDrawable(center) || !IsFinite(radii) || std::min(radii.x, radii.y) < 0.0) {
     return UniformGradient(0.0);
   }
-  const bool degenerate = IsDegenerate(radii);
+  const Vector2d drawnRadii = DrawnRadii(radii, gradient.shape);
   const std::vector<LineStop> stops =
-      ResolveLineStops(gradient.stops, degenerate ? std::max(radii.x, radii.y) : radii.x, mode,
+      ResolveLineStops(gradient.stops, GradientLine{.length = radii.x, .unit = drawnRadii.x}, mode,
                        fontMetrics, currentColor);
   if (stops.empty()) {
     return UniformGradient(0.0);
   }
-  if (degenerate) {
+  if (IsFlat(radii)) {
     return UniformGradient(gradient.repeating ? AverageCoverage(stops) : stops.back().coverage);
   }
   if (HasOneCoverage(stops)) {
@@ -414,9 +441,9 @@ CssMaskGradient ResolveRadial(const CssRadialGradient& gradient, MaskMode mode,
   }
 
   const Transform2d tileFromCircle =
-      Transform2d::Scale(1.0, radii.y / radii.x) * Transform2d::Translate(center);
-  return gradient.repeating ? ResolveRadialRepeat(stops, radii, tileFromCircle, deviceFromTile)
-                            : ResolveRadialPad(stops, radii.x, tileFromCircle);
+      Transform2d::Scale(1.0, drawnRadii.y / drawnRadii.x) * Transform2d::Translate(center);
+  return gradient.repeating ? ResolveRadialRepeat(stops, drawnRadii, tileFromCircle, deviceFromTile)
+                            : ResolveRadialPad(stops, drawnRadii.x, tileFromCircle);
 }
 
 struct TileAxis {

@@ -3608,7 +3608,7 @@ color_compositing	feat:compositing-1/porter-duff-lighter	not-applicable	-	-	no
 color_compositing	feat:compositing-1/group-compositing-with-porter-duff	not-applicable	-	-	no
 color_compositing	feat:css-images-3/image-type-url	not-applicable	-	-	no
 color_compositing	feat:css-images-3/linear-gradient()	conformant	-	-	yes
-color_compositing	feat:css-images-3/radial-gradient()	partial	low	S	yes
+color_compositing	feat:css-images-3/radial-gradient()	conformant	-	-	yes
 color_compositing	feat:css-images-3/repeating-linear-gradient()	conformant	-	-	yes
 color_compositing	feat:css-images-3/repeating-radial-gradient()	conformant	-	-	yes
 color_compositing	feat:css-images-3/color-stop-list	conformant	-	-	yes

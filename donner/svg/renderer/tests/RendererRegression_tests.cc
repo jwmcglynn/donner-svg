@@ -17109,9 +17109,52 @@ TEST_F(RendererRegressionTests, CssMaskDegenerateRepeatingEllipsePreservesStopDi
             style="mask-image: repeating-radial-gradient(ellipse 0px 32px, white 0%, white 90%, transparent 100%)"/>
     </svg>
   )svg");
-  editor::tests::CompareBitmapToBitmap(zeroWidth, ref95,
+  // Without a width, the percentages are all at the center, and the stops count as equally spaced.
+  const RendererBitmap ref75 = render64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: linear-gradient(rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0.75))"/>
+    </svg>
+  )svg");
+  EXPECT_NEAR(PixelAt(ref75, 32, 32)[3], 191, 1);
+  editor::tests::CompareBitmapToBitmap(zeroWidth, ref75,
                                        "css_mask_degenerate_repeating_ellipse_zero_width",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+/// An ending shape without a width still shows the stops at absolute positions.
+TEST_F(RendererRegressionTests, CssMaskRadialGradientWithoutWidthKeepsAbsoluteStops) {
+  struct Case {
+    const char* name;
+    const char* maskImage;
+    const char* expected;
+  };
+  for (const Case& c : {
+           Case{"circle", "radial-gradient(circle 0px, white 16px, transparent 16px)",
+                R"svg(<rect width="64" height="64" fill="green"
+                      style="mask-image: radial-gradient(circle 16px, white 100%, transparent 100%)"/>)svg"},
+           Case{"ellipse", "radial-gradient(ellipse 0px 32px, white 16px, transparent 16px)",
+                R"svg(<rect x="16" width="32" height="64" fill="green"/>)svg"},
+           Case{"side", "radial-gradient(closest-side at left, white 16px, transparent 16px)",
+                R"svg(<rect width="16" height="64" fill="green"/>)svg"},
+           Case{"repeating",
+                "repeating-radial-gradient(ellipse 0px 32px, white 0px, white 8px, "
+                "transparent 8px, transparent 16px)",
+                R"svg(<path d="M8 0h8v64h-8z M24 0h16v64h-16z M48 0h8v64h-8z" fill="green"/>)svg"},
+       }) {
+    SCOPED_TRACE(c.name);
+    const std::string svg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg");
+    const RendererBitmap expected = RenderFullSvgDocument64(svg + c.expected + "</svg>");
+    ExpectVisibleBitmap(expected, c.name);
+    const RendererBitmap actual =
+        RenderFullSvgDocument64(svg + R"svg(<rect width="64" height="64" fill="green"
+                                         style="mask-image: )svg" +
+                                c.maskImage + R"svg("/></svg>)svg");
+    editor::tests::CompareBitmapToBitmap(
+        actual, expected, std::string("css_mask_radial_gradient_without_width_") + c.name,
+        editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// Paint that fills with \p color and does not stroke.

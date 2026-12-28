@@ -110,6 +110,15 @@ CssRadialGradient Circle(double radius, std::vector<CssGradientStop> stops) {
   return gradient;
 }
 
+CssRadialGradient Ellipse(double radiusX, double radiusY, std::vector<CssGradientStop> stops) {
+  CssRadialGradient gradient;
+  gradient.extent = CssRadialGradient::Extent::Explicit;
+  gradient.radiusX = Px(radiusX);
+  gradient.radiusY = Px(radiusY);
+  gradient.stops = std::move(stops);
+  return gradient;
+}
+
 template <typename Gradient>
 CssMaskGradient Resolve(const Gradient& gradient, const Vector2d& tileSize = Vector2d(100, 100),
                         MaskMode mode = MaskMode::MatchSource,
@@ -377,6 +386,60 @@ TEST(CssMaskImageGradient, RepeatingRadialGradientStartsAtAPositiveRadius) {
 TEST(CssMaskImageGradient, EndingShapeWithoutSizeShowsTheLastStop) {
   EXPECT_THAT(Resolve(Circle(0, {Stop(255), Stop(51)})), IsUniform(0.2));
   EXPECT_THAT(Resolve(Circle(-1, {Stop(255), Stop(51)})), IsUniform(0));
+}
+
+TEST(CssMaskImageGradient, CircleWithoutRadiusKeepsStopsAtAbsolutePositions) {
+  for (const double radius : {0.0, 1e-12, 1e-310}) {
+    SCOPED_TRACE(radius);
+    EXPECT_THAT(Resolve(Circle(radius, {Stop(255), Stop(51, Px(10))})),
+                AllOf(IsRadial(0, 10), StopsAre(ElementsAre(StopIs(0, 1), StopIs(1, 0.2)))));
+  }
+}
+
+TEST(CssMaskImageGradient, EllipseWithoutWidthIsAMirroredHorizontalGradient) {
+  CssRadialGradient closestSide = Ellipse(0, 0, {Stop(255), Stop(51, Px(10))});
+  closestSide.extent = CssRadialGradient::Extent::ClosestSide;
+  closestSide.center.x.offset = Px(0);
+  for (const CssRadialGradient& gradient :
+       {Ellipse(0, 0, closestSide.stops), Ellipse(0, 40, closestSide.stops),
+        Ellipse(1e-12, 40, closestSide.stops), closestSide}) {
+    const CssMaskGradient resolved = Resolve(gradient);
+    ASSERT_THAT(resolved,
+                AllOf(IsRadial(0, 10), StopsAre(ElementsAre(StopIs(0, 1), StopIs(1, 0.2)))));
+
+    // The gradient depends on the horizontal distance from the center only.
+    const auto& radial = std::get<CssMaskGradient::Radial>(resolved.geometry);
+    const double centerX = radial.tileFromCircle.transformPosition(Vector2d()).x;
+    const Transform2d circleFromTile = radial.tileFromCircle.inverse();
+    for (const Vector2d& offset : {Vector2d(10, 0), Vector2d(10, 100), Vector2d(-10, 100)}) {
+      EXPECT_THAT(circleFromTile.transformPosition(Vector2d(centerX, 0) + offset).length(),
+                  DoubleNear(10, 1e-6))
+          << "offset " << offset;
+    }
+  }
+}
+
+TEST(CssMaskImageGradient, RepeatingEllipseWithoutWidthRepeatsAbsolutePositions) {
+  CssRadialGradient gradient = Ellipse(0, 40, {Stop(255, Px(5)), Stop(0, Px(15))});
+  gradient.repeating = true;
+  EXPECT_THAT(Resolve(gradient), AllOf(IsRadial(5, 15), HasSpread(GradientSpreadMethod::Repeat)));
+}
+
+TEST(CssMaskImageGradient, EllipseWithoutWidthPutsPercentagesAtTheCenter) {
+  CssRadialGradient gradient =
+      Ellipse(0, 40, {Stop(255, Percent(0)), Stop(255, Percent(90)), Stop(0, Percent(100))});
+  EXPECT_THAT(Resolve(gradient), IsUniform(0));
+  // The stops are all at the center, so the average color counts them as equally spaced.
+  gradient.repeating = true;
+  EXPECT_THAT(Resolve(gradient), IsUniform(0.75));
+}
+
+TEST(CssMaskImageGradient, EllipseWithoutHeightIsUniform) {
+  CssRadialGradient gradient =
+      Ellipse(40, 0, {Stop(255, Percent(0)), Stop(255, Percent(90)), Stop(0, Percent(100))});
+  EXPECT_THAT(Resolve(gradient), IsUniform(0));
+  gradient.repeating = true;
+  EXPECT_THAT(Resolve(gradient), IsUniform(0.95));
 }
 
 TEST(CssMaskImageGradient, ExtremePositionsStayFinite) {
