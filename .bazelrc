@@ -328,9 +328,6 @@ build:ci-macos --host_action_env=PATH=/opt/homebrew/opt/llvm@19/bin:/opt/homebre
 # HOME set: to a writable directory private to that test. Declared on `build` so the build and
 # test commands keep one analysis cache (see the --test_env note below).
 build:ci-macos --test_env=HOME=
-# Browser reference tests use the VM pixel set unless a lane-specific config below names a
-# different execution platform. Plain developer tests do not use --config=ci-macos.
-test:ci-macos --test_env=DONNER_CI_MACOS_LANE=macos-ci
 # Up to four GPU-opening tests at a time on the main.yml macOS lanes (owner decision, 2026-11-14).
 # One unit per machine exists because a hardware adapter is process-global and one device loss
 # could cascade into other GPU tests; four accept that risk on macOS CI to shorten the GPU part
@@ -339,6 +336,10 @@ test:ci-macos --test_env=DONNER_CI_MACOS_LANE=macos-ci
 # memory budgets are unchanged. Commands that also pass --local_test_jobs=1, such as the Geode
 # editor lane, stay fully serial, because Bazel then ignores resource tags.
 build:ci-macos --local_resources=local_gpu=4
+# Browser reference tests use the VM pixel set unless a lane-specific config below names a
+# different execution platform. Plain developer tests do not use --config=ci-macos. Declared on
+# `build` for the same reason as HOME.
+build:ci-macos --test_env=DONNER_CI_MACOS_LANE=macos-ci
 
 # apple_support's clang wrapper expects DEVELOPER_DIR. The local Darwin
 # sandbox sets it implicitly; remote execution does not. SDKROOT must NOT be
@@ -795,9 +796,11 @@ build:lane-macos --macos_minimum_os=13.3
 # --config=ci-macos, never from the runner. Only the native Metal lane turns Metal's
 # texture usage validation on; the virtual GPUs of the hosted and VM lanes cannot run shader
 # validation, and the VM lanes request API validation only (docs/metal_validation.md). Test
-# environment only: no build action changes.
-test:lane-macos-hosted --test_env=MTL_SHADER_VALIDATION_TEXTURE_USAGE=0
-test:lane-macos-hosted --test_env=DONNER_CI_MACOS_LANE=hosted
+# environment only: no build action changes. The hosted lane builds its browser tests with `build`
+# before it runs them with `test`, so its flags are declared on `build`, which gives both commands
+# one analysis cache.
+build:lane-macos-hosted --test_env=MTL_SHADER_VALIDATION_TEXTURE_USAGE=0
+build:lane-macos-hosted --test_env=DONNER_CI_MACOS_LANE=hosted
 test:lane-macos-browser --test_env=MTL_SHADER_VALIDATION_TEXTURE_USAGE=0
 test:lane-macos-browser --test_env=DONNER_CI_MACOS_LANE=native-desktop-browser
 test:lane-macos-vm --//build_defs:metal_shader_validation=off
