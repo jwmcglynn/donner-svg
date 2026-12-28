@@ -14,9 +14,11 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/ParseDiagnostic.h"
 #include "donner/base/RcString.h"
 #include "donner/editor/DocumentSyncController.h"
 #include "donner/editor/EditorApp.h"
+#include "donner/editor/EditorCommand.h"
 #include "donner/editor/SourceEditIntent.h"
 #include "donner/editor/SourceSync.h"
 #include "donner/editor/TextEditor.h"
@@ -297,6 +299,108 @@ TEST_F(SourcePaneTest, RefusedCommandLeavesNoText) {
                 Eq(std::nullopt));
     expectSameDocument();
     expectText(kPlainSvg);
+  }
+}
+
+/// Text with an element between the two that a command changes.
+constexpr std::string_view kBrokenPathSvg =
+    R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" fill="red"/>)"
+    R"(<path id="p" broken/><g id="g" fill="red"/></svg>)";
+
+/// A pane with broken text between two elements.
+class BrokenTextTest : public SourcePaneTest {
+protected:
+  void SetUp() override {
+    load(accepted_);
+    if (HasFatalFailure()) {
+      return;
+    }
+    change({"id=\"p\"", "id=\"p\" broken"});
+    frame(kWhileTyping);
+    frame(kPause);
+    ASSERT_THAT(app_.document().paneText(), Eq(kBrokenPathSvg));
+    ASSERT_THAT(app_.document().sourceText(), Eq(accepted_));
+  }
+
+  void expectBrokenText() {
+    EXPECT_THAT(app_.document().paneText(), Eq(kBrokenPathSvg));
+    EXPECT_THAT(app_.document().sourceText(), Eq(accepted_));
+    EXPECT_FALSE(app_.document().hasLimitError());
+  }
+
+  const std::string accepted_ =
+      svg::source::ApplyToText(std::string(kBrokenPathSvg), {" broken", ""});
+};
+
+// The second edit is not valid, so the first one goes back, and the broken text stays.
+TEST_F(BrokenTextTest, RefusedBatchKeepsIt) {
+  const std::vector<SourceEditIntent> edits = {
+      {.offset = kBrokenPathSvg.find("red"), .removedLength = 3, .replacement = "blue"},
+      {.offset = kBrokenPathSvg.rfind("<g"), .removedLength = 0, .replacement = "<"},
+  };
+  EXPECT_THAT(CommitStructuredSourceEdits(app_, edits, app_.document().sourceVersion()),
+              Eq(std::nullopt));
+
+  expectBrokenText();
+  expectSameDocument();
+}
+
+// A tool can apply its edits first, and record them together at its end.
+TEST_F(BrokenTextTest, UndoOfEditsOnBothSidesKeepsIt) {
+  const std::string before(app_.document().sourceText());
+  for (const std::string_view selector : {"#r", "#g"}) {
+    app_.applyMutation(EditorCommand::SetAttributeCommand(find(selector), "fill", "blue"));
+    ASSERT_TRUE(app_.flushFrame());
+  }
+  app_.recordDocumentSourceUndoOnNextFlush("Change fills", find("#r"), before);
+  (void)app_.flushFrame();
+  ASSERT_THAT(app_.document().sourceText(), testing::Not(testing::HasSubstr("red")));
+
+  app_.undo();
+  ASSERT_TRUE(app_.flushFrame());
+
+  expectBrokenText();
+}
+
+// The pane marks the broken text at its place after a command changed the text in front of it.
+TEST_F(BrokenTextTest, MarkerFollowsItsTextAfterACommand) {
+  const auto offsetInTag = [this] {
+    const std::optional<ParseDiagnostic>& error = app_.document().lastParseError();
+    return error.has_value() && error->range.start.offset.has_value()
+               ? static_cast<std::ptrdiff_t>(*error->range.start.offset) -
+                     static_cast<std::ptrdiff_t>(app_.document().paneText().find("<path"))
+               : std::ptrdiff_t{-1};
+  };
+  const std::ptrdiff_t before = offsetInTag();
+  ASSERT_THAT(before, testing::Ge(0));
+  const std::uint64_t revision = app_.document().parseDiagnosticsRevision();
+
+  app_.applyMutation(EditorCommand::SetAttributeCommand(find("#r"), "fill", "transparent"));
+  ASSERT_TRUE(app_.flushFrame());
+
+  EXPECT_THAT(offsetInTag(), Eq(before));
+  EXPECT_THAT(app_.document().parseDiagnosticsRevision(), Ne(revision));
+}
+
+// A command that the document cannot take is not text that the user typed.
+TEST_F(SourcePaneTest, RefusedStyleTextLeavesNoText) {
+  constexpr std::string_view kStyle = "#r{fill:red}";
+  const std::string source = svg::source::ApplyToText(
+      std::string(kPlainSvg), {"<g id", "<style>" + std::string(kStyle) + "</style><g id"});
+  load(source);
+  if (HasFatalFailure()) {
+    return;
+  }
+  const std::size_t maximum = app_.document().sourceView().maximumSourceSize();
+  for (const std::string& replacement : {std::string("<"), std::string(maximum, 'x')}) {
+    SCOPED_TRACE(replacement.size());
+    app_.applyMutation(EditorCommand::SetTextContentWithSpansCommand(
+        find("style"), "", {{.startOffset = 1, .endOffset = 2, .replacement = replacement}}));
+    ASSERT_TRUE(app_.flushFrame());
+
+    EXPECT_TRUE(app_.document().paneText() == source);
+    EXPECT_FALSE(app_.document().hasDrafts());
+    EXPECT_THAT(app_.document().lastParseError(), Ne(std::nullopt));
   }
 }
 

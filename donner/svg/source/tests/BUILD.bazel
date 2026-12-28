@@ -367,6 +367,23 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "diagnostic_places_tests",
+    size = "small",
+    srcs = [
+        "DiagnosticPlaces_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "invalid_value_diagnostics_tests",
     size = "small",
     srcs = [
