@@ -13,6 +13,7 @@
 #include <string_view>
 #include <thread>
 
+#include "donner/base/ThreadingConfig.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
@@ -377,6 +378,9 @@ TEST_F(CompositorControllerTest, GeometryDebugOverlayClearsPendingIdEdits) {
 }
 
 TEST_F(CompositorControllerTest, ConcurrentFlatDrawCancelsBetweenEntitiesAndRedraws) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = makeDocument(R"svg(
     <rect width="10" height="10" fill="red"/>
     <rect x="12" width="10" height="10" fill="blue"/>
@@ -403,6 +407,9 @@ TEST_F(CompositorControllerTest, ConcurrentFlatDrawCancelsBetweenEntitiesAndRedr
 }
 
 TEST_F(CompositorControllerTest, ConcurrentLastLayerRemovalPreservesLiveTextIdentity) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="blur"><feGaussianBlur stdDeviation="1"/></filter></defs>

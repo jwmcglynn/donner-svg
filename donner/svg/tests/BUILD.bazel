@@ -51,6 +51,7 @@ donner_cc_test(
     ],
     deps = [
         "//donner/base:base_test_utils",
+        "//donner/base:threading_config",
         "//donner/base/xml:xml_writer",
         "//donner/svg",
         "//donner/svg/graph",
@@ -95,6 +96,7 @@ donner_cc_test(
     ],
     deps = [
         "//donner/base:base_test_utils",
+        "//donner/base:threading_config",
         "//donner/svg",
         "//donner/svg/components/animation:animation_system",
         "@com_google_gtest//:gtest_main",
@@ -201,6 +203,7 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base:optional_test_utils",
         "//donner/base:runfiles",
+        "//donner/base:threading_config",
         "//donner/css:core",
         "//donner/svg",
         "//donner/svg/components/resources:resource_manager_context",
@@ -335,6 +338,7 @@ donner_cc_test(
     deps = [
         ":parser_test_utils",
         "//donner/base:base_test_utils",
+        "//donner/base:threading_config",
         "//donner/base/encoding:base64",
         "//donner/base/xml:xml_writer",
         "//donner/css:core",

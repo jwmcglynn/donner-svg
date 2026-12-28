@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/svg/AllSVGElements.h"
@@ -97,6 +98,9 @@ TEST(SVGElementCreate, InsertsIntoAParsedDocument) {
 }
 
 TEST(SVGElementCreate, WorksWithConcurrentDom) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   const Expected<SVGElement, DomError> element = SVGElement::CreateElement(document, "rect");

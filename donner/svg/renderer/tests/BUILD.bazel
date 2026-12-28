@@ -669,6 +669,7 @@ donner_cc_test(
     ],
     deps = [
         ":mock_renderer_interface",
+        "//donner/base:threading_config",
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer:placed_text_geometry",
@@ -823,6 +824,7 @@ donner_cc_test(
     ],
     deps = [
         ":rgba_test_matchers",
+        "//donner/base:threading_config",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/components",
@@ -2668,6 +2670,7 @@ donner_cc_test(
         ":computed_style_snapshot",
         ":mock_renderer_interface",
         "//donner/base:base_test_utils",
+        "//donner/base:threading_config",
         "//donner/base/encoding:base64",
         "//donner/svg/components/layout:layout_system",
         "//donner/svg/components/resources:resource_manager_context",
@@ -3768,6 +3771,7 @@ donner_cc_test(
         ":sprite_field_scene",
         "//donner/base",
         "//donner/base:optional_test_utils",
+        "//donner/base:threading_config",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/components",

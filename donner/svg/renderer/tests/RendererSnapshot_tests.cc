@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/ThreadingConfig.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/components/paint/GradientComponent.h"
@@ -151,6 +152,9 @@ TEST(RendererSnapshotTests, ReplayingSnapshotPreservesMaskColorInterpolation) {
 }
 
 TEST(RendererSnapshotTests, ConcurrentDomMutationsCanCompleteWhileSnapshotReplays) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = MakeDocument(R"svg(
     <rect x="1" y="2" width="8" height="6" fill="red" />
   )svg");

@@ -106,6 +106,7 @@ donner_cc_test(
     ],
     deps = [
         ":compositor",
+        "//donner/base:threading_config",
         "//donner/svg/components/style:style_system",
         "//donner/svg/internal:transient_transform",
         "//donner/svg/renderer:renderer_interface",
