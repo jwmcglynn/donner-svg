@@ -452,11 +452,9 @@ private:
      * Get what this path has and another one does not, from the inside out.
      *
      * @param other Path to compare with.
-     * @param attachedInstances The \ref instances that \ref target kept.
      * @param commonInstances Number of outer instances that both paths have.
      */
     std::vector<EventTarget> targetsOutside(const PointerPath& other,
-                                            const std::vector<SVGElement>& attachedInstances,
                                             std::size_t commonInstances) const;
 
     /// Get the current path of the nearest ancestor that this target and the pressed one have in
