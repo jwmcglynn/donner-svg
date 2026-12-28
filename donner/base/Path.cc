@@ -3518,11 +3518,14 @@ DashedStrokeResult strokeDashedSubpath(const DashStrokeTarget& target,
   if (totalArc <= 0.0) {
     return pattern.pointHasDash ? DashedStrokeResult::FallbackToSolid : DashedStrokeResult::Emitted;
   }
+  const std::vector<PathRange> visibleRanges = target.arcIndex.rangesInBox(pattern.reachableBox);
+  if (visibleRanges.empty()) {
+    return DashedStrokeResult::Emitted;
+  }
   const std::optional<DashPatternStart> start = FindDashPatternStart(pattern, workBudget);
   if (!start.has_value()) {
     return DashedStrokeResult::Rejected;
   }
-  const std::vector<PathRange> visibleRanges = target.arcIndex.rangesInBox(pattern.reachableBox);
   DashPatternWalk walk(target, pattern, *start, visibleRanges);
   while (walk.seekVisibleRange() && walk.cursor() < totalArc &&
          !target.builder.exceededMaximumPoints()) {
