@@ -429,9 +429,10 @@ TEST_P(TextBaselineOrientationTest, NormalLineHeightEnclosesFallbackGlyphs) {
   EXPECT_THAT(place("normal", kFallbackOnLine),
               ElementsAre(DoubleNear(0.0, kTolerance), DoubleNear(0.0, kTolerance),
                           DoubleNear(-56.3, kTolerance)));
-  // The box of the fallback glyph ends 32 below its baseline, and the line 40.
+  // The fallback glyph ends 32 below its baseline. A box with only fallback glyphs still contains a
+  // strut of its own font, which ends 40 below, as the line does.
   EXPECT_THAT(place("normal", "A<tspan baseline-shift='bottom'>&#x3042;</tspan>"),
-              ElementsAre(DoubleNear(0.0, kTolerance), DoubleNear(8.0, kTolerance)));
+              ElementsAre(DoubleNear(0.0, kTolerance), DoubleNear(0.0, kTolerance)));
 
   // Any other line height uses only the first available font.
   EXPECT_THAT(place("2", kFallbackOnLine),
