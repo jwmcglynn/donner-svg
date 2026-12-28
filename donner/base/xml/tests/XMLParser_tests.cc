@@ -2265,6 +2265,118 @@ TEST_F(XMLParserTests, ParseDoctypeInternalSubsetQuotedEntityValue) {
   }
 }
 
+/// @test Brackets, '>' and quotes in comments, processing instructions and quoted values of the
+/// internal subset do not change where the DOCTYPE ends.
+TEST_F(XMLParserTests, ParseDoctypeInternalSubsetSkipsText) {
+  const auto expectDoctypeThenRoot = [](std::string_view declaration, bool parseCustomEntities) {
+    SCOPED_TRACE(testing::Message() << declaration << " entities=" << parseCustomEntities);
+    XMLParser::Options options;
+    options.parseCustomEntities = parseCustomEntities;
+    const auto result =
+        XMLParser::Parse("<!DOCTYPE " + std::string(declaration) + "><svg/>", options);
+    ASSERT_THAT(result, NoParseError());
+
+    const std::optional<XMLNode> doctype = result.result().root().firstChild();
+    ASSERT_TRUE(doctype.has_value());
+    EXPECT_THAT(doctype->value(), testing::Optional(Eq(declaration)));
+    ASSERT_TRUE(doctype->nextSibling().has_value());
+    EXPECT_THAT(doctype->nextSibling()->tagName(), Eq("svg"));
+    EXPECT_TRUE(result.result().declaresDoctypeInternalSubset());
+  };
+
+  for (const std::string_view declaration : {
+           R"(svg [<!-- ] -->])",
+           R"(svg [<!-- [ -->])",
+           R"(svg [<!-- ]> -->])",
+           R"(svg [<!-- don't ] --><!-- " ]> -->])",
+           R"(svg [<?note ] ?>])",
+           R"(svg [<?note [ ?>])",
+           R"(svg [<?note ]> ' ?>])",
+           R"(svg [<!ENTITY e "a]b">])",
+           R"(svg [<!ENTITY e 'a[b'>])",
+           R"(svg [<!ENTITY e "it's ]>">])",
+           R"(svg [<!ENTITY e PUBLIC "a]" "b>[">])",
+           R"(svg [<!ATTLIST svg a CDATA "]">])",
+           R"(svg [<!ATTLIST svg a CDATA ']>' b CDATA '['>])",
+           R"(svg [<!NOTATION n SYSTEM "a]>b">])",
+           R"(svg [<!-- ' --><!ELEMENT svg ANY><!-- ' -->])",
+           R"(svg SYSTEM "a]>b" [<!-- ]> --> ] )",
+       }) {
+    expectDoctypeThenRoot(declaration, /*parseCustomEntities=*/false);
+    expectDoctypeThenRoot(declaration, /*parseCustomEntities=*/true);
+  }
+}
+
+/// @test An entity declaration in a comment or a processing instruction declares nothing, and its
+/// text does not have to be well formed.
+TEST_F(XMLParserTests, ParseDoctypeInternalSubsetIgnoresHiddenDeclarations) {
+  const auto result = XMLParser::Parse(
+      R"(<!DOCTYPE svg [<!-- <!ENTITY a "x"> --><?note <!ENTITY b "y"> ?><!ENTITY c "z">]>)"
+      R"(<svg id="&a;&b;&c;"/>)",
+      optionsCustomEntities());
+  ASSERT_THAT(result, NoParseError());
+  const std::optional<XMLNode> doctype = result.result().root().firstChild();
+  ASSERT_TRUE(doctype.has_value());
+  ASSERT_TRUE(doctype->nextSibling().has_value());
+  EXPECT_THAT(doctype->nextSibling()->getAttribute("id"), testing::Optional(Eq("&a;&b;z")));
+
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [<!-- <!ENTITY isn't here -->]><svg/>",
+                               optionsCustomEntities()),
+              NoParseError());
+}
+
+/// @test A comment, processing instruction, quoted value or declaration that is not closed is an
+/// error where it starts.
+TEST_F(XMLParserTests, ParseDoctypeInternalSubsetUnterminated) {
+  for (const bool parseCustomEntities : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "entities=" << parseCustomEntities);
+    XMLParser::Options options;
+    options.parseCustomEntities = parseCustomEntities;
+
+    EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [\n  <!-- a ]><svg/>", options),
+                AllOf(ParseErrorIs("Unterminated comment in DOCTYPE"), ParseErrorPos(2, 2)));
+    EXPECT_THAT(
+        XMLParser::Parse("<!DOCTYPE svg [\n  <?note a ]><svg/>", options),
+        AllOf(ParseErrorIs("Unterminated processing instruction in DOCTYPE"), ParseErrorPos(2, 2)));
+    EXPECT_THAT(
+        XMLParser::Parse("<!DOCTYPE svg [\n  <!ENTITY e \"a>]><svg/>", options),
+        AllOf(ParseErrorIs("Unterminated <!ENTITY declaration in DOCTYPE"), ParseErrorPos(2, 13)));
+    EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [\n  <!ATTLIST svg a CDATA 'b>]><svg/>", options),
+                AllOf(ParseErrorIs("Unterminated declaration in DOCTYPE"), ParseErrorPos(2, 24)));
+    EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [\n  <!ELEMENT svg ANY ]", options),
+                AllOf(ParseErrorIs("Unterminated declaration in DOCTYPE"), ParseErrorPos(2, 2)));
+  }
+}
+
+/// @test If a later part of the document closes what the internal subset left open, the DOCTYPE
+/// does not take in the elements between the two.
+TEST_F(XMLParserTests, ParseDoctypeInternalSubsetUnterminatedWithLaterEnd) {
+  const auto isUnexpectedMarkup = ParseErrorIs("Unexpected '<' in DOCTYPE");
+  EXPECT_THAT(
+      XMLParser::Parse("<!DOCTYPE svg [<!ATTLIST g a CDATA 'b>]><svg>don't</svg><!-- ]> -->"),
+      AllOf(isUnexpectedMarkup, ParseErrorPos(1, 50)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [<!-- a ]><svg><!-- b --></svg><!-- ]> -->"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(1, 39)));
+  EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [<!ELEMENT svg ANY><svg>a ]> b</svg>"),
+              AllOf(isUnexpectedMarkup, ParseErrorPos(1, 33)));
+}
+
+/// @test A parameter entity reference between declarations is skipped without a warning, so the
+/// declarations in its replacement text do not apply. In an entity value, it is expanded.
+TEST_F(XMLParserTests, ParseDoctypeParameterEntityReferenceBetweenDeclarations) {
+  ParseWarningSink warnings;
+  const auto result =
+      XMLParser::Parse(R"(<!DOCTYPE svg [<!ENTITY % decls "<!ENTITY a 'x'>">%decls; %undeclared;)"
+                       R"(<!ENTITY % part "y"><!ENTITY b "%part;">]><svg id="&a;&b;"/>)",
+                       warnings, optionsCustomEntities());
+  ASSERT_THAT(result, NoParseError());
+  const std::optional<XMLNode> doctype = result.result().root().firstChild();
+  ASSERT_TRUE(doctype.has_value());
+  ASSERT_TRUE(doctype->nextSibling().has_value());
+  EXPECT_THAT(doctype->nextSibling()->getAttribute("id"), testing::Optional(Eq("&a;y")));
+  EXPECT_THAT(warnings.warnings(), ElementsAre(ParseErrorIs("Undeclared entity reference '&a;'")));
+}
+
 /// @test PUBLIC entity declarations with two quoted strings are parsed correctly.
 TEST_F(XMLParserTests, ParseDoctypePublicEntity) {
   XMLParser::Options options;
