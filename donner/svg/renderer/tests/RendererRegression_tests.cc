@@ -46,6 +46,7 @@
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
+#include "donner/svg/properties/MaskLayers.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
 #include "donner/svg/renderer/RendererDriver.h"
@@ -17385,6 +17386,86 @@ TEST_F(RendererRegressionTests, MaskPastTheSurfaceLimitHidesItsContent) {
     const RendererBitmap maskInLayer =
         DrawDirectlyOrThroughSnapshot(throughSnapshot, drawMaskInLayer, /*maximumSurfaces=*/4u);
     EXPECT_THAT(PixelAt(maskInLayer, 32, 32), testing::ElementsAre(0, 0, 0, 0));
+  }
+}
+
+/// A group whose mask lost a shape to a limit of this frame, or of any frame, is hidden: showing
+/// it could show what the missing shape hides. Each case draws directly and through a snapshot,
+/// with one `<mask>` and with several layers. The rect after the group still draws.
+TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
+  std::string tooManyLayers = "linear-gradient(white, white)";
+  for (std::size_t i = 0; i < kMaxMaskLayers; ++i) {
+    tooManyLayers += ", linear-gradient(white, white)";
+  }
+  std::string clipPaths;
+  for (std::size_t i = 0; i <= RendererDriver::kMaximumClipGeometryPaths; ++i) {
+    clipPaths += R"svg(<path d="M0 0h64v64h-64z"/>)svg";
+  }
+  struct Case {
+    const char* name;
+    std::string shapeStyle;  ///< Style of the black shape that hides the right half.
+    void (*setLimits)(RendererInterface&);
+  };
+  const auto noLimit = [](RendererInterface&) {};
+  for (const Case& c : {
+           Case{"layers over the limit of one mask", "mask-image: " + tooManyLayers, noLimit},
+           Case{"gradient stops of the frame",
+                "mask-image: linear-gradient(white, white 50%, white)",
+                [](RendererInterface& renderer) {
+                  renderer.cssMaskWorkBudget()->remainingGradientStops = 1;
+                }},
+           Case{"composite passes of the frame", "mask-image: url(#full), url(#full)",
+                [](RendererInterface& renderer) {
+                  renderer.cssMaskWorkBudget()->remainingMaskCompositePasses = 1;
+                }},
+           Case{"filter primitives of the frame", "filter: url(#offset)",
+                [](RendererInterface& renderer) {
+                  renderer.filterPreparationBudget()->setLimitsForTesting({.nodes = 0});
+                }},
+           Case{"clip geometry of the frame", "clip-path: url(#over)", noLimit},
+       }) {
+    for (const char* hostMask : {"url(#m)", "url(#m), none"}) {
+      for (const ThreadingMode mode :
+           {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+        SCOPED_TRACE(testing::Message() << c.name << ", " << hostMask << ", snapshot "
+                                        << (mode == ThreadingMode::ConcurrentDom));
+        const auto draw = [&](bool limited) {
+          SVGDocument document = ParseSvg(
+              R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+                <mask id="full"><rect width="64" height="64" fill="white"/></mask>
+                <filter id="offset"><feOffset/></filter><clipPath id="over">)svg" +
+              (limited ? clipPaths : std::string()) + R"svg(</clipPath>
+                <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                  <rect width="64" height="64" fill="white"/>
+                  <rect x="32" width="32" height="64" fill="black" style=")svg" +
+              (limited ? c.shapeStyle : std::string()) +
+              R"svg("/></mask></defs><rect width="64" height="48" fill="green"
+                    style="mask-image: )svg" +
+              hostMask + R"svg("/><rect y="48" width="64" height="16" fill="green"/></svg>)svg");
+          document.setThreadingMode(mode);
+          document.setCanvasSize(64, 64);
+          const std::unique_ptr<RendererInterface> renderer =
+              CreateRendererInstance(ActiveRendererBackend());
+          RendererDriver driver(*renderer);
+          renderer->beginFrameResourceScope();
+          if (limited) {
+            c.setLimits(*renderer);
+          }
+          driver.draw(document);
+          renderer->endFrameResourceScope();
+          return renderer->takeSnapshot();
+        };
+
+        const RendererBitmap complete = draw(/*limited=*/false);
+        ASSERT_THAT(PixelAt(complete, 16, 24), testing::ElementsAre(0, 128, 0, 255));
+        ASSERT_THAT(PixelAt(complete, 48, 24), testing::ElementsAre(0, 0, 0, 0));
+
+        const RendererBitmap actual = draw(/*limited=*/true);
+        EXPECT_THAT(PixelAt(actual, 48, 24), testing::ElementsAre(0, 0, 0, 0));
+        EXPECT_THAT(PixelAt(actual, 16, 24), testing::ElementsAre(0, 0, 0, 0));
+        EXPECT_THAT(PixelAt(actual, 48, 56), testing::ElementsAre(0, 128, 0, 255));
+      }
+    }
   }
 }
 
