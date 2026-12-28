@@ -12226,6 +12226,8 @@ css::RGBA SpanFillColor(const components::ComputedTextComponent& text, std::size
 
 void RendererGeode::drawText(Registry& registry, const components::ComputedTextComponent& text,
                              const TextParams& params) {
+  // INVARIANT: Flush before any glyph is drawn. Glyph batches do not compare the antialiasing of
+  // the pending batch, so text would join a crisp shape's batch and lose its own antialiasing.
   impl_->flushPendingBatch();
 #ifdef DONNER_TEXT_ENABLED
   // INVARIANT: Every way out of this draw releases the staged pattern slots. A slot that stays
