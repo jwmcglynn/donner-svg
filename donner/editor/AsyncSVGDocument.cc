@@ -251,29 +251,48 @@ struct ResolvedSpanEdit {
   std::string replacement;
 };
 
-std::optional<std::vector<ResolvedSpanEdit>> ResolveTextSpanEdits(
+/// The edit of the accepted text that makes all of \p edits, or `std::nullopt` if one of them does
+/// not fit into the text of \p textElement or overlaps another one.
+std::optional<ResolvedSpanEdit> ResolveTextSpanEdits(
     const svg::source::SourceView& sourceView, const svg::SVGElement& textElement,
-    const std::vector<EditorCommand::TextSpanEdit>& edits) {
+    std::vector<EditorCommand::TextSpanEdit> edits) {
   const std::optional<SourceRange> targetRange = sourceView.valueRange(textElement);
   if (!targetRange.has_value() || !targetRange->start.offset.has_value() ||
       !targetRange->end.offset.has_value()) {
     return std::nullopt;
   }
-  std::vector<ResolvedSpanEdit> resolved;
-  resolved.reserve(edits.size());
+  const std::size_t base = *targetRange->start.offset;
+  const std::string_view text =
+      sourceView.sourceText().substr(base, *targetRange->end.offset - base);
+  std::ranges::sort(edits, {}, &EditorCommand::TextSpanEdit::startOffset);
+  ResolvedSpanEdit resolved{.docStart = base + edits.front().startOffset};
+  std::size_t cursor = edits.front().startOffset;
   for (const EditorCommand::TextSpanEdit& edit : edits) {
-    const std::size_t base = *targetRange->start.offset;
-    const std::size_t length = *targetRange->end.offset - base;
-    if (edit.startOffset > edit.endOffset || edit.endOffset > length) {
+    if (edit.startOffset < cursor || edit.startOffset > edit.endOffset ||
+        edit.endOffset > text.size()) {
       return std::nullopt;
     }
-    resolved.push_back(ResolvedSpanEdit{
-        .docStart = base + edit.startOffset,
-        .docEnd = base + edit.endOffset,
-        .replacement = edit.replacement,
-    });
+    resolved.replacement.append(text.substr(cursor, edit.startOffset - cursor));
+    resolved.replacement.append(edit.replacement);
+    cursor = edit.endOffset;
   }
+  resolved.docEnd = base + cursor;
   return resolved;
+}
+
+/// Change the accepted text. Broken text of the source pane stays as it is.
+///
+/// @return The error, if nothing changed.
+std::optional<ParseDiagnostic> ApplySpanEdit(svg::source::SourceView& sourceView,
+                                             const ResolvedSpanEdit& edit) {
+  if (sourceView.drafts().overlaps(edit.docStart, edit.docEnd)) {
+    return ParseDiagnostic::Error(
+        "The text to change is part of text that is not valid",
+        FileOffset::Offset(sourceView.documentToPaneOffset(edit.docStart)));
+  }
+  const svg::source::SourceEditResult result =
+      sourceView.applyAcceptedDocumentEdit(edit.docStart, edit.docEnd, edit.replacement);
+  return result.accepted ? std::nullopt : result.diagnostic;
 }
 
 }  // namespace
@@ -962,25 +981,12 @@ void AsyncSVGDocument::applySetTextContent(const EditorCommand& command) {
   [[maybe_unused]] svg::DocumentWriteAccess access = sourceView_->document().writeAccess();
   svg::SVGElement textElement = *command.element;
   if (!command.textSpanEdits.empty()) {
-    if (std::optional<std::vector<ResolvedSpanEdit>> resolved =
-            ResolveTextSpanEdits(*sourceView_, textElement, command.textSpanEdits);
-        resolved.has_value() && !resolved->empty()) {
-      std::sort(resolved->begin(), resolved->end(),
-                [](const ResolvedSpanEdit& a, const ResolvedSpanEdit& b) {
-                  return a.docStart > b.docStart;
-                });
-      for (const ResolvedSpanEdit& edit : *resolved) {
-        (void)sourceView_->applyEdit(svg::source::SourceEdit{
-            .start = edit.docStart,
-            .end = edit.docEnd,
-            .replacement = edit.replacement,
-        });
+    if (const std::optional<ResolvedSpanEdit> resolved =
+            ResolveTextSpanEdits(*sourceView_, textElement, command.textSpanEdits)) {
+      if (std::optional<ParseDiagnostic> error = ApplySpanEdit(*sourceView_, *resolved)) {
+        publishParseDiagnostics({}, std::move(error));
       }
       drainSourceViewDeltas();
-      if (const std::optional<ParseDiagnostic> diag = sourceView_->latestDiagnostic();
-          diag.has_value() && !lastParseError_.has_value()) {
-        publishParseDiagnostics({}, diag);
-      }
       return;
     }
   }
