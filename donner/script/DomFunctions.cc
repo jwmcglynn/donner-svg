@@ -14,6 +14,7 @@
 #include "donner/script/DomCall.h"
 #include "donner/script/DomEvents.h"
 #include "donner/script/DomStyle.h"
+#include "donner/script/ScriptTimers.h"
 #include "donner/svg/SVGSVGElement.h"
 
 namespace donner::script {
@@ -953,6 +954,7 @@ bool AddDomFunctions(JSContext* context) {
   objects.setViewPrototype(context, ElementView::ClassList, classList);
   AddStyleFunctions(builder, element);
   AddEventFunctions(builder, eventTarget);
+  AddTimerFunctions(builder);
   objects.setElementPrototype(context, svgElement);
   JS_FreeValue(context, document);
   JS_FreeValue(context, element);

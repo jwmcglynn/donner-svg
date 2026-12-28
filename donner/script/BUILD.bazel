@@ -45,6 +45,8 @@ donner_cc_library(
         "DomStyle.h",
         "ScriptEvents.cc",
         "ScriptEvents.h",
+        "ScriptTimers.cc",
+        "ScriptTimers.h",
     ],
     hdrs = ["DomBindings.h"],
     implementation_deps = [
@@ -125,6 +127,7 @@ donner_cc_test(
         "tests/DomBindings_tests.cc",
         "tests/InlineStyle_tests.cc",
         "tests/ScriptEvents_tests.cc",
+        "tests/ScriptTimers_tests.cc",
     ],
     shard_count = 4,
     deps = [

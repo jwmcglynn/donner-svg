@@ -56,6 +56,7 @@ std::ostream& operator<<(std::ostream& os, ScriptErrorType type) {
     case ScriptErrorType::WriteLimit: return os << "WriteLimit";
     case ScriptErrorType::NodeLimit: return os << "NodeLimit";
     case ScriptErrorType::ListenerLimit: return os << "ListenerLimit";
+    case ScriptErrorType::TimerLimit: return os << "TimerLimit";
     case ScriptErrorType::Stopped: return os << "Stopped";
   }
   return os << "ScriptErrorType(" << static_cast<int>(type) << ")";
@@ -423,6 +424,7 @@ private:
         return {type, "The script adds too many elements or texts", {}};
       case ScriptErrorType::ListenerLimit:
         return {type, "The script adds too many event listeners", {}};
+      case ScriptErrorType::TimerLimit: return {type, "The script adds too many timers", {}};
       default: return {type, "The script takes too long", {}};
     }
   }

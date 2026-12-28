@@ -27,7 +27,7 @@ constexpr std::string_view kDocument =
 
 /// Statements for the elements in the list `v`. `$a` and `$b` stand for variables of the script,
 /// `$t` for a text.
-constexpr std::array<std::string_view, 39> kStatements = {
+constexpr std::array<std::string_view, 48> kStatements = {
     "$a.appendChild($b)",
     "$a.insertBefore($b, $a.firstElementChild)",
     "$a.replaceChild($b, $a.lastElementChild)",
@@ -65,6 +65,15 @@ constexpr std::array<std::string_view, 39> kStatements = {
     "$a = document.getElementsByClassName($t + ' ' + $t)[0]",
     "$a = $b.getElementsByClassName($t)[0]",
     "$a.contains($b) || $a.setAttributeNS($t, $t, $t)",
+    "$a.addEventListener('x', f, {once: $b === $a})",
+    "$a.addEventListener('x', { handleEvent(e) { $a = e.target; $b.remove(); } }, true)",
+    "$a.removeEventListener('x', f)",
+    "$a.dispatchEvent(new CustomEvent('x', {bubbles: true, detail: $b}))",
+    "document.addEventListener($t, (e) => { v.event = e; $a.remove(); })",
+    "$b.dispatchEvent(v.event)",
+    "setTimeout(f, 1, {target: $b})",
+    "v.timer = setInterval(() => $a.dispatchEvent(new PointerEvent($t)), 2)",
+    "requestAnimationFrame(() => { clearInterval(v.timer); $a = $b.cloneNode(true); })",
     "$a.closest($t).append",
     "$a.setAttribute($t, { toString() { $b.remove(); return $t; } })",
 };
@@ -131,12 +140,15 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   options.limits.runTime = std::chrono::hours(1);
   options.limits.timeChecks = 20'000;
   options.limits.nodes = 200;
+  options.limits.listeners = 50;
+  options.limits.timers = 50;
   options.limits.writtenBytes = 100'000;
   std::unique_ptr<DomBindings> bindings = DomBindings::Create(document, options);
   UTILS_RELEASE_ASSERT(bindings != nullptr);
   std::ignore = bindings->engine().run(
       {.code = "const ns = document.documentElement.namespaceURI;"
-               "const v = [0, 1, 2, 3, 4].map((i) => document.getElementById('v' + i));"});
+               "const v = [0, 1, 2, 3, 4].map((i) => document.getElementById('v' + i));"
+               "const f = (e) => { v[1] = e.target; e.target.textContent = 'f'; };"});
 
   Input input(std::string_view(reinterpret_cast<const char*>(data), size));
   while (!input.isAtEnd() && !bindings->engine().stopped()) {
@@ -150,6 +162,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     if (input.next() % 4 == 0) {
       bindings->collectRemovedElements();
     }
+    std::ignore = bindings->setTime(std::chrono::milliseconds(input.next()));
   }
 
   bindings.reset();

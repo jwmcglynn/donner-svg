@@ -280,6 +280,7 @@ void DomObjects::releaseAll() {
   const auto documentListeners = std::exchange(documentListeners_, {});
   listenerCount_ = 0;
   events_.releaseAll();
+  timers_.releaseAll();
   if (!currentDocument) {
     return;
   }

@@ -45,6 +45,9 @@ struct ScriptLimits {
   /// Event listeners of scripts that exist at the same time.
   std::size_t listeners = 4096;
 
+  /// Timers and animation frames that wait at the same time.
+  std::size_t timers = 4096;
+
   /// If set, ends a script after this number of checks of the time limit instead of after
   /// \ref runTime. The result then does not depend on the speed of the computer.
   std::optional<std::uint64_t> timeChecks;
@@ -84,6 +87,7 @@ enum class ScriptErrorType : std::uint8_t {
   WriteLimit,       ///< \ref ScriptLimits::writtenBytes was reached. Ends the engine.
   NodeLimit,        ///< \ref ScriptLimits::nodes was reached. Ends the engine.
   ListenerLimit,    ///< \ref ScriptLimits::listeners was reached. Ends the engine.
+  TimerLimit,       ///< \ref ScriptLimits::timers was reached. Ends the engine.
   Stopped,          ///< A limit was reached that another call reports.
 };
 

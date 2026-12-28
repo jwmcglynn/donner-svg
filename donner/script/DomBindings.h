@@ -1,9 +1,11 @@
 #pragma once
 /// @file
 
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include "donner/base/Utils.h"
 #include "donner/script/ScriptEngine.h"
@@ -16,8 +18,8 @@ class DomObjects;
 /**
  * Gives scripts access to the elements of one document, through the global variable `document`.
  *
- * Scripts can find, change, create and remove SVG elements, and listen to events. The names and the
- * errors are those of the DOM standard, with these differences:
+ * Scripts can find, change, create and remove SVG elements, listen to events and use timers. The
+ * names and the errors are those of the DOM standard, with these differences:
  *
  * - Lists of elements, such as `children` and the result of `getElementsByTagName`, are arrays.
  * They do not change when the document changes.
@@ -38,8 +40,9 @@ public:
    *
    * @param document Document that the scripts can change.
    * @param options Settings of the engine.
-   * @param onError Called with each error of an event listener, which nothing else reports. It must
-   *     not use the engine.
+   * @param onError Called with each error of an event listener or timer, which nothing else
+   *     reports. It must not use the engine. It runs on the thread that sends the event or sets the
+   *     time, so it can run on several threads at once.
    * @return The bindings, or null if the memory or time limit is too small to start the engine.
    */
   static std::unique_ptr<DomBindings> Create(const svg::SVGDocument& document,
@@ -55,6 +58,21 @@ public:
 
   /// The engine that runs the scripts.
   ScriptEngine& engine() UTILS_LIFETIME_BOUND { return *engine_; }
+
+  /**
+   * Set the time of the document, and run the timers and animation frames of the scripts that
+   * waited for it. Scripts see the time in `performance.now()` and, unless \ref
+   * ScriptOptions::clock is set, in `Date`.
+   *
+   * Timers never run by themselves. A timer that repeats runs at most once in each call. If the
+   * time moves back, only animation frames run. Do not call this from an event listener or from
+   * the error handler.
+   *
+   * @param time Time since the start of the document. A value that is not finite is ignored, and
+   *     one above 9e9 seconds counts as that.
+   * @return The limit that a script reached, if any. Exceptions go to the error handler.
+   */
+  std::optional<ScriptError> setTime(std::chrono::duration<double> time);
 
   /**
    * Free the elements that were removed from the document and that neither scripts nor C++ code can

@@ -1,5 +1,8 @@
 #include "donner/script/DomBindings.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <optional>
 #include <tuple>
 #include <utility>
@@ -28,6 +31,11 @@ std::unique_ptr<DomBindings> DomBindings::Create(const svg::SVGDocument& documen
       onEnd();
     }
   };
+  if (!options.clock) {
+    options.clock = [&objects] {
+      return std::chrono::duration_cast<std::chrono::nanoseconds>(objects.timers().now()).count();
+    };
+  }
   bindings->engine_ = ScriptEngine::Create(std::move(options));
   if (bindings->engine_ == nullptr) {
     return nullptr;
@@ -37,6 +45,26 @@ std::unique_ptr<DomBindings> DomBindings::Create(const svg::SVGDocument& documen
     return objects.start(context, engine) && AddDomFunctions(context);
   });
   return error ? nullptr : std::move(bindings);
+}
+
+std::optional<ScriptError> DomBindings::setTime(std::chrono::duration<double> time) {
+  if (!std::isfinite(time.count())) {
+    return std::nullopt;
+  }
+  // INVARIANT: `Date` counts this time in nanoseconds with 64 bits.
+  constexpr std::chrono::duration<double> kMaximum(9e9);
+  const std::optional<ScriptError> error = engine_->call([&](JSContext* context) {
+    if (const std::optional<svg::SVGDocument> document = objects_->document()) {
+      objects_->timers().advance(context, *objects_, std::clamp(time, -kMaximum, kMaximum));
+    }
+    return true;
+  });
+  if (error && error->type == ScriptErrorType::Exception) {
+    // INVARIANT: This comes from a rejected promise of a timer, and is no limit.
+    objects_->report(error);
+    return std::nullopt;
+  }
+  return error;
 }
 
 void DomBindings::collectRemovedElements() {
