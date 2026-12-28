@@ -66,7 +66,7 @@ Legend: `☐` Not started, `🧩` Stub only, `🟡` Implemented/tested (Rust com
 | --- | --- | --- | --- |
 | `FillRule::Winding` | `FillRule::Winding` | 🟢 | Line-by-line audited: enum discriminant parity matches Rust `painter.rs` (`Winding = 0`) |
 | `FillRule::EvenOdd` | `FillRule::EvenOdd` | 🟢 | Line-by-line audited: enum discriminant parity matches Rust `painter.rs` (`EvenOdd = 1`) |
-| `Path::bounds` | `Path::bounds` | 🟢 | Line-by-line audited: C++ now returns cached precomputed bounds (`bounds_`) instead of recomputing per call |
+| `Path::bounds` | `Path::bounds` | 🟢 | Line-by-line audited: C++ now returns cached precomputed bounds (`bounds_`) instead of recomputing per call. Donner addition: `Path::finiteBounds()` returns the same box only if every point is finite; covered by `LostPathTest.CoordinateThatIsNotANumberIsCountedWhereverItIs`. |
 
 ### `third_party/tiny-skia/src/path_geometry.rs`
 | Rust function/item | C++ function/item | Status | Evidence / Notes |

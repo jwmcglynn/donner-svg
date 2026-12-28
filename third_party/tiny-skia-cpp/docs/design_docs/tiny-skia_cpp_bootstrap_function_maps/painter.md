@@ -78,8 +78,18 @@ or the mask fill. A path that has no area or lies outside the destination is
 not counted. What is drawn does not change. Dashes and strokes that produce no
 path set `StrokeLimits::lost` instead.
 
+The check reads the cached `Path::finiteBounds()`, and visits the points only if
+the box around them is not drawable. `Path::bounds()` cannot tell alone: its
+comparisons skip a NaN after the first point.
+
+A gradient or pattern whose transform has no inverse makes no blitter, so its
+path is not drawn either. `detail::recordPathIfShaderIsLost()` counts it if a
+pixel of the destination shows it. A paint that keeps the destination, such as
+`BlendMode::Destination`, makes no blitter too, but loses nothing.
+
 - [x] Count lost fills, hairlines, stroke outlines, rectangles without
   antialiasing and mask fills.
+- [x] Count fills, rectangle rings and hairlines whose shader has no inverse.
 - [x] Cover finite, infinite, NaN, transformed, outside and zero-area paths in
   `//src/tiny_skia/tests:tiny_skia_core_tests` (`LostPathTest`, native and scalar).
 
