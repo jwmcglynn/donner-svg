@@ -349,11 +349,14 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         `feat:svg2/referencing-mode-image`, `feat:svg2/lang-xml-lang-precedence` in
         [structure](../spec_audit/structure.md).
 - [ ] **Milestone 6: painting, paint servers and color (23 to 45 days)**
-  - [ ] `color-interpolation` for gradient stops, and for compositing if kept in scope (3 to 7
-        days). `prop:color-interpolation`, `feat:svg2/painting-color-interpolation-*` in
+  - [x] `color-interpolation` for gradient stops.
+        `feat:svg2/painting-color-interpolation-gradient-stops` in
         [painting_properties](../spec_audit/painting_properties.md);
         `feat:svg2/gradient-color-interpolation-property` in
         [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md).
+  - [ ] `color-interpolation` for compositing, if kept in scope (8 to 20 days).
+        `prop:color-interpolation`, `feat:svg2/painting-color-interpolation-compositing` in
+        [painting_properties](../spec_audit/painting_properties.md).
   - [ ] Color syntax at CSS Color 4 (6 to 12 days). Done: `oklab()`, `oklch()`, `color()`, `none`
         components, mixed number and percentage channels, gamut mapping. Open: system colors.
         `val:color/oklab()`, `val:color/oklch()`, `val:color/color()`,
@@ -363,10 +366,10 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         `feat:css-color-5/*` and the Color 5 `val:color/*` rows in
         [color_compositing](../spec_audit/color_compositing.md).
   - [ ] Stroke parity and remaining painting gaps: closed-subpath dash seam, dash limits,
-        `shape-rendering`, the at-risk `vector-effect` values, zero-stop and zero-size-box fallback
-        rules (5 to 9 days). `feat:svg2/painting-stroke-dash-closed-subpath-seam`,
-        `feat:svg2/painting-stroke-dash-resource-limits`, `prop:shape-rendering`,
-        `prop:vector-effect` in [painting_properties](../spec_audit/painting_properties.md);
+        the at-risk `vector-effect` values, zero-stop and zero-size-box fallback rules (5 to 9
+        days). Done: `shape-rendering`. `feat:svg2/painting-stroke-dash-closed-subpath-seam`,
+        `feat:svg2/painting-stroke-dash-resource-limits`, `prop:vector-effect` in
+        [painting_properties](../spec_audit/painting_properties.md);
         `feat:svg2/stop-zero-stops`, `feat:svg2/gradient-zero-size-bbox` in
         [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md).
   - [ ] Standalone output backdrop, after the decision in Open Questions (1 to 2 days).
@@ -965,8 +968,8 @@ and 38 of 55 feature rows have asserting tests.
 | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------ | ------ | --------------------------------------------------------------------------------------------- |
 | `feat:svg2/painting-vector-effect-markers`                                                                                                              | partial          | medium | S      | Markers on a shape with `non-scaling-stroke` still scale with the element transform.          |
 | `feat:svg2/painting-css-declarations-require-units`                                                                                                     | divergent        | low    | S      | Unitless lengths are accepted in the CSS declarations of most length properties.              |
-| `prop:color-interpolation`, `feat:svg2/painting-color-interpolation-gradient-stops`                                                                     | partial, missing | low    | M      | Consumed only by luminance masks.                                                             |
-| `prop:shape-rendering`, `prop:vector-effect`                                                                                                            | missing, partial | low    | S to M | `shape-rendering` has no consumer; the three at-risk `vector-effect` values behave as `none`. |
+| `prop:color-interpolation`, `feat:svg2/painting-color-interpolation-compositing`                                                                        | partial, missing | low    | L      | Consumed by luminance masks, gradients and color animation; compositing stays sRGB.           |
+| `prop:vector-effect`                                                                                                                                    | partial          | low    | M      | The three at-risk `vector-effect` values behave as `none`.                                    |
 | `feat:svg2/painting-stroke-zero-length-subpath`, `feat:svg2/painting-stroke-dash-closed-subpath-seam`, `feat:svg2/painting-stroke-dash-resource-limits` | partial          | low    | S      | The two renderers disagree; see the disagreement table.                                       |
 
 ### Text and font properties
@@ -1256,7 +1259,7 @@ needs a keep-as-extension or remove decision; none changes the rendering of conf
 | `font-stretch: narrower` and `wider`         | One step relative to the parent.                                                                                                      | `val:font-stretch/narrower`, `val:font-stretch/wider` in [text_font_properties](../spec_audit/text_font_properties.md)                                                                                                                                                                                                                                            |
 | `letter-spacing` percentages                 | Kept from SVG 1.1 instead of invalidating the declaration.                                                                            | `val:letter-spacing/<percentage>` in [text_font_properties](../spec_audit/text_font_properties.md)                                                                                                                                                                                                                                                                |
 | `writing-mode: tb-lr`                        | Accepted as an extension.                                                                                                             | `val:writing-mode/tb-lr` in [text_font_properties](../spec_audit/text_font_properties.md)                                                                                                                                                                                                                                                                         |
-| Presentation attributes the CR table lacks   | `color-rendering` and `glyph-orientation-horizontal` are accepted and ignored.                                                        | `feat:svg2/styling-presattr-extra/color-rendering`, `feat:svg2/styling-presattr-extra/glyph-orientation-horizontal` in [styling_properties](../spec_audit/styling_properties.md)                                                                                                                                                                                  |
+| Presentation attributes the CR table lacks   | `color-rendering` is parsed and `glyph-orientation-horizontal` accepted; neither has an effect.                                       | `feat:svg2/styling-presattr-extra/color-rendering`, `feat:svg2/styling-presattr-extra/glyph-orientation-horizontal` in [styling_properties](../spec_audit/styling_properties.md)                                                                                                                                                                                  |
 | `requiredFeatures`                           | Stored; has no effect, which equals the CR result.                                                                                    | `feat:svg2/requiredfeatures-removed` in [structure](../spec_audit/structure.md)                                                                                                                                                                                                                                                                                   |
 | Radial gradient with `r="0"`                 | Keeps the SVG 1.1 behavior, matching the resvg references.                                                                            | `feat:svg2/radial-r-zero` in [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md)                                                                                                                                                                                                                                                        |
 | `href` inheritance between `filter` elements | Kept for SVG 1.1 content.                                                                                                             | `feat:filter-effects-1/filter-href-inheritance` in [filters_core](../spec_audit/filters_core.md)                                                                                                                                                                                                                                                                  |

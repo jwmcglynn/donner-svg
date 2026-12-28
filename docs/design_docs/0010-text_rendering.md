@@ -164,8 +164,8 @@ or unit tests.
 
 ### Text Rendering
 
-- [ ] `text-rendering` — auto, optimizeSpeed, optimizeLegibility, geometricPrecision;
-  property not implemented *(tests pass due to threshold fuzziness)*
+- [x] `text-rendering`: parsed and inherited as a hint. Every value shapes text in full and draws
+  it from antialiased, unhinted outlines
 - [x] Trusted `sbix` PNG strikes and bounded `dupe` chains (both tiers); overlay mode, JPEG and
   other unsupported records fail closed to a scalable outline when one exists
 - [x] OpenType SVG glyph documents (both tiers): bounded XML/gzip decode, secure-static parsing,
@@ -262,7 +262,7 @@ rendering of mixed LTR/RTL content and Arabic paragraph layout.
 underline, CJK punctuation handling.
 
 ### 5. CSS Text Properties
-`text-rendering`, `text-decoration-color/style/thickness`, `text-orientation`,
+`text-decoration-color/style/thickness`, `text-orientation`,
 `font-feature-settings`, `white-space` CSS property, variable CFF2, and `@font-face`
 variation/named-instance descriptors.
 
