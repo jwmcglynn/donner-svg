@@ -27,10 +27,12 @@
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
+#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/shape/RectComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/DocumentParityCheck.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg::tests {
 namespace {
@@ -261,6 +263,9 @@ TEST(DocumentParityComparatorSelfTest, FailsWhenRectWidthDiffersBeyondSixDigits)
 }
 
 TEST(DocumentParityComparatorSelfTest, FailsOnFilterPrimitiveSubregionMismatch) {
+  if (!BuildHasFilters()) {
+    GTEST_SKIP() << "This build has no filter elements";
+  }
   SVGDocument edited = MustParseSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><defs><filter id="f"><feOffset id="o" dx="1" width="10"/></filter></defs></svg>)");
   SVGDocument fresh = MustParseSVG(
@@ -268,7 +273,7 @@ TEST(DocumentParityComparatorSelfTest, FailsOnFilterPrimitiveSubregionMismatch) 
 
   auto offset = edited.querySelector("#o");
   ASSERT_THAT(offset, Optional(testing::_));
-  offset->cast<SVGFEOffsetElement>().setWidth(Lengthd(25, Lengthd::Unit::None));
+  offset->entityHandle().get<components::FilterPrimitiveComponent>().width = Lengthd(25);
 
   DocumentParityOptions opts;
   opts.checkTree = false;

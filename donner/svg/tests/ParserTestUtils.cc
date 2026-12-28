@@ -1,6 +1,7 @@
 #include "donner/svg/tests/ParserTestUtils.h"
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/svg/FilterElements.h"
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
 
@@ -37,6 +38,12 @@ SVGDocument instantiateSubtree(std::string_view str, const parser::SVGParser::Op
   document.setCanvasSize(size.x, size.y);
 
   return std::move(maybeResult.result());
+}
+
+ElementType TypeInThisBuild(ElementType type) {
+  return IsFilterElementFamily(type) && details::FindFilterElementCreator(type) == nullptr
+             ? ElementType::Unknown
+             : type;
 }
 
 ParsedFragment<> instantiateSubtreeElement(std::string_view str,

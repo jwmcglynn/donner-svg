@@ -182,11 +182,36 @@ donner_cc_test(
     ],
 )
 
+# Calls every method that reports an error. Without filters, it leaves out those of the filter
+# elements, which are not linked.
+donner_cc_test(
+    name = "dom_errors_tests",
+    size = "small",
+    srcs = ["DomErrors_tests.cc"],
+    data = ["//donner/svg:public_headers"],
+    local_defines = select({
+        "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
+        "//conditions:default": [],
+    }),
+    # Puts the four DomErrorsSelectorWorkLimit tests, together most of the run time, into four
+    # different shards.
+    shard_count = 4,
+    # Compiles with DONNER_FILTERS_ENABLED when filters are on.
+    variant_neutral = False,
+    variants = ["tiny"],
+    deps = [
+        "//donner/base:base_test_utils",
+        "//donner/base:runfiles",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_test(
     name = "svg_core_dom_tests",
     size = "small",
     srcs = [
-        "DomErrors_tests.cc",
         "ElementStyle_tests.cc",
         "ElementType_tests.cc",
         "SVGAElement_tests.cc",
@@ -203,13 +228,9 @@ donner_cc_test(
         "SVGUnknownElement_tests.cc",
     ],
     data = [
-        "//donner/svg:public_headers",
         "//third_party/public-sans:public-sans_resource_files",
         "//third_party/resvg-test-suite:fonts/NotoSans-Regular.ttf",
     ],
-    # Puts the four DomErrorsSelectorWorkLimit tests, together most of the run time, into four
-    # different shards.
-    shard_count = 4,
     # SVGInvalidation_tests exercises pinned-font text queries across text tiers.
     variants = [
         "tiny",
@@ -463,6 +484,10 @@ donner_cc_library(
     testonly = True,
     srcs = ["DocumentParityCheck.cc"],
     hdrs = ["DocumentParityCheck.h"],
+    local_defines = select({
+        "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
+        "//conditions:default": [],
+    }),
     variant_neutral = False,
     deps = [
         "//donner/base",

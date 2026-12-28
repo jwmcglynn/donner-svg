@@ -63,6 +63,7 @@
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::Eq;
 using testing::Optional;
@@ -1702,9 +1703,9 @@ TEST(SVGDocument, ApplySourceEditProjectsSubtreeElementFamilies) {
             components::RenderingBehavior::Nonrenderable);
 
   ASSERT_THAT(document.querySelector("#filter"), Optional(ElementIdEq("filter")));
-  EXPECT_EQ(document.querySelector("#filter")->type(), ElementType::Filter);
-  EXPECT_TRUE(
-      document.querySelector("#filter")->entityHandle().all_of<components::FilterComponent>());
+  EXPECT_EQ(document.querySelector("#filter")->type(), TypeInThisBuild(ElementType::Filter));
+  EXPECT_EQ(document.querySelector("#filter")->entityHandle().all_of<components::FilterComponent>(),
+            BuildHasFilters());
   EXPECT_EQ(document.querySelector("#filter")
                 ->entityHandle()
                 .get<components::RenderingBehaviorComponent>()
@@ -1712,13 +1713,14 @@ TEST(SVGDocument, ApplySourceEditProjectsSubtreeElementFamilies) {
             components::RenderingBehavior::Nonrenderable);
 
   ASSERT_THAT(document.querySelector("#blur"), Optional(ElementIdEq("blur")));
-  EXPECT_EQ(document.querySelector("#blur")->type(), ElementType::FeGaussianBlur);
-  EXPECT_TRUE(document.querySelector("#blur")
-                  ->entityHandle()
-                  .all_of<components::FilterPrimitiveComponent>());
-  EXPECT_TRUE(document.querySelector("#blur")
-                  ->entityHandle()
-                  .all_of<components::FEGaussianBlurComponent>());
+  EXPECT_EQ(document.querySelector("#blur")->type(), TypeInThisBuild(ElementType::FeGaussianBlur));
+  EXPECT_EQ(document.querySelector("#blur")
+                ->entityHandle()
+                .all_of<components::FilterPrimitiveComponent>(),
+            BuildHasFilters());
+  EXPECT_EQ(
+      document.querySelector("#blur")->entityHandle().all_of<components::FEGaussianBlurComponent>(),
+      BuildHasFilters());
   EXPECT_EQ(document.querySelector("#blur")
                 ->entityHandle()
                 .get<components::RenderingBehaviorComponent>()
@@ -2198,8 +2200,9 @@ TEST(SVGDocument, ProjectionBuildsEveryParserElementType) {
                 return false;
               }
             }();
-            const ElementType expected =
-                experimental || !kExperimentalType ? ElementT::Type : ElementType::Unknown;
+            const ElementType expected = experimental || !kExperimentalType
+                                             ? TypeInThisBuild(ElementT::Type)
+                                             : ElementType::Unknown;
 
             auto inserted = ParseSVG(
                 R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="old"/></g></svg>)",
@@ -3600,8 +3603,8 @@ TEST(SVGDocument, ProjectsKnownElementTypes) {
   EXPECT_EQ(document.querySelector("#clip")->type(), ElementType::ClipPath);
   EXPECT_EQ(document.querySelector("#defs")->type(), ElementType::Defs);
   EXPECT_EQ(document.querySelector("#ellipse")->type(), ElementType::Ellipse);
-  EXPECT_EQ(document.querySelector("#filter")->type(), ElementType::Filter);
-  EXPECT_EQ(document.querySelector("#blur")->type(), ElementType::FeGaussianBlur);
+  EXPECT_EQ(document.querySelector("#filter")->type(), TypeInThisBuild(ElementType::Filter));
+  EXPECT_EQ(document.querySelector("#blur")->type(), TypeInThisBuild(ElementType::FeGaussianBlur));
   EXPECT_EQ(document.querySelector("#group")->type(), ElementType::G);
   EXPECT_EQ(document.querySelector("#line")->type(), ElementType::Line);
   EXPECT_EQ(document.querySelector("#path")->type(), ElementType::Path);

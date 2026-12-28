@@ -3,10 +3,13 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <optional>
+#include <string_view>
 #include <variant>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGFEColorMatrixElement.h"
 #include "donner/svg/SVGFEComponentTransferElement.h"
@@ -658,6 +661,20 @@ TEST(SVGFEGaussianBlurElement, PresentationAttributeStdDeviationParsesResetsAndR
   EXPECT_EQ(blur->stdDeviationY(), 6.0);
 
   EXPECT_THAT(blur->trySetPresentationAttribute("edgeMode", "wrap"), ParseResultIs(false));
+}
+
+TEST(SVGFilterElement, HrefFollowsAnotherXLinkPrefix) {
+  auto document =
+      instantiateSubtree(R"(<g xmlns:l="http://www.w3.org/1999/xlink"><filter id="e"/></g>)");
+  SVGFilterElement filter = document.querySelector("#e")->cast<SVGFilterElement>();
+  const xml::XMLQualifiedNameRef name("l", "href");
+
+  for (const std::string_view target : {"#a", "#b"}) {
+    ASSERT_THAT(filter.setAttribute(name, target), Succeeds());
+    EXPECT_THAT(filter.href(), testing::Optional(testing::Eq(RcString(target))));
+  }
+  filter.removeAttribute(name);
+  EXPECT_THAT(filter.href(), testing::Eq(std::nullopt));
 }
 
 }  // namespace donner::svg

@@ -536,6 +536,7 @@ void AppendFilterTypedSummary(const SVGElement& el, std::ostringstream& os) {
        << ",w=" << FormatOptLength(prim->width) << ",h=" << FormatOptLength(prim->height)
        << ",result=" << FormatOptRcString(prim->result) << ")";
   }
+#ifdef DONNER_FILTERS_ENABLED
   if (el.isa<SVGFilterElement>()) {
     const auto f = el.cast<SVGFilterElement>();
     os << " filter(x=" << FormatLength(f.x()) << ",y=" << FormatLength(f.y())
@@ -564,6 +565,7 @@ void AppendFilterTypedSummary(const SVGElement& el, std::ostringstream& os) {
        << ",k3=" << donner::detail::FormatNumberForSVG(f.k3())
        << ",k4=" << donner::detail::FormatNumberForSVG(f.k4()) << ")";
   }
+#endif
 }
 
 void AppendResourceTypedSummary(const SVGElement& el, std::ostringstream& os) {

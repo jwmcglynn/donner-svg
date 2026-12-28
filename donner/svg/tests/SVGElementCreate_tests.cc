@@ -36,8 +36,9 @@ TEST(SVGElementCreate, CreatesEveryElementType) {
           SCOPED_TRACE(ElementT::Tag);
           const Expected<SVGElement, DomError> element =
               SVGElement::CreateElement(document, ElementT::Tag);
-          const ElementType expected =
-              details::IsExperimentalElement<ElementT>() ? ElementType::Unknown : ElementT::Type;
+          const ElementType expected = details::IsExperimentalElement<ElementT>()
+                                           ? ElementType::Unknown
+                                           : TypeInThisBuild(ElementT::Type);
           ASSERT_THAT(element, HoldsValue(IsElement(expected, ElementT::Tag)));
           EXPECT_THAT(element->parentElement(), Eq(std::nullopt));
           EXPECT_THAT(element->attributes(), IsEmpty());
