@@ -7642,7 +7642,7 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
       ResolvePatternPlacement(registry, instance, ref, target, *computedPattern, rect, lost);
   const bool tooSmall = NearZero(rect.width()) || NearZero(rect.height());
   if (placement && tooSmall) {
-    lost = HasVisibleArea(placement->tileBounds, placement->targetFromPattern * surfaceFromEntity);
+    lost = PatternTileIsLost(rect, placement->targetFromPattern * surfaceFromEntity);
   }
   if (lost) {
     recordLostPattern();

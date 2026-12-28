@@ -1,8 +1,26 @@
 #include "tiny_skia/shaders/Shaders.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include "tiny_skia/Math.h"
 
 namespace tiny_skia {
+
+namespace {
+
+/// Whether \p ts maps the plane to a line or a point, whatever its scale. The tolerance covers the
+/// rounding of a product of two transforms.
+bool isFlat(const Transform& ts) {
+  constexpr float kTolerance = 1e-6f;
+  const float xLength = std::max(std::abs(ts.sx), std::abs(ts.ky));
+  const float yLength = std::max(std::abs(ts.kx), std::abs(ts.sy));
+  return xLength == 0.0f || yLength == 0.0f ||
+         std::abs((ts.sx / xLength) * (ts.sy / yLength) - (ts.ky / xLength) * (ts.kx / yLength)) <
+             kTolerance;
+}
+
+}  // namespace
 
 bool isShaderOpaque(const Shader& shader) {
   return std::visit(
@@ -42,16 +60,16 @@ bool pushShaderStages(const Shader& shader, ColorSpace cs, pipeline::RasterPipel
       shader);
 }
 
-bool hasInvertibleTransform(const Shader& shader) {
+bool losesShaderTransform(const Shader& shader) {
   return std::visit(
       [](const auto& s) -> bool {
         using T = std::decay_t<decltype(s)>;
         if constexpr (std::is_same_v<T, Color>) {
-          return true;
+          return false;
         } else if constexpr (std::is_same_v<T, Pattern>) {
-          return s.transform_.invert().has_value();
+          return !s.transform_.invert().has_value() && !isFlat(s.transform_);
         } else {
-          return s.base_.transform.invert().has_value();
+          return !s.base_.transform.invert().has_value() && !isFlat(s.base_.transform);
         }
       },
       shader);

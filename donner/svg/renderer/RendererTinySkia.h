@@ -570,7 +570,12 @@ private:
   void resetOwnedFrameBudgets();
   void prepareRetainedClipEpochBudget(int pixelWidth, int pixelHeight);
   [[nodiscard]] bool applyPathLengthAdjustment(const Path& path, StrokeParams& stroke);
-  void drawPathFill(const PathShape& path, const std::function<const tiny_skia::Path&()>& tinyPath,
+  /// Fills \p path.
+  /// @param pathBounds Bounds of the path; used only for a paint server.
+  /// @param tinyPath Converts the path when it is needed.
+  /// @param retained Where the coverage of the fill is kept.
+  void drawPathFill(const PathShape& path, const Box2d& pathBounds,
+                    const std::function<const tiny_skia::Path&()>& tinyPath,
                     const RetainedTarget& retained);
   void drawRectFill(const Box2d& rect, const tiny_skia::Rect& tinyRect);
   [[nodiscard]] std::optional<tiny_skia::Rect> rectangularAaClip(
