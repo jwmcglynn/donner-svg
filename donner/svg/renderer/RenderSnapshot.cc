@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -1072,6 +1073,21 @@ std::size_t MultiplySaturating(std::size_t lhs, std::size_t rhs) {
              : lhs * rhs;
 }
 
+/// Heap bytes that a copy of \p list allocates. A list within its inline capacity allocates none.
+template <typename T, std::size_t N>
+std::size_t SmallVectorCopyBytes(const SmallVector<T, N>& list) {
+  return list.size() > N ? MultiplySaturating(std::max(list.size(), N * 2), sizeof(T)) : 0;
+}
+
+/// Total of \p parts.
+std::size_t SumSaturating(std::initializer_list<std::size_t> parts) {
+  std::size_t total = 0;
+  for (const std::size_t part : parts) {
+    total = AddSaturating(total, part);
+  }
+  return total;
+}
+
 std::size_t EstimatePreparedTextDrawBytes(const TextParams& params) {
 #ifdef DONNER_TEXT_ENABLED
   if (!params.preparedTextDraw) {
@@ -1083,6 +1099,7 @@ std::size_t EstimatePreparedTextDrawBytes(const TextParams& params) {
   bytes = AddSaturating(bytes, runBytes);
   for (const TextRun& run : params.preparedTextDraw->runs) {
     bytes = AddSaturating(bytes, MultiplySaturating(run.glyphs.size(), sizeof(TextGlyph)));
+    bytes = AddSaturating(bytes, run.fontVariationSettings.dynamicBytes());
     for (const TextGlyph& glyph : run.glyphs) {
       if (glyph.font) {
         bytes = AddSaturating(bytes, sizeof(std::pair<std::size_t, SnapshotFont>));
@@ -1096,17 +1113,80 @@ std::size_t EstimatePreparedTextDrawBytes(const TextParams& params) {
 #endif
 }
 
+/// Heap bytes that a copy of \p span owns: its characters, its lists and its path. Members behind a
+/// shared pointer stay shared, and copied decorations have a limit of their own.
+std::size_t EstimateTextSpanHeapBytes(const components::ComputedTextComponent::TextSpan& span) {
+  std::size_t bytes = SumSaturating({
+      span.end > span.start ? span.end - span.start : 0,
+      span.fontVariationSettings.dynamicBytes(),
+      SmallVectorCopyBytes(span.ancestorBaselineShifts),
+      SmallVectorCopyBytes(span.bidiEmbeddings),
+      SmallVectorCopyBytes(span.xList),
+      SmallVectorCopyBytes(span.yList),
+      SmallVectorCopyBytes(span.dxList),
+      SmallVectorCopyBytes(span.dyList),
+      SmallVectorCopyBytes(span.xListOwners),
+      SmallVectorCopyBytes(span.yListOwners),
+      SmallVectorCopyBytes(span.dxListOwners),
+      SmallVectorCopyBytes(span.dyListOwners),
+      SmallVectorCopyBytes(span.rotateList),
+  });
+  if (span.pathSpline) {
+    bytes = SumSaturating(
+        {bytes, MultiplySaturating(span.pathSpline->commands().size(), sizeof(Path::Command)),
+         MultiplySaturating(span.pathSpline->points().size(), sizeof(Vector2d))});
+  }
+  return bytes;
+}
+
+/// Bytes of the nodes that a copy of \p map allocates.
+template <typename Map>
+std::size_t EstimateMapCopyBytes(const Map& map) {
+  return MultiplySaturating(map.size(), SnapshotNodeBytes<typename Map::value_type>);
+}
+
+std::size_t EstimateFontFaceSourceBytes(const std::vector<css::FontFaceSource>& sources) {
+  std::size_t bytes = MultiplySaturating(sources.size(), sizeof(css::FontFaceSource));
+  for (const css::FontFaceSource& source : sources) {
+    bytes = AddSaturating(bytes, MultiplySaturating(source.techHints.size(), sizeof(RcString)));
+  }
+  return bytes;
+}
+
+/// Bytes of a copy of \p face. The font data that a source names stays shared.
+std::size_t EstimateFontFaceBytes(const css::FontFace& face) {
+  std::size_t bytes =
+      SumSaturating({sizeof(css::FontFace), EstimateFontFaceSourceBytes(face.sources),
+                     MultiplySaturating(face.unicodeRange.size(), sizeof(css::UnicodeRange)),
+                     MultiplySaturating(face.fallbackSourceLists.size(),
+                                        sizeof(std::vector<css::FontFaceSource>))});
+  for (const std::vector<css::FontFaceSource>& sources : face.fallbackSourceLists) {
+    bytes = AddSaturating(bytes, EstimateFontFaceSourceBytes(sources));
+  }
+  return bytes;
+}
+
+std::size_t EstimateTextParamsBytes(const TextParams& params) {
+  std::size_t bytes = SumSaturating(
+      {MultiplySaturating(params.strokeParams.dashArray.size(), sizeof(double)),
+       SmallVectorCopyBytes(params.fontFamilies), EstimatePreparedTextDrawBytes(params)});
+  for (const css::FontFace& face : params.fontFaces) {
+    bytes = AddSaturating(bytes, EstimateFontFaceBytes(face));
+  }
+  return bytes;
+}
+
 std::size_t EstimateCapturedTextPayloadBytes(const components::ComputedTextComponent& text,
                                              const TextParams& params) {
-  std::size_t bytes =
-      MultiplySaturating(text.spans.size(), sizeof(components::ComputedTextComponent::TextSpan));
-  for (const auto& span : text.spans) {
-    if (span.end > span.start) {
-      bytes = AddSaturating(bytes, span.end - span.start);
-    }
+  std::size_t bytes = SumSaturating(
+      {MultiplySaturating(text.spans.size(), sizeof(components::ComputedTextComponent::TextSpan)),
+       EstimateMapCopyBytes(text.textLengthOwnerFontSizes),
+       EstimateMapCopyBytes(text.textLengthOwnerFontMetrics),
+       EstimateMapCopyBytes(text.ownerSpanRanges), EstimateTextParamsBytes(params)});
+  for (const components::ComputedTextComponent::TextSpan& span : text.spans) {
+    bytes = AddSaturating(bytes, EstimateTextSpanHeapBytes(span));
   }
-  bytes = AddSaturating(bytes, MultiplySaturating(params.fontFaces.size(), sizeof(css::FontFace)));
-  return AddSaturating(bytes, EstimatePreparedTextDrawBytes(params));
+  return bytes;
 }
 
 std::size_t EstimateCapturedFilterGraphBytes(const components::FilterGraph& filterGraph) {
