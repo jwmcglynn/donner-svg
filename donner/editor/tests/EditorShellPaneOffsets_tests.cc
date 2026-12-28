@@ -3,6 +3,7 @@
 /// the document, so a position in one is not the same position in the other.
 
 #define IMGUI_DEFINE_MATH_OPERATORS
+#include <array>
 #include <cfloat>
 
 #include "donner/editor/tests/EditorShellTestFixture.h"
@@ -31,6 +32,17 @@ std::string PaneSvg() {
       kStyle, kStyledRect, kMiddleRect, kLastRect, kPaint, kPaintedRect);
 }
 
+constexpr std::string_view kRedRule = ".a { fill: red; }";
+constexpr std::string_view kBlueRule = ".b { fill: blue; }";
+
+/// Document with two CSS rules on lines of their own.
+std::string RulesSvg() {
+  return std::format(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"200\">\n"
+      "<style>\n{}\n{}\n</style>\n{}\n</svg>",
+      kRedRule, kBlueRule, kStyledRect);
+}
+
 /// Where the broken text of a test is.
 struct BrokenTextPlace {
   std::string_view name;    ///< Name of the place in the test's name.
@@ -39,6 +51,13 @@ struct BrokenTextPlace {
 
 void PrintTo(const BrokenTextPlace& place, std::ostream* os) {
   *os << place.name;
+}
+
+constexpr std::array kBrokenTextPlaces = {BrokenTextPlace{"InFront", "<style>"},
+                                          BrokenTextPlace{"Behind", "</svg>"}};
+
+std::string BrokenTextPlaceName(const testing::TestParamInfo<BrokenTextPlace>& info) {
+  return std::string(info.param.name);
 }
 
 /// Range of the first \p text in the pane.
@@ -135,22 +154,49 @@ std::string PaneTextAt(const EditorShell& shell, SourceByteRange range) {
 
 class EditorShellPaneOffsetsTest : public testing::TestWithParam<BrokenTextPlace> {
 protected:
-  void SetUp() override {
+  void SetUp() override { open(PaneSvg()); }
+
+  /// Open \p svg, and type the broken text at the place of the test.
+  void open(const std::string& svg) {
     window_ = &AcquireReusableHiddenWindow();
     if (!window_->valid()) {
       GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
     }
-    shell_.emplace(*window_, OptionsWithSource(PaneSvg()));
+    shell_.emplace(*window_, OptionsWithSource(svg));
     ASSERT_TRUE(shell_->valid());
     ASSERT_NO_FATAL_FAILURE(TypeBefore(*shell_, GetParam().before, kBrokenText));
     ASSERT_TRUE(EditorShellTestAccess::App(*shell_).document().hasDrafts());
-    ASSERT_THAT(EditorShellTestAccess::App(*shell_).document().sourceText(),
-                testing::Eq(PaneSvg()));
+    ASSERT_THAT(EditorShellTestAccess::App(*shell_).document().sourceText(), testing::Eq(svg));
     ASSERT_NO_FATAL_FAILURE(ShowSourcePane(*window_, *shell_));
   }
 
   gui::EditorWindow* window_ = nullptr;
   std::optional<EditorShell> shell_;
+};
+
+/// The tests of CSS items, in a document with two rules.
+class EditorShellPaneRulesTest : public EditorShellPaneOffsetsTest {
+protected:
+  void SetUp() override { open(RulesSvg()); }
+
+  /// Put the caret at the first \p text of the pane, and click \p item of the CSS menu.
+  void clickCssMenu(std::string_view text, const char* item) {
+    TextEditor& source = EditorShellTestAccess::Source(*shell_);
+    source.setCursorPosition(source.getCoordinatesAtByteOffset(PaneRangeOf(*shell_, text).start));
+    ClickStructuredCssInspectorItem(*window_, *shell_, item);
+  }
+
+  /// Expect that \p before was replaced by \p after in the document and in the pane, with the
+  /// broken text still in the pane.
+  void expectReplaced(std::string_view before, std::string_view after) {
+    const AsyncSVGDocument& document = EditorShellTestAccess::App(*shell_).document();
+    std::string expected = RulesSvg();
+    expected.replace(expected.find(before), before.size(), after);
+    EXPECT_THAT(document.sourceText(), testing::Eq(expected));
+    expected.insert(expected.find(GetParam().before), kBrokenText);
+    EXPECT_THAT(EditorShellTestAccess::Source(*shell_).getText(), testing::Eq(expected));
+    EXPECT_THAT(document.paneText(), testing::Eq(expected));
+  }
 };
 
 }  // namespace
@@ -284,12 +330,95 @@ TEST_P(EditorShellPaneOffsetsTest, PaintChipShowsItsGradient) {
   EXPECT_THAT(EditorShellTestAccess::Source(*shell_).getSelectedText(), testing::Eq(kPaint));
 }
 
+TEST_P(EditorShellPaneOffsetsTest, AcceptedTextIsDrawn) {
+  TextEditor& source = EditorShellTestAccess::Source(*shell_);
+  source.setCursorPosition(
+      source.getCoordinatesAtByteOffset(PaneRangeOf(*shell_, kLastRect).start));
+  source.insertText(R"(<circle id="typed" r="5"/>)");
+  EditorShellTestAccess::ClearRequestRenderAtEndOfFrame(*shell_);
+
+  DrawSourcePane(*window_, *shell_, {10.0f, 10.0f}, false);
+
+  EXPECT_THAT(
+      EditorShellTestAccess::App(*shell_).document().document().querySelector("#typed"),
+      testing::Ne(std::nullopt));
+  EXPECT_TRUE(EditorShellTestAccess::App(*shell_).document().hasDrafts());
+  EXPECT_TRUE(EditorShellTestAccess::RequestRenderAtEndOfFrame(*shell_));
+}
+
+TEST_P(EditorShellPaneRulesTest, CssMenuSelectsTheRuleAtTheCaret) {
+  ASSERT_NO_FATAL_FAILURE(clickCssMenu(kRedRule, "Select rule"));
+
+  EXPECT_THAT(EditorShellTestAccess::Source(*shell_).getSelectedText(), testing::Eq(kRedRule));
+}
+
+TEST_P(EditorShellPaneRulesTest, CssMenuChangesTheDeclarationAtTheCaret) {
+  const std::string before = EditorShellTestAccess::Source(*shell_).getText();
+  EditorShellTestAccess::ClearRequestRenderAtEndOfFrame(*shell_);
+
+  ASSERT_NO_FATAL_FAILURE(clickCssMenu("fill: red", "Add !important"));
+
+  expectReplaced("fill: red;", "fill: red !important;");
+  EXPECT_TRUE(EditorShellTestAccess::RequestRenderAtEndOfFrame(*shell_));
+
+  EditorShellTestAccess::UndoStructuredCss(*shell_);
+  EXPECT_THAT(EditorShellTestAccess::Source(*shell_).getText(), testing::Eq(before));
+  EXPECT_THAT(EditorShellTestAccess::App(*shell_).document().sourceText(),
+              testing::Eq(RulesSvg()));
+}
+
+TEST_P(EditorShellPaneRulesTest, CssMenuMovesTheMarkedRule) {
+  ASSERT_NO_FATAL_FAILURE(clickCssMenu(kRedRule, "Mark CSS item to move"));
+  ASSERT_NO_FATAL_FAILURE(clickCssMenu(kBlueRule, "Move marked item after"));
+
+  expectReplaced(std::format("{}\n{}", kRedRule, kBlueRule),
+                 std::format("{}\n{}", kBlueRule, kRedRule));
+}
+
+TEST_P(EditorShellPaneRulesTest, GutterDragMovesTheRule) {
+  const int to = PaneLineOf(*shell_, kBlueRule);
+  const std::size_t insertionOffset = PaneRangeOf(*shell_, kBlueRule).end;
+
+  DragGutter(*window_, *shell_, PaneLineOf(*shell_, kRedRule), to);
+
+  using Decoration = TextEditor::SourceStructuralMoveDecoration;
+  EXPECT_THAT(EditorShellTestAccess::Source(*shell_).sourceStructuralMoveDecoration(),
+              testing::Optional(testing::AllOf(
+                  testing::Field(&Decoration::elementRange, PaneRangeOf(*shell_, kRedRule)),
+                  testing::Field(&Decoration::insertionOffset, insertionOffset),
+                  testing::Field(&Decoration::valid, testing::IsTrue()))));
+
+  DropGutter(*window_, *shell_, to);
+
+  expectReplaced(std::format("{}\n{}", kRedRule, kBlueRule),
+                 std::format("{}\n{}", kBlueRule, kRedRule));
+}
+
 INSTANTIATE_TEST_SUITE_P(BrokenText, EditorShellPaneOffsetsTest,
-                         testing::Values(BrokenTextPlace{"InFront", kStyle},
-                                         BrokenTextPlace{"Behind", "</svg>"}),
-                         [](const testing::TestParamInfo<BrokenTextPlace>& info) {
-                           return std::string(info.param.name);
-                         });
+                         testing::ValuesIn(kBrokenTextPlaces), BrokenTextPlaceName);
+INSTANTIATE_TEST_SUITE_P(BrokenText, EditorShellPaneRulesTest,
+                         testing::ValuesIn(kBrokenTextPlaces), BrokenTextPlaceName);
+
+TEST(EditorShellPaneOffsetsInsideAStyleTest, GutterDragOfARuleMovesNothing) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(RulesSvg()));
+  ASSERT_TRUE(shell.valid());
+  ASSERT_NO_FATAL_FAILURE(TypeBefore(shell, kBlueRule, kBrokenText));
+  ASSERT_TRUE(EditorShellTestAccess::App(shell).document().hasDrafts());
+  ASSERT_NO_FATAL_FAILURE(ShowSourcePane(window, shell));
+  const std::string before = EditorShellTestAccess::Source(shell).getText();
+  const int to = PaneLineOf(shell, kBlueRule);
+
+  DragGutter(window, shell, PaneLineOf(shell, kRedRule), to);
+  EXPECT_THAT(EditorShellTestAccess::Source(shell).sourceStructuralMoveDecoration(),
+              testing::Eq(std::nullopt));
+  DropGutter(window, shell, to);
+
+  EXPECT_THAT(EditorShellTestAccess::Source(shell).getText(), testing::Eq(before));
+}
 
 TEST(EditorShellPaneOffsetsInsideAnElementTest, HighlightIncludesTheBrokenTextOfItsTag) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();

@@ -703,6 +703,22 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "structured_css_drafts_tests",
+    srcs = ["StructuredCssDrafts_tests.cc"],
+    deps = [
+        "//donner/editor:document_sync_controller",
+        "//donner/editor:editor_app",
+        "//donner/editor:imgui_headers",
+        "//donner/editor:select_tool",
+        "//donner/editor:structured_css_edit",
+        "//donner/editor:text_editor",
+        "//donner/svg/parser",
+        "@com_google_gtest//:gtest_main",
+        "@imgui",
+    ],
+)
+
+donner_cc_test(
     name = "source_structural_move_tests",
     srcs = ["SourceStructuralMove_tests.cc"],
     deps = [
