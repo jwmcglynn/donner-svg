@@ -2542,16 +2542,6 @@ std::vector<hb_feature_t> SidewaysFeatures(std::span<const hb_feature_t> feature
                       : WithoutHorizontalForms(features);
 }
 
-/// Puts the clusters of horizontally shaped glyphs in the order of vertical shaping, and keeps the
-/// order of the glyphs in each cluster, on which the offsets of its marks depend.
-std::vector<ShapedGlyphInfo> ClustersInLogicalOrder(std::vector<ShapedGlyphInfo> glyphs) {
-  std::stable_sort(glyphs.begin(), glyphs.end(),
-                   [](const ShapedGlyphInfo& a, const ShapedGlyphInfo& b) {
-                     return a.info.cluster < b.info.cluster;
-                   });
-  return glyphs;
-}
-
 /// Whether \p glyph, of mixed vertical text, belongs to a cluster that vertical text rotates.
 bool IsInSidewaysCluster(const ShapedGlyphInfo& glyph, std::string_view text) {
   const uint32_t codepoint = decodeCodepointAt(text, glyph.info.cluster);
@@ -2565,7 +2555,8 @@ bool IsInSidewaysCluster(const ShapedGlyphInfo& glyph, std::string_view text) {
  * placement hold along the rotated line.
  *
  * INVARIANT: Adjacent rotated clusters are shaped together, so every cluster is shaped at most once
- * more.
+ * more. They keep the order of horizontal text, because joined right-to-left letters only connect
+ * in that order.
  *
  * @param glyphs Vertically shaped glyphs with marked vertical forms. HarfBuzz returns them in
  *   ascending cluster order. Their clusters are offsets in \p text.
@@ -2600,6 +2591,19 @@ std::vector<ShapedGlyphInfo> ReshapeSidewaysClusters(std::span<const ShapedGlyph
     first = last;
   }
   return result;
+}
+
+/// Direction in which shaped glyphs follow each other.
+/// @param glyphs Glyphs of a range.
+/// @param direction Direction that the range was shaped with.
+/// @param sidewaysDirection Direction of its rotated clusters. It holds for the range if every
+///   cluster rotates.
+hb_direction_t GlyphOrderDirection(std::span<const ShapedGlyphInfo> glyphs,
+                                   hb_direction_t direction, hb_direction_t sidewaysDirection) {
+  const bool isAllSideways =
+      !glyphs.empty() && std::all_of(glyphs.begin(), glyphs.end(),
+                                     [](const ShapedGlyphInfo& glyph) { return glyph.isSideways; });
+  return isAllSideways ? sidewaysDirection : direction;
 }
 
 }  // namespace
@@ -2680,7 +2684,8 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
     const auto direction = ResolvedShapingDirection(
         featureContext, detectedDirection, useVerticalShaping,
         hb_buffer_get_length(range.buffer.get()), shapingContext != nullptr);
-    order.observe(direction);
+    const auto sidewaysDirection =
+        SidewaysDirection(featureContext, detectedScript, range, shapingContext != nullptr);
     std::vector<ShapedGlyphInfo> glyphs =
         ShapeRangeBuffer(hbFont, range, direction, rangeFeatures, isSmallCapRange, metricAdmission);
     if (useVerticalShaping && textOrientation == TextOrientation::Mixed) {
@@ -2699,15 +2704,16 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
         }
         shapedBytes_ += length;
         const RangeBuffer buffer = makeBuffer(bytes);
-        return ClustersInLogicalOrder(ShapeRangeBuffer(
+        return ShapeRangeBuffer(
             hbFont, buffer,
             SidewaysDirection(featureContext, detectedScript, buffer, shapingContext != nullptr),
             SidewaysFeatures(rangeFeatures, scriptProperties, isWholeRange), isSmallCapRange,
-            metricAdmission));
+            metricAdmission);
       };
       glyphs =
           ReshapeSidewaysClusters(glyphs, spanText.substr(byteOffset), rangeEnd, shapeHorizontally);
     }
+    order.observe(GlyphOrderDirection(glyphs, direction, sidewaysDirection));
     allGlyphs.insert(allGlyphs.end(), glyphs.begin(), glyphs.end());
   };
 
