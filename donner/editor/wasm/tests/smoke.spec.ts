@@ -1142,19 +1142,28 @@ test("WGPU diagnostics do not block the first carousel interaction", async ({ pa
     });
   await expect
     .poll(async () => {
-      const before = await page.evaluate(() => window.__donnerMainLoopRenderedFrames || 0);
+      const readActivity = () =>
+        page.evaluate(() => ({
+          frames: window.__donnerMainLoopRenderedFrames || 0,
+          framesInFlight: window.__donnerPresentationQueueStats?.framesInFlight ?? null,
+        }));
+      const before = await readActivity();
       // This exceeds the old 400-500 ms recurring cadence, so continuous rendering never reaches
       // the quiescent state. The state barrier above prevents a quiet gap between thumbnail
-      // completions from being mistaken for final startup quiescence.
+      // completions from being mistaken for final startup quiescence. A frame that the GPU has not
+      // finished can still wake the loop, so none may be left at either end of the gap.
       await page.waitForTimeout(550);
-      const after = await page.evaluate(() => window.__donnerMainLoopRenderedFrames || 0);
-      return after - before;
+      const after = await readActivity();
+      return {
+        frames: after.frames - before.frames,
+        framesInFlight: [before.framesInFlight, after.framesInFlight],
+      };
     }, {
       message: "expected the Wasm main loop to become event-driven after startup",
       timeout: scaledMs(5000),
       intervals: [0, 50, 100],
     })
-    .toBe(0);
+    .toEqual({ frames: 0, framesInFlight: [0, 0] });
   const initialActivity = await page.evaluate(() => ({
     completions: window.__donnerWgpuReadbackCaptureCompletions || 0,
     frame: window.__donnerWgpuReadbackStats?.frame || 0,
