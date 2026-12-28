@@ -15963,6 +15963,46 @@ TEST_F(RendererRegressionTests, EveryNestedViewportOfManyIsDrawn) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+/// A small viewport after a large one shows its content only inside itself. The content is a
+/// circle, since a rectangle can be cut without the coverage of the clip.
+TEST_F(RendererRegressionTests, ASmallViewportAfterALargeOneClipsToItself) {
+  constexpr std::string_view kRoot =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>";
+  const RendererBitmap actual = RenderFullSvgDocument64(
+      std::string(kRoot) +
+      "<svg width='40' height='40'><circle r='200' fill='red'/></svg>"
+      "<svg x='48' y='48' width='8' height='8'><circle r='200' fill='blue'/></svg></svg>");
+  EXPECT_THAT(PixelAt(actual, 20, 20), test::RgbaEq(255, 0, 0, 255)) << "large viewport";
+  EXPECT_THAT(PixelAt(actual, 52, 52), test::RgbaEq(0, 0, 255, 255)) << "small viewport";
+  EXPECT_THAT(PixelAt(actual, 44, 44), test::RgbaEq(0, 0, 0, 0)) << "between the viewports";
+
+  const RendererBitmap expected =
+      RenderFullSvgDocument64(std::string(kRoot) +
+                              "<rect width='40' height='40' fill='red'/>"
+                              "<rect x='48' y='48' width='8' height='8' fill='blue'/></svg>");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "small_viewport_after_large_one",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// The same inside a turned viewport, which also cuts both of them.
+TEST_F(RendererRegressionTests, ASmallViewportAfterALargeOneClipsToItselfWhenTurned) {
+  // The outer viewport is a diamond around the center. The large viewport is its upper left part,
+  // the small one a strip near its lower right edge. Both are longer than the outer one.
+  const RendererBitmap turned = RenderFullSvgDocument64(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>"
+      "<g transform='rotate(45 32 32)'><svg x='12' y='12' width='40' height='40'>"
+      "<svg x='-10' y='-10' width='34' height='60'><circle r='200' fill='red'/></svg>"
+      "<svg x='30' y='16' width='20' height='8'><circle r='200' fill='blue'/></svg>"
+      "</svg></g></svg>");
+  EXPECT_THAT(PixelAt(turned, 26, 26), test::RgbaEq(255, 0, 0, 255)) << "large viewport";
+  EXPECT_THAT(PixelAt(turned, 38, 18), test::RgbaEq(255, 0, 0, 255)) << "its upper right part";
+  EXPECT_THAT(PixelAt(turned, 18, 38), test::RgbaEq(255, 0, 0, 255)) << "its lower left part";
+  EXPECT_THAT(PixelAt(turned, 41, 41), test::RgbaEq(0, 0, 255, 255)) << "small viewport";
+  EXPECT_THAT(PixelAt(turned, 36, 36), test::RgbaEq(0, 0, 0, 0)) << "between the viewports";
+  EXPECT_THAT(PixelAt(turned, 14, 14), test::RgbaEq(0, 0, 0, 0)) << "large one, outside the outer";
+  EXPECT_THAT(PixelAt(turned, 49, 49), test::RgbaEq(0, 0, 0, 0)) << "small one, outside the outer";
+}
+
 /// The viewport clips the content and the filter applies to the clipped result, so a blur reaches
 /// outside the viewport. The other effects apply after the filter.
 TEST_F(RendererRegressionTests, FiltersReachOutsideTheirNestedViewport) {

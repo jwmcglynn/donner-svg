@@ -573,6 +573,7 @@ private:
   /// `shape-rendering` turns it off.
   [[nodiscard]] bool shapeAntialias() const;
   [[nodiscard]] std::optional<tiny_skia::Mask> buildClipMask(const ResolvedClip& clip);
+  /// Takes a mask of this size from \ref reusableClipMasks_, or returns nothing if there is none.
   [[nodiscard]] std::optional<tiny_skia::Mask> takeReusableClipMask(std::uint32_t width,
                                                                     std::uint32_t height);
   /// Rasterize `FillPaint` and `StrokePaint` inputs across the filter region from the target

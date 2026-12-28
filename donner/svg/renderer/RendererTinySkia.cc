@@ -1542,6 +1542,9 @@ std::optional<tiny_skia::Mask> createMaskForSize(std::uint32_t width, std::uint3
   return tiny_skia::Mask::fromSize(width, height);
 }
 
+/// Lowers the coverage of \p dst to that of \p src, only at \p pixels.
+/// @param dst Mask to change. @param src Mask of the same size; another size changes nothing.
+/// @param pixels Whole pixels inside both masks.
 void intersectMaskPixels(tiny_skia::Mask& dst, const tiny_skia::Mask& src, const Box2d& pixels) {
   if (dst.size() != src.size()) {
     return;
@@ -1619,10 +1622,21 @@ Transform2d scaleTransformOutput(const Transform2d& transform, const Vector2d& s
   return result;
 }
 
+/// All pixels of \p mask.
 Box2d WholeMask(const tiny_skia::Mask& mask) {
   return Box2d({0.0, 0.0}, {static_cast<double>(mask.width()), static_cast<double>(mask.height())});
 }
 
+/// The whole pixels of \p mask that filling \p rect can cover, or all pixels when that is not
+/// known.
+///
+/// The corners are used only below 2^20, where a float is exact to 1/8 pixel or better.
+/// Antialiasing reaches less than one pixel beyond the shape. The margin of two pixels covers both.
+///
+/// Moving the rectangle by the top left of the result is exact: the result starts at zero, or left
+/// of and above every corner, so no coordinate gets larger.
+/// @param mask Mask that is drawn into. @param rect Rectangle in its own coordinates.
+/// @param deviceFromRect Transform from the rectangle to the pixels of the mask.
 Box2d MaskPixelsOfRect(const tiny_skia::Mask& mask, const Box2d& rect,
                        const Transform2d& deviceFromRect) {
   const Box2d whole = WholeMask(mask);
@@ -1654,12 +1668,16 @@ Box2d MaskPixelsOfRect(const tiny_skia::Mask& mask, const Box2d& rect,
               std::ceil(pixels.bottomRight.y) + kMargin));
 }
 
+/// The coverage of one row of \p pixels in \p mask.
+/// @param mask Mask to read or change. @param pixels Whole pixels inside the mask.
+/// @param row Row, counted from the top of \p pixels.
 std::span<std::uint8_t> MaskRow(tiny_skia::Mask& mask, const Box2d& pixels, std::size_t row) {
   const std::size_t begin = (static_cast<std::size_t>(pixels.topLeft.y) + row) * mask.width() +
                             static_cast<std::size_t>(pixels.topLeft.x);
   return mask.data().subspan(begin, static_cast<std::size_t>(pixels.width()));
 }
 
+/// Sets the coverage of \p mask to zero at \p pixels, which are whole pixels inside the mask.
 void ClearMaskPixels(tiny_skia::Mask& mask, const Box2d& pixels) {
   for (std::size_t row = 0; row < static_cast<std::size_t>(pixels.height()); ++row) {
     std::ranges::fill(MaskRow(mask, pixels, row), 0);
