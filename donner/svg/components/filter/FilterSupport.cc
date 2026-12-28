@@ -211,6 +211,8 @@ ParseResult<bool> ParseFeGaussianBlurPresentationAttribute(
 
 std::optional<ResolvedFilterEffect> ResolveFilterEffects(EntityHandle element,
                                                          const std::vector<FilterEffect>& effects) {
+  // INVARIANT: Resolve a single element reference here. Only the resolved reference carries the
+  // filter region of the `<filter>` element.
   if (effects.size() != 1 || !effects.front().is<FilterEffect::ElementReference>()) {
     return effects;
   }
