@@ -52,6 +52,7 @@
 #include "donner/svg/renderer/DashWork.h"
 #include "donner/svg/renderer/FilterRegionContext.h"
 #include "donner/svg/renderer/HeadlessDevicePool.h"
+#include "donner/svg/renderer/PaintLoss.h"
 #include "donner/svg/renderer/PatternTile.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/TextureHandOutQueue.h"
@@ -12057,6 +12058,9 @@ bool RendererGeode::beginPatternRaster(const Box2d& tileRect, const Transform2d&
   const std::optional<PatternTileRasterMetrics> rasterMetrics =
       ComputePatternTileRasterMetrics(tileRect, deviceFromPattern, rasterSize);
   if (!rasterMetrics.has_value()) {
+    if (PatternTileIsLost(tileRect, deviceFromPattern)) {
+      impl_->cssMaskWorkBudget->recordRefusal();
+    }
     return false;
   }
 

@@ -3253,6 +3253,9 @@ bool RendererTinySkia::beginPatternRaster(const Box2d& tileRect,
   const std::optional<PatternTileRasterMetrics> rasterMetrics =
       ComputePatternTileRasterMetrics(tileRect, deviceFromPattern, rasterSize);
   if (!rasterMetrics.has_value()) {
+    if (PatternTileIsLost(tileRect, deviceFromPattern)) {
+      cssMaskWorkBudget_->recordRefusal();
+    }
     return false;
   }
 
