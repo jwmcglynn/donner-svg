@@ -376,6 +376,8 @@ std::optional<ParseDiagnostic> ValidateXmlSource(std::string_view source) {
     // reject valid input above INT_MAX bytes.
     const auto [codepoint, length] = Utf8::NextCodepoint(source.substr(offset, 4));
     const char* error = nullptr;
+    // INVARIANT: Check the length too. An invalid byte gives U+FFFD with length 1, but a U+FFFD
+    // that is written in the source has three bytes and is valid.
     if (codepoint == Utf8::kUnicodeReplacementCharacter && length == 1) {
       error = "Invalid UTF-8 sequence";
     } else if (!IsValidXmlCharacter(codepoint)) {
@@ -1588,6 +1590,8 @@ private:
             .declaredDoctypeInternalSubset |= (literalQuote == '\0');
       } else if (c == ']') {
         bracketLevel--;
+        // INVARIANT: A `]` without a `[` must not leave the level below 0, or the end of the
+        // declaration is never found.
         if (bracketLevel < 0) {
           bracketLevel = 0;
         }
