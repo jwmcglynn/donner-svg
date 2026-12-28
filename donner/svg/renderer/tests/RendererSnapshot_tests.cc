@@ -410,6 +410,35 @@ TEST(RendererSnapshotTests, DecorationCopyRefusalDropsOnlyDecorations) {
   EXPECT_EQ(family->retainedBytes(DocumentResourceFamilyBudget::Kind::Geometry), 0u);
 }
 
+TEST(RendererSnapshotTests, FirstLineBoxOfTextIsCapturedWithoutItsSourceEntity) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  Registry source;
+  components::ComputedTextComponent text;
+  text.spans.emplace_back();
+  text.spans.back().text = "X";
+  text.spans.back().end = 1;
+  components::ComputedTextComponent::TextSpan box;
+  box.sourceEntity = source.create();
+  box.pseudoLineHeightPx = 30.0;
+  const Entity boxEntity = box.sourceEntity;
+  text.firstLineRootBox =
+      std::make_shared<const components::ComputedTextComponent::TextSpan>(std::move(box));
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  RenderSnapshotRecorder recorder(snapshot, renderer);
+  recorder.drawText(source, text, TextParams{});
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillOnce([](Registry&, const components::ComputedTextComponent& replay, const TextParams&) {
+        ASSERT_THAT(replay.firstLineRootBox, testing::NotNull());
+        EXPECT_THAT(replay.firstLineRootBox->sourceEntity, testing::Eq(Entity(entt::null)));
+        EXPECT_THAT(replay.firstLineRootBox->pseudoLineHeightPx, testing::Optional(30.0));
+      });
+  RendererDriver driver(renderer);
+  driver.draw(snapshot);
+  EXPECT_EQ(text.firstLineRootBox->sourceEntity, boxEntity) << "the source text does not change";
+}
+
 TEST(RendererSnapshotTests, TextRootGlyphSelectionIsSharedOnlyWithinAFontDomain) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // Two group draws of one text root share its SVG glyph selection when recorded. Replay shares a
