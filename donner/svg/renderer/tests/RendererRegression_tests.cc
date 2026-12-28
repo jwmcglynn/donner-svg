@@ -6114,7 +6114,12 @@ TEST_F(RendererRegressionTests, VerticalAlignMatchesItsLonghands) {
                    "alignment-baseline: text-top; baseline-shift: super"}}) {
     SCOPED_TRACE(shorthand);
     const RendererBitmap expected = render(longhands);
-    ExpectBitmapsDiffer(expected, unaligned, std::string("vertical_align_control_") + name);
+    int mismatchedPixels = -1;
+    EXPECT_NONFATAL_FAILURE(editor::tests::CompareBitmapToBitmap(
+                                expected, unaligned, std::string("vertical_align_control_") + name,
+                                editor::tests::PixelmatchIdentityParams(), &mismatchedPixels),
+                            "pixels differ");
+    EXPECT_THAT(mismatchedPixels, testing::Gt(0));
     editor::tests::CompareBitmapToBitmap(render(std::string("vertical-align: ") + shorthand),
                                          expected, std::string("vertical_align_") + name,
                                          editor::tests::PixelmatchIdentityParams());
