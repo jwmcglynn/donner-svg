@@ -1602,6 +1602,42 @@ void StyleResourceBudget::resetContextualAnimationWork() {
   }
 }
 
+StyleResourceBudget::FrameUsage StyleResourceBudget::frameUsage() const {
+  return FrameUsage{
+      .selectorTraversal = selectorTraversal_,
+      .contextualAnimationWork =
+          contextualAnimationWork_
+              ? AnimationContextualWorkBudget::kMaximumWork - contextualAnimationWork_->remaining()
+              : 0,
+      .ruleElementMatches = ruleElementMatches_,
+      .declarationApplications = declarationApplications_,
+      .declarationComponentWork = declarationComponentWork_,
+      .declarationByteWork = declarationByteWork_,
+      .externalInstanceWork = externalInstanceWork_,
+      .externalMeasureWork = externalMeasureWork_,
+      .externalMeasureGeometryBytes = externalMeasureGeometryBytes_,
+      .externalMeasureGeometryComparisons = externalMeasureGeometryComparisons_,
+      .externalMeasureGeometryExhausted = externalMeasureGeometryExhausted_,
+      .rejected = rejected_,
+  };
+}
+
+void StyleResourceBudget::restoreFrameUsage(const FrameUsage& usage) {
+  selectorTraversal_ = usage.selectorTraversal;
+  resetContextualAnimationWork();
+  std::ignore = contextualAnimationWorkBudget()->reserve(usage.contextualAnimationWork);
+  ruleElementMatches_ = usage.ruleElementMatches;
+  declarationApplications_ = usage.declarationApplications;
+  declarationComponentWork_ = usage.declarationComponentWork;
+  declarationByteWork_ = usage.declarationByteWork;
+  externalInstanceWork_ = usage.externalInstanceWork;
+  externalMeasureWork_ = usage.externalMeasureWork;
+  externalMeasureGeometryBytes_ = usage.externalMeasureGeometryBytes;
+  externalMeasureGeometryComparisons_ = usage.externalMeasureGeometryComparisons;
+  externalMeasureGeometryExhausted_ = usage.externalMeasureGeometryExhausted;
+  rejected_ = usage.rejected;
+}
+
 StyleResourceBudget::ActiveRegistryScope::ActiveRegistryScope(StyleResourceBudget& budget,
                                                               Registry& registry)
     : budget_(budget), registry_(&registry), inserted_(budget.activeRegistries_.insert(&registry)) {

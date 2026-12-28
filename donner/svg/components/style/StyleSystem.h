@@ -348,6 +348,32 @@ public:
                           : !std::exchange(variableLimitWarning_, true);
   }
 
+  /// Work charged in one render operation, and whether any was refused. The bytes that computed
+  /// styles retain are not part of it.
+  struct FrameUsage {
+    css::SelectorTraversalBudget selectorTraversal;      ///< Selector traversal steps.
+    std::size_t contextualAnimationWork = 0;             ///< Animation preparation work.
+    std::size_t ruleElementMatches = 0;                  ///< Rule-to-element matches.
+    std::size_t declarationApplications = 0;             ///< Declaration applications.
+    std::size_t declarationComponentWork = 0;            ///< Declaration component work units.
+    std::size_t declarationByteWork = 0;                 ///< Declaration source bytes.
+    std::size_t externalInstanceWork = 0;                ///< Entities of drawn external uses.
+    std::size_t externalMeasureWork = 0;                 ///< Entities of measured external uses.
+    std::size_t externalMeasureGeometryBytes = 0;        ///< Path bytes measurement retains.
+    std::size_t externalMeasureGeometryComparisons = 0;  ///< Full path comparisons.
+    bool externalMeasureGeometryExhausted = false;       ///< Whether a path copy did not fit.
+    bool rejected = false;                               ///< Whether work was refused.
+  };
+
+  /// Work charged so far in this render operation.
+  [[nodiscard]] FrameUsage frameUsage() const;
+
+  /// Gives back all work charged since \p usage was read, and lifts a refusal latched since then.
+  /// Warnings that are reported once per frame are not reported again. Call it only when the paths
+  /// that measurement retained since then are gone.
+  /// @param usage Earlier result of \ref frameUsage in the same render operation.
+  void restoreFrameUsage(const FrameUsage& usage);
+
   /// Set a frame-wide aggregate work allowance while an external-use scope is active.
   void setAggregateWorkBudget(StyleResourceBudget* budget) { aggregateWork_ = budget; }
 

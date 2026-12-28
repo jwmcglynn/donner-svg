@@ -3584,6 +3584,28 @@ private:
   ParseWarningSink warnings_;
 };
 
+/// What a frame had used before it captured a snapshot. A document over a snapshot limit is
+/// captured and then drawn directly in one frame, so the direct draw gets back what the capture
+/// used.
+class RendererDriver::UsageBeforeCapture {
+public:
+  explicit UsageBeforeCapture(RendererDriver& driver)
+      : driver_(driver),
+        filters_(driver.filterPreparationBudget_->frameUsage()),
+        styles_(driver.externalUseStyleWork_->frameUsage()) {}
+
+  /// Gives back what was used since construction. Call it only when the captured snapshot is gone.
+  void restore() const {
+    driver_.filterPreparationBudget_->restoreFrameUsage(filters_);
+    driver_.externalUseStyleWork_->restoreFrameUsage(styles_);
+  }
+
+private:
+  RendererDriver& driver_;
+  RendererFilterPreparationBudget::FrameUsage filters_;
+  components::StyleResourceBudget::FrameUsage styles_;
+};
+
 void RendererDriver::resetOwnedSecurityBudgets() {
   if (filterPreparationBudget_ == &ownedFilterPreparationBudget_) {
     ownedFilterPreparationBudget_ = {};
@@ -3614,14 +3636,13 @@ void RendererDriver::draw(SVGDocument& document) {
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
   if (document.threadingMode() == ThreadingMode::ConcurrentDom) {
     const ScopedFrameResourceScope resourceScope(renderer_);
-    const RendererFilterPreparationBudget::FrameUsage filterUsageBeforeCapture =
-        filterPreparationBudget_->frameUsage();
+    const UsageBeforeCapture usageBeforeCapture(*this);
     RenderSnapshot snapshot = captureRenderSnapshot(document);
     if (IsIncomplete(snapshot)) {
       // INVARIANT: The limits of a snapshot bound its memory, not what a document shows. A document
-      // over a limit draws directly under document access, and prepares its filters again.
+      // over a limit draws directly under document access, with all that a frame may use.
       snapshot = RenderSnapshot();
-      filterPreparationBudget_->restoreFrameUsage(filterUsageBeforeCapture);
+      usageBeforeCapture.restore();
       std::optional<DocumentWriteAccess> access =
           acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
       if (!access) {
@@ -3788,8 +3809,7 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
   if (document.threadingMode() == ThreadingMode::ConcurrentDom) {
     const ScopedFrameResourceScope resourceScope(renderer_);
-    const RendererFilterPreparationBudget::FrameUsage filterUsageBeforeCapture =
-        filterPreparationBudget_->frameUsage();
+    const UsageBeforeCapture usageBeforeCapture(*this);
     RenderSnapshot snapshot;
     {
       const ScopedCaptureSurfaces captureSurfaces(renderer_);
@@ -3814,7 +3834,7 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
     }
     if (IsIncomplete(snapshot)) {
       snapshot = RenderSnapshot();
-      filterPreparationBudget_->restoreFrameUsage(filterUsageBeforeCapture);
+      usageBeforeCapture.restore();
       std::optional<DocumentWriteAccess> access =
           acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
       if (!access) {

@@ -1062,6 +1062,7 @@ private:
   std::size_t maximumSnapshotCommands_ = RenderSnapshot::kMaximumCommandCount;
   SecurityStats* securityStats_ = nullptr;
   class DeferredWarnings;
+  class UsageBeforeCapture;
 
   /// Host destination for render warnings, or null to print them only in verbose mode.
   ParseWarningSink* warningSink_ = nullptr;
