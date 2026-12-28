@@ -773,17 +773,14 @@ void AddProjectedSourceSegment(components::StylesheetSourceMap& sourceMap,
 }
 
 /// Read the child text content of \p node. Text inside other children, such as elements, is not
-/// part of it. Without a text child, the text is the value of \p node, which
-/// \ref donner::xml::XMLNode::setValue sets without adding a child.
+/// part of it.
 ProjectedStyleContents ReadStyleProjection(const xml::XMLNode& node, std::size_t contentBytes) {
   std::string combined;
   combined.reserve(contentBytes);
   components::StylesheetSourceMap sourceMap;
-  bool foundTextChild = false;
   for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
        child = child->nextSibling()) {
     if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
-      foundTextChild = true;
       if (std::optional<RcString> value = child->value()) {
         const std::size_t cssStartOffset = combined.size();
         combined += *value;
@@ -797,12 +794,6 @@ ProjectedStyleContents ReadStyleProjection(const xml::XMLNode& node, std::size_t
     }
   }
 
-  if (!foundTextChild) {
-    combined = node.value().value_or(RcString(""));
-    // INVARIANT: Keep the source range of the value, or the editor cannot find the rules in the
-    // source.
-    AddProjectedSourceSegment(sourceMap, node.getValueLocation(), 0, combined.size());
-  }
   sourceMap.setCssLength(combined.size());
 
   return ProjectedStyleContents{std::move(combined), std::move(sourceMap)};
