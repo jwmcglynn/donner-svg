@@ -108,7 +108,8 @@ struct CssMaskLayerPlacement {
 
 /**
  * Draws the coverage of a CSS gradient mask layer into the active render target, as white with the
- * coverage in its alpha channel.
+ * coverage in its alpha channel. A layer whose stops are all transparent covers nothing, even if its
+ * tile cannot be drawn.
  *
  * @param renderer Renderer that receives the draws.
  * @param gradientRegistry Holds the gradient until the frame ends. A render snapshot identifies a

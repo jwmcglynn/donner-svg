@@ -833,6 +833,12 @@ std::uint64_t CssMaskLayerStopCost(const components::ResolvedMaskLayer& layer) {
 bool DrawCssMaskLayer(RendererInterface& renderer, Registry& gradientRegistry,
                       const components::ResolvedMaskLayer& layer,
                       const CssMaskLayerPlacement& placement) {
+  const std::span<const CssGradientStop> stops = LayerStops(layer);
+  if (std::none_of(stops.begin(), stops.end(), [&](const CssGradientStop& stop) {
+        return stop.color.resolve(placement.currentColor, 1.0f).a > 0;
+      })) {
+    return true;
+  }
   const std::optional<CssMaskTiling> tiling =
       ResolveCssMaskTiling(layer, placement.originBox, placement.fontMetrics);
   if (!tiling) {

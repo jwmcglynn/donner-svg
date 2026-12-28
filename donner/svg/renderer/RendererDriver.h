@@ -986,6 +986,8 @@ private:
     std::size_t filterLayerCount = 0;
     bool hasEntityClip = false;
     int maskDepth = 0;
+    /// Refusals of the frame before the content of an isolated layer with opacity 0.
+    std::optional<std::uint64_t> refusalsBeforeInvisibleLayer;
   };
   void popEndedSubtrees(std::vector<DeferredPop>& markers, Entity entity);
   /// True when one of @p markers, or a host of the document being drawn, has a filter layer open.
@@ -997,11 +999,19 @@ private:
                                          const std::vector<DeferredPop>& markers) const;
   void traverseRangeEntity(RenderingInstanceView& view, Registry& registry,
                            std::vector<DeferredPop>& localDeferred);
-  [[nodiscard]] DeferredPop pushRangeElementLayers(
+  /// Opens the isolated layer, the mask and the clip of \p instance, which its filter stages
+  /// follow.
+  [[nodiscard]] DeferredPop pushElementLayers(
       RenderingInstanceView& view, Registry& registry, Entity entity,
       const components::RenderingInstanceComponent& instance,
       const components::ComputedStyleComponent& style, bool filterHidesElement,
       std::size_t filterLayerCount);
+  /// Opens the isolated layer that an element with \p style and \p opacity needs, if any.
+  void pushElementIsolatedLayer(DeferredPop& deferred,
+                                const components::ComputedStyleComponent& style, double opacity);
+  /// Closes the layer of \ref pushElementIsolatedLayer. If it has opacity 0, what the frame refused
+  /// inside it is no loss for a mask.
+  void popElementIsolatedLayer(const DeferredPop& deferred);
   [[nodiscard]] bool shouldCullRangeDraw(Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
                                          const components::ComputedStyleComponent& style,
@@ -1151,6 +1161,9 @@ private:
   Registry cssMaskGradients_;
   /// Number of mask layers whose `<mask>` content is being drawn, one inside the other.
   int maskReplayDepth_ = 0;
+  /// Open isolated layers with opacity 0 in the innermost mask layer that is being drawn. A loss
+  /// inside them does not end the mask, because what follows them can still show or hide something.
+  int invisibleLayers_ = 0;
   /// Refusals of the frame when the innermost mask opened that is now being drawn.
   std::uint64_t maskRefusalsBefore_ = 0;
   /// Instances up to this draw order are hidden because their mask has no coverage.
