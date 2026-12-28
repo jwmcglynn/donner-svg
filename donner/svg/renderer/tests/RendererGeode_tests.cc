@@ -11829,6 +11829,63 @@ TEST_F(RendererGeodeTest, SharedSurfacesMatchOneSurfacePerUse) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+/// Where a frame splits its submission changes how it reaches the queue, never its pixels. Command
+/// buffers that each go alone, a frame that splits once or twice, and the backend's own limit all
+/// draw the same image. The scene nests masks in masks, layers and a filter, and puts a layer, a
+/// clip, a filter and a pattern in a mask, so a pass often samples what an earlier submission drew.
+TEST_F(RendererGeodeTest, SubmissionBoundariesDoNotChangePixels) {
+  std::string source = SiblingGroupsSource(
+      8, [](int i) { return "<g mask=\"url(#" + std::string(i % 2 == 0 ? "m" : "m2") + ")\">"; });
+  source.erase(source.size() - std::string_view("</svg>").size());
+  source += R"svg(
+      <filter id="f"><feOffset dx="3" dy="2"/></filter>
+      <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse">
+        <rect width="4" height="8" fill="yellow"/>
+      </pattern>
+      <g mask="url(#m)">
+        <g mask="url(#m2)"><rect x="20" y="70" width="60" height="40" fill="orange"/></g>
+        <g opacity="0.5"><rect x="60" y="60" width="60" height="40" fill="cyan"/></g>
+        <g clip-path="url(#c)"><rect x="40" y="80" width="60" height="40" fill="white"/></g>
+        <g filter="url(#f)"><rect x="100" y="90" width="30" height="30" fill="black"/></g>
+        <rect x="140" y="90" width="40" height="30" fill="url(#p)"/>
+      </g>
+      <g filter="url(#f)">
+        <g mask="url(#m)"><rect x="150" y="70" width="50" height="40" fill="purple"/></g>
+      </g>
+      <g opacity="0.8">
+        <g mask="url(#m)"><rect x="190" y="70" width="60" height="40" fill="lime"/></g>
+      </g>
+      <g style="mix-blend-mode: multiply">
+        <g mask="url(#m)"><rect x="200" y="10" width="50" height="80" fill="yellow"/></g>
+      </g>
+    </svg>)svg";
+  SVGDocument document = ParseDocumentOrFail(source);
+
+  RendererGeode eachAlone = createRenderer();
+  eachAlone.setMaximumCommandBuffersPerSubmissionForTesting(1);
+  eachAlone.draw(document);
+  const geode::GeodeCounters aloneCounters = eachAlone.lastFrameTimings().counters;
+  const RendererBitmap expected = eachAlone.takeSnapshot();
+  ASSERT_THAT(expected.empty(), testing::IsFalse());
+
+  RendererGeode split = createRenderer();
+  split.setMaximumCommandBuffersPerSubmissionForTesting(kSplitCommandBuffers);
+  split.draw(document);
+  const geode::GeodeCounters splitCounters = split.lastFrameTimings().counters;
+  EXPECT_THAT(splitCounters.commandBuffers, testing::Eq(aloneCounters.commandBuffers));
+  ASSERT_THAT(splitCounters.submits, testing::Gt(1u));
+  ASSERT_THAT(splitCounters.submits, testing::Lt(aloneCounters.submits));
+  editor::tests::CompareBitmapToBitmap(split.takeSnapshot(), expected, "split_submissions",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  RendererGeode byDefault = createRenderer();
+  byDefault.draw(document);
+  EXPECT_THAT(byDefault.lastFrameTimings().counters.commandBuffers,
+              testing::Eq(aloneCounters.commandBuffers));
+  editor::tests::CompareBitmapToBitmap(byDefault.takeSnapshot(), expected, "default_submissions",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 // The filter graph keeps floating-point results until resolve. A wide blur must preserve
 // alpha well below a single output step when a later primitive can make it visible again.
 TEST_F(RendererGeodeTest, WideBlurPreservesFaintIntermediateAlpha) {
