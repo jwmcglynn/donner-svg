@@ -1487,25 +1487,38 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
   return cache.getOrParse(boundedUrl, data, guardedParseCallback, warningSink);
 }
 
+std::optional<SVGDocumentHandle> ResourceManagerContext::reuseAdmission(
+    const VectorMap<RcString, AdmittedDocument>& admitted, std::string_view url) const {
+  const auto* it = admitted.find(url);
+  const auto* cache = registry_.ctx().find<SubDocumentCache>();
+  if (it == admitted.end() || cache == nullptr || it->second.cacheGeneration != cacheGeneration_ ||
+      it->second.fingerprint != cache->admissionFingerprint(it->second.document)) {
+    return std::nullopt;
+  }
+  return it->second.document;
+}
+
+void ResourceManagerContext::recordAdmission(
+    VectorMap<RcString, AdmittedDocument>& admitted, std::string_view url,
+    const std::optional<SVGDocumentHandle>& document) const {
+  const auto* cache = registry_.ctx().find<SubDocumentCache>();
+  if (document && cache != nullptr) {
+    admitted.insertOrAssign(
+        RcString(url),
+        AdmittedDocument{*document, cacheGeneration_, cache->admissionFingerprint(*document)});
+  } else {
+    // INVARIANT: A refused document keeps no earlier verdict, so the next request checks it again.
+    admitted.erase(url);
+  }
+}
+
 std::optional<SVGDocumentHandle> ResourceManagerContext::loadAdmittedExternalSVG(
     std::string_view url, ParseWarningSink& warningSink) {
-  const auto fingerprint = [this](const SVGDocumentHandle& document) {
-    const auto* cache = registry_.ctx().find<SubDocumentCache>();
-    return cache != nullptr ? cache->admissionFingerprint(document) : std::vector<uint64_t>();
-  };
-  if (const auto* it = admittedExternalSvgs_.find(url);
-      it != admittedExternalSvgs_.end() && it->second.cacheGeneration == cacheGeneration_ &&
-      it->second.fingerprint == fingerprint(it->second.document)) {
-    return it->second.document;
+  if (auto admitted = reuseAdmission(admittedExternalSvgs_, url)) {
+    return admitted;
   }
   std::optional<SVGDocumentHandle> document = loadExternalSVG(url, warningSink);
-  if (document) {
-    admittedExternalSvgs_.insertOrAssign(
-        RcString(url), AdmittedExternalSvg{*document, cacheGeneration_, fingerprint(*document)});
-  } else {
-    // A refused document keeps no earlier verdict: the next request checks admission again.
-    admittedExternalSvgs_.erase(url);
-  }
+  recordAdmission(admittedExternalSvgs_, url, document);
   return document;
 }
 
@@ -1573,10 +1586,20 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument
     return std::nullopt;
   }
   const ImageTarget target(reference);
+  if (auto admitted = reuseAdmission(admittedPaintServerDocuments_, target.url)) {
+    return admitted;
+  }
   const RcString key(target.url + "#");
+  if (const auto* existing = registry_.ctx().find<SubDocumentCache>();
+      existing != nullptr && !existing->contains(key) && existing->isRejected(key)) {
+    if (existing->securityStats().rejected || remainingResourceBytes_ == 0) {
+      warnAboutPaintServerLimit(warningSink);
+    }
+    return std::nullopt;
+  }
   auto& cache = PrepareSubDocumentCache(registry_);
   auto document = cache.get(key);
-  const bool isNew = !document && !cache.contains(key) && !cache.isRejected(key);
+  const bool isNew = !document && !cache.contains(key);
   if (isNew && isParserBlockedByWriteAccess()) {
     cache.rememberFailure(key);
     warningSink.add(ParseDiagnostic::Warning(
@@ -1588,6 +1611,7 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument
   if (isNew) {
     document = parsePaintServerDocument(target.url, key, warningSink);
   }
+  recordAdmission(admittedPaintServerDocuments_, target.url, document);
   if (document) {
     return document;
   }

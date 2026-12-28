@@ -292,6 +292,9 @@ public:
    * again. An `<image>` of the same URL has its own document, since its viewport is another one:
    * the cache key here is the URL with an empty fragment, which no image or view uses.
    *
+   * Loading a document again does not repeat its admission while \ref
+   * SubDocumentCache::admissionFingerprint is unchanged.
+   *
    * @param reference Reference whose \ref Reference::dataUrl is not empty.
    * @param warningSink Receives a warning for each URL that cannot be used, and a single one for
    *   all URLs past the limits.
@@ -508,8 +511,8 @@ private:
   /// were committed to \ref externalFetchCache_, credited back once on first non-import load.
   mutable VectorMap<std::string, size_t> prechargedExternalBytes_;
 
-  /// An external SVG document admitted in the current admission pass.
-  struct AdmittedExternalSvg {
+  /// An SVG document, with what its admission depended on.
+  struct AdmittedDocument {
     SVGDocumentHandle document;    ///< The admitted document.
     uint64_t cacheGeneration = 0;  ///< \ref cacheGeneration when it was admitted.
     /// \ref SubDocumentCache::admissionFingerprint when it was admitted.
@@ -517,7 +520,18 @@ private:
   };
 
   /// External SVG documents admitted in the current admission pass, keyed by URL.
-  VectorMap<RcString, AdmittedExternalSvg> admittedExternalSvgs_;
+  VectorMap<RcString, AdmittedDocument> admittedExternalSvgs_;
+
+  /// Documents of \ref loadPaintServerDocument, keyed by `data:` URL.
+  VectorMap<RcString, AdmittedDocument> admittedPaintServerDocuments_;
+
+  /// The document of \p url in \p admitted, or `std::nullopt` if it must be admitted again.
+  std::optional<SVGDocumentHandle> reuseAdmission(
+      const VectorMap<RcString, AdmittedDocument>& admitted, std::string_view url) const;
+
+  /// Record in \p admitted that \p document was admitted for \p url, or refused if it is empty.
+  void recordAdmission(VectorMap<RcString, AdmittedDocument>& admitted, std::string_view url,
+                       const std::optional<SVGDocumentHandle>& document) const;
 
   /// Whether \ref warnAboutPaintServerLimit has warned.
   bool paintServerLimitReported_ = false;

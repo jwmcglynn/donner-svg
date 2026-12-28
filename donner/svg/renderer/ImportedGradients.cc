@@ -1,8 +1,8 @@
 #include "donner/svg/renderer/ImportedGradients.h"
 
-#include <cstddef>
 #include <cstdint>
-#include <functional>
+#include <iterator>
+#include <optional>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
@@ -10,8 +10,10 @@
 
 #include "donner/svg/SVGDocumentHandle.h"
 #include "donner/svg/components/AttachedIdLookup.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/LinearGradientComponent.h"
@@ -24,23 +26,26 @@ namespace donner::svg::components {
 namespace {
 
 /// The data and the decoded fragment ID of a reference.
-struct GradientKey {
+struct GradientName {
   RcString url;
   RcString id;
-
-  bool operator==(const GradientKey&) const = default;
-};
-
-struct GradientKeyHash {
-  std::size_t operator()(const GradientKey& key) const {
-    const std::hash<RcString> hash{};
-    return hash(key.url) * 31 + hash(key.id);
-  }
 };
 
 struct ImportedGradient {
-  Entity copy = entt::null;  //!< The copy, or null if the reference names no gradient.
-  std::uint64_t pass = 0;    //!< Pass that last acquired it.
+  Entity copy = entt::null;   //!< The copy, or null if the document has no such gradient.
+  std::uint64_t pass = 0;     //!< Pass that last acquired it.
+  std::uint64_t version = 0;  //!< \ref ImportedDocument::version that it was copied from.
+  /// The transform of the copy. Layout removes that component from every entity.
+  std::optional<ComputedLocalTransformComponent> transform;
+};
+
+/// A document in a `data:` URL, and the gradients that are copied from it.
+struct ImportedDocument {
+  std::optional<SVGDocumentHandle> document;  //!< Empty if the URL cannot be used.
+  std::uint64_t pass = 0;                     //!< Pass that last acquired it.
+  std::uint64_t version = 0;                  //!< Rises when a gradient in it may have changed.
+  std::uint64_t preparations = 0;             //!< See \ref PreparationCount, for \ref version.
+  std::unordered_map<RcString, ImportedGradient> gradients;  //!< By decoded fragment ID.
 };
 
 /// What an authored string refers to in the current pass.
@@ -51,7 +56,7 @@ struct AuthoredReference {
 
 /// The copies of a document, stored in its registry context.
 struct ImportedGradientStore {
-  std::unordered_map<GradientKey, ImportedGradient, GradientKeyHash> gradients;
+  std::unordered_map<RcString, ImportedDocument> documents;  //!< By `data:` URL.
   /// References of the current pass by the address of their characters. Many elements can inherit
   /// one long URL, and this avoids hashing it for each of them.
   std::unordered_map<const char*, AuthoredReference> authored;
@@ -75,12 +80,12 @@ struct ImportedGradientStore {
   }
 };
 
-std::optional<GradientKey> KeyOf(const Reference& reference) {
+std::optional<GradientName> NameOf(const Reference& reference) {
   const std::optional<RcString> fragment = reference.dataUrlFragment();
   if (!fragment || fragment->empty() || fragment->size() > Reference::kMaximumHrefBytes) {
     return std::nullopt;
   }
-  return GradientKey{reference.dataUrl(), DecodeFragmentId(*fragment)};
+  return GradientName{reference.dataUrl(), DecodeFragmentId(*fragment)};
 }
 
 std::optional<ResolvedReference> ToReference(Registry& registry, Entity copy) {
@@ -97,50 +102,111 @@ void CopyComponent(const EntityHandle& source, const EntityHandle& copy) {
   }
 }
 
-/// Prepare \p document for \p host, and return the gradient with \p id, or a null handle.
-EntityHandle PrepareGradient(const Registry& host, Registry& document, const RcString& id) {
-  const css::MediaEnvironment media = DocumentMediaEnvironment(host);
-  RenderingContext context(document);
-  std::ignore = context.setMedia(media.settings, media.viewportSize);
-  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  context.ensureComputedComponents(disabledSink);
-
-  const Entity gradient = FindAttachedEntityById(document, id);
-  return gradient != entt::null && document.all_of<ComputedGradientComponent>(gradient)
-             ? EntityHandle(document, gradient)
-             : EntityHandle();
+/// How often the styles and the layout of \p document were computed.
+std::uint64_t PreparationCount(const Registry& document) {
+  const auto* state = document.ctx().find<RenderTreeState>();
+  return state != nullptr ? state->counters.fullRebuilds + state->counters.retainedUpdates : 0;
 }
 
-/// Copy the gradient that \p reference names to \p copy, creating that entity if it is null.
-/// Returns null, and destroys \p copy, if there is no such gradient.
-Entity ImportGradient(Registry& registry, const Reference& reference, const RcString& id,
-                      Entity copy, ParseWarningSink& warningSink) {
+/// Compute the styles and the layout of \p document with the media settings of \p host. This does
+/// nothing if neither of them changed since the last time.
+void PrepareDocument(const Registry& host, Registry& document) {
+  const css::MediaEnvironment media = DocumentMediaEnvironment(host);
+  const auto& documentContext = document.ctx().get<SVGDocumentContext>();
+  RenderingContext context(document);
+  if (documentContext.mediaSettings != media.settings ||
+      documentContext.mediaViewport != media.viewportSize) {
+    std::ignore = context.setMedia(media.settings, media.viewportSize);
+  }
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  context.ensureComputedComponents(disabledSink);
+}
+
+/// Load and prepare the document in the `data:` URL of \p reference, once in each pass.
+void UpdateDocument(Registry& registry, const Reference& reference, ImportedDocument& imported,
+                    ParseWarningSink& warningSink) {
   auto* resources = registry.ctx().find<ResourceManagerContext>();
-  const std::optional<SVGDocumentHandle> document =
+  std::optional<SVGDocumentHandle> document =
       resources != nullptr ? resources->loadPaintServerDocument(reference, warningSink)
                            : std::nullopt;
+  std::uint64_t preparations = 0;
   if (document) {
     const DocumentWriteAccess access = (*document)->write();
-    if (const EntityHandle source = PrepareGradient(registry, access.registry(), id)) {
-      if (copy == entt::null) {
-        copy = registry.create();
-        // INVARIANT: The copy counts as attached, so a lease on it never collects it as a detached
-        // element and never adds this component without write access.
-        registry.emplace<NodeLifetimeComponent>(copy).markAttached();
-        registry.emplace<ImportedGradientComponent>(copy, reference.href);
-      }
-      const EntityHandle target(registry, copy);
-      CopyComponent<ComputedGradientComponent>(source, target);
-      CopyComponent<ComputedLinearGradientComponent>(source, target);
-      CopyComponent<ComputedRadialGradientComponent>(source, target);
-      CopyComponent<ComputedLocalTransformComponent>(source, target);
-      return copy;
+    PrepareDocument(registry, access.registry());
+    preparations = PreparationCount(access.registry());
+  }
+  if (document != imported.document || preparations != imported.preparations) {
+    ++imported.version;
+    imported.document = std::move(document);
+    imported.preparations = preparations;
+  }
+}
+
+void DestroyCopy(Registry& registry, ImportedGradient& gradient) {
+  if (gradient.copy != entt::null) {
+    registry.destroy(gradient.copy);
+    gradient.copy = entt::null;
+  }
+  gradient.transform.reset();
+}
+
+/// Copy the gradient \p id of \p document to the entity of \p gradient, creating that entity if
+/// there is none. Destroys it if the document has no such gradient.
+void CopyGradient(Registry& registry, const std::optional<SVGDocumentHandle>& document,
+                  const RcString& id, const RcString& href, ImportedGradient& gradient) {
+  if (!document) {
+    DestroyCopy(registry, gradient);
+    return;
+  }
+  const DocumentWriteAccess access = (*document)->write();
+  const EntityHandle source(access.registry(), FindAttachedEntityById(access.registry(), id));
+  if (!source || !source.all_of<ComputedGradientComponent>()) {
+    DestroyCopy(registry, gradient);
+    return;
+  }
+  if (gradient.copy == entt::null) {
+    gradient.copy = registry.create();
+    // INVARIANT: The copy counts as attached, so a lease on it never collects it as a detached
+    // element and never adds this component without write access.
+    registry.emplace<NodeLifetimeComponent>(gradient.copy).markAttached();
+    registry.emplace<ImportedGradientComponent>(gradient.copy, href);
+  }
+  const EntityHandle target(registry, gradient.copy);
+  CopyComponent<ComputedGradientComponent>(source, target);
+  CopyComponent<ComputedLinearGradientComponent>(source, target);
+  CopyComponent<ComputedRadialGradientComponent>(source, target);
+  const auto* transform = source.try_get<ComputedLocalTransformComponent>();
+  gradient.transform = transform != nullptr ? std::make_optional(*transform) : std::nullopt;
+}
+
+/// Bring the copy of the gradient \p id up to date with \p document, once in each pass.
+void UpdateGradient(Registry& registry, const ImportedDocument& document, const RcString& id,
+                    const RcString& href, ImportedGradient& gradient) {
+  if (gradient.version != document.version) {
+    CopyGradient(registry, document.document, id, href, gradient);
+    gradient.version = document.version;
+  }
+  if (gradient.copy == entt::null) {
+    return;
+  }
+  if (gradient.transform) {
+    registry.emplace_or_replace<ComputedLocalTransformComponent>(gradient.copy,
+                                                                 *gradient.transform);
+  } else {
+    registry.remove<ComputedLocalTransformComponent>(gradient.copy);
+  }
+}
+
+/// Remove the gradients of \p document that were last acquired before \p pass.
+void RemoveUnusedGradients(Registry& registry, ImportedDocument& document, std::uint64_t pass) {
+  for (auto it = document.gradients.begin(); it != document.gradients.end();) {
+    if (it->second.pass == pass) {
+      ++it;
+    } else {
+      DestroyCopy(registry, it->second);
+      it = document.gradients.erase(it);
     }
   }
-  if (copy != entt::null) {
-    registry.destroy(copy);
-  }
-  return entt::null;
 }
 
 }  // namespace
@@ -154,16 +220,10 @@ void ImportedGradients::BeginPass(Registry& registry) {
 
 void ImportedGradients::EndPass(Registry& registry) {
   if (auto* store = registry.ctx().find<ImportedGradientStore>()) {
-    std::erase_if(store->gradients, [&](const auto& item) {
-      const ImportedGradient& gradient = item.second;
-      if (gradient.pass == store->pass) {
-        return false;
-      }
-      if (gradient.copy != entt::null) {
-        registry.destroy(gradient.copy);
-      }
-      return true;
-    });
+    for (auto it = store->documents.begin(); it != store->documents.end();) {
+      RemoveUnusedGradients(registry, it->second, store->pass);
+      it = it->second.gradients.empty() ? store->documents.erase(it) : std::next(it);
+    }
   }
 }
 
@@ -183,15 +243,20 @@ std::optional<ResolvedReference> ImportedGradients::Acquire(Registry& registry,
   if (store == nullptr) {
     store = &registry.ctx().emplace<ImportedGradientStore>();
   }
-  const std::optional<GradientKey> key = KeyOf(reference);
-  if (!key) {
+  const std::optional<GradientName> name = NameOf(reference);
+  if (!name) {
     store->rememberAuthored(reference.href, entt::null);
     return std::nullopt;
   }
 
-  ImportedGradient& gradient = store->gradients[*key];
+  ImportedDocument& document = store->documents[name->url];
+  if (document.pass != store->pass) {
+    UpdateDocument(registry, reference, document, warningSink);
+    document.pass = store->pass;
+  }
+  ImportedGradient& gradient = document.gradients[name->id];
   if (gradient.pass != store->pass) {
-    gradient.copy = ImportGradient(registry, reference, key->id, gradient.copy, warningSink);
+    UpdateGradient(registry, document, name->id, reference.href, gradient);
     gradient.pass = store->pass;
   }
   store->rememberAuthored(reference.href, gradient.copy);
@@ -207,14 +272,19 @@ std::optional<ResolvedReference> ImportedGradients::Find(Registry& registry,
   if (const std::optional<Entity> copy = store->findAuthored(reference.href)) {
     return ToReference(registry, *copy);
   }
-  const std::optional<GradientKey> key = KeyOf(reference);
-  const auto it = key ? store->gradients.find(*key) : store->gradients.end();
-  return it != store->gradients.end() ? ToReference(registry, it->second.copy) : std::nullopt;
+  const std::optional<GradientName> name = NameOf(reference);
+  const auto document = name ? store->documents.find(name->url) : store->documents.end();
+  if (document == store->documents.end()) {
+    return std::nullopt;
+  }
+  const auto gradient = document->second.gradients.find(name->id);
+  return gradient != document->second.gradients.end() ? ToReference(registry, gradient->second.copy)
+                                                      : std::nullopt;
 }
 
 bool ImportedGradients::HasAny(const Registry& registry) {
   const auto* store = registry.ctx().find<ImportedGradientStore>();
-  return store != nullptr && !store->gradients.empty();
+  return store != nullptr && !store->documents.empty();
 }
 
 }  // namespace donner::svg::components

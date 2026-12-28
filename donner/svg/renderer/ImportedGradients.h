@@ -27,6 +27,9 @@ struct ImportedGradientComponent {
  * There is one copy for each data and fragment ID. Every pass that instantiates the render tree
  * makes the copies that its paint needs, updates each of them once, and removes the others. A
  * changed reference, style, animated value or tree therefore needs no invalidation of its own.
+ *
+ * A pass admits and prepares each document once, however many of its gradients are used. If the
+ * document and the media settings are unchanged, it only looks up the copies.
  */
 class ImportedGradients {
 public:
