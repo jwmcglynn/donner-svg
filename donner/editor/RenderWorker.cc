@@ -1503,7 +1503,7 @@ void RenderWorker::setWakeCallback(std::function<void()> callback) {
 void RenderWorker::setSampleThumbnailRendererCreationPlanForTesting(
     int requestNumber, std::chrono::milliseconds delay) {
   constexpr int kMaximumRequestNumber = 64;
-  constexpr std::chrono::milliseconds kMaximumDelay(5000);
+  constexpr std::chrono::milliseconds kMaximumDelay(20000);
   sampleThumbnailRendererCreationRequestForTesting_.store(
       std::clamp(requestNumber, 0, kMaximumRequestNumber), std::memory_order_release);
   sampleThumbnailRendererCreationDelayMsForTesting_.store(
@@ -1527,7 +1527,7 @@ bool RenderWorker::prepareSampleThumbnailRendererForRequest(
 }
 
 bool RenderWorker::delaySampleThumbnailRendererCreationForTesting(bool shouldDelay,
-                                                                  int constructionStart) const {
+                                                                  int constructionStart) {
   if (!shouldDelay) {
     return false;
   }
@@ -1552,8 +1552,13 @@ bool RenderWorker::delaySampleThumbnailRendererCreationForTesting(bool shouldDel
 #endif
   bool expired = false;
 #if DONNER_THREADING_ENABLED
-  std::this_thread::sleep_for(delay);
-  expired = true;
+  {
+    std::unique_lock<donner::Mutex> lock(mutex_);
+    expired = !cv_.wait_for(lock, delay, [this] {
+      return foregroundHandoffCountedForRendererCreation_ ||
+             std::holds_alternative<ShutdownState>(workerState_);
+    });
+  }
 #endif
 #ifdef __EMSCRIPTEN__
   // clang-format off: the MAIN_THREAD_ASYNC_EM_ASM body here is JavaScript, not C++.

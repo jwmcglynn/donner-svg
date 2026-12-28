@@ -155,7 +155,7 @@ int SampleThumbnailRendererCreationDelayMsForTesting() {
     const raw =
         new URLSearchParams(window.location.search).get('sampleThumbnailRendererCreationDelayMs');
     const value = Number(raw || 0);
-    return Number.isFinite(value) ? Math.max(0, Math.min(5000, Math.floor(value))) : 0;
+    return Number.isFinite(value) ? Math.max(0, Math.min(20000, Math.floor(value))) : 0;
   });
   // clang-format on
 }

@@ -707,7 +707,7 @@ struct SampleThumbnailRenderStats {
   std::uint64_t cancelled = 0;
   /// Worker-local offscreen renderer creations.
   std::uint64_t offscreenRendererCreations = 0;
-  /// Offscreen constructor entries.
+  /// Offscreen constructor entries. Native builds count only those that a test holds.
   std::uint64_t offscreenRendererConstructionStarts = 0;
   /// Test-held constructor is active.
   bool offscreenRendererConstructionBlocked = false;
@@ -1048,7 +1048,9 @@ public:
   /// Inject a cancellation-aware delay before thumbnail parsing for deterministic priority tests.
   void setSampleThumbnailRenderDelayForTesting(std::chrono::milliseconds delay);
 
-  /// Recreate and pause one numbered offscreen renderer construction for browser handoff tests.
+  /// Recreate one numbered offscreen renderer and hold its construction for handoff tests. The hold
+  /// ends when a foreground request is counted as waiting for it, or on shutdown. \p delay only
+  /// limits it, so a handoff that never arrives fails the test instead of hanging the worker.
   void setSampleThumbnailRendererCreationPlanForTesting(int requestNumber,
                                                         std::chrono::milliseconds delay);
 
@@ -1435,10 +1437,9 @@ private:
   /// Enter one offscreen renderer construction: count it, and hold it when \p shouldDelay is set by
   /// the creation plan of a test.
   void enterSampleThumbnailRendererConstruction(bool shouldDelay);
-  /// Hold the renderer construction that a test planned.
+  /// Hold the renderer construction that a test planned until foreground work waits for it.
   /// @return True if the hold ended because its time limit passed.
-  bool delaySampleThumbnailRendererCreationForTesting(bool shouldDelay,
-                                                      int constructionStart) const;
+  bool delaySampleThumbnailRendererCreationForTesting(bool shouldDelay, int constructionStart);
   void finishSampleThumbnailRendererCreation();
   /// Record the monotonic timestamp of the first cancellation request for the active thumbnail.
   void recordSampleThumbnailCancelRequested();
