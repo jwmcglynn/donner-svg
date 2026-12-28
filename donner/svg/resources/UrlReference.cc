@@ -437,35 +437,46 @@ bool DocumentUrlMatcher::matches(std::string_view reference) const {
   }
   std::string storage;
   const UrlComponents ref = SplitUrl(StripUrlWhitespace(reference, storage));
-  if (opaque_ || IsOpaque(ref)) {
-    return opaque_ && IsOpaque(ref) && matchesScheme(*ref.scheme) &&
-           EqualsEncoded(path_, ref.path, kEncodedInPath) && matchesQuery(ref.query);
+  if (IsOpaque(ref) != opaque_ || !matchesOrigin(ref.scheme, ref.authority)) {
+    return false;
   }
+  const bool relative = !ref.scheme.has_value() && !ref.authority.has_value();
+  if (relative && ref.path.empty()) {
+    return matchesWithoutPath(ref.query);
+  }
+  return matchesQuery(ref.query) && matchesPath(ref.path);
+}
 
-  if (ref.scheme.has_value() ? !matchesScheme(*ref.scheme) : !sameScheme_) {
-    return false;
+/// Whether a reference with \p scheme and \p authority, each `std::nullopt` if the reference does
+/// not have it, leads to the scheme and the authority of the document.
+bool DocumentUrlMatcher::matchesOrigin(std::optional<std::string_view> scheme,
+                                       std::optional<std::string_view> authority) const {
+  if (!scheme.has_value()) {
+    return sameScheme_ && (authority.has_value() ? matchesAuthority(authority) : sameAuthority_);
   }
-  if (ref.scheme.has_value() || ref.authority.has_value()) {
-    if (!matchesAuthority(ref.authority)) {
-      return false;
-    }
-    if (ref.path.empty()) {
-      return path_.empty() && matchesQuery(ref.query);
-    }
-  } else if (!sameAuthority_) {
-    return false;
-  } else if (ref.path.empty()) {
-    return samePath_ && (ref.query.has_value() ? matchesQuery(ref.query) : sameQuery_);
-  }
-  if (!matchesQuery(ref.query)) {
-    return false;
-  }
+  return matchesScheme(*scheme) && matchesAuthority(authority);
+}
 
+/// Whether a reference that has nothing before \p query names the document. It has the path of the
+/// resource, and without a query of its own also the query of the resource.
+bool DocumentUrlMatcher::matchesWithoutPath(std::optional<std::string_view> query) const {
+  return samePath_ && (query.has_value() ? matchesQuery(query) : sameQuery_);
+}
+
+/// Whether \p path leads to the path of the document. It is empty only after a scheme or an
+/// authority, and has no hierarchy if the URL of the document has none.
+bool DocumentUrlMatcher::matchesPath(std::string_view path) const {
+  if (path.empty()) {
+    return path_.empty();
+  }
+  if (opaque_) {
+    return EqualsEncoded(path_, path, kEncodedInPath);
+  }
   std::optional<Folder> end;
-  if (!ref.path.starts_with('/')) {
-    end = folder_.has_value() ? follow(*folder_, ref.path) : std::nullopt;
+  if (!path.starts_with('/')) {
+    end = folder_.has_value() ? follow(*folder_, path) : std::nullopt;
   } else if (absolute_) {
-    end = follow(rootFolder(), ref.path.substr(1));
+    end = follow(rootFolder(), path.substr(1));
   }
   return end.has_value() && end->otherSegments == 0 && end->offset == path_.size();
 }

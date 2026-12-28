@@ -122,6 +122,10 @@ private:
   bool leaveFolder(Folder& folder) const;
   void enterSegment(Folder& folder, std::string_view segment, bool last) const;
   std::optional<Folder> follow(Folder folder, std::string_view path) const;
+  bool matchesOrigin(std::optional<std::string_view> scheme,
+                     std::optional<std::string_view> authority) const;
+  bool matchesWithoutPath(std::optional<std::string_view> query) const;
+  bool matchesPath(std::string_view path) const;
   bool matchesScheme(std::string_view scheme) const;
   bool matchesAuthority(std::optional<std::string_view> authority) const;
   bool matchesQuery(std::optional<std::string_view> query) const;
