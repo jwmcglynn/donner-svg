@@ -6902,6 +6902,9 @@ bool RendererDriver::drawPatternWindow(RenderingInstanceView& view, Registry& re
                                        : kMaxPatternTileRasterDimension,
   });
   if (!window) {
+    if (RendererCssMaskWorkBudget* budget = renderer_.cssMaskWorkBudget()) {
+      budget->recordRefusal();
+    }
     return false;
   }
 
