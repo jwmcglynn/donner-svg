@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  dispatchedInputVersion,
   gatedPulseFrame,
+  presentedInput,
   presentedPulseCompletion,
   queuedDispatchCaughtUp,
 } from "./animation-pulse-observation.mjs";
-const click = [100, 2, 0, 32, 10, true];
-const tick = (time) => [101, 3, 0, 0, time, false];
+const click = [100, 2, 0, 32, 10, true, 1];
+const tick = (time) => [101, 3, 0, 0, time, false, 1];
 const snapshot = (entries, generation = "current") => ({ entries, generation });
 const decide = (rendered, value, notBefore = 90) =>
   gatedPulseFrame(rendered, value, "current", 32, notBefore);
@@ -53,7 +55,7 @@ test("the newest rasterized frame decides, not the newest admitted sample", () =
 });
 
 test("window bounds are inclusive and a frame past the window is terminal", () => {
-  const atZero = [100, 2, 0, 32, 0, true];
+  const atZero = [100, 2, 0, 32, 0, true, 1];
   assert.equal(decide([0.1], snapshot([atZero, tick(0.1), tick(0.2)])).action, "capture");
   assert.equal(decide([0.5], snapshot([atZero, tick(0.5), tick(0.6)])).action, "capture");
   assert.equal(decide([0.09], snapshot([atZero, tick(0.09), tick(0.2)])).action, "step");
@@ -94,7 +96,7 @@ test("stale, malformed or interrupted traces fail closed", () => {
   assert.equal(decide(null, snapshot([click])).action, "invalid");
   assert.equal(decide([10.2], snapshot([click, [100, 2]])).action, "invalid");
   assert.equal(
-    decide([10.2], snapshot([click, [102, 2, 2, 32, 10.1, true], tick(10.3)])).action,
+    decide([10.2], snapshot([click, [102, 2, 2, 32, 10.1, true, 1], tick(10.3)])).action,
     "invalid",
   );
 });
@@ -107,10 +109,10 @@ test("an unknown target accepts the first changed click", () => {
 });
 
 test("wrong-target or unchanged clicks are not this probe's dispatch", () => {
-  assert.deepEqual(decide([10.2], snapshot([[100, 2, 0, 99, 10, true], tick(10.3)])), {
+  assert.deepEqual(decide([10.2], snapshot([[100, 2, 0, 99, 10, true, 1], tick(10.3)])), {
     action: "step",
   });
-  assert.deepEqual(decide([10.2], snapshot([[100, 2, 0, 32, 10, false], tick(10.3)])), {
+  assert.deepEqual(decide([10.2], snapshot([[100, 2, 0, 32, 10, false, 1], tick(10.3)])), {
     action: "step",
   });
 });
@@ -132,17 +134,17 @@ test("completion requires a presented sample after the entire pulse", () => {
 test("completion rejects stale generations, wrong targets and intervening input", () => {
   const complete = (value) => presentedPulseCompletion(value, "current", 32, 90);
   assert.equal(complete(snapshot([click, tick(10.7), tick(10.8)], "old")), null);
-  assert.equal(complete(snapshot([[100, 2, 0, 99, 10, true], tick(10.7), tick(10.8)])), null);
+  assert.equal(complete(snapshot([[100, 2, 0, 99, 10, true, 1], tick(10.7), tick(10.8)])), null);
   assert.equal(
-    complete(snapshot([click, tick(10.7), [102, 2, 0, 32, 10.75, true], tick(10.8)])),
+    complete(snapshot([click, tick(10.7), [102, 2, 0, 32, 10.75, true, 1], tick(10.8)])),
     null,
   );
   assert.equal(complete(snapshot([click, tick(10.8), tick(10.7)])), null);
 });
 
 test("a queued click must dispatch at least one pulse after its queued input time", () => {
-  const queuedEdge = (epochMs, time) => [epochMs, 1, 1, 1, time, false];
-  const dispatch = (time) => [100, 2, 0, 32, time, true];
+  const queuedEdge = (epochMs, time) => [epochMs, 1, 1, 1, time, false, 1];
+  const dispatch = (time) => [100, 2, 0, 32, time, true, 1];
   const caughtUp = (entries, notBefore = 90) =>
     queuedDispatchCaughtUp(snapshot(entries), "current", 32, notBefore);
   assert.deepEqual(caughtUp([queuedEdge(95, 21.2), queuedEdge(96, 21.2), dispatch(22.25)]), {
@@ -180,4 +182,29 @@ test("a queued click must dispatch at least one pulse after its queued input tim
     ),
     { caughtUp: false, reason: "stale pointer trace" },
   );
+});
+
+test("a dispatched input is the first changed dispatch of its type after the action", () => {
+  const move = (epochMs, version, changed = true) => [epochMs, 2, 7, 32, 10, changed, version];
+  const entries = [
+    move(80, 3),
+    [95, 1, 1, 1, 10, false, 4],
+    move(96, 4, false),
+    move(97, 5),
+    move(98, 6),
+  ];
+  assert.equal(dispatchedInputVersion(entries, 7, 90), 5);
+  assert.equal(dispatchedInputVersion(entries, 2, 90), null);
+  assert.equal(dispatchedInputVersion([move(97, null)], 7, 90), null);
+  assert.equal(dispatchedInputVersion(undefined, 7, 90), null);
+});
+
+test("only a frame of the same document at or past the input's version shows the input", () => {
+  const frame = (documentGeneration, frameVersion) => ({ documentGeneration, frameVersion });
+  assert.equal(presentedInput(frame(2, 5), 2, 5), true);
+  assert.equal(presentedInput(frame(2, 9), 2, 5), true);
+  assert.equal(presentedInput(frame(2, 4), 2, 5), false);
+  assert.equal(presentedInput(frame(3, 9), 2, 5), false);
+  assert.equal(presentedInput(frame(2, 9), 2, null), false);
+  assert.equal(presentedInput(undefined, 2, 5), false);
 });

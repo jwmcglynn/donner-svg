@@ -2783,6 +2783,7 @@ test("each animation preview browser boots in its own case before the timed case
     "animation preview plays on the browser's first boot",
     "animation preview plays at its playback cadence",
     "animation preview plays and dispatches mouse events",
+    "animation preview plays a click queued behind a raster stall",
     "animation preview plays through cancellation and shutdown while raster task yields are held",
   ];
   const declarations = titles.map((title) => {
