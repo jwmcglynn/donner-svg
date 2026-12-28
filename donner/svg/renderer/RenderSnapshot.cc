@@ -250,6 +250,29 @@ struct FontSourceKey {
 template <typename Value>
 constexpr size_t SnapshotNodeBytes = sizeof(Value) + 4 * sizeof(void*);
 
+/// True if \p span has the font list of a pseudo-element. Such a list can be a part of the style of
+/// the pseudo-element, and then keeps all of that style, or count against the same limit.
+bool HasPseudoElementFontList(const components::ComputedTextComponent::TextSpan& span) {
+  return span.fontFamilies && (span.hasFirstLinePseudoStyle || span.hasFirstLetterPseudoStyle);
+}
+
+/// Gives \p text its own copies of the font lists of pseudo-elements. Neighboring spans that share
+/// a list share the copy.
+void CopyPseudoElementFontLists(components::ComputedTextComponent& text) {
+  std::shared_ptr<const SmallVector<RcString, 1>> source;
+  std::shared_ptr<const SmallVector<RcString, 1>> copy;
+  for (components::ComputedTextComponent::TextSpan& span : text.spans) {
+    if (!HasPseudoElementFontList(span)) {
+      continue;
+    }
+    if (span.fontFamilies != source) {
+      source = span.fontFamilies;
+      copy = std::make_shared<const SmallVector<RcString, 1>>(*source);
+    }
+    span.fontFamilies = copy;
+  }
+}
+
 class SnapshotResourceMapper {
 public:
   explicit SnapshotResourceMapper(Registry& registry) : registry_(registry) {}
@@ -286,6 +309,7 @@ public:
   components::ComputedTextComponent mapComputedText(Registry& sourceRegistry,
                                                     components::ComputedTextComponent text,
                                                     bool captureFonts) {
+    CopyPseudoElementFontLists(text);
     for (auto& span : text.spans) {
       span.sourceEntity = entt::null;
       span.textPathSourceEntity = entt::null;
@@ -1182,13 +1206,21 @@ std::size_t EstimateTextParamsBytes(const TextParams& params) {
 }
 
 /// Bytes that a captured draw of \p text owns, with the characters. Members behind a shared pointer
-/// stay shared, and copied decorations have a limit of their own.
+/// stay shared, except the font lists of pseudo-elements. Copied decorations have a limit of their
+/// own.
 std::size_t EstimateCapturedTextPayloadBytes(const components::ComputedTextComponent& text,
                                              const TextParams& params) {
   std::size_t bytes = AddSaturating(components::EstimateComputedTextCopyBytes(text),
                                     EstimateTextParamsBytes(params));
   for (const components::ComputedTextComponent::TextSpan& span : text.spans) {
     bytes = AddSaturating(bytes, span.end > span.start ? span.end - span.start : 0);
+  }
+  const SmallVector<RcString, 1>* previous = nullptr;
+  for (const components::ComputedTextComponent::TextSpan& span : text.spans) {
+    if (HasPseudoElementFontList(span) && span.fontFamilies.get() != previous) {
+      previous = span.fontFamilies.get();
+      bytes = SumSaturating({bytes, sizeof(*previous), SmallVectorCopyBytes(*previous)});
+    }
   }
   return bytes;
 }
