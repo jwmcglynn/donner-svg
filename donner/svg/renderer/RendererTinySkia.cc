@@ -4325,6 +4325,10 @@ std::unique_ptr<RendererInterface> RendererTinySkia::createOffscreenInstance() c
   return renderer;
 }
 
+RendererSurfaceBudget* RendererTinySkia::surfaceBudget() {
+  return surfaceBudget_.get();
+}
+
 RendererFilterPreparationBudget* RendererTinySkia::filterPreparationBudget() {
   return filterPreparationBudget_.get();
 }

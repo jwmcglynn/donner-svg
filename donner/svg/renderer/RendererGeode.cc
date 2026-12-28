@@ -12712,6 +12712,10 @@ std::unique_ptr<RendererInterface> RendererGeode::createOffscreenInstance() cons
   return renderer;
 }
 
+RendererSurfaceBudget* RendererGeode::surfaceBudget() {
+  return impl_->surfaceBudget.get();
+}
+
 RendererFilterPreparationBudget* RendererGeode::filterPreparationBudget() {
   return impl_->filterPreparationBudget.get();
 }

@@ -373,6 +373,30 @@ private:
   RendererInterface& renderer_;
 };
 
+/// Gives back the surfaces that a snapshot capture took from the budget of a renderer. The capture
+/// draws filter images into offscreen instances, which are gone when it ends, and the images that
+/// it keeps have a budget of their own. Without this, a capture that uses up the budget leaves no
+/// target for the frame, and the whole document stays blank.
+class ScopedCaptureSurfaces {
+public:
+  explicit ScopedCaptureSurfaces(RendererInterface& renderer)
+      : budget_(renderer.surfaceBudget()),
+        before_(budget_ != nullptr ? *budget_ : RendererSurfaceBudget()) {}
+
+  ~ScopedCaptureSurfaces() {
+    if (budget_ != nullptr) {
+      budget_->releaseReservationsSince(before_);
+    }
+  }
+
+  ScopedCaptureSurfaces(const ScopedCaptureSurfaces&) = delete;
+  ScopedCaptureSurfaces& operator=(const ScopedCaptureSurfaces&) = delete;
+
+private:
+  RendererSurfaceBudget* budget_;
+  RendererSurfaceBudget before_;
+};
+
 // A mask can consume its shadow tree while the owning group's children remain pending.
 bool HasPendingSubtree(const RenderingInstanceView& view, const Registry& registry,
                        const components::RenderingInstanceComponent& instance) {
@@ -3762,6 +3786,7 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
     const ScopedFrameResourceScope resourceScope(renderer_);
     RenderSnapshot snapshot;
     {
+      const ScopedCaptureSurfaces captureSurfaces(renderer_);
       std::optional<DocumentWriteAccess> access =
           acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
       if (!access) {
@@ -3865,6 +3890,7 @@ RenderSnapshot RendererDriver::captureRenderSnapshot(SVGDocument& document) {
   const DeferredWarnings deferredWarnings(*this);
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
   const ScopedFrameResourceScope resourceScope(renderer_);
+  const ScopedCaptureSurfaces captureSurfaces(renderer_);
   RenderSnapshot snapshot;
   std::optional<DocumentWriteAccess> access =
       acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);

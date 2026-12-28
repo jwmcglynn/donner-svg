@@ -225,6 +225,17 @@ public:
     return true;
   }
 
+  /// Gives back everything reserved since \p before was copied from this budget, and lifts a
+  /// refusal latched since then. Call it only when all surfaces reserved since then are gone. The
+  /// peak stays.
+  /// @param before Copy of this budget from before the reservations.
+  void releaseReservationsSince(const RendererSurfaceBudget& before) {
+    bytes_ = before.bytes_;
+    surfaces_ = before.surfaces_;
+    rejected_ = before.rejected_;
+    refusedRequestBytes_ = before.refusedRequestBytes_;
+  }
+
   /// Bytes currently reserved by active surfaces.
   [[nodiscard]] std::uint64_t bytes() const { return bytes_; }
   /// The frame's limits, including any tighter limits a test installed.
@@ -1598,6 +1609,10 @@ public:
 
   /// Return resource-admission diagnostics for the current frame.
   [[nodiscard]] virtual RendererResourceStats resourceStats() const { return {}; }
+
+  /// Surface budget that this renderer shares with its offscreen instances, or null when it has
+  /// none.
+  [[nodiscard]] virtual RendererSurfaceBudget* surfaceBudget() { return nullptr; }
 
   /// Shared driver-side filter preparation budget for this renderer family, when supported.
   [[nodiscard]] virtual RendererFilterPreparationBudget* filterPreparationBudget() {

@@ -301,6 +301,7 @@ public:
   }
 
   [[nodiscard]] RendererResourceStats resourceStats() const override;
+  [[nodiscard]] RendererSurfaceBudget* surfaceBudget() override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
   void setMaximumGlyphs(std::size_t maximumGlyphs) override;
   [[nodiscard]] std::size_t maximumGlyphs() const override;

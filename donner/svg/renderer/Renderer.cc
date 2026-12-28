@@ -1374,6 +1374,10 @@ bool Renderer::requiresTextureSnapshotPresentation() const {
   return impl_->requiresTextureSnapshotPresentation();
 }
 
+RendererSurfaceBudget* Renderer::surfaceBudget() {
+  return impl_->surfaceBudget();
+}
+
 RendererFilterPreparationBudget* Renderer::filterPreparationBudget() {
   return impl_->filterPreparationBudget();
 }
