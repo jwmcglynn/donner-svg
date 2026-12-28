@@ -981,7 +981,8 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
     return RendererImage{};
   }
   Registry& registry = document.registry();
-  // Text bounds load fonts, which discards layout. Do it before the state is saved and prepared.
+  // INVARIANT: Fonts are loaded before the state is saved and prepared. Text bounds load them, and
+  // that discards the layout.
   if (!registry.ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(registry);
   }

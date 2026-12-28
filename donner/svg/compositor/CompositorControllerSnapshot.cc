@@ -472,7 +472,6 @@ std::unordered_map<Entity, Entity> BuildStructuralEntityRemap(const SVGDocument&
                                                               const SVGDocument& newDoc) {
   std::unordered_map<Entity, Entity> remap;
 
-  // Whether both trees have the same structure, tag names and ids.
   const auto mapTrees = [&remap](const SVGElement& oldRoot, const SVGElement& newRoot) {
     std::vector<std::pair<SVGElement, SVGElement>> pending{{oldRoot, newRoot}};
     while (!pending.empty()) {
@@ -481,7 +480,8 @@ std::unordered_map<Entity, Entity> BuildStructuralEntityRemap(const SVGDocument&
       if (oldElement.tagName() != newElement.tagName() || oldElement.id() != newElement.id()) {
         return false;
       }
-      // Also map elements without compositor state, since they can be ancestors of layer ranges.
+      // INVARIANT: The map has every element, also those without compositor state, because they can
+      // be ancestors of a layer range.
       remap[oldElement.unsafeEntityHandle().entity()] = newElement.unsafeEntityHandle().entity();
 
       std::optional<SVGElement> oldChild = oldElement.firstChild();
