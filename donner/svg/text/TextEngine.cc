@@ -5388,7 +5388,8 @@ std::optional<Box2d> BitmapGlyphExtent(
 }
 
 /// The silhouette of a bitmap strike in bitmap space, decoded at most once per \p budget. Empty if
-/// the strike has no ink, cannot be decoded, or does not fit the budget.
+/// the strike has no ink, cannot be decoded, or does not fit the budget or the limits of the
+/// document family.
 const Path& BitmapStrikeSilhouette(const TextEngine& engine, Registry& registry,
                                    const TextBackend::BitmapGlyphMetrics& metrics,
                                    BitmapSilhouetteBudget& budget) {
@@ -5408,6 +5409,10 @@ const Path& BitmapStrikeSilhouette(const TextEngine& engine, Registry& registry,
   const auto family = TextPathResourceFamily(registry);
   constexpr auto kDecodedImage = components::DocumentResourceFamilyBudget::Kind::DecodedImage;
   if (!family->tryReserve(kDecodedImage, charge)) {
+    return kNoSilhouette;
+  }
+  if (!family->tryReserveClipBitmapDecode(charge)) {
+    family->release(kDecodedImage, charge);
     return kNoSilhouette;
   }
   budget.decodedBytesLeft -= charge;

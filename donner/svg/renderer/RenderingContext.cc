@@ -27,6 +27,7 @@
 #include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentMedia.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/FontMetricDependenciesComponent.h"
 #include "donner/svg/components/FontPaintDependenciesComponent.h"
@@ -2609,8 +2610,18 @@ public:
   }
 
 private:
+  static std::shared_ptr<DocumentResourceFamilyBudget> EnsureResourceFamily(Registry& registry) {
+    auto& family = registry.ctx().emplace<DocumentResourceFamilyContext>().budget;
+    if (!family) {
+      family = std::make_shared<DocumentResourceFamilyBudget>();
+    }
+    return family;
+  }
+
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
   Registry& registry_;  //!< Registry being operated on for rendering..
+  /// Covers preparations outside a draw. During a draw it joins the epoch of the draw.
+  ScopedClipBitmapDecodeEpoch clipBitmapDecodeEpoch_{EnsureResourceFamily(registry_)};
   /// Geometry of group markers and of text without glyph shapes, which have no path of their own.
   const std::shared_ptr<const Path> emptyClipGeometry_ = std::make_shared<const Path>();
   CircleClipGeometryBudget circleClipBudget_;  //!< Shared by all basic-shape clips in this pass.

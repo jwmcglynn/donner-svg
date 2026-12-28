@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <memory>
 #include <mutex>
+#include <utility>
 
 #include "donner/base/Mutex.h"
 
@@ -71,6 +72,8 @@ public:
     std::size_t textPathMeasurementWorkUnits = 0;
     /// Whether text-path measurement work was refused in the current epoch.
     bool textPathMeasurementWorkRejected = false;
+    /// Bytes decoded for the bitmap glyphs of clip paths in the current epoch.
+    std::size_t clipBitmapDecodeBytes = 0;
   };
 
   DocumentResourceFamilyBudget() = default;
@@ -231,6 +234,41 @@ public:
   }
 
   /**
+   * Charge the decoding of one bitmap glyph of a clip path. This limits work, not retained memory,
+   * so nothing gives the bytes back before the next epoch. A refusal charges nothing and is not
+   * remembered, so a smaller glyph can still fit.
+   *
+   * @param bytes Bytes that the glyph decodes.
+   * @return True when the glyph may be decoded.
+   */
+  [[nodiscard]] bool tryReserveClipBitmapDecode(std::size_t bytes) {
+    const LockGuard lock(mutex_);
+    if (stats_.clipBitmapDecodeBytes > limits_.clipBitmapDecodeBytes ||
+        bytes > limits_.clipBitmapDecodeBytes - stats_.clipBitmapDecodeBytes) {
+      return false;
+    }
+    stats_.clipBitmapDecodeBytes += bytes;
+    return true;
+  }
+
+  /// Begin a nestable epoch for clip bitmap decoding: a frame, a draw, or a preparation outside a
+  /// draw. Only the outermost one starts with the full limit.
+  void beginClipBitmapDecodeEpoch() {
+    const LockGuard lock(mutex_);
+    if (clipBitmapDecodeEpochDepth_++ == 0u) {
+      stats_.clipBitmapDecodeBytes = 0u;
+    }
+  }
+
+  /// End an epoch begun by beginClipBitmapDecodeEpoch().
+  void endClipBitmapDecodeEpoch() {
+    const LockGuard lock(mutex_);
+    if (clipBitmapDecodeEpochDepth_ > 0u) {
+      --clipBitmapDecodeEpochDepth_;
+    }
+  }
+
+  /**
    * Release up to the currently retained bytes for one resource category.
    * @param kind Resource category to debit.
    * @param bytes Requested byte reduction, clamped to the retained amount.
@@ -312,6 +350,25 @@ private:
   mutable Mutex mutex_;
   SecurityStats stats_ DONNER_GUARDED_BY(mutex_);
   std::size_t textPathMeasurementWorkEpochDepth_ DONNER_GUARDED_BY(mutex_) = 0;
+  std::size_t clipBitmapDecodeEpochDepth_ DONNER_GUARDED_BY(mutex_) = 0;
+};
+
+/// Holds a clip bitmap decode epoch of a document family open.
+class ScopedClipBitmapDecodeEpoch {
+public:
+  /// Begins the epoch, or joins the one that is open.
+  /// @param family Budget of the document family; must not be null.
+  explicit ScopedClipBitmapDecodeEpoch(std::shared_ptr<DocumentResourceFamilyBudget> family)
+      : family_(std::move(family)) {
+    family_->beginClipBitmapDecodeEpoch();
+  }
+  ~ScopedClipBitmapDecodeEpoch() { family_->endClipBitmapDecodeEpoch(); }
+
+  ScopedClipBitmapDecodeEpoch(const ScopedClipBitmapDecodeEpoch&) = delete;
+  ScopedClipBitmapDecodeEpoch& operator=(const ScopedClipBitmapDecodeEpoch&) = delete;
+
+private:
+  std::shared_ptr<DocumentResourceFamilyBudget> family_;
 };
 
 /// Shared budget handle carried by a root document and its cached subdocuments.

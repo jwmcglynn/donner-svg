@@ -496,6 +496,7 @@ donner_perf_sensitive_cc_library(
         ":rendering_context_headers",
         "//donner/base/parser",
         "//donner/svg/components",
+        "//donner/svg/components:document_resource_family_budget",
         "//donner/svg/components:font_resource_graph",
         "//donner/svg/components:reference_invalidation",
         "//donner/svg/components/animation:animation_system",

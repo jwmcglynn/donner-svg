@@ -4130,6 +4130,31 @@ TEST(TextEngineScriptedTest, ClipGlyphPathsLeaveOutBitmapsOverTheBudget) {
   EXPECT_EQ(observedBackend->bitmapDecodeCalls, 2u);
 }
 
+TEST(TextEngineScriptedTest, ClipGlyphPathsLeaveOutBitmapsOverTheLimitOfTheDocumentFamily) {
+  Registry registry;
+  FontManager manager(registry);
+  auto backend = std::make_unique<OpaqueBitmapBackend>();
+  const auto* observedBackend = backend.get();
+  TextEngine engine(manager, registry, std::move(backend));
+  const Entity root = MakeTextRootWithSpan(registry, "A", MakeSpan("A"));
+  const EntityHandle handle(registry, root);
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.clipBitmapDecodeBytes = 128;
+  const auto family = std::make_shared<components::DocumentResourceFamilyBudget>(limits);
+  registry.ctx().insert_or_assign(components::DocumentResourceFamilyContext{family});
+
+  BitmapSilhouetteBudget first;
+  EXPECT_THAT(engine.computedClipGlyphPaths(handle, first), SizeIs(1));
+
+  // A refusal charges neither the budget of the document nor the retained bytes of the family.
+  BitmapSilhouetteBudget second;
+  EXPECT_THAT(engine.computedClipGlyphPaths(handle, second), IsEmpty());
+  EXPECT_EQ(observedBackend->bitmapDecodeCalls, 1u);
+  EXPECT_EQ(second.decodedBytesLeft, BitmapSilhouetteBudget().decodedBytesLeft);
+  EXPECT_EQ(second.decodesLeft, BitmapSilhouetteBudget().decodesLeft);
+  EXPECT_EQ(family->totalRetainedBytes(), 0u);
+}
+
 TEST(TextEngineScriptedTest, GeometryCacheTransformsQuadraticAndCubicOutlineSegments) {
   Registry registry;
   FontManager fontManager(registry);

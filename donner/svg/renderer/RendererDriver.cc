@@ -456,6 +456,8 @@ void ReportRenderWarning(ParseWarningSink* warningSink, bool verbose, ParseDiagn
   }
 }
 
+/// Makes the documents of one draw share one allowance of text path measurement and one of clip
+/// bitmap decoding.
 class ScopedTextPathMeasurementWorkEpoch {
 public:
   explicit ScopedTextPathMeasurementWorkEpoch(Registry& registry) {
@@ -469,9 +471,13 @@ public:
     }
     family_ = familyContext.budget;
     family_->beginTextPathMeasurementWorkEpoch();
+    family_->beginClipBitmapDecodeEpoch();
   }
 
-  ~ScopedTextPathMeasurementWorkEpoch() { family_->endTextPathMeasurementWorkEpoch(); }
+  ~ScopedTextPathMeasurementWorkEpoch() {
+    family_->endClipBitmapDecodeEpoch();
+    family_->endTextPathMeasurementWorkEpoch();
+  }
 
   ScopedTextPathMeasurementWorkEpoch(const ScopedTextPathMeasurementWorkEpoch&) = delete;
   ScopedTextPathMeasurementWorkEpoch& operator=(const ScopedTextPathMeasurementWorkEpoch&) = delete;

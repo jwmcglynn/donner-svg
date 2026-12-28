@@ -24,6 +24,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/NodeLifetimeCollector.h"
@@ -2087,6 +2088,9 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   ZoneScopedN("Compositor::renderFrame");
   const components::StyleResourceBudget::OwnerScope styleScope(*styleWork_);
   const ScopedFrameResourceBudget frameResourceBudget(renderer());
+  // INVARIANT: the layers and segments of a frame share one clip bitmap decode limit.
+  const components::ScopedClipBitmapDecodeEpoch clipBitmapDecodeEpoch(
+      document().registry().ctx().get<components::DocumentResourceFamilyContext>().budget);
   // INVARIANT: The frame keeps entities across several preparations, so none is freed until it
   // ends.
   components::NodeLifetimeCollector::CollectPutOff(document().registry());

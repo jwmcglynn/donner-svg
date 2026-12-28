@@ -35,13 +35,16 @@ std::optional<Path> TraceBitmapGlyphSilhouette(const TextBackend::BitmapGlyph& b
  * The budget is stored in the registry context. Instantiating the render tree first clears it along
  * with the computed clip paths. The fragments that `feImage` elements later add to the tree do not
  * clear it, so they continue with what is left. A document drawn as an image or through an external
- * `use` has its own registry, and so its own budget.
+ * `use` has its own registry, and so its own budget. All documents of one frame also share a limit
+ * on decoded bytes, components::DocumentResourceFamilyBudget::Limits::clipBitmapDecodeBytes.
  *
  * A glyph that does not fit contributes no geometry to its clip path, so exhausting a limit hides
  * content instead of revealing it. Other glyphs and shapes of the clip path still apply.
  *
  * Clips take from the budget in the order they are prepared. Once a limit is reached, that order
- * decides which glyphs are missing, so a partial update can differ from a full one.
+ * decides which glyphs are missing, so a partial update can differ from a full one. Documents take
+ * from the shared limit in the order they are drawn. One that was refused is not prepared again for
+ * that reason, so it keeps its missing glyphs until something else rebuilds its render tree.
  */
 struct BitmapSilhouetteBudget {
   /// Maximum points of one silhouette, about ten times what the most detailed 136 by 128 emoji

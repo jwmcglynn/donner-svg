@@ -6,6 +6,7 @@
 #include <barrier>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <thread>
 
 namespace donner::svg::components {
@@ -122,6 +123,46 @@ TEST(DocumentResourceFamilyBudgetTest, TextPathWorkEpochResetsOnlyAtOutermostBou
   EXPECT_EQ(budget.availableTextPathMeasurementWork(), 4u);
   EXPECT_FALSE(budget.securityStats().textPathMeasurementWorkRejected);
   budget.endTextPathMeasurementWorkEpoch();
+}
+
+TEST(DocumentResourceFamilyBudgetTest, ClipBitmapDecodeRefusalChargesNothingAndIsNotRemembered) {
+  auto limits = MakeLimits(1, 1);
+  limits.clipBitmapDecodeBytes = 4;
+  DocumentResourceFamilyBudget budget(limits);
+
+  EXPECT_THAT(budget.tryReserveClipBitmapDecode(3), IsTrue());
+  EXPECT_THAT(budget.tryReserveClipBitmapDecode(2), IsFalse());
+  EXPECT_THAT(budget.tryReserveClipBitmapDecode(std::numeric_limits<std::size_t>::max()),
+              IsFalse());
+  EXPECT_THAT(budget.tryReserveClipBitmapDecode(1), IsTrue());
+  EXPECT_THAT(budget.tryReserveClipBitmapDecode(1), IsFalse());
+
+  const auto stats = budget.securityStats();
+  EXPECT_EQ(stats.clipBitmapDecodeBytes, 4u);
+  EXPECT_EQ(stats.totalRetainedBytes, 0u);
+  EXPECT_THAT(stats.rejected, IsFalse());
+}
+
+TEST(DocumentResourceFamilyBudgetTest, ClipBitmapDecodeEpochResetsOnlyAtOutermostBoundary) {
+  auto limits = MakeLimits(1, 1);
+  limits.clipBitmapDecodeBytes = 4;
+  const auto budget = std::make_shared<DocumentResourceFamilyBudget>(limits);
+
+  {
+    const ScopedClipBitmapDecodeEpoch draw(budget);
+    EXPECT_THAT(budget->tryReserveClipBitmapDecode(3), IsTrue());
+    {
+      const ScopedClipBitmapDecodeEpoch embedded(budget);
+      EXPECT_THAT(budget->tryReserveClipBitmapDecode(2), IsFalse());
+    }
+    // Text path measurement has epochs of its own, which do not restart this one.
+    budget->beginTextPathMeasurementWorkEpoch();
+    budget->endTextPathMeasurementWorkEpoch();
+    EXPECT_THAT(budget->tryReserveClipBitmapDecode(2), IsFalse());
+  }
+
+  const ScopedClipBitmapDecodeEpoch nextDraw(budget);
+  EXPECT_THAT(budget->tryReserveClipBitmapDecode(4), IsTrue());
 }
 
 TEST(DocumentResourceFamilyBudgetTest, AggregateAdditionCannotOverflow) {
