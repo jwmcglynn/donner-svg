@@ -17,7 +17,7 @@ namespace donner {
 /// The stack of the thread that \ref StackBytesUsedBy measures.
 class MeasuredStack {
 public:
-  /// Bytes in a page of the stack. A memory page of macOS has this size.
+  /// Bytes in a page of the stack. A memory page of macOS on Apple silicon has this size.
   static constexpr std::size_t kPageBytes = 16 * 1024;
 
   /// Pages in the stack, 32 MiB in total. Work that recurses too often gives a large number instead
