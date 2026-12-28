@@ -7,8 +7,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/Box.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
@@ -36,6 +37,7 @@ namespace {
 
 using ::testing::DoubleNear;
 using ::testing::ElementsAre;
+using ::testing::Pair;
 using ::testing::Pointwise;
 using ::testing::SizeIs;
 
@@ -71,6 +73,9 @@ struct LaidOutText {
   std::vector<TextGlyph> glyphs;
   /// Start of every character with its rotation, then the end of every character.
   std::vector<Placement> characterEdges;
+  /// Ink bounds of every character. Unlike the start position, they do not depend on the direction
+  /// of the character or on the glyph origin of its orientation.
+  std::vector<Box2d> characterInk;
 
   std::vector<Placement> placements() const {
     std::vector<Placement> result;
@@ -134,6 +139,7 @@ protected:
     }
     for (const auto& character : geometry.characters) {
       result.characterEdges.push_back({character.startPosition, character.rotation});
+      result.characterInk.push_back(character.extent);
     }
     for (const auto& character : geometry.characters) {
       result.characterEdges.push_back({character.endPosition, character.rotation});
@@ -280,15 +286,23 @@ TEST_P(TextBaselineOrientationTest, BracketsRotateWithoutAVerticalAlternate) {
 TEST_P(TextBaselineOrientationTest, RightToLeftRunsReverseWhetherOrNotTheirBracketsRotate) {
   // U+202E overrides the direction of the text up to U+202C. Only the full backend has upright
   // brackets here. The second text has an upright character between them on both backends.
-  for (const std::string_view content : {"&#x3008;A&#x3009;", "&#x3008;&#x65E5;&#x3009;"}) {
-    SCOPED_TRACE(content);
-    const auto text = layout("<text font-size='20' writing-mode='vertical-rl'>&#x202E;" +
-                                 std::string(content) + "&#x202C;</text>",
+  for (const auto& [middle, middleName] :
+       {std::pair{std::string_view("A"), std::string_view("A")},
+        std::pair{std::string_view("&#x65E5;"), std::string_view("U+65E5")}}) {
+    SCOPED_TRACE(middleName);
+    const auto text = layout("<text font-size='20' writing-mode='vertical-rl'>&#x202E;&#x3008;" +
+                                 std::string(middle) + "&#x3009;&#x202C;</text>",
                              kMplus);
-    ASSERT_THAT(text.characterEdges, SizeIs(6));
-    const auto y = [&](size_t character) { return text.characterEdges[character].origin.y; };
-    EXPECT_THAT(y(0), testing::Gt(y(1)));
-    EXPECT_THAT(y(1), testing::Gt(y(2)));
+    ASSERT_THAT(text.characterInk, SizeIs(3));
+    std::vector<std::pair<double, std::string_view>> topToBottom;
+    for (const std::string_view name :
+         {std::string_view("U+3008"), middleName, std::string_view("U+3009")}) {
+      const Box2d& ink = text.characterInk[topToBottom.size()];
+      topToBottom.emplace_back((ink.topLeft.y + ink.bottomRight.y) / 2, name);
+    }
+    std::sort(topToBottom.begin(), topToBottom.end());
+    EXPECT_THAT(topToBottom, ElementsAre(Pair(testing::_, "U+3009"), Pair(testing::_, middleName),
+                                         Pair(testing::_, "U+3008")));
   }
 }
 
