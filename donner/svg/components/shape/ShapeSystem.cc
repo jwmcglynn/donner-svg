@@ -1235,8 +1235,8 @@ private:
         (type->type() != ElementType::Image && type->type() != ElementType::ForeignObject)) {
       return;
     }
-    // INVARIANT: Prefer the size of the instance, which can differ from the size of the light
-    // element.
+    // INVARIANT: Prefer the size of the instance, or a <use> with its own size gets the bounds of
+    // the light element.
     if (const auto* sized = child.try_get<ComputedShadowSizedElementComponent>()) {
       addBox(sized->bounds, targetFromChild);
     } else if (const auto* sized = child.try_get<ComputedSizedElementComponent>()) {
@@ -2131,8 +2131,8 @@ public:
     if (!shrink) {
       return false;
     }
-    // INVARIANT: This cannot fail. Every stage was admitted against this counter, and nothing else
-    // charges it before the commit.
+    // INVARIANT: Nothing else may charge this counter between a stage and the commit, or the assert
+    // stops the program. Every stage was admitted against it.
     if (contextualWork_ != 0) {
       UTILS_RELEASE_ASSERT(contextualBudget_->reserveContextualWork(contextualWork_));
     }
@@ -2188,8 +2188,8 @@ ComputedPathComponent* ShapeSystem::createComputedShapeWithStyle(
 
 LineComponent ShapeSystem::computeEffectiveLine(EntityHandle handle, const LineComponent& line,
                                                 ParseWarningSink& warningSink) {
-  // INVARIANT: Do not charge the budget of the frame here, or repeated queries use it up and the
-  // next frame cannot sample its lengths. ShapeRecipeWork() limits the work of each query.
+  // INVARIANT: Do not charge the budget of the frame here, or repeated queries use it up, and later
+  // queries and preparations get the base values. ShapeRecipeWork() limits the work of each query.
   struct QueryAdmission {
     static bool admitRecipeWork(EntityHandle handle, const ComputedStyleComponent& style) {
       return handle.registry()->ctx().contains<AnimationResourceBudget>() &&
