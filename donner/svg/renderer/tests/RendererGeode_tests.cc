@@ -7226,9 +7226,9 @@ TEST_F(RendererGeodeTest, PathClipMaskClipsIsolatedLayerCompositeForTriangle) {
   EXPECT_THAT(outside, IsTransparent()) << "Outside clip should be transparent";
 }
 
-/// A clip path covers the edge pixels of an isolated layer once. The layer's draws are clipped, so
-/// clipping the composite of the layer again would make these pixels too light. Each reference
-/// draws the same picture without a layer. One level is the rounding of the extra blend.
+/// A clip path covers the edge pixels of an isolated layer once. Clipping both the layer's draws
+/// and its composite would make these pixels too light. Each reference draws the same picture
+/// without a layer. One level is the rounding of the extra blend.
 TEST_F(RendererGeodeTest, PathClipCoversTheEdgesOfAnIsolatedLayerOnce) {
   struct LayerCase {
     std::string_view label;
