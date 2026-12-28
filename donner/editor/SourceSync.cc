@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <utility>
 #include <vector>
@@ -395,16 +396,19 @@ bool ValidateStructuredSourceEdits(EditorApp& app, std::span<const SourceEditInt
 
 struct CommittedSourceStepResult {
   bool ok = false;
-  bool needsRollback = false;
+  /// Whether the pane text has the edit, also if the document did not accept it.
+  bool changedText = false;
   xml::XMLSourceDelta delta;
 };
 
+std::size_t ShiftedOffset(const SourceEditIntent& edit, std::ptrdiff_t offsetShift) {
+  return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(edit.offset) + offsetShift);
+}
+
 CommittedSourceStepResult ApplyCommittedSourceEditStep(
     EditorApp& app, const SourceEditIntent& edit, std::ptrdiff_t offsetShift,
-    std::uint64_t expectedVersion, bool hasAppliedDeltas,
-    const std::vector<SelectionRemapTarget>& selection) {
-  const std::size_t shiftedOffset =
-      static_cast<std::size_t>(static_cast<std::ptrdiff_t>(edit.offset) + offsetShift);
+    std::uint64_t expectedVersion, const std::vector<SelectionRemapTarget>& selection) {
+  const std::size_t shiftedOffset = ShiftedOffset(edit, offsetShift);
   auto result = app.document().applySourceEdit(svg::source::SourceEdit{
       .start = shiftedOffset,
       .end = shiftedOffset + edit.removedLength,
@@ -414,16 +418,15 @@ CommittedSourceStepResult ApplyCommittedSourceEditStep(
   if (!result.applied || result.sourceDeltas.size() != 1) {
     return CommittedSourceStepResult{
         .ok = false,
-        .needsRollback =
-            hasAppliedDeltas || result.applied || app.document().lastSourceEditKeptAsDraft(),
+        .changedText = result.applied || app.document().lastSourceEditKeptAsDraft(),
     };
   }
   if (!ProjectCommittedSource(app, result, selection)) {
-    return CommittedSourceStepResult{.ok = false, .needsRollback = true};
+    return CommittedSourceStepResult{.ok = false, .changedText = true};
   }
   return CommittedSourceStepResult{
       .ok = true,
-      .needsRollback = false,
+      .changedText = true,
       .delta = result.sourceDeltas.front(),
   };
 }
@@ -441,14 +444,28 @@ std::optional<std::vector<xml::XMLSourceDelta>> CommitStructuredSourceEdits(
   std::vector<xml::XMLSourceDelta> deltas;
   deltas.reserve(edits.size());
 
+  // INVARIANT: Each edit is taken back alone. One edit over all of them would contain the broken
+  // text between them, and then the document could not accept it.
+  std::vector<svg::source::SourceEdit> reverts;
+  reverts.reserve(edits.size());
+
   std::ptrdiff_t offsetShift = 0;
   std::uint64_t expectedVersion = sourceVersion;
   for (const SourceEditIntent& edit : edits) {
-    const CommittedSourceStepResult step = ApplyCommittedSourceEditStep(
-        app, edit, offsetShift, expectedVersion, !deltas.empty(), selection);
+    const CommittedSourceStepResult step =
+        ApplyCommittedSourceEditStep(app, edit, offsetShift, expectedVersion, selection);
+    if (step.changedText) {
+      const std::size_t start = ShiftedOffset(edit, offsetShift);
+      reverts.push_back({.start = start,
+                         .end = start + edit.replacement.size(),
+                         .replacement = before.substr(edit.offset, edit.removedLength)});
+    }
     if (!step.ok) {
-      if (step.needsRollback) {
-        (void)ApplyPaneText(app, before, /*whileTyping=*/false);
+      for (const svg::source::SourceEdit& revert : reverts | std::views::reverse) {
+        (void)app.document().applySourceEdit(revert);
+      }
+      if (!reverts.empty()) {
+        app.document().discardRefusedEditDiagnostic();
       }
       return std::nullopt;
     }

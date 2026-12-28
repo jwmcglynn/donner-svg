@@ -640,20 +640,6 @@ std::vector<UndoTextChange> UndoChangesOf(std::string pane,
   return changes;
 }
 
-/// Bring back the text \p paneBefore after a refused edit. The document can keep a refused edit as
-/// unaccepted text, and lose the unaccepted text it had.
-void RestorePaneText(EditorApp& app, std::string_view paneBefore) {
-  std::optional<UndoTextChange> change =
-      computeMinimalUndoTextChange(app.document().paneText(), paneBefore);
-  if (!change.has_value()) {
-    return;
-  }
-  UndoStep step;
-  step.changes.push_back(std::move(*change));
-  app.applyMutation(EditorCommand::ApplyUndoStepCommand(std::move(step)));
-  std::ignore = app.flushFrame();
-}
-
 bool ApplyReplacements(EditorApp& app, DocumentSyncController& sync, TextEditor& editor,
                        std::string_view source, std::span<const CssReplacement> edits,
                        std::uint64_t sourceVersion) {
@@ -669,7 +655,6 @@ bool ApplyReplacements(EditorApp& app, DocumentSyncController& sync, TextEditor&
   const std::string paneBefore = app.document().paneText();
   const auto deltas = CommitStructuredSourceEdits(app, *intents, sourceVersion);
   if (!deltas) {
-    RestorePaneText(app, paneBefore);
     return false;
   }
   UndoStep step;

@@ -87,7 +87,8 @@ bool RetryDeferredDrafts(EditorApp& app);
 
 /// Commit a revision-bound structured source command before mirroring its delta into the editor.
 /// @param app Active editor document owner.
-/// @param edit Planned byte edit against the current document.
+/// @param edit Planned byte edit of the pane text. If the document cannot take it, the pane text
+///   does not change.
 /// @param sourceVersion Expected document-source revision.
 /// @return The authoritative document delta if the command was applied.
 std::optional<xml::XMLSourceDelta> CommitStructuredSourceEdit(EditorApp& app,
@@ -96,12 +97,12 @@ std::optional<xml::XMLSourceDelta> CommitStructuredSourceEdit(EditorApp& app,
 
 /// Commit an ordered batch of non-overlapping structured source edits against the current document.
 ///
-/// Edits must be ordered by ascending original byte offset. Each edit is applied incrementally on
-/// the live DOM without escalating a multi-edit move across intervening XML elements into a
-/// document-wide reparse; on any failure, the document is restored to its pre-batch source.
+/// Each edit changes the live DOM on its own, so a move does not read the elements between its two
+/// places. If the document cannot take one of the edits, all of them are taken back. Broken text in
+/// the pane stays as it is.
 ///
 /// @param app Active editor document owner.
-/// @param edits Non-overlapping byte edits in ascending offset order against the initial source.
+/// @param edits Non-overlapping byte edits of the pane text before the batch, in ascending order.
 /// @param sourceVersion Expected initial document-source revision.
 /// @return Authoritative document deltas in application order, or std::nullopt on failure.
 std::optional<std::vector<xml::XMLSourceDelta>> CommitStructuredSourceEdits(
