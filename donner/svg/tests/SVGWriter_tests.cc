@@ -355,6 +355,79 @@ TEST(SVGWriterTests, DocumentDeclaresTheNamespaceOfAPrefixedRoot) {
   EXPECT_THAT(WriteSvg(document.svgElement()), HoldsValue(testing::Eq("<s:svg><s:g/></s:svg>")));
 }
 
+struct InsertedNamespaceCase {
+  std::string_view name;
+  std::string_view source;    ///< Document with a place `#to`.
+  std::string_view expected;  ///< Text of `#to` with a new `<g><rect/></g>` in it.
+
+  friend std::ostream& operator<<(std::ostream& os, const InsertedNamespaceCase& value) {
+    return os << value.name;
+  }
+};
+
+class SVGWriterInsertedNamespaceTests : public testing::TestWithParam<InsertedNamespaceCase> {};
+
+/// Issue #3803: a new SVG element is still one when the written text is parsed.
+TEST_P(SVGWriterInsertedNamespaceTests, NewElementsStayInTheSvgNamespace) {
+  SVGDocument document = ParseOrFail(GetParam().source);
+  SVGGElement group = SVGGElement::Create(document);
+  ASSERT_THAT(group.appendChild(SVGRectElement::Create(document)), Succeeds());
+  ASSERT_THAT(document.querySelector("#to").value().appendChild(group), Succeeds());
+
+  const auto written = WriteSvg(document);
+  ASSERT_THAT(written, HoldsValue(HasSubstr(GetParam().expected)));
+
+  const SVGDocument reparsed = ParseOrFail(written.value());
+  const std::optional<SVGElement> rect = reparsed.querySelector("#to > g > rect");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt)) << written.value();
+  EXPECT_THAT(rect->type(), testing::Eq(ElementType::Rect)) << written.value();
+  EXPECT_THAT(WriteSvg(reparsed), HoldsValue(testing::Eq(written.value())));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Insertions, SVGWriterInsertedNamespaceTests,
+    testing::Values(
+        InsertedNamespaceCase{"DefaultNamespace",
+                              R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"/></svg>)",
+                              R"(<g id="to"><g><rect/></g></g>)"},
+        InsertedNamespaceCase{
+            "PrefixOfTheRoot",
+            R"(<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:g id="to"/></s:svg>)",
+            R"(<s:g id="to"><g xmlns="http://www.w3.org/2000/svg"><rect/></g></s:g>)"},
+        InsertedNamespaceCase{"PrefixAndForeignDefaultNamespace",
+                              R"(<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns="urn:d">)"
+                              R"(<s:g id="to"><data/></s:g></s:svg>)",
+                              R"(<s:g id="to"><data/><g xmlns="http://www.w3.org/2000/svg">)"
+                              R"(<rect/></g></s:g>)"},
+        InsertedNamespaceCase{"PrefixAndDefaultNamespace",
+                              R"(<s:svg xmlns:s="http://www.w3.org/2000/svg" )"
+                              R"(xmlns="http://www.w3.org/2000/svg"><s:g id="to"/></s:svg>)",
+                              R"(<s:g id="to"><g><rect/></g></s:g>)"}),
+    [](const testing::TestParamInfo<InsertedNamespaceCase>& info) {
+      return std::string(info.param.name);
+    });
+
+TEST(SVGWriterTests, InsertedForeignElementStaysOutsideOfTheSvgNamespace) {
+  SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                                     R"(<n xmlns=""><rect id="e"/></n><g id="to"/></svg>)");
+  const SVGElement element = document.querySelector("#e").value();
+  ASSERT_THAT(element.type(), testing::Eq(ElementType::Unknown));
+  ASSERT_THAT(document.querySelector("#to").value().appendChild(element), Succeeds());
+
+  const auto written = WriteSvg(document);
+  ASSERT_THAT(written, HoldsValue(HasSubstr(R"(<g id="to"><rect xmlns="" id="e"/></g>)")));
+  EXPECT_THAT(ParseOrFail(written.value()).querySelector("#e")->type(),
+              testing::Eq(ElementType::Unknown));
+}
+
+TEST(SVGWriterTests, RootWithoutItsDeclarationKeepsItsChildrenInTheSvgNamespace) {
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g><rect/></g></svg>)";
+  SVGDocument document = ParseOrFail(kSource);
+  document.svgElement().removeAttribute(xml::XMLQualifiedNameRef("xmlns"));
+  EXPECT_THAT(WriteSvg(document), HoldsValue(testing::Eq(kSource)));
+}
+
 TEST(SVGWriterTests, RemovedElementStaysOutsideOfTheSvgNamespace) {
   struct TestCase {
     std::string_view content;

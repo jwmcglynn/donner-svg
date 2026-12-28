@@ -32,6 +32,21 @@ std::optional<bool> IsInSvgNamespace(const Registry& registry, Entity entity) {
   return type != nullptr ? std::make_optional(type->inSvgNamespace()) : std::nullopt;
 }
 
+/// Like \ref IsInSvgNamespace, for a tree whose root element does not declare the SVG namespace, so
+/// that an element that is outside of it in the tree can belong to it in the written text.
+std::optional<bool> IsKnownInSvgNamespace(const Registry& registry, Entity entity) {
+  return IsInSvgNamespace(registry, entity) == true ? std::make_optional(true) : std::nullopt;
+}
+
+/// Whether the name of \p root means the SVG namespace by the declarations in the tree.
+bool DeclaresSvgNamespace(const Registry& registry, Entity root) {
+  const auto* namespaces = registry.ctx().find<xml::components::XMLNamespaceContext>();
+  const auto* tree = registry.try_get<donner::components::TreeComponent>(root);
+  return namespaces != nullptr && tree != nullptr &&
+         namespaces->getNamespaceUri(registry, root, tree->tagName().namespacePrefix) ==
+             xml::components::kSvgNamespaceUri;
+}
+
 bool IsAttachedPrologXmlStylesheet(const Registry& registry, Entity entity) {
   const auto* nodeType = registry.try_get<xml::components::XMLNodeTypeComponent>(entity);
   if (nodeType == nullptr || nodeType->type() != xml::XMLNodeType::ProcessingInstruction) {
@@ -87,6 +102,9 @@ Expected<std::string, xml::WriteError> WriteSvg(const SVGDocument& document) {
   options.rootNamespaceUri = xml::components::kSvgNamespaceUri;
 
   const EntityHandle rootHandle = document.rootEntityHandle();
+  options.isInRootNamespace = DeclaresSvgNamespace(*rootHandle.registry(), rootHandle.entity())
+                                  ? &IsInSvgNamespace
+                                  : &IsKnownInSvgNamespace;
   std::string out;
   if (std::optional<xml::WriteError> err = AppendPrologXmlStylesheets(rootHandle, options, out)) {
     return Unexpected(std::move(*err));

@@ -17,6 +17,13 @@ class SVGElement;
  *
  * Works on both parsed documents and documents built programmatically.
  *
+ * Elements without a prefix stay in or outside of the SVG namespace when the text is parsed again.
+ * An element that was inserted at a place where the default namespace is another one gets an
+ * `xmlns` attribute in the text:
+ * ```
+ * <s:svg xmlns:s="http://www.w3.org/2000/svg"><rect xmlns="http://www.w3.org/2000/svg"/></s:svg>
+ * ```
+ *
  * @param document Document to serialize.
  * @return Serialized SVG bytes, or a \ref xml::WriteError.
  */
