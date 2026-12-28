@@ -83,6 +83,34 @@ void ApplyTextDelta(const SourceViewImpl& impl, Pending& pending, std::size_t st
                                                .oldText = std::move(oldText)});
 }
 
+/// Length of the text in front of the root element after the changes of \p pending.
+std::size_t WorkingPrologBytes(const SourceViewImpl& impl, const Pending& pending) {
+  return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(impl.prologBytes) +
+                                  pending.prologBytesDelta);
+}
+
+/// The place of the complete node \p entity, a sibling of the root element, after the changes of
+/// \p pending. The place is found in the accepted text, so each change in front of it moves it.
+std::optional<SourceRange> WorkingOutsideRootRange(const SourceViewImpl& impl,
+                                                   const Pending& pending, Entity entity) {
+  const std::optional<SourceRange> range = impl.nodeRange(entity);
+  if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
+    return std::nullopt;
+  }
+  std::size_t start = *range->start.offset;
+  std::size_t end = *range->end.offset;
+  for (const SourceByteDelta& delta : pending.byteDeltas) {
+    const std::size_t oldEnd = delta.start + delta.oldLength;
+    if (delta.start < end && oldEnd <= end) {
+      end = end - delta.oldLength + delta.newText.size();
+    }
+    if (oldEnd <= start) {
+      start = start - delta.oldLength + delta.newText.size();
+    }
+  }
+  return SourceRange{FileOffset::Offset(start), FileOffset::Offset(end)};
+}
+
 std::size_t ProjectedPaneSize(const SourceDraftList& drafts, std::size_t projectedDocSize) {
   std::ptrdiff_t delta = 0;
   for (const SourceDraft& draft : drafts.entries()) {
@@ -913,9 +941,9 @@ bool IsOutsideRootChild(const SourceViewImpl& impl, Entity entity) {
   return tree != nullptr && IsXmlDocRoot(impl.registry(), tree->parent());
 }
 
-void RecordOutsideRootDelta(const SourceViewImpl& impl, Pending& pending, std::size_t origStart,
+void RecordOutsideRootDelta(const SourceViewImpl& impl, Pending& pending, std::size_t start,
                             std::ptrdiff_t delta) {
-  if (origStart < impl.prologBytes) {
+  if (start < WorkingPrologBytes(impl, pending)) {
     pending.prologBytesDelta += delta;
   } else {
     pending.epilogBytesDelta += delta;
@@ -977,7 +1005,7 @@ Expected<void, DomError> AppendOutsideRootAttribute(SourceViewImpl& impl, Pendin
 
 Expected<void, DomError> CheckOutsideRootSetAttribute(SourceViewImpl& impl, Pending& pending,
                                                       Entity entity, const TreeChange& change) {
-  const auto range = impl.nodeRange(entity);
+  const auto range = WorkingOutsideRootRange(impl, pending, entity);
   if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
     return Refuse("XML declaration has no source range");
   }
@@ -998,7 +1026,7 @@ Expected<void, DomError> CheckOutsideRootSetAttribute(SourceViewImpl& impl, Pend
 
 Expected<void, DomError> CheckOutsideRootRemoveAttribute(SourceViewImpl& impl, Pending& pending,
                                                          Entity entity, const TreeChange& change) {
-  const auto range = impl.nodeRange(entity);
+  const auto range = WorkingOutsideRootRange(impl, pending, entity);
   if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
     return {};
   }
@@ -1048,8 +1076,8 @@ Expected<void, DomError> CheckSetAttribute(SourceViewImpl& impl, Pending& pendin
   if (!IsOpeningTagIntactInPane(impl, entity)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
   }
-  const std::optional<SourceRange> open =
-      WorkingOpeningTagRange(impl.registry(), pending, impl.rootEntity(), entity, impl.prologBytes);
+  const std::optional<SourceRange> open = WorkingOpeningTagRange(
+      impl.registry(), pending, impl.rootEntity(), entity, WorkingPrologBytes(impl, pending));
   if (!open.has_value() || !open->start.offset.has_value() || !open->end.offset.has_value()) {
     return Refuse("Target element has no opening tag in source");
   }
@@ -1079,8 +1107,8 @@ Expected<void, DomError> CheckRemoveAttribute(SourceViewImpl& impl, Pending& pen
   if (!IsOpeningTagIntactInPane(impl, entity)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
   }
-  const std::optional<SourceRange> open =
-      WorkingOpeningTagRange(impl.registry(), pending, impl.rootEntity(), entity, impl.prologBytes);
+  const std::optional<SourceRange> open = WorkingOpeningTagRange(
+      impl.registry(), pending, impl.rootEntity(), entity, WorkingPrologBytes(impl, pending));
   if (!open.has_value()) {
     if (WorkingLengths(impl.registry(), pending, entity)->openingTagBytes == 0) {
       return {};
@@ -1148,7 +1176,7 @@ Expected<std::string, DomError> FormatReplacedTextNode(const xml::XMLNode& node,
 
 Expected<void, DomError> CheckOutsideRootReplaceText(SourceViewImpl& impl, Pending& pending,
                                                      Entity entity, const TreeChange& change) {
-  const auto range = impl.nodeRange(entity);
+  const auto range = WorkingOutsideRootRange(impl, pending, entity);
   const auto xmlNode = xml::XMLNode::TryCast(change.node);
   if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value() ||
       !xmlNode.has_value()) {
@@ -1180,8 +1208,8 @@ Expected<void, DomError> CheckReplaceText(SourceViewImpl& impl, Pending& pending
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), entity)) {
     return {};
   }
-  const std::optional<SourceRange> range =
-      WorkingNodeRange(impl.registry(), pending, impl.rootEntity(), entity, impl.prologBytes);
+  const std::optional<SourceRange> range = WorkingNodeRange(
+      impl.registry(), pending, impl.rootEntity(), entity, WorkingPrologBytes(impl, pending));
   if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
     return Refuse("Target text node has no source range");
   }
@@ -1243,7 +1271,7 @@ void RecordFastChildShift(const Registry& registry, Pending& pending, Entity par
 
 Expected<void, DomError> CheckOutsideRootRemoveNode(SourceViewImpl& impl, Pending& pending,
                                                     Entity child) {
-  const auto range = impl.nodeRange(child);
+  const auto range = WorkingOutsideRootRange(impl, pending, child);
   if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
     return {};
   }
@@ -1279,8 +1307,8 @@ Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
   if (!IsOpeningTagIntactInPane(impl, child)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
   }
-  const std::optional<SourceRange> range =
-      WorkingNodeRange(impl.registry(), pending, impl.rootEntity(), child, impl.prologBytes);
+  const std::optional<SourceRange> range = WorkingNodeRange(
+      impl.registry(), pending, impl.rootEntity(), child, WorkingPrologBytes(impl, pending));
   if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
     return Refuse("Removed node has no source range");
   }
@@ -1326,8 +1354,9 @@ std::size_t ComputeInsertOffset(SourceViewImpl& impl, Pending& pending, Entity p
   std::size_t insertPos = *parentRange.end.offset - parentLengths.closingTagBytes;
   if (reference.valid() &&
       WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), reference.entity())) {
-    if (const auto refRange = WorkingNodeRange(impl.registry(), pending, impl.rootEntity(),
-                                               reference.entity(), impl.prologBytes)) {
+    if (const auto refRange =
+            WorkingNodeRange(impl.registry(), pending, impl.rootEntity(), reference.entity(),
+                             WorkingPrologBytes(impl, pending))) {
       insertPos = *refRange->start.offset;
     }
   }
@@ -1393,18 +1422,19 @@ Expected<void, DomError> CheckOutsideRootInsertNode(SourceViewImpl& impl, Pendin
   bool inProlog = false;
   if (change.reference.valid()) {
     if (change.reference.entity() == impl.rootEntity()) {
-      insertPos = impl.prologBytes;
+      insertPos = WorkingPrologBytes(impl, pending);
       inProlog = true;
-    } else if (const auto refRange = impl.nodeRange(change.reference.entity());
-               refRange.has_value() && refRange->start.offset.has_value()) {
+    } else if (const auto refRange =
+                   WorkingOutsideRootRange(impl, pending, change.reference.entity())) {
       insertPos = *refRange->start.offset;
-      inProlog = insertPos <= impl.prologBytes;
+      inProlog = insertPos <= WorkingPrologBytes(impl, pending);
     }
   }
   if (WorkingRangeOverlapsDraft(impl, pending, insertPos, insertPos)) {
     return Refuse("Insertion overlaps an unaccepted draft");
   }
   ApplyTextDelta(impl, pending, insertPos, 0, *serialized);
+  QueueSubtreeRemovalCacheDrops(impl.registry(), pending, change.child.entity());
   if (inProlog) {
     pending.prologBytesDelta += static_cast<std::ptrdiff_t>(serialized->size());
   } else {
@@ -1431,8 +1461,8 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
   if (!serialized.has_value()) {
     return Unexpected(serialized.error());
   }
-  const auto parentRange =
-      WorkingNodeRange(impl.registry(), pending, impl.rootEntity(), parent, impl.prologBytes);
+  const auto parentRange = WorkingNodeRange(impl.registry(), pending, impl.rootEntity(), parent,
+                                            WorkingPrologBytes(impl, pending));
   if (!parentRange.has_value()) {
     return Refuse("Target parent has no source range");
   }
