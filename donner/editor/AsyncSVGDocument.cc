@@ -287,8 +287,16 @@ std::optional<EditorCommand::SourceRecoveryState> AsyncSVGDocument::sourceRecove
       });
 }
 
-void AsyncSVGDocument::setDocument(svg::SVGDocument document) {
+void AsyncSVGDocument::installDocument(svg::SVGDocument document) {
+  sourceEncoding_ = document.withReadAccess([&document](svg::DocumentReadAccess&) {
+    return document.hasSourceStore() ? document.xmlDocument().sourceEncoding()
+                                     : xml::XMLSourceEncoding::Utf8;
+  });
   document_ = std::move(document);
+}
+
+void AsyncSVGDocument::setDocument(svg::SVGDocument document) {
+  installDocument(std::move(document));
   sourceRecoveryPolicy_.reset();
   queue_.clear();
   unmirroredSourceDeltas_.clear();
@@ -303,31 +311,24 @@ void AsyncSVGDocument::setDocument(svg::SVGDocument document) {
 AsyncSVGDocument::ReplaceKind AsyncSVGDocument::setDocumentMaybeStructural(
     svg::SVGDocument newDocument) {
   sourceRecoveryPolicy_.reset();
-  // If there's no current document, a structural remap isn't meaningful -
-  // just install the new one like a regular `setDocument`.
   if (!document_.has_value()) {
     setDocument(std::move(newDocument));
     return ReplaceKind::FullReplace;
   }
   const std::optional<Vector2i> preservedCanvasSize = document_->canvasSizeOverride();
 
-  // Build the remap BEFORE the swap. The walker needs both documents'
-  // XML trees live; once we move `newDocument` into `document_`, the
-  // old document is gone. Note this runs on the UI thread with no
-  // locking - consistent with the existing `setDocument` contract that
-  // only the UI thread touches the document outside a render.
+  // INVARIANT: Build the remap before the swap, while both XML trees are live. This takes no lock,
+  // because only the UI thread touches the document outside a render.
   auto remap = svg::compositor::BuildStructuralEntityRemap(*document_, newDocument);
   const bool structural = !remap.empty();
   if (structural && preservedCanvasSize.has_value()) {
-    // Preserve only an explicit canvas constraint, including its original aspect-fit bounds.
-    // Copying the derived canvasSize() would freeze automatic SVG sizing across source edits.
+    // INVARIANT: Preserve only an explicit canvas constraint, including its original aspect-fit
+    // bounds. Copying the derived canvasSize() would freeze automatic SVG sizing across source
+    // edits.
     newDocument.setCanvasSize(preservedCanvasSize->x, preservedCanvasSize->y);
   }
 
-  // Swap the document. We can't call `setDocument` directly because it
-  // clears `pendingStructuralRemap_` - we want to populate it right
-  // after.
-  document_ = std::move(newDocument);
+  installDocument(std::move(newDocument));
   queue_.clear();
   unmirroredSourceDeltas_.clear();
   unmirroredSourceDeltasOverflowed_ = false;
@@ -625,21 +626,13 @@ void AsyncSVGDocument::discardRefusedEditDiagnostic() {
   }
 }
 
-xml::XMLSourceEncoding AsyncSVGDocument::sourceEncoding() const {
-  if (!document_.has_value()) {
-    return xml::XMLSourceEncoding::Utf8;
-  }
-  return document_->withReadAccess(
-      [this](svg::DocumentReadAccess&) { return document_->xmlDocument().sourceEncoding(); });
-}
-
 ParseResult<std::string> AsyncSVGDocument::encodeSource(std::string_view sourceText) const {
-  return xml::XMLParser::EncodeSource(sourceText, sourceEncoding());
+  return xml::XMLParser::EncodeSource(sourceText, sourceEncoding_);
 }
 
 ParseResult<svg::SVGDocument> AsyncSVGDocument::parseSourceText(std::string_view sourceText,
                                                                 ParseWarningSink& sink) const {
-  if (sourceEncoding() == xml::XMLSourceEncoding::Utf8) {
+  if (sourceEncoding_ == xml::XMLSourceEncoding::Utf8) {
     return svg::parser::SVGParser::ParseSVG(sourceText, sink, EditorParseOptions());
   }
   const ParseResult<std::string> bytes = encodeSource(sourceText);

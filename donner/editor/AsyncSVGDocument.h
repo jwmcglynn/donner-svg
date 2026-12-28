@@ -265,7 +265,7 @@ public:
   [[nodiscard]] bool loadFromString(std::string_view svgBytes);
 
   /// Encode source text of this document as the bytes of a file, in the encoding of the file that
-  /// the document was loaded from.
+  /// the document was loaded from. Does not wait for access to the document.
   /// @param sourceText Source text in UTF-8.
   /// @return The bytes, or an error if a file with this text could not be read again.
   [[nodiscard]] ParseResult<std::string> encodeSource(std::string_view sourceText) const;
@@ -337,10 +337,13 @@ private:
   ParseResult<svg::SVGDocument> parseSourceText(std::string_view sourceText,
                                                 ParseWarningSink& sink) const;
 
-  /// Encoding of the file that the document was loaded from, or UTF-8 without a document.
-  xml::XMLSourceEncoding sourceEncoding() const;
+  /// Set \ref document_ and \ref sourceEncoding_ from \p document.
+  void installDocument(svg::SVGDocument document);
 
   std::optional<svg::SVGDocument> document_;
+  /// Encoding of the file that the document was loaded from, which never changes. Stored so that
+  /// the UI thread can read it while the render worker writes the document.
+  xml::XMLSourceEncoding sourceEncoding_ = xml::XMLSourceEncoding::Utf8;
   struct SourceRecoveryPolicy {
     xml::XMLParser::Options parserOptions;
     xml::XMLSourceStore::ResourceLimits sourceLimits;
