@@ -920,7 +920,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
       renderCoordinator_(window.geodeDevice()),
 #endif
       rotateCursorSet_(),
-      documentSyncController_(InitialDocumentSyncSource(options_)),
+      documentSyncController_(std::string()),
       interactionController_(),
       inputBridge_(window_, kWheelZoomStep),
       compositorDebugPanel_(UiGeodeDevice(window),
@@ -962,19 +962,17 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   }
 
   textEditor_.setSvgLanguageDefinition();
-  textEditor_.setText(*initialSource);
+  // INVARIANT: The pane holds the text of the document, so that edits apply to both. After a load
+  // failure it holds the file instead, and the shell stays available, so the user can repair it.
+  const bool loaded = app_.loadFromString(*initialSource);
+  textEditor_.setText(loaded ? app_.document().document().source() : *initialSource);
   textEditor_.resetTextChanged();
+  documentSyncController_.resetForLoadedDocument(textEditor_.getText());
   textEditor_.setActiveAutocomplete(true);
   shapeClipboard_ = std::make_unique<ImGuiClipboard>();
   configureSourceAutocomplete();
   configureEditorFonts();
-  if (!app_.loadFromString(*initialSource)) {
-    // INVARIANT: Keep the shell available after a load failure so the source pane can repair the
-    // file.
-  }
   assignInitialFilePathIfAllowed();
-  // INVARIANT: Compare the canonicalized TextBuffer contents. Raw file line endings otherwise
-  // make a newly opened file appear edited.
   app_.setCleanSourceText(textEditor_.getText());
   renderCoordinator_.refreshSelectionBoundsCache(app_);
   if (app_.hasDocument()) {
@@ -3644,7 +3642,7 @@ void EditorShell::syncSelectionFromSourceCursorIfNeeded() {
     return;
   }
 
-  const std::string documentSource = CanonicalizeForTextEditor(app_.document().document().source());
+  const std::string documentSource(app_.document().document().source());
   if (textEditor_.getText() != documentSource) {
     return;
   }

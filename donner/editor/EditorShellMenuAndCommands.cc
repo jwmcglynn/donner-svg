@@ -773,21 +773,6 @@ std::optional<std::string> LoadFile(const std::string& filename) {
   return result;
 }
 
-std::string InitialDocumentSyncSource(const EditorShellOptions& options) {
-  if (options.initialSource.has_value()) {
-    return *options.initialSource;
-  }
-  return LoadFile(options.svgPath).value_or("");
-}
-
-std::string CanonicalizeForTextEditor(std::string_view source) {
-  std::string result(source);
-  if (!result.empty() && result.back() == '\n') {
-    result.pop_back();
-  }
-  return result;
-}
-
 std::size_t FirstSourceContentOffset(std::string_view source, std::size_t lineStart) {
   std::size_t offset = std::min(lineStart, source.size());
   while (offset < source.size() && source[offset] != '\n' && source[offset] != '\r' &&

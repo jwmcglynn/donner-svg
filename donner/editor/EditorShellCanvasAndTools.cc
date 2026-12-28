@@ -1039,7 +1039,7 @@ ToolbarPaintState EditorShell::toolbarPaintStateForFrame(bool rendererBusy, bool
   std::optional<std::string_view> sourceForRanges;
   if (*canEditPaint) {
     editorSource = textEditor_.getText();
-    documentSource = CanonicalizeForTextEditor(app_.document().document().source());
+    documentSource = app_.document().document().source();
     if (editorSource == documentSource) {
       sourceForRanges = std::string_view(editorSource);
     }

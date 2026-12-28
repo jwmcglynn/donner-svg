@@ -202,14 +202,6 @@ std::optional<std::size_t> RemapRootChildInsertionToCurrentCloseTag(
   return *workingCloseOffset;
 }
 
-std::string CanonicalizeForTextEditor(std::string_view source) {
-  std::string result(source);
-  if (!result.empty() && result.back() == '\n') {
-    result.pop_back();
-  }
-  return result;
-}
-
 void MarkMirroredDocumentSource(EditorApp& app, std::string_view source,
                                 std::string* previousSourceText,
                                 std::optional<std::string>* lastWritebackSourceText) {
@@ -225,7 +217,7 @@ bool MirrorDocumentSourceIntoTextEditor(EditorApp& app, TextEditor& textEditor,
     return false;
   }
 
-  std::string source = CanonicalizeForTextEditor(app.document().document().source());
+  const std::string source(app.document().document().source());
   const std::string currentText = textEditor.getText();
   if (currentText != source) {
     if (std::optional<SourceMirrorEdit> edit = BuildSingleSourceMirrorEdit(currentText, source)) {
@@ -303,7 +295,7 @@ bool ApplyXMLSourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
     return false;
   }
 
-  const std::string source = CanonicalizeForTextEditor(app.document().document().source());
+  const std::string source(app.document().document().source());
   std::string baselineSource = *previousSourceText;
   std::string workingText = textEditor.getText();
   for (const xml::XMLSourceDelta& delta : sourceDeltas) {
@@ -334,8 +326,8 @@ bool ApplyXMLSourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
   }
 
   if (workingText != source && sourceTextRefused) {
-    // The document cannot hold the text in the pane. Keep both; the next change is compared with
-    // the source of the document.
+    // INVARIANT: The document cannot hold the text in the pane. Keep both; the next change is
+    // compared with the source of the document.
     MarkMirroredDocumentSource(app, source, previousSourceText, lastWritebackSourceText);
     app.syncDirtyFromSource(workingText);
     return true;

@@ -172,29 +172,19 @@ public:
   /**
    * Replace the entire buffer with new text.
    *
+   * \ref getText returns the same bytes. A text that ends with a newline has an empty last line.
+   *
    * @param text The new text to load into the buffer.
    */
   void setText(std::string_view text) {
-    // Clear existing state
-
     lines_.clear();
-
-    // Split on newline and create lines
-    size_t start = 0;
-    while (start < text.size()) {
-      const auto newlinePos = text.find_first_of('\n', start);
-      if (newlinePos == std::string_view::npos) {
-        lines_.push_back(makeLine(text.substr(start)));
-        break;
-      } else {
-        lines_.push_back(makeLine(text.substr(start, newlinePos - start)));
-        start = newlinePos + 1;  // skip the '\n'
-      }
+    std::size_t newline = text.find('\n');
+    while (newline != std::string_view::npos) {
+      lines_.push_back(makeLine(text.substr(0, newline)));
+      text.remove_prefix(newline + 1);
+      newline = text.find('\n');
     }
-
-    if (lines_.empty()) {
-      lines_.emplace_back();  // Always keep at least one line
-    }
+    lines_.push_back(makeLine(text));
     invalidateLineOffsets(/*clearBorrowed=*/true);
   }
 
@@ -330,7 +320,7 @@ public:
   }
 
   /**
-   * Insert text at a given position. Splits lines, handles newlines, etc.
+   * Insert text at a given position. Splits lines at newlines and keeps every other byte.
    *
    * @param where Coordinates where the text should be inserted.
    * @param text The text to insert (can include newlines).
@@ -341,7 +331,6 @@ public:
     UTILS_RELEASE_ASSERT(!lines_.empty());
     invalidateLineOffsets();
 
-    // Calculate initial indentation
     int autoIndentStart =
         indent ? details::CountLeadingWhitespace(lines_[where.line], tabSize_) : 0;
     int charIndex = getCharacterIndex(where);
@@ -351,10 +340,6 @@ public:
     for (size_t i = 0; i < text.length(); ++i) {
       UTILS_RELEASE_ASSERT(!lines_.empty());
 
-      if (text[i] == '\r') {
-        continue;
-      }
-
       if (text[i] == '\n') {
         insertLineAfterSplit(where.line, charIndex);
         ++where.line;
@@ -363,12 +348,10 @@ public:
         ++totalLines;
 
         if (indent) {
-          // Check if the next line is already indented
           bool lineIsAlreadyIndented =
               (i + 1 < text.length() && StringUtils::IsAsciiWhitespace(text[i + 1]) &&
                text[i + 1] != '\n' && text[i + 1] != '\r');
 
-          // Check for unindent on closing brace
           auto nextNonSpace = text.find_first_not_of(" \t", i + 1);
           if (nextNonSpace != std::string_view::npos && text[nextNonSpace] == '}') {
             autoIndent = std::max(0, autoIndent - tabSize_);
@@ -386,7 +369,6 @@ public:
             }
           }
 
-          // Calculate indentation characters
           int tabCount = actualAutoIndent / tabSize_;
           int spaceCount = actualAutoIndent - tabCount * tabSize_;
           if (expandTabsToSpaces_) {
@@ -397,7 +379,6 @@ public:
           charIndex = tabCount + spaceCount;
           where.column = actualAutoIndent;
 
-          // Insert indentation characters
           while (spaceCount-- > 0) {
             lines_[where.line].insert(lines_[where.line].begin(), Glyph(' ', ColorIndex::Default));
           }
@@ -418,7 +399,7 @@ public:
         while (charLen-- > 0 && i < text.length()) {
           line.insert(line.begin() + charIndex++, Glyph(text[i++], ColorIndex::Default));
         }
-        --i;  // Adjust for outer loop increment
+        --i;
 
         where.column += (isTab ? tabSize_ : 1);
       }

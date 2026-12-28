@@ -1006,19 +1006,6 @@ void TextEditorCore::selectAll() {
 // ---------------------------------------------------------------------------
 
 void TextEditorCore::insertText(std::string_view text, bool indent) {
-  // Build a single undo record that covers both the selection
-  // deletion (if any) and the new text insertion. An empty `text`
-  // with a non-empty selection becomes a pure delete (the natural
-  // "replace selection with nothing" form); an empty `text` with no
-  // selection is a no-op and skips the undo entry entirely.
-  //
-  // Pre-refactor (before this fix), this function silently early-
-  // returned on empty text and never deleted the existing selection
-  // before inserting non-empty text either, so every `insertText`
-  // call was effectively dropping selections on the floor and never
-  // landing in the undo buffer. See the `TextEditorTests`
-  // `InsertTextWithSelection` / `DeleteMultipleSelectionsSuccessively`
-  // / `UndoMultipleOperations` regression tests.
   UndoRecord record;
   record.before = state_;
 
@@ -1029,12 +1016,14 @@ void TextEditorCore::insertText(std::string_view text, bool indent) {
     deleteSelection();
   }
 
-  if (!text.empty()) {
+  std::string added(text);
+  std::erase(added, '\r');
+  record.added = added;
+  if (!record.added.empty()) {
     auto pos = getActualCursorCoordinates();
-    record.added = std::string(text);
     record.addedStart = pos;
 
-    const int insertedLines = insertTextAt(pos, text, indent);
+    const int insertedLines = insertTextAt(pos, record.added, indent);
 
     setSelection(pos, pos);
     setCursorPosition(pos);
@@ -1044,7 +1033,6 @@ void TextEditorCore::insertText(std::string_view text, bool indent) {
   }
 
   if (record.added.empty() && record.removed.empty()) {
-    // Nothing actually happened - don't pollute the undo stack.
     return;
   }
 

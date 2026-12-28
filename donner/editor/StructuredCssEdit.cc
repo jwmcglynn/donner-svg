@@ -21,16 +21,6 @@
 namespace donner::editor {
 namespace {
 
-bool MatchesDocumentSource(std::string_view editor, std::string_view document) {
-  // TextBuffer omits one final LF when loading text. The two views must still address
-  // identical bytes everywhere before that terminator.
-  if (editor.size() < document.size()) {
-    std::swap(editor, document);
-  }
-  return editor == document ||
-         (editor.ends_with('\n') && editor.substr(0, editor.size() - 1) == document);
-}
-
 std::optional<SourceByteRange> ByteRange(const std::optional<SourceRange>& range,
                                          std::size_t sourceBytes) {
   if (!range || !range->start.offset || !range->end.offset ||
@@ -740,7 +730,7 @@ std::optional<StructuredCssTarget> FindStructuredCssTargetInternal(EditorApp& ap
   }
   const auto& document = app.document().document();
   const auto access = document.tryReadAccess();
-  if (!access || !MatchesDocumentSource(source, document.source())) {
+  if (!access || source != document.source()) {
     return std::nullopt;
   }
   const auto generation = app.document().documentGeneration();
@@ -785,7 +775,8 @@ bool ApplyStructuredCssEdit(EditorApp& app, DocumentSyncController& sync, TextEd
     return false;
   }
   if (operation == StructuredCssOperation::InsertDeclaration && !target.inlineStyle) {
-    // Only the add action needs the parsed body. Selection and gutter drag use the cached ranges.
+    // INVARIANT: Only the add action needs the parsed body. Selection and gutter drag use the
+    // cached ranges.
     const auto prepared = PrepareDeclarationInsertion(app, source, target);
     const auto edit = prepared ? MakeReplacement(*prepared, operation, replacement) : std::nullopt;
     return edit && ApplyReplacement(app, sync, editor, source, *edit, target.sourceVersion);

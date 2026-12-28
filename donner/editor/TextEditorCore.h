@@ -338,7 +338,7 @@ public:
   /// @param shift Whether Shift is held for indentation behavior.
   void enterCharacter(char32_t character, bool shift);
   /// Insert text at the cursor, optionally applying indentation.
-  /// @param text Text to insert.
+  /// @param text Text to insert. Its carriage returns are dropped.
   /// @param indent Whether to apply indentation to inserted lines.
   void insertText(std::string_view text, bool indent = false);
   /// Insert text at a coordinate and update that coordinate as lines are added.

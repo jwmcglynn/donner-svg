@@ -1858,7 +1858,10 @@ void DeduplicateLinks(std::vector<FocusReferenceLink>* links) {
   *links = std::move(unique);
 }
 
-std::vector<LineRange> HiddenLineRanges(int lineCount, const std::vector<LineRange>& visible) {
+/// Lines of \p source that are not \p visible. The empty line after a final newline is only hidden
+/// together with lines before it, because it has nothing to fold.
+std::vector<LineRange> HiddenLineRanges(std::string_view source, int lineCount,
+                                        const std::vector<LineRange>& visible) {
   std::vector<LineRange> result;
   if (lineCount <= 0) {
     return result;
@@ -1884,7 +1887,8 @@ std::vector<LineRange> HiddenLineRanges(int lineCount, const std::vector<LineRan
     }
   }
 
-  if (cursor < lineCount) {
+  const bool onlyEmptyLastLineLeft = cursor == lineCount - 1 && source.ends_with('\n');
+  if (cursor < lineCount && !onlyEmptyLastLineLeft) {
     result.push_back(LineRange{.startLine = cursor, .endLine = lineCount});
   }
   return result;
@@ -2016,8 +2020,9 @@ FocusPartition ComputeFocusPartition(const svg::SVGDocument& document,
 
 FocusPartition ComputeFocusPartition(const svg::SVGDocument& document,
                                      std::span<const svg::SVGElement> selectedElements) {
-  // Hold a scoped read access for the whole analysis so the nested SVGElement / EntityHandle reads
-  // below are valid under ThreadingMode::ConcurrentDom (read access is reentrant per thread).
+  // INVARIANT: Hold a scoped read access for the whole analysis so the nested SVGElement /
+  // EntityHandle reads below are valid under ThreadingMode::ConcurrentDom (read access is reentrant
+  // per thread).
   [[maybe_unused]] const svg::DocumentReadAccess focusReadAccess = document.readAccess();
   if (!document.hasSourceStore()) {
     return {};
@@ -2091,7 +2096,7 @@ FocusPartition ComputeFocusPartition(const svg::SVGDocument& document,
   visible.insert(visible.end(), partition.referenceColor.begin(), partition.referenceColor.end());
   visible.insert(visible.end(), partition.dimmed.begin(), partition.dimmed.end());
   Normalize(&visible);
-  partition.hidden = HiddenLineRanges(static_cast<int>(lineStarts->size()), visible);
+  partition.hidden = HiddenLineRanges(source, static_cast<int>(lineStarts->size()), visible);
   partition.traversalWork = focusElements.traversalBudget.work();
   partition.resourceLimitExceeded = focusElements.traversalBudget.rejected();
   return partition;
@@ -2100,8 +2105,9 @@ FocusPartition ComputeFocusPartition(const svg::SVGDocument& document,
 std::optional<StyleFocus> ComputeStyleFocusAtSourceOffset(
     const svg::SVGDocument& document, std::size_t sourceOffset,
     std::span<const svg::SVGElement> selection) {
-  // Hold a scoped read access for the whole analysis so the nested SVGElement / EntityHandle reads
-  // below are valid under ThreadingMode::ConcurrentDom (read access is reentrant per thread).
+  // INVARIANT: Hold a scoped read access for the whole analysis so the nested SVGElement /
+  // EntityHandle reads below are valid under ThreadingMode::ConcurrentDom (read access is reentrant
+  // per thread).
   [[maybe_unused]] const svg::DocumentReadAccess focusReadAccess = document.readAccess();
   if (!document.hasSourceStore()) {
     return std::nullopt;
@@ -2173,7 +2179,7 @@ std::optional<StyleFocus> ComputeStyleFocusAtSourceOffset(
   visible.insert(visible.end(), partition.referenceColor.begin(), partition.referenceColor.end());
   visible.insert(visible.end(), partition.dimmed.begin(), partition.dimmed.end());
   Normalize(&visible);
-  partition.hidden = HiddenLineRanges(static_cast<int>(lineStarts->size()), visible);
+  partition.hidden = HiddenLineRanges(source, static_cast<int>(lineStarts->size()), visible);
   partition.traversalWork = focusElements.traversalBudget.work();
   partition.resourceLimitExceeded = focusElements.traversalBudget.rejected();
   return StyleFocus{

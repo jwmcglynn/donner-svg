@@ -152,7 +152,7 @@ bool EditorShell::tryLoadSource(std::string_view source, std::optional<std::stri
   welcomePlaceholderActive_ = false;
   samplePresentationPending_ = false;
   showSamplePicker_ = false;
-  textEditor_.setText(std::string(source));
+  textEditor_.setText(app_.document().document().source());
   textEditor_.resetTextChanged();
   const std::string canonicalSource = textEditor_.getText();
   if (path.has_value()) {
@@ -1215,7 +1215,7 @@ void EditorShell::finishBrowserSave(const BrowserFileDialog::Result& result) {
       saveTarget_ == SaveTarget::Document) {
     const std::string currentSource = textEditor_.getText();
     app_.setCurrentFilePath(result.name);
-    app_.setCleanSourceText(CanonicalizeForTextEditor(*browserSavedSource_));
+    app_.setCleanSourceText(*browserSavedSource_);
     app_.syncDirtyFromSource(currentSource);
     if (app_.document().hasPendingMutations() || app_.document().hasUnmirroredSourceDeltas() ||
         documentSyncController_.hasPendingWritebacks() ||
