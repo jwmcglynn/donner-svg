@@ -6974,8 +6974,8 @@ public:
     char32_t control = 0;
     /// Line of a wrapped or multi-line layout, counted over the whole text.
     uint32_t line = 0;
-    /// Lines between this line and the one that holds the last absolute block position.
-    uint32_t lineOffset = 0;
+    /// Distance from the line that holds the last absolute block position to this line.
+    double lineDistance = 0;
   };
   struct Span {
     size_t byte = 0;
@@ -11848,10 +11848,10 @@ private:
       return wrapped_;
     }
     if (newLine) {
-      const double offset = static_cast<double>(character.lineOffset) * lineLayoutHeight();
+      const double distance = character.lineDistance;
       const bool vertical = isVertical(params_.writingMode);
       const bool leftward = vertical && params_.writingMode != WritingMode::VerticalLr;
-      const double cross = pen.blockOrigin + (leftward ? -offset : offset);
+      const double cross = pen.blockOrigin + (leftward ? -distance : distance);
       pen.x = vertical ? cross : pen.lineOrigin;
       pen.y = vertical ? pen.lineOrigin : cross;
     }
@@ -12004,6 +12004,7 @@ private:
                          bidiCellGap(cells.cell(index - 1), cells.cell(index));
         if (previous.run != item.run) {
           applyBoundaryWhiteSpace(previous);
+          item.forceBreakBefore = text_.spans[item.run].forceWrapBreakBefore;
         }
       }
       cells.items.push_back(item);
@@ -12047,11 +12048,15 @@ private:
     const auto lineBegin = [&](size_t cell) {
       return firstBidiLineCharacter(bidiPlacements_[cells.cell(cell).front()].character);
     };
+    const double lineHeight = lineLayoutHeight();
+    const double firstLineHeight =
+        resolveFirstLineHeight(lineHeight, FirstWrappedLineRuns(cells.items, runs_.size()));
     for (size_t cell = 0; cell < cells.items.size(); ++cell) {
       const size_t end = cell + 1 < cells.items.size() ? lineBegin(cell + 1) : characters.size();
       for (size_t index = lineBegin(cell); index < end; ++index) {
         characters[index].line = static_cast<uint32_t>(cells.items[cell].line);
-        characters[index].lineOffset = static_cast<uint32_t>(cells.items[cell].lineOffset);
+        characters[index].lineDistance =
+            WrappedLineOffset(cells.items[cell], lineHeight, firstLineHeight);
       }
     }
   }
@@ -12089,6 +12094,7 @@ private:
     BidiCells cells = collectBidiCells();
     const size_t lineCount =
         AssignWrappingLines(cells.items, params_.inlineSizePx, TextAreaIndent(params_));
+    RecordFirstWrapBreak(runs_, cells.items, firstWrapBreak_);
     RecordAnchorExclusions(runs_, text_, cells.items,
                            ExcludedWrappingItems(cells.items, lineCount, params_.inlineSizePx),
                            &anchorExclusions_);
