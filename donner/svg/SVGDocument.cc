@@ -1777,6 +1777,29 @@ bool SVGDocument::dispatchAnimationEvent(std::string_view name, const SVGElement
   return true;
 }
 
+bool SVGDocument::dispatchAnimationEventToPath(std::string_view name,
+                                               std::span<const SVGElement> path) {
+  DocumentMutationBatch mutation(*documentState_, true);
+  Registry& registry = mutation.access().registry();
+  std::vector<Entity> entities;
+  for (const SVGElement& element : path) {
+    if (element.handle_.unsafeRegistry() == &registry) {
+      entities.push_back(element.unsafeEntityHandle().entity());
+    }
+  }
+  if (entities.size() != path.size() ||
+      registry.ctx().get<components::ResourceManagerContext>().processingMode() !=
+          ProcessingMode::DynamicInteractive ||
+      !components::AnimationSystem().dispatchEventToPath(
+          registry, entities, name,
+          registry.ctx().get<components::SVGDocumentContext>().documentTime)) {
+    mutation.cancel();
+    return false;
+  }
+  components::RenderingContext(registry).invalidateRenderTree();
+  return true;
+}
+
 bool SVGDocument::beginAnimation(const SVGElement& animation, double offset) {
   return scheduleAnimationBoundary(animation, offset, true);
 }
