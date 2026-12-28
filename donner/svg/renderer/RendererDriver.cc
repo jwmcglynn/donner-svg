@@ -4457,8 +4457,11 @@ std::size_t EstimateComputedTextCopyBytes(const components::ComputedTextComponen
       bytes, SaturatingMulCopyBytes(
                  text.ownerSpanRanges.size(),
                  sizeof(Entity) + sizeof(components::ComputedTextComponent::OwnerSpanRange)));
-  return SaturatingAddCopyBytes(bytes, SaturatingMulCopyBytes(text.textLengthOwnerFontSizes.size(),
-                                                              sizeof(Entity) + sizeof(Lengthd)));
+  bytes = SaturatingAddCopyBytes(bytes, SaturatingMulCopyBytes(text.textLengthOwnerFontSizes.size(),
+                                                               sizeof(Entity) + sizeof(Lengthd)));
+  return SaturatingAddCopyBytes(
+      bytes, SaturatingMulCopyBytes(text.textLengthOwnerFontMetrics.size(),
+                                    sizeof(Entity) + sizeof(std::shared_ptr<const FontMetrics>)));
 }
 
 /// Checks cancellation and charges a local \ref components::ComputedTextComponent copy against
@@ -4551,6 +4554,7 @@ void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
   components::ComputedTextComponent* workingText = &text;
   if (text.needsWrappedFirstLineTrim) {
     if (!ReserveLocalTextCopy(text, textFrameCache, params.shouldCancel)) {
+      preparedRoot.prepared = !IsDrawCancelled(params.shouldCancel);
       return;
     }
     localTextCopy.emplace(text);
