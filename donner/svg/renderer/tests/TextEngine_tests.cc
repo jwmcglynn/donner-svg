@@ -7369,9 +7369,16 @@ TEST(TextEngineTest, FirstLetterTypographyPreservesTspanBaselineShiftMetrics) {
   const std::vector<double> inheritedShiftY = runCase("font-size: 40px;");
   EXPECT_THAT(inheritedShiftY, ElementsAre(DoubleNear(40.0, 1e-4), DoubleNear(40.0, 1e-4)));
 
-  // When ::first-letter declares baseline-shift itself, A uses its 40px * 50% = 20px pseudo shift.
+  // SPEC: CSS Pseudo-Elements 4 section 2.2.3: the box of ::first-letter is inside the tspan. Its
+  // own shift of 40px * 50% = 20px adds to the shift of the tspan.
   const std::vector<double> pseudoShiftY = runCase("font-size: 40px; baseline-shift: 50%;");
-  EXPECT_THAT(pseudoShiftY, ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(40.0, 1e-4)));
+  EXPECT_THAT(pseudoShiftY, ElementsAre(DoubleNear(20.0, 1e-4), DoubleNear(40.0, 1e-4)));
+  EXPECT_THAT(runCase("baseline-shift: -10px;"),
+              ElementsAre(DoubleNear(50.0, 1e-4), DoubleNear(40.0, 1e-4)))
+      << "a shift down takes the letter back to the baseline of the text element";
+  EXPECT_THAT(runCase("baseline-shift: 0;"),
+              ElementsAre(DoubleNear(40.0, 1e-4), DoubleNear(40.0, 1e-4)))
+      << "a shift of zero leaves the letter on the baseline of the tspan";
 }
 
 TEST(TextEngineTest, FirstLinePseudoFontFamilyListIsSharedAcrossChunks) {
