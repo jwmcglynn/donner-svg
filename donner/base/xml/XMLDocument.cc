@@ -4,6 +4,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -1071,6 +1072,25 @@ std::string SerializeAttributeInsertion(std::string_view source, std::size_t ins
   return result;
 }
 
+/// Text that adds \p attributes to an opening tag at \p insertionOffset, or `std::nullopt` if XML
+/// cannot represent one of the values.
+std::optional<std::string> SerializeNewAttributes(std::string_view source,
+                                                  std::size_t insertionOffset,
+                                                  std::span<const XMLNewAttribute> attributes) {
+  std::string result;
+  for (const XMLNewAttribute& attribute : attributes) {
+    const std::optional<RcString> escapedValue = EscapeAttributeValue(attribute.value, '"');
+    if (!escapedValue.has_value()) {
+      return std::nullopt;
+    }
+    result += result.empty() ? SerializeAttributeInsertion(source, insertionOffset, attribute.name,
+                                                           *escapedValue)
+                             : SerializeAttributeInsertion(result, result.size(), attribute.name,
+                                                           *escapedValue);
+  }
+  return result;
+}
+
 std::optional<SourceEditRange> GetAttributeRemovalRange(const XMLDocument& document,
                                                         const XMLNode& node,
                                                         const XMLQualifiedName& name) {
@@ -1706,10 +1726,10 @@ UntouchedNodeRanges CollectUntouchedNodes(const XMLNode& root, SourceEditRange r
 }
 
 /// Ranges of all descendants of \p root in the current source, as offsets from \p base, which is
-/// not behind the start of \p root.
-UntouchedNodeRanges CollectDescendantRanges(const XMLNode& root, std::size_t base) {
-  return CollectUntouchedNodes(root, SourceEditRange{.start = 0, .end = base},
-                               /*insertedLength=*/0);
+/// not behind the start of \p root. The offsets are moved by \p insertedLength.
+UntouchedNodeRanges CollectDescendantRanges(const XMLNode& root, std::size_t base,
+                                            std::size_t insertedLength = 0) {
+  return CollectUntouchedNodes(root, SourceEditRange{.start = 0, .end = base}, insertedLength);
 }
 
 /// Pairs the existing children of an element with the children that a reparse produced for it.
@@ -4238,6 +4258,35 @@ SourceEditRange ComputeEffectiveRemovalRange(std::string_view source,
   return effectiveRemoval;
 }
 
+/// Source text of a node that moves to another place.
+struct MovedNodeSource {
+  std::string text;                 //!< Text of the node with its new attributes.
+  std::size_t attributeLength = 0;  //!< Length of the new attributes, which are in the opening tag.
+};
+
+/// Read the source of \p node at \p range and add \p attributes to its opening tag. Returns
+/// `std::nullopt` if the tag has no known place or a value cannot be written.
+std::optional<MovedNodeSource> ReadMovedNodeSource(const XMLDocument& document, const XMLNode& node,
+                                                   const SourceEditRange& range,
+                                                   std::span<const XMLNewAttribute> attributes) {
+  const std::string_view source = document.source();
+  MovedNodeSource moved{.text = std::string(source.substr(range.start, range.end - range.start))};
+  if (attributes.empty()) {
+    return moved;
+  }
+  const std::optional<std::size_t> tagEnd = GetAttributeInsertionOffset(document, node);
+  if (!tagEnd.has_value() || *tagEnd < range.start || *tagEnd > range.end) {
+    return std::nullopt;
+  }
+  const std::optional<std::string> added = SerializeNewAttributes(source, *tagEnd, attributes);
+  if (!added.has_value()) {
+    return std::nullopt;
+  }
+  moved.text.insert(*tagEnd - range.start, *added);
+  moved.attributeLength = added->size();
+  return moved;
+}
+
 bool ApplyMovedNodeSourceDeltas(XMLDocument& document, XMLSourceStore* store, XMLNode parent,
                                 const SourceEditRange& removalRange,
                                 const SourceEditRange& effectiveRemoval,
@@ -4269,6 +4318,17 @@ bool ApplyMovedNodeSourceDeltas(XMLDocument& document, XMLSourceStore* store, XM
     return true;
   }
 
+  // INVARIANT: The moved text can be longer than the removed text. Check its size before the
+  // removal, so that a refused move changes nothing.
+  const std::size_t keptLength = document.source().size() - effectiveRemovalLength -
+                                 appliedInsertionPlan.replacementLength;
+  if (!ProspectiveFragmentFits(keptLength, replacement.size(),
+                               store->resourceLimits().maximumSourceSize)) {
+    result.diagnostic = MakeEditDiagnostic(
+        "Structural edit exceeds the document input-size limit", diagnosticRange);
+    return false;
+  }
+
   std::optional<XMLSourceDelta> removeDelta =
       store->replace(effectiveRemoval.start, effectiveRemovalLength, std::string_view());
   if (!removeDelta.has_value()) {
@@ -4296,8 +4356,9 @@ bool ApplyMovedNodeSourceDeltas(XMLDocument& document, XMLSourceStore* store, XM
 
 }  // namespace
 
-ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
-                                              std::optional<XMLNode> referenceNode) {
+ApplySourceEditResult XMLDocument::insertNode(
+    XMLNode parent, XMLNode node, std::optional<XMLNode> referenceNode,
+    std::span<const XMLNewAttribute> movedNodeAttributes) {
   ApplySourceEditResult result;
   result.scope = ReparseScope::ElementSubtree;
 
@@ -4328,8 +4389,8 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
     return result;
   }
 
-  // Rebuilding the children of the node removes them before it reuses or reads them. Nodes that an
-  // earlier edit removed stay until the end, because an argument can be one of them.
+  // INVARIANT: Rebuilding the children of the node removes them before it reuses or reads them.
+  // Nodes that an earlier edit removed stay until the end, because an argument can be one of them.
   auto& treeMutations = registry_->ctx().get<donner::components::TreeMutationContext>();
   std::shared_ptr<void> removedNodes = treeMutations.retainRemovedNodes();
 
@@ -4372,12 +4433,17 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
       return result;
     }
 
-    const std::string serialized(
-        source().substr(removalRange->start, removalRange->end - removalRange->start));
+    const std::optional<MovedNodeSource> moved =
+        ReadMovedNodeSource(*this, node, *removalRange, movedNodeAttributes);
+    if (!moved.has_value()) {
+      result.diagnostic = MakeEditDiagnostic("Cannot add attributes to the moved node",
+                                             MakeNodeDiagnosticRange(node));
+      return result;
+    }
+    const std::string& serialized = moved->text;
 
-    // Absorb the newline and indentation that put the node on its own line so moving it out
-    // does not leave an orphaned, over-indented blank line behind. The serialized bytes above
-    // are the node itself; the expanded range is only what gets deleted from the old spot.
+    // INVARIANT: Only the removal takes the newline and indentation before the node along, so that
+    // no blank line is left behind. The moved text is the node itself.
     const SourceEditRange effectiveRemoval = ComputeEffectiveRemovalRange(source(), *removalRange);
 
     std::optional<NodeInsertionPlan> insertionPlan = GetNodeInsertionPlan(
@@ -4398,7 +4464,7 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
     ParseResult<StructuralReparse> parsedMoved = ParseStructuralSubtree(
         *this, parent, node, serialized, *removalRange, MakeNodeDiagnosticRange(node),
         "Moved source did not produce an element",
-        CollectDescendantRanges(node, removalRange->start));
+        CollectDescendantRanges(node, removalRange->start, moved->attributeLength));
     if (parsedMoved.hasError()) {
       result.diagnostic = std::move(parsedMoved).error();
       return result;

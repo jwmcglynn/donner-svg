@@ -425,8 +425,9 @@ public:
    *
    * SVG elements stay in the SVG namespace, also where their prefix has another meaning. An element
    * that is new in the source can get another prefix, as \ref SVGElement::CreateElement describes.
-   * An element that moves within the source keeps its names and gets the `xmlns` attributes that it
-   * needs.
+   * An element that moves within the source keeps its names and gets the `xmlns` attributes that
+   * the names of SVG elements in it need. Prefixes that only other names use, such as that of an
+   * `xlink:href` attribute, must be declared at the new place.
    *
    * @param parent Element that receives \p element as a child.
    * @param element Element to insert.

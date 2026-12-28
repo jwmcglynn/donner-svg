@@ -315,8 +315,8 @@ public:
    *
    * In a document that was parsed from source, the element also stays in the SVG namespace when it
    * is inserted at a place where its prefix, or a name without a prefix, has another meaning. Its
-   * \ref tagName then gets a prefix that means the SVG namespace there. If there is none, the
-   * element gets an `xmlns` attribute that declares its own prefix.
+   * \ref tagName then gets a prefix that means the SVG namespace there. If there is none, it gets
+   * no prefix, and the element gets an `xmlns` attribute.
    *
    * @param document Containing document.
    * @param tagName Tag name, with an optional namespace prefix.
