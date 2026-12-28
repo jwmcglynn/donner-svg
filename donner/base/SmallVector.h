@@ -194,29 +194,23 @@ public:
    * @return Iterator to the inserted element.
    */
   iterator insert(const_iterator pos, const T& value) {
-    size_t index = pos - begin();
-    if (index > size_) {
-      index = size_;
-    }
-
-    // Ensure we have capacity for one more element
-    ensureCapacity(size_ + 1);
-
-    // If we're not inserting at the end, shift elements to make room
-    if (index < size_) {
-      // Move existing elements forward by one position
-      for (size_t i = size_; i > index; --i) {
-        new (data() + i) T(std::move(data()[i - 1]));
-        if constexpr (!std::is_trivially_destructible_v<T>) {
-          data()[i - 1].~T();
-        }
-      }
-    }
-
-    // Place the new element
+    const size_t index = openGap(pos);
     new (data() + index) T(value);
     ++size_;
+    return begin() + index;
+  }
 
+  /**
+   * Moves an element into the specified position.
+   *
+   * @param pos Iterator to the position where the element will be inserted.
+   * @param value The value to move from.
+   * @return Iterator to the inserted element.
+   */
+  iterator insert(const_iterator pos, T&& value) {
+    const size_t index = openGap(pos);
+    new (data() + index) T(std::move(value));
+    ++size_;
     return begin() + index;
   }
 
@@ -399,6 +393,20 @@ public:
   }
 
 private:
+  /// Moves the elements from \p pos on back by one place, and returns the index of the free place.
+  /// The caller must construct an element there and increase the size.
+  std::size_t openGap(const_iterator pos) {
+    const std::size_t index = std::min<std::size_t>(pos - begin(), size_);
+    ensureCapacity(size_ + 1);
+    for (std::size_t i = size_; i > index; --i) {
+      new (data() + i) T(std::move(data()[i - 1]));
+      if constexpr (!std::is_trivially_destructible_v<T>) {
+        data()[i - 1].~T();
+      }
+    }
+    return index;
+  }
+
   T* shortDataPtr(std::size_t index) {
     return reinterpret_cast<T*>(data_.shortData.data + (index * sizeof(T)));
   }

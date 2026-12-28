@@ -50,4 +50,13 @@ public:
 bool IsTextHidden(EntityHandle handle, bool parentHidden,
                   const ConditionalProcessingContext& context);
 
+/**
+ * Unicode general categories Ps, Pe, Pi, Pf, Po that CSS Pseudo-Elements 4 Section 2.2.1
+ * attaches to `::first-letter` when immediately preceding or following the first typographic
+ * letter unit.
+ *
+ * @param cp Unicode codepoint to classify.
+ */
+bool IsFirstLetterPunctuation(char32_t cp);
+
 }  // namespace donner::svg::components

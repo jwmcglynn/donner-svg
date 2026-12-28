@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -29,6 +30,13 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/DonnerController.h"
+#include "donner/svg/SVGAccessibilityQuery.h"
+#include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGImageElement.h"
+#include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/IdComponent.h"
@@ -41,12 +49,14 @@
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleCascadeMetrics.h"
+#include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/tests/ComputedStyleSnapshot.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/TextTier.h"
+#include "donner/svg/text/tests/TextTierTestUtils.h"
 #include "embed_resources/PublicSansFont.h"
 
 using testing::ElementsAre;
@@ -3691,6 +3701,315 @@ TEST_F(RenderingContextContextPaintTest, NestedUseTakesInnermostContext) {
     EXPECT_THAT(instance.resolvedStroke, IsSolidPaint(css::Color(css::RGBA(0, 0, 0xFF, 0xFF))));
   }
   EXPECT_EQ(matched, 2);
+}
+
+namespace {
+
+/// Runs \p query and returns the declaration bytes that it charges for pseudo-element styles.
+std::size_t PseudoStyleBytesOf(Registry& registry, const std::function<void()>& query) {
+  StyleResourceBudget budget;
+  const StyleResourceBudget::OwnerScope owner(budget);
+  const StyleResourceBudget::ActiveRegistryScope active(budget, registry);
+  query();
+  return budget.declarationByteWork();
+}
+
+}  // namespace
+
+/// Every public query that measures reused text has its own allowance for pseudo-element styles.
+/// One that used the budget of the document would stop applying them after enough repeats.
+TEST_F(RenderingContextTest, QueriesOfReusedTextLeaveDocumentStyleBudgetUnchanged) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg id="root" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <style>text::first-letter { font-size: 100px; stroke: red; stroke-width: 4px; }</style>
+      <defs><text id="t" x="10" y="100" font-size="10">AAAA</text></defs>
+      <g id="uses"><use id="u" href="#t"/><use href="#t"/></g>
+      <g id="turned" style="transform: rotate(10deg); transform-box: fill-box"><use href="#t"/></g>
+    </svg>
+  )svg");
+  Registry& registry = document.registry();
+  RenderingContext context(registry);
+  context.instantiateRenderTree(false, warningSink_);
+
+  const auto element = [&](std::string_view selector) {
+    return document.querySelector(selector)->cast<SVGGraphicsElement>();
+  };
+  const SVGGraphicsElement text = element("#t");
+  const SVGGraphicsElement use = element("#u");
+  const Entity useEntity = use.unsafeEntityHandle().entity();
+  const std::array<Entity, 1> lightEntities{text.unsafeEntityHandle().entity()};
+  const Vector2d point(30, 60);
+  const Box2d rect({20, 50}, {40, 70});
+  const std::vector<Entity> hits = context.findAllIntersecting(point);
+  ASSERT_THAT(hits, testing::Not(testing::IsEmpty()));
+
+  struct Query {
+    std::string_view name;
+    std::function<void()> run;
+  };
+  const std::vector<Query> queries{
+      {"findIntersecting", [&] { (void)context.findIntersecting(point); }},
+      {"findAllIntersecting", [&] { (void)context.findAllIntersecting(point); }},
+      {"findIntersectingRect", [&] { (void)context.findIntersectingRect(rect); }},
+      {"captureHitGeometry", [&] { (void)context.captureHitGeometry(); }},
+      {"getWorldBounds", [&] { (void)context.getWorldBounds(hits.back()); }},
+      {"useWorldBounds", [&] { (void)context.useWorldBounds(useEntity); }},
+      {"sharedUseWorldBounds", [&] { (void)context.sharedUseWorldBounds(useEntity); }},
+      {"useContentWorldBounds",
+       [&] { (void)context.useContentWorldBounds(useEntity, lightEntities); }},
+      {"sharedUseContentWorldBounds",
+       [&] { (void)context.sharedUseContentWorldBounds(useEntity, lightEntities); }},
+      {"findUseIntersections", [&] { (void)context.findUseIntersections(useEntity, rect); }},
+      {"getBBox", [&] { (void)element("#uses").getBBox({.stroke = true}); }},
+      {"transform", [&] { (void)element("#turned").transform(); }},
+      {"getCTM", [&] { (void)element("#turned").getCTM(); }},
+      {"getScreenCTM", [&] { (void)element("#turned").getScreenCTM(); }},
+      {"getIntersectionList", [&] { (void)document.svgElement().getIntersectionList(rect); }},
+      {"checkIntersection",
+       [&] { (void)document.svgElement().checkIntersection(element("#uses"), rect); }},
+      {"textOccurrenceGeometry",
+       [&] {
+         (void)DonnerController(document).textOccurrenceGeometry(use, text.cast<SVGTextElement>());
+       }},
+      {"ComputeAccessibilityTree", [&] { (void)ComputeAccessibilityTree(document); }},
+  };
+  for (const Query& query : queries) {
+    SCOPED_TRACE(query.name);
+    query.run();
+    const auto* documentBudget = registry.ctx().find<StyleResourceBudget>();
+    ASSERT_THAT(documentBudget, NotNull());
+    const std::size_t before = documentBudget->declarationByteWork();
+    query.run();
+    EXPECT_THAT(documentBudget->declarationByteWork(), Eq(before));
+    EXPECT_THAT(PseudoStyleBytesOf(registry, query.run), Gt(0u))
+        << "This query resolves no pseudo-element style, so the check above shows nothing.";
+  }
+}
+
+/// Moving an element discards its cached transform, but it does not restyle the document and so
+/// does not reset the document's budget. Each query after a move needs its own allowance.
+TEST_F(RenderingContextTest, TransformQueriesAfterMovesLeaveDocumentStyleBudgetUnchanged) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <style>text::first-letter { font-size: 100px; }</style>
+      <defs>
+        <text id="t" x="10" y="100" font-size="10">AAAA</text>
+        <clipPath id="clip"><rect width="50" height="50"/></clipPath>
+      </defs>
+      <g id="moved" style="transform-box: fill-box" clip-path="url(#clip)">
+        <use id="inner" href="#t"/>
+        <rect id="box" width="20" height="20"/>
+        <image id="picture" width="20" height="20"/>
+      </g>
+    </svg>
+  )svg");
+  Registry& registry = document.registry();
+  RenderingContext context(registry);
+  context.instantiateRenderTree(false, warningSink_);
+
+  const SVGGeometryElement box = document.querySelector("#box")->cast<SVGGeometryElement>();
+  const SVGImageElement picture = document.querySelector("#picture")->cast<SVGImageElement>();
+  SVGGraphicsElement moved = document.querySelector("#moved")->cast<SVGGraphicsElement>();
+  const SVGGraphicsElement inner = document.querySelector("#inner")->cast<SVGGraphicsElement>();
+  double offset = 0.0;
+  const auto move = [&] { moved.setTransform(Transform2d::Translate(++offset, 0.0)); };
+
+  struct Query {
+    std::string_view name;
+    std::function<void()> run;
+  };
+  const std::vector<Query> queries{
+      {"elementFromWorld",
+       [&] {
+         move();
+         (void)moved.elementFromWorld();
+       }},
+      {"localTransformForDocumentPose",
+       [&] {
+         move();
+         EXPECT_THAT(inner.localTransformForDocumentPose(Transform2d()),
+                     testing::Optional(testing::_));
+       }},
+      {"resolvedSimpleClipPathOutline",
+       [&] {
+         move();
+         EXPECT_THAT(moved.resolvedSimpleClipPathOutline(128, 256, 16384),
+                     testing::Optional(testing::_));
+       }},
+      {"SVGGeometryElement::worldBounds",
+       [&] {
+         move();
+         EXPECT_THAT(box.worldBounds(), testing::Optional(testing::_));
+       }},
+      {"SVGGeometryElement::isPointInStroke",
+       [&] {
+         move();
+         (void)box.isPointInStroke(Vector2d());
+       }},
+      {"SVGImageElement::worldBounds",
+       [&] {
+         move();
+         EXPECT_THAT(picture.worldBounds(), testing::Optional(testing::_));
+       }},
+  };
+  for (const Query& query : queries) {
+    SCOPED_TRACE(query.name);
+    query.run();
+    const auto* documentBudget = registry.ctx().find<StyleResourceBudget>();
+    ASSERT_THAT(documentBudget, NotNull());
+    const std::size_t before = documentBudget->declarationByteWork();
+    query.run();
+    EXPECT_THAT(documentBudget->declarationByteWork(), Eq(before));
+    EXPECT_THAT(PseudoStyleBytesOf(registry, query.run), Gt(0u))
+        << "This query resolves no pseudo-element style, so the check above shows nothing.";
+  }
+}
+
+/// The transform of an element that is not rendered is computed by the query itself, not by the
+/// preparation before it. That measures the text of a sibling again after each move.
+/// The `<a>` is needed: a `<use>` in `<defs>` with only `<g>` elements between them has no shadow
+/// tree, so its text would not be measured.
+TEST_F(RenderingContextTest, QueriesNextToUnrenderedTextLeaveDocumentStyleBudgetUnchanged) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <style>text::first-letter { font-size: 100px; }</style>
+      <defs><text id="t" x="10" y="100" font-size="10">AAAA</text></defs>
+      <g id="moved">
+        <defs>
+          <g transform="scale(2)" style="transform-box: fill-box">
+            <a><use href="#t"/></a>
+            <rect id="source" width="20" height="20"/>
+            <svg id="nested" width="20" height="20"><rect id="inside" width="5" height="5"/></svg>
+          </g>
+        </defs>
+        <use id="u" href="#source"/>
+        <use id="other" href="#source"/>
+      </g>
+    </svg>
+  )svg");
+  Registry& registry = document.registry();
+  RenderingContext context(registry);
+  context.instantiateRenderTree(false, warningSink_);
+
+  SVGGraphicsElement moved = document.querySelector("#moved")->cast<SVGGraphicsElement>();
+  const SVGUseElement use = document.querySelector("#u")->cast<SVGUseElement>();
+  const SVGSVGElement nested = document.querySelector("#nested")->cast<SVGSVGElement>();
+  const SVGElement inside = *document.querySelector("#inside");
+  double offset = 0.0;
+  const auto move = [&] { moved.setTransform(Transform2d::Translate(++offset, 0.0)); };
+
+  struct Query {
+    std::string_view name;
+    std::function<void()> run;
+  };
+  const std::vector<Query> queries{
+      {"instanceReference",
+       [&] {
+         move();
+         EXPECT_THAT(use.instanceReference(), testing::Optional(testing::_));
+       }},
+      {"sharedInstanceTransforms",
+       [&] {
+         move();
+         EXPECT_THAT(use.sharedInstanceTransforms(), testing::SizeIs(1));
+       }},
+      {"checkIntersection",
+       [&] {
+         move();
+         (void)nested.checkIntersection(inside, Box2d::FromXYWH(0, 0, 10, 10));
+       }},
+  };
+  for (const Query& query : queries) {
+    SCOPED_TRACE(query.name);
+    query.run();
+    const auto* documentBudget = registry.ctx().find<StyleResourceBudget>();
+    ASSERT_THAT(documentBudget, NotNull());
+    const std::size_t before = documentBudget->declarationByteWork();
+    const auto fullRebuilds = registry.ctx().get<RenderTreeState>().counters.fullRebuilds;
+    query.run();
+    EXPECT_THAT(documentBudget->declarationByteWork(), Eq(before));
+    EXPECT_THAT(registry.ctx().get<RenderTreeState>().counters.fullRebuilds, Eq(fullRebuilds))
+        << "A full rebuild resets the budget, so the check above shows nothing.";
+    EXPECT_THAT(PseudoStyleBytesOf(registry, query.run), Gt(0u))
+        << "This query resolves no pseudo-element style, so the check above shows nothing.";
+  }
+}
+
+namespace {
+
+constexpr int kReusedTexts = 8;
+
+/// A text whose first letter is ten times larger than the text, and \p uses that refer to it.
+std::string ReusedEnlargedLetterSource(std::string_view uses) {
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 200">
+      <style>text::first-letter { font-size: 100px; }</style>
+      <defs><text id="t" x="10" y="100" font-size="10">A</text></defs>)svg" +
+         std::string(uses) + "</svg>";
+}
+
+/// Gives the document, and so each of its queries, an allowance of \p bytes for style work.
+void LimitDeclarationBytes(Registry& registry, std::size_t bytes) {
+  StyleResourceBudget::Limits limits;
+  limits.declarationByteWork = bytes;
+  registry.ctx().erase<StyleResourceBudget>();
+  registry.ctx().emplace<StyleResourceBudget>(limits);
+}
+
+}  // namespace
+
+/// A hit test over many `<use>` elements has one allowance for all of them, not one for each.
+TEST_F(RenderingContextTest, HitTestOverManyUsesHasOnePseudoStyleAllowance) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  std::string uses;
+  for (int i = 0; i < kReusedTexts; ++i) {
+    uses += R"(<use href="#t"/>)";
+  }
+  SVGDocument document = ParseSVG(ReusedEnlargedLetterSource(uses));
+  Registry& registry = document.registry();
+  RenderingContext context(registry);
+  context.instantiateRenderTree(false, warningSink_);
+
+  // Only the enlarged letter covers this point.
+  const auto hits = [&] { return context.findAllIntersecting(Vector2d(30, 60)); };
+  ASSERT_THAT(hits(), testing::SizeIs(kReusedTexts));
+  const std::size_t allBytes = PseudoStyleBytesOf(registry, [&] { (void)hits(); });
+  ASSERT_THAT(allBytes, Gt(0u));
+
+  LimitDeclarationBytes(registry, allBytes / 2);
+  const std::vector<Entity> limitedHits = hits();
+  EXPECT_THAT(limitedHits,
+              testing::SizeIs(testing::AllOf(Gt(0u), Lt(static_cast<std::size_t>(kReusedTexts)))));
+  EXPECT_THAT(hits(), testing::ElementsAreArray(limitedHits))
+      << "The next query starts with a new allowance.";
+}
+
+/// The same holds for the bounding box of a group.
+TEST_F(RenderingContextTest, BBoxOverManyUsesHasOnePseudoStyleAllowance) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  std::string uses = R"(<g id="row">)";
+  for (int i = 0; i < kReusedTexts; ++i) {
+    uses += "<use href=\"#t\" x=\"" + std::to_string(200 * i) + "\"/>";
+  }
+  uses += "</g>";
+  SVGDocument document = ParseSVG(ReusedEnlargedLetterSource(uses));
+  Registry& registry = document.registry();
+  RenderingContext(registry).instantiateRenderTree(false, warningSink_);
+
+  const auto rowWidth = [&] {
+    return document.querySelector("#row")->cast<SVGGraphicsElement>().getBBox().width();
+  };
+  const double fullWidth = rowWidth();
+  const std::size_t allBytes = PseudoStyleBytesOf(registry, [&] { (void)rowWidth(); });
+  ASSERT_THAT(allBytes, Gt(0u));
+
+  // The last letter in the row is then measured without its pseudo-element style.
+  LimitDeclarationBytes(registry, allBytes / 2);
+  const double limitedWidth = rowWidth();
+  EXPECT_THAT(limitedWidth, Lt(fullWidth));
+  EXPECT_THAT(rowWidth(), Eq(limitedWidth)) << "The next query starts with a new allowance.";
 }
 
 }  // namespace donner::svg::components
