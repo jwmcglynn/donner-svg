@@ -10,8 +10,10 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/SVGTextElement.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -22,6 +24,7 @@
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/OpenTypeSvgGlyph.h"
+#include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 #include "embed_resources/PublicSansFont.h"
 #include "embed_resources/RobotoFont.h"
@@ -484,6 +487,53 @@ TEST(RendererSnapshotTests, DecorationMetadataReplaysConcurrentlyWithoutSourceBu
   EXPECT_EQ(first.get(), 1u);
   EXPECT_EQ(second.get(), 1u);
   EXPECT_FALSE(sourceFamily->securityStats().rejected);
+}
+
+// The box of the text element, to which the tspan aligns, has the size after `font-size-adjust`. A
+// draw that lays the text out itself, with no earlier measurement, places the tspan the same way.
+TEST(RendererSnapshotTests, LineAlignedTextIsDrawnWhereItIsMeasured) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto makeDocument = [](std::string_view adjust) {
+    return MakeDocument("<text id='t' x='10' y='100' style='font-size:20px;font-size-adjust:" +
+                        std::string(adjust) +
+                        "'><tspan style='font-size:10px;font-size-adjust:none;vertical-align:top'>A"
+                        "</tspan></text><use href='#t'/>");
+  };
+  const auto measuredBaseline = [&](std::string_view adjust) {
+    SVGDocument document = makeDocument(adjust);
+    const auto text = document.querySelector("#t")->cast<SVGTextElement>();
+    return ValueOrTestFailure(text.getStartPositionOfChar(0)).y;
+  };
+  const double measured = measuredBaseline("1");
+  ASSERT_THAT(measured, testing::Lt(measuredBaseline("none") - 1.0))
+      << "the adjustment makes the box of the text element taller";
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  std::vector<double> drawn;
+  ON_CALL(renderer, drawText(_, _, _))
+      .WillByDefault([&](Registry& registry, const components::ComputedTextComponent& text,
+                         const TextParams& params) {
+        const TextDrawGeometry geometry =
+            PrepareTextDrawGeometry(registry, text, params, registry.ctx().get<TextEngine>());
+        for (const TextRun& run : geometry.runs) {
+          for (const TextGlyph& glyph : run.glyphs) {
+            drawn.push_back(glyph.yPosition);
+          }
+        }
+      });
+  const auto isMeasured = testing::DoubleNear(measured, 1e-3);
+  RendererDriver driver(renderer);
+  {
+    SVGDocument document = makeDocument("1");
+    driver.draw(document);
+    EXPECT_THAT(drawn, testing::ElementsAre(isMeasured, isMeasured)) << "the text and its copy";
+  }
+
+  SVGDocument document = makeDocument("1");
+  const RenderSnapshot snapshot = driver.captureRenderSnapshot(document);
+  drawn.clear();
+  driver.draw(snapshot);
+  EXPECT_THAT(drawn, testing::ElementsAre(isMeasured, isMeasured)) << "a replayed snapshot";
 }
 
 TEST(RendererSnapshotTests, PreparedTextRunsUseFontsFromReplayRegistry) {
