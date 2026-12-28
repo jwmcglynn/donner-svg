@@ -3834,6 +3834,10 @@ std::string_view XMLDocument::source() const {
   return store != nullptr ? store->source() : std::string_view();
 }
 
+XMLSourceEncoding XMLDocument::sourceEncoding() const {
+  return registry_->ctx().get<XMLDocumentContext>().sourceEncoding;
+}
+
 std::uint64_t XMLDocument::sourceVersion() const {
   const XMLSourceStore* store = sourceStore();
   return store != nullptr ? store->sourceVersion() : 0;
@@ -5104,6 +5108,7 @@ void XMLDocument::setSource(std::string source, std::size_t maximumSourceSize) {
   }
 
   context.sourceStoreHolder->store = std::move(nextStore);
+  context.sourceEncoding = XMLSourceEncoding::Utf8;
   context.unreparsedSpans.clear();
   context.declaredDoctypeInternalSubset = false;
   context.sourceRequiresDocumentEntityParser = false;

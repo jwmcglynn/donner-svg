@@ -160,16 +160,24 @@ TEST(TextBufferTests, CountLeadingWhitespaceStopsAtFirstNonWhitespace) {
   EXPECT_EQ(details::CountLeadingWhitespace(Line(), 4), 0);
 }
 
-TEST(TextBufferTests, SetTextKeepsAtLeastOneLineAndDropsTrailingNewline) {
-  TextBuffer buffer;
+TEST(TextBufferTests, SetTextKeepsEveryByte) {
+  for (const auto& [text, lineCount] : std::initializer_list<std::pair<std::string_view, int>>{
+           {"", 1},
+           {"abc", 1},
+           {"abc\n", 2},
+           {"abc\n\n\n", 4},
+           {"abc\r\n", 2},
+           {"abc\r\ndef\r\n\r\n", 4},
+           {"\n", 2},
+       }) {
+    SCOPED_TRACE(testing::PrintToString(text));
+    TextBuffer buffer;
+    buffer.setText(text);
 
-  buffer.setText("");
-  EXPECT_EQ(buffer.getTotalLines(), 1);
-  EXPECT_THAT(buffer.getText(), IsEmpty());
-
-  buffer.setText("abc\n");
-  EXPECT_EQ(buffer.getTotalLines(), 1);
-  EXPECT_THAT(buffer.getText(), Eq("abc"));
+    EXPECT_THAT(buffer.getText(), Eq(text));
+    EXPECT_THAT(buffer.byteLength(), Eq(text.size()));
+    EXPECT_THAT(buffer.getTotalLines(), Eq(lineCount));
+  }
 }
 
 TEST(TextBufferTests, GetTextRangeHandlesInvalidEmptyReversedAndExclusiveEnd) {
@@ -197,7 +205,7 @@ TEST(TextBufferTests, InsertTextAtHandlesCarriageReturnsAndIndentModes) {
 
   EXPECT_EQ(buffer.insertTextAt(where, "\r\n}", /*indent=*/true), 1);
 
-  EXPECT_THAT(buffer.getText(), Eq("  head\n}tail"));
+  EXPECT_THAT(buffer.getText(), Eq("  head\r\n}tail"));
   EXPECT_EQ(where, Coordinates(1, 1));
 
   buffer.setText("    headtail");
@@ -221,8 +229,8 @@ TEST(TextBufferTests, InsertTextAtHandlesCarriageReturnsAndIndentModes) {
 
   EXPECT_EQ(buffer.insertTextAt(where, "\n\rchild", /*indent=*/true), 1);
 
-  EXPECT_THAT(buffer.getText(), Eq("  head\n  childtail"));
-  EXPECT_EQ(where, Coordinates(1, 7));
+  EXPECT_THAT(buffer.getText(), Eq("  head\n  \rchildtail"));
+  EXPECT_EQ(where, Coordinates(1, 8));
 }
 
 TEST(TextBufferTests, InsertTextAtClampsCharacterIndexPastLineEnd) {
@@ -1265,7 +1273,38 @@ TEST_F(TextEditorCoreTests, EnterTabCanInsertLiteralTab) {
   editor_.enterCharacter('\t', false);
 
   EXPECT_THAT(editor_.getText(), Eq("\t"));
-  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 1));
+  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 2));
+}
+
+TEST_F(TextEditorCoreTests, TextTypedAfterALiteralTabKeepsItsOrder) {
+  editor_.setText("x");
+  editor_.setInsertSpaces(false);
+  editor_.setCursorPosition(Coordinates(0, 0));
+
+  for (const char32_t character : {U'\t', U'a', U'b'}) {
+    editor_.enterCharacter(character, /*shift=*/false);
+  }
+
+  EXPECT_THAT(editor_.getText(), Eq("\tabx"));
+}
+
+TEST_F(TextEditorCoreTests, BackspaceAndUndoAfterATypedLiteralTab) {
+  editor_.setText("x");
+  editor_.setInsertSpaces(false);
+  editor_.setCursorPosition(Coordinates(0, 0));
+  editor_.enterCharacter('\t', /*shift=*/false);
+
+  editor_.backspace();
+  EXPECT_THAT(editor_.getText(), Eq("x"));
+  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 0));
+
+  editor_.undo();
+  EXPECT_THAT(editor_.getText(), Eq("\tx"));
+  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 2));
+
+  editor_.undo();
+  EXPECT_THAT(editor_.getText(), Eq("x"));
+  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 0));
 }
 
 TEST_F(TextEditorCoreTests, RegularCharacterHelperCanExpandTabUtf8Payload) {
@@ -1290,10 +1329,20 @@ TEST_F(TextEditorCoreTests, InsertTextWithIndentUnindentsClosingBrace) {
 
   EXPECT_THAT(editor_.getText(), Eq("    {\n  }tail"));
   const std::vector<SourceEditIntent> intents = editor_.takePendingSourceEditIntents();
-  EXPECT_THAT(
-      intents,
-      ElementsAre(AllOf(SourceEditIntentKindIs(SourceEditIntentKind::Insert),
-                        Field("replacement", &SourceEditIntent::replacement, std::string("\n}")))));
+  EXPECT_THAT(intents, ElementsAre(AllOf(
+                           SourceEditIntentKindIs(SourceEditIntentKind::Insert),
+                           Field("replacement", &SourceEditIntent::replacement, Eq("\n  }")))));
+}
+
+TEST_F(TextEditorCoreTests, InsertTextDropsCarriageReturnsFromTheTextAndItsIntent) {
+  editor_.setText("ad");
+  editor_.setCursorPosition(Coordinates(0, 1));
+
+  editor_.insertText("b\r\nc\r\n");
+
+  EXPECT_THAT(editor_.getText(), Eq("ab\nc\nd"));
+  EXPECT_THAT(editor_.takePendingSourceEditIntents(),
+              ElementsAre(SourceEditIntentIs(1, 0, "b\nc\n", SourceEditIntentKind::Insert)));
 }
 
 TEST_F(TextEditorCoreTests, OpeningBraceCompletionCreatesIndentedClosingBrace) {
@@ -1372,7 +1421,7 @@ TEST_F(TextEditorCoreTests, BackspaceRemovesLiteralTabWhenInsertSpacesDisabled) 
   editor_.backspace();
 
   EXPECT_THAT(editor_.getText(), Eq("x"));
-  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 1));
+  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 0));
 }
 
 TEST_F(TextEditorCoreTests, BackspaceAtLiteralTabColumnRemovesTheTab) {
@@ -1649,6 +1698,75 @@ TEST_F(TextEditorCoreTests, RemoveFoldsErasesMarkersStrictlyInsideDeletedLineRan
 // Undo / redo across compound edits
 // ---------------------------------------------------------------------------
 
+/// Apply the recorded edits to \p source, as the document does.
+std::string ApplyIntents(std::string source, const std::vector<SourceEditIntent>& intents) {
+  for (const SourceEditIntent& intent : intents) {
+    if (intent.offset > source.size() || intent.removedLength > source.size() - intent.offset) {
+      ADD_FAILURE() << "edit at " << intent.offset << " is outside the source";
+      return source;
+    }
+    source.replace(intent.offset, intent.removedLength, intent.replacement);
+  }
+  return source;
+}
+
+struct RecordedEditCase {
+  std::string_view name;
+  std::string_view source;
+  Coordinates cursor;
+  void (*edit)(TextEditorCore&);
+  std::string_view edited;
+};
+
+TEST(TextEditorCoreRecordedEdits, MatchTheTextThroughUndoAndRedo) {
+  const RecordedEditCase cases[] = {
+      {"indented paste", "  <g>\n  </g>", Coordinates(0, 5),
+       [](TextEditorCore& editor) { editor.insertText("\n<a/>\n<b/>", /*indent=*/true); },
+       "  <g>\n  <a/>\n  <b/>\n  </g>"},
+      {"paste with a tab", "ab", Coordinates(0, 0),
+       [](TextEditorCore& editor) { editor.insertText("x\ty"); }, "x\tyab"},
+      {"new line after a tab", "\tab\n", Coordinates(0, 3),
+       [](TextEditorCore& editor) { editor.enterCharacter('\n', /*shift=*/false); }, "\ta\n\tb\n"},
+      {"new line after mixed indentation", " \tab", Coordinates(0, 3),
+       [](TextEditorCore& editor) { editor.enterCharacter('\n', /*shift=*/false); }, " \ta\n \tb"},
+      {"new line after a non-ASCII character", "\xC3\xA9\xC3\xA9", Coordinates(0, 1),
+       [](TextEditorCore& editor) { editor.enterCharacter('\n', /*shift=*/false); },
+       "\xC3\xA9\n\xC3\xA9"},
+      {"typed non-ASCII character", "ab", Coordinates(0, 1),
+       [](TextEditorCore& editor) { editor.enterCharacter(U'\u00E9', /*shift=*/false); },
+       "a\xC3\xA9"
+       "b"},
+      {"backspace over a tab", "\tab", Coordinates(0, 2),
+       [](TextEditorCore& editor) {
+         editor.setInsertSpaces(false);
+         editor.backspace();
+       },
+       "ab"},
+  };
+  for (const RecordedEditCase& test : cases) {
+    SCOPED_TRACE(test.name);
+    TextEditorCore editor;
+    editor.setText(test.source);
+    editor.setCursorPosition(test.cursor);
+
+    test.edit(editor);
+    EXPECT_THAT(editor.getText(), Eq(test.edited));
+    std::string document =
+        ApplyIntents(std::string(test.source), editor.takePendingSourceEditIntents());
+    EXPECT_THAT(document, Eq(editor.getText())) << "after the edit";
+
+    editor.undo();
+    EXPECT_THAT(editor.getText(), Eq(test.source));
+    document = ApplyIntents(std::move(document), editor.takePendingSourceEditIntents());
+    EXPECT_THAT(document, Eq(editor.getText())) << "after undo";
+
+    editor.redo();
+    EXPECT_THAT(editor.getText(), Eq(test.edited));
+    document = ApplyIntents(std::move(document), editor.takePendingSourceEditIntents());
+    EXPECT_THAT(document, Eq(editor.getText())) << "after redo";
+  }
+}
+
 TEST_F(TextEditorCoreTests, UndoRestoresInsertedTextAndCursor) {
   editor_.setText("ac");
   editor_.setCompleteBraces(false);
@@ -1698,6 +1816,18 @@ TEST_F(TextEditorCoreTests, UndoReplaceRestoresOriginalSelectionText) {
   EXPECT_THAT(editor_.getText(), Eq("hello world"));
   editor_.redo();
   EXPECT_THAT(editor_.getText(), Eq("hello there"));
+}
+
+TEST_F(TextEditorCoreTests, UndoAndRedoKeepCarriageReturns) {
+  editor_.setText("one\r\ntwo\r\nthree\r\n");
+  editor_.setSelection(Coordinates(0, 1), Coordinates(2, 2));
+  editor_.insertText("");
+  ASSERT_THAT(editor_.getText(), Eq("oree\r\n"));
+
+  editor_.undo();
+  EXPECT_THAT(editor_.getText(), Eq("one\r\ntwo\r\nthree\r\n"));
+  editor_.redo();
+  EXPECT_THAT(editor_.getText(), Eq("oree\r\n"));
 }
 
 TEST_F(TextEditorCoreTests, MultiStepUndoUnwindsSeveralEditsInOrder) {
@@ -1872,6 +2002,12 @@ TEST_F(TextEditorCoreTests, ApplyExternalSourceEditReplacesBytesWithoutUndo) {
   EXPECT_FALSE(editor_.canUndo());
   EXPECT_FALSE(editor_.hasPendingSourceEditIntents());
   EXPECT_FALSE(editor_.isTextChanged());
+}
+
+TEST_F(TextEditorCoreTests, ApplyExternalSourceEditKeepsCarriageReturns) {
+  editor_.setText("a\r\nd\r\n");
+  editor_.applyExternalSourceEdit(/*offset=*/3, /*removedLength=*/0, "b\r\nc\r\n");
+  EXPECT_THAT(editor_.getText(), Eq("a\r\nb\r\nc\r\nd\r\n"));
 }
 
 TEST_F(TextEditorCoreTests, ApplyExternalSourceEditDropsUndoRecordsForThePreviousText) {
