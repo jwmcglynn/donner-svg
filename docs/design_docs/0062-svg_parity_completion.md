@@ -141,8 +141,10 @@ Reducing the raw totals is useful, but correctness and classification are the ac
         parsing, cascade, inheritance, and a DOM-shaped `DonnerController::cursorAt` query.
   - [x] Add ordered authored `url()` cursor candidates with optional hotspots and the required
         keyword fallback to the cascaded value returned by `cursorAt`.
-  - [ ] Add CSS `image-set()` cursor candidates and retain each declaration's base so computed
-        relative URLs become absolute as CSS Basic UI requires.
+  - [x] Add CSS `image-set()` cursor candidates, with every option in the value that `cursorAt`
+        returns.
+  - [ ] Retain each cursor declaration's base so computed relative URLs become absolute as CSS Basic
+        UI requires.
   - [ ] Connect `cursorAt` to editor and host resource loading, failure advancement, and platform
         cursor selection without adding paint commands.
   - [ ] Verify every pointer-events value and cursor fallback path with
@@ -261,8 +263,8 @@ requires a feature flag to make the next slice possible.
   range, decoration, and textPath-order fix is independently revertible with its red test.
 - Host-space stroking replaces the scalar branches in `toStrokeParams` and cull-bounds adjustment
   only after path, text, clip, hit-test, and both backend consumers use the host-space outline.
-- Pointer-events changes remain internal. The `cursorAt` value lands with keyword and `url()`
-  grammar, cascade, inheritance, and controller tests. `image-set()`, declaration-base resolution,
+- Pointer-events changes remain internal. The `cursorAt` value lands with keyword, `url()`, and
+  `image-set()` grammar, cascade, inheritance, and controller tests. Declaration-base resolution,
   resource loading, and platform mapping remain.
 - Typed rendering hints remove their corresponding raw-property keys only when the live driver
   consumes the typed policy. There is no typed-but-unused intermediate state.
@@ -302,9 +304,9 @@ inspection changes several classifications:
   anisotropic transform; hit-testing still needs separate coverage.
 - `pointer-events` affects path and link hit-testing, but its complete SVG value matrix is not
   applied to every drawable kind or clipping case.
-- `cursor` has complete typed keyword parsing plus authored `url()`/hotspot lists, cascade,
-  inheritance, and a DOM-shaped point query. CSS `image-set()`, computed absolute URL resolution,
-  resource loading, failure advancement, and platform mapping remain.
+- `cursor` has complete typed keyword parsing plus authored `url()` and `image-set()` lists with
+  hotspots, cascade, inheritance, and a DOM-shaped point query. Computed absolute URL resolution,
+  `image-set()` option choice, resource loading, failure advancement, and platform mapping remain.
 - `textLength`, `lengthAdjust`, and textPath `method`, `side`, and `spacing` already have parser or
   layout components. Several skips therefore represent activation bugs rather than absent features.
 - Text clip children can reuse existing computed glyph paths, while nested clips need an explicit
@@ -497,9 +499,10 @@ RendererInterface commands
 
 The property registry owns grammar, inheritance, and computed values. Interaction code consumes
 the same computed visibility, paint, clip, and stroke state as rendering. `cursorAt` currently
-returns ordered authored `url()` candidates, optional hotspots, and the final keyword for the top
-hit. Declaration-base tracking must land before calling relative URLs computed or absolute. The
-editor or embedder then tries resources in order and maps the surviving choice to platform APIs.
+returns ordered authored `url()` and `image-set()` candidates, optional hotspots, and the final
+keyword for the top hit. Declaration-base tracking must land before calling relative URLs computed
+or absolute. The editor or embedder then tries resources in order and maps the surviving choice to
+platform APIs.
 
 ### Text layout result
 

@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <limits>
+
 #include "donner/css/parser/tests/TokenTestUtils.h"
 
 using testing::ElementsAre;
@@ -27,6 +29,23 @@ TEST(ValueParser, Basic) {
                                      TokenIsNumber(2, "2", NumberType::Integer)))));
   EXPECT_THAT(ValueParser::Parse("one two"),
               ElementsAre(TokenIsIdent("one"), TokenIsWhitespace(" "), TokenIsIdent("two")));
+}
+
+TEST(ValueParser, ParseResolution) {
+  const auto parse = [](std::string_view str) {
+    const std::vector<ComponentValue> values = ValueParser::Parse(str);
+    return values.size() == 1 ? ValueParser::ParseResolution(values.front()) : std::nullopt;
+  };
+  EXPECT_THAT(parse("2x"), Optional(2.0));
+  EXPECT_THAT(parse("1.5DPPX"), Optional(1.5));
+  EXPECT_THAT(parse("144dpi"), Optional(1.5));
+  EXPECT_THAT(parse("96dpcm"), Optional(testing::DoubleEq(2.54)));
+  EXPECT_THAT(parse("1e999dpcm"), Optional(testing::Lt(std::numeric_limits<double>::infinity())));
+  EXPECT_THAT(parse("-1x"), Optional(-1.0));
+
+  for (const char* invalid : {"2", "2px", "2%", "x", "infinite", "'2x'", "calc(2x)"}) {
+    EXPECT_EQ(parse(invalid), std::nullopt) << invalid;
+  }
 }
 
 TEST(ValueParser, ImportantNotSupported) {

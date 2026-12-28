@@ -1023,6 +1023,22 @@ ParseResult<TransformBox> ParseTransformBox(std::span<const css::ComponentValue>
   return err;
 }
 
+/// Returns the string of a function that takes a single string and nothing else.
+std::optional<RcString> ParseStringArgument(const css::Function& function) {
+  std::span<const css::ComponentValue> values = function.values;
+  SkipWhitespace(values);
+  if (values.empty()) {
+    return std::nullopt;
+  }
+  const auto* string = values.front().tryGetToken<css::Token::String>();
+  if (!string) {
+    return std::nullopt;
+  }
+  values = values.subspan(1);
+  SkipWhitespace(values);
+  return values.empty() ? std::optional(string->value) : std::nullopt;
+}
+
 std::optional<RcString> ParseUrlComponent(const css::ComponentValue& component) {
   if (const auto* token = component.is<css::Token>() ? &component.get<css::Token>() : nullptr) {
     if (token->is<css::Token::Url>()) {
@@ -1033,20 +1049,7 @@ std::optional<RcString> ParseUrlComponent(const css::ComponentValue& component) 
   if (const auto* function =
           component.is<css::Function>() ? &component.get<css::Function>() : nullptr;
       function && function->name.equalsLowercase("url")) {
-    std::span<const css::ComponentValue> values = function->values;
-    SkipWhitespace(values);
-    if (values.empty()) {
-      return std::nullopt;
-    }
-    const auto* string = values.front().tryGetToken<css::Token::String>();
-    if (!string) {
-      return std::nullopt;
-    }
-    values = values.subspan(1);
-    SkipWhitespace(values);
-    if (values.empty()) {
-      return string->value;
-    }
+    return ParseStringArgument(*function);
   }
   return std::nullopt;
 }
@@ -2110,41 +2113,143 @@ ParseResult<CursorType> ParseCursorType(std::span<const css::ComponentValue> com
   return err;
 }
 
+/// Returns the function if \p component is an `image-set()`, else nullptr.
+const css::Function* TryGetImageSet(const css::ComponentValue& component) {
+  const auto* function = component.is<css::Function>() ? &component.get<css::Function>() : nullptr;
+  // SPEC: https://drafts.csswg.org/css-images-4/#deprecated requires the prefixed name as an alias.
+  return function && (function->name.equalsLowercase("image-set") ||
+                      function->name.equalsLowercase("-webkit-image-set"))
+             ? function
+             : nullptr;
+}
+
+/// Stores a `<resolution>` or `type()` in \p option. Returns false if \p component is neither, or
+/// if \p option already has one.
+bool ParseImageSetModifier(const css::ComponentValue& component, CursorImageSetOption& option) {
+  if (const auto resolution = css::parser::ValueParser::ParseResolution(component)) {
+    if (*resolution < 0.0 || option.resolution) {
+      return false;
+    }
+    option.resolution = resolution;
+    return true;
+  }
+
+  const auto* function = component.is<css::Function>() ? &component.get<css::Function>() : nullptr;
+  if (!function || !function->name.equalsLowercase("type") || option.type) {
+    return false;
+  }
+  option.type = ParseStringArgument(*function);
+  return option.type.has_value();
+}
+
+/// Parses the options of an `image-set()` whose images can only be URLs, the `<url-set>` of
+/// https://drafts.csswg.org/css-ui-4/#cursor.
+ParseResult<std::vector<CursorImageSetOption>> ParseUrlSet(const css::Function& imageSet) {
+  std::span<const css::ComponentValue> remaining = imageSet.values;
+  const auto makeError = [&]() {
+    ParseDiagnostic err;
+    err.reason = "Invalid image-set() value";
+    err.range.start = remaining.empty() ? imageSet.sourceOffset : remaining.front().sourceOffset();
+    return err;
+  };
+
+  std::vector<CursorImageSetOption> options;
+  while (true) {
+    SkipWhitespace(remaining);
+    if (remaining.empty()) {
+      return makeError();
+    }
+    CursorImageSetOption option;
+    if (const auto* string = remaining.front().tryGetToken<css::Token::String>()) {
+      option.url = string->value;
+    } else if (auto url = ParseUrlComponent(remaining.front())) {
+      option.url = std::move(*url);
+    } else {
+      return makeError();
+    }
+    remaining = remaining.subspan(1);
+    SkipWhitespace(remaining);
+
+    while (!remaining.empty() && !remaining.front().isToken<css::Token::Comma>()) {
+      if (!ParseImageSetModifier(remaining.front(), option)) {
+        return makeError();
+      }
+      remaining = remaining.subspan(1);
+      SkipWhitespace(remaining);
+    }
+    options.push_back(std::move(option));
+
+    if (remaining.empty()) {
+      return options;
+    }
+    remaining = remaining.subspan(1);
+  }
+}
+
+/// Parses the `url()` or `image-set()` of a cursor image. Returns nullopt if \p component is
+/// neither.
+ParseResult<std::optional<CursorImage>> ParseCursorImage(const css::ComponentValue& component) {
+  if (auto url = ParseUrlComponent(component)) {
+    return std::optional(CursorImage{.url = std::move(*url)});
+  }
+  const css::Function* imageSet = TryGetImageSet(component);
+  if (!imageSet) {
+    return std::optional<CursorImage>();
+  }
+  auto options = ParseUrlSet(*imageSet);
+  if (options.hasError()) {
+    return std::move(options.error());
+  }
+  return std::optional(CursorImage{.imageSet = std::move(options.result())});
+}
+
+/// Consumes the two numbers of a cursor hotspot, or nothing if \p remaining starts with no number.
+ParseResult<std::optional<Vector2d>> ConsumeCursorHotspot(
+    std::span<const css::ComponentValue>& remaining) {
+  const auto* x = remaining.empty() ? nullptr : remaining.front().tryGetToken<css::Token::Number>();
+  if (!x) {
+    return std::optional<Vector2d>();
+  }
+  remaining = remaining.subspan(1);
+  SkipWhitespace(remaining);
+  if (remaining.empty()) {
+    ParseDiagnostic err;
+    err.reason = "Cursor hotspot requires two numbers";
+    return err;
+  }
+  const auto* y = remaining.front().tryGetToken<css::Token::Number>();
+  if (!y) {
+    ParseDiagnostic err;
+    err.reason = "Cursor hotspot requires two numbers";
+    err.range.start = remaining.front().sourceOffset();
+    return err;
+  }
+  remaining = remaining.subspan(1);
+  SkipWhitespace(remaining);
+  return std::optional(Vector2d(x->value, y->value));
+}
+
 ParseResult<Cursor> ParseCursor(std::span<const css::ComponentValue> components) {
   Cursor cursor;
   std::span<const css::ComponentValue> remaining = components;
   SkipWhitespace(remaining);
 
   while (!remaining.empty()) {
-    const std::optional<RcString> url = ParseUrlComponent(remaining.front());
-    if (!url) {
+    ParseResult<std::optional<CursorImage>> image = ParseCursorImage(remaining.front());
+    if (image.hasError()) {
+      return std::move(image.error());
+    }
+    if (!image.result()) {
       break;
     }
     remaining = remaining.subspan(1);
     SkipWhitespace(remaining);
 
-    std::optional<Vector2d> hotspot;
-    if (!remaining.empty()) {
-      if (const auto* x = remaining.front().tryGetToken<css::Token::Number>()) {
-        remaining = remaining.subspan(1);
-        SkipWhitespace(remaining);
-        if (remaining.empty()) {
-          ParseDiagnostic err;
-          err.reason = "Cursor hotspot requires two numbers";
-          return err;
-        }
-        const auto* y = remaining.front().tryGetToken<css::Token::Number>();
-        if (!y) {
-          ParseDiagnostic err;
-          err.reason = "Cursor hotspot requires two numbers";
-          err.range.start = remaining.front().sourceOffset();
-          return err;
-        }
-        hotspot = Vector2d(x->value, y->value);
-        remaining = remaining.subspan(1);
-        SkipWhitespace(remaining);
-      }
+    ParseResult<std::optional<Vector2d>> hotspot = ConsumeCursorHotspot(remaining);
+    if (hotspot.hasError()) {
+      return std::move(hotspot.error());
     }
+    image.result()->hotspot = hotspot.result();
 
     if (remaining.empty() || !remaining.front().isToken<css::Token::Comma>()) {
       ParseDiagnostic err;
@@ -2154,7 +2259,7 @@ ParseResult<Cursor> ParseCursor(std::span<const css::ComponentValue> components)
       return err;
     }
     remaining = remaining.subspan(1);
-    cursor.images.push_back(CursorImage{*url, hotspot});
+    cursor.images.push_back(std::move(*image.result()));
     SkipWhitespace(remaining);
   }
 
@@ -4115,6 +4220,21 @@ void AddMaskLonghandBytes(std::size_t& result, const PropertyRegistry& registry)
   }
 }
 
+void AddCursorBytes(std::size_t& result, const Cursor* cursor) {
+  if (!cursor) {
+    return;
+  }
+  SaturatingAddArrayBytes(result, cursor->images.capacity(), sizeof(CursorImage));
+  for (const CursorImage& image : cursor->images) {
+    SaturatingAdd(result, image.url.size());
+    SaturatingAddArrayBytes(result, image.imageSet.capacity(), sizeof(CursorImageSetOption));
+    for (const CursorImageSetOption& option : image.imageSet) {
+      SaturatingAdd(result, option.url.size());
+      SaturatingAdd(result, option.type ? option.type->size() : 0);
+    }
+  }
+}
+
 }  // namespace
 
 std::size_t PropertyRegistry::complexPropertyBytes() const {
@@ -4126,6 +4246,7 @@ std::size_t PropertyRegistry::complexPropertyBytes() const {
   AddFilterEffectsBytes(result, filter.getStoredValue());
   AddClipPathBytes(result, clipPath.getStoredValue());
   AddMaskLonghandBytes(result, *this);
+  AddCursorBytes(result, cursor.getStoredValue());
   bool hasSharedDeclarations = false;
   for (const auto& entry : unparsedProperties) {
     const parser::UnparsedProperty& property = entry.second;

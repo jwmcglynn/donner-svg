@@ -493,19 +493,7 @@ private:
                  ? std::optional(std::numeric_limits<double>::infinity())
                  : std::nullopt;
     }
-    const auto* dimension = value.tryGetToken<Token::Dimension>();
-    if (!dimension) {
-      return std::nullopt;
-    }
-    const RcString& unit = dimension->suffixString;
-    if (unit.equalsLowercase("dppx") || unit.equalsLowercase("x")) {
-      return dimension->value;
-    } else if (unit.equalsLowercase("dpi")) {
-      return dimension->value / 96.0;
-    } else if (unit.equalsLowercase("dpcm")) {
-      return dimension->value * 2.54 / 96.0;
-    }
-    return std::nullopt;
+    return ValueParser::ParseResolution(value);
   }
 
   static std::optional<double> parseRatioNumber(Values values) {

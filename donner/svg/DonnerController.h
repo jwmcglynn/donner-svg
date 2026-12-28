@@ -195,7 +195,8 @@ public:
 
   /**
    * Returns the inherited CSS cursor value for the topmost interactive element at a point. Cursor
-   * image URLs are returned as authored, without resolving them against a base URL.
+   * image URLs are returned as authored, without resolving them against a base URL. An
+   * `image-set()` is returned with all its options, without choosing one.
    *
    * @param point Position in document coordinates, as for \ref findIntersecting.
    * @return Ordered image candidates and keyword fallback, or `std::nullopt` when no element is

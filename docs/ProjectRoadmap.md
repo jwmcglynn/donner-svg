@@ -249,7 +249,7 @@ Remaining:
       ([#1233](https://github.com/jwmcglynn/donner/issues/1233)).
 - [ ] Inline `<a>` link hit testing inside text content
       ([#1240](https://github.com/jwmcglynn/donner/issues/1240)).
-- [ ] `cursor` `image-set()`, base URL resolution, loading, and platform mapping
+- [ ] `cursor` base URL resolution, loading, and platform mapping
       ([#1234](https://github.com/jwmcglynn/donner/issues/1234)).
 - [ ] `<use>` instance interaction in the editor
       ([#1942](https://github.com/jwmcglynn/donner/issues/1942)).

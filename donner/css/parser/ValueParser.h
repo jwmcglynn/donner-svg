@@ -1,7 +1,9 @@
 #pragma once
 /// @file
 
+#include <optional>
 #include <string_view>
+#include <vector>
 
 #include "donner/css/ComponentValue.h"
 
@@ -34,6 +36,17 @@ public:
    * @return Parsed value as a list of component values.
    */
   static std::vector<ComponentValue> Parse(std::string_view str);
+
+  /**
+   * Parse a single `<resolution>` dimension in `x`, `dppx`, `dpi` or `dpcm`, per
+   * https://www.w3.org/TR/css-values-4/#resolution. Math functions are not supported.
+   *
+   * @param component Component value to parse.
+   * @return Finite resolution in dots per `px` unit (`dppx`), or `std::nullopt` if \p component is
+   *   not a resolution. Negative values are out of range for a `<resolution>`, but are returned so
+   *   that the caller can decide what they mean.
+   */
+  static std::optional<double> ParseResolution(const ComponentValue& component);
 };
 
 }  // namespace donner::css::parser
