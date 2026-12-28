@@ -892,9 +892,8 @@ CompositorController::MaskedChildOutcome CompositorController::applyMaskedChildD
                                    surfaceFromCanvas)) {
     return MaskedChildOutcome::Composed;
   }
-  // The instances are current, so the owner's normal raster later in this frame draws the child
-  // at its new position. The rest of this drag keeps that full render rather than rebuilding
-  // pieces that cannot be composed.
+  // INVARIANT: The instances above are already current, because the owner's raster later in this
+  // frame draws the child from them without a new preparation.
   maskedChildDragRefused_ = resolution->target;
   maskedChildDragPieces_.reset();
   resolution->owner->markDirty();
@@ -1002,13 +1001,8 @@ void CompositorController::propagateFastPathDeltaToSubtree(
       // transform. `A * B` applies A first.
       instance->worldFromEntityTransform =
           instance->worldFromEntityTransform * worldFromPreviousWorld;
-      // Invalidate the cached absolute-transform so any later
-      // `LayoutSystem::getAbsoluteTransformComponent` query recomputes
-      // from the authoritative DOM instead of returning the pre-drag
-      // cache. Without this, a subsequent fast-path frame rooted at a
-      // descendant (e.g. user clicks inside the dragged group after
-      // dropping it) would compute a delta against the stale cached
-      // transform and pick the wrong branch.
+      // INVARIANT: No cached absolute transform outlives the move of an ancestor. A later drag of
+      // this descendant would otherwise start from its place before the move.
       registry.remove<components::ComputedAbsoluteTransformComponent>(descendant);
     }
 
