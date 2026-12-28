@@ -5668,5 +5668,34 @@ TEST_F(RendererDriverTest, UseOccurrenceTextChargesTextPathStorage) {
   EXPECT_THAT(drawCalls, testing::AllOf(testing::Ge(1), testing::Le(20)));
 }
 
+TEST_F(RendererDriverTest, WrappedTextOverTheCopyLimitIsPreparedOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Each character takes at least 100 bytes of position lists in a copy, so the text needs more
+  // than the 32 MB that a frame may copy. The clipped spans are drawn in effect layers.
+  const std::string characters(400000, 'b');
+  SVGDocument document = makeDocument(R"svg(
+    <style>#text::first-line { fill: red }</style>
+    <clipPath id="clip"><path d="M0 0H50V50H0Z"/></clipPath>
+    <text id="text" x="10" y="10" font-size="0" style="inline-size: 100px">)svg" +
+                                          characters + R"svg(
+      <tspan clip-path="url(#clip)">c</tspan>
+      <tspan clip-path="url(#clip)">d</tspan>
+      <tspan clip-path="url(#clip)">e</tspan>
+    </text>
+  )svg",
+                                      Vector2i(100, 100));
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(testing::AnyNumber());
+  EXPECT_CALL(renderer, setPaint(_)).Times(testing::AnyNumber());
+  EXPECT_CALL(renderer, pushClip(_)).Times(AtLeast(3));
+  EXPECT_CALL(renderer, popClip()).Times(AtLeast(3));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly([](Registry&, const components::ComputedTextComponent& text,
+                         const TextParams&) { EXPECT_THAT(text.spans, testing::IsEmpty()); });
+  driver.draw(document);
+  EXPECT_EQ(driver.textPreparationStatsForTesting().fullElementStylePasses, 1u);
+}
+
 }  // namespace
 }  // namespace donner::svg
