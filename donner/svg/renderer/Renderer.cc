@@ -916,7 +916,6 @@ SubtreeRenderSpan ResolveSubtreeRenderSpan(Registry& registry,
     const auto* path = components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
                            .template try_get<components::ComputedPathComponent>();
     if (path == nullptr) {
-      // Text instances draw through the text engine rather than `ComputedPathComponent`.
       if (!AccumulateTextInstanceBounds(registry, storageEntity, instance, lightTextCache,
                                         span.worldBounds)) {
         span.worldBounds.reset();
@@ -974,7 +973,8 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
     return RendererImage{};
   }
   Registry& registry = document.registry();
-  // Text bounds load fonts, which discards layout. Do it before the state is saved and prepared.
+  // INVARIANT: Load the fonts for text bounds before the state is saved below. Loading can request
+  // new styles, and the restore would drop that request.
   if (!registry.ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(registry);
   }
@@ -1098,10 +1098,12 @@ void AcquireAtlasWriteLocksWithPrefetch(
     }
     auto [pendingDoc, pending] = FindPendingAtlasDocument(lockOrder);
     if (pendingDoc == nullptr) {
-      // All locks in lockOrder remain held directly into rendering with no TOCTOU gap.
+      // INVARIANT: Return with every lock held. A release before the render lets another thread add
+      // a resource that this loop did not fetch.
       break;
     }
-    // Release all document locks in strict LIFO order before invoking ResourceLoader.
+    // INVARIANT: Release every document before the fetch. The resource loader is client code and
+    // can wait for one of these locks.
     accessGuards.reset();
     FetchAndCommitAtlasDocument(*pendingDoc, pending);
   }
@@ -1137,9 +1139,9 @@ RendererImage RenderDocumentsToAtlasImage(RendererInterface& renderer,
     return RendererImage{};
   }
 
-  // Acquire write access for every unique placed document in canonical DocumentState
-  // address order and hold all guards through endFrame()/snapshot so concurrent atlas
-  // passes cannot deadlock and GPU backends retain document-owned buffers until submission.
+  // INVARIANT: Lock the documents in the address order of their `DocumentState`, or two atlas
+  // passes can deadlock. Hold the locks until the snapshot is taken, because a GPU backend keeps
+  // document buffers until it submits.
   const std::vector<SVGDocument*> lockOrder = CollectAtlasLockOrder(tileDocuments);
   std::optional<ScopedDocumentWriteAccessList> accessGuards;
   AcquireAtlasWriteLocksWithPrefetch(lockOrder, accessGuards);
@@ -1147,11 +1149,8 @@ RendererImage RenderDocumentsToAtlasImage(RendererInterface& renderer,
   renderer.beginFrame(viewport);
   RendererDriver driver(renderer);
   for (std::size_t i = 0; i < tileDocuments.size(); ++i) {
-    // A root `<svg>` viewport clip is pushed *before* its own entity transform
-    // is set (see `RendererDriver::drawPreparedEntityRange`), so it lands in
-    // whatever matrix the renderer already holds. Standalone rendering leaves
-    // that as the identity that `beginFrame` installs; here the tile offset has
-    // to be active first or the clip would scissor the tile away.
+    // INVARIANT: Set the offset of the tile before the draw. The driver pushes the viewport clip of
+    // a root `<svg>` before the transform of that element, and the clip would cut the tile away.
     renderer.setTransform(tileTransforms[i]);
     driver.drawDocumentIntoCurrentFrame(*tileDocuments[i], viewport, tileTransforms[i]);
   }
@@ -1193,7 +1192,8 @@ std::vector<RendererImage> Renderer::renderElements(std::span<const SVGElement> 
   if (!access) {
     return std::vector<RendererImage>(elements.size());
   }
-  // Each image restores the state it found, so prepare the document here for all of them.
+  // INVARIANT: Prepare the document once here. Each image restores the state that it found and
+  // would otherwise prepare the document again.
   const ScopedRenderInvalidationRestore restoreInvalidation(document.registry());
   ParseWarningSink warnings;
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings,
@@ -1333,9 +1333,8 @@ void Renderer::drawImage(const ImageResource& image, const ImageParams& params) 
 }
 
 void Renderer::drawBitmap(const RendererBitmap& bitmap, const ImageParams& params) {
-  // Forward so the backend's zero-copy premultiplied path is reachable -
-  // falling through to the base default here would convert through the
-  // unpremultiplied ImageResource contract on every compositor blit.
+  // INVARIANT: Forward this call, or the base class converts every bitmap through an
+  // unpremultiplied `ImageResource`.
   impl_->drawBitmap(bitmap, params);
 }
 

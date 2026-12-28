@@ -919,9 +919,8 @@ class RendererTextMaterializationBudget {
 public:
   /// Default cap on glyph occurrences and unique glyph resources admitted per frame.
   static constexpr std::size_t kDefaultMaximumGlyphs = 64 * 1024;
-  // The default aggregate limits admit about ten dense pages of text per frame on a backend that
-  // charges every glyph occurrence its outline decode.
-  /// Default cap on charged path-command bounds per frame.
+  /// Default cap on charged path-command bounds per frame. The default aggregate limits admit about
+  /// ten dense pages of text on a backend that charges every glyph occurrence its outline decode.
   static constexpr std::size_t kMaximumCommands = 16 * 1024 * 1024;
   /// Default cap on charged path-point bounds per frame.
   static constexpr std::size_t kMaximumPoints = 32 * 1024 * 1024;
@@ -1399,7 +1398,8 @@ struct TextParams {
   /// Computed CSS first-line start margin for a positive inline-size area; paths ignore it.
   double textIndentPx = 0.0;
 
-  // Later fields go last so positional initializers of the earlier fields stay valid.
+  // INVARIANT: Add new fields below this line. An earlier position breaks the positional
+  // initializers of callers (`TextIndentCompatibilityTest`).
 
   /// CSS `direction` of this text element, the base direction of its bidi paragraphs.
   Direction direction = Direction::Ltr;

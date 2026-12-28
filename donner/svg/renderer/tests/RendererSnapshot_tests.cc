@@ -7,6 +7,8 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -986,6 +988,128 @@ TEST(RendererSnapshotTests, SnapshotTextPayloadBudgetFailsClosedWhenExceeded) {
   EXPECT_EQ(snapshot.commandCount(), 0u);
   EXPECT_CALL(renderer, drawText(_, _, _)).Times(0);
   snapshot.replay(renderer);
+}
+
+/// Bytes that a draw of \p text adds to the text payload of a new snapshot.
+std::size_t CapturedTextPayloadBytes(const components::ComputedTextComponent& text,
+                                     const TextParams& params = {}) {
+  Registry registry;
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  RenderSnapshotRecorder recorder(snapshot, renderer);
+  recorder.drawText(registry, text, params);
+  return snapshot.capturedTextPayloadBytesForTesting();
+}
+
+/// Text with one span that owns no heap storage.
+components::ComputedTextComponent MakeSingleSpanText() {
+  components::ComputedTextComponent text;
+  components::ComputedTextComponent::TextSpan span;
+  span.text = RcString("A");
+  span.start = 0;
+  span.end = 1;
+  text.spans.push_back(std::move(span));
+  return text;
+}
+
+TEST(RendererSnapshotTests, SnapshotTextPayloadChargesPerCharacterPositions) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::size_t kCharacters = 512;
+  SVGDocument document =
+      MakeDocument("<text x=\"1\" y=\"12\">" + std::string(kCharacters, 'A') + "</text>");
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RendererDriver driver(renderer);
+  (void)driver.captureRenderSnapshot(document);
+
+  const auto view = document.registry().view<components::ComputedTextComponent>();
+  ASSERT_NE(view.begin(), view.end());
+  const auto& text = view.get<components::ComputedTextComponent>(*view.begin());
+  ASSERT_EQ(text.spans.size(), 1u);
+  ASSERT_EQ(text.spans[0].xList.size(), kCharacters);
+
+  // The span and its characters fit, but the position and owner lists that the copy owns do not.
+  const std::size_t spanAndTextBytes =
+      sizeof(components::ComputedTextComponent::TextSpan) + kCharacters;
+  const std::size_t positionBytes =
+      4u * kCharacters * (sizeof(std::optional<Lengthd>) + sizeof(Entity));
+
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCapturedTextBytesForTesting(spanAndTextBytes + positionBytes - 1u);
+    recorder.drawText(document.registry(), text, TextParams());
+  }
+
+  EXPECT_TRUE(snapshot.textPayloadLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+}
+
+TEST(RendererSnapshotTests, SnapshotTextPayloadChargesEveryListOfASpan) {
+  using TextSpan = components::ComputedTextComponent::TextSpan;
+  constexpr std::size_t kCount = 64;
+
+  struct Member {
+    std::string_view name;
+    std::size_t elementBytes;
+    void (*fill)(TextSpan& span);
+  };
+  const std::array kMembers{
+      Member{"xList", sizeof(std::optional<Lengthd>), [](TextSpan& s) { s.xList.resize(kCount); }},
+      Member{"yList", sizeof(std::optional<Lengthd>), [](TextSpan& s) { s.yList.resize(kCount); }},
+      Member{"dxList", sizeof(std::optional<Lengthd>),
+             [](TextSpan& s) { s.dxList.resize(kCount); }},
+      Member{"dyList", sizeof(std::optional<Lengthd>),
+             [](TextSpan& s) { s.dyList.resize(kCount); }},
+      Member{"xListOwners", sizeof(Entity), [](TextSpan& s) { s.xListOwners.resize(kCount); }},
+      Member{"yListOwners", sizeof(Entity), [](TextSpan& s) { s.yListOwners.resize(kCount); }},
+      Member{"dxListOwners", sizeof(Entity), [](TextSpan& s) { s.dxListOwners.resize(kCount); }},
+      Member{"dyListOwners", sizeof(Entity), [](TextSpan& s) { s.dyListOwners.resize(kCount); }},
+      Member{"rotateList", sizeof(double), [](TextSpan& s) { s.rotateList.resize(kCount); }},
+      Member{"ancestorBaselineShifts", sizeof(TextSpan::AncestorShift),
+             [](TextSpan& s) { s.ancestorBaselineShifts.resize(kCount); }},
+      Member{"bidiEmbeddings", sizeof(TextSpan::BidiEmbedding),
+             [](TextSpan& s) { s.bidiEmbeddings.resize(kCount); }},
+      Member{"pathSpline", sizeof(Path::Command) + sizeof(Vector2d),
+             [](TextSpan& s) {
+               PathBuilder builder;
+               builder.moveTo(Vector2d());
+               for (std::size_t i = 1; i < kCount; ++i) {
+                 builder.lineTo(Vector2d(static_cast<double>(i), 0.0));
+               }
+               s.pathSpline = builder.build();
+             }},
+  };
+
+  const std::size_t emptySpanBytes = CapturedTextPayloadBytes(MakeSingleSpanText());
+  for (const Member& member : kMembers) {
+    SCOPED_TRACE(member.name);
+    components::ComputedTextComponent text = MakeSingleSpanText();
+    member.fill(text.spans[0]);
+    EXPECT_GE(CapturedTextPayloadBytes(text), emptySpanBytes + kCount * member.elementBytes);
+  }
+}
+
+TEST(RendererSnapshotTests, SnapshotTextPayloadChargesOwnerMapsAndDrawParameters) {
+  constexpr std::size_t kCount = 64;
+  const std::size_t emptyBytes = CapturedTextPayloadBytes(MakeSingleSpanText());
+
+  components::ComputedTextComponent text = MakeSingleSpanText();
+  for (std::size_t i = 0; i < kCount; ++i) {
+    const auto owner = static_cast<Entity>(i);
+    text.textLengthOwnerFontSizes[owner] = Lengthd();
+    text.textLengthOwnerFontMetrics[owner] = nullptr;
+    text.ownerSpanRanges[owner] = {};
+  }
+  EXPECT_GE(CapturedTextPayloadBytes(text),
+            emptyBytes + kCount * (sizeof(decltype(text.textLengthOwnerFontSizes)::value_type) +
+                                   sizeof(decltype(text.textLengthOwnerFontMetrics)::value_type) +
+                                   sizeof(decltype(text.ownerSpanRanges)::value_type)));
+
+  TextParams params;
+  params.strokeParams.dashArray.assign(kCount, 1.0);
+  params.fontFamilies.resize(kCount);
+  EXPECT_GE(CapturedTextPayloadBytes(MakeSingleSpanText(), params),
+            emptyBytes + kCount * (sizeof(double) + sizeof(RcString)));
 }
 
 TEST(RendererSnapshotTests, SnapshotFilterPayloadBudgetFailsClosedWhenExceeded) {
