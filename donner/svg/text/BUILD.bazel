@@ -406,10 +406,8 @@ configured_dependency_audit_test(
 )
 
 # text_backend_full is only pulled in from text_engine via a select() on
-# :text_full_enabled. Gate the target itself so its @harfbuzz dep is only
-# resolved when text_full is enabled — required for BCR consumers, where
-# @harfbuzz is not declared (it lives in the dev-only non_bcr_deps module
-# extension).
+# :text_full_enabled. Gate the target itself so that it does not add @harfbuzz to
+# a build without text_full.
 donner_cc_library(
     name = "text_backend_full",
     srcs = ["TextBackendFull.cc"],
@@ -546,7 +544,7 @@ donner_cc_test(
     ],
 )
 
-# Keep the BCR-incompatible full-text dependency behind the dev-only wrapper gate.
+# Only the wrapper turns full text on, so the default configuration does not build its libraries.
 donner_multi_transitioned_test(
     name = "text_backend_full_bitmap_tests_text_full",
     testonly = 1,

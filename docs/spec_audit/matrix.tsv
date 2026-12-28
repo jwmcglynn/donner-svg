@@ -532,7 +532,7 @@ text_layout	feat:svg2/textpath-line-height-not-applicable	conformant-untested	-	
 text_layout	feat:svg2/text-render-chunk-document-order	conformant	-	-	yes
 text_layout	feat:svg2/text-render-chunk-fill-stroke-as-one	partial	low	S	yes
 text_layout	feat:svg2/text-render-fill-rule-not-applied	conformant	-	-	yes
-text_layout	feat:svg2/text-pseudo-first-line-first-letter	missing	low	M	no
+text_layout	feat:svg2/text-pseudo-first-line-first-letter	partial	low	M	yes
 text_layout	feat:svg2/text-xml-space-default	divergent	low	S	yes
 text_layout	feat:svg2/text-xml-space-preserve	conformant	-	-	yes
 text_layout	feat:svg2/text-xml-space-duplicate-directives	conformant	-	-	yes
@@ -2761,8 +2761,8 @@ styling_properties	feat:svg2/styling-css-pseudo-class-active	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-pseudo-class-focus	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-pseudo-class-lang	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-pseudo-class-first-child	conformant	-	-	yes
-styling_properties	feat:svg2/styling-css-pseudo-element-first-letter	missing	low	L	yes
-styling_properties	feat:svg2/styling-css-pseudo-element-first-line	missing	low	L	yes
+styling_properties	feat:svg2/styling-css-pseudo-element-first-letter	conformant	-	-	yes
+styling_properties	feat:svg2/styling-css-pseudo-element-first-line	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-mechanisms-required	partial	low	S	no
 styling_properties	feat:svg2/styling-style-element-content	conformant	-	-	yes
 styling_properties	feat:svg2/styling-style-element-type	conformant	-	-	yes
@@ -3287,13 +3287,13 @@ selectors_cascade	feat:selectors-4/time-dimensional-pseudo-classes	not-applicabl
 selectors_cascade	feat:selectors-4/grid-structural-pseudo-classes	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/blank	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/pseudo-element-syntax	partial	low	S	yes
-selectors_cascade	feat:selectors-4/first-line	missing	low	L	no
-selectors_cascade	feat:selectors-4/first-letter	missing	low	L	no
+selectors_cascade	feat:selectors-4/first-line	conformant	-	-	yes
+selectors_cascade	feat:selectors-4/first-letter	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/before	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/after	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/selection	missing	low	M	no
 selectors_cascade	feat:selectors-4/marker	not-applicable	-	-	no
-selectors_cascade	feat:selectors-4/legacy-single-colon-pseudo-elements	partial	low	S	no
+selectors_cascade	feat:selectors-4/legacy-single-colon-pseudo-elements	partial	low	S	yes
 selectors_cascade	feat:selectors-4/specificity-id-class-type	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/specificity-universal-ignored	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/specificity-pseudo-element	conformant	-	-	yes
@@ -3359,7 +3359,7 @@ selectors_cascade	feat:css-cascade-5/layer-naming-and-nesting	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-5/layer-ordering	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-5/layer-important-reversal	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-5/keyword-revert-layer	missing	low	M	no
-selectors_cascade	feat:css-cascade-5/per-fragment-value-processing	not-applicable	-	-	no
+selectors_cascade	feat:css-cascade-5/per-fragment-value-processing	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-5/layer-apis	not-applicable	-	-	no
 selectors_cascade	feat:css-cascade-6/at-scope-rule	missing	low	L	no
 selectors_cascade	feat:css-cascade-6/scope-proximity	missing	low	L	no

@@ -3155,8 +3155,12 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertEqual(query.stdout, labels, "the audit must read the file the query wrote")
         builds = [index for index, command in enumerate(plan)
                   if command.argv[:2] == ("bazelisk", "build")]
-        self.assertEqual(len(builds), 1)
-        self.assertLess(builds[0], plan.index(query))
+        # The audited default configuration, then the one a consumer selects for full text.
+        self.assertEqual(len(builds), 2)
+        full_text = "--@donner//donner/svg/renderer:text_full=true"
+        self.assertEqual([full_text in plan[index].argv for index in builds], [False, True])
+        self.assertNotIn(full_text, query.argv)
+        self.assertLess(builds[-1], plan.index(query))
         # The audit tools and MODULE.bazel come from the source commit's checkout.
         heads = [index for index, command in enumerate(plan)
                  if command.argv[-2:] == ("rev-parse", "HEAD")]
@@ -3227,6 +3231,9 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "tool deps false": with_query("--tool_deps=false"),
             "command after the audit": plan + [bcr_preflight.Command("Pass", ("true",))],
             "no audit": plan[:-1],
+            "no full text build": [command for command in plan
+                                   if bcr_preflight.FULL_TEXT_FLAG not in command.argv],
+            "audited with full text": with_query(bcr_preflight.FULL_TEXT_FLAG),
             "other labels file": plan[:-1] + [other_labels],
             "unwritten labels file": [dataclasses.replace(query, stdout=None)
                                       if command is query else command for command in plan],

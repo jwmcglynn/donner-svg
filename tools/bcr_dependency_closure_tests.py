@@ -23,7 +23,7 @@ local_repository(name = "entt", path = "third_party/entt")
 new_local_repository(name = "stb", path = "third_party/stb", build_file = "//:BUILD.stb")
 private = use_extension("//:dev.bzl", "private", dev_dependency = True)
 private.repo(name = "wgpu_native")
-use_repo(private, "harfbuzz", "sheenbidi_unicode_data", browser = "playwright")
+use_repo(private, "tracy", "sheenbidi_unicode_data", browser = "playwright")
 '''
 
 # A passing `cquery --output=label_kind` result: the four libraries, the default renderer and
@@ -59,9 +59,11 @@ CONSUMER_REPOSITORIES = {
     "apple_support": "//donner/gpu/metal:metal_device",  # The Objective-C++ toolchain on macOS.
     "bazel_features": "//donner/base:base",  # Loaded by //build_defs:rules.bzl.
     "bazel_skylib": "//donner/base:base",  # Loaded by its BUILD file.
+    "brotli": "//donner/base/fonts:woff2_parser",  # Full text only, through woff2.
     "donner_config": "//donner/svg/renderer:renderer",  # Loaded by its BUILD file.
     "entt": "//donner/base:base",
     "freetype": "//third_party:freetype",
+    "harfbuzz": "//donner/svg/text:text_backend_full",  # Full text only.
     "libpng": "//third_party/licenses:notice_default",
     "libwebp": "//donner/svg/resources:image_loader",
     "platforms": "//donner/base:base",
@@ -73,6 +75,7 @@ CONSUMER_REPOSITORIES = {
     "stb": "//donner/svg/renderer:renderer_image_io",
     "tiny-skia-cpp": "//donner/svg/renderer:renderer_tiny_skia",
     "vulkan_headers": "//donner/gpu/vulkan:vulkan_device",
+    "woff2": "//donner/base/fonts:woff2_parser",  # Full text only.
     "zlib": "//third_party:zlib",
 }
 
@@ -105,7 +108,7 @@ class DependencyClosureTest(unittest.TestCase):
 
     def test_dev_repo_discovery_keeps_production_vendored_repos(self) -> None:
         self.assertTrue({"googletest", "com_google_gtest", "rules_rust",
-                         "wgpu_native", "harfbuzz", "sheenbidi_unicode_data",
+                         "wgpu_native", "tracy", "sheenbidi_unicode_data",
                          "browser", "playwright"} <= self.dev)
         self.assertFalse({"entt", "stb", "rules_cc", "sheenbidi"} & self.dev)
 
@@ -154,10 +157,21 @@ class DependencyClosureTest(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "Geode|WebGPU|full-text"):
                 closure.check_closure(with_rows(f"cc_library rule {label} (5a7f3c1)"), self.dev)
 
-    def test_rejects_full_text_freetype_in_the_basic_consumer(self) -> None:
-        with self.assertRaisesRegex(ValueError, "full-text FreeType"):
-            closure.check_closure(
-                with_rows("cc_library rule @@freetype+//:freetype (5a7f3c1)"), self.dev)
+    def test_rejects_full_text_dependencies_in_the_basic_consumer(self) -> None:
+        for label, name in (
+            ("@@freetype+//:freetype", "freetype"),
+            ("@@brotli~//:brotlidec", "brotli"),
+            ("@@donner-svg++_repo_rules+harfbuzz//:harfbuzz", "harfbuzz"),
+            ("@@donner-svg~~_repo_rules~woff2//:woff2_decode", "woff2"),
+        ):
+            with self.subTest(label=label), \
+                    self.assertRaisesRegex(ValueError, f"full-text dependencies: {name}$"):
+                closure.check_closure(with_rows(f"cc_library rule {label} (5a7f3c1)"), self.dev)
+
+    def test_the_basic_consumer_accepts_the_language_data_from_harfbuzz(self) -> None:
+        closure.check_closure(
+            with_rows("cc_library rule @donner//third_party/harfbuzz-language-data:"
+                      "harfbuzz-language-data (5a7f3c1)"), self.dev)
 
     def test_rejects_rust_namespaces_outside_declared_dev_repos(self) -> None:
         for label in (

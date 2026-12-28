@@ -6,8 +6,8 @@ load(":fonts.bzl", "google_fonts_manifest")
 
 package(default_visibility = ["//visibility:private"])
 
-# The source-font repos and WOFF2 encoder are dev dependencies. Core BCR consumers
-# must never resolve them; root development builds enable this catalog explicitly.
+# The source-font repos are dev dependencies. Core BCR consumers must never
+# resolve them; root development builds enable this catalog explicitly.
 bool_flag(
     name = "google_fonts_available",
     build_setting_default = False,

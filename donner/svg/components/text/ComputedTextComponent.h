@@ -545,6 +545,8 @@ struct ComputedTextComponent {
   /// True when `::first-line` styling was applied before `inline-size` soft wrapping and must
   /// be trimmed to the first formatted line once layout computes wrap breaks.
   bool needsWrappedFirstLineTrim = false;
+  /// True when any span carries at least one authored per-character x/y/dx/dy position value.
+  bool hasAuthoredPositionLists = false;
 };
 
 /// Overlays only the properties marked in \p overrideMask from \p pseudoStyle onto \p occurrence.

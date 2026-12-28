@@ -52,6 +52,7 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -6158,6 +6159,36 @@ TEST(RendererPublicApiTest, ExternalUseTextSpanHostGradientIgnoresCollidingChild
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererPublicApiTest, ExternalUseTextSpanTypographyOnlyFirstLetterPreservesHostGradient) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto actual = RenderExternalUse(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="40">
+        <defs><linearGradient id="paint" gradientUnits="userSpaceOnUse" x1="0" x2="64">
+          <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+        </linearGradient></defs>
+        <use href="external.svg#label" fill="url(#paint)"/>
+      </svg>)svg",
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="40">
+        <defs><linearGradient id="paint"><stop stop-color="lime"/></linearGradient></defs>
+        <style>text::first-letter { font-weight: bold; }</style>
+        <text id="label" x="4" y="28" font-size="24"><tspan>M</tspan></text>
+      </svg>)svg");
+  SVGDocument inlineDocument = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="40">
+        <defs><linearGradient id="paint" gradientUnits="userSpaceOnUse" x1="0" x2="64">
+          <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+        </linearGradient></defs>
+        <style>text::first-letter { font-weight: bold; }</style>
+        <text x="4" y="28" font-size="24" fill="url(#paint)"><tspan>M</tspan></text>
+      </svg>)svg");
+  const auto expected = RenderPublicDocument(inlineDocument);
+  ASSERT_THAT(expected.pixels, testing::Contains(Gt(0)));
+  EXPECT_THAT(actual.requests, ElementsAre("external.svg"));
+  editor::tests::CompareBitmapToBitmap(actual.bitmap, expected,
+                                       "external-span-first-letter-preserves-host-gradient",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(RendererPublicApiTest, ExternalUseTextSpanExplicitChildGradientWins) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const auto actual = RenderExternalUse(
@@ -6567,6 +6598,55 @@ TEST(RendererPublicApiTest, RenderElementRejectsNonFiniteSubtreeBounds) {
 
   Renderer renderer;
   EXPECT_TRUE(renderer.renderElement(*target, Vector2i(24, 24)).empty());
+}
+
+/// Text of the root between child elements makes one run each. All of them have the same
+/// `::first-line` style, whose font must not be searched again for each run, neither to measure the
+/// element nor to draw it.
+TEST(RendererPublicApiTest, RenderElementResolvesPseudoElementStrokeFontOncePerStyle) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr int kPieces = 20;
+  std::string text;
+  for (int i = 0; i < kPieces; ++i) {
+    text += "A<tspan stroke-width=\"1\">b</tspan>";
+  }
+  // Styles resolve `em` widths, but a sum with a percentage is left to the bounds and the draw.
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
+      <style>
+        #t { font-size: 10px; stroke: red; }
+        #t::first-line { stroke-width: calc(4px + 1%); }
+      </style>
+      <defs><text id="t" x="20" y="100">)svg" +
+                                       text +
+                                       R"svg(</text></defs>
+      <use id="copy" href="#t"/>
+    </svg>
+  )svg");
+  std::optional<SVGElement> target = document.querySelector("#copy");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+
+  // Draw the document, because an image of an unprepared one installs its own metrics provider.
+  Renderer renderer;
+  renderer.draw(document);
+  const RendererBitmap uncounted =
+      NormalizeSnapshot(renderer.renderElement(*target, Vector2i(200, 50)).bitmap());
+  auto* provider = document.registry().ctx().find<FontMetricsProvider>();
+  ASSERT_THAT(provider, testing::NotNull());
+  int resolutions = 0;
+  provider->resolveForPropertiesReadOnly =
+      [&resolutions, original = provider->resolveForPropertiesReadOnly](
+          const Registry& registry, Entity entity, const PropertyRegistry& properties,
+          const Box2d& viewBox) {
+        ++resolutions;
+        return original(registry, entity, properties, viewBox);
+      };
+
+  // The comparison also fails when an image is empty.
+  editor::tests::CompareBitmapToBitmap(
+      NormalizeSnapshot(renderer.renderElement(*target, Vector2i(200, 50)).bitmap()), uncounted,
+      "element-image-pseudo-stroke-font", editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(resolutions, testing::AllOf(testing::Ge(1), testing::Lt(kPieces)));
 }
 
 /// Documents shaped like the lunasvg #254 reports, where a stroke bounding box of an empty or
@@ -13095,6 +13175,58 @@ TEST(RendererPublicApiTest, RenderElementPadsUseShadowTextAndNonScalingStroke) {
       RenderFullDocumentRegion(kEquivalentScaledStrokeSvg, expectedNonScalingCrop,
                                expectedNonScalingSize),
       "render_element_non_scaling_stroke_text", editor::tests::PixelmatchIdentityParams());
+}
+
+// An image of one element has room for the stroke that a pseudo-element rule gives its text.
+TEST(RendererPublicApiTest, RenderElementPadsTextStrokedByPseudoElement) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  struct TestCase {
+    std::string_view name;
+    std::string_view pseudoStyle;
+    std::string_view equivalentAttributes;
+  };
+  constexpr std::array<TestCase, 2> kCases = {{
+      {"wide", "stroke: rgb(20, 80, 210); stroke-width: 16px",
+       R"svg(stroke="rgb(20, 80, 210)" stroke-width="16")svg"},
+      {"font_relative", "font-size: 48px; stroke: rgb(20, 80, 210); stroke-width: 0.25em",
+       R"svg(font-size="48" stroke="rgb(20, 80, 210)" stroke-width="12")svg"},
+  }};
+  const auto renderTarget = [](const std::string& svg) {
+    SVGDocument document = ParseDocument(svg);
+    Renderer renderer;
+    const std::optional<SVGElement> target = document.querySelector("#target");
+    EXPECT_THAT(target, testing::Optional(testing::_));
+    return target ? NormalizeSnapshot(renderer.renderElement(*target, Vector2i(160, 160)).bitmap())
+                  : RendererBitmap{};
+  };
+
+  for (const TestCase& testCase : kCases) {
+    for (const bool reused : {false, true}) {
+      const std::string label =
+          "pseudo_stroke_" + std::string(testCase.name) + (reused ? "_use" : "_text");
+      SCOPED_TRACE(label);
+      const auto source = [&](std::string_view style, std::string_view text) {
+        const std::string element = std::string("<text id=\"") + (reused ? "glyphs" : "target") +
+                                    R"svg(" x="40 75" y="68" font-family="sans-serif" font-size="32"
+                                       fill="rgb(250, 220, 40)" stroke-linejoin="round">)svg" +
+                                    std::string(text) + "</text>";
+        return R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="140"><style>)" +
+               std::string(style) + "</style>" +
+               (reused ? "<defs>" + element + R"(</defs><use id="target" href="#glyphs" x="15"/>)"
+                       : element) +
+               "</svg>";
+      };
+      const RendererBitmap actual = renderTarget(
+          source("text::first-letter { " + std::string(testCase.pseudoStyle) + " }", "II"));
+      const RendererBitmap expected = renderTarget(
+          source("", "<tspan " + std::string(testCase.equivalentAttributes) + ">I</tspan>I"));
+      ASSERT_THAT(expected.pixels, testing::Contains(Gt(0)));
+      ASSERT_THAT(actual.dimensions, testing::Eq(expected.dimensions));
+      editor::tests::CompareBitmapToBitmap(actual, expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
 }
 
 TEST(RendererPublicApiTest, RenderElementPartitionsSiblingEffectOwningTextSpans) {
