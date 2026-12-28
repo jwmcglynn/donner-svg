@@ -20006,8 +20006,9 @@ TEST_F(RendererRegressionTests, CssMaskClipAndOriginKeywordsSelectTheirBox) {
   }
 }
 
-/// The `view-box` reference box starts at the origin of the coordinate system of the `viewBox`, not
-/// at its `min-x` and `min-y`. Here it spans 0 to 32 and the visible area 16 to 48.
+/// For an element inside the viewport, the `view-box` reference box starts at the origin of the
+/// coordinate system of the `viewBox`, not at its `min-x` and `min-y`. Here it spans 0 to 32 and
+/// the visible area 16 to 48.
 TEST_F(RendererRegressionTests, CssMaskViewBoxKeywordStartsAtTheOrigin) {
   for (const char* style : {"mask-clip: view-box",
                             "mask-clip: no-clip; mask-repeat: no-repeat; mask-origin: view-box"}) {
@@ -20122,9 +20123,32 @@ TEST_F(RendererRegressionTests, ClipPathViewBoxInNestedViewports) {
   }
 }
 
-// The clip of an element with a viewport applies inside its viewBox, so `view-box` must not cut
-// content that is inside the viewport.
-TEST_F(RendererRegressionTests, ClipPathViewBoxOnViewportElementKeepsTheViewport) {
+/// An SVG document in which the class `cut` applies \p style. The view box of the document is the
+/// canvas, unless \p rootAttributes replaces it.
+std::string DocumentWithCutStyle(std::string_view style, std::string_view content,
+                                 std::string_view rootAttributes = R"(viewBox="0 0 64 64")") {
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" )svg" +
+         std::string(rootAttributes) + "><style>.cut { " + std::string(style) + " }</style>" +
+         std::string(content) + "</svg>";
+}
+
+/// The properties that can cut an element to its `view-box` reference box.
+struct ViewBoxCutStyle {
+  std::string_view name;
+  std::string_view style;
+};
+
+constexpr std::array kViewBoxCutStyles = {
+    ViewBoxCutStyle{"clip_path", "clip-path: view-box"},
+    ViewBoxCutStyle{"mask_clip", "mask-image: linear-gradient(white, white); mask-clip: view-box"},
+    ViewBoxCutStyle{"mask_origin",
+                    "mask-image: linear-gradient(white, white); mask-clip: no-clip; "
+                    "mask-repeat: no-repeat; mask-origin: view-box"},
+};
+
+// The clip and the mask of an element with a viewport apply inside its viewBox, so `view-box` must
+// not cut content that is inside the viewport.
+TEST_F(RendererRegressionTests, ViewBoxReferenceBoxOnViewportElementKeepsTheViewport) {
   struct ViewportCase {
     std::string_view name;
     std::string_view rootAttributes;
@@ -20134,35 +20158,67 @@ TEST_F(RendererRegressionTests, ClipPathViewBoxOnViewportElementKeepsTheViewport
   constexpr std::string_view kCenter =
       R"svg(<rect x="16" y="16" width="32" height="32" fill="green"/>)svg";
   for (const ViewportCase& testCase : {
-           ViewportCase{"root", R"(viewBox="16 16 32 32" style="clip-path: view-box")",
+           ViewportCase{"root", R"(viewBox="16 16 32 32" class="cut")",
                         R"svg(<rect width="64" height="64" fill="green"/>)svg",
                         R"svg(<rect width="64" height="64" fill="green"/>)svg"},
            ViewportCase{"svg_position", R"(viewBox="0 0 64 64")",
-                        R"svg(<svg x="16" y="16" width="32" height="32"
-                            style="clip-path: view-box"><rect width="64" height="64"
-                            fill="green"/></svg>)svg",
+                        R"svg(<svg x="16" y="16" width="32" height="32" class="cut">
+                          <rect width="64" height="64" fill="green"/></svg>)svg",
                         kCenter},
            ViewportCase{"svg_view_box", R"(viewBox="0 0 64 64")",
                         R"svg(<svg x="16" y="16" width="32" height="32" viewBox="16 16 32 32"
-                            style="clip-path: view-box"><rect width="64" height="64"
-                            fill="green"/></svg>)svg",
+                            class="cut"><rect width="64" height="64" fill="green"/></svg>)svg",
                         kCenter},
            ViewportCase{"symbol_view_box", R"(viewBox="0 0 64 64")",
-                        R"svg(<symbol id="s" viewBox="16 16 32 32" style="clip-path: view-box">
+                        R"svg(<symbol id="s" viewBox="16 16 32 32" class="cut">
                           <rect width="64" height="64" fill="green"/></symbol>
                           <use href="#s" x="16" y="16" width="32" height="32"/>)svg",
                         kCenter},
        }) {
-    SCOPED_TRACE(testCase.name);
-    const std::string size =
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" )svg";
-    editor::tests::CompareBitmapToBitmap(
-        RenderFullSvgDocument64(size + std::string(testCase.rootAttributes) + ">" +
-                                std::string(testCase.content) + "</svg>"),
-        RenderFullSvgDocument64(size + R"(viewBox="0 0 64 64">)" +
-                                std::string(testCase.expectedShape) + "</svg>"),
-        "clip_path_view_box_on_" + std::string(testCase.name),
-        editor::tests::PixelmatchIdentityParams());
+    for (const ViewBoxCutStyle& cut : kViewBoxCutStyles) {
+      const std::string name = std::string(cut.name) + "_view_box_on_" + std::string(testCase.name);
+      SCOPED_TRACE(name);
+      editor::tests::CompareBitmapToBitmap(
+          RenderFullSvgDocument64(
+              DocumentWithCutStyle(cut.style, testCase.content, testCase.rootAttributes)),
+          RenderReferenceContract(testCase.expectedShape), name,
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// Without a `viewBox`, a `use` gives the viewport of a `symbol` or `svg` its size. The `view-box`
+// of the instance and of its content is that viewport, not the one of the definition.
+TEST_F(RendererRegressionTests, ViewBoxReferenceBoxHasTheSizeFromTheUse) {
+  struct InstanceCase {
+    std::string_view name;
+    std::string_view definition;
+  };
+  for (const InstanceCase& testCase : {
+           InstanceCase{"symbol_content",
+                        R"svg(<symbol id="s" overflow="visible">
+                          <rect width="64" height="64" fill="green" class="cut"/></symbol>)svg"},
+           InstanceCase{"symbol",
+                        R"svg(<symbol id="s" overflow="visible" class="cut">
+                          <rect width="64" height="64" fill="green"/></symbol>)svg"},
+           InstanceCase{"svg_content",
+                        R"svg(<defs><svg id="s" width="64" height="64" overflow="visible">
+                          <rect width="64" height="64" fill="green" class="cut"/></svg></defs>)svg"},
+           InstanceCase{"svg",
+                        R"svg(<defs><svg id="s" width="64" height="64" overflow="visible"
+                            class="cut"><rect width="64" height="64" fill="green"/></svg></defs>)svg"},
+       }) {
+    for (const ViewBoxCutStyle& cut : kViewBoxCutStyles) {
+      const std::string name =
+          std::string(cut.name) + "_view_box_of_used_" + std::string(testCase.name);
+      SCOPED_TRACE(name);
+      editor::tests::CompareBitmapToBitmap(
+          RenderFullSvgDocument64(DocumentWithCutStyle(
+              cut.style, std::string(testCase.definition) +
+                             R"svg(<use href="#s" width="32" height="32"/>)svg")),
+          RenderReferenceContract(R"svg(<rect width="32" height="32" fill="green"/>)svg"), name,
+          editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
