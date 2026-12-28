@@ -12539,6 +12539,9 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   if (!strokeDerived.strokedPath) {
     return;
   }
+  if (stroke.leftOutDashes) {
+    impl_->cssMaskWorkBudget->recordRefusal();
+  }
   const Path& strokedOutline = *strokeDerived.strokedPath;
   impl_->refuseShapeBeyondFloat(strokeDerived.encoded->pathBounds, impl_->deviceFromLocalTransform);
 

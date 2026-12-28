@@ -46,6 +46,8 @@ struct ShapeStrokeLengths {
   double width = 0.0;             ///< `stroke-width`.
   std::vector<double> dashArray;  ///< `stroke-dasharray`; empty when solid.
   double dashOffset = 0.0;        ///< `stroke-dashoffset`.
+  /// True if the author's dashes cannot be computed, so the stroke is solid without them.
+  bool leftOutDashes = false;
 };
 
 /**

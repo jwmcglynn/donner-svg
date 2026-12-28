@@ -1389,6 +1389,7 @@ StrokeParams toStrokeParams(Registry& registry,
   stroke.miterLimit = properties.strokeMiterlimit.get().value();
   stroke.dashArray = std::move(lengths.dashArray);
   stroke.dashOffset = lengths.dashOffset;
+  stroke.leftOutDashes = lengths.leftOutDashes;
   return stroke;
 }
 
