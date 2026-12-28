@@ -1203,8 +1203,11 @@ test("WGPU diagnostics do not block the first carousel interaction", async ({ pa
       .__donnerDiagnosticHeartbeat = heartbeat;
   });
 
-  await page.mouse.click(bounds.x + bounds.width * 0.76, bounds.y + 282);
-  await expect(canvas).toHaveAttribute("data-active-sample-id", "basic-shapes");
+  await timeSampleOpen(
+    test.info(),
+    () => page.mouse.click(bounds.x + bounds.width * 0.76, bounds.y + 282),
+    () => expect(canvas).toHaveAttribute("data-active-sample-id", "basic-shapes"),
+  );
   const carouselHeartbeatGapMs = await page.evaluate(() => {
     const state = (window as Window & {
       __donnerDiagnosticHeartbeat?: { lastTickMs: number; maxGapMs: number };
@@ -1323,8 +1326,11 @@ test("Firefox hands a blocked thumbnail renderer to a foreground sample load", a
     await page.evaluate(() => window.__donnerSampleThumbnailStats?.foregroundHandoffWaits),
     "no foreground request may end the hold before the click",
   ).toBe(0);
-  await page.mouse.click(bounds.x + bounds.width * 0.24, bounds.y + 282);
-  await expect(canvas).toHaveAttribute("data-active-sample-id", "donner-splash");
+  await timeSampleOpen(
+    test.info(),
+    () => page.mouse.click(bounds.x + bounds.width * 0.24, bounds.y + 282),
+    () => expect(canvas).toHaveAttribute("data-active-sample-id", "donner-splash"),
+  );
   const readHandoff = () =>
     page.evaluate((before) => {
       const thumbnails = window.__donnerSampleThumbnailStats;
@@ -3000,8 +3006,11 @@ test(
       const priorDocumentGeneration = await page.evaluate(() =>
         window.__donnerWorkerStats?.documentGeneration ?? 0
       );
-      await page.mouse.click(bounds.x + bounds.width * 0.24, bounds.y + 390);
-      await expect(canvas).toHaveAttribute("data-active-sample-id", "text-style");
+      await timeSampleOpen(
+        test.info(),
+        () => page.mouse.click(bounds.x + bounds.width * 0.24, bounds.y + 390),
+        () => expect(canvas).toHaveAttribute("data-active-sample-id", "text-style"),
+      );
       await expect.poll(async () =>
         page.evaluate((priorGeneration) => ({
           newDocument: (window.__donnerWorkerStats?.documentGeneration ?? 0) > priorGeneration,

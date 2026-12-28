@@ -9,8 +9,11 @@ export {
   readEditorResizePixelBounds,
 } from "./canvas-color-stats";
 export {
+  armFailureCanvasEvidence,
   captureFailureCanvasEvidence,
+  installFailureCanvasEvidence,
   kFailureEvidenceBudgetMs,
+  kFailureEvidenceStepMs,
   timeSampleOpen,
 } from "./failure-canvas-evidence";
 export { compareOverlayBitmap, comparePngBuffers } from "./overlay-bitmap-compare";

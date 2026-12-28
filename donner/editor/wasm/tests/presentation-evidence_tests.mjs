@@ -27,6 +27,7 @@ const {
   wgpuDiagnosticOutcome,
   canvasCaptureImplicatesApplication,
   captureEditorPage,
+  armFailureCanvasEvidence,
   captureFailureCanvasEvidence,
   captureWithCanvasAccount,
   compareOverlayBitmap,
@@ -37,7 +38,9 @@ const {
   diagnoseCanvasAfterState,
   diagnosePostFailureGpuReadback,
   hasPresentedBasicShapesHostFrame,
+  installFailureCanvasEvidence,
   kFailureEvidenceBudgetMs,
+  kFailureEvidenceStepMs,
   kUnavailableCanvasAccount,
   readEditorPixelBoundsFromPng,
   readEditorResizePixelBounds,
@@ -717,6 +720,81 @@ test("timing a sample open starts the wait after the click and keeps its failure
     failure,
   );
   assert.deepEqual(steps, ["click sent", "click returned", "wait"]);
+});
+
+/**
+ * Run one passed case with the installed hook, on a fake clock, and return the slow opens it
+ * printed.
+ */
+async function slowOpensOfPassedCase(t, { clickMs, waitMs, evaluate }) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: at(2900) });
+  const lines = [];
+  t.mock.method(console, "log", (line) => lines.push(line));
+  const testInfo = { testId: "slow-sample-open", status: "passed", expectedStatus: "passed" };
+  let afterCase;
+  installFailureCanvasEvidence({
+    beforeEach: () => {},
+    afterEach: (hook) => {
+      afterCase = hook;
+    },
+    info: () => testInfo,
+  });
+  armFailureCanvasEvidence({ on: () => {}, evaluate }, testInfo);
+  await timeSampleOpen(
+    testInfo,
+    async () => t.mock.timers.tick(clickMs),
+    async () => t.mock.timers.tick(waitMs),
+  );
+  const finished = afterCase();
+  // A page that answers does so before the clock reaches the bound of the read.
+  await new Promise(setImmediate);
+  t.mock.timers.tick(kFailureEvidenceStepMs);
+  await finished;
+  const prefix = "slow-sample-open ";
+  return lines.filter((line) => line.startsWith(prefix))
+    .map((line) => JSON.parse(line.slice(prefix.length)));
+}
+
+test("a passed case prints a sample open that was slow, by its click or by its wait", async (t) => {
+  const activeSample = { sampleId: "basic-shapes", activatedAtMs: 3529 };
+  const canvasSample = { id: "basic-shapes" };
+  const evaluate = async () => ({ timeOrigin: kPageOrigin, activeSample, canvasSample });
+  for (const [clickMs, waitMs] of [[1, 1000], [1000, 1]]) {
+    await t.test(`click ${clickMs} ms, wait ${waitMs} ms`, async (t) => {
+      assert.deepEqual(await slowOpensOfPassedCase(t, { clickMs, waitMs, evaluate }), [{
+        clickSentAt: 2900,
+        clickReturnedAt: 2900 + clickMs,
+        waitEndedAt: 2900 + clickMs + waitMs,
+        activeSample,
+        canvasSample,
+      }]);
+    });
+  }
+});
+
+test("a passed case neither prints nor reads the page for a fast sample open", async (t) => {
+  let reads = 0;
+  const evaluate = async () => ++reads;
+  assert.deepEqual(await slowOpensOfPassedCase(t, { clickMs: 400, waitMs: 600, evaluate }), []);
+  assert.equal(reads, 0);
+});
+
+test("a page that cannot answer keeps a slow sample open from failing its case", async (t) => {
+  const answers = {
+    "never answers": () => new Promise(() => {}),
+    "is closed": () => Promise.reject(new Error("the page is closed")),
+  };
+  for (const [name, evaluate] of Object.entries(answers)) {
+    await t.test(`a page that ${name}`, async (t) => {
+      assert.deepEqual(await slowOpensOfPassedCase(t, { clickMs: 500, waitMs: 501, evaluate }), [{
+        clickSentAt: at(2900),
+        clickReturnedAt: at(3400),
+        waitEndedAt: at(3901),
+        activeSample: null,
+        canvasSample: null,
+      }]);
+    });
+  }
 });
 
 test("a frame account read that never settles records the account as unavailable", async () => {

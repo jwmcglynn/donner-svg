@@ -18,9 +18,10 @@ import {
  * direct readback of `canvas#canvas`. In Gecko a readback of a worker-presented WebGPU canvas can
  * itself come back near-empty, so an empty readback there is a data point, not a verdict.
  *
- * Nothing here runs on a passing case. A case opts in with armFailureCanvasEvidence; the hook
- * installed by installFailureCanvasEvidence requests no fixtures, so a test without a page starts
- * no browser, and it captures only after an armed case has already failed. A main-thread readback
+ * Nothing here runs on a passing case, except one bounded state read when a timed sample open was
+ * slow. A case opts in with armFailureCanvasEvidence; the hook installed by
+ * installFailureCanvasEvidence requests no fixtures, so a test without a page starts no browser,
+ * and it captures only after an armed case has already failed. A main-thread readback
  * of the worker-owned canvas, repeated every frame, has stalled Gecko (#1668), so the readback runs
  * once, last, and only when the page still answered the state read. Every step is bounded, so the
  * whole capture takes at most kFailureEvidenceBudgetMs even if the page stops answering.
@@ -74,8 +75,15 @@ export interface SampleOpenTimes {
 const sampleOpenTimes = new Map<string, SampleOpenTimes>();
 
 /**
- * Click a sample and wait for it to open, keeping the times for the failure evidence. It adds no
- * wait and no bound of its own.
+ * A sample open that takes longer than this from the click to the end of the wait is reported, also
+ * by a passing case. It is a threshold for reporting, not a limit: no wait ends and no case fails
+ * because of it.
+ */
+const kSlowSampleOpenMs = 1000;
+
+/**
+ * Click a sample and wait for it to open, keeping the times for the failure evidence and for the
+ * report of a slow open. It adds no wait and no bound of its own.
  *
  * @param testInfo The case's test info.
  * @param click Sends the click.
@@ -470,6 +478,72 @@ async function captureCanvasReadback(
   return { ...counts, afterMs };
 }
 
+/** The state the editor publishes on its page, read now and bounded by `stepMs`. */
+async function readPageState(page: EvidencePage, stepMs: number) {
+  return bounded(
+    page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>;
+      // The element and attribute that the waits for an open sample read.
+      const canvas = document.querySelector("canvas#canvas");
+      return {
+        timeOrigin: performance.timeOrigin,
+        nowMs: performance.now(),
+        rasterPhases: w.__donnerRasterWorkPhases ?? null,
+        sampleThumbnails: w.__donnerSampleThumbnailStats ?? null,
+        layerThumbnails: w.__donnerLayerThumbnailStats ?? null,
+        frameLoop: w.__donnerFrameLoopStats ?? null,
+        presentationQueue: w.__donnerPresentationQueueStats ?? null,
+        hostFrames: w.__donnerHostFrameTiming ?? null,
+        worker: w.__donnerWorkerStats ?? null,
+        viewport: w.__donnerViewportStats ?? null,
+        overlay: w.__donnerOverlayStats ?? null,
+        interaction: w.__donnerInteractionStats ?? null,
+        activeSample: w.__donnerActiveSampleStats ?? null,
+        canvasSample: canvas === null
+          ? { error: "no canvas#canvas" }
+          : { id: canvas.getAttribute("data-active-sample-id") },
+        firstFramePresented: w.__donnerFirstFramePresented ?? null,
+        schedulerStartup: w.__donnerTaskSchedulerStartup ?? null,
+        // Abort and uncaught worker error records, with the failing thread's stack.
+        abortRecords: w.__donnerAbortRecords ?? null,
+        visibility: document.visibilityState,
+      };
+    }).catch((error: unknown) => ({ error: String(error) })),
+    stepMs,
+  );
+}
+
+/** When a sample was clicked and waited for, beside the page's own record of its open sample. */
+function sampleOpenRecord(
+  sampleOpen: SampleOpenTimes,
+  state: Awaited<ReturnType<typeof readPageState>>,
+): Record<string, unknown> {
+  const answered = typeof state === "object" && "timeOrigin" in state ? state : null;
+  // On the page clock when the page answered, like the activation time; otherwise epoch times.
+  const times = Object.fromEntries(
+    Object.entries(sampleOpen).map(([step, time]) => [
+      step,
+      answered === null ? time : onPageClock(time, answered.timeOrigin),
+    ]),
+  );
+  return {
+    ...times,
+    activeSample: answered?.activeSample ?? null,
+    canvasSample: answered?.canvasSample ?? null,
+  };
+}
+
+/** Print the record of a passed case's sample open if it took longer than kSlowSampleOpenMs. */
+async function reportSlowSampleOpen(
+  page: EvidencePage,
+  sampleOpen: SampleOpenTimes,
+): Promise<void> {
+  const { clickSentAt, waitEndedAt } = sampleOpen;
+  if (waitEndedAt === undefined || waitEndedAt - clickSentAt <= kSlowSampleOpenMs) return;
+  const state = await readPageState(page, kFailureEvidenceStepMs);
+  console.log(`slow-sample-open ${JSON.stringify(sampleOpenRecord(sampleOpen, state))}`);
+}
+
 /**
  * Capture the presentation state, a page screenshot and one canvas readback, and attach them.
  *
@@ -503,37 +577,7 @@ export async function captureFailureCanvasEvidence(
   const firstFatalSnapshot = fatal?.firstSnapshot ? bounded(fatal.firstSnapshot, stepMs) : null;
 
   const workersAnswer = readWorkerGpuState(page, stepMs);
-  const state = await bounded(
-    page.evaluate(() => {
-      const w = window as unknown as Record<string, unknown>;
-      // The element and attribute that the waits for an open sample read.
-      const canvas = document.querySelector("canvas#canvas");
-      return {
-        timeOrigin: performance.timeOrigin,
-        nowMs: performance.now(),
-        rasterPhases: w.__donnerRasterWorkPhases ?? null,
-        sampleThumbnails: w.__donnerSampleThumbnailStats ?? null,
-        layerThumbnails: w.__donnerLayerThumbnailStats ?? null,
-        frameLoop: w.__donnerFrameLoopStats ?? null,
-        presentationQueue: w.__donnerPresentationQueueStats ?? null,
-        hostFrames: w.__donnerHostFrameTiming ?? null,
-        worker: w.__donnerWorkerStats ?? null,
-        viewport: w.__donnerViewportStats ?? null,
-        overlay: w.__donnerOverlayStats ?? null,
-        interaction: w.__donnerInteractionStats ?? null,
-        activeSample: w.__donnerActiveSampleStats ?? null,
-        canvasSample: canvas === null
-          ? { error: "no canvas#canvas" }
-          : { id: canvas.getAttribute("data-active-sample-id") },
-        firstFramePresented: w.__donnerFirstFramePresented ?? null,
-        schedulerStartup: w.__donnerTaskSchedulerStartup ?? null,
-        // Abort and uncaught worker error records, with the failing thread's stack.
-        abortRecords: w.__donnerAbortRecords ?? null,
-        visibility: document.visibilityState,
-      };
-    }).catch((error: unknown) => ({ error: String(error) })),
-    stepMs,
-  );
+  const state = await readPageState(page, stepMs);
   record.presentation = state;
   const pageTimeOrigin = typeof state === "object" && "timeOrigin" in state
     ? state.timeOrigin
@@ -546,17 +590,7 @@ export async function captureFailureCanvasEvidence(
     });
   }
   if (sampleOpen !== undefined) {
-    // On the page clock when the page answered, like the activation time; otherwise epoch times.
-    const times = Object.fromEntries(
-      Object.entries(sampleOpen).map(([step, time]) => [
-        step,
-        pageTimeOrigin === null ? time : onPageClock(time, pageTimeOrigin),
-      ]),
-    );
-    const { activeSample, canvasSample } = typeof state === "object" && "activeSample" in state
-      ? state
-      : { activeSample: null, canvasSample: null };
-    record.sampleOpen = { ...times, activeSample, canvasSample };
+    record.sampleOpen = sampleOpenRecord(sampleOpen, state);
     console.log(`failure-sample-open ${JSON.stringify(record.sampleOpen)}`);
   }
   const workers = await workersAnswer;
@@ -712,7 +746,12 @@ export function installFailureCanvasEvidence(test: typeof baseTest): void {
     startupMarks.delete(testInfo.testId);
     gpuSessionRecords.delete(testInfo.testId);
     sampleOpenTimes.delete(testInfo.testId);
-    if (testInfo.status === testInfo.expectedStatus) return;
+    if (testInfo.status === testInfo.expectedStatus) {
+      if (page !== undefined && sampleOpen !== undefined) {
+        await reportSlowSampleOpen(page, sampleOpen);
+      }
+      return;
+    }
     const report = marks === undefined ? null : startupPhaseReport(marks, testInfo.timeout);
     if (report !== null) console.log(`failure-startup-phases ${JSON.stringify(report)}`);
     if (page !== undefined) {
