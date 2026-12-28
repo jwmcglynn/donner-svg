@@ -4,6 +4,7 @@
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/resources/UrlReference.h"
@@ -19,6 +20,9 @@ bool SetDocumentUrl(SVGDocument& document, std::string_view documentUrl) {
     return false;
   }
   context.documentUrl = resolved;
+  if (auto* resources = registry.ctx().find<components::ResourceManagerContext>()) {
+    resources->invalidateStylesheetImports();
+  }
 
   // INVARIANT: A rebuild adds external instances but does not remove them. One that stays on a
   // `use` that now names this document would be drawn together with its shadow tree.
