@@ -10,7 +10,7 @@
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/accessibility/AccessibilitySystem.h"
-#include "donner/svg/components/shadow/ShadowTreeComponent.h"
+#include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
@@ -46,14 +46,16 @@ bool IsFocusable(const SVGElement& element) {
 /// inside out. Empty if the element is not in that content.
 std::vector<SVGElement> PathInContent(const SVGElement& element, const SVGElement& use) {
   const Entity root = use.withReadAccess([](DocumentReadAccess& access, EntityHandle handle) {
-    const auto* tree = handle.try_get<components::ShadowTreeComponent>();
-    const auto content = tree ? tree->mainTargetEntity(access.registry()) : std::nullopt;
-    return content ? content->handle.entity() : Entity(entt::null);
+    return components::PresentedUseContent(access.registry(), handle.entity());
   });
-  const std::vector<SVGElement> path = InclusiveAncestors(element);
-  const auto it = std::ranges::find(path, root, &SVGElement::entity);
-  return it != path.end() ? std::vector<SVGElement>(path.begin(), std::next(it))
-                          : std::vector<SVGElement>();
+  std::vector<SVGElement> result;
+  for (std::optional<SVGElement> current = element; current; current = current->parentElement()) {
+    result.push_back(*current);
+    if (current->entity() == root) {
+      return result;
+    }
+  }
+  return {};
 }
 
 /// Get what is left of a path in the instance of a `<use>` element, after the document changed.
@@ -183,14 +185,12 @@ bool DonnerController::PointerPath::hasLostTarget(const EventTarget& current) co
 }
 
 std::vector<DonnerController::EventTarget> DonnerController::PointerPath::targetsOutside(
-    const PointerPath& other, const std::vector<SVGElement>& attachedInstances,
-    std::size_t commonInstances) const {
+    const PointerPath& other, std::size_t commonInstances) const {
   std::vector<EventTarget> result;
-  for (std::size_t i = 0; i + commonInstances < attachedInstances.size(); ++i) {
-    result.push_back(
-        EventTarget{.element = elements.front(),
-                    .instances = {attachedInstances.begin() + static_cast<std::ptrdiff_t>(i),
-                                  attachedInstances.end()}});
+  for (std::size_t i = 0; i + commonInstances < instances.size(); ++i) {
+    result.push_back(EventTarget{
+        .element = elements.front(),
+        .instances = {instances.begin() + static_cast<std::ptrdiff_t>(i), instances.end()}});
   }
   const std::unordered_set<Entity> otherElements = EntitiesOf(other.elements);
   for (const SVGElement& element : elements) {
@@ -306,8 +306,11 @@ void DonnerController::sendBoundaryEvents(std::string_view prefix, const Pointer
   // SPEC: Pointer Events, sections 4.2.2 and 4.2.9: the events for entering and leaving do not
   // bubble, and are sent to each element that the pointer entered or left.
   const DomEventInit notBubbling{.pointer = pointer};
-  const std::size_t common = isSameElement ? CommonInstances(from.instances, to.instances) : 0;
-  std::vector<EventTarget> entered = toPath.targetsOutside(fromPath, to.instances, common);
+  // INVARIANT: Compare the saved paths here. An element that was moved into the path since then was
+  // not entered, so it is not left either.
+  const std::size_t common =
+      isSameElement ? CommonInstances(fromPath.instances, toPath.instances) : 0;
+  std::vector<EventTarget> entered = toPath.targetsOutside(fromPath, common);
   std::ranges::reverse(entered);
 
   // SPEC: Pointer Events, section 4.1.3: if the last target was removed, the pointer counts as
@@ -315,8 +318,7 @@ void DonnerController::sendBoundaryEvents(std::string_view prefix, const Pointer
   if (!isSameTarget) {
     sendMove(name("out"), from, to, bubbling);
   }
-  sendMoveToEach(name("leave"), fromPath.targetsOutside(toPath, from.instances, common), to,
-                 notBubbling);
+  sendMoveToEach(name("leave"), fromPath.targetsOutside(toPath, common), to, notBubbling);
   // INVARIANT: Find the target again, because the listeners above can remove it. The pointer is
   // then in the nearest ancestor that is left, which can also be the element that it came from.
   const EventTarget over = toPath.target();
