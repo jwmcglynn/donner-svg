@@ -514,6 +514,24 @@ TEST_F(DomBindingsTest, ShallowCloneCountsOnlyOneElement) {
               IsError(ScriptErrorType::WriteLimit));
 }
 
+/// The names count while they are copied, also if the call then fails because one of them is wrong.
+TEST_F(DomBindingsTest, WriteLimitCountsClassNamesBeforeTheyAreUsed) {
+  for (const char* function : {"add", "remove"}) {
+    SCOPED_TRACE(function);
+    ScriptOptions options = TestOptions();
+    options.limits.writtenBytes = 10'000;
+    load(R"(<g id="a"/>)", std::move(options));
+    const std::string call = "document.getElementById('a').classList." + std::string(function);
+    EXPECT_THAT(run("const names = (n) => Array(n).fill('x'.repeat(100));"
+                    "try { " +
+                    call +
+                    "('', ...names(90)); throw 'no error'; }"
+                    "catch (e) { if (e.name != 'SyntaxError') throw e; }"),
+                Eq(std::nullopt));
+    EXPECT_THAT(run(call + "('', ...names(110))"), IsError(ScriptErrorType::WriteLimit));
+  }
+}
+
 /// A script cannot go on after a limit by catching the error of a DOM function.
 TEST_F(DomBindingsTest, ScriptCannotCatchALimit) {
   ScriptOptions options = TestOptions();

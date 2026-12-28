@@ -745,6 +745,11 @@ JSValue ChangeClasses(DomCall& call,
     if (!name) {
       return JS_EXCEPTION;
     }
+    // INVARIANT: Count a name before keeping it. A script can pass one long string many times, and
+    // the memory limit of the engine does not include the copies.
+    if (!call.countWritten(name->size())) {
+      return DomCall::limitReached();
+    }
     if (!error) {
       error = ValidateClassName(*name);
     }
@@ -755,7 +760,7 @@ JSValue ChangeClasses(DomCall& call,
     return call.fail(*error);
   }
   for (const std::string& name : names) {
-    if (!call.countWritten(element->className().size() + name.size())) {
+    if (!call.countWritten(element->className().size())) {
       return DomCall::limitReached();
     }
     const Expected<void, DomError> result = ((*element).*change)(name);
