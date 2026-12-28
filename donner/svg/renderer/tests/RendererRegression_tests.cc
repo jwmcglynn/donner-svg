@@ -16344,6 +16344,43 @@ TEST_F(RendererRegressionTests, MaskWithAGroupPastTheSurfaceLimitHidesTheContent
   }
 }
 
+// A mask that lost a gradient to the frame's draw limits must not show an image that the gradient
+// hides. The white part of the mask is an image too.
+TEST_F(RendererRegressionTests, TinySkiaMaskWithARefusedGradientDoesNotShowAnImage) {
+  constexpr std::string_view kWhitePixel =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP4DwQACfsD/"
+      "Wj6HMwAAAAASUVORK5CYII=";
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <defs>
+          <linearGradient id="black"><stop stop-color="black"/><stop offset="1"/></linearGradient>
+          <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <image width="64" height="64" href=")svg" +
+      std::string(kWhitePixel) + R"svg("/>
+            <rect x="32" width="32" height="64" fill="url(#black)"/>
+          </mask>
+        </defs>
+        <image width="64" height="64" mask="url(#m)" href=")svg" +
+      std::string(kWhitePixel) + R"svg("/></svg>)svg";
+
+  SVGDocument document = ParseSvg(source);
+  RendererTinySkia unlimited;
+  unlimited.draw(document);
+  const RendererBitmap masked = unlimited.takeSnapshot();
+  ASSERT_THAT(PixelAt(masked, 16, 32), testing::ElementsAre(255, 255, 255, 255))
+      << "Premise: the mask shows the left half";
+  ASSERT_THAT(PixelAt(masked, 48, 32), testing::ElementsAre(0, 0, 0, 0))
+      << "Premise: it hides the right half";
+
+  SVGDocument limitedDocument = ParseSvg(source);
+  RendererTinySkia limited;
+  limited.setGradientStopBudgetForTesting(1);
+  limited.draw(limitedDocument);
+  ASSERT_THAT(limited.resourceStats().drawBudgetRejected, testing::IsTrue())
+      << "Premise: the gradient was refused";
+  EXPECT_THAT(PixelAt(limited.takeSnapshot(), 48, 32), testing::ElementsAre(0, 0, 0, 0));
+}
+
 /// A mask, and a mask inside a mask layer, that gets no surface hides its content instead of
 /// drawing it unmasked.
 TEST_F(RendererRegressionTests, MaskPastTheSurfaceLimitHidesItsContent) {
