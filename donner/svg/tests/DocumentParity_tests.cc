@@ -976,6 +976,49 @@ TEST(DocumentParityTests, Issue3410_MovingTspanOutOfTextAndBackRestoresSource) {
   ExpectSameTextAsFreshParse(doc, beforeUndo);
 }
 
+TEST(DocumentParityTests, Issue3410_MovedTspanWithNewNamespaceDeclarationKeepsWhitespace) {
+  // The prefix of the tspan has another meaning in `#to`, so the move adds a declaration. The
+  // invalid attribute must not stop the update of the tspan in it.
+  const std::string from =
+      "<text id=\"t\" x=\"10\" y=\"40\">Hel\n  <s:tspan id=\"b\" fill=\"%%\">"
+      "<s:tspan id=\"c\">x</s:tspan></s:tspan>you</text>";
+  const std::string to =
+      "<text id=\"to\" x=\"10\" y=\"80\" xmlns:s=\"urn:n\">a\n  <tspan id=\"d\">d</tspan>\n</text>";
+  for (const std::string& texts : {from + to, to + from}) {
+    SCOPED_TRACE(texts);
+    SVGDocument doc = MustParseSVG(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:s=\"http://www.w3.org/2000/svg\">" +
+        texts + "</svg>");
+    const std::optional<SVGElement> span = doc.querySelector("#b");
+    const std::uint64_t beforeRev = doc.handle()->revision();
+    doc.querySelector("#to")->insertBefore(*span, doc.querySelector("#d"));
+    EXPECT_THAT(std::string(doc.source()), testing::HasSubstr(">Hel\n  you</text>"));
+    EXPECT_THAT(
+        std::string(doc.source()),
+        testing::HasSubstr(">a\n  <s:tspan id=\"b\" fill=\"%%\" "
+                           "xmlns:s=\"http://www.w3.org/2000/svg\"><s:tspan id=\"c\">x</s:tspan>"
+                           "</s:tspan><tspan id=\"d\">d</tspan>\n</text>"));
+    EXPECT_TRUE(doc.querySelector("#to > #b") == span) << "The moved element was replaced";
+    ExpectSameTextAsFreshParse(doc, beforeRev);
+  }
+}
+
+TEST(DocumentParityTests, Issue3410_InsertedTspanWithNewPrefixKeepsWhitespace) {
+  SVGDocument doc = MustParseSVG(
+      "<s:svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:text id=\"t\" x=\"10\" y=\"40\">a\n"
+      "  <s:tspan id=\"b\">b</s:tspan>\n</s:text></s:svg>");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  SVGTSpanElement outer = CreateTSpan(doc, "outer");
+  outer.setAttribute("fill", "%%");
+  outer.appendChild(CreateTSpan(doc, "inner"));
+  doc.querySelector("#t")->insertBefore(outer, doc.querySelector("#b"));
+  EXPECT_THAT(std::string(doc.source()), testing::HasSubstr(">a\n  <s:tspan "));
+  EXPECT_THAT(
+      std::string(doc.source()),
+      testing::HasSubstr("<s:tspan id=\"inner\"/></s:tspan><s:tspan id=\"b\">b</s:tspan>\n<"));
+  ExpectSameTextAsFreshParse(doc, beforeRev);
+}
+
 TEST(DocumentParityTests, Issue3410_InsertedShapeKeepsItsOwnLine) {
   for (const std::string_view attribute : {"", R"( xml:space="preserve")"}) {
     SCOPED_TRACE(attribute);
