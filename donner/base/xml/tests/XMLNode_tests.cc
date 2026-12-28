@@ -193,6 +193,67 @@ TEST_F(XMLNodeTests, TreeManipulation) {
   EXPECT_THAT(child1.parentElement(), Eq(std::nullopt));
 }
 
+TEST_F(XMLNodeTests, InvalidTreeChangesReturnAnErrorAndKeepTheTree) {
+  XMLDocument doc;
+  XMLNode parent = XMLNode::CreateElementNode(doc, "parent");
+  XMLNode child = XMLNode::CreateElementNode(doc, "child");
+  XMLNode grandchild = XMLNode::CreateElementNode(doc, "grandchild");
+  const XMLNode detached = XMLNode::CreateElementNode(doc, "detached");
+  XMLDocument otherDoc;
+  const XMLNode foreign = XMLNode::CreateElementNode(otherDoc, "foreign");
+  EXPECT_THAT(parent.appendChild(child), Succeeds());
+  EXPECT_THAT(child.appendChild(grandchild), Succeeds());
+
+  const auto isHierarchyError = IsDomError(DomErrorType::HierarchyRequestError);
+  EXPECT_THAT(child.appendChild(child), isHierarchyError);
+  EXPECT_THAT(child.appendChild(parent), isHierarchyError);
+  EXPECT_THAT(child.insertBefore(child, std::nullopt), isHierarchyError);
+  EXPECT_THAT(child.insertBefore(parent, grandchild), isHierarchyError);
+  EXPECT_THAT(child.replaceChild(parent, grandchild), isHierarchyError);
+
+  const auto isNotFoundError = IsDomError(DomErrorType::NotFoundError);
+  EXPECT_THAT(parent.insertBefore(detached, grandchild), isNotFoundError);
+  EXPECT_THAT(parent.insertBefore(detached, foreign), isNotFoundError);
+  EXPECT_THAT(parent.replaceChild(detached, grandchild), isNotFoundError);
+  EXPECT_THAT(parent.removeChild(grandchild), isNotFoundError);
+  EXPECT_THAT(parent.removeChild(foreign), isNotFoundError);
+
+  const auto isWrongDocumentError = IsDomError(DomErrorType::WrongDocumentError);
+  EXPECT_THAT(parent.appendChild(foreign), isWrongDocumentError);
+  EXPECT_THAT(parent.insertBefore(foreign, child), isWrongDocumentError);
+  EXPECT_THAT(parent.replaceChild(foreign, child), isWrongDocumentError);
+
+  EXPECT_THAT(parent.parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(detached.parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(foreign.parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(parent.firstChild(), Optional(child));
+  EXPECT_THAT(parent.lastChild(), Optional(child));
+  EXPECT_THAT(child.firstChild(), Optional(grandchild));
+  EXPECT_THAT(child.lastChild(), Optional(grandchild));
+}
+
+TEST_F(XMLNodeTests, TreeChangesWithTheSameOrTheNextNodeSucceed) {
+  XMLDocument doc;
+  XMLNode parent = XMLNode::CreateElementNode(doc, "parent");
+  const XMLNode first = XMLNode::CreateElementNode(doc, "first");
+  const XMLNode second = XMLNode::CreateElementNode(doc, "second");
+  EXPECT_THAT(parent.appendChild(first), Succeeds());
+  EXPECT_THAT(parent.appendChild(second), Succeeds());
+
+  EXPECT_THAT(parent.insertBefore(first, first), Succeeds());
+  EXPECT_THAT(parent.replaceChild(first, first), Succeeds());
+  EXPECT_THAT(parent.firstChild(), Optional(first));
+  EXPECT_THAT(first.nextSibling(), Optional(second));
+
+  EXPECT_THAT(parent.replaceChild(second, first), Succeeds());
+  EXPECT_THAT(parent.firstChild(), Optional(second));
+  EXPECT_THAT(parent.lastChild(), Optional(second));
+  EXPECT_THAT(first.parentElement(), Eq(std::nullopt));
+
+  EXPECT_THAT(parent.removeChild(second), Succeeds());
+  EXPECT_THAT(parent.firstChild(), Eq(std::nullopt));
+}
+
 TEST_F(XMLNodeTests, TreeTraversalEmpty) {
   XMLDocument doc;
   XMLNode node = XMLNode::CreateElementNode(doc, "test");
