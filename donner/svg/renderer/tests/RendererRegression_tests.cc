@@ -1101,6 +1101,121 @@ TEST_F(RendererRegressionTests, CssMaskMultipleLayersAndComposite) {
   }
 }
 
+/// Mask layers around and inside clips draw like one `<mask>` with the combined shape. The
+/// renderers refuse a mask layer that opens inside an active clip, and no document may reach that.
+TEST_F(RendererRegressionTests, CssMaskLayersInClippedContentAreNotRefused) {
+  // Left mask covers x=[0, 44), right mask covers x=[20, 64); overlap is [20, 44).
+  const auto render = [](const std::string& clipShape, const std::string& combinedShape,
+                         const std::string& scene, RendererDriver::SecurityStats& stats,
+                         std::uint64_t& refusals) {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<defs>
+          <clipPath id="clip">)svg" +
+            clipShape + R"svg(</clipPath>
+          <mask id="left" mask-type="alpha" maskUnits="userSpaceOnUse"
+                x="0" y="0" width="64" height="64">
+            <rect x="0" y="0" width="44" height="64" fill="white"/>
+          </mask>
+          <mask id="right" mask-type="alpha" maskUnits="userSpaceOnUse"
+                x="0" y="0" width="64" height="64">
+            <rect x="20" y="0" width="44" height="64" fill="white"/>
+          </mask>
+          <mask id="combined" mask-type="alpha" maskUnits="userSpaceOnUse"
+                x="0" y="0" width="64" height="64">
+            <path fill="white" d=")svg" +
+            combinedShape + R"svg("/>
+          </mask>
+        </defs>)svg" +
+            scene,
+        {}, Vector2i(64, 64));
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    RendererDriver(*renderer, /*verbose=*/false, &stats).draw(document);
+    refusals = renderer->cssMaskWorkBudget()->refusals;
+    return renderer->takeSnapshot();
+  };
+
+  struct Clip {
+    const char* name;
+    const char* shape;
+  };
+  struct Scene {
+    const char* name;
+    /// Markup before and after the value of the `mask` property.
+    const char* beforeMask;
+    const char* afterMask;
+  };
+  struct Operator {
+    const char* name;
+    const char* layers;
+    const char* combinedShape;
+    /// Whether x = 14, 32 and 46 show, which only the left, both and only the right mask cover.
+    std::array<bool, 3> shows;
+  };
+  for (const Clip& clip : {Clip{"rect", R"svg(<rect x="8" y="8" width="40" height="40"/>)svg"},
+                           Clip{"circle", R"svg(<circle cx="32" cy="32" r="20.3"/>)svg"}}) {
+    for (const Scene& scene :
+         {Scene{"in_clipped_group",
+                R"svg(<g clip-path="url(#clip)">
+                        <rect width="64" height="64" fill="green" style="mask: )svg",
+                R"svg("/></g>)svg"},
+          Scene{"in_mask_in_clipped_group",
+                R"svg(<mask id="outer" mask-type="alpha" maskUnits="userSpaceOnUse"
+                            x="0" y="0" width="64" height="64">
+                        <rect width="64" height="64" fill="white" style="mask: )svg",
+                R"svg("/></mask>
+                      <g clip-path="url(#clip)">
+                        <rect width="64" height="64" fill="green" mask="url(#outer)"/>
+                      </g>)svg"},
+          Scene{"clipped_itself",
+                R"svg(<rect width="64" height="64" fill="green" clip-path="url(#clip)"
+                            style="mask: )svg",
+                R"svg("/>)svg"}}) {
+      for (const Operator& op :
+           {Operator{"add", "url(#left) add, url(#right)", "M0 0H64V64H0Z", {true, true, true}},
+            Operator{"subtract",
+                     "url(#left) subtract, url(#right)",
+                     "M0 0H20V64H0Z",
+                     {true, false, false}},
+            Operator{"intersect",
+                     "url(#left) intersect, url(#right)",
+                     "M20 0H44V64H20Z",
+                     {false, true, false}},
+            Operator{"exclude",
+                     "url(#left) exclude, url(#right)",
+                     "M0 0H20V64H0ZM44 0H64V64H44Z",
+                     {true, false, true}}}) {
+        const std::string label =
+            std::string("css_mask_layers_") + scene.name + "_" + clip.name + "_" + op.name;
+        SCOPED_TRACE(label);
+        const auto renderScene = [&](std::string_view mask, RendererDriver::SecurityStats& stats,
+                                     std::uint64_t& refusals) {
+          return render(clip.shape, op.combinedShape,
+                        std::string(scene.beforeMask) + std::string(mask) + scene.afterMask, stats,
+                        refusals);
+        };
+        RendererDriver::SecurityStats expectedStats;
+        std::uint64_t expectedRefusals = 0;
+        const RendererBitmap expected =
+            renderScene("url(#combined)", expectedStats, expectedRefusals);
+        const std::array<bool, 3> shows = {PixelAt(expected, 14, 32)[3] == 255,
+                                           PixelAt(expected, 32, 32)[3] == 255,
+                                           PixelAt(expected, 46, 32)[3] == 255};
+        ASSERT_THAT(shows, testing::ElementsAreArray(op.shows));
+        ASSERT_THAT(PixelAt(expected, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+
+        RendererDriver::SecurityStats stats;
+        std::uint64_t refusals = 0;
+        const RendererBitmap actual = renderScene(op.layers, stats, refusals);
+        EXPECT_FALSE(stats.cssMaskWorkRejected);
+        EXPECT_THAT(refusals, testing::Eq(0u));
+        editor::tests::CompareBitmapToBitmap(actual, expected, label,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
 TEST_F(RendererRegressionTests, CssMaskLinearAndRadialGradients) {
   const RendererBitmap leftHalf =
       RenderReferenceContract(R"svg(<rect width="32" height="64" fill="#008000"/>)svg");
