@@ -8283,6 +8283,25 @@ TEST_F(RendererGeodeTest, OverflowPolygonMaskCoversAnIsolatedLayerOnce) {
   EXPECT_THAT(worstDifference, testing::Le(1));
 }
 
+/// A path clip covers its content once where the clip belongs to the layer's own element, which
+/// applies it inside the layer, and around filter and mask layers, whose captures are not clipped.
+TEST_F(RendererGeodeTest, PathClipCoversItsOwnLayerAndFilterAndMaskLayersOnce) {
+  ASSERT_THAT(sharedDevice(), testing::NotNull());
+  const std::string content = R"svg(><rect width="64" height="64" fill="rgb(20,60,250)"/></g>)svg";
+  const ClippedGroupCase cases[] = {
+      {"opacity on the clipped element", R"svg(<g opacity="0.8")svg", content},
+      {"blend mode on the clipped element", R"svg(<g style="mix-blend-mode: multiply")svg",
+       content},
+      {"filter on the clipped element", R"svg(<g filter="url(#f)")svg", content},
+      {"filter in the clipped group", "<g", R"svg(><g filter="url(#f)")svg" + content + "</g>"},
+      {"mask on the clipped element", R"svg(<g mask="url(#m)")svg", content},
+      {"mask in the clipped group", "<g", R"svg(><g mask="url(#m)")svg" + content + "</g>"},
+  };
+  for (const ClippedGroupCase& clipCase : cases) {
+    ExpectClipCoversGroupOnce(sharedDevice(), clipCase);
+  }
+}
+
 /// A warm renderer that keeps an image's texture draws an edited image's new pixels on the next
 /// frame: after the image's `href` changes, and after its decoded pixels are rewritten in place,
 /// which marks a new revision without an update signal.
