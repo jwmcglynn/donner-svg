@@ -12853,16 +12853,15 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
   }
   const bool hasPaintedGlyphs = HasPaintedTextGlyphs(span, run);
   CachedRunOutlineTagger tagger(runIndex);
-  // The cached outlines are the ones the renderers draw: every glyph of the run but `.notdef` (see
-  // PopulateCachedGlyph), whether or not it maps to an addressable character. A glyph that maps to
-  // none still gets its outline, against character geometry that is not kept.
+  // INVARIANT: The cached outlines are the ones the renderers draw: every glyph of the run but
+  // `.notdef` (see PopulateCachedGlyph), whether or not it maps to an addressable character. A
+  // glyph that maps to none still gets its outline, against character geometry that is not kept.
   for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
     const auto& glyph = run.glyphs[glyphIndex];
     tagger.noteGlyph(glyph);
     const size_t localCharIndex = glyph.cluster < apiMappings.byteToFirstUnit.size()
                                       ? apiMappings.byteToFirstUnit[glyph.cluster]
                                       : 0;
-    // Character geometry for a glyph that maps to no addressable character, which is not kept.
     components::ComputedTextGeometryComponent::CharacterGeometry unaddressedScratch;
     components::ComputedTextGeometryComponent::CharacterGeometry* charGeom = &unaddressedScratch;
     if (localCharIndex < localCharCount) {
