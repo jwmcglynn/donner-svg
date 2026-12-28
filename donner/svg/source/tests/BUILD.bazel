@@ -100,6 +100,22 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "entity_lengths_tests",
+    size = "small",
+    srcs = [
+        "EntityLengths_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "source_limits_tests",
     size = "small",
     srcs = [
