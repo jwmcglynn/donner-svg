@@ -93,6 +93,8 @@ struct ChunkBoundary {
   /// Base direction the chunk's paragraph detected under `unicode-bidi: plaintext`, which then
   /// replaces the span's `direction` for anchoring and continuation; unset otherwise.
   std::optional<bool> paragraphRightToLeft;
+  /// A line of the paragraph starts here, not an SVG text chunk.
+  bool startsLine = false;
 };
 
 /// An authored inline displacement consumed by one positioned glyph group.

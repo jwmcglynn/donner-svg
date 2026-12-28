@@ -72,6 +72,11 @@ struct TextGeometry {
     return {*minimum, *maximum};
   }
 
+  double inlineLength(std::size_t first, std::size_t count) const {
+    const auto [minimum, maximum] = inlineSpan(first, count);
+    return maximum - minimum;
+  }
+
   double inlineCenter(std::size_t index) const {
     const auto [minimum, maximum] = inlineSpan(index, 1);
     return (minimum + maximum) / 2.0;
@@ -143,6 +148,13 @@ TextGeometry LayOut(std::string_view attributes, std::string_view content) {
   return result;
 }
 
+/// A `style` attribute that wraps text at \p measure and a tolerance less than any letter.
+std::string WrapStyle(double measure, std::string_view declarations = "") {
+  EXPECT_THAT(measure, Gt(1.0)) << "the measured text has advances";
+  return "style='inline-size:" + std::to_string(measure + 1.0) + "px;" + std::string(declarations) +
+         "'";
+}
+
 /// A vertical `writing-mode` whose lines run from top to bottom.
 class DownwardVerticalBidiTest : public testing::TestWithParam<std::string_view> {
 protected:
@@ -197,6 +209,17 @@ TEST_P(DownwardVerticalBidiTest, UnicodeBidiAppliesToVerticalLines) {
               DoubleNear(100.0, 1e-6));
   EXPECT_THAT(layOut("direction='rtl' unicode-bidi='plaintext'", "ab").inlineSpan(0, 2).first,
               DoubleNear(100.0, 1e-6));
+}
+
+TEST_P(DownwardVerticalBidiTest, WrappedLinesAreOrderedOnTheirOwn) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string style = WrapStyle(layOut("", "ab AB ab AB").inlineLength(0, 5));
+  EXPECT_THAT(layOut(style, "ab AB ab AB").visualLines("ab CD ef GH"), ElementsAre("abDC", "efHG"));
+
+  const TextGeometry rtl = layOut("direction='rtl' " + style, "ab AB ab AB");
+  EXPECT_THAT(rtl.visualLines("ab CD ef GH"), ElementsAre("DCab", "HGef"));
+  EXPECT_THAT(rtl.inlineSpan(0, 5).second, DoubleNear(100.0, 1e-6));
+  EXPECT_THAT(rtl.inlineSpan(6, 5).second, DoubleNear(100.0, 1e-6));
 }
 
 INSTANTIATE_TEST_SUITE_P(Modes, DownwardVerticalBidiTest,
@@ -315,6 +338,110 @@ TEST(SVGBidiTextTests, ShiftOfAnEarlierRtlChunkIsNotRepeated) {
       LayOut("direction='rtl' x='200' y='20' dx='5'", "ab<tspan y='60'>cd</tspan>");
   EXPECT_THAT(text.inlineSpan(0, 2).second, DoubleNear(205.0, 1e-6));
   EXPECT_THAT(text.inlineSpan(2, 2).second, DoubleNear(text.inlineSpan(0, 2).first, 1e-6));
+}
+
+/// Lay out horizontal text whose first line starts at (200, 40).
+TextGeometry LayOutLines(std::string_view attributes, std::string_view content) {
+  return LayOut("x='200' y='40' " + std::string(attributes), content);
+}
+
+TEST(SVGBidiTextTests, WrappedLinesAreOrderedOnTheirOwn) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kContent = "ab AB ab AB";
+  constexpr std::string_view kLabels = "ab CD ef GH";
+  const std::string style = WrapStyle(LayOutLines("", kContent).inlineLength(0, 5));
+  EXPECT_THAT(LayOutLines(style, kContent).visualLines(kLabels), ElementsAre("abDC", "efHG"));
+
+  const TextGeometry rtl = LayOutLines("direction='rtl' " + style, kContent);
+  EXPECT_THAT(rtl.visualLines(kLabels), ElementsAre("DCab", "HGef"));
+  EXPECT_THAT(rtl.inlineSpan(0, 5).second, DoubleNear(200.0, 1e-6));
+  EXPECT_THAT(rtl.inlineSpan(6, 5).second, DoubleNear(200.0, 1e-6)) << "every line has the anchor";
+
+  const TextGeometry end = LayOutLines("direction='rtl' text-anchor='end' " + style, kContent);
+  EXPECT_THAT(end.inlineSpan(0, 5).first, DoubleNear(200.0, 1e-6));
+  EXPECT_THAT(end.inlineSpan(6, 5).first, DoubleNear(200.0, 1e-6));
+}
+
+TEST(SVGBidiTextTests, RtlPhraseWrapsInLogicalOrder) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // On one line the second word is left of the first. The first line still gets the first word.
+  const std::string style = WrapStyle(LayOutLines("", "AB AB").inlineLength(0, 2));
+  EXPECT_THAT(LayOutLines("", "AB AB").visualLines("AB CD"), ElementsAre("DCBA"));
+  EXPECT_THAT(LayOutLines(style, "AB AB").visualLines("AB CD"), ElementsAre("BA", "DC"));
+}
+
+TEST(SVGBidiTextTests, SupplementaryRtlTextWraps) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Cypriot letters are right to left and take two UTF-16 units each.
+  constexpr std::string_view kContent = "&#x10800;&#x10801; ab";
+  const std::string style = WrapStyle(LayOutLines("", kContent).inlineLength(0, 4));
+  EXPECT_THAT(LayOutLines(style, kContent).visualLines("AABB ab"), ElementsAre("BBAA", "ab"));
+}
+
+TEST(SVGBidiTextTests, EmergencyBreakSplitsMixedTextInLogicalOrder) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const TextGeometry whole = LayOutLines("", "ABab");
+  ASSERT_THAT(whole.visualLines("ABab"), ElementsAre("BAab"));
+  const std::string style = WrapStyle(whole.inlineLength(0, 3), "overflow-wrap:anywhere");
+  EXPECT_THAT(LayOutLines(style, "ABab").visualLines("ABab"), ElementsAre("BAa", "b"));
+}
+
+TEST(SVGBidiTextTests, InlineOverrideContinuesOnTheNextLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kContent =
+      "ab<tspan direction='rtl' unicode-bidi='bidi-override'>cd cd</tspan>";
+  const TextGeometry whole = LayOutLines("", kContent);
+  const std::string style = WrapStyle(whole.inlineLength(0, 2) + whole.inlineLength(2, 2));
+  EXPECT_THAT(whole.visualLines("abcd ef"), ElementsAre("abfedc"));
+  EXPECT_THAT(LayOutLines(style, kContent).visualLines("abcd ef"), ElementsAre("abdc", "fe"));
+}
+
+TEST(SVGBidiTextTests, IndentIsAtTheStartEdgeOfTheFirstRtlLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kContent = "ab AB ab AB";
+  const double measure = LayOutLines("", kContent).inlineLength(0, 5);
+  const TextGeometry text =
+      LayOutLines("direction='rtl' " + WrapStyle(measure + 10.0, "text-indent:10px"), kContent);
+  EXPECT_THAT(text.visualLines("ab CD ef GH"), ElementsAre("DCab", "HGef"));
+  EXPECT_THAT(text.inlineSpan(0, 5).second, DoubleNear(190.0, 1e-6));
+  EXPECT_THAT(text.inlineSpan(6, 5).second, DoubleNear(200.0, 1e-6));
+}
+
+TEST(SVGBidiTextTests, PreservedLineFeedSeparatesParagraphs) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kContent = "ab CD&#10;EF gh";
+  constexpr std::string_view kLabels = "ab CD EF gh";
+  EXPECT_THAT(LayOutLines("style='white-space:pre'", kContent).visualLines(kLabels),
+              ElementsAre("abDC", "FEgh"));
+  const TextGeometry rtl = LayOutLines("direction='rtl' style='white-space:pre'", kContent);
+  EXPECT_THAT(rtl.visualLines(kLabels), ElementsAre("DCab", "ghFE"));
+  EXPECT_THAT(rtl.inlineSpan(0, 5).second, DoubleNear(200.0, 1e-6));
+  EXPECT_THAT(rtl.inlineSpan(6, 5).second, DoubleNear(200.0, 1e-6));
+}
+
+TEST(SVGBidiTextTests, PlaintextDetectsTheDirectionAfterEachLineFeed) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const TextGeometry text =
+      LayOutLines("unicode-bidi='plaintext' style='white-space:pre'", "ab&#10;CD&#10;ef");
+  EXPECT_THAT(text.visualLines("ab CD ef"), ElementsAre("ab", "DC", "ef"));
+  EXPECT_THAT(text.inlineSpan(0, 2).first, DoubleNear(200.0, 1e-6));
+  EXPECT_THAT(text.inlineSpan(3, 2).second, DoubleNear(200.0, 1e-6));
+  EXPECT_THAT(text.inlineSpan(6, 2).first, DoubleNear(200.0, 1e-6));
+}
+
+TEST(SVGBidiTextTests, PreservedTabSeparatesRtlText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kPre = "style='white-space:pre'";
+  const double stop = LayOutLines(kPre, "&#9;B").inlineLength(0, 1);
+  // The tab has the paragraph direction, so it keeps the words on both sides in that order.
+  const TextGeometry ltr = LayOutLines(kPre, "A&#9;B");
+  EXPECT_THAT(ltr.visualLines("A B"), ElementsAre("AB"));
+  EXPECT_THAT(ltr.inlineSpan(2, 1).first, DoubleNear(200.0 + stop, 1e-6));
+
+  const TextGeometry rtl = LayOutLines("direction='rtl' " + std::string(kPre), "A&#9;B");
+  EXPECT_THAT(rtl.visualLines("A B"), ElementsAre("BA"));
+  EXPECT_THAT(rtl.inlineSpan(0, 1).second, DoubleNear(200.0, 1e-6));
+  EXPECT_THAT(rtl.inlineSpan(2, 1).second, DoubleNear(200.0 - stop, 1e-6));
 }
 
 }  // namespace

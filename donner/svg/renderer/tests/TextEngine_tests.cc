@@ -1532,7 +1532,7 @@ TEST(TextEngineTest, BidiNormalMalformedUtf8UsesTheLayoutDecoderAndOriginalByteC
   EXPECT_THAT(source, ElementsAre(0u, 1u, 2u, 4u));
 }
 
-TEST(TextEngineTest, BidiNormalInlineSizeKeepsTheExistingSimpleShapingScope) {
+TEST(TextEngineTest, BidiNormalInlineSizeReordersTheLine) {
   Registry registry;
   FontManager fonts(registry);
   ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "Amiri-Regular.ttf", "Bidi Font")),
@@ -1543,7 +1543,7 @@ TEST(TextEngineTest, BidiNormalInlineSizeKeepsTheExistingSimpleShapingScope) {
   auto params = MakeTextParams(32);
   params.fontFamilies = {RcString("Bidi Font")};
   params.inlineSizePx = 1000;
-  EXPECT_THAT(VisualClusters(engine.layout(text, params)), ElementsAre(0u, 1u, 2u, 3u, 5u, 7u));
+  EXPECT_THAT(VisualClusters(engine.layout(text, params)), ElementsAre(0u, 1u, 2u, 5u, 3u, 7u));
 }
 
 TEST(TextEngineTest, BidiNormalExcludedScopesKeepControlsOutOfPositionListIndices) {
@@ -3945,7 +3945,7 @@ TEST(TextEngineTest, OverflowWrapRtlPrefixWordPrecedesEmergencyLines) {
               testing::Optional(Field("xAdvance", &TextGlyph::xAdvance, DoubleEq(0))));
 }
 
-TEST(TextEngineTest, OverflowWrapRtlPreWrapHangsSourceEndSpacesBeforeVisualContent) {
+TEST(TextEngineTest, OverflowWrapPreWrapHangsSpacesAtTheEndOfALeftToRightLine) {
   Registry registry;
   FontManager fonts(registry);
   ASSERT_THAT(LoadResvgFont(fonts, "Amiri-Regular.ttf", "Emergency Arabic"),
@@ -3958,12 +3958,13 @@ TEST(TextEngineTest, OverflowWrapRtlPreWrapHangsSourceEndSpacesBeforeVisualConte
   ASSERT_THAT(space, testing::Optional(_));
   EXPECT_THAT(prefix->xPosition, DoubleNear(0, 1e-5));
   EXPECT_THAT(space->xAdvance, Gt(0));
-  EXPECT_THAT(space->xPosition + space->xAdvance, DoubleNear(prefix->xPosition, 1e-5));
+  // Spaces at the end of a line take the paragraph direction, not that of the Arabic before them.
+  EXPECT_THAT(space->xPosition, DoubleNear(prefix->xPosition + prefix->xAdvance, 1e-5));
   EXPECT_THAT(space->yPosition, DoubleNear(prefix->yPosition, 1e-5));
   EXPECT_THAT(EmergencyBaselineAtCluster(glyphs, 3), testing::Optional(Gt(prefix->yPosition)));
 }
 
-TEST(TextEngineTest, OverflowWrapRtlPreWrapConditionallyHangsOnlyOverflowingEndSpace) {
+TEST(TextEngineTest, OverflowWrapPreWrapHangsOnlyTheOverflowingEndSpace) {
   Registry registry;
   FontManager fonts(registry);
   const auto face = LoadResvgFont(fonts, "Amiri-Regular.ttf", "Emergency Arabic");
@@ -3979,15 +3980,17 @@ TEST(TextEngineTest, OverflowWrapRtlPreWrapConditionallyHangsOnlyOverflowingEndS
                                           measure, OverflowWrap::Anywhere, WhiteSpace::PreWrap);
   const auto fitting = EmergencyGlyphAtCluster(glyphs, 15);
   const auto hanging = EmergencyGlyphAtCluster(glyphs, 16);
+  const auto lam = EmergencyGlyphAtCluster(glyphs, 11);
   const auto alef = EmergencyGlyphAtCluster(glyphs, 13);
   ASSERT_THAT(fitting, testing::Optional(_));
   ASSERT_THAT(hanging, testing::Optional(_));
+  ASSERT_THAT(lam, testing::Optional(_));
   ASSERT_THAT(alef, testing::Optional(_));
   EXPECT_THAT(fitting->xAdvance, DoubleNear(spaceWidth, 1e-5));
   EXPECT_THAT(hanging->xAdvance, DoubleNear(spaceWidth, 1e-5));
-  EXPECT_THAT(fitting->xPosition, DoubleNear(0, 1e-5));
-  EXPECT_THAT(hanging->xPosition, DoubleNear(-spaceWidth, 1e-5));
-  EXPECT_THAT(alef->xPosition, DoubleNear(spaceWidth, 1e-5));
+  EXPECT_THAT(alef->xPosition, DoubleNear(0, 1e-5));
+  EXPECT_THAT(fitting->xPosition, DoubleNear(lam->xPosition + lam->xAdvance, 1e-5));
+  EXPECT_THAT(hanging->xPosition, DoubleNear(fitting->xPosition + spaceWidth, 1e-5));
   EXPECT_THAT(hanging->yPosition, DoubleNear(alef->yPosition, 1e-5));
 }
 

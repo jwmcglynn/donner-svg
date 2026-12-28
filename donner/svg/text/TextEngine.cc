@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -3205,7 +3206,8 @@ void MarkRejectedAnchorRange(const std::vector<TextRun>& runs, const TextAnchorR
 /// as one shape.
 void MarkTextChunkStarts(std::vector<TextRun>& runs, std::span<const ChunkBoundary> chunks) {
   for (const ChunkBoundary& chunk : chunks) {
-    if (chunk.runIndex < runs.size() && chunk.glyphIndex < runs[chunk.runIndex].glyphs.size()) {
+    if (!chunk.startsLine && chunk.runIndex < runs.size() &&
+        chunk.glyphIndex < runs[chunk.runIndex].glyphs.size()) {
       runs[chunk.runIndex].glyphs[chunk.glyphIndex].startsTextChunk = true;
     }
   }
@@ -3251,8 +3253,24 @@ double IndentAnchorAdjustment(double indent, TextAnchor anchor) {
   return anchor == TextAnchor::Middle ? -indent * 0.5 : anchor == TextAnchor::End ? -indent : 0.0;
 }
 
+/// The adjustment of a line that starts at its physically larger edge, such as a right-to-left
+/// line. Its indent moves the content toward smaller positions.
+double ReverseIndentAnchorAdjustment(double indent, TextAnchor anchor) {
+  return IndentAnchorAdjustment(-indent, PhysicalTextAnchor(anchor, /*rightToLeft=*/true));
+}
+
 double TextAreaIndent(const TextLayoutParams& params) {
   return params.inlineSizePx > 0.0 ? params.textIndentPx : 0.0;
+}
+
+/// Whether text is laid out in lines: it wraps, or it preserves a line feed or a tab.
+bool HasLineLayout(const components::ComputedTextComponent& text, const TextLayoutParams& params) {
+  return params.inlineSizePx > 0.0 ||
+         std::any_of(text.spans.begin(), text.spans.end(), [](const auto& span) {
+           return PreservesSegmentBreaks(span.whiteSpace) &&
+                  std::string_view(span.text.data() + span.start, span.end - span.start)
+                          .find_first_of("\n\t") != std::string_view::npos;
+         });
 }
 
 /// Bidi marks retain ink offsets without changing their base's typographic anchor extent.
@@ -3336,8 +3354,12 @@ bool AnchorTextRange(std::vector<TextRun>& runs, const TextAnchorRange& range, b
         continuation->originFor(recorded, range.begin.authoredShift, range.begin.rightToLeft,
                                 bounds.maximum - bounds.minimum, chunkParagraphRightToLeft);
   }
+  // Only a bidi chunk records its origin, and only that origin puts the indent at the line start.
+  const bool reverseIndent = range.begin.anchorPosition && chunkParagraphRightToLeft;
   const double shift =
-      bounds.shift(range.begin.textAnchor) + IndentAnchorAdjustment(indent, range.begin.textAnchor);
+      bounds.shift(range.begin.textAnchor) +
+      (reverseIndent ? ReverseIndentAnchorAdjustment(indent, range.begin.textAnchor)
+                     : IndentAnchorAdjustment(indent, range.begin.textAnchor));
   finite &= std::isfinite(shift);
   ForEachAnchorGlyph(runs, range, [&](const TextGlyph& glyph, size_t) {
     auto translated = glyph;
@@ -5238,6 +5260,12 @@ public:
     double dx = 0;
     double dy = 0;
     uint32_t positioningGroup = 0;
+    /// The preserved tab or line feed that \ref codepoint shapes as a space, or zero.
+    char32_t control = 0;
+    /// Line of a wrapped or multi-line layout, counted over the whole text.
+    uint32_t line = 0;
+    /// Lines between this line and the one that holds the last absolute block position.
+    uint32_t lineOffset = 0;
   };
   struct Span {
     size_t byte = 0;
@@ -5261,6 +5289,10 @@ public:
     bool hasAddressable = false;
     /// Whether the paragraph's resolved base direction is right to left.
     bool rightToLeft = false;
+#ifdef DONNER_TEXT_ENABLED
+    /// The resolved levels, kept while lines of the paragraph still need their order.
+    std::optional<BidiParagraph> resolved;
+#endif
   };
 
   explicit NormalBidiPlan(Registry& registry, size_t* candidates, bool* preserved,
@@ -5289,6 +5321,7 @@ public:
                             [](const TextSpan& span) { return span.pathSpline.has_value(); });
     vertical_ = isVertical(params.writingMode);
     writingMode_ = params.writingMode;
+    layoutLines = HasLineLayout(text, params);
     const auto input = scanInputs(text);
     if (!input) {
       return reject();
@@ -5408,6 +5441,34 @@ public:
 
   bool appliesToFlatText() const { return enabled && !pathOnly_; }
 
+  /// Orders the characters of each line on their own, once every character has its line. Ranks keep
+  /// growing from one line of a paragraph to the next.
+  /// SPEC: UAX #9 section 3.4, reordering applies to one line at a time, after line breaking.
+  bool resolveLineOrder() {
+#ifdef DONNER_TEXT_ENABLED
+    for (const Paragraph& paragraph : paragraphs) {
+      uint32_t rank = 0;
+      for (size_t first = paragraph.first; first < paragraph.end;) {
+        size_t end = first + 1;
+        while (end < paragraph.end && characters[end].line == characters[first].line) {
+          ++end;
+        }
+        const auto runs =
+            paragraph.resolved->visualRuns(static_cast<uint32_t>(first - paragraph.first),
+                                           static_cast<uint32_t>(end - paragraph.first), budget);
+        if (!runs) {
+          return reject();
+        }
+        for (const auto& run : *runs) {
+          rank = rankRun(paragraph, run, rank);
+        }
+        first = end;
+      }
+    }
+#endif
+    return true;
+  }
+
   bool reject() {
     budget.rejected = true;
     return false;
@@ -5415,6 +5476,8 @@ public:
   BidiResourceBudget budget;
   TextBackend::ShapingContext::WorkBudget work{0, 0};
   bool enabled = false;
+  /// Whether the text is laid out in lines, which are ordered after line breaking.
+  bool layoutLines = false;
   /// Base level of every paragraph: 1 for an `rtl` `<text>`, or 2 to detect it from the first
   /// strong character under `unicode-bidi: plaintext`.
   uint8_t paragraphBase_ = 0;
@@ -5450,16 +5513,7 @@ private:
 #ifdef DONNER_TEXT_ENABLED
   bool ordinaryScope(const components::ComputedTextComponent& text,
                      const TextLayoutParams& params) const {
-    const bool vertical = isVertical(params.writingMode);
-    if (vertical && hasLengthOwner(text, params)) {
-      return false;
-    }
-    return params.inlineSizePx <= 0 &&
-           std::none_of(text.spans.begin(), text.spans.end(), [&](const TextSpan& span) {
-             const std::string_view value(span.text.data() + span.start, span.end - span.start);
-             return PreservesSegmentBreaks(span.whiteSpace) &&
-                    value.find_first_of("\n\t") != std::string_view::npos;
-           });
+    return !isVertical(params.writingMode) || !hasLengthOwner(text, params);
   }
 
   bool hasLengthOwner(const components::ComputedTextComponent& text,
@@ -5545,14 +5599,21 @@ private:
     }
     paragraph.visual = std::move(*runs);
     paragraph.rightToLeft = resolved->paragraphLevelAt(0) % 2 != 0;
+    if (layoutLines) {
+      paragraph.resolved = std::move(resolved);
+    }
     return prepareRuns(paragraph, text, vertical);
   }
 
   /// The scalar that stands for \p character in bidi analysis. Every character of an upright box
-  /// counts as strong left to right, which any left-to-right letter expresses.
-  /// SPEC: CSS Writing Modes 4 section 5.1, `text-orientation: upright`.
+  /// counts as strong left to right, which any left-to-right letter expresses. A preserved tab is a
+  /// segment separator.
+  /// SPEC: CSS Writing Modes 4 section 5.1, `text-orientation: upright`, and UAX #9 rule L1.
   char32_t analysisCodepoint(const Character& character,
                              const components::ComputedTextComponent& text) const {
+    if (character.control == U'\t') {
+      return character.control;
+    }
     return setsUpright(text.spans[character.span]) && !BidiParagraph::IsControl(character.codepoint)
                ? U'A'
                : character.codepoint;
@@ -5748,14 +5809,21 @@ private:
     for (size_t runIndex = 0; runIndex < paragraph.visual.size(); ++runIndex) {
       const auto& run = paragraph.visual[runIndex];
       prepareRunContexts(paragraph, run, text, vertical);
-      for (size_t offset = run.start; offset < run.end; ++offset) {
-        const size_t index =
-            paragraph.first + (run.level % 2 ? run.end - 1 - (offset - run.start) : offset);
-        characters[index].rank = rank++;
-        characters[index].level = run.level;
-      }
+      rank = rankRun(paragraph, run, rank);
     }
     return indexLogicalContexts(paragraph);
+  }
+
+  /// Gives the characters of \p run their level, and visual ranks from \p rank on. Returns the next
+  /// free rank.
+  uint32_t rankRun(const Paragraph& paragraph, const BidiParagraph::Run& run, uint32_t rank) {
+    for (size_t offset = run.start; offset < run.end; ++offset) {
+      const size_t index =
+          paragraph.first + (run.level % 2 ? run.end - 1 - (offset - run.start) : offset);
+      characters[index].rank = rank++;
+      characters[index].level = run.level;
+    }
+    return rank;
   }
 #endif  // DONNER_TEXT_ENABLED
 
@@ -5801,7 +5869,7 @@ private:
 
   bool startsParagraph(const TextSpan& span, size_t byte, size_t position, char32_t cp,
                        bool previousJoiner, bool pathBoundary) const {
-    if (paragraphs.empty() || pathBoundary) {
+    if (paragraphs.empty() || pathBoundary || characters.back().control == U'\n') {
       return true;
     }
     // The first addressable origin owns leading controls, including those in earlier paint spans.
@@ -5867,6 +5935,11 @@ private:
       const uint32_t sourceByte = transformed ? transformed->sourceByteOffsets[scalar] : start;
       appendCharacter(span, spanIndex, position, start, sourceByte, cp, previousJoiner,
                       pathBoundary && start == 0);
+      const bool preserved =
+          decoded == U'\t' || (decoded == U'\n' && PreservesSegmentBreaks(span.whiteSpace));
+      if (preserved && !span.pathSpline) {
+        characters.back().control = decoded;
+      }
       if (!BidiParagraph::IsControl(cp)) {
         previousJoiner = cp == 0x200d;
         ++position;
@@ -7996,6 +8069,30 @@ bool HasInitialTextPosition(const SmallVector<std::optional<Lengthd>, 1>& positi
   return !positions.empty() && positions.front().has_value();
 }
 
+/// Whether the font draws the text of \p pair with a required ligature, or with the forms that some
+/// fonts use instead of one. \p pair is a range of bidi span \p span.
+bool HasRequiredBidiLigature(const ChunkShaper& shaper, NormalBidiPlan& plan, size_t span,
+                             const ChunkRange& pair, TextOrientation orientation,
+                             TextBackend::ShapingContext::WorkBudget& work) {
+  const auto contexts = plan.items(span, pair);
+  if (contexts.size() != 1) {
+    return false;
+  }
+  TextBackend::ShapingContext context = contexts.front()->shaping;
+  context.work = &work;
+  const auto shape = [&] {
+    std::vector<FontHandle> faces;
+    const auto shaped = shaper.shapeFragment(pair, &context, faces,
+                                             contexts.front()->orientation.value_or(orientation));
+    return EmergencyAnalysisKeys(shaped, faces);
+  };
+  const auto original = shape();
+  context.suppressRligForAnalysis = true;
+  context.suppressOptionalSubstitutions = true;
+  const auto withoutLigatures = shape();
+  return work.rejected || original != withoutLigatures;
+}
+
 class TextLayoutInvocation {
 public:
   TextLayoutInvocation(Registry& registry, FontManager& fontManager, TextBackend& backend,
@@ -8029,7 +8126,7 @@ public:
                           return span.overflowWrap != OverflowWrap::Normal &&
                                  AllowsSoftWrap(span.whiteSpace) && !span.pathSpline;
                         });
-    if (prepareEmergency_) {
+    if (prepareEmergency_ || (normalBidi_.appliesToFlatText() && params_.inlineSizePx > 0.0)) {
       softWraps_ = SoftWrapOpportunities(text_);
     }
     for (const auto& span : text_.spans) {
@@ -8419,6 +8516,10 @@ private:
 
   EmergencyWrapOptions* emergencyOptions(SpanState& state, size_t spanIndex) {
     const TextSpan& span = *state.span;
+    if (normalBidi_.appliesToSpan(span)) {
+      // Bidi text keeps the shapes of the unbroken text and breaks only between its clusters.
+      return nullptr;
+    }
     EmergencyWrapOptions* emergency = nullptr;
     if (prepareEmergency_ && span.overflowWrap != OverflowWrap::Normal &&
         AllowsSoftWrap(span.whiteSpace) && !span.pathSpline) {
@@ -8508,6 +8609,51 @@ private:
     return LastWrappingLine(flat);
   }
 
+  /// The bidi text of a span with its preserved line feeds, which otherwise shape as spaces. Empty
+  /// when the span has none.
+  std::string bidiTextWithLineFeeds(const SpanState& state) const {
+    std::string result;
+    if (!normalBidi_.appliesToSpan(*state.span)) {
+      return result;
+    }
+    const auto& range = normalBidi_.spans[state.span - text_.spans.data()];
+    for (size_t index = range.first; index < range.end; ++index) {
+      if (normalBidi_.characters[index].control != U'\n') {
+        continue;
+      }
+      if (result.empty()) {
+        result = std::string(state.text);
+      }
+      result[normalBidi_.characters[index].byte - range.byte] = '\n';
+    }
+    return result;
+  }
+
+  /// Blocks emergency breaks inside the lam-alef sequences for which the font has a required
+  /// ligature.
+  void blockBidiLigatureBreaks(SpanState& state, size_t spanIndex, const ChunkShaper& shaper) {
+    const TextSpan& span = *state.span;
+    if (!prepareEmergency_ || span.pathSpline || !normalBidi_.appliesToSpan(span) ||
+        span.overflowWrap == OverflowWrap::Normal || !AllowsSoftWrap(span.whiteSpace)) {
+      return;
+    }
+    TextBackend::ShapingContext::WorkBudget work{state.text.size() * 512 + 512,
+                                                 state.text.size() * 8 + 8};
+    for (const ChunkRange& range : state.chunkRanges) {
+      LamAlefCandidate candidate;
+      for (size_t byte = range.byteStart; byte < range.byteEnd;) {
+        const size_t start = byte;
+        if (candidate.consume(decodeUtf8(state.text, byte), start) &&
+            HasRequiredBidiLigature(shaper, normalBidi_, spanIndex, {candidate.start, byte},
+                                    state.orientation, work)) {
+          for (size_t inner = candidate.start + 1; inner < byte; ++inner) {
+            state.emergency.blocked.push_back(static_cast<uint32_t>(inner));
+          }
+        }
+      }
+    }
+  }
+
   bool prepareShaping(SpanState& state) {
     if (!prepareFullWidthShapingText(state)) {
       return false;
@@ -8515,9 +8661,11 @@ private:
     if (!prepareEmergencyBoundaries(state)) {
       return false;
     }
-    state.chunkRanges = FindSpanShapingRanges(*state.span, state.text, state.xList, state.yList);
+    const std::string lineFeedText = bidiTextWithLineFeeds(state);
+    const std::string_view separatedText = lineFeedText.empty() ? state.text : lineFeedText;
+    state.chunkRanges = FindSpanShapingRanges(*state.span, separatedText, state.xList, state.yList);
     state.forcedSeparators =
-        FindForcedShapingSeparators(*state.span, state.text, state.chunkRanges);
+        FindForcedShapingSeparators(*state.span, separatedText, state.chunkRanges);
     prepareControlShapingText(state);
     state.runPenStartX = state.penX;
     state.runPenStartY = state.penY;
@@ -8540,6 +8688,7 @@ private:
                              normalBidi_.appliesToSpan(*state.span) ? &normalBidi_ : nullptr,
                              spanIndex, span.openTypeLanguageTags, span.letterSpacingPx != 0.0);
     state.shaping = shapeSpanChunks(state, spanIndex, shaper, fallback, std::move(cachedHead));
+    blockBidiLigatureBreaks(state, spanIndex, shaper);
     state.run.shapedWithPreviousRun =
         !state.shaping.chunks.empty() && state.shaping.chunks.front().shapedWithPreviousSpan;
     if (state.emergency.rejected || normalBidi_.budget.rejected || normalBidi_.work.rejected) {
@@ -9178,10 +9327,11 @@ private:
       if (!first) {
         continue;
       }
-      const uint32_t boundary =
-          index != 0 && GetPositioningCluster(state.run.glyphs[index - 1]) > cluster
-              ? *std::upper_bound(clusters.begin(), clusters.end(), cluster)
-              : cluster;
+      // Bidi text breaks in logical order, so its boundary is always the start of the cluster.
+      const uint32_t boundary = index != 0 && !normalBidi_.appliesToSpan(*state.span) &&
+                                        GetPositioningCluster(state.run.glyphs[index - 1]) > cluster
+                                    ? *std::upper_bound(clusters.begin(), clusters.end(), cluster)
+                                    : cluster;
       if (boundary < mapping.size()) {
         glyph.emergencyBreakBefore = state.unitStarts[mapping[boundary]] &&
                                      !std::binary_search(state.emergency.blocked.begin(),
@@ -9426,33 +9576,27 @@ private:
     }
   }
 
-  void applyInlineWrap() {
-    if (runs_.empty()) {
-      return;
-    }
-    if (!(params_.inlineSizePx > 0.0) &&
-        std::none_of(text_.spans.begin(), text_.spans.end(), [](const TextSpan& span) {
-          return PreservesSegmentBreaks(span.whiteSpace) &&
-                 std::string_view(span.text.data() + span.start, span.end - span.start)
-                         .find_first_of("\n\t") != std::string_view::npos;
-        })) {
-      return;
-    }
-    double lineHeight = 0.0;
+  /// Distance between the lines of wrapped or multi-line text.
+  double lineLayoutHeight() const {
     if (params_.lineHeightPx.has_value()) {
-      lineHeight = std::max(0.0, *params_.lineHeightPx);
-    } else {
-      const FontVMetrics metrics = backend_.fontVMetrics(baseFont_);
-      const float pixelHeightScale = backend_.scaleForPixelHeight(baseFont_, baseFontSizePx_);
-      lineHeight = static_cast<double>(metrics.ascent - metrics.descent + metrics.lineGap) *
-                   static_cast<double>(pixelHeightScale);
-      if (!(lineHeight > 0.0)) {
-        lineHeight = static_cast<double>(baseFontSizePx_) * 1.2;
-      }
+      return std::max(0.0, *params_.lineHeightPx);
+    }
+    const FontVMetrics metrics = backend_.fontVMetrics(baseFont_);
+    const float pixelHeightScale = backend_.scaleForPixelHeight(baseFont_, baseFontSizePx_);
+    const double lineHeight =
+        static_cast<double>(metrics.ascent - metrics.descent + metrics.lineGap) *
+        static_cast<double>(pixelHeightScale);
+    return lineHeight > 0.0 ? lineHeight : static_cast<double>(baseFontSizePx_) * 1.2;
+  }
+
+  void applyInlineWrap() {
+    // Placement of flat bidi text already breaks its lines.
+    if (runs_.empty() || normalBidi_.appliesToFlatText() || !HasLineLayout(text_, params_)) {
+      return;
     }
     const auto before = flatGlyphExtents();
     wrappedGlyphLines_.clear();
-    wrapped_ = applyInlineSizeWrap(runs_, text_, params_, params_.inlineSizePx, lineHeight,
+    wrapped_ = applyInlineSizeWrap(runs_, text_, params_, params_.inlineSizePx, lineLayoutHeight(),
                                    variationWork_, &backend_, chunkBoundaries_,
                                    inlineDisplacements_, &anchorExclusions_, &wrappedGlyphLines_);
     if (!wrapped_) {
@@ -9662,20 +9806,18 @@ private:
       return;
     }
     MarkTextChunkStarts(runs_, chunkBoundaries_);
-    if (wrapped_) {
-      applyLineRelativeBaselineShifts();
-      placeDeferredTextPaths();
-      return;
-    }
     const bool vertical = isVertical(params_.writingMode);
     const bool ownerHandled =
-        ApplyTextLengthOwnerPlan(registry_, runs_, text_, runExtents_, params_, vertical,
-                                 deferredTextPaths_, chunkBoundaries_);
+        wrapped_ || ApplyTextLengthOwnerPlan(registry_, runs_, text_, runExtents_, params_,
+                                             vertical, deferredTextPaths_, chunkBoundaries_);
     if (!ownerHandled) {
       applyTextLength(runs_, text_, runExtents_, params_, vertical, currentPenX_, currentPenY_);
     }
     applyLineRelativeBaselineShifts();
     placeDeferredTextPaths();
+    if (wrapped_ && !normalBidi_.appliesToFlatText()) {
+      return;  // Wrapping anchored every line.
+    }
     applyTextAnchor(runs_, chunkBoundaries_, text_, vertical, anchorExclusions_,
                     TextAreaIndent(params_), params_.direction == Direction::Rtl);
   }
@@ -9709,6 +9851,10 @@ private:
     bool absoluteInline = false;
     size_t nextPath = 0;  //!< First entry of `bidiPathPens_` the pen has not passed.
     std::vector<bool> haveExtent;
+    double lineOrigin = 0;         //!< Inline position where the next line starts.
+    double blockOrigin = 0;        //!< Cross position of the line with offset zero.
+    double indent = 0;             //!< First-line indent that no paragraph has taken yet.
+    std::optional<uint32_t> line;  //!< Line of the pen; unset at the start of a flow.
   };
 
   std::vector<std::vector<size_t>> bidiParagraphItems() const {
@@ -9742,39 +9888,318 @@ private:
                           BidiPen& pen) {
     const auto& span = text_.spans[initial.span];
     const FontMetrics& metrics = SpanFontMetrics(span, params_);
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+      return bidiCharacter(a).rank < bidiCharacter(b).rank;
+    });
+    const bool newLine = !order.empty() && enterBidiLine(bidiCharacter(order.front()), pen);
     const auto x = bidiAuthoredPosition(initial, span.xList, metrics, Lengthd::Extent::X);
     const auto y = bidiAuthoredPosition(initial, span.yList, metrics, Lengthd::Extent::Y);
-    if (x) {
-      pen.x = *x;
-    }
-    if (y) {
-      pen.y = *y;
-    }
+    moveBidiPen(x, y, pen);
     pen.firstVisual = true;
     const bool vertical = isVertical(params_.writingMode);
     pen.absoluteInline = vertical ? y.has_value() : x.has_value();
     if (order.empty()) {
       return;
     }
-    const auto sourceFirst = *std::min_element(order.begin(), order.end(), [&](size_t a, size_t b) {
-      const auto& lhs = bidiPlacements_[a];
-      const auto& rhs = bidiPlacements_[b];
-      return std::pair(lhs.run, lhs.glyph) < std::pair(rhs.run, rhs.glyph);
-    });
-    const auto& begin = bidiPlacements_[sourceFirst];
-    chunkBoundaries_.push_back({begin.run, begin.glyph, span.textAnchor, x.has_value(),
-                                y.has_value(), vertical ? pen.y + initial.dy : pen.x + initial.dx});
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-      return normalBidi_.characters[bidiPlacements_[a].character].rank <
-             normalBidi_.characters[bidiPlacements_[b].character].rank;
-    });
-    const auto& firstVisual = bidiPlacements_[order.front()];
+    const bool rightToLeft = normalBidi_.paragraphs[initial.paragraph].rightToLeft;
+    (vertical ? pen.y : pen.x) += (rightToLeft ? -1.0 : 1.0) * std::exchange(pen.indent, 0.0);
+    pushBidiChunk(order, initial, x.has_value(), y.has_value(), pen);
+    if (newLine) {
+      startChunkOnBidiLine(chunkBoundaries_.back());
+    }
+    const size_t first = normalBidi_.paragraphs[initial.paragraph].first;
+    const bool afterLineFeed = first > 0 && normalBidi_.characters[first - 1].control == U'\n';
+    chunkBoundaries_.back().startsLine =
+        afterLineFeed && !x && !y && !(initial.sourceByte == 0 && span.startsNewChunk);
+  }
+
+  /// Records the chunk of \p glyphs, which are in visual order. \p initial is their first character
+  /// in logical order.
+  void pushBidiChunk(std::span<const size_t> glyphs, const NormalBidiPlan::Character& initial,
+                     bool absoluteX, bool absoluteY, const BidiPen& pen) {
+    const auto& begin = bidiPlacements_[*std::min_element(glyphs.begin(), glyphs.end())];
+    chunkBoundaries_.push_back(
+        {begin.run, begin.glyph, text_.spans[initial.span].textAnchor, absoluteX, absoluteY,
+         isVertical(params_.writingMode) ? pen.y + initial.dy : pen.x + initial.dx});
+    const auto& firstVisual = bidiPlacements_[glyphs.front()];
     chunkBoundaries_.back().visualFirstGlyph = std::pair(firstVisual.run, firstVisual.glyph);
     chunkBoundaries_.back().authoredShift = bidiOwnShift(initial);
     if (params_.bidiPlaintext) {
       chunkBoundaries_.back().paragraphRightToLeft =
           normalBidi_.paragraphs[initial.paragraph].rightToLeft;
     }
+  }
+
+  /// Anchors \p chunk at the start of its line instead of the end of the chunk before it.
+  void startChunkOnBidiLine(ChunkBoundary& chunk) const {
+    (isVertical(params_.writingMode) ? chunk.absoluteY : chunk.absoluteX) = true;
+  }
+
+  const NormalBidiPlan::Character& bidiCharacter(size_t placement) const UTILS_LIFETIME_BOUND {
+    return normalBidi_.characters[bidiPlacements_[placement].character];
+  }
+
+  /// Moves \p pen to authored positions, which later lines of the text start from too.
+  void moveBidiPen(std::optional<double> x, std::optional<double> y, BidiPen& pen) const {
+    const bool vertical = isVertical(params_.writingMode);
+    if (x) {
+      pen.x = *x;
+      (vertical ? pen.blockOrigin : pen.lineOrigin) = *x;
+    }
+    if (y) {
+      pen.y = *y;
+      (vertical ? pen.lineOrigin : pen.blockOrigin) = *y;
+    }
+  }
+
+  /// Moves \p pen to the line of \p character. Returns whether that line starts there. The first
+  /// line of a flow already has its position.
+  bool enterBidiLine(const NormalBidiPlan::Character& character, BidiPen& pen) const {
+    const bool startsFlow = !pen.line;
+    const bool newLine = pen.line != character.line;
+    pen.line = character.line;
+    if (startsFlow) {
+      return wrapped_;
+    }
+    if (newLine) {
+      const double offset = static_cast<double>(character.lineOffset) * lineLayoutHeight();
+      const bool vertical = isVertical(params_.writingMode);
+      const bool leftward = vertical && params_.writingMode != WritingMode::VerticalLr;
+      const double cross = pen.blockOrigin + (leftward ? -offset : offset);
+      pen.x = vertical ? cross : pen.lineOrigin;
+      pen.y = vertical ? pen.lineOrigin : cross;
+    }
+    return newLine;
+  }
+
+  /// Starts the next line of a paragraph with \p glyphs, which are in visual order.
+  void continueBidiLine(std::span<const size_t> glyphs, BidiPen& pen) {
+    const auto first = *std::min_element(glyphs.begin(), glyphs.end(), [&](size_t a, size_t b) {
+      return bidiPlacements_[a].character < bidiPlacements_[b].character;
+    });
+    enterBidiLine(bidiCharacter(first), pen);
+    pushBidiChunk(glyphs, bidiCharacter(first), /*absoluteX=*/false, /*absoluteY=*/false, pen);
+    startChunkOnBidiLine(chunkBoundaries_.back());
+    chunkBoundaries_.back().startsLine = true;
+  }
+
+  /// One item per positioned character of flat bidi text, in logical order.
+  struct BidiCells {
+    /// Placement indices, grouped by character and in visual order within a character.
+    std::vector<size_t> glyphs;
+    std::vector<size_t> starts;  //!< First entry of `glyphs` of each cell, then the size.
+    std::vector<WrappingGlyph> items;
+
+    std::span<const size_t> cell(size_t index) const UTILS_LIFETIME_BOUND {
+      return std::span<const size_t>(glyphs).subspan(starts[index],
+                                                     starts[index + 1] - starts[index]);
+    }
+  };
+
+  /// Whether two glyphs are parts of one shaped sequence that a line keeps together. Spaces that
+  /// UAX #9 rule L1 moves to the line end leave the sequence.
+  static bool sameBidiSequence(const NormalBidiPlan::Character& a,
+                               const NormalBidiPlan::Character& b) {
+    return a.paragraph == b.paragraph && a.shapingRun == b.shapingRun && a.level == b.level;
+  }
+
+  /// Kerning before the glyph of placement \p index, which follows \p previous on its line.
+  double bidiKernBefore(size_t index, std::optional<size_t> previous) const {
+    const auto& item = bidiPlacements_[index];
+    if (normalBidi_.layoutLines &&
+        (!previous || !sameBidiSequence(bidiCharacter(index), bidiCharacter(*previous)))) {
+      return 0.0;
+    }
+    return item.kern + bidiCrossSpanKern(item, previous);
+  }
+
+  /// Distance between two cells that follow each other in logical order on one line.
+  double bidiCellGap(std::span<const size_t> previous, std::span<const size_t> current) const {
+    const auto& character = bidiCharacter(current.front());
+    if (sameBidiSequence(character, bidiCharacter(previous.front())) && character.level % 2 != 0) {
+      return bidiPlacements_[current.back()].spacing +
+             bidiKernBefore(previous.front(), current.back());
+    }
+    return bidiPlacements_[previous.back()].spacing +
+           bidiKernBefore(current.front(), previous.back());
+  }
+
+  /// The first of the bidi controls right before \p character, which move to its line with it.
+  size_t firstBidiLineCharacter(size_t character) const {
+    const auto& characters = normalBidi_.characters;
+    while (character > 0 && BidiParagraph::IsControl(characters[character - 1].codepoint) &&
+           characters[character - 1].paragraph == characters[character].paragraph) {
+      --character;
+    }
+    return character;
+  }
+
+  bool bidiSoftBreakBefore(size_t character) const {
+    for (size_t index = firstBidiLineCharacter(character); index <= character; ++index) {
+      const auto& source = normalBidi_.characters[index];
+      if (softWraps_.allowsBreakBefore(source.span, source.sourceByte)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  WrappingGlyph bidiWrappingItem(std::span<const size_t> glyphs) const {
+    const auto& front = bidiPlacements_[glyphs.front()];
+    const auto& source = normalBidi_.characters[front.character];
+    const TextSpan& span = text_.spans[source.span];
+    const TextRun& run = runs_[front.run];
+    WrappingGlyph item{};
+    item.run = front.run;
+    item.glyph = front.glyph;
+    item.advance = front.advance;
+    for (size_t index = 1; index < glyphs.size(); ++index) {
+      item.advance += bidiPlacements_[glyphs[index - 1]].spacing +
+                      bidiPlacements_[glyphs[index]].kern + bidiPlacements_[glyphs[index]].advance;
+    }
+    item.originalAdvance = item.advance;
+    item.codepoint = source.control != 0 ? source.control : source.codepoint;
+    item.mode = span.whiteSpace;
+    item.breakMode = span.whiteSpace;
+    const bool vertical = isVertical(params_.writingMode);
+    if (source.control == U'\t') {
+      item.halfCh = HalfChAdvance(&backend_, run, vertical,
+                                  UsedSpanOrientation(span, params_.writingMode), variationWork_);
+    }
+    const bool absoluteX = source.position < span.xList.size() && span.xList[source.position];
+    const bool absoluteY = source.position < span.yList.size() && span.yList[source.position];
+    item.resetsInline = vertical ? absoluteY : absoluteX;
+    item.resetsBlock = vertical ? absoluteX : absoluteY;
+    item.emergencyBreakBefore = WrappingEmergencyFlags(span, run.glyphs[front.glyph]).boundary;
+    item.softBreakBefore = bidiSoftBreakBefore(front.character);
+    return item;
+  }
+
+  BidiCells collectBidiCells() const {
+    BidiCells cells;
+    cells.glyphs.resize(bidiPlacements_.size());
+    std::iota(cells.glyphs.begin(), cells.glyphs.end(), size_t{0});
+    std::stable_sort(cells.glyphs.begin(), cells.glyphs.end(), [&](size_t a, size_t b) {
+      return bidiPlacements_[a].character < bidiPlacements_[b].character;
+    });
+    for (size_t index = 0; index < cells.glyphs.size(); ++index) {
+      if (index == 0 || bidiPlacements_[cells.glyphs[index - 1]].character !=
+                            bidiPlacements_[cells.glyphs[index]].character) {
+        cells.starts.push_back(index);
+      }
+    }
+    cells.starts.push_back(cells.glyphs.size());
+    size_t nextPath = 0;
+    for (size_t index = 0; index + 1 < cells.starts.size(); ++index) {
+      WrappingGlyph item = bidiWrappingItem(cells.cell(index));
+      while (nextPath < bidiPathPens_.size() && bidiPathPens_[nextPath].run < item.run) {
+        ++nextPath;
+      }
+      item.block = nextPath;
+      if (index != 0) {
+        WrappingGlyph& previous = cells.items.back();
+        item.originalX = previous.originalX + previous.originalAdvance +
+                         bidiCellGap(cells.cell(index - 1), cells.cell(index));
+        if (previous.run != item.run) {
+          applyBoundaryWhiteSpace(previous);
+        }
+      }
+      cells.items.push_back(item);
+    }
+    applyBoundaryWhiteSpace(cells.items.back());
+    return cells;
+  }
+
+  /// The white space of the common ancestor governs a break between the last item of a span and the
+  /// item after it.
+  void applyBoundaryWhiteSpace(WrappingGlyph& last) const {
+    last.breakMode = text_.spans[last.run].boundaryWhiteSpace.value_or(last.mode);
+  }
+
+  /// Writes the advances that line breaking gave tabs, line feeds and trimmed spaces.
+  void commitBidiCellAdvances(const BidiCells& cells) {
+    for (size_t cell = 0; cell < cells.items.size(); ++cell) {
+      const WrappingGlyph& item = cells.items[cell];
+      if (item.advance == item.originalAdvance) {
+        continue;
+      }
+      const auto glyphs = cells.cell(cell);
+      for (size_t index : glyphs) {
+        auto& placement = bidiPlacements_[index];
+        TextGlyph& glyph = runs_[placement.run].glyphs[placement.glyph];
+        const bool first = index == glyphs.front();
+        placement.advance = first ? item.advance : 0.0;
+        placement.kern = first ? placement.kern : 0.0;
+        if (item.advance == 0.0) {
+          placement.spacing = 0.0;
+        }
+        (isVertical(params_.writingMode) ? glyph.yAdvance : glyph.xAdvance) = placement.advance;
+      }
+    }
+  }
+
+  /// Gives every character the line of the cell it belongs to.
+  void assignBidiCharacterLines(const BidiCells& cells) {
+    auto& characters = normalBidi_.characters;
+    const auto lineBegin = [&](size_t cell) {
+      return firstBidiLineCharacter(bidiPlacements_[cells.cell(cell).front()].character);
+    };
+    for (size_t cell = 0; cell < cells.items.size(); ++cell) {
+      const size_t end = cell + 1 < cells.items.size() ? lineBegin(cell + 1) : characters.size();
+      for (size_t index = lineBegin(cell); index < end; ++index) {
+        characters[index].line = static_cast<uint32_t>(cells.items[cell].line);
+        characters[index].lineOffset = static_cast<uint32_t>(cells.items[cell].lineOffset);
+      }
+    }
+  }
+
+  /// Stores the glyphs of each run line by line and in visual order within a line, so that a range
+  /// of glyphs covers each line.
+  void sortBidiGlyphsByLine() {
+    const auto key = [&](const BidiPlacement& item) {
+      const auto& character = normalBidi_.characters[item.character];
+      return std::tuple(item.run, character.line, character.paragraph, character.rank);
+    };
+    std::stable_sort(
+        bidiPlacements_.begin(), bidiPlacements_.end(),
+        [&](const BidiPlacement& a, const BidiPlacement& b) { return key(a) < key(b); });
+    wrappedGlyphLines_.assign(runs_.size(), {});
+    for (size_t first = 0; first < bidiPlacements_.size();) {
+      const size_t run = bidiPlacements_[first].run;
+      std::vector<TextGlyph> glyphs;
+      glyphs.reserve(runs_[run].glyphs.size());
+      for (; first < bidiPlacements_.size() && bidiPlacements_[first].run == run; ++first) {
+        auto& item = bidiPlacements_[first];
+        glyphs.push_back(runs_[run].glyphs[item.glyph]);
+        wrappedGlyphLines_[run].push_back(normalBidi_.characters[item.character].line);
+        item.glyph = glyphs.size() - 1;
+      }
+      runs_[run].glyphs = std::move(glyphs);
+    }
+  }
+
+  /// Breaks flat bidi text into lines in logical order, then orders each line on its own.
+  bool layoutBidiLines() {
+    if (!normalBidi_.layoutLines || bidiPlacements_.empty()) {
+      return true;
+    }
+    BidiCells cells = collectBidiCells();
+    const size_t lineCount =
+        AssignWrappingLines(cells.items, params_.inlineSizePx, TextAreaIndent(params_));
+    RecordAnchorExclusions(runs_, text_, cells.items,
+                           ExcludedWrappingItems(cells.items, lineCount, params_.inlineSizePx),
+                           &anchorExclusions_);
+    commitBidiCellAdvances(cells);
+    wrapped_ = HasWrappingLines(cells.items);
+    if (!wrapped_) {
+      return true;
+    }
+    assignBidiCharacterLines(cells);
+    if (!normalBidi_.resolveLineOrder()) {
+      return false;
+    }
+    sortBidiGlyphsByLine();
+    return true;
   }
 
   /// The inline shift that \p initial adds to the shifts of the characters before it.
@@ -9804,6 +10229,11 @@ private:
       const Vector2d absolute = path.end - shift(end);
       pen.x = path.absoluteX ? absolute.x : pen.x + advance.x;
       pen.y = path.absoluteY ? absolute.y : pen.y + advance.y;
+      // Text after a path starts a new flow, whose lines start at its first position.
+      const bool vertical = isVertical(params_.writingMode);
+      pen.lineOrigin = vertical ? pen.y : pen.x;
+      pen.blockOrigin = vertical ? pen.x : pen.y;
+      pen.line.reset();
     }
   }
 
@@ -9978,12 +10408,7 @@ private:
     const FontMetrics& metrics = SpanFontMetrics(span, params_);
     const auto x = bidiAuthoredPosition(source, span.xList, metrics, Lengthd::Extent::X);
     const auto y = bidiAuthoredPosition(source, span.yList, metrics, Lengthd::Extent::Y);
-    if (x) {
-      pen.x = *x;
-    }
-    if (y) {
-      pen.y = *y;
-    }
+    moveBidiPen(x, y, pen);
     if (x || y) {
       chunkBoundaries_.push_back(
           {item.run, item.glyph, span.textAnchor, x.has_value(), y.has_value(),
@@ -10001,7 +10426,7 @@ private:
     auto& glyph = runs_[item.run].glyphs[item.glyph];
     const auto [absoluteX, absoluteY] = applyBidiGroupPosition(item, previous, pen);
     if (!absoluteX && !absoluteY) {
-      const double kern = item.kern + bidiCrossSpanKern(item, previous);
+      const double kern = bidiKernBefore(index, previous);
       if (isVertical(params_.writingMode)) {
         pen.y += kern;
       } else {
@@ -10040,14 +10465,34 @@ private:
     }
     pen.paragraphOrigin = *first;
     beginBidiParagraph(order, normalBidi_.characters[*first], pen);
+    for (size_t begin = 0; begin < order.size();) {
+      size_t end = begin + 1;
+      while (end < order.size() &&
+             bidiCharacter(order[end]).line == bidiCharacter(order[begin]).line) {
+        ++end;
+      }
+      const auto line = std::span<const size_t>(order).subspan(begin, end - begin);
+      if (begin != 0) {
+        continueBidiLine(line, pen);
+      }
+      if (!placeBidiLine(line, pen)) {
+        return false;
+      }
+      begin = end;
+    }
+    return true;
+  }
+
+  /// Places the glyphs that one paragraph has on one line, in visual order.
+  bool placeBidiLine(std::span<const size_t> glyphs, BidiPen& pen) {
     std::optional<size_t> previous;
-    for (size_t index : order) {
+    for (size_t index : glyphs) {
       if (!placeBidiGlyph(index, previous, pen)) {
         return false;
       }
       previous = index;
     }
-    return !isVertical(params_.writingMode) || rotateVerticalParagraphMarks(order);
+    return !isVertical(params_.writingMode) || rotateVerticalParagraphMarks(glyphs);
   }
 
   bool placeNormalBidi() {
@@ -10057,6 +10502,9 @@ private:
     if (!normalBidi_.appliesToFlatText()) {
       return true;
     }
+    if (!layoutBidiLines()) {
+      return normalBidi_.reject();
+    }
     auto paragraphs = bidiParagraphItems();
     // Flat placement replaces the chunks of flat text only.
     std::erase_if(chunkBoundaries_, [&](const ChunkBoundary& chunk) {
@@ -10065,6 +10513,7 @@ private:
     MarkTextChunkStarts(runs_, chunkBoundaries_);
     chunkBoundaries_.clear();
     BidiPen pen;
+    pen.indent = TextAreaIndent(params_);
     pen.haveExtent.resize(runs_.size(), false);
     for (size_t index = 0; index < paragraphs.size(); ++index) {
       const size_t run = normalBidi_.characters[normalBidi_.paragraphs[index].first].span;
@@ -10522,7 +10971,7 @@ private:
 
   bool firstFlatShaping_ = true;
   bool prepareEmergency_ = false;
-  /// Ordinary wrap opportunities, analyzed only when emergency breaks are prepared.
+  /// Ordinary wrap opportunities, analyzed only for emergency breaks and for lines of bidi text.
   SoftWrapOpportunities softWraps_;
   GraphemeBreaker graphemeUnits_;
   Registry& registry_;
