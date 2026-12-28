@@ -9407,6 +9407,27 @@ private:
     return layoutBounds(baseFont_, baseFontSizePx_, shift, params_.lineHeightPx);
   }
 
+  /// Layout bounds of one glyph of a run, given those of the run's own font.
+  ///
+  /// SPEC: CSS Inline 3 section 5.3 encloses all glyphs, those of fallback fonts included, only
+  /// when `line-height` is `normal`. Any other value uses the first available font alone.
+  ///
+  /// @param runIndex Index of the run.
+  /// @param glyph Glyph of the run.
+  /// @param runBounds Layout bounds of the run's font.
+  /// @param fallback Last fallback font of the run and its layout bounds, updated here.
+  LineExtent glyphLayoutBounds(size_t runIndex, const TextGlyph& glyph, const LineExtent& runBounds,
+                               std::pair<FontHandle, LineExtent>& fallback) const {
+    if (!glyph.font || text_.spans[runIndex].lineHeightPx) {
+      return runBounds;
+    }
+    if (fallback.first != glyph.font) {
+      fallback = {glyph.font, layoutBounds(glyph.font, runs_[runIndex].usedFontSizePx,
+                                           runCrossShifts_[runIndex], std::nullopt)};
+    }
+    return fallback.second;
+  }
+
   /// Unwrapped text is one line: SVG repositions its glyphs only after line layout.
   size_t glyphLine(size_t runIndex, size_t glyphIndex) const {
     const bool hasLine = wrapped_ && runIndex < wrappedGlyphLines_.size() &&
@@ -9492,10 +9513,12 @@ private:
       if (run.glyphs.empty() || !run.font) {
         continue;
       }
-      const LineExtent extent = layoutBounds(run.font, run.usedFontSizePx, runCrossShifts_[i],
-                                             text_.spans[i].lineHeightPx);
+      const LineExtent runBounds = layoutBounds(run.font, run.usedFontSizePx, runCrossShifts_[i],
+                                                text_.spans[i].lineHeightPx);
+      std::pair<FontHandle, LineExtent> fallback;
       for (size_t gi = 0; gi < run.glyphs.size(); ++gi) {
         const size_t line = glyphLine(i, gi);
+        const LineExtent extent = glyphLayoutBounds(i, run.glyphs[gi], runBounds, fallback);
         LineExtent& lineExtent = lines.try_emplace(line, root).first->second;
         if (const auto& shift = shifts[i]) {
           subtrees
