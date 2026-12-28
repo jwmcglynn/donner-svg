@@ -4881,6 +4881,17 @@ bool StartsPositioningGroup(const std::vector<TextGlyph>& glyphs, size_t index) 
          GetPositioningCluster(glyphs[index - 1]) != GetPositioningCluster(glyphs[index]);
 }
 
+/// Records whether a line may start, or has to start, with the glyph of \p item in \p glyphs.
+void RecordLineStart(WrappingGlyph& item, const std::vector<TextGlyph>& glyphs,
+                     const components::ComputedTextComponent::TextSpan& span,
+                     const SoftWrapOpportunities& softWraps) {
+  item.backward = IsBackwardGlyph(glyphs, item.glyph);
+  item.softBreakBefore =
+      !item.backward && StartsPositioningGroup(glyphs, item.glyph) &&
+      softWraps.allowsBreakBefore(item.run, GetPositioningCluster(glyphs[item.glyph]));
+  item.forceBreakBefore = item.glyph == 0 && span.forceWrapBreakBefore;
+}
+
 std::vector<WrappingGlyph> CollectWrappingGlyphs(const std::vector<TextRun>& runs,
                                                  const components::ComputedTextComponent& text,
                                                  const SoftWrapOpportunities& softWraps,
@@ -4917,11 +4928,7 @@ std::vector<WrappingGlyph> CollectWrappingGlyphs(const std::vector<TextRun>& run
                                             : span.whiteSpace,
            halfCh, span.textAnchor, resetsInline, resetsBlock, flags.boundary, flags.lineStart,
            flags.hanging, chunk, 0, block});
-      flat.back().backward = IsBackwardGlyph(runs[ri].glyphs, gi);
-      flat.back().softBreakBefore = !flat.back().backward &&
-                                    StartsPositioningGroup(runs[ri].glyphs, gi) &&
-                                    softWraps.allowsBreakBefore(ri, GetPositioningCluster(glyph));
-      flat.back().forceBreakBefore = gi == 0 && span.forceWrapBreakBefore;
+      RecordLineStart(flat.back(), runs[ri].glyphs, span, softWraps);
     }
   }
   return flat;
