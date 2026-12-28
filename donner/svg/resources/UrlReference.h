@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -37,6 +38,10 @@ namespace donner::svg {
  *   non-hierarchical URL such as a `data:` URL.
  */
 std::optional<std::string> ResolveUrlReference(std::string_view base, std::string_view reference);
+
+/// Total size of the base URLs that the functions of this file read on this thread, once for each
+/// read.
+std::uint64_t BaseUrlBytesReadForTesting();
 
 /**
  * Get the URL of the document that \p reference names, in the form that \ref IsSameDocumentUrl

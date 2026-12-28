@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -160,6 +161,18 @@ TEST(DocumentUrl, LongReferencesAreNotCompared) {
   const std::string name(kMaximumDocumentReferenceBytes, 'a');
   EXPECT_TRUE(IsSameDocumentUrl(name, name));
   EXPECT_FALSE(IsSameDocumentUrl(name, name + "#"));
+}
+
+// Each reference in a document is compared with its URL, so a long URL must not cost anything.
+TEST(DocumentUrl, LongDocumentUrlsAreNotRead) {
+  const std::string padding(kMaximumDocumentReferenceBytes, 'a');
+  for (const std::string& documentUrl :
+       {"data:image/svg+xml," + padding, "https://example.test/drawing.svg?" + padding}) {
+    SCOPED_TRACE(documentUrl.substr(0, 20));
+    const std::uint64_t before = BaseUrlBytesReadForTesting();
+    EXPECT_FALSE(IsSameDocumentUrl(documentUrl, "other.svg#a"));
+    EXPECT_EQ(BaseUrlBytesReadForTesting() - before, 0u);
+  }
 }
 
 TEST(DocumentUrl, FileUrlKeepsTheMeaningOfThePath) {

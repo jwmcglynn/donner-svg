@@ -226,7 +226,16 @@ void AppendPercentEncoded(std::string& result, std::string_view text, std::strin
   }
 }
 
+std::uint64_t& BaseUrlBytesRead() {
+  thread_local std::uint64_t bytes = 0;
+  return bytes;
+}
+
 }  // namespace
+
+std::uint64_t BaseUrlBytesReadForTesting() {
+  return BaseUrlBytesRead();
+}
 
 std::optional<std::string> ResolveUrlReference(std::string_view base, std::string_view reference) {
   std::string storage;
@@ -241,6 +250,7 @@ std::optional<std::string> ResolveUrlReference(std::string_view base, std::strin
                      ref.fragment);
   }
 
+  BaseUrlBytesRead() += base.size();
   std::string baseStorage;
   const std::string_view strippedBase = StripUrlWhitespace(base, baseStorage);
   if (IsOpaque(SplitUrl(strippedBase))) {
