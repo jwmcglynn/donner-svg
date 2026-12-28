@@ -441,6 +441,86 @@ TEST(PngDecoder, ImageWithoutAPaletteMayStillContainOne) {
       Vector2i(1, 1), {7, 8, 9, 255}, "suggested_palette");
 }
 
+TEST(PngDecoder, IgnoresAPaletteThatItDoesNotNeed) {
+  for (const Bytes& palette : {Bytes{}, Bytes{1, 2, 3, 4}, Bytes(257u * 3u, 0)}) {
+    SCOPED_TRACE(palette.size());
+    ExpectPixels(MakePng({}, {{"PLTE", palette}, {"IDAT", StoredZlib({0, 77})}}), Vector2i(1, 1),
+                 OpaqueGray({77}), "unused_palette_before_image_data");
+    ExpectPixels(MakePng({}, {{"IDAT", StoredZlib({0, 77})}, {"PLTE", palette}}), Vector2i(1, 1),
+                 OpaqueGray({77}), "unused_palette_after_image_data");
+  }
+}
+
+/// A transparency chunk that has no effect.
+struct IgnoredTransparencyCase {
+  std::string_view name;  ///< Refers to a string literal.
+  Bytes file;
+  Bytes pixel;  ///< Expected color of the only pixel.
+
+  friend std::ostream& operator<<(std::ostream& os, const IgnoredTransparencyCase& test) {
+    return os << test.name;
+  }
+};
+
+class PngDecoderIgnoredTransparencyTest : public testing::TestWithParam<IgnoredTransparencyCase> {};
+
+TEST_P(PngDecoderIgnoredTransparencyTest, ShowsTheImageWithoutIt) {
+  ExpectPixels(GetParam().file, Vector2i(1, 1), GetParam().pixel,
+               "ignored_transparency_" + std::string(GetParam().name));
+}
+
+// Every image has one pixel, whose samples are 0 or, with several channels, count up from 1.
+INSTANTIATE_TEST_SUITE_P(
+    Transparency, PngDecoderIgnoredTransparencyTest,
+    testing::Values(
+        IgnoredTransparencyCase{
+            "BeforeThePalette",
+            MakePng({.colorType = kPalette},
+                    {{"tRNS", {0}}, {"PLTE", {1, 2, 3}}, {"IDAT", StoredZlib({0, 0})}}),
+            {1, 2, 3, 255}},
+        IgnoredTransparencyCase{
+            "LongerThanThePalette",
+            MakePng({.colorType = kPalette},
+                    {{"PLTE", {1, 2, 3}}, {"tRNS", {0, 0}}, {"IDAT", StoredZlib({0, 0})}}),
+            {1, 2, 3, 255}},
+        IgnoredTransparencyCase{"SecondForAPalette",
+                                MakePng({.colorType = kPalette}, {{"PLTE", {1, 2, 3}},
+                                                                  {"tRNS", {40}},
+                                                                  {"tRNS", {0}},
+                                                                  {"IDAT", StoredZlib({0, 0})}}),
+                                {1, 2, 3, 40}},
+        IgnoredTransparencyCase{
+            "SecondForGray",
+            MakePng({}, {{"tRNS", {0, 9}}, {"tRNS", {0, 0}}, {"IDAT", StoredZlib({0, 0})}}),
+            {0, 0, 0, 255}},
+        IgnoredTransparencyCase{"AfterThePixelData",
+                                MakePng({}, {{"IDAT", StoredZlib({0, 0})}, {"tRNS", {0, 0}}}),
+                                {0, 0, 0, 255}},
+        IgnoredTransparencyCase{
+            "AfterThePixelDataOfAPalette",
+            MakePng({.colorType = kPalette},
+                    {{"PLTE", {1, 2, 3}}, {"IDAT", StoredZlib({0, 0})}, {"tRNS", {0}}}),
+            {1, 2, 3, 255}},
+        IgnoredTransparencyCase{"TooShortForGray",
+                                MakePng({}, {{"tRNS", {0}}, {"IDAT", StoredZlib({0, 0})}}),
+                                {0, 0, 0, 255}},
+        IgnoredTransparencyCase{
+            "TooShortForRgb",
+            MakePng({.colorType = kRgb}, {{"tRNS", {0, 1}}, {"IDAT", StoredZlib({0, 1, 2, 3})}}),
+            {1, 2, 3, 255}},
+        IgnoredTransparencyCase{"ForGrayAlpha",
+                                MakePng({.colorType = kGrayAlpha},
+                                        {{"tRNS", {0, 1, 0, 2}}, {"IDAT", StoredZlib({0, 1, 2})}}),
+                                {1, 1, 1, 2}},
+        IgnoredTransparencyCase{
+            "ForRgba",
+            MakePng({.colorType = kRgba},
+                    {{"tRNS", {0, 1, 0, 2, 0, 3}}, {"IDAT", StoredZlib({0, 1, 2, 3, 4})}}),
+            {1, 2, 3, 4}}),
+    [](const testing::TestParamInfo<IgnoredTransparencyCase>& info) {
+      return std::string(info.param.name);
+    });
+
 TEST(PngDecoder, WorkingMemoryIsTwoRowsAndTheStateOfZlib) {
   constexpr std::uint32_t kWidth = 4096;
   constexpr std::uint32_t kHeight = 256;
@@ -625,34 +705,24 @@ INSTANTIATE_TEST_SUITE_P(
         ErrorCase{"PartOfAPaletteEntry",
                   MakePng({.colorType = kPalette}, {{"PLTE", {1, 2, 3, 4}}, {"IDAT", kOnePixel}}),
                   PngDecoder::Error::InvalidPalette},
-        ErrorCase{"PaletteWith257Entries",
-                  MakePng({}, {{"PLTE", Bytes(257u * 3u, 0)}, {"IDAT", kOnePixel}}),
-                  PngDecoder::Error::InvalidPalette},
-        ErrorCase{"TransparencyBeforeThePalette",
-                  MakePng({.colorType = kPalette},
-                          {{"tRNS", {0}}, {"PLTE", kFourColors}, {"IDAT", kOnePixel}}),
-                  PngDecoder::Error::InvalidTransparency},
-        ErrorCase{"MoreTransparencyThanPaletteEntries",
-                  MakePng({.colorType = kPalette},
-                          {{"PLTE", kFourColors}, {"tRNS", {0, 0, 0, 0, 0}}, {"IDAT", kOnePixel}}),
-                  PngDecoder::Error::InvalidTransparency},
-        ErrorCase{"TransparencyAfterThePixelData",
-                  MakePng({}, {{"IDAT", kOnePixel}, {"tRNS", {0, 0}}}),
-                  PngDecoder::Error::InvalidTransparency, true},
-        ErrorCase{"ShortGrayTransparency", MakePng({}, {{"tRNS", {0}}, {"IDAT", kOnePixel}}),
-                  PngDecoder::Error::InvalidTransparency},
         ErrorCase{
-            "ShortRgbTransparency",
-            MakePng({.colorType = kRgb}, {{"tRNS", {0, 0}}, {"IDAT", StoredZlib({0, 1, 2, 3})}}),
-            PngDecoder::Error::InvalidTransparency},
-        ErrorCase{"GrayAlphaTransparency",
-                  MakePng({.colorType = kGrayAlpha},
-                          {{"tRNS", {0, 0, 0, 0}}, {"IDAT", StoredZlib({0, 1, 2})}}),
-                  PngDecoder::Error::InvalidTransparency},
-        ErrorCase{"RgbaTransparency",
-                  MakePng({.colorType = kRgba},
-                          {{"tRNS", {0, 0, 0, 0, 0, 0}}, {"IDAT", StoredZlib({0, 1, 2, 3, 4})}}),
-                  PngDecoder::Error::InvalidTransparency}),
+            "PaletteWith257Entries",
+            MakePng({.colorType = kPalette}, {{"PLTE", Bytes(257u * 3u, 0)}, {"IDAT", kOnePixel}}),
+            PngDecoder::Error::InvalidPalette},
+        ErrorCase{"PaletteAfterThePixelData",
+                  MakePng({.colorType = kPalette}, {{"IDAT", kOnePixel}, {"PLTE", kFourColors}}),
+                  PngDecoder::Error::InvalidPalette},
+        ErrorCase{"SecondPalette",
+                  MakePng({.colorType = kPalette},
+                          {{"PLTE", kFourColors}, {"PLTE", kFourColors}, {"IDAT", kOnePixel}}),
+                  PngDecoder::Error::InvalidPalette},
+        ErrorCase{"SecondPaletteAfterThePixelData",
+                  MakePng({.colorType = kPalette},
+                          {{"PLTE", kFourColors}, {"IDAT", kOnePixel}, {"PLTE", {1, 2, 3}}}),
+                  PngDecoder::Error::InvalidPalette, true},
+        ErrorCase{"SecondUnusedPalette",
+                  MakePng({}, {{"PLTE", kFourColors}, {"PLTE", {}}, {"IDAT", kOnePixel}}),
+                  PngDecoder::Error::InvalidPalette}),
     ErrorCaseName);
 
 INSTANTIATE_TEST_SUITE_P(
