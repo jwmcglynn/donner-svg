@@ -211,7 +211,7 @@ private:
   /// @param scopes Its way, with at least one scope.
   Expected<bool, DomError> dispatch(SVGDocumentHandle documentState, std::span<const Scope> scopes);
 
-  /// Get the elements that have a listener for the event, from the inside out.
+  /// Get the elements that the event reaches, from the inside out. Empty if none has a listener.
   std::vector<Step> path(DocumentState& documentState, std::span<const Scope> scopes) const;
 
   /// Call the listeners of \p step for one phase.

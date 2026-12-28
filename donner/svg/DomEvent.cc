@@ -101,20 +101,28 @@ std::vector<DomEvent::Step> DomEvent::path(DocumentState& documentState,
                                            std::span<const Scope> scopes) const {
   const DocumentReadAccess access = documentState.read();
   Registry& registry = access.registry();
-  std::vector<Step> result;
+  std::vector<std::pair<Entity, const Scope*>> targets;
   for (const Scope& scope : scopes) {
     for (const SVGElement& element : scope.instances) {
-      if (components::HasEventListener(registry, element.entity(), type_)) {
-        result.push_back(Step{element, scope.target, scope.relatedTarget});
-      }
+      targets.emplace_back(element.entity(), &scope);
     }
     if (scope.instances.empty()) {
-      for (const Entity entity : components::EventPath(registry, EntityOf(scope.target), type_)) {
-        result.push_back(Step{entity != entt::null
-                                  ? std::make_optional(SVGElement(EntityHandle(registry, entity)))
-                                  : std::nullopt,
-                              scope.target, scope.relatedTarget});
+      for (const Entity entity : components::EventPath(registry, EntityOf(scope.target))) {
+        targets.emplace_back(entity, &scope);
       }
+    }
+  }
+  std::vector<Step> result;
+  // INVARIANT: Keep the elements that have no listener if any other has one. That listener can add
+  // more to them, which run if the event has not been there yet.
+  if (std::ranges::any_of(targets, [&](const auto& target) {
+        return components::HasEventListener(registry, target.first, type_);
+      })) {
+    for (const auto& [entity, scope] : targets) {
+      result.push_back(Step{entity != entt::null
+                                ? std::make_optional(SVGElement(EntityHandle(registry, entity)))
+                                : std::nullopt,
+                            scope->target, scope->relatedTarget});
     }
   }
   return result;

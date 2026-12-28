@@ -734,6 +734,20 @@ TEST_P(DonnerControllerUseEventsTest, ListenersOfReferencedElementsRunForEachIns
                           "mousedown at second for second", "mousedown at root for second"));
 }
 
+TEST_P(DonnerControllerUseEventsTest, ListenerCanAddAListenerInTheInstance) {
+  element("root").addEventListener(
+      "mousedown", [this](DomEvent&) { recordAt("left", {"mousedown"}); }, {.capture = true});
+  controller.dispatchPointerEvent(Action::Down, kFirstLeft);
+  EXPECT_THAT(takeLog(), ElementsAre("mousedown at left for left"));
+}
+
+TEST_P(DonnerControllerUseEventsTest, ListenerInAnInstanceCanAddAListenerOutside) {
+  element("left").addEventListener("mousedown",
+                                   [this](DomEvent&) { recordAt("root", {"mousedown"}); });
+  controller.dispatchPointerEvent(Action::Down, kFirstLeft);
+  EXPECT_THAT(takeLog(), ElementsAre("mousedown at root for first"));
+}
+
 TEST_P(DonnerControllerUseEventsTest, ListenerInAnInstanceCanStopTheEvent) {
   recordAt("first", {"mousedown"});
   element("pair").addEventListener("mousedown", [](DomEvent& event) { event.stopPropagation(); });
