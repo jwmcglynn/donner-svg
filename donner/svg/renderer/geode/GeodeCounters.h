@@ -150,9 +150,8 @@ struct GeodeCounters {
   /// zoomed-in curves render as visible polygons.
   uint64_t strokeOutlinePoints = 0;
 
-  /// `Path::strokeToFill` calls this frame whose outline was refused: its points or its dash work
-  /// passed the limit for one stroke, or its geometry overflowed. Such a call can cost as much as
-  /// the largest outline that is not refused.
+  /// `Path::strokeToFill` calls this frame whose outline was refused, for any cause of
+  /// `StrokeRefusal`. Such a call can cost as much as the largest outline that is not refused.
   uint64_t strokeOutlinesRefused = 0;
 
   /// Text stroke outline bounds tested against an open group's bounds while grouping a text

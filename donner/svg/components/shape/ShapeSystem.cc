@@ -289,11 +289,11 @@ std::optional<StrokeOutline> MakeStrokeOutline(EntityHandle styleHandle, const P
   }
   const Transform2d worldFromOutline = hostSpace ? Transform2d() : worldFromGeometry;
   bool usedCoarserOutline = false;
-  bool refused = false;
+  StrokeRefusal refusal;
   Path outline = strokeSource->strokeToFill(
-      *strokeStyle, StrokeFlattenToleranceFor(worldFromOutline), &usedCoarserOutline, &refused);
+      *strokeStyle, StrokeFlattenToleranceFor(worldFromOutline), &usedCoarserOutline, &refusal);
   if (outline.empty()) {
-    if (refused) {
+    if (refusal.refused()) {
       RejectGeometry(budget, failed);
     }
     return std::nullopt;

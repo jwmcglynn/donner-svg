@@ -2732,8 +2732,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   std::shared_ptr<RendererTextMaterializationBudget> textMaterializationBudget =
       std::make_shared<RendererTextMaterializationBudget>();
   bool ownsTextMaterializationBudget = true;
-  /// Charges the frame's gradient stops and dash work under the CPU renderer's per-frame caps.
-  /// Nothing else is charged here.
+  /// Charges the frame's gradient stops and dash work under the CPU renderer's per-frame caps, and
+  /// the points of stroke outlines that were built and then discarded. Nothing else is charged
+  /// here.
   std::shared_ptr<RendererDrawBudget> drawBudget = std::make_shared<RendererDrawBudget>();
   bool ownsDrawBudget = true;
   std::size_t frameResourceScopeDepth = 0;
@@ -6403,15 +6404,20 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// @param style Stroke to expand.
   /// @param flattenTolerance Tolerance in the space of \p geometry; see \ref
   ///   strokeFlattenTolerance.
-  /// @return The outline, or an empty path when the stroke has no area or is refused, which
-  ///   refuses the rest of the frame.
+  /// @return The outline, or an empty path when the stroke has no area or is refused. Past a limit
+  ///   for one stroke, the rest of the frame is refused too. An outline that cannot be represented
+  ///   refuses only its stroke, until the points discarded that way pass the frame's cap for stroke
+  ///   outlines.
   Path buildStrokeOutline(const Path& geometry, const StrokeStyle& style, double flattenTolerance) {
-    bool refused = false;
+    StrokeRefusal refusal;
     Path outline =
-        geometry.strokeToFill(style, flattenTolerance, /*usedCoarserOutline=*/nullptr, &refused);
-    if (refused) {
+        geometry.strokeToFill(style, flattenTolerance, /*usedCoarserOutline=*/nullptr, &refusal);
+    if (refusal.refused()) {
       ++counters.strokeOutlinesRefused;
-      refuseStroke();
+      if (refusal.cause == StrokeRefusal::Cause::Limit ||
+          !drawBudget->reserveStrokeOutputPoints(refusal.points)) {
+        refuseStroke();
+      }
     } else if (!outline.empty()) {
       ++counters.strokeOutlineFlattens;
       counters.strokeOutlinePoints += outline.points().size();

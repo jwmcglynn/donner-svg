@@ -5271,7 +5271,19 @@ TEST(Path, StrokeToFillZeroLengthSubpathSquareCapFollowsPathDirectionality) {
   }
 }
 
-TEST(Path, StrokeToFillReportsWhetherEmptyOutlineWasRefused) {
+namespace {
+
+/// Matches a \ref StrokeRefusal with a cause and a number of points.
+MATCHER_P2(RefusedFor, cause, points,
+           "cause " + testing::PrintToString(cause) + ", points that " +
+               testing::DescribeMatcher<std::size_t>(points, negation)) {
+  *result_listener << "cause " << arg.cause << ", points " << arg.points;
+  return arg.cause == cause && testing::ExplainMatchResult(points, arg.points, result_listener);
+}
+
+}  // namespace
+
+TEST(Path, StrokeToFillReportsWhyAnEmptyOutlineWasRefused) {
   {
     // A positive-length path entirely inside a dash gap is validly empty, not budget-refused.
     const Path line = PathBuilder().moveTo({10, 50}).lineTo({20, 50}).build();
@@ -5280,11 +5292,11 @@ TEST(Path, StrokeToFillReportsWhetherEmptyOutlineWasRefused) {
     dashed.dashArray = {1.0, 100.0};
     dashed.dashOffset = 50.0;
     bool usedCoarserOutline = true;
-    bool outlineRefused = true;
+    StrokeRefusal refusal{.cause = StrokeRefusal::Cause::Limit, .points = 1};
     EXPECT_TRUE(
-        line.strokeToFill(dashed, kFlattenTolerance, &usedCoarserOutline, &outlineRefused).empty());
+        line.strokeToFill(dashed, kFlattenTolerance, &usedCoarserOutline, &refusal).empty());
     EXPECT_FALSE(usedCoarserOutline);
-    EXPECT_FALSE(outlineRefused);
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Eq(0u)));
   }
 
   {
@@ -5293,13 +5305,13 @@ TEST(Path, StrokeToFillReportsWhetherEmptyOutlineWasRefused) {
     StrokeStyle butt;
     butt.width = 10.0;
     butt.cap = LineCap::Butt;
-    bool outlineRefused = true;
-    EXPECT_TRUE(tinyLine.strokeToFill(butt, kFlattenTolerance, nullptr, &outlineRefused).empty());
-    EXPECT_FALSE(outlineRefused);
+    StrokeRefusal refusal{.cause = StrokeRefusal::Cause::Limit, .points = 1};
+    EXPECT_TRUE(tinyLine.strokeToFill(butt, kFlattenTolerance, nullptr, &refusal).empty());
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Eq(0u)));
   }
 
   {
-    // A path exceeding the aggregate stroke point budget reports refusal.
+    // A path exceeding the aggregate stroke point budget reports the limit.
     PathBuilder builder;
     builder.moveTo({0, 0});
     for (std::size_t i = 0; i < Path::kMaximumStrokeOutputPoints / 2; ++i) {
@@ -5307,10 +5319,44 @@ TEST(Path, StrokeToFillReportsWhetherEmptyOutlineWasRefused) {
     }
     StrokeStyle solid;
     solid.width = 10.0;
-    bool outlineRefused = false;
-    EXPECT_TRUE(
-        builder.build().strokeToFill(solid, kFlattenTolerance, nullptr, &outlineRefused).empty());
-    EXPECT_TRUE(outlineRefused);
+    StrokeRefusal refusal;
+    EXPECT_TRUE(builder.build().strokeToFill(solid, kFlattenTolerance, nullptr, &refusal).empty());
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::Limit,
+                                    testing::Ge(Path::kMaximumStrokeOutputPoints)));
+  }
+
+  {
+    // Too many dashes report the limit too.
+    const Path line = PathBuilder().moveTo({0, 0}).lineTo({1, 0}).build();
+    StrokeStyle dashed;
+    dashed.width = 10.0;
+    dashed.dashArray.assign(StrokeStyle::kMaxDashEntries, 0.0);
+    dashed.dashArray.back() = 1e-4;
+    StrokeRefusal refusal;
+    EXPECT_TRUE(line.strokeToFill(dashed, kFlattenTolerance, nullptr, &refusal).empty());
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::Limit, testing::Gt(0u)));
+  }
+
+  {
+    // The round caps overflow after the strip of the line is outlined.
+    const Path line = PathBuilder().moveTo({10, 10}).lineTo({20, 10}).build();
+    StrokeStyle wide;
+    wide.width = 1e300;
+    wide.cap = LineCap::Round;
+    StrokeRefusal refusal;
+    EXPECT_TRUE(line.strokeToFill(wide, kFlattenTolerance, nullptr, &refusal).empty());
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::Geometry, testing::Gt(4u)));
+  }
+
+  {
+    // The gap after the first dash is lost to rounding, so the dashes cannot advance.
+    const Path line = PathBuilder().moveTo({0, 24}).lineTo({2e16, 24}).build();
+    StrokeStyle dashed;
+    dashed.width = 8.0;
+    dashed.dashArray = {1e16, 1.0};
+    StrokeRefusal refusal;
+    EXPECT_TRUE(line.strokeToFill(dashed, kFlattenTolerance, nullptr, &refusal).empty());
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::Geometry, testing::Gt(4u)));
   }
 }
 

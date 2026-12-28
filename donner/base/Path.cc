@@ -3149,14 +3149,19 @@ public:
 
   bool consume(std::size_t amount = 1) {
     if (amount > kMaximumIterations - iterations_) {
+      exhausted_ = true;
       return false;
     }
     iterations_ += amount;
     return true;
   }
 
+  /// Whether \ref consume has refused work.
+  [[nodiscard]] bool exhausted() const { return exhausted_; }
+
 private:
   std::size_t iterations_ = 0;
+  bool exhausted_ = false;
 };
 
 /** Cumulative arc-length index for one flattened subpath. */
@@ -3548,8 +3553,7 @@ void PopulateZeroLengthSubpathTangents(std::span<FlatSubpath> subpaths) {
 
 Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subpaths,
                         std::size_t maximumOutputPoints, const StrokeStyle& style,
-                        double flattenTolerance, bool& refused) {
-  refused = false;
+                        double flattenTolerance, StrokeRefusal& refusal) {
   computeCurveBoundaryOverrides(originalPath, subpaths);
   PopulateZeroLengthSubpathTangents(subpaths);
 
@@ -3557,10 +3561,16 @@ Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subp
   const bool hasDashes = !style.dashArray.empty();
   double totalPathArc = 0.0;
   DashPatternWorkBudget dashWorkBudget;
+  const auto refuse = [&] {
+    const bool reachedLimit = dashWorkBudget.exhausted() || (builder.exceededMaximumPoints() &&
+                                                             !builder.rejectedRemainingCommands());
+    refusal.cause = reachedLimit ? StrokeRefusal::Cause::Limit : StrokeRefusal::Cause::Geometry;
+    refusal.points += builder.build().points().size();
+    return Path();
+  };
   auto dashArcIndexes = BuildDashArcIndexes(subpaths, hasDashes, totalPathArc, dashWorkBudget);
   if (!dashArcIndexes.has_value()) {
-    refused = true;
-    return Path();
+    return refuse();
   }
   const std::optional<ResolvedDashPattern> dashPattern =
       style.isDashed()
@@ -3570,8 +3580,7 @@ Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subp
     const FlatSubpathArcIndex* arcIndex = hasDashes ? &(*dashArcIndexes)[i] : nullptr;
     if (!StrokePreparedSubpath(subpaths[i], style, flattenTolerance, arcIndex, dashPattern,
                                dashWorkBudget, builder)) {
-      refused = true;
-      return Path();
+      return refuse();
     }
   }
   return builder.build();
@@ -3837,59 +3846,57 @@ void SetOptionalFlag(bool* flag, bool value) {
 }  // namespace
 
 Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance, bool* usedCoarserOutline,
-                        bool* outlineRefused) const {
+                        StrokeRefusal* refusal) const {
   SetOptionalFlag(usedCoarserOutline, false);
-  SetOptionalFlag(outlineRefused, false);
+  if (refusal != nullptr) {
+    *refusal = StrokeRefusal{};
+  }
   if (commands_.empty() || !HasValidStrokeInputs(style, flattenTolerance)) {
     return Path();
   }
 
   const double halfWidth = style.width * 0.5;
-  bool refused = false;
-  Path outline = strokeFlattened(style, flattenTolerance, halfWidth, refused);
-  if (outline.empty() && refused && hasCurveShorterThan(halfWidth)) {
-    // A path with very many small curves can exceed the point budget with the finer tolerance that
-    // they get. A coarser outline is better than none.
-    outline = strokeFlattened(style, flattenTolerance, /*curveHalfWidth=*/0.0, refused);
+  StrokeRefusal result;
+  Path outline = strokeFlattened(style, flattenTolerance, halfWidth, result);
+  if (result.refused() && hasCurveShorterThan(halfWidth)) {
+    // INVARIANT: A path with very many small curves can exceed the point limit with the finer
+    // tolerance that they get. It then gets a coarser outline, or it would not be drawn.
+    outline = strokeFlattened(style, flattenTolerance, /*curveHalfWidth=*/0.0, result);
     SetOptionalFlag(usedCoarserOutline, !outline.empty());
   }
-  SetOptionalFlag(outlineRefused, outline.empty() && refused);
+  if (refusal != nullptr && result.refused()) {
+    *refusal = result;
+  }
   return outline;
 }
 
 Path Path::strokeFlattened(const StrokeStyle& style, double flattenTolerance, double curveHalfWidth,
-                           bool& refused) const {
-  refused = false;
-  // Step 1: Flatten curves to line segments under the same aggregate geometry budget used by
-  // extraction and outline generation. Without this cap, each cubic can expand to 1024 points
-  // before the output builder has a chance to reject the stroke.
+                           StrokeRefusal& refusal) const {
+  refusal.cause = StrokeRefusal::Cause::None;
+  // INVARIANT: The flattened path, its subpaths and the outline share one point limit. Without the
+  // limit here, each cubic can expand to 1024 points before the outline is refused.
   PathBuilder flattenBuilder(kMaximumStrokeOutputPoints);
   std::vector<bool> endsInsideCurve;
-  if (!flattenInto(flattenBuilder, flattenTolerance, curveHalfWidth, &endsInsideCurve)) {
-    refused = true;
-    return Path();
-  }
+  const bool flattenedAll =
+      flattenInto(flattenBuilder, flattenTolerance, curveHalfWidth, &endsInsideCurve);
   const Path flattened = flattenBuilder.build();
-  if (flattened.points().size() >= kMaximumStrokeOutputPoints) {
-    refused = true;
+  refusal.points += flattened.points().size();
+  if (!flattenedAll || flattened.points().size() >= kMaximumStrokeOutputPoints) {
+    refusal.cause = StrokeRefusal::Cause::Limit;
     return Path();
   }
 
-  // Step 2: Extract subpaths.
   const std::size_t extractionBudget = kMaximumStrokeOutputPoints - flattened.points().size();
   auto maybeSubpaths = extractSubpaths(flattened, endsInsideCurve, extractionBudget);
-  if (!maybeSubpaths.has_value()) {
-    refused = true;
-    return Path();
-  }
-  std::vector<FlatSubpath> subpaths = std::move(*maybeSubpaths);
-  const std::size_t extractedPoints = CountSubpathPoints(subpaths);
+  const std::size_t extractedPoints =
+      maybeSubpaths.has_value() ? CountSubpathPoints(*maybeSubpaths) : extractionBudget;
+  refusal.points += extractedPoints;
   if (extractedPoints >= extractionBudget) {
-    refused = true;
+    refusal.cause = StrokeRefusal::Cause::Limit;
     return Path();
   }
-  return BuildStrokeOutline(*this, subpaths, extractionBudget - extractedPoints, style,
-                            flattenTolerance, refused);
+  return BuildStrokeOutline(*this, *maybeSubpaths, extractionBudget - extractedPoints, style,
+                            flattenTolerance, refusal);
 }
 
 // ============================================================================
@@ -4113,6 +4120,7 @@ Path PathBuilder::build() {
   moveToPointIndex_ = 0;
   hasMoveTo_ = false;
   exceededMaximumPoints_ = false;
+  rejectedRemainingCommands_ = false;
   return result;
 }
 

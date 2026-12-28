@@ -3034,7 +3034,8 @@ double StrokeReach(const StrokeStyle& stroke) {
 /// commands of the path and the outline are charged to \p budget.
 StrokePart StrokePartNearPoint(const StrokeHitPath& hitPath, const StrokeStyle& stroke,
                                const Vector2d& point, double margin, StrokeHitBudget& budget) {
-  // No cap or join reaches past this distance, so the rest of the path cannot affect the result.
+  // INVARIANT: No cap or join reaches past this distance, so the rest of the path cannot affect the
+  // result.
   const double reach = StrokeReach(stroke) + margin;
   if (IsOutOfReach(hitPath, point, reach)) {
     return StrokePart{};
@@ -3046,17 +3047,19 @@ StrokePart StrokePartNearPoint(const StrokeHitPath& hitPath, const StrokeStyle& 
     return part;
   }
   bool usedCoarserOutline = false;
-  bool outlineRefused = false;
+  StrokeRefusal refusal;
   Path outline = part.centerline.strokeToFill(
       stroke, StrokeHitFlattenTolerance(part.centerline.bounds(), stroke.width),
-      &usedCoarserOutline, &outlineRefused);
+      &usedCoarserOutline, &refusal);
   if (!outline.empty()) {
     budget.spendOutline(outline.points().size(), usedCoarserOutline);
     part.outline = std::move(outline);
-  } else if (!outlineRefused) {
-    part.centerline = Path();  // Valid empty outline (e.g., zero-length stroke with no caps).
+  } else if (!refusal.refused()) {
+    part.centerline = Path();
   } else {
-    budget.spend(Path::kMaximumStrokeOutputPoints);  // The outline was refused for its size.
+    // INVARIANT: A refused outline costs as much as the largest one, whatever the cause. Otherwise
+    // a query could repeat the work of refused outlines without a limit.
+    budget.spend(Path::kMaximumStrokeOutputPoints);
   }
   return part;
 }
