@@ -572,6 +572,34 @@ TEST_P(TextBaselineOrientationTest, CombiningMarksTakeTheOrientationOfTheirBase)
               AllOf(SizeIs(2), Each(GetParam() == Backend::Full ? 0.0 : 90.0)));
 }
 
+TEST_P(TextBaselineOrientationTest, MarksOnUprightCharactersArePlacedOnThem) {
+  // U+00A9 and U+3042 are upright, and the marks alone would be rotated.
+  for (const auto& [base, font] : {std::pair{std::string_view("&#xA9;"), kSourceSans},
+                                   std::pair{std::string_view("&#x3042;"), kMplus}}) {
+    SCOPED_TRACE(base);
+    const auto layoutWithMarks = [&](std::string_view marks) {
+      return layout("<text x='100' y='100' font-size='40' writing-mode='vertical-rl'>" +
+                        std::string(base) + std::string(marks) + "A</text>",
+                    font);
+    };
+    const LaidOutText plain = layoutWithMarks("");
+    ASSERT_THAT(plain.glyphs, SizeIs(2));
+    const LaidOutText marked = layoutWithMarks("&#x301;&#x301;");
+    ASSERT_THAT(marked.glyphs, SizeIs(4));
+    EXPECT_THAT(marked.rotations(), ElementsAre(0.0, 0.0, 0.0, 90.0));
+
+    std::vector<Placement> actual = marked.placements();
+    const Placement onBase = plain.placements()[0];
+    std::vector<Placement> expected = {onBase, onBase, onBase, plain.placements()[1]};
+    if (GetParam() == Backend::Full) {
+      // The font positions the marks, so only the characters around them are known.
+      actual = {actual[0], actual[3]};
+      expected = {expected[0], expected[3]};
+    }
+    EXPECT_THAT(actual, Pointwise(PlacedNear(kTolerance), expected));
+  }
+}
+
 TEST_P(TextBaselineOrientationTest, RotatedQuotationMarksShapeLikeSidewaysText) {
   // Neither font has a `vert` alternate of the quotation marks, so every character rotates.
   for (const std::string_view content :

@@ -1289,17 +1289,29 @@ struct SimpleShapingMetrics {
     stbtt_GetGlyphHMetrics(info, index, &baseAdvanceWidth, &lsb);
     const double advanceWidth = horizontalAdvance(index, baseAdvanceWidth);
     const float glyphScale = smallCap ? scale * kSmallCapScale : scale;
-    const Vector2d pair = SimplePairKerning(info, previousGlyph, index, scale, vertical,
-                                            orientation, scalar.codepoint, kerning, variations);
+    // SPEC: UAX #50 section 3.2.1 gives a grapheme cluster one orientation, that of its base.
+    const TextOrientation glyphOrientation =
+        uprightBase && advanceWidth == 0 ? TextOrientation::Upright : orientation;
+    const Vector2d pair =
+        SimplePairKerning(info, previousGlyph, index, scale, vertical, glyphOrientation,
+                          scalar.codepoint, kerning, variations);
     TextBackend::ShapedGlyph result;
     result.glyphIndex = index;
     result.cluster = static_cast<uint32_t>(scalar.byte);
     result.fontSizeScale = smallCap ? kSmallCapScale : 1.0f;
     result.xKern = pair.x;
     result.yKern = pair.y;
-    SetSimpleGlyphAdvance(result, vertical, orientation, scalar.codepoint, info, verticalMetrics,
-                          uprightBase, index, advanceWidth, glyphScale);
+    SetSimpleGlyphAdvance(result, vertical, glyphOrientation, scalar.codepoint, info,
+                          verticalMetrics, uprightBase, index, advanceWidth, glyphScale);
     return result;
+  }
+
+  /// Whether \p glyph, shaped from \p codepoint, is upright in vertical text. A mark is upright if
+  /// the glyph before it is, which \p afterUpright tells.
+  bool isUpright(const TextBackend::ShapedGlyph& glyph, uint32_t codepoint,
+                 bool afterUpright) const {
+    return vertical &&
+           (!UsesSidewaysMetrics(orientation, codepoint) || (afterUpright && glyph.yAdvance == 0));
   }
 };
 
@@ -1458,7 +1470,7 @@ void ApplyJoinedColorGlyphs(std::vector<TextBackend::ShapedGlyph>& glyphs,
     }
     glyphs[output++] = glyph;
     previous = glyph.glyphIndex;
-    upright = metrics.vertical && !UsesSidewaysMetrics(metrics.orientation, scalar.codepoint);
+    upright = metrics.isUpright(glyph, scalar.codepoint, upright);
     i += joined ? joined->length : 1;
   }
   glyphs.resize(output);
@@ -1506,8 +1518,7 @@ bool ValidSimpleShapingRange(float size, std::string_view text, size_t offset, s
 }
 
 TextBackend::ShapedRun ShapeSimpleRun(SimpleScalarSequence& sequence,
-                                      const SimpleShapingMetrics& metrics, bool vertical,
-                                      TextOrientation orientation, bool backward) {
+                                      const SimpleShapingMetrics& metrics, bool backward) {
   TextBackend::ShapedRun result;
   result.backward = backward;
   int previousGlyph = 0;
@@ -1516,7 +1527,7 @@ TextBackend::ShapedRun ShapeSimpleRun(SimpleScalarSequence& sequence,
     result.glyphs.push_back(
         metrics.glyph(*scalar, previousGlyph, previousUpright ? &result.glyphs.back() : nullptr));
     previousGlyph = result.glyphs.back().glyphIndex;
-    previousUpright = vertical && !UsesSidewaysMetrics(orientation, scalar->codepoint);
+    previousUpright = metrics.isUpright(result.glyphs.back(), scalar->codepoint, previousUpright);
   }
   return result;
 }
@@ -1574,7 +1585,7 @@ TextBackend::ShapedRun TextBackendSimple::shapeRunImpl(
                       context),
       variationAdmission ? &*variationAdmission : nullptr};
   SimpleScalarSequence sequence(spanText, byteOffset, byteLength, backward);
-  ShapedRun result = ShapeSimpleRun(sequence, metrics, isVertical, textOrientation, backward);
+  ShapedRun result = ShapeSimpleRun(sequence, metrics, backward);
   return FinalizeSimpleShapedRun(fontManager_, font, metrics, spanText, byteOffset, byteLength,
                                  context, callWork, std::move(result));
 }
