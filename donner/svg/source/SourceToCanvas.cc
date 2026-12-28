@@ -3018,13 +3018,15 @@ bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size
     return false;
   }
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  if (!impl.lengthsValid) {
+  if (!impl.lengthsValid && !impl.nodesDifferFromSource) {
     return HandleInvalidLengthsEdit(impl, docStart, docEnd, candidatePane, allowFullDocumentReparse,
                                     warnings, outResult);
   }
   // INVARIANT: No edit makes the lengths wrong. If they are wrong nevertheless, reading them again
   // from the accepted text keeps all nodes, and an edit never uses positions outside of the text.
-  if (!LengthsAddUpAt(impl, docStart, docEnd) && !impl.initializeLengthsFromSource()) {
+  impl.nodesDifferFromSource =
+      !LengthsAddUpAt(impl, docStart, docEnd) && !impl.initializeLengthsFromSource();
+  if (impl.nodesDifferFromSource) {
     outResult.diagnostic = ParseDiagnostic::Error(
         "The stored source positions do not fit the source text",
         SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});

@@ -199,6 +199,8 @@ struct SourceViewImpl {
   bool retryingDrafts = false;
   bool hasDeferredDraftRetry = false;
   bool lengthsValid = false;
+  /// Whether the nodes no longer match the text. Then every edit stays a draft.
+  bool nodesDifferFromSource = false;
   SourceDraftList drafts;
   std::vector<SourceByteDelta> pendingByteDeltas;
   std::size_t pendingByteDeltasBytes = 0;
