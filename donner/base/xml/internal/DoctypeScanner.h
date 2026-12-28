@@ -27,8 +27,8 @@ enum class DoctypeTokenType : std::uint8_t {
 /// A part of a DOCTYPE, or the error that stopped the scan.
 struct DoctypeToken {
   DoctypeTokenType type;  ///< Kind of token.
-  /// Offset of the first character of the construct. For `TextAfterIdentifier`, the offset of the
-  /// first quoted identifier.
+  /// Offset of the first character of the construct. For `UnterminatedIdentifier` and
+  /// `TextAfterIdentifier`, the offset of the first quoted identifier.
   std::size_t start;
   /// Offset after the last character. For an error, the offset of the character to report.
   std::size_t end;
@@ -113,7 +113,8 @@ private:
         // SPEC: XML 1.0, section 2.3 (SystemLiteral, PubidLiteral): only the same quote ends a
         // quoted identifier, so it can contain '[' and '>'.
         if (!skipPast(std::string_view(&ch, 1))) {
-          return DoctypeToken{DoctypeTokenType::UnterminatedIdentifier, start, start};
+          return DoctypeToken{DoctypeTokenType::UnterminatedIdentifier,
+                              firstLiteral.value_or(start), start};
         }
         firstLiteral = firstLiteral.value_or(start);
       } else if (firstLiteral.has_value() && !isWhitespace(ch)) {
@@ -224,27 +225,26 @@ struct DoctypeExtent {
 template <typename CharSource>
 std::size_t FindDoctypeRecoveryEnd(const CharSource& source, std::size_t size,
                                    const DoctypeToken& error) {
-  std::size_t pos = size;
-  bool stopAtMarkup = false;
   switch (error.type) {
-    case DoctypeTokenType::UnterminatedIdentifier:
-    case DoctypeTokenType::UnterminatedDeclaration: pos = error.end; break;
-    case DoctypeTokenType::TextAfterIdentifier:
+    case DoctypeTokenType::UnterminatedComment:
+    case DoctypeTokenType::UnterminatedProcessingInstruction:
+    case DoctypeTokenType::MissingSubsetEnd:
+    case DoctypeTokenType::MissingEnd: return size;
     case DoctypeTokenType::UnexpectedMarkup:
-      // INVARIANT: Start before the quoted text, not at the error. If a quote is not closed, a
-      // later apostrophe in the document can close it, and the elements before that would have no
-      // tokens.
-      pos = error.start;
-      stopAtMarkup = true;
+      if (error.start == error.end) {
+        return error.end;
+      }
       break;
     default: break;
   }
 
-  for (; pos < size; ++pos) {
+  // INVARIANT: Search from the start of the construct and ignore its quotes. If a quote is not
+  // closed, a quote in a later element can close it, so the error can be far behind that element.
+  for (std::size_t pos = error.start + 1; pos < size; ++pos) {
     if (source[pos] == '>') {
       return pos + 1;
     }
-    if (stopAtMarkup && pos >= error.end && source[pos] == '<') {
+    if (source[pos] == '<') {
       return pos;
     }
   }
@@ -254,10 +254,12 @@ std::size_t FindDoctypeRecoveryEnd(const CharSource& source, std::size_t size,
 /**
  * Find the extent of a DOCTYPE, also if it is malformed. After an error, it ends:
  *
- * - For a quote that is not closed, or text after a quoted identifier: after the next '>'.
- * - For a '<' that is not allowed there: before that '<'.
- * - For a comment or a processing instruction that is not closed, or if there is no '>': at the end
- *   of the text.
+ * - For a quote that is not closed, or text after a quoted identifier: after the next '>' or before
+ *   the next '<', whichever comes first. The search starts at the first quoted identifier or in the
+ *   declaration, and also finds these characters in quoted text.
+ * - For a '<' that is not allowed there: before that '<', or as above if it is in a declaration.
+ * - For a comment or a processing instruction that is not closed, or if neither character follows:
+ *   at the end of the text.
  *
  * @param source Text after `<!DOCTYPE`.
  * @param size Number of characters in \p source.
