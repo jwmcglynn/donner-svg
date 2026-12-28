@@ -1135,20 +1135,25 @@ TEST_P(RotatedArabicTest, LettersAfterAnUprightCharacterReadFromRightToLeft) {
 
 TEST_P(RotatedArabicTest, CharactersOfAlternatingFacesStayWithinTheShapingBudget) {
   // Each character is shaped alone. The Arabic letter makes the engine resolve the text direction.
+  // Next to the upright U+00A9, rotated letters are shaped twice.
   constexpr size_t kPairs = 300;
-  for (const auto& [first, second] :
-       {std::pair{std::string_view("a"), std::string_view("b")},
-        std::pair{std::string_view("&#x201C;"), std::string_view("&#x201D;")}}) {
-    SCOPED_TRACE(first);
-    std::string content = "&#x633;";
+  for (const auto& [start, first, second, startGlyphs] :
+       {std::tuple{std::string_view("&#x633;"), std::string_view("a"), std::string_view("b"),
+                   size_t{1}},
+        std::tuple{std::string_view("&#x633;"), std::string_view("&#x201C;"),
+                   std::string_view("&#x201D;"), size_t{1}},
+        std::tuple{std::string_view("&#x633;&#xA9;"), std::string_view("a"), std::string_view("b"),
+                   size_t{2}}}) {
+    SCOPED_TRACE(std::string(start) + std::string(first));
+    std::string content(start);
     for (size_t i = 0; i < kPairs; ++i) {
       content.append(first).append(second);
     }
-    const LaidOutText text =
-        layoutWithRanges("<text font-size='1' writing-mode='vertical-rl'>" + content + "</text>",
-                         ReadFont(kAmiri), {{U'a', U'a'}, {0x201C, 0x201C}, {0x600, 0x6FF}},
-                         ReadFont(kSourceSans), {{U'b', U'b'}, {0x201D, 0x201D}});
-    EXPECT_THAT(text.glyphs, SizeIs(2 * kPairs + 1));
+    const LaidOutText text = layoutWithRanges(
+        "<text font-size='1' writing-mode='vertical-rl'>" + content + "</text>", ReadFont(kAmiri),
+        {{U'a', U'a'}, {0xA9, 0xA9}, {0x201C, 0x201C}, {0x600, 0x6FF}}, ReadFont(kSourceSans),
+        {{U'b', U'b'}, {0x201D, 0x201D}});
+    EXPECT_THAT(text.glyphs, SizeIs(2 * kPairs + startGlyphs));
   }
 }
 
