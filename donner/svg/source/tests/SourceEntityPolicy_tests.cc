@@ -59,6 +59,23 @@ INSTANTIATE_TEST_SUITE_P(FullRead, EntityPolicyTest, testing::Bool(),
                            return info.param ? "Allowed" : "NotAllowed";
                          });
 
+/// Without any allowed reference, a document can declare entities, and all other edits work.
+TEST(SourceEntityPolicy, NoReferenceIsAllowed) {
+  SourceView::Options options;
+  options.maxEntitySubstitutions = 0;
+  SourceView view = OpenView("<!DOCTYPE svg [<!ENTITY paint \"red\">]>" +
+                                 InSvg("<rect id=\"shape\" class=\"&lt;\" fill=\"red\"/>"),
+                             options);
+  EXPECT_THAT(ApplyToPane(view, {"<rect", "<circle"}), IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, {"fill=\"red\"", "fill=\"blue\""}), IsAccepted());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
+
+  EXPECT_THAT(ApplyToPane(view, {"blue", "&paint;"}), IsLimitDraft());
+  EXPECT_THAT(view.document().querySelector("#shape")->getAttribute("fill"), Optional(Eq("blue")));
+  EXPECT_THAT(ApplyToPane(view, {"&paint;", "lime"}), IsAccepted());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
+}
+
 /// The same edit is accepted without the limit, and a new view with the limit refuses the text.
 TEST(SourceEntityPolicy, LimitDecides) {
   SourceView::Options options;
