@@ -592,8 +592,8 @@ std::optional<SVGDocument> ParseDocument(const CliOptions& options, const std::s
     settings.documentUrl = RcString(FileUrlFromPath(absoluteInputPath));
   }
   if (sandboxRoot) {
-    // An input document grants access only to resources beside or below that document. The
-    // process working directory may contain unrelated files and is not a trust boundary.
+    // INVARIANT: An input document grants access only to resources beside or below that document.
+    // The process working directory may contain unrelated files and is not a trust boundary.
     settings.resourceLoader =
         std::make_unique<SandboxedFileResourceLoader>(*sandboxRoot, absoluteInputPath);
   }

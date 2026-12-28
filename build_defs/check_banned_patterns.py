@@ -1140,7 +1140,7 @@ _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/svg/components/paint/StopComponent.cc": 1,
     "donner/svg/components/resources/ResourceManagerContext.cc": 1,
     "donner/svg/components/shadow/ComputedShadowTreeComponent.h": 1,
-    "donner/svg/components/shadow/ShadowTreeSystem.cc": 2,
+    "donner/svg/components/shadow/ShadowTreeSystem.cc": 1,
     "donner/svg/components/shadow/ShadowTreeSystem.h": 1,
     "donner/svg/components/style/StyleSystem.cc": 1,
     "donner/svg/components/text/TextSystem.cc": 1,

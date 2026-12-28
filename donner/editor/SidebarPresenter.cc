@@ -1214,8 +1214,8 @@ void SidebarPresenter::captureStrokeSnapshot(const EditorApp& app,
   inspector.strokeLinejoin = static_cast<int>(stroke.strokeLinejoin.get().value());
   inspector.strokeMiterlimit = stroke.strokeMiterlimit.get().value();
   if (const auto dasharray = stroke.strokeDasharray.get(); dasharray.has_value()) {
-    // This text is written back as `stroke-dasharray`, so it must not follow the global locale.
-    // Six significant digits keep the inspector text short.
+    // INVARIANT: This text is written back as `stroke-dasharray`, so it must not follow the global
+    // locale. Six significant digits keep it short.
     std::string formatted;
     for (std::size_t i = 0; i < dasharray->size(); ++i) {
       if (i > 0) {
@@ -1231,7 +1231,7 @@ void SidebarPresenter::captureStrokeSnapshot(const EditorApp& app,
   if (const auto marker = stroke.markerEnd.get(); marker.has_value()) {
     inspector.markerEnd = MarkerPropertyValue(registry, *marker);
   }
-  // Resolving a calc() may recompute styles, so `stroke` is not used after this.
+  // INVARIANT: Resolving a calc() may recompute styles, so do not use `stroke` after this.
   const svg::SVGElement& element = selection.front();
   inspector.strokeDashoffset =
       InspectorStrokeLength(element, AuthoredOrComputedStrokeDashoffset(element));

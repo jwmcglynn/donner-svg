@@ -834,11 +834,13 @@ ElementPaint ClassifyReference(const PaintServerUsageIndex& index, const svg::SV
   }
   const std::optional<svg::SVGElement> target = index.resolve(reference.reference);
   if (!target.has_value() && !index.complete()) {
-    // The walk may have stopped before reaching the target, or an unseen rule may name it.
+    // INVARIANT: In an incomplete index, a target that is not found can still exist. The walk may
+    // have stopped before it.
     return ReadOnlyPaint(element, PaintReadOnlyReason::UsersUnknown);
   }
   if (!target.has_value()) {
-    // A missing paint server renders its fallback color, or nothing.
+    // SPEC: SVG 2 section 13.2 (Specifying paint): a reference to a missing paint server renders
+    // the fallback, or nothing if there is none.
     if (reference.fallback.has_value()) {
       return ElementPaint{
           .element = element, .kind = PaintKind::Solid, .color = reference.fallback};

@@ -112,7 +112,7 @@ bool VisitCssValueFragments(const Registry& registry, std::span<const css::Compo
 bool VisitCssAttributeFragments(const Registry& registry, const xml::XMLQualifiedNameRef& name,
                                 std::string_view value, const FragmentVisitor& visit,
                                 ScanBudget& budget) {
-  // Every CSS reference is a function, so a value without '(' cannot hold one.
+  // INVARIANT: Every CSS reference is a function, so a value without '(' holds none.
   if (value.find('(') == std::string_view::npos) {
     return true;
   }
@@ -203,7 +203,8 @@ bool VisitElementAttributeFragments(const svg::SVGElement& element, const Fragme
       continue;
     }
     if (!budget.chargeBytes(value->size())) {
-      return true;  // The exhausted budget reports the scan incomplete.
+      // INVARIANT: The exhausted budget reports the scan as incomplete.
+      return true;
     }
     if (!VisitAttributeFragments(registry, reader, name, *value, visit, budget)) {
       return false;

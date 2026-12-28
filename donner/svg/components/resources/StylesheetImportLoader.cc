@@ -266,7 +266,7 @@ private:
       return;
     }
     if (resolved->empty()) {
-      // A reference such as "." names the document or base directory, never a stylesheet.
+      // INVARIANT: A reference such as "." names the document or a folder, never a stylesheet.
       warn("CSS @import target resolves to the document itself; the import is ignored", offset);
       return;
     }

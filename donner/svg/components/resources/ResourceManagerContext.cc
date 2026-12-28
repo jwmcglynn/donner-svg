@@ -217,9 +217,9 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
       std::vector<uint8_t> expandedSvg = std::move(maybeExpandedSvg).result();
       remainingResourceBytes -= expandedSvg.size();
 
-      // The production SVG parser also recognizes gzip input. Reject another gzip layer here so
-      // the callback cannot expand bytes that were never charged to this document's aggregate
-      // resource budget.
+      // INVARIANT: Donner's SVG parser also reads gzip input. Reject another gzip layer here, so
+      // that the callback cannot expand bytes that were never charged to the aggregate resource
+      // budget of this document.
       if (expandedSvg.size() >= 2 && expandedSvg[0] == 0x1f && expandedSvg[1] == 0x8b) {
         warningSink.add(ParseDiagnostic::Error("Nested gzip-compressed SVG is not supported",
                                                FileOffset::Offset(0)));
@@ -1427,7 +1427,7 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
     return std::nullopt;
   }
   const RcString boundedUrl(url);
-  // In secure modes, external resource loading is disabled.
+  // INVARIANT: The secure modes load no external resource.
   if (processingMode_ == ProcessingMode::SecureStatic ||
       processingMode_ == ProcessingMode::SecureAnimated) {
     return std::nullopt;
@@ -1449,7 +1449,6 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
 
   auto& cache = PrepareSubDocumentCache(registry_);
 
-  // Check if already cached.
   if (auto cached = cache.get(boundedUrl)) {
     return cached;
   }
@@ -1460,7 +1459,8 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
     return std::nullopt;
   }
 
-  // Fetch the file content using the same per-resource and aggregate budgets as images and fonts.
+  // INVARIANT: An external SVG has the same limits for one resource and for all of them as images
+  // and fonts.
   WriteAccessGuardedResourceLoader guardedLoader(registry_, *loader_);
   BudgetedCachingResourceLoader cachedLoader(
       guardedLoader, externalFetchCache_, fetchSecurityStats_, remainingResourceFetchAttempts_,
@@ -1522,9 +1522,9 @@ std::vector<Entity> ResourceManagerContext::importingStylesheets() const {
 }
 
 bool ResourceManagerContext::loadStylesheetImports(ParseWarningSink& warningSink) {
-  // Any author stylesheet that was reparsed (gaining or losing imports), removed, or started or
-  // stopped applying since the last pass can change how the shared budget divides among the
-  // remaining importing sheets.
+  // INVARIANT: The importing sheets share one budget. Any author stylesheet that was reparsed
+  // (gaining or losing imports), was removed, or started or stopped applying since the last pass
+  // can change how it divides among them.
   auto view = registry_.view<StylesheetComponent>();
   std::vector<Entity> importing = importingStylesheets();
   const bool pending = importRootsChanged_ || importing != importRoots_ ||
@@ -1542,8 +1542,9 @@ bool ResourceManagerContext::loadStylesheetImports(ParseWarningSink& warningSink
   importRootsChanged_ = false;
   importRoots_ = std::move(importing);
 
-  // Reload every importing stylesheet in one pass so the document-wide import budget does not
-  // depend on edit history. Repeated URLs are answered by the shared external-fetch cache.
+  // INVARIANT: Reload every importing stylesheet in one pass, so that what the import budget of the
+  // document admits does not depend on earlier edits. The shared cache of external fetches answers
+  // repeated URLs.
   StylesheetImportBudget budget;
   const StylesheetImportFetch fetch = [this](std::string_view url, size_t maximumBytes) {
     return fetchStylesheetImport(url, maximumBytes);

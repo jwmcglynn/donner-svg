@@ -315,7 +315,7 @@ std::optional<std::string> ResolveUrlReference(std::optional<std::string_view> b
   const std::string_view url = StripUrlWhitespace(reference, storage);
   const UrlComponents ref = SplitUrl(url);
   if (IsOpaque(ref)) {
-    // Opaque URLs such as `data:` have no path hierarchy; their contents are kept verbatim.
+    // INVARIANT: An opaque URL such as `data:` has no path hierarchy, so keep it as it is.
     return storage.empty() ? std::string(url) : std::move(storage);
   }
   if (ref.scheme.has_value()) {
