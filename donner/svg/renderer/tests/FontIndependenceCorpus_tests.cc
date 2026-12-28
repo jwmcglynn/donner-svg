@@ -258,8 +258,9 @@ struct FontSourceWitness {
 class FontSourceWitnessTest : public PendingFontsTest<FontSourceWitness> {};
 
 /// The corpus comparison notices a source that the shortcut misses only if some document has that
-/// source and the full graph reports it. Each of these documents does. Text also resolves font
-/// metrics, so the text document stays with the full graph while either of the two is checked.
+/// source and the full graph reports it. Each of these documents does. Most documents with text
+/// also record font metrics, which keep them with the full graph on their own. The text document
+/// here takes its metrics from a font that it embeds, so only its text depends on a pending family.
 TEST_P(FontSourceWitnessTest, OnlyTheFullGraphAnswers) {
   const std::vector<CorpusDocument> documents = CorpusDocuments();
   const auto found = std::find_if(
@@ -288,7 +289,7 @@ TEST_P(FontSourceWitnessTest, OnlyTheFullGraphAnswers) {
 
 INSTANTIATE_TEST_SUITE_P(
     Sources, FontSourceWitnessTest,
-    ::testing::Values(FontSourceWitness{"Text", "resvg_masking_clipPath_clipping_with_text"},
+    ::testing::Values(FontSourceWitness{"Text", "testdata_regressions_optical_pill_button"},
                       FontSourceWitness{"FontRelativeLength", "resvg_shapes_rect_ch_values"},
                       FontSourceWitness{"SvgImage", "resvg_structure_image_embedded_svg"},
                       FontSourceWitness{"ExternalUse", "testdata_use_external_svg"},
