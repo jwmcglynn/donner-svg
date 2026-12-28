@@ -8,6 +8,8 @@
 #include <string>
 #include <string_view>
 
+#include "donner/base/Utils.h"
+
 namespace donner::svg {
 
 /**
@@ -50,7 +52,7 @@ std::optional<std::string> ResolveUrlReference(std::optional<std::string_view> b
 bool IsHierarchicalUrl(std::string_view url);
 
 /// Total size of the base URLs that the functions of this file read on this thread, once for each
-/// read.
+/// read. \ref DocumentUrlMatcher only adds the text that it compares, not a search for a delimiter.
 std::uint64_t BaseUrlBytesReadForTesting();
 
 /**
@@ -71,10 +73,76 @@ std::string ResolveDocumentUrl(std::string_view base, std::string_view reference
 inline constexpr std::size_t kMaximumDocumentReferenceBytes = 4096;
 
 /**
- * Whether \p reference names the document at \p documentUrl, whatever its fragment is. This is the
- * only place that decides it. URLs that differ in anything else, such as the query, the case of the
- * path or a port that is the default, are different documents, even if a server gives the same file
- * for both.
+ * Finds the references in one resource that name the document, whatever their fragment is. The
+ * result is that of resolving a reference with \ref ResolveDocumentUrl and comparing the URLs, but
+ * without building the URL: the work for one reference depends on its length and on the part of the
+ * document URL that it can change.
+ *
+ * The document URL is the result of \ref ResolveDocumentUrl. If it is empty, or longer than
+ * \ref kMaximumDocumentReferenceBytes, no reference matches.
+ */
+class DocumentUrlMatcher {
+public:
+  /**
+   * For the references in the document itself.
+   *
+   * @param documentUrl URL of the document.
+   */
+  explicit DocumentUrlMatcher(std::string_view documentUrl UTILS_LIFETIME_BOUND);
+
+  /**
+   * For the references in another resource, such as an imported style sheet.
+   *
+   * @param documentUrl URL of the document.
+   * @param resourceUrl URL of the resource, relative to the document, or `std::nullopt` if relative
+   *   references in the resource name nothing.
+   */
+  DocumentUrlMatcher(std::string_view documentUrl UTILS_LIFETIME_BOUND,
+                     std::optional<std::string_view> resourceUrl);
+
+  /// Whether \p reference names the document. False if it is longer than
+  /// \ref kMaximumDocumentReferenceBytes.
+  bool matches(std::string_view reference) const;
+
+private:
+  /// The folder that a part of a path leads to, compared with \ref path_.
+  struct Folder {
+    std::size_t offset;         ///< Start of the next segment in \ref path_, after a common part.
+    std::size_t otherSegments;  ///< Number of segments after the common part.
+  };
+
+  Folder rootFolder() const { return {absolute_ ? std::size_t{1} : 0, 0}; }
+  bool leaveFolder(Folder& folder) const;
+  void enterSegment(Folder& folder, std::string_view segment, bool last) const;
+  std::optional<Folder> follow(Folder folder, std::string_view path) const;
+  bool matchesScheme(std::string_view scheme) const;
+  bool matchesAuthority(std::optional<std::string_view> authority) const;
+  bool matchesQuery(std::optional<std::string_view> query) const;
+
+  /// Parts of the document URL. The path is without the prefix that only keeps it from being read
+  /// as something else, such as the `./` of `./a:b.svg`.
+  std::optional<std::string_view> scheme_;
+  std::optional<std::string_view> authority_;
+  std::string_view path_;
+  std::optional<std::string_view> query_;
+  bool comparable_ = false;  ///< False if no reference matches.
+  bool opaque_ = false;      ///< The document URL has no path hierarchy.
+  bool absolute_ = false;    ///< The path starts at the root.
+
+  /// Which parts the URL of the resource has in common with that of the document.
+  bool sameScheme_ = false;
+  bool sameAuthority_ = false;
+  bool samePath_ = false;
+  bool sameQuery_ = false;
+  /// Folder of the resource, or `std::nullopt` if no relative path leads from it to the document.
+  std::optional<Folder> folder_;
+};
+
+/**
+ * Whether \p reference names the document at \p documentUrl, whatever its fragment is. Only this
+ * function and \ref DocumentUrlMatcher, which it uses, decide it. URLs that differ in anything
+ * else, such as the query, the case of the path or a port that is the default, are different
+ * documents, even if a server gives the same file for both.
  *
  * @param documentUrl Result of \ref ResolveDocumentUrl. If it is empty, the result is false.
  * @param reference Reference in that document. If it or \p documentUrl is longer than

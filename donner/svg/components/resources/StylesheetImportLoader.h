@@ -29,11 +29,12 @@ struct StylesheetImportBudget {
   static constexpr std::size_t kMaximumDepth = 16;
   /// Maximum number of import loads, counting each occurrence (including repeats of one URL).
   static constexpr std::size_t kMaximumImports = 64;
-  /// Maximum total bytes of imported CSS text.
+  /// Maximum total bytes of imported CSS text, and of the URLs that are read to resolve `url()`
+  /// values in it.
   static constexpr std::size_t kMaximumBytes = 2 * 1024 * 1024;
 
   std::size_t remainingImports = kMaximumImports;  ///< Import loads still permitted.
-  std::size_t remainingBytes = kMaximumBytes;      ///< Imported CSS bytes still permitted.
+  std::size_t remainingBytes = kMaximumBytes;      ///< Bytes still permitted, as above.
   /// Parsed rules still permitted across all imported sheets: one stylesheet's worth in total.
   std::size_t remainingRules = css::parser::RuleParser::kMaximumRules;
   /// Parsed component values still permitted across all imported sheets.
@@ -66,7 +67,9 @@ using StylesheetImportFetch = std::function<std::variant<UrlLoader::Result, RcSt
  * With a document URL, a `url()` value in an imported sheet is changed if it means something else
  * relative to the document than relative to the sheet: `../drawing.svg#a` in `css/theme.css`, which
  * names an element of `drawing.svg` itself, becomes `#a`, and `drawing.svg#a` becomes
- * `css/drawing.svg#a`.
+ * `css/drawing.svg#a`. The second kind of change counts toward
+ * \ref StylesheetImportBudget::kMaximumBytes. Past that limit, such a value becomes empty and names
+ * nothing.
  *
  * @param stylesheet Stylesheet whose imports should be loaded.
  * @param media Environment for the media conditions of the imported stylesheets.

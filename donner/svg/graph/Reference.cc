@@ -52,7 +52,7 @@ bool Reference::isExternal(const Registry& registry) const {
     return false;
   }
   const auto* context = registry.ctx().find<const components::SVGDocumentContext>();
-  return context == nullptr || !IsSameDocumentUrl(context->documentUrl, url());
+  return context == nullptr || !IsSameDocumentUrl(context->documentUrl, href);
 }
 
 bool Reference::hasSafeRepresentation() const {

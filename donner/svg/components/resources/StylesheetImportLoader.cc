@@ -73,30 +73,43 @@ void RebaseFontFaceSources(css::Stylesheet& sheet, std::optional<std::string_vie
 }
 
 /**
- * Convert \p url, which the sheet at \p sheetUrl contains, for use in the document at
- * \p documentUrl, see \ref LoadStylesheetImports. Charges the text that a longer result adds to
- * \p remainingBytes; without enough of it, or without \p sheetUrl, the result is empty and names
- * nothing.
+ * Convert \p url, which an imported sheet contains, for use in the document, see
+ * \ref LoadStylesheetImports.
+ *
+ * @param url URL to convert.
+ * @param sheetUrl URL of the sheet, or `std::nullopt` if relative references cannot be resolved
+ *   against it. A \p url that names the document only relative to the document is then empty and
+ *   names nothing.
+ * @param inSheet Matches URLs relative to the sheet.
+ * @param inDocument Matches URLs relative to the document.
+ * @param remainingBytes Charged with the size of the URLs that are resolved. Without enough of it,
+ *   the result is empty as well.
  */
 RcString RebaseUrl(const RcString& url, std::optional<std::string_view> sheetUrl,
-                   std::string_view documentUrl, std::size_t& remainingBytes) {
+                   const DocumentUrlMatcher& inSheet, const DocumentUrlMatcher& inDocument,
+                   std::size_t& remainingBytes) {
   const Reference reference(url);
   if (!reference.isExternal()) {
     return url;
   }
-  const std::string resolved = ResolveUrlReference(sheetUrl, url).value_or("");
-  if (!resolved.empty() && IsSameDocumentUrl(documentUrl, resolved)) {
+  if (inSheet.matches(url)) {
     return RcString("#" + reference.fragment());
   }
-  if (!IsSameDocumentUrl(documentUrl, url)) {
+  if (!inDocument.matches(url)) {
     return url;
   }
-  if (resolved.size() > remainingBytes) {
+  if (!sheetUrl.has_value()) {
+    return RcString();
+  }
+  // INVARIANT: Resolving reads the whole sheet URL even if the result is short, so the charge comes
+  // first and covers both URLs.
+  const std::size_t resolvedBytes = sheetUrl->size() + url.size();
+  if (resolvedBytes > remainingBytes) {
     remainingBytes = 0;
     return RcString();
   }
-  remainingBytes -= resolved.size();
-  return RcString(resolved);
+  remainingBytes -= resolvedBytes;
+  return RcString(ResolveUrlReference(sheetUrl, url).value_or(""));
 }
 
 /// Apply \p rebase to each URL in \p values, quoted or not. The CSS parser limits the nesting.
@@ -228,14 +241,16 @@ private:
     if (documentUrl_.empty()) {
       return;
     }
-    // INVARIANT: The document chooses the sheet URL and the number of values, so the work for one
-    // value must be bounded. IsSameDocumentUrl() would refuse most results of a longer URL.
+    // INVARIANT: The document chooses the sheet URL, and each value that is resolved against it can
+    // add that much text, so a longer URL is no base for the declarations.
     if (sheetUrl.has_value() && sheetUrl->size() > kMaximumDocumentReferenceBytes) {
       sheetUrl.reset();
     }
+    const DocumentUrlMatcher inSheet(documentUrl_, sheetUrl);
+    const DocumentUrlMatcher inDocument(documentUrl_);
     sheet.editDeclarations([&](css::Declaration& declaration) {
       RebaseUrlValues(declaration.values, [&](const RcString& url) {
-        return RebaseUrl(url, sheetUrl, documentUrl_, budget_.remainingBytes);
+        return RebaseUrl(url, sheetUrl, inSheet, inDocument, budget_.remainingBytes);
       });
     });
   }

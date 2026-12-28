@@ -7,6 +7,27 @@
 
 namespace donner::svg {
 
+namespace {
+
+/// Abort if \ref DocumentUrlMatcher does not give the result of resolving \p reference, for the
+/// document and for a resource at \p resourceUrl.
+void CheckMatcher(const std::string& documentUrl, std::string_view resourceUrl,
+                  std::string_view reference) {
+  if (documentUrl.empty() || documentUrl.size() > kMaximumDocumentReferenceBytes ||
+      reference.size() > kMaximumDocumentReferenceBytes) {
+    return;
+  }
+  const std::string resource = ResolveDocumentUrl(documentUrl, resourceUrl);
+  if (DocumentUrlMatcher(documentUrl).matches(reference) !=
+          (ResolveDocumentUrl(documentUrl, reference) == documentUrl) ||
+      DocumentUrlMatcher(documentUrl, resourceUrl).matches(reference) !=
+          (ResolveDocumentUrl(resource, reference) == documentUrl)) {
+    std::abort();
+  }
+}
+
+}  // namespace
+
 /// Fuzzer entry point, see https://llvm.org/docs/LibFuzzer.html. The input is split at the first
 /// newline into a base URL and a reference.
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
@@ -30,10 +51,15 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     }
   }
 
-  const std::string documentUrl = ResolveDocumentUrl(ResolveDocumentUrl("", base), reference);
+  const std::string baseUrl = ResolveDocumentUrl("", base);
+  const std::string documentUrl = ResolveDocumentUrl(baseUrl, reference);
   if (ResolveDocumentUrl("", documentUrl) != documentUrl) {
     std::abort();
   }
+  CheckMatcher(documentUrl, base, reference);
+  CheckMatcher(documentUrl, reference, base);
+  CheckMatcher(baseUrl, base, reference);
+  CheckMatcher(baseUrl, reference, base);
   return 0;
 }
 

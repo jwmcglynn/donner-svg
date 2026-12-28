@@ -221,6 +221,65 @@ TEST(DocumentUrl, SameDocumentGivesTheResultOfResolving) {
   }
 }
 
+// References in another resource, such as an imported style sheet, are relative to its own URL.
+TEST(DocumentUrl, MatcherResolvesAgainstTheResource) {
+  struct ResourceCase {
+    std::string_view documentUrl;
+    std::string_view resourceUrl;
+    std::vector<std::string_view> same;
+    std::vector<std::string_view> other;
+  };
+  const ResourceCase kCases[] = {
+      {"https://example.test/icons/a.svg",
+       "css/theme.css",
+       {"../a.svg#g", "/icons/a.svg", "//example.test/icons/a.svg", "../css/../a.svg",
+        "https://example.test/icons/a.svg"},
+       {"", "#g", "a.svg", "theme.css", "../../a.svg", "../a.svg?q", "?q"}},
+      {"https://example.test/icons/a.svg",
+       "https://example.test/x/y/theme.css",
+       {"../../icons/a.svg", "../../../icons/a.svg", "/icons/a.svg"},
+       {"a.svg", "../icons/a.svg", "../../a.svg"}},
+      {"https://example.test/icons/a.svg",
+       "theme.css",
+       {"a.svg", "./a.svg#g"},
+       {"", "./", "x/..", "../a.svg"}},
+      {"https://example.test/icons/a.svg",
+       "http://Example.test/icons/theme.css",
+       {"https://example.test/icons/a.svg"},
+       {"a.svg", "/icons/a.svg", "//example.test/icons/a.svg"}},
+      {"https://example.test/icons/a.svg",
+       "https://other.test/icons/theme.css",
+       {"//example.test/icons/a.svg"},
+       {"a.svg", "/icons/a.svg"}},
+      {"https://example.test/icons/a.svg",
+       "data:text/css,",
+       {"https://example.test/icons/a.svg"},
+       {"", "a.svg", "/icons/a.svg", "//example.test/icons/a.svg"}},
+      {"https://example.test/icons/", "theme.css", {".", "./#g", "x/.."}, {"", "theme.css", ".."}},
+      {"icons/a.svg", "css/theme.css", {"../a.svg"}, {"a.svg", "../icons/a.svg", "/icons/a.svg"}},
+      {"../a.svg", "../../b/theme.css", {}, {"a.svg", "../a.svg", "../../a.svg"}},
+      {"a.svg", "../b/theme.css", {}, {"a.svg", "../a.svg", "../../a.svg"}},
+      {"../a.svg", "../theme.css", {}, {"a.svg", "../a.svg"}},
+  };
+  for (const ResourceCase& test : kCases) {
+    SCOPED_TRACE(test.documentUrl);
+    SCOPED_TRACE(test.resourceUrl);
+    const std::string resource = ResolveDocumentUrl(test.documentUrl, test.resourceUrl);
+    const DocumentUrlMatcher matcher(test.documentUrl, test.resourceUrl);
+    const DocumentUrlMatcher withoutResource(test.documentUrl, std::nullopt);
+    for (const std::string_view reference : test.same) {
+      EXPECT_EQ(ResolveDocumentUrl(resource, reference), test.documentUrl) << reference;
+      EXPECT_TRUE(matcher.matches(reference)) << reference;
+      EXPECT_EQ(withoutResource.matches(reference), reference.starts_with("https:")) << reference;
+    }
+    for (const std::string_view reference : test.other) {
+      EXPECT_NE(ResolveDocumentUrl(resource, reference), test.documentUrl) << reference;
+      EXPECT_FALSE(matcher.matches(reference)) << reference;
+      EXPECT_FALSE(withoutResource.matches(reference)) << reference;
+    }
+  }
+}
+
 TEST(DocumentUrl, LongReferencesAreNotCompared) {
   const std::string name(kMaximumDocumentReferenceBytes, 'a');
   EXPECT_TRUE(IsSameDocumentUrl(name, name));
