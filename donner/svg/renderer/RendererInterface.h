@@ -31,13 +31,16 @@
 #include "donner/svg/components/style/StylePassScheduler.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/core/ColorInterpolation.h"
+#include "donner/svg/core/ColorRendering.h"
 #include "donner/svg/core/Direction.h"
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/core/LengthAdjust.h"
 #include "donner/svg/core/MaskType.h"
 #include "donner/svg/core/MixBlendMode.h"
+#include "donner/svg/core/ShapeRendering.h"
 #include "donner/svg/core/TextAnchor.h"
 #include "donner/svg/core/TextDecoration.h"
+#include "donner/svg/core/TextRendering.h"
 #include "donner/svg/core/WritingMode.h"
 #include "donner/svg/renderer/DashWork.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
@@ -1202,6 +1205,13 @@ struct PaintParams {
   bool drawFillComponent = true;
   /// @see drawFillComponent
   bool drawStrokeComponent = true;
+  /// The shape's `shape-rendering`. Paths, rectangles and ellipses drawn with `crispEdges` or
+  /// `optimizeSpeed` are not antialiased; see \ref ShapeRenderingUsesAntialias. Text and clips
+  /// ignore it.
+  ShapeRendering shapeRendering = ShapeRendering::Auto;
+  /// The element's `color-rendering`. A renderer may convert colors accurately for every value, as
+  /// the renderers in this library do.
+  ColorRendering colorRendering = ColorRendering::Auto;
 };
 
 /**
@@ -1351,6 +1361,13 @@ struct TextParams {
   /// draw sees the same choices, under the same per-root caps, as a single draw of the root.
   /// Null when this draw covers the whole root.
   std::shared_ptr<OpenTypeSvgGlyphSelector> svgGlyphSelector;
+  /// The element's `text-rendering`. No value permits skipping bidi reordering, script shaping or
+  /// SVG positioning, and a renderer may draw every value the same, as the renderers in this
+  /// library do.
+  TextRendering textRendering = TextRendering::Auto;
+  /// The element's `color-rendering`. A renderer may convert colors accurately for every value, as
+  /// the renderers in this library do.
+  ColorRendering colorRendering = ColorRendering::Auto;
 };
 
 /**

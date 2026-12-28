@@ -2289,6 +2289,10 @@ void GeoEncoder::setAntialias(bool antialias) {
   impl_->antialias = antialias;
 }
 
+bool GeoEncoder::antialias() const {
+  return impl_->antialias;
+}
+
 bool GeoEncoder::hasActiveClipState() const {
   return impl_->clipPolygonActive || impl_->activeClipMaskView != nullptr;
 }

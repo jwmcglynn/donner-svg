@@ -5778,5 +5778,68 @@ TEST_F(RendererDriverTest, WrappedTextOverTheCopyLimitIsPreparedOnce) {
   EXPECT_EQ(driver.textPreparationStatsForTesting().fullElementStylePasses, 1u);
 }
 
+TEST_F(RendererDriverTest, PropagatesRenderingHintsToPaintAndTextParams) {
+  SVGDocument document = makeDocument(R"svg(
+    <g shape-rendering="optimizeSpeed" color-rendering="optimizeSpeed">
+      <rect id="inherited" x="0" y="0" width="10" height="10" fill="green" />
+      <rect id="override" x="10" y="0" width="10" height="10" fill="blue"
+            shape-rendering="geometricPrecision" color-rendering="optimizeQuality" />
+    </g>
+  )svg",
+                                      Vector2i(20, 10));
+
+  PaintParams currentPaint;
+  std::vector<PaintParams> paints;
+  ON_CALL(renderer, setPaint(_)).WillByDefault([&](const PaintParams& paint) {
+    currentPaint = paint;
+  });
+  ON_CALL(renderer, drawPath(_, _)).WillByDefault([&](const PathShape&, const StrokeParams&) {
+    paints.push_back(currentPaint);
+  });
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(2));
+  EXPECT_CALL(renderer, drawPath(_, _)).Times(2);
+
+  driver.draw(document);
+  ASSERT_THAT(paints, SizeIs(2));
+  EXPECT_THAT(paints[0], AllOf(Field(&PaintParams::shapeRendering, ShapeRendering::OptimizeSpeed),
+                               Field(&PaintParams::colorRendering, ColorRendering::OptimizeSpeed)));
+  EXPECT_THAT(paints[1],
+              AllOf(Field(&PaintParams::shapeRendering, ShapeRendering::GeometricPrecision),
+                    Field(&PaintParams::colorRendering, ColorRendering::OptimizeQuality)));
+
+  SVGDocument textDoc = makeDocument(R"svg(
+    <g text-rendering="optimizeLegibility" color-rendering="optimizeSpeed">
+      <text x="10" y="20">hi</text>
+      <text x="10" y="40" text-rendering="optimizeSpeed"
+            color-rendering="optimizeQuality">yo</text>
+    </g>
+  )svg",
+                                     Vector2i(80, 60));
+
+  MockRendererInterface textRenderer;
+  RendererDriver textDriver(textRenderer);
+  std::vector<TextParams> textParams;
+  ON_CALL(textRenderer, drawText(_, _, _))
+      .WillByDefault([&](Registry&, const components::ComputedTextComponent&,
+                         const TextParams& params) { textParams.push_back(params); });
+  EXPECT_CALL(textRenderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(textRenderer, endFrame()).Times(1);
+  EXPECT_CALL(textRenderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(textRenderer, setPaint(_)).Times(AtLeast(2));
+  EXPECT_CALL(textRenderer, drawText(_, _, _)).Times(2);
+
+  textDriver.draw(textDoc);
+  ASSERT_THAT(textParams, SizeIs(2));
+  EXPECT_THAT(textParams[0],
+              AllOf(Field(&TextParams::textRendering, TextRendering::OptimizeLegibility),
+                    Field(&TextParams::colorRendering, ColorRendering::OptimizeSpeed)));
+  EXPECT_THAT(textParams[1],
+              AllOf(Field(&TextParams::textRendering, TextRendering::OptimizeSpeed),
+                    Field(&TextParams::colorRendering, ColorRendering::OptimizeQuality)));
+}
+
 }  // namespace
 }  // namespace donner::svg

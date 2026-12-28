@@ -29,6 +29,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/core/ShapeRendering.h"
 #include "donner/svg/renderer/DashWork.h"
 #ifdef DONNER_FILTERS_ENABLED
 #include "donner/svg/renderer/FilterGraphExecutor.h"
@@ -3215,6 +3216,7 @@ void RendererTinySkia::drawPathFill(const PathShape& path,
   std::optional<tiny_skia::Paint> fillPaint =
       paint_.drawFillComponent ? makeFillPaint(path.pathOrEmpty().bounds()) : std::nullopt;
   if (fillPaint) {
+    fillPaint->antiAlias = shapeAntialias();
     const auto deviceClip = rectangularAaClip(*fillPaint);
     const tiny_skia::Rect* aaClip = deviceClip ? &*deviceClip : nullptr;
     const tiny_skia::Mask* fillMask = deviceClip ? nullptr : currentClipCoverage();
@@ -3285,6 +3287,7 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
       paint_.drawStrokeComponent ? makeStrokePaint(pathGeometry.bounds(), adjustedStroke)
                                  : std::nullopt;
   if (strokePaint) {
+    strokePaint->antiAlias = shapeAntialias();
     tiny_skia::Stroke tinyStroke;
     tinyStroke.width = NarrowToFloat(adjustedStroke.strokeWidth);
     tinyStroke.miterLimit = NarrowToFloat(adjustedStroke.miterLimit);
@@ -3364,7 +3367,11 @@ void RendererTinySkia::drawRectFill(const Box2d& rect, const tiny_skia::Rect& ti
   std::optional<tiny_skia::Paint> fillPaint =
       paint_.drawFillComponent ? makeFillPaint(rect) : std::nullopt;
   if (fillPaint) {
-    const auto intersection = intersectRectangularFill(rect);
+    fillPaint->antiAlias = shapeAntialias();
+    // INVARIANT: The intersection has one kind of edge, so a crisp rectangle under an antialiased
+    // clip keeps the clip's coverage mask.
+    const auto intersection =
+        fillPaint->antiAlias == antialias_ ? intersectRectangularFill(rect) : std::nullopt;
     const auto fillRect = intersection ? toTinyRect(*intersection) : std::optional(tinyRect);
     if (fillRect) {
       const tiny_skia::Mask* fillMask = intersection ? nullptr : currentClipCoverage();
@@ -3396,6 +3403,7 @@ void RendererTinySkia::drawRect(const Box2d& rect, const StrokeParams& stroke) {
   std::optional<tiny_skia::Paint> strokePaint =
       paint_.drawStrokeComponent ? makeStrokePaint(rect, stroke) : std::nullopt;
   if (strokePaint) {
+    strokePaint->antiAlias = shapeAntialias();
     const tiny_skia::Path path = tiny_skia::Path::fromRect(*tinyRect);
     tiny_skia::Stroke tinyStroke;
     tinyStroke.width = NarrowToFloat(stroke.strokeWidth);
@@ -3430,6 +3438,7 @@ void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stro
   std::optional<tiny_skia::Paint> fillPaint =
       paint_.drawFillComponent ? makeFillPaint(bounds) : std::nullopt;
   if (fillPaint) {
+    fillPaint->antiAlias = shapeAntialias();
     auto pixmapView = currentPixmapView();
     tiny_skia::Painter::fillPath(pixmapView, path, *fillPaint, tiny_skia::FillRule::Winding,
                                  toTinyTransform(deviceFromLocalTransform_), mask);
@@ -3442,6 +3451,7 @@ void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stro
   std::optional<tiny_skia::Paint> strokePaint =
       paint_.drawStrokeComponent ? makeStrokePaint(bounds, stroke) : std::nullopt;
   if (strokePaint) {
+    strokePaint->antiAlias = shapeAntialias();
     tiny_skia::Stroke tinyStroke;
     tinyStroke.width = NarrowToFloat(stroke.strokeWidth);
     tinyStroke.miterLimit = NarrowToFloat(stroke.miterLimit);
@@ -4372,6 +4382,10 @@ const tiny_skia::Pixmap& RendererTinySkia::currentPixmap() const {
 
 tiny_skia::MutablePixmapView RendererTinySkia::currentPixmapView() {
   return currentPixmap().mutableView(polygonBudget_.get());
+}
+
+bool RendererTinySkia::shapeAntialias() const {
+  return antialias_ && ShapeRenderingUsesAntialias(paint_.shapeRendering);
 }
 
 const tiny_skia::Mask* RendererTinySkia::currentClipCoverage() const {

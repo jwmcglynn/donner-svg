@@ -332,6 +332,9 @@ public:
   /// @param antialias True to retain analytic edge coverage.
   void setAntialias(bool antialias);
 
+  /// Whether path and mask draws are antialiased; see \ref setAntialias.
+  bool antialias() const;
+
   /// True when a clip polygon or a clip mask is active. Cross-entity batching
   /// is only taken with no active clip state (the cached bind groups and
   /// shared batch uniform carry zero clip flags); a same-frame repeat of a

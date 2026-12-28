@@ -567,6 +567,9 @@ private:
       const tiny_skia::Paint& paint) const;
   [[nodiscard]] std::optional<Box2d> intersectRectangularFill(const Box2d& bounds) const;
   [[nodiscard]] const tiny_skia::Mask* currentClipCoverage() const;
+  /// Whether the current paint's shape is antialiased: the renderer's setting, unless the shape's
+  /// `shape-rendering` turns it off.
+  [[nodiscard]] bool shapeAntialias() const;
   [[nodiscard]] std::optional<tiny_skia::Mask> buildClipMask(const ResolvedClip& clip);
   /// Rasterize `FillPaint` and `StrokePaint` inputs across the filter region from the target
   /// element's resolved fill/stroke paint.

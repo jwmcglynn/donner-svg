@@ -47,6 +47,7 @@
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/core/Gradient.h"
+#include "donner/svg/core/ShapeRendering.h"
 #include "donner/svg/core/Stroke.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/renderer/DashWork.h"
@@ -6801,6 +6802,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       Scene,
     };
     Mode mode = Mode::None;
+    /// Whether the batched shapes are antialiased. One draw carries one setting, so a batch never
+    /// spans a change of it.
+    bool antialias = true;
 
     /// --- SameEntity mode fields ---
     /// Registry the batch's source entity belongs to. Entity ids are only
@@ -8133,8 +8137,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return;
     }
     flushPendingBatch();
-    pendingBatch = PendingBatch{};
-    pendingBatch->mode = PendingBatch::Mode::Scene;
+    openPendingBatch(PendingBatch::Mode::Scene);
     pendingBatch->sceneChunkBuffer = instance.slot->buffer;
     pendingBatch->sceneChunkBytes =
         instance.slot->slab != nullptr ? instance.slot->slab->chunkBytesForId(chunkId) : 0;
@@ -8558,8 +8561,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
 
     flushPendingBatch();
-    pendingBatch = PendingBatch{};
-    pendingBatch->mode = PendingBatch::Mode::Scene;
+    openPendingBatch(PendingBatch::Mode::Scene);
     pendingBatch->sceneChunkBuffer = chunk;
     pendingBatch->sceneChunkBytes = chunkBytes;
     pendingBatch->sceneRecordBuffer = recordSlot->buffer;
@@ -9034,6 +9036,42 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     publishSceneBatch(batch, binding);
   }
 
+  /// Replaces the pending batch, which the caller has flushed or taken over, with an empty one that
+  /// draws with the encoder's current antialiasing.
+  void openPendingBatch(PendingBatch::Mode mode) {
+    pendingBatch = PendingBatch{};
+    pendingBatch->mode = mode;
+    pendingBatch->antialias = encoder->antialias();
+  }
+
+  /// Selects the antialiasing of one shape's draws, which is the renderer's setting unless the
+  /// shape's `shape-rendering` turns it off, and restores the encoder's when the shape is done. A
+  /// pending batch with the other setting is drawn first; a batch the shape leaves pending keeps
+  /// the shape's.
+  class ScopedShapeAntialias {
+  public:
+    ScopedShapeAntialias(Impl& impl, ShapeRendering shapeRendering)
+        : impl_(impl), previous_(impl.encoder->antialias()) {
+      const bool antialias = impl.antialias && ShapeRenderingUsesAntialias(shapeRendering);
+      if (impl_.pendingBatch.has_value() && impl_.pendingBatch->antialias != antialias) {
+        impl_.flushPendingBatch();
+      }
+      impl_.encoder->setAntialias(antialias);
+    }
+    ~ScopedShapeAntialias() {
+      if (impl_.encoder) {
+        impl_.encoder->setAntialias(previous_);
+      }
+    }
+
+    ScopedShapeAntialias(const ScopedShapeAntialias&) = delete;
+    ScopedShapeAntialias& operator=(const ScopedShapeAntialias&) = delete;
+
+  private:
+    Impl& impl_;
+    bool previous_;
+  };
+
   /// Emit any pending `<use>` batch. No-op if there's nothing pending.
   /// On size == 1 the batch degrades to a single `fillPath` call so we
   /// don't pay the per-instance-buffer cost when we accumulated
@@ -9061,10 +9099,13 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       bool previous;
       ~QueuedAdmission() { flag = previous; }
     } queuedAdmission{admittingQueuedDraws, std::exchange(admittingQueuedDraws, true)};
+    const bool savedAntialias = encoder->antialias();
+    encoder->setAntialias(batch.antialias);
 
     if (batch.mode == PendingBatch::Mode::Scene) {
       drawOrderedBatch(batch);
       deviceFromLocalTransform = savedDeviceFromLocalTransform;
+      encoder->setAntialias(savedAntialias);
       return;
     }
 
@@ -9108,6 +9149,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     // `encoder->fillPath*`) read `deviceFromLocalTransform` when re-entered,
     // so we don't need to re-sync the encoder right now.
     deviceFromLocalTransform = savedDeviceFromLocalTransform;
+    encoder->setAntialias(savedAntialias);
   }
 
   /// Start a fresh size-1 same-entity batch holding the current draw.
@@ -9116,8 +9158,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                 const css::RGBA& color, FillRule rule,
                                 const geode::EncodedPath* encoded,
                                 geode::GeodeResidentSlot* residentSlot) {
-    pendingBatch = PendingBatch{};
-    pendingBatch->mode = PendingBatch::Mode::SameEntity;
+    openPendingBatch(PendingBatch::Mode::SameEntity);
     pendingBatch->sameEntityClipVersion = encoder->clipStateVersion();
     pendingBatch->sourceRegistry = sourceRegistry;
     pendingBatch->sourceEntity = sourceEntity;
@@ -9302,8 +9343,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
           appendSceneInstance(*pendingBatch, current);
         } else {
           flushPendingBatch();
-          pendingBatch = PendingBatch{};
-          pendingBatch->mode = PendingBatch::Mode::Scene;
+          openPendingBatch(PendingBatch::Mode::Scene);
           pendingBatch->sceneChunkBuffer = chunk;
           pendingBatch->sceneChunkBytes = chunkBytes;
           pendingBatch->sceneRecordBuffer = recordBuf;
@@ -9338,8 +9378,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
             appendSceneInstance(*pendingBatch, current);
           } else {
             flushPendingBatch();
-            pendingBatch = PendingBatch{};
-            pendingBatch->mode = PendingBatch::Mode::Scene;
+            openPendingBatch(PendingBatch::Mode::Scene);
             pendingBatch->sceneChunkBuffer = chunk;
             pendingBatch->sceneChunkBytes = chunkBytes;
             pendingBatch->sceneRecordBuffer = recordBuf;
@@ -9384,8 +9423,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       }
 
       flushPendingBatch();
-      pendingBatch = PendingBatch{};
-      pendingBatch->mode = PendingBatch::Mode::Scene;
+      openPendingBatch(PendingBatch::Mode::Scene);
       pendingBatch->sceneChunkBuffer = chunk;
       pendingBatch->sceneChunkBytes = chunkBytes;
       pendingBatch->sceneRecordBuffer = recordBuf;
@@ -9451,8 +9489,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     const geode::GeodeRecordSlab::Slot& effectiveFirstRecordSlot =
         firstRecordSlotPtr != nullptr ? *firstRecordSlotPtr : first.slot->recordSlot;
     const uint64_t firstChunkId = first.slot->bufferId;
-    pendingBatch = PendingBatch{};
-    pendingBatch->mode = PendingBatch::Mode::Scene;
+    openPendingBatch(PendingBatch::Mode::Scene);
     pendingBatch->sceneChunkBuffer = first.slot->buffer;
     pendingBatch->sceneChunkBytes =
         first.slot->slab != nullptr ? first.slot->slab->chunkBytesForId(firstChunkId) : 0;
@@ -9500,8 +9537,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                residentSlot);
       return;
     }
-    pendingBatch = PendingBatch{};
-    pendingBatch->mode = PendingBatch::Mode::Scene;
+    openPendingBatch(PendingBatch::Mode::Scene);
     pendingBatch->sceneChunkBuffer = chunk;
     pendingBatch->sceneChunkBytes = chunkBytes;
     pendingBatch->sceneRecordBuffer = recordBuffer;
@@ -11953,6 +11989,7 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   if (!impl_->canRecordGeometry()) {
     return;
   }
+  const Impl::ScopedShapeAntialias shapeAntialias(*impl_, impl_->paint.shapeRendering);
 
   // `<use>`-batch detection: when a `<use>`
   // draws a path that was also just drawn by the previous call -

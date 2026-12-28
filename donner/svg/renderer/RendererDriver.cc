@@ -2857,6 +2857,8 @@ PaintParams toPaintParams(Registry& registry,
 
   paint.strokeParams =
       toStrokeParams(registry, instance, style, ShapeNonScalingStrokeMode(instance, style));
+  paint.shapeRendering = properties.shapeRendering.get().value();
+  paint.colorRendering = properties.colorRendering.get().value();
 
   return paint;
 }
@@ -4443,6 +4445,8 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
   // Pass the text root entity for cached layout lookup.
   params.textRootEntity = textRootHandle.entity();
   params.spanEffectOwner = instance.textSpanRoot != entt::null ? instance.dataEntity : entt::null;
+  params.textRendering = properties.textRendering.get().value();
+  params.colorRendering = properties.colorRendering.get().value();
 
   return params;
 }
