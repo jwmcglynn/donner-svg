@@ -2261,6 +2261,9 @@ std::size_t BaselineShiftPropertyIndex() {
   return kIndex;
 }
 
+/// Resolves how \p span aligns to its line and how far it is shifted from there. The box of
+/// `::first-letter` is inside the element that contains the letter, so its shift adds to that of
+/// the element.
 void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::TextSpan& span,
                          Entity styleEntity, const PropertyRegistry& properties,
                          const TextStyleContext* styleContext, SpanMetricsCache& metrics,
@@ -2279,7 +2282,7 @@ void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::
     }
     return;
   }
-  if (span.pseudoStyle && !pseudoOverridesBaselineShift) {
+  if (span.pseudoStyle) {
     const auto* baseStyle = registry.try_get<components::ComputedStyleComponent>(styleEntity);
     if (baseStyle && baseStyle->properties()) {
       const PropertyRegistry& baseProps = *baseStyle->properties();
@@ -2289,6 +2292,8 @@ void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::
            metrics.get(styleEntity,
                        LengthNeedsMeasuredFont(shift) || StyleLengthsNeedMeasuredFont(baseProps))});
     }
+  }
+  if (span.pseudoStyle && !pseudoOverridesBaselineShift) {
     span.baselineShift = Lengthd(0, Lengthd::Unit::None);
   } else {
     span.baselineShiftKeyword = SpanBaselineKeywordFor(span.baselineShift);
