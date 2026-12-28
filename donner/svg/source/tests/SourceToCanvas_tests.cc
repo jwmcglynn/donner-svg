@@ -329,20 +329,22 @@ TEST(SourceToCanvasTests, DoctypeAfterRootLoadsAndEditsWithoutOverflow) {
   EXPECT_THAT(res.accepted || res.keptAsDraft, IsTrue());
 }
 
-TEST(SourceToCanvasTests, RootNamespaceChangeAndStyleAroundElementsStayDrafts) {
+TEST(SourceToCanvasTests, RootNamespaceChangeStaysADraft) {
   SourceView rootView = OpenOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)");
   const SourceEditResult rootRes =
       ReplaceFirst(rootView, "http://www.w3.org/2000/svg", "http://example.invalid/other");
   EXPECT_THAT(rootRes.accepted, IsFalse());
   EXPECT_THAT(rootRes.keptAsDraft, IsTrue());
   EXPECT_THAT(rootView.verifyLengthSumsForTesting(), IsTrue());
+}
 
+TEST(SourceToCanvasTests, StyleTypedAroundAnElementKeepsTheElement) {
   SourceView styleView =
       OpenOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/></svg>)");
   const SourceEditResult styleRes =
       ReplaceFirst(styleView, R"(<rect id="r"/>)", R"(<style><rect id="r"/></style>)");
-  EXPECT_THAT(styleRes.accepted, IsFalse());
-  EXPECT_THAT(styleRes.keptAsDraft, IsTrue());
+  EXPECT_THAT(styleRes.accepted, IsTrue());
+  EXPECT_THAT(styleView.document().querySelector("style > #r"), Ne(std::nullopt));
   EXPECT_THAT(styleView.verifyLengthSumsForTesting(), IsTrue());
 }
 

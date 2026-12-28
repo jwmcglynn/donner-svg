@@ -165,9 +165,6 @@ void RecordDiagnosticFailure(const ParseDiagnostic& diagnostic, SourceEditResult
 
 bool NeedsParentEscalation(const ParseDiagnostic& diagnostic) {
   const std::string_view reason(diagnostic.reason);
-  if (reason.starts_with("Unexpected <style>")) {
-    return false;
-  }
   constexpr std::array<std::string_view, 8> kEscalatingSubstrings = {
       "Unclosed", "Mismatched", "Unexpected",   "does not end",
       "EOF",      "end of",     "Expected '>'", "quote",
@@ -1575,25 +1572,6 @@ bool TryFullDocumentReparse(SourceViewImpl& impl, const std::string& candidatePa
   return true;
 }
 
-bool HasInvalidStyleElementChild(const xml::XMLNode& node, const SiblingRun& run) {
-  const auto tag = node.tagName();
-  const bool isStyle = node.type() == xml::XMLNode::Type::Element && tag.namespacePrefix.empty() &&
-                       tag.name == "style";
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    if (child->type() != xml::XMLNode::Type::Element || ParseKeepIndex(*child, run).has_value()) {
-      continue;
-    }
-    if (isStyle) {
-      return true;
-    }
-    if (HasInvalidStyleElementChild(*child, run)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 void EraseActiveFoldedDrafts(SourceViewImpl& impl) {
   for (const auto& [start, end] : impl.activeFoldedDrafts) {
     impl.drafts.eraseDraftExact(start, end);
@@ -1726,12 +1704,6 @@ bool ParsedRunHasUnlocatedElement(const xml::XMLNode& parsedRunRoot, const Sibli
 bool PrecheckParsedRun(const SourceViewImpl& impl, const SiblingRun& run,
                        const xml::XMLNode& parsedRunRoot, bool& hasUnlocatedElement,
                        SourceEditResult& outResult) {
-  if (HasInvalidStyleElementChild(parsedRunRoot, run)) {
-    outResult.diagnostic = ParseDiagnostic::Error(
-        "Unexpected <style> element contents",
-        SourceRange{FileOffset::Offset(run.docStart), FileOffset::Offset(run.docEnd)});
-    return false;
-  }
   if (!VerifyDirectChildLengthSum(impl.registry(), run.parent)) {
     outResult.failureReason = SourceEditFailureReason::RequiresFullDocumentReparse;
     outResult.diagnostic = ParseDiagnostic::Error(
