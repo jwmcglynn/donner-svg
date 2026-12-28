@@ -1517,7 +1517,10 @@ bool SimpleRangeUsesSidewaysComposition(std::string_view text, TextOrientation o
     return false;
   }
   for (size_t byte = 0; byte < text.size();) {
-    if (!UsesSidewaysMetrics(orientation, decodeUtf8(text, byte))) {
+    const bool first = byte == 0;
+    const uint32_t codepoint = decodeUtf8(text, byte);
+    const bool followsBase = !first && IsNonSpacingCodepoint(codepoint);
+    if (!followsBase && !UsesSidewaysMetrics(orientation, codepoint)) {
       return false;
     }
   }
