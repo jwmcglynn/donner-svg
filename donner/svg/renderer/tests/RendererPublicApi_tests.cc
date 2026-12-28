@@ -6607,7 +6607,8 @@ TEST(RendererPublicApiTest, RenderElementResolvesPseudoElementStrokeFontOncePerS
   // Draw the document, because an image of an unprepared one installs its own metrics provider.
   Renderer renderer;
   renderer.draw(document);
-  EXPECT_FALSE(renderer.renderElement(*target, Vector2i(200, 50)).empty());
+  const RendererBitmap uncounted =
+      NormalizeSnapshot(renderer.renderElement(*target, Vector2i(200, 50)).bitmap());
   auto* provider = document.registry().ctx().find<FontMetricsProvider>();
   ASSERT_THAT(provider, testing::NotNull());
   int resolutions = 0;
@@ -6619,7 +6620,10 @@ TEST(RendererPublicApiTest, RenderElementResolvesPseudoElementStrokeFontOncePerS
         return original(registry, entity, properties, viewBox);
       };
 
-  EXPECT_FALSE(renderer.renderElement(*target, Vector2i(200, 50)).empty());
+  // The comparison also fails when an image is empty.
+  editor::tests::CompareBitmapToBitmap(
+      NormalizeSnapshot(renderer.renderElement(*target, Vector2i(200, 50)).bitmap()), uncounted,
+      "element-image-pseudo-stroke-font", editor::tests::PixelmatchIdentityParams());
   EXPECT_THAT(resolutions, testing::AllOf(testing::Ge(1), testing::Lt(kPieces)));
 }
 
