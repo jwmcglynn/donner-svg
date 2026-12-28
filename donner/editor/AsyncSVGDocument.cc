@@ -625,15 +625,37 @@ void AsyncSVGDocument::discardRefusedEditDiagnostic() {
   }
 }
 
+xml::XMLSourceEncoding AsyncSVGDocument::sourceEncoding() const {
+  if (!document_.has_value()) {
+    return xml::XMLSourceEncoding::Utf8;
+  }
+  return document_->withReadAccess([this](svg::DocumentReadAccess&) {
+    return document_->xmlDocument().sourceEncoding();
+  });
+}
+
+ParseResult<std::string> AsyncSVGDocument::encodeSource(std::string_view sourceText) const {
+  return xml::XMLParser::EncodeSource(sourceText, sourceEncoding());
+}
+
+ParseResult<svg::SVGDocument> AsyncSVGDocument::parseSourceText(std::string_view sourceText,
+                                                                ParseWarningSink& sink) const {
+  if (sourceEncoding() == xml::XMLSourceEncoding::Utf8) {
+    return svg::parser::SVGParser::ParseSVG(sourceText, sink, EditorParseOptions());
+  }
+  const ParseResult<std::string> bytes = encodeSource(sourceText);
+  if (bytes.hasError()) {
+    return bytes.error();
+  }
+  return svg::parser::SVGParser::ParseSVG(bytes.result(), sink, EditorParseOptions());
+}
+
 bool AsyncSVGDocument::loadFromString(std::string_view svgBytes) {
   ParseWarningSink sink;
   auto result = svg::parser::SVGParser::ParseSVG(svgBytes, sink, EditorParseOptions());
   if (result.hasError()) {
-    // Stash the diagnostic so the source pane can show a line marker.
-    // Leave the existing document in place - the user can keep editing
-    // until the source parses again. We deliberately do NOT bump the
-    // frame version: the renderer's view of the document is unchanged,
-    // and the source pane polls `lastParseError()` directly.
+    // INVARIANT: Keep the existing document and its frame version, so that the user can go on
+    // editing. The source pane shows the diagnostic.
     publishParseDiagnostics(CopyWarnings(sink), std::move(result.error()));
     return false;
   }
@@ -661,11 +683,10 @@ void AsyncSVGDocument::applyReplacementBatch(const EditorCommand& command) {
   }
 
   if (!edits.sourceRestored) {
-    // Fail-safe for a broken edit invariant: removal of a checked original or the exact revert of
-    // its own insertions was refused. Earlier edits in this flush are incorporated in sourceBefore.
+    // INVARIANT: Removal of a checked original and the exact revert of its own insertions are never
+    // refused. If one is, go back to sourceBefore, which has the earlier edits of this flush.
     ParseWarningSink rollbackSink;
-    auto rollbackParsed =
-        svg::parser::SVGParser::ParseSVG(sourceBefore, rollbackSink, EditorParseOptions());
+    auto rollbackParsed = parseSourceText(sourceBefore, rollbackSink);
     if (rollbackParsed.hasError()) {
       publishParseDiagnostics(CopyWarnings(rollbackSink), std::move(rollbackParsed.error()));
       return;
@@ -733,7 +754,7 @@ void AsyncSVGDocument::applyPasteShapes(const EditorCommand& command) {
 
 void AsyncSVGDocument::applyReplaceDocument(const EditorCommand& command) {
   ParseWarningSink sink;
-  auto result = svg::parser::SVGParser::ParseSVG(command.bytes, sink, EditorParseOptions());
+  auto result = parseSourceText(command.bytes, sink);
   if (result.hasError()) {
     publishParseDiagnostics(CopyWarnings(sink), std::move(result.error()));
     return;

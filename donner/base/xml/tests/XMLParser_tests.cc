@@ -2748,6 +2748,62 @@ TEST_F(XMLParserTests, Utf16RejectsUnpairedSurrogatesOddLengthAndSizeOverflow) {
   }
 }
 
+TEST_F(XMLParserTests, EncodeSourceRestoresTheBytesOfAFile) {
+  constexpr std::string_view kDeclaration = "<?xml version='1.0' encoding='UTF-16'?>";
+  std::vector<std::string> files = {
+      "<root>\xC3\xA9</root>",
+      "\xEF\xBB\xBF<?xml version='1.0' encoding='utf-8'?><root/>",
+  };
+  for (const bool littleEndian : {true, false}) {
+    for (const bool withBom : {true, false}) {
+      std::string file =
+          EncodeAsciiAsUtf16(std::string(kDeclaration) + "<root>", littleEndian, withBom);
+      file += EncodeUtf16Units({0x00E9u, 0xFFFDu, 0xD83Du, 0xDE42u}, littleEndian, false);
+      file += EncodeAsciiAsUtf16("</root>", littleEndian, false);
+      files.push_back(std::move(file));
+    }
+    files.push_back(EncodeAsciiAsUtf16("<root/>", littleEndian, /*withBom=*/true));
+  }
+
+  for (const std::string& file : files) {
+    SCOPED_TRACE(testing::PrintToString(file));
+    ParseResult<XMLDocument> document = XMLParser::Parse(file);
+    ASSERT_THAT(document, NoParseError());
+    EXPECT_THAT(XMLParser::EncodeSource(document.result().source(),
+                                        document.result().sourceEncoding()),
+                ParseResultIs(file));
+  }
+}
+
+TEST_F(XMLParserTests, EncodeSourceAddsTheByteOrderMarkThatDetectionNeeds) {
+  EXPECT_THAT(XMLParser::EncodeSource("<root/>", XMLSourceEncoding::Utf16LeNoBom),
+              ParseResultIs(EncodeAsciiAsUtf16("<root/>", true, /*withBom=*/true)));
+  EXPECT_THAT(XMLParser::EncodeSource("<root/>", XMLSourceEncoding::Utf16BeNoBom),
+              ParseResultIs(EncodeAsciiAsUtf16("<root/>", false, /*withBom=*/true)));
+}
+
+TEST_F(XMLParserTests, EncodeSourceRefusesWhatCannotBeReadAgain) {
+  constexpr std::string_view kUtf8 = "<?xml version='1.0' encoding='UTF-8'?><root/>";
+  constexpr std::string_view kUtf16Be = "<?xml version='1.0' encoding='UTF-16BE'?><root/>";
+  const auto isOtherEncoding = ParseErrorIs(testing::HasSubstr("encoding in the XML declaration"));
+  EXPECT_THAT(XMLParser::EncodeSource(kUtf8, XMLSourceEncoding::Utf16LeBom), isOtherEncoding);
+  EXPECT_THAT(XMLParser::EncodeSource(kUtf16Be, XMLSourceEncoding::Utf16LeBom), isOtherEncoding);
+  EXPECT_THAT(XMLParser::EncodeSource(kUtf16Be, XMLSourceEncoding::Utf8), isOtherEncoding);
+  EXPECT_THAT(XMLParser::EncodeSource("<r>\xFF</r>", XMLSourceEncoding::Utf16LeBom),
+              ParseErrorIs("Invalid UTF-8 sequence"));
+
+  XMLParser::Options options;
+  options.maximumInputSize = 16;
+  EXPECT_THAT(XMLParser::EncodeSource("<root/>", XMLSourceEncoding::Utf16LeBom, options),
+              ParseResultIs(EncodeAsciiAsUtf16("<root/>", true, /*withBom=*/true)));
+  EXPECT_THAT(XMLParser::EncodeSource("<root />", XMLSourceEncoding::Utf16LeBom, options),
+              ParseErrorIs("XML source exceeds maximum input size"));
+  EXPECT_THAT(XMLParser::EncodeSource("<root>123</root>", XMLSourceEncoding::Utf8, options),
+              ParseResultIs(std::string("<root>123</root>")));
+  EXPECT_THAT(XMLParser::EncodeSource("<root>1234</root>", XMLSourceEncoding::Utf8, options),
+              ParseErrorIs("XML source exceeds maximum input size"));
+}
+
 TEST_F(XMLParserTests, ParseXMLDeclarationErrors) {
   EXPECT_THAT(XMLParser::Parse(R"(<?xml version="1.0")"),
               ParseErrorIs("XML declaration missing closing '?>'"));

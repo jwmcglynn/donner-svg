@@ -2014,6 +2014,10 @@ std::vector<svg::SVGElement> TopmostSelected(std::span<const svg::SVGElement> se
 EditorApp::EditorApp() = default;
 
 bool EditorApp::loadFromString(std::string_view svgBytes) {
+  if (!document_.loadFromString(svgBytes)) {
+    return false;
+  }
+
   selection_.clear();
   editingScope_.reset();
   focusedUse_.reset();
@@ -2029,17 +2033,11 @@ bool EditorApp::loadFromString(std::string_view svgBytes) {
   pendingSelectionAfterFlush_.reset();
   pendingReplacementSelectionAfterFlush_.reset();
   pendingSelectionRestoreTargets_.reset();
-  const bool result = document_.loadFromString(svgBytes);
-  // A successful load resets the dirty state - the in-memory document
-  // now matches the last-loaded bytes. `setCurrentFilePath` should be
-  // called separately by the caller if the bytes came from a file.
-  if (result) {
-    hiddenElementAuthorDisplay_.clear();
-    hiddenElementDisplayPrunedVersion_ = document_.currentFrameVersion();
-    isDirty_ = false;
-    clearPasteError();
-  }
-  return result;
+  hiddenElementAuthorDisplay_.clear();
+  hiddenElementDisplayPrunedVersion_ = document_.currentFrameVersion();
+  isDirty_ = false;
+  clearPasteError();
+  return true;
 }
 
 void EditorApp::restoreSelectionAfterNextDocumentReplace(
@@ -2053,7 +2051,8 @@ bool EditorApp::revertToCleanSource() {
     return false;
   }
 
-  if (!loadFromString(source)) {
+  const ParseResult<std::string> bytes = document_.encodeSource(source);
+  if (bytes.hasError() || !loadFromString(bytes.result())) {
     return false;
   }
 

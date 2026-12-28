@@ -109,7 +109,8 @@ public:
   // ---------------------------------------------------------------------------
 
   /// Load an SVG document from a string. Replaces any current document and
-  /// clears the current selection. Returns true on parse success.
+  /// clears the current selection and undo steps. Returns false and changes neither of them if the
+  /// parse fails.
   [[nodiscard]] bool loadFromString(std::string_view svgBytes);
 
   /// Whether a document has been loaded.

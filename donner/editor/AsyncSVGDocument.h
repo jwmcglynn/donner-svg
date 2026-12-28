@@ -264,6 +264,12 @@ public:
   /// @return True when the source parsed and replaced the document.
   [[nodiscard]] bool loadFromString(std::string_view svgBytes);
 
+  /// Encode source text of this document as the bytes of a file, in the encoding of the file that
+  /// the document was loaded from.
+  /// @param sourceText Source text in UTF-8.
+  /// @return The bytes, or an error if a file with this text could not be read again.
+  [[nodiscard]] ParseResult<std::string> encodeSource(std::string_view sourceText) const;
+
   /// The diagnostic from the most recent failed `loadFromString` /
   /// `ReplaceDocumentCommand`. Cleared on every successful parse - so
   /// `has_value()` is the live "is the source pane currently invalid?"
@@ -326,6 +332,13 @@ private:
 
   void publishParseDiagnostics(std::vector<ParseDiagnostic> warnings,
                                std::optional<ParseDiagnostic> fatalError);
+
+  /// Parse \p sourceText, which may have the encoding declaration of the file it was decoded from.
+  ParseResult<svg::SVGDocument> parseSourceText(std::string_view sourceText,
+                                                ParseWarningSink& sink) const;
+
+  /// Encoding of the file that the document was loaded from, or UTF-8 without a document.
+  xml::XMLSourceEncoding sourceEncoding() const;
 
   std::optional<svg::SVGDocument> document_;
   struct SourceRecoveryPolicy {

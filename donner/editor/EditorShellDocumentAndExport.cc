@@ -123,6 +123,10 @@ SamplePickerThumbnail PresentSampleThumbnail(const GlTextureCache::ThumbnailText
   };
 }
 
+std::string SaveRefusalMessage(const ParseDiagnostic& diagnostic) {
+  return "Cannot save the text in the source pane: " + diagnostic.reason.str() + ".";
+}
+
 }  // namespace
 
 bool EditorShell::tryOpenPath(std::string_view path, std::string* error) {
@@ -391,11 +395,11 @@ std::string EditorShell::refusedSourceTextError() const {
   if (!parseError.has_value()) {
     return "Cannot save: the document could not apply the text in the source pane.";
   }
-  return "Cannot save the text in the source pane: " + parseError->reason.str() + ".";
+  return SaveRefusalMessage(*parseError);
 }
 
-std::optional<std::string> EditorShell::prepareDocumentSaveSource(std::string* error,
-                                                                  bool* retryWhenReady) {
+std::optional<std::string> EditorShell::prepareDocumentSaveBytes(std::string* error,
+                                                                 bool* retryWhenReady) {
   if (!synchronizeSourceBeforeSave(error, retryWhenReady)) {
     return std::nullopt;
   }
@@ -403,12 +407,17 @@ std::optional<std::string> EditorShell::prepareDocumentSaveSource(std::string* e
     *error = "The current document has no XML source store.";
     return std::nullopt;
   }
-  std::string source(app_.document().document().source());
+  const std::string source(app_.document().document().source());
   if (textEditor_.getText() != source) {
     *error = refusedSourceTextError();
     return std::nullopt;
   }
-  return source;
+  ParseResult<std::string> bytes = app_.document().encodeSource(source);
+  if (bytes.hasError()) {
+    *error = SaveRefusalMessage(bytes.error());
+    return std::nullopt;
+  }
+  return std::move(bytes).result();
 }
 
 bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* retryWhenReady) {
@@ -427,13 +436,13 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
     *error = "No SVG document is loaded.";
     return false;
   }
-  const std::optional<std::string> source = prepareDocumentSaveSource(error, retryWhenReady);
-  if (!source.has_value()) {
+  const std::optional<std::string> bytes = prepareDocumentSaveBytes(error, retryWhenReady);
+  if (!bytes.has_value()) {
     return false;
   }
 
   const DocumentSaveResult result =
-      SaveSourceToPath(std::filesystem::path(std::string(path)), *source);
+      SaveSourceToPath(std::filesystem::path(std::string(path)), *bytes);
   if (!result.ok()) {
     *error = result.message;
     return false;
@@ -443,8 +452,8 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
   // INVARIANT: Clear sample identity when the file obtains a backing path so the picker and
   // published active sample cannot display its old catalog identity.
   activeSampleId_.clear();
-  app_.setCleanSourceText(*source);
-  documentSyncController_.resetForLoadedDocument(*source);
+  app_.setCleanSourceText(textEditor_.getText());
+  documentSyncController_.resetForLoadedDocument(textEditor_.getText());
   dialogPresenter_.clearSaveFileError();
   updateWindowTitle();
   return true;
@@ -1270,7 +1279,7 @@ std::optional<std::string> EditorShell::prepareBrowserSaveSource(std::string* er
   if (saveTarget_ != SaveTarget::Document) {
     return prepareViewportExportSource(error, retry);
   }
-  return prepareDocumentSaveSource(error, retry);
+  return prepareDocumentSaveBytes(error, retry);
 }
 
 void EditorShell::servicePendingBrowserSave() {
@@ -1289,7 +1298,7 @@ void EditorShell::servicePendingBrowserSave() {
   browserSavePending_ = false;
   if (source) {
     if (saveTarget_ == SaveTarget::Document) {
-      browserSavedSource_ = *source;
+      browserSavedSource_ = textEditor_.getText();
       browserSavedFrameVersion_ = app_.document().currentFrameVersion();
     }
     if (browserDialogs_.write(*source)) {
