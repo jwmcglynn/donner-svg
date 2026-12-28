@@ -305,6 +305,28 @@ TEST(GifAnimationTest, LoopCountZeroMeansForeverAndAbsentMeansOnce) {
   EXPECT_THAT(Animation(BuildGif(spec))->loopCount(), Optional(Eq(0)));
 }
 
+TEST(GifAnimationTest, LoopCountIsFoundInAnySubBlockOfTheExtension) {
+  const std::vector<std::uint8_t> loop = {3, 1, 5, 0};
+  const std::vector<std::uint8_t> buffering = {5, 2, 0, 0, 0, 0};
+  const auto loopCountWith = [](const std::vector<std::uint8_t>& first,
+                                const std::vector<std::uint8_t>& second) {
+    std::vector<std::uint8_t> extension = {0x21, 0xFF, 11};
+    const std::string netscape = "NETSCAPE2.0";
+    extension.insert(extension.end(), netscape.begin(), netscape.end());
+    extension.insert(extension.end(), first.begin(), first.end());
+    extension.insert(extension.end(), second.begin(), second.end());
+    extension.push_back(0);
+    GifSpec spec;
+    spec.frames = {Solid(0), Solid(1)};
+    spec.frames[0].beforeImage = extension;
+    const std::shared_ptr<const GifAnimation> animation = Animation(BuildGif(spec));
+    return animation ? animation->loopCount() : std::nullopt;
+  };
+  EXPECT_THAT(loopCountWith(loop, buffering), Optional(Eq(5)));
+  EXPECT_THAT(loopCountWith(buffering, loop), Optional(Eq(5)));
+  EXPECT_THAT(loopCountWith(buffering, {}), Eq(std::nullopt));
+}
+
 TEST(GifAnimationTest, DecodesLazilyOneFramePerCall) {
   GifSpec spec;
   spec.frames = {Solid(0), Solid(1), Solid(2)};
