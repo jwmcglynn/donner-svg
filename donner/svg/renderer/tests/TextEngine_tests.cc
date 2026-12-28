@@ -14,6 +14,8 @@
 #include <optional>
 #include <span>
 #include <sstream>
+#include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -8726,14 +8728,18 @@ struct StretchedPathText {
   /// @param textAttributes Attributes of the `<text>`.
   /// @param textPathAttributes Attributes of the `<textPath>`.
   /// @param content Content of the `<textPath>`.
+  /// @param before Content of the `<text>` before the `<textPath>`, painted below it.
+  /// @param after Content of the `<text>` after the `<textPath>`, painted above it.
   StretchedPathText(std::string_view pathAttributes, std::string_view textAttributes,
-                    std::string_view textPathAttributes, std::string_view content)
+                    std::string_view textPathAttributes, std::string_view content,
+                    std::string_view before = "", std::string_view after = "")
       : document(parse("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 600'>"
                        "<path id='p' " +
                        std::string(pathAttributes) + "/><text id='t' font-size='20' " +
-                       std::string(textAttributes) + "><textPath href='#p' method='stretch' " +
-                       std::string(textPathAttributes) + ">" + std::string(content) +
-                       "</textPath></text></svg>")),
+                       std::string(textAttributes) + ">" + std::string(before) +
+                       "<textPath href='#p' method='stretch' " + std::string(textPathAttributes) +
+                       ">" + std::string(content) + "</textPath>" + std::string(after) +
+                       "</text></svg>")),
         fonts(document.registry()),
         engine(fonts, document.registry(),
                std::make_unique<TextBackendFull>(fonts, document.registry())),
@@ -8755,6 +8761,29 @@ struct StretchedPathText {
 
   Entity sourceOfRun(std::size_t run) const {
     return root.get<components::ComputedTextComponent>().spans[run].sourceEntity;
+  }
+
+  /// Returns whether \p ancestor is \p entity or one of its ancestors.
+  bool isInside(Entity entity, Entity ancestor) const {
+    while (entity != entt::null && entity != ancestor) {
+      entity = root.registry()->get<donner::components::TreeComponent>(entity).parent();
+    }
+    return entity == ancestor;
+  }
+
+  /// Returns the ids of the links around the text at \p point, topmost first.
+  std::vector<std::string> linksAt(const Vector2d& point,
+                                   std::size_t maximumWork = TextEngine::kMaximumCellHitTestWork) {
+    std::vector<std::string> result;
+    for (const Entity source : engine.textSourcesAtPosition(root, point, nullptr, maximumWork)) {
+      for (const std::string_view id : {"stretched", "below", "above"}) {
+        const auto link = document.querySelector("#" + std::string(id));
+        if (link && isInside(source, link->unsafeEntityHandle().entity())) {
+          result.emplace_back(id);
+        }
+      }
+    }
+    return result;
   }
 
   /// Returns the point of a glyph's cell at fraction \p along of its advance and \p across from
@@ -8848,8 +8877,7 @@ TEST(TextEngineTest, StretchedPathCharacterIsNotHitOutsideItsCell) {
   }
 }
 
-/// @test The work limit applies to cells that must be warped, and an exhausted search finds nothing
-/// more.
+/// @test The work limit applies to cells that must be warped.
 TEST(TextEngineTest, StretchedPathHitTestStopsAtItsWorkLimit) {
   const StretchedPathText text("d='M200 300A60 60 0 0 1 320 300'", "", "", "MMMMM");
   ASSERT_THAT(text.runs(), Not(IsEmpty()));
@@ -8860,6 +8888,41 @@ TEST(TextEngineTest, StretchedPathHitTestStopsAtItsWorkLimit) {
   EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point), SizeIs(1));
   EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point, nullptr, /*maximumWork=*/1),
               IsEmpty());
+}
+
+/// @test A search that reaches its work limit keeps the text above the unfinished cells and does
+/// not report text below them.
+TEST(TextEngineTest, StretchedPathHitTestDoesNotLookBelowUnfinishedCells) {
+  constexpr std::string_view kArc = "d='M200 300A60 60 0 0 1 320 300'";
+  constexpr std::string_view kStretched = "<a id='stretched' href='#s'>MMMMM</a>";
+  constexpr std::string_view kBelow =
+      "<a id='below' href='#b' font-size='120'><tspan x='150' y='300'>MM</tspan></a>";
+  constexpr std::string_view kAbove =
+      "<a id='above' href='#a' font-size='120'><tspan x='150' y='300'>MM</tspan></a>";
+  struct Case {
+    std::string_view name;
+    std::string_view above;
+    std::vector<std::string> allLinks;
+    std::vector<std::string> linksWithinLimit;
+  };
+  const Case kCases[] = {
+      {"nothing above", "", {"stretched", "below"}, {}},
+      {"text above", kAbove, {"above", "stretched", "below"}, {"above"}},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    StretchedPathText text(kArc, "", "", kStretched, kBelow, testCase.above);
+    const auto run = std::ranges::find_if(text.runs(), [](const TextRun& candidate) {
+      return candidate.stretchedTextPath != nullptr && candidate.glyphs.size() == 5u;
+    });
+    ASSERT_THAT(run, testing::Ne(text.runs().end()));
+    const auto point = text.cellPoint(*run, run->glyphs[2], 0.5, 0.5);
+    ASSERT_THAT(point, testing::Optional(_));
+    EXPECT_THAT(text.linksAt(*point), testing::ElementsAreArray(testCase.allLinks)) << *point;
+    EXPECT_THAT(text.linksAt(*point, /*maximumWork=*/1),
+                testing::ElementsAreArray(testCase.linksWithinLimit))
+        << *point;
+  }
 }
 
 }  // namespace

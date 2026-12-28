@@ -13597,8 +13597,8 @@ public:
   CharacterCellHitTester(const TextEngine& engine, const Vector2d& point, std::size_t maximumWork)
       : engine_(engine), point_(point), remainingWork_(maximumWork) {}
 
-  /// Returns whether a character cell of \p run contains the point. Cells that the remaining work
-  /// does not cover count as not containing it.
+  /// Returns whether a character cell of \p run contains the point. If this returns false and
+  /// \ref exhausted is true, not every cell was examined.
   /// @param run Layout run to search.
   /// @param stretchedCellBounds The run's entry in
   ///   \ref components::ComputedTextGeometryComponent::stretchedCellBounds.
@@ -13612,7 +13612,7 @@ public:
                                  });
     }
     const std::size_t count = std::min(run.glyphs.size(), stretchedCellBounds.size());
-    for (std::size_t i = 0; i < count && remainingWork_ > 0; ++i) {
+    for (std::size_t i = 0; i < count && !exhausted_; ++i) {
       if (stretchedCellBounds[i] && stretchedCellBounds[i]->contains(point_) &&
           stretchedCellContainsPoint(run, run.glyphs[i], emTop, emBottom)) {
         return true;
@@ -13621,13 +13621,23 @@ public:
     return false;
   }
 
+  /// Returns whether the search reached its work limit, so that its remaining cells are unknown.
+  bool exhausted() const { return exhausted_; }
+
 private:
   bool stretchedCellContainsPoint(const TextRun& run, const TextGlyph& glyph, double emTop,
                                   double emBottom) {
+    if (remainingWork_ == 0) {
+      exhausted_ = true;
+      return false;
+    }
     const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
     const std::size_t work = cell.commands().size();
+    // INVARIANT: The warper emits at most kMaximumTextPathWarpExpansion (256) lines for each of the
+    // rectangle's 4 points, plus a move and a close. The one cell that is warped before this check
+    // therefore exceeds the limit by fewer than 1,026 commands.
     if (work > remainingWork_) {
-      remainingWork_ = 0;
+      exhausted_ = true;
       return false;
     }
     remainingWork_ -= work;
@@ -13637,6 +13647,7 @@ private:
   const TextEngine& engine_;
   Vector2d point_;
   std::size_t remainingWork_;
+  bool exhausted_ = false;
 };
 
 }  // namespace
@@ -13667,6 +13678,11 @@ std::vector<Entity> TextEngine::textSourcesAtPosition(EntityHandle handle, const
                                          : std::span<const std::optional<Box2d>>();
     if (tester.runContainsPoint(geometry.runs[i], stretchedCellBounds)) {
       result.push_back(text->spans[i].sourceEntity);
+    }
+    // INVARIANT: A cell that was not examined may cover the text below it, so an incomplete search
+    // reports nothing further.
+    if (tester.exhausted()) {
+      break;
     }
   }
   return result;

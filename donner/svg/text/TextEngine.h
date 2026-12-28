@@ -416,13 +416,14 @@ public:
   /// spans the character's advance and its font's ascent and descent, so spaces and the areas
   /// around the ink count, while added `letter-spacing` and `word-spacing` do not.
   ///
-  /// Cells on a path with `method="stretch"` are warped to test them. Their number is limited by
-  /// \p maximumWork; when it runs out, the cells not tested yet count as not containing the point.
+  /// Cells on a path with `method="stretch"` are warped to test them. The search ends when this
+  /// takes more than \p maximumWork. The result then has only the elements found until then,
+  /// because a cell that was not tested may cover the text below it.
   /// @param handle Text content element; its whole text root is searched.
   /// @param point Point in the text root's local coordinates.
   /// @param styleContext Style mapping of a rendered `<use>` instance; null for authored text.
   /// @param maximumWork Limit on the path commands of the warped cells.
-  /// @return Authored source entities, one for each text span at \p point.
+  /// @return Authored source entities, one for each text span found at \p point.
   std::vector<Entity> textSourcesAtPosition(
       EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext = nullptr,
       std::size_t maximumWork = kMaximumCellHitTestWork) const;
