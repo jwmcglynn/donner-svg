@@ -38,6 +38,14 @@ xml::XMLNode XmlNode(const SVGElement& element) {
   return xml::XMLNode::TryCast(element.entityHandle()).value();
 }
 
+std::string Repeat(std::string_view text, int count) {
+  std::string result;
+  for (int i = 0; i < count; ++i) {
+    result += text;
+  }
+  return result;
+}
+
 /// Everything that is wrong with \p view, whose pane must show \p text.
 std::vector<std::string> Problems(SourceView& view, const std::string& text) {
   if (view.paneText() != text) {
@@ -351,16 +359,64 @@ TEST_P(RootContentTest, IsReadWithTheTagEnd) {
 
 INSTANTIATE_TEST_SUITE_P(
     Edits, RootContentTest,
-    testing::Values(RootCase{"SelfClosingRoot",
-                             "<svg xmlns='http://www.w3.org/2000/svg'/>",
-                             {"/>", "><rect/></svg>"}},
-                    RootCase{"RootBecomesSelfClosing",
-                             "<svg xmlns='http://www.w3.org/2000/svg'><rect/></svg>",
-                             {"><rect/></svg>", "/>"}},
-                    RootCase{"FirstChildWithTheTagEnd",
-                             "<svg xmlns='http://www.w3.org/2000/svg'><a/></svg>",
-                             {"svg'>", "svg'><rect/>"}}),
+    testing::Values(
+        RootCase{"SelfClosingRoot",
+                 "<svg xmlns='http://www.w3.org/2000/svg'/>",
+                 {"/>", "><rect/></svg>"}},
+        RootCase{"RootBecomesSelfClosing",
+                 "<svg xmlns='http://www.w3.org/2000/svg'><rect/></svg>",
+                 {"><rect/></svg>", "/>"}},
+        RootCase{"FirstChildWithTheTagEnd",
+                 "<svg xmlns='http://www.w3.org/2000/svg'><a/></svg>",
+                 {"svg'>", "svg'><rect/>"}},
+        RootCase{"FirstChildRemovedWithTheTagEnd",
+                 "<svg xmlns='http://www.w3.org/2000/svg'><g/><a/></svg>",
+                 {"svg'><g/>", "svg'>"}},
+        RootCase{"ChildInFrontOfManyChildren",
+                 "<svg xmlns='http://www.w3.org/2000/svg'>" + Repeat("<a/>", 200) + "</svg>",
+                 {"svg'>", "svg'><rect/>"}},
+        RootCase{"FirstOfManyChildrenRemoved",
+                 "<svg xmlns='http://www.w3.org/2000/svg'>" + Repeat("<a/>", 200) + "</svg>",
+                 {"svg'><a/><a/>", "svg'>"}},
+        RootCase{"ChildFromAnEntity",
+                 "<!DOCTYPE svg [<!ENTITY e '<rect/>'>]>"
+                 "<svg xmlns='http://www.w3.org/2000/svg'><a/></svg>",
+                 {"svg'>", "svg'>&e;"}}),
     [](const testing::TestParamInfo<RootCase>& info) { return info.param.name; });
+
+struct RootStepsCase {
+  std::string name;
+  std::string source;
+  std::vector<TextEdit> steps;
+
+  friend std::ostream& operator<<(std::ostream& os, const RootStepsCase& param) {
+    return os << param.name;
+  }
+};
+
+class RootTagStepsTest : public testing::TestWithParam<RootStepsCase> {};
+
+/// The root element stays the same object.
+TEST_P(RootTagStepsTest, AreReadAtEveryStep) {
+  SourceView view = OpenView(GetParam().source);
+  const SVGElement root = view.document().svgElement();
+  for (const TextEdit& step : GetParam().steps) {
+    const std::size_t start = view.paneText().find(step.needle);
+    ASSERT_THAT(start, testing::Ne(std::string::npos)) << step.needle;
+    ApplyAndCheck(view, {start, start + step.needle.size(), step.replacement});
+    EXPECT_THAT(view.document().svgElement(), IsElement(root));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ContentWithTheTagEnd, RootTagStepsTest,
+    testing::Values(RootStepsCase{"FirstChildRemovedBehindABrokenAttribute",
+                                  "<svg xmlns='http://www.w3.org/2000/svg'><g/><a/></svg>",
+                                  {{"xmlns=", "xmlns"}, {"><g/", ""}, {"xmlns", "xmlns="}}},
+                    RootStepsCase{"OnlyChildRemovedBehindABrokenAttribute",
+                                  "<svg xmlns='http://www.w3.org/2000/svg'><g/></svg>",
+                                  {{"xmlns=", "xmlns"}, {"><g/", ""}, {"xmlns", "xmlns="}}}),
+    [](const testing::TestParamInfo<RootStepsCase>& info) { return info.param.name; });
 
 TEST(TypedEdits, LineBreakBehindARemovedElementCanBeEdited) {
   SourceView view = OpenView(InSvg("\n  <g id=\"q\">\n    ab\n  </g>\n"));
