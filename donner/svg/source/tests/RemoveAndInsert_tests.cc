@@ -9,7 +9,10 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <vector>
 
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
@@ -370,6 +373,97 @@ INSTANTIATE_TEST_SUITE_P(
                     EntityCase{"Deleted", "old", TextEdit{"old", ""}, ""},
                     EntityCase{"EntityDeleted", "Hello &n;", TextEdit{" &n;", ""}, "Hello"}),
     [](const testing::TestParamInfo<EntityCase>& info) { return info.param.name; });
+
+/// Where the parent of a moved child is.
+struct ParentCase {
+  std::string name;
+  /// Returns a parent with the children `rect`, `circle` and `path`.
+  SVGElement (*make)(SVGDocument& document);
+
+  friend std::ostream& operator<<(std::ostream& os, const ParentCase& param) {
+    return os << param.name;
+  }
+};
+
+struct MoveCase {
+  std::string name;
+  Expected<void, DomError> (*move)(SVGElement parent);
+  std::vector<std::string> expected;
+
+  friend std::ostream& operator<<(std::ostream& os, const MoveCase& param) {
+    return os << param.name;
+  }
+};
+
+std::vector<std::string> TagsOfChildren(const SVGElement& parent) {
+  std::vector<std::string> result;
+  for (std::optional<SVGElement> child = parent.firstChild(); child; child = child->nextSibling()) {
+    result.push_back(child->tagName().toString());
+  }
+  return result;
+}
+
+using MoveParam = std::tuple<ParentCase, MoveCase>;
+
+class MoveInParentTest : public testing::TestWithParam<MoveParam> {};
+
+TEST_P(MoveInParentTest, ChangesTheOrder) {
+  const auto& [parentCase, moveCase] = GetParam();
+  SourceView view = OpenView(InSvg("<g id=\"p\"><rect/><circle/><path/></g><g id=\"to\"></g>"));
+  const SVGElement parent = parentCase.make(view.document());
+
+  EXPECT_THAT(moveCase.move(parent), Succeeds());
+  EXPECT_THAT(TagsOfChildren(parent), Eq(moveCase.expected));
+
+  Append(Find(view.document(), "#to"), parent);
+  EXPECT_THAT(TagsOfChildren(parent), Eq(moveCase.expected));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Moves, MoveInParentTest,
+    testing::Combine(
+        testing::Values(ParentCase{"Attached",
+                                   [](SVGDocument& document) { return Find(document, "#p"); }},
+                        ParentCase{"Removed",
+                                   [](SVGDocument& document) {
+                                     SVGElement parent = Find(document, "#p");
+                                     parent.remove();
+                                     return parent;
+                                   }},
+                        ParentCase{"New",
+                                   [](SVGDocument& document) {
+                                     const SVGElement parent = NewElement(document, "g");
+                                     for (const std::string_view tag : {"rect", "circle", "path"}) {
+                                       Append(parent, NewElement(document, tag));
+                                     }
+                                     return parent;
+                                   }}),
+        testing::Values(
+            MoveCase{"FirstToTheEnd",
+                     [](SVGElement parent) { return parent.appendChild(*parent.firstChild()); },
+                     {"circle", "path", "rect"}},
+            MoveCase{"FirstInFrontOfTheLast",
+                     [](SVGElement parent) {
+                       return parent.insertBefore(*parent.firstChild(), parent.lastChild());
+                     },
+                     {"circle", "rect", "path"}},
+            MoveCase{"LastInFrontOfTheFirst",
+                     [](SVGElement parent) {
+                       return parent.insertBefore(*parent.lastChild(), parent.firstChild());
+                     },
+                     {"path", "rect", "circle"}},
+            MoveCase{"FirstToTheEndWithoutAReference",
+                     [](SVGElement parent) {
+                       return parent.insertBefore(*parent.firstChild(), std::nullopt);
+                     },
+                     {"circle", "path", "rect"}},
+            MoveCase{"LastToTheEnd",
+                     [](SVGElement parent) { return parent.appendChild(*parent.lastChild()); },
+                     {"rect", "circle", "path"}})),
+    [](const testing::TestParamInfo<MoveParam>& info) {
+      return std::get<0>(info.param).name + "_" + std::get<1>(info.param).name;
+    });
 
 }  // namespace
 }  // namespace donner::svg::source
