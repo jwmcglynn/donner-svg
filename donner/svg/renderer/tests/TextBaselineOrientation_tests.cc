@@ -39,9 +39,11 @@ namespace donner::svg {
 namespace {
 
 using ::testing::AllOf;
+using ::testing::Contains;
 using ::testing::DoubleNear;
 using ::testing::Each;
 using ::testing::ElementsAre;
+using ::testing::Not;
 using ::testing::Pair;
 using ::testing::Pointwise;
 using ::testing::SizeIs;
@@ -817,6 +819,31 @@ TEST_P(TextSubstitutionTest, SpacingKeepsEveryEmojiOfLongTextWhole) {
                              LigatureFont())
                   .glyphIndices(),
               testing::Contains(int{kKeycap}).Times(static_cast<int>(kKeycaps)));
+}
+
+TEST_P(TextSubstitutionTest, SpacesOfCursiveTextDoNotUseUpTheSpacedRanges) {
+  Registry registry;
+  FontManager fonts(registry);
+  const FontHandle font = fonts.loadFontData(LigatureFont(), FontDataTrust::Trusted);
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  const TextBackendFull backend(fonts, registry);
+
+  // Words of U+0633, then Latin letters.
+  std::string text;
+  for (int i = 0; i < 100; ++i) {
+    text += "\xD8\xB3 ";
+  }
+  text += "fi";
+  TextBackend::ShapingContext context{0, text.size()};
+  context.suppressOptionalLigatures = true;
+  const TextBackend::ShapedRun run =
+      backend.shapeRunInContext(font, 20.0f, text, context, 0, text.size(), false,
+                                TextOrientation::Mixed, FontVariant::Normal, true);
+  std::vector<int> glyphs;
+  for (const auto& glyph : run.glyphs) {
+    glyphs.push_back(glyph.glyphIndex);
+  }
+  EXPECT_THAT(glyphs, AllOf(Contains(int{kF}), Contains(int{kI}), Not(Contains(int{kFi}))));
 }
 
 /// Only the full backend applies ligatures.
