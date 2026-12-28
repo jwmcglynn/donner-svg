@@ -1101,7 +1101,8 @@ void TextEditorCore::handleRegularCharacter(UndoState& state, const Coordinates&
       }
     });
 
-    state_.cursorPosition.column += insertSpaces_ ? tabSize_ : 1;
+    state_.cursorPosition.column =
+        text_.getCharacterColumn(coord.line, charIndex + static_cast<int>(added.size()));
 
     state.record.added = added;
     scrollToCursor_ = true;
