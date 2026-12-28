@@ -227,8 +227,7 @@ json AgentToolList() {
           {"name", "render"},
           {"description",
            "Render one frame or a multi-timestamp strip, optionally saving PNGs and computing "
-           "pixelmatch reference diffs with the elements whose bounds overlap each of the worst "
-           "tiles."},
+           "pixelmatch reference diffs, listing the elements that overlap each worst tile."},
           {"inputSchema",
            {
                {"type", "object"},
@@ -245,16 +244,15 @@ json AgentToolList() {
                     {"diff_png_path", {{"type", "string"}}},
                     {"reference_rect",
                      DocumentRectSchema(
-                         "Document rectangle that the whole reference image covers. The document "
-                         "is rendered onto the pixel grid of the reference, with an independent "
-                         "scale on each axis. Needs reference_png_path and one timestamp; excludes "
-                         "canvas_width and canvas_height.")},
+                         "Document rectangle that the whole reference image covers. Renders onto "
+                         "the reference's pixel grid, scaling each axis separately. Needs "
+                         "reference_png_path and one timestamp; excludes canvas_width and "
+                         "canvas_height.")},
                     {"region",
                      DocumentRectSchema(
                          "Document rectangle to score, widened to whole pixels and clipped to the "
-                         "raster. Returned images are cropped to this region, but tile x and y "
-                         "count from the whole raster. Needs reference_png_path and one "
-                         "timestamp.")},
+                         "raster. Images are cropped to it; tile x and y still count from the "
+                         "whole raster. Needs reference_png_path and one timestamp.")},
                     {"tile_size", {{"type", "integer"}, {"minimum", 8}, {"maximum", 512}}},
                     {"top_tiles", {{"type", "integer"}, {"minimum", 1}, {"maximum", 32}}},
                     {"threshold", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
