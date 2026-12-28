@@ -572,6 +572,27 @@ std::string UndoSourceSnapshot(const EditorApp& app, const std::string& fallback
   return app.document().hasSourceView() ? app.document().paneText() : fallback;
 }
 
+bool BeginMutateUndoGesture(EditorApp& app, const std::string& label) {
+  if (app.undoGestureId() != 0u || !app.document().hasSourceView()) {
+    return false;
+  }
+  app.beginUndoGesture(label);
+  return true;
+}
+
+void CompleteMutateUndo(EditorApp& app, bool openedGesture, bool queuedNonStructural,
+                        const std::string& label, const std::string& beforeUndoSource,
+                        std::size_t beforeUndoCount) {
+  if (!openedGesture && queuedNonStructural && app.undoTimeline().entryCount() == beforeUndoCount) {
+    app.recordDocumentSourceUndoOnNextFlush(label, app.document().document().svgElement(),
+                                            beforeUndoSource, false);
+  }
+  app.flushFrame();
+  if (openedGesture) {
+    app.endUndoGesture();
+  }
+}
+
 }  // namespace
 
 ToolCallResult EditorControlSession::mutateTool(const json& arguments) {
@@ -599,6 +620,7 @@ ToolCallResult EditorControlSession::mutateTool(const json& arguments) {
       .app = app_,
       .query = [this](std::string_view sel) { return querySelector(sel); },
   };
+  const bool openedGesture = BeginMutateUndoGesture(app_, label);
   for (const json& opObj : *ops) {
     if (!DispatchMutateOp(ctx, opObj, &error)) {
       currentSourceText_ = beforeSource;
@@ -616,11 +638,8 @@ ToolCallResult EditorControlSession::mutateTool(const json& arguments) {
     }
   }
 
-  if (ctx.queuedNonStructural && app_.undoTimeline().entryCount() == beforeUndoCount) {
-    app_.recordDocumentSourceUndoOnNextFlush(label, app_.document().document().svgElement(),
-                                             beforeUndoSource, false);
-  }
-  app_.flushFrame();
+  CompleteMutateUndo(app_, openedGesture, ctx.queuedNonStructural, label, beforeUndoSource,
+                     beforeUndoCount);
   syncSourceTextFromDocumentIfChanged();
   FinalizeMutateUndo(app_, label, beforeUndoSource, UndoSourceSnapshot(app_, currentSourceText_),
                      beforeUndoCount);

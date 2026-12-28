@@ -898,6 +898,10 @@ private:
                         std::optional<svg::SVGElement> referenceElement,
                         std::string_view undoLabel);
 
+  /// Records a pending document-source undo baseline for a direct structural edit unless an
+  /// outer undo gesture is already open.
+  void recordDirectSelectionUndo(std::string_view label, std::span<const svg::SVGElement> selected);
+
   struct PendingDocumentSourceUndo {
     std::string label;
     std::string beforeSource;

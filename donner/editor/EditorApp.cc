@@ -2721,16 +2721,7 @@ bool EditorApp::ungroupSelection() {
 bool EditorApp::applyElementMove(svg::SVGElement element, svg::SVGElement parent,
                                  std::optional<svg::SVGElement> referenceElement,
                                  std::string_view undoLabel) {
-  if (document_.hasSourceView()) {
-    unrecordedCanvasChanges_.clear();
-    (void)document_.sourceView().takePendingByteDeltas();
-    pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
-        .label = std::string(undoLabel),
-        .beforeSource = std::string(document_.sourceText()),
-        .beforePane = document_.paneText(),
-        .selectionBefore = CaptureSelectionOffsets(document_, selection_),
-    };
-  }
+  recordDirectSelectionUndo(undoLabel, selection_);
 
   // A pure DOM move: `insertElement` re-parents/repositions the already-attached
   // element, and the structured-editing reflection rewrites the source from the
@@ -2854,16 +2845,7 @@ bool EditorApp::renameSelectedElement(std::string_view newId) {
       }
     }
   }
-  if (document_.hasSourceView()) {
-    unrecordedCanvasChanges_.clear();
-    (void)document_.sourceView().takePendingByteDeltas();
-    pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
-        .label = "Rename element",
-        .beforeSource = std::string(document_.sourceText()),
-        .beforePane = document_.paneText(),
-        .selectionBefore = CaptureSelectionOffsets(document_, selection_),
-    };
-  }
+  recordDirectSelectionUndo("Rename element", selection_);
   applyMutation(EditorCommand::SetAttributeCommand(element, "id", newIdStr));
   for (PendingRenameAttr& update : referenceUpdates) {
     applyMutation(EditorCommand::SetPrefixedAttributeCommand(
@@ -3283,16 +3265,7 @@ bool EditorApp::applyPathOperation(PathOperationKind operation) {
   resultPath.setAttribute("d", std::string_view(resultPathData));
   CopyPathOperationStyle(baseElement, resultPath);
 
-  if (document_.hasSourceView()) {
-    unrecordedCanvasChanges_.clear();
-    (void)document_.sourceView().takePendingByteDeltas();
-    pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
-        .label = "Path operation",
-        .beforeSource = std::string(document_.sourceText()),
-        .beforePane = document_.paneText(),
-        .selectionBefore = CaptureSelectionOffsets(document_, selected),
-    };
-  }
+  recordDirectSelectionUndo("Path operation", selected);
 
   std::optional<svg::SVGElement> referenceElement;
   if (const std::optional<svg::SVGElement> selectedParent = baseElement.parentElement();
@@ -3372,17 +3345,8 @@ bool EditorApp::unbundleCompoundPath(std::optional<svg::SVGElement> target) {
   std::vector<svg::SVGElement> replacementSelection;
   replacementSelection.reserve(split.components.size());
 
-  if (document_.hasSourceView()) {
-    unrecordedCanvasChanges_.clear();
-    (void)document_.sourceView().takePendingByteDeltas();
-    const std::array<svg::SVGElement, 1> sourceSelection = {sourcePath};
-    pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
-        .label = "Unbundle compound path",
-        .beforeSource = std::string(document_.sourceText()),
-        .beforePane = document_.paneText(),
-        .selectionBefore = CaptureSelectionOffsets(document_, sourceSelection),
-    };
-  }
+  const std::array<svg::SVGElement, 1> sourceSelection = {sourcePath};
+  recordDirectSelectionUndo("Unbundle compound path", sourceSelection);
 
   for (const Path& component : split.components) {
     svg::SVGPathElement replacement = svg::SVGPathElement::Create(document);
@@ -3396,6 +3360,21 @@ bool EditorApp::unbundleCompoundPath(std::optional<svg::SVGElement> target) {
 
   setSelection(std::move(replacementSelection));
   return true;
+}
+
+void EditorApp::recordDirectSelectionUndo(std::string_view label,
+                                          std::span<const svg::SVGElement> selected) {
+  if (undoGesture_.has_value() || !document_.hasSourceView()) {
+    return;
+  }
+  unrecordedCanvasChanges_.clear();
+  (void)document_.sourceView().takePendingByteDeltas();
+  pendingDocumentSourceUndo_ = PendingDocumentSourceUndo{
+      .label = std::string(label),
+      .beforeSource = std::string(document_.sourceText()),
+      .beforePane = document_.paneText(),
+      .selectionBefore = CaptureSelectionOffsets(document_, selected),
+  };
 }
 
 void EditorApp::recordDocumentSourceUndoOnNextFlush(std::string label,
