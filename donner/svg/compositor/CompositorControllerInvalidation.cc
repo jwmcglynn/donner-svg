@@ -571,8 +571,7 @@ std::pair<Entity, Entity> CompositorController::computeEntityRange(Registry& reg
 
   // INVARIANT: The range of a promoted plain group ends at its last painted descendant. A shorter
   // range leaves the children in a neighboring segment, which is not marked dirty when the group
-  // moves, so they stay behind during a drag (`TwoPhaseDragOfPlainGroupMovesChildren`). A
-  // descendant that is promoted itself is also drawn into the layer of the group.
+  // moves, so they stay behind during a drag (`TwoPhaseDragOfPlainGroupMovesChildren`).
   Entity lastPainting = entity;
   if (registry.all_of<donner::components::TreeComponent>(entity)) {
     donner::components::ForAllChildrenRecursive(

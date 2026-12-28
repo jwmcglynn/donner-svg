@@ -443,7 +443,8 @@ std::size_t StackBytesUsedToDrawNestedAnchors(int levels) {
     ASSERT_TRUE(hostNode.has_value());
     hostNode->appendChild(BuildDeeplyNestedAnchorChain(xmlDocument, levels));
 
-    Renderer renderer;
+    // INVARIANT: Drawing runs on the measured thread alone, at each number of levels.
+    Renderer renderer(RendererOptions{.threading = RendererThreading::Serial});
     stack.restart();
     renderer.draw(document);
     const RendererBitmap drawing = renderer.takeSnapshot();
@@ -472,7 +473,8 @@ std::size_t StackBytesUsedToRenderNestedGroups(int levels) {
     EXPECT_TRUE(parent.appendChild(leaf).has_value());
     EXPECT_TRUE(document.svgElement().appendChild(outer).has_value());
 
-    Renderer renderer;
+    // INVARIANT: Drawing runs on the measured thread alone, at each number of levels.
+    Renderer renderer(RendererOptions{.threading = RendererThreading::Serial});
     stack.restart();
     renderer.draw(document);
     const RendererBitmap drawing = renderer.takeSnapshot();

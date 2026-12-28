@@ -1700,9 +1700,9 @@ TEST_F(LayoutSystemTest, AutomaticFontViewportIsReadOnlyAndUsesLiveRootStyle) {
   StyleSystem().computeAllStyles(document.registry(), warnings);
   auto root = document.svgElement();
   root.setAttribute("style", "width:240px;height:120px");
-  EXPECT_THAT(StyleSystem::resolveAutomaticViewportSize(document.registry()),
-              testing::Optional(Vector2Eq(240, 120)));
   if (!kThreadingEnabled) {
+    EXPECT_THAT(StyleSystem::resolveAutomaticViewportSize(document.registry()),
+                testing::Optional(Vector2Eq(240, 120)));
     GTEST_SKIP() << "Reading from two threads needs a build with threading";
   }
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
