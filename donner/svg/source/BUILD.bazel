@@ -41,7 +41,10 @@ donner_cc_library(
         "NodeLengths.h",
         "SourceViewInternal.h",
     ],
-    visibility = ["//donner/svg/source/tests:__pkg__"],
+    visibility = [
+        "//donner/editor/tests:__pkg__",
+        "//donner/svg/source/tests:__pkg__",
+    ],
     deps = [
         ":source_view",
         "//donner/base",
