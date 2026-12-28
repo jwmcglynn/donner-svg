@@ -1521,6 +1521,47 @@ TEST(StylesheetTextEdit, ReachingRawRuleLimitRequiresFullParse) {
   EXPECT_THAT(atLimit, testing::Eq(std::nullopt));
 }
 
+TEST(StylesheetTextEdit, InsertedNestedRulesEqualAFullParse) {
+  constexpr std::string_view before = "a{fill:red} b{fill:red}";
+  const std::size_t offset = before.find('}');
+  const StylesheetParserOptions options{.supportsDeclaration = &SupportsFill};
+  for (const std::string_view inserted : {
+           ";@supports (fill:red){fill:blue}",
+           ";@supports (unknown:red){fill:blue}",
+           ";@media screen{fill:blue}",
+           ";@media screen{}",
+           ";@media print{fill:blue}",
+           ";@layer base{}",
+           ";& c{}",
+       }) {
+    SCOPED_TRACE(inserted);
+    std::string after(before);
+    after.insert(offset, inserted);
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    const Stylesheet original = StylesheetParser::Parse(before, warnings, options);
+    const Stylesheet full = StylesheetParser::Parse(after, warnings, options);
+    ASSERT_THAT(full.securityStats().hasNestedRule, testing::IsTrue()) << "Premise: nested rule";
+    // Without a result, the caller parses the whole stylesheet text.
+    const Stylesheet updated =
+        StylesheetParser::TryReparseTextEdit(original, before, after, {offset, 0, inserted.size()})
+            .value_or(full);
+
+    EXPECT_THAT(SelectorTexts(after, updated), ElementsAreArray(SelectorTexts(after, full)));
+    for (std::size_t i = 0; i < std::min(updated.rules().size(), full.rules().size()); ++i) {
+      EXPECT_THAT(updated.rules()[i].declarations, ElementsAreArray(full.rules()[i].declarations));
+    }
+    EXPECT_THAT(updated.rulesInAnyMedia(), testing::SizeIs(full.rulesInAnyMedia().size()));
+    EXPECT_EQ(updated.layers() == nullptr, full.layers() == nullptr);
+    const Stylesheet::SecurityStats& actual = updated.securityStats();
+    const Stylesheet::SecurityStats& expected = full.securityStats();
+    EXPECT_EQ(actual.hasNestedRule, expected.hasNestedRule);
+    EXPECT_EQ(actual.hasConditionalRule, expected.hasConditionalRule);
+    EXPECT_EQ(actual.rules, expected.rules);
+    EXPECT_EQ(actual.declarations, expected.declarations);
+    EXPECT_EQ(actual.componentValues, expected.componentValues);
+  }
+}
+
 TEST(StylesheetTextEdit, UnterminatedRuleFallsBack) {
   constexpr std::string_view before = "rect{fill:red} circle{fill:blue}";
   const std::size_t start = before.find('}');
