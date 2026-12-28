@@ -4942,6 +4942,81 @@ TEST(TextEngineScriptedTest, TextPathOverTheBidiWorkLimitIsMeasuredOnce) {
   }
 }
 
+/// Lays out \p spans, each span with a path on its own `<textPath>`, with limits on the work that
+/// orders the text and on the work that measures its paths.
+std::vector<TextRun> LayoutWithPathWork(
+    const std::vector<components::ComputedTextComponent::TextSpan>& spans,
+    std::size_t bidiRunCandidates, std::size_t pathWork) {
+  Registry registry;
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.textPathMeasurementWorkUnits = pathWork;
+  const auto family = std::make_shared<components::DocumentResourceFamilyBudget>(limits);
+  registry.ctx().emplace<components::DocumentResourceFamilyContext>(family);
+  components::ComputedTextComponent text;
+  for (auto span : spans) {
+    if (span.pathSpline) {
+      span.textPathSourceEntity = registry.create();
+    }
+    text.spans.push_back(std::move(span));
+  }
+  FontManager fonts(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fonts);
+  engine.setBidiRunCandidateLimitForTesting(bidiRunCandidates);
+  auto runs = engine.layout(text, MakeTextParams(20));
+  EXPECT_FALSE(family->securityStats().textPathMeasurementWorkRejected);
+  return runs;
+}
+
+std::vector<Vector2d> GlyphPositions(const TextRun& run) {
+  std::vector<Vector2d> positions;
+  for (const TextGlyph& glyph : run.glyphs) {
+    positions.emplace_back(glyph.xPosition, glyph.yPosition);
+  }
+  return positions;
+}
+
+TEST(TextEngineScriptedTest, TextPathBeforeFlatTextOverTheBidiWorkLimitIsMeasuredOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  auto onPath = MakeSpan("ab");
+  onPath.pathSpline = PathBuilder().moveTo(Vector2d(0.0, 0.0)).lineTo(Vector2d(200.0, 0.0)).build();
+  const std::vector<components::ComputedTextComponent::TextSpan> spans = {
+      onPath, MakeSpan("\u05D0a\u05D1b")};
+  std::size_t ordered = 0;
+  constexpr std::size_t kLimits = 256;
+  // The lowest limits refuse the flat span after the path before it is measured.
+  for (std::size_t limit = 0; limit < kLimits; ++limit) {
+    SCOPED_TRACE(limit);
+    const auto ample = LayoutWithPathWork(spans, limit, 1000);
+    // Enough to measure one line segment.
+    const auto limited = LayoutWithPathWork(spans, limit, 2);
+    ASSERT_THAT(ample, ElementsAre(RunGlyphsAre(SizeIs(2)), RunGlyphsAre(SizeIs(4))));
+    ASSERT_THAT(limited, ElementsAre(RunGlyphsAre(SizeIs(2)), RunGlyphsAre(SizeIs(4))));
+    EXPECT_THAT(limited[0].glyphs, testing::Each(GlyphIndexIs(Not(Eq(0)))));
+    EXPECT_THAT(GlyphPositions(limited[0]), Eq(GlyphPositions(ample[0])));
+    EXPECT_THAT(GlyphPositions(limited[1]), Eq(GlyphPositions(ample[1])));
+    ordered += CountBidiGlyphs(limited[1].glyphs) > 0u ? 1 : 0;
+  }
+  EXPECT_THAT(ordered, AllOf(Gt(0u), Lt(kLimits))) << "the limits must cover both orders";
+}
+
+TEST(TextEngineScriptedTest, InvalidTextPathOverTheBidiWorkLimitIsMeasuredOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  auto tooLong = MakeSpan("ab");
+  tooLong.pathSpline =
+      PathBuilder().moveTo(Vector2d(-1e308, 0.0)).lineTo(Vector2d(1e308, 0.0)).build();
+  auto onPath = MakeSpan("cd");
+  onPath.pathSpline = PathBuilder().moveTo(Vector2d(0.0, 0.0)).lineTo(Vector2d(200.0, 0.0)).build();
+  const std::vector<components::ComputedTextComponent::TextSpan> spans = {
+      tooLong, MakeSpan("\u05D0a\u05D1b"), onPath};
+  for (std::size_t limit = 0; limit < 64; ++limit) {
+    SCOPED_TRACE(limit);
+    // Enough to measure each of the two line segments once.
+    EXPECT_THAT(
+        LayoutWithPathWork(spans, limit, 4),
+        ElementsAre(RunGlyphsAre(IsEmpty()), RunGlyphsAre(SizeIs(4)), RunGlyphsAre(SizeIs(2))));
+  }
+}
+
 TEST(TextEngineScriptedTest, PreservedTabsOfBidiTextMeasureTheirStopOnce) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   class TabStopBackend : public ScriptedTextBackend {
