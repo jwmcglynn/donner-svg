@@ -682,6 +682,123 @@ TEST(EditorShellTest, CompletedPreviewHoldsAdmissionUntilItsCardRegisters) {
       << "stats=" << testing::PrintToString(worker.sampleThumbnailRenderStats());
 }
 
+namespace {
+
+/// Hold for the GPU completion of the frames a window submits.
+struct GpuCompletionHold {
+  static constexpr std::uint64_t kNothing = 0;
+  static constexpr std::uint64_t kEverything = std::numeric_limits<std::uint64_t>::max();
+  std::uint64_t completedSerial = kEverything;
+};
+
+/// Runs picker frames until every visible card shows its preview. The GPU finishes each frame only
+/// before the next one, so the frame that registered the last card is still unfinished on return.
+bool RunPickerUntilDrainedWithLastFrameHeld(gui::EditorWindow& window, EditorShell& shell,
+                                            GpuCompletionHold& hold) {
+  return tests::WaitUntil([&] {
+    hold.completedSerial = GpuCompletionHold::kEverything;
+    std::ignore = window.pollDeferredPresentation();
+    hold.completedSerial = GpuCompletionHold::kNothing;
+    shell.prepareFrame();
+    RunShellFrame(window, shell);
+    return EditorShellTestAccess::SampleThumbnailLaneDrained(shell);
+  });
+}
+
+/// Scrolls the sample picker to its last card from the next frame on, without an input event.
+/// @return Whether the picker has anything to scroll.
+bool ScrollSamplePickerToEnd() {
+  for (ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+    if (std::string_view(window->Name).find("##sample_picker_content") != std::string_view::npos) {
+      ImGui::SetScrollY(window, window->ScrollMax.y);
+      return window->ScrollMax.y > 0.0f;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+TEST(EditorShellTest, LastSampleThumbnailRequestsNoFurtherFrame) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Sample picker parks after its last preview",
+      .initialWidth = 960,
+      .initialHeight = 720,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  GpuCompletionHold hold;
+  window.setPresentationCompletionProbeForTesting([&hold] { return hold.completedSerial; });
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorShellTestAccess::SetShowSamplePicker(shell, true);
+
+  ASSERT_THAT(RunPickerUntilDrainedWithLastFrameHeld(window, shell, hold), testing::IsTrue())
+      << "stats=" << testing::PrintToString(EditorShellTestAccess::SampleThumbnailStats(shell));
+  ASSERT_THAT(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell),
+              testing::Eq(GetEditorSampleCatalog().size()));
+  const std::optional<std::uint64_t> admission =
+      EditorShellTestAccess::SampleThumbnailPresentationAdmission(shell);
+  ASSERT_THAT(admission, testing::Optional(testing::_));
+  ASSERT_THAT(window.completedPresentationAdmissionSequence(), testing::Lt(*admission))
+      << "the frame that shows the last card must still wait for the GPU";
+
+  EXPECT_THAT(window.hasPendingPresentationAdmissionWakeForTesting(), testing::IsFalse())
+      << "no card waits for this frame, so its completion must not run another one";
+}
+
+TEST(EditorShellTest, SampleCardThatAppearsBehindASlowFrameStillLoads) {
+  // This window lays the cards out in one column and is too short for all of them.
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Sample picker loads a card behind a slow frame",
+      .initialWidth = 600,
+      .initialHeight = 400,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  GpuCompletionHold hold;
+  window.setPresentationCompletionProbeForTesting([&hold] { return hold.completedSerial; });
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorShellTestAccess::SetShowSamplePicker(shell, true);
+
+  ASSERT_THAT(RunPickerUntilDrainedWithLastFrameHeld(window, shell, hold), testing::IsTrue())
+      << "stats=" << testing::PrintToString(EditorShellTestAccess::SampleThumbnailStats(shell));
+  const std::size_t generatedBefore = EditorShellTestAccess::SampleThumbnailGeneratedCount(shell);
+  ASSERT_THAT(generatedBefore, testing::Lt(GetEditorSampleCatalog().size()))
+      << "a card must be left to scroll into view";
+
+  // New cards appear while the GPU still works on the frame that shows the last loaded card.
+  ASSERT_THAT(ScrollSamplePickerToEnd(), testing::IsTrue());
+  shell.prepareFrame();
+  RunShellFrame(window, shell);
+  ASSERT_THAT(EditorShellTestAccess::SampleThumbnailLaneDrained(shell), testing::IsFalse())
+      << "the scroll must bring a card without a preview into view";
+  EXPECT_THAT(window.hasPendingPresentationAdmissionWakeForTesting(), testing::IsTrue())
+      << "the new card waits for the slow frame, so its completion must run another one";
+
+  // Model the demand-driven loop: draw only for a due idle timer or a new wake.
+  std::uint64_t consumedWake = window.wakeEventLoopRequestSerialForTesting();
+  hold.completedSerial = GpuCompletionHold::kEverything;
+  const bool loaded = tests::WaitUntil([&] {
+    window.pollIdleGpu();
+    std::ignore = window.pollDeferredPresentation();
+    const std::uint64_t wake = window.wakeEventLoopRequestSerialForTesting();
+    if (wake != consumedWake || shell.nextIdleWakeSeconds().has_value()) {
+      consumedWake = wake;
+      shell.prepareFrame();
+      RunShellFrame(window, shell);
+    }
+    return EditorShellTestAccess::SampleThumbnailLaneDrained(shell);
+  });
+  EXPECT_THAT(loaded, testing::IsTrue())
+      << "stats=" << testing::PrintToString(EditorShellTestAccess::SampleThumbnailStats(shell));
+  EXPECT_THAT(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell),
+              testing::Gt(generatedBefore));
+}
+
 TEST(EditorShellTest, InputFramesLeaveActiveSamplePreviewRunning) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "Sample picker active preview input test",
