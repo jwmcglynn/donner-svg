@@ -156,6 +156,17 @@ TEST(AttributePlans, ForbiddenCharacterHasNoPlan) {
   EXPECT_THAT(view.planAttributeChange(element, "stroke", "a\0b"sv), Eq(std::nullopt));
 }
 
+/// The canvas refuses the same names.
+TEST(AttributePlans, InvalidNameHasNoPlan) {
+  SourceView view = OpenView(DocumentWith("<rect/>"));
+  SVGElement element = view.document().svgElement().lastChild().value();
+  for (const std::string_view name : {"", "a b", "a=b", "1a", "-a", "a;b", "a\x80"}) {
+    SCOPED_TRACE(name);
+    EXPECT_THAT(view.planAttributeChange(element, name, "blue"), Eq(std::nullopt));
+    EXPECT_FALSE(element.setAttribute(name, "blue").has_value());
+  }
+}
+
 TEST(AttributePlans, ElementOutsideTheSourceHasNoPlan) {
   SourceView view = OpenView(DocumentWith("<rect/>"));
   const SVGElement created = SVGElement::CreateElement(view.document(), "rect").value();
