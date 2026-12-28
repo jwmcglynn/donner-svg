@@ -54,6 +54,7 @@ donner_cc_library(
     name = "text_backend",
     hdrs = [
         "FontDataUtils.h",
+        "NonSpacing.h",
         "OpenTypeBaseTable.h",
         "VerticalOrientation.h",
     ],

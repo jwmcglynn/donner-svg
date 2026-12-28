@@ -54,6 +54,7 @@
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/text/BidiParagraph.h"
 #include "donner/svg/text/GraphemeBreak.h"
+#include "donner/svg/text/NonSpacing.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/VerticalOrientation.h"
 #ifdef DONNER_TEXT_ENABLED
@@ -278,58 +279,6 @@ FontHandle selectBackendSafeFont(const TextBackend& backend, FontManager& fontMa
   return font;
 }
 
-struct PositioningCodepointInterval {
-  uint32_t first;
-  uint32_t last;
-};
-
-/// Combining characters that share the position of their base character. Some of the ranges cover a
-/// whole block or most of one, whatever the general category of each character.
-constexpr std::array<PositioningCodepointInterval, 17> kPositioningCombiningIntervals = {{
-    {0x0300, 0x036F},
-    {0x0483, 0x0489},
-    {0x0591, 0x05C7},
-    {0x0610, 0x061A},
-    {0x064B, 0x065F},
-    {0x0670, 0x0670},
-    {0x06D6, 0x06ED},
-    {0x0730, 0x074A},
-    {0x0E31, 0x0E31},
-    {0x0E34, 0x0E3A},
-    {0x0EB1, 0x0EB1},
-    {0x0EB4, 0x0EBC},
-    {0x1AB0, 0x1AFF},
-    {0x1DC0, 0x1DFF},
-    {0x20D0, 0x20FF},
-    {0x3099, 0x309A},
-    {0xFE20, 0xFE2F},
-}};
-
-bool IsPositioningCombiningCodepoint(uint32_t cp) {
-  return std::any_of(kPositioningCombiningIntervals.begin(), kPositioningCombiningIntervals.end(),
-                     [cp](const PositioningCodepointInterval& interval) {
-                       return cp >= interval.first && cp <= interval.last;
-                     });
-}
-
-bool IsPositioningJoiner(uint32_t cp) {
-  return cp == 0x200C || cp == 0x200D || cp == 0x034F;
-}
-
-bool IsPositioningVariationSelector(uint32_t cp) {
-  return (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xE0100 && cp <= 0xE01EF);
-}
-
-/**
- * Existing nonspacing classification used to keep shaping input intact at
- * positioning boundaries. These codepoints still consume addressable source slots.
- * Includes combining marks, zero-width joiners, and variation selectors.
- */
-bool isNonSpacing(uint32_t cp) {
-  return IsPositioningCombiningCodepoint(cp) || IsPositioningJoiner(cp) ||
-         IsPositioningVariationSelector(cp);
-}
-
 /// Existing shaping treats line feeds and tabs as blanks while retaining source byte offsets.
 bool IsBlankShapingControl(char32_t cp) {
   return cp == '\n' || cp == '\t';
@@ -337,7 +286,7 @@ bool IsBlankShapingControl(char32_t cp) {
 
 /// Identifies the same typographic interior for shaping and paragraph boundaries.
 bool IsTypographicMiddle(uint32_t cp, size_t position, bool previousJoiner) {
-  return position != 0 && (isNonSpacing(cp) || previousJoiner);
+  return position != 0 && (IsNonSpacingCodepoint(cp) || previousJoiner);
 }
 
 Path transformPath(const Path& spline, const Transform2d& transform) {
@@ -4233,7 +4182,7 @@ ApiCharacterIndexMappings BuildApiCharacterIndexMappings(std::string_view text,
     const bool startsCluster =
         std::find(shapedClusterStarts.begin() + start, shapedClusterStarts.begin() + position, 1) !=
         shapedClusterStarts.begin() + position;
-    if (startsCluster && !isNonSpacing(codepoint)) {
+    if (startsCluster && !IsNonSpacingCodepoint(codepoint)) {
       seenClusterStart = true;
       firstUnit = result.firstUnitByUnit.size();
     }
@@ -4840,7 +4789,7 @@ size_t ClusterEnd(std::string_view text, size_t start, size_t end) {
   while (position < end) {
     size_t next = position;
     const uint32_t codepoint = decodeUtf8(text, next);
-    if (!isNonSpacing(codepoint) && previous != 0x200D) {
+    if (!IsNonSpacingCodepoint(codepoint) && previous != 0x200D) {
       break;
     }
     previous = codepoint;
@@ -5601,8 +5550,9 @@ private:
     size_t next = first + 1;
     while (next < end && byteAt(next) < limit) {
       const auto candidate = orientationKey(text, next);
-      homogeneous &= candidate.first == key.first &&
-                     (isNonSpacing(characters[next].codepoint) || candidate.second == key.second);
+      homogeneous &=
+          candidate.first == key.first &&
+          (IsNonSpacingCodepoint(characters[next].codepoint) || candidate.second == key.second);
       ++next;
     }
     return {next, homogeneous ? std::optional(key.second ? TextOrientation::Sideways
@@ -5756,7 +5706,7 @@ private:
     const uint32_t current = static_cast<uint32_t>(characters.size());
     const bool continues = current > paragraphs.back().first && !BidiParagraph::IsControl(cp) &&
                            !BidiParagraph::IsControl(characters.back().codepoint) &&
-                           isNonSpacing(cp);
+                           IsNonSpacingCodepoint(cp);
     const uint32_t group = continues ? characters.back().positioningGroup : current;
     characters.push_back({spanIndex, static_cast<uint32_t>(source.size()), sourceByte, position, cp,
                           static_cast<uint32_t>(paragraphs.size() - 1)});
@@ -6528,7 +6478,7 @@ uint32_t ShapingPositioningCluster(const TextBackend::ShapedGlyph& glyph, std::s
                                    std::optional<uint32_t> previous) {
   if (previous && glyph.cluster < text.size() && glyph.xAdvance == 0.0) {
     size_t byte = glyph.cluster;
-    if (isNonSpacing(decodeUtf8(text, byte))) {
+    if (IsNonSpacingCodepoint(decodeUtf8(text, byte))) {
       return *previous;
     }
   }
