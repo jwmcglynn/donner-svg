@@ -734,9 +734,6 @@ public:
    *
    * If \p newNode is already in the tree, it is first removed from its parent before reinsertion.
    *
-   * @pre \p newNode must not be an ancestor of this element (inserting a parent as a child of its
-   * descendant would create a cycle, which is undefined behavior).
-   *
    * @param newNode New node to insert.
    * @param referenceNode A child of this node to insert \p newNode before, or \c std::nullopt.
    * @return Success, or a \ref DomError (\ref DomErrorType::WrongDocumentError,
