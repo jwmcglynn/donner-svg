@@ -6162,9 +6162,6 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       }
     }
 
-    // Render pattern subtrees and set paint before pushing filter stages so
-    // `FillPaint` and `StrokePaint` inputs can rasterize the target element's
-    // resolved fill/stroke paint across the filter region.
     const bool drawsElement = instance.visible && !filterHidesElement && !cullDraw;
     renderPaintPatterns(view, registry, instance, drawsElement);
 
@@ -6336,9 +6333,6 @@ void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& 
   const bool cullDraw =
       shouldCullRangeDraw(registry, instance, style, filterHidesElement, insideFilterLayer);
 
-  // Render pattern subtrees and set paint before pushing filter stages so
-  // `FillPaint` and `StrokePaint` inputs can rasterize the target element's
-  // resolved fill/stroke paint across the filter region.
   const bool drawsElement = instance.visible && !filterHidesElement && !cullDraw;
   renderPaintPatterns(view, registry, instance, drawsElement);
 
@@ -7309,7 +7303,9 @@ RendererDriver::MaskLayerContext RendererDriver::resolveMaskLayerContext(
   context.fillBox = RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d());
   context.strokeBox =
       components::ShapeSystem().getStrokeBounds(styleHandle).value_or(context.fillBox);
-  context.viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
+  // SPEC: CSS Masking 1, sections 7.5 and 7.6: `view-box` starts at the origin of the coordinate
+  // system of the `viewBox` attribute, whatever its `min-x` and `min-y`.
+  context.viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry)).toOrigin();
   context.surfaceFromEntity = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
   context.coverBox =
       MaskCoverBox(context.viewBox, context.strokeBox,

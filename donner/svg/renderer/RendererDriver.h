@@ -770,6 +770,10 @@ private:
    * stroke, and, when \p drawsElement, those of its text spans' own patterns. When the element is
    * not drawn the span pattern content is skipped instead, so the view stays in step with the
    * instances and no span tile is left staged for a later draw.
+   *
+   * Call this and set the paint before pushing the filter stages of \p instance. The `FillPaint`
+   * and `StrokePaint` inputs of a filter then rasterize the resolved paint across the filter
+   * region.
    */
   void renderPaintPatterns(RenderingInstanceView& view, Registry& registry,
                            const components::RenderingInstanceComponent& instance,
