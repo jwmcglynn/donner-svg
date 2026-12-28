@@ -98,7 +98,10 @@ donner_cc_library(
         ":webp_enabled": ["DONNER_WEBP_ENABLED"],
         "//conditions:default": [],
     }),
-    visibility = ["//donner/svg:__subpackages__"],
+    visibility = [
+        "//donner/svg:__subpackages__",
+        "//tools/mcp-servers/editor-control:__pkg__",
+    ],
     deps = [
         ":gif_animation",
         ":image_resource",
