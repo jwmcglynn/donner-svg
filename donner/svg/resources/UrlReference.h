@@ -55,9 +55,10 @@ std::uint64_t BaseUrlBytesReadForTesting();
 
 /**
  * Get the URL of the document that \p reference names, in the form that \ref IsSameDocumentUrl
- * compares: resolved against \p base, without the fragment, and with the characters
- * percent-encoded that the URL parser encodes in a path or a query. Existing escapes stay as they
- * are, because `a%2Fb` and `a/b` are different URLs. Resolving the result again does not change it.
+ * compares: resolved against \p base, without the fragment, with a lowercase scheme and host, and
+ * with the characters percent-encoded that the URL parser encodes in a path or a query. Existing
+ * escapes stay as they are, because `a%2Fb` and `a/b` are different URLs. Resolving the result
+ * again does not change it.
  *
  * @param base Result of this function for the resource containing the reference, or empty if its
  *   URL is not known.
@@ -71,8 +72,9 @@ inline constexpr std::size_t kMaximumDocumentReferenceBytes = 4096;
 
 /**
  * Whether \p reference names the document at \p documentUrl, whatever its fragment is. This is the
- * only place that decides it. URLs that differ in anything else, such as the query or the case of a
- * letter, are different documents, even if a server gives the same file for both.
+ * only place that decides it. URLs that differ in anything else, such as the query, the case of the
+ * path or a port that is the default, are different documents, even if a server gives the same file
+ * for both.
  *
  * @param documentUrl Result of \ref ResolveDocumentUrl. If it is empty, the result is false.
  * @param reference Reference in that document. If it or \p documentUrl is longer than

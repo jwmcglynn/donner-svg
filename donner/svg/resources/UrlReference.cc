@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <span>
 #include <vector>
 
+#include "donner/base/StringUtils.h"
 #include "donner/base/Utils.h"
 #include "donner/base/encoding/UrlDecode.h"
 
@@ -226,6 +228,25 @@ void AppendPercentEncoded(std::string& result, std::string_view text, std::strin
   }
 }
 
+/// Change the scheme and the host of \p url to lowercase. URLs that differ only there are equal.
+// SPEC: https://www.rfc-editor.org/rfc/rfc3986#section-6.2.2.1. The rest of the URL has case.
+void LowercaseSchemeAndHost(std::string& url) {
+  const auto lowercase = [&url](std::string_view part) {
+    const auto begin = url.begin() + (part.data() - url.data());
+    std::transform(begin, begin + static_cast<std::ptrdiff_t>(part.size()), begin,
+                   [](char c) { return StringUtils::ToLowerAscii(c); });
+  };
+  const UrlComponents components = SplitUrl(url);
+  if (components.scheme.has_value()) {
+    lowercase(*components.scheme);
+  }
+  if (components.authority.has_value()) {
+    const std::size_t userEnd = components.authority->rfind('@');
+    lowercase(userEnd == std::string_view::npos ? *components.authority
+                                                : components.authority->substr(userEnd + 1));
+  }
+}
+
 std::uint64_t& BaseUrlBytesRead() {
   thread_local std::uint64_t bytes = 0;
   return bytes;
@@ -300,6 +321,7 @@ std::string ResolveDocumentUrl(std::string_view base, std::string_view reference
     encoded += '?';
     AppendPercentEncoded(encoded, url.substr(queryStart + 1), kEncodedInQuery);
   }
+  LowercaseSchemeAndHost(encoded);
   return ResolveUrlReference(base, encoded).value_or("");
 }
 
