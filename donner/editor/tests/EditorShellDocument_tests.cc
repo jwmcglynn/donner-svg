@@ -799,6 +799,82 @@ TEST(EditorShellTest, OpenSaveAndRevertUpdateDocumentAndSourceState) {
   EXPECT_NE(EditorShellTestAccess::Source(shell).getText().find("opened"), std::string::npos);
 }
 
+/// Replace the first \p from in the source pane, as a user does.
+void ReplaceInSourcePane(EditorShell& shell, std::string_view from, std::string_view to) {
+  TextEditor& pane = EditorShellTestAccess::Source(shell);
+  const std::size_t offset = pane.getText().find(from);
+  ASSERT_THAT(offset, testing::Ne(std::string::npos)) << from;
+  pane.setSelection(pane.getCoordinatesAtByteOffset(offset),
+                    pane.getCoordinatesAtByteOffset(offset + from.size()));
+  pane.insertText(to);
+}
+
+/// Edit the opened file, whose text is \p source, and save it.
+void ExpectEditAppliesInPlaceAndSaves(EditorShell& shell, const std::filesystem::path& path,
+                                      std::string source) {
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_THAT(EditorShellTestAccess::Source(shell).getText(), testing::Eq(source));
+  const std::uint64_t generation = app.document().documentGeneration();
+
+  ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, "red", "blue"));
+  std::string error;
+  EXPECT_THAT(EditorShellTestAccess::TrySavePath(shell, path.string(), &error), testing::IsTrue())
+      << error;
+
+  source.replace(source.find("red"), 3, "blue");
+  EXPECT_THAT(ReadTextFile(path), testing::Eq(source));
+  EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation))
+      << "the edit read the whole document";
+  EXPECT_THAT(app.isDirty(), testing::IsFalse());
+}
+
+constexpr std::string_view kRedRectSvg =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" fill="red"/></svg>)svg";
+
+TEST(EditorShellTest, EditAndSaveKeepTheEndingOfTheFile) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  const std::filesystem::path path = TempPathForTest("file_ending.svg");
+
+  for (const std::string_view ending : {"", "\n", "\n\n\n", "\r\n"}) {
+    SCOPED_TRACE(testing::PrintToString(ending));
+    const std::string source = std::string(kRedRectSvg) + std::string(ending);
+    WriteTextFile(path, source);
+    std::string error;
+    ASSERT_THAT(EditorShellTestAccess::TryOpenPath(shell, path.string(), &error), testing::IsTrue())
+        << error;
+    ExpectEditAppliesInPlaceAndSaves(shell, path, source);
+  }
+}
+
+TEST(EditorShellTest, Utf16FileOpensAsTheTextOfTheDocument) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  const std::string source = std::string(kRedRectSvg) + "\n";
+  std::string utf16 = "\xFF\xFE";
+  for (const char ch : source) {
+    utf16.push_back(ch);
+    utf16.push_back('\0');
+  }
+  const std::filesystem::path path = TempPathForTest("utf16.svg");
+
+  EditorShell shell(window, OptionsWithSource(utf16, path.string()));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  ExpectEditAppliesInPlaceAndSaves(shell, path, source);
+
+  WriteTextFile(path, utf16);
+  std::string error;
+  ASSERT_THAT(EditorShellTestAccess::TryOpenPath(shell, path.string(), &error), testing::IsTrue())
+      << error;
+  ExpectEditAppliesInPlaceAndSaves(shell, path, source);
+}
+
 TEST(EditorShellTest, GroupDispatchFlushesAtomicallyAndDeferredSampleWaitsForQueuedEdits) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
@@ -1604,7 +1680,7 @@ TEST(EditorShellTest, StaleTransformAnnotationResultKeepsRefreshPending) {
   EXPECT_THAT(app.document().document().sourceVersion(), testing::Gt(sourceVersion));
   EXPECT_THAT(app.document().nonTransformRevision(), testing::Eq(revision));
   TextEditor& source = EditorShellTestAccess::Source(shell);
-  source.setText(internal::CanonicalizeForTextEditor(app.document().document().source()));
+  source.setText(app.document().document().source());
   source.resetTextChanged();
   source.beginSourceStyleDecorationRefresh(app.document().documentGeneration(), revision);
   EditorShellTestAccess::UpdateSourceStyleDecorations(shell);
@@ -1629,7 +1705,7 @@ TEST(EditorShellTest, SourceStyleDecorationsDiscardReplacedDocumentResult) {
 
   ASSERT_TRUE(EditorShellTestAccess::App(shell).document().loadFromString(kStyledSvg));
   TextEditor& source = EditorShellTestAccess::Source(shell);
-  source.setText(internal::CanonicalizeForTextEditor(kStyledSvg));
+  source.setText(kStyledSvg);
   source.resetTextChanged();
   EditorShellTestAccess::UpdateSourceStyleDecorations(shell);
   EXPECT_FALSE(EditorShellTestAccess::StyleSourceDecorationsValid(shell));
@@ -1641,7 +1717,7 @@ TEST(EditorShellTest, SourceStyleDecorationsDiscardReplacedDocumentResult) {
 </svg>
 )svg";
   ASSERT_TRUE(EditorShellTestAccess::App(shell).document().loadFromString(kReplacementSvg));
-  source.setText(internal::CanonicalizeForTextEditor(kReplacementSvg));
+  source.setText(kReplacementSvg);
   source.resetTextChanged();
 
   ASSERT_TRUE(WaitForStyleSourceDecorations(shell));

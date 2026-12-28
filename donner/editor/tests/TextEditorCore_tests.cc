@@ -160,16 +160,24 @@ TEST(TextBufferTests, CountLeadingWhitespaceStopsAtFirstNonWhitespace) {
   EXPECT_EQ(details::CountLeadingWhitespace(Line(), 4), 0);
 }
 
-TEST(TextBufferTests, SetTextKeepsAtLeastOneLineAndDropsTrailingNewline) {
-  TextBuffer buffer;
+TEST(TextBufferTests, SetTextKeepsEveryByte) {
+  for (const auto& [text, lineCount] : std::initializer_list<std::pair<std::string_view, int>>{
+           {"", 1},
+           {"abc", 1},
+           {"abc\n", 2},
+           {"abc\n\n\n", 4},
+           {"abc\r\n", 2},
+           {"abc\r\ndef\r\n\r\n", 4},
+           {"\n", 2},
+       }) {
+    SCOPED_TRACE(testing::PrintToString(text));
+    TextBuffer buffer;
+    buffer.setText(text);
 
-  buffer.setText("");
-  EXPECT_EQ(buffer.getTotalLines(), 1);
-  EXPECT_THAT(buffer.getText(), IsEmpty());
-
-  buffer.setText("abc\n");
-  EXPECT_EQ(buffer.getTotalLines(), 1);
-  EXPECT_THAT(buffer.getText(), Eq("abc"));
+    EXPECT_THAT(buffer.getText(), Eq(text));
+    EXPECT_THAT(buffer.byteLength(), Eq(text.size()));
+    EXPECT_THAT(buffer.getTotalLines(), Eq(lineCount));
+  }
 }
 
 TEST(TextBufferTests, GetTextRangeHandlesInvalidEmptyReversedAndExclusiveEnd) {
@@ -197,7 +205,7 @@ TEST(TextBufferTests, InsertTextAtHandlesCarriageReturnsAndIndentModes) {
 
   EXPECT_EQ(buffer.insertTextAt(where, "\r\n}", /*indent=*/true), 1);
 
-  EXPECT_THAT(buffer.getText(), Eq("  head\n}tail"));
+  EXPECT_THAT(buffer.getText(), Eq("  head\r\n}tail"));
   EXPECT_EQ(where, Coordinates(1, 1));
 
   buffer.setText("    headtail");
@@ -221,8 +229,8 @@ TEST(TextBufferTests, InsertTextAtHandlesCarriageReturnsAndIndentModes) {
 
   EXPECT_EQ(buffer.insertTextAt(where, "\n\rchild", /*indent=*/true), 1);
 
-  EXPECT_THAT(buffer.getText(), Eq("  head\n  childtail"));
-  EXPECT_EQ(where, Coordinates(1, 7));
+  EXPECT_THAT(buffer.getText(), Eq("  head\n  \rchildtail"));
+  EXPECT_EQ(where, Coordinates(1, 8));
 }
 
 TEST(TextBufferTests, InsertTextAtClampsCharacterIndexPastLineEnd) {
@@ -1296,6 +1304,17 @@ TEST_F(TextEditorCoreTests, InsertTextWithIndentUnindentsClosingBrace) {
                         Field("replacement", &SourceEditIntent::replacement, std::string("\n}")))));
 }
 
+TEST_F(TextEditorCoreTests, InsertTextDropsCarriageReturnsFromTheTextAndItsIntent) {
+  editor_.setText("ad");
+  editor_.setCursorPosition(Coordinates(0, 1));
+
+  editor_.insertText("b\r\nc\r\n");
+
+  EXPECT_THAT(editor_.getText(), Eq("ab\nc\nd"));
+  EXPECT_THAT(editor_.takePendingSourceEditIntents(),
+              ElementsAre(SourceEditIntentIs(1, 0, "b\nc\n", SourceEditIntentKind::Insert)));
+}
+
 TEST_F(TextEditorCoreTests, OpeningBraceCompletionCreatesIndentedClosingBrace) {
   editor_.setText("  ");
   editor_.setCompleteBraces(true);
@@ -1700,6 +1719,18 @@ TEST_F(TextEditorCoreTests, UndoReplaceRestoresOriginalSelectionText) {
   EXPECT_THAT(editor_.getText(), Eq("hello there"));
 }
 
+TEST_F(TextEditorCoreTests, UndoAndRedoKeepCarriageReturns) {
+  editor_.setText("one\r\ntwo\r\nthree\r\n");
+  editor_.setSelection(Coordinates(0, 1), Coordinates(2, 2));
+  editor_.insertText("");
+  ASSERT_THAT(editor_.getText(), Eq("oree\r\n"));
+
+  editor_.undo();
+  EXPECT_THAT(editor_.getText(), Eq("one\r\ntwo\r\nthree\r\n"));
+  editor_.redo();
+  EXPECT_THAT(editor_.getText(), Eq("oree\r\n"));
+}
+
 TEST_F(TextEditorCoreTests, MultiStepUndoUnwindsSeveralEditsInOrder) {
   editor_.setText("");
   editor_.setCompleteBraces(false);
@@ -1872,6 +1903,12 @@ TEST_F(TextEditorCoreTests, ApplyExternalSourceEditReplacesBytesWithoutUndo) {
   EXPECT_FALSE(editor_.canUndo());
   EXPECT_FALSE(editor_.hasPendingSourceEditIntents());
   EXPECT_FALSE(editor_.isTextChanged());
+}
+
+TEST_F(TextEditorCoreTests, ApplyExternalSourceEditKeepsCarriageReturns) {
+  editor_.setText("a\r\nd\r\n");
+  editor_.applyExternalSourceEdit(/*offset=*/3, /*removedLength=*/0, "b\r\nc\r\n");
+  EXPECT_THAT(editor_.getText(), Eq("a\r\nb\r\nc\r\nd\r\n"));
 }
 
 TEST_F(TextEditorCoreTests, ApplyExternalSourceEditDropsUndoRecordsForThePreviousText) {
