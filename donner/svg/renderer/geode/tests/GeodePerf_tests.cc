@@ -1542,6 +1542,29 @@ TEST_F(GeodePerfTest, SiblingSurfaces_FrameTakesOneSubmissionAndNoQueueWait) {
   }
 }
 
+/// Passes over a large target close a command buffer before the pass bound does: four masks record
+/// thirteen passes, few enough for one buffer on a small canvas, and take two on this one.
+TEST_F(GeodePerfTest, SiblingSurfaces_LargeCanvasClosesCommandBuffersSooner) {
+  auto device = sharedDevice();
+  ASSERT_THAT(device, testing::NotNull()) << "GeodeDevice::CreateHeadless failed";
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(SiblingSurfacesSvg(SiblingSurfaceKind::Masks, 4), sink);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+
+  RendererGeode renderer(device);
+  document.setCanvasSize(640, 320);
+  renderer.draw(document);
+  EXPECT_THAT(renderer.lastFrameTimings().counters.commandBuffers, testing::Eq(1u));
+
+  document.setCanvasSize(3072, 1536);
+  renderer.draw(document);
+  const geode::GeodeCounters large = renderer.lastFrameTimings().counters;
+  printCounters(::testing::UnitTest::GetInstance()->current_test_info()->name(), large);
+  EXPECT_THAT(large.commandBuffers, testing::Eq(2u));
+  EXPECT_THAT(large.submits, testing::Eq(1u));
+}
+
 /// Three patterns with tiles of one size: two fill rects and the third strokes a rect. The three
 /// tiles share one pool bucket, so each keeps its texture only because the pool hands a bucket's
 /// textures out in the order the previous frame took them. Each pattern has one consumer: a pattern
