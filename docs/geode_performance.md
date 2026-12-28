@@ -630,16 +630,20 @@ appends command buffers of its own, closing one every `kMaxPassesPerCommandBuffe
 (`GeodeFilterEngine`), so a pathological graph cannot build one unbounded command buffer.
 
 `RendererGeode::endFrame` submits all of the frame's command buffers together, in recording order,
-with two exceptions. A frame that already holds `kMaxFrameCommandBuffersPerSubmission` (16)
-command buffers splits before the next one (`splitFrameSubmission`): it submits what it holds and,
-on Vulkan, waits for the queue to go idle before recording continues. On native Metal, it waits for
-the previous split submission before issuing another (`GeodeDevice::waitForSplitSubmissionRoom`),
-keeping at most one split submission in flight (soft 2x allocated-texture-memory ceiling per
-renderer, plus brief driver release lag). The browser backend skips synchronous split waiting so
-its main thread never blocks on a GPU wait under document access. A memory-limited filter budget
-that must free retained bytes before admitting another filter splits the frame the same way
-(`submitFilterBudgetChunk`). Snapshot readback is an explicit capture with its own submission,
-outside the frame's.
+with two exceptions. A frame that already holds the most command buffers one submission carries
+splits before the next one (`splitFrameSubmission`): it submits what it holds and, on Vulkan, waits
+for the queue to go idle before recording continues. That limit is 64 on Vulkan
+(`kMaxVulkanFrameCommandBuffersPerSubmission`), so a frame of up to 31 masks, or 63 layers, that
+records nothing else reaches the queue once and does not wait. It is 16 on every other device
+(`kMaxFrameCommandBuffersPerSubmission`). Native Metal and the browser do not drain the queue at a
+split; a device whose backend is unknown does (`GeodeDevice::requiresChunkBoundaryFilterSync`). On
+native Metal, a split waits for the previous split submission before issuing another
+(`GeodeDevice::waitForSplitSubmissionRoom`), keeping at most one split submission in flight (soft
+2x allocated-texture-memory ceiling per renderer, plus brief driver release lag). The browser
+backend skips synchronous split waiting so its main thread never blocks on a GPU wait under document
+access. A memory-limited filter budget that must free retained bytes before admitting another filter
+splits the frame the same way (`submitFilterBudgetChunk`). Snapshot readback is an explicit capture
+with its own submission, outside the frame's.
 
 ## Frame Boundaries and Deferred Releases {#GeodePerformanceFrameBoundaries}
 
