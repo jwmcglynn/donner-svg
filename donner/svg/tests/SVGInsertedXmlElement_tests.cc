@@ -298,6 +298,41 @@ TEST(SVGInsertedXmlElement, MoveKeepsTypedValuesAndUnknownElements) {
   EXPECT_THAT(rect.width(), Eq(Lengthd(7)));
 }
 
+// The texts around the removed element are one text in the source, so the children are matched by
+// name and ID.
+TEST(SVGInsertedXmlElement, ReinsertedChildrenKeepTheirIdentity) {
+  std::string children = R"(<rect id="same"/><circle id="same"/><rect id="same"/><rect id=""/>)";
+  constexpr int kElements = 5000;
+  for (int i = 0; i < kElements; ++i) {
+    children += "<b/>";
+  }
+  for (int i = 0; i < kElements; ++i) {
+    children += "<b id=\"i" + std::to_string(i) + "\"/>";
+  }
+  SVGDocument document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g">x<a/>y)" +
+                                  children + "</g></svg>");
+  SVGElement group = *document.querySelector("#g");
+  group.remove();
+  group.firstChild()->remove();
+  std::vector<SVGElement> withId;
+  for (std::optional<SVGElement> child = group.firstChild(); child; child = child->nextSibling()) {
+    if (!child->id().empty()) {
+      withId.push_back(*child);
+    }
+  }
+  ASSERT_THAT(withId, testing::SizeIs(kElements + 3));
+
+  document.svgElement().appendChild(group);
+  std::vector<SVGElement> after;
+  for (std::optional<SVGElement> child = group.firstChild(); child; child = child->nextSibling()) {
+    if (!child->id().empty()) {
+      after.push_back(*child);
+    }
+  }
+  EXPECT_TRUE(after == withId);
+  EXPECT_THAT(document.source(), testing::HasSubstr(">xy" + children + "</g>"));
+}
+
 TEST(SVGInsertedXmlElement, TextChangeUpdatesEmptyRules) {
   SVGDocument document =
       ParseSVG(Source(R"(<style>wrapper:empty + rect { stroke-width: 7 }</style><rect id="r"/>)"));

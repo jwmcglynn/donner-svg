@@ -1642,36 +1642,19 @@ void SyncValueFromParsed(XMLNode& target, const XMLNode& parsedNode,
   }
 }
 
-std::optional<RcString> ElementId(const XMLNode& node) {
+/// Name and ID of an element.
+using ElementKey = std::pair<XMLQualifiedName, RcString>;
+
+/// Get the name and ID of \p node, if it is an element with an ID.
+std::optional<ElementKey> ElementKeyOf(const XMLNode& node) {
   if (node.type() != XMLNode::Type::Element) {
     return std::nullopt;
   }
-
-  return node.getAttribute("id");
-}
-
-std::optional<std::size_t> FindReusableChild(const XMLNode& parsedChild,
-                                             const std::vector<XMLNode>& oldChildren,
-                                             const std::vector<bool>& usedChildren) {
-  std::optional<RcString> parsedId = ElementId(parsedChild);
-  if (!parsedId.has_value() || parsedId->empty()) {
+  std::optional<RcString> id = node.getAttribute("id");
+  if (!id.has_value() || id->empty()) {
     return std::nullopt;
   }
-
-  for (std::size_t index = 0; index < oldChildren.size(); ++index) {
-    if (usedChildren[index]) {
-      continue;
-    }
-
-    const XMLNode& oldChild = oldChildren[index];
-    std::optional<RcString> oldId = ElementId(oldChild);
-    if (oldChild.type() == parsedChild.type() && oldChild.tagName() == parsedChild.tagName() &&
-        oldId.has_value() && *oldId == *parsedId) {
-      return index;
-    }
-  }
-
-  return std::nullopt;
+  return ElementKey{node.tagName(), std::move(*id)};
 }
 
 bool HasCompatibleNodeIdentity(const XMLNode& target, const XMLNode& parsedNode);
@@ -1742,6 +1725,46 @@ std::optional<std::size_t> FindUntouchedChild(
   return it->second;
 }
 
+/// Pair the parsed children that have no match yet with existing elements that have the same name
+/// and ID, each in document order.
+void MatchChildrenById(const XMLNode& parsedTarget, ChildMatches& matches) {
+  std::map<ElementKey, std::vector<std::size_t>> oldIndexesByKey;
+  std::vector<std::pair<std::size_t, ElementKey>> wanted;
+  std::size_t position = 0;
+  for (std::optional<XMLNode> parsed = parsedTarget.firstChild(); parsed;
+       parsed = parsed->nextSibling(), ++position) {
+    if (!matches.oldIndexes[position]) {
+      if (std::optional<ElementKey> key = ElementKeyOf(*parsed)) {
+        oldIndexesByKey.try_emplace(*key);
+        wanted.emplace_back(position, std::move(*key));
+      }
+    }
+  }
+  if (wanted.empty()) {
+    return;
+  }
+
+  // INVARIANT: Look at each existing child once. Searching all of them for each parsed child takes
+  // quadratic time. The last index of each list is the first in document order.
+  for (std::size_t index = matches.oldChildren.size(); index-- > 0;) {
+    if (!matches.reused[index]) {
+      if (const std::optional<ElementKey> key = ElementKeyOf(matches.oldChildren[index])) {
+        if (const auto it = oldIndexesByKey.find(*key); it != oldIndexesByKey.end()) {
+          it->second.push_back(index);
+        }
+      }
+    }
+  }
+  for (const auto& [parsedPosition, key] : wanted) {
+    std::vector<std::size_t>& oldIndexes = oldIndexesByKey.at(key);
+    if (!oldIndexes.empty()) {
+      matches.oldIndexes[parsedPosition] = oldIndexes.back();
+      matches.reused[oldIndexes.back()] = true;
+      oldIndexes.pop_back();
+    }
+  }
+}
+
 /**
  * Pair each child of \p parsedTarget with the child of \p target it came from.
  *
@@ -1775,17 +1798,7 @@ ChildMatches MatchChildren(const XMLNode& target, const XMLNode& parsedTarget,
     matches.oldIndexes.push_back(index);
   }
 
-  std::size_t position = 0;
-  for (std::optional<XMLNode> parsed = parsedTarget.firstChild(); parsed;
-       parsed = parsed->nextSibling(), ++position) {
-    std::optional<std::size_t>& index = matches.oldIndexes[position];
-    if (!index) {
-      index = FindReusableChild(*parsed, matches.oldChildren, matches.reused);
-      if (index) {
-        matches.reused[*index] = true;
-      }
-    }
-  }
+  MatchChildrenById(parsedTarget, matches);
   return matches;
 }
 
