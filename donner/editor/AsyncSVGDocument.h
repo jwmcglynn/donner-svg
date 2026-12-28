@@ -243,7 +243,7 @@ public:
   bool applyPendingDocumentUrl();
 
   /// URL that parses of the document use, or empty. Set by \ref setDocumentUrl.
-  const RcString& documentUrl() const { return documentUrl_; }
+  RcString documentUrl() const { return documentUrl_; }
 
   /// Start a fresh animation session without source edits; retry when document access is busy.
   bool restartAnimations();

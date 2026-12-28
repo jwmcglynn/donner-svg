@@ -158,16 +158,16 @@ void ErasePrechargedCredit(VectorMap<std::string, size_t>* prechargedBytes, std:
 }
 
 /// URL of the document of \p registry, or an empty string if it has none.
-std::string_view DocumentUrl(const Registry& registry) {
+RcString DocumentUrl(const Registry& registry) {
   const auto* context = registry.ctx().find<const SVGDocumentContext>();
-  return context != nullptr ? std::string_view(context->documentUrl) : std::string_view();
+  return context != nullptr ? context->documentUrl : RcString();
 }
 
 /// Tell \p document, which the document of \p parent loaded from \p url, its own URL. Does nothing
 /// if the file could not be parsed.
 void SetSubDocumentUrl(const Registry& parent, const RcString& url,
                        const std::optional<SVGDocumentHandle>& document) {
-  const std::string_view parentUrl = DocumentUrl(parent);
+  const RcString parentUrl = DocumentUrl(parent);
   if (!document || parentUrl.empty() || std::string_view(url).starts_with("data:")) {
     return;
   }
