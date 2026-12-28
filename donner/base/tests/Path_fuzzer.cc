@@ -374,6 +374,11 @@ done:
         .miterLimit = 1.2,
     };
     (void)path.strokeToFill(style, 0.25);
+
+    StrokeStyle dashedStyle = style;
+    dashedStyle.dashArray = {3.0, 2.0};
+    (void)path.strokeToFill(dashedStyle, 0.25, /*usedCoarserOutline=*/nullptr,
+                            /*refusal=*/nullptr, Box2d({-20.0, -20.0}, {20.0, 20.0}));
   }
 
   return 0;
