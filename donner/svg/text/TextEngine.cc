@@ -5123,7 +5123,8 @@ double WrappedLineOffset(const WrappingGlyph& item, double lineHeightPx, double 
     return 0.0;
   }
   if (item.blockStartsAtFirstLine) {
-    return firstLineHeightPx + static_cast<double>(item.lineOffset - 1) * lineHeightPx;
+    // INVARIANT: equal heights give an exact multiple of the line height, as for the other blocks.
+    return static_cast<double>(item.lineOffset) * lineHeightPx + (firstLineHeightPx - lineHeightPx);
   }
   return static_cast<double>(item.lineOffset) * lineHeightPx;
 }
