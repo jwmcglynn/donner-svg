@@ -1045,9 +1045,7 @@ void EditorShell::pasteShapesFromClipboard(bool inFront) {
 
 namespace {
 
-/// Opt-in, bounded numeric trace: epoch milliseconds, phase, event, target, sample time, changed.
-/// Capture phase carries target presence only; dispatch phase resolves its id under write access.
-/// Phase three records later timeline samples only after a click changes animation state.
+/// Opt-in counters of how each attempt to advance the preview clock ended, by outcome.
 void TracePreviewAdvance([[maybe_unused]] int outcome, [[maybe_unused]] bool eventFrame = false) {
 #ifdef __EMSCRIPTEN__
   // clang-format off
@@ -1059,8 +1057,14 @@ void TracePreviewAdvance([[maybe_unused]] int outcome, [[maybe_unused]] bool eve
 #endif
 }
 
+/// Opt-in, bounded numeric trace: epoch milliseconds, phase, event, target, sample time, changed,
+/// document frame version. A dispatched event that changed the document advances the version before
+/// it is recorded, so the frames that show the event are those with at least the recorded version.
+/// Capture phase carries target presence only; dispatch phase resolves its id under write access.
+/// Phase three records later timeline samples only after a click changes animation state.
 void TracePreviewPointer([[maybe_unused]] int phase, [[maybe_unused]] int event,
                          [[maybe_unused]] uint32_t targetId, [[maybe_unused]] double sampleTime,
+                         [[maybe_unused]] std::uint64_t frameVersion,
                          [[maybe_unused]] bool changed = false) {
 #ifdef __EMSCRIPTEN__
   // clang-format off
@@ -1069,10 +1073,10 @@ void TracePreviewPointer([[maybe_unused]] int phase, [[maybe_unused]] int event,
     if (Array.isArray(trace) && trace.length < 128) {
       if ($0 === 2 && $1 === 0 && $4) trace['clickArmed'] = true;
       if ($0 !== 3 || trace['clickArmed']) {
-        trace.push([Date.now(), $0, $1, $2, $3, Boolean($4)]);
+        trace.push([Date.now(), $0, $1, $2, $3, Boolean($4), $5]);
       }
     }
-  }, phase, event, targetId, sampleTime, changed);
+  }, phase, event, targetId, sampleTime, changed, static_cast<double>(frameVersion));
   // clang-format on
 #endif
 }
@@ -1157,7 +1161,8 @@ void EditorShell::queuePreviewPointerEdge() {
   previewPointerEdges_.push_back(previewPointerInput_);
   TracePreviewPointer(
       1, (previewPointerInput_.pressed ? 1 : 0) | (previewPointerInput_.released ? 2 : 0),
-      previewPointerInput_.target.has_value() ? 1u : 0u, animationPreviewLastTime_);
+      previewPointerInput_.target.has_value() ? 1u : 0u, animationPreviewLastTime_,
+      app_.document().currentFrameVersion());
 }
 
 namespace {
@@ -1338,7 +1343,8 @@ void EditorShell::dispatchPreviewMouseEvent(const PreviewMouseDispatch& event) {
       app_.document().dispatchMouseEvent(event.type, event.target, event.instancePath);
   requestRenderAtEndOfFrame_ |= changed;
   TracePreviewPointer(2, static_cast<int>(event.type), entt::to_integral(event.target.entity()),
-                      app_.document().document().currentTime(), changed);
+                      app_.document().document().currentTime(),
+                      app_.document().currentFrameVersion(), changed);
   if (event.type != svg::EventType::Click) {
     return;
   }
@@ -1684,7 +1690,7 @@ bool EditorShell::applyAnimationPreviewTime(double seconds) {
   TracePreviewAdvance(6);
   animationPreviewLastTime_ = seconds;
   animationResetPending_ = false;
-  TracePreviewPointer(3, 0, 0, seconds);
+  TracePreviewPointer(3, 0, 0, seconds, app_.document().currentFrameVersion());
   return true;
 }
 
