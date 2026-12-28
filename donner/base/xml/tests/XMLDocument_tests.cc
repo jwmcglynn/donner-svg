@@ -5822,6 +5822,25 @@ TEST_F(XMLDocumentTests, ApplySourceEditSubtreeReusedChildDropsRemovedTextValue)
   EXPECT_THAT(MutationKinds(result), testing::Contains(XMLMutation::Kind::NodeValueChanged));
 }
 
+TEST_F(XMLDocumentTests, ApplySourceEditNextToUnchangedTextReportsNoValueChange) {
+  XMLDocument doc = ParseDocument("<svg><text>hello</text></svg>");
+  XMLNode text = doc.root().firstChild()->firstChild().value();
+  const std::size_t offset = doc.source().find("</text>");
+  ASSERT_THAT(offset, testing::Ne(std::string_view::npos));
+
+  const ApplySourceEditResult result = doc.applySourceEdit(XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(offset), FileOffset::Offset(offset)},
+      .replacement = "<e/>",
+      .sourceVersion = doc.sourceVersion(),
+  });
+
+  EXPECT_THAT(result, WasApplied());
+  EXPECT_THAT(result.scope, Eq(ReparseScope::ElementSubtree));
+  EXPECT_THAT(text.value(), Optional(Eq("hello")));
+  EXPECT_THAT(MutationKinds(result),
+              testing::Not(testing::Contains(XMLMutation::Kind::NodeValueChanged)));
+}
+
 TEST_F(XMLDocumentTests, ApplySourceEditTextNodeUnclosedMarkupReportsParseError) {
   XMLDocument doc = ParseDocument(R"(<text>hello</text>)");
   XMLNode textNode = doc.root().firstChild()->firstChild().value();

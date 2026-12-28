@@ -693,7 +693,6 @@ TEST(SVGInsertedXmlElement, RefusesTheSameStylesAsASourceEdit) {
   const std::string rule(kGreenRule);
   const std::pair<std::string, std::string_view> cases[] = {
       {"<style>" + tooLong + "</style>", "Stylesheet exceeds the document parsed-payload budget"},
-      {"<style>" + rule + "<g/></style>", "Unexpected <style> element contents"},
       {"<style media='print' class='" + std::string(80 * 1024, 'x') + "'>" + rule + "</style>",
        "Attributes exceed the document parsed-payload budget"},
   };
@@ -724,6 +723,35 @@ TEST(SVGInsertedXmlElement, RefusesTheSameStylesAsASourceEdit) {
     EXPECT_THAT(StylesheetBytes(document), Eq(0u));
     EXPECT_THAT(FillOfLast(document), IsColor(css::RGBA(0, 0, 0, 255)));
   }
+}
+
+TEST(SVGInsertedXmlElement, StyleWithAnElementChildHasTheRulesOfItsText) {
+  const std::string markup =
+      "<style>" + std::string(kGreenRule) + "<g>#last { fill: rgb(0, 0, 255) }</g></style>";
+  const auto expectOneRule = [](SVGDocument& document, std::string_view step) {
+    SCOPED_TRACE(step);
+    EXPECT_THAT(RuleCount(document.querySelector("style").value()), Eq(1u));
+    EXPECT_THAT(FillOfLast(document), IsColor(css::RGBA(0, 128, 0, 255)));
+  };
+  SVGDocument parsed = ParseSVG(Source(markup));
+  expectOneRule(parsed, "parsed");
+
+  SVGDocument edited = ParseSVG(Source("<path/>"));
+  const std::size_t offset = edited.source().find("</g>");
+  ASSERT_THAT(offset, Ne(std::string_view::npos));
+  const xml::ApplySourceEditResult result = edited.applySourceEdit(xml::XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(offset), FileOffset::Offset(offset)},
+      .replacement = markup,
+      .sourceVersion = edited.sourceVersion(),
+  });
+  EXPECT_THAT(result.applied, testing::IsTrue());
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  expectOneRule(edited, "typed into the source");
+  EXPECT_THAT(StylesheetBytes(edited), Eq(StylesheetBytes(parsed)));
+
+  SVGDocument inserted = InsertedDocument(markup);
+  expectOneRule(inserted, "inserted as XML nodes");
+  EXPECT_THAT(StylesheetBytes(inserted), Eq(StylesheetBytes(parsed)));
 }
 
 TEST(SVGInsertedXmlElement, ElementsBelowTheDepthLimitAreNotBuilt) {
