@@ -4242,8 +4242,9 @@ void StyleSystem::finishComputeProperties(const Registry& registry, PendingStyle
   RetainComputedRecord(pass, *record, computedStyle, resourceOpacities, pendingUnresolvedBaseBytes);
 
   // SPEC: CSS Fonts 4, section 2.5 (Font size): the computed `font-size` is an absolute length, and
-  // relative units and percentages refer to the font size of the parent. `text-indent` in `em` uses
-  // the result, so both resolve before a descendant inherits them.
+  // a percentage refers to the font size of the parent. `em` and `ex` do too (CSS Values and Units
+  // 4, section 6.1.1). `text-indent` in `em` uses the result, so both resolve before a descendant
+  // inherits them.
   resolveComputedParentFonts(registry, frame.entity, parent, properties, pass.staging);
   const double rootFontSizePx = ComputedRootFontSize(registry, handle.entity(), properties);
   properties.resolveTextDecorationThickness(rootFontSizePx);
