@@ -1173,6 +1173,31 @@ TEST_P(RotatedArabicTest, LettersAfterAnUprightCharacterReadFromRightToLeft) {
   }
 }
 
+TEST_P(RotatedArabicTest, WordsAroundAnUprightCharacterReadFromRightToLeft) {
+  // U+00A9 is neutral, so it belongs to the right-to-left text, which starts at the bottom.
+  for (const std::string_view attributes :
+       {"", "textLength='300'", "style='inline-size:700px'", "style='white-space:pre'"}) {
+    SCOPED_TRACE(attributes);
+    const std::string_view end = attributes == "style='white-space:pre'" ? "&#10;" : "";
+    const LaidOutText text =
+        layout("<text font-size='40' writing-mode='vertical-rl' " + std::string(attributes) +
+                   ">&#x633;&#x644;&#xA9;&#x645;&#x646;" + std::string(end) + "</text>",
+               kAmiri);
+    ASSERT_THAT(text.characterInk, SizeIs(testing::Ge(5u)));
+    std::vector<std::pair<double, std::string_view>> topToBottom;
+    for (const std::string_view name :
+         {"first letter", "second letter", "copyright", "third letter", "fourth letter"}) {
+      const Box2d& ink = text.characterInk[topToBottom.size()];
+      topToBottom.emplace_back((ink.topLeft.y + ink.bottomRight.y) / 2, name);
+    }
+    std::sort(topToBottom.begin(), topToBottom.end());
+    EXPECT_THAT(topToBottom,
+                ElementsAre(Pair(testing::_, "fourth letter"), Pair(testing::_, "third letter"),
+                            Pair(testing::_, "copyright"), Pair(testing::_, "second letter"),
+                            Pair(testing::_, "first letter")));
+  }
+}
+
 TEST_P(RotatedArabicTest, CharactersOfAlternatingFacesStayWithinTheShapingBudget) {
   // Each character is shaped alone. The Arabic letter makes the engine resolve the text direction.
   // Next to the upright U+00A9, rotated letters are shaped twice.
