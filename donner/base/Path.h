@@ -91,7 +91,7 @@ struct StrokeStyle {
   bool operator==(const StrokeStyle& other) const = default;
 };
 
-/// Why \ref Path::strokeToFill refused an outline, and the work it had done until then.
+/// Why \ref Path::strokeToFill refused an outline, and the work it did for an empty one.
 struct StrokeRefusal {
   /// Reason for the refusal.
   enum class Cause : uint8_t {
@@ -113,7 +113,8 @@ struct StrokeRefusal {
 
   Cause cause = Cause::None;  ///< Reason for the refusal.
   /// Points built and then discarded: those of the flattened path, of its subpaths and of the
-  /// outline, for each tolerance that was tried. Zero if the outline was not refused.
+  /// outline, for each tolerance that was tried. Counted for every empty outline, refused or not,
+  /// and zero for an outline that is not empty.
   std::size_t points = 0;
 
   /// Whether the outline was refused.
@@ -596,9 +597,10 @@ public:
    * @param usedCoarserOutline If not null, set to whether the outline with the smaller tolerance
    * was refused for its size and the result is a second one without it. A caller that limits its
    * work has to count both.
-   * @param refusal If not null, set to why the outline was refused and how many points that took. A
-   * path that legitimately has no stroke area is not refused (empty path, non-positive or
-   * non-finite width or tolerance, zero-length stroke with no caps, or a path inside a dash gap).
+   * @param refusal If not null, set to why the outline was refused and how many points were built
+   * for an empty one. A path that legitimately has no stroke area is not refused (empty path,
+   * non-positive or non-finite width or tolerance, zero-length stroke with no caps, or a path
+   * inside a dash gap).
    * @param dashBounds Area, in this path's coordinate space, that the outline of a dashed stroke is
    * needed for. Dashes that cannot paint in it are left out. Repeats of the dash pattern away from
    * it count towards no limit and cannot refuse the outline, but the flattened path and its length

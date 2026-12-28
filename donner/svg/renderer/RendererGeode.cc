@@ -6452,9 +6452,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   ///   strokeFlattenTolerance.
   /// @param dashBounds Area to build the dashes for; see \ref Path::strokeToFill.
   /// @return The outline, or an empty path when the stroke has no area or is refused. Past a limit
-  ///   for one stroke, the rest of the frame is refused too. An outline that cannot be represented
-  ///   refuses only its stroke, until the points discarded that way pass the frame's cap for stroke
-  ///   outlines. Nothing is built once the frame's geometry has been refused.
+  ///   for one stroke, the rest of the frame is refused too. An outline that is empty for another
+  ///   reason leaves out only its stroke, until the points discarded that way pass the frame's cap
+  ///   for stroke outlines. Nothing is built once the frame's geometry has been refused.
   Path buildStrokeOutline(const Path& geometry, const StrokeStyle& style, double flattenTolerance,
                           const std::optional<Box2d>& dashBounds = std::nullopt) {
     if (geometryBudget->rejected()) {
@@ -6463,14 +6463,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     StrokeRefusal refusal;
     Path outline = geometry.strokeToFill(style, flattenTolerance, /*usedCoarserOutline=*/nullptr,
                                          &refusal, dashBounds);
-    if (refusal.refused()) {
-      ++counters.strokeOutlinesRefused;
+    if (outline.empty()) {
+      ++(refusal.refused() ? counters.strokeOutlinesRefused : counters.strokeOutlinesEmpty);
       if (refusal.cause == StrokeRefusal::Cause::Limit ||
           !drawBudget->reserveStrokeOutputPoints(refusal.points)) {
         refuseStroke();
       }
-    } else if (outline.empty()) {
-      ++counters.strokeOutlinesEmpty;
     } else {
       ++counters.strokeOutlineFlattens;
       counters.strokeOutlinePoints += outline.points().size();

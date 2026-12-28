@@ -4688,7 +4688,7 @@ TEST(Path, StrokeToFillDashBoundsCountNoOtherDash) {
   const Path none = path.strokeToFill(style, kFlattenTolerance, /*usedCoarserOutline=*/nullptr,
                                       &refusal, Box2d({0, 20}, {100, 30}));
   EXPECT_THAT(none.empty(), testing::IsTrue());
-  EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Eq(0u)))
+  EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Gt(0u)))
       << "no dash is near the area";
 }
 
@@ -5447,7 +5447,7 @@ TEST(Path, StrokeToFillReportsWhyAnEmptyOutlineWasRefused) {
     EXPECT_TRUE(
         line.strokeToFill(dashed, kFlattenTolerance, &usedCoarserOutline, &refusal).empty());
     EXPECT_FALSE(usedCoarserOutline);
-    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Eq(0u)));
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Gt(0u)));
   }
 
   {
@@ -5458,7 +5458,7 @@ TEST(Path, StrokeToFillReportsWhyAnEmptyOutlineWasRefused) {
     butt.cap = LineCap::Butt;
     StrokeRefusal refusal{.cause = StrokeRefusal::Cause::Limit, .points = 1};
     EXPECT_TRUE(tinyLine.strokeToFill(butt, kFlattenTolerance, nullptr, &refusal).empty());
-    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Eq(0u)));
+    EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Gt(0u)));
   }
 
   {

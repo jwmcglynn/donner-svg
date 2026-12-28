@@ -3969,7 +3969,7 @@ Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance, bool*
     outline = strokeFlattened(style, flattenTolerance, /*curveHalfWidth=*/0.0, dashBounds, result);
     SetOptionalFlag(usedCoarserOutline, !outline.empty());
   }
-  if (refusal != nullptr && result.refused()) {
+  if (refusal != nullptr && outline.empty()) {
     *refusal = result;
   }
   return outline;
