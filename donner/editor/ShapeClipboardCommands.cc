@@ -1676,6 +1676,10 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
     return result;
   }
 
+  // INVARIANT: One write-access guard covers every read of the destination document, including its
+  // URL below, and the DOM insertion, so ConcurrentDom documents do not race with a render worker.
+  [[maybe_unused]] svg::DocumentWriteAccess writeAccess = document.writeAccess();
+
   // Enumerate ids defined in the fragment and ids referenced by the fragment from the parsed DOM.
   std::vector<std::string> fragmentIds;
   VectorSet<std::string> referencedIds;
@@ -1689,9 +1693,6 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
     fragmentIdSet.insert(id);
   }
 
-  // Collect ids already present in the destination document and perform the DOM insertion under a
-  // single write-access guard so ConcurrentDom documents do not race with background render reads.
-  [[maybe_unused]] svg::DocumentWriteAccess writeAccess = document.writeAccess();
   IdSet existingIds;
   collectIds(document.svgElement(), existingIds);
 

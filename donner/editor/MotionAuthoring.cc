@@ -210,9 +210,11 @@ std::optional<Keys> ReadKeys(const svg::SVGElement& track, MotionChannelKind cha
     return std::nullopt;
   }
   if (channel == MotionChannelKind::Drawing) {
-    return IsSupportedDrawingTrack(track)
-               ? DecodeDrawingKeys(*track.entityHandle().registry(), values, times)
-               : std::nullopt;
+    return track.withReadAccess([&](const svg::DocumentReadAccess& access,
+                                    EntityHandle) -> std::optional<Keys> {
+      return IsSupportedDrawingTrack(track) ? DecodeDrawingKeys(access.registry(), values, times)
+                                            : std::nullopt;
+    });
   }
   const bool rotation = channel == MotionChannelKind::Rotation;
   return IsSupportedTransformTrack(track, rotation)
@@ -253,7 +255,9 @@ std::string DefaultDrawingRef(const svg::SVGElement& target) {
     const auto xlink = target.getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
     href = xlink ? xlink->str() : std::string();
   }
-  return LocalDrawingRef(*target.entityHandle().registry(), href);
+  return target.withReadAccess([&](const svg::DocumentReadAccess& access, EntityHandle) {
+    return LocalDrawingRef(access.registry(), href);
+  });
 }
 
 std::vector<std::string> CollectDefsDrawings(svg::SVGDocument& doc) {

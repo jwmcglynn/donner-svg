@@ -2844,6 +2844,9 @@ bool EditorApp::renameSelectedElement(std::string_view newId) {
   std::vector<PendingRenameAttr> referenceUpdates;
   std::vector<PendingRenameStyle> styleUpdates;
   if (!oldId.empty()) {
+    // INVARIANT: The rewriters find the document URL in the registry. Hold read access, so that no
+    // render worker changes the registry while they read it.
+    [[maybe_unused]] const svg::DocumentReadAccess access = doc.readAccess();
     RenameReferenceBudget budget;
     std::vector<svg::SVGElement> all;
     CollectElements(doc.svgElement(), all);
