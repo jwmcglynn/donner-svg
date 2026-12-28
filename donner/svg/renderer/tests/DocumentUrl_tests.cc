@@ -155,6 +155,8 @@ TEST_F(DocumentUrlTest, EveryKindOfReferenceFindsItsElement) {
       {"use_nested",
        R"svg(<defs><rect id="b" width="10" height="10" fill="lime"/><g id="n"><use href="@#b"/></g>
           </defs><use href="@#n"/>)svg"},
+      {"use_of_an_ancestor",
+       R"svg(<g id="b"><rect width="10" height="10" fill="lime"/><use href="@#b"/></g>)svg"},
       {"use_animated",
        R"svg(<defs><rect id="b" width="10" height="10" fill="lime"/></defs>
           <use href="#none"><set attributeName="href" to="@#b"/></use>)svg"},
