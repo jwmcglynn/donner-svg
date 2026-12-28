@@ -96,7 +96,8 @@ error inside the engine itself.** See [Security](#security-and-privacy).
 - [ ] Milestone 7: On by default in the Full configuration
   - [x] The [threat model](../threat-model.md) and the [getting started page](../getting_started.md)
         describe scripts, their risk and both ways to turn them off
-  - [ ] Every place in the editor that parses a user's file turns scripts off, checked by a test
+  - [x] Every place in the editor that parses a file turns scripts off: a rule in
+        `check_banned_patterns.py`, with `check_banned_patterns_tests`
   - [ ] Preview in the editor. `AsyncSVGDocument::setAnimationTime` has to call `setTime` without holding
         access to the document
   - [ ] The setting `DONNER_SCRIPTING` for CMake
@@ -315,8 +316,8 @@ Scripting is built into the editor, but the editor parses the document that the 
 `runScripts = false`. Otherwise a script would change the user's file, and undo would have to replay
 it. A preview runs the scripts on a copy of the document that is thrown away afterwards.
 
-The editor calls the parser in several places. All of them that read a user's file use the options from
-`EditorParseOptions()`, which turns scripts off. `editor_parse_options_test` fails if a source file in
+The editor calls the parser in several places. All of them use the options from
+`EditorParseOptions()`, which turns scripts off. The lint check fails if a source file in
 `donner/editor` calls `ParseSVG` or `ParseXMLDocument` without them.
 
 The command-line tool `donner-svg` runs scripts if it is built with scripting, because its image should
@@ -477,7 +478,7 @@ end the application, which is an accepted risk; `script_engine_fuzzer` looks for
 | With `ConcurrentDom`, `setTime` while the thread holds access runs no script and does not stop the program                                | `document_scripts_tests`                                                                                                       |
 | A script with `href`, a module, and a script added later do not run                                                                       | `document_scripts_tests`                                                                                                       |
 | Timers follow the rules for repeats and for time that moves back                                                                          | `script_dom_tests`                                                                                                             |
-| The editor never runs scripts of the file that is being edited                                                                            | `editor_parse_options_test`                                                                                                    |
+| The editor never runs scripts of the file that is being edited                                                                            | A rule in `check_banned_patterns.py`, which the lint check runs                                                                |
 | `donner-svg --no-scripts` runs none                                                                                                       | `donner_svg_tool_scripts_tests`                                                                                                |
 | No engine code without the setting                                                                                                        | `script_dependency_audit_test` and `no_script_dependency_audit_test`                                                           |
 | Core libraries do not depend on scripting                                                                                                 | `svg_systems_facade_boundary_audit_test`, which forbids `//donner/script`                                                       |

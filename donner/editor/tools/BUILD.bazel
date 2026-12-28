@@ -23,6 +23,7 @@ donner_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//donner/base",
+        "//donner/editor:editor_parse_options",
         "//donner/editor:overlay_renderer",
         "//donner/editor:text_to_outlines",
         "//donner/editor:viewport_state",

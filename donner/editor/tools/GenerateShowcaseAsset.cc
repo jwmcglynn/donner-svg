@@ -42,6 +42,7 @@
 #include "donner/base/StringUtils.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
+#include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/OverlayRenderer.h"
 #include "donner/editor/TextToOutlines.h"
 #include "donner/editor/ViewportState.h"
@@ -91,7 +92,7 @@ std::optional<std::string> FindReservedShowcaseId(const svg::SVGElement& root) {
 /// is required so `convertTextToOutlines` can locate the `<text>` source range.
 bool ParseDocument(std::string_view source, svg::SVGDocument& outDocument, std::string& error) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  auto result = svg::parser::SVGParser::ParseSVG(source, sink);
+  auto result = svg::parser::SVGParser::ParseSVG(source, sink, EditorParseOptions());
   if (result.hasError()) {
     std::ostringstream os;
     os << result.error();

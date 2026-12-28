@@ -23,6 +23,7 @@
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/Utils.h"
 #include "donner/base/tasks/TaskScheduler.h"
+#include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/OverlayRenderer.h"
 #include "donner/editor/SerialRenderer.h"
 #ifndef __EMSCRIPTEN__
@@ -306,7 +307,7 @@ std::optional<svg::SVGDocument> PrepareSampleThumbnailDocument(
 
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   const auto parseStart = std::chrono::steady_clock::now();
-  auto parsed = svg::parser::SVGParser::ParseSVG(request.source, warnings);
+  auto parsed = svg::parser::SVGParser::ParseSVG(request.source, warnings, EditorParseOptions());
   result.stageTimings.parseMs = ElapsedMsSince(parseStart);
   if (parsed.hasError()) {
     result.outcome = SampleThumbnailRenderOutcome::ParseError;

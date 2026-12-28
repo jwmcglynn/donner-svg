@@ -27,6 +27,7 @@
 #include "donner/css/parser/ValueParser.h"
 #include "donner/editor/AnimatedHrefReference.h"
 #include "donner/editor/CssSourceReference.h"
+#include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/ReferenceFanout.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGStyleQuery.h"
@@ -986,7 +987,8 @@ DetachedStyleSourceAnnotations ComputeDetachedStyleSourceAnnotations(std::string
   ParseWarningSink warnings;
   svg::SVGDocument::Settings settings;
   settings.documentUrl = documentUrl;
-  auto parseResult = svg::parser::SVGParser::ParseSVG(source, warnings, {}, std::move(settings));
+  auto parseResult =
+      svg::parser::SVGParser::ParseSVG(source, warnings, EditorParseOptions(), std::move(settings));
   if (parseResult.hasError()) {
     return {};
   }
