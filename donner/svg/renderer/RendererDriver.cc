@@ -278,6 +278,8 @@ struct DecorationFontCache {
 
   std::unordered_map<CanonicalKey, CanonicalEntry, CanonicalKeyHash> canonical;
   std::unordered_map<EntityKey, EntityEntry, EntityKeyHash> entities;
+  /// Searches of a full map for expired entries, over the lifetime of the cache.
+  std::size_t sweeps = 0;
 
   /// Looks up or inserts a bounded canonical entry guarded by \p families and \p rootStyle, or
   /// returns null if the cache is full. The entry belongs to this cache and is valid until the next
@@ -293,6 +295,7 @@ struct DecorationFontCache {
       canonical.erase(it);
     }
     if (canonical.size() >= kMaxEntries) {
+      ++sweeps;
       std::erase_if(canonical, [](const auto& item) {
         return item.second.familiesGuard.expired() ||
                (item.first.docContext.rootStyle != nullptr && item.second.rootStyleGuard.expired());
@@ -319,6 +322,7 @@ struct DecorationFontCache {
       entities.erase(it);
     }
     if (entities.size() >= kMaxEntries) {
+      ++sweeps;
       std::erase_if(entities, [](const auto& item) {
         return item.first.docContext.rootStyle != nullptr && item.second.rootStyleGuard.expired();
       });
@@ -2366,6 +2370,7 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
   const Box2d viewBox = SpanStyleViewBox(registry, textRootHandle, styleContext);
   SpanStrokeLengthCache strokeLengths(registry);
   SpanDecorationDrawCache decorationCache(decorationFontCache);
+  const std::size_t sweepsBefore = decorationFontCache.sweeps;
   const bool updatePatternSlots = !spanPatterns.empty() || text.spanPatternSlotsAssigned;
   const std::unordered_map<std::uint64_t, std::uint64_t> patternSlots =
       spanPatterns.empty() ? std::unordered_map<std::uint64_t, std::uint64_t>{}
@@ -2400,6 +2405,7 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
                            strokeScale, patternSlots, resolveSpanPaint, decorationCache);
   }
   textPreparationStats.strokeLengthResolutions += strokeLengths.resolutions();
+  textPreparationStats.decorationCacheSweeps += decorationFontCache.sweeps - sweepsBefore;
   if (updatePatternSlots) {
     text.spanPatternSlotsAssigned = !spanPatterns.empty();
   }

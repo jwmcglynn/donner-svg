@@ -24,6 +24,7 @@
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
@@ -1576,6 +1577,54 @@ TEST(SVGBoundingBoxTests, PseudoElementStrokeAffectsShapeSystemStrokeBounds) {
   EXPECT_THAT(strokeBounds("#use"), testing::Optional(MatchesBox(*expected)));
   EXPECT_THAT(shapes.getStrokeBounds(Graphics(document, "#pseudo").unsafeEntityHandle()),
               testing::Optional(MatchesBox(*expected)));
+}
+
+/// Text of the root between child elements makes one run each. All of them have the same
+/// `::first-line` style, whose font must not be searched again for each run.
+TEST(SVGBoundingBoxTests, PseudoElementStrokeFontIsResolvedOncePerStyle) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  std::string text;
+  for (int i = 0; i < 20; ++i) {
+    text += "A<tspan stroke-width=\"1\">b</tspan>";
+  }
+  // Styles resolve `em` widths, but a sum with a percentage is left to the bounds and the draw.
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <style>
+        #t { font-size: 10px; stroke: red; }
+        #t::first-line { stroke-width: calc(4px + 1%); }
+      </style>
+      <text id="t" x="20" y="100">)svg" +
+                                       text +
+                                       R"svg(</text>
+    </svg>
+  )svg");
+  // Prepare the document, because a query of an unprepared one installs its own metrics provider.
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  const Box2d bounds = Graphics(document, "#t").getBBox(StrokeOnly());
+  ASSERT_THAT(bounds, IsNonEmptyBox());
+
+  auto* provider = document.registry().ctx().find<FontMetricsProvider>();
+  ASSERT_THAT(provider, testing::NotNull());
+  int resolutions = 0;
+  provider->resolveForPropertiesReadOnly =
+      [&resolutions, original = provider->resolveForPropertiesReadOnly](
+          const Registry& registry, Entity entity, const PropertyRegistry& properties,
+          const Box2d& viewBox) {
+        ++resolutions;
+        return original(registry, entity, properties, viewBox);
+      };
+
+  EXPECT_THAT(Graphics(document, "#t").getBBox(StrokeOnly()), MatchesBox(bounds));
+  EXPECT_THAT(resolutions, testing::Eq(1)) << "getBBox";
+
+  resolutions = 0;
+  components::ShapeSystem shapes;
+  EXPECT_THAT(shapes.getShapeWorldBounds(Graphics(document, "#t").unsafeEntityHandle(),
+                                         /*includeStroke=*/true),
+              testing::Optional(MatchesBox(bounds)));
+  EXPECT_THAT(resolutions, testing::Eq(1)) << "getShapeWorldBounds";
 }
 
 }  // namespace

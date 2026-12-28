@@ -52,6 +52,7 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -6575,6 +6576,51 @@ TEST(RendererPublicApiTest, RenderElementRejectsNonFiniteSubtreeBounds) {
 
   Renderer renderer;
   EXPECT_TRUE(renderer.renderElement(*target, Vector2i(24, 24)).empty());
+}
+
+/// Text of the root between child elements makes one run each. All of them have the same
+/// `::first-line` style, whose font must not be searched again for each run, neither to measure the
+/// element nor to draw it.
+TEST(RendererPublicApiTest, RenderElementResolvesPseudoElementStrokeFontOncePerStyle) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr int kPieces = 20;
+  std::string text;
+  for (int i = 0; i < kPieces; ++i) {
+    text += "A<tspan stroke-width=\"1\">b</tspan>";
+  }
+  // Styles resolve `em` widths, but a sum with a percentage is left to the bounds and the draw.
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
+      <style>
+        #t { font-size: 10px; stroke: red; }
+        #t::first-line { stroke-width: calc(4px + 1%); }
+      </style>
+      <defs><text id="t" x="20" y="100">)svg" +
+                                       text +
+                                       R"svg(</text></defs>
+      <use id="copy" href="#t"/>
+    </svg>
+  )svg");
+  std::optional<SVGElement> target = document.querySelector("#copy");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+
+  // Draw the document, because an image of an unprepared one installs its own metrics provider.
+  Renderer renderer;
+  renderer.draw(document);
+  EXPECT_FALSE(renderer.renderElement(*target, Vector2i(200, 50)).empty());
+  auto* provider = document.registry().ctx().find<FontMetricsProvider>();
+  ASSERT_THAT(provider, testing::NotNull());
+  int resolutions = 0;
+  provider->resolveForPropertiesReadOnly =
+      [&resolutions, original = provider->resolveForPropertiesReadOnly](
+          const Registry& registry, Entity entity, const PropertyRegistry& properties,
+          const Box2d& viewBox) {
+        ++resolutions;
+        return original(registry, entity, properties, viewBox);
+      };
+
+  EXPECT_FALSE(renderer.renderElement(*target, Vector2i(200, 50)).empty());
+  EXPECT_THAT(resolutions, testing::AllOf(testing::Ge(1), testing::Lt(kPieces)));
 }
 
 /// Documents shaped like the lunasvg #254 reports, where a stroke bounding box of an empty or

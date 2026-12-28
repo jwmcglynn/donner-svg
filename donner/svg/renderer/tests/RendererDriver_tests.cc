@@ -4822,6 +4822,41 @@ TEST_F(RendererDriverTest, FirstLineStrokeLengthsOfUseOccurrenceAreResolvedOnceP
               testing::Eq(static_cast<std::size_t>(kPieces) + 1u));
 }
 
+/// A full decoration font cache has nothing to drop while its document is drawn, so it must not be
+/// searched again for each further element.
+TEST_F(RendererDriverTest, FullDecorationFontCacheIsSearchedOncePerFrame) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The cache holds 2048 elements.
+  constexpr int kElements = 2100;
+  std::string text;
+  for (int i = 0; i < kElements; ++i) {
+    text += "<tspan class=\"d\">a</tspan>";
+  }
+  SVGDocument document = makeDocument(R"svg(
+    <style>.d { text-decoration: underline; }</style>
+    <text x="10" y="50">)svg" + text + R"svg(</text>
+  )svg",
+                                      Vector2i(200, 100));
+
+  int decoratedSpans = 0;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& drawn, const TextParams&) {
+            for (const auto& span : drawn.spans) {
+              decoratedSpans += span.textDecoration == TextDecoration::Underline ? 1 : 0;
+            }
+          });
+
+  driver.draw(document);
+
+  EXPECT_THAT(decoratedSpans, testing::Eq(kElements));
+  EXPECT_THAT(driver.textPreparationStatsForTesting().decorationCacheSweeps, testing::Eq(1u));
+}
+
 TEST_F(RendererDriverTest, FirstLetterDeferredStrokeWidthUsesPseudoFontMetrics) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
