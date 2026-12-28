@@ -7597,8 +7597,10 @@ void RendererDriver::popElementIsolatedLayer(const DeferredPop& deferred) {
   }
   renderer_.popIsolatedLayer();
   if (deferred.refusalsBeforeInvisibleLayer.has_value()) {
-    // INVARIANT: The renderer also does this, for what it refused. A snapshot recorder does not.
-    cssMaskWorkBudget_->refusals = *deferred.refusalsBeforeInvisibleLayer;
+    // INVARIANT: A renderer also does this, and drops the refusal of the layer itself if that hides
+    // the content. A snapshot recorder does not.
+    cssMaskWorkBudget_->refusals =
+        std::min(cssMaskWorkBudget_->refusals, *deferred.refusalsBeforeInvisibleLayer);
     --invisibleLayers_;
   }
 }
