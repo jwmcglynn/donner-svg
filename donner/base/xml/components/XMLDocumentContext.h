@@ -17,6 +17,7 @@ class XMLDocument;
 class XMLNode;
 class XMLSourceStore;
 struct XMLSourceParseOptions;
+enum class XMLSourceEncoding : std::uint8_t;
 
 namespace internal {
 XMLDocument EnsureXMLDocumentFromRegistry(std::shared_ptr<Registry> registry);
@@ -85,6 +86,9 @@ public:
   /// with the context and never replaced; only the store inside it is.
   const std::shared_ptr<XMLSourceStoreHolder> sourceStoreHolder =
       std::make_shared<XMLSourceStoreHolder>();
+
+  /// Encoding of the file that the source text was decoded from. The zero value is UTF-8.
+  XMLSourceEncoding sourceEncoding{};
 
   /// Whether the parse that built this document resolved a DOCTYPE internal subset. Set by the
   /// XML parser while it consumes the DOCTYPE, and cleared only when whole new source is

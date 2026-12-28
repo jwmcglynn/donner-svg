@@ -11,7 +11,14 @@ from python.runfiles import runfiles
 from tools.ci import fuzz_lane_coverage as coverage
 
 _SUITE = "//tools/ci:image_loader_production_soak"
-_PRODUCTION_SOAK = "//donner/svg/resources:image_loader_production_fuzzer_soak"
+# The members of the suite, in alphabetical order.
+_PRODUCTION_SOAKS = (
+    "//donner/svg/resources:gif_image_structured_production_fuzzer_soak",
+    "//donner/svg/resources:image_loader_production_fuzzer_soak",
+    "//donner/svg/resources:jpeg_image_structured_production_fuzzer_soak",
+    "//donner/svg/resources:png_image_structured_production_fuzzer_soak",
+    "//donner/svg/resources:webp_image_structured_production_fuzzer_soak",
+)
 
 
 def _read(path):
@@ -29,8 +36,9 @@ def _graph():
                                                            "fuzz_geode", "resources:local_gpu:1"},
         "//donner/svg/renderer/tests:text_geode_fuzzer_soak": {"fuzz_target", "fuzz_soak",
                                                                "fuzz_geode", "fuzz_text_full"},
-        _PRODUCTION_SOAK: {"fuzz_target", "fuzz_soak", "manual"},
     }
+    for soak in _PRODUCTION_SOAKS:
+        soaks[soak] = {"fuzz_target", "fuzz_soak", "manual"}
     linked = set()
     for soak in soaks:
         fuzzer = soak[:-len("_soak")]
@@ -54,7 +62,7 @@ class FuzzLaneCoverageTest(unittest.TestCase):
         steps = [{"filters": coverage.tag_filters(coverage.lane_flags(configs, lane)),
                   "patterns": patterns}
                  for lane, patterns in coverage.workflow_steps(workflow or self.workflow)]
-        expanded = {_SUITE: {_PRODUCTION_SOAK}}
+        expanded = {_SUITE: set(_PRODUCTION_SOAKS)}
         return coverage.problems(soaks, default_linked if linked is None else linked, steps,
                                  expanded)
 
@@ -108,7 +116,7 @@ class FuzzLaneCoverageTest(unittest.TestCase):
                 ["//donner/svg/renderer/geode:budget_fuzzer_soak carries fuzz_geode",
                  "//donner/svg/renderer/tests:text_geode_fuzzer_soak carries fuzz_geode"],
             "      - name: Soak image loader at production decode budget\n":
-                [_PRODUCTION_SOAK + " is not run"],
+                [soak + " is not run" for soak in _PRODUCTION_SOAKS],
         }
         for step, expected in cases.items():
             with self.subTest(step=step.strip()):
