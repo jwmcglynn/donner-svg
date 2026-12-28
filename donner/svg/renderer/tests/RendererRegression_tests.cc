@@ -19122,6 +19122,100 @@ TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsAnInvisibleLoss) {
   }
 }
 
+/// The text of a mask shows its `::first-line` and `::first-letter` styles in each kind of mask.
+/// The same text with a `<tspan>` in place of the pseudo-element is the reference.
+TEST_F(RendererRegressionTests, MaskLayersShowFirstLineAndFirstLetterStyles) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto draw = [](std::string_view rules, std::string_view text, std::string_view hostMask,
+                       ThreadingMode mode) {
+    SVGDocument document =
+        ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><style>)svg" +
+                 std::string(rules) + R"svg(</style><defs>
+          <pattern id="white" width="8" height="8" patternUnits="userSpaceOnUse">
+            <rect width="8" height="8" fill="white"/></pattern>
+          <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <text x="4 34" y="44" font-size="32" fill="black">)svg" +
+                 std::string(text) + R"svg(</text></mask>
+          <mask id="n" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <rect y="32" width="64" height="32" fill="white"/></mask></defs>
+        <rect width="64" height="64" fill="green" style="mask-composite: exclude; mask-image: )svg" +
+                 std::string(hostMask) + R"svg("/></svg>)svg");
+    document.setThreadingMode(mode);
+    document.setCanvasSize(64, 64);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  struct Case {
+    const char* name;
+    std::string_view rules;
+    std::string_view reference;
+  };
+  for (const Case& c : {
+           Case{"first letter", "text::first-letter { fill: white }",
+                R"svg(<tspan fill="white">H</tspan>I)svg"},
+           Case{"first letter with a pattern", "text::first-letter { fill: url(#white) }",
+                R"svg(<tspan fill="url(#white)">H</tspan>I)svg"},
+           Case{"first line", "text::first-line { fill: white }",
+                R"svg(<tspan fill="white">HI</tspan>)svg"},
+           Case{"first line with a pattern", "text::first-line { fill: url(#white) }",
+                R"svg(<tspan fill="url(#white)">HI</tspan>)svg"},
+           Case{"both", "text::first-line { fill: white } text::first-letter { fill: black }",
+                R"svg(H<tspan fill="white">I</tspan>)svg"},
+       }) {
+    for (const std::string_view hostMask : {"url(#m)", "url(#m), none", "url(#m), url(#n)"}) {
+      SCOPED_TRACE(testing::Message() << c.name << ", " << hostMask);
+      const RendererBitmap reference =
+          draw("", c.reference, hostMask, ThreadingMode::SingleThreaded);
+      ExpectVisibleBitmap(reference, "mask_layers_pseudo_element_reference");
+      ExpectBitmapsDiffer(draw("", "HI", hostMask, ThreadingMode::SingleThreaded), reference,
+                          "mask_layers_without_pseudo_element");
+      for (const ThreadingMode mode :
+           {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+        SCOPED_TRACE(testing::Message() << "snapshot " << (mode == ThreadingMode::ConcurrentDom));
+        editor::tests::CompareBitmapToBitmap(draw(c.rules, "HI", hostMask, mode), reference,
+                                             "mask_layers_pseudo_element",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+/// A text over the copy limit of a frame hides the content of the mask in both threading modes. See
+/// `MaskWithATextOverTheCopyLimitDoesNotShowWhatTheTextHides`.
+TEST_F(RendererRegressionTests, MaskLayersWithATextOverTheCopyLimitHideTheContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const RendererBitmap all =
+      RenderReferenceContract(R"svg(<rect width="64" height="64" fill="green"/>)svg");
+  const RendererBitmap nothing = RenderReferenceContract("");
+  struct Case {
+    const char* opacity;
+    const RendererBitmap& expected;
+  };
+  for (const Case& c : {Case{"1", nothing}, Case{"0", all}}) {
+    for (const char* hostMask : {"url(#m)", "url(#m), none"}) {
+      for (const ThreadingMode mode :
+           {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+        SCOPED_TRACE(testing::Message() << "opacity " << c.opacity << ", " << hostMask
+                                        << ", snapshot " << (mode == ThreadingMode::ConcurrentDom));
+        SVGDocument document = ParseSvg(
+            std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <style>text::first-line { fill: black }</style>
+              <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                <rect width="64" height="64" fill="white"/><g opacity=")svg") +
+            c.opacity + R"svg("><text x="2" y="60" font-size="8" style="inline-size: 60px">A<tspan
+                font-size="0">)svg" +
+            std::string(400000, 'b') + R"svg(</tspan></text></g></mask>
+              <rect width="64" height="64" fill="green" style="mask-image: )svg" +
+            hostMask + R"svg("/></svg>)svg");
+        document.setThreadingMode(mode);
+        document.setCanvasSize(64, 64);
+        editor::tests::CompareBitmapToBitmap(
+            RenderDocumentWithBackend(document, ActiveRendererBackend()), c.expected,
+            "mask_layers_text_over_the_copy_limit", editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
 /// A gradient layer whose tile cannot be drawn covers nothing if its colors are transparent, so it
 /// combines like an empty layer. One visible stop makes it a loss, which hides the element.
 TEST_F(RendererRegressionTests, TransparentMaskGradientThatCannotBeDrawnIsAnEmptyLayer) {
