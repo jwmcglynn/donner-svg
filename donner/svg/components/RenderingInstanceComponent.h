@@ -3,7 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <entt/entity/helper.hpp>  // entt::to_entity (2-arg overload)
+#include <entt/entity/helper.hpp>
 #include <memory>
 #include <optional>
 #include <span>
