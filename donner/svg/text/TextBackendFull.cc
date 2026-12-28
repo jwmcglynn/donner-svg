@@ -1974,6 +1974,9 @@ struct GlyphMetricAdmission {
   FontVariationSettings appliedVariations;
   std::optional<hb_position_t> synthesizedOrigin = std::nullopt;
   bool bounded = true;
+  /// Whether only the glyphs of the current shaping matter. Metrics are then zero, and
+  /// variable fonts load and charge no glyphs.
+  bool glyphsOnly = false;
   /// Measurements at the size of the current shaping range.
   TextBackend::VariationWork::Instance* instance = nullptr;
 
@@ -2031,9 +2034,13 @@ struct GlyphMetricAdmission {
   }
 
   /// Runs \p load once for each variable glyph and size, or for every call of a static face.
-  /// @return The metrics, or nullopt when the glyph was not admitted or did not load.
+  /// @return The metrics, or nullopt when they do not matter, or when the glyph was not admitted or
+  ///   did not load.
   template <typename Load>
   std::optional<Metrics> measure(Kind kind, hb_codepoint_t glyph, Load&& load) {
+    if (glyphsOnly) {
+      return std::nullopt;
+    }
     const std::uint64_t key = (static_cast<std::uint64_t>(kind) << 32u) | glyph;
     if (instance) {
       if (const auto found = instance->metrics.find(key); found != instance->metrics.end()) {
@@ -2122,7 +2129,8 @@ hb_bool_t BoundedExtents(hb_font_t* font, void* data, hb_codepoint_t glyph,
 hb_bool_t BoundedContourPoint(hb_font_t* font, void* data, hb_codepoint_t glyph, unsigned int point,
                               hb_position_t* x, hb_position_t* y, void*) {
   *x = *y = 0;
-  return static_cast<GlyphMetricAdmission*>(data)->admit(glyph) &&
+  auto& admission = *static_cast<GlyphMetricAdmission*>(data);
+  return !admission.glyphsOnly && admission.admit(glyph) &&
          hb_font_get_glyph_contour_point(hb_font_get_parent(font), glyph, point, x, y);
 }
 
@@ -2651,9 +2659,12 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
         ShapeRangeBuffer(hbFont, range, direction, rangeFeatures, isSmallCapRange, metricAdmission);
     if (useVerticalShaping && textOrientation == TextOrientation::Mixed) {
       MarkVerticalForms(glyphs, spanText.substr(byteOffset), NominalGlyphs(hbFont), [&] {
-        return ShapeRangeBuffer(hbFont, makeBuffer(), HB_DIRECTION_LTR,
-                                WithoutHorizontalForms(rangeFeatures), isSmallCapRange,
-                                metricAdmission);
+        metricAdmission.glyphsOnly = true;
+        std::vector<ShapedGlyphInfo> reference = ShapeRangeBuffer(
+            hbFont, makeBuffer(), HB_DIRECTION_LTR, WithoutHorizontalForms(rangeFeatures),
+            isSmallCapRange, metricAdmission);
+        metricAdmission.glyphsOnly = false;
+        return reference;
       });
     }
     allGlyphs.insert(allGlyphs.end(), glyphs.begin(), glyphs.end());
