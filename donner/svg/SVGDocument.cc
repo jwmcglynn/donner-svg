@@ -2554,8 +2554,9 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
 
   xml::ApplySourceEditResult result;
   {
-    // INVARIANT: Keep the deferral until the mutations are projected, because they can refer to
-    // removed nodes. An earlier collection destroys nodes that applyXMLMutations still reads.
+    // INVARIANT: Hold the deferral from before the edit until the mutations are projected. The
+    // reparse removes every child before it reuses the matching ones, and the mutations can refer
+    // to removed nodes. A collection in between destroys nodes that are still needed.
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
