@@ -20,6 +20,7 @@ namespace {
 using testing::Eq;
 using testing::HasSubstr;
 using testing::Not;
+using testing::Optional;
 
 SourceView OpenOrFail(std::string_view text) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
@@ -144,6 +145,29 @@ TEST(SourceViewTests, MoveCarriesIndentOutsideTextAndPreservesInsideText) {
   ASSERT_TRUE(other.appendChild(tspan).has_value());
   EXPECT_THAT(textView.sourceText(), HasSubstr("Hel\n  you"));
   EXPECT_TRUE(textView.verifyLengthSumsForTesting());
+}
+
+TEST(SourceViewTests, RemovingChildBetweenTextRunsGivesParentTheRangeOfTheJoinedText) {
+  SourceView view = OpenOrFail(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t">a&amp;l<tspan id="b"/>t;</text></svg>)");
+  const SVGElement text = view.document().querySelector("#t").value();
+
+  view.document().querySelector("#b").value().remove();
+
+  ASSERT_THAT(view.sourceText(),
+              Eq(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t">a&amp;lt;</text></svg>)"));
+  const SourceRange expected{FileOffset::Offset(53), FileOffset::Offset(62)};
+  EXPECT_THAT(view.valueRange(text), Optional(Eq(expected)));
+
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(text.unsafeEntityHandle());
+  ASSERT_TRUE(node.has_value());
+  EXPECT_THAT(node->getValueLocation(), Optional(Eq(expected)));
+
+  // A fresh load of the same text agrees.
+  SourceView fresh = OpenOrFail(view.sourceText());
+  EXPECT_THAT(fresh.valueRange(fresh.document().querySelector("#t").value()),
+              Optional(Eq(expected)));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
 }
 
 TEST(SourceViewTests, OpenWithProcessingInstructionPreservesLengths) {
