@@ -3720,6 +3720,8 @@ void PushFrameStack(RendererGeode& renderer, std::string_view kind) {
   } else if (kind == "Filter") {
     renderer.pushFilterLayer(components::FilterGraph{},
                              Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize));
+  } else if (kind == "MaskComposite") {
+    renderer.pushMaskCompositeLayer(MaskComposite::Add);
   } else {
     renderer.pushMask(std::nullopt, MaskType::Alpha);
   }
@@ -3734,6 +3736,7 @@ void ExpectUnclosedStackCount(const geode::GeodeCounters& counters, std::string_
   EXPECT_EQ(counters.unclosedLayerScopes, kind == "Layer" ? expected : 0u);
   EXPECT_EQ(counters.unclosedFilterScopes, kind == "Filter" ? expected : 0u);
   EXPECT_EQ(counters.unclosedMaskScopes, kind == "Mask" ? expected : 0u);
+  EXPECT_EQ(counters.unclosedMaskCompositeScopes, kind == "MaskComposite" ? expected : 0u);
 }
 
 TEST_P(UnclosedFrameStackTest, EndFrameRetiresOpenStackWithoutCompositingIt) {
@@ -3785,8 +3788,8 @@ TEST_P(UnclosedFrameStackTest, BeginFrameRetiresStackFromAbandonedFrame) {
   EXPECT_THAT(PixelAt(renderer.takeSnapshot(), 32, 32), RgbaEq(255, 0, 0, 255));
 }
 
-INSTANTIATE_TEST_SUITE_P(OpenLayerFilterAndMask, UnclosedFrameStackTest,
-                         testing::Values("Layer", "Filter", "Mask"),
+INSTANTIATE_TEST_SUITE_P(OpenScopes, UnclosedFrameStackTest,
+                         testing::Values("Layer", "Filter", "Mask", "MaskComposite"),
                          [](const testing::TestParamInfo<const char*>& info) {
                            return std::string(info.param);
                          });
@@ -3824,6 +3827,7 @@ TEST_F(RendererGeodeTest, NestedUnclosedScopesReturnAllOffscreensWithoutComposit
   renderer.pushFilterLayer(components::FilterGraph{},
                            Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize));
   renderer.pushMask(std::nullopt, MaskType::Alpha);
+  renderer.pushMaskCompositeLayer(MaskComposite::Add);
   renderer.setPaint(solidFill(css::RGBA(0, 0, 255, 255)));
   renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize), StrokeParams{});
   renderer.endFrame();
@@ -3832,7 +3836,8 @@ TEST_F(RendererGeodeTest, NestedUnclosedScopesReturnAllOffscreensWithoutComposit
   EXPECT_EQ(counters.unclosedLayerScopes, 1u);
   EXPECT_EQ(counters.unclosedFilterScopes, 1u);
   EXPECT_EQ(counters.unclosedMaskScopes, 1u);
-  EXPECT_EQ(renderer.texturePoolStats().textureCount, pooledBefore + 4u);
+  EXPECT_EQ(counters.unclosedMaskCompositeScopes, 1u);
+  EXPECT_EQ(renderer.texturePoolStats().textureCount, pooledBefore + 5u);
   EXPECT_THAT(PixelAt(renderer.takeSnapshot(), 32, 32), IsTransparent());
 
   beginFrame(renderer);
@@ -3840,6 +3845,7 @@ TEST_F(RendererGeodeTest, NestedUnclosedScopesReturnAllOffscreensWithoutComposit
   renderer.pushFilterLayer(components::FilterGraph{},
                            Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize));
   renderer.pushMask(std::nullopt, MaskType::Alpha);
+  renderer.pushMaskCompositeLayer(MaskComposite::Add);
   renderer.endFrame();
   EXPECT_EQ(renderer.lastFrameTimings().counters.textureCreates, 0u);
 }
