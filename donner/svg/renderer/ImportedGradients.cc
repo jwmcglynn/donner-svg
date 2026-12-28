@@ -216,6 +216,9 @@ void ImportedGradients::BeginPass(Registry& registry) {
     ++store->pass;
     store->authored.clear();
   }
+  if (auto* resources = registry.ctx().find<ResourceManagerContext>()) {
+    resources->beginPaintServerPass();
+  }
 }
 
 void ImportedGradients::EndPass(Registry& registry) {

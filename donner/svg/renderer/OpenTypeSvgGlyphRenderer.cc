@@ -31,6 +31,7 @@
 #include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -386,6 +387,9 @@ std::optional<LoadedGlyphDocument> ParseGlyphDocument(const OpenTypeSvgGlyphDocu
   }
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
+  // INVARIANT: A glyph document parses no other document, because its limits cover only its own
+  // bytes. Without the callback of the parser, paint in a `data:` URL uses its fallback.
+  registry.ctx().get<components::ResourceManagerContext>().setSvgParseCallback(nullptr);
   if (GlyphDocumentRefused(document, *loaded.budget) || HasUnsupportedGlyphElement(registry)) {
     return std::nullopt;
   }

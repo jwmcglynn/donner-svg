@@ -1580,6 +1580,15 @@ void ResourceManagerContext::warnAboutPaintServerLimit(ParseWarningSink& warning
       FileOffset::Offset(0)));
 }
 
+SubDocumentCache& ResourceManagerContext::preparePaintServerCache() {
+  if (auto* cache = registry_.ctx().find<SubDocumentCache>();
+      cache != nullptr && paintServerCachePrepared_) {
+    return *cache;
+  }
+  paintServerCachePrepared_ = true;
+  return PrepareSubDocumentCache(registry_);
+}
+
 std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument(
     const Reference& reference, ParseWarningSink& warningSink) {
   if (!svgParseCallback_) {
@@ -1597,7 +1606,7 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument
     }
     return std::nullopt;
   }
-  auto& cache = PrepareSubDocumentCache(registry_);
+  auto& cache = preparePaintServerCache();
   auto document = cache.get(key);
   const bool isNew = !document && !cache.contains(key);
   if (isNew && isParserBlockedByWriteAccess()) {

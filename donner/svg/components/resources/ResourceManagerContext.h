@@ -285,6 +285,10 @@ public:
   /// Call this at the start of each full render-tree rebuild.
   void beginExternalSVGAdmissionPass() { admittedExternalSvgs_.clear(); }
 
+  /// Start a new pass for \ref loadPaintServerDocument. Call this at the start of each pass that
+  /// instantiates the render tree.
+  void beginPaintServerPass() { paintServerCachePrepared_ = false; }
+
   /**
    * Parse the document in the `data:` URL of \p reference, for a paint server that it defines.
    * Nothing is requested, so this works in every processing mode and without a resource loader. The
@@ -293,7 +297,8 @@ public:
    * the cache key here is the URL with an empty fragment, which no image or view uses.
    *
    * Loading a document again does not repeat its admission while \ref
-   * SubDocumentCache::admissionFingerprint is unchanged.
+   * SubDocumentCache::admissionFingerprint is unchanged. All calls in one pass share one \ref
+   * SubDocumentCache::bindFamily, and a URL that already failed needs none.
    *
    * @param reference Reference whose \ref Reference::dataUrl is not empty.
    * @param warningSink Receives a warning for each URL that cannot be used, and a single one for
@@ -532,6 +537,13 @@ private:
   /// Record in \p admitted that \p document was admitted for \p url, or refused if it is empty.
   void recordAdmission(VectorMap<RcString, AdmittedDocument>& admitted, std::string_view url,
                        const std::optional<SVGDocumentHandle>& document) const;
+
+  /// The document cache, bound to the resource family once after \ref beginPaintServerPass. Later
+  /// documents of the pass are charged to that binding when they are admitted.
+  SubDocumentCache& preparePaintServerCache();
+
+  /// Whether \ref preparePaintServerCache has bound the cache in this pass.
+  bool paintServerCachePrepared_ = false;
 
   /// Whether \ref warnAboutPaintServerLimit has warned.
   bool paintServerLimitReported_ = false;
