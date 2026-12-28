@@ -779,6 +779,24 @@ TEST_F(CssImportTest, ImportedFontSourcesResolveAgainstTheImportedStylesheet) {
   EXPECT_THAT(state_->requests, Contains("b.woff"));
 }
 
+/// CSS Fonts 4, section 4.3.1 (Parsing the src descriptor): a later valid `src` descriptor replaces
+/// an earlier one. Whether its URL can be resolved does not make it invalid. A relative URL in a
+/// `data:` stylesheet cannot be resolved.
+TEST_F(CssImportTest, OverriddenFontSourcesStayOverriddenIfTheWinnerIsUnresolvable) {
+  const auto requestsFor = [this](std::string_view winner) {
+    state_->requests.clear();
+    SVGDocument document = parse(
+        "<style>@import url('data:text/css,@font-face { font-family: A; "
+        "src: url(https://example.com/overridden.woff); src: url(" +
+        std::string(winner) + "); }');</style>" + std::string(kRect));
+    prepare(document);
+    return state_->requests;
+  };
+  EXPECT_THAT(requestsFor("https://example.com/winner.woff"),
+              ElementsAre("https://example.com/winner.woff"));
+  EXPECT_THAT(requestsFor("winner.woff"), IsEmpty());
+}
+
 TEST_F(CssImportTest, ImportOfTheDocumentDirectoryIsIgnored) {
   SVGDocument document = parse("<style>@import '.'; @import 'a/..';</style>" + std::string(kRect));
   prepare(document);

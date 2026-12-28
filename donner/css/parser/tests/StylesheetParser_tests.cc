@@ -1156,7 +1156,7 @@ TEST(StylesheetParser, FontFaceMultipleSourcesAndHints) {
     @font-face {
       font-family: "Fancy Font";
       src: local(Fancy),local("Fancy Display"),url(font.woff2) format("woff2")
-           tech(variations "color-COLRv1"),url("font.otf") format(opentype),url(data:font/woff;base64,dGVzdA==)
+           tech(variations, color-COLRv1),url("font.otf") format(opentype),url(data:font/woff;base64,dGVzdA==)
            format("woff");
     }
   )",
@@ -1330,6 +1330,137 @@ TEST(StylesheetParser, FontFaceSrcDropsOnlyInvalidEntries) {
               ElementsAre(UrlFontSourceIs("a.woff"), UrlFontSourceIs("b.woff")));
 }
 
+/// Expects that each of \p entries is invalid, so that a `src` list keeps only the entry after it.
+void ExpectInvalidFontSources(std::initializer_list<std::string_view> entries) {
+  for (const std::string_view entry : entries) {
+    SCOPED_TRACE(entry);
+    EXPECT_THAT(ParseFontSources(std::string(entry) + ", url(next.woff)"),
+                ElementsAre(UrlFontSourceIs("next.woff")));
+  }
+}
+
+// An entry of the `src` descriptor is, by CSS Fonts 4, section 4.3.1 (Parsing the src descriptor),
+//   <url> [ format( <font-format> ) ]? [ tech( <font-tech># ) ]? | local( <font-family-name> )
+// and CSS Syntax 3, section 5.4.2 (Parse a comma-separated list according to a CSS grammar),
+// matches each entry with it as a whole. An entry that does not match is left out of the list.
+
+/// CSS Fonts 4, section 4.3.1: `<font-format>` is a string or one of seven keywords. The
+/// `-variations` names are only strings.
+TEST(StylesheetParser, FontFaceSrcRejectsUnknownFormatKeywords) {
+  ExpectInvalidFontSources({"url(a) format(woff2-variations)", "url(a) format(woff-variations)",
+                            "url(a) format(truetype-variations)",
+                            "url(a) format(opentype-variations)", "url(a) format(zebra)",
+                            "url(a) format(inherit)"});
+}
+
+/// CSS Fonts 4, section 4.3.1: `format()` has exactly one `<font-format>`.
+TEST(StylesheetParser, FontFaceSrcRejectsFormatWithoutExactlyOneValue) {
+  ExpectInvalidFontSources({"url(a) format()", "url(a) format( )", "url(a) format(woff, woff2)",
+                            "url(a) format(woff woff2)", "url(a) format(\"woff\" \"woff2\")",
+                            "url(a) format(\"woff\",)", "url(a) format(1)",
+                            "url(a) format(url(woff))"});
+}
+
+/// CSS Fonts 4, section 4.3.3 (Selecting items in the src): an entry with an unknown format is
+/// skipped. The empty string is a `<string>`, but it names no format.
+TEST(StylesheetParser, FontFaceSrcRejectsEmptyFormatString) {
+  ExpectInvalidFontSources({"url(a) format(\"\")"});
+}
+
+/// CSS Fonts 4, section 4.3.1: `<font-tech>` has only keywords, unlike `<font-format>`.
+TEST(StylesheetParser, FontFaceSrcRejectsTechStrings) {
+  ExpectInvalidFontSources({"url(a) tech(\"variations\")", "url(a) tech(variations, \"palettes\")",
+                            "url(a) format(woff2) tech(\"variations\")"});
+}
+
+/// CSS Fonts 4, section 4.3.1: `<font-tech>` is one of a fixed set of keywords.
+TEST(StylesheetParser, FontFaceSrcRejectsUnknownTechKeywords) {
+  ExpectInvalidFontSources(
+      {"url(a) tech(zebra)", "url(a) tech(variations, zebra)", "url(a) tech(color-COLRv2)"});
+}
+
+/// CSS Fonts 4, section 4.3.1: `<font-tech>#` is a list of one or more keywords with commas between
+/// them.
+TEST(StylesheetParser, FontFaceSrcRejectsMalformedTechLists) {
+  ExpectInvalidFontSources({"url(a) tech()", "url(a) tech( )", "url(a) tech(variations palettes)",
+                            "url(a) tech(variations,)", "url(a) tech(,variations)",
+                            "url(a) tech(variations,,palettes)", "url(a) tech(1)"});
+}
+
+/// CSS Fonts 4, section 4.3.1: `format()` comes before `tech()`.
+TEST(StylesheetParser, FontFaceSrcRejectsTechBeforeFormat) {
+  ExpectInvalidFontSources({"url(a) tech(variations) format(woff2)"});
+}
+
+/// CSS Fonts 4, section 4.3.1: `format()` and `tech()` occur at most once.
+TEST(StylesheetParser, FontFaceSrcRejectsRepeatedHints) {
+  ExpectInvalidFontSources({"url(a) format(woff) format(woff)", "url(a) format(woff) format(woff2)",
+                            "url(a) tech(variations) tech(variations)"});
+}
+
+/// CSS Syntax 3, section 5.4.2: an entry with anything after its last part does not match.
+TEST(StylesheetParser, FontFaceSrcRejectsTrailingValues) {
+  ExpectInvalidFontSources({"url(a) junk", "url(a) junk format(woff)", "url(a) format(woff) junk",
+                            "url(a) tech(variations) junk", "url(a) \"woff\"", "url(a) / 1",
+                            "url(a) url(b)", "url(a) local(b)", "url(a) other(woff)",
+                            "url(a) [woff]"});
+}
+
+/// CSS Values 4, section 4.5.3 (URL Modifiers): after its string, `url()` has only
+/// `<url-modifier>`s, which are identifiers and functions.
+TEST(StylesheetParser, FontFaceSrcRejectsMalformedUrlFunctions) {
+  ExpectInvalidFontSources({"url(\"a\" \"b\")", "url(\"a\", \"b\")", "url(\"a\" 1)"});
+}
+
+/// CSS Fonts 4, section 4.3.3.1 (Local font fallback): CSS-wide keywords and generic family names
+/// are not allowed in `local()`.
+TEST(StylesheetParser, FontFaceSrcRejectsReservedLocalNames) {
+  ExpectInvalidFontSources({"local(inherit)", "local(INITIAL)", "local(unset)",
+                            "local(Gentium inherit)", "local(serif)", "local(system-ui)"});
+}
+
+/// CSS Fonts 4, section 4.3.1: `local()` has one `<font-family-name>`, and no hints follow it.
+TEST(StylesheetParser, FontFaceSrcRejectsMalformedLocalEntries) {
+  ExpectInvalidFontSources({"local(A, B)", "local(\"A\" \"B\")", "local(\"A\" B)", "local(A \"B\")",
+                            "local(A 1)", "local(A) format(woff)", "local(A) tech(variations)",
+                            "local(A) junk"});
+}
+
+/// CSS Fonts 4, section 4.3.3.1: an unquoted name is a sequence of identifiers, joined by one
+/// space.
+TEST(StylesheetParser, FontFaceSrcJoinsUnquotedLocalNames) {
+  EXPECT_THAT(
+      ParseFontSources("local(Gentium Bold), local( Gentium   Bold ), local(\"Gentium  Bold\"), "
+                       "local(\"inherit\")"),
+      ElementsAre(LocalFontSourceIs("Gentium Bold"), LocalFontSourceIs("Gentium Bold"),
+                  LocalFontSourceIs("Gentium  Bold"), LocalFontSourceIs("inherit")));
+}
+
+TEST(StylesheetParser, FontFaceSrcAcceptsEveryPartOfTheGrammar) {
+  EXPECT_THAT(
+      ParseFontSources("url(a)format(woff2)tech(variations), "
+                       "url(\"b\") /**/ FORMAT( WOFF ) /**/ TECH( Variations , color-COLRv1 ), "
+                       "url(c) tech(incremental), url(\"d\" modifier other(1)) format(\"zebra\")"),
+      ElementsAre(UrlFontSourceIs("a", "woff2", ElementsAre(RcString("variations"))),
+                  UrlFontSourceIs("b", "WOFF",
+                                  ElementsAre(RcString("Variations"), RcString("color-COLRv1"))),
+                  UrlFontSourceIs("c", "", ElementsAre(RcString("incremental"))),
+                  UrlFontSourceIs("d", "zebra", IsEmpty())));
+  // A `<string>` can be empty, so this is a valid entry although no font has that name.
+  EXPECT_THAT(ParseFontSources("local(\"\")"), ElementsAre(LocalFontSourceIs("")));
+  for (const std::string_view format : {"collection", "embedded-opentype", "opentype", "svg",
+                                        "truetype", "woff", "woff2", "\"woff2-variations\""}) {
+    SCOPED_TRACE(format);
+    EXPECT_THAT(ParseFontSources("url(a) format(" + std::string(format) + ")"), testing::SizeIs(1));
+  }
+  for (const std::string_view tech :
+       {"features-opentype", "features-aat", "features-graphite", "color-COLRv0", "color-COLRv1",
+        "color-SVG", "color-sbix", "color-CBDT", "variations", "palettes", "incremental"}) {
+    SCOPED_TRACE(tech);
+    EXPECT_THAT(ParseFontSources("url(a) tech(" + std::string(tech) + ")"), testing::SizeIs(1));
+  }
+}
+
 TEST(StylesheetParser, FontFaceSecondSrcDescriptorReplacesFirst) {
   ParseWarningSink disabled = ParseWarningSink::Disabled();
   const Stylesheet sheet = StylesheetParser::Parse(R"(
@@ -1352,7 +1483,8 @@ TEST(StylesheetParser, FontFaceSecondSrcDescriptorReplacesFirst) {
 
 TEST(StylesheetParser, FontFaceInvalidOrImportantSrcDescriptorPreservesFirst) {
   for (const std::string_view secondSrc :
-       {"bogus", "url()", "local()", "url(override.woff) !important"}) {
+       {"bogus", "url()", "local()", "url(override.woff) !important",
+        "url(override.woff) format(zebra)", "url(override.woff) format(woff) junk, local(serif)"}) {
     SCOPED_TRACE(secondSrc);
     ParseWarningSink disabled = ParseWarningSink::Disabled();
     const Stylesheet sheet = StylesheetParser::Parse(
