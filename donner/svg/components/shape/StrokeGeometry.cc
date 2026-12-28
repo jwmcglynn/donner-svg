@@ -71,8 +71,8 @@ bool HasInfiniteDash(const ShapeStrokeLengths& lengths) {
 /// \param pathLength Upper bound for the length of the path in that space.
 void ReplaceInfiniteDashes(ShapeStrokeLengths& lengths, double pathLength) {
   if (!std::isfinite(lengths.dashOffset)) {
-    // SVG 2 does not define where an infinite offset starts in the pattern. Draw a solid stroke, as
-    // browsers do, unless the pattern has only gaps.
+    // SPEC: SVG 2 section 13.5.6 (Dashing strokes) does not define where an infinite offset starts
+    // in the pattern. Draw a solid stroke, as browsers do, unless the pattern has only gaps.
     lengths.dashOffset = 0.0;
     if (HasVisibleDash(lengths.dashArray)) {
       lengths.dashArray.clear();
@@ -80,12 +80,12 @@ void ReplaceInfiniteDashes(ShapeStrokeLengths& lengths, double pathLength) {
     }
   }
 
-  // The offset is finite. If it starts in an infinite first dash, the stroke has no gap, so it is
-  // solid: a dash would leave a closed path without the join at its start.
+  // INVARIANT: Draw a stroke that starts in an infinite first dash as a solid one. It has no gap,
+  // and as a dash it would leave a closed path without the join at its start.
   const bool startsInInfiniteDash =
       lengths.dashOffset >= 0.0 && !std::isfinite(lengths.dashArray.front());
-  // Otherwise the stroke ends before or in the first infinite dash or gap. This distance reaches
-  // past the end of the path from any point in the finite part of the pattern.
+  // INVARIANT: The replacement reaches past the end of the path from any point in the finite part
+  // of the pattern, or the path would get another dash or gap.
   const double beyondPath = pathLength * 2.0 + std::abs(lengths.dashOffset) + 1.0;
   if (startsInInfiniteDash || !std::isfinite(beyondPath)) {
     lengths.dashArray.clear();
@@ -235,7 +235,8 @@ private:
       if (current_ != start_) {
         addLineToStart();
       }
-      // Begin after a segment that is left out, so that the join at the subpath's start is kept.
+      // INVARIANT: Begin after a segment that is left out. Otherwise a run across the subpath's
+      // start is split there and loses its join.
       while (first < nearSegments_.size() && nearSegments_[first].index == first) {
         ++first;
       }
@@ -309,8 +310,6 @@ double StrokeLengthResolver::operator()(const Lengthd& length) {
   if (length.isAbsoluteSize() || length.unit == Lengthd::Unit::Percent) {
     return length.toPixels(viewBox_, FontMetrics{}, Lengthd::Extent::Mixed) * scale_;
   }
-  // Most strokes have only unitless or absolute lengths. Fetch the full font and viewport
-  // context once when a width or dash actually needs it.
   if (!metrics_) {
     metrics_ = LayoutSystem::resolveFontMetrics(*style_.registry(), style_.entity(), viewBox_);
   }
@@ -335,15 +334,8 @@ ShapeStrokeLengths ResolveShapeStrokeLengths(EntityHandle dataHandle, EntityHand
     ResolveDashes(lengths, *dashArray, dataHandle, styleHandle, properties, computedPath, toPixels);
   }
 
-  // `vector-effect: non-scaling-stroke` keeps the stroke geometry constant in host (root canvas)
-  // space. A `HostSpace` stroke reaches that exactly by stroking the centerline after the element
-  // CTM has been applied, so it keeps the authored width here.
-  //
-  // A `ScaledLocal` stroke strokes local geometry, so the local width and dash pattern are
-  // pre-divided by sqrt(|det(CTM)|) to land at the authored width once the CTM is applied. That
-  // scalar is exact under a similarity CTM; text and pattern strokes are stroked in local space
-  // under any CTM, so under an anisotropic one their drawn width is the geometric mean of the two
-  // axis widths.
+  // INVARIANT: Scale the offset and the dashes like the width. A `ScaledLocal` stroke is drawn in
+  // local space, so without this only its width would keep the authored size under the CTM.
   const double effectiveWidth = EffectiveStrokeWidth(lengths.width, mode, worldFromEntity);
   if (lengths.width > 0.0 && effectiveWidth != lengths.width) {
     const double widthScale = effectiveWidth / lengths.width;
@@ -381,11 +373,11 @@ bool HasFillAtPoint(const Path& path, FillRule fillRule, const Vector2d& point) 
     return true;
   }
   if (!(tolerance > 0.0)) {
-    return false;  // All points of the path are the same.
+    return false;
   }
 
-  // The point is on an edge, which can belong to a line without area. Look for area in a small
-  // square around the point, scaled up to a size for which the search is made.
+  // INVARIANT: An edge can belong to a line without area, which has no fill. Only area in a small
+  // square around the point counts, and the search needs that square scaled up.
   const double searchDistance = 2.0 * tolerance;
   const double scale = 1.0 / searchDistance;
   if (!std::isfinite(scale)) {
@@ -401,7 +393,8 @@ bool HasFillAtPoint(const Path& path, FillRule fillRule, const Vector2d& point) 
 }
 
 Transform2d HostFromEntityTransform(EntityHandle entity) {
-  // Copy out of the component before computing the root transform, which can emplace components.
+  // INVARIANT: Copy out of the component before computing the root transform, which can emplace
+  // components and leave the reference dangling.
   const ComputedAbsoluteTransformComponent& absolute =
       LayoutSystem().getAbsoluteTransformComponent(entity);
   const bool worldIsCanvas = absolute.worldIsCanvas;
@@ -439,8 +432,8 @@ bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& pro
     return false;
   }
 
-  // A hit test can always map the centerline into host space, so it takes the exact realization
-  // of a non-scaling stroke under every CTM.
+  // INVARIANT: Let the hit test map the centerline into host space, so that a non-scaling stroke is
+  // exact under every CTM. A local stroke has only the average width under an uneven scale.
   const NonScalingStrokeMode mode =
       ResolveNonScalingStrokeMode(properties.vectorEffect.getOr(VectorEffect::None),
                                   worldFromEntity, /*geometryMustStayLocal=*/false);
