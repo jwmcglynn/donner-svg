@@ -43,6 +43,7 @@
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
@@ -16382,6 +16383,91 @@ public:
 private:
   std::vector<std::pair<std::string, std::string>> files_;
 };
+
+/// A document over the snapshot limit is captured and then drawn directly. Each `<use>` of another
+/// file is charged for that file when it draws and when it is measured. What the capture was
+/// charged must leave the direct draw all that a frame allows, or it loses its last `<use>`
+/// elements.
+TEST_F(RendererRegressionTests, DocumentOverTheSnapshotLimitKeepsItsExternalUses) {
+  constexpr std::string_view kIcons =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <g id="a"><rect width="32" height="64" fill="blue"/></g>
+      <g id="b"><rect width="32" height="64" fill="green"/></g></svg>)svg";
+  // The clip needs the bounding box of the second icon, so that icon is measured as well.
+  constexpr std::string_view kHost =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <clipPath id="box" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/></clipPath>
+        <use href="icons.svg#a"/>
+        <use href="icons.svg#b" x="32" clip-path="url(#box)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  using Limits = components::StyleResourceBudget::Limits;
+  struct Result {
+    RendererBitmap bitmap;
+    std::size_t instanceWork = 0;
+    std::size_t measureWork = 0;
+    bool rejected = false;
+  };
+  const auto draw = [&](const Limits& limits, ThreadingMode mode, bool drawWithViewport) {
+    SVGDocument::Settings settings;
+    settings.processingMode = ProcessingMode::DynamicInteractive;
+    settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(
+        std::vector<std::pair<std::string, std::string>>{{"icons.svg", std::string(kIcons)}});
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(kHost, warnings, parser::SVGParser::Options(),
+                                              std::move(settings));
+    EXPECT_THAT(parsed, NoParseError());
+    if (parsed.hasError()) {
+      return Result{};
+    }
+    SVGDocument document = std::move(parsed.result());
+    document.setThreadingMode(mode);
+    document.setCanvasSize(64, 64);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    const auto work = std::make_shared<components::StyleResourceBudget>(limits);
+    RendererDriver driver(*renderer, /*verbose=*/false, /*securityStats=*/nullptr, work);
+    driver.setMaximumSnapshotCommandsForTesting(1u);
+    if (drawWithViewport) {
+      driver.draw(document, viewport, Transform2d());
+    } else {
+      driver.draw(document);
+    }
+    return Result{renderer->takeSnapshot(), work->externalInstanceWork(),
+                  work->externalMeasureWork(), work->rejected()};
+  };
+
+  const Result once = draw(Limits{}, ThreadingMode::SingleThreaded, false);
+  ASSERT_GT(once.instanceWork, 0u);
+  ASSERT_GT(once.measureWork, 0u);
+
+  struct Case {
+    std::string_view name;
+    Limits limits;
+  };
+  // Each limit allows one and a half times what the document needs once.
+  for (const Case& c : {
+           Case{"drawing", Limits{.ruleElementMatches = once.instanceWork * 3u / 2u}},
+           Case{"measuring", Limits{.externalMeasureEntities = once.measureWork * 3u / 2u}},
+       }) {
+    SCOPED_TRACE(c.name);
+    const Result reference = draw(c.limits, ThreadingMode::SingleThreaded, false);
+    ASSERT_FALSE(reference.rejected);
+    ASSERT_THAT(PixelAt(reference.bitmap, 16, 32), testing::ElementsAre(0, 0, 255, 255));
+    ASSERT_THAT(PixelAt(reference.bitmap, 48, 32), testing::ElementsAre(0, 128, 0, 255));
+    for (const bool drawWithViewport : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+      const Result actual = draw(c.limits, ThreadingMode::ConcurrentDom, drawWithViewport);
+      EXPECT_FALSE(actual.rejected);
+      EXPECT_EQ(actual.instanceWork, once.instanceWork);
+      EXPECT_EQ(actual.measureWork, once.measureWork);
+      EXPECT_THAT(PixelAt(actual.bitmap, 16, 32), testing::ElementsAre(0, 0, 255, 255));
+      EXPECT_THAT(PixelAt(actual.bitmap, 48, 32), testing::ElementsAre(0, 128, 0, 255));
+    }
+  }
+}
 
 // Percentages on elements inside a <g> referenced by an external <use> resolve against the
 // viewport around the <use>, including when one external file is used in two different viewports.

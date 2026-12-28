@@ -7851,6 +7851,66 @@ TEST_F(RendererGeodeTest, GradientStopBudgetRefusesLikeTinySkia) {
   }
 }
 
+/// A document over the snapshot limit is captured and then drawn directly. The capture draws the
+/// content of an `feImage`, and what that was charged must leave the direct draw all that a frame
+/// allows. The image cache is off, so that both renderers draw the content again.
+TEST_F(RendererGeodeTest, DocumentOverTheSnapshotLimitKeepsItsGradients) {
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+        <linearGradient id="blue"><stop stop-color="blue"/>
+          <stop offset="1" stop-color="blue"/></linearGradient>
+        <linearGradient id="lime"><stop stop-color="lime"/>
+          <stop offset="1" stop-color="lime"/></linearGradient>
+        <g id="shape"><rect width="32" height="64" fill="url(#blue)"/></g>
+        <filter id="image" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
+                x="0" y="0" width="32" height="64"><feImage href="#shape"/></filter>
+      </defs>
+      <rect width="32" height="64" filter="url(#image)"/>
+      <rect x="32" width="32" height="64" fill="url(#lime)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  const auto draw = [&](auto& renderer, ThreadingMode mode, bool drawWithViewport) {
+    std::optional<SVGDocument> document;
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(kSource, document));
+    document->setThreadingMode(mode);
+    document->setCanvasSize(64, 64);
+    renderer.filterPreparationBudget()->setCachedImageLimitForTesting(0u);
+    RendererDriver driver(renderer);
+    driver.setMaximumSnapshotCommandsForTesting(1u);
+    if (drawWithViewport) {
+      driver.draw(*document, viewport, Transform2d());
+    } else {
+      driver.draw(*document);
+    }
+  };
+  const auto check = [&](std::string_view name, const auto& createBackend) {
+    SCOPED_TRACE(name);
+    auto once = createBackend();
+    ASSERT_NO_FATAL_FAILURE(draw(once, ThreadingMode::SingleThreaded, false));
+    const std::size_t stops = once.resourceStats().gradientStops;
+    ASSERT_GT(stops, 0u);
+    const RendererBitmap reference = once.takeSnapshot();
+    ASSERT_THAT(PixelAt(reference, 16, 32), Rgba(0, 0, 255, 255));
+    ASSERT_THAT(PixelAt(reference, 48, 32), Rgba(0, 255, 0, 255));
+
+    for (const bool drawWithViewport : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+      auto renderer = createBackend();
+      renderer.setGradientStopBudgetForTesting(stops);
+      ASSERT_NO_FATAL_FAILURE(draw(renderer, ThreadingMode::ConcurrentDom, drawWithViewport));
+      EXPECT_FALSE(renderer.resourceStats().drawBudgetRejected);
+      EXPECT_EQ(renderer.resourceStats().gradientStops, stops);
+      const RendererBitmap actual = renderer.takeSnapshot();
+      EXPECT_THAT(PixelAt(actual, 16, 32), Rgba(0, 0, 255, 255));
+      EXPECT_THAT(PixelAt(actual, 48, 32), Rgba(0, 255, 0, 255));
+    }
+  };
+  check("geode", [this] { return createRenderer(); });
+  check("tiny-skia", [] { return RendererTinySkia(); });
+}
+
 /// A resident many-stop gradient keeps its stop ramp across frames, and a stop edit replaces it:
 /// each frame matches tiny-skia's rendering of the document as it stands.
 TEST_F(RendererGeodeTest, ManyStopGradientStopEditReplacesTheResidentRamp) {
