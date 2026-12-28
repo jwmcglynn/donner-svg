@@ -15983,6 +15983,71 @@ TEST_F(RendererRegressionTests, FilterImageOverTheSurfaceLimitDoesNotBlankTheDoc
   }
 }
 
+/// A document over the snapshot limit is captured and then drawn directly. The filters prepared for
+/// the capture must leave the direct draw all that a frame allows, or it loses filters.
+TEST_F(RendererRegressionTests, DocumentOverTheSnapshotLimitKeepsItsFilters) {
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+        <g id="shape"><rect width="64" height="64" fill="blue"/></g>
+        <filter id="image" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
+                x="0" y="0" width="64" height="64">
+          <feImage href="#shape"/>
+        </filter>
+        <filter id="flood" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
+                x="32" y="0" width="32" height="64">
+          <feFlood flood-color="green"/>
+        </filter>
+      </defs>
+      <rect width="64" height="64" filter="url(#image)"/>
+      <rect x="32" width="32" height="64" filter="url(#flood)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  using Limits = RendererFilterPreparationBudget::Limits;
+  struct Case {
+    std::string_view name;
+    Limits limits;
+  };
+  // Each limit is what the document needs once.
+  for (const Case& c : {
+           Case{"image bytes", Limits{.imageBytes = 64u * 64u * 4u}},
+           Case{"graphs", Limits{.graphs = 2u}},
+       }) {
+    SCOPED_TRACE(c.name);
+    const auto draw = [&](ThreadingMode mode, bool drawWithViewport) {
+      SVGDocument document = ParseSvg(kSvg);
+      document.setThreadingMode(mode);
+      document.setCanvasSize(64, 64);
+      const std::unique_ptr<RendererInterface> renderer =
+          CreateRendererInstance(ActiveRendererBackend());
+      RendererFilterPreparationBudget* budget = renderer->filterPreparationBudget();
+      budget->setLimitsForTesting(c.limits);
+      RendererDriver driver(*renderer);
+      driver.setMaximumSnapshotCommandsForTesting(1u);
+      if (drawWithViewport) {
+        driver.draw(document, viewport, Transform2d());
+      } else {
+        driver.draw(document);
+      }
+      EXPECT_FALSE(budget->rejected());
+      EXPECT_EQ(budget->attempts(), 2u);
+      EXPECT_GT(budget->imageBytes(), 64u * 64u * 4u / 2u);
+      return renderer->takeSnapshot();
+    };
+
+    const RendererBitmap reference = draw(ThreadingMode::SingleThreaded, false);
+    ASSERT_THAT(PixelAt(reference, 16, 32), testing::ElementsAre(0, 0, 255, 255));
+    ASSERT_THAT(PixelAt(reference, 48, 32), testing::ElementsAre(0, 128, 0, 255));
+    for (const bool drawWithViewport : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+      const RendererBitmap actual = draw(ThreadingMode::ConcurrentDom, drawWithViewport);
+      EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAre(0, 0, 255, 255));
+      EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAre(0, 128, 0, 255));
+    }
+  }
+}
+
 /// A document that is too large for a render snapshot must still draw.
 TEST_F(RendererRegressionTests, ConcurrentDocumentOverTheSnapshotLimitDrawsDirectly) {
   SVGDocument document = ParseSvg(R"svg(
