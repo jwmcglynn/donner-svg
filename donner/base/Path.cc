@@ -3097,7 +3097,8 @@ std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>&
   ResolvedDashPattern result;
   result.lengths.reserve(rawDashes.size() * 2);
   result.lengths.assign(rawDashes.begin(), rawDashes.end());
-  // Per SVG spec: if the array has an odd length, it is doubled.
+  // SPEC: SVG 2 section 13.5.6 (Dashing strokes): a list with an odd number of values is repeated
+  // to give an even number.
   if ((result.lengths.size() & 1u) != 0u) {
     const size_t half = result.lengths.size();
     for (size_t i = 0; i < half; ++i) {
@@ -3105,12 +3106,9 @@ std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>&
     }
   }
 
-  // Apply pathLength scaling. When pathLength is set, dash distances are
-  // expressed relative to pathLength (the author-declared total length of
-  // the ENTIRE path), so we scale by totalPathArc/pathLength. The same
-  // scale factor applies to every subpath - otherwise, multi-subpath
-  // strokes would get inconsistent dash sizes. Per SVG2 §12.2 ("moving
-  // along a path", stroke-dasharray + pathLength).
+  // SPEC: SVG 2 section 9.6.1 (pathLength) scales distances along the path by its actual length
+  // divided by `pathLength`. Both lengths are those of the whole path, so every subpath gets the
+  // same factor.
   double effectiveOffset = dashOffset;
   if (pathLength > 0.0 && totalPathArc > 0.0) {
     const double scale = totalPathArc / pathLength;
@@ -3120,7 +3118,6 @@ std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>&
     effectiveOffset *= scale;
   }
 
-  // Recompute total after scaling.
   result.totalLength = 0.0;
   for (double v : result.lengths) {
     result.totalLength += v;
@@ -3129,8 +3126,8 @@ std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>&
     return std::nullopt;
   }
 
-  // Normalize the offset into [0, totalLength). Negative offsets wrap
-  // backward. std::fmod can return a negative value for negative input.
+  // INVARIANT: The phase is in [0, totalLength). `std::fmod` keeps the sign of the offset, so a
+  // negative phase moves up by one pattern length.
   double phase = std::fmod(effectiveOffset, result.totalLength);
   if (phase < 0.0) {
     phase += result.totalLength;

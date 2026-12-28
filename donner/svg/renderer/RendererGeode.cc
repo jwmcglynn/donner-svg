@@ -7295,7 +7295,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (!decorationPaint.strokeStyle.has_value()) {
         return;
       }
-      // Device-aware flattening, as in every other renderer-side stroke.
       const Path stroked =
           buildStrokeOutline(path, *decorationPaint.strokeStyle, strokeFlattenTolerance());
       if (stroked.empty()) {
@@ -7319,7 +7318,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                       shape.slot);
       }
     };
-    // The decoration's own fill/stroke order is the declaring element's `paint-order`.
     PaintFillAndStroke(decorationPaint.paintOrder, fillDecoration, strokeDecoration);
   }
 
@@ -9523,9 +9521,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                  const StrokeStyle& strokeStyle,
                                  const std::optional<Transform2d>& hostFromLocal) {
     StrokeDerived result;
-    // Device-aware flattening tolerance for this draw. Part of the cache key: a zoom change that
-    // crosses a scale bucket must re-flatten instead of serving the outline tessellated for the
-    // old scale.
+    // INVARIANT: The tolerance is part of the cache key. Otherwise a zoom that crosses a scale
+    // bucket would show the outline flattened for the old scale.
     const double flattenTolerance = strokeFlattenTolerance();
     const auto fromVariant = [&](geode::GeodePathCacheComponent& cache, std::size_t index) {
       geode::GeodePathCacheComponent::StrokeVariant& variant = *cache.strokeVariants[index];
@@ -9554,7 +9551,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       }
       Path stroked = buildStrokeOutline(geometry, strokeStyle, flattenTolerance);
       if (stroked.empty()) {
-        return result;  // strokedPath stays null.
+        return result;
       }
       const FillRule fillRule = FillRule::NonZero;
       std::optional<geode::EncodedPath> encoded = encodeGeometry(stroked, fillRule);
@@ -9574,9 +9571,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (const std::optional<std::size_t> stored = storeStrokeVariant(source, cache, candidate)) {
         return fromVariant(cache, *stored);
       }
-      // Every variant may still be read by an open frame, or the document budget refused the
-      // outline: draw from a per-frame outline and leave the cached variants and their residence
-      // in place.
+      // INVARIANT: A candidate that was not stored leaves the cached variants unchanged, because an
+      // open frame may still read them. This draw uses the scratch outline instead.
       strokeScratchPath = std::move(candidate->strokedPath);
       strokeScratchEncode = std::move(candidate->strokedEncode);
       result.strokedPath = &strokeScratchPath;
@@ -9584,7 +9580,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       result.fillRule = fillRule;
       return result;
     }
-    // No-entity fallback: compute and admit into Impl-local scratch buffers.
     if (!reserveDashWork(EstimateDashWorkUnits(geometry, strokeStyle))) {
       return result;
     }
@@ -12246,11 +12241,10 @@ css::RGBA SpanFillColor(const components::ComputedTextComponent& text, std::size
 
 void RendererGeode::drawText(Registry& registry, const components::ComputedTextComponent& text,
                              const TextParams& params) {
-  impl_->flushPendingBatch();  // Flush any pending `<use>` batch.
+  impl_->flushPendingBatch();
 #ifdef DONNER_TEXT_ENABLED
-  // The element-level pattern fill and stroke slots and the span pattern slots are consumed exactly
-  // once, on every way out of this draw, so a staged pattern cannot leak onto the next shape's
-  // draw.
+  // INVARIANT: Every way out of this draw releases the staged pattern slots. A slot that stays
+  // would paint the next shape.
   struct PatternSlotRelease {
     Impl& impl;
     ~PatternSlotRelease() {
@@ -12282,11 +12276,6 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   const Path textBoundsPath =
       textBounds.isEmpty() ? Path() : PathBuilder().addRect(textBounds).build();
 
-  // Element-level pattern fill: the driver stages a `patternFillPaint` slot
-  // (via renderPattern / endPatternTile) for a `<text fill="url(#pattern)">`,
-  // which fills the glyph outlines with the pattern as `RendererTinySkia::drawText`
-  // does; `patternSlotRelease` consumes it. A span's own pattern is staged in a span
-  // pattern slot instead (see `Impl::runPatternTile`).
   const bool hasPatternFill = impl_->patternFillPaint.has_value();
   const bool hasPatternStroke = impl_->patternStrokePaint.has_value();
   const css::RGBA currentColor = impl_->paint.currentColor;
@@ -12294,36 +12283,25 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   impl_->resolveTextElementGradients(textBounds, params.strokeParams.strokeWidth > 0.0,
                                      hasPatternFill, elementGradients);
 
-  // Resolve a default fill colour from the text-element-level paint
-  // state. Per-span fills override below when present.
   std::optional<css::RGBA> defaultFill =
       TextSolidPaint(impl_->paint.fill, impl_->paint.fillOpacity, currentColor, hasPatternFill);
   if (!defaultFill.has_value()) {
-    // No solid fill and no fallback -- text is effectively invisible.
-    // Still walk through in case a per-span fill kicks in.
+    // INVARIANT: The runs are drawn without a default fill too, because a span can have a fill of
+    // its own.
     defaultFill = css::RGBA(0, 0, 0, 0);
   }
 
-  // Snapshot the encoder's current transform so we can restore it if
-  // per-glyph rotations mess with it. `fillPath` honours
-  // `impl_->deviceFromLocalTransform` via `setTransform`, and the glyph
-  // outline coordinates are already mapped into the text element's
-  // local space by the transformPath call below -- so we want the
-  // encoder to use the element's deviceFromLocalTransform unchanged.
+  // INVARIANT: The encoder holds the element's transform alone. Placed outlines are already in the
+  // element's local space, so adding a glyph's placement here would apply it twice.
   impl_->encoder->setTransform(impl_->deviceFromLocalTransform);
 
-  // Per-occurrence record storage for this element's solid-fill glyphs. The
-  // ordinal advances across runs, so the element's persistent slots stay in
-  // one consecutive range and a batch can cover the whole element.
+  // INVARIANT: The ordinal advances across runs, so the element's slots stay in one consecutive
+  // range and one batch can cover the whole element.
   Impl::TextRecordCursor textRecords = impl_->beginTextRecords(registry, params.textRootEntity);
-  // The element's painted shapes outside the glyph cache's solid fills, kept across frames.
   Impl::TextShapeCursor textShapes = impl_->beginTextShapes(registry, params.textRootEntity);
 
-  // Each draw spends at most the per-draw geometry allowance, and only what the frame has left.
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, impl_->textMaterializationBudget->remainingDecorationWork());
-  // SVG glyph documents are chosen under the text root's work caps, across every effect group of
-  // the root when the driver supplies the root's selection.
   OpenTypeSvgGlyphTextCache svgGlyphCache(params.svgGlyphSelector);
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
@@ -12339,8 +12317,6 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       continue;
     }
 
-    // The staged tiles this run's pattern fill and stroke sample: its span's own pattern, or the
-    // text element's.
     const Impl::PatternPaintSlot* fillTile =
         impl_->runPatternTile(text, runIndex, /*forStroke=*/false);
     const Impl::PatternPaintSlot* strokeTile =
@@ -12349,26 +12325,12 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         SpanFillColor(text, runIndex, *defaultFill, currentColor, fillTile != nullptr);
     const bool hasFill = spanFill.a != 0;
 
-    // Effective per-run fill paint *server*: a span's own computed fill overrides
-    // the element-level fill. This carries gradient refs that the solid
-    // `SpanFillColor` collapses (it returns the inherited default for a ref) -
-    // `drawPaintedPathAgainst` resolves them against the text bbox below (mirrors
-    // `RendererTinySkia::drawText`). Patterns are NOT routed here: the driver
-    // stages a `patternFillPaint` slot for a pattern fill, so `hasPatternFill`
-    // distinguishes pattern from gradient (both are `PaintResolvedReference`).
-    // A span's own computed fill overrides the element-level fill. Track whether
-    // the chosen server came from the span (an override) vs. was inherited from
-    // the element: a span-level gradient override must beat the element pattern,
-    // which the driver only staged for the element. Mirrors
-    // `RendererTinySkia::drawText`, where a span ref that instantiates as a
-    // gradient wins unconditionally and only falls to `patternFillPaint_` when
-    // it is not a gradient.
+    // INVARIANT: `SpanFillColor` returns the inherited color for a paint reference, so a gradient
+    // or pattern is taken from the paint server. A span's own fill wins over the element's, also
+    // over a pattern staged for the element.
     const bool spanOverridesFill = runIndex < text.spans.size() && text.spans[runIndex].ownsFill();
     const components::ResolvedPaintServer& fillServer =
         spanOverridesFill ? text.spans[runIndex].resolvedFill : impl_->paint.fill;
-    // The fill is a gradient when (a) the span overrode with its own gradient
-    // ref - wins even if the element has a pattern, or (b) the element-level fill
-    // is a gradient ref and no element pattern was staged.
     const bool fillIsGradient =
         !textBoundsPath.empty() &&
         (spanOverridesFill
@@ -12379,22 +12341,15 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                                    ? text.spans[runIndex].fillOpacity * text.spans[runIndex].opacity
                                    : impl_->paint.fillOpacity;
 
-    // A run paints a pattern fill only when its fill server is a paint server reference that is not
-    // a gradient, from the tile staged for it: its span's own pattern, or the text element's. A
-    // span whose own fill is a solid paints that solid, so a fully transparent one
-    // (`fill-opacity="0"`, `transparent`) paints nothing rather than the element's pattern.
-    // `!fillIsGradient` ensures a span's own gradient is drawn as a gradient (above) rather than a
-    // pattern.
+    // INVARIANT: Only a paint reference that is not a gradient samples the staged tile. A span
+    // whose own fill is a transparent solid paints nothing, not the element's pattern.
     const bool usePatternFill =
         fillTile != nullptr && !hasFill && !fillIsGradient &&
         std::holds_alternative<components::PaintResolvedReference>(fillServer);
 
-    // Resolve per-run stroke. A span's computed stroke decides how its glyphs are stroked: the
-    // span's computed style already inherits the text element's stroke properties where the span
-    // sets none of its own, so a span whose stroke computes to `none`, or whose stroke-width
-    // computes to zero, is not stroked even when the text element is. Solid is taken directly;
-    // gradient/pattern strokes route through the server below. Mirrors
-    // `RendererTinySkia::drawText`.
+    // INVARIANT: A span's computed stroke already contains what the span inherits, so it decides
+    // alone. A span with the stroke `none` or a zero width is not stroked, even if the text element
+    // is.
     std::optional<css::RGBA> strokeColor;
     std::optional<StrokeStyle> strokeStyle;
     const components::ResolvedPaintServer* strokeServer = &impl_->paint.stroke;
@@ -12424,15 +12379,11 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         }
       }
       if (runHasStroke && runStrokeParams.strokeWidth > 0.0) {
-        // Solid stroke colour available → draw flat. Otherwise, a gradient/
-        // pattern stroke server drives the paint below.
         if (color.has_value() && color->a != 0) {
           strokeColor = color;
         }
-        // Only a solid with coverage or a paint server reference strokes the run. The element's
-        // staged pattern stroke is not a stroke of its own: a span whose stroke is a fully
-        // transparent solid (`stroke-opacity="0"`, `transparent`) paints nothing rather than the
-        // element's pattern.
+        // INVARIANT: The element's staged pattern is not a stroke of its own. A span whose stroke
+        // is a transparent solid paints nothing, not that pattern.
         const bool strokeIsServer =
             std::holds_alternative<components::PaintResolvedReference>(*strokeServer);
         if (strokeColor.has_value() || strokeIsServer) {
@@ -12440,28 +12391,20 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         }
       }
     }
-    // A stroke is a gradient when (a) the span overrode with its own gradient ref
-    // - wins even if the element has a pattern stroke, or (b) the element-level
-    // stroke is a gradient ref and no element pattern stroke was staged. Pattern
-    // stroke stages a `patternStrokePaint` slot (driver), distinguishing it from
-    // a gradient stroke (both `PaintResolvedReference`). Mirrors the fill
-    // precedence above and `RendererTinySkia::drawText`.
+    // INVARIANT: Gradients and patterns are both a `PaintResolvedReference`. The element's
+    // reference is taken as a gradient only if no pattern stroke is staged for it.
     const bool strokeIsGradient =
         strokeStyle.has_value() && !strokeColor.has_value() && !textBoundsPath.empty() &&
         (spanOverridesStroke
              ? paintReferenceIsGradient(*strokeServer)
              : (std::holds_alternative<components::PaintResolvedReference>(*strokeServer) &&
                 !impl_->patternStrokePaint.has_value()));
-    // Paint a pattern stroke from the run's staged tile only when its stroke server is a paint
-    // server reference (`strokeStyle` without `strokeColor` implies one) that is not a gradient: a
-    // span's own gradient is drawn above.
     const bool usePatternStroke = strokeStyle.has_value() && !strokeColor.has_value() &&
                                   !strokeIsGradient && strokeTile != nullptr;
     const bool hasStrokePaint = strokeColor.has_value() || strokeIsGradient || usePatternStroke;
 
-    // The run's gradient fill and stroke are each resolved at most once, fill first as on the CPU
-    // renderer, before the run is skipped for having nothing to paint, and every glyph of the run
-    // draws from them.
+    // INVARIANT: The gradients are resolved before a run without paint is skipped, fill first and
+    // at most once per run. The CPU renderer does the same, so both charge the same gradient stops.
     std::vector<geode::LinearGradientParams::Stop> runFillStops;
     std::vector<geode::LinearGradientParams::Stop> runStrokeStops;
     ResolvedGradientPaint runFillResolution;
@@ -12475,7 +12418,6 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
 
     const TextDecoration spanDecoration =
         runIndex < text.spans.size() ? text.spans[runIndex].textDecoration : params.textDecoration;
-    // The span's own computed paint, an explicit `none` included, as on the CPU renderer.
     const OpenTypeSvgGlyphContextPaint svgGlyphContext = TextRunSvgGlyphContextPaint(
         {.fill = impl_->paint.fill, .stroke = impl_->paint.stroke, .currentColor = currentColor},
         text, runIndex);
@@ -12505,17 +12447,14 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       continue;
     }
 
-    // A solid fill draws each glyph from shared resident geometry: the outline
-    // is cached once per glyph identity and the occurrence contributes only a
-    // placement transform. Gradient, pattern, and stroke paint still consume a
-    // glyph outline placed in the element's local space, so those keep
-    // building placed paths.
+    // INVARIANT: Only a solid fill draws from the shared glyph geometry, with a placement transform
+    // for each occurrence. Every other paint needs outlines placed in the element's local space.
     const GlyphGeometryModes glyphModes =
         ResolveGlyphGeometryModes(hasFill, fillIsGradient, usePatternFill, hasStrokePaint,
                                   static_cast<bool>(run.stretchedTextPath));
 
-    // Glyph occurrences of this run, in paint order. Parallel to
-    // `runGlyphPaths` when both are populated.
+    // INVARIANT: The occurrences are in paint order, and parallel to `runGlyphPaths` when both are
+    // filled.
     std::vector<RunGlyphOccurrence> runGlyphOccurrences;
     std::vector<Path> runGlyphPaths;
     std::vector<std::size_t> outlineGlyphIndices;
@@ -12526,9 +12465,8 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     if (glyphModes.placedPaths) {
       runGlyphPaths.reserve(run.glyphs.size());
     }
-    // A run can reach here with no glyph paint at all - decoration lines only -
-    // and must not then fetch, encode, and permanently cache an outline per
-    // glyph for geometry nothing draws.
+    // INVARIANT: A run that paints only decoration lines builds no glyph geometry. Otherwise it
+    // would encode and keep an outline for each glyph that nothing draws.
     const bool runNeedsGlyphGeometry = glyphModes.residentFill || glyphModes.placedPaths;
     const std::span<const TextGlyph> geometryGlyphs = runNeedsGlyphGeometry
                                                           ? std::span<const TextGlyph>(run.glyphs)
@@ -12540,7 +12478,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, scale, runBitmapOnly);
       if (!ShouldMaterializeVectorGlyph(svgGlyphs, colrGlyphs, bitmapGlyphs, glyphIndex, glyph,
                                         face)) {
-        // Supported color resources replace the outline and spend no outline budget.
+        // INVARIANT: A supported color glyph replaces the outline, so it charges no outline budget.
         continue;
       }
       if (glyphModes.warped) {
@@ -12550,22 +12488,19 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                 geode::FillCubicToleranceFor(impl_->deviceFromLocalTransform))) {
           return;
         }
-        // Spaces advance along the path without producing an outline to paint.
+        // INVARIANT: A space adds no outline, so its index is not added either.
+        // `outlineGlyphIndices` stays parallel to `runGlyphPaths`.
         if (runGlyphPaths.size() != pathCount) {
           outlineGlyphIndices.push_back(glyphIndex);
         }
         continue;
       }
 
-      // Outline + placement are split by PlacedTextGeometry, which both
-      // backends share so they cannot drift on placement. The split encodes
-      // tiny-skia's order: stretch the raw outline, then `Rotate * Translate`.
-      // Geode once composed `Scale * Rotate * Translate`, which stretched in
-      // the post-rotation frame and diverged from tiny-skia.
+      // INVARIANT: An outline is stretched first, then rotated and translated, as on the CPU
+      // renderer. In another order the stretch would follow the rotated axes.
       geode::GlyphGeometryKey key;
-      // The font handle's entity id, versioned by entt, so a font that is
-      // unloaded and a different one loaded into the same slot cannot be
-      // mistaken for the original.
+      // INVARIANT: The entity id contains a version, so a font loaded into the slot of an unloaded
+      // font gets a different key.
       key.fontId = static_cast<uint64_t>(static_cast<uint32_t>(face.font.entity()));
       key.glyphIndex = static_cast<uint32_t>(glyph.glyphIndex);
       key.variations = runVariations.resolve(face.font);
@@ -12583,7 +12518,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                 .outline;
           });
       if (entry == nullptr || entry->outline.empty()) {
-        continue;  // No vector outline.
+        continue;
       }
 
       const Transform2d localFromGlyph = GlyphPlacementTransform(glyph);
@@ -12597,18 +12532,14 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     const auto drawRunFill = [&]() -> bool {
       const auto drawResident = [&](std::size_t outline) {
         const RunGlyphOccurrence& occurrence = runGlyphOccurrences[outline];
-        // The ordinal advances even for an occurrence whose encode turns out
-        // empty (a whitespace-only outline), so an element's occurrence ->
-        // slot mapping stays stable across frames. That occurrence's slot is
-        // allocated and then left alone: the emit returns before any record
-        // is written, so the slot holds nothing and no draw reads it.
+        // INVARIANT: The ordinal advances for an outline without an encoding too, so an element's
+        // occurrences keep their slots across frames. Such a slot is never written, and no draw
+        // reads it.
         const geode::GeodeRecordSlab::Slot* recordSlot = nullptr;
         std::vector<uint8_t>* recordCache = nullptr;
         impl_->nextTextRecord(textRecords, registry, recordSlot, recordCache);
-        // `Transform2d`'s product applies its left operand first, so the
-        // glyph's placement into element-local space comes first and the
-        // element's device transform second. This is the same composition
-        // `pushTransform` performs for a nested element.
+        // INVARIANT: `Transform2d` applies its left operand first: the glyph is placed in the
+        // element's local space, then mapped to the device.
         impl_->emitGlyphFill(*occurrence.entry, spanFill,
                              occurrence.localFromGlyph * impl_->deviceFromLocalTransform,
                              recordSlot, recordCache);
@@ -12639,21 +12570,19 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                                : PaintTextGlyphFillInOrder(run.glyphs.size(), outlineGlyphIndices,
                                                            drawColors, drawPlaced);
       if (glyphModes.residentFill) {
-        // Stroke, decoration, and the next run all emit straight through the
-        // encoder without flushing, so close the batch here or they would land
-        // ahead of these glyphs. The flush leaves the encoder transform at
-        // identity; restore the element's.
+        // INVARIANT: The batch ends here. Stroke, decoration and the next run are encoded at once,
+        // so they would be painted below glyphs that still wait in the batch. The flush resets the
+        // encoder's transform, so the element's is set again.
         impl_->flushPendingBatch();
         impl_->encoder->setTransform(impl_->deviceFromLocalTransform);
       }
       return painted;
     };
-    // Paints one stroke shape: a joined stroke outline, its encoding and its residence.
     const auto drawStrokeShape = [&](const Path& stroked, const Impl::TextShape& shape) {
       const FillRule strokeRule = FillRule::NonZero;
       if (strokeIsGradient) {
-        // Gradient stroke: resolve against the text bbox (the *original*
-        // geometry, per SVG), fill the stroked outline.
+        // SPEC: SVG 2 section 8.10 (Bounding boxes): the object bounding box leaves out the stroke,
+        // so the gradient uses the bounds of the text and not those of the stroke outline.
         impl_->drawPaintedPathAgainst(
             textBoundsPath, stroked, *strokeServer, strokeOpacity, strokeRule, shape.encoded,
             shape.slot, Impl::TextShapeGradientSlot(shape, runStrokeGradient), runStrokeGradient);
@@ -12673,13 +12602,10 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       if (!hasStrokePaint) {
         return;
       }
-      // Each text chunk of the run is stroked as one shape, as resvg strokes the part of a span in
-      // one chunk: the stroke pieces share one winding and one draw, so where the strokes of
-      // adjacent glyphs overlap, stroke opacity applies once. Each glyph's stroke is expanded on
-      // its own (stroking a path strokes its contours independently), with the same device-aware
-      // tolerance as `drawPath`'s stroke: glyph outlines are submitted in text-local space and
-      // scaled on the GPU, so the flattening must track the draw transform or stroked glyphs facet
-      // at high zoom.
+      // INVARIANT: The glyph strokes of one text chunk share one winding and one draw, so stroke
+      // opacity applies once where they overlap. Each outline is flattened for the current
+      // transform. The GPU scales it afterwards, so a fixed tolerance would show segments at high
+      // zoom.
       const std::span<const Path> paths(runGlyphPaths);
       if (!impl_->reserveRunDashWork(paths, *strokeStyle)) {
         return;
@@ -12692,10 +12618,10 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       }
     };
 
-    // Text-decoration lines (underline / overline / line-through). Mirrors
-    // `RendererTinySkia::drawText`. Per CSS Text Decoration 3 the decoration uses the
-    // declaring element's paint + font metrics, and underlines and overlines
-    // paint beneath the run's glyphs while line-throughs paint above them.
+    // SPEC: CSS Text Decoration 3 sections 2 and 5.1 (Painting Order of Text Decorations), adopted
+    // by SVG 2 section 11.11: underlines and overlines are painted beneath the text and
+    // line-throughs above it. The paint and the font metrics are those of the element that declares
+    // the decoration.
     const auto drawDecorations = [&](TextDecoration emittedLines) {
       if (spanDecoration == TextDecoration::None || run.glyphs.empty() ||
           runIndex >= text.spans.size()) {
@@ -12709,7 +12635,6 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                                : std::span<const components::TextDecorationOrigin>(&fallback, 1);
       const Impl::TextRunFillPaint runFill{spanFill, fillIsGradient ? &fillServer : nullptr,
                                            usePatternFill, fillTile, fillOpacity};
-      // Origins with no line in this pass are skipped before their paint is resolved.
       ForEachEmittingOrigin(
           origins, emittedLines, [&](const components::TextDecorationOrigin& decoration) {
             const Impl::TextDecorationPaint decorationPaint = impl_->resolveTextDecorationPaint(

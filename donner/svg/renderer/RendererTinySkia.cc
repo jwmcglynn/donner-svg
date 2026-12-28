@@ -3229,11 +3229,9 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
 
   const tiny_skia::Mask* mask = currentClipCoverage();
 
-  // The tiny-skia outline is resolved on demand, through the per-entity conversion cache: a
-  // draw served from retained coverage needs no outline at all, and one that does need it takes
-  // the cached conversion rather than converting again. Retention never converts on its own, so
-  // the cache stays the only place a conversion happens and its per-frame count keeps meaning
-  // what it says.
+  // INVARIANT: The outline is converted only when a pass needs it, and through the entity's cache.
+  // A draw from retained coverage converts nothing, and the counter of conversions per frame stays
+  // exact.
   tiny_skia::Path uncachedPath;
   const tiny_skia::Path* resolvedPath = nullptr;
   const auto tinyPath = [&]() -> const tiny_skia::Path& {
@@ -3267,10 +3265,9 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
     bool dashHasOnlyZeroLengthGaps = false;
     tinyStroke.dash = ToTinyStrokeDash(adjustedStroke, dashHasOnlyZeroLengthGaps);
 
-    // A zero-length gap still terminates one dash and starts the next. TinySkia otherwise joins
-    // those ranges across ClosePath, filling the seam as if the stroke were solid. Replace only
-    // the stroke's ClosePath commands with explicit closing lines so the dash stroker emits caps
-    // at that boundary; fills and ordinary dashed/solid strokes keep their closed contours.
+    // INVARIANT: A gap of zero length still ends one dash and starts the next. TinySkia joins the
+    // two across ClosePath, so such a stroke closes its contours with lines and gets its caps
+    // there. Fills and all other strokes keep closed contours.
     const bool openDashSeam = HasOpenDashSeam(tinyStroke.dash, dashHasOnlyZeroLengthGaps);
     tiny_skia::Path uncachedDashSeamPath;
     const tiny_skia::Path* resolvedDashSeamPath = nullptr;
@@ -3318,17 +3315,16 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
   }
 
   if (retained) {
-    // Charge the whole entry once both passes have written it, rather than each pass its own
-    // slot: the two share the entry's own footprint, and the paints one pass keeps are only
-    // meaningful next to the coverage the other kept.
+    // INVARIANT: The entry is charged once, after both passes have written it, because fill and
+    // stroke share its footprint.
     const std::size_t entryBytes = RetainedEntryBytes(*retained.entry);
-    // Subtract before adding, and never below zero: the running total is maintained across
-    // several paths and an unsigned wrap here would read as a document holding gigabytes.
+    // INVARIANT: The total never goes below zero. It is kept across paths, and an unsigned wrap
+    // would look like a document that holds gigabytes.
     retained.state->liveBytes -= std::min(retained.state->liveBytes, retained.entry->chargedBytes);
     retained.state->liveBytes += entryBytes;
     retained.entry->chargedBytes = entryBytes;
 
-    // Evicting removes entries, so nothing may touch `retained.entry` after this point.
+    // INVARIANT: Nothing uses `retained.entry` after the eviction, which removes entries.
     EvictRetainedSpansToBudget(*path.sourceEntity.registry(), frameToken_);
     retainedSpanStats_.liveBytes = retained.state->liveBytes;
     retainedSpanStats_.evictions = retained.state->evictions;
@@ -3846,14 +3842,10 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   float scale = 0.0f;
   const tiny_skia::Mask* mask = currentClipCoverage();
 
-  // Use makeFillPaint/makeStrokePaint to support gradients, patterns, and solid colors.
-  // These read from paint_ (set by setPaint()) which the driver already populated.
   std::optional<tiny_skia::Paint> fillPaint = makeFillPaint(textBounds);
-  // The text element's own `opacity` belongs to the isolated layer the driver pushes for it, so
-  // glyph alpha carries only the span's own product and never `paint_.opacity`. A span's
-  // `opacity` and its `fill-opacity` or `stroke-opacity` reach the alpha as one product, narrowed
-  // and quantized once by `Color::resolve`, as a path's paint opacity is: quantizing each factor
-  // on its own lands on a different alpha than the same paint on a path.
+  // INVARIANT: The layer of the text element applies its `opacity`, so glyph alpha never contains
+  // `paint_.opacity`. A span's opacity and its fill or stroke opacity are multiplied before
+  // `Color::resolve` quantizes once, so text gets the same alpha as a path.
   const auto makeSolidPaint = [&](const css::RGBA& rgba) {
     tiny_skia::Paint paint = makeBasePaint(antialias_);
     paint.shader = toTinyColor(rgba);
@@ -3863,7 +3855,6 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     return NarrowToFloat(paintOpacity * spanOpacity);
   };
 
-  // Check if we have a stroke.
   const bool hasStroke = params.strokeParams.strokeWidth > 0.0;
   std::optional<tiny_skia::Paint> strokePaint;
   tiny_skia::Stroke tinyStroke;
@@ -3877,16 +3868,12 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     tinyStroke.dash = ToTinyStrokeDash(params.strokeParams, dashHasOnlyZeroLengthGaps);
   }
 
-  // Each draw spends at most the per-draw geometry allowance, and only what the frame has left.
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, textMaterializationBudget_->remainingDecorationWork());
-  // SVG glyph documents are chosen under the text root's work caps, across every effect group of
-  // the root when the driver supplies the root's selection.
   OpenTypeSvgGlyphTextCache svgGlyphs(params.svgGlyphSelector);
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
 
-    // Per-span font size: use the span's fontSize if set, otherwise the text element's.
     const float spanFontSizePx = run.usedFontSizePx;
 
     if (run.font != FontHandle()) {
@@ -3906,8 +3893,8 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     const OpenTypeSvgGlyphContextPaint svgGlyphContext = TextRunSvgGlyphContextPaint(
         {.fill = paint_.fill, .stroke = paint_.stroke, .currentColor = paint_.currentColor}, text,
         runIndex);
-    // Outline glyph paths for this run, collected so fill and stroke can be painted as two
-    // whole-run passes in `paint-order`, with the text chunk each one belongs to.
+    // INVARIANT: All outlines of a run are collected before any is painted, because `paint-order`
+    // orders the fill and the stroke of the whole run.
     TinyRunGlyphPaths runGlyphPaths(
         HasOpenDashSeam(spanTinyStroke.dash, dashHasOnlyZeroLengthGaps));
     TextChunkRanges runChunks;
@@ -3958,10 +3945,10 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       }
     }
 
-    // Text-decoration lines. Per CSS Text Decoration 3, decoration uses the paint and font
-    // metrics of the element that declared text-decoration, not the current span's. Underlines
-    // and overlines paint beneath the run's glyphs and line-throughs above them (CSS Text
-    // Decoration 3 "Painting Order of Text Decorations", adopted by SVG 2 section 11.11).
+    // SPEC: CSS Text Decoration 3 sections 2 and 5.1 (Painting Order of Text Decorations), adopted
+    // by SVG 2 section 11.11: underlines and overlines are painted beneath the text and
+    // line-throughs above it. The paint and the font metrics are those of the element that declares
+    // the decoration.
     const bool hasSpan = runIndex < text.spans.size();
     const TextDecoration spanDecoration =
         hasSpan ? text.spans[runIndex].textDecoration : TextDecoration::None;
@@ -3975,10 +3962,8 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       const auto origins = span.decorations
                                ? span.decorations->origins()
                                : std::span<const components::TextDecorationOrigin>(&fallback, 1);
-      // Origins with no line in this pass are skipped before their paint is resolved.
       ForEachEmittingOrigin(
           origins, emittedLines, [&](const components::TextDecorationOrigin& decoration) {
-            // Resolve paint from the element that originated this decoration.
             const std::optional<tiny_skia::Paint> decoFillPaint =
                 span.decorations ? resolveTextDecorationPaint(decoration, /*forStroke=*/false,
                                                               span.opacity, textBounds)
@@ -4003,7 +3988,6 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
                   strokeIntoWithinLimits(pixmapView, tinyPath, *decoStrokePaint, stroke, mask);
                 }
               };
-              // The decoration's own fill/stroke order is the declaring element's `paint-order`.
               PaintFillAndStroke(decoration.paintOrder, fillDecoration, strokeDecoration);
             };
             const std::size_t workBefore = decorationWorkRemaining;
@@ -4016,8 +4000,8 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
 
     drawDecorations(kDecorationLinesBeneathText);
 
-    // Outline paths are collected before the run's fill and stroke passes. Queue color
-    // resources at the corresponding outline boundary so a later glyph can cover an earlier one.
+    // INVARIANT: A color glyph is queued at its place between the outlines, so a later glyph can
+    // cover an earlier one.
     TinyColorGlyphRun colorGlyphs(run.glyphs.size());
     std::vector<std::size_t> outlineGlyphIndices;
     outlineGlyphIndices.reserve(run.glyphs.size());
@@ -4025,7 +4009,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       const TextGlyph& glyph = run.glyphs[glyphIndex];
       runChunks.noteGlyph(glyph, runGlyphPaths.size());
       if (glyph.glyphIndex == 0) {
-        continue;  // .notdef glyph, skip.
+        continue;
       }
       ++frameCounters_.textGlyphMaterializations;
       const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, scale, isBitmapFont);
@@ -4049,9 +4033,8 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
         continue;
       }
 
-      // Placed outline in document space (outline -> stretch -> translate ->
-      // rotate). Shared with RendererGeode via PlacedTextGeometry so the two
-      // backends cannot drift on placement. Empty for bitmap-only / outline-less glyphs.
+      // INVARIANT: The placement comes from PlacedTextGeometry, as in RendererGeode, so both
+      // renderers place a glyph alike. A bitmap glyph has no outline.
       Path glyphPath;
       if (!face.bitmapOnly) {
         bool hasComplexity = false;
@@ -4073,16 +4056,12 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
         continue;
       }
 
-      // `glyphPath` is already placed in document space (translate/rotate baked
-      // in by placedGlyphOutline); the renderer's current transform maps it to
-      // device space below. Collected for the ordered fill/stroke passes after the loop.
+      // INVARIANT: `glyphPath` contains the glyph's placement. Only the renderer's current
+      // transform still applies to it.
       runGlyphPaths.add(glyphPath);
       outlineGlyphIndices.push_back(glyphIndex);
     }
 
-    // Honor `paint-order`: paint the whole run's fill and stroke in the resolved order
-    // (markers do not apply to text glyphs, so they are skipped). The fill is painted
-    // glyph by glyph; the stroke is painted per text chunk, below.
     auto pixmapView = currentPixmapView();
     const auto drawRunFill = [&]() {
       PaintTinyTextRunWithColorGlyphs(
@@ -4099,11 +4078,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       if (!spanStrokePaint) {
         return;
       }
-      // One path for each text chunk of the run, as resvg strokes the part of a span in one
-      // chunk: where the strokes of adjacent glyphs overlap, the overlap is covered once instead
-      // of composited per glyph. Separate chunks are separate shapes.
-      // A dashed run spends the frame's dash work budget before any of it is stroked, as a dashed
-      // path does, so a run past the budget is rejected whole.
+      // INVARIANT: The glyph strokes of one text chunk are one path, so an overlap of adjacent
+      // glyphs is covered once. A dashed run charges the frame's dash work before any of it is
+      // stroked, so a refused run draws no part of its stroke.
       StrokeTinyTextRun(
           pixmapView, runGlyphPaths.stroke(), runChunks, *spanStrokePaint, spanTinyStroke,
           toTinyTransform(deviceFromLocalTransform_), mask, [&] { return frameStrokeLimits(); },
@@ -4126,7 +4103,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     drawDecorations(TextDecoration::LineThrough);
   }
 
-  // Consume pattern paints after use, matching drawPath/drawRect/drawEllipse behavior.
+  // INVARIANT: A staged pattern belongs to one draw. One that stays would paint the next shape.
   if (patternFillPaint_.has_value()) {
     patternFillPaint_.reset();
   }
