@@ -2897,9 +2897,8 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                      return maybeError;
                    }
 
-                   // From https://www.w3.org/TR/css-color-3/#currentcolor:
-                   // If the 'currentColor' keyword is set on the 'color' property itself, it is
-                   // treated as `color: inherit`.
+                   // SPEC: CSS Color 3, section 4.4 ('currentColor' color keyword): on the `color`
+                   // property itself, `currentColor` is treated as `color: inherit`.
                    if (registry.color.isSpecified() &&
                        registry.color.get().value().isCurrentColor()) {
                      registry.color.set(PropertyState::Inherit, registry.color.specificity);
