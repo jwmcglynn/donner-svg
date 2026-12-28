@@ -230,7 +230,8 @@ before releasing old GPU presentation resources. This ordering prevents the prio
 from retaining presentation handles across document replacement. If the document or source buffer
 has unsaved edits, replacement stops at an explicit Discard and Load confirmation; Cancel leaves
 both the current document and pending source text untouched. New, Open, Quit and closing the window
-ask the same question, and in the browser, leaving the page shows the browser's own warning.
+ask the same question, and in the browser, leaving the page shows the browser's own warning. Closing
+also asks while a save is not finished.
 
 ## Verification
 

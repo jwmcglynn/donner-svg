@@ -4255,7 +4255,7 @@ void EditorShell::applyWorkspacePanelActions(const MenuBarActions& menuActions) 
 
 void EditorShell::runFrameEndOfFrameTasks(EditorFrameKind frameKind) {
 #ifdef __EMSCRIPTEN__
-  if (const bool unsaved = hasUnsavedEdits(); unsaved != pageWarnsBeforeLeaving_) {
+  if (const bool unsaved = closingLosesWork(); unsaved != pageWarnsBeforeLeaving_) {
     pageWarnsBeforeLeaving_ = unsaved;
     WarnBeforeLeavingPage(unsaved);
   }

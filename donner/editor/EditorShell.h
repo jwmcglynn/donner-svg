@@ -482,10 +482,16 @@ private:
   /// Whether replacing or closing the document now would lose edits, including text typed in the
   /// source pane that is not applied yet.
   [[nodiscard]] bool hasUnsavedEdits() const;
+  /// Whether closing now would lose unsaved edits or a save that has not finished.
+  [[nodiscard]] bool closingLosesWork() const;
   /// Open \p path, or ask first if that would lose unsaved edits.
   /// @param path File to open. @param error Receives the reason for a failure.
   /// @return False if the open failed; true if it succeeded or now waits for the user.
   bool openPathUnlessUnsaved(std::string_view path, std::string* error);
+  /// Open a file that was chosen in a native or browser dialog, or ask first if that would lose
+  /// unsaved edits.
+  /// @param file File to open.
+  void openChosenFileUnlessUnsaved(PendingFileOpen file);
   /// Open a file that was chosen in a native or browser dialog, and report a failure.
   /// @param file File to open.
   void openChosenFile(const PendingFileOpen& file);

@@ -395,11 +395,8 @@ bool PollWasmPresentationProgress(void* userdata) {
 
 void RunWasmEditorFrame(void* userdata, bool forceFrame) {
   auto* state = static_cast<WasmEditorLoopState*>(userdata);
-  // Synchronous browser calls proxied from the pthread can let WebKit service
-  // another requestAnimationFrame callback before the suspended frame resumes.
-  // A nested frame would call ImGui::NewFrame() twice without an intervening
-  // Render() and recurse until the JS stack overflows. Drop that callback; the
-  // active frame will finish and the browser will schedule the next one.
+  // INVARIANT: Drop a callback that WebKit delivers while a proxied browser call suspends a frame.
+  // A nested frame calls ImGui::NewFrame() twice without Render() and overflows the JS stack.
   if (!donner::editor::whole_app_worker::RecordFrameAdmission(
           forceFrame, state->frameActive,
           donner::gpu::browser::IsBrowserGpuOwnerDispatchActive())) {
@@ -425,24 +422,15 @@ void RunWasmEditorFrame(void* userdata, bool forceFrame) {
   }
   const double nowMs = emscripten_get_now();
   const bool editorRequested = state->window->consumeWasmFrameRequest();
-  // Input that has arrived but not been presented is its own wake source.
-  //
-  // A DOM event raises the browser frame request on the page's main thread the
-  // moment it fires, while the event itself reaches this thread through the
-  // proxying queue. An animation-frame tick already in flight can therefore
-  // spend the request and render before the event is applied; the event then
-  // lands with nothing left to ask for a frame, and this loop declines every
-  // subsequent tick with the input un-presented. Measured on Gecko: a pointer
-  // move mid-drag sat applied-but-unpresented through ~520 consecutive declined
-  // ticks (~8s) until an unrelated DOM event happened to raise the flag again,
-  // and a press taken the same way left the click buffered and the shape
-  // unselected. Consuming the request first keeps the request-clearing
-  // unconditional.
+  // INVARIANT: Count queued input as a wake source. A tick can spend the page's frame request
+  // before the event reaches this thread, and the event then waits for an unrelated one. Consume
+  // the request first, so that it is always cleared.
   const bool browserRequested =
       ConsumeBrowserEditorFrameRequest() || state->window->hasQueuedInputEvents();
   const bool timerDue = state->nextIdleWakeAtMs.has_value() && nowMs >= *state->nextIdleWakeAtMs;
   if (!editorRequested && !browserRequested && !timerDue) {
-    // Idle completion confirmation can yield to the browser and deliver another scheduler callback.
+    // INVARIANT: Record the outcome before polling, which can yield to the browser and let it
+    // deliver another scheduler callback.
     donner::editor::whole_app_worker::RecordFrameOutcome(forceFrame, false);
     state->window->pollIdleGpu();
     return;
@@ -451,10 +439,8 @@ void RunWasmEditorFrame(void* userdata, bool forceFrame) {
       (editorRequested ? 1 : 0) | (browserRequested ? 2 : 0) | (timerDue ? 4 : 0);
 
   const double frameStartMs = emscripten_get_now();
-  // Every frame is a full frame. The document and the UI are composited by Geode into the same
-  // canvas in the same pass, so there is no frame whose only work lives elsewhere: skipping the
-  // UI pass would also skip the document. The presentation-only frame the browser build used to
-  // run existed purely because the document had its own canvas.
+  // INVARIANT: Never skip the UI pass. Geode composites the document and the UI into one canvas in
+  // the same pass, so a frame without the UI has no document.
   state->renderFrame(*state->window, *state->shell,
                      forceFrame ? donner::editor::EditorFrameKind::Event
                                 : donner::editor::EditorFrameKind::Scheduled);
@@ -529,8 +515,8 @@ int main(int argc, char** argv) {
   }
 
 #ifdef DONNER_EDITOR_WHOLE_APP_WORKER
-  // Install browser globals before editor code can touch window. main() runs on a pthread,
-  // while the resource barrier above only inspects already-installed C++ bytes.
+  // INVARIANT: Install browser globals before editor code can touch `window`. main() runs on a
+  // pthread, and the resource barrier above only inspects already-installed C++ bytes.
   donner::editor::whole_app_worker::InstallWorkerGlobalShim();
   donner::editor::whole_app_worker::Install();
   donner::gpu::browser::RegisterBrowserGpuOwner();
@@ -607,11 +593,8 @@ int main(int argc, char** argv) {
   auto* loopState = new WasmEditorLoopState{std::move(window), std::move(shell), std::nullopt};
   InstallGpuOwnerWaitProbeForTesting(*loopState);
   PublishWasmPinchZoomPolicy(donner::editor::PinchWheelDeltaPerLnScale());
-  // The browser presents the WebGPU canvas when the requestAnimationFrame callback returns.
-  // `main()` runs on a worker here. Emscripten's rAF scheduler silently
-  // degrades to a setTimeout emulation when the worker global has no
-  // `requestAnimationFrame`, which is not vsync-aligned, so the driver probes
-  // for it and installs a proxied main-thread rAF pump where it is missing.
+  // INVARIANT: Drive frames with requestAnimationFrame, proxied from the page's main thread if this
+  // worker has none. Emscripten falls back to setTimeout there, which is not aligned to vsync.
   donner::BeginSuspendFrame();
   donner::editor::whole_app_worker::InstallFrameDriver(
       &RunWasmEditorFrame, loopState, &CanRunWasmEditorFrame, &PollWasmPresentationProgress);

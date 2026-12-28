@@ -537,6 +537,11 @@ public:
     return shell.openPathUnlessUnsaved(path, error);
   }
 
+  /// Choose \p path in the operating system's file dialog.
+  static void ChooseNativeFile(EditorShell& shell, std::string path) {
+    shell.openChosenFileUnlessUnsaved({.name = std::move(path), .browserSource = std::nullopt});
+  }
+
   /// Deliver a file that the browser's file picker read.
   static void DeliverBrowserFile(EditorShell& shell, std::string name, std::string source) {
     shell.consumeBrowserFileResult(BrowserFileDialog::Result{

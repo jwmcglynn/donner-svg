@@ -1872,6 +1872,44 @@ TEST(EditorShellTest, CloseAsksAboutTypedSourceTextThatIsNotAppliedYet) {
   EXPECT_FALSE(window.shouldClose());
 }
 
+TEST(EditorShellTest, CloseAsksWhileASaveIsUnfinished) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+  ASSERT_TRUE(shell.valid());
+  ASSERT_FALSE(EditorShellTestAccess::App(shell).isDirty());
+  const std::filesystem::path path = TempPathForTest("unfinished-save.svg");
+  EditorShellTestAccess::QueueNativeSaveSelection(shell, path.string());
+
+  glfwSetWindowShouldClose(window.rawHandle(), GLFW_TRUE);
+  EXPECT_FALSE(shell.readyToClose()) << "The chosen file was never written.";
+  EXPECT_FALSE(window.shouldClose());
+}
+
+TEST(EditorShellTest, EscapeCancelsTheCloseQuestion) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  ASSERT_NO_FATAL_FAILURE(MakeUnsavedEdit(shell));
+  glfwSetWindowShouldClose(window.rawHandle(), GLFW_TRUE);
+  ASSERT_FALSE(shell.readyToClose());
+  ASSERT_TRUE(RunFramesUntilDialogShown(window, shell, kDiscardDialog));
+
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_FALSE(IsDialogShown(kDiscardDialog));
+  EXPECT_FALSE(shell.readyToClose());
+  EXPECT_TRUE(EditorShellTestAccess::App(shell).isDirty());
+}
+
 TEST(EditorShellTest, CloseQuestionWaitsForTheDeleteQuestion) {
   gui::EditorWindow window(LayersPanelWindowOptions("Close question after delete question"));
   if (!window.valid()) {
@@ -1980,6 +2018,13 @@ INSTANTIATE_TEST_SUITE_P(
                                    EXPECT_TRUE(EditorShellTestAccess::OpenPathFromDialog(
                                        shell, path.string(), &error))
                                        << error;
+                                 }},
+                    OpenFileCase{"NativeDialog",
+                                 [](EditorShell& shell, std::string_view source) {
+                                   const std::filesystem::path path =
+                                       TempPathForTest("unsaved-edits-native.svg");
+                                   WriteTextFile(path, source);
+                                   EditorShellTestAccess::ChooseNativeFile(shell, path.string());
                                  }},
                     OpenFileCase{"BrowserPicker",
                                  [](EditorShell& shell, std::string_view source) {

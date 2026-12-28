@@ -126,7 +126,15 @@ SamplePickerThumbnail PresentSampleThumbnail(const GlTextureCache::ThumbnailText
 }  // namespace
 
 bool EditorShell::hasUnsavedEdits() const {
-  return app_.isDirty() || textEditor_.isTextChanged();
+  return app_.isDirty() || textEditor_.isTextChanged() ||
+         documentSyncController_.hasPendingWritebacks() ||
+         (app_.hasDocument() &&
+          (app_.document().hasPendingMutations() || app_.document().hasUnmirroredSourceDeltas()));
+}
+
+bool EditorShell::closingLosesWork() const {
+  return hasUnsavedEdits() || pendingNativeSavePath_.has_value() || browserSavePending_ ||
+         browserSavedSource_.has_value();
 }
 
 bool EditorShell::readyToClose() {
@@ -134,7 +142,7 @@ bool EditorShell::readyToClose() {
     return false;
   }
   GLFWwindow* const handle = window_.rawHandle();
-  if (handle == nullptr || closeDiscardConfirmed_ || !hasUnsavedEdits()) {
+  if (handle == nullptr || closeDiscardConfirmed_ || !closingLosesWork()) {
 #ifdef __EMSCRIPTEN__
     WarnBeforeLeavingPage(false);
 #endif
@@ -149,6 +157,9 @@ bool EditorShell::readyToClose() {
   if (glfwGetWindowAttrib(handle, GLFW_ICONIFIED) == GLFW_TRUE) {
     glfwRestoreWindow(handle);
   }
+  if (glfwGetWindowAttrib(handle, GLFW_FOCUSED) == GLFW_FALSE) {
+    glfwRequestWindowAttention(handle);
+  }
 #endif
   window_.wakeEventLoop();
   return false;
@@ -160,6 +171,14 @@ bool EditorShell::openPathUnlessUnsaved(std::string_view path, std::string* erro
   }
   askBeforeOpening({.name = std::string(path), .browserSource = std::nullopt});
   return true;
+}
+
+void EditorShell::openChosenFileUnlessUnsaved(PendingFileOpen file) {
+  if (hasUnsavedEdits()) {
+    askBeforeOpening(std::move(file));
+  } else {
+    openChosenFile(file);
+  }
 }
 
 void EditorShell::openChosenFile(const PendingFileOpen& file) {
@@ -181,6 +200,8 @@ void EditorShell::openChosenFile(const PendingFileOpen& file) {
 void EditorShell::askBeforeOpening(PendingFileOpen file) {
   cancelPendingSampleLoad();
   closeNeedsConfirmation_ = false;
+  // INVARIANT: Do not answer the picker for a file that this one replaces. The page keeps only the
+  // newest file, so the answer would apply to this one.
   pendingFileOpen_ = std::move(file);
   window_.wakeEventLoop();
 }
@@ -251,7 +272,8 @@ bool EditorShell::renderDiscardChangesPrompt() {
   ImGui::TextUnformatted(closeNeedsConfirmation_ ? "This closes the current document."
                                                  : "This replaces the current document.");
   ImGui::Spacing();
-  const bool cancelled = ImGui::Button("Cancel", ImVec2(112.0f, 40.0f));
+  const bool cancelled = ImGui::Button("Cancel", ImVec2(112.0f, 40.0f)) ||
+                         ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false);
   ImGui::SameLine();
   const bool confirmed = ImGui::Button(confirmLabel, ImVec2(148.0f, 40.0f));
   if (cancelled || confirmed || !pending) {
@@ -1338,12 +1360,8 @@ void EditorShell::consumeBrowserFileResult(BrowserFileDialog::Result result) {
     return;
   }
   if (result.operation == BrowserFileDialog::Operation::Open) {
-    PendingFileOpen file{.name = std::move(result.name), .browserSource = std::move(result.source)};
-    if (hasUnsavedEdits()) {
-      askBeforeOpening(std::move(file));
-    } else {
-      openChosenFile(file);
-    }
+    openChosenFileUnlessUnsaved(
+        {.name = std::move(result.name), .browserSource = std::move(result.source)});
   } else if (result.operation == BrowserFileDialog::Operation::ChooseSaveTarget ||
              result.operation == BrowserFileDialog::Operation::ChooseExportTarget) {
     browserSavePending_ = true;
@@ -1522,12 +1540,7 @@ void EditorShell::serviceNativeDialogs() {
         nativeDialogs_.openFile(window_.rawHandle(), app_.currentFilePath());
     resetFileDialogInput();
     if (chosen.has_value()) {
-      PendingFileOpen file{.name = *chosen, .browserSource = std::nullopt};
-      if (hasUnsavedEdits()) {
-        askBeforeOpening(std::move(file));
-      } else {
-        openChosenFile(file);
-      }
+      openChosenFileUnlessUnsaved({.name = *chosen, .browserSource = std::nullopt});
     }
     window_.wakeEventLoop();
   }
