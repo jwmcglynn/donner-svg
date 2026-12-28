@@ -46,6 +46,7 @@ import {
   installFailureCanvasEvidence,
   markStartupPhase,
   startupWait,
+  timeSampleOpen,
 } from "./failure-canvas-evidence";
 import { retakeFlatCapture } from "./flat-capture-retake.mjs";
 import { waitForAppliedPointer } from "./gesture-streams";
@@ -3086,8 +3087,12 @@ test("browser presents the first Basic Shapes drag frame within the interaction 
   const beforeSample = await page.evaluate(
     () => window.__donnerWorkerStats?.completedResults || 0,
   );
-  await page.mouse.click(bounds.x + bounds.width * 0.76, bounds.y + 282);
-  await expect(canvas).toHaveAttribute("data-active-sample-id", "basic-shapes", { timeout: 1000 });
+  await timeSampleOpen(
+    test.info(),
+    () => page.mouse.click(bounds.x + bounds.width * 0.76, bounds.y + 282),
+    () =>
+      expect(canvas).toHaveAttribute("data-active-sample-id", "basic-shapes", { timeout: 1000 }),
+  );
   await expect
     .poll(async () => page.evaluate(() => window.__donnerWorkerStats?.completedResults || 0), {
       message: "expected the Basic Shapes document to finish its first presentation",
@@ -3432,8 +3437,12 @@ test("Firefox keeps Basic Shapes resize pixels and outline synchronized", async 
   const beforeSample = await page.evaluate(
     () => window.__donnerWorkerStats?.completedResults || 0,
   );
-  await page.mouse.click(bounds.x + bounds.width * 0.76, bounds.y + 282);
-  await expect(canvas).toHaveAttribute("data-active-sample-id", "basic-shapes", { timeout: 1000 });
+  await timeSampleOpen(
+    test.info(),
+    () => page.mouse.click(bounds.x + bounds.width * 0.76, bounds.y + 282),
+    () =>
+      expect(canvas).toHaveAttribute("data-active-sample-id", "basic-shapes", { timeout: 1000 }),
+  );
   await expect
     .poll(async () => page.evaluate(() => window.__donnerWorkerStats?.completedResults || 0), {
       message: "expected Basic Shapes to finish presenting before resize",

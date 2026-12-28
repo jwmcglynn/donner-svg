@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 import { PNG } from "pngjs";
 
 import {
@@ -41,6 +42,7 @@ const {
   readEditorPixelBoundsFromPng,
   readEditorResizePixelBounds,
   scoredFrameIsStable,
+  timeSampleOpen,
 } = require(path.resolve(process.env.DONNER_PRESENTATION_EVIDENCE));
 // The bundle loads this same module, so the timeout it recognizes is the one thrown here.
 const { errors } = require("@playwright/test");
@@ -427,8 +429,11 @@ test("failure canvas evidence stays within its bound when the page never answers
   assert.equal(typeof record.workers[0].askedAt, "number");
 });
 
-/** Capture failure evidence from a page with this state and these worker answers. */
-async function failureProgressForTest(pageState, workerAnswers, gpuSession) {
+/**
+ * Capture failure evidence from a page with this state and these worker answers. A function as the
+ * state receives the page's own state read and returns its answer.
+ */
+async function failureRecordForTest(pageState, workerAnswers, gpuSession, sampleOpen) {
   const outputDirectory = mkdtempSync(path.join(scratchRoot, "failure-progress-"));
   const testInfo = {
     testId: "failure-progress",
@@ -438,8 +443,9 @@ async function failureProgressForTest(pageState, workerAnswers, gpuSession) {
   };
   const answers = [pageState, { error: "no canvas", pngBase64: null }];
   const page = {
-    evaluate: () => {
+    evaluate: (read) => {
       const answer = answers.shift();
+      if (typeof answer === "function") return Promise.resolve(answer(read));
       return answer === null ? new Promise(() => {}) : Promise.resolve(answer);
     },
     screenshot: async () => Buffer.from("screenshot"),
@@ -448,11 +454,22 @@ async function failureProgressForTest(pageState, workerAnswers, gpuSession) {
         evaluate: () => (answer === null ? new Promise(() => {}) : Promise.resolve(answer)),
       })),
   };
-  await captureFailureCanvasEvidence(page, testInfo, 50, undefined, undefined, gpuSession);
-  const recordPath = testInfo.outputPath("failure-canvas-evidence.json");
-  const { startupStep, gpuProgress, workerAnswers: answered } = JSON.parse(
-    readFileSync(recordPath, "utf8"),
+  await captureFailureCanvasEvidence(
+    page,
+    testInfo,
+    50,
+    undefined,
+    undefined,
+    gpuSession,
+    sampleOpen,
   );
+  return JSON.parse(readFileSync(testInfo.outputPath("failure-canvas-evidence.json"), "utf8"));
+}
+
+/** The progress summary of \ref failureRecordForTest. */
+async function failureProgressForTest(pageState, workerAnswers, gpuSession) {
+  const record = await failureRecordForTest(pageState, workerAnswers, gpuSession);
+  const { startupStep, gpuProgress, workerAnswers: answered } = record;
   return { startupStep, gpuProgress, workerAnswers: answered };
 }
 
@@ -635,6 +652,71 @@ test("failure evidence says when the oldest unfinished submission left the timel
     (await failureProgressForTest(unstarted, [owner])).startupStep,
     "editor shell built, no frame drawn",
   );
+});
+
+test("failure evidence puts a sample click and its wait on the editor's activation clock", async () => {
+  const sampleOpen = { clickSentAt: at(2900), clickReturnedAt: at(3520), waitEndedAt: at(4521) };
+  const activeSample = { sampleId: "basic-shapes", activatedAtMs: 3529 };
+  const canvasSample = { id: "basic-shapes" };
+  const state = { timeOrigin: kPageOrigin, nowMs: 20_347, activeSample, canvasSample };
+  const answered = await failureRecordForTest(state, [], undefined, sampleOpen);
+  assert.deepEqual(answered.sampleOpen, {
+    clickSentAt: 2900,
+    clickReturnedAt: 3520,
+    waitEndedAt: 4521,
+    activeSample,
+    canvasSample,
+  });
+  // Without the page's clock origin the times stay on Node's clock.
+  const silent = await failureRecordForTest(null, [], undefined, sampleOpen);
+  assert.deepEqual(silent.sampleOpen, { ...sampleOpen, activeSample: null, canvasSample: null });
+  assert.equal("sampleOpen" in await failureRecordForTest(state, []), false);
+});
+
+test("failure evidence tells an opened sample from one the canvas does not show", async () => {
+  const activeSample = { sampleId: "basic-shapes", activatedAtMs: 3529 };
+  const canvasWith = (attributes) => ({ getAttribute: (name) => attributes[name] ?? null });
+  const sampleOpenOn = async (canvas) => {
+    const readState = (read) =>
+      vm.runInNewContext(`(${read})()`, {
+        window: { __donnerActiveSampleStats: activeSample },
+        document: { querySelector: (selector) => (selector === "canvas#canvas" ? canvas : null) },
+        performance: { timeOrigin: kPageOrigin, now: () => 20_347 },
+      });
+    const sampleOpen = { clickSentAt: at(2900) };
+    return (await failureRecordForTest(readState, [], undefined, sampleOpen)).sampleOpen;
+  };
+  const recorded = { clickSentAt: 2900, activeSample };
+  assert.deepEqual(
+    await sampleOpenOn(canvasWith({ "data-active-sample-id": "basic-shapes" })),
+    { ...recorded, canvasSample: { id: "basic-shapes" } },
+  );
+  assert.deepEqual(await sampleOpenOn(canvasWith({})), { ...recorded, canvasSample: { id: null } });
+  assert.deepEqual(
+    await sampleOpenOn(null),
+    { ...recorded, canvasSample: { error: "no canvas#canvas" } },
+  );
+});
+
+test("timing a sample open starts the wait after the click and keeps its failure", async () => {
+  const steps = [];
+  const failure = new Error("the sample did not open");
+  await assert.rejects(
+    timeSampleOpen(
+      { testId: "sample-open-order" },
+      async () => {
+        steps.push("click sent");
+        await Promise.resolve();
+        steps.push("click returned");
+      },
+      async () => {
+        steps.push("wait");
+        throw failure;
+      },
+    ),
+    failure,
+  );
+  assert.deepEqual(steps, ["click sent", "click returned", "wait"]);
 });
 
 test("a frame account read that never settles records the account as unavailable", async () => {
