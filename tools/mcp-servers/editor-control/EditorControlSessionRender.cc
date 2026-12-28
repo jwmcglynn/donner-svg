@@ -278,7 +278,7 @@ ToolCallResult EditorControlSession::inspectorState(const json&) {
   if (!waitUntilIdle(&error)) {
     return MakeErrorResult(error);
   }
-  // The editor refreshes the sidebar only while the render worker is idle; mirror that.
+  // INVARIANT: The render worker must be idle here, because the snapshot reads the live document.
   inspector_.refreshSnapshot(app_);
   const std::optional<Box2d>& bounds = inspector_.inspectorBoundsForTesting();
   const std::optional<Transform2d>& parentFromEntity = inspector_.inspectorTransformForTesting();
@@ -497,13 +497,8 @@ bool EditorControlSession::renderCurrentFrame(std::vector<CapturedRenderResult>*
   while (std::chrono::steady_clock::now() < deadline) {
     if (auto result = renderWorker_.pollResult(); result.has_value()) {
       results->push_back(captureRenderResult(std::move(*result), isDisplayed));
-      // A completed render can leave a deferred first-frame cache warmup queued on the
-      // worker. That warmup traverses the document from the worker thread, while the next
-      // tool call mutates the DOM from this thread through `EditorApp::flushFrame()`, which
-      // applies queued commands without taking document write access. The interactive shell
-      // absorbs the deferred work in its idle frame loop and gates every flush on
-      // `!isBusy()`; this session has no such loop, so a tool call must not return while
-      // speculative worker work is still walking the registry.
+      // INVARIANT: Wait for the cache warmup that a completed render can leave on the worker. It
+      // reads the document, and the next tool call changes the document without write access.
       const auto warmupDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
       while (renderWorker_.isBusy() && std::chrono::steady_clock::now() < warmupDeadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
