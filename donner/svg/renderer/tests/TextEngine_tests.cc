@@ -9089,4 +9089,59 @@ TEST(TextEngineTest, FirstLetterAlignsApartFromItsElement) {
               ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(30.0, 1e-4)));
 }
 
+// `sideways-*` lines ignore `text-orientation`, also while layout looks for the end of the first
+// line.
+TEST(TextEngineTest, FirstLineOfSidewaysTextEndsWhereItsLineEnds) {
+  struct Result {
+    std::string firstLineText;
+    std::vector<double> positions;
+  };
+  const auto layoutText = [](WritingMode mode, std::string_view rule) {
+    std::ostringstream svg;
+    svg << R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><style>
+          text { font-size: 20px; inline-size: 100px; text-orientation: upright; writing-mode: )"
+        << mode << "; }" << rule << R"(
+        </style><text id="t" x="50" y="100">aaa aaa aaa aaa</text></svg>)";
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(svg.str(), warnings);
+    EXPECT_THAT(parsed, NoParseError());
+    SVGDocument document = std::move(parsed.result());
+    Registry& registry = document.registry();
+    const EntityHandle root = document.querySelector("#t")->entityHandle();
+
+    FontManager fontManager(registry);
+    TextEngine engine(fontManager, registry,
+                      std::make_unique<TextBackendSimple>(fontManager, registry));
+    engine.prepareForElement(root, warnings);
+    auto& text = registry.get<components::ComputedTextComponent>(root.entity());
+    engine.resolvePerSpanLayoutStyles(root, text);
+
+    TextLayoutParams params = MakeTextParams(20.0);
+    params.writingMode = mode;
+    params.inlineSizePx = 100.0;
+    Result result;
+    for (const auto& run : engine.layout(text, params)) {
+      for (const auto& glyph : run.glyphs) {
+        result.positions.push_back(glyph.xPosition);
+        result.positions.push_back(glyph.yPosition);
+      }
+    }
+    for (const auto& span : text.spans) {
+      if (span.hasFirstLinePseudoStyle) {
+        result.firstLineText +=
+            std::string_view(span.text).substr(span.start, span.end - span.start);
+      }
+    }
+    return result;
+  };
+
+  for (const WritingMode mode : {WritingMode::SidewaysRl, WritingMode::SidewaysLr}) {
+    SCOPED_TRACE(mode);
+    const Result plain = layoutText(mode, "");
+    const Result styled = layoutText(mode, "text::first-line { fill: red; }");
+    EXPECT_THAT(styled.firstLineText, Eq("aaa aaa "));
+    EXPECT_THAT(styled.positions, testing::Pointwise(DoubleNear(1e-4), plain.positions));
+  }
+}
+
 }  // namespace donner::svg
