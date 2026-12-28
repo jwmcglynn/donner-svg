@@ -3034,6 +3034,9 @@ void placeTextPath(const components::ComputedTextComponent& text, const TextLayo
                         path.clusters, firstSpan.textPathMethod, isVertical(params.writingMode));
   if (firstSpan.textPathMethod == components::TextPathMethod::Stretch) {
     std::vector<double> segmentEnds = path.measuredPath.segmentEndDistances();
+    // INVARIANT: Each end distance is kept once. The warper ignores repeats, but it would still
+    // visit them, and then its work would not be proportional to the commands it emits.
+    segmentEnds.erase(std::unique(segmentEnds.begin(), segmentEnds.end()), segmentEnds.end());
     auto mapping = std::make_shared<StretchedTextPath>(StretchedTextPath{
         std::move(path.measuredPath), std::move(segmentEnds), firstSpan.pathStartOffset,
         path.closed, IsStraightTextPath(*firstSpan.pathSpline),
