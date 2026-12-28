@@ -74,11 +74,12 @@ public:
       .points = 8 * 1024 * 1024,
       .bytes = 64ULL * 1024 * 1024,
       .decodeWork = 64 * 1024 * 1024};
-
   /// Optional diagnostics for structured fuzzers and embedders auditing rejected preparation.
   struct SecurityStats {
     std::size_t clipGeometryPathsPreflighted = 0;
     bool clipGeometryCopyRejected = false;
+    /// Whether a mask layer was not drawn because a frame limit was reached.
+    bool cssMaskWorkRejected = false;
     /// Instances scanned or skipped while measuring scale-invariant range bounds, with repeats.
     std::size_t boundsInstancesReached = 0;
     /// Clip records expanded while measuring scale-invariant range bounds.
@@ -658,6 +659,56 @@ private:
   int renderMask(RenderingInstanceView& view, Registry& registry,
                  const components::RenderingInstanceComponent& instance,
                  const components::ResolvedMask& mask);
+  int renderSingleMaskElement(RenderingInstanceView& view, Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              const components::ResolvedMask& mask);
+  /// Values that all layers of one element's mask share.
+  struct MaskLayerContext;
+  /// Region and coverage source of a `<mask>` element for one masked element.
+  struct MaskElementPlacement;
+  /// Resolves the `<mask>` element \p maskHandle for \p instance, with `mask-mode` \p mode.
+  std::optional<MaskElementPlacement> resolveMaskElement(
+      Registry& registry, const components::RenderingInstanceComponent& instance,
+      EntityHandle maskHandle, MaskMode mode);
+  /// Begins a mask and maps the canvas to its content.
+  /// @return The previous \ref surfaceFromCanvasTransform_, for the caller to restore.
+  Transform2d pushMaskElement(const MaskElementPlacement& placement,
+                              const Transform2d& surfaceFromEntity);
+  /// Draws the content of a mask layer without moving \p replayView.
+  /// @return False when \p replayView does not contain the content.
+  bool replayMaskSubtree(RenderingInstanceView& replayView, Registry& registry,
+                         const components::SubtreeInfo& subtree);
+  /// Draws the coverage of a `<mask>` layer into the active target. Returns false when incomplete.
+  bool drawMaskElementLayer(RenderingInstanceView& replayView, Registry& registry,
+                            const components::RenderingInstanceComponent& instance,
+                            const components::ResolvedMaskLayer& layer,
+                            const MaskLayerContext& context);
+  /// Draws the coverage of a CSS image layer into the active target. Returns false when incomplete.
+  bool drawCssImageLayer(Registry& registry, const components::RenderingInstanceComponent& instance,
+                         const components::ResolvedMaskLayer& layer,
+                         const MaskLayerContext& context);
+  /// Combines one layer with the coverage below it. Returns false when the result is incomplete.
+  bool drawMaskLayer(RenderingInstanceView& replayView, Registry& registry,
+                     const components::RenderingInstanceComponent& instance,
+                     const components::ResolvedMaskLayer& layer, MaskComposite op,
+                     const MaskLayerContext& context);
+  /// Draws the coverage of all \p layers into the active target, or none when one is incomplete.
+  void drawMaskLayers(RenderingInstanceView& replayView, Registry& registry,
+                      const components::RenderingInstanceComponent& instance,
+                      std::span<const components::ResolvedMaskLayer> layers,
+                      const MaskLayerContext& context);
+  /// Measures \p instance for its mask layers.
+  MaskLayerContext resolveMaskLayerContext(
+      Registry& registry, const components::RenderingInstanceComponent& instance) const;
+  /// Draws a mask that is not a single `<mask>` element.
+  /// @return Number of masks pushed onto the renderer.
+  int renderMaskLayers(RenderingInstanceView& view, Registry& registry,
+                       const components::RenderingInstanceComponent& instance,
+                       const components::ResolvedMask& mask);
+  /// Moves \p view past the content of the mask layers that comes next in draw order.
+  void skipAheadMaskSubtrees(RenderingInstanceView& view, Registry& registry,
+                             const components::RenderingInstanceComponent& instance,
+                             const components::ResolvedMask& mask);
   /// The surface that the content of a pattern tile is drawn into, in tile units.
   struct PatternTileSurface {
     Box2d visibleBounds;              ///< Bounds outside which content is not drawn.
@@ -921,6 +972,17 @@ private:
                                          const components::RenderingInstanceComponent& instance,
                                          const components::ComputedStyleComponent& style,
                                          const std::vector<DeferredPop>& markers) const;
+  void traverseRangeEntity(RenderingInstanceView& view, Registry& registry,
+                           std::vector<DeferredPop>& localDeferred);
+  [[nodiscard]] DeferredPop pushRangeElementLayers(
+      RenderingInstanceView& view, Registry& registry, Entity entity,
+      const components::RenderingInstanceComponent& instance,
+      const components::ComputedStyleComponent& style, bool filterHidesElement,
+      std::size_t filterLayerCount);
+  [[nodiscard]] bool shouldCullRangeDraw(Registry& registry,
+                                         const components::RenderingInstanceComponent& instance,
+                                         const components::ComputedStyleComponent& style,
+                                         bool filterHidesElement, bool insideFilterLayer) const;
 
   /**
    * Draw-time context-paint state for a marker subtree: maps the coordinate spaces in which the
@@ -1059,7 +1121,18 @@ private:
   /// Charges each clip shape as one outline within \ref kClipGeometryCopyLimits.
   RendererTextMaterializationBudget ownedClipGeometryCopyBudget_{kClipGeometryCopyLimits};
   RendererTextMaterializationBudget* clipGeometryCopyBudget_ = &ownedClipGeometryCopyBudget_;
+  RendererCssMaskWorkBudget ownedCssMaskWorkBudget_;
+  RendererCssMaskWorkBudget* cssMaskWorkBudget_ = &ownedCssMaskWorkBudget_;
   std::size_t maximumSnapshotCommands_ = RenderSnapshot::kMaximumCommandCount;
+  /// Paint servers of the CSS gradient mask layers drawn in the current frame.
+  Registry cssMaskGradients_;
+  /// Number of mask layers whose `<mask>` content is being drawn, one inside the other.
+  int maskReplayDepth_ = 0;
+  /// Instances up to this draw order are hidden because their mask has no coverage.
+  int maskSuppressedUntilDrawOrder_ = -1;
+  bool currentEntityMaskSuppressed_ = false;
+  std::vector<bool> pushedFilterStageLive_;
+  const std::function<bool()>* activeCancelPoll_ = nullptr;
   SecurityStats* securityStats_ = nullptr;
   class DeferredWarnings;
   class UsageBeforeCapture;
@@ -1069,6 +1142,12 @@ private:
   StylePassScheduler scheduler_ = {};
 
   void syncFilterPreparationStats();
+  bool shouldStopTraversal() const;
+  static bool ShouldStopTraversalThunk(const void* driver);
+  void popRemainingSubtrees(std::vector<DeferredPop>& stack);
+  bool isMaskedInstanceSuppressed(const components::RenderingInstanceComponent& instance) const;
+  void suppressMaskedInstance(Registry& registry,
+                              const components::RenderingInstanceComponent& instance);
   bool pushRangeEntityIsolatedLayer(Entity entity, const components::ComputedStyleComponent& style,
                                     bool filterHidesElement);
   /// Paints the canvas background as the first draw of the root element group when @p entity is

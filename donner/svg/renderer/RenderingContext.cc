@@ -607,8 +607,8 @@ public:
         instantiateClipPath(dataHandle, styleEntity, instance, *clip);
       }
 
-      if (const std::optional<Reference> maskRef = properties.firstMaskUrlReference()) {
-        if (auto resolved = resolveMask(EntityHandle(registry_, styleEntity), *maskRef);
+      if (properties.hasMaskLayers()) {
+        if (auto resolved = resolveMaskLayers(EntityHandle(registry_, styleEntity), properties);
             resolved.valid()) {
           instance.mask = std::move(resolved);
         }
@@ -1859,7 +1859,8 @@ public:
   }
 
   std::optional<SubtreeInfo> instantiateOffscreenSubtree(EntityHandle shadowHostHandle,
-                                                         ShadowBranchType branchType) {
+                                                         ShadowBranchType branchType,
+                                                         Entity targetEntity = entt::null) {
     const auto* computedShadowTree = shadowHostHandle.try_get<ComputedShadowTreeComponent>();
     if (!computedShadowTree) {
       // If there's not a shadow tree, there is no offscreen subtree.  This is a gradient and not a
@@ -1868,7 +1869,9 @@ public:
     }
 
     const std::optional<size_t> maybeShadowIndex =
-        computedShadowTree->findOffscreenShadow(branchType);
+        targetEntity != entt::null
+            ? computedShadowTree->findOffscreenShadow(branchType, targetEntity)
+            : computedShadowTree->findOffscreenShadow(branchType);
     if (!maybeShadowIndex) {
       // Theres no subtree here.
       return std::nullopt;
@@ -2271,12 +2274,19 @@ public:
     if (!maskStyle || !maskStyle->properties()) {
       return false;
     }
-    const auto nestedMask = maskStyle->properties()->firstMaskUrlReference();
-    if (!nestedMask) {
+    const auto* nestedMasks = maskStyle->properties()->maskImage.getStoredValue();
+    if (!nestedMasks) {
       return false;
     }
-    const auto nestedRef = nestedMask->resolve(*maskHandle.registry());
-    return nestedRef && activeMaskElements_.count(nestedRef->handle.entity()) != 0;
+    for (const MaskImageSource& src : *nestedMasks) {
+      if (const auto* nestedMask = std::get_if<Reference>(&src.value)) {
+        const auto nestedRef = nestedMask->resolve(*maskHandle.registry());
+        if (nestedRef && activeMaskElements_.count(nestedRef->handle.entity()) != 0) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   EntityHandle resolveOffscreenShadowHost(EntityHandle styleHandle) const {
@@ -2286,30 +2296,220 @@ public:
     return styleHandle;
   }
 
-  ResolvedMask resolveMask(EntityHandle styleHandle, const Reference& reference) {
-    auto resolvedRef = reference.resolve(*styleHandle.registry());
+  enum class MaskElementLayerStatus {
+    Populated,
+    InvalidOrAbsent,
+    BudgetRejected,
+  };
+
+  bool isShadowBudgetRejected() const {
+    const auto* budget = registry_.ctx().find<ShadowTreeResourceBudget>();
+    return budget != nullptr && budget->rejected();
+  }
+
+  bool hasRejectedMaskBranches(EntityHandle styleHandle) const {
+    if (const auto* offscreen = styleHandle.try_get<OffscreenShadowTreeComponent>();
+        offscreen != nullptr && offscreen->maskBranchesRejected()) {
+      return true;
+    }
+    const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
+    if (shadowTreeHost == styleHandle) {
+      return false;
+    }
+    const auto* offscreen = shadowTreeHost.try_get<OffscreenShadowTreeComponent>();
+    return offscreen != nullptr && offscreen->maskBranchesRejected();
+  }
+
+  MaskElementLayerStatus populateMaskElementLayer(EntityHandle styleHandle,
+                                                  EntityHandle shadowTreeHost,
+                                                  const ComputedShadowTreeComponent* computedShadow,
+                                                  const Reference& ref, ResolvedMaskLayer& layer) {
+    auto resolvedRef = ref.resolve(*styleHandle.registry());
     if (!resolvedRef || !IsValidMask(resolvedRef->handle) ||
         maskHasDirectCycle(resolvedRef->handle)) {
-      return ResolvedMask{ResolvedReference{EntityHandle()}, std::nullopt,
-                          MaskContentUnits::Default};
+      return MaskElementLayerStatus::InvalidOrAbsent;
     }
+    const Entity maskElement = resolvedRef->handle.entity();
+    if (computedShadow == nullptr ||
+        !computedShadow->findOffscreenShadow(ShadowBranchType::OffscreenMask, maskElement)
+             .has_value()) {
+      return isShadowBudgetRejected() ? MaskElementLayerStatus::BudgetRejected
+                                      : MaskElementLayerStatus::InvalidOrAbsent;
+    }
+    activeMaskElements_.insert(maskElement);
+    auto subtree =
+        instantiateOffscreenSubtree(shadowTreeHost, ShadowBranchType::OffscreenMask, maskElement);
+    activeMaskElements_.erase(maskElement);
+    layer.reference = resolvedRef.value();
+    layer.subtreeInfo = std::move(subtree);
+    layer.contentUnits =
+        PresentedMaskComponent(*resolvedRef->handle.registry(), maskElement)->maskContentUnits;
+    return MaskElementLayerStatus::Populated;
+  }
+
+  bool populateMaskLayerSource(EntityHandle styleHandle, EntityHandle shadowTreeHost,
+                               const ComputedShadowTreeComponent* computedShadow,
+                               const MaskImageSource& src, ResolvedMaskLayer& layer,
+                               bool& outBudgetRejected) {
+    if (std::holds_alternative<MaskImageSource::None>(src.value)) {
+      layer.isNone = true;
+      return false;
+    }
+    if (const auto* ref = std::get_if<Reference>(&src.value)) {
+      const MaskElementLayerStatus status =
+          populateMaskElementLayer(styleHandle, shadowTreeHost, computedShadow, *ref, layer);
+      if (status == MaskElementLayerStatus::Populated) {
+        return true;
+      }
+      if (status == MaskElementLayerStatus::BudgetRejected) {
+        outBudgetRejected = true;
+      }
+      layer.isNone = true;
+      return false;
+    }
+    if (const auto* lin = std::get_if<CssLinearGradient>(&src.value)) {
+      layer.cssImage = lin;
+      return true;
+    }
+    layer.cssImage = &std::get<CssRadialGradient>(src.value);
+    return true;
+  }
+
+  template <typename T>
+  static T IndexedMaskProp(const std::vector<T>* values, std::size_t index, T fallback) {
+    return (values == nullptr || values->empty()) ? fallback : (*values)[index % values->size()];
+  }
+
+  ResolvedMaskLayerResourceBudget& maskLayerBudget() {
+    if (auto* budget = registry_.ctx().find<ResolvedMaskLayerResourceBudget>()) {
+      return *budget;
+    }
+    return registry_.ctx().emplace<ResolvedMaskLayerResourceBudget>();
+  }
+
+  static bool IsCssOnlyMaskImages(const std::vector<MaskImageSource>& images) {
+    return std::none_of(images.begin(), images.end(), [](const MaskImageSource& src) {
+      return std::holds_alternative<Reference>(src.value);
+    });
+  }
+
+  /// Whether the mask is valid CSS that needs more layers, stops or content than we draw.
+  bool isMaskOverLimits(EntityHandle styleHandle,
+                        const std::vector<MaskImageSource>& images) const {
+    return MaskImagesExceedLimits(images) || hasRejectedMaskBranches(styleHandle);
+  }
+
+  static ResolvedMask MakeRejectedMask() {
+    ResolvedMask rejected;
+    rejected.sharedLayers = ResolvedMask::RejectedEmptyMaskLayers();
+    return rejected;
+  }
+
+  std::shared_ptr<const std::vector<ResolvedMaskLayer>> buildMaskLayers(
+      EntityHandle styleHandle, const PropertyRegistry& properties,
+      const std::vector<MaskImageSource>& images, bool& outAnyValidLayer, bool& outBudgetRejected) {
+    const auto* modes = properties.maskMode.getStoredValue();
+    const auto* repeats = properties.maskRepeat.getStoredValue();
+    const auto* positions = properties.maskPosition.getStoredValue();
+    const auto* clips = properties.maskClip.getStoredValue();
+    const auto* origins = properties.maskOrigin.getStoredValue();
+    const auto* sizes = properties.maskSize.getStoredValue();
+    const auto* composites = properties.maskComposite.getStoredValue();
 
     const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
     const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
-    if (!computedShadow ||
-        !computedShadow->findOffscreenShadow(ShadowBranchType::OffscreenMask).has_value()) {
-      return ResolvedMask{ResolvedReference{EntityHandle()}, std::nullopt,
-                          MaskContentUnits::Default};
+
+    std::vector<ResolvedMaskLayer> built;
+    built.reserve(images.size());
+    outAnyValidLayer = false;
+    outBudgetRejected = false;
+    for (std::size_t i = 0; i < images.size(); ++i) {
+      ResolvedMaskLayer layer;
+      layer.mode = IndexedMaskProp(modes, i, MaskMode::MatchSource);
+      layer.repeat = IndexedMaskProp(repeats, i, MaskRepeat{});
+      layer.position = IndexedMaskProp(positions, i, MaskPosition{});
+      layer.clip = IndexedMaskProp(clips, i, MaskGeometryBox::BorderBox);
+      layer.origin = IndexedMaskProp(origins, i, MaskGeometryBox::BorderBox);
+      layer.size = IndexedMaskProp(sizes, i, MaskSize{});
+      layer.composite = IndexedMaskProp(composites, i, MaskComposite::Add);
+      outAnyValidLayer |= populateMaskLayerSource(styleHandle, shadowTreeHost, computedShadow,
+                                                  images[i], layer, outBudgetRejected);
+      if (outBudgetRejected) {
+        return nullptr;
+      }
+      built.push_back(std::move(layer));
+    }
+    if (!outAnyValidLayer) {
+      return nullptr;
+    }
+    return std::make_shared<const std::vector<ResolvedMaskLayer>>(std::move(built));
+  }
+
+  std::optional<ResolvedMask> lookupCachedCssMaskLayers(
+      const std::shared_ptr<const void>& styleOwner, bool cacheable) const {
+    if (!cacheable) {
+      return std::nullopt;
+    }
+    const auto it = sharedCssMaskLayersCache_.find(styleOwner);
+    if (it == sharedCssMaskLayersCache_.end()) {
+      return std::nullopt;
+    }
+    if (it->second == nullptr) {
+      return ResolvedMask{};
+    }
+    ResolvedMask cached;
+    cached.sharedLayers = it->second;
+    cached.computedStyleOwner = styleOwner;
+    return cached;
+  }
+
+  static ResolvedMask FinalizeResolvedMask(
+      std::shared_ptr<const std::vector<ResolvedMaskLayer>> shared,
+      std::shared_ptr<const void> styleOwner) {
+    if (shared == nullptr || shared->empty()) {
+      return {};
+    }
+    ResolvedMask result;
+    result.sharedLayers = std::move(shared);
+    result.computedStyleOwner = std::move(styleOwner);
+    if (result.sharedLayers->size() == 1 && (*result.sharedLayers)[0].isMaskElement()) {
+      result.reference = (*result.sharedLayers)[0].reference;
+      result.subtreeInfo = (*result.sharedLayers)[0].subtreeInfo;
+      result.contentUnits = (*result.sharedLayers)[0].contentUnits;
+    }
+    return result;
+  }
+
+  ResolvedMask resolveMaskLayers(EntityHandle styleHandle, const PropertyRegistry& properties) {
+    const auto* images = properties.maskImage.getStoredValue();
+    if (!images || images->empty()) {
+      return {};
+    }
+    if (isMaskOverLimits(styleHandle, *images)) {
+      return MakeRejectedMask();
     }
 
-    const Entity maskElement = resolvedRef->handle.entity();
-    activeMaskElements_.insert(maskElement);
-    auto subtree = instantiateOffscreenSubtree(shadowTreeHost, ShadowBranchType::OffscreenMask);
-    activeMaskElements_.erase(maskElement);
-    return ResolvedMask{
-        resolvedRef.value(), std::move(subtree),
-        PresentedMaskComponent(*resolvedRef->handle.registry(), resolvedRef->handle.entity())
-            ->maskContentUnits};
+    const auto* styleComp = styleHandle.try_get<ComputedStyleComponent>();
+    const std::shared_ptr<const void> styleOwner = styleComp ? styleComp->style : nullptr;
+    const bool cacheable = styleOwner != nullptr && IsCssOnlyMaskImages(*images);
+    if (auto cached = lookupCachedCssMaskLayers(styleOwner, cacheable)) {
+      return std::move(*cached);
+    }
+
+    if (!maskLayerBudget().reserve(images->size())) {
+      return MakeRejectedMask();
+    }
+
+    bool anyValidLayer = false;
+    bool budgetRejected = false;
+    auto shared = buildMaskLayers(styleHandle, properties, *images, anyValidLayer, budgetRejected);
+    if (budgetRejected) {
+      return MakeRejectedMask();
+    }
+    if (cacheable) {
+      sharedCssMaskLayersCache_.emplace(styleOwner, shared);
+    }
+    return anyValidLayer ? FinalizeResolvedMask(std::move(shared), styleOwner) : ResolvedMask{};
   }
 
   std::optional<ResolvedMarkerLengths> resolveMarkerLengths(EntityHandle dataHandle,
@@ -2499,6 +2699,12 @@ private:
   /// active while all markers on one host shape are resolved, so a reciprocal marker does not
   /// expand the same cycle again from the opposite endpoint.
   std::set<std::pair<Entity, Entity>> cyclicMarkerReferences_;
+
+  /// Per-rebuild cache of immutable CSS-only resolved mask layers keyed by the shared immutable
+  /// ComputedStyleComponent::style payload, preventing O(N * L) per-instance copies.
+  std::unordered_map<std::shared_ptr<const void>,
+                     std::shared_ptr<const std::vector<ResolvedMaskLayer>>>
+      sharedCssMaskLayersCache_;
 };
 
 /**
@@ -2531,11 +2737,108 @@ void InstantiatePaintShadowTree(Registry& registry, Entity entity, ShadowBranchT
   SyncOffscreenBranch<PatternComponent>(registry, entity, branchType, reference);
 }
 
+struct CachedMaskShadowBranches {
+  std::optional<RcString> primaryHref;
+  std::shared_ptr<const std::vector<Reference>> extraRefs;
+  bool budgetRejected = false;
+};
+
+struct MaskShadowBranchState {
+  static_assert(MaskShadowBranchResourceBudget::kMaximumExtraBranchRefs ==
+                ShadowTreeResourceBudget::kMaximumGeneratedEntities);
+
+  MaskShadowBranchResourceBudget& budget;
+  std::unordered_map<std::shared_ptr<const void>, CachedMaskShadowBranches> cache;
+};
+
+CachedMaskShadowBranches BuildCachedMaskShadowBranches(const std::vector<Reference>& uniqueMaskRefs,
+                                                       MaskShadowBranchResourceBudget& budget) {
+  CachedMaskShadowBranches result;
+  if (uniqueMaskRefs.empty()) {
+    return result;
+  }
+  if (uniqueMaskRefs.size() > 1) {
+    const std::size_t extraCount = uniqueMaskRefs.size() - 1;
+    if (!budget.reserveExtraRefs(extraCount)) {
+      result.budgetRejected = true;
+      return result;
+    }
+    result.extraRefs = std::make_shared<const std::vector<Reference>>(uniqueMaskRefs.begin() + 1,
+                                                                      uniqueMaskRefs.end());
+  }
+  result.primaryHref = uniqueMaskRefs[0].href;
+  return result;
+}
+
+CachedMaskShadowBranches ResolveUniqueMaskBranches(Registry& registry,
+                                                   const std::vector<MaskImageSource>& maskImages,
+                                                   MaskShadowBranchState& state) {
+  std::vector<Reference> uniqueMaskRefs;
+  std::unordered_set<std::string_view> seenHrefs;
+  std::set<Entity> seenTargets;
+  for (const MaskImageSource& src : maskImages) {
+    const auto* ref = std::get_if<Reference>(&src.value);
+    if (ref == nullptr || !seenHrefs.insert(std::string_view(ref->href)).second) {
+      continue;
+    }
+    if (!state.budget.reserveResolution()) {
+      CachedMaskShadowBranches rejected;
+      rejected.budgetRejected = true;
+      return rejected;
+    }
+    if (auto resolved = ref->resolve(registry);
+        resolved && resolved->handle.all_of<MaskComponent>()) {
+      if (seenTargets.insert(resolved->handle.entity()).second) {
+        uniqueMaskRefs.push_back(*ref);
+      }
+    }
+  }
+  return BuildCachedMaskShadowBranches(uniqueMaskRefs, state.budget);
+}
+
+void ApplyMaskShadowBranches(Registry& registry, Entity entity,
+                             const CachedMaskShadowBranches& branches) {
+  if (branches.budgetRejected) {
+    auto& offscreen = registry.get_or_emplace<OffscreenShadowTreeComponent>(entity);
+    offscreen.clearBranch(ShadowBranchType::OffscreenMask);
+    offscreen.clearExtraMaskBranches();
+    offscreen.setMaskBranchesRejected(true);
+    return;
+  }
+  if (!branches.primaryHref.has_value()) {
+    if (auto* offscreen = registry.try_get<OffscreenShadowTreeComponent>(entity)) {
+      offscreen->clearBranch(ShadowBranchType::OffscreenMask);
+      offscreen->clearExtraMaskBranches();
+      offscreen->setMaskBranchesRejected(false);
+    }
+    return;
+  }
+  auto& offscreen = registry.get_or_emplace<OffscreenShadowTreeComponent>(entity);
+  offscreen.setBranchHref(ShadowBranchType::OffscreenMask, *branches.primaryHref);
+  offscreen.setExtraMaskBranches(branches.extraRefs);
+  offscreen.setMaskBranchesRejected(false);
+}
+
 void InstantiateMaskShadowTree(Registry& registry, Entity entity,
-                               const std::optional<Reference>& reference,
-                               ParseWarningSink& warningSink) {
-  SyncOffscreenBranch<MaskComponent>(registry, entity, ShadowBranchType::OffscreenMask,
-                                     reference ? &*reference : nullptr);
+                               const ComputedStyleComponent& styleComponent,
+                               MaskShadowBranchState& state) {
+  const auto* maskImages = styleComponent.properties()->maskImage.getStoredValue();
+  if (maskImages == nullptr || maskImages->empty()) {
+    ApplyMaskShadowBranches(registry, entity, {});
+    return;
+  }
+  if (styleComponent.style != nullptr) {
+    if (const auto it = state.cache.find(styleComponent.style); it != state.cache.end()) {
+      ApplyMaskShadowBranches(registry, entity, it->second);
+      return;
+    }
+    auto resolved = ResolveUniqueMaskBranches(registry, *maskImages, state);
+    auto [inserted, _] = state.cache.emplace(styleComponent.style, std::move(resolved));
+    ApplyMaskShadowBranches(registry, entity, inserted->second);
+    return;
+  }
+  ApplyMaskShadowBranches(registry, entity,
+                          ResolveUniqueMaskBranches(registry, *maskImages, state));
 }
 
 void InstantiateMarkerShadowTree(Registry& registry, Entity entity, ShadowBranchType branchType,
@@ -2597,10 +2900,18 @@ bool IsUnpresentedDefinition(const Registry& registry, Entity entity) {
   return false;
 }
 
+bool IsShadowBudgetRejected(const Registry& registry) {
+  const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
+  return budget != nullptr && budget->rejected();
+}
+
 void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSink) {
   // Admit each external document once for this rebuild, however many uses reference it.
   registry.ctx().get<ResourceManagerContext>().beginExternalSVGAdmissionPass();
   for (auto view = registry.view<ShadowTreeComponent>(); auto entity : view) {
+    if (IsShadowBudgetRejected(registry)) {
+      return;
+    }
     auto [shadowTreeComponent] = view.get(entity);
     // A referencing host expands these local uses from their light tree when it is presented.
     if (IsDormantDefinitionUse(registry, entity, shadowTreeComponent)) {
@@ -2932,6 +3243,11 @@ RenderingContext::ComputedComponentsResult RenderingContext::rebuildComputedComp
     return ComputedComponentsResult::Cancelled;
   }
   ShadowTreeSystem::beginRebuild(registry_);
+  if (auto* maskBranchBudget = registry_.ctx().find<MaskShadowBranchResourceBudget>()) {
+    maskBranchBudget->reset();
+  } else {
+    registry_.ctx().emplace<MaskShadowBranchResourceBudget>();
+  }
   const auto shadowView = registry_.view<ComputedShadowTreeComponent>();
   const std::vector<Entity> shadowHosts(shadowView.begin(), shadowView.end());
   for (const Entity entity : shadowHosts) {
@@ -4462,8 +4778,16 @@ bool RenderingContext::setMedia(const css::MediaSettings& settings,
 // 8. Resolve filter references
 namespace {
 
-void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSink) {
+bool InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSink,
+                                 const std::function<bool()>& shouldCancel) {
+  auto& maskBranchBudget = registry.ctx().contains<MaskShadowBranchResourceBudget>()
+                               ? registry.ctx().get<MaskShadowBranchResourceBudget>()
+                               : registry.ctx().emplace<MaskShadowBranchResourceBudget>();
+  MaskShadowBranchState maskBranchState{maskBranchBudget, {}};
   for (auto view = registry.view<ComputedStyleComponent>(); auto entity : view) {
+    if (shouldCancel && shouldCancel()) {
+      return false;
+    }
     auto [styleComponent] = view.get(entity);
 
     const auto& properties = *styleComponent.properties();
@@ -4474,7 +4798,7 @@ void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSi
     InstantiatePaintShadowTree(registry, entity, ShadowBranchType::OffscreenStroke,
                                StyleSystem::localPaintForInstantiation(styleComponent, true),
                                warningSink);
-    InstantiateMaskShadowTree(registry, entity, properties.firstMaskUrlReference(), warningSink);
+    InstantiateMaskShadowTree(registry, entity, styleComponent, maskBranchState);
     InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerStart,
                                 properties.markerStart.get(), warningSink);
     InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerMid,
@@ -4482,25 +4806,36 @@ void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSi
     InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerEnd,
                                 properties.markerEnd.get(), warningSink);
   }
+  return true;
+}
+
+void PopulateAndStyleOffscreenBranch(Registry& registry, Entity entity, ShadowBranchType branchType,
+                                     Entity targetEntity, const RcString& href,
+                                     ParseWarningSink& warningSink) {
+  auto& computedShadow = registry.get_or_emplace<ComputedShadowTreeComponent>(entity);
+  const std::optional<size_t> maybeInstanceIndex = createShadowTreeSystem().populateInstance(
+      EntityHandle(registry, entity), computedShadow, branchType, targetEntity, href, warningSink);
+  if (maybeInstanceIndex) {
+    // Apply styles to the tree.
+    const std::span<const Entity> shadowEntities =
+        computedShadow.offscreenShadowEntities(maybeInstanceIndex.value());
+    StyleSystem().computeStylesFor(registry, shadowEntities, warningSink);
+  }
 }
 
 void PopulateOffscreenPaintTrees(Registry& registry, ParseWarningSink& warningSink) {
   for (auto view = registry.view<OffscreenShadowTreeComponent>(); auto entity : view) {
+    if (IsShadowBudgetRejected(registry)) {
+      return;
+    }
     auto [offscreenTree] = view.get(entity);
     for (auto [branchType, ref] : offscreenTree.branches()) {
+      if (IsShadowBudgetRejected(registry)) {
+        return;
+      }
       if (auto targetEntity = offscreenTree.branchTargetEntity(registry, branchType)) {
-        auto& computedShadow = registry.get_or_emplace<ComputedShadowTreeComponent>(entity);
-
-        const std::optional<size_t> maybeInstanceIndex = createShadowTreeSystem().populateInstance(
-            EntityHandle(registry, entity), computedShadow, branchType, targetEntity.value(),
-            ref.href, warningSink);
-
-        if (maybeInstanceIndex) {
-          // Apply styles to the tree.
-          const std::span<const Entity> shadowEntities =
-              computedShadow.offscreenShadowEntities(maybeInstanceIndex.value());
-          StyleSystem().computeStylesFor(registry, shadowEntities, warningSink);
-        }
+        PopulateAndStyleOffscreenBranch(registry, entity, branchType, targetEntity.value(),
+                                        ref.href, warningSink);
       } else {
         // We had a href but it failed to resolve.
         ParseDiagnostic err;
@@ -4510,6 +4845,43 @@ void PopulateOffscreenPaintTrees(Registry& registry, ParseWarningSink& warningSi
         warningSink.add(std::move(err));
       }
     }
+    for (const Reference& extraRef : offscreenTree.extraMaskBranches()) {
+      if (IsShadowBudgetRejected(registry)) {
+        return;
+      }
+      if (auto targetEntity = extraRef.resolve(registry)) {
+        PopulateAndStyleOffscreenBranch(registry, entity, ShadowBranchType::OffscreenMask,
+                                        targetEntity->handle.entity(), extraRef.href, warningSink);
+      }
+    }
+  }
+}
+
+struct NestedMarkerWork {
+  Entity shadowEntity;
+  ShadowBranchType branchType;
+  Reference reference;
+};
+
+void CollectNestedMarkerWorkForShadowIndex(Registry& registry,
+                                           const ComputedShadowTreeComponent& computedShadow,
+                                           size_t instanceIndex,
+                                           std::vector<NestedMarkerWork>& outWork) {
+  for (const Entity shadowEntity : computedShadow.offscreenShadowEntities(instanceIndex)) {
+    const auto* shadowStyle = registry.try_get<ComputedStyleComponent>(shadowEntity);
+    if (!shadowStyle || !shadowStyle->properties()) {
+      continue;
+    }
+    const auto& props = *shadowStyle->properties();
+    if (auto m = props.markerStart.get()) {
+      outWork.push_back({shadowEntity, ShadowBranchType::OffscreenMarkerStart, m.value()});
+    }
+    if (auto m = props.markerMid.get()) {
+      outWork.push_back({shadowEntity, ShadowBranchType::OffscreenMarkerMid, m.value()});
+    }
+    if (auto m = props.markerEnd.get()) {
+      outWork.push_back({shadowEntity, ShadowBranchType::OffscreenMarkerEnd, m.value()});
+    }
   }
 }
 
@@ -4517,12 +4889,7 @@ void InstantiateNestedMarkerTrees(Registry& registry, ParseWarningSink& warningS
   {
     // Collect shadow entities that need marker shadow trees (can't modify registry while
     // iterating views).
-    struct MarkerWork {
-      Entity shadowEntity;
-      ShadowBranchType branchType;
-      Reference reference;
-    };
-    std::vector<MarkerWork> nestedMarkerWork;
+    std::vector<NestedMarkerWork> nestedMarkerWork;
 
     for (auto view = registry.view<ComputedShadowTreeComponent>(); auto entity : view) {
       const auto& computedShadow = view.get<ComputedShadowTreeComponent>(entity);
@@ -4531,28 +4898,20 @@ void InstantiateNestedMarkerTrees(Registry& registry, ParseWarningSink& warningS
         continue;
       }
       for (auto [branchType, ref] : offscreen->branches()) {
-        const std::optional<size_t> instanceIndex = computedShadow.findOffscreenShadow(branchType);
-        if (!instanceIndex) {
+        if (const auto instanceIndex = computedShadow.findOffscreenShadow(branchType)) {
+          CollectNestedMarkerWorkForShadowIndex(registry, computedShadow, *instanceIndex,
+                                                nestedMarkerWork);
+        }
+      }
+      for (const Reference& extraRef : offscreen->extraMaskBranches()) {
+        const auto resolved = extraRef.resolve(registry);
+        if (!resolved) {
           continue;
         }
-        for (const Entity shadowEntity : computedShadow.offscreenShadowEntities(*instanceIndex)) {
-          const auto* shadowStyle = registry.try_get<ComputedStyleComponent>(shadowEntity);
-          if (!shadowStyle || !shadowStyle->properties()) {
-            continue;
-          }
-          const auto& props = *shadowStyle->properties();
-          if (auto m = props.markerStart.get()) {
-            nestedMarkerWork.push_back(
-                {shadowEntity, ShadowBranchType::OffscreenMarkerStart, m.value()});
-          }
-          if (auto m = props.markerMid.get()) {
-            nestedMarkerWork.push_back(
-                {shadowEntity, ShadowBranchType::OffscreenMarkerMid, m.value()});
-          }
-          if (auto m = props.markerEnd.get()) {
-            nestedMarkerWork.push_back(
-                {shadowEntity, ShadowBranchType::OffscreenMarkerEnd, m.value()});
-          }
+        if (const auto instanceIndex = computedShadow.findOffscreenShadow(
+                ShadowBranchType::OffscreenMask, resolved->handle.entity())) {
+          CollectNestedMarkerWorkForShadowIndex(registry, computedShadow, *instanceIndex,
+                                                nestedMarkerWork);
         }
       }
     }
@@ -4788,9 +5147,13 @@ void DropCachedTextLayouts(Registry& registry) {
 
 bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSink,
                                                      const std::function<bool()>& shouldCancel) {
+  if (!InstantiateStyledPaintTrees(registry_, warningSink, shouldCancel) ||
+      IsPreparationCancelled(shouldCancel)) {
+    return false;
+  }
+
   using PhaseFn = void (*)(Registry&, ParseWarningSink&);
-  constexpr std::array<PhaseFn, 9> kPhases = {
-      &InstantiateStyledPaintTrees,
+  constexpr std::array<PhaseFn, 8> kPhases = {
       &PopulateOffscreenPaintTrees,
       &InstantiateNestedMarkerTrees,
       [](Registry& reg, ParseWarningSink& sink) {
@@ -4985,6 +5348,11 @@ std::vector<Entity> BuildIsolatedTargetSpine(const Registry& registry, Entity ro
 bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
     bool verbose, const std::function<bool()>& shouldCancel) {
   invalidateRenderTree();
+  // INVARIANT: The budget counts the layers of one instance tree. Retained updates rebuild that
+  // tree without new computed components, and a sum over updates would come to hide every mask.
+  if (auto* maskLayerBudget = registry_.ctx().find<ResolvedMaskLayerResourceBudget>()) {
+    maskLayerBudget->reset();
+  }
 
   // An external use draws only its instance, which renders whether or not this document does.
   const Entity instanceRoot = ExternalUseInstanceRoot(registry_);

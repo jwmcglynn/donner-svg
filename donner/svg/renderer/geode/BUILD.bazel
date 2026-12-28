@@ -1443,6 +1443,7 @@ donner_cc_test(
         "//donner/gpu",
         "//donner/svg",
         "//donner/svg/components/filter:components",
+        "//donner/svg/parser",
         "//donner/svg/renderer:renderer_geode",
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/renderer:stroke_params",

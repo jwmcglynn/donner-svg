@@ -142,7 +142,7 @@ std::string SerializeMaskSize(const MaskSize& size) {
 std::optional<std::string> SerializeGradientStops(const std::vector<CssGradientStop>& stops,
                                                   const AnimationValueContext& context,
                                                   AnimationResourceBudget* budget) {
-  if (!budget || stops.size() > kMaxCssGradientStops ||
+  if (!budget || stops.size() > kMaxCssGradientStops + 1 ||
       !budget->reserveSourceBytes(stops.size() * 64)) {
     return std::nullopt;
   }
@@ -249,7 +249,7 @@ std::optional<std::string> SerializeMaskVector(const std::vector<Elem>& values,
   if (values.empty()) {
     return std::nullopt;
   }
-  if (!budget || values.size() > kMaxMaskLayers ||
+  if (!budget || values.size() > kMaxRetainedMaskLayers ||
       !budget->reserveSourceBytes(values.size() * 64)) {
     return std::string{};
   }
@@ -1156,7 +1156,8 @@ std::optional<std::string> SerializeMaskShorthand(const PropertyRegistry& proper
                                                   AnimationResourceBudget* budget) {
   const auto images = properties.maskImage.get();
   const std::size_t layerCount = (images.has_value() && !images->empty()) ? images->size() : 1u;
-  if (!budget || layerCount > kMaxMaskLayers || !budget->reserveSourceBytes(layerCount * 128)) {
+  if (!budget || layerCount > kMaxRetainedMaskLayers ||
+      !budget->reserveSourceBytes(layerCount * 128)) {
     return std::nullopt;
   }
   const auto modes = properties.maskMode.get();

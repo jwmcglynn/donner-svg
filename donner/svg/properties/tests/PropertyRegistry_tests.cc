@@ -2556,56 +2556,82 @@ TEST(PropertyRegistry, MaskShorthandAndLonghandsParseAllLayers) {
   }
 }
 
-TEST(PropertyRegistry, MaskLayersAndGradientStopsEnforceUpperLimits) {
-  std::string tooManyLayers;
-  for (std::size_t i = 0; i < kMaxMaskLayers + 1; ++i) {
-    if (i > 0) {
-      tooManyLayers += ", ";
-    }
-    tooManyLayers += "url(#m)";
+/// \p count copies of \p item, separated by commas.
+std::string CommaList(std::string_view item, std::size_t count) {
+  std::string result;
+  for (std::size_t i = 0; i < count; ++i) {
+    result += (i > 0) ? ", " : "";
+    result += item;
   }
-  {
-    PropertyRegistry registry;
-    registry.parseStyle("mask-image: url(#ok)");
-    const css::Declaration overflowImage =
-        css::CSS::ParseStyleAttribute("mask-image: " + tooManyLayers).at(0);
-    EXPECT_THAT(registry.parseProperty(overflowImage, Specificity::Override()),
-                testing::Ne(std::nullopt));
-    EXPECT_THAT(registry.maskImage.get(),
-                Optional(testing::ElementsAre(MaskImageSource(Reference("#ok")))));
-  }
-  {
-    PropertyRegistry registry;
-    registry.parseStyle("mask: url(#ok)");
-    const css::Declaration overflowShorthand =
-        css::CSS::ParseStyleAttribute("mask: " + tooManyLayers).at(0);
-    EXPECT_THAT(registry.parseProperty(overflowShorthand, Specificity::Override()),
-                testing::Ne(std::nullopt));
-    EXPECT_THAT(registry.maskImage.get(),
-                Optional(testing::ElementsAre(MaskImageSource(Reference("#ok")))));
-  }
+  return result;
+}
 
-  std::string tooManyStops;
-  for (std::size_t i = 0; i < kMaxCssGradientStops + 1; ++i) {
-    if (i > 0) {
-      tooManyStops += ", ";
-    }
-    tooManyStops += (i % 2 == 0) ? "white" : "black";
-  }
-  {
+TEST(PropertyRegistry, MaskImagesOverTheLimitsStayValidAndAreMarked) {
+  const std::string tooManyLayers = CommaList("url(#m)", 1000);
+  const std::string tooManyStops = CommaList("white", 1000);
+  const std::string tooManyPairs = CommaList("white 0% 10%", kMaxCssGradientStops);
+  for (const std::string& declaration :
+       {"mask-image: " + tooManyLayers, "mask: " + tooManyLayers,
+        "mask-image: linear-gradient(" + tooManyStops + ")",
+        "mask-image: radial-gradient(" + tooManyStops + ")",
+        "mask-image: linear-gradient(" + tooManyPairs + ")",
+        "mask: linear-gradient(" + tooManyStops + ")",
+        // The layers that are kept must still show that the list paints something.
+        "mask-image: " + CommaList("none", 100) + ", url(#m)"}) {
+    SCOPED_TRACE(declaration.substr(0, 48));
     PropertyRegistry registry;
     registry.parseStyle("mask-image: url(#ok)");
-    const css::Declaration overflowLinear =
-        css::CSS::ParseStyleAttribute("mask-image: linear-gradient(" + tooManyStops + ")").at(0);
-    EXPECT_THAT(registry.parseProperty(overflowLinear, Specificity::Override()),
-                testing::Ne(std::nullopt));
-    const css::Declaration overflowRadial =
-        css::CSS::ParseStyleAttribute("mask-image: radial-gradient(" + tooManyStops + ")").at(0);
-    EXPECT_THAT(registry.parseProperty(overflowRadial, Specificity::Override()),
-                testing::Ne(std::nullopt));
+    registry.parseStyle(declaration);
+
+    const auto images = registry.maskImage.get();
+    ASSERT_THAT(images, testing::Ne(std::nullopt));
+    EXPECT_THAT(*images, testing::Not(testing::Contains(MaskImageSource(Reference("#ok")))));
+    EXPECT_THAT(images->size(), testing::Le(kMaxRetainedMaskLayers));
+    EXPECT_TRUE(MaskImagesExceedLimits(*images));
+    EXPECT_TRUE(registry.hasMaskLayers());
+    for (const MaskImageSource& image : *images) {
+      if (const auto* linear = std::get_if<CssLinearGradient>(&image.value)) {
+        EXPECT_THAT(linear->stops, testing::SizeIs(kMaxCssGradientStops + 1));
+      }
+    }
+  }
+}
+
+TEST(PropertyRegistry, MaskImagesAtTheLimitsAreNotMarked) {
+  PropertyRegistry registry;
+  registry.parseStyle("mask-image: " + CommaList("url(#m)", kMaxMaskLayers - 1) +
+                      ", linear-gradient(" + CommaList("white", kMaxCssGradientStops) + ")");
+  const auto images = registry.maskImage.get();
+  ASSERT_THAT(images, Optional(testing::SizeIs(kMaxMaskLayers)));
+  EXPECT_FALSE(MaskImagesExceedLimits(*images));
+}
+
+TEST(PropertyRegistry, InvalidMaskImagesOverTheLimitsAreStillInvalid) {
+  // The error comes after the limit, so the parser must read the values that it does not keep.
+  for (const std::string& declaration :
+       {"mask-image: " + CommaList("url(#m)", kMaxMaskLayers + 1) + ", 5px",
+        "mask: " + CommaList("url(#m)", kMaxMaskLayers + 1) + ", bogus",
+        "mask-image: linear-gradient(" + CommaList("white", kMaxCssGradientStops + 1) +
+            ", bogus)"}) {
+    SCOPED_TRACE(declaration.substr(0, 48));
+    PropertyRegistry registry;
+    registry.parseStyle("mask-image: url(#ok)");
+    registry.parseStyle(declaration);
     EXPECT_THAT(registry.maskImage.get(),
                 Optional(testing::ElementsAre(MaskImageSource(Reference("#ok")))));
   }
+}
+
+TEST(PropertyRegistry, LongMaskListsKeepTheValuesThatLayersCanUse) {
+  // Values past the last layer have no effect, so a long list must not make the property invalid.
+  PropertyRegistry registry;
+  registry.parseStyle("mask-composite: intersect, " + CommaList("subtract", 1000) +
+                      "; mask-mode: " + CommaList("luminance", 1000));
+  const auto composites = registry.maskComposite.get();
+  ASSERT_THAT(composites, Optional(testing::SizeIs(kMaxRetainedMaskLayers)));
+  EXPECT_THAT(composites->front(), Eq(MaskComposite::Intersect));
+  EXPECT_THAT(composites->back(), Eq(MaskComposite::Subtract));
+  EXPECT_THAT(registry.maskMode.get(), Optional(testing::Each(MaskMode::Luminance)));
 }
 
 TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {

@@ -1,6 +1,7 @@
 /// @file
 /// A filter engine whose programs the runtime refuses, built before the frame and by the first
-/// filter inside it, and an image whose texture the runtime refuses.
+/// filter inside it, and used to combine mask layers, and an image whose texture the runtime
+/// refuses.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -10,16 +11,21 @@
 #include <memory>
 #include <ostream>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "donner/base/Box.h"
+#include "donner/base/ParseResult.h"
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/Vector2.h"
 #include "donner/css/Color.h"
 #include "donner/gpu/Device.h"
 #include "donner/gpu/DeviceLost.h"
+#include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/filter/FilterGraph.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/RendererInterface.h"
@@ -124,6 +130,14 @@ private:
   std::shared_ptr<DeviceLog> log_;
 };
 
+std::shared_ptr<GeodeDevice> CreateDeviceRefusingPrograms(const std::shared_ptr<DeviceLog>& log) {
+  return GeodeDevice::CreateOverSelectedRoot(
+      AdoptRuntimeDeviceSource(std::make_shared<RefusingComputeSource>(log),
+                               GeodeGpuRootCapabilities{},
+                               std::make_shared<gpu::DeviceLostState>()),
+      gpu::TextureFormat::RGBA8Unorm);
+}
+
 enum class EngineBuild { BeforeTheFrame, ByTheFirstFilter };
 
 /// How a frame with one filter, a frame without one, and another frame with the filter ended.
@@ -153,11 +167,7 @@ struct Outcome {
 Outcome DrawWithRefusedPrograms(EngineBuild build) {
   Outcome outcome;
   const auto log = std::make_shared<DeviceLog>();
-  const std::shared_ptr<GeodeDevice> device = GeodeDevice::CreateOverSelectedRoot(
-      AdoptRuntimeDeviceSource(std::make_shared<RefusingComputeSource>(log),
-                               GeodeGpuRootCapabilities{},
-                               std::make_shared<gpu::DeviceLostState>()),
-      gpu::TextureFormat::RGBA8Unorm);
+  const std::shared_ptr<GeodeDevice> device = CreateDeviceRefusingPrograms(log);
   EXPECT_THAT(device, testing::NotNull());
   if (!device) {
     return outcome;
@@ -245,11 +255,7 @@ TEST(GeodeFilterEngineFailure, RefusedImageUploadCountsAsRefusedWork) {
                         Case{"write refused", false, true, 1}}) {
     SCOPED_TRACE(c.label);
     const auto log = std::make_shared<DeviceLog>();
-    const std::shared_ptr<GeodeDevice> device = GeodeDevice::CreateOverSelectedRoot(
-        AdoptRuntimeDeviceSource(std::make_shared<RefusingComputeSource>(log),
-                                 GeodeGpuRootCapabilities{},
-                                 std::make_shared<gpu::DeviceLostState>()),
-        gpu::TextureFormat::RGBA8Unorm);
+    const std::shared_ptr<GeodeDevice> device = CreateDeviceRefusingPrograms(log);
     ASSERT_THAT(device, testing::NotNull());
     svg::RendererGeode renderer(device);
     renderer.beginFrame(svg::RenderViewport{.size = Vector2d(64, 64), .devicePixelRatio = 1.0});
@@ -259,6 +265,41 @@ TEST(GeodeFilterEngineFailure, RefusedImageUploadCountsAsRefusedWork) {
     EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Eq(c.refusals));
     renderer.endFrame();
   }
+}
+
+/// A mask operator that fails without a budget refusal stops the layers above it. They would
+/// otherwise draw onto the mask that the failure cleared, and reveal content the stack hides.
+TEST(GeodeFilterEngineFailure, FailedMaskCompositeStopsTheRemainingLayers) {
+  constexpr std::uint64_t kExcludeLayers = 8;
+  std::string images = "linear-gradient(white, white)";
+  for (std::uint64_t i = 0; i < kExcludeLayers; ++i) {
+    images += ", linear-gradient(white, white)";
+  }
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+      R"svg(<rect width="64" height="64" fill="green" style="mask-composite: exclude; mask-image: )svg" +
+      images + R"svg("/></svg>)svg";
+  ParseWarningSink warnings;
+  ParseResult<svg::SVGDocument> parsed = svg::parser::SVGParser::ParseSVG(source, warnings);
+  ASSERT_FALSE(parsed.hasError()) << parsed.error();
+  svg::SVGDocument document = std::move(parsed.result());
+
+  const auto log = std::make_shared<DeviceLog>();
+  const std::shared_ptr<GeodeDevice> device = CreateDeviceRefusingPrograms(log);
+  ASSERT_THAT(device, testing::NotNull());
+  svg::RendererGeode renderer(device);
+  renderer.draw(document);
+
+  ASSERT_THAT(log->refusedComputePipelines, testing::Gt(0u))
+      << "Premise: the operator must need a program that the runtime refuses";
+  ASSERT_FALSE(renderer.deviceLost()) << "Premise: the frame must go on after the failure";
+  const svg::RendererResourceStats stats = renderer.resourceStats();
+  ASSERT_FALSE(stats.filterBudgetRejected) << "Premise: no budget may stop the layers";
+  ASSERT_THAT(stats.filterExecutions, testing::Ge(1u));
+
+  ASSERT_THAT(renderer.cssMaskWorkBudget(), testing::NotNull());
+  EXPECT_TRUE(renderer.cssMaskWorkBudget()->maskCompositeExhausted);
+  EXPECT_THAT(stats.filterExecutions, testing::Lt(kExcludeLayers));
 }
 
 }  // namespace

@@ -68,22 +68,33 @@ public:
   /// Returns whether this view captured the complete registry rather than an explicit subset.
   bool isFullSnapshot() const { return fullSnapshot_; }
 
-  /// Returns true if the view has no more elements.
-  bool done() const { return current_ == end_; }
+  /// Optional non-owning callback that terminates iteration early when returning true.
+  using StopPredicate = bool (*)(const void*);
+
+  /// Configure an optional callback that causes \ref done() to return true early.
+  void setStopPredicate(StopPredicate predicate, const void* context) {
+    stopPredicate_ = predicate;
+    stopContext_ = context;
+  }
+
+  /// Returns true if the view has no more elements or the stop predicate fired.
+  bool done() const {
+    return current_ == end_ || (stopPredicate_ != nullptr && stopPredicate_(stopContext_));
+  }
 
   /**
    * Advances the view to the next element.
    *
-   * @pre List has elements remaining \ref done() is `false`.
+   * @pre List has elements remaining (`current_ < end_`).
    */
   void advance() {
-    assert(!done());
+    assert(current_ < end_);
     ++current_;
   }
 
   /// Returns the current entity.
   Entity currentEntity() const {
-    assert(!done());
+    assert(current_ < end_);
     return entities_[current_];
   }
 
@@ -115,7 +126,7 @@ public:
 
   /// Returns the current component.
   const components::RenderingInstanceComponent& get() const {
-    assert(!done());
+    assert(current_ < end_);
     return storage_.get(entities_[current_]);
   }
 
@@ -126,6 +137,8 @@ private:
   size_t current_ = 0;            //!< Index into \ref entities_ of the current element.
   size_t end_ = 0;                //!< One past the last valid index.
   bool fullSnapshot_ = true;  //!< Whether all rendering instances were captured at construction.
+  StopPredicate stopPredicate_ = nullptr;  //!< Optional early-termination callback.
+  const void* stopContext_ = nullptr;      //!< Context pointer passed to \ref stopPredicate_.
 };
 
 }  // namespace donner::svg

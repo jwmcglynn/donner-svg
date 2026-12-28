@@ -401,20 +401,6 @@ public:
     return false;
   }
 
-  /// First URL `<mask>` reference in `mask-image`, or `std::nullopt` when none is specified.
-  [[nodiscard]] std::optional<Reference> firstMaskUrlReference() const {
-    const auto* images = maskImage.getStoredValue();
-    if (!images) {
-      return std::nullopt;
-    }
-    for (const MaskImageSource& src : *images) {
-      if (const auto* ref = std::get_if<Reference>(&src.value)) {
-        return *ref;
-      }
-    }
-    return std::nullopt;
-  }
-
   /// `mask-type` property, which selects how rendered `<mask>` content becomes coverage.
   /// Defaults to luminance and is not inherited.
   Property<MaskType> maskType{"mask-type",

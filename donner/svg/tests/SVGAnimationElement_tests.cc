@@ -1391,6 +1391,35 @@ TEST(SVGAnimationElementTests, MaskPositionToOnlyAnimationInterpolatesFromNumeri
               })));
 }
 
+TEST(SVGAnimationElementTests, MaskOverTheLayerLimitStaysOverItWhileAnimated) {
+  // The underlying value of a `to` animation is written out and parsed again. If it were lost, the
+  // element would show without a mask until the animated value takes effect.
+  std::string layers;
+  for (std::size_t i = 0; i <= kMaxMaskLayers; ++i) {
+    layers += (i > 0) ? ", " : "";
+    layers += "url(#m1)";
+  }
+  auto document = ParseContent(
+      "<rect id=\"target\" width=\"100\" height=\"100\" style=\"mask-image: " + layers +
+      R"svg(">
+      <animate attributeName="mask-image" to="url(#m3)" begin="0s" dur="2s"/>
+    </rect>)svg");
+
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+
+  const auto targetEl = document.querySelector("#target");
+  ASSERT_THAT(targetEl, Optional(testing::_));
+  std::ignore = targetEl->getComputedStyle();
+
+  components::AnimationSystem().advance(document.registry(), 0.25);
+  document.registry().remove<components::ComputedStyleComponent>(targetEl->entityHandle().entity());
+  const auto images = targetEl->getComputedStyle().maskImage.get();
+  ASSERT_THAT(images, Optional(testing::SizeIs(kMaxRetainedMaskLayers)));
+  EXPECT_TRUE(MaskImagesExceedLimits(*images));
+}
+
 TEST(SVGAnimationElementTests, MaskShorthandToOnlyAnimationPreservesFullBaseLayers) {
   auto document = ParseContent(R"svg(
     <style>

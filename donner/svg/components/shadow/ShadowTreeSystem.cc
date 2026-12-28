@@ -149,7 +149,8 @@ void PushElementChildren(const Registry& registry, const ShadowPreflightWorkItem
 }
 
 std::optional<ShadowExpansionCost> PreflightShadowExpansion(
-    Registry& registry, Entity lightTarget, const std::set<Entity>& shadowHostParents) {
+    Registry& registry, Entity lightTarget, const std::set<Entity>& shadowHostParents,
+    std::size_t maxGeneratedEntities) {
   std::vector<ShadowPreflightWorkItem> stack = {
       {.entity = lightTarget, .referenceDepth = 0, .traversalDepth = 1}};
   std::unordered_set<Entity> activeReferences = {lightTarget};
@@ -176,7 +177,7 @@ std::optional<ShadowExpansionCost> PreflightShadowExpansion(
       continue;
     }
 
-    if (cost.generatedEntities >= ShadowTreeResourceBudget::kMaximumGeneratedEntities) {
+    if (cost.generatedEntities >= maxGeneratedEntities) {
       return std::nullopt;
     }
     ++cost.generatedEntities;
@@ -246,7 +247,15 @@ std::set<Entity> CollectShadowHostParents(EntityHandle entity) {
 bool AdmitShadowExpansion(Registry& registry, Entity lightTarget,
                           const std::set<Entity>& shadowHostParents,
                           ShadowTreeResourceBudget& resourceBudget) {
-  const auto cost = PreflightShadowExpansion(registry, lightTarget, shadowHostParents);
+  if (resourceBudget.rejected() ||
+      resourceBudget.instances() >= ShadowTreeResourceBudget::kMaximumInstances) {
+    resourceBudget.reject();
+    return false;
+  }
+  const std::size_t remainingEntities =
+      ShadowTreeResourceBudget::kMaximumGeneratedEntities - resourceBudget.generatedEntities();
+  const auto cost =
+      PreflightShadowExpansion(registry, lightTarget, shadowHostParents, remainingEntities);
   if (!cost) {
     resourceBudget.reject();
     return false;

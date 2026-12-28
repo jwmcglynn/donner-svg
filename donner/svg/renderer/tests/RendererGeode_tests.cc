@@ -13608,6 +13608,131 @@ TEST_F(RendererGeodeTest, UseRepeatsMatchPlainGeometryAndFollowEdits) {
   }
 }
 
+TEST_F(RendererGeodeTest, MultiLayerMaskCompositeChargesAndExhaustsFrameFilterBudget) {
+  // Single multi-layer `exclude` mask charges the frame filter execution budget.
+  {
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs>
+            <mask id="a"><rect width="40" height="64" fill="white"/></mask>
+            <mask id="b"><rect x="20" width="44" height="64" fill="white"/></mask>
+          </defs>
+          <rect width="64" height="64" fill="green" style="mask: url(#a) exclude, url(#b)"/>
+        </svg>)svg",
+        warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_GE(stats.filterExecutions, 1u);
+    EXPECT_GT(stats.filterWorkUnits, 0u);
+    EXPECT_FALSE(stats.filterBudgetRejected);
+  }
+
+  // Repeated masked elements with `exclude` layers exhaust the shared frame filter budget cleanly
+  // instead of submitting unbounded GPU filter passes.
+  {
+    std::string images;
+    std::string composites;
+    for (int i = 0; i < 20; ++i) {
+      if (i > 0) {
+        images += ", ";
+        composites += ", ";
+      }
+      images += "url(#m)";
+      composites += "exclude";
+    }
+    std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>)svg";
+    for (int i = 0; i < 64; ++i) {
+      svg += R"svg(<rect width="64" height="64" fill="green" style="mask-image: )svg";
+      svg += images;
+      svg += "; mask-composite: ";
+      svg += composites;
+      svg += R"svg("/>)svg";
+    }
+    svg += "</svg>";
+
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_TRUE(stats.filterBudgetRejected);
+    EXPECT_LE(stats.filterExecutions, components::FilterExecutionBudget::kMaximumExecutions);
+  }
+}
+
+TEST_F(RendererGeodeTest, MultiLayerMaskNoneSkippedAndAddModeChargesFrameFilterBudget) {
+  // 1 valid `url(#m)` + 63 `none` layers with `add` must skip the 63 identity `none` layers and
+  // charge only 1 mask composite execution.
+  {
+    std::string images = "url(#m)";
+    for (int i = 1; i < 64; ++i) {
+      images += ", none";
+    }
+    const std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>
+          <rect width="64" height="64" fill="green" style="mask-image: )svg" +
+        images + R"svg(; mask-composite: add"/></svg>)svg";
+
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_EQ(stats.filterExecutions, 1u);
+    EXPECT_FALSE(stats.filterBudgetRejected);
+  }
+
+  // Repeated `add`-mode mask composite layers across many elements must charge and exhaust the
+  // shared frame filter budget cleanly.
+  {
+    std::string images;
+    for (int i = 0; i < 20; ++i) {
+      if (i > 0) {
+        images += ", ";
+      }
+      images += "url(#m)";
+    }
+    std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>)svg";
+    for (int i = 0; i < 64; ++i) {
+      svg += R"svg(<rect width="64" height="64" fill="green" style="mask-image: )svg";
+      svg += images;
+      svg += R"svg(; mask-composite: add"/>)svg";
+    }
+    svg += "</svg>";
+
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_TRUE(stats.filterBudgetRejected);
+    EXPECT_LE(stats.filterExecutions, components::FilterExecutionBudget::kMaximumExecutions);
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
 
@@ -17029,6 +17154,35 @@ TEST_F(RendererGeodeTest, EmptyFractionalFilterPrimitiveSubregionDrawsZeroPixels
     editor::tests::CompareBitmapToBitmap(actual, expected, testCase.name,
                                          editor::tests::PixelmatchIdentityParams());
   }
+}
+
+/// A mask hides an image when the frame's gradient limit refuses an `exclude` layer. Images still
+/// draw after the refusal, so the full coverage below that layer would reveal the whole image.
+TEST_F(RendererGeodeTest, MaskWithARefusedGradientLayerHidesAnImage) {
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <image width="64" height="64" preserveAspectRatio="none" style="mask-composite: exclude;
+               mask-image: linear-gradient(to right, transparent 50%, white 50%),
+                           linear-gradient(white, white)" href=")svg" +
+      std::string(kImagePngDataUrls[0]) + R"svg("/></svg>)svg";
+
+  SVGDocument document = ParseDocumentOrFail(source);
+  RendererGeode unlimited = createRenderer();
+  unlimited.draw(document);
+  const RendererBitmap masked = unlimited.takeSnapshot();
+  ASSERT_THAT(PixelAt(masked, 16, 16), testing::Not(IsTransparent()))
+      << "Premise: the mask shows the left half";
+  ASSERT_THAT(PixelAt(masked, 48, 16), IsTransparent()) << "Premise: it hides the right half";
+
+  SVGDocument limitedDocument = ParseDocumentOrFail(source);
+  RendererGeode limited = createRenderer();
+  limited.setGradientStopBudgetForTesting(1);
+  limited.draw(limitedDocument);
+  ASSERT_TRUE(limited.resourceStats().drawBudgetRejected);
+  EXPECT_TRUE(limited.cssMaskWorkBudget()->maskCompositeExhausted);
+  const RendererBitmap refused = limited.takeSnapshot();
+  EXPECT_THAT(PixelAt(refused, 16, 16), IsTransparent());
+  EXPECT_THAT(PixelAt(refused, 48, 16), IsTransparent());
 }
 
 // A mask that lost a draw to the frame's limits must not show content that the draw would hide. An

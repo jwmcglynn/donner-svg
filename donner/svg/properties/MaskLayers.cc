@@ -1,5 +1,6 @@
 #include "donner/svg/properties/MaskLayers.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -73,9 +74,9 @@ std::optional<Lengthd> ParseFiniteLength(const Component& component, bool nonNeg
 }
 
 /// Split \p components by top-level commas, stripping surrounding whitespace per item.
-/// Returns `std::nullopt` if empty, if any item is empty, or if item count exceeds \p maxItems.
+/// Returns `std::nullopt` if empty or if any item is empty.
 std::optional<std::vector<std::vector<const Component*>>> SplitCommaGroups(
-    std::span<const Component> components, std::size_t maxItems) {
+    std::span<const Component> components) {
   std::vector<std::vector<const Component*>> groups;
   std::vector<const Component*> current;
   for (const Component& component : components) {
@@ -88,9 +89,6 @@ std::optional<std::vector<std::vector<const Component*>>> SplitCommaGroups(
       }
       groups.push_back(std::move(current));
       current.clear();
-      if (groups.size() >= maxItems) {
-        return std::nullopt;
-      }
       continue;
     }
     current.push_back(&component);
@@ -100,6 +98,24 @@ std::optional<std::vector<std::vector<const Component*>>> SplitCommaGroups(
   }
   groups.push_back(std::move(current));
   return groups;
+}
+
+/// Append \p value to \p layers unless they already hold \ref kMaxRetainedMaskLayers values.
+template <typename T>
+void RetainMaskLayer(std::vector<T>& layers, T value) {
+  if (layers.size() < kMaxRetainedMaskLayers) {
+    layers.push_back(std::move(value));
+  }
+}
+
+/// Append \p image like \ref RetainMaskLayer, and keep a dropped image visible in the last entry.
+void RetainMaskImage(std::vector<MaskImageSource>& images, MaskImageSource image) {
+  if (images.size() < kMaxRetainedMaskLayers) {
+    images.push_back(std::move(image));
+  } else if (!image.isNone()) {
+    // INVARIANT: A list that paints anything never truncates to only `none`, which means no mask.
+    images.back() = std::move(image);
+  }
 }
 
 int PositionAxis(const Component& component) {
@@ -397,9 +413,6 @@ bool ParseGradientStop(std::span<const Component* const> tokens,
   }
   const css::Color color = parsedColor.result();
   if (tokens.size() == 1) {
-    if (outStops.size() >= kMaxCssGradientStops) {
-      return false;
-    }
     outStops.push_back(CssGradientStop{color, std::nullopt});
     return true;
   }
@@ -407,13 +420,10 @@ bool ParseGradientStop(std::span<const Component* const> tokens,
   if (!pos1) {
     return false;
   }
-  if (outStops.size() >= kMaxCssGradientStops) {
-    return false;
-  }
   outStops.push_back(CssGradientStop{color, *pos1});
   if (tokens.size() == 3) {
     const auto pos2 = ParseFiniteLength(*tokens[2]);
-    if (!pos2 || outStops.size() >= kMaxCssGradientStops) {
+    if (!pos2) {
       return false;
     }
     outStops.push_back(CssGradientStop{color, *pos2});
@@ -496,6 +506,14 @@ LinearDirectionStatus ParseLinearDirection(std::span<const Component* const> fir
   return LinearDirectionStatus::NotDirection;
 }
 
+/// Keep at most one stop past \ref kMaxCssGradientStops, which marks a gradient over the limit.
+void DropExcessGradientStops(std::vector<CssGradientStop>& stops) {
+  if (stops.size() > kMaxCssGradientStops + 1) {
+    stops.erase(stops.begin() + kMaxCssGradientStops + 1, stops.end());
+    stops.shrink_to_fit();
+  }
+}
+
 bool ParseGradientStops(const std::vector<std::vector<const Component*>>& groups,
                         std::size_t stopStart, std::vector<CssGradientStop>& outStops) {
   if (groups.size() - stopStart < 2) {
@@ -519,11 +537,13 @@ bool ParseGradientStops(const std::vector<std::vector<const Component*>>& groups
       pendingHint.reset();
     }
   }
-  return !pendingHint.has_value() && outStops.size() >= 2;
+  const bool valid = !pendingHint.has_value() && outStops.size() >= 2;
+  DropExcessGradientStops(outStops);
+  return valid;
 }
 
 std::optional<CssLinearGradient> ParseLinearGradient(const css::Function& fn, bool repeating) {
-  const auto groups = SplitCommaGroups(fn.values, kMaxCssGradientStops * 2);
+  const auto groups = SplitCommaGroups(fn.values);
   if (!groups || groups->size() < 2) {
     return std::nullopt;
   }
@@ -656,7 +676,7 @@ bool ParseRadialPrelude(std::span<const Component* const> tokens, CssRadialGradi
 }
 
 std::optional<CssRadialGradient> ParseRadialGradient(const css::Function& fn, bool repeating) {
-  const auto groups = SplitCommaGroups(fn.values, kMaxCssGradientStops * 2);
+  const auto groups = SplitCommaGroups(fn.values);
   if (!groups || groups->size() < 2) {
     return std::nullopt;
   }
@@ -831,14 +851,25 @@ std::ostream& operator<<(std::ostream& os, const std::vector<MaskComposite>& val
   return PrintCommaList(os, values);
 }
 
+bool MaskImagesExceedLimits(std::span<const MaskImageSource> images) {
+  return images.size() > kMaxMaskLayers ||
+         std::any_of(images.begin(), images.end(), [](const MaskImageSource& image) {
+           if (const auto* linear = std::get_if<CssLinearGradient>(&image.value)) {
+             return linear->stops.size() > kMaxCssGradientStops;
+           }
+           const auto* radial = std::get_if<CssRadialGradient>(&image.value);
+           return radial != nullptr && radial->stops.size() > kMaxCssGradientStops;
+         });
+}
+
 ParseResult<std::vector<MaskImageSource>> ParseMaskImageList(
     std::span<const Component> components) {
-  const auto groups = SplitCommaGroups(components, kMaxMaskLayers);
+  const auto groups = SplitCommaGroups(components);
   if (!groups) {
     return MaskError("Invalid mask-image value");
   }
   std::vector<MaskImageSource> result;
-  result.reserve(groups->size());
+  result.reserve(std::min(groups->size(), kMaxRetainedMaskLayers));
   for (const auto& group : *groups) {
     if (group.size() != 1) {
       return MaskError("Invalid mask-image layer", group[0]->sourceOffset());
@@ -847,18 +878,18 @@ ParseResult<std::vector<MaskImageSource>> ParseMaskImageList(
     if (!image) {
       return MaskError("Invalid mask-image reference", group[0]->sourceOffset());
     }
-    result.push_back(std::move(*image));
+    RetainMaskImage(result, std::move(*image));
   }
   return result;
 }
 
 ParseResult<std::vector<MaskMode>> ParseMaskModeList(std::span<const Component> components) {
-  const auto groups = SplitCommaGroups(components, kMaxMaskLayers);
+  const auto groups = SplitCommaGroups(components);
   if (!groups) {
     return MaskError("Invalid mask-mode value");
   }
   std::vector<MaskMode> result;
-  result.reserve(groups->size());
+  result.reserve(std::min(groups->size(), kMaxRetainedMaskLayers));
   for (const auto& group : *groups) {
     if (group.size() != 1) {
       return MaskError("Invalid mask-mode layer", group[0]->sourceOffset());
@@ -867,53 +898,53 @@ ParseResult<std::vector<MaskMode>> ParseMaskModeList(std::span<const Component> 
     if (!mode) {
       return MaskError("Invalid mask-mode keyword", group[0]->sourceOffset());
     }
-    result.push_back(*mode);
+    RetainMaskLayer(result, *mode);
   }
   return result;
 }
 
 ParseResult<std::vector<MaskRepeat>> ParseMaskRepeatList(std::span<const Component> components) {
-  const auto groups = SplitCommaGroups(components, kMaxMaskLayers);
+  const auto groups = SplitCommaGroups(components);
   if (!groups) {
     return MaskError("Invalid mask-repeat value");
   }
   std::vector<MaskRepeat> result;
-  result.reserve(groups->size());
+  result.reserve(std::min(groups->size(), kMaxRetainedMaskLayers));
   for (const auto& group : *groups) {
     const auto repeat = ParseRepeatTokens(group);
     if (!repeat) {
       return MaskError("Invalid mask-repeat value", group[0]->sourceOffset());
     }
-    result.push_back(*repeat);
+    RetainMaskLayer(result, *repeat);
   }
   return result;
 }
 
 ParseResult<std::vector<MaskPosition>> ParseMaskPositionList(
     std::span<const Component> components) {
-  const auto groups = SplitCommaGroups(components, kMaxMaskLayers);
+  const auto groups = SplitCommaGroups(components);
   if (!groups) {
     return MaskError("Invalid mask-position value");
   }
   std::vector<MaskPosition> result;
-  result.reserve(groups->size());
+  result.reserve(std::min(groups->size(), kMaxRetainedMaskLayers));
   for (const auto& group : *groups) {
     const auto pos = ParsePositionTokens(group);
     if (!pos) {
       return MaskError("Invalid mask-position value", group[0]->sourceOffset());
     }
-    result.push_back(*pos);
+    RetainMaskLayer(result, *pos);
   }
   return result;
 }
 
 ParseResult<std::vector<MaskGeometryBox>> ParseMaskClipList(std::span<const Component> components) {
-  const auto groups = SplitCommaGroups(components, kMaxMaskLayers);
+  const auto groups = SplitCommaGroups(components);
   if (!groups) {
     return MaskError("Invalid mask-clip value");
   }
   std::vector<MaskGeometryBox> result;
-  result.reserve(groups->size());
+  result.reserve(std::min(groups->size(), kMaxRetainedMaskLayers));
   for (const auto& group : *groups) {
     if (group.size() != 1) {
       return MaskError("Invalid mask-clip value", group[0]->sourceOffset());
@@ -922,19 +953,19 @@ ParseResult<std::vector<MaskGeometryBox>> ParseMaskClipList(std::span<const Comp
     if (!box) {
       return MaskError("Invalid mask-clip keyword", group[0]->sourceOffset());
     }
-    result.push_back(*box);
+    RetainMaskLayer(result, *box);
   }
   return result;
 }
 
 ParseResult<std::vector<MaskGeometryBox>> ParseMaskOriginList(
     std::span<const Component> components) {
-  const auto groups = SplitCommaGroups(components, kMaxMaskLayers);
+  const auto groups = SplitCommaGroups(components);
   if (!groups) {
     return MaskError("Invalid mask-origin value");
   }
   std::vector<MaskGeometryBox> result;
-  result.reserve(groups->size());
+  result.reserve(std::min(groups->size(), kMaxRetainedMaskLayers));
   for (const auto& group : *groups) {
     if (group.size() != 1) {
       return MaskError("Invalid mask-origin value", group[0]->sourceOffset());
@@ -943,36 +974,36 @@ ParseResult<std::vector<MaskGeometryBox>> ParseMaskOriginList(
     if (!box) {
       return MaskError("Invalid mask-origin keyword", group[0]->sourceOffset());
     }
-    result.push_back(*box);
+    RetainMaskLayer(result, *box);
   }
   return result;
 }
 
 ParseResult<std::vector<MaskSize>> ParseMaskSizeList(std::span<const Component> components) {
-  const auto groups = SplitCommaGroups(components, kMaxMaskLayers);
+  const auto groups = SplitCommaGroups(components);
   if (!groups) {
     return MaskError("Invalid mask-size value");
   }
   std::vector<MaskSize> result;
-  result.reserve(groups->size());
+  result.reserve(std::min(groups->size(), kMaxRetainedMaskLayers));
   for (const auto& group : *groups) {
     const auto size = ParseSizeTokens(group);
     if (!size) {
       return MaskError("Invalid mask-size value", group[0]->sourceOffset());
     }
-    result.push_back(*size);
+    RetainMaskLayer(result, *size);
   }
   return result;
 }
 
 ParseResult<std::vector<MaskComposite>> ParseMaskCompositeList(
     std::span<const Component> components) {
-  const auto groups = SplitCommaGroups(components, kMaxMaskLayers);
+  const auto groups = SplitCommaGroups(components);
   if (!groups) {
     return MaskError("Invalid mask-composite value");
   }
   std::vector<MaskComposite> result;
-  result.reserve(groups->size());
+  result.reserve(std::min(groups->size(), kMaxRetainedMaskLayers));
   for (const auto& group : *groups) {
     if (group.size() != 1) {
       return MaskError("Invalid mask-composite value", group[0]->sourceOffset());
@@ -981,7 +1012,7 @@ ParseResult<std::vector<MaskComposite>> ParseMaskCompositeList(
     if (!comp) {
       return MaskError("Invalid mask-composite keyword", group[0]->sourceOffset());
     }
-    result.push_back(*comp);
+    RetainMaskLayer(result, *comp);
   }
   return result;
 }
@@ -1158,27 +1189,27 @@ std::optional<ParseDiagnostic> ParseMaskLayerInto(std::span<const Component* con
                                    ? MaskGeometryBox::NoClip
                                    : (state.boxes.size() == 2 ? state.boxes[1] : origin);
 
-  result.images.push_back(std::move(state.image));
-  result.modes.push_back(state.mode);
-  result.repeats.push_back(state.repeat);
-  result.positions.push_back(state.position);
-  result.clips.push_back(clip);
-  result.origins.push_back(origin);
-  result.sizes.push_back(state.size);
-  result.composites.push_back(state.composite);
+  RetainMaskImage(result.images, std::move(state.image));
+  RetainMaskLayer(result.modes, state.mode);
+  RetainMaskLayer(result.repeats, state.repeat);
+  RetainMaskLayer(result.positions, state.position);
+  RetainMaskLayer(result.clips, clip);
+  RetainMaskLayer(result.origins, origin);
+  RetainMaskLayer(result.sizes, state.size);
+  RetainMaskLayer(result.composites, state.composite);
   return std::nullopt;
 }
 
 }  // namespace
 
 ParseResult<ParsedMaskShorthand> ParseMaskShorthand(std::span<const Component> components) {
-  const auto groups = SplitCommaGroups(components, kMaxMaskLayers);
+  const auto groups = SplitCommaGroups(components);
   if (!groups) {
     return MaskError("Invalid mask value");
   }
 
   ParsedMaskShorthand result;
-  const std::size_t n = groups->size();
+  const std::size_t n = std::min(groups->size(), kMaxRetainedMaskLayers);
   result.images.reserve(n);
   result.modes.reserve(n);
   result.repeats.reserve(n);
