@@ -58,6 +58,12 @@ public:
     return Run(kFunction, context, self, {argv, static_cast<std::size_t>(argc)}, index);
   }
 
+  /// Give back the memory of the converted arguments.
+  ~DomCall() { objects_.releaseArgumentBytes(argumentBytes_); }
+
+  DomCall(const DomCall&) = delete;
+  DomCall& operator=(const DomCall&) = delete;
+
   /// Context of the engine.
   JSContext* context() const { return context_; }
   /// Objects of the elements.
@@ -86,7 +92,8 @@ public:
   /// Check that the function was called on the object of the document. If not, throws.
   bool isThisDocument();
 
-  /// Convert an argument to a string. If that fails, throws and returns nothing.
+  /// Convert an argument to a string. If that fails, or if the arguments of all running calls take
+  /// too much memory, throws and returns nothing.
   std::optional<std::string> text(std::size_t index);
 
   /// Same as \ref text, but `null` and `undefined` become an empty string.
@@ -107,9 +114,17 @@ public:
    */
   bool optionalElement(std::size_t index, std::optional<svg::SVGElement>& result);
 
-  /// Count text that is about to be written. If it is too much, returns false, and the function has
-  /// to return \ref limitReached.
-  bool countWritten(std::size_t bytes) { return objects_.engine().countWritten(bytes); }
+  /**
+   * Count text that is about to be written to the document.
+   *
+   * @param bytes Length of the names, values and texts.
+   * @param attributes Number of attributes, if there are any.
+   * @return False if it is too much. The function has to return \ref limitReached then.
+   */
+  bool countWritten(std::size_t bytes, std::size_t attributes = 0) {
+    return objects_.engine().countWritten(bytes) &&
+           objects_.reserveText(context_, document_, bytes, attributes);
+  }
 
   /// Count and set an attribute. Returns the result of the function.
   JSValue writeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name,
@@ -162,6 +177,7 @@ private:
   JSValueConst self_;
   std::span<JSValueConst> arguments_;
   int functionIndex_;
+  std::size_t argumentBytes_ = 0;
 };
 
 }  // namespace donner::script

@@ -20,7 +20,9 @@ namespace donner::script {
 
 /// What scripts can use before they are ended. See \ref ScriptEngine.
 struct ScriptLimits {
-  std::size_t memoryBytes = 16 * 1024 * 1024;  ///< Memory of the engine and all of its objects.
+  /// Memory of the engine and all of its objects. The copies that DOM functions make of their
+  /// arguments have the same limit, but are counted separately.
+  std::size_t memoryBytes = 16 * 1024 * 1024;
 
   /// Native stack, for functions that call each other. The thread that enters the engine must have
   /// more stack than this left.
@@ -41,6 +43,14 @@ struct ScriptLimits {
   /// How many more elements, texts and comments scripts can add to the document than it had when
   /// the engine was created. Removed nodes do not count, and what other code adds can count too.
   std::size_t nodes = 20'000;
+
+  /// How many more bytes the names, attributes and texts of the document can have than when the
+  /// engine was created. Each attribute counts as \ref kAttributeBytes more. Counted like
+  /// \ref nodes, so unlike \ref writtenBytes, it does not count text that was replaced.
+  std::size_t textBytes = 16 * 1024 * 1024;
+
+  /// What an attribute counts in \ref textBytes in addition to its name and value.
+  static constexpr std::size_t kAttributeBytes = 128;
 
   /// Event listeners of scripts that exist at the same time.
   std::size_t listeners = 4096;
@@ -84,7 +94,8 @@ enum class ScriptErrorType : std::uint8_t {
   MemoryLimit,      ///< \ref ScriptLimits::memoryBytes was reached. Ends the engine.
   TimeLimit,        ///< \ref ScriptLimits::runTime was reached. Ends the engine.
   PendingJobLimit,  ///< \ref ScriptLimits::pendingJobs was reached. Ends the engine.
-  WriteLimit,       ///< \ref ScriptLimits::writtenBytes was reached. Ends the engine.
+  WriteLimit,       ///< \ref ScriptLimits::writtenBytes or \ref ScriptLimits::textBytes was
+                    ///< reached. Ends the engine.
   NodeLimit,        ///< \ref ScriptLimits::nodes was reached. Ends the engine.
   ListenerLimit,    ///< \ref ScriptLimits::listeners was reached. Ends the engine.
   TimerLimit,       ///< \ref ScriptLimits::timers was reached. Ends the engine.

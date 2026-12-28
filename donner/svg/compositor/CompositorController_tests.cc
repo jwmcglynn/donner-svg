@@ -359,6 +359,32 @@ TEST_F(CompositorControllerTest, GeometryDebugFlatRenderStopsBeforeTraversalWhen
   EXPECT_FALSE(compositor.hasPendingFirstFrameWarmup());
 }
 
+/// Nothing clears the record of a document that no compositor draws, so it must not grow forever.
+TEST_F(CompositorControllerTest, RecordOfChangedIdsIsLimited) {
+  for (const auto& [length, changes] : {std::pair<std::size_t, int>(1, 1100), {10'000, 10}}) {
+    SCOPED_TRACE(length);
+    SVGDocument document = makeDocument(R"svg(
+      <rect id="target" width="10" height="10" fill="red" />
+    )svg");
+    CompositorController compositor(document, renderer_);
+    compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+
+    SVGElement target = *document.querySelector("#target");
+    const std::string prefix(length, 'x');
+    for (int i = 0; i < changes; ++i) {
+      target.setId(prefix + std::to_string(i));
+    }
+    const auto& state = document.unsafeRegistry().ctx().get<components::RenderTreeState>();
+    EXPECT_TRUE(state.tooManyChangedIds);
+    EXPECT_TRUE(state.hasChangedIds());
+    EXPECT_THAT(state.changedIds, testing::IsEmpty());
+    EXPECT_THAT(state.changedIdEntities, testing::IsEmpty());
+
+    compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+    EXPECT_FALSE(state.hasChangedIds());
+  }
+}
+
 TEST_F(CompositorControllerTest, GeometryDebugOverlayClearsPendingIdEdits) {
   SVGDocument document = makeDocument(R"svg(
     <rect id="target" width="10" height="10" fill="red" />

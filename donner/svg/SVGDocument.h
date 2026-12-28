@@ -331,6 +331,15 @@ public:
   /// including those that were removed and that something still refers to.
   std::size_t nodeCount() const;
 
+  /// Size of what the author wrote. See \ref contentSize.
+  struct ContentSize {
+    std::size_t attributes = 0;  ///< Number of attributes.
+    std::size_t bytes = 0;       ///< Length of the names of elements, all attributes and all texts.
+  };
+
+  /// Measure the nodes that \ref nodeCount counts.
+  ContentSize contentSize() const;
+
   /// Number of levels of elements that a document can have when its source text is parsed or
   /// edited. Editing the tree does not check it.
   std::size_t maximumTreeDepth() const;

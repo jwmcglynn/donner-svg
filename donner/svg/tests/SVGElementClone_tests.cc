@@ -283,8 +283,13 @@ TEST(SVGElementClone, DeepCopyHasManyTexts) {
   EXPECT_THAT(size.bytes, Eq(4000u));
 
   const std::size_t nodeCount = document.nodeCount();
+  const SVGDocument::ContentSize content = document.contentSize();
   const auto clone = text.cloneNode(true).cast<SVGTextElement>();
   EXPECT_THAT(document.nodeCount(), Eq(nodeCount + 6001u));
+  EXPECT_THAT(document.contentSize().attributes, Eq(content.attributes + 1u));
+  EXPECT_THAT(document.contentSize().bytes,
+              Eq(content.bytes + 4000u + 2000 * std::string_view("tspan").size() +
+                 std::string_view("text id text").size() - 2u));
   EXPECT_THAT(clone.textContent(), Eq(expected));
   EXPECT_THAT(clone.directTextSize().nodes, Eq(4000u));
 }

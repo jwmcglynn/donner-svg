@@ -13,6 +13,7 @@
 #include "donner/svg/SVGDocument.h"
 
 using testing::Eq;
+using testing::Ge;
 using testing::HasSubstr;
 using testing::Le;
 using testing::Ne;
@@ -514,23 +515,90 @@ TEST_F(DomBindingsTest, ShallowCloneCountsOnlyOneElement) {
               IsError(ScriptErrorType::WriteLimit));
 }
 
-/// The names count while they are copied, also if the call then fails because one of them is wrong.
-TEST_F(DomBindingsTest, WriteLimitCountsClassNamesBeforeTheyAreUsed) {
-  for (const char* function : {"add", "remove"}) {
-    SCOPED_TRACE(function);
-    ScriptOptions options = TestOptions();
-    options.limits.writtenBytes = 10'000;
-    load(R"(<g id="a"/>)", std::move(options));
-    const std::string call = "document.getElementById('a').classList." + std::string(function);
-    EXPECT_THAT(run("const names = (n) => Array(n).fill('x'.repeat(100));"
-                    "try { " +
-                    call +
-                    "('', ...names(90)); throw 'no error'; }"
-                    "catch (e) { if (e.name != 'SyntaxError') throw e; }"),
-                Eq(std::nullopt));
-    EXPECT_THAT(run(call + "('', ...names(110))"), IsError(ScriptErrorType::WriteLimit));
+/// Statements that a script runs again and again, in calls of its own. They write much, but the
+/// document always has little text.
+TEST_F(DomBindingsTest, TextLimitDoesNotCountReplacedText) {
+  ScriptOptions options = TestOptions();
+  options.limits.textBytes = 10'000;
+  load(R"(<text id="a"/>)", std::move(options));
+  ASSERT_THAT(run("const a = document.getElementById('a'); const text = 'x'.repeat(1000);"
+                  "const g = document.createElementNS(a.namespaceURI, 'g'); let i = 0;"),
+              Eq(std::nullopt));
+  for (const char* code :
+       {"a.setAttribute('x', text)", "g.setAttribute('x', text)", "g.id = text + i++",
+        "a.textContent = text", "g.style.setProperty('--a', text)",
+        "document.createElementNS(a.namespaceURI, 'g').id = text", "g.cloneNode(true)"}) {
+    SCOPED_TRACE(code);
+    for (int i = 0; i < 30; ++i) {
+      ASSERT_THAT(run(code), Eq(std::nullopt)) << i;
+    }
   }
 }
+
+/// Statements that add text which the document or the script keeps.
+class DomTextLimitTest : public DomBindingsTest,
+                         public testing::WithParamInterface<std::string_view> {};
+
+TEST_P(DomTextLimitTest, ManyCallsReachTheLimit) {
+  ScriptOptions options = TestOptions();
+  options.limits.textBytes = 100'000;
+  load(R"(<text id="a" class="b">text</text>)", std::move(options));
+  ASSERT_THAT(run("const a = document.getElementById('a'); const text = 'x'.repeat(1000);"
+                  "const svg = a.namespaceURI; const kept = []; let i = 0;"
+                  "const g = document.createElementNS(svg, 'g');"
+                  "const large = document.createElementNS(svg, 'g'); large.id = text;"),
+              Eq(std::nullopt));
+  std::optional<ScriptError> error;
+  int calls = 0;
+  for (; calls < 1000 && !error; ++calls) {
+    error = run(GetParam());
+  }
+  EXPECT_THAT(error, IsError(ScriptErrorType::WriteLimit));
+  EXPECT_THAT(calls, Ge(40));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Functions, DomTextLimitTest,
+    testing::Values("g.setAttribute('a' + i++, text)", "a.setAttribute('a' + i++, text)",
+                    "g.setAttribute('a' + i++, '')", "g.classList.add(text + i++)",
+                    "g.style.setProperty('--a' + i++, text)", "kept.push(large.cloneNode())",
+                    "kept.push(document.createElementNS(svg, text))"));
+
+/// One long string takes memory again for each argument that a function copies.
+TEST_F(DomBindingsTest, MemoryLimitCountsCopiesOfArguments) {
+  for (const char* function : {"add", "remove"}) {
+    SCOPED_TRACE(function);
+    load(R"(<g id="a"/>)");
+    const std::string call = "document.getElementById('a').classList." + std::string(function);
+    EXPECT_THAT(run("const names = (n) => Array(n).fill('x'.repeat(1000000));"
+                    "for (let i = 0; i < 5; ++i) {"
+                    "  try { " +
+                    call +
+                    "('', ...names(10)); throw 'no error'; }"
+                    "  catch (e) { if (e.name != 'SyntaxError') throw e; }"
+                    "}"),
+                Eq(std::nullopt));
+    EXPECT_THAT(run(call + "('', ...names(20))"), IsError(ScriptErrorType::MemoryLimit));
+  }
+}
+
+/// Calls of functions that convert a long argument and then another one, which can run a script.
+class DomArgumentMemoryTest : public DomBindingsTest,
+                              public testing::WithParamInterface<std::string_view> {};
+
+TEST_P(DomArgumentMemoryTest, CallsInsideOfCallsReachTheLimit) {
+  load(R"(<g id="a"/>)");
+  EXPECT_THAT(run("const a = document.getElementById('a'); const text = 'x'.repeat(1000000);"
+                  "const nested = { toString() { " +
+                  std::string(GetParam()) + "; return 'x'; } };" + std::string(GetParam())),
+              IsError(ScriptErrorType::MemoryLimit));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Functions, DomArgumentMemoryTest,
+    testing::Values("a.setAttribute(text, nested)", "a.setAttributeNS(text, nested, '')",
+                    "a.getAttributeNS(text, nested)", "a.classList.add(text, nested)",
+                    "a.style.setProperty(text, nested)", "document.createElementNS(text, nested)"));
 
 /// A script cannot go on after a limit by catching the error of a DOM function.
 TEST_F(DomBindingsTest, ScriptCannotCatchALimit) {

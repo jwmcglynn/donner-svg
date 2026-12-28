@@ -1073,14 +1073,7 @@ void SVGElement::setIdImpl(std::string_view id) {
     if (!currentViewId.empty() && (currentViewId == previousId || currentViewId == id)) {
       components::LayoutSystem().invalidateCanvasTransform(*handle_.registry());
     }
-    auto& state = getRenderTreeState(handle_);
-    if (!previousId.empty()) {
-      state.changedIds.insert(std::move(previousId));
-    }
-    if (!id.empty()) {
-      state.changedIds.insert(RcString(id));
-    }
-    state.changedIdEntities.insert(handle_.entity());
+    getRenderTreeState(handle_).recordChangedId(handle_.entity(), previousId, RcString(id));
   }
 }
 

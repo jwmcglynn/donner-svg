@@ -14,6 +14,7 @@
 #include "donner/base/element/ElementTraversalGenerators.h"
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLSourceStore.h"
+#include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
@@ -2163,6 +2164,36 @@ std::size_t SVGDocument::nodeCount() const {
       count += registry.all_of<components::ElementTypeComponent>(entity) ? 0 : 1;
     }
     return count;
+  });
+}
+
+SVGDocument::ContentSize SVGDocument::contentSize() const {
+  return withReadAccess([](DocumentReadAccess& access) {
+    const Registry& registry = access.registry();
+    ContentSize result;
+    const auto addName = [&result](const xml::XMLQualifiedNameRef& name) {
+      result.bytes += name.namespacePrefix.size() + name.name.size();
+    };
+    for (const Entity entity : registry.view<const components::ElementTypeComponent>()) {
+      if (const auto* tree = registry.try_get<donner::components::TreeComponent>(entity)) {
+        addName(tree->tagName());
+      }
+      if (const auto* attributes =
+              registry.try_get<donner::components::AttributesComponent>(entity)) {
+        result.attributes += attributes->attributeCount();
+        attributes->forEachAttributeName([&](const xml::XMLQualifiedNameRef& name) {
+          addName(name);
+          result.bytes += attributes->getAttribute(name).value_or(RcString()).size();
+        });
+      }
+    }
+    // INVARIANT: The value of an element is a copy of its texts.
+    for (const auto& [entity, value] :
+         registry.view<const xml::components::XMLValueComponent>().each()) {
+      result.bytes +=
+          registry.all_of<components::ElementTypeComponent>(entity) ? 0 : value.value.size();
+    }
+    return result;
   });
 }
 
