@@ -1,7 +1,6 @@
 # Design: Donner Tiny
 
-**Status:** Draft. The configuration exists. Filters are not yet a separate library, and no size
-budget covers it.\
+**Status:** Draft. The configuration exists and links no filter code. No size budget covers it.\
 **Author:** Claude Opus 5.6\
 **Requested by:** Jeff McGlynn\
 **Created:** 2026-10-14\
@@ -21,9 +20,9 @@ renderer, and leaves out the large optional parts. This is the goal for both con
 | Filters                 | Not linked            | Included                        | `filters`               |
 | Scripting               | Not linked            | Included                        | `scripting`             |
 
-Today, Tiny does not draw filters but still links the code that reads them (Milestone 2). Full Donner
-is not the default yet ([#3855](https://github.com/jwmcglynn/donner-svg/issues/3855)): without
-settings, a build has tiny-skia, basic text and filters. The `scripting` setting does not exist yet
+Full Donner is not the default yet
+([#3855](https://github.com/jwmcglynn/donner-svg/issues/3855)): without settings, a build has
+tiny-skia, basic text and filters. The `scripting` setting does not exist yet
 ([0027-2](0027-2-scripting.md)).
 
 Tiny is a set of defaults, not a fork. Each feature can be added back on its own, and there is one
@@ -53,7 +52,7 @@ parser, one DOM and one renderer interface to maintain.
 ## Next Steps
 
 - Measure `donner_wasm` for the baseline in [Size](#size).
-- Split the filters into their own library (Milestone 2).
+- Measure the native program again, now that it links no filter library.
 
 ## Implementation Plan
 
@@ -64,17 +63,18 @@ parser, one DOM and one renderer interface to maintain.
   - [x] Measure the native baseline
   - [ ] Measure the WebAssembly baseline, with `text=true`: `--config=wasm` turns text off, so its
         size profile does not measure Tiny as defined here
-- [ ] Milestone 2: Filters as an optional library
-  - [ ] Link `FilterSystem` and the filter graph only when filters are built in
-  - [ ] Move the `SVGFilterElement` and `SVGFE*Element` classes into an optional target
-  - [ ] `tiny_dependency_audit_test`
-  - [ ] Warn when a document uses a filter that the build leaves out
-  - [ ] DOM tests for a document with filters in Tiny: read, edit, copy and save
+- [x] Milestone 2: Filters as an optional library
+  - [x] Link `FilterSystem` and the filter graph only when filters are built in
+  - [x] Move the `SVGFilterElement` and `SVGFE*Element` classes into an optional target
+  - [x] `tiny_dependency_audit_test`
+  - [x] Warn when a document uses a filter that the build leaves out
+  - [x] DOM tests for a document with filters in Tiny: read, edit, copy and save
 - [ ] Milestone 3: Settings for projects that depend on Donner
       ([#3855](https://github.com/jwmcglynn/donner-svg/issues/3855))
   - [x] `donner.tiny()` in the module extension, with an attribute for each feature
   - [ ] Build Tiny and each single addition from an external module in CI
 - [ ] Milestone 4: Size
+  - [ ] Measure the native program without the filter libraries
   - [ ] Reduce the largest costs that the baseline shows, and record the change for each
   - [ ] Add native and WebAssembly budgets to CI
 
@@ -88,10 +88,10 @@ the setting:
 
 ```mermaid
 flowchart TB
-  users["StyleSystem, RenderingContext,<br/>RendererDriver, ElementClone"]
-  header["filter_system<br/>FilterSystem.h"]
-  real["filter_system_impl<br/>filter graph and primitives"]
-  none["filter_system_none<br/>reports no filter"]
+  users["StyleSystem, RenderingContext,<br/>SubDocumentAdmission, compositor"]
+  header["filter_support<br/>FilterSupport.h"]
+  real["filter_support_impl<br/>FilterSystem, filter graph and primitives"]
+  none["filter_support_none<br/>reports no filter"]
 
   users --> header
   header -->|"filters = True"| real
@@ -101,6 +101,24 @@ flowchart TB
 This has two advantages over macros. Donner's libraries compile once for all test configurations
 instead of once for each. And a configuration that nobody compiles cannot break unnoticed, because
 only the choice of library differs.
+
+Five headers are divided this way:
+
+| Header                                                    | Asked by                          | With filters               | Without filters              |
+| --------------------------------------------------------- | --------------------------------- | -------------------------- | ---------------------------- |
+| `donner/svg/components/filter/FilterSupport.h`            | Style, render tree and compositor | `FilterSupport.cc`         | `NoFilterSupport.cc`         |
+| `donner/svg/components/animation/AnimationFilterValues.h` | Animation                         | `AnimationFilterValues.cc` | `NoAnimationFilterValues.cc` |
+| `donner/svg/FilterElements.h`                             | Parser, editing and copying       | `FilterElements.cc`        | `NoFilterElements.cc`        |
+| `donner/svg/renderer/RendererDriver.h`                    | `RendererDriver`                  | `RendererDriverFilters.cc` | `RendererDriverNoFilters.cc` |
+| `donner/svg/renderer/RenderSnapshotFilters.h`             | Render snapshots                  | `RenderSnapshotFilters.cc` | `RenderSnapshotNoFilters.cc` |
+
+The renderer libraries compile again for each configuration anyway, so the last two rows select a source
+file. The others select a library in a target without sources, and only through `implementation_deps`.
+Code that uses the header then compiles the same in every configuration.
+
+A few parts stay in every build. The CSS property `filter` keeps its parsed value, since its parser is
+small and saves a second way to keep the text. The types of the filter graph stay too, because
+`RendererInterface::pushFilterLayer` takes one.
 
 The dependencies keep the direction of the [facade boundary](0076-svg_facade_boundary.md): the filter
 systems do not depend on the element classes, and `svg_systems_facade_boundary_audit_test` checks
@@ -113,8 +131,10 @@ changed, selected and saved. They have the class `SVGUnknownElement` instead of 
 an `SVGFE*Element` class, so the typed functions of those classes are not available. A program that
 uses them needs `filters = True`, and without it fails to link instead of failing at run time.
 
-An element with a `filter` property is drawn without the filter. Today nothing reports that.
-Milestone 2 adds a warning, once for each document, so that a missing effect is easy to explain.
+An element with a `filter` property is drawn without the filter. The first time that this happens in a
+document, the renderer adds a warning to the `ParseWarningSink` of the draw, so that a missing effect
+is easy to explain. This also covers a filter that Full Donner would refuse, for example one that is
+over a limit: Full Donner may hide the element, and Tiny draws it.
 
 ### Text
 
@@ -134,9 +154,9 @@ The baseline for `//examples:svg_to_png`, a native program that parses, draws an
 | Default              | 5,423,843 |             +138,028 |
 | `--config=text-full` | 6,325,459 |           +1,039,644 |
 
-Tiny with filters and the default configuration are the same program. Tiny still
-links the filter elements and `FilterSystem`, which are part of the core libraries; Milestone 2 removes
-them.
+Tiny with filters and the default configuration are the same program. The table is from before
+Milestone 2, when Tiny still linked the filter elements and `FilterSystem`, so its first three rows are
+too large.
 
 Built for x86-64 Linux at revision `01033021c` with the changes that introduce this table, using `-c opt`,
 `-Os`, `-ffunction-sections`, `-fdata-sections`, `-fvisibility-inlines-hidden`, `--gc-sections` and
@@ -152,21 +172,23 @@ that reduce the size of any configuration.
 | ----------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | Unit tests pass in Tiny                               | The `tiny` variant of `donner_cc_test`, part of `bazel test //...`                     |
 | Unit tests pass without text                          | The `no_text` variant                                                                  |
-| Tiny links no omitted feature                         | `tiny_dependency_audit_test`, a `configured_dependency_audit_test` (Milestone 2)       |
-| A document with filters survives reading and saving   | DOM tests in the `tiny` variant (Milestone 2)                                          |
+| Tiny links no omitted feature                         | `tiny_dependency_audit_test`, a `configured_dependency_audit_test`                     |
+| A document with filters survives reading and saving   | `document_with_filters_tests` and `document_parity_tests` in the `tiny` variant        |
 | `donner.tiny()` and `--config=tiny` agree             | `tiny_settings_test`                                                                   |
 | The settings work in a project that depends on Donner | BCR Preflight, which builds an external module (Milestone 3)                           |
 | The size stays within its budget                      | `native_linked_size_budget_test` and the WebAssembly package size checks (Milestone 4) |
 
-Until Milestones 2 to 4 are complete, their rows are plans and not guarantees.
+Until Milestones 3 and 4 are complete, their rows are plans and not guarantees.
 
 ## Security and Privacy
 
 Tiny reads the same untrusted files with the same parser and limits as Full Donner. It has less code
-that processes them: no FreeType, HarfBuzz or WOFF2 decoder, and no script engine. Until Milestone 2,
-it still builds the graph of each filter and loads the images that the graph uses, within the same
-limits, although it draws neither. An element whose filter exceeds a limit is hidden, as in every
-configuration.
+that processes them: no FreeType, HarfBuzz or WOFF2 decoder, no filter code and no script engine.
+
+Tiny does not evaluate filters. It builds no filter graph and does not load the images that only a
+filter uses. The limits on filters therefore do not apply: an element whose filter is over a limit is
+drawn without the filter, where Full Donner may hide it. A program must not rely on a filter to hide
+content.
 
 ## Reversibility
 

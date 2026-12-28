@@ -33,7 +33,8 @@ Renderers:
 
 Filters:
   - filters=True:  Filter effects are drawn (default).
-  - filters=False: tiny_skia draws no filter effects. Geode always draws them, whatever this says.
+  - filters=False: The filter code is not linked, with either renderer. Elements are drawn without
+                   their filters, and programs that use the filter element classes do not link.
 
 Text rendering tiers:
   - text=False:              No text rendering, whatever text_full says.

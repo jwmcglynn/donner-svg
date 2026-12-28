@@ -12,6 +12,10 @@ The filter container element:
 
 - \subpage xml_filter (\ref donner::svg::SVGFilterElement "SVGFilterElement")
 
+A build without filters, such as \ref BuildingDonnerTiny "Donner Tiny", does not have these classes: the
+elements stay in the document as \ref donner::svg::SVGUnknownElement, and a program that uses the
+classes does not link.
+
 # Filter Primitives
 
 All 17 SVG filter primitives have parser-backed DOM wrappers and renderer support. Most primitives

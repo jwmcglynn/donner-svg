@@ -399,7 +399,7 @@ See [0067](design_docs/0067-donner_tiny.md) and
 [#2248](https://github.com/jwmcglynn/donner-svg/issues/2248).
 
 - [x] **Configuration**: `--config=tiny` and the `tiny` test variant.
-- [ ] **Optional filters**: Tiny links no filter code, and still reads, edits and saves documents
+- [x] **Optional filters**: Tiny links no filter code, and still reads, edits and saves documents
       that contain filters.
 - [ ] **Settings**: A project that depends on Donner selects Tiny with `donner.tiny()` in its
       `MODULE.bazel` and adds features back one at a time. The settings exist; CI does not test them

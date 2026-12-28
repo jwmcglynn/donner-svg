@@ -407,8 +407,12 @@ tiny-skia.
 ### Donner Tiny {#BuildingDonnerTiny}
 
 Donner Tiny is a smaller build of the same library, for programs that show simple SVG files. It
-draws with tiny-skia, keeps basic text, and leaves out filters: an element with a filter is drawn as
-if it had none, without a warning. A consumer module selects it in its `MODULE.bazel`:
+draws with tiny-skia, keeps basic text, and leaves out filters. A document keeps its `<filter>`
+elements when it is read, edited and saved, but they are of type \ref donner::svg::SVGUnknownElement,
+and an element with a filter is drawn as if it had none. The first draw of such a document adds a
+warning to its `ParseWarningSink`. A program that uses \ref donner::svg::SVGFilterElement or one of
+the `SVGFE*Element` classes does not link without filters. A consumer module selects Donner Tiny in
+its `MODULE.bazel`:
 
 ```py
 donner = use_extension("@donner//config:extensions.bzl", "donner")
@@ -418,8 +422,8 @@ use_repo(donner, "donner_config")
 
 `donner.tiny()` accepts the same options as `donner.configure()`, so a feature can be added back on
 its own, for example with `donner.tiny(filters = True)`, or left out, with `donner.tiny(webp =
-False)`. Geode always draws filters, so `filters` has an effect only with tiny-skia. Inside this
-repository, `--config=tiny` selects the same settings as `donner.tiny()`.
+False)`. Without `filters`, neither tiny-skia nor Geode draws them. Inside this repository,
+`--config=tiny` selects the same settings as `donner.tiny()`.
 
 ## Continuous integration remote cache
 
