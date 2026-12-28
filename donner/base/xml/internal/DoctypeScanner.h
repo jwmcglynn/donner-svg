@@ -1,0 +1,205 @@
+#pragma once
+/// @file
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string_view>
+
+namespace donner::xml::internal {
+
+/// What \ref DoctypeScanner found.
+enum class DoctypeTokenType : std::uint8_t {
+  SubsetStart,  ///< The '[' that starts the internal subset.
+  Declaration,  ///< A markup declaration in the internal subset, e.g. `<!ENTITY a "b">`.
+  End,          ///< The '>' that ends the DOCTYPE.
+
+  UnterminatedIdentifier,             ///< Error: a quoted external identifier is not closed.
+  TextAfterIdentifier,                ///< Error: other text follows a quoted external identifier.
+  UnterminatedComment,                ///< Error: a comment is not closed.
+  UnterminatedProcessingInstruction,  ///< Error: a processing instruction is not closed.
+  UnterminatedDeclaration,            ///< Error: a declaration, or a quoted value in it, is open.
+  UnexpectedMarkup,                   ///< Error: a '<' that starts no declaration, comment or PI.
+  MissingSubsetEnd,                   ///< Error: the text ends in the internal subset.
+  MissingEnd,                         ///< Error: the text ends before the '>' of the DOCTYPE.
+};
+
+/// A part of a DOCTYPE, or the error that stopped the scan.
+struct DoctypeToken {
+  DoctypeTokenType type;  ///< Kind of token.
+  std::size_t start;      ///< Offset of the first character of the construct.
+  /// Offset after the last character. For an error, the offset of the character to report.
+  std::size_t end;
+};
+
+/**
+ * Finds the end of a DOCTYPE and the declarations in its internal subset.
+ *
+ * It reads forward only and does not recurse, so the work is linear in the length of the text. It
+ * does not check the grammar of a declaration, and it skips parameter entity references.
+ *
+ * @tparam CharSource Type with a `char operator[](std::size_t) const`.
+ */
+template <typename CharSource>
+class DoctypeScanner {
+public:
+  /**
+   * Create a scanner.
+   *
+   * @param source Text after `<!DOCTYPE`. Must outlive the scanner.
+   * @param size Number of characters in \p source.
+   */
+  DoctypeScanner(const CharSource& source, std::size_t size) : source_(source), size_(size) {}
+
+  /// Return the next token. Do not call this again after `End` or an error.
+  DoctypeToken next() {
+    if (!externalIdentifierDone_) {
+      externalIdentifierDone_ = true;
+      if (const std::optional<DoctypeToken> error = skipExternalIdentifier()) {
+        return *error;
+      }
+    }
+
+    while (pos_ < size_) {
+      if (const std::optional<DoctypeToken> token = scanCharacter()) {
+        return *token;
+      }
+    }
+    return {bracketLevel_ > 0 ? DoctypeTokenType::MissingSubsetEnd : DoctypeTokenType::MissingEnd,
+            0, 0};
+  }
+
+private:
+  static bool isWhitespace(char ch) { return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'; }
+
+  static bool isAsciiLetter(char ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+  }
+
+  bool startsWith(std::string_view text) const {
+    if (size_ - pos_ < text.size()) {
+      return false;
+    }
+    for (std::size_t i = 0; i < text.size(); ++i) {
+      if (source_[pos_ + i] != text[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Move past the next \p terminator. Return false if there is none.
+  bool skipPast(std::string_view terminator) {
+    while (pos_ < size_) {
+      if (startsWith(terminator)) {
+        pos_ += terminator.size();
+        return true;
+      }
+      ++pos_;
+    }
+    return false;
+  }
+
+  /// Move to the '[' or '>' after the name and the external identifier, or to the end of the text.
+  /// Return an error if the identifier is malformed.
+  std::optional<DoctypeToken> skipExternalIdentifier() {
+    bool hasLiteral = false;
+    while (pos_ < size_ && source_[pos_] != '[' && source_[pos_] != '>') {
+      const std::size_t start = pos_;
+      const char ch = source_[pos_++];
+      if (ch == '"' || ch == '\'') {
+        // SPEC: XML 1.0, section 2.3 (SystemLiteral, PubidLiteral): only the same quote ends a
+        // quoted identifier, so it can contain '[' and '>'.
+        if (!skipPast(std::string_view(&ch, 1))) {
+          return DoctypeToken{DoctypeTokenType::UnterminatedIdentifier, start, start};
+        }
+        hasLiteral = true;
+      } else if (hasLiteral && !isWhitespace(ch)) {
+        // INVARIANT: Reject this text. If a quote is not closed, a later apostrophe in the document
+        // can close it, and the DOCTYPE would silently take in the elements before it.
+        return DoctypeToken{DoctypeTokenType::TextAfterIdentifier, start, start};
+      }
+    }
+    return std::nullopt;
+  }
+
+  /// Scan the next character after the external identifier, and the markup that it starts. Return
+  /// std::nullopt if there is nothing to report.
+  std::optional<DoctypeToken> scanCharacter() {
+    const std::size_t start = pos_;
+    const char ch = source_[pos_++];
+    if (ch == '[') {
+      ++bracketLevel_;
+      if (bracketLevel_ == 1) {
+        return DoctypeToken{DoctypeTokenType::SubsetStart, start, pos_};
+      }
+    } else if (bracketLevel_ == 0) {
+      if (ch == '>') {
+        return DoctypeToken{DoctypeTokenType::End, start, pos_};
+      }
+    } else if (ch == ']') {
+      --bracketLevel_;
+    } else if (ch == '<') {
+      return scanMarkup(start);
+    }
+    return std::nullopt;
+  }
+
+  /// Scan the markup in the internal subset whose '<' is at \p start, just before \ref pos_.
+  /// Return a declaration or an error, or std::nullopt if the markup was skipped.
+  std::optional<DoctypeToken> scanMarkup(std::size_t start) {
+    // SPEC: XML 1.0, sections 2.5 and 2.6: a comment or a processing instruction ends only at its
+    // own terminator. Declarations, quotes and parameter entity references in it are just text.
+    if (startsWith("!--")) {
+      pos_ += 3;
+      return skipOrFail("-->", {DoctypeTokenType::UnterminatedComment, start, start});
+    }
+    if (startsWith("?")) {
+      ++pos_;
+      return skipOrFail("?>", {DoctypeTokenType::UnterminatedProcessingInstruction, start, start});
+    }
+    if (!startsWith("!")) {
+      // INVARIANT: Reject this markup. If the subset is not closed, a later "]>" in the document
+      // can close it, and the DOCTYPE would silently take in the elements before it.
+      return DoctypeToken{DoctypeTokenType::UnexpectedMarkup, start, start};
+    }
+    ++pos_;
+    if (pos_ < size_ && isAsciiLetter(source_[pos_])) {
+      return scanDeclaration(start);
+    }
+    return std::nullopt;
+  }
+
+  /// Move past the next \p terminator. Return \p error if there is none.
+  std::optional<DoctypeToken> skipOrFail(std::string_view terminator, DoctypeToken error) {
+    return skipPast(terminator) ? std::nullopt : std::make_optional(error);
+  }
+
+  /// Scan the rest of the declaration whose '<' is at \p start.
+  DoctypeToken scanDeclaration(std::size_t start) {
+    while (pos_ < size_) {
+      const std::size_t charStart = pos_;
+      const char ch = source_[pos_++];
+      if (ch == '>') {
+        return {DoctypeTokenType::Declaration, start, pos_};
+      }
+      if (ch == '<') {
+        return {DoctypeTokenType::UnexpectedMarkup, charStart, charStart};
+      }
+      // SPEC: XML 1.0, section 2.3 (EntityValue, AttValue, SystemLiteral): only the same quote ends
+      // a quoted value, so it can contain '[', ']' and '>'.
+      if ((ch == '"' || ch == '\'') && !skipPast(std::string_view(&ch, 1))) {
+        return {DoctypeTokenType::UnterminatedDeclaration, start, charStart};
+      }
+    }
+    return {DoctypeTokenType::UnterminatedDeclaration, start, start};
+  }
+
+  const CharSource& source_;
+  std::size_t size_;
+  std::size_t pos_ = 0;
+  std::size_t bracketLevel_ = 0;
+  bool externalIdentifierDone_ = false;
+};
+
+}  // namespace donner::xml::internal
