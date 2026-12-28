@@ -1419,9 +1419,10 @@ ledger.
   `RendererRegressionTests.RadialCoincidentCirclesCurrentlyPaintNothing`; the text itself stays
   ambiguous (`feat:svg2/radial-coincident-circles`).
 - **RC5 (settled).** Paint server bounding boxes on text use glyph ink extents in the references and
-  glyph cells in Donner, as the CR requires (`feat:svg2/text-bbox-glyph-cells` in
-  [text_layout](../spec_audit/text_layout.md)). The two cases compare against Firefox renderings on
-  the CPU renderer and Donner goldens on Geode.
+  glyph cells in Donner for horizontal text, as the CR requires (`feat:svg2/text-bbox-glyph-cells`
+  in [text_layout](../spec_audit/text_layout.md)). The cells of vertical text are wrong
+  ([#3863](https://github.com/jwmcglynn/donner/issues/3863)). The two cases compare against Firefox
+  renderings on the CPU renderer and Donner goldens on Geode.
 - **RC6 (open).** Four references have an opaque white background where Donner's canvas is
   transparent; those cases compare against Donner goldens. Both renderers return a transparent
   canvas, and the pixel comparison uses straight-alpha output with no flattening, so no test can

@@ -471,7 +471,7 @@ text_layout	feat:svg2/text-rotate-list-last-value-repeats	conformant	-	-	yes
 text_layout	feat:svg2/text-rotate-ancestor-propagation	conformant	-	-	yes
 text_layout	feat:svg2/text-rotate-no-effect-on-advance	conformant	-	-	yes
 text_layout	feat:svg2/text-rotate-supplemental-to-path-and-orientation	conformant	-	-	yes
-text_layout	feat:svg2/text-list-one-char-multiple-glyphs	conformant	-	-	yes
+text_layout	feat:svg2/text-list-one-char-multiple-glyphs	partial	low	S	yes
 text_layout	feat:svg2/text-list-ligature-skip-and-carry	conformant	-	-	yes
 text_layout	feat:svg2/text-list-ignored-in-auto-wrap	divergent	medium	M	yes
 text_layout	feat:svg2/text-xy-not-presentation-attributes	conformant-untested	-	-	no
@@ -2275,7 +2275,7 @@ text_font_properties	val:text-decoration-style/dashed	conformant	low	-	yes
 text_font_properties	val:text-decoration-style/wavy	conformant	low	-	yes
 text_font_properties	prop:text-decoration-color	conformant	low	-	yes
 text_font_properties	val:text-decoration-color/<color>	conformant	low	-	yes
-text_font_properties	feat:css-text-decor-3/propagation-and-declaring-paint	conformant	medium	-	yes
+text_font_properties	feat:css-text-decor-3/propagation-and-declaring-paint	partial	medium	S	yes
 text_font_properties	feat:css-text-decor-3/line-position-and-thickness	conformant	low	-	yes
 text_font_properties	prop:text-underline-position	missing	low	S	no
 text_font_properties	val:text-underline-position/auto	missing	low	S	no
