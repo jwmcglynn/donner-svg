@@ -2337,9 +2337,8 @@ TEST(PropertyRegistry, CursorImageSetNamesIgnoreCaseAndAcceptThePrefix) {
 
 TEST(PropertyRegistry, CursorImageSetResolutionUnits) {
   const std::pair<const char*, double> cases[] = {
-      {"0x", 0.0},      {"1.5x", 1.5},
-      {"2dppx", 2.0},   {"192DPI", 2.0},
-      {"96dpcm", 2.54}, {"1e999dpcm", std::numeric_limits<double>::max() / 96.0 * 2.54},
+      {"0x", 0.0},     {"1.5x", 1.5},    {"2dppx", 2.0},
+      {"192DPI", 2.0}, {"96dpcm", 2.54}, {"1e999dpcm", std::numeric_limits<double>::max()},
   };
   for (const auto& [resolution, dppx] : cases) {
     SCOPED_TRACE(resolution);

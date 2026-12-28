@@ -40,7 +40,8 @@ TEST(ValueParser, ParseResolution) {
   EXPECT_THAT(parse("1.5DPPX"), Optional(1.5));
   EXPECT_THAT(parse("144dpi"), Optional(1.5));
   EXPECT_THAT(parse("96dpcm"), Optional(testing::DoubleEq(2.54)));
-  EXPECT_THAT(parse("1e999dpcm"), Optional(testing::Lt(std::numeric_limits<double>::infinity())));
+  EXPECT_THAT(parse("1e999dpcm"), Optional(std::numeric_limits<double>::max()));
+  EXPECT_THAT(parse("-1e999dpcm"), Optional(std::numeric_limits<double>::lowest()));
   EXPECT_THAT(parse("-1x"), Optional(-1.0));
 
   for (const char* invalid : {"2", "2px", "2%", "x", "infinite", "'2x'", "calc(2x)"}) {
