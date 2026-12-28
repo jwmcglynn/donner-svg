@@ -4922,10 +4922,12 @@ double IndentForInlineReset(size_t index, size_t line, double firstLineIndent) {
   return index == 0 && line == 0 ? firstLineIndent : 0.0;
 }
 
-/// Greedy line selection prefers ordinary opportunities over emergency grapheme boundaries.
+/// Greedy line selection prefers ordinary opportunities over emergency grapheme boundaries. Text
+/// after a path gets a new line number, but it continues the first line until a line break.
 size_t AssignWrappingLines(std::vector<WrappingGlyph>& flat, double measurePx,
                            double firstLineIndent = 0.0) {
   size_t line = 0;
+  size_t firstLine = 0;
   size_t blockLine = 0;
   size_t block = flat.front().block;
   size_t start = 0;
@@ -4937,6 +4939,7 @@ size_t AssignWrappingLines(std::vector<WrappingGlyph>& flat, double measurePx,
     auto& item = flat[index];
     if (item.block != block) {
       block = item.block;
+      firstLine += static_cast<size_t>(line == firstLine);
       blockLine = ++line;
       start = index;
       width = 0.0;
@@ -4967,7 +4970,7 @@ size_t AssignWrappingLines(std::vector<WrappingGlyph>& flat, double measurePx,
     }
     width = PlaceWrappingGlyph(flat, index, start, width, line);
     item.lineOffset = line - blockLine;
-    item.blockStartsAtFirstLine = (blockLine == 0);
+    item.blockStartsAtFirstLine = (blockLine == firstLine);
     if (item.isBreak()) {
       start = ++index;
       ++line;
@@ -5223,24 +5226,26 @@ bool IsEarlierWrapBreak(const std::optional<FirstWrapBreak>& current, size_t spa
          (spanIndex == current->spanIndex && byteOffset < current->byteOffset);
 }
 
+/// The index in \p flat, which must not be empty, of the first item after the first line. Text
+/// before a path, on it and after it is on one line, so only a line break ends the first line.
+size_t FirstLineEnd(const std::vector<WrappingGlyph>& flat) {
+  const auto end = std::adjacent_find(
+      flat.begin(), flat.end(), [](const WrappingGlyph& item, const WrappingGlyph& next) {
+        return item.isBreak() || (item.block == next.block && item.line != next.line);
+      });
+  return end == flat.end() ? flat.size() : static_cast<size_t>(end - flat.begin()) + 1;
+}
+
+/// Records where the second line starts in logical order, if there is one.
 void RecordFirstWrapBreak(const std::vector<TextRun>& runs, const std::vector<WrappingGlyph>& flat,
                           std::optional<FirstWrapBreak>* firstWrapBreak) {
   if (firstWrapBreak == nullptr || flat.empty()) {
     return;
   }
-  const size_t firstBlock = flat.front().block;
-  const size_t firstLine = flat.front().line;
-  std::optional<size_t> secondLine;
+  const size_t begin = FirstLineEnd(flat);
   std::optional<FirstWrapBreak> earliest;
-  for (const auto& item : flat) {
-    if (item.block != firstBlock || item.line == firstLine) {
-      continue;
-    }
-    if (!secondLine) {
-      secondLine = item.line;
-    } else if (item.line != *secondLine) {
-      break;
-    }
+  for (size_t index = begin; index < flat.size() && flat[index].line == flat[begin].line; ++index) {
+    const auto& item = flat[index];
     const size_t cluster = GetPositioningCluster(runs[item.run].glyphs[item.glyph]);
     if (IsEarlierWrapBreak(earliest, item.run, cluster)) {
       earliest = FirstWrapBreak{.spanIndex = item.run, .byteOffset = cluster};
@@ -5251,17 +5256,15 @@ void RecordFirstWrapBreak(const std::vector<TextRun>& runs, const std::vector<Wr
   }
 }
 
+/// The runs that have text on the first line outside a path.
 std::vector<size_t> FirstWrappedLineRuns(const std::vector<WrappingGlyph>& flat, size_t runCount) {
   std::vector<size_t> result;
   if (flat.empty() || runCount == 0) {
     return result;
   }
   std::vector<uint8_t> seen(runCount, 0);
-  const size_t firstBlock = flat.front().block;
-  const size_t firstLine = flat.front().line;
-  for (const auto& item : flat) {
-    if (item.block == firstBlock && item.line == firstLine && !item.isBreak() &&
-        item.run < runCount && !seen[item.run]) {
+  for (const auto& item : std::span(flat).first(FirstLineEnd(flat))) {
+    if (!item.isBreak() && item.run < runCount && !seen[item.run]) {
       seen[item.run] = 1;
       result.push_back(item.run);
     }
