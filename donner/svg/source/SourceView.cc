@@ -15,6 +15,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
+#include "donner/base/xml/internal/XMLWriterEntity.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGWriter.h"
@@ -1191,20 +1192,11 @@ std::optional<SVGElement> SourceView::elementAtPaneOpeningOffset(std::size_t pan
   return elementAtOpeningOffset(docOffset);
 }
 
-bool IsValidXmlAttrNameChar(char ch) {
-  static constexpr std::string_view kForbidden = "<>\"'=/&:";
-  return static_cast<unsigned char>(ch) > 0x20 && kForbidden.find(ch) == std::string_view::npos;
-}
-
-bool IsValidXmlAttrNameSegment(std::string_view seg) {
-  return !seg.empty() && std::ranges::all_of(seg, IsValidXmlAttrNameChar);
-}
-
 std::optional<SourceByteDelta> SourceView::PlanOpeningTagAttributeChange(
     std::string_view openingTagBytes, std::size_t baseOffset, const xml::XMLQualifiedNameRef& name,
     std::optional<std::string_view> newValue) {
-  if (openingTagBytes.empty() || !IsValidXmlAttrNameSegment(name.name) ||
-      (!name.namespacePrefix.empty() && !IsValidXmlAttrNameSegment(name.namespacePrefix))) {
+  if (openingTagBytes.empty() || !xml::internal::IsValidXmlNCName(name.name) ||
+      (!name.namespacePrefix.empty() && !xml::internal::IsValidXmlNCName(name.namespacePrefix))) {
     return std::nullopt;
   }
   const std::optional<LocatedAttribute> existing =
