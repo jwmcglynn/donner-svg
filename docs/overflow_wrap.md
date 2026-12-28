@@ -16,10 +16,10 @@ fit on its own line. Ordinary opportunities take priority. No hyphen is inserted
 ## Ordinary opportunities
 
 Wrapped text follows the default Unicode line breaking algorithm (UAX #14 revision 55) over the text
-of all spans. Lines break after spaces and most hyphens, at U+200B ZERO WIDTH SPACE, and between
-Chinese, Japanese and Korean characters. Closing punctuation does not start a line, opening
-punctuation does not end one, and U+00A0 NO-BREAK SPACE and U+2060 WORD JOINER keep their neighbors
-together. `white-space: break-spaces` also breaks after every preserved space.
+of all spans. Lines break after spaces and most hyphens, at U+200B ZERO WIDTH SPACE, after U+00AD
+SOFT HYPHEN, and between Chinese, Japanese and Korean characters. Closing punctuation does not start
+a line, opening punctuation does not end one, and U+00A0 NO-BREAK SPACE and U+2060 WORD JOINER keep
+their neighbors together. `white-space: break-spaces` also breaks after every preserved space.
 
 Two rules extend the default algorithm:
 
@@ -33,6 +33,7 @@ These parts of line breaking are not supported:
 
 - Dictionary segmentation. Thai, Lao, Khmer and Myanmar lines can break inside a word.
 - The `line-break`, `word-break` and `hyphens` properties, and tailoring by language.
+- The hyphen that CSS Text 3 shows where a line ends at a soft hyphen. The break adds no hyphen.
 - Forced breaks at U+0085, U+2028 and U+2029. They only allow a line to end.
 
 ## Emergency opportunities
@@ -58,7 +59,8 @@ whole-word context.
 Text that needs bidirectional layout is broken in the same logical order, and each line is then
 ordered on its own ([Bidi text layout](design_docs/0069-bidi_text_layout.md)). It keeps the shapes
 of the unbroken text and breaks only between its clusters, so an optional ligature in such text is
-not split.
+not split. Text beyond the limits of bidi layout, about 80,000 characters, wraps in the same way but
+stays in logical order.
 Cross-span contextual shaping remains an existing limitation. Font-dependent grouping follows the
 output of each authored shaping range; grapheme boundaries still continue across spans.
 
