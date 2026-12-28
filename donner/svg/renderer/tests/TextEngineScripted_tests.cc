@@ -4390,7 +4390,7 @@ TEST(TextEngineScriptedTest, OverflowWrapUsesInlineAndBlockAxes) {
   }
 }
 
-TEST(TextEngineScriptedTest, OverflowWrapPreservesFullWidthSourceIndicesAndSvgDeltas) {
+TEST(TextEngineScriptedTest, OverflowWrapPreservesFullWidthSourceIndicesAndIgnoresSvgDeltas) {
   const auto glyphs = LayoutEmergencyWrap("anywhere", "<tspan dx='0 20 30'>A😀B</tspan>",
                                           "overflow-wrap", "text-transform:full-width");
   ASSERT_THAT(glyphs, SizeIs(3));
@@ -4398,7 +4398,7 @@ TEST(TextEngineScriptedTest, OverflowWrapPreservesFullWidthSourceIndicesAndSvgDe
   EXPECT_THAT(glyphs[1].cluster, Eq(1u));
   EXPECT_THAT(glyphs[2].cluster, Eq(5u));
   EXPECT_THAT(glyphs[2].yPosition, Gt(glyphs[0].yPosition));
-  EXPECT_THAT(glyphs[2].xPosition - glyphs[0].xPosition, DoubleNear(50, 1e-5));
+  EXPECT_THAT(glyphs[2].xPosition - glyphs[0].xPosition, DoubleNear(0, 1e-5));
 }
 
 class VisualKernScriptedBackend : public ScriptedTextBackend {

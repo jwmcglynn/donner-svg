@@ -2422,7 +2422,7 @@ TEST(TextEngineTest, BidiExcludedFullWidthDomControlsKeepSupplementaryAliasesAnd
     const auto ordinary = geometry("\U0001f600B");
     ASSERT_THAT(ordinary, SizeIs(4));
     EXPECT_THAT(std::get<0>(ordinary.back()), Not(Eq(std::get<1>(ordinary.back()))));
-    EXPECT_THAT(std::get<2>(ordinary.back()), DoubleEq(20));
+    EXPECT_THAT(std::get<2>(ordinary.back()), DoubleEq(vertical ? 20 : 0));
     EXPECT_THAT(geometry("\U0001f600\u200eB"), testing::ContainerEq(ordinary));
   }
 }
@@ -3882,13 +3882,13 @@ void CheckRtlEmergencyCoordinates(TextAnchor anchor) {
   const double height =
       (metrics.ascent - metrics.descent + metrics.lineGap) * engine.scaleForEmToPixels(face, 40);
   size_t line = 0;
-  double baseline = 77;
+  double baseline = 70;
   double minimum = glyphs.front().xPosition;
   double maximum = minimum;
   for (size_t index = 0; index < glyphs.size(); ++index) {
     const auto& glyph = glyphs[index];
     if (glyph.yPosition != baseline) {
-      EXPECT_THAT(EmergencyAnchorCoordinate(anchor, minimum, maximum), DoubleNear(55, 1e-5));
+      EXPECT_THAT(EmergencyAnchorCoordinate(anchor, minimum, maximum), DoubleNear(50, 1e-5));
       ++line;
       baseline = glyph.yPosition;
       minimum = glyph.xPosition;
@@ -3897,17 +3897,17 @@ void CheckRtlEmergencyCoordinates(TextAnchor anchor) {
       EXPECT_THAT(glyph.xPosition - glyphs[index - 1].xPosition,
                   DoubleNear(glyphs[index - 1].xAdvance, 1e-5));
     }
-    EXPECT_THAT(glyph.yPosition, DoubleNear(77 + static_cast<double>(line) * height, 1e-5));
-    EXPECT_THAT(glyph.rotateDegrees, DoubleNear(5 + 15 * (glyph.cluster / 2), 1e-5));
+    EXPECT_THAT(glyph.yPosition, DoubleNear(70 + static_cast<double>(line) * height, 1e-5));
+    EXPECT_THAT(glyph.rotateDegrees, DoubleNear(0, 1e-5));
     minimum = std::min(minimum, glyph.xPosition);
     maximum = std::max(maximum, glyph.xPosition + glyph.xAdvance);
   }
-  EXPECT_THAT(EmergencyAnchorCoordinate(anchor, minimum, maximum), DoubleNear(55, 1e-5));
+  EXPECT_THAT(EmergencyAnchorCoordinate(anchor, minimum, maximum), DoubleNear(50, 1e-5));
   EXPECT_THAT(line, Gt(0u));
-  EXPECT_THAT(EmergencyBaselineAtCluster(glyphs, 0), testing::Optional(DoubleNear(77, 1e-5)));
+  EXPECT_THAT(EmergencyBaselineAtCluster(glyphs, 0), testing::Optional(DoubleNear(70, 1e-5)));
 }
 
-TEST(TextEngineTest, OverflowWrapRtlCoordinatesRetainSvgListsAndPerLineAnchors) {
+TEST(TextEngineTest, OverflowWrapRtlCoordinatesUseInitialPositionAndPerLineAnchors) {
   for (TextAnchor anchor : {TextAnchor::Start, TextAnchor::Middle, TextAnchor::End}) {
     SCOPED_TRACE(anchor);
     CheckRtlEmergencyCoordinates(anchor);
@@ -6059,7 +6059,7 @@ TEST(TextEngineTest, WrappedAnchorsPreserveVisualClusterOrder) {
   }
 }
 
-TEST(TextEngineTest, WrappedBlockResetIsReappliedAfterSoftWrap) {
+TEST(TextEngineTest, WrappedTextIgnoresLaterBlockPosition) {
   for (auto mode : {WritingMode::HorizontalTb, WritingMode::VerticalRl, WritingMode::VerticalLr}) {
     SCOPED_TRACE(testing::PrintToString(mode));
     Registry registry;
@@ -6082,8 +6082,12 @@ TEST(TextEngineTest, WrappedBlockResetIsReappliedAfterSoftWrap) {
     const auto runs = engine.layout(text, params);
     ASSERT_THAT(runs, SizeIs(2));
     ASSERT_THAT(runs[1].glyphs, SizeIs(2));
+    const auto blockPosition = [mode](const TextGlyph& glyph) {
+      return isVertical(mode) ? glyph.xPosition : glyph.yPosition;
+    };
     const auto& glyph = runs[1].glyphs[0];
-    EXPECT_THAT(isVertical(mode) ? glyph.xPosition : glyph.yPosition, DoubleNear(100, 1e-5));
+    EXPECT_THAT(blockPosition(glyph) - blockPosition(runs[0].glyphs[0]),
+                DoubleNear(mode == WritingMode::VerticalRl ? -20 : 20, 1e-5));
     EXPECT_THAT(isVertical(mode) ? glyph.yPosition - glyph.verticalOriginOffset : glyph.xPosition,
                 DoubleNear(0, 1e-5));
   }

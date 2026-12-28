@@ -15,8 +15,9 @@ before inheritance; a descendant's font-size or `font-size-adjust` does not rein
 An inline `<tspan>` does not establish another indented block. Text without an inline-size area
 and text-on-path retain their existing flow.
 
-The margin participates in first-line fitting, emergency wrapping and CSS tab stops. SVG
-relative positions apply afterward. A forced newline consumes the first line even when it is
+The margin participates in first-line fitting, emergency wrapping and CSS tab stops. It moves the
+text from the initial position that the first `x` and `y` set; SVG 2 ignores all other positioning
+in a text area. A forced newline consumes the first line even when it is
 empty; an empty span does not. Later lines have no margin. Negative values enlarge the first
 line's available measure. A margin wider than the area still admits the first typographic unit.
 The margin is excluded from `textLength` content stretching.

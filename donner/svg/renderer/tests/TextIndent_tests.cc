@@ -341,12 +341,12 @@ TEST(TextIndentTest, FontSizeAdjustDoesNotScaleComputedEmIndent) {
   EXPECT_THAT(observed.glyphs[0].xPosition, DoubleNear(120, 1e-5));
 }
 
-TEST(TextIndentTest, TabStopsSeeCssIndentBeforeSvgRelativePosition) {
+TEST(TextIndentTest, TabStopsSeeCssIndentAndIgnoreSvgRelativePosition) {
   const auto observed = ObserveIndent(
       IndentScene("A&#9;B", "white-space:pre;inline-size:400px;text-indent:67.5px;", "dx='20'"));
   ASSERT_THAT(observed.glyphs, SizeIs(3));
   EXPECT_THAT(observed.glyphs[1].xAdvance, DoubleNear(82.5, 1e-5));
-  EXPECT_THAT(observed.glyphs[2].xPosition, DoubleNear(280, 1e-5));
+  EXPECT_THAT(observed.glyphs[2].xPosition, DoubleNear(260, 1e-5));
 }
 
 TEST(TextIndentTest, NoWrappingAreaAndTextPathRetainTheirExistingFlow) {
@@ -551,7 +551,7 @@ INSTANTIATE_TEST_SUITE_P(CssWide, TextIndentInheritanceTest,
                                          InheritedIndentCase{"text-indent:10px!important", 10},
                                          InheritedIndentCase{"", 30}));
 
-TEST_P(TextIndentAxisTest, LaterAbsoluteInlinePositionDoesNotRestartMargin) {
+TEST_P(TextIndentAxisTest, LaterAbsoluteInlinePositionIsIgnored) {
   const WritingMode mode = GetParam();
   const std::string coordinate = mode == WritingMode::HorizontalTb ? "x" : "y";
   const auto observed = ObserveIndent(
@@ -559,11 +559,11 @@ TEST_P(TextIndentAxisTest, LaterAbsoluteInlinePositionDoesNotRestartMargin) {
                   WritingStyle(mode) + "white-space:pre;inline-size:100px;text-indent:20px;"));
   ASSERT_THAT(observed.glyphs, SizeIs(3));
   EXPECT_THAT(InlinePen(observed.glyphs[0], mode), DoubleNear(120, 1e-5));
-  EXPECT_THAT(InlinePen(observed.glyphs[1], mode), DoubleNear(300, 1e-5));
-  EXPECT_THAT(InlinePen(observed.glyphs[2], mode), DoubleNear(300, 1e-5));
+  EXPECT_THAT(InlinePen(observed.glyphs[1], mode), DoubleNear(130, 1e-5));
+  EXPECT_THAT(InlinePen(observed.glyphs[2], mode), DoubleNear(100, 1e-5));
 }
 
-TEST_P(TextIndentAxisTest, RelativePositionAfterBreakStillAccumulatesWithoutMargin) {
+TEST_P(TextIndentAxisTest, RelativePositionAfterBreakIsIgnored) {
   const WritingMode mode = GetParam();
   const std::string coordinate = mode == WritingMode::HorizontalTb ? "dx" : "dy";
   const auto observed = ObserveIndent(
@@ -571,8 +571,8 @@ TEST_P(TextIndentAxisTest, RelativePositionAfterBreakStillAccumulatesWithoutMarg
                   WritingStyle(mode) + "white-space:pre;inline-size:100px;text-indent:20px;"));
   ASSERT_THAT(observed.glyphs, SizeIs(3));
   EXPECT_THAT(InlinePen(observed.glyphs[0], mode), DoubleNear(120, 1e-5));
-  EXPECT_THAT(InlinePen(observed.glyphs[1], mode), DoubleNear(120, 1e-5));
-  EXPECT_THAT(InlinePen(observed.glyphs[2], mode), DoubleNear(130, 1e-5));
+  EXPECT_THAT(InlinePen(observed.glyphs[1], mode), DoubleNear(100, 1e-5));
+  EXPECT_THAT(InlinePen(observed.glyphs[2], mode), DoubleNear(110, 1e-5));
 }
 
 TEST(TextIndentTest, OptionalLigatureChangesOnlyWhenFirstWordNeedsEmergencyCut) {

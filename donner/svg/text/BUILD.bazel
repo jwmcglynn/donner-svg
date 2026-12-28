@@ -330,6 +330,17 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "auto_wrap_positions",
+    srcs = ["AutoWrapPositions.cc"],
+    hdrs = ["AutoWrapPositions.h"],
+    deps = [
+        ":bidi_control",
+        "//donner/base",
+        "//donner/svg/components/text:components",
+    ],
+)
+
+donner_cc_library(
     name = "text_engine",
     srcs = ["TextEngine.cc"],
     hdrs = [
@@ -362,6 +373,7 @@ donner_cc_library(
         "//donner/svg:__subpackages__",
     ],
     deps = [
+        ":auto_wrap_positions",
         ":bidi_types",
         ":grapheme_break",
         ":open_type_variations",

@@ -52,6 +52,7 @@
 #include "donner/svg/components/text/TextSystem.h"
 #include "donner/svg/core/DominantBaseline.h"
 #include "donner/svg/core/FontMetricsProvider.h"
+#include "donner/svg/text/AutoWrapPositions.h"
 #include "donner/svg/text/BidiParagraph.h"
 #include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/OpenTypeVariations.h"
@@ -10456,16 +10457,18 @@ std::vector<TextRun> TextEngine::layoutWithResourceStatus(
   declaredFamilyListBuilds_ = 0;
   bidiRunCandidates_ = 0;
   bidiNestedOwnersPreserved_ = false;
+  const auto wrappedText = params.inlineSizePx > 0.0 ? WithoutIgnoredPositions(text) : std::nullopt;
+  const components::ComputedTextComponent& positionedText = wrappedText ? *wrappedText : text;
   std::optional<components::ComputedTextComponent> sidewaysText;
   if (isSidewaysWritingMode(params.writingMode)) {
-    sidewaysText = MakeSidewaysLayoutText(text, params);
+    sidewaysText = MakeSidewaysLayoutText(positionedText, params);
   }
-  auto runs =
-      TextLayoutInvocation(registry_, fontManager_, *backend_, sidewaysText ? *sidewaysText : text,
-                           params, &resourceRejected, &fallbackCoverageEntries_,
-                           &bidiRunCandidates_, &bidiNestedOwnersPreserved_, bidiRunCandidateLimit_,
-                           &declaredFamilyListBuilds_, variationWorkLimit_)
-          .run();
+  auto runs = TextLayoutInvocation(
+                  registry_, fontManager_, *backend_, sidewaysText ? *sidewaysText : positionedText,
+                  params, &resourceRejected, &fallbackCoverageEntries_, &bidiRunCandidates_,
+                  &bidiNestedOwnersPreserved_, bidiRunCandidateLimit_, &declaredFamilyListBuilds_,
+                  variationWorkLimit_)
+                  .run();
   for (size_t index = 0; index < runs.size() && index < text.spans.size(); ++index) {
     const auto& span = text.spans[index];
     const bool allow = span.fontSynthesisStyle == FontSynthesisStyle::Auto ||

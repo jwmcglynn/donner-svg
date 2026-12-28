@@ -473,7 +473,7 @@ text_layout	feat:svg2/text-rotate-no-effect-on-advance	conformant	-	-	yes
 text_layout	feat:svg2/text-rotate-supplemental-to-path-and-orientation	conformant	-	-	yes
 text_layout	feat:svg2/text-list-one-char-multiple-glyphs	partial	low	S	yes
 text_layout	feat:svg2/text-list-ligature-skip-and-carry	conformant	-	-	yes
-text_layout	feat:svg2/text-list-ignored-in-auto-wrap	divergent	medium	M	yes
+text_layout	feat:svg2/text-list-ignored-in-auto-wrap	conformant	-	-	yes
 text_layout	feat:svg2/text-xy-not-presentation-attributes	conformant-untested	-	-	no
 text_layout	feat:svg2/text-list-invalid-attribute-empty-list	conformant	-	-	yes
 text_layout	feat:svg2/text-algo-css-stage-block-inline	conformant-untested	-	-	no

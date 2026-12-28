@@ -709,7 +709,7 @@ TEST_P(TextBaselineOrientationTest, SidewaysSpansAreHorizontalSpansTurned) {
 
 TEST_P(TextBaselineOrientationTest, SidewaysLinesTurnAuthoredPositionsAndOffsets) {
   // Position attributes keep the document's axes, so each mode needs its own values to reach the
-  // turned position.
+  // turned position. Only text without `inline-size` uses them.
   struct Case {
     std::string_view horizontal;
     std::string_view sidewaysRl;
@@ -722,9 +722,9 @@ TEST_P(TextBaselineOrientationTest, SidewaysLinesTurnAuthoredPositionsAndOffsets
       SCOPED_TRACE(std::string(c.horizontal) + " " + std::string(anchor));
       const auto place = [&](std::string_view attributes, std::string_view position) {
         return layout("<text " + std::string(attributes) +
-                      " font-size='100' style='inline-size:250px' text-anchor='" +
+                      " font-size='100' style='white-space:pre' text-anchor='" +
                       std::string(anchor) + "'>AV <tspan " + std::string(position) +
-                      ">AT</tspan> To AV</text>");
+                      ">AT</tspan>&#10;To AV</text>");
       };
       const auto horizontal = place("", c.horizontal);
       ASSERT_THAT(horizontal.yPositions(), testing::Contains(testing::Gt(100.0)));
