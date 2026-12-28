@@ -923,6 +923,39 @@ TEST(EditorShellTest, Utf16FileKeepsItsEncodingThroughSaveReopenAndRevert) {
   }
 }
 
+TEST(EditorShellTest, RevertDoesNotWaitForDocumentWriter) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kRedRectSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_THAT(app.cleanSourceText(), testing::Eq(kRedRectSvg));
+  app.markDirty();
+  svg::SVGDocument document = app.document().document();
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+
+  std::promise<void> acquired;
+  std::promise<void> reverted;
+  std::future<void> revertDone = reverted.get_future();
+  bool revertedBeforeRelease = false;
+  std::thread writer([&] {
+    svg::DocumentWriteAccess access = document.writeAccess();
+    acquired.set_value();
+    revertedBeforeRelease =
+        revertDone.wait_until(tests::HangGuard().deadline()) == std::future_status::ready;
+  });
+  acquired.get_future().wait();
+  EditorShellTestAccess::RequestRevert(shell);
+  reverted.set_value();
+  writer.join();
+
+  EXPECT_THAT(revertedBeforeRelease, testing::IsTrue())
+      << "revert waited for the thread that writes the document";
+  EXPECT_THAT(app.isDirty(), testing::IsFalse());
+}
+
 TEST(EditorShellTest, SaveRefusesADeclarationOfAnotherEncoding) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
@@ -945,14 +978,19 @@ TEST(EditorShellTest, SaveRefusesADeclarationOfAnotherEncoding) {
     ASSERT_THAT(EditorShellTestAccess::TryOpenPath(shell, path.string(), &error), testing::IsTrue())
         << error;
 
+    const auto refusesNativeSave = testing::Optional(testing::HasSubstr("encoding"));
     ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, declared, other));
+    EXPECT_THAT(EditorShellTestAccess::NativeSaveRefusal(shell), refusesNativeSave)
+        << "before the document has the text";
     EXPECT_THAT(EditorShellTestAccess::TrySavePath(shell, path.string(), &error),
                 testing::IsFalse());
     EXPECT_THAT(error, testing::HasSubstr("encoding"));
+    EXPECT_THAT(EditorShellTestAccess::NativeSaveRefusal(shell), refusesNativeSave);
     EXPECT_THAT(ReadTextFile(path), testing::Eq(file));
     EXPECT_THAT(EditorShellTestAccess::App(shell).isDirty(), testing::IsTrue());
 
     ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, other, declared));
+    EXPECT_THAT(EditorShellTestAccess::NativeSaveRefusal(shell), testing::Eq(std::nullopt));
     EXPECT_THAT(EditorShellTestAccess::TrySavePath(shell, path.string(), &error), testing::IsTrue())
         << error;
     EXPECT_THAT(ReadTextFile(path), testing::Eq(file));
