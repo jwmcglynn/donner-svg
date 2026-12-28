@@ -94,7 +94,6 @@ struct QualifiedRule {
   /// Destructor
   ~QualifiedRule() = default;
 
-  // Copy and move constructors.
   /// Copy constructor.
   QualifiedRule(const QualifiedRule& other) = default;
   /// Copy assignment operator.
@@ -237,7 +236,6 @@ struct Rule {
   /// Destructor
   ~Rule() = default;
 
-  // Copy and move constructors and operators.
   /// Copy constructor.
   Rule(const Rule& other) = default;
   /// Move constructor.
