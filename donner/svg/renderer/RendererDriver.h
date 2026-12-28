@@ -107,6 +107,10 @@ public:
     std::size_t spanStyleVisits = 0;
     /// Host font overlays built for external-use occurrences; one per host and frame.
     std::size_t hostFontOverlayBuilds = 0;
+    /// Times that the stroke width and dash lengths of a text span style were converted to pixels.
+    std::size_t strokeLengthResolutions = 0;
+    /// Searches of a full decoration font cache for entries that can be dropped.
+    std::size_t decorationCacheSweeps = 0;
   };
 
   /// Cumulative text preparation work for this driver's lifetime.
@@ -753,10 +757,11 @@ private:
                          const components::RenderingInstanceComponent& instance,
                          const PlacedPatternTile& tile, const Transform2d& rasterFromTile);
   /// Returns whether \p pattern has a tile with an area, and records a refusal if the size of the
-  /// tile was lost, see \ref recordLostPattern.
+  /// tile was lost, see \ref recordLostContent.
   bool admitPatternTile(const components::ComputedPatternComponent& pattern);
-  /// Counts a pattern that cannot be placed as a refusal, so a mask that lost it hides its content.
-  void recordLostPattern();
+  /// Counts a pattern that cannot be placed, or a text that is not drawn, as a refusal, so a mask
+  /// that lost it hides its content.
+  void recordLostContent();
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.
   struct PaintBounds {
     Box2d box;      ///< The bounds.

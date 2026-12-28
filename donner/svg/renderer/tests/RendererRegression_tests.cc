@@ -6358,6 +6358,37 @@ TEST_F(RendererRegressionTests, FontShorthandMatchesExpandedLonghands) {
   ExpectBitmapsIdentical(actual, expected, "font_shorthand_expansion");
 }
 
+TEST_F(RendererRegressionTests, VerticalAlignMatchesItsLonghands) {
+  const auto render = [](std::string_view style) {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<text x="10" y="80" font-family="Noto Sans" font-size="60">A<tspan style=")svg" +
+            std::string(style) + R"svg(">x</tspan></text>)svg",
+        {}, Vector2i(120, 120));
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  const RendererBitmap unaligned = render("");
+  for (const auto& [name, shorthand, longhands] :
+       {std::tuple{"super", "super", "baseline-shift: super"},
+        std::tuple{"sub", "sub", "baseline-shift: sub"},
+        std::tuple{"length", "-12px", "baseline-shift: -12px"},
+        std::tuple{"text_top", "text-top", "alignment-baseline: text-top"},
+        std::tuple{"text_top_super", "text-top super",
+                   "alignment-baseline: text-top; baseline-shift: super"}}) {
+    SCOPED_TRACE(shorthand);
+    const RendererBitmap expected = render(longhands);
+    int mismatchedPixels = -1;
+    EXPECT_NONFATAL_FAILURE(editor::tests::CompareBitmapToBitmap(
+                                expected, unaligned, std::string("vertical_align_control_") + name,
+                                editor::tests::PixelmatchIdentityParams(), &mismatchedPixels),
+                            "pixels differ");
+    EXPECT_THAT(mismatchedPixels, testing::Gt(0));
+    editor::tests::CompareBitmapToBitmap(render(std::string("vertical-align: ") + shorthand),
+                                         expected, std::string("vertical_align_") + name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // One span whose face lacks some clusters draws each of them in the first face that covers it,
 // exactly as spans naming each face would. Mplus 1p has CJK and Latin but no Arabic; Amiri has
 // the Arabic word. Each tspan boundary here sits between faces, where no kerning applies.
@@ -18258,6 +18289,45 @@ TEST_F(RendererRegressionTests, MaskWithSomethingInvisibleThatCannotBeDrawnShows
   }
 }
 
+/// A text with a `::first-line` style is copied when it is drawn, and a frame copies at most 32 MB.
+/// Each character takes at least 100 bytes, so the long text is not drawn. It could have hidden
+/// something, so the mask hides everything, unless no one would have seen the text.
+TEST_F(RendererRegressionTests, MaskWithATextOverTheCopyLimitDoesNotShowWhatTheTextHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto textOf = [](std::size_t characters) {
+    return R"svg(<style>text::first-line { fill: black }</style>
+        <text x="2" y="60" font-size="8" style="inline-size: 60px">A<tspan font-size="0">)svg" +
+           std::string(characters, 'b') + "</tspan></text>";
+  };
+  const auto imageOf = [](const std::string& content) {
+    const std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+        "</svg>";
+    return R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
+           EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg";
+  };
+  const std::string shortText = textOf(4);
+  const std::string longText = textOf(400000);
+  constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  struct Case {
+    const char* label;
+    std::string content;
+    std::array<uint8_t, 4> expected;
+  };
+  for (const Case& c : {
+           Case{"short text", shortText, kShown},
+           Case{"long text", longText, kHidden},
+           Case{"long text that no one sees", R"svg(<g opacity="0">)svg" + longText + "</g>",
+                kShown},
+           Case{"short text in an image", imageOf(shortText), kShown},
+           Case{"long text in an image", imageOf(longText), kHidden},
+       }) {
+    SCOPED_TRACE(c.label);
+    ExpectMaskedPixelInEachFrame(c.content, c.expected);
+  }
+}
+
 /// The same for the paint input of a filter.
 TEST_F(RendererRegressionTests, MaskWithAnInvisibleFilterPaintShowsItsContent) {
   if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
@@ -19542,6 +19612,66 @@ private:
   std::vector<std::pair<std::string, std::string>> files_;
 };
 
+/// A document over the snapshot limit is captured and then drawn directly. Each `<use>` of a text
+/// that wraps is charged for a copy of that text when its first line is measured. What the capture
+/// was charged must leave the direct draw all that a frame allows, or the clip gets the box that
+/// the text has without its `::first-line` style.
+TEST_F(RendererRegressionTests, DocumentOverTheSnapshotLimitKeepsItsFirstLineBounds) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <style>
+          #t { font-size: 8px; inline-size: 60px; }
+          #t::first-line { font-size: 32px; }
+        </style>
+        <defs>
+          <text id="t" x="2" y="40">AB CD</text>
+          <clipPath id="box" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/></clipPath>
+        </defs>
+        <use href="#t" clip-path="url(#box)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  using Limits = components::StyleResourceBudget::Limits;
+  struct Result {
+    RendererBitmap bitmap;
+    std::size_t copyBytes = 0;
+  };
+  const auto draw = [&](const Limits& limits, ThreadingMode mode, bool drawWithViewport) {
+    SVGDocument document = ParseSvg(kSvg);
+    document.setThreadingMode(mode);
+    document.setCanvasSize(64, 64);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    const auto work = std::make_shared<components::StyleResourceBudget>(limits);
+    RendererDriver driver(*renderer, /*verbose=*/false, /*securityStats=*/nullptr, work);
+    driver.setMaximumSnapshotCommandsForTesting(1u);
+    if (drawWithViewport) {
+      driver.draw(document, viewport, Transform2d());
+    } else {
+      driver.draw(document);
+    }
+    return Result{renderer->takeSnapshot(), work->occurrenceTextCopyBytes()};
+  };
+
+  const Result reference = draw(Limits{}, ThreadingMode::SingleThreaded, false);
+  ExpectVisibleBitmap(reference.bitmap, "snapshot_limit_first_line_reference");
+  ASSERT_GT(reference.copyBytes, 0u) << "the draw must measure the first line of the `<use>`";
+
+  // The limit is what the document needs once.
+  const Limits limits{.occurrenceTextCopyBytes = reference.copyBytes};
+  for (const bool drawWithViewport : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+    const Result actual = draw(limits, ThreadingMode::ConcurrentDom, drawWithViewport);
+    EXPECT_LE(actual.copyBytes, reference.copyBytes);
+    editor::tests::CompareBitmapToBitmap(
+        actual.bitmap, reference.bitmap,
+        drawWithViewport ? "snapshot_limit_first_line_viewport" : "snapshot_limit_first_line",
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// A document over the snapshot limit is captured and then drawn directly. Each `<use>` of another
 /// file is charged for that file when it draws and when it is measured. What the capture was
 /// charged must leave the direct draw all that a frame allows, or it loses its last `<use>`
@@ -20424,6 +20554,22 @@ TEST_F(RendererRegressionTests, CssMaskGradientTransitionHintMovesTheTransition)
   const RendererBitmap withoutHint = render("white, transparent");
   ExpectBitmapsDiffer(render("white, 25%, transparent"), withoutHint, "css_mask_early_hint");
   ExpectBitmapsDiffer(render("white, 75%, transparent"), withoutHint, "css_mask_late_hint");
+}
+
+TEST_F(RendererRegressionTests, FirstLetterColorAppliesToCurrentColorFillStrokeAndDecoration) {
+  const RendererBitmap actual = RenderColorDocument(
+      "",
+      R"svg(<style>text::first-letter { color: red; text-decoration: underline; }</style>
+         <text x="4" y="40" font-size="32" color="black" fill="currentColor"
+               stroke="currentColor" stroke-width="2">Hi</text>)svg");
+  const RendererBitmap expected = RenderColorDocument("", R"svg(<style>
+           text::first-letter { fill: red; stroke: red; text-decoration: underline; }
+         </style>
+         <text x="4" y="40" font-size="32" fill="black" stroke="black"
+               stroke-width="2">Hi</text>)svg");
+  ExpectVisibleBitmap(expected, "first_letter_current_color_expected");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "first_letter_current_color",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 // SPEC: CSS Masking 1, `view-box`: the reference box is positioned at the origin of the coordinate

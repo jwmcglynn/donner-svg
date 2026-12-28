@@ -335,6 +335,7 @@ bool InstanceAllowsDamagePatching(Registry& registry,
 // World-from-entity transform the next render-tree preparation would stamp on @p entity's
 // rendering instance, computed from the live layout state without preparing the document.
 Transform2d CurrentWorldFromEntity(Registry& registry, Entity entity) {
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry);
   const auto& absolute =
       components::LayoutSystem().getAbsoluteTransformComponent(EntityHandle(registry, entity));
   const Transform2d canvasFromDocument =
