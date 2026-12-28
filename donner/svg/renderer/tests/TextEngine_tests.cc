@@ -6341,15 +6341,21 @@ TEST(TextEngineTest, BaselineShiftTopCenterBottomAlignWithinTwoSizeLine) {
   ASSERT_THAT(centerRuns, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
   ASSERT_THAT(bottomRuns, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
 
-  const double topY = topRuns[1].glyphs[0].yPosition;
-  const double centerY = centerRuns[1].glyphs[0].yPosition;
-  const double bottomY = bottomRuns[1].glyphs[0].yPosition;
-  // In SVG Y-down coordinates: top is highest (most negative Y), bottom is lowest (most positive
-  // Y), and center sits strictly between top and bottom.
-  EXPECT_LT(topY, centerY);
-  EXPECT_LT(centerY, bottomY);
-  EXPECT_LT(topY, topRuns[0].glyphs[0].yPosition);
-  EXPECT_GT(bottomY, bottomRuns[0].glyphs[0].yPosition);
+  // The line is as high as the 40px box, so the shifts make up the difference in ascent, in descent
+  // or in the middle of both.
+  const TextBackendSimple metricsBackend(fonts, registry);
+  const FontVMetrics vm = metricsBackend.fontVMetrics(topRuns[0].font);
+  const double scaleDifference =
+      metricsBackend.scaleForEmToPixels(topRuns[0].font, topRuns[0].usedFontSizePx) -
+      metricsBackend.scaleForEmToPixels(topRuns[1].font, topRuns[1].usedFontSizePx);
+  const auto offset = [](const std::vector<TextRun>& runs) {
+    return runs[1].glyphs[0].yPosition - runs[0].glyphs[0].yPosition;
+  };
+  ASSERT_THAT(scaleDifference, testing::Gt(0.0));
+  EXPECT_THAT(offset(topRuns), DoubleNear(-vm.ascent * scaleDifference, 1e-4));
+  EXPECT_THAT(offset(centerRuns),
+              DoubleNear(-(vm.ascent + vm.descent) / 2.0 * scaleDifference, 1e-4));
+  EXPECT_THAT(offset(bottomRuns), DoubleNear(-vm.descent * scaleDifference, 1e-4));
 }
 
 TEST(TextEngineTest, ComputeBaselineShiftUsesFontBaseTableWhenPresent) {
