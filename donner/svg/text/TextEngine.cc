@@ -250,8 +250,8 @@ bool fontSupportsCodepoint(const TextBackend& backend, FontHandle font, float fo
  */
 FontHandle FindFirstAvailableFont(FontManager& fontManager, std::span<const RcString> families,
                                   int weight = 400, int style = 0, int stretch = 5) {
-  // Per CSS Fonts 4 #first-available-font, prefer the first available face whose unicode-range
-  // includes U+0020 (space).
+  // SPEC: CSS Fonts 4 #first-available-font: the first available face whose unicode-range includes
+  // U+0020 (space).
   for (const RcString& family : families) {
     if (!fontManager.hasFamily(family)) {
       continue;
@@ -287,25 +287,26 @@ struct PositioningCodepointInterval {
   uint32_t last;
 };
 
-// Preserve the existing intervals, including the legacy block-wide combining ranges.
+/// Combining characters that share the position of their base character. Some of the ranges cover a
+/// whole block or most of one, whatever the general category of each character.
 constexpr std::array<PositioningCodepointInterval, 17> kPositioningCombiningIntervals = {{
-    {0x0300, 0x036F},  // Combining Diacritical Marks
-    {0x0483, 0x0489},  // Cyrillic combining
-    {0x0591, 0x05C7},  // Hebrew combining
-    {0x0610, 0x061A},  // Arabic combining
-    {0x064B, 0x065F},  // Arabic combining
-    {0x0670, 0x0670},  // Arabic superscript alef
-    {0x06D6, 0x06ED},  // Arabic combining
-    {0x0730, 0x074A},  // Syriac combining
-    {0x0E31, 0x0E31},  // Thai combining
-    {0x0E34, 0x0E3A},  // Thai combining
-    {0x0EB1, 0x0EB1},  // Lao combining
-    {0x0EB4, 0x0EBC},  // Lao combining
-    {0x1AB0, 0x1AFF},  // Combining Diacritical Marks Extended
-    {0x1DC0, 0x1DFF},  // Combining Diacritical Marks Supplement
-    {0x20D0, 0x20FF},  // Combining Diacritical Marks for Symbols
-    {0x3099, 0x309A},  // Kana combining voicing marks
-    {0xFE20, 0xFE2F},  // Combining Half Marks
+    {0x0300, 0x036F},
+    {0x0483, 0x0489},
+    {0x0591, 0x05C7},
+    {0x0610, 0x061A},
+    {0x064B, 0x065F},
+    {0x0670, 0x0670},
+    {0x06D6, 0x06ED},
+    {0x0730, 0x074A},
+    {0x0E31, 0x0E31},
+    {0x0E34, 0x0E3A},
+    {0x0EB1, 0x0EB1},
+    {0x0EB4, 0x0EBC},
+    {0x1AB0, 0x1AFF},
+    {0x1DC0, 0x1DFF},
+    {0x20D0, 0x20FF},
+    {0x3099, 0x309A},
+    {0xFE20, 0xFE2F},
 }};
 
 bool IsPositioningCombiningCodepoint(uint32_t cp) {
@@ -471,9 +472,8 @@ TextLayoutParams buildTextLayoutParams(Registry& registry, EntityHandle handle,
   params.textLength = textComp.textLength;
   params.lengthAdjust = components::PresentedLengthAdjust(registry, handle.entity());
 
-  // SVG2 inline-size: resolve the length to pixels in the inline (X) axis. A value <= 0 means no
-  // wrapping area. inline-size is non-inherited and applies to the <text> root, so it is read from
-  // the root element's computed style here.
+  // SPEC: SVG 2 section 11.4.1: `inline-size` applies to `<text>` elements and is not inherited, so
+  // only the root element's value counts. Zero sets no wrapping area.
   const Lengthd inlineSize = properties.inlineSize.get().value();
   params.inlineSizePx = inlineSize.toPixels(params.viewBox, params.fontMetrics, Lengthd::Extent::X);
   params.textIndentPx =
@@ -1860,14 +1860,15 @@ Path::PointOnPath SampleTextPathCluster(const Path::MeasuredPath& path, double s
   if (!closed) {
     return path.pointAtArcLength(startOffset + midpoint);
   }
-  // This midpoint already excludes startOffset; authored x still counts toward the circuit.
+  // INVARIANT: The midpoint excludes startOffset, or an offset start would clip text that fits one
+  // circuit. An authored x still counts toward the circuit.
   if (!std::isfinite(startOffset) || !std::isfinite(midpoint) ||
       !IsWithinClosedTextCircuit(midpoint, length, anchor)) {
     return {.valid = false};
   }
   const double start = NormalizeTextPathDistance(startOffset, length);
   const double offset = NormalizeTextPathDistance(midpoint, length);
-  // Add two normalized distances without overflowing a large finite path length.
+  // INVARIANT: Compare before adding, or the sum can overflow for a large finite path length.
   const double distance = offset >= length - start ? offset - (length - start) : start + offset;
   return path.pointAtArcLength(distance);
 }
@@ -1894,8 +1895,8 @@ void PlaceTextPathClusters(const Path::MeasuredPath& path, double startOffset, b
         const double localX = glyph.xPosition;
         const double localY = glyph.yPosition;
         if (method == components::TextPathMethod::Stretch) {
-          // Turn the shaped offset by the authored rotate in path-local space, matching align's
-          // placement; the warp then rotates only the outline about this origin.
+          // INVARIANT: Turn the shaped offset by the authored rotate here, in path-local space, to
+          // match the placement of `align`. The warp rotates only the outline about this origin.
           const double localRotate = offsetRotation * MathConstants<double>::kDegToRad;
           const double pathLocalX = localX * std::cos(localRotate) - localY * std::sin(localRotate);
           const double pathLocalY = localX * std::sin(localRotate) + localY * std::cos(localRotate);
@@ -3027,7 +3028,6 @@ void applyTextLength(std::vector<TextRun>& runs, const components::ComputedTextC
                      const std::vector<RunPenExtent>& runExtents, const TextLayoutParams& params,
                      bool vertical, double currentPenX, double currentPenY,
                      TextLengthTraversalStats* traversalStats) {
-  // Check if any span has per-span textLength.
   bool anySpanHasTextLength = false;
   for (const auto& span : text.spans) {
     if (span.textLength.has_value()) {
@@ -3036,7 +3036,6 @@ void applyTextLength(std::vector<TextRun>& runs, const components::ComputedTextC
     }
   }
 
-  // ── Per-span textLength ───────────────────────────────────────────────
   if (anySpanHasTextLength) {
     double carriedAdvanceDelta = 0.0;
     bool carryActive = false;
@@ -3185,7 +3184,6 @@ void applyTextLength(std::vector<TextRun>& runs, const components::ComputedTextC
     }
   }
 
-  // ── Global textLength ────────────���────────────────────────────────────
   double globalStartX = currentPenX;
   double globalStartY = currentPenY;
   for (const auto& r : runs) {
@@ -3429,7 +3427,8 @@ struct PenContinuation {
       nearEdge =
           paragraphRightToLeft ? left - spacing + authored : left + width + spacing + authored;
     }
-    // A chunk against its paragraph direction starts its pen at its far side of the near edge.
+    // INVARIANT: The pen of a chunk against its paragraph direction starts at the side of the chunk
+    // that is far from the near edge.
     if (chunkRightToLeft != chunkParagraphRightToLeft) {
       nearEdge += chunkRightToLeft ? chunkWidth : -chunkWidth;
     }
@@ -3487,7 +3486,8 @@ bool AnchorTextRange(std::vector<TextRun>& runs, const TextAnchorRange& range, b
   ForEachAnchorGlyph(runs, range,
                      [&](TextGlyph& glyph, size_t) { ShiftAnchorGlyph(glyph, shift, vertical); });
   if (next) {
-    // Anchoring applies last and never moves the current text position.
+    // INVARIANT: Anchoring applies last and never moves the current text position, so the next
+    // chunk continues from the origin before the shift.
     *next = PenContinuation{
         chunkParagraphRightToLeft,       range.begin.rightToLeft, bounds.initial,
         bounds.maximum - bounds.minimum, bounds.maximum,          bounds.initial - recorded};
@@ -3510,8 +3510,8 @@ void ResolveChunkStyles(const std::vector<TextRun>& runs,
       }
     }
     if (chunk.paragraphRightToLeft) {
-      // The span's anchor is physical for its own direction; `start` and `end` follow the
-      // detected one instead.
+      // INVARIANT: The span's anchor is physical for its own direction, but `start` and `end`
+      // follow the detected one.
       chunk.textAnchor =
           PhysicalTextAnchor(chunk.textAnchor, chunk.rightToLeft != *chunk.paragraphRightToLeft);
       chunk.rightToLeft = *chunk.paragraphRightToLeft;
@@ -3605,7 +3605,6 @@ double computeSpanBaselineShiftPx(const TextBackend& backend,
         BaselineShiftLengthPx(span.baselineShift, params.viewBox, spanFontMetrics);
   }
 
-  // Resolve ancestor baseline-shifts.
   {
     const auto subSuper = backend.subSuperMetrics(spanFont);
     for (const auto& ancestor : span.ancestorBaselineShifts) {
@@ -3941,7 +3940,7 @@ size_t AssignWrappingLines(std::vector<WrappingGlyph>& flat, double measurePx,
       lastBreak.reset();
       emergencyBreak.reset();
     }
-    // An overflow retry visits the authored reset again on its newly assigned line.
+    // INVARIANT: Apply a reset on every visit. An overflow retry visits it again, on a new line.
     if (item.resetsBlock) {
       blockLine = line;
     }
@@ -4283,8 +4282,8 @@ struct BitmapGlyphDecodeOutcome {
 struct BitmapGlyphDecodeOutcomes {
   std::unordered_map<BitmapGlyphDecodeKey, BitmapGlyphDecodeOutcome, BitmapGlyphDecodeKeyHash>
       entries;
-  // Recycle old keys in insertion order. Cache saturation must not cause a full scan for
-  // each new strike. An evicted result reverts to conservative geometry.
+  /// Keys in insertion order. A full cache replaces the oldest key, so that no new strike needs a
+  /// scan of all entries. The geometry of an evicted result is conservative again.
   std::vector<BitmapGlyphDecodeKey> order;
   std::size_t next = 0;
   std::uint64_t revision = 0;
@@ -4313,15 +4312,16 @@ Box2d OpenTypeSvgGlyphExtent(const OpenTypeSvgGlyphResolution& svg, const Box2d&
 
 struct TextGeometryWork {
 #ifdef DONNER_TEXT_ENABLED
-  // Chooses SVG glyph documents under the same per-text-root caps the renderers apply.
+  /// Chooses SVG glyph documents under the same per-text-root caps the renderers apply.
   OpenTypeSvgGlyphSelector svgGlyphs;
 #endif
   std::size_t stretchedBytes = 0;
-  // Public geometry queries can precede the first render. Cap both the temporary decoded
-  // storage and the number of distinct bitmap checks across every span of one text root.
+  /// Temporary decoded storage left for every span of one text root. Public geometry queries can
+  /// precede the first render, so the caps of the renderers do not cover them.
   std::size_t bitmapBytesLeft = components::GeometryPreparationResourceBudget::kMaximumBytes;
+  /// Distinct bitmap checks left for every span of one text root.
   std::size_t bitmapChecksLeft = 4096;
-  // Cap COLR layer outline decoding across every span of one text root.
+  /// COLR layer outlines left to decode for every span of one text root.
   std::size_t colrLayerDecodesLeft = 4096;
   std::size_t colrWorkLeft = 1u << 20;
   bool colrBudgetExhausted = false;
@@ -4435,7 +4435,8 @@ void ExpandApiCharacterGeometryAliases(components::ComputedTextGeometryComponent
     const size_t firstUnit = mappings.firstUnitByUnit[unit];
     if (unit != firstUnit) {
       cache.characters[baseIndex + unit] = cache.characters[baseIndex + firstUnit];
-      // UTF-16 aliases share the glyph cell, but only its first unit contributes advance.
+      // INVARIANT: The UTF-16 units of a character share its glyph cell, but only the first one has
+      // the advance, or the length of a substring counts it twice.
       cache.characters[baseIndex + unit].advance = 0.0;
     }
   }
@@ -4483,7 +4484,7 @@ void BuildTextObjectBoundsIndex(Registry& registry, Entity textRootEntity,
     }
   }
 
-  // Reverse parent-first order lets each subtree reach its parent before that parent propagates.
+  // INVARIANT: Visit children before their parent, so that the parent propagates complete bounds.
   for (auto it = subtreeEntities.rbegin(); it != subtreeEntities.rend(); ++it) {
     if (*it == textRootEntity) {
       continue;
@@ -4520,7 +4521,7 @@ struct FontResolutionState {
 
 template <typename Geometry>
 bool FontDependenciesChanged(Geometry& geometry, const FontResolutionState& state) {
-  // Prepared under other lent fonts, or none: whatever it resolved may name faces this document
+  // INVARIANT: Geometry prepared under other lent fonts, or none, may name faces that this document
   // does not see now.
   if (geometry.hostFontKey != state.hostFontKey) {
     geometry.hostFontKey = state.hostFontKey;
@@ -4530,7 +4531,8 @@ bool FontDependenciesChanged(Geometry& geometry, const FontResolutionState& stat
   if (geometry.fontResourceRevision == state.revision) {
     return false;
   }
-  // Family selection can move a lookup to another face without recording any dependency.
+  // INVARIANT: Compare the selection revision too. A family selection can move a lookup to another
+  // face without recording any dependency.
   const bool preparedBeforeSelectionChange =
       geometry.fontResourceRevision < state.familySelectionRevision;
   geometry.fontResourceRevision = state.revision;
@@ -4623,9 +4625,10 @@ TextEngine::~TextEngine() {
 
 void TextEngine::installFontMetricsProvider(Registry& registry, TextEngine& engine) {
   if (!registry.ctx().contains<FontMetricsProvider>()) {
-    // Layout computed without fonts can hold sizes in font units from fallback metrics.
+    // INVARIANT: Layout computed without fonts can hold sizes in font units from fallback metrics.
     components::LayoutSystem::discardComputedLayout(registry);
-    // A build without text renders without a provider, so its next draw must prepare layout again.
+    // INVARIANT: A document can render without a provider first, so its next draw must prepare
+    // layout again.
     if (auto* renderState = registry.ctx().find<components::RenderTreeState>();
         renderState && renderState->hasBeenBuilt) {
       renderState->requestFullStyleRecompute();
@@ -4885,8 +4888,8 @@ FontHandle ResolveSpanFace(FontManager& fontManager,
       span.fontFamilyList().empty() ? families : span.fontFamilyList();
   FontHandle spanFont = FindFirstAvailableFont(fontManager, spanFamilies);
   if (!spanFont) {
-    // A list that matches nothing resolves to the user agent's default family at the span's own
-    // weight, style and stretch.
+    // SPEC: CSS Fonts 4 #first-available-font: a list that matches nothing resolves to the user
+    // agent's default font, here at the span's own weight, style and stretch.
     spanFont = fontManager.hasDefaultFamily()
                    ? fontManager.defaultFont(span.fontWeight, static_cast<int>(span.fontStyle),
                                              static_cast<int>(span.fontStretch))
@@ -5057,8 +5060,8 @@ public:
     }
     --remaining_;
     const bool covered = fontSupportsCodepoint(backend, font, sizePx, codepoint);
-    // Answers past the bound are recomputed when asked again, still charged to the grant, so
-    // memory stays fixed while results stay the same.
+    // INVARIANT: Answers past the bound are recomputed when asked again and charged to the grant,
+    // so memory stays fixed.
     if (cache_.size() < TextEngine::kMaximumFallbackCoverageEntries) {
       cache_.emplace(key, covered);
     }
@@ -5725,7 +5728,8 @@ private:
     if (paragraphs.empty() || pathBoundary || characters.back().control == U'\n') {
       return true;
     }
-    // The first addressable origin owns leading controls, including those in earlier paint spans.
+    // INVARIANT: The first addressable character owns the leading controls, including those in
+    // earlier paint spans, so its origin starts no second paragraph.
     if (!paragraphs.back().hasAddressable) {
       return false;
     }
@@ -5962,7 +5966,7 @@ public:
     if (items.size() == 1 && items.front().face == run_.font) {
       return primary;
     }
-    // A chunk the backend laid out right to left keeps its items in visual order.
+    // INVARIANT: A chunk the backend laid out right to left keeps its items in visual order.
     if (primary.glyphs.size() > 1 &&
         primary.glyphs.front().cluster > primary.glyphs.back().cluster) {
       std::reverse(items.begin(), items.end());
@@ -6147,8 +6151,9 @@ private:
   FontHandle clusterFace(size_t start, size_t end) const {
     const auto [entry, inserted] = clusterFaces_.try_emplace(text_.substr(start, end - start));
     if (inserted) {
-      // A backend may report `.notdef` for a joiner the face need not map. Resolving the
-      // candidates first applies the element's minimum grant before the exhaustion check.
+      // INVARIANT: Check the coverage first, because a backend may report `.notdef` for a joiner
+      // that the face need not map. Resolve the candidates before the exhaustion check, because
+      // that applies the element's minimum grant.
       const bool needsSearch = composite_ || !covers(run_.font, start, end);
       entry->second = !needsSearch ? run_.font
                                    : (candidates().empty() || fallback_.coverage.exhausted()
@@ -6239,7 +6244,7 @@ private:
       addFamily(family);
     }
     addEmbeddedFallbackIfRestricted(fontManager);
-    // The primary face's check plus one query per candidate.
+    // INVARIANT: The grant covers the check of the primary face and one query per candidate.
     fallback_.coverage.ensureGrantAtLeast(candidates_.size() + 1);
     return candidates_;
   }
@@ -6425,7 +6430,8 @@ void NormalizeEmergencyGaps(std::vector<EmergencyCluster>& clusters, bool backwa
   if (!backward || clusters.empty()) {
     return;
   }
-  // Incoming visual gaps become outgoing logical gaps in backward source order.
+  // INVARIANT: In backward source order, the visual gap before a cluster is the gap before its
+  // logical successor.
   for (size_t index = clusters.size() - 1; index > 0; --index) {
     clusters[index].gapBefore = clusters[index - 1].gapBefore;
   }
@@ -6701,7 +6707,8 @@ private:
     constexpr size_t kStoragePerByte =
         40u * (sizeof(TextBackend::ShapedGlyph) + sizeof(FontHandle)) + 2u * sizeof(Node) +
         12u * sizeof(uint32_t) + 4u * sizeof(EmergencyCluster) + 2u * sizeof(WrappingGlyph);
-    // Admit live analysis, parent/child glyphs, faces and partition metadata before allocation.
+    // INVARIANT: Admit live analysis, parent/child glyphs, faces and partition metadata before
+    // their allocation, or the text decides how much memory the analysis takes.
     if (bytes > (64u * 1024u * 1024u) / kStoragePerByte ||
         !options_.admit(options_.baseBytes + options_.preparedBytes + bytes * kStoragePerByte)) {
       options_.rejected = true;
@@ -8104,10 +8111,8 @@ private:
     if (!state.vertical || state.span->pathSpline) {
       return 0.0;
     }
-    // Baseline alignment is transversal to the inline axis. In both vertical writing modes,
-    // line-over is right and line-under is left, so a positive horizontal baseline distance
-    // maps to negative X. The alignment offset above is already expressed in physical X;
-    // positive baseline-shift then raises the aligned glyph toward line-over.
+    // SPEC: CSS Writing Modes 4 section 6.3: line-over is the right side in both vertical writing
+    // modes, so a shift toward line-over is a positive X offset.
     return alignmentCrossShift(state.span->alignmentBaseline, backend_.fontVMetrics(state.font),
                                state.scale) +
            baselineShift;
@@ -8241,7 +8246,8 @@ private:
 
   void prepareControlShapingText(SpanState& state) {
     if (state.text.find_first_of("\n\t") != std::string_view::npos) {
-      // Shape controls as blank glyphs while keeping byte clusters for line layout and DOM APIs.
+      // INVARIANT: Shape controls as blank glyphs instead of removing them. Line layout and the DOM
+      // methods need their byte clusters.
       state.controlShapingText = std::string(state.text);
       for (char& c : state.controlShapingText) {
         if (IsBlankShapingControl(static_cast<unsigned char>(c))) {
@@ -9021,7 +9027,7 @@ private:
     if (!state.fullWidthText) {
       return;
     }
-    // Positioning and path staging have consumed the addressable map; reuse its allocation.
+    // INVARIANT: Run this after positioning and path staging, which need the map that it reuses.
     auto byteToSourceByte = std::move(state.indexMappings.byteToCharIdx);
     size_t scalar = 0;
     for (size_t byte = 0; byte < state.text.size();) {
@@ -9211,7 +9217,8 @@ private:
     if (!std::is_sorted(clusters.begin(), clusters.end(), precedes)) {
       donner::CompactSort(clusters.begin(), clusters.end(), precedes);
     }
-    // Even an already visual run needs the logical origin attached to its first visual cluster.
+    // INVARIANT: Do this for clusters already in visual order too. The first visual cluster takes
+    // the logical origin.
     double advance = 0.0;
     const TextPathCluster* previous = nullptr;
     std::optional<uint32_t> paragraph;
@@ -9226,7 +9233,7 @@ private:
       }
       advance += placement.leadingAdvance + bidiPathKern(cluster, previous);
       if (origin && origin->character == placement.character) {
-        // The absolute reset already includes the logical origin's dx.
+        // INVARIANT: The absolute position already includes the dx of the logical origin.
         advance -= origin->dx;
       }
       cluster.pathOffset = advance;
@@ -11426,8 +11433,8 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
       return;
     }
     const Box2d extent = transformed.bounds();
-    // The renderers draw no `.notdef`, so its outline is not cached with the ones they draw. Its
-    // extent still counts toward the ink bounds and the character's extent.
+    // INVARIANT: The renderers draw no `.notdef`, so its outline is not cached with the ones they
+    // draw. Its extent still counts toward the ink bounds and the character's extent.
     if (retainOutlines && glyph.glyphIndex != 0) {
       cache.glyphs.push_back(
           {.sourceEntity = span.sourceEntity, .path = std::move(transformed), .extent = extent});
@@ -11529,16 +11536,15 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
   }
   const bool hasPaintedGlyphs = HasPaintedTextGlyphs(span, run);
   CachedRunOutlineTagger tagger(runIndex);
-  // The cached outlines are the ones the renderers draw: every glyph of the run but `.notdef` (see
-  // PopulateCachedGlyph), whether or not it maps to an addressable character. A glyph that maps to
-  // none still gets its outline, against character geometry that is not kept.
+  // INVARIANT: The cached outlines are the ones the renderers draw: every glyph of the run but
+  // `.notdef` (see PopulateCachedGlyph), whether or not it maps to an addressable character. A
+  // glyph that maps to none still gets its outline, against character geometry that is not kept.
   for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
     const auto& glyph = run.glyphs[glyphIndex];
     tagger.noteGlyph(glyph);
     const size_t localCharIndex = glyph.cluster < apiMappings.byteToFirstUnit.size()
                                       ? apiMappings.byteToFirstUnit[glyph.cluster]
                                       : 0;
-    // Character geometry for a glyph that maps to no addressable character, which is not kept.
     components::ComputedTextGeometryComponent::CharacterGeometry unaddressedScratch;
     components::ComputedTextGeometryComponent::CharacterGeometry* charGeom = &unaddressedScratch;
     if (localCharIndex < localCharCount) {
@@ -11691,7 +11697,8 @@ bool AdmitReferenceOutline(const TextEngine& engine, FontManager& manager, FontH
     if (!manager.isTrustedFont(font)) {
       return work.reject();
     }
-    // Unknown trusted outlines use the global conservative ceiling, never a guessed glyph size.
+    // INVARIANT: Unknown trusted outlines use the global conservative ceiling, never a guessed
+    // glyph size.
     complexity =
         FontManager::GlyphOutlineComplexity{.maximumVertices = fonts::kMaximumExpandedGlyphVertices,
                                             .work = fonts::kMaximumGlyphOutlineWork};
@@ -11839,7 +11846,8 @@ bool AdmitTextReferenceInput(const components::ComputedTextComponent& computed,
     return false;
   }
   if (isVertical(style.properties()->writingMode.get().value())) {
-    // The horizontal glyph-cell contract cannot stand in for upright/sideways vertical cells.
+    // INVARIANT: The horizontal glyph-cell contract cannot stand in for upright or sideways
+    // vertical cells.
     return work.reject();
   }
   return true;
@@ -11911,7 +11919,6 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
   UTILS_RELEASE_ASSERT_MSG(textRootEntity != entt::null, "Text content element has no text root");
   const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(registry_);
 
-  // Return cached component if it already exists.
   if (const auto* existing =
           registry_.try_get<components::ComputedTextGeometryComponent>(textRootEntity)) {
     if (CanReuseGlyphGeometry(*existing, registry_, fontManager_, bitmapGlyphDecodeRevision())) {
@@ -11960,7 +11967,8 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
                           objectBoundingBoxSpanVisits_, work, previousClusterUnit);
   }
 
-  // The geometry pass can itself resolve a previously unseen scalable bitmap strike.
+  // INVARIANT: Read the revision after the geometry pass, which can itself resolve a previously
+  // unseen scalable bitmap strike.
   cache.bitmapGlyphDecodeRevision = bitmapGlyphDecodeRevision();
   BuildTextObjectBoundsIndex(registry_, textRootEntity, cache);
 
@@ -11992,8 +12000,8 @@ std::vector<Path> TextEngine::computedGlyphPaths(EntityHandle handle) const {
 }
 
 std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle) const {
-  // Text clips use the union of the glyph silhouettes, independent of their paint order.
-  // Decode replacement contours only for clipping. Their bounds are not painted ink.
+  // INVARIANT: A text clip is the union of the glyph silhouettes, independent of their paint order.
+  // Decode replacement contours only for clipping, because their bounds are not painted ink.
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   auto paths = PaintedGlyphPaths(registry_, handle.entity(), cache);
   for (const auto& entry : cache.intrinsicGlyphs) {
@@ -12131,7 +12139,6 @@ Box2d TextEngine::computedObjectBoundingBox(EntityHandle handle) const {
     return cache.emBoxBounds;
   }
 
-  // The index stores the union of each span's glyph cells and all contributing descendants.
   const auto bounds = cache.objectBoundsByEntity.find(handle.entity());
   return bounds != cache.objectBoundsByEntity.end() ? bounds->second : Box2d();
 }
@@ -12157,7 +12164,7 @@ std::optional<double> TextEngine::getSubStringLength(EntityHandle handle, std::s
   if (charnum >= characters.size()) {
     return std::nullopt;
   }
-  // A range past the last character is clamped; computing charnum + nchars could overflow.
+  // INVARIANT: Clamp the range before adding, because charnum + nchars can overflow.
   const size_t end = charnum + std::min(nchars, characters.size() - charnum);
   double total = 0.0;
   for (size_t i = charnum; i < end; ++i) {
