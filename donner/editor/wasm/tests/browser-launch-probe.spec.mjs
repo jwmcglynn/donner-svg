@@ -266,7 +266,7 @@ test("the close report ends before Playwright kills the browser", async (context
   assert.deepEqual(stalls, []);
   context.mock.timers.tick(1);
   await settle();
-  // Playwright 1.65.2 kills a browser 30 s after browser.close() (DEFAULT_PLAYWRIGHT_TIMEOUT). The
+  // Playwright 1.66.1 kills a browser 30 s after browser.close() (DEFAULT_PLAYWRIGHT_TIMEOUT). The
   // report ends 25.5 s after it.
   assert.deepEqual(stalls, [{ browserName: "chromium", pendingMs: 7_500, budgetMs: 18_000 }]);
   context.mock.timers.tick(22_499);
