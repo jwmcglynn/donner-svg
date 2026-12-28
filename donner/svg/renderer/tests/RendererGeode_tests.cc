@@ -8077,6 +8077,178 @@ RendererBitmap RenderFreshGeode(const std::shared_ptr<geode::GeodeDevice>& devic
   return reference.takeSnapshot();
 }
 
+/// A picture with one group that a clip path may cover. The `clip-path` attribute goes between the
+/// two parts of the markup.
+struct ClippedGroupCase {
+  std::string label;
+  std::string beforeClip;
+  std::string afterClip;
+};
+
+/// Expects a circular clip path to cover the group of \p clipCase once. The picture without the
+/// clip and the coverage of the clip, drawn as white on black, are rendered on their own. Every
+/// pixel of the clipped picture must lie between the backdrop and the unclipped picture by exactly
+/// that coverage, which also means that nothing shows outside the clip. Holds for groups in which
+/// \p clipCase draws no two overlapping elements that the clip covers one by one.
+/// @param device Device to render on.
+/// @param clipCase Picture under test.
+void ExpectClipCoversGroupOnce(const std::shared_ptr<geode::GeodeDevice>& device,
+                               const ClippedGroupCase& clipCase) {
+  SCOPED_TRACE(clipCase.label);
+  const auto render = [&device](std::string_view backdrop, std::string_view group) {
+    std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+          <clipPath id="outer"><circle cx="32" cy="32" r="20.3"/></clipPath>
+          <clipPath id="inner"><circle cx="42" cy="36" r="17.6"/></clipPath>
+          <mask id="m"><rect width="64" height="64" fill="#a0a0a0"/></mask>
+          <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <feOffset dx="3" dy="2"/>
+          </filter>
+          <pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">
+            <rect width="8" height="8" fill="rgb(20,60,250)"/>
+          </pattern></defs>)svg";
+    source += "<rect width=\"64\" height=\"64\" fill=\"";
+    source += backdrop;
+    source += "\"/>";
+    source += group;
+    source += "</svg>";
+    return RenderFreshGeode(device, source);
+  };
+  constexpr std::string_view kClip = R"svg( clip-path="url(#outer)")svg";
+  constexpr std::string_view kBackdrop = "rgb(190,120,70)";
+  constexpr std::array<int, 3> kBackdropRgb = {190, 120, 70};
+
+  const RendererBitmap coverage =
+      render("black",
+             "<g" + std::string(kClip) + "><rect width=\"64\" height=\"64\" fill=\"white\"/></g>");
+  const RendererBitmap unclipped = render(kBackdrop, clipCase.beforeClip + clipCase.afterClip);
+  const RendererBitmap clipped =
+      render(kBackdrop, clipCase.beforeClip + std::string(kClip) + clipCase.afterClip);
+  ASSERT_FALSE(coverage.empty());
+  ASSERT_THAT(unclipped.dimensions, testing::Eq(coverage.dimensions));
+  ASSERT_THAT(clipped.dimensions, testing::Eq(coverage.dimensions));
+
+  int visibleEdgePixels = 0;
+  double worstDifference = 0.0;
+  std::string worst;
+  for (int y = 0; y < clipped.dimensions.y; ++y) {
+    for (int x = 0; x < clipped.dimensions.x; ++x) {
+      const double inside = PixelAt(coverage, x, y)[0] / 255.0;
+      const std::array<uint8_t, 4> actual = PixelAt(clipped, x, y);
+      const std::array<uint8_t, 4> content = PixelAt(unclipped, x, y);
+      bool contentShows = false;
+      for (std::size_t channel = 0; channel < kBackdropRgb.size(); ++channel) {
+        const double change = content[channel] - kBackdropRgb[channel];
+        contentShows |= std::abs(change) >= 40.0;
+        const double expected = kBackdropRgb[channel] + inside * change;
+        const double difference = std::abs(actual[channel] - expected);
+        if (difference > worstDifference) {
+          worstDifference = difference;
+          std::ostringstream message;
+          message << "channel " << channel << " at " << x << "," << y << " is "
+                  << static_cast<int>(actual[channel]) << ", expected " << expected
+                  << " for clip coverage " << inside;
+          worst = message.str();
+        }
+      }
+      visibleEdgePixels += contentShows && inside > 0.2 && inside < 0.8 ? 1 : 0;
+    }
+  }
+  EXPECT_THAT(visibleEdgePixels, testing::Gt(10))
+      << "Premise: partly covered pixels must show the content, or coverage changes nothing";
+  EXPECT_THAT(worstDifference, testing::Le(2.0)) << worst;
+}
+
+/// A path clip around an isolated layer covers it once, for every blend mode, for layers and clips
+/// that nest in either order, and for everything a layer can hold.
+TEST_F(RendererGeodeTest, PathClipCoversIsolatedLayerContentsOnce) {
+  ASSERT_THAT(sharedDevice(), testing::NotNull());
+  const std::string cover = R"svg(<rect width="64" height="64" fill="rgb(20,60,250)"/>)svg";
+  // Without saturated sums, plus-lighter is linear in the coverage as the other modes are.
+  const std::string darkCover = R"svg(<rect width="64" height="64" fill="rgb(20,60,150)"/>)svg";
+  std::vector<ClippedGroupCase> cases;
+  for (const std::string_view mode :
+       {"multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn",
+        "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color",
+        "luminosity", "plus-lighter"}) {
+    cases.push_back({std::string(mode), "<g",
+                     "><g style=\"mix-blend-mode: " + std::string(mode) + "\">" +
+                         (mode == "plus-lighter" ? darkCover : cover) + "</g></g>"});
+  }
+  const auto add = [&cases](std::string label, std::string content) {
+    cases.push_back({std::move(label), "<g", ">" + std::move(content) + "</g>"});
+  };
+  add("opacity", R"svg(<g opacity="0.8">)svg" + cover + "</g>");
+  add("blend mode with opacity",
+      R"svg(<g opacity="0.8" style="mix-blend-mode: multiply">)svg" + cover + "</g>");
+  add("layer in a layer", R"svg(<g opacity="0.9"><g opacity="0.8">)svg" + cover + "</g></g>");
+  add("overlapping shapes in a layer", R"svg(<g opacity="0.8">)svg" + cover + cover + "</g>");
+  add("blend mode in an isolated group",
+      R"svg(<g style="isolation: isolate"><rect width="64" height="64" fill="rgb(90,200,220)"/>)svg"
+      R"svg(<rect width="64" height="64" fill="rgb(60,160,230)" style="mix-blend-mode: multiply"/>)svg"
+      "</g>");
+  add("clip in a layer",
+      R"svg(<g opacity="0.8"><g clip-path="url(#inner)">)svg" + cover + "</g></g>");
+  add("clip around a layer",
+      R"svg(<g clip-path="url(#inner)"><g opacity="0.8">)svg" + cover + "</g></g>");
+  add("clip between two layers",
+      R"svg(<g opacity="0.9"><g clip-path="url(#inner)"><g opacity="0.8">)svg" + cover +
+          "</g></g></g>");
+  add("clip that ends inside a layer",
+      R"svg(<g opacity="0.8"><rect width="32" height="64" fill="rgb(20,60,250)")svg"
+      R"svg( clip-path="url(#inner)"/><rect x="32" width="32" height="32" fill="rgb(20,60,250)"/>)svg"
+      R"svg(</g><rect x="32" y="32" width="32" height="32" fill="rgb(20,60,250)"/>)svg");
+  add("viewport with edges between pixels",
+      R"svg(<svg x="20.25" y="20.5" width="60" height="60"><g opacity="0.8">)svg" + cover +
+          "</g></svg>");
+  add("turned viewport",
+      R"svg(<g transform="rotate(20 32 32)"><svg x="32" y="-40" width="140" height="140">)svg"
+      R"svg(<g opacity="0.8"><rect x="-99" y="-99" width="300" height="300")svg"
+      R"svg( fill="rgb(20,60,250)"/></g></svg></g>)svg");
+  add("image in a layer",
+      R"svg(<g opacity="0.8"><image width="64" height="64" preserveAspectRatio="none")svg"
+      R"svg( href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4)svg"
+      R"svg(2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></g>)svg");
+  add("pattern in a layer",
+      R"svg(<g opacity="0.8"><rect width="64" height="64" fill="url(#p)"/></g>)svg");
+  add("filter in a layer", R"svg(<g opacity="0.8"><g filter="url(#f)">)svg" + cover + "</g></g>");
+  add("mask in a layer", R"svg(<g opacity="0.8"><g mask="url(#m)">)svg" + cover + "</g></g>");
+  for (const ClippedGroupCase& clipCase : cases) {
+    ExpectClipCoversGroupOnce(sharedDevice(), clipCase);
+  }
+}
+
+/// Turned viewports whose intersection has more than four edges clip through a mask, as a path
+/// does, and that mask covers an isolated layer once. The reference draws without a layer.
+TEST_F(RendererGeodeTest, OverflowPolygonMaskCoversAnIsolatedLayerOnce) {
+  ASSERT_THAT(sharedDevice(), testing::NotNull());
+  const auto render = [](std::string_view attributes) {
+    return RenderFreshGeode(
+        sharedDevice(),
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+        R"svg(<g transform="rotate(30 32 32)"><svg x="12" y="12" width="40" height="40">)svg"
+        R"svg(<g transform="rotate(45 20 20)"><svg x="2" y="2" width="36" height="36">)svg"
+        R"svg(<rect x="-20" y="-20" width="100" height="100" fill="blue" )svg" +
+            std::string(attributes) + "/></svg></g></svg></g></svg>");
+  };
+  const RendererBitmap layer = render(R"svg(opacity="0.5")svg");
+  const RendererBitmap reference = render(R"svg(fill-opacity="0.5")svg");
+  ASSERT_FALSE(layer.empty());
+  ASSERT_THAT(reference.dimensions, testing::Eq(layer.dimensions));
+  int edgePixels = 0;
+  int worstDifference = 0;
+  const int fullAlpha = PixelAt(reference, 32, 32)[3];
+  for (int y = 0; y < layer.dimensions.y; ++y) {
+    for (int x = 0; x < layer.dimensions.x; ++x) {
+      const int expected = PixelAt(reference, x, y)[3];
+      edgePixels += expected > 0 && expected < fullAlpha ? 1 : 0;
+      worstDifference = std::max(worstDifference, std::abs(PixelAt(layer, x, y)[3] - expected));
+    }
+  }
+  EXPECT_THAT(edgePixels, testing::Gt(50)) << "Premise: the octagon has partly covered pixels";
+  EXPECT_THAT(worstDifference, testing::Le(1));
+}
+
 /// A warm renderer that keeps an image's texture draws an edited image's new pixels on the next
 /// frame: after the image's `href` changes, and after its decoded pixels are rewritten in place,
 /// which marks a new revision without an update signal.
