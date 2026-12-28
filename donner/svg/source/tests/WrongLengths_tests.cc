@@ -15,10 +15,12 @@
 #include <vector>
 
 #include "donner/base/DomError.h"
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/Expected.h"
 #include "donner/base/FileOffset.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/source/NodeLengths.h"
@@ -205,6 +207,22 @@ TEST(WrongLengths, ChildOfAnElementWithATooShortTagIsRefused) {
   const SVGElement child = SVGElement::CreateElement(view.document(), "title").value();
   EXPECT_THAT(Find(view.document(), "#r").appendChild(child), Not(Succeeds()));
   EXPECT_THAT(view.sourceText(), Eq(Source()));
+}
+
+/// No lengths fit if a node is missing. The edits stay drafts, and the document stays the same.
+TEST(WrongLengths, EditsOfATreeWithoutOneElementAreDrafts) {
+  SourceView view = OpenView(Source());
+  const SVGElement rect = Find(view.document(), "#r");
+  const Entity missing = Find(view.document(), "a").entityHandle().entity();
+  Registry& registry = view.document().registry();
+  registry.get<donner::components::TreeComponent>(missing).remove(registry);
+
+  EXPECT_THAT(ApplyToPane(view, {"x=\"1\"", "x=\"2\""}), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, {"y=\"1\"", "y=\"2\""}), IsSyntaxDraft());
+
+  EXPECT_THAT(view.sourceText(), Eq(Source()));
+  EXPECT_THAT(view.document().querySelector("#r"), Optional(IsElement(rect)));
+  EXPECT_THAT(rect.getAttribute("x"), Optional(Eq("1")));
 }
 
 /// The positions that a node reports are inside of the text, or it reports none.
