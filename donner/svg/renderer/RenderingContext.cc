@@ -1819,6 +1819,11 @@ public:
                 paths.push_back(std::make_shared<const Path>(std::move(glyphPath)));
               }
             }
+            // INVARIANT: every clip child has a record. A nested clip without records clips
+            // nothing.
+            if (paths.empty()) {
+              paths.push_back(emptyClipGeometry_);
+            }
           });
       for (const std::shared_ptr<const Path>& glyphPath : shared) {
         appendClipShapeEntry(glyphPath, rootClipFromEntity, clipRule, false, collection.layer,
@@ -2603,7 +2608,7 @@ public:
 private:
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
   Registry& registry_;  //!< Registry being operated on for rendering..
-  /// Geometry of group marker records, which carry no path of their own.
+  /// Geometry of group markers and of text without glyph shapes, which have no path of their own.
   const std::shared_ptr<const Path> emptyClipGeometry_ = std::make_shared<const Path>();
   CircleClipGeometryBudget circleClipBudget_;  //!< Shared by all basic-shape clips in this pass.
   bool verbose_;                               //!< If true, enable verbose logging.

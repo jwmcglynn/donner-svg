@@ -225,8 +225,8 @@ private:
 /**
  * Clip geometry of one `<clipPath>` child, attached to the entity that owns the source geometry
  * and shared by every \ref ComputedClipPathsComponent::ClipPath built from it. A shape has one
- * path; text has one path per glyph, its outline or the silhouette of its bitmap. Removed together
- * with the computed clip paths.
+ * path; text has one path per glyph, its outline or the silhouette of its bitmap, or one empty path
+ * if no glyph has a shape. Removed together with the computed clip paths.
  */
 struct SharedClipGeometryComponent {
   /// Shared paths in source order, built when the first clip record is created from this entity.
@@ -234,7 +234,7 @@ struct SharedClipGeometryComponent {
   /// Faces consulted while building \ref paths. Every element whose clip reuses the paths depends
   /// on them too.
   std::vector<FontFaceDependency> fontDependencies;
-  /// True once \ref paths has been built, even when it is empty.
+  /// True once \ref paths has been built.
   bool built = false;
 };
 
