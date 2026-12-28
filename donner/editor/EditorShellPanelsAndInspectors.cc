@@ -217,8 +217,7 @@ bool EditorShell::applyDeferredSourceFocusIfReady() {
 bool EditorShell::refreshSourceFocusAfterDocumentEdit(bool preserveSourceEditCursor) {
   if (!app_.hasDocument() || sourceFocusOriginatedInStyle_ ||
       app_.document().sourceVersion() == sourceFocusSourceVersion_ ||
-      sourcePaneTextAheadOfDocument() ||
-      textEditor_.getText() != app_.document().sourceText()) {
+      sourcePaneTextAheadOfDocument() || textEditor_.getText() != app_.document().sourceText()) {
     return false;
   }
 

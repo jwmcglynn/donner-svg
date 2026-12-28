@@ -1038,10 +1038,10 @@ TEST(TypedSetterParityTests, RemoveStyleWithoutRoomForTheOtherPropertiesRemovesT
   source::SourceView::Options options;
   options.parseOptions.maximumParsedPayloadSize = 256 * 1024;
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  auto opened = source::SourceView::Open(
-      R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
-      R"(<rect width="10" height="8" style="fill: blue"/></svg>)",
-      sink, options);
+  auto opened =
+      source::SourceView::Open(R"(<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">)"
+                               R"(<rect width="10" height="8" style="fill: blue"/></svg>)",
+                               sink, options);
   ASSERT_FALSE(opened.hasError()) << opened.error();
   source::SourceView view = std::move(opened).result();
   SVGDocument& document = view.document();
@@ -1118,19 +1118,18 @@ private:
 
 INSTANTIATE_TEST_SUITE_P(
     ElementsOutsideTheSource, StylePayloadLimitTests,
-    testing::Values(
-        StylePayloadLimitCase{"DetachedStyle", "style", "mask: url(#m)", "mask: ",
-                              StylePayloadElement::DetachedWithSourceView},
-        StylePayloadLimitCase{"DetachedMask", "mask", "url(#m)", "",
-                              StylePayloadElement::DetachedWithSourceView},
-        StylePayloadLimitCase{"DetachedStyleWithoutSourceView", "style", "mask: url(#m)", "mask: ",
-                              StylePayloadElement::Detached},
-        StylePayloadLimitCase{"DetachedMaskWithoutSourceView", "mask", "url(#m)", "",
-                              StylePayloadElement::Detached},
-        StylePayloadLimitCase{"ProgrammaticStyle", "style", "mask: url(#m)", "mask: ",
-                              StylePayloadElement::Attached},
-        StylePayloadLimitCase{"ProgrammaticMask", "mask", "url(#m)", "",
-                              StylePayloadElement::Attached}),
+    testing::Values(StylePayloadLimitCase{"DetachedStyle", "style", "mask: url(#m)",
+                                          "mask: ", StylePayloadElement::DetachedWithSourceView},
+                    StylePayloadLimitCase{"DetachedMask", "mask", "url(#m)", "",
+                                          StylePayloadElement::DetachedWithSourceView},
+                    StylePayloadLimitCase{"DetachedStyleWithoutSourceView", "style",
+                                          "mask: url(#m)", "mask: ", StylePayloadElement::Detached},
+                    StylePayloadLimitCase{"DetachedMaskWithoutSourceView", "mask", "url(#m)", "",
+                                          StylePayloadElement::Detached},
+                    StylePayloadLimitCase{"ProgrammaticStyle", "style", "mask: url(#m)",
+                                          "mask: ", StylePayloadElement::Attached},
+                    StylePayloadLimitCase{"ProgrammaticMask", "mask", "url(#m)", "",
+                                          StylePayloadElement::Attached}),
     [](const testing::TestParamInfo<StylePayloadLimitCase>& info) {
       return std::string(info.param.name);
     });

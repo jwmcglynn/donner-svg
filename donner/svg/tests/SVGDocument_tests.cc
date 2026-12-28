@@ -1497,8 +1497,7 @@ TEST(SVGDocument, TextTypedAfterTheOnlyElementChildOfAStyleIsParsed) {
   SVGDocument& document = view.document();
   ASSERT_THAT(FillOfRect(document), IsFillColor(css::RGBA(0, 0, 0, 255)));
 
-  const source::SourceEditResult result =
-      ReplaceInView(view, "</g>", "</g>rect { fill: red }");
+  const source::SourceEditResult result = ReplaceInView(view, "</g>", "</g>rect { fill: red }");
 
   EXPECT_THAT(result.accepted, testing::IsTrue());
   EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
@@ -1515,8 +1514,7 @@ TEST(SVGDocument, RemovedStyleTextStaysRemovedNextToAnElementChild) {
   style->firstChild()->remove();
   ASSERT_THAT(StylesheetText(document), Eq(""));
 
-  const source::SourceEditResult result =
-      ReplaceInView(view, "<svg ", "<svg xmlns:x=\"urn:x\" ");
+  const source::SourceEditResult result = ReplaceInView(view, "<svg ", "<svg xmlns:x=\"urn:x\" ");
 
   EXPECT_THAT(result.accepted, testing::IsTrue());
   EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
@@ -1529,8 +1527,8 @@ TEST(SVGDocument, RemovedStyleTextStaysRemoved) {
     for (const bool addNodes : {false, true}) {
       SCOPED_TRACE(testing::Message() << "'" << rest << "'" << (addNodes ? " and new nodes" : ""));
       source::SourceView view = OpenView(R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s">)"
-                                      "rect { fill: red }" +
-                                      std::string(rest) + R"(</style><rect id="r"/></svg>)");
+                                         "rect { fill: red }" +
+                                         std::string(rest) + R"(</style><rect id="r"/></svg>)");
       SVGDocument& document = view.document();
       auto style = xml::XMLNode::TryCast(document.querySelector("#s")->entityHandle());
       ASSERT_THAT(style->firstChild()->type(), Eq(xml::XMLNode::Type::Data));
@@ -1578,13 +1576,11 @@ TEST(SVGDocument, TextTypedIntoAnEmptiedStyleStaysWhenTheStyleIsReadAgain) {
   };
   expectTypedRule("typed");
 
-  EXPECT_THAT(ReplaceInView(view, "<svg ", "<svg xmlns:x=\"urn:x\" ").diagnostic,
-              Eq(std::nullopt));
+  EXPECT_THAT(ReplaceInView(view, "<svg ", "<svg xmlns:x=\"urn:x\" ").diagnostic, Eq(std::nullopt));
   expectTypedRule("read again");
 
   ASSERT_THAT(style.appendChild(SVGTitleElement::Create(document)), Succeeds());
-  EXPECT_THAT(ReplaceInView(view, "<svg ", "<svg xmlns:y=\"urn:y\" ").diagnostic,
-              Eq(std::nullopt));
+  EXPECT_THAT(ReplaceInView(view, "<svg ", "<svg xmlns:y=\"urn:y\" ").diagnostic, Eq(std::nullopt));
   expectTypedRule("read again with an element child");
 }
 

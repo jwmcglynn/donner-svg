@@ -134,8 +134,7 @@ SourceStructuralMoveStatus CommitSourceStructuralMove(EditorApp& app,
   }
   if (app.document().documentGeneration() != plan.expectedDocumentGeneration ||
       app.document().currentFrameVersion() != plan.expectedFrameVersion ||
-      SourceHash(source) != plan.expectedSourceHash ||
-      app.document().sourceText() != source) {
+      SourceHash(source) != plan.expectedSourceHash || app.document().sourceText() != source) {
     return SourceStructuralMoveStatus::StaleRevision;
   }
   return app.moveElementBefore(plan.element, plan.parent, plan.referenceElement,

@@ -254,9 +254,9 @@ std::optional<ParseDiagnostic> CheckAttributePayloadBudget(
   return std::nullopt;
 }
 
-/// Like \ref CheckAttributePayloadBudget, for a removed or new element of a document without a source
-/// view. Its attribute text is not reserved, so only the values whose parsed form is reserved can be
-/// refused.
+/// Like \ref CheckAttributePayloadBudget, for a removed or new element of a document without a
+/// source view. Its attribute text is not reserved, so only the values whose parsed form is
+/// reserved can be refused.
 std::optional<ParseDiagnostic> CheckStylePayloadBudget(const SVGElement& element,
                                                        const xml::XMLQualifiedNameRef& name,
                                                        std::string_view newValue) {

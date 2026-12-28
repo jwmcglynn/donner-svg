@@ -335,8 +335,8 @@ bool FinalizeMirroredDeltaText(EditorApp& app, TextEditor& textEditor, std::stri
     return MirrorDocumentSourceIntoTextEditor(app, textEditor, previousSourceText,
                                               lastWritebackSourceText);
   }
-  // INVARIANT: The document cannot hold the text in the pane. Keep both; the next change is compared
-  // with the source of the document.
+  // INVARIANT: The document cannot hold the text in the pane. Keep both; the next change is
+  // compared with the source of the document.
   if (workingText != source && sourceTextRefused && !hasPendingLocalTyping) {
     MarkMirroredDocumentSource(app, std::string(source), previousSourceText,
                                lastWritebackSourceText);
@@ -725,8 +725,8 @@ void DocumentSyncController::handleTextEdits(EditorApp& app, TextEditor& textEdi
                                    std::make_move_iterator(editIntents.end()));
   app.syncDirtyFromSource(newSource);
   textEditor.resetTextChanged();
-  const bool dispatchNow = !textDispatchThrottled_ || stylesheetEdit ||
-                           deltaSeconds >= kTextChangeDebounceSeconds;
+  const bool dispatchNow =
+      !textDispatchThrottled_ || stylesheetEdit || deltaSeconds >= kTextChangeDebounceSeconds;
   if (dispatchNow) {
     std::string dispatchSource = newSource;
     std::optional<std::size_t> dispatchCursor = cursorOffset;
