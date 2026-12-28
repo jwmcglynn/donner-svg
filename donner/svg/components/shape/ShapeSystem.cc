@@ -1317,8 +1317,8 @@ private:
                               const Transform2d* rootFromChild = nullptr) {
     const Transform2d worldFromText = ResolveTextTransform(transformEntity, rootFromChild);
     if (!budget_ && !includeStroke_ && !styleContext) {
-      // Preserve the existing public object-bounds query; circle reference queries always carry
-      // a budget and must not enter this painted-cache construction path.
+      // INVARIANT: Reference queries always carry a budget and must not take this path, which
+      // builds the painted geometry cache without charging it.
       const Box2d bounds = textEngine.computedObjectBoundingBox(geometryEntity);
       if (!bounds.isEmpty()) {
         addBox(bounds, worldFromText * targetFromWorld_);

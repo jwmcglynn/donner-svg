@@ -1559,9 +1559,9 @@ std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
     origin.paintOrder = props.paintOrder.get().value();
     origin.style =
         declaringProperties.textDecorationStyle.get().value_or(TextDecorationStyle::Solid);
-    // SVG 2 section 11.11 paints the decoration with the fill and stroke where it is declared; an
-    // author-specified text-decoration-color (CSS Text Decoration 3) replaces that fill paint.
-    // currentcolor resolves against the declaring element's color.
+    // SPEC: SVG 2, section 11.11, paints the decoration with the fill and stroke where it is
+    // declared. An author-specified text-decoration-color (CSS Text Decoration 3) replaces that
+    // fill paint, and its currentcolor is the color of the declaring element.
     if (const auto color = declaringProperties.textDecorationColor.get()) {
       const css::RGBA currentColor = declaringProperties.color.get()
                                          .value_or(css::Color(css::RGBA(0, 0, 0, 0xFF)))
@@ -4664,8 +4664,8 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
     return;
   }
 
-  // A span instance carries the span's own style, which is what its effects and paint resolve
-  // against, but the element-level layout parameters belong to the text root.
+  // INVARIANT: Take the layout parameters from the text root. A span instance carries the span's
+  // own style, which only its effects and paint resolve against.
   const auto* textRootStyle = ResolveTextRootStyle(textRootHandle, instance, style);
   if (textRootStyle == nullptr) {
     return;
@@ -4679,10 +4679,9 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
   textParams.shouldCancel = shouldCancel;
   const double strokeLengthScale = TextStrokeLengthScale(instance, *textRootStyle);
 
-  // A shadow instance (from `<use>`) paints the light tree's text, but the span instances that
-  // carry `clip-path` / `mask` / `filter` were only created for the light tree, so this draw is the
-  // only one that paints the copy. Claiming spans for instances that do not exist in this copy
-  // would drop them entirely, so the copy paints every span, without the span-level effects.
+  // INVARIANT: A `<use>` copy paints every span, without the span-level effects. The span instances
+  // that carry `clip-path`, `mask` or `filter` exist only for the light tree, so leaving those
+  // spans to them would drop the spans from the copy.
   const bool spansHaveOwnEffectInstances = !instance.isShadow(registry);
 #ifdef DONNER_TEXT_ENABLED
   if (DrawPreparedInstanceText(renderer, registry, instance, textRootEntity, textRootHandle, *text,
@@ -4707,7 +4706,8 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
     }
     styleContext = &*found->second;
     textParams.viewBox = components::LayoutSystem().getViewBox(EntityHandle(registry, entity));
-    // Each instance can shape differently from the original text's cached geometry.
+    // INVARIANT: Do not look up the original text's cached geometry; each copy can shape
+    // differently.
     textParams.textRootEntity = entt::null;
 #endif
   }
@@ -8730,7 +8730,8 @@ components::FontResourceGraphCache& RendererDriver::fontCollectionCache() {
 
 void RendererDriver::prepareSubDocument(SVGDocument& document) {
   Registry& registry = document.registry();
-  // One child registry can be traversed by several external uses with different context paints.
+  // INVARIANT: Drop the text prepared for this registry, because several external uses with
+  // different context paints can traverse it.
   textFrameCache_->roots.erase(&registry);
   textFrameCache_->shadowStyles.erase(&registry);
   textFrameCache_->decorationFonts.eraseRegistry(&registry);
@@ -8739,12 +8740,11 @@ void RendererDriver::prepareSubDocument(SVGDocument& document) {
   if (!state || !state->hasBeenBuilt || document.hasPendingRenderInvalidation()) {
     components::InvalidateFontResourcePreparation(registry);
   }
-  // Warnings from preparing the referenced subtree, such as an unresolved `<use>` inside it, reach
-  // the host sink once. A warning dropped by a resource limit, here or in the collecting sink,
-  // marks the host sink truncated so it does not look complete; as with any sink limit, the host
-  // sink then drops the rest of this draw's warnings. Without a collecting host sink the warnings
-  // are held for a later draw with one, and not printed even when verbose, since printing would
-  // repeat them for every traversal.
+  // INVARIANT: The host sink gets each warning about the referenced subtree once, however often it
+  // is traversed. A warning dropped by a resource limit, here or in the collecting sink, marks the
+  // host sink truncated, so that it does not look complete. Without a collecting host sink, hold
+  // the warnings for a later draw that has one, and do not print them even when verbose, because
+  // every traversal would repeat them.
   const bool collecting = warningSink_ != nullptr && warningSink_->isEnabled();
   if (collecting) {
     details::DeliverHeldSubDocumentWarnings(registry, *warningSink_);

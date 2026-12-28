@@ -348,8 +348,6 @@ double StrokeLengthResolver::operator()(const Lengthd& length) {
   if (length.isAbsoluteSize() || length.unit == Lengthd::Unit::Percent) {
     return length.toPixels(viewBox_, FontMetrics{}, Lengthd::Extent::Mixed) * scale_;
   }
-  // Most strokes have only unitless or absolute lengths. Fetch the full font and viewport
-  // context once when a width or dash actually needs it.
   if (!metrics_) {
     metrics_ = ResolveStrokeFontMetrics(style_, viewBox_, fontProperties_);
   }

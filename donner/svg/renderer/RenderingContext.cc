@@ -3025,7 +3025,8 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
                                                           ParseWarningSink& warningSink,
                                                           const std::function<bool()>& shouldCancel,
                                                           StylePassScheduler scheduler) {
-  // A callback of the last frame can have released elements.
+  // INVARIANT: Collect before anything reads the tree, because a callback of the last frame can
+  // have released elements.
   NodeLifetimeCollector::CollectPutOff(registry_);
   const auto deferral = DeferDetachedNodeCollection(registry_);
   if (IsPreparationCancelled(shouldCancel)) {
@@ -3040,8 +3041,6 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   const ContentFrameMarksAside contentFrames(registry_);
   const bool hasDirtyEntities = !registry_.view<DirtyFlagsComponent>().empty();
 
-  // Fast path: if the render tree has been built, nothing is dirty, and no rebuild is required,
-  // skip all recomputation.
   if (IsRenderTreeCurrent(renderState, hasDirtyEntities)) {
     renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
     return true;
@@ -4368,8 +4367,8 @@ bool RenderingContext::matchesRect(Entity entity, const Box2d& rect,
                                    const Transform2d& rectFromDocument, RectMatch match,
                                    StrokeHitBudget& budget) {
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
-  // Intersecting outlines needs an area in common. A negligible margin gives a line or a point one,
-  // and finds shapes that only touch the rectangle, like Chromium does.
+  // INVARIANT: Outlines intersect only if they share an area. Without a small margin, a line, a
+  // point or a shape that only touches the rectangle is missed, unlike in Chromium.
   constexpr double kTouchMargin = 1e-3;
   const Box2d testRect = match == RectMatch::Intersects ? rect.inflatedBy(kTouchMargin) : rect;
   Entity root = entity;
@@ -4615,11 +4614,11 @@ std::vector<Entity> RenderingContext::findIntersectingRect(const Box2d& rect) {
 
   std::vector<Entity> results;
 
-  // Brute-force scan in reverse draw order.
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
     const auto& instance = view.get<RenderingInstanceComponent>(*it);
-    // feImage fragment instances are drawn only into their fragment, not into the document.
+    // INVARIANT: feImage fragment instances are drawn only into their fragment, not into the
+    // document, so they must not be hit.
     if (instance.dataEntity == entt::null || instance.feImageFragment) {
       continue;
     }

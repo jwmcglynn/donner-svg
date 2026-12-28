@@ -4887,7 +4887,8 @@ size_t AssignWrappingLines(std::vector<WrappingGlyph>& flat, double measurePx,
       lastBreak.reset();
       emergencyBreak.reset();
     }
-    // An overflow retry visits the authored reset again on its newly assigned line.
+    // INVARIANT: Read the line at every visit, because an overflow retry visits the authored reset
+    // again on its newly assigned line.
     if (item.resetsBlock) {
       blockLine = line;
     }
@@ -5633,9 +5634,11 @@ void TextEngine::installFontMetricsProvider(Registry& registry, TextEngine& engi
     engine.pseudoFontCache_->clearMetrics();
   }
   if (!registry.ctx().contains<FontMetricsProvider>()) {
-    // Layout computed without fonts can hold sizes in font units from fallback metrics.
+    // INVARIANT: Discard layout computed without fonts, which can hold sizes in font units from
+    // fallback metrics.
     components::LayoutSystem::discardComputedLayout(registry);
-    // A build without text renders without a provider, so its next draw must prepare layout again.
+    // INVARIANT: A build without text renders without a provider, so its next draw must prepare
+    // layout again.
     if (auto* renderState = registry.ctx().find<components::RenderTreeState>();
         renderState && renderState->hasBeenBuilt) {
       renderState->requestFullStyleRecompute();
@@ -13104,7 +13107,6 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
   UTILS_RELEASE_ASSERT_MSG(textRootEntity != entt::null, "Text content element has no text root");
   const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(registry_);
 
-  // Return cached component if it already exists.
   if (const auto* existing =
           registry_.try_get<components::ComputedTextGeometryComponent>(textRootEntity)) {
     if (CanReuseGlyphGeometry(*existing, registry_, fontManager_, bitmapGlyphDecodeRevision())) {
@@ -13160,7 +13162,8 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
                           objectBoundingBoxSpanVisits_, work, previousClusterUnit);
   }
 
-  // The geometry pass can itself resolve a previously unseen scalable bitmap strike.
+  // INVARIANT: Read the revision after the geometry pass, which can itself resolve a previously
+  // unseen scalable bitmap strike.
   cache.bitmapGlyphDecodeRevision = bitmapGlyphDecodeRevision();
   BuildTextObjectBoundsIndex(registry_, textRootEntity, cache);
 

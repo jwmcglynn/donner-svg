@@ -297,7 +297,8 @@ std::vector<SVGGraphicsElement> SVGSVGElement::elementsMatchingRect(
   [[maybe_unused]] const auto access = handle_.writeAccess();
   std::vector<SVGGraphicsElement> result;
 
-  // Descendants of both this element and the reference element are below whichever is deeper.
+  // INVARIANT: Walk only below the deeper of the two, so that every result descends from this
+  // element and from the reference element.
   SVGElement root = *this;
   if (referenceElement && !IsInclusiveAncestor(*referenceElement, *this)) {
     if (!IsInclusiveAncestor(*this, *referenceElement)) {
