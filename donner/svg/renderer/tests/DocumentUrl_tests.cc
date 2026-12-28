@@ -17,6 +17,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
@@ -423,8 +424,8 @@ TEST_F(DocumentUrlTest, DomChangesFollowReferencesToTheDocument) {
   EXPECT_THAT(PixelAt(RenderDocumentWithActiveBackend(document), 5, 5), RgbaEq(255, 0, 0, 255));
   SVGElement red = document.querySelector("#g").value();
   SVGElement lime = document.querySelector("#h").value();
-  EXPECT_TRUE(red.setAttribute("id", "x").has_value());
-  EXPECT_TRUE(lime.setAttribute("id", "g").has_value());
+  EXPECT_THAT(red.setAttribute("id", "x"), Succeeds());
+  EXPECT_THAT(lime.setAttribute("id", "g"), Succeeds());
   EXPECT_THAT(PixelAt(RenderDocumentWithActiveBackend(document), 5, 5), IsLime());
 }
 
@@ -435,9 +436,9 @@ TEST_F(DocumentUrlTest, UseCanChangeBetweenTheDocumentAndAnother) {
                                kDocumentUrl);
   SVGElement use = document.querySelector("#u").value();
   EXPECT_THAT(PixelAt(RenderDocumentWithActiveBackend(document), 5, 5), IsBlue());
-  EXPECT_TRUE(use.setAttribute("href", "drawing.svg#b").has_value());
+  EXPECT_THAT(use.setAttribute("href", "drawing.svg#b"), Succeeds());
   EXPECT_THAT(PixelAt(RenderDocumentWithActiveBackend(document), 5, 5), IsLime());
-  EXPECT_TRUE(use.setAttribute("href", "other.svg#b").has_value());
+  EXPECT_THAT(use.setAttribute("href", "other.svg#b"), Succeeds());
   EXPECT_THAT(PixelAt(RenderDocumentWithActiveBackend(document), 5, 5), IsBlue());
   EXPECT_THAT(requests_, ElementsAre("other.svg"));
 }

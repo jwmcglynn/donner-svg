@@ -937,7 +937,7 @@ TEST_F(DonnerSvgToolFileTest, ReferencesThroughTheFileNameStayInTheDocument) {
     std::string error;
     const std::optional<DecodedGif> gif = DecodeGifForTesting(
         std::span(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()), &error);
-    ASSERT_TRUE(gif.has_value()) << error;
+    ASSERT_THAT(gif, testing::Ne(std::nullopt)) << error;
     ASSERT_THAT(gif->frames, testing::SizeIs(1));
     ExpectFrameIdentical(*gif, 0, expected);
   }
