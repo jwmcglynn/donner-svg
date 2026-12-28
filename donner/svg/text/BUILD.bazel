@@ -319,6 +319,15 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "line_break",
+    srcs = ["LineBreak.cc"],
+    hdrs = [
+        "LineBreak.h",
+        "LineBreakProperties.h",
+    ],
+)
+
+donner_cc_library(
     name = "text_transform",
     srcs = ["TextTransform.cc"],
     hdrs = [
@@ -659,6 +668,16 @@ donner_cc_test(
     data = ["tests/unicode/GraphemeBreakTest.txt"],
     deps = [
         ":grapheme_break",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "line_break_tests",
+    srcs = ["tests/LineBreak_tests.cc"],
+    data = ["tests/unicode/LineBreakTest.txt"],
+    deps = [
+        ":line_break",
         "@com_google_gtest//:gtest_main",
     ],
 )
