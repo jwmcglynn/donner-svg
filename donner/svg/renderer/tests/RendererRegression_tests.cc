@@ -18653,6 +18653,24 @@ TEST_F(RendererRegressionTests, CssMaskClipAndOriginKeywordsSelectTheirBox) {
   }
 }
 
+/// The `view-box` reference box starts at the origin of the coordinate system of the `viewBox`, not
+/// at its `min-x` and `min-y`. Here it spans 0 to 32 and the visible area 16 to 48.
+TEST_F(RendererRegressionTests, CssMaskViewBoxKeywordStartsAtTheOrigin) {
+  for (const char* style : {"mask-clip: view-box",
+                            "mask-clip: no-clip; mask-repeat: no-repeat; mask-origin: view-box"}) {
+    SCOPED_TRACE(style);
+    const RendererBitmap actual = RenderFullSvgDocument64(
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"
+             viewBox="16 16 32 32"><rect x="16" y="16" width="32" height="32" fill="#008000"
+             style="mask-image: linear-gradient(white, white); )svg") +
+        style + R"svg("/></svg>)svg");
+    EXPECT_THAT(PixelAt(actual, 16, 16), testing::ElementsAre(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 48, 16), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(actual, 16, 48), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(actual, 48, 48), testing::ElementsAre(0, 0, 0, 0));
+  }
+}
+
 TEST_F(RendererRegressionTests, CssMaskEmptyChildInsideSingleMaskDoesNotSuppressHost) {
   // An empty CSS-masked child inside a referenced `<mask>` must not leak its suppression draw
   // order out of the single-mask subtree and hide the referencing host element.
