@@ -386,6 +386,31 @@ bool EditorShell::synchronizeSourceBeforeSave(std::string* error, bool* retryWhe
   return true;
 }
 
+std::string EditorShell::refusedSourceTextError() const {
+  const std::optional<ParseDiagnostic>& parseError = app_.document().lastParseError();
+  if (!parseError.has_value()) {
+    return "Cannot save: the document could not apply the text in the source pane.";
+  }
+  return "Cannot save the text in the source pane: " + parseError->reason.str() + ".";
+}
+
+std::optional<std::string> EditorShell::prepareDocumentSaveSource(std::string* error,
+                                                                  bool* retryWhenReady) {
+  if (!synchronizeSourceBeforeSave(error, retryWhenReady)) {
+    return std::nullopt;
+  }
+  if (!app_.document().document().hasSourceStore()) {
+    *error = "The current document has no XML source store.";
+    return std::nullopt;
+  }
+  std::string source(app_.document().document().source());
+  if (textEditor_.getText() != source) {
+    *error = refusedSourceTextError();
+    return std::nullopt;
+  }
+  return source;
+}
+
 bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* retryWhenReady) {
   if (retryWhenReady != nullptr) {
     *retryWhenReady = false;
@@ -402,16 +427,13 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
     *error = "No SVG document is loaded.";
     return false;
   }
-  if (!synchronizeSourceBeforeSave(error, retryWhenReady)) {
-    return false;
-  }
-  if (!app_.document().document().hasSourceStore()) {
-    *error = "The current document has no XML source store.";
+  const std::optional<std::string> source = prepareDocumentSaveSource(error, retryWhenReady);
+  if (!source.has_value()) {
     return false;
   }
 
-  const DocumentSaveResult result = SaveSourceToPath(std::filesystem::path(std::string(path)),
-                                                     app_.document().document().source());
+  const DocumentSaveResult result =
+      SaveSourceToPath(std::filesystem::path(std::string(path)), *source);
   if (!result.ok()) {
     *error = result.message;
     return false;
@@ -421,8 +443,8 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
   // INVARIANT: Clear sample identity when the file obtains a backing path so the picker and
   // published active sample cannot display its old catalog identity.
   activeSampleId_.clear();
-  app_.setCleanSourceText(textEditor_.getText());
-  documentSyncController_.resetForLoadedDocument(textEditor_.getText());
+  app_.setCleanSourceText(*source);
+  documentSyncController_.resetForLoadedDocument(*source);
   dialogPresenter_.clearSaveFileError();
   updateWindowTitle();
   return true;
@@ -1248,10 +1270,7 @@ std::optional<std::string> EditorShell::prepareBrowserSaveSource(std::string* er
   if (saveTarget_ != SaveTarget::Document) {
     return prepareViewportExportSource(error, retry);
   }
-  if (synchronizeSourceBeforeSave(error, retry)) {
-    return std::string(app_.document().document().source());
-  }
-  return std::nullopt;
+  return prepareDocumentSaveSource(error, retry);
 }
 
 void EditorShell::servicePendingBrowserSave() {
@@ -1353,6 +1372,18 @@ void EditorShell::resetFileDialogInput() {
   }
 }
 
+bool EditorShell::rejectNativeSaveOfRefusedText() {
+  if (saveTarget_ != SaveTarget::Document || !documentSyncController_.hasRefusedSourceText() ||
+      textEditor_.isTextChanged() || documentSyncController_.hasPendingSourceTextSync()) {
+    return false;
+  }
+  dialogPresenter_.consumeSaveFileModalRequest();
+  nativeDialogs_.showSaveError(window_.rawHandle(), refusedSourceTextError());
+  resetFileDialogInput();
+  window_.wakeEventLoop();
+  return true;
+}
+
 void EditorShell::serviceNativeDialogs() {
   if (discardDisabledFileDialogRequests()) {
     return;
@@ -1387,7 +1418,7 @@ void EditorShell::serviceNativeDialogs() {
     window_.wakeEventLoop();
   }
 
-  if (dialogPresenter_.saveFileModalRequested()) {
+  if (dialogPresenter_.saveFileModalRequested() && !rejectNativeSaveOfRefusedText()) {
     const std::string suggested = dialogPresenter_.pendingSaveFilePath();
     dialogPresenter_.consumeSaveFileModalRequest();
     const std::optional<std::string> suggestedOpt =

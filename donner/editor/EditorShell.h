@@ -576,6 +576,16 @@ private:
   std::optional<float> nextSessionRecordingWake() const;
   std::optional<float> nextSessionCountdownWake() const;
   bool synchronizeSourceBeforeSave(std::string* error, bool* retryWhenReady = nullptr);
+  /// Apply pending edits and return the source text that a save of the document writes. Fails if
+  /// the document does not hold the text in the source pane, because a save would lose that text.
+  /// @param error Set to the reason if there is no text to write.
+  /// @param retryWhenReady Set to true if the same call can succeed later without a user action.
+  std::optional<std::string> prepareDocumentSaveSource(std::string* error, bool* retryWhenReady);
+  /// Why the text in the source pane cannot be saved while the document does not hold it.
+  [[nodiscard]] std::string refusedSourceTextError() const;
+  /// Reject a save request in a native alert, instead of asking for a path, if the document refused
+  /// the text in the source pane.
+  bool rejectNativeSaveOfRefusedText();
   void updateWindowTitle();
   void requestHistoryAction(HistoryAction action);
   void applyPendingHistoryActions();

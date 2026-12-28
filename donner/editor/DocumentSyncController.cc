@@ -447,8 +447,8 @@ void DocumentSyncController::handleTextEdits(EditorApp& app, TextEditor& textEdi
     std::vector<SourceEditIntent> editIntents = textEditor.takePendingSourceEditIntents();
     const std::size_t cursorOffset =
         textEditor.getByteOffsetAtCoordinates(textEditor.getCursorPosition());
-    // The cursor stays in the same stylesheet through a typing burst. Tokenize again only
-    // after the idle boundary, including when the user resumes an incomplete CSS rule.
+    // INVARIANT: The cursor stays in the same stylesheet through a typing burst. Tokenize again
+    // only after the idle boundary, including when the user resumes an incomplete CSS rule.
     const bool stylesheetEdit =
         stylesheetEditBurst_ || IsCursorInStylesheetText(newSource, cursorOffset);
     pendingSourceEditIntents_.insert(pendingSourceEditIntents_.end(),
@@ -457,7 +457,8 @@ void DocumentSyncController::handleTextEdits(EditorApp& app, TextEditor& textEdi
     app.syncDirtyFromSource(newSource);
     textEditor.resetTextChanged();
 
-    if (!textDispatchThrottled_ || stylesheetEditBurst_ || stylesheetEdit) {
+    if (!textDispatchThrottled_ || stylesheetEditBurst_ || stylesheetEdit ||
+        deltaSeconds >= kTextChangeDebounceSeconds) {
       dispatchTextChange(app, newSource);
       textDispatchThrottled_ = true;
       textChangePending_ = false;
