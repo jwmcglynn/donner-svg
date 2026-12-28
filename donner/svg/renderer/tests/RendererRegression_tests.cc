@@ -16785,6 +16785,9 @@ TEST_F(RendererRegressionTests, MaskWithAGradientThatCannotBeEvaluatedDoesNotSho
        R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1e20"
               fx="9e19" fy="0"><stop stop-color="white"/><stop offset="0.4"/>
               <stop offset="1"/></radialGradient>)svg"},
+      {"radial_with_a_product_of_squares_past_float",
+       R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="1e10" cy="0" r="2e10">
+              <stop/><stop offset="1"/></radialGradient>)svg"},
       {"shape_with_a_small_transform",
        R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"><stop/>
               <stop offset="1"/></linearGradient>)svg",

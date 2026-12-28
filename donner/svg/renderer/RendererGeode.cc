@@ -1172,21 +1172,18 @@ bool FitsGradientShader(const geode::LinearGradientParams& gradient, const Box2d
          FitsShaderFloat(gradient.startGrad.length());
 }
 
-/// \ref FitsGradientShader for a radial gradient. Between two circles with one center, the shader
-/// divides a distance by a radius. Between others, it solves a quadratic equation, whose terms are
-/// products of four lengths.
+/// \ref FitsGradientShader for a radial gradient. The shader solves a quadratic equation, whose
+/// terms are products of four lengths. Only the pipeline for a single fill has a shorter way for
+/// two circles with one center, so it is not relied on.
 bool FitsGradientShader(const geode::RadialGradientParams& gradient, const Box2d& pathBounds) {
   const double offset = (gradient.center - gradient.focalCenter).length();
   const double growth = gradient.radius - gradient.focalRadius;
   const double reach = GradientReach(gradient.gradientFromPath, pathBounds, gradient.focalCenter);
-  if (!FitsShaderFloat(gradient.center.length()) || !FitsShaderFloat(gradient.radius) ||
-      !FitsShaderFloat(gradient.focalRadius) || !FitsShaderFloat(reach * reach)) {
-    return false;
-  }
   const double growthSquared = offset * offset + growth * growth;
   const double reachSquared = reach * reach + gradient.focalRadius * gradient.focalRadius;
-  return offset == 0.0 || (FitsShaderFloat(growthSquared) && FitsShaderFloat(reachSquared) &&
-                           FitsShaderFloat(growthSquared * reachSquared));
+  return FitsShaderFloat(gradient.center.length()) && FitsShaderFloat(gradient.radius) &&
+         FitsShaderFloat(growthSquared) && FitsShaderFloat(reachSquared) &&
+         FitsShaderFloat(growthSquared * reachSquared);
 }
 
 struct RendererGeodeTextureKey {
