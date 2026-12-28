@@ -58,6 +58,12 @@ public:
     return Run(kFunction, context, self, {argv, static_cast<std::size_t>(argc)}, index);
   }
 
+  /// Give back the memory of the converted arguments.
+  ~DomCall() { objects_.releaseArgumentBytes(argumentBytes_); }
+
+  DomCall(const DomCall&) = delete;
+  DomCall& operator=(const DomCall&) = delete;
+
   /// Context of the engine.
   JSContext* context() const { return context_; }
   /// Objects of the elements.
@@ -86,7 +92,8 @@ public:
   /// Check that the function was called on the object of the document. If not, throws.
   bool isThisDocument();
 
-  /// Convert an argument to a string. If that fails, throws and returns nothing.
+  /// Convert an argument to a string. If that fails, or if the arguments of all running calls take
+  /// too much memory, throws and returns nothing.
   std::optional<std::string> text(std::size_t index);
 
   /// Same as \ref text, but `null` and `undefined` become an empty string.
@@ -162,6 +169,7 @@ private:
   JSValueConst self_;
   std::span<JSValueConst> arguments_;
   int functionIndex_;
+  std::size_t argumentBytes_ = 0;
 };
 
 }  // namespace donner::script

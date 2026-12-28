@@ -514,23 +514,41 @@ TEST_F(DomBindingsTest, ShallowCloneCountsOnlyOneElement) {
               IsError(ScriptErrorType::WriteLimit));
 }
 
-/// The names count while they are copied, also if the call then fails because one of them is wrong.
-TEST_F(DomBindingsTest, WriteLimitCountsClassNamesBeforeTheyAreUsed) {
+/// One long string takes memory again for each argument that a function copies.
+TEST_F(DomBindingsTest, MemoryLimitCountsCopiesOfArguments) {
   for (const char* function : {"add", "remove"}) {
     SCOPED_TRACE(function);
-    ScriptOptions options = TestOptions();
-    options.limits.writtenBytes = 10'000;
-    load(R"(<g id="a"/>)", std::move(options));
+    load(R"(<g id="a"/>)");
     const std::string call = "document.getElementById('a').classList." + std::string(function);
-    EXPECT_THAT(run("const names = (n) => Array(n).fill('x'.repeat(100));"
-                    "try { " +
+    EXPECT_THAT(run("const names = (n) => Array(n).fill('x'.repeat(1000000));"
+                    "for (let i = 0; i < 5; ++i) {"
+                    "  try { " +
                     call +
-                    "('', ...names(90)); throw 'no error'; }"
-                    "catch (e) { if (e.name != 'SyntaxError') throw e; }"),
+                    "('', ...names(10)); throw 'no error'; }"
+                    "  catch (e) { if (e.name != 'SyntaxError') throw e; }"
+                    "}"),
                 Eq(std::nullopt));
-    EXPECT_THAT(run(call + "('', ...names(110))"), IsError(ScriptErrorType::WriteLimit));
+    EXPECT_THAT(run(call + "('', ...names(20))"), IsError(ScriptErrorType::MemoryLimit));
   }
 }
+
+/// Calls of functions that convert a long argument and then another one, which can run a script.
+class DomArgumentMemoryTest : public DomBindingsTest,
+                              public testing::WithParamInterface<std::string_view> {};
+
+TEST_P(DomArgumentMemoryTest, CallsInsideOfCallsReachTheLimit) {
+  load(R"(<g id="a"/>)");
+  EXPECT_THAT(run("const a = document.getElementById('a'); const text = 'x'.repeat(1000000);"
+                  "const nested = { toString() { " +
+                  std::string(GetParam()) + "; return 'x'; } };" + std::string(GetParam())),
+              IsError(ScriptErrorType::MemoryLimit));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Functions, DomArgumentMemoryTest,
+    testing::Values("a.setAttribute(text, nested)", "a.setAttributeNS(text, nested, '')",
+                    "a.getAttributeNS(text, nested)", "a.classList.add(text, nested)",
+                    "a.style.setProperty(text, nested)", "document.createElementNS(text, nested)"));
 
 /// A script cannot go on after a limit by catching the error of a DOM function.
 TEST_F(DomBindingsTest, ScriptCannotCatchALimit) {

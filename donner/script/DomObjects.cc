@@ -152,6 +152,15 @@ bool DomObjects::reserveNodes(JSContext* context, const svg::SVGDocument& docume
   return true;
 }
 
+bool DomObjects::reserveArgumentBytes(std::size_t bytes) {
+  if (bytes > engine_->limits().memoryBytes - argumentBytes_) {
+    engine_->reachLimit(ScriptErrorType::MemoryLimit);
+    return false;
+  }
+  argumentBytes_ += bytes;
+  return true;
+}
+
 DomObjects::RemovedTrees DomObjects::removedTrees(const svg::SVGDocument& document) const {
   std::vector<Node*> nodes;
   std::vector<const svg::SVGElementRef*> elements;

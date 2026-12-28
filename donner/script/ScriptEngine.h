@@ -19,7 +19,9 @@ namespace donner::script {
 
 /// What scripts can use before they are ended. See \ref ScriptEngine.
 struct ScriptLimits {
-  std::size_t memoryBytes = 16 * 1024 * 1024;  ///< Memory of the engine and all of its objects.
+  /// Memory of the engine and all of its objects. The copies that DOM functions make of their
+  /// arguments have the same limit, but are counted separately.
+  std::size_t memoryBytes = 16 * 1024 * 1024;
 
   /// Native stack, for functions that call each other. The thread that enters the engine must have
   /// more stack than this left.

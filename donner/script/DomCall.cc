@@ -100,6 +100,15 @@ std::optional<std::string> DomCall::text(std::size_t index) {
   if (characters == nullptr) {
     return std::nullopt;
   }
+  // INVARIANT: Count the text before copying it. The memory limit of the engine does not include
+  // the copy, and a script can pass one long string many times, also in calls inside of calls.
+  const std::size_t bytes = length + sizeof(std::string);
+  if (!objects_.reserveArgumentBytes(bytes)) {
+    JS_FreeCString(context_, characters);
+    ThrowLimit(context_);
+    return std::nullopt;
+  }
+  argumentBytes_ += bytes;
   std::string result(characters, length);
   JS_FreeCString(context_, characters);
   ReplaceLoneSurrogates(result);

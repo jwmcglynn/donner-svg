@@ -142,6 +142,18 @@ public:
   bool reserveNodes(JSContext* context, const svg::SVGDocument& document, std::size_t count);
 
   /**
+   * Count the copy of an argument that a running call makes. Reaches
+   * \ref ScriptErrorType::MemoryLimit if the copies of all running calls take too much memory.
+   *
+   * @param bytes Size of the copy.
+   * @return Whether the call can make it. If so, it has to call \ref releaseArgumentBytes later.
+   */
+  bool reserveArgumentBytes(std::size_t bytes);
+
+  /// Count the copies of arguments of a call that ends. \p bytes is their size.
+  void releaseArgumentBytes(std::size_t bytes) { argumentBytes_ -= bytes; }
+
+  /**
    * Free the removed trees that neither scripts nor C++ code can reach.
    *
    * The caller must not hold access to the document.
@@ -198,6 +210,7 @@ private:
   /// Number of nodes in the document, or more. \ref reserveNodes counts them only if it has to, so
   /// nodes that other code added since the last count are missing.
   std::size_t maximumNodeCount_;
+  std::size_t argumentBytes_ = 0;  ///< Size of the arguments that running calls have copied.
   ScriptEngine* engine_ = nullptr;
   std::size_t maximumNodes_ = 0;
   std::size_t collectAtBytes_ = 0;  ///< Memory use at which \ref wrap calls \ref collect.
