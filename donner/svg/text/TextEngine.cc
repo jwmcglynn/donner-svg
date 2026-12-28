@@ -10354,9 +10354,10 @@ private:
   }
 
   /// True when this span's first glyph cannot continue the line earlier spans left: a text path
-  /// run ends the flow, or the span starts with an absolute inline-axis position.
+  /// run ends the flow, the text after the `::first-line` starts here, or the span starts with an
+  /// absolute inline-axis position.
   bool startsFreshWrapLine(const SpanState& state) const {
-    if (runs_.empty() || runs_.back().onPath) {
+    if (runs_.empty() || runs_.back().onPath || state.span->forceWrapBreakBefore) {
       return true;
     }
     const bool startsHere =
