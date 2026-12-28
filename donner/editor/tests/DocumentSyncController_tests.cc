@@ -1125,6 +1125,22 @@ TEST_F(DocumentSyncControllerTest, IndentedPasteAndItsUndoApplyInPlace) {
   file.expectEditAppliesInPlace(kGroupSvg);
 }
 
+// A save passes a long time step to dispatch all text at once.
+TEST_F(DocumentSyncControllerTest, LongTimeStepDispatchesTextTypedDuringTheThrottle) {
+  OpenedFile file(kTrivialSvg);
+  ASSERT_NO_FATAL_FAILURE(file.select("red"));
+  file.textEditor.insertText("blue");
+  file.controller.handleTextEdits(file.app, file.textEditor, /*deltaSeconds=*/0.0f);
+  ASSERT_NO_FATAL_FAILURE(file.select("blue"));
+  file.textEditor.insertText("green");
+
+  file.controller.handleTextEdits(file.app, file.textEditor, /*deltaSeconds=*/1.0f);
+
+  EXPECT_THAT(file.controller.hasPendingSourceTextSync(), testing::IsFalse());
+  EXPECT_THAT(file.app.document().document().source(),
+              testing::Eq(WithReplacement(std::string(kTrivialSvg), "red", "green")));
+}
+
 TEST_F(DocumentSyncControllerTest, UndoToBaselineClearsDirtyFlagWhenSourceHasTrailingNewline) {
   // If the pane lost the final newline, its text would never equal the clean source, and the dirty
   // flag would stay on after an undo that restores the source.

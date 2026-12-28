@@ -875,6 +875,132 @@ TEST(EditorShellTest, Utf16FileOpensAsTheTextOfTheDocument) {
   ExpectEditAppliesInPlaceAndSaves(shell, path, source);
 }
 
+constexpr std::string_view kTooManyPaths = "<path/><path/><path/><path/>";
+
+/// Type text in the source pane that the document refuses at its limit of nodes.
+void TypeRefusedSourceText(EditorShell& shell) {
+  EditorShellTestAccess::App(shell).document().document().xmlDocument().setSourceEditTreeLimits(
+      /*maximumTreeNodes=*/4, /*maximumTreeDepth=*/8);
+  ReplaceInSourcePane(shell, R"(<rect id="r" fill="red"/>)",
+                      R"(<rect id="r" fill="red"/>)" + std::string(kTooManyPaths));
+}
+
+TEST(EditorShellTest, NoSaveWritesOrDropsRefusedSourceText) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  const std::string saved = std::string(kRedRectSvg) + "\n";
+  const std::filesystem::path path = TempPathForTest("opened.svg");
+  const std::filesystem::path otherPath = TempPathForTest("other.svg");
+  WriteTextFile(path, saved);
+  WriteTextFile(otherPath, "other file");
+  EditorShell shell(window, OptionsWithSource(saved, path.string()));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_NO_FATAL_FAILURE(TypeRefusedSourceText(shell));
+  const std::string typed = EditorShellTestAccess::Source(shell).getText();
+
+  const auto expectNothingSaved = [&](std::string_view error) {
+    EXPECT_THAT(error, testing::HasSubstr("tree-node limit"));
+    EXPECT_THAT(ReadTextFile(path), testing::Eq(saved));
+    EXPECT_THAT(ReadTextFile(otherPath), testing::Eq("other file"));
+    EXPECT_THAT(app.isDirty(), testing::IsTrue());
+    EXPECT_THAT(app.cleanSourceText(), testing::Eq(saved));
+    EXPECT_THAT(app.currentFilePath(), testing::Optional(path.string()));
+    EXPECT_THAT(EditorShellTestAccess::Source(shell).getText(), testing::Eq(typed));
+  };
+  {
+    SCOPED_TRACE("save");
+    std::string error;
+    EXPECT_THAT(EditorShellTestAccess::TrySavePath(shell, path.string(), &error),
+                testing::IsFalse());
+    expectNothingSaved(error);
+  }
+  {
+    SCOPED_TRACE("save as");
+    std::string error;
+    EXPECT_THAT(EditorShellTestAccess::TrySavePath(shell, otherPath.string(), &error),
+                testing::IsFalse());
+    expectNothingSaved(error);
+  }
+  {
+    SCOPED_TRACE("native save panel");
+    std::string error;
+    EditorShellTestAccess::QueueNativeSaveSelection(shell, otherPath.string());
+    EXPECT_THAT(EditorShellTestAccess::TryPendingNativeSave(shell, &error),
+                testing::Eq(EditorShellTestAccess::NativeSaveOutcome::Failed));
+    expectNothingSaved(error);
+  }
+  {
+    SCOPED_TRACE("browser save");
+    std::string error;
+    EXPECT_THAT(EditorShellTestAccess::PrepareBrowserSaveSource(shell, &error),
+                testing::Eq(std::nullopt));
+    expectNothingSaved(error);
+  }
+}
+
+TEST(EditorShellTest, SaveRequestForRefusedSourceTextAsksWithTheError) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  const std::filesystem::path path = TempPathForTest("opened.svg");
+  WriteTextFile(path, kRedRectSvg);
+  EditorShell shell(window, OptionsWithSource(kRedRectSvg, path.string()));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  ASSERT_NO_FATAL_FAILURE(TypeRefusedSourceText(shell));
+
+  EditorShellTestAccess::RequestSave(shell);
+
+  EXPECT_THAT(ReadTextFile(path), testing::Eq(kRedRectSvg));
+  EXPECT_THAT(EditorShellTestAccess::App(shell).isDirty(), testing::IsTrue());
+  EXPECT_THAT(EditorShellTestAccess::SaveFileModalRequested(shell), testing::IsTrue());
+}
+
+TEST(EditorShellTest, SaveWorksAfterRefusedSourceTextIsCorrected) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  const std::filesystem::path path = TempPathForTest("opened.svg");
+  WriteTextFile(path, kRedRectSvg);
+  EditorShell shell(window, OptionsWithSource(kRedRectSvg, path.string()));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  ASSERT_NO_FATAL_FAILURE(TypeRefusedSourceText(shell));
+  std::string error;
+  EXPECT_THAT(EditorShellTestAccess::TrySavePath(shell, path.string(), &error), testing::IsFalse());
+
+  ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, kTooManyPaths, "<path/>"));
+  error.clear();
+  EXPECT_THAT(EditorShellTestAccess::TrySavePath(shell, path.string(), &error), testing::IsTrue())
+      << error;
+
+  EXPECT_THAT(ReadTextFile(path), testing::HasSubstr("/><path/></svg>"));
+  EXPECT_THAT(ReadTextFile(path), testing::Eq(EditorShellTestAccess::Source(shell).getText()));
+  EXPECT_THAT(EditorShellTestAccess::App(shell).isDirty(), testing::IsFalse());
+}
+
+TEST(EditorShellTest, MalformedSourceTextSavesAsTyped) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  const std::filesystem::path path = TempPathForTest("opened.svg");
+  EditorShell shell(window, OptionsWithSource(kRedRectSvg, path.string()));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, R"(fill="red")", R"(fill="red)"));
+  const std::string typed = EditorShellTestAccess::Source(shell).getText();
+
+  std::string error;
+  EXPECT_THAT(EditorShellTestAccess::TrySavePath(shell, path.string(), &error), testing::IsTrue())
+      << error;
+
+  EXPECT_THAT(ReadTextFile(path), testing::Eq(typed));
+  EXPECT_THAT(EditorShellTestAccess::Source(shell).getText(), testing::Eq(typed));
+}
+
 TEST(EditorShellTest, GroupDispatchFlushesAtomicallyAndDeferredSampleWaitsForQueuedEdits) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
