@@ -60,4 +60,16 @@ TEST(CursorTest, OstreamOutput) {
   EXPECT_THAT(cursor, ToStringIs("url(first.cur) 3 4, url(second.cur), pointer"));
 }
 
+TEST(CursorTest, OstreamOutputForImageSet) {
+  Cursor cursor;
+  cursor.images.push_back(CursorImage{
+      .hotspot = Vector2d(1.5, 2.0),
+      .imageSet = {{.url = RcString("a.png")},
+                   {.url = RcString("b.png"), .resolution = 2.5, .type = RcString("image/png")}}});
+
+  EXPECT_THAT(
+      cursor,
+      ToStringIs("image-set(url(a.png), url(b.png) 2.5dppx type(\"image/png\")) 1.5 2, auto"));
+}
+
 }  // namespace donner::svg
