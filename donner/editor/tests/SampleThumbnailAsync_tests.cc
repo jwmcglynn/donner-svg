@@ -9,8 +9,10 @@
 #include <cstdint>
 #include <functional>
 #include <future>
+#include <ios>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -30,6 +32,21 @@
 #include "donner/svg/resources/FontManager.h"
 
 namespace donner::editor {
+
+void PrintTo(const SampleThumbnailRenderStats& stats, std::ostream* os) {
+  *os << std::boolalpha << "{requested=" << stats.requested << ", started=" << stats.started
+      << ", completed=" << stats.completed << ", rendered=" << stats.rendered
+      << ", cancelled=" << stats.cancelled << ", readbackCount=" << stats.readbackCount
+      << ", offscreenRendererCreations=" << stats.offscreenRendererCreations
+      << ", offscreenRendererConstructionStarts=" << stats.offscreenRendererConstructionStarts
+      << ", offscreenRendererConstructionBlocked=" << stats.offscreenRendererConstructionBlocked
+      << ", offscreenRendererConstructionHoldExpired="
+      << stats.offscreenRendererConstructionHoldExpired
+      << ", foregroundHandoffWaits=" << stats.foregroundHandoffWaits
+      << ", firstAttemptCompleted=" << stats.firstAttemptCompleted << ", pending=" << stats.pending
+      << ", active=" << stats.active << ", resultReady=" << stats.resultReady << '}';
+}
+
 namespace {
 
 using namespace std::chrono_literals;
@@ -145,6 +162,32 @@ public:
 private:
   const svg::FontFamilyProvider* previous_ = nullptr;
 };
+
+/// Matches \ref SampleThumbnailRenderStats once `count` thumbnail attempts have completed.
+auto ThumbnailsCompleted(std::uint64_t count) {
+  return testing::Field("completed", &SampleThumbnailRenderStats::completed, count);
+}
+
+/// Matches \ref SampleThumbnailRenderStats while a test holds the creation of a renderer.
+auto RendererCreationHeld() {
+  return testing::Field("offscreenRendererConstructionBlocked",
+                        &SampleThumbnailRenderStats::offscreenRendererConstructionBlocked, true);
+}
+
+/// Waits under the stall guard until the thumbnail counters of `renderer` match `expected`.
+///
+/// @return The last counters read. Assert them against the same matcher, so that a wait that ran
+///     out prints every counter.
+SampleThumbnailRenderStats WaitForThumbnailStats(
+    const RenderWorker& renderer,
+    const testing::Matcher<const SampleThumbnailRenderStats&>& expected) {
+  SampleThumbnailRenderStats stats;
+  WaitUntil([&] {
+    stats = renderer.sampleThumbnailRenderStats();
+    return expected.Matches(stats);
+  });
+  return stats;
+}
 
 constexpr std::string_view kRedSvg = R"svg(
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24">
@@ -511,9 +554,9 @@ TEST(SampleThumbnailAsyncTest, FirstOffscreenCreationCompletesBeforeForegroundHa
   renderer.cancelSampleThumbnailWork();
   renderer.requestRender(mainRequest);
   gate->release.store(true, std::memory_order_release);
-  ASSERT_TRUE(WaitUntil([&] { return renderer.sampleThumbnailRenderStats().completed == 1u; }));
 
-  const SampleThumbnailRenderStats stats = renderer.sampleThumbnailRenderStats();
+  const SampleThumbnailRenderStats stats = WaitForThumbnailStats(renderer, ThumbnailsCompleted(1));
+  ASSERT_THAT(stats, ThumbnailsCompleted(1));
   EXPECT_EQ(stats.foregroundHandoffWaits, 1u);
   EXPECT_TRUE(stats.firstAttemptCompleted);
 
@@ -542,9 +585,8 @@ TEST(SampleThumbnailAsyncTest, HeldRendererCreationResumesWhenForegroundRequestA
   RenderWorker renderer;
   renderer.setSampleThumbnailRendererCreationPlanForTesting(1, tests::kUnelapsedDelay);
   ASSERT_TRUE(renderer.requestSampleThumbnail(ThumbnailRequest(53u, kRedSvg, thumbnailRoot)));
-  ASSERT_TRUE(WaitUntil([&] {
-    return renderer.sampleThumbnailRenderStats().offscreenRendererConstructionBlocked;
-  })) << "The planned renderer creation was not held";
+  ASSERT_THAT(WaitForThumbnailStats(renderer, RendererCreationHeld()), RendererCreationHeld())
+      << "The planned renderer creation was not held";
 
   RenderRequest mainRequest(documentRenderer, document);
   mainRequest.version = 3u;
@@ -578,9 +620,8 @@ TEST(SampleThumbnailAsyncTest, HeldRendererCreationResumesOnShutdown) {
   RenderWorker renderer;
   renderer.setSampleThumbnailRendererCreationPlanForTesting(1, tests::kUnelapsedDelay);
   ASSERT_TRUE(renderer.requestSampleThumbnail(ThumbnailRequest(54u, kRedSvg, thumbnailRoot)));
-  ASSERT_TRUE(WaitUntil([&] {
-    return renderer.sampleThumbnailRenderStats().offscreenRendererConstructionBlocked;
-  })) << "The planned renderer creation was not held";
+  ASSERT_THAT(WaitForThumbnailStats(renderer, RendererCreationHeld()), RendererCreationHeld())
+      << "The planned renderer creation was not held";
 
   renderer.shutdown();
 
@@ -597,9 +638,9 @@ TEST(SampleThumbnailAsyncTest, HeldRendererCreationWithoutForegroundRequestCount
   RenderWorker renderer;
   renderer.setSampleThumbnailRendererCreationPlanForTesting(1, 1ms);
   ASSERT_TRUE(renderer.requestSampleThumbnail(ThumbnailRequest(55u, kRedSvg, thumbnailRoot)));
-  ASSERT_TRUE(WaitUntil([&] { return renderer.sampleThumbnailRenderStats().completed == 1u; }));
 
-  const SampleThumbnailRenderStats stats = renderer.sampleThumbnailRenderStats();
+  const SampleThumbnailRenderStats stats = WaitForThumbnailStats(renderer, ThumbnailsCompleted(1));
+  ASSERT_THAT(stats, ThumbnailsCompleted(1));
   EXPECT_TRUE(stats.offscreenRendererConstructionHoldExpired);
   EXPECT_EQ(stats.foregroundHandoffWaits, 0u);
 }
