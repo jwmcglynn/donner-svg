@@ -267,5 +267,55 @@ TEST(SVGBidiTextTests, RtlTextOnAClosedPathEndsAtItsStart) {
   EXPECT_THAT(text.cells[1].start.y, Gt(150.0));
 }
 
+TEST(SVGBidiTextTests, TextBesideAPathIsReordered) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The path is at y 150 and ends at (400, 150).
+  const auto layOut = [](std::string_view attributes) {
+    return LayOut("x='50' y='40' " + std::string(attributes),
+                  "ab CD<textPath href='#p'>EF</textPath>GH ij");
+  };
+  EXPECT_THAT(layOut("").visualLines("ab CDEFGH ij"), ElementsAre("abDC", "FEHGij"));
+  EXPECT_THAT(layOut("direction='rtl'").inlineSpan(0, 5).second, DoubleNear(50.0, 1e-6))
+      << "the text before the path anchors on its own";
+}
+
+TEST(SVGBidiTextTests, FirstCharacterAfterAPathStartsAtThePathEnd) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // SVG 2 places the first character after the path in logical order, here `G`, whose cell starts
+  // at its right edge.
+  const TextGeometry text = LayOut("x='50' y='40'", "<textPath href='#p'>ab</textPath>GH ij");
+  EXPECT_THAT(text.cells[2].end, Vector2Near(400.0, 150.0));
+  EXPECT_THAT(text.cells[3].start.x, DoubleNear(400.0, 1e-6)) << "H is left of G";
+}
+
+TEST(SVGBidiTextTests, ShiftsAroundAPathMatchLeftToRightText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // An absolute y keeps the flat pen's x, which passes the text on the path. The trailing capital
+  // letter turns on reordering without changing the text before it.
+  const auto layOut = [](std::string_view tail) {
+    return LayOut(
+        "x='50' y='40' dx='3'",
+        "ab<textPath href='#p'><tspan dx='5' dy='7'>cd</tspan></textPath><tspan y='80' dx='11'>ef" +
+            std::string(tail) + "</tspan>");
+  };
+  const TextGeometry plain = layOut("");
+  const TextGeometry mixed = layOut("G");
+  ASSERT_THAT(plain.cells, testing::SizeIs(6));
+  ASSERT_THAT(mixed.cells, testing::SizeIs(7));
+  for (std::size_t index = 0; index < plain.cells.size(); ++index) {
+    SCOPED_TRACE(index);
+    EXPECT_THAT(mixed.cells[index].start,
+                Vector2Near(plain.cells[index].start.x, plain.cells[index].start.y));
+  }
+}
+
+TEST(SVGBidiTextTests, ShiftOfAnEarlierRtlChunkIsNotRepeated) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const TextGeometry text =
+      LayOut("direction='rtl' x='200' y='20' dx='5'", "ab<tspan y='60'>cd</tspan>");
+  EXPECT_THAT(text.inlineSpan(0, 2).second, DoubleNear(205.0, 1e-6));
+  EXPECT_THAT(text.inlineSpan(2, 2).second, DoubleNear(text.inlineSpan(0, 2).first, 1e-6));
+}
+
 }  // namespace
 }  // namespace donner::svg

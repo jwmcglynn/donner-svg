@@ -5284,7 +5284,8 @@ public:
     if (!ordinaryScope(text, params)) {
       return true;
     }
-    pathOnly_ = std::any_of(text.spans.begin(), text.spans.end(),
+    pathOnly_ = hasLengthOwner(text, params) &&
+                std::any_of(text.spans.begin(), text.spans.end(),
                             [](const TextSpan& span) { return span.pathSpline.has_value(); });
     vertical_ = isVertical(params.writingMode);
     writingMode_ = params.writingMode;
@@ -5391,6 +5392,18 @@ public:
     return result;
   }
 
+  /// Whether any character of \p span, at index \p spanIndex, has an absolute x, and an absolute y.
+  std::pair<bool, bool> absoluteAxes(const TextSpan& span, size_t spanIndex) const {
+    std::pair<bool, bool> result;
+    for (size_t index = spans[spanIndex].first; index < spans[spanIndex].end; ++index) {
+      if (!BidiParagraph::IsControl(characters[index].codepoint)) {
+        result.first |= hasAbsoluteX(span, characters[index].position);
+        result.second |= hasAbsoluteY(span, characters[index].position);
+      }
+    }
+    return result;
+  }
+
   bool appliesToSpan(const TextSpan& span) const { return enabled && spanInScope(span); }
 
   bool appliesToFlatText() const { return enabled && !pathOnly_; }
@@ -5418,7 +5431,8 @@ private:
     size_t count = 0;
   };
 
-  /// Each path is a separate bidi scope. Flat spans keep their existing continuation pen.
+  /// Whether only text on a path is reordered. `textLength` over text that mixes a path with flat
+  /// text measures the flat pen in source order.
   bool pathOnly_ = false;
   bool vertical_ = false;
   WritingMode writingMode_ = WritingMode::HorizontalTb;
@@ -5437,7 +5451,7 @@ private:
   bool ordinaryScope(const components::ComputedTextComponent& text,
                      const TextLayoutParams& params) const {
     const bool vertical = isVertical(params.writingMode);
-    if (vertical && hasVerticalLengthOwner(text, params)) {
+    if (vertical && hasLengthOwner(text, params)) {
       return false;
     }
     return params.inlineSizePx <= 0 &&
@@ -5448,8 +5462,8 @@ private:
            });
   }
 
-  bool hasVerticalLengthOwner(const components::ComputedTextComponent& text,
-                              const TextLayoutParams& params) const {
+  bool hasLengthOwner(const components::ComputedTextComponent& text,
+                      const TextLayoutParams& params) const {
     if (params.textLength && params.textLength->value >= 0) {
       return true;
     }
@@ -5771,11 +5785,18 @@ private:
     return first;
   }
 
+  static bool hasAbsoluteX(const TextSpan& span, size_t index) {
+    return index < span.xList.size() && span.xList[index].has_value();
+  }
+
+  /// A `y` on a horizontal path has no effect.
+  bool hasAbsoluteY(const TextSpan& span, size_t index) const {
+    return !(span.pathSpline && !vertical_) && index < span.yList.size() &&
+           span.yList[index].has_value();
+  }
+
   bool hasAbsolutePosition(const TextSpan& span, size_t index) const {
-    const bool x = index < span.xList.size() && span.xList[index].has_value();
-    const bool y = !(span.pathSpline && !vertical_) && index < span.yList.size() &&
-                   span.yList[index].has_value();
-    return x || y;
+    return hasAbsoluteX(span, index) || hasAbsoluteY(span, index);
   }
 
   bool startsParagraph(const TextSpan& span, size_t byte, size_t position, char32_t cp,
@@ -6015,10 +6036,10 @@ private:
                    ? list[index]->toPixels(params.viewBox, metrics, extent)
                    : 0.0;
       };
-      if (index < span.xList.size() && span.xList[index]) {
+      if (hasAbsoluteX(span, index)) {
         dx = 0;
       }
-      if (index < span.yList.size() && span.yList[index]) {
+      if (hasAbsoluteY(span, index)) {
         dy = 0;
       }
       dx += value(span.dxList, Lengthd::Extent::X);
@@ -9045,6 +9066,19 @@ private:
     }
   }
 
+  /// Records how a path span moves the flat pen. Must run before the pen advances past the span.
+  void recordBidiPathPen(const SpanState& state) {
+    if (!normalBidi_.appliesToFlatText()) {
+      return;
+    }
+    const Vector2d start = haveCurrentPosition_
+                               ? Vector2d(currentPenX_, currentPenY_ - previousDefaultY_)
+                               : Vector2d::Zero();
+    const Vector2d end(state.penX, state.penY - state.defaultY);
+    const auto [absoluteX, absoluteY] = normalBidi_.absoluteAxes(*state.span, runs_.size());
+    bidiPathPens_.push_back({runs_.size(), start, end, absoluteX, absoluteY});
+  }
+
   void stageTextPathSpan(SpanState& state) {
     if (!firstPathRun_) {
       firstPathRun_ = runs_.size();
@@ -9164,6 +9198,9 @@ private:
       firstFlatShaping_ = false;
     }
     recordEmergencyBoundaries(state);
+    if (state.span->pathSpline) {
+      recordBidiPathPen(state);
+    }
     updateSpanPredecessor(state);
     updateCurrentPen(state);
     if (state.span->pathSpline) {
@@ -9654,6 +9691,15 @@ private:
     double spacing;
     double baseline;
   };
+  /// The flat pen before and after one path span. Text on a path is placed on its path, but the
+  /// flat text after it continues from a pen that includes its advances and shifts.
+  struct BidiPathPen {
+    size_t run;
+    Vector2d start;
+    Vector2d end;
+    bool absoluteX;
+    bool absoluteY;
+  };
   struct BidiPen {
     double x = 0;
     double y = 0;
@@ -9661,6 +9707,7 @@ private:
     uint32_t visualOrder = 0;
     bool firstVisual = true;
     bool absoluteInline = false;
+    size_t nextPath = 0;  //!< First entry of `bidiPathPens_` the pen has not passed.
     std::vector<bool> haveExtent;
   };
 
@@ -9723,10 +9770,40 @@ private:
     });
     const auto& firstVisual = bidiPlacements_[order.front()];
     chunkBoundaries_.back().visualFirstGlyph = std::pair(firstVisual.run, firstVisual.glyph);
-    chunkBoundaries_.back().authoredShift = vertical ? initial.dy : initial.dx;
+    chunkBoundaries_.back().authoredShift = bidiOwnShift(initial);
     if (params_.bidiPlaintext) {
       chunkBoundaries_.back().paragraphRightToLeft =
           normalBidi_.paragraphs[initial.paragraph].rightToLeft;
+    }
+  }
+
+  /// The inline shift that \p initial adds to the shifts of the characters before it.
+  double bidiOwnShift(const NormalBidiPlan::Character& initial) const {
+    const bool vertical = isVertical(params_.writingMode);
+    const auto shift = [&](const NormalBidiPlan::Character& character) {
+      return vertical ? character.dy : character.dx;
+    };
+    const size_t index = static_cast<size_t>(&initial - normalBidi_.characters.data());
+    return index == 0 ? shift(initial) : shift(initial) - shift(normalBidi_.characters[index - 1]);
+  }
+
+  /// Moves \p pen past the text on a path of the runs before \p run.
+  void passBidiPathRuns(size_t run, BidiPen& pen) {
+    for (; pen.nextPath < bidiPathPens_.size() && bidiPathPens_[pen.nextPath].run < run;
+         ++pen.nextPath) {
+      const BidiPathPen& path = bidiPathPens_[pen.nextPath];
+      const auto& characters = normalBidi_.characters;
+      const size_t first = normalBidi_.spans[path.run].first;
+      const size_t end = normalBidi_.spans[path.run].end;
+      // `BidiPen` leaves out the accumulated `dx` and `dy`, which each character carries.
+      const auto shift = [&](size_t index) {
+        return index == 0 ? Vector2d::Zero()
+                          : Vector2d(characters[index - 1].dx, characters[index - 1].dy);
+      };
+      const Vector2d advance = (path.end - path.start) - (shift(end) - shift(first));
+      const Vector2d absolute = path.end - shift(end);
+      pen.x = path.absoluteX ? absolute.x : pen.x + advance.x;
+      pen.y = path.absoluteY ? absolute.y : pen.y + advance.y;
     }
   }
 
@@ -9981,14 +10058,25 @@ private:
       return true;
     }
     auto paragraphs = bidiParagraphItems();
+    // Flat placement replaces the chunks of flat text only.
+    std::erase_if(chunkBoundaries_, [&](const ChunkBoundary& chunk) {
+      return chunk.runIndex >= runs_.size() || !runs_[chunk.runIndex].onPath;
+    });
+    MarkTextChunkStarts(runs_, chunkBoundaries_);
     chunkBoundaries_.clear();
     BidiPen pen;
     pen.haveExtent.resize(runs_.size(), false);
     for (size_t index = 0; index < paragraphs.size(); ++index) {
+      const size_t run = normalBidi_.characters[normalBidi_.paragraphs[index].first].span;
+      if (text_.spans[run].pathSpline) {
+        continue;
+      }
+      passBidiPathRuns(run, pen);
       if (!placeBidiParagraph(index, paragraphs[index], pen)) {
         return false;
       }
     }
+    passBidiPathRuns(runs_.size(), pen);
     if (!normalBidi_.characters.empty()) {
       const auto& last = normalBidi_.characters.back();
       currentPenX_ = pen.x + last.dx;
@@ -10481,6 +10569,7 @@ private:
   FallbackCoverage fallbackCoverage_;
   DeclaredFaceFamilies declaredFamilies_{fontManager_};
   NormalBidiPlan normalBidi_;
+  std::vector<BidiPathPen> bidiPathPens_;
   std::vector<BidiPlacement> bidiPlacements_;
   std::vector<PreparedSpanChunk> crossSpanShapedChunks_;
   size_t crossSpanFirstSpan_ = 0;
