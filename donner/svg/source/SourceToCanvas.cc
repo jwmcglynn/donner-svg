@@ -189,7 +189,10 @@ std::vector<Entity> CollectChildren(const Registry& registry, Entity parent) {
 }
 
 struct KeptPlaceholder {
+  /// Neighbors with the same parent, in document order.
   std::vector<Entity> entities;
+  /// Whether \ref entities are the children behind the run instead of nodes in it.
+  bool behindRun = false;
   std::size_t docStart = 0;
   std::size_t docEnd = 0;
   std::size_t wrappedStart = 0;
@@ -212,6 +215,8 @@ struct SiblingRun {
   std::string wrappedPrefix;
   std::string runText;
   std::string wrappedText;
+  /// Whether elements that the edit does not touch are read as placeholders.
+  bool keepsElements = true;
   bool wrapsSingleOpeningTag = false;
   Entity wrappedElement = entt::null;
 };
@@ -599,9 +604,10 @@ std::string SpliceSliceWithDraftsAndEdit(const SourceViewImpl& impl, std::size_t
   return out;
 }
 
-bool ChildCanBeKeptAsPlaceholder(const SourceViewImpl& impl, Entity child, std::size_t cStart,
-                                 std::size_t cEnd, std::size_t editStart, std::size_t editEnd) {
-  if (IsEntityExpandedNode(impl.registry(), child)) {
+bool ChildCanBeKeptAsPlaceholder(const SourceViewImpl& impl, const SiblingRun& run, Entity child,
+                                 std::size_t cStart, std::size_t cEnd, std::size_t editStart,
+                                 std::size_t editEnd) {
+  if (!run.keepsElements || IsEntityExpandedNode(impl.registry(), child)) {
     return false;
   }
   const auto node =
@@ -690,7 +696,7 @@ bool HasPrematureUnquotedTagClose(std::string_view tagText) {
 bool TryOpeningTagOnlyOptimization(const SourceViewImpl& impl, SiblingRun& run,
                                    std::size_t docStart, std::size_t docEnd,
                                    std::string_view replacement) {
-  if (run.lastIndex != run.firstIndex + 1) {
+  if (!run.keepsElements || run.lastIndex != run.firstIndex + 1) {
     return false;
   }
   const Registry& reg = impl.registry();
@@ -766,7 +772,7 @@ void AssembleRunText(const SourceViewImpl& impl, SiblingRun& run, std::size_t ed
         const std::size_t cStart = cursor;
         const std::size_t cEnd = cursor + lengths->totalBytes;
         cursor = cEnd;
-        if (ChildCanBeKeptAsPlaceholder(impl, child, cStart, cEnd, editStart, editEnd)) {
+        if (ChildCanBeKeptAsPlaceholder(impl, run, child, cStart, cEnd, editStart, editEnd)) {
           flushNonKept();
           if (pendingKept.empty()) {
             keptStart = cStart;
@@ -1135,29 +1141,52 @@ void MatchPrefixAndSuffix(Registry& reg, std::span<const Entity> oldSlice,
   }
 }
 
-void MarkKeptInPlan(std::span<const Entity> oldSlice, std::span<const xml::XMLNode> newNodes,
-                    const SiblingRun& run, std::vector<bool>& matchedOld) {
-  std::size_t oldCursor = 0;
-  for (const xml::XMLNode& newNode : newNodes) {
-    const std::optional<std::size_t> keepIdx = ParseKeepIndex(newNode, run);
-    if (!keepIdx.has_value() || *keepIdx >= run.kept.size()) {
-      continue;
+/// The nodes that \p node keeps, or null if it is no placeholder.
+const KeptPlaceholder* FindKept(const xml::XMLNode& node, const SiblingRun& run) {
+  const std::optional<std::size_t> index = ParseKeepIndex(node, run);
+  return index.has_value() ? &run.kept[*index] : nullptr;
+}
+
+/// Whether the nodes of \p kept are in \p oldSlice, which has neighbors with the same parent.
+bool IsKeptInSlice(const Registry& reg, const KeptPlaceholder& kept,
+                   std::span<const Entity> oldSlice) {
+  return !kept.behindRun && !oldSlice.empty() &&
+         reg.get<TreeComponent>(kept.entities.front()).parent() ==
+             reg.get<TreeComponent>(oldSlice.front()).parent();
+}
+
+/// Set the flags of the nodes of \p kept in \p oldSlice to \p value. Placeholders have the order of
+/// the source, so the search goes on at \p cursor and reads \p oldSlice only once.
+void SetFlagsOfKept(const KeptPlaceholder& kept, std::span<const Entity> oldSlice, bool value,
+                    std::vector<bool>& flags, std::size_t& cursor) {
+  for (const Entity keptEntity : kept.entities) {
+    while (cursor < oldSlice.size() && oldSlice[cursor] != keptEntity) {
+      ++cursor;
     }
-    for (const Entity keptEntity : run.kept[*keepIdx].entities) {
-      while (oldCursor < oldSlice.size() && oldSlice[oldCursor] != keptEntity) {
-        ++oldCursor;
-      }
-      if (oldCursor < oldSlice.size()) {
-        matchedOld[oldCursor] = true;
-        ++oldCursor;
-      } else {
-        for (std::size_t oi = 0; oi < oldSlice.size(); ++oi) {
-          if (oldSlice[oi] == keptEntity) {
-            matchedOld[oi] = true;
-            break;
-          }
-        }
-      }
+    if (cursor < oldSlice.size()) {
+      flags[cursor] = value;
+      ++cursor;
+    }
+  }
+}
+
+/// Mark the kept nodes of \p oldSlice as matched. Those that are not in \p newNodes move into
+/// another parent, so nothing can be placed next to them, and they count as placed.
+void MarkKeptInPlan(const Registry& reg, std::span<const Entity> oldSlice,
+                    std::span<const xml::XMLNode> newNodes, const SiblingRun& run,
+                    std::vector<bool>& matchedOld, std::vector<bool>& placedOld) {
+  std::size_t cursor = 0;
+  for (const KeptPlaceholder& kept : run.kept) {
+    if (IsKeptInSlice(reg, kept, oldSlice)) {
+      SetFlagsOfKept(kept, oldSlice, true, matchedOld, cursor);
+    }
+  }
+  placedOld = matchedOld;
+  cursor = 0;
+  for (const xml::XMLNode& newNode : newNodes) {
+    if (const KeptPlaceholder* kept = FindKept(newNode, run);
+        kept != nullptr && IsKeptInSlice(reg, *kept, oldSlice)) {
+      SetFlagsOfKept(*kept, oldSlice, false, placedOld, cursor);
     }
   }
 }
@@ -1280,34 +1309,16 @@ void AdvanceUnmatchedOrPlacedCursor(std::span<const Entity> oldSlice,
   }
 }
 
-void MarkOneKeptEntityPlaced(Entity keptEntity, std::span<const Entity> oldSlice,
-                             std::vector<bool>& placedOld, std::size_t& keptScan) {
-  while (keptScan < oldSlice.size() && oldSlice[keptScan] != keptEntity) {
-    ++keptScan;
-  }
-  if (keptScan < oldSlice.size()) {
-    placedOld[keptScan] = true;
-    ++keptScan;
-    return;
-  }
-  for (std::size_t oi = 0; oi < oldSlice.size(); ++oi) {
-    if (oldSlice[oi] == keptEntity) {
-      placedOld[oi] = true;
-      return;
-    }
-  }
-}
-
-bool MarkKeptPlaceholderPlaced(const xml::XMLNode& newNode, const SiblingRun& run,
-                               std::span<const Entity> oldSlice, PendingCommitState& state,
-                               std::vector<bool>& placedOld, std::size_t& keptScan) {
-  const std::optional<std::size_t> keepIdx = ParseKeepIndex(newNode, run);
-  if (!keepIdx.has_value() || *keepIdx >= run.kept.size()) {
+/// Move the nodes of \p kept into \p targetParent in front of \p ref, unless they are already
+/// its children.
+bool MoveKeptIntoParent(Registry& reg, const KeptPlaceholder& kept, Entity targetParent,
+                        EntityHandle ref, PendingCommitState& state) {
+  if (reg.get<TreeComponent>(kept.entities.front()).parent() == targetParent) {
     return false;
   }
-  for (const Entity keptEntity : run.kept[*keepIdx].entities) {
-    state.matchedOld.insert(keptEntity);
-    MarkOneKeptEntityPlaced(keptEntity, oldSlice, placedOld, keptScan);
+  for (const Entity keptEntity : kept.entities) {
+    state.changes.push_back(TreeChange::InsertNode(EntityHandle(reg, targetParent),
+                                                   EntityHandle(reg, keptEntity), ref));
   }
   return true;
 }
@@ -1343,8 +1354,8 @@ void DiffSiblingSlice(xml::XMLDocument& dstDoc, Entity targetParent,
   Registry& reg = dstDoc.registry();
   std::vector<std::optional<std::size_t>> matchOfNew(newNodes.size());
   std::vector<bool> matchedOld(oldSlice.size(), false);
-  std::vector<bool> placedOld(oldSlice.size(), false);
-  MarkKeptInPlan(oldSlice, newNodes, run, matchedOld);
+  std::vector<bool> placedOld;
+  MarkKeptInPlan(reg, oldSlice, newNodes, run, matchedOld, placedOld);
   MatchPrefixAndSuffix(reg, oldSlice, newNodes, run, matchOfNew, matchedOld);
   MatchRemainingNodes(reg, oldSlice, newNodes, run, matchOfNew, matchedOld);
 
@@ -1354,7 +1365,15 @@ void DiffSiblingSlice(xml::XMLDocument& dstDoc, Entity targetParent,
   for (std::size_t ni = 0; ni < newNodes.size(); ++ni) {
     AdvanceUnmatchedOrPlacedCursor(oldSlice, matchedOld, placedOld, oldCursor);
     const xml::XMLNode& newNode = newNodes[ni];
-    if (MarkKeptPlaceholderPlaced(newNode, run, oldSlice, state, placedOld, keptScan)) {
+    const EntityHandle ref =
+        oldCursor < oldSlice.size() ? EntityHandle(reg, oldSlice[oldCursor]) : refAfter;
+    if (const KeptPlaceholder* kept = FindKept(newNode, run)) {
+      state.matchedOld.insert(kept->entities.begin(), kept->entities.end());
+      if (IsKeptInSlice(reg, *kept, oldSlice)) {
+        SetFlagsOfKept(*kept, oldSlice, true, placedOld, keptScan);
+      } else {
+        insertedAny = MoveKeptIntoParent(reg, *kept, targetParent, ref, state) || insertedAny;
+      }
       continue;
     }
     if (matchOfNew[ni].has_value()) {
@@ -1364,8 +1383,6 @@ void DiffSiblingSlice(xml::XMLDocument& dstDoc, Entity targetParent,
       continue;
     }
     const Entity inserted = CloneParsedSubtree(dstDoc, newNode, run, state);
-    const EntityHandle ref =
-        oldCursor < oldSlice.size() ? EntityHandle(reg, oldSlice[oldCursor]) : refAfter;
     state.changes.push_back(
         TreeChange::InsertNode(EntityHandle(reg, targetParent), EntityHandle(reg, inserted), ref));
     insertedAny = true;
@@ -1970,6 +1987,51 @@ bool DraftCrossesOffset(const SourceDraftList& drafts, std::size_t offset) {
   return false;
 }
 
+/// Whether every placeholder of \p run is a node below \p parsedRunRoot. One in a comment or a
+/// CDATA section is only text.
+bool AllKeptAreNodes(const xml::XMLNode& parsedRunRoot, const SiblingRun& run) {
+  std::size_t found = 0;
+  std::vector<xml::XMLNode> pending;
+  if (!run.kept.empty()) {
+    pending.push_back(parsedRunRoot);
+  }
+  while (!pending.empty()) {
+    const xml::XMLNode node = pending.back();
+    pending.pop_back();
+    for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      if (ParseKeepIndex(*child, run).has_value()) {
+        ++found;
+      } else {
+        pending.push_back(*child);
+      }
+    }
+  }
+  return found == run.kept.size();
+}
+
+/// Parse the text of \p run, unless the edit has read more than \p maxBytes then.
+std::optional<xml::XMLDocument> ParseRunText(SourceViewImpl& impl, const SiblingRun& run,
+                                             std::size_t maxBytes, std::size_t& bytesParsedThisEdit,
+                                             SourceEditResult& outResult) {
+  if (bytesParsedThisEdit > 0 && bytesParsedThisEdit + run.wrappedText.size() > maxBytes) {
+    outResult.failureReason = SourceEditFailureReason::IncrementalBudgetExhausted;
+    outResult.diagnostic = ParseDiagnostic::Error(
+        "Incremental parse budget exceeded",
+        SourceRange{FileOffset::Offset(run.docStart), FileOffset::Offset(run.docEnd)});
+    return std::nullopt;
+  }
+  bytesParsedThisEdit += run.wrappedText.size();
+  impl.bytesRead += run.wrappedText.size();
+  auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildFragmentXmlOptions(impl));
+  if (xmlParsed.hasError()) {
+    RecordDiagnosticFailure(MapWrappedDiagnostic(impl, run, std::move(xmlParsed.error())),
+                            outResult);
+    return std::nullopt;
+  }
+  return std::move(xmlParsed.result());
+}
+
 bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocStart,
                       std::size_t runDocEnd, std::size_t editDocStart, std::size_t editDocEnd,
                       std::string_view replacement, bool insertBeforePointDraft,
@@ -1989,24 +2051,17 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
     return false;
   }
   AssembleRunText(impl, *run, editDocStart, editDocEnd, replacement);
-  if (bytesParsedThisEdit > 0 &&
-      bytesParsedThisEdit + run->wrappedText.size() > maxIncrementalParseBytes) {
-    outResult.failureReason = SourceEditFailureReason::IncrementalBudgetExhausted;
-    outResult.diagnostic = ParseDiagnostic::Error(
-        "Incremental parse budget exceeded",
-        SourceRange{FileOffset::Offset(run->docStart), FileOffset::Offset(run->docEnd)});
+  std::optional<xml::XMLDocument> parsed =
+      ParseRunText(impl, *run, maxIncrementalParseBytes, bytesParsedThisEdit, outResult);
+  if (parsed.has_value() && !AllKeptAreNodes(parsed->root(), *run)) {
+    run->keepsElements = false;
+    AssembleRunText(impl, *run, editDocStart, editDocEnd, replacement);
+    parsed = ParseRunText(impl, *run, maxIncrementalParseBytes, bytesParsedThisEdit, outResult);
+  }
+  if (!parsed.has_value()) {
     return false;
   }
-  bytesParsedThisEdit += run->wrappedText.size();
-  impl.bytesRead += run->wrappedText.size();
-  auto xmlParsed = xml::XMLParser::Parse(run->wrappedText, BuildFragmentXmlOptions(impl));
-  if (xmlParsed.hasError()) {
-    RecordDiagnosticFailure(MapWrappedDiagnostic(impl, *run, std::move(xmlParsed.error())),
-                            outResult);
-    return false;
-  }
-  const std::optional<xml::XMLNode> parsedRoot =
-      UniqueWrapperElement(xmlParsed.result().root(), run->runTag);
+  const std::optional<xml::XMLNode> parsedRoot = UniqueWrapperElement(parsed->root(), run->runTag);
   if (!parsedRoot.has_value() || !ValidateWrapperBounds(*parsedRoot, impl.doctypeDeclaration.size(),
                                                         run->wrappedText.size())) {
     outResult.diagnostic = ParseDiagnostic::Error(
@@ -2426,6 +2481,7 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
     std::vector<Entity> trailing(run.children.begin() + static_cast<std::ptrdiff_t>(run.lastIndex),
                                  run.children.end());
     AppendKeptRangePlaceholder(run, std::move(trailing), run.docEnd, closeStart);
+    run.kept.back().behindRun = true;
   }
   run.wrappedText =
       run.wrappedPrefix + run.runText + impl.sourceText.substr(closeStart, closeEnd - closeStart);
