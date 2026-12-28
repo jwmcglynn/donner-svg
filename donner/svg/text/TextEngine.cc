@@ -1415,10 +1415,6 @@ void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComp
 
 namespace text_engine_detail {
 
-double BaselineCoordinateOrFallback(std::optional<int> fontBaseline, double fallback) {
-  return fontBaseline.has_value() ? static_cast<double>(*fontBaseline) : fallback;
-}
-
 double computeBaselineShift(DominantBaseline baseline, const FontVMetrics& vm, float scale) {
   // Keyword -> offset mapping reads OpenType BASE table coordinates when present, falling back to
   // standard metrics matching resvg and Chrome. Positive values move glyphs down (+Y in SVG).
@@ -1434,22 +1430,18 @@ double computeBaselineShift(DominantBaseline baseline, const FontVMetrics& vm, f
       return xHeight * 0.5 * scale;
     }
     case DominantBaseline::Central:
-      return BaselineCoordinateOrFallback(vm.centralBaseline,
-                                          static_cast<double>(vm.ascent + vm.descent) * 0.5) *
-             scale;
+      return vm.centralBaseline.value_or(static_cast<double>(vm.ascent + vm.descent) * 0.5) * scale;
     case DominantBaseline::Hanging:
-      return BaselineCoordinateOrFallback(vm.hangingBaseline,
-                                          static_cast<double>(vm.ascent) * 0.8) *
+      return (vm.hangingBaseline ? *vm.hangingBaseline : static_cast<double>(vm.ascent) * 0.8) *
              scale;
     case DominantBaseline::Mathematical:
-      return BaselineCoordinateOrFallback(vm.mathematicalBaseline,
-                                          static_cast<double>(vm.ascent) * 0.5) *
+      return (vm.mathematicalBaseline ? *vm.mathematicalBaseline
+                                      : static_cast<double>(vm.ascent) * 0.5) *
              scale;
     case DominantBaseline::TextTop: return static_cast<double>(vm.ascent) * scale;
     case DominantBaseline::TextBottom: return static_cast<double>(vm.descent) * scale;
     case DominantBaseline::Ideographic:
-      return BaselineCoordinateOrFallback(vm.ideographicBaseline, static_cast<double>(vm.descent)) *
-             scale;
+      return static_cast<double>(vm.ideographicBaseline.value_or(vm.descent)) * scale;
   }
   return 0.0;
 }

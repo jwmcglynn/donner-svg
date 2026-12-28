@@ -2,6 +2,7 @@
 /// @file
 /// OpenType `BASE` table reader for font-provided baseline coordinates.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -12,7 +13,8 @@
 
 namespace donner::svg {
 
-/// Font-provided horizontal baseline coordinates parsed from an OpenType `BASE` table.
+/// Horizontal-axis baseline coordinates of an OpenType `BASE` table, as heights above y = 0 of the
+/// glyph coordinate system.
 struct OpenTypeBaseMetrics {
   std::optional<int> ideographic;      ///< `ideo` baseline in design units.
   std::optional<int> ideographicOver;  ///< `idtp` baseline in design units.
@@ -23,6 +25,11 @@ struct OpenTypeBaseMetrics {
 };
 
 namespace opentype_base_detail {
+
+/// Script records and baseline tags examined in one table. OpenType registers fewer than 200
+/// script tags and 7 baseline tags, so only malformed tables have more.
+/// INVARIANT: metric queries reread this untrusted table, so each read does bounded work.
+inline constexpr uint16_t kMaximumBaseRecords = 256;
 
 inline uint16_t ReadBaseUint16Be(std::span<const uint8_t> table, std::size_t offset) {
   return static_cast<uint16_t>((static_cast<uint16_t>(table[offset]) << 8) | table[offset + 1]);
@@ -72,7 +79,7 @@ inline std::size_t SelectBaseValuesOffset(std::span<const uint8_t> table,
   std::size_t latnOffset = 0;
   std::size_t firstOffset = 0;
 
-  for (uint16_t i = 0; i < scriptCount; ++i) {
+  for (uint16_t i = 0; i < std::min(scriptCount, kMaximumBaseRecords); ++i) {
     const std::size_t recOffset = scriptListOffset + 2 + static_cast<std::size_t>(i) * 6;
     const std::size_t valuesOffset = ReadScriptBaseValuesOffset(table, scriptListOffset, recOffset);
     if (valuesOffset == 0) {
@@ -115,10 +122,8 @@ inline std::optional<int> ReadBaseCoordinate(std::span<const uint8_t> table,
   return ReadBaseInt16Be(table, coordOffset + 2);
 }
 
-inline void RecordBaseTagCoordinate(uint32_t tag, int coord, OpenTypeBaseMetrics& result,
-                                    std::optional<int>& romanBaseline) {
+inline void RecordBaseTagCoordinate(uint32_t tag, int coord, OpenTypeBaseMetrics& result) {
   switch (tag) {
-    case MakeBaseTag('r', 'o', 'm', 'n'): romanBaseline = coord; break;
     case MakeBaseTag('i', 'd', 'e', 'o'): result.ideographic = coord; break;
     case MakeBaseTag('i', 'd', 't', 'p'): result.ideographicOver = coord; break;
     case MakeBaseTag('i', 'c', 'f', 'b'): result.icfBottom = coord; break;
@@ -126,16 +131,6 @@ inline void RecordBaseTagCoordinate(uint32_t tag, int coord, OpenTypeBaseMetrics
     case MakeBaseTag('h', 'a', 'n', 'g'): result.hanging = coord; break;
     case MakeBaseTag('m', 'a', 't', 'h'): result.mathematical = coord; break;
     default: break;
-  }
-}
-
-inline void NormalizeBaseMetrics(OpenTypeBaseMetrics& metrics, int origin) {
-  for (std::optional<int>* field :
-       {&metrics.ideographic, &metrics.ideographicOver, &metrics.icfBottom, &metrics.icfTop,
-        &metrics.hanging, &metrics.mathematical}) {
-    if (field->has_value()) {
-      **field -= origin;
-    }
   }
 }
 
@@ -187,9 +182,10 @@ inline std::optional<HorizAxisTables> LocateHorizAxisTables(std::span<const uint
 
 /// Parse horizontal baseline coordinates from a raw OpenType `BASE` table.
 ///
-/// Supports `BASE` v1.0 and v1.1 and `BaseCoord` formats 1, 2, and 3. Coordinates are normalized
-/// relative to the `romn` baseline when present. Malformed or out-of-bounds tables return an empty
-/// result safely.
+/// Reads the default baselines of the `DFLT` script, else `latn`, else the first script. Supports
+/// `BaseCoord` formats 1, 2, and 3; the contour point and variation adjustments of formats 2 and 3
+/// are ignored. Coordinates are not relative to `romn`, because text is positioned by y = 0 of the
+/// glyph coordinate system. Malformed or out-of-bounds tables return an empty result.
 ///
 /// @param table Raw bytes of the `BASE` SFNT table.
 /// @return Parsed baseline coordinates, or empty optionals when absent or malformed.
@@ -212,33 +208,46 @@ inline OpenTypeBaseMetrics ParseOpenTypeBaseTable(std::span<const uint8_t> table
     return result;
   }
 
-  const uint16_t count = baseCoordCount < axis->baseTagCount ? baseCoordCount : axis->baseTagCount;
-  std::optional<int> romanBaseline;
+  const uint16_t count =
+      std::min({baseCoordCount, axis->baseTagCount, opentype_base_detail::kMaximumBaseRecords});
   for (uint16_t i = 0; i < count; ++i) {
     if (const auto coord = opentype_base_detail::ReadBaseCoordinate(table, baseValuesOffset, i)) {
       const uint32_t tag =
           opentype_base_detail::ReadBaseTagBe(table, axis->tagListOffset + 2 + i * 4);
-      opentype_base_detail::RecordBaseTagCoordinate(tag, *coord, result, romanBaseline);
+      opentype_base_detail::RecordBaseTagCoordinate(tag, *coord, result);
     }
-  }
-  if (romanBaseline.has_value() && *romanBaseline != 0) {
-    opentype_base_detail::NormalizeBaseMetrics(result, *romanBaseline);
   }
   return result;
 }
 
-/// Compute the central baseline midpoint from `idtp`/`ideo`, falling back to `icft`/`icfb`.
-inline std::optional<int> ComputeCentralBaseline(const OpenTypeBaseMetrics& parsed) {
+/// Compute the central baseline, halfway between `ideo` and `idtp`. When the font gives only one of
+/// them the other is one em away. The `icfb`/`icft` midpoint is used when it gives neither.
+///
+/// @param parsed Baselines read from the `BASE` table.
+/// @param unitsPerEm Design units in one em, or a nonpositive value when unknown.
+/// @return The central baseline in design units, or std::nullopt when the table does not give one.
+inline std::optional<double> ComputeCentralBaseline(const OpenTypeBaseMetrics& parsed,
+                                                    int unitsPerEm) {
   if (parsed.ideographicOver.has_value() && parsed.ideographic.has_value()) {
-    return (*parsed.ideographicOver + *parsed.ideographic) / 2;
+    return (*parsed.ideographicOver + *parsed.ideographic) * 0.5;
+  }
+  if (unitsPerEm > 0 && parsed.ideographic.has_value()) {
+    return *parsed.ideographic + unitsPerEm * 0.5;
+  }
+  if (unitsPerEm > 0 && parsed.ideographicOver.has_value()) {
+    return *parsed.ideographicOver - unitsPerEm * 0.5;
   }
   if (parsed.icfTop.has_value() && parsed.icfBottom.has_value()) {
-    return (*parsed.icfTop + *parsed.icfBottom) / 2;
+    return (*parsed.icfTop + *parsed.icfBottom) * 0.5;
   }
   return std::nullopt;
 }
 
 /// Populate `FontVMetrics` baseline fields from the font's OpenType `BASE` table when present.
+///
+/// @param fontManager Owner of the validated font tables.
+/// @param font Font to read.
+/// @param metrics Metrics to update; `unitsPerEm` must already be set.
 inline void PopulateFontBaselines(const FontManager& fontManager, FontHandle font,
                                   FontVMetrics& metrics) {
   const auto baseTable = fontManager.sfntTable(font, "BASE");
@@ -247,7 +256,10 @@ inline void PopulateFontBaselines(const FontManager& fontManager, FontHandle fon
   }
   const OpenTypeBaseMetrics parsed = ParseOpenTypeBaseTable(*baseTable);
   metrics.ideographicBaseline = parsed.ideographic;
-  metrics.centralBaseline = ComputeCentralBaseline(parsed);
+  if (!parsed.ideographic && parsed.ideographicOver && metrics.unitsPerEm > 0) {
+    metrics.ideographicBaseline = *parsed.ideographicOver - metrics.unitsPerEm;
+  }
+  metrics.centralBaseline = ComputeCentralBaseline(parsed, metrics.unitsPerEm);
   metrics.hangingBaseline = parsed.hanging;
   metrics.mathematicalBaseline = parsed.mathematical;
 }

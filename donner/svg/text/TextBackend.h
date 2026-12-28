@@ -32,8 +32,8 @@ struct FontVMetrics {
   int unitsPerEm = 0;
   /// Ideographic-under baseline (`ideo`) from the font's `BASE` table, in design units.
   std::optional<int> ideographicBaseline;
-  /// Central baseline (midpoint of `idtp`/`ideo` or `icft`/`icfb`) from the `BASE` table.
-  std::optional<int> centralBaseline;
+  /// Central baseline derived from the font's `BASE` table, in design units.
+  std::optional<double> centralBaseline;
   /// Hanging baseline (`hang`) from the font's `BASE` table, in design units.
   std::optional<int> hangingBaseline;
   /// Mathematical baseline (`math`) from the font's `BASE` table, in design units.

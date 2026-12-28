@@ -1824,10 +1824,10 @@ TEST_F(TextBackendSimpleTest, SimpleBackendHasNoAdvancedCapabilities) {
   EXPECT_FALSE(backend_.bitmapGlyph(font, 1, 1.0f).has_value());
 }
 
-TEST_F(TextBackendSimpleTest, ParseOpenTypeBaseTableExtractsBaselinesAndNormalizesRoman) {
+TEST_F(TextBackendSimpleTest, ParseOpenTypeBaseTableReadsBaselinesFromGlyphOrigin) {
   // Build a minimal valid OpenType BASE v1.0 table with horizontal axis:
   // Tags: hang(600), ideo(-120), idtp(880), math(350), romn(20).
-  // After normalizing relative to romn=20: hang=580, ideo=-140, idtp=860, math=330.
+  // Text is positioned by y = 0 of the glyph space, so a nonzero romn must not move the others.
   std::vector<uint8_t> table;
   auto pushU16 = [&](uint16_t v) {
     table.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
@@ -1882,10 +1882,10 @@ TEST_F(TextBackendSimpleTest, ParseOpenTypeBaseTableExtractsBaselinesAndNormaliz
   }
 
   const OpenTypeBaseMetrics parsed = ParseOpenTypeBaseTable(table);
-  EXPECT_THAT(parsed.hanging, testing::Optional(580));
-  EXPECT_THAT(parsed.ideographic, testing::Optional(-140));
-  EXPECT_THAT(parsed.ideographicOver, testing::Optional(860));
-  EXPECT_THAT(parsed.mathematical, testing::Optional(330));
+  EXPECT_THAT(parsed.hanging, testing::Optional(600));
+  EXPECT_THAT(parsed.ideographic, testing::Optional(-120));
+  EXPECT_THAT(parsed.ideographicOver, testing::Optional(880));
+  EXPECT_THAT(parsed.mathematical, testing::Optional(350));
 
   // Truncated / malformed tables must fail closed without crashing.
   EXPECT_THAT(ParseOpenTypeBaseTable(std::span<const uint8_t>(table).subspan(0, 6)).hanging,
@@ -2009,14 +2009,59 @@ TEST_F(TextBackendSimpleTest, ParseOpenTypeBaseTableFormatsAndFallbacks) {
               testing::Optional(420));
   EXPECT_THAT(ParseOpenTypeBaseTable(makeBase(1, 8, {"hang"}, "cyrl", 1, {{1, 430}}, {0})).hanging,
               testing::Optional(430));
-  // ComputeCentralBaseline prefers idtp/ideo, falls back to icft/icfb.
+}
+
+TEST(OpenTypeBaseTableTest, CentralBaselineIsHalfwayBetweenIdeographicEdges) {
+  // The character face midpoint (300.5) differs from every ideographic midpoint below.
   OpenTypeBaseMetrics metrics;
-  metrics.icfTop = 700;
+  metrics.icfTop = 701;
   metrics.icfBottom = -100;
-  EXPECT_THAT(ComputeCentralBaseline(metrics), testing::Optional(300));
-  metrics.ideographicOver = 900;
-  metrics.ideographic = -100;
-  EXPECT_THAT(ComputeCentralBaseline(metrics), testing::Optional(400));
+  EXPECT_THAT(ComputeCentralBaseline(metrics, 1000), testing::Optional(300.5));
+
+  metrics.ideographic = -120;
+  EXPECT_THAT(ComputeCentralBaseline(metrics, 1000), testing::Optional(380.0))
+      << "ideographic-over is one em above ideographic-under";
+  metrics.ideographicOver = 901;
+  EXPECT_THAT(ComputeCentralBaseline(metrics, 1000), testing::Optional(390.5));
+  metrics.ideographic.reset();
+  EXPECT_THAT(ComputeCentralBaseline(metrics, 1000), testing::Optional(401.0))
+      << "ideographic-under is one em below ideographic-over";
+}
+
+TEST(OpenTypeBaseTableTest, ScriptRecordScanIsBounded) {
+  // 300 records whose BaseScript offset is null, then a valid DFLT record that is out of order.
+  constexpr uint16_t kNullRecords = 300;
+  std::vector<uint8_t> table;
+  const auto pushU16 = [&](uint16_t v) {
+    table.push_back(static_cast<uint8_t>(v >> 8));
+    table.push_back(static_cast<uint8_t>(v & 0xFF));
+  };
+  const auto pushTag = [&](std::string_view tag) {
+    table.insert(table.end(), tag.begin(), tag.end());
+  };
+  for (const uint16_t v : {1, 0, 8, 0, 4, 10, 1}) {
+    pushU16(v);
+  }
+  pushTag("hang");
+  pushU16(kNullRecords + 1);
+  for (uint16_t i = 0; i < kNullRecords; ++i) {
+    pushTag("zzzz");
+    pushU16(0);
+  }
+  pushTag("DFLT");
+  pushU16(2 + (kNullRecords + 1) * 6);
+  for (const uint16_t v : {2, 0, 1, 6, 1, 500}) {
+    pushU16(v);
+  }
+
+  EXPECT_THAT(ParseOpenTypeBaseTable(table).hanging, testing::Eq(std::nullopt));
+
+  // The same table with its count cut to the last record parses, so only the bound rejects it.
+  const size_t scriptList = 18;
+  std::vector<uint8_t> small(table.begin(), table.begin() + scriptList);
+  small.insert(small.end(), {0, 1, 'D', 'F', 'L', 'T', 0, 8});
+  small.insert(small.end(), table.end() - 12, table.end());
+  EXPECT_THAT(ParseOpenTypeBaseTable(small).hanging, testing::Optional(500));
 }
 
 }  // namespace
