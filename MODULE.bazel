@@ -44,9 +44,8 @@ bazel_dep(name = "platforms", version = "1.1.0")
 ##
 ## Non-BCR dependencies (dev-only extension)
 ##
-# harfbuzz, woff2, wgpu-native, and bazel_clang_tidy all live
-# behind `git_repository`/`new_git_repository` calls that are not permitted in
-# modules published to the Bazel Central Registry. We hide them behind a
+# wgpu-native, tracy, bazel_clang_tidy, the pinned formatter and the hermetic
+# sysroots serve only Donner's own builds and tests. We hide them behind a
 # module extension flagged `dev_dependency = True`, so downstream BCR consumers
 # never see them. When donner is the root module (local dev or CI), the
 # extension runs and fetches everything exactly as before.
@@ -63,14 +62,12 @@ use_repo(
     "clang_format_linux_aarch64",
     "clang_format_linux_x86_64",
     "clang_format_macos_arm64",
-    "harfbuzz",
     "sheenbidi_unicode_data",
     "sysroot_linux_aarch64",
     "sysroot_linux_x86_64",
     "tracy",
     "wgpu_native_linux_aarch64",
     "wgpu_native_linux_x86_64",
-    "woff2",
 )
 
 # Curated embedded Google Fonts. Fetched at build time via
@@ -109,7 +106,7 @@ bazel_dep(name = "rules_license", version = "1.0.0")
 # it, so a build needs no Vulkan library; Linux products and tests execute it.
 bazel_dep(name = "vulkan_headers", version = "1.4.349")
 bazel_dep(name = "sheenbidi", version = "3.0.0")
-bazel_dep(name = "freetype", version = "2.13.3.bcr.1")
+bazel_dep(name = "freetype", version = "2.13.3.bcr.2")
 bazel_dep(name = "libpng", version = "1.6.59.bcr.1")
 
 # The release archive rather than the registry's module: third_party/BUILD.libwebp compiles the
@@ -125,7 +122,9 @@ http_archive(
 # Enable FreeType's PNG support for CBDT color emoji bitmaps, and drop font drivers, hinters, and
 # rasterizers Donner cannot reach: FontManager admits only sfnt, WOFF, and WOFF2 data, and
 # TextBackendFull always loads unhinted outlines (FT_LOAD_NO_HINTING + FT_Outline_Decompose) or
-# color bitmap strikes (FT_LOAD_COLOR) rather than FreeType glyph rasterizers.
+# color bitmap strikes (FT_LOAD_COLOR) rather than FreeType glyph rasterizers. Bazel applies
+# overrides only in the root module, so a module that depends on Donner gets FreeType without these
+# patches.
 single_version_override(
     module_name = "freetype",
     patch_strip = 1,
@@ -134,7 +133,7 @@ single_version_override(
         "//third_party/patches:freetype-enable-png-build.patch",
         "//third_party/patches:freetype-trim-unreachable-modules.patch",
     ],
-    version = "2.13.3.bcr.1",
+    version = "2.13.3.bcr.2",
 )
 
 # entt is vendored as a git subtree under third_party/entt (pinned at upstream
@@ -160,18 +159,36 @@ single_version_override(
     version = "1.3.2",
 )
 
-# brotli is required by @woff2 (see non_bcr_deps.bzl); text-full only.
-bazel_dep(name = "brotli", version = "1.2.1", dev_dependency = True)
-
-# BCR has not published 1.2.1 yet; WOFF2 is likewise restricted to root builds.
-archive_override(
-    module_name = "brotli",
-    integrity = "sha256-mNNdEaeNxFOuu30Qw3SPP3P/eMgmfA3Gl7hjH2e/fo8=",
-    patch_strip = 1,
-    patches = ["//third_party/patches:brotli-1.2.1-bazel-compat.patch"],
-    strip_prefix = "brotli-1.2.1",
-    urls = ["https://github.com/google/brotli/archive/refs/tags/v1.2.1.tar.gz"],
+# Full text: HarfBuzz shaping and WOFF2 fonts, also in modules that depend on Donner. Donner's
+# libraries use these only with //donner/svg/renderer:text_full. The full-text license notice, and
+# the font catalog tools where they are enabled, use them regardless of it.
+#
+# Each release tag's source archive, pinned by its SHA-256. The registry has no WOFF2 module, and its
+# HarfBuzz module builds with other features and dependencies than third_party/BUILD.harfbuzz.
+http_archive(
+    name = "harfbuzz",
+    build_file = "//third_party:BUILD.harfbuzz",
+    patch_args = ["-p1"],
+    patches = [
+        "//third_party:harfbuzz_vertical_no_var_guard.patch",
+        "//third_party:harfbuzz_config_override.patch",
+    ],
+    sha256 = "4e0a74d85b38a5ade5e4556e00d07fbfb9fa6b0ef24816949d46518fea89e2df",
+    strip_prefix = "harfbuzz-15.2.0",
+    urls = ["https://github.com/harfbuzz/harfbuzz/archive/refs/tags/15.2.0.tar.gz"],
 )
+
+# WOFF2's `brotli` submodule is empty in the archive; the decoder builds against the `brotli` module.
+http_archive(
+    name = "woff2",
+    build_file = "//third_party:BUILD.woff2",
+    patch_args = ["-p1"],
+    patches = ["//third_party:woff2_bounded_decode.patch"],
+    sha256 = "d57762026a77a83f85f6fac7b73fbf431e3258305cdfd8497447bad5b36f36c3",
+    strip_prefix = "woff2-1.0.3",
+    urls = ["https://github.com/google/woff2/archive/refs/tags/v1.0.3.tar.gz"],
+)
+bazel_dep(name = "brotli", version = "1.2.1")
 
 ##
 ## Test dependencies

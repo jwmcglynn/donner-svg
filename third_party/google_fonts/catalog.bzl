@@ -28,8 +28,6 @@ def _catalog_impl(ctx):
         ctx.executable.encoder.path,
         "--encoder-source",
         ctx.file.encoder_source.path,
-        "--dependency-pins",
-        ctx.file.dependency_pins.path,
         "--module",
         ctx.file.module.path,
         "--assets",
@@ -53,7 +51,6 @@ def _catalog_impl(ctx):
                 request,
                 ctx.file.pins,
                 ctx.file.encoder_source,
-                ctx.file.dependency_pins,
                 ctx.file.module,
             ],
         ),
@@ -85,10 +82,6 @@ google_fonts_woff2_catalog = rule(
         "codec_sources": attr.label_list(
             allow_files = True,
             mandatory = True,
-        ),
-        "dependency_pins": attr.label(
-            allow_single_file = True,
-            default = "//third_party:bazel/non_bcr_deps.bzl",
         ),
         "module": attr.label(allow_single_file = True, default = "//:MODULE.bazel"),
         "_generator": attr.label(

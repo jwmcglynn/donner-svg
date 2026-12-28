@@ -170,10 +170,11 @@ separate approval of the exact destination and content.
 
 ### What BCR consumers get
 
-Tiny-skia renderer + text-base (`stb_truetype`) only. text-full (HarfBuzz/WOFF2) and the Geode
-GPU backend are **not** BCR-consumable: their repos are fetched by the `dev_dependency = True`
-module extension `third_party/bazel/non_bcr_deps.bzl`, which Bazel strips when Donner is consumed
-as a `bazel_dep`. Any target reaching one of those hidden repos must be gated with
+The default is the tiny-skia renderer + text-base (`stb_truetype`). A consumer can select text-full
+(HarfBuzz/WOFF2) with `donner.configure(text_full = True)`; BCR Preflight builds Donner's libraries
+with that setting too. BCR Preflight does not cover the Geode GPU backend. The
+`dev_dependency = True` module extension `third_party/bazel/non_bcr_deps.bzl` holds development-only
+repos, which Bazel strips when Donner is consumed as a `bazel_dep`. Any target reaching one of those hidden repos must be gated with
 `target_compatible_with` on the relevant config_setting, or BCR presubmit breaks.
 
 ### Pre-flight gates (run all; each has bitten before)

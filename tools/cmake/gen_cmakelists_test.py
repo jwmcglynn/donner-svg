@@ -5,7 +5,6 @@ query. That includes the parser/validator helpers plus the opt-in CMake
 build-validation helper exercised against synthetic source trees.
 """
 
-import base64
 import io
 import os
 import re
@@ -79,9 +78,8 @@ class ModuleBazelExtractionTest(unittest.TestCase):
                       "entt must have a hardcoded FetchContent entry")
 
     def test_woff2_follows_the_bazel_release_archive(self):
-        non_bcr = (g._find_module_bazel().parent / "third_party" / "bazel" /
-                   "non_bcr_deps.bzl").read_text()
-        self.assertRegex(g.woff2_fetchcontent_commit(non_bcr), r"^[0-9a-f]{40}$")
+        module = g._find_module_bazel().read_text()
+        self.assertRegex(g.woff2_fetchcontent_commit(module), r"^[0-9a-f]{40}$")
 
     def test_woff2_rejects_another_release(self):
         archive = ('http_archive(\n    name = "woff2",\n    urls = ["https://github.com/google/'
@@ -91,6 +89,16 @@ class ModuleBazelExtractionTest(unittest.TestCase):
         for source in (archive % "v9.9.9", 'new_git_repository(name = "woff2")'):
             with self.assertRaisesRegex(RuntimeError, "woff2 must be updated"):
                 g.woff2_fetchcontent_commit(source)
+
+    def test_brotli_follows_the_bazel_module(self):
+        version, sha256 = g.brotli_archive(g.extract_versions_from_module_bazel())
+        self.assertRegex(version, r"^[0-9.]+$")
+        self.assertRegex(sha256, r"^[0-9a-f]{64}$")
+
+    def test_brotli_rejects_another_release(self):
+        for versions in ({"brotli": "9.9.9"}, {}):
+            with self.assertRaisesRegex(RuntimeError, "brotli must be updated"):
+                g.brotli_archive(versions)
 
 
 class FetchContentExternalsTest(unittest.TestCase):
@@ -358,7 +366,7 @@ class GeneratedRootCmakeTest(unittest.TestCase):
                     with mock.patch.object(
                         g,
                         "extract_versions_from_module_bazel",
-                        return_value={"sheenbidi": "3.0.0"},
+                        return_value={"brotli": "1.2.1", "sheenbidi": "3.0.0"},
                     ):
                         with mock.patch.object(
                             g, "get_cmake_targets", return_value={"//:donner": root_target}
@@ -370,23 +378,13 @@ class GeneratedRootCmakeTest(unittest.TestCase):
 
             contents = (Path(temp_dir) / "CMakeLists.txt").read_text()
 
-        module = (_SCRIPT_DIR.parent.parent / "MODULE.bazel").read_text()
-        brotli = re.search(
-            r'archive_override\(\s*module_name\s*=\s*"brotli",(.*?)\n\)',
-            module, re.DOTALL,
-        )
-        self.assertIsNotNone(brotli, "Brotli archive override must remain pinned")
-        integrity = re.search(r'integrity = "sha256-([^"]+)"', brotli.group(1))
-        url = re.search(r'urls = \["([^"]+)"\]', brotli.group(1))
-        self.assertIsNotNone(integrity, "Brotli archive requires a SHA256 digest")
-        self.assertIsNotNone(url, "Brotli archive requires one release URL")
-        self.assertIn(f"  URL {url.group(1)}", contents)
-        self.assertIn(f"  URL_HASH SHA256={base64.b64decode(integrity.group(1)).hex()}", contents)
-        release = re.search(r"/v([^/]+)\.tar\.gz$", url.group(1))
-        self.assertIsNotNone(release, "Brotli source must be a release archive")
+        version, sha256 = g.brotli_archive({"brotli": "1.2.1"})
+        self.assertIn(
+            f"  URL https://github.com/google/brotli/archive/refs/tags/v{version}.tar.gz\n"
+            f"  URL_HASH SHA256={sha256}\n", contents)
         for directory, suffix in (("SOURCE_DIR", "src"), ("BINARY_DIR", "build")):
             self.assertIn(
-                f'  {directory} "${{FETCHCONTENT_BASE_DIR}}/brotli-{release.group(1)}-{suffix}"',
+                f'  {directory} "${{FETCHCONTENT_BASE_DIR}}/brotli-{version}-{suffix}"',
                 contents,
             )
 
@@ -634,7 +632,7 @@ class NativeSpeedOptionsTest(unittest.TestCase):
                 with (
                     mock.patch.object(g, "get_fetchcontent_externals", return_value=[]),
                     mock.patch.object(g, "extract_versions_from_module_bazel",
-                                      return_value={"sheenbidi": "3.0.0"}),
+                                      return_value={"brotli": "1.2.1", "sheenbidi": "3.0.0"}),
                     mock.patch.object(g, "get_cmake_targets", return_value={"//:donner": target}),
                 ):
                     g.generate_root()
