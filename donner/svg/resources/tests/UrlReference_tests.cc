@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace donner::svg {
 namespace {
@@ -160,6 +161,64 @@ TEST(DocumentUrl, SameDocumentComparesEverythingButTheFragment) {
   }
   EXPECT_FALSE(IsSameDocumentUrl("", ""));
   EXPECT_FALSE(IsSameDocumentUrl("", "a.svg"));
+}
+
+TEST(DocumentUrl, SameDocumentGivesTheResultOfResolving) {
+  struct SameDocumentCase {
+    std::string_view documentUrl;
+    std::vector<std::string_view> same;
+    std::vector<std::string_view> other;
+  };
+  const SameDocumentCase kCases[] = {
+      {"https://example.test/icons/a%20b.svg",
+       {"x/../a b.svg", "././a%20b.svg#c", "x/y/../../a b.svg", "../../icons/./a b.svg",
+        "../icons/x/../a b.svg", "../../../icons/a b.svg", "/x/../icons/a b.svg",
+        "/../icons/a b.svg", " a\n%20b.svg ", "https://example.test/./icons/a b.svg"},
+       {"x/a b.svg", "a b.svg/.", "a b.svg/..", "a b.svg/x/..", "./", "a b.sv", "a b.svgz",
+        "a b.svg/../a b.svg/", "/a b.svg", "//example.test", "//example.tes/icons/a b.svg",
+        "https:", "https:a b.svg", "https:/icons/a b.svg", "..\\icons\\a b.svg"}},
+      {"https://example.test/icons/",
+       {"", ".", "./", "#c", "x/..", "x/../", "../icons/", "../icons/.", "a.svg/../."},
+       {"..", "x/.", "../icons", "a.svg", "./a.svg", "?", "/"}},
+      {"https://example.test/icons/a.svg?q=1%202",
+       {"", "?q=1 2", "?q=1%202#c", "a.svg?q=1 2", "x/../a.svg?q=1%202"},
+       {"a.svg", "?q=1", "?", "a.svg?q=1%202&", "a.svg?q=1 2/../", "./?q=1 2"}},
+      {"https://example.test/", {"/", ".", "..", "../..", "x/..", "//example.test/"}, {"//", "x"}},
+      {"https://example.test", {"", "#c", "//EXAMPLE.test"}, {"/", ".", "a.svg", "?"}},
+      // User information has case, the host has none.
+      {"https://User@example.test/a.svg",
+       {"//User@Example.Test/a.svg", "HTTPS://User@example.test/a.svg"},
+       {"//user@example.test/a.svg", "//example.test/a.svg"}},
+      // An empty segment is a folder without a name.
+      {"https://example.test/a//b.svg",
+       {"b.svg", "../../a//b.svg", "..//b.svg", "/a//b.svg", "/a/x/..//b.svg"},
+       {"/a/b.svg", "../b.svg", "/a///b.svg", "../a//b.svg"}},
+      // Escapes are compared as written, so these are not dot segments.
+      {"https://example.test/a/%2e%2E/b.svg",
+       {"b.svg", "../%2e%2E/b.svg", "/a/%2e%2E/b.svg"},
+       {"/b.svg", "%2e/b.svg", "../../b.svg", "../%2e%2e/b.svg"}},
+      {"%C3%A9.svg", {"\xC3\xA9.svg", "./\xC3\xA9.svg#c"}, {"%c3%a9.svg", "/\xC3\xA9.svg"}},
+      {"../../a.svg",
+       {"a.svg", "./a.svg", "x/../a.svg", "x/y/../../a.svg"},
+       {"../a.svg", "../../b/../a.svg", "../../a.svg", "../x/a.svg", "/a.svg"}},
+      {"./a:b.svg", {"", "./a:b.svg", "x/../a:b.svg"}, {"a:b.svg", "../a:b.svg", "/a:b.svg"}},
+      {".//x.svg", {"x.svg", "./y/../x.svg", "..//x.svg"}, {"/x.svg", "../x.svg"}},
+      {"/.//host/x.svg", {"x.svg", "../host/x.svg", "/.//host/x.svg"}, {"//host/x.svg", "/x.svg"}},
+      {"//host/x.svg", {"x.svg", "//HOST/x.svg", "/x.svg"}, {"https://host/x.svg", "/host/x.svg"}},
+      {"urn:a", {"urn:a", "URN:a#c"}, {"", "a", "#c", "urn:A", "urn:a?", "urn:ab"}},
+  };
+  for (const SameDocumentCase& test : kCases) {
+    SCOPED_TRACE(test.documentUrl);
+    ASSERT_EQ(ResolveDocumentUrl("", test.documentUrl), test.documentUrl);
+    for (const std::string_view reference : test.same) {
+      EXPECT_EQ(ResolveDocumentUrl(test.documentUrl, reference), test.documentUrl) << reference;
+      EXPECT_TRUE(IsSameDocumentUrl(test.documentUrl, reference)) << reference;
+    }
+    for (const std::string_view reference : test.other) {
+      EXPECT_NE(ResolveDocumentUrl(test.documentUrl, reference), test.documentUrl) << reference;
+      EXPECT_FALSE(IsSameDocumentUrl(test.documentUrl, reference)) << reference;
+    }
+  }
 }
 
 TEST(DocumentUrl, LongReferencesAreNotCompared) {

@@ -28,10 +28,12 @@
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/resources/UrlReference.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
 using testing::ElementsAre;
 using testing::IsEmpty;
+using testing::Le;
 
 namespace donner::svg {
 namespace {
@@ -432,6 +434,47 @@ TEST_F(DocumentUrlTest, DomChangesFollowReferencesToTheDocument) {
   EXPECT_THAT(red.setAttribute("id", "x"), Succeeds());
   EXPECT_THAT(lime.setAttribute("id", "g"), Succeeds());
   EXPECT_THAT(PixelAt(RenderDocumentWithActiveBackend(document), 5, 5), IsLime());
+}
+
+// A document can have tens of thousands of references, and its URL can be long. Comparing a
+// reference must only read the end of the URL, which the reference can change.
+TEST_F(DocumentUrlTest, ReferencesDoNotReadTheWholeDocumentUrl) {
+  constexpr int kElements = 500;
+  const auto repeat = [](int count, const auto& text) {
+    std::string result;
+    for (int i = 0; i < count; ++i) {
+      result += text(i);
+    }
+    return result;
+  };
+  const std::string documentUrl =
+      "https://example.test/" + repeat(100, [](int) { return "folder/"; }) + "drawing.svg";
+  const auto expectShortReads = [&](const std::string& label, const std::string& fill,
+                                    const auto& rect, const auto& isExpectedColor) {
+    SCOPED_TRACE(label);
+    const std::string body = R"svg(<linearGradient id="g"><stop stop-color="lime"/></linearGradient>
+                                   <g fill=")svg" +
+                             fill + "\">" + repeat(kElements, rect) + "</g>";
+    const std::uint64_t before = BaseUrlBytesReadForTesting();
+    const RendererBitmap bitmap = render(body, documentUrl);
+    EXPECT_THAT(BaseUrlBytesReadForTesting() - before, Le(kElements * documentUrl.size() / 4));
+    EXPECT_THAT(PixelAt(bitmap, 5, 5), isExpectedColor);
+  };
+  const auto inherits = [](int) { return std::string(R"svg(<rect width="10" height="10"/>)svg"); };
+  const std::string otherFolders = repeat(300, [](int) { return "x/"; });
+  const std::string sameFolder = repeat(300, [](int) { return "./"; });
+  expectShortReads("inherited, other name", "url(other.svg#g) blue", inherits, IsBlue());
+  expectShortReads("inherited, other folder", "url(" + otherFolders + "drawing.svg#g) blue",
+                   inherits, IsBlue());
+  expectShortReads("inherited, document", "url(" + sameFolder + "drawing.svg#g) blue", inherits,
+                   IsLime());
+  expectShortReads(
+      "different", "none",
+      [](int i) {
+        return R"svg(<rect width="10" height="10" fill="url(other)svg" + std::to_string(i) +
+               R"svg(.svg#g) blue"/>)svg";
+      },
+      IsBlue());
 }
 
 TEST_F(DocumentUrlTest, UseCanChangeBetweenTheDocumentAndAnother) {

@@ -114,5 +114,37 @@ TEST(StylesheetImportLoader, DeclarationsDoNotReadAVeryLongSheetUrl) {
   EXPECT_THAT(result.baseUrlBytesRead, Le(url.size() + (kReferences + 1) * kDocumentUrl.size()));
 }
 
+// A sheet can have tens of thousands of values, so comparing one must not read the sheet URL.
+TEST(StylesheetImportLoader, ComparingValuesDoesNotReadTheSheetUrl) {
+  const std::string url = "https://example.test/" + std::string(970, 'a') + "/theme.css";
+  std::string values;
+  for (int i = 0; i < 20; ++i) {
+    values += " url(other.svg#g)";
+  }
+  const LoadResult result = LoadImportedSheet(url, Repeat("rect { fill:" + values + " }"));
+
+  ASSERT_THAT(result.sheets, SizeIs(1));
+  EXPECT_THAT(UrlValues(result.sheets[0]), AllOf(SizeIs(20 * kReferences), Each("other.svg#g")));
+  EXPECT_THAT(result.baseUrlBytesRead, Le(20 * kReferences * kDocumentUrl.size()));
+}
+
+// A value that names the document only relative to the document is resolved against the sheet URL.
+// The result can be short although the sheet URL is long, so the limit counts what is read.
+TEST(StylesheetImportLoader, ResolvingValuesHasATotalLimit) {
+  const std::string url = "https://example.test/b/" + std::string(4000, 'a') + "/theme.css";
+  std::string values;
+  for (int i = 0; i < 20; ++i) {
+    values += " url(../icons/drawing.svg#g)";
+  }
+  const LoadResult result = LoadImportedSheet(url, Repeat("rect { fill:" + values + " }"));
+
+  ASSERT_THAT(result.sheets, SizeIs(1));
+  const std::vector<std::string> urls = UrlValues(result.sheets[0]);
+  ASSERT_THAT(urls, SizeIs(20 * kReferences));
+  EXPECT_EQ(urls.front(), "https://example.test/b/icons/drawing.svg#g");
+  EXPECT_THAT(result.baseUrlBytesRead,
+              Le(StylesheetImportBudget::kMaximumBytes + 20 * kReferences * kDocumentUrl.size()));
+}
+
 }  // namespace
 }  // namespace donner::svg::components
