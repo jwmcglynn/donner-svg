@@ -744,7 +744,7 @@ bool InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedSta
                             .viewBox = PresentedViewBox(registry, occurrence.root)};
   if (entry->layout && !entry->layout->holdsFor(inputs, rootTransformUsesViewBox) &&
       !rootTransformUsesViewBox && KeepsLayoutInViewport(registry, renderState, *entry, viewport)) {
-    // Keep the record: it names what the subtree is laid out for.
+    // INVARIANT: The record names what the subtree was laid out for, not the viewport of this draw.
     return true;
   }
   const std::optional<LayoutInputs> previous = std::exchange(entry->layout, inputs);
@@ -761,7 +761,7 @@ bool InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedSta
   }
   ForgetInputsReachedByRestyle(registry, state, renderState, occurrence.root,
                                /*restylingCurrent=*/true);
-  // The restyle finds any refusal of the occurrence's inherited resources again.
+  // INVARIANT: The restyle finds any refusal of the occurrence's inherited resources again.
   occurrence.unsupportedResource = false;
   return false;
 }
