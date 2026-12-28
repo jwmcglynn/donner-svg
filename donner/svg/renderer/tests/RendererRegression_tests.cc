@@ -16434,33 +16434,26 @@ TEST_F(RendererRegressionTests, CssMaskDefaultPositionAndCalcPercentageBases) {
 }
 
 TEST_F(RendererRegressionTests, CssMaskZeroRadiusRadialGradientPaintsLastStop) {
-  const RendererBitmap zeroRadiusReveal = RenderFullSvgDocument64(R"svg(
-    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-      <rect width="64" height="64" fill="green"
-            style="mask-image: radial-gradient(circle 0px, transparent, white)"/>
-    </svg>
-  )svg");
-  const RendererBitmap solidGreen = RenderFullSvgDocument64(R"svg(
-    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-      <rect width="64" height="64" fill="green"/>
-    </svg>
-  )svg");
-  editor::tests::CompareBitmapToBitmap(zeroRadiusReveal, solidGreen,
-                                       "css_mask_zero_radius_radial_reveal",
-                                       editor::tests::PixelmatchIdentityParams());
-
-  const RendererBitmap zeroRadiusHide = RenderFullSvgDocument64(R"svg(
-    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-      <rect width="64" height="64" fill="green"
-            style="mask-image: radial-gradient(circle 0px, white, transparent)"/>
-    </svg>
-  )svg");
-  const RendererBitmap expectedEmpty = RenderFullSvgDocument64(R"svg(
-    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"/>
-  )svg");
-  editor::tests::CompareBitmapToBitmap(zeroRadiusHide, expectedEmpty,
-                                       "css_mask_zero_radius_radial_hide",
-                                       editor::tests::PixelmatchIdentityParams());
+  const auto render = [](std::string_view style) {
+    return RenderFullSvgDocument64(
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"
+             viewBox="0 0 64 64"><rect width="64" height="64" fill="green" style=")svg") +
+        std::string(style) + R"svg("/></svg>)svg");
+  };
+  // A negative result of calc() is clamped to 0. A radius of -5px makes the declaration invalid.
+  for (const std::string radius : {"0px", "calc(5px - 10px)", "calc(1em - 100px)"}) {
+    SCOPED_TRACE(radius);
+    const std::string gradient = "mask-image: radial-gradient(circle " + radius;
+    editor::tests::CompareBitmapToBitmap(render(gradient + ", transparent, white)"), render(""),
+                                         "css_mask_zero_radius_radial_reveal",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(
+        render(gradient + ", white, transparent)"), render("display: none"),
+        "css_mask_zero_radius_radial_hide", editor::tests::PixelmatchIdentityParams());
+  }
+  editor::tests::CompareBitmapToBitmap(
+      render("mask-image: radial-gradient(circle -5px, white, transparent)"), render(""),
+      "css_mask_negative_radius_radial", editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(RendererRegressionTests, CssMaskInheritedFontRelativeSizeUsesAncestorFontSize) {

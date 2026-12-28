@@ -323,7 +323,10 @@ Vector2d EndingShapeRadii(const CssRadialGradient& gradient, const Vector2d& cen
     const double radiusY =
         gradient.radiusY ? gradient.radiusY->toPixels(tileBox, fontMetrics, Lengthd::Extent::Y)
                          : radiusX;
-    return Vector2d(radiusX, radiusY);
+    // SPEC: CSS Images 3, section 3.2.1, and CSS Values 4, section 10.12: a negative radius is
+    // invalid when it is written directly, so the parser rejects it. The result of a math function
+    // is clamped to the range of the radius, which starts at 0.
+    return Vector2d(std::max(radiusX, 0.0), std::max(radiusY, 0.0));
   }
 
   const bool farthest =
@@ -445,7 +448,7 @@ CssMaskGradient ResolveRadial(const CssRadialGradient& gradient, MaskMode mode,
       CenterCoordinate(gradient.center.x, tileSize.x, tileBox, fontMetrics, Lengthd::Extent::X),
       CenterCoordinate(gradient.center.y, tileSize.y, tileBox, fontMetrics, Lengthd::Extent::Y));
   const Vector2d radii = EndingShapeRadii(gradient, center, tileSize, fontMetrics);
-  if (!IsFinite(center) || !IsFinite(radii) || std::min(radii.x, radii.y) < 0.0) {
+  if (!IsFinite(center) || !IsFinite(radii)) {
     return CssMaskGradient{.geometry = CssMaskGradient::Undrawable{}, .stops = {}};
   }
   const Vector2d drawnRadii = DrawnRadii(radii, gradient.shape);

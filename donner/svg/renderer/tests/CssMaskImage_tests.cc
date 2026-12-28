@@ -385,7 +385,16 @@ TEST(CssMaskImageGradient, RepeatingRadialGradientStartsAtAPositiveRadius) {
 
 TEST(CssMaskImageGradient, EndingShapeWithoutSizeShowsTheLastStop) {
   EXPECT_THAT(Resolve(Circle(0, {Stop(255), Stop(51)})), IsUniform(0.2));
-  EXPECT_THAT(Resolve(Circle(-1, {Stop(255), Stop(51)})), IsUniform(0));
+}
+
+// The parser rejects a negative radius that is written directly. The result of a math function is
+// clamped to 0.
+TEST(CssMaskImageGradient, NegativeRadiusIsClampedToZero) {
+  EXPECT_THAT(Resolve(Circle(-1, {Stop(255), Stop(51)})), IsUniform(0.2));
+  EXPECT_THAT(Resolve(Circle(-1, {Stop(255), Stop(51, Px(10))})),
+              AllOf(IsRadial(0, 10), StopsAre(ElementsAre(StopIs(0, 1), StopIs(1, 0.2)))));
+  EXPECT_THAT(Resolve(Ellipse(40, -1, {Stop(255), Stop(51)})), IsUniform(0.2));
+  EXPECT_THAT(Resolve(Ellipse(-1, 40, {Stop(255), Stop(51)})), IsUniform(0.2));
 }
 
 TEST(CssMaskImageGradient, CircleWithoutRadiusKeepsStopsAtAbsolutePositions) {
