@@ -42,6 +42,12 @@ public:
    * condition is true. The contents of every `@media` rule are kept, and \ref Stylesheet exposes
    * those whose condition holds.
    *
+   * A rule with too many component values, or with values that are nested too deeply, is dropped
+   * alone, see \ref RuleParser::ParseStylesheet. Every other limit ends the parse, and the rules
+   * before that point are kept. If any limit drops content,
+   * \ref Stylesheet::SecurityStats::rejected is set, and \p warningSink receives one warning for
+   * the stylesheet, at the first rule that is affected.
+   *
    * @param str Input stylesheet string.
    * @param warningSink Sink to collect warnings (e.g. invalid selectors).
    * @param options What conditional rules are evaluated against.
@@ -67,7 +73,8 @@ public:
   };
 
   /**
-   * Reparse a bounded qualified-rule window, or return nullopt for a full parse.
+   * Reparse a bounded qualified-rule window, or return nullopt for a full parse. A style rule with
+   * nested rules always needs a full parse.
    * @param old Fully parsed stylesheet before the edit.
    * @param before Original stylesheet text.
    * @param after Updated stylesheet text.

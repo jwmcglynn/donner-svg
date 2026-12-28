@@ -1517,6 +1517,7 @@ def donner_cc_fuzzer(
         dictionary = None,
         data = [],
         variant_neutral = None,
+        target_compatible_with = [],
         **kwargs):
     """
     Create a libfuzzer-based fuzz target.
@@ -1546,6 +1547,7 @@ def donner_cc_fuzzer(
       routing_manifest: Optional target name for a dependency-free manifest of the exact tags
         assigned to each generated fuzzer target.
       routing_manifest_visibility: Visibility of the routing manifest; private by default.
+      target_compatible_with: Constraints of all generated targets, besides those of any fuzzer.
       **kwargs: Additional arguments, matching the implementation of cc_test.
 
     Generated targets:
@@ -1564,6 +1566,8 @@ def donner_cc_fuzzer(
         fail("per_input_timeout_seconds must be positive")
     if soak_seconds <= 0 or soak_seconds > 300:
         fail("soak_seconds must be from 1 to 300")
+
+    compatible_with = fuzzer_compatible_with() + target_compatible_with
 
     if not (corpus.startswith("//") or corpus.startswith(":")):
         corpus_name = name + "_corpus"
@@ -1604,7 +1608,7 @@ def donner_cc_fuzzer(
         linkstatic = 1,
         deps = deps + libc_compat_deps(),
         data = data,
-        target_compatible_with = fuzzer_compatible_with(),
+        target_compatible_with = compatible_with,
         tags = implementation_tags,
         **kwargs
     )
@@ -1617,7 +1621,7 @@ def donner_cc_fuzzer(
             full_text_only = True,
             tags = common_target_tags,
             testonly = kwargs.get("testonly", False),
-            target_compatible_with = fuzzer_compatible_with(),
+            target_compatible_with = compatible_with,
         )
 
     # The time budget is a flag, not a literal. The corpus replay is what makes
@@ -1645,7 +1649,7 @@ def donner_cc_fuzzer(
             ],
             "//conditions:default": ["-timeout=%d" % per_input_timeout_seconds],
         }),
-        target_compatible_with = fuzzer_compatible_with(),
+        target_compatible_with = compatible_with,
         size = "small",
         # An input that starts just before the time budget ends may run for up to
         # 1.5x the per-input timeout before libFuzzer reports it, so a hang must
@@ -1672,7 +1676,7 @@ def donner_cc_fuzzer(
             "@platforms//os:macos": ["@llvm_toolchain//:linker-components-aarch64-darwin"],
             "//conditions:default": [],
         }),
-        target_compatible_with = fuzzer_compatible_with(),
+        target_compatible_with = compatible_with,
         tags = ["manual"] if full_text_only else corpus_tags,
         variant_neutral = "text_full" if (variant_neutral == None and full_text_only) else variant_neutral,
         **kwargs
@@ -1686,7 +1690,7 @@ def donner_cc_fuzzer(
             full_text_only = True,
             file_args = [corpus_name],
             tags = corpus_tags,
-            target_compatible_with = fuzzer_compatible_with(),
+            target_compatible_with = compatible_with,
             **{key: kwargs[key] for key in _VARIANT_FORWARDED_ATTRS if key in kwargs and key != "target_compatible_with"}
         )
         return
@@ -1697,7 +1701,7 @@ def donner_cc_fuzzer(
                 name = "{}_{}_analysis_test".format(name, variant),
                 size = "small",
                 dep = ":" + name,
-                target_compatible_with = fuzzer_compatible_with(),
+                target_compatible_with = compatible_with,
                 **settings
             )
 
