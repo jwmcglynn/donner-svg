@@ -16900,5 +16900,86 @@ TEST_F(RendererRegressionTests, ClipPathViewBoxStartsAtTheOrigin) {
   }
 }
 
+TEST_F(RendererRegressionTests, ClipPathViewBoxInNestedViewports) {
+  struct ViewportCase {
+    std::string_view name;
+    std::string_view content;
+    std::string_view expectedShape;
+  };
+  for (const ViewportCase& testCase : {
+           // The coordinate system of the children starts at the x and y of the viewport.
+           ViewportCase{"svg_position",
+                        R"svg(<svg x="16" y="8" width="32" height="40" overflow="visible">
+                          <rect x="-32" y="-32" width="128" height="128" fill="green"
+                            style="clip-path: view-box"/></svg>)svg",
+                        R"svg(<rect x="16" y="8" width="32" height="40" fill="green"/>)svg"},
+           // The origin of these two viewBoxes is at 0,0 of the canvas.
+           ViewportCase{"svg_view_box",
+                        R"svg(<svg x="16" y="16" width="32" height="32" viewBox="16 16 32 32"
+                            overflow="visible"><rect width="64" height="64" fill="green"
+                            style="clip-path: view-box"/></svg>)svg",
+                        R"svg(<rect width="32" height="32" fill="green"/>)svg"},
+           ViewportCase{"symbol_view_box",
+                        R"svg(<symbol id="s" viewBox="16 16 32 32" overflow="visible">
+                          <rect width="64" height="64" fill="green"
+                            style="clip-path: view-box"/></symbol>
+                          <use href="#s" x="16" y="16" width="32" height="32"/>)svg",
+                        R"svg(<rect width="32" height="32" fill="green"/>)svg"},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    const std::string start = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"
+        viewBox="0 0 64 64">)svg";
+    editor::tests::CompareBitmapToBitmap(
+        RenderFullSvgDocument64(start + std::string(testCase.content) + "</svg>"),
+        RenderFullSvgDocument64(start + std::string(testCase.expectedShape) + "</svg>"),
+        "clip_path_view_box_in_" + std::string(testCase.name),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The clip of an element with a viewport applies inside its viewBox, so `view-box` must not cut
+// content that is inside the viewport.
+TEST_F(RendererRegressionTests, ClipPathViewBoxOnViewportElementKeepsTheViewport) {
+  struct ViewportCase {
+    std::string_view name;
+    std::string_view rootAttributes;
+    std::string_view content;
+    std::string_view expectedShape;
+  };
+  constexpr std::string_view kCenter =
+      R"svg(<rect x="16" y="16" width="32" height="32" fill="green"/>)svg";
+  for (const ViewportCase& testCase : {
+           ViewportCase{"root", R"(viewBox="16 16 32 32" style="clip-path: view-box")",
+                        R"svg(<rect width="64" height="64" fill="green"/>)svg",
+                        R"svg(<rect width="64" height="64" fill="green"/>)svg"},
+           ViewportCase{"svg_position", R"(viewBox="0 0 64 64")",
+                        R"svg(<svg x="16" y="16" width="32" height="32"
+                            style="clip-path: view-box"><rect width="64" height="64"
+                            fill="green"/></svg>)svg",
+                        kCenter},
+           ViewportCase{"svg_view_box", R"(viewBox="0 0 64 64")",
+                        R"svg(<svg x="16" y="16" width="32" height="32" viewBox="16 16 32 32"
+                            style="clip-path: view-box"><rect width="64" height="64"
+                            fill="green"/></svg>)svg",
+                        kCenter},
+           ViewportCase{"symbol_view_box", R"(viewBox="0 0 64 64")",
+                        R"svg(<symbol id="s" viewBox="16 16 32 32" style="clip-path: view-box">
+                          <rect width="64" height="64" fill="green"/></symbol>
+                          <use href="#s" x="16" y="16" width="32" height="32"/>)svg",
+                        kCenter},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    const std::string size =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" )svg";
+    editor::tests::CompareBitmapToBitmap(
+        RenderFullSvgDocument64(size + std::string(testCase.rootAttributes) + ">" +
+                                std::string(testCase.content) + "</svg>"),
+        RenderFullSvgDocument64(size + R"(viewBox="0 0 64 64">)" +
+                                std::string(testCase.expectedShape) + "</svg>"),
+        "clip_path_view_box_on_" + std::string(testCase.name),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
