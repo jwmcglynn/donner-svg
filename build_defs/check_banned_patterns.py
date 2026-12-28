@@ -1124,7 +1124,6 @@ _UNLINKED_TODO_REMEDIATION = (
 _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
     "donner/base/FileOffset.h": 1,
     "donner/base/fonts/WoffParser.cc": 1,
-    "donner/base/xml/XMLNode.cc": 1,
     "donner/base/xml/components/TreeComponent.h": 1,
     "donner/base/xml/tests/XMLNode_tests.cc": 1,
     "donner/base/xml/tests/XMLParser_tests.cc": 1,
