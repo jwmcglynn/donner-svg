@@ -930,7 +930,8 @@ bool UsesSidewaysMetrics(TextOrientation orientation, uint32_t codepoint) {
     return false;
   }
   const VerticalOrientation vo = LookupVerticalOrientation(codepoint);
-  // Simple backend has no OpenType `vert` substitution, so `Tr` falls back to rotated.
+  // SPEC: UAX #50 rotates `Tr` characters without a vertical alternate, and this backend applies no
+  // `vert` substitution.
   return vo == VerticalOrientation::R || vo == VerticalOrientation::Tr;
 }
 

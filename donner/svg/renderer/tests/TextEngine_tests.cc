@@ -6384,6 +6384,7 @@ TEST(TextEngineTest, BaselineShiftTopGroupsPerWrappedLineBox) {
   line1Big.hasResolvedFontSize = true;
   line1Big.whiteSpace = WhiteSpace::Pre;
 
+  // The root's own 24px box is on both lines, so it must not be taller than line 2's text.
   auto line1Small = MakeSpan("b\n");
   line1Small.fontSize = Lengthd(16.0, Lengthd::Unit::Px);
   line1Small.hasResolvedFontSize = true;
@@ -6402,7 +6403,7 @@ TEST(TextEngineTest, BaselineShiftTopGroupsPerWrappedLineBox) {
   line2Small.whiteSpace = WhiteSpace::Pre;
 
   text.spans = {line1Big, line1Small, line2Mid, line2Small};
-  auto params = MakeTextParams(40.0);
+  auto params = MakeTextParams(24.0);
   params.inlineSizePx = 200.0;
   params.lineHeightPx = 50.0;
   params.whiteSpace = WhiteSpace::Pre;
@@ -6580,18 +6581,19 @@ TEST(TextEngineTest, SidewaysLrTextAnchorAndMultiLineBlockStacking) {
     params.writingMode = WritingMode::SidewaysLr;
     return engine.layout(text, params);
   };
-  // In sideways-lr, ResolveSpanPositioningStyle maps CSS start->End and end->Start.
-  const auto cssStartRuns = layoutAnchor(TextAnchor::End);
-  const auto cssMiddleRuns = layoutAnchor(TextAnchor::Middle);
-  const auto cssEndRuns = layoutAnchor(TextAnchor::Start);
-  ASSERT_THAT(cssStartRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
-  ASSERT_THAT(cssMiddleRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
-  ASSERT_THAT(cssEndRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
-  const double totalAdvance =
-      cssStartRuns[0].glyphs[0].yAdvance + cssStartRuns[0].glyphs[1].yAdvance;
-  EXPECT_THAT(cssStartRuns[0].glyphs[0].yPosition, DoubleNear(0.0, 1e-4));
-  EXPECT_THAT(cssMiddleRuns[0].glyphs[0].yPosition, DoubleNear(totalAdvance * 0.5, 1e-4));
-  EXPECT_THAT(cssEndRuns[0].glyphs[0].yPosition, DoubleNear(totalAdvance, 1e-4));
+  const auto startRuns = layoutAnchor(TextAnchor::Start);
+  const auto middleRuns = layoutAnchor(TextAnchor::Middle);
+  const auto endRuns = layoutAnchor(TextAnchor::End);
+  ASSERT_THAT(startRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  ASSERT_THAT(middleRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  ASSERT_THAT(endRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  // The line runs upward from its start, so its extent is negative.
+  const TextGlyph& last = startRuns[0].glyphs[1];
+  const double extent = last.yPosition + last.yAdvance;
+  EXPECT_THAT(extent, Lt(0.0));
+  EXPECT_THAT(startRuns[0].glyphs[0].yPosition, DoubleNear(0.0, 1e-4));
+  EXPECT_THAT(middleRuns[0].glyphs[0].yPosition, DoubleNear(-extent * 0.5, 1e-4));
+  EXPECT_THAT(endRuns[0].glyphs[0].yPosition, DoubleNear(-extent, 1e-4));
 
   auto layoutTwoLines = [&](WritingMode mode) {
     components::ComputedTextComponent text;

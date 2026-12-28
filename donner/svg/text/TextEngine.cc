@@ -8,6 +8,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -1200,14 +1201,21 @@ bool IsLineRelativeBaselineShift(SpanBaselineKeyword keyword) {
          keyword == SpanBaselineKeyword::Bottom;
 }
 
-std::optional<SpanBaselineKeyword> EffectiveLineRelativeBaselineShift(
+/// A line-relative `baseline-shift` and the element that declares it.
+struct LineRelativeShift {
+  SpanBaselineKeyword keyword;
+  Entity element = entt::null;
+};
+
+/// The line-relative shift that positions a span: its own, or its nearest ancestor's.
+std::optional<LineRelativeShift> FindLineRelativeShift(
     const components::ComputedTextComponent::TextSpan& span) {
   if (IsLineRelativeBaselineShift(span.baselineShiftKeyword)) {
-    return span.baselineShiftKeyword;
+    return LineRelativeShift{span.baselineShiftKeyword, span.baselineShiftElement};
   }
   for (const auto& ancestor : span.ancestorBaselineShifts) {
     if (IsLineRelativeBaselineShift(ancestor.keyword)) {
-      return ancestor.keyword;
+      return LineRelativeShift{ancestor.keyword, ancestor.element};
     }
   }
   return std::nullopt;
@@ -1252,7 +1260,39 @@ void ResolveSpanAncestorShifts(Registry& registry,
     span.ancestorBaselineShifts.push_back(
         {shift.keyword, shift.length,
          metrics.get(entity, LengthNeedsMeasuredFont(shift.length) ||
-                                 StyleLengthsNeedMeasuredFont(properties))});
+                                 StyleLengthsNeedMeasuredFont(properties)),
+         entity});
+  }
+}
+
+/// The baseline of its parent that an element aligns to.
+DominantBaseline ResolveAlignmentBaseline(Registry& registry, Entity entity,
+                                          const PropertyRegistry& properties) {
+  const DominantBaseline alignment = properties.alignmentBaseline.get().value();
+  return alignment != DominantBaseline::Auto
+             ? alignment
+             : ResolveSpanDominantBaseline(registry, entity, properties);
+}
+
+/// Resolves the alignment of the root's own inline box, which line-relative shifts measure.
+void ResolveRootAlignmentBaseline(Registry& registry, components::ComputedTextComponent& text,
+                                  const TextStyleContext* styleContext) {
+  text.rootAlignmentBaseline = DominantBaseline::Auto;
+  const auto span = std::find_if(text.spans.begin(), text.spans.end(), [](const auto& candidate) {
+    return FindLineRelativeShift(candidate).has_value();
+  });
+  if (span == text.spans.end()) {
+    return;
+  }
+  Entity entity = span->baselineShiftElement;
+  while (!StopsSpanAncestorWalk(registry, entity, styleContext) &&
+         registry.all_of<donner::components::TreeComponent>(entity)) {
+    entity = registry.get<donner::components::TreeComponent>(entity).parent();
+  }
+  const auto* style =
+      entity != entt::null ? registry.try_get<components::ComputedStyleComponent>(entity) : nullptr;
+  if (style && style->properties()) {
+    text.rootAlignmentBaseline = ResolveAlignmentBaseline(registry, entity, *style->properties());
   }
 }
 
@@ -1298,9 +1338,8 @@ void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::
                          const TextStyleContext* styleContext, SpanMetricsCache& metrics) {
   const BaselineShift shift = properties.baselineShift.get().value();
   span.baselineShift = shift.length;
-  const DominantBaseline alignment = properties.alignmentBaseline.get().value();
-  const DominantBaseline dominant = ResolveSpanDominantBaseline(registry, styleEntity, properties);
-  span.alignmentBaseline = alignment != DominantBaseline::Auto ? alignment : dominant;
+  span.baselineShiftElement = styleEntity;
+  span.alignmentBaseline = ResolveAlignmentBaseline(registry, styleEntity, properties);
   span.baselineShiftKeyword = SpanBaselineKeyword::Length;
   span.ancestorBaselineShifts.clear();
   if (IsTextRoot(registry, styleEntity, styleContext)) {
@@ -1315,13 +1354,11 @@ void ResolveSpanPositioningStyle(Registry& registry,
                                  components::ComputedTextComponent::TextSpan& span,
                                  Entity styleEntity, const PropertyRegistry& properties,
                                  const TextStyleContext* styleContext) {
-  const WritingMode writingMode = properties.writingMode.get().value();
-  span.rightToLeftInline = RightToLeftInline(properties.direction.get().value(), writingMode,
-                                             span.pathSpline.has_value());
+  span.rightToLeftInline =
+      RightToLeftInline(properties.direction.get().value(), properties.writingMode.get().value(),
+                        span.pathSpline.has_value());
   ResolveBidiEmbeddings(registry, styleEntity, styleContext, span);
-  const bool reverseAnchor =
-      span.rightToLeftInline || (writingMode == WritingMode::SidewaysLr && !span.pathSpline);
-  span.textAnchor = PhysicalTextAnchor(properties.textAnchor.get().value(), reverseAnchor);
+  span.textAnchor = PhysicalTextAnchor(properties.textAnchor.get().value(), span.rightToLeftInline);
   span.textDecoration = properties.textDecoration.get().value();
   span.textOrientation = properties.textOrientation.get().value();
 }
@@ -1394,6 +1431,7 @@ void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComp
 
     ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics);
   }
+  ResolveRootAlignmentBaseline(registry, text, styleContext);
 
   const auto resolveOwnerMetrics = [&](Entity owner) {
     const ResolvedSpanStyle resolved = FindSpanStyle(registry, owner, styleContext);
@@ -1415,9 +1453,13 @@ void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComp
 
 namespace text_engine_detail {
 
+/// A baseline that the font defines, else the height synthesized for it.
+static double FontBaselineOr(std::optional<int> fontBaseline, double synthesized) {
+  return fontBaseline ? static_cast<double>(*fontBaseline) : synthesized;
+}
+
 double computeBaselineShift(DominantBaseline baseline, const FontVMetrics& vm, float scale) {
-  // Keyword -> offset mapping reads OpenType BASE table coordinates when present, falling back to
-  // standard metrics matching resvg and Chrome. Positive values move glyphs down (+Y in SVG).
+  // SPEC: CSS Inline 3 Appendix A.2 synthesizes only the baselines that the font does not define.
   switch (baseline) {
     case DominantBaseline::Auto:
     case DominantBaseline::Alphabetic:
@@ -1432,16 +1474,13 @@ double computeBaselineShift(DominantBaseline baseline, const FontVMetrics& vm, f
     case DominantBaseline::Central:
       return vm.centralBaseline.value_or(static_cast<double>(vm.ascent + vm.descent) * 0.5) * scale;
     case DominantBaseline::Hanging:
-      return (vm.hangingBaseline ? *vm.hangingBaseline : static_cast<double>(vm.ascent) * 0.8) *
-             scale;
+      return FontBaselineOr(vm.hangingBaseline, vm.ascent * 0.8) * scale;
     case DominantBaseline::Mathematical:
-      return (vm.mathematicalBaseline ? *vm.mathematicalBaseline
-                                      : static_cast<double>(vm.ascent) * 0.5) *
-             scale;
+      return FontBaselineOr(vm.mathematicalBaseline, vm.ascent * 0.5) * scale;
     case DominantBaseline::TextTop: return static_cast<double>(vm.ascent) * scale;
     case DominantBaseline::TextBottom: return static_cast<double>(vm.descent) * scale;
     case DominantBaseline::Ideographic:
-      return static_cast<double>(vm.ideographicBaseline.value_or(vm.descent)) * scale;
+      return FontBaselineOr(vm.ideographicBaseline, vm.descent) * scale;
   }
   return 0.0;
 }
@@ -3269,19 +3308,15 @@ bool AnchorTextRange(std::vector<TextRun>& runs, const TextAnchorRange& range, b
                      const AnchorExclusions& exclusions, double indent,
                      const std::optional<PenContinuation>& continuation = std::nullopt,
                      std::optional<PenContinuation>* next = nullptr,
-                     bool paragraphRightToLeft = false, bool reverseVertical = false) {
+                     bool paragraphRightToLeft = false) {
   TextAnchorBounds bounds;
   bool finite = true;
   ForEachAnchorGlyph(runs, range, [&](const TextGlyph& glyph, size_t runIndex) {
     finite &= HasFiniteFlatGlyphGeometry(glyph);
     if (!IsExcludedAnchorGlyph(exclusions, runIndex, glyph) &&
         ContributesToAnchorExtent(glyph, vertical)) {
-      const double pos = InlinePenPosition(glyph, vertical);
-      const double adv = vertical ? glyph.yAdvance : glyph.xAdvance;
-      if (vertical && reverseVertical && !bounds.initialized) {
-        bounds.startAt(pos);
-      }
-      bounds.include(vertical && reverseVertical ? pos - adv : pos, adv);
+      bounds.include(InlinePenPosition(glyph, vertical),
+                     vertical ? glyph.yAdvance : glyph.xAdvance);
     }
   });
   if (!bounds.initialized) {
@@ -3362,7 +3397,7 @@ double TakeFirstLineIndent(std::vector<TextRun>& runs, const TextAnchorRange& ra
 void applyTextAnchor(std::vector<TextRun>& runs, std::vector<ChunkBoundary>& chunkBoundaries,
                      const components::ComputedTextComponent& text, bool vertical,
                      const AnchorExclusions& exclusions, double firstLineIndent,
-                     bool paragraphRightToLeft, bool reverseVertical) {
+                     bool paragraphRightToLeft) {
   ResolveChunkStyles(runs, chunkBoundaries, text);
   std::vector<std::vector<bool>> rejected;
   double pendingIndent = firstLineIndent;
@@ -3377,8 +3412,7 @@ void applyTextAnchor(std::vector<TextRun>& runs, std::vector<ChunkBoundary>& chu
     const bool continues = !vertical && !range.begin.absoluteX;
     std::optional<PenContinuation> next;
     if (!AnchorTextRange(runs, range, vertical, exclusions, indent,
-                         continues ? continuation : std::nullopt, &next, paragraphRightToLeft,
-                         reverseVertical)) {
+                         continues ? continuation : std::nullopt, &next, paragraphRightToLeft)) {
       MarkRejectedAnchorRange(runs, range, rejected);
     }
     continuation = next;
@@ -3898,14 +3932,10 @@ void PlaceWrappedGlyph(TextGlyph& glyph, const WrappingGlyph& item, const TextLa
                        double shift, double lineHeightPx) {
   const double lineOffset = static_cast<double>(item.lineOffset) * lineHeightPx;
   if (isVertical(params.writingMode)) {
-    const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
-    if (params.writingMode == WritingMode::SidewaysLr) {
-      glyph.yPosition = item.origin - item.x + shift - inlineOffset;
-    } else {
-      glyph.yPosition = item.origin + item.x + shift + inlineOffset;
-    }
+    glyph.yPosition = item.origin + item.x + shift +
+                      glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
     glyph.xPosition =
-        item.originalY + (isBlockFlowRightToLeft(params.writingMode) ? -lineOffset : lineOffset);
+        item.originalY + (params.writingMode == WritingMode::VerticalLr ? lineOffset : -lineOffset);
     glyph.yAdvance = item.advance;
   } else {
     glyph.xPosition = item.origin + item.x + shift;
@@ -5549,7 +5579,7 @@ private:
                                                   size_t index) const {
     const auto& character = characters[index];
     const auto orientation = text.spans[character.span].textOrientation;
-    // Keep `Tr` in `Mixed` so vertical shaping can apply `vert` before deciding sideways fallback.
+    // INVARIANT: `Tr` stays `Mixed`; only shaping knows whether `vert` supplies an upright glyph.
     const bool sideways =
         orientation == TextOrientation::Sideways ||
         (orientation == TextOrientation::Mixed &&
@@ -7524,8 +7554,12 @@ ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Regis
                                    Entity target, const Box2d& viewBox, double fontSizePx,
                                    bool vertical) {
   const PropertyRegistry* properties = TryEntityStyleProperties(registry, target);
-  const TextOrientation orientation =
-      properties ? properties->textOrientation.get().value() : TextOrientation::Mixed;
+  TextOrientation orientation = TextOrientation::Mixed;
+  if (properties) {
+    orientation = isSidewaysWritingMode(properties->writingMode.get().value())
+                      ? TextOrientation::Sideways
+                      : properties->textOrientation.get().value();
+  }
   ResolvedFaceUnits units;
   units.chInEm = FallbackChInEm(vertical, orientation);
   if (target == entt::null || !registry.valid(target) || !(fontSizePx > 0.0)) {
@@ -7912,6 +7946,9 @@ public:
     applyInlineWrap();
     applyFinalAdjustments();
     ApplyPostTextPathTranslations(runs_, text_, postPathBoundaries_);
+    if (params_.writingMode == WritingMode::SidewaysLr) {
+      turnFlatGlyphsToSidewaysLr();
+    }
     reportFallbackWork();
     if (variationWork_.budget.rejected) {
       return rejectLayout();
@@ -7928,6 +7965,17 @@ private:
       *resourceRejected_ = true;
     }
     return {};
+  }
+
+  void turnFlatGlyphsToSidewaysLr() {
+    for (TextRun& run : runs_) {
+      if (run.onPath) {
+        continue;
+      }
+      for (TextGlyph& glyph : run.glyphs) {
+        TurnGlyphHalfway(glyph, -180.0);
+      }
+    }
   }
 
   /// Hands the fallback work counts of this layout to the engine's test counters.
@@ -8035,7 +8083,7 @@ private:
 
   void commitHiddenSpan() {
     runExtents_.push_back({0.0, 0.0, 0.0, 0.0});
-    runPriorCrossShift_.push_back(0.0);
+    runCrossShifts_.push_back(0.0);
     runs_.emplace_back();
   }
 
@@ -8065,7 +8113,9 @@ private:
   }
 
   double effectiveBaselineShift(const SpanState& state) const {
-    if (!isVertical(params_.writingMode) &&
+    const bool pathLineIsHorizontal =
+        isSidewaysWritingMode(params_.writingMode) && state.span->pathSpline;
+    if ((!isVertical(params_.writingMode) || pathLineIsHorizontal) &&
         state.span->alignmentBaseline != DominantBaseline::Auto) {
       return computeBaselineShift(state.span->alignmentBaseline, backend_.fontVMetrics(state.font),
                                   state.scale);
@@ -8082,47 +8132,55 @@ private:
     return computeBaselineShift(DominantBaseline::Central, metrics, scale);
   }
 
-  double resolveVerticalBaselineOffset(const SpanState& state, double baselineShift) const {
-    if (!state.vertical || state.span->pathSpline) {
-      return 0.0;
-    }
-    const FontVMetrics metrics = backend_.fontVMetrics(state.font);
-    const DominantBaseline baseline = state.span->alignmentBaseline;
-    if (isSidewaysWritingMode(params_.writingMode)) {
-      // Sideways modes use horizontal typographic mode, so `auto` is `alphabetic` (zero shift).
-      const double alignmentShift = baseline == DominantBaseline::Auto
-                                        ? 0.0
-                                        : -computeBaselineShift(baseline, metrics, state.scale);
-      const double total = alignmentShift + baselineShift;
-      return params_.writingMode == WritingMode::SidewaysLr ? -total : total;
+  /// Whether lines align their content by the central baseline, as the vertical typographic modes
+  /// do. The `sideways-*` modes are horizontal typographic modes, which use the alphabetic one.
+  bool usesCentralLineBaseline() const {
+    return isVertical(params_.writingMode) && !isSidewaysWritingMode(params_.writingMode);
+  }
+
+  /// Distance toward line-over that aligning \p baseline with the line's baseline moves a box.
+  /// @param baseline Baseline of the box to align.
+  /// @param metrics Vertical metrics of the box's face.
+  /// @param scale Em-to-pixel scale of that face.
+  double alignmentCrossShift(DominantBaseline baseline, const FontVMetrics& metrics,
+                             float scale) const {
+    if (!usesCentralLineBaseline()) {
+      return -computeBaselineShift(baseline, metrics, scale);
     }
     const bool usesCentralOrigin =
         baseline == DominantBaseline::Auto || baseline == DominantBaseline::Central ||
         baseline == DominantBaseline::UseScript || baseline == DominantBaseline::ResetSize ||
         baseline == DominantBaseline::NoChange;
-    const double alignmentShift = usesCentralOrigin
-                                      ? 0.0
-                                      : verticalCentralOriginOffset(metrics, state.scale) -
-                                            computeBaselineShift(baseline, metrics, state.scale);
+    return usesCentralOrigin ? 0.0
+                             : verticalCentralOriginOffset(metrics, scale) -
+                                   computeBaselineShift(baseline, metrics, scale);
+  }
+
+  double resolveVerticalBaselineOffset(const SpanState& state, double baselineShift) const {
+    if (!state.vertical || state.span->pathSpline) {
+      return 0.0;
+    }
     // Baseline alignment is transversal to the inline axis. In both vertical writing modes,
     // line-over is right and line-under is left, so a positive horizontal baseline distance
     // maps to negative X. The alignment offset above is already expressed in physical X;
     // positive baseline-shift then raises the aligned glyph toward line-over.
-    return alignmentShift + baselineShift;
+    return alignmentCrossShift(state.span->alignmentBaseline, backend_.fontVMetrics(state.font),
+                               state.scale) +
+           baselineShift;
   }
 
-  TextOrientation resolveSpanOrientation(const TextSpan& span, bool vertical) const {
-    if (!vertical || span.pathSpline) {
-      return TextOrientation::Mixed;
-    }
-    return isSidewaysWritingMode(params_.writingMode) ? TextOrientation::Sideways
-                                                      : span.textOrientation;
+  /// The orientation that places a span's glyphs. It has no effect on horizontal lines, nor on a
+  /// path in the vertical typographic modes.
+  TextOrientation layoutOrientation(const TextSpan& span) const {
+    const bool applies =
+        usesCentralLineBaseline() ? !span.pathSpline.has_value() : isVertical(params_.writingMode);
+    return applies ? span.textOrientation : TextOrientation::Mixed;
   }
 
   void prepareSpanPen(SpanState& state) {
     const TextSpan& span = *state.span;
     state.vertical = isVertical(params_.writingMode);
-    state.orientation = resolveSpanOrientation(span, state.vertical);
+    state.orientation = layoutOrientation(span);
     state.penX = haveCurrentPosition_ ? currentPenX_ : 0.0;
     const double baselineShift =
         computeSpanBaselineShiftPx(backend_, span, state.font, state.scale, params_);
@@ -8177,12 +8235,10 @@ private:
     }
   }
 
-  double priorCrossShiftForState(const SpanState& state) const {
-    if (state.vertical && !state.span->pathSpline) {
-      return params_.writingMode == WritingMode::SidewaysLr ? -state.verticalBaselineOffset
-                                                            : state.verticalBaselineOffset;
-    }
-    return -state.defaultY;
+  /// Distance toward line-over from the line's baseline to the baseline of a span's box.
+  static double spanCrossShift(const SpanState& state) {
+    return state.vertical && !state.span->pathSpline ? state.verticalBaselineOffset
+                                                     : -state.defaultY;
   }
 
   void commitUnshapedSpan(SpanState& state) {
@@ -8193,7 +8249,7 @@ private:
     UpdateUnshapedSpanPredecessor(state.text, state.run, state.fontKerning, previousSpanCodepoint_,
                                   previousSpanFont_, previousSpanFontSizePx_, previousSpanKerning_);
     runExtents_.push_back({state.penX, state.penY, state.penX, state.penY});
-    runPriorCrossShift_.push_back(priorCrossShiftForState(state));
+    runCrossShifts_.push_back(spanCrossShift(state));
     runs_.push_back(std::move(state.run));
   }
 
@@ -8636,23 +8692,15 @@ private:
                           (state.orientation == TextOrientation::Mixed && mixedSideways);
     if (sideways) {
       glyph.yAdvance = shapedGlyph.xAdvance > 0 ? shapedGlyph.xAdvance : shapedGlyph.yAdvance;
-      const bool sidewaysLr = params_.writingMode == WritingMode::SidewaysLr;
-      if (sidewaysLr) {
-        glyph.xPosition += shapedGlyph.yOffset;
-        glyph.yPosition -= shapedGlyph.xOffset;
-        glyph.rotateDegrees = rotationFor(*state.span, charIndex, -90.0);
-      } else {
-        glyph.xPosition -= shapedGlyph.yOffset;
-        glyph.yPosition += shapedGlyph.xOffset;
-        if (!isSidewaysWritingMode(params_.writingMode)) {
-          // A fallback glyph centers on its own face's central baseline in vertical typographic
-          // mode.
-          const float scale =
-              glyph.font ? UsedSpanEmScale(backend_, face, state.fontSizePx) : state.scale;
-          glyph.xPosition -= verticalCentralOriginOffset(backend_.fontVMetrics(face), scale);
-        }
-        glyph.rotateDegrees = rotationFor(*state.span, charIndex, 90.0);
+      glyph.xPosition -= shapedGlyph.yOffset;
+      glyph.yPosition += shapedGlyph.xOffset;
+      if (usesCentralLineBaseline()) {
+        // INVARIANT: A fallback glyph centers on its own face's central baseline.
+        const float scale =
+            glyph.font ? UsedSpanEmScale(backend_, face, state.fontSizePx) : state.scale;
+        glyph.xPosition -= verticalCentralOriginOffset(backend_.fontVMetrics(face), scale);
       }
+      glyph.rotateDegrees = rotationFor(*state.span, charIndex, 90.0);
       glyph.sideways = true;
       return;
     }
@@ -8673,16 +8721,15 @@ private:
 
   void advanceVerticalPen(SpanState& state, const PreparedSpanChunk& prepared, size_t glyphIndex,
                           uint32_t codepoint, const TextGlyph& glyph) const {
-    const double sign = params_.writingMode == WritingMode::SidewaysLr ? -1.0 : 1.0;
-    state.penY += sign * glyph.yAdvance;
+    state.penY += glyph.yAdvance;
     if (suppressesEmergencySpacing(state, prepared.shaped.glyphs[glyphIndex].cluster)) {
       return;
     }
     if (!backend_.isCursive(codepoint)) {
-      state.penY += sign * state.span->letterSpacingPx;
+      state.penY += state.span->letterSpacingPx;
     }
     if (IsWordSpacingGroupEnd(prepared, glyphIndex, codepoint)) {
-      state.penY += sign * state.span->wordSpacingPx;
+      state.penY += state.span->wordSpacingPx;
     }
   }
 
@@ -9053,7 +9100,7 @@ private:
     }
     restoreSourceClusters(state);
     runExtents_.push_back({state.runPenStartX, state.runPenStartY, state.penX, state.penY});
-    runPriorCrossShift_.push_back(priorCrossShiftForState(state));
+    runCrossShifts_.push_back(spanCrossShift(state));
     runs_.push_back(std::move(state.run));
   }
 
@@ -9216,8 +9263,12 @@ private:
     const bool measuredMappingFits = FinalizeTextPathMeasurementAdmission(
         admission, measuredPath, kMappingOverhead, measuredBytes);
     const bool closed = isClosedTextPath(measuredPath, firstSpan);
-    postPathBoundaries_.push_back(
-        {runs_.size(), TextPathContinuation(measuredPath, closed, firstSpan.pathStartOffset)});
+    auto endpoint = TextPathContinuation(measuredPath, closed, firstSpan.pathStartOffset);
+    if (endpoint && params_.writingMode == WritingMode::SidewaysLr) {
+      // INVARIANT: Flat glyphs hold positions a half turn from their final ones until layout ends.
+      endpoint = -*endpoint;
+    }
+    postPathBoundaries_.push_back({runs_.size(), endpoint});
     const size_t clusterBytes = localCapacity ? localCapacity->second : 0u;
     if (measuredMappingFits && localCapacity &&
         canRetainTextPath(measuredBytes, true, clusterBytes)) {
@@ -9302,115 +9353,149 @@ private:
     }
   }
 
-  struct LineBoxBounds {
-    double maxAscent = -std::numeric_limits<double>::infinity();
-    double minDescent = std::numeric_limits<double>::infinity();
+  /// Extent of inline boxes across the line, as distances from the line's baseline toward the
+  /// line-over edge.
+  struct LineExtent {
+    double over = -std::numeric_limits<double>::infinity();
+    double under = std::numeric_limits<double>::infinity();
+
+    void include(const LineExtent& other) {
+      over = std::max(over, other.over);
+      under = std::min(under, other.under);
+    }
   };
 
-  static std::optional<int64_t> QuantizeLineBaselineKey(double origin) {
-    constexpr double kMaxQuantizedOrigin = 1e12;
-    if (!std::isfinite(origin) || std::abs(origin) > kMaxQuantizedOrigin) {
-      return std::nullopt;
-    }
-    return static_cast<int64_t>(std::round(origin * 1000.0));
+  /// The content of one line that a line-relative element aligns as a unit.
+  struct AlignedSubtree {
+    SpanBaselineKeyword keyword;
+    LineExtent extent;
+  };
+
+  /// Line index, then the line-relative element. An element without an identity is its own subtree.
+  using AlignedSubtreeKey = std::pair<size_t, uint64_t>;
+
+  static AlignedSubtreeKey alignedSubtreeKey(size_t line, const LineRelativeShift& shift,
+                                             size_t spanIndex) {
+    return {line, shift.element != entt::null
+                      ? static_cast<uint64_t>(entt::to_integral(shift.element))
+                      : (uint64_t{1} << 32) + spanIndex};
   }
 
-  double runPriorCrossShift(size_t runIndex) const {
-    return runIndex < runPriorCrossShift_.size() ? runPriorCrossShift_[runIndex] : 0.0;
-  }
-
-  std::optional<int64_t> glyphLineBoxKey(size_t runIndex, size_t glyphIndex, const TextGlyph& glyph,
-                                         bool vertical, double priorShift) const {
-    if (wrapped_ && runIndex < wrappedGlyphLines_.size() &&
-        glyphIndex < wrappedGlyphLines_[runIndex].size()) {
-      return static_cast<int64_t>(wrappedGlyphLines_[runIndex][glyphIndex]);
-    }
-    const bool sidewaysLr = params_.writingMode == WritingMode::SidewaysLr;
+  /// Extent of a font's ascent and descent when its box is shifted by \p crossShift.
+  LineExtent fontLineExtent(FontHandle font, float fontSizePx, double crossShift) const {
+    const FontVMetrics metrics = backend_.fontVMetrics(font);
+    const float scale = UsedSpanEmScale(backend_, font, fontSizePx);
     const double origin =
-        vertical ? (sidewaysLr ? glyph.xPosition + priorShift : glyph.xPosition - priorShift)
-                 : glyph.yPosition + priorShift;
-    return QuantizeLineBaselineKey(origin);
+        usesCentralLineBaseline() ? verticalCentralOriginOffset(metrics, scale) : 0.0;
+    return {static_cast<double>(metrics.ascent) * scale - origin + crossShift,
+            static_cast<double>(metrics.descent) * scale - origin + crossShift};
   }
 
-  static double ComputeLineRelativeShiftPx(SpanBaselineKeyword keyword, double lineMaxAscent,
-                                           double lineMinDescent, double spanAscent,
-                                           double spanDescent) {
-    if (keyword == SpanBaselineKeyword::Top) {
-      return lineMaxAscent - spanAscent;
-    }
-    if (keyword == SpanBaselineKeyword::Bottom) {
-      return lineMinDescent - spanDescent;
-    }
-    return (lineMaxAscent + lineMinDescent) * 0.5 - (spanAscent + spanDescent) * 0.5;
+  /// Extent of the text root's own inline box, which every line contains even without root text.
+  LineExtent rootLineExtent() const {
+    const double shift =
+        alignmentCrossShift(text_.rootAlignmentBaseline, backend_.fontVMetrics(baseFont_),
+                            UsedSpanEmScale(backend_, baseFont_, baseFontSizePx_));
+    return fontLineExtent(baseFont_, baseFontSizePx_, shift);
   }
 
-  std::unordered_map<int64_t, LineBoxBounds> computePerLineBounds(size_t count,
-                                                                  bool vertical) const {
-    std::unordered_map<int64_t, LineBoxBounds> lineBounds;
-    for (size_t i = 0; i < count; ++i) {
-      const auto& run = runs_[i];
-      if (run.onPath || run.glyphs.empty() || !run.font) {
-        continue;
-      }
-      const FontVMetrics vm = backend_.fontVMetrics(run.font);
-      const float scale = UsedSpanEmScale(backend_, run.font, run.usedFontSizePx);
-      const double priorShift = runPriorCrossShift(i);
-      const double ascent = static_cast<double>(vm.ascent) * scale + priorShift;
-      const double descent = static_cast<double>(vm.descent) * scale + priorShift;
-      for (size_t gi = 0; gi < run.glyphs.size(); ++gi) {
-        const auto key = glyphLineBoxKey(i, gi, run.glyphs[gi], vertical, priorShift);
-        if (!key) {
+  /// Unwrapped text is one line: SVG repositions its glyphs only after line layout.
+  size_t glyphLine(size_t runIndex, size_t glyphIndex) const {
+    const bool hasLine = wrapped_ && runIndex < wrappedGlyphLines_.size() &&
+                         glyphIndex < wrappedGlyphLines_[runIndex].size();
+    return hasLine ? wrappedGlyphLines_[runIndex][glyphIndex] : 0;
+  }
+
+  /// Grows each line just enough to contain its line-relative subtrees, each away from the edge
+  /// that it aligns to.
+  static void growLinesForAlignedSubtrees(
+      std::map<size_t, LineExtent>& lines,
+      const std::map<AlignedSubtreeKey, AlignedSubtree>& subtrees) {
+    for (const auto keyword :
+         {SpanBaselineKeyword::Top, SpanBaselineKeyword::Bottom, SpanBaselineKeyword::Center}) {
+      for (const auto& [key, subtree] : subtrees) {
+        LineExtent& line = lines.at(key.first);
+        const double excess =
+            (subtree.extent.over - subtree.extent.under) - (line.over - line.under);
+        if (subtree.keyword != keyword || !(excess > 0.0)) {
           continue;
         }
-        auto& bounds = lineBounds[*key];
-        bounds.maxAscent = std::max(bounds.maxAscent, ascent);
-        bounds.minDescent = std::min(bounds.minDescent, descent);
+        const double overShare = keyword == SpanBaselineKeyword::Top      ? 0.0
+                                 : keyword == SpanBaselineKeyword::Bottom ? 1.0
+                                                                          : 0.5;
+        line.over += excess * overShare;
+        line.under -= excess * (1.0 - overShare);
       }
     }
-    return lineBounds;
   }
 
-  void shiftGlyphCrossAxis(TextGlyph& glyph, double shift, bool vertical) const {
-    if (!vertical) {
-      glyph.yPosition -= shift;
-    } else {
-      glyph.xPosition += params_.writingMode == WritingMode::SidewaysLr ? -shift : shift;
+  static double alignedSubtreeShift(const AlignedSubtree& subtree, const LineExtent& line) {
+    const LineExtent& extent = subtree.extent;
+    if (subtree.keyword == SpanBaselineKeyword::Top) {
+      return line.over - extent.over;
+    }
+    if (subtree.keyword == SpanBaselineKeyword::Bottom) {
+      return line.under - extent.under;
+    }
+    return (line.over + line.under) * 0.5 - (extent.over + extent.under) * 0.5;
+  }
+
+  /// Shifts line-relative subtrees toward line-over by \p shiftFor(line, run).
+  template <typename ShiftFn>
+  void shiftLineRelativeRuns(const ShiftFn& shiftFor) {
+    const bool vertical = isVertical(params_.writingMode);
+    for (size_t i = 0; i < runs_.size(); ++i) {
+      if (runs_[i].onPath) {
+        continue;
+      }
+      for (size_t gi = 0; gi < runs_[i].glyphs.size(); ++gi) {
+        TextGlyph& glyph = runs_[i].glyphs[gi];
+        const double shift = shiftFor(glyphLine(i, gi), i);
+        (vertical ? glyph.xPosition : glyph.yPosition) += vertical ? shift : -shift;
+      }
+    }
+    for (auto& path : deferredTextPaths_) {
+      for (auto& cluster : path.clusters) {
+        cluster.baselineOffset -= shiftFor(0, cluster.runIndex);
+      }
     }
   }
 
   void applyLineRelativeBaselineShifts() {
-    const size_t count = std::min(runs_.size(), text_.spans.size());
-    const bool anyLineRelative = std::any_of(
-        text_.spans.begin(), text_.spans.begin() + static_cast<std::ptrdiff_t>(count),
-        [](const TextSpan& span) { return EffectiveLineRelativeBaselineShift(span).has_value(); });
-    if (!anyLineRelative) {
+    if (std::none_of(text_.spans.begin(), text_.spans.end(), [](const TextSpan& span) {
+          return FindLineRelativeShift(span).has_value();
+        })) {
       return;
     }
-    const bool vertical = isVertical(params_.writingMode);
-    const auto lineBounds = computePerLineBounds(count, vertical);
-    for (size_t i = 0; i < count; ++i) {
-      auto& run = runs_[i];
-      const auto keyword = EffectiveLineRelativeBaselineShift(text_.spans[i]);
-      if (!keyword || run.onPath || run.glyphs.empty() || !run.font) {
+    const LineExtent root = rootLineExtent();
+    std::map<size_t, LineExtent> lines;
+    std::map<AlignedSubtreeKey, AlignedSubtree> subtrees;
+    for (size_t i = 0; i < runs_.size(); ++i) {
+      const TextRun& run = runs_[i];
+      if (run.glyphs.empty() || !run.font) {
         continue;
       }
-      const FontVMetrics vm = backend_.fontVMetrics(run.font);
-      const float scale = UsedSpanEmScale(backend_, run.font, run.usedFontSizePx);
-      const double priorShift = runPriorCrossShift(i);
-      const double ascent = static_cast<double>(vm.ascent) * scale + priorShift;
-      const double descent = static_cast<double>(vm.descent) * scale + priorShift;
+      const LineExtent extent = fontLineExtent(run.font, run.usedFontSizePx, runCrossShifts_[i]);
+      const auto shift = FindLineRelativeShift(text_.spans[i]);
       for (size_t gi = 0; gi < run.glyphs.size(); ++gi) {
-        const auto key = glyphLineBoxKey(i, gi, run.glyphs[gi], vertical, priorShift);
-        const auto it = key ? lineBounds.find(*key) : lineBounds.end();
-        if (it == lineBounds.end() || !std::isfinite(it->second.maxAscent) ||
-            !std::isfinite(it->second.minDescent)) {
-          continue;
+        const size_t line = glyphLine(i, gi);
+        LineExtent& lineExtent = lines.try_emplace(line, root).first->second;
+        if (shift) {
+          subtrees
+              .try_emplace(alignedSubtreeKey(line, *shift, i), AlignedSubtree{shift->keyword, {}})
+              .first->second.extent.include(extent);
+        } else {
+          lineExtent.include(extent);
         }
-        const double shift = ComputeLineRelativeShiftPx(*keyword, it->second.maxAscent,
-                                                        it->second.minDescent, ascent, descent);
-        shiftGlyphCrossAxis(run.glyphs[gi], shift, vertical);
       }
     }
+    growLinesForAlignedSubtrees(lines, subtrees);
+    shiftLineRelativeRuns([&](size_t line, size_t runIndex) {
+      const auto shift = FindLineRelativeShift(text_.spans[runIndex]);
+      const auto found =
+          shift ? subtrees.find(alignedSubtreeKey(line, *shift, runIndex)) : subtrees.end();
+      return found == subtrees.end() ? 0.0 : alignedSubtreeShift(found->second, lines.at(line));
+    });
   }
 
   void applyFinalAdjustments() {
@@ -9433,8 +9518,7 @@ private:
     applyLineRelativeBaselineShifts();
     placeDeferredTextPaths();
     applyTextAnchor(runs_, chunkBoundaries_, text_, vertical, anchorExclusions_,
-                    TextAreaIndent(params_), params_.direction == Direction::Rtl && !vertical,
-                    params_.writingMode == WritingMode::SidewaysLr);
+                    TextAreaIndent(params_), params_.direction == Direction::Rtl && !vertical);
   }
 
   struct BidiPlacement {
@@ -9864,8 +9948,6 @@ private:
   bool matchesCrossSpanStyleAndFont(const SpanState& state, const TextSpan& nextSpan,
                                     std::string_view nextText) const {
     const TextSpan& span = *state.span;
-    const TextOrientation nextOrientation =
-        !state.vertical || nextSpan.pathSpline ? TextOrientation::Mixed : nextSpan.textOrientation;
     const bool nextKerning =
         nextSpan.fontKerning.value_or(params_.fontKerning) != FontKerning::None;
     const auto styleTuple = [](const TextSpan& s) {
@@ -9873,7 +9955,7 @@ private:
                       s.openTypeLanguageTags, s.fontWeight, s.fontStyle, s.fontStretch,
                       s.fontOpticalSizing, s.fontVariationSettings, s.visibility, s.effectOwner);
     };
-    if (nextOrientation != state.orientation || nextKerning != state.fontKerning ||
+    if (layoutOrientation(nextSpan) != state.orientation || nextKerning != state.fontKerning ||
         styleTuple(nextSpan) != styleTuple(span) || !sameDeclaredFamilies(span, nextSpan)) {
       return false;
     }
@@ -10175,10 +10257,10 @@ private:
     }
 
     const TextSpan& span = *state.span;
-    const ChunkShaper combinedShaper(backend_, variationWork_, state.run, combinedText,
-                                     state.vertical, state.orientation, span.fontVariant,
-                                     span.fontSynthesisSmallCaps, state.fontKerning, fallback,
-                                     nullptr, spanIndex, span.openTypeLanguageTags);
+    const ChunkShaper combinedShaper(
+        backend_, variationWork_, state.run, combinedText, state.vertical, state.orientation,
+        span.fontVariant, span.fontSynthesisSmallCaps, state.fontKerning, fallback, nullptr,
+        spanIndex, span.openTypeLanguageTags, span.letterSpacingPx != 0.0);
     std::vector<FontHandle> combinedFaces;
     const TextBackend::ShapedRun combinedShaped =
         combinedShaper.shape({0, combinedText.size()}, combinedFaces);
@@ -10262,7 +10344,8 @@ private:
   std::vector<InlineDisplacement> inlineDisplacements_;
   AnchorExclusions anchorExclusions_;
   std::vector<RunPenExtent> runExtents_;
-  std::vector<double> runPriorCrossShift_;
+  /// Per run, the baseline distance that \ref spanCrossShift measures.
+  std::vector<double> runCrossShifts_;
   std::vector<std::vector<size_t>> wrappedGlyphLines_;
   /// Shared by every shaping and kerning call, including the const kerning helpers.
   mutable TextBackend::VariationWork variationWork_;
@@ -10280,6 +10363,42 @@ private:
   size_t crossSpanRejectedUntil_ = 0;
 };
 
+void NegatePositions(SmallVector<std::optional<Lengthd>, 1>& positions,
+                     const TextLayoutParams& params, const FontMetrics& metrics,
+                     Lengthd::Extent extent) {
+  for (std::optional<Lengthd>& position : positions) {
+    if (position) {
+      position = Lengthd(-position->toPixels(params.viewBox, metrics, extent), Lengthd::Unit::Px);
+    }
+  }
+}
+
+/**
+ * Returns \p text as the `sideways-*` writing modes lay it out. Both modes set every character
+ * sideways, whatever its `text-orientation`. A `sideways-lr` line is a `sideways-rl` line turned
+ * by 180 degrees, so its flat text is laid out as `sideways-rl` text at negated positions, and
+ * layout turns the result.
+ *
+ * @param text Text to lay out.
+ * @param params Layout parameters, with a `sideways-*` writing mode.
+ */
+components::ComputedTextComponent MakeSidewaysLayoutText(
+    const components::ComputedTextComponent& text, const TextLayoutParams& params) {
+  components::ComputedTextComponent result = text;
+  for (auto& span : result.spans) {
+    span.textOrientation = TextOrientation::Sideways;
+    if (params.writingMode != WritingMode::SidewaysLr || span.pathSpline) {
+      continue;
+    }
+    const FontMetrics& metrics = SpanFontMetrics(span, params);
+    NegatePositions(span.xList, params, metrics, Lengthd::Extent::X);
+    NegatePositions(span.dxList, params, metrics, Lengthd::Extent::X);
+    NegatePositions(span.yList, params, metrics, Lengthd::Extent::Y);
+    NegatePositions(span.dyList, params, metrics, Lengthd::Extent::Y);
+  }
+  return result;
+}
+
 }  // namespace
 
 std::vector<TextRun> TextEngine::layout(const components::ComputedTextComponent& text,
@@ -10296,11 +10415,16 @@ std::vector<TextRun> TextEngine::layoutWithResourceStatus(
   declaredFamilyListBuilds_ = 0;
   bidiRunCandidates_ = 0;
   bidiNestedOwnersPreserved_ = false;
-  auto runs = TextLayoutInvocation(
-                  registry_, fontManager_, *backend_, text, params, &resourceRejected,
-                  &fallbackCoverageEntries_, &bidiRunCandidates_, &bidiNestedOwnersPreserved_,
-                  bidiRunCandidateLimit_, &declaredFamilyListBuilds_, variationWorkLimit_)
-                  .run();
+  std::optional<components::ComputedTextComponent> sidewaysText;
+  if (isSidewaysWritingMode(params.writingMode)) {
+    sidewaysText = MakeSidewaysLayoutText(text, params);
+  }
+  auto runs =
+      TextLayoutInvocation(registry_, fontManager_, *backend_, sidewaysText ? *sidewaysText : text,
+                           params, &resourceRejected, &fallbackCoverageEntries_,
+                           &bidiRunCandidates_, &bidiNestedOwnersPreserved_, bidiRunCandidateLimit_,
+                           &declaredFamilyListBuilds_, variationWorkLimit_)
+          .run();
   for (size_t index = 0; index < runs.size() && index < text.spans.size(); ++index) {
     const auto& span = text.spans[index];
     const bool allow = span.fontSynthesisStyle == FontSynthesisStyle::Auto ||
@@ -10553,7 +10677,10 @@ void UpdateRtlCharacterEdges(
     character.endPosition = start;
     return;
   }
-  if (vertical) {
+  if (vertical && glyph.yAdvance < 0) {
+    character.startPosition.y = std::min(character.startPosition.y, start.y + glyph.yAdvance);
+    character.endPosition.y = std::max(character.endPosition.y, start.y);
+  } else if (vertical) {
     character.startPosition.y = std::max(character.startPosition.y, start.y + glyph.yAdvance);
     character.endPosition.y = std::min(character.endPosition.y, start.y);
   } else {

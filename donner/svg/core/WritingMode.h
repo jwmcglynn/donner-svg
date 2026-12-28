@@ -33,11 +33,6 @@ inline bool isSidewaysWritingMode(WritingMode mode) {
   return mode == WritingMode::SidewaysRl || mode == WritingMode::SidewaysLr;
 }
 
-/// Returns true if vertical lines stack from right to left (`vertical-rl` or `sideways-rl`).
-inline bool isBlockFlowRightToLeft(WritingMode mode) {
-  return mode == WritingMode::VerticalRl || mode == WritingMode::SidewaysRl;
-}
-
 /// ostream output operator for \ref WritingMode, outputs the CSS value name.
 inline std::ostream& operator<<(std::ostream& os, WritingMode value) {
   switch (value) {

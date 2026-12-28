@@ -389,8 +389,10 @@ struct ComputedTextComponent {
     /// should prefer font OS/2 metrics when available.
     Lengthd baselineShift;
 
-    /// Whether baseline-shift was `sub`, `super`, or an explicit length/percentage.
+    /// Whether baseline-shift was a keyword or an explicit length/percentage.
     BaselineShiftKeyword baselineShiftKeyword = BaselineShiftKeyword::Length;
+    /// Element whose style supplies \ref baselineShift; null until resolved.
+    entt::entity baselineShiftElement = entt::null;
 
     /// Unresolved baseline-shift values from ancestor tspan elements. Each entry is the ancestor's
     /// (baseline-shift keyword, baseline-shift Lengthd, font metrics). Layout engines
@@ -400,6 +402,8 @@ struct ComputedTextComponent {
       BaselineShiftKeyword keyword;
       Lengthd shift;
       std::shared_ptr<const FontMetrics> fontMetrics;
+      /// Element that declares this shift.
+      entt::entity element = entt::null;
     };
     /// Ordered stack of baseline shifts contributed by ancestor text spans.
     SmallVector<AncestorShift, 2> ancestorBaselineShifts;
@@ -520,6 +524,9 @@ struct ComputedTextComponent {
   /// True when some span holds a \ref TextSpan::fillPatternSlot or \ref
   /// TextSpan::strokePatternSlot, so a draw that stages no span pattern has to clear them.
   bool spanPatternSlotsAssigned = false;
+  /// Baseline alignment of the text root's own content. Resolved only when some span has a
+  /// line-relative `baseline-shift`, which measures the root's box on each line.
+  DominantBaseline rootAlignmentBaseline = DominantBaseline::Auto;
   /// One occurrence-resolved font size per authored text owner.
   std::unordered_map<entt::entity, Lengthd> textLengthOwnerFontSizes;
   /// Metrics of each authored textLength declaration owner, shared with spans of the same style.

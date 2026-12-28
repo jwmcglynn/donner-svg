@@ -33,12 +33,6 @@ TEST(WritingModeTest, IsVertical) {
   EXPECT_FALSE(isSidewaysWritingMode(WritingMode::VerticalLr));
   EXPECT_TRUE(isSidewaysWritingMode(WritingMode::SidewaysRl));
   EXPECT_TRUE(isSidewaysWritingMode(WritingMode::SidewaysLr));
-
-  EXPECT_FALSE(isBlockFlowRightToLeft(WritingMode::HorizontalTb));
-  EXPECT_TRUE(isBlockFlowRightToLeft(WritingMode::VerticalRl));
-  EXPECT_FALSE(isBlockFlowRightToLeft(WritingMode::VerticalLr));
-  EXPECT_TRUE(isBlockFlowRightToLeft(WritingMode::SidewaysRl));
-  EXPECT_FALSE(isBlockFlowRightToLeft(WritingMode::SidewaysLr));
 }
 
 }  // namespace donner::svg
