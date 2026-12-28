@@ -374,8 +374,9 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         `feat:svg2-render/standalone-document-white-backdrop` in
         [color_compositing](../spec_audit/color_compositing.md).
 - [ ] **Milestone 7: masking and filters (30 to 55 days)**
-  - [ ] The CSS `mask` shorthand, its longhands, multiple layers and image sources; `mask-border`
-        only if wanted (20 to 35 days). `prop:mask`, `prop:mask-*`, `val:mask/*`,
+  - [x] The CSS `mask` shorthand, its longhands, multiple layers and gradient images. Raster and
+        SVG images, the other CSS image functions and `mask-border` are non-goals until content
+        needs them. `prop:mask`, `prop:mask-*`, `val:mask/*`,
         `val:mask-image/*`, `feat:css-masking-1/mask-image-css-images`,
         `feat:css-masking-1/multiple-mask-layers` in
         [clipping_masking](../spec_audit/clipping_masking.md).
