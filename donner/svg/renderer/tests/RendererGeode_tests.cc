@@ -8831,7 +8831,7 @@ TEST_F(RendererGeodeTest, LongDashedStrokesDrawTheDashesInView) {
     std::string_view body;
     std::string_view reference;
   };
-  const std::array<LongDashCase, 9> cases = {{
+  const std::array<LongDashCase, 10> cases = {{
       {"dash_limit_in_view", R"svg(<path d="M-655310 50H100" stroke-dasharray="5"/>)svg",
        R"svg(<path d="M-20 50H100" stroke-dasharray="5"/>)svg"},
       {"dash_limit_before_the_view",
@@ -8852,6 +8852,9 @@ TEST_F(RendererGeodeTest, LongDashedStrokesDrawTheDashesInView) {
       {"closed_subpath",
        R"svg(<rect x="-400000" y="20" width="800000" height="60" stroke-dasharray="5"/>)svg",
        R"svg(<path d="M-20 20H120M120 80H-20" stroke-dasharray="5"/>)svg"},
+      {"two_uses_show_different_dashes",
+       R"svg(<defs><path id="l" d="M-1000000 0H1000000" stroke-dasharray="5"/></defs><use href="#l" y="30"/><use href="#l" x="205" y="60"/>)svg",
+       R"svg(<path d="M-20 30H120" stroke-dasharray="5"/><path d="M-20 60H120" stroke-dasharray="5" stroke-dashoffset="5"/>)svg"},
       {"moved_into_view_by_a_filter",
        R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-40" y="0" width="140" height="100" color-interpolation-filters="sRGB"><feOffset dx="20"/></filter>
              <g filter="url(#f)"><path d="M-1000000 50H1000000" stroke-dasharray="5"/></g>)svg",
@@ -8904,6 +8907,15 @@ TEST_F(RendererGeodeTest, LongDashedStrokeOutlineFollowsTheView) {
   EXPECT_EQ(flattensInView(Transform2d::Translate(Vector2d(-20.0, 0.0))), 0u) << "a small pan";
   editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), first, "long_dash_small_pan",
                                        editor::tests::PixelmatchIdentityParams());
+  const Vector2d center(50.0, 50.0);
+  EXPECT_EQ(flattensInView(Transform2d::Translate(-center) *
+                           Transform2d::Rotate(MathConstants<double>::kHalfPi) *
+                           Transform2d::Translate(center)),
+            0u)
+      << "a view turned around its center";
+  const RendererBitmap turned = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(turned, 50, 62), RgbaEq(255, 0, 0, 255)) << "on the dash over [60, 65]";
+  EXPECT_THAT(PixelAt(turned, 50, 57), IsTransparent()) << "in the gap over [55, 60]";
   EXPECT_EQ(flattensInView(Transform2d::Translate(Vector2d(-500000.0, 0.0))), 1u) << "a far pan";
   editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), first, "long_dash_far_pan",
                                        editor::tests::PixelmatchIdentityParams());
