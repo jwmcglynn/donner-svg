@@ -17066,6 +17066,7 @@ constexpr std::string_view kDefinitionsThatCannotBeDrawn = R"svg(
     <pattern id="tile" x="1e20" width="1e5" height="64" patternUnits="userSpaceOnUse">
       <rect x="1e20" width="1e5" height="64"/></pattern>
     <clipPath id="clip"><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/></clipPath>
+    <clipPath id="all"><rect width="64" height="64"/></clipPath>
     <filter id="fill" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
       <feOffset in="FillPaint"/></filter>
     <marker id="marker" markerWidth="8" markerHeight="8" overflow="visible">
@@ -17131,11 +17132,6 @@ TEST_F(RendererRegressionTests, MaskWithSomethingInvisibleThatCannotBeDrawnShows
        R"svg(<rect width="64" height="64" fill="url(#tile)" visibility="hidden"/>)svg"},
       {"pattern_on_an_element_outside_the_surface",
        R"svg(<rect x="100" width="64" height="64" fill="url(#tile)"/>)svg"},
-      {"pattern_on_text_fill_opacity_0",
-       R"svg(<text y="48" font-size="40" fill="url(#tile)" fill-opacity="0">MM</text>)svg"},
-      {"pattern_on_a_text_span_fill_opacity_0",
-       R"svg(<text y="48" font-size="40" fill="none"><tspan fill="url(#tile)"
-              fill-opacity="0">MM</tspan></text>)svg"},
       {"text_fill_opacity_0",
        R"svg(<text x="-1" y="1" font-size="2" transform="scale(1e39)" fill-opacity="0">M</text>)svg"},
       {"text_gradient_fill_opacity_0",
@@ -17238,6 +17234,72 @@ TEST_F(RendererRegressionTests, MaskWithAnInvisibleFilterPaintShowsItsContent) {
   }
 }
 
+/// A pattern is drawn where another element shows it than the one that names it: a decoration that
+/// a text declares, on a `<tspan>` with a clip, or the content of a `<use>`. The element between
+/// them makes its own use of the pattern invisible. The reference has the color of the pattern. The
+/// clip shows a part inside the underline, below the letters.
+TEST_F(RendererRegressionTests, PatternThatOnlyAnotherElementShowsIsDrawn) {
+  struct Case {
+    const char* label;
+    bool needsText;
+    std::string_view before;  ///< The element up to the paint.
+    std::string_view after;   ///< The element after the paint.
+  };
+  constexpr Case kCases[] = {
+      {"decoration fill", true, R"svg(<text y="40" font-size="32" fill=")svg",
+       R"svg(" style="text-decoration: underline; text-decoration-thickness: 16px"><tspan
+              clip-path="url(#line)" fill-opacity="0">MM</tspan></text>)svg"},
+      {"decoration stroke, no stroke width on the span", true,
+       R"svg(<text y="40" font-size="32" fill="white" stroke-width="40" stroke=")svg",
+       R"svg(" style="text-decoration: underline; text-decoration-thickness: 16px"><tspan
+              clip-path="url(#line)" stroke-width="0">MM</tspan></text>)svg"},
+      {"decoration stroke, transparent stroke on the span", true,
+       R"svg(<text y="40" font-size="32" fill="white" stroke-width="40" stroke=")svg",
+       R"svg(" style="text-decoration: underline; text-decoration-thickness: 16px"><tspan
+              clip-path="url(#line)" stroke-opacity="0">MM</tspan></text>)svg"},
+      {"content of a transparent use", false,
+       R"svg(<defs><rect id="r" width="64" height="32" fill-opacity="1"/></defs>
+             <use href="#r" fill-opacity="0" fill=")svg",
+       R"svg("/>)svg"},
+      {"content of a hidden use", false,
+       R"svg(<defs><rect id="r" width="64" height="32" visibility="visible"/></defs>
+             <use href="#r" visibility="hidden" fill=")svg",
+       R"svg("/>)svg"},
+      {"content of a use without a stroke width", false,
+       R"svg(<defs><path id="r" d="M0 32H64" fill="none" stroke-width="32"/></defs>
+             <use href="#r" stroke-width="0" stroke=")svg",
+       R"svg("/>)svg"},
+  };
+  const auto draw = [](const Case& c, std::string_view paint, bool masked) {
+    const std::string element = std::string(c.before) + std::string(paint) + std::string(c.after);
+    const std::string definitions = R"svg(
+        <clipPath id="line"><rect x="4" y="47" width="40" height="3"/></clipPath>
+        <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse">
+          <rect width="8" height="8"/></pattern>)svg";
+    return RenderReferenceContract(
+        definitions +
+        (masked ? R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                    <rect width="64" height="64" fill="white"/>)svg" +
+                      element +
+                      R"svg(</mask><rect width="64" height="64" fill="green" mask="url(#m)"/>)svg"
+                : element));
+  };
+  for (const Case& c : kCases) {
+    if (c.needsText && !ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+      continue;
+    }
+    for (const bool masked : {false, true}) {
+      SCOPED_TRACE(testing::Message() << c.label << ", masked=" << masked);
+      const RendererBitmap expected = draw(c, "black", masked);
+      ExpectVisibleBitmap(expected, "pattern_that_another_element_shows_reference");
+      ExpectBitmapsDiffer(draw(c, "none", masked), expected, "pattern_is_visible");
+      editor::tests::CompareBitmapToBitmap(draw(c, "url(#p)", masked), expected,
+                                           "pattern_that_another_element_shows",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// Something invisible that cannot be drawn does not hide the loss of something visible.
 TEST_F(RendererRegressionTests, MaskWithAVisibleLossNextToAnInvisibleOneDoesNotShowWhatItHides) {
   struct MixedCase {
@@ -17269,6 +17331,13 @@ TEST_F(RendererRegressionTests, MaskWithAVisibleLossNextToAnInvisibleOneDoesNotS
       {"pattern_that_one_span_shows",
        R"svg(<text y="48" font-size="40" fill="url(#tile)" fill-opacity="0"><tspan
               fill-opacity="1">MM</tspan></text>)svg"},
+      {"pattern_that_a_decoration_shows",
+       R"svg(<text y="40" font-size="32" fill="url(#tile)" style="text-decoration: underline;
+              text-decoration-thickness: 16px"><tspan clip-path="url(#all)"
+              fill-opacity="0">MM</tspan></text>)svg"},
+      {"pattern_that_the_content_of_a_use_shows",
+       R"svg(<defs><rect id="r" width="64" height="64" fill-opacity="1"/></defs>
+             <use href="#r" fill="url(#tile)" fill-opacity="0"/>)svg"},
   };
   for (const MixedCase& mixedCase : kCases) {
     SCOPED_TRACE(mixedCase.label);
