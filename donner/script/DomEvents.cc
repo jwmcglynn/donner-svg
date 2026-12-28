@@ -182,7 +182,7 @@ JSValue AddEventListener(DomCall& call) {
   const bool exists =
       FindListener(context, *target->listeners, type, *arguments) != target->listeners->end();
   if (exists || !call.objects().reserveListener(context, call.document()) ||
-      !call.countWritten(arguments->type.size())) {
+      !call.objects().engine().countWritten(arguments->type.size())) {
     JS_FreeValue(context, type);
     return JS_UNDEFINED;
   }

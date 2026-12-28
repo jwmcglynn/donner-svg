@@ -598,7 +598,9 @@ INSTANTIATE_TEST_SUITE_P(
     Functions, DomArgumentMemoryTest,
     testing::Values("a.setAttribute(text, nested)", "a.setAttributeNS(text, nested, '')",
                     "a.getAttributeNS(text, nested)", "a.classList.add(text, nested)",
-                    "a.style.setProperty(text, nested)", "document.createElementNS(text, nested)"));
+                    "a.style.setProperty(text, nested)", "document.createElementNS(text, nested)",
+                    "a.addEventListener(text, () => {}, {get once() { nested.toString(); }})",
+                    "a.removeEventListener(text, null, {get capture() { nested.toString(); }})"));
 
 /// A script cannot go on after a limit by catching the error of a DOM function.
 TEST_F(DomBindingsTest, ScriptCannotCatchALimit) {
