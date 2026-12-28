@@ -3733,19 +3733,18 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   /// Acquire a pooled texture matching `desc`, or create a fresh one
   /// on miss. Always increments the `textureCreates` counter on miss;
-  /// never on hit. Returns an invalid texture on device failure.
+  /// never on hit. Returns an invalid texture when the device fails or the surface budget refuses
+  /// it, and records the refusal for the open masks.
   gpu::Texture acquireTexture(const gpu::TextureDescriptor& desc) {
-    if (!texturePool) {
-      return gpu::Texture{};
-    }
     // A parked texture keeps its surface charge, which passes to the reuser.
-    if (gpu::Texture parked = takeFrameReusableTexture(desc); parked.isValid()) {
-      return parked;
+    gpu::Texture texture = texturePool ? takeFrameReusableTexture(desc) : gpu::Texture{};
+    if (texturePool && !texture.isValid() && reserveTextureSurface(desc.size, desc.format)) {
+      texture = texturePool->acquire(desc, maximumFreeTextureBytes());
     }
-    if (!reserveTextureSurface(desc.size, desc.format)) {
-      return gpu::Texture{};
+    if (!texture.isValid()) {
+      cssMaskWorkBudget->recordRefusal();
     }
-    return texturePool->acquire(desc, maximumFreeTextureBytes());
+    return texture;
   }
 
   /// Takes a texture this renderer parked in its open frame with exactly \p desc, if any.
@@ -4461,6 +4460,13 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     // Only rejected region admission remains active while capturing, to fail closed immediately.
     bool hasRegionClip = false;
     ColorInterpolation maskColorInterpolation = ColorInterpolation::SRGB;
+    /// \ref RendererCssMaskWorkBudget::refusals when the mask opened.
+    std::uint64_t refusalsBefore = 0;
+
+    /// Whether the mask has both of its textures. Without them it draws nothing.
+    [[nodiscard]] bool hasTextures() const {
+      return maskTexture.isValid() && contentTexture.isValid();
+    }
   };
   static_assert(!std::is_copy_constructible_v<MaskStackFrame>,
                 "A copyable mask stack frame would let vector growth copy its texture handles.");
@@ -4472,7 +4478,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     gpu::Texture savedTarget;
     std::unique_ptr<geode::GeoEncoder> savedEncoder;
     MaskComposite mode = MaskComposite::Add;
-    bool failed = false;
+    /// \ref RendererCssMaskWorkBudget::refusals when the layer opened.
+    std::uint64_t refusalsBefore = 0;
   };
   static_assert(!std::is_copy_constructible_v<MaskCompositeStackFrame>,
                 "A copyable mask composite frame would let vector growth copy its texture.");
@@ -4532,21 +4539,26 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return graph;
   }
 
-  /// Whether the frame has refused no draw or filter work, so that a mask layer holds all of its
-  /// coverage. Images still draw after a refusal, so a mask that lost a layer must hide them.
-  [[nodiscard]] bool isMaskLayerComplete() const {
-    return !filterExecutionBudget->rejected() && !drawBudget->rejected() &&
-           !geometryBudget->rejected();
+  /// Whether a mask or a mask layer that opened at \p refusalsBefore may have lost coverage. The
+  /// draw, geometry and text limits stay closed for the rest of the frame, and later draws are
+  /// skipped without a refusal of their own. Images still draw then, so a mask must hide them.
+  [[nodiscard]] bool lostMaskCoverage(std::uint64_t refusalsBefore) const {
+    return cssMaskWorkBudget->refusals != refusalsBefore || drawBudget->rejected() ||
+           geometryBudget->rejected() || textMaterializationBudget->rejected();
+  }
+
+  /// Opens the layer of a filter that the frame refused, which draws nothing.
+  void refuseFilterLayer() {
+    cssMaskWorkBudget->recordRefusal();
+    pushRejectedFilterFrame();
   }
 
   void compositeMaskLayerWithFilter(MaskCompositeStackFrame& frame) {
     const gpu::Extent2d extent = frame.layerDesc.size;
-    if (!isMaskLayerComplete() || !canCopyFrom(frame.savedTarget) ||
-        !ensureMaskCompositeBackdrop(extent)) {
-      // INVARIANT: Without its draws, backdrop or filter work, the operator clears the mask.
-      // Keeping the coverage below it reveals content that `subtract`, `intersect` or `exclude`
-      // hides.
-      cssMaskWorkBudget->rejectMaskComposites();
+    if (!canCopyFrom(frame.savedTarget) || !ensureMaskCompositeBackdrop(extent)) {
+      // INVARIANT: Without its backdrop or filter work, the operator clears the mask. Keeping the
+      // coverage below it reveals content that `subtract`, `intersect` or `exclude` hides.
+      cssMaskWorkBudget->recordRefusal();
       reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
       releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
       return;
@@ -4576,7 +4588,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (filtered.kind == geode::FilterExecutionResult::Kind::Output && filtered.texture.isValid()) {
       encoder->blitFullTarget(filtered.texture, 1.0);
     } else {
-      cssMaskWorkBudget->rejectMaskComposites();
+      cssMaskWorkBudget->recordRefusal();
     }
     releaseTextureWithinFrame(std::move(filtered.texture), filtered.desc);
     releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
@@ -6192,6 +6204,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     const auto [source, sourceDesc] = localFilterSource(frame, localTexture, localDesc);
     if (const gpu::Texture* composited = filterOutput(localFiltered, source)) {
       drawLocalRasterComposite(*encoder, *composited, *geometry, deviceFromLocal);
+    } else {
+      cssMaskWorkBudget->recordRefusal();
     }
     releaseTextureAtFrameEnd(std::move(localFiltered.texture), localFiltered.desc);
     releaseTextureAtFrameEnd(std::move(localTexture), localDesc);
@@ -11380,14 +11394,14 @@ void RendererGeode::pushFilterLayer(const components::FilterGraph& filterGraph,
   std::optional<GeodeFilterAdmission> admission =
       impl_->admitFilterLayer(filterGraph, filterRegion, outerWidth, outerHeight);
   if (!admission.has_value()) {
-    impl_->pushRejectedFilterFrame();
+    impl_->refuseFilterLayer();
     return;
   }
   if (!impl_->beginFilterCapture(filterGraph, *admission, impl_->deviceFromLocalTransform)) {
     auto reservation = admission->reservation;
     impl_->filterExecutionBudget->release(reservation);
     impl_->filterExecutionBudget->reject();
-    impl_->pushRejectedFilterFrame();
+    impl_->refuseFilterLayer();
   } else {
     impl_->countAdmittedFilter(*admission);
   }
@@ -11471,6 +11485,7 @@ void RendererGeode::popFilterLayer() {
 
   impl_->beginFilterComposite(frame);
   if (filteredTexture == nullptr) {
+    impl_->cssMaskWorkBudget->recordRefusal();
     impl_->filterExecutionBudget->release(frame.filterReservation);
     impl_->releaseTextureAtFrameEnd(std::move(filtered.texture), filtered.desc);
     impl_->releaseTextureAtFrameEnd(std::move(frame.layerTexture), frame.layerDesc);
@@ -11519,12 +11534,9 @@ void RendererGeode::pushMask(const std::optional<Box2d>& maskBounds, MaskType ma
   };
 
   Impl::MaskStackFrame frame;
+  frame.refusalsBefore = impl_->cssMaskWorkBudget->refusals;
   allocTexture("RendererGeodeMaskCapture", frame.maskTexture, frame.maskDesc);
   allocTexture("RendererGeodeMaskContent", frame.contentTexture, frame.contentDesc);
-  if (!frame.maskTexture.isValid() || !frame.contentTexture.isValid()) {
-    impl_->maskStack.push_back({});
-    return;
-  }
   frame.maskBounds = maskBounds;
   frame.maskBoundsTransform = impl_->deviceFromLocalTransform;
   frame.maskType = maskType;
@@ -11537,6 +11549,13 @@ void RendererGeode::pushMask(const std::optional<Box2d>& maskBounds, MaskType ma
   frame.savedEncoder = std::move(impl_->encoder);
   frame.savedTarget = Impl::aliasOf(impl_->target);
   frame.phase = Impl::MaskStackFrame::Phase::Capturing;
+  if (!frame.hasTextures()) {
+    // INVARIANT: No encoder is active while the mask has no textures. The mask and its content
+    // would otherwise draw onto the target unmasked.
+    impl_->maskStack.push_back(std::move(frame));
+    impl_->suspendMaskClipsForCapture(impl_->maskStack.back());
+    return;
+  }
 
   impl_->target = Impl::aliasOf(frame.maskTexture);
   auto captureEncoder = std::make_unique<geode::GeoEncoder>(
@@ -11582,6 +11601,12 @@ void RendererGeode::transitionMaskToContent() {
   // Flush the mask-capture encoder so the mask texture is ready to
   // sample in popMask. Closing it can fail, which abandons the frame.
   impl_->retireActiveEncoder();
+  if (!impl_->frameRecordingAbandoned && impl_->lostMaskCoverage(frame.refusalsBefore)) {
+    // INVARIANT: A mask that lost coverage clears it. A lost shape could hide content that the rest
+    // of the mask reveals.
+    impl_->reopenMaskCompositeTarget(frame.maskTexture, /*clearTarget=*/true);
+    impl_->retireActiveEncoder();
+  }
   if (impl_->frameRecordingAbandoned) {
     frame.phase = Impl::MaskStackFrame::Phase::Content;
     return;
@@ -11656,10 +11681,12 @@ void RendererGeode::popMask() {
   }
 
   // Composite content through the selected luminance or alpha mask onto the outer target.
-  impl_->encoder->blitFullTargetMasked(
-      frame.contentTexture, frame.maskTexture, frame.maskType, pixelMaskBounds,
-      frame.maskColorInterpolation,
-      impl_->maskComposites.binding(impl_->maskComposites.claim(), frame.contentTexture));
+  if (frame.hasTextures()) {
+    impl_->encoder->blitFullTargetMasked(
+        frame.contentTexture, frame.maskTexture, frame.maskType, pixelMaskBounds,
+        frame.maskColorInterpolation,
+        impl_->maskComposites.binding(impl_->maskComposites.claim(), frame.contentTexture));
+  }
   if (hasCompositeRegionClip) {
     // The final blit is the only consumer; pop restores parent clipping for the next sibling.
     popClip();
@@ -11686,29 +11713,18 @@ void RendererGeode::pushMaskCompositeLayer(MaskComposite mode) {
       RcString("RendererGeodeMaskCompositeLayer"), outerExtent, impl_->gpuTextureFormat(),
       gpu::TextureUsage::RenderAttachment | gpu::TextureUsage::Sampled |
           gpu::TextureUsage::CopySrc};
-  frame.layerTexture = impl_->filterExecutionBudget->rejected()
-                           ? gpu::Texture{}
-                           : impl_->acquireTexture(frame.layerDesc);
-  if (!frame.layerTexture.isValid()) {
-    impl_->encoder->finish();
-    frame.savedEncoder = std::move(impl_->encoder);
-    frame.savedTarget = Impl::aliasOf(impl_->target);
-    frame.failed = true;
-    // INVARIANT: No encoder is active while the layer has no texture. Its draws would otherwise go
-    // to the mask below it as `add` and reveal hidden content.
-    impl_->cssMaskWorkBudget->rejectMaskComposites();
-    impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
-    impl_->retireActiveEncoder();
-    impl_->replaceActiveEncoder(nullptr);
-    impl_->maskCompositeStack.push_back(std::move(frame));
-    return;
-  }
+  frame.refusalsBefore = impl_->cssMaskWorkBudget->refusals;
+  frame.layerTexture = impl_->acquireTexture(frame.layerDesc);
 
   impl_->encoder->finish();
   frame.savedEncoder = std::move(impl_->encoder);
   frame.savedTarget = Impl::aliasOf(impl_->target);
 
-  impl_->reopenMaskCompositeTarget(frame.layerTexture, /*clearTarget=*/true);
+  // INVARIANT: No encoder is active while the layer has no texture. Its draws would otherwise go to
+  // the mask below it as `add` and reveal hidden content.
+  if (frame.layerTexture.isValid()) {
+    impl_->reopenMaskCompositeTarget(frame.layerTexture, /*clearTarget=*/true);
+  }
   impl_->maskCompositeStack.push_back(std::move(frame));
 }
 
@@ -11732,8 +11748,11 @@ void RendererGeode::popMaskCompositeLayer() {
     impl_->retainTextureAfterAbandonedFrame(std::move(frame.layerTexture), frame.layerDesc);
     return;
   }
-  if (frame.failed) {
+  if (impl_->lostMaskCoverage(frame.refusalsBefore)) {
+    // INVARIANT: A layer that lost coverage clears the mask. Keeping the coverage below it reveals
+    // content that `subtract`, `intersect` or `exclude` hides.
     impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
+    impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
     return;
   }
   if (frame.mode == MaskComposite::Add) {
@@ -11745,7 +11764,7 @@ void RendererGeode::popMaskCompositeLayer() {
         blitGraph, pixels, components::FilterMemoryModel::GpuAllNodes, /*captureBytes=*/0,
         /*retainedGpuBufferBytes=*/0, pixels, /*executions=*/1);
     if (!reservation.has_value()) {
-      impl_->cssMaskWorkBudget->rejectMaskComposites();
+      impl_->cssMaskWorkBudget->recordRefusal();
       impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
       impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
       return;
@@ -11770,7 +11789,7 @@ bool RendererGeode::beginPatternWindow(const Box2d& windowRect, const Transform2
 
 bool RendererGeode::beginPatternRaster(const Box2d& tileRect, const Transform2d& targetFromPattern,
                                        const std::optional<Vector2i>& rasterSize) {
-  if (impl_->frameRecordingAbandoned || impl_->frameGpuEncoder == nullptr ||
+  if (impl_->frameRecordingAbandoned || impl_->frameGpuEncoder == nullptr || !impl_->encoder ||
       impl_->rejectedFilterDepth != 0 || !impl_->device || !impl_->pipeline) {
     return false;
   }

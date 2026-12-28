@@ -404,8 +404,12 @@ struct RendererCssMaskWorkBudget {
   bool maskReplayExhausted = false;
   /// Remaining multi-layer mask composite passes permitted in this frame.
   std::uint64_t remainingMaskCompositePasses = kMaxMaskCompositePassesPerFrame;
-  /// Latched true after a rejected mask-composite pass or backend filter-budget rejection.
+  /// Latched true after a rejected mask-composite pass or an incomplete snapshot.
   bool maskCompositeExhausted = false;
+  /// Pieces of work that this frame refused, on this budget and in the renderers that share it. A
+  /// mask compares the count from when it opened with the count when its coverage is used, because
+  /// a mask that lost a shape could show content that the shape hides.
+  std::uint64_t refusals = 0;
 
   /// Reset the budget for a new top-level frame.
   void reset() {
@@ -415,7 +419,11 @@ struct RendererCssMaskWorkBudget {
     maskReplayExhausted = false;
     remainingMaskCompositePasses = kMaxMaskCompositePassesPerFrame;
     maskCompositeExhausted = false;
+    refusals = 0;
   }
+
+  /// Records that the frame refused a piece of work that an open mask may need.
+  void recordRefusal() { ++refusals; }
 
   /// Reserve \p stopCount gradient stops, returning false and latching exhaustion if the frame
   /// limit would be exceeded.
@@ -423,6 +431,7 @@ struct RendererCssMaskWorkBudget {
     if (gradientStopsExhausted || stopCount > remainingGradientStops) {
       gradientStopsExhausted = true;
       remainingGradientStops = 0;
+      recordRefusal();
       return false;
     }
     remainingGradientStops -= stopCount;
@@ -435,6 +444,7 @@ struct RendererCssMaskWorkBudget {
     if (maskReplayExhausted || instanceCount > remainingMaskReplayInstances) {
       maskReplayExhausted = true;
       remainingMaskReplayInstances = 0;
+      recordRefusal();
       return false;
     }
     remainingMaskReplayInstances -= instanceCount;
@@ -445,19 +455,19 @@ struct RendererCssMaskWorkBudget {
   /// frame composite ceiling would be exceeded.
   bool reserveMaskCompositePass() {
     if (maskCompositeExhausted || remainingMaskCompositePasses == 0) {
-      maskCompositeExhausted = true;
-      remainingMaskCompositePasses = 0;
+      rejectMaskComposites();
       return false;
     }
     --remainingMaskCompositePasses;
     return true;
   }
 
-  /// Latch mask-composite exhaustion (for example after a backend filter-budget rejection) so
+  /// Latch mask-composite exhaustion, for example when a snapshot is over its limits, so that
   /// remaining layers and subsequent elements fail closed without opening more composite passes.
   void rejectMaskComposites() {
     maskCompositeExhausted = true;
     remainingMaskCompositePasses = 0;
+    recordRefusal();
   }
 
   /// True if any gradient, replay, or composite limit was reached in this frame.

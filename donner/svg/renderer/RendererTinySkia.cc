@@ -2452,7 +2452,7 @@ void RendererTinySkia::pushIsolatedLayer(double opacity, MixBlendMode blendMode)
   }
   const int width = static_cast<int>(currentPixmap().width());
   const int height = static_cast<int>(currentPixmap().height());
-  if (!surfaceBudget_->reserve(width, height, /*surfaceCount=*/1u)) {
+  if (!reserveSurfaces(width, height, /*surfaceCount=*/1u)) {
     surfaceStack_.push_back(std::move(frame));
     return;
   }
@@ -2676,6 +2676,7 @@ void RendererTinySkia::pushFilterLayer(const components::FilterGraph& filterGrap
   std::optional<FilterAdmission> admission = admitFilterLayer(
       filterGraph, filterRegion, frame.deviceFromFilter, viewportWidth, viewportHeight);
   if (!admission.has_value()) {
+    cssMaskWorkBudget_->recordRefusal();
     filterLayerStack_.push_back(false);
     ++rejectedFilterDepth_;
     return;
@@ -3052,6 +3053,7 @@ void RendererTinySkia::popFilterLayer() {
     // raster. Failing to execute there is a renderer failure, not a graph too large for the frame's
     // remaining work.
     filterExecutionBudget_->reject();
+    cssMaskWorkBudget_->recordRefusal();
     filterExecutionBudget_->release(frame.filterReservation);
     return;
   }
@@ -3073,6 +3075,7 @@ void RendererTinySkia::pushMask(const std::optional<Box2d>& maskBounds, MaskType
   frame.maskBoundsTransform = deviceFromLocalTransform_;
   frame.maskType = maskType;
   frame.maskColorInterpolation = colorInterpolation;
+  frame.refusalsBefore = cssMaskWorkBudget_->refusals;
   if (rejectedFilterDepth_ != 0) {
     frame.allocationRejected = true;
     surfaceStack_.push_back(std::move(frame));
@@ -3081,7 +3084,7 @@ void RendererTinySkia::pushMask(const std::optional<Box2d>& maskBounds, MaskType
   const int width = static_cast<int>(currentPixmap().width());
   const int height = static_cast<int>(currentPixmap().height());
   const std::size_t surfaceCount = 2u + (maskBounds.has_value() ? 1u : 0u);
-  if (!surfaceBudget_->reserve(width, height, surfaceCount)) {
+  if (!reserveSurfaces(width, height, surfaceCount)) {
     frame.allocationRejected = true;
     surfaceStack_.push_back(std::move(frame));
     return;
@@ -3110,6 +3113,9 @@ void RendererTinySkia::transitionMaskToContent() {
   if (frame.allocationRejected) {
     frame.kind = SurfaceKind::MaskContent;
     return;
+  }
+  if (lostMaskCoverage(frame.refusalsBefore)) {
+    frame.pixmap.fill(tiny_skia::Color::transparent);
   }
   frame.maskAlpha = MakeMaskCoverage(frame.pixmap, frame.maskType, frame.maskColorInterpolation);
 
@@ -3166,6 +3172,19 @@ void RendererTinySkia::popMask() {
   compositePixmap(frame.pixmap, 1.0);
 }
 
+bool RendererTinySkia::lostMaskCoverage(std::uint64_t refusalsBefore) const {
+  return cssMaskWorkBudget_->refusals != refusalsBefore || drawBudget_->rejected() ||
+         textMaterializationBudget_->rejected();
+}
+
+bool RendererTinySkia::reserveSurfaces(int width, int height, std::size_t surfaceCount) {
+  if (surfaceBudget_->reserve(width, height, surfaceCount)) {
+    return true;
+  }
+  cssMaskWorkBudget_->recordRefusal();
+  return false;
+}
+
 namespace {
 
 float CompositeMaskChannelAlpha(float sa, float da, MaskComposite mode) {
@@ -3185,24 +3204,11 @@ void RendererTinySkia::pushMaskCompositeLayer(MaskComposite mode) {
   SurfaceFrame frame;
   frame.kind = SurfaceKind::MaskCompositeLayer;
   frame.maskCompositeMode = mode;
-  if (rejectedFilterDepth_ != 0) {
-    cssMaskWorkBudget_->rejectMaskComposites();
-    frame.allocationRejected = true;
-    surfaceStack_.push_back(std::move(frame));
-    return;
-  }
+  frame.refusalsBefore = cssMaskWorkBudget_->refusals;
   const int width = static_cast<int>(currentPixmap().width());
   const int height = static_cast<int>(currentPixmap().height());
-  if (!surfaceBudget_->reserve(width, height)) {
-    cssMaskWorkBudget_->rejectMaskComposites();
-    frame.allocationRejected = true;
-    surfaceStack_.push_back(std::move(frame));
-    return;
-  }
-  frame.pixmap = createTransparentPixmap(width, height);
-  if (frame.pixmap.width() == 0 || frame.pixmap.height() == 0) {
-    cssMaskWorkBudget_->rejectMaskComposites();
-    frame.allocationRejected = true;
+  if (rejectedFilterDepth_ == 0 && reserveSurfaces(width, height)) {
+    frame.pixmap = createTransparentPixmap(width, height);
   }
   surfaceStack_.push_back(std::move(frame));
 }
@@ -3216,12 +3222,10 @@ void RendererTinySkia::popMaskCompositeLayer() {
   }
   SurfaceFrame frame = std::move(surfaceStack_.back());
   surfaceStack_.pop_back();
-  if (frame.allocationRejected) {
-    // INVARIANT: A layer without a surface clears the mask. Keeping the coverage below it reveals
+  if (lostMaskCoverage(frame.refusalsBefore)) {
+    // INVARIANT: A layer that lost coverage clears the mask. Keeping the coverage below it reveals
     // content that `subtract`, `intersect` or `exclude` hides.
-    cssMaskWorkBudget_->rejectMaskComposites();
-    auto dstData = currentPixmap().data();
-    std::fill(dstData.begin(), dstData.end(), std::uint8_t{0});
+    currentPixmap().fill(tiny_skia::Color::transparent);
     return;
   }
   if (frame.maskCompositeMode == MaskComposite::Add) {
@@ -3275,7 +3279,7 @@ bool RendererTinySkia::beginPatternRaster(const Box2d& tileRect,
   frame.patternRasterFromTile = Transform2d::Scale(rasterMetrics->rasterFromPatternScale);
   frame.targetFromPattern =
       TargetFromPatternRaster(targetFromPattern, rasterMetrics->rasterFromPatternScale);
-  if (!surfaceBudget_->reserve(rasterMetrics->pixelWidth, rasterMetrics->pixelHeight)) {
+  if (!reserveSurfaces(rasterMetrics->pixelWidth, rasterMetrics->pixelHeight)) {
     return false;
   }
   frame.pixmap = createTransparentPixmap(rasterMetrics->pixelWidth, rasterMetrics->pixelHeight);
@@ -4749,6 +4753,7 @@ tiny_skia::Pixmap RendererTinySkia::createTransparentPixmap(int width, int heigh
   auto maybePixmap = tiny_skia::Pixmap::fromSize(static_cast<std::uint32_t>(width),
                                                  static_cast<std::uint32_t>(height));
   if (!maybePixmap.has_value()) {
+    cssMaskWorkBudget_->recordRefusal();
     return tiny_skia::Pixmap();
   }
 

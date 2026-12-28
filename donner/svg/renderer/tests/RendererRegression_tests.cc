@@ -16115,7 +16115,7 @@ TEST_F(RendererRegressionTests, CssMaskTinySkiaRejectedCompositeLayerFailsClosed
   renderer.popMaskCompositeLayer();
   ASSERT_TRUE(renderer.resourceStats().surfaceBudgetRejected);
   ASSERT_NE(renderer.cssMaskWorkBudget(), nullptr);
-  EXPECT_TRUE(renderer.cssMaskWorkBudget()->maskCompositeExhausted);
+  EXPECT_GT(renderer.cssMaskWorkBudget()->refusals, 0u);
 
   renderer.transitionMaskToContent();
   PaintParams greenFill;
