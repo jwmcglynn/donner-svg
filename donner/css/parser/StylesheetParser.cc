@@ -2164,6 +2164,20 @@ bool ReanchorQualifiedEditRules(std::span<Rule> raw, std::size_t start) {
   return anchor.valid;
 }
 
+/// Whether \p parsed, the parse of an edit window, equals the same part of a full parse. Each of
+/// the \p count raw rules must give one style rule that ends no later than \p end.
+bool CanSpliceWindow(const Stylesheet& parsed, std::size_t count, std::size_t end) {
+  // INVARIANT: Refuse nested rules. A window is parsed without the options that decide a nested
+  // @media or @supports, and SpliceEditWindow() keeps no conditions, layers or nested-rule flags.
+  if (parsed.securityStats().hasNestedRule || parsed.securityStats().rejected ||
+      parsed.rules().size() != count) {
+    return false;
+  }
+  return std::ranges::all_of(parsed.rules(), [&](const SelectorRule& rule) {
+    return rule.ruleSourceRange.end.offset && *rule.ruleSourceRange.end.offset <= end;
+  });
+}
+
 std::optional<ParsedEditWindow> ParseEditWindow(std::string_view source, std::size_t start,
                                                 std::size_t end) {
   const std::string_view text = source.substr(start, end - start);
@@ -2186,13 +2200,8 @@ std::optional<ParsedEditWindow> ParseEditWindow(std::string_view source, std::si
   // INVARIANT: Pass the whole source. The offsets in the rules are positions in it, not in the
   // window.
   Stylesheet parsed = ParseStylesheetRules(source, raw, stats, warnings, {});
-  if (parsed.securityStats().rejected || parsed.rules().size() != count) {
+  if (!CanSpliceWindow(parsed, count, end)) {
     return std::nullopt;
-  }
-  for (const auto& rule : parsed.rules()) {
-    if (!rule.ruleSourceRange.end.offset || *rule.ruleSourceRange.end.offset > end) {
-      return std::nullopt;
-    }
   }
   return ParsedEditWindow{std::move(parsed), count};
 }

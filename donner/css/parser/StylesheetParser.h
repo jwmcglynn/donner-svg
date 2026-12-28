@@ -73,7 +73,8 @@ public:
   };
 
   /**
-   * Reparse a bounded qualified-rule window, or return nullopt for a full parse.
+   * Reparse a bounded qualified-rule window, or return nullopt for a full parse. A style rule with
+   * nested rules always needs a full parse.
    * @param old Fully parsed stylesheet before the edit.
    * @param before Original stylesheet text.
    * @param after Updated stylesheet text.
