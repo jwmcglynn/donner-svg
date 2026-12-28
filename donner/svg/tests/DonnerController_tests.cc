@@ -11,6 +11,7 @@
 
 #include <cmath>
 #include <string>
+#include <utility>
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/ParseWarningSink.h"
@@ -1097,6 +1098,107 @@ TEST_F(DonnerControllerTest, InlineLinkInsideUseFollowsTheInstanceFontSize) {
   const Vector2d link = CharacterPoint(document, "#large-link", 1);
   EXPECT_THAT(LinkIdAt(controller, text + Vector2d(0.0, 100.0)), Eq(std::nullopt));
   EXPECT_THAT(LinkIdAt(controller, link + Vector2d(0.0, 100.0)), Optional(Eq("link")));
+}
+
+/// @test A `clip-path` on the `<text>` or on an ancestor, and the overflow clip of a nested
+/// `<svg>`, hide an inline link outside of them.
+TEST_F(DonnerControllerTest, InlineLinkIsNotHitWhereItsTextIsClipped) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+      <clipPath id="left"><rect width="80" height="300"/></clipPath>
+      <text x="0 40 120" y="40" font-size="20" clip-path="url(#left)"
+        >H<a id="on-text" href="#x">HH</a></text>
+      <g clip-path="url(#left)"><text x="0 40 120" y="140" font-size="20"
+        >H<a id="on-group" href="#x">HH</a></text></g>
+      <svg y="200" width="80" height="100" overflow="hidden"><text x="0 40 120" y="40"
+        font-size="20">H<a id="in-viewport" href="#x">HH</a></text></svg>
+    </svg>)svg");
+  DonnerController controller(document);
+  for (const auto& [id, offset] :
+       {std::pair("on-text", 0.0), std::pair("on-group", 0.0), std::pair("in-viewport", 200.0)}) {
+    SCOPED_TRACE(id);
+    const std::string selector = std::string("#") + id;
+    const Vector2d inside = CharacterPoint(document, selector, 0) + Vector2d(0.0, offset);
+    const Vector2d clipped = CharacterPoint(document, selector, 1) + Vector2d(0.0, offset);
+    EXPECT_THAT(LinkIdAt(controller, inside), Optional(Eq(id)));
+    EXPECT_THAT(LinkIdAt(controller, clipped), Eq(std::nullopt));
+  }
+}
+
+/// @test A `clip-path` on a `<use>` hides the inline link of its text outside the clip, and does
+/// not clip another `<use>` of the same text.
+TEST_F(DonnerControllerTest, InlineLinkIsNotHitWhereItsUseIsClipped) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+      <clipPath id="left"><rect width="80" height="300"/></clipPath>
+      <text id="t" x="0 40 120" y="40" font-size="20">H<a id="link" href="#x">HH</a></text>
+      <use href="#t" y="100" clip-path="url(#left)"/>
+      <use href="#t" y="200"/>
+    </svg>)svg");
+  DonnerController controller(document);
+  const Vector2d inside = CharacterPoint(document, "#link", 0);
+  const Vector2d clipped = CharacterPoint(document, "#link", 1);
+  EXPECT_THAT(LinkIdAt(controller, inside + Vector2d(0.0, 100.0)), Optional(Eq("link")));
+  EXPECT_THAT(LinkIdAt(controller, clipped + Vector2d(0.0, 100.0)), Eq(std::nullopt));
+  EXPECT_THAT(LinkIdAt(controller, clipped + Vector2d(0.0, 200.0)), Optional(Eq("link")));
+}
+
+/// @test A `clip-path` on an inline link, or on a `<tspan>` around or inside it, hides the link
+/// outside of the clip. The `<text>` itself is still hit.
+TEST_F(DonnerControllerTest, InlineLinkIsNotHitWhereItsSpanIsClipped) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+      <clipPath id="left"><rect width="80" height="300"/></clipPath>
+      <text id="t1" x="0 40 120" y="40" font-size="20">H<a id="on-link" href="#x"
+        clip-path="url(#left)">HH</a></text>
+      <text id="t2" x="0 40 120" y="140" font-size="20">H<tspan clip-path="url(#left)"
+        ><a id="in-span" href="#x">HH</a></tspan></text>
+      <text id="t3" x="0 40 120" y="240" font-size="20">H<a id="around-span" href="#x"
+        ><tspan clip-path="url(#left)">HH</tspan></a></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  for (const auto& [id, text] : {std::pair("on-link", "#t1"), std::pair("in-span", "#t2"),
+                                 std::pair("around-span", "#t3")}) {
+    SCOPED_TRACE(id);
+    const std::string selector = std::string("#") + id;
+    const Vector2d clipped = CharacterPoint(document, selector, 1);
+    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, selector, 0)), Optional(Eq(id)));
+    EXPECT_THAT(LinkIdAt(controller, clipped), Eq(std::nullopt));
+    EXPECT_THAT(controller.findIntersecting(clipped), Optional(*document.querySelector(text)));
+  }
+}
+
+/// @test A `clip-path` with `clipPathUnits="objectBoundingBox"` on an inline link is placed on the
+/// box of the text, not dropped with the rest of the link.
+TEST_F(DonnerControllerTest, InlineLinkIsHitInsideBoundingBoxUnitsClip) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <clipPath id="left-half" clipPathUnits="objectBoundingBox"><rect width="0.5" height="1"/>
+      </clipPath>
+      <text x="40 120" y="40" font-size="20"><a id="link" href="#x"
+        clip-path="url(#left-half)">HH</a></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#link", 0)), Optional(Eq("link")));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#link", 1)), Eq(std::nullopt));
+}
+
+/// @test Where the topmost character is clipped away, the link of the character below it is found.
+TEST_F(DonnerControllerTest, ClippedSpanDoesNotCoverTheLinkBelowIt) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <clipPath id="left"><rect width="80" height="100"/></clipPath>
+      <text x="40 120" y="40" font-size="20"><a id="below" href="#x">HH</a><tspan x="40 120"
+        clip-path="url(#left)">HH</tspan></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#below", 0)), Eq(std::nullopt));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#below", 1)), Optional(Eq("below")));
 }
 
 }  // namespace donner::svg
