@@ -130,6 +130,8 @@ declare global {
       eyedropperArmed: boolean;
       eyedropperReady: boolean;
       eyedropperUnavailable: boolean;
+      renderRequestPending?: boolean;
+      viewportSettlePending?: boolean;
     };
     __donnerEyedropperTestState?: {
       activeFill: string;
@@ -5940,25 +5942,54 @@ const kMaxInputFramesPerBurst = 2;
 // How long the storm's raster tail is allowed to keep waking the loop before it must park, and how
 // long the parked loop is then held to running nothing at all.
 const kParkTimeoutMs = 8_000;
+// These waits have the same length on every host, because at four times the length they used up much
+// of a case's budget. The quiet window catches a wake that comes within 3 s of the park. A later
+// one passes.
 const kParkProbeMs = 300;
-const kQuietWindowMs = 1_500;
-const kIdleWindowMs = 2_000;
+const kQuietWindowMs = 3_000;
 
 // Ticks the animation-frame driver must have offered across an idle window for the "the loop
 // declined them" claim to mean anything. Far below any plausible tick rate over the windows above,
 // so this only fails when the driver stopped entirely.
 const kMinDeclinedTicks = 10;
 
-// Wait until the demand-driven loop stops running frames. The render worker keeps waking it for a
-// tail after a gesture, so the park is a bounded wait rather than an instant claim; the quiet
-// window the callers assert afterwards is the actual contract.
+// Reads the frame count and the pending work in one page task, so both describe the same moment.
+// An editor that has published nothing yet counts as pending.
+async function readParkState(page: Page) {
+  return page.evaluate(() => {
+    const state = window.__donnerInteractionStats;
+    return {
+      renderedFrames: window.__donnerFrameLoopStats?.renderedFrames ?? -1,
+      workerBusy: state?.workerBusy ?? true,
+      renderRequestPending: state?.renderRequestPending ?? true,
+      viewportSettlePending: state?.viewportSettlePending ?? true,
+      presentationPending: window.__donnerPresentationQueueStats?.framesInFlight !== 0,
+    };
+  });
+}
+
+// Wait until the demand-driven loop stops running frames and the editor reports no pending work. A
+// slow raster can leave a pause between two frames that is longer than the probe, so the pause alone
+// does not show that the tail has ended. The same goes for a presented frame that the GPU has not
+// finished: its completion can wake the loop, and the editor updates that count without running a
+// frame. The work must be clear at both ends of a probe that counts no frame. Work that stays
+// pending while no frame runs means that the editor lost a wake, and fails this wait. The render
+// worker keeps waking the loop for a tail after a gesture, so the park is a bounded wait rather
+// than an instant claim; the quiet window the callers assert afterwards is the actual contract.
 async function waitForFrameLoopToPark(page: Page): Promise<void> {
   await expect
     .poll(
       async () => {
-        const first = (await readFrameLoopStats(page)).renderedFrames;
-        await page.waitForTimeout(scaledMs(kParkProbeMs));
-        return (await readFrameLoopStats(page)).renderedFrames - first;
+        const start = await readParkState(page);
+        await page.waitForTimeout(kParkProbeMs);
+        const end = await readParkState(page);
+        return {
+          frames: end.renderedFrames - start.renderedFrames,
+          workerBusy: start.workerBusy || end.workerBusy,
+          renderRequestPending: start.renderRequestPending || end.renderRequestPending,
+          viewportSettlePending: start.viewportSettlePending || end.viewportSettlePending,
+          presentationPending: start.presentationPending || end.presentationPending,
+        };
       },
       {
         message: "the frame loop never stopped running frames once nothing was asking for one",
@@ -5966,7 +5997,13 @@ async function waitForFrameLoopToPark(page: Page): Promise<void> {
         intervals: [50],
       },
     )
-    .toBe(0);
+    .toEqual({
+      frames: 0,
+      workerBusy: false,
+      renderRequestPending: false,
+      viewportSettlePending: false,
+      presentationPending: false,
+    });
 }
 
 test("a gesture storm runs frames only while the gesture is live", async ({ page }) => {
@@ -5976,9 +6013,9 @@ test("a gesture storm runs frames only while the gesture is live", async ({ page
   const paneCenter = { x: canvasBounds.width * 0.55, y: canvasBounds.height * 0.5 };
   // Park the pointer over the canvas and let ImGui's hover and tooltip delays saturate. Those
   // delays arm the loop's idle timer, so an unsettled pointer would keep waking frames and make
-  // this test measure the wrong thing.
+  // this test measure the wrong thing. They run on the clock, so a slow host needs no longer wait.
   await page.mouse.move(canvasBounds.x + paneCenter.x, canvasBounds.y + paneCenter.y);
-  await page.waitForTimeout(scaledMs(1_500));
+  await page.waitForTimeout(1_500);
   await waitForFrameLoopToPark(page);
 
   const before = await readFrameLoopStats(page);
@@ -5986,12 +6023,23 @@ test("a gesture storm runs frames only while the gesture is live", async ({ page
 
   // A gesture storm shaped like a real trackpad pinch: a burst of notches delivered in one task,
   // then a settle window in which the only thing waking the main loop is the render worker
-  // publishing document rasters.
+  // publishing document rasters. Each burst waits for a new input frame before the next one starts.
   for (let burst = 0; burst < kStormBursts; ++burst) {
+    const { inputTriggeredFrames } = await readFrameLoopStats(page);
     await pinchZoom(page, paneCenter, burst % 2 === 0 ? 70 : -70, 6);
-    await page.waitForTimeout(scaledMs(350));
+    await expect
+      .poll(async () => (await readFrameLoopStats(page)).inputTriggeredFrames, {
+        message: `burst ${burst + 1} must wake the loop`,
+        intervals: [16, 25, 50, 100],
+      })
+      .toBeGreaterThan(inputTriggeredFrames);
+    await page.waitForTimeout(350);
   }
 
+  // The storm's raster tail drains and the loop parks: no input, no editor request, no timer, so
+  // no frames. A loop that free-runs at vsync instead is exactly the wasted full-UI work this test
+  // has always existed to catch.
+  await waitForFrameLoopToPark(page);
   const afterStorm = await readFrameLoopStats(page);
   const afterStormDocument = await readDocumentPresentationState(page);
   const inputFrames = afterStorm.inputTriggeredFrames - before.inputTriggeredFrames;
@@ -6007,22 +6055,15 @@ test("a gesture storm runs frames only while the gesture is live", async ({ page
     afterStormDocument.completedResults,
     `the document must re-rasterize across the storm (${detail})`,
   ).toBeGreaterThan(beforeDocument.completedResults);
-  expect(inputFrames, `every burst must wake the loop (${detail})`)
-    .toBeGreaterThanOrEqual(kStormBursts);
   expect(
     inputFrames,
     `a burst of notches must not wake a frame per notch (${detail})`,
   ).toBeLessThanOrEqual(kStormBursts * kMaxInputFramesPerBurst);
 
-  // The storm's raster tail drains and the loop parks: no input, no editor request, no timer, so
-  // no frames. A loop that free-runs at vsync instead is exactly the wasted full-UI work this test
-  // has always existed to catch.
-  await waitForFrameLoopToPark(page);
-  const parked = await readFrameLoopStats(page);
-  await page.waitForTimeout(scaledMs(kQuietWindowMs));
+  await page.waitForTimeout(kQuietWindowMs);
   const afterQuiet = await readFrameLoopStats(page);
   expect(
-    afterQuiet.renderedFrames - parked.renderedFrames,
+    afterQuiet.renderedFrames - afterStorm.renderedFrames,
     "the settled storm tail must run no frames at all",
   ).toBe(0);
 
@@ -6045,7 +6086,7 @@ test("an idle editor parks the frame loop and wakes on demand", async ({ page })
   await waitForFrameLoopToPark(page);
 
   const parked = await readFrameLoopStats(page);
-  await page.waitForTimeout(scaledMs(kIdleWindowMs));
+  await page.waitForTimeout(kQuietWindowMs);
   const afterIdle = await readFrameLoopStats(page);
   expect(
     afterIdle.renderedFrames - parked.renderedFrames,
