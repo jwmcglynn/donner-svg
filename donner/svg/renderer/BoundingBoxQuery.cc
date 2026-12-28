@@ -39,6 +39,7 @@
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/components/shape/StrokeGeometry.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/MatchedPropertiesCache.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -339,8 +340,11 @@ private:
 
   /// The stroke shape of \p path, ignoring the dash pattern; an unpainted stroke adds nothing.
   OptionalBox strokeBounds(EntityHandle styleElement, const Path& path,
-                           const Transform2d& targetFromPath) {
-    const Path outline = shapes_.strokeOutlineInWorld(styleElement, path, targetFromPath);
+                           const Transform2d& targetFromPath,
+                           StrokeStyleOverride* styleOverride = nullptr) {
+    const Path outline = shapes_.strokeOutlineInWorld(
+        styleElement, path, targetFromPath, /*includeUnpainted=*/false,
+        /*usedCoarserOutline=*/nullptr, /*outlineRefused=*/nullptr, styleOverride);
     if (outline.empty()) {
       return std::nullopt;
     }
@@ -1096,9 +1100,11 @@ private:
       return std::nullopt;
     }
     OptionalBox box;
+    StrokeStyleOverrides runStyles;
     for (const TextEngine::GlyphOutline& glyph : geometry->outlines) {
-      Unite(box,
-            strokeBounds(EntityHandle(registry_, glyph.sourceEntity), glyph.path, targetFromText));
+      const EntityHandle source(registry_, glyph.sourceEntity);
+      Unite(box, strokeBounds(source, glyph.path, targetFromText,
+                              runStyles.forGlyph(source, glyph.strokeProperties.get())));
     }
     return box;
   }
@@ -1121,9 +1127,10 @@ private:
 }  // namespace
 
 Box2d ComputeBoundingBox(EntityHandle handle, const BoundingBoxOptions& options) {
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle.registry());
   BoundingBoxQuery query(*handle.registry());
   const OptionalBox box = query.measure(handle, query.boxSpaceFromContent(handle), options);
-  // A query that ran out of work has an incomplete result, so it reports nothing.
+  // INVARIANT: A query that ran out of work has an incomplete box, so it must report none.
   if (!box || query.exhausted() || !IsFiniteBox(*box)) {
     return Box2d();
   }

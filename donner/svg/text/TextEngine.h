@@ -14,6 +14,9 @@
 #include "donner/base/Mutex.h"
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/RcString.h"
+#include "donner/base/SmallVector.h"
+#include "donner/base/Utils.h"
 #include "donner/css/FontFace.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
@@ -43,6 +46,31 @@ struct TextStyleContext {
 std::optional<TextStyleContext> BuildShadowTextStyleContext(
     Registry& registry, Entity root, const components::ComputedTextComponent& text,
     std::size_t* remainingWork = nullptr);
+
+namespace text_engine_detail {
+struct PseudoFontCache;
+
+/// Thread-local guard binding an immutable family list to a `PropertyRegistry::fontFamily`
+/// address during metric and face resolution so callers share the engine face cache.
+class ScopedSharedFontFamilies {
+public:
+  /// Binds \p families to \p propertyAddr, the address of a property that must outlive this guard.
+  ScopedSharedFontFamilies(const void* propertyAddr UTILS_LIFETIME_BOUND,
+                           std::shared_ptr<const SmallVector<RcString, 1>> families);
+  ~ScopedSharedFontFamilies();
+
+  ScopedSharedFontFamilies(const ScopedSharedFontFamilies&) = delete;
+  ScopedSharedFontFamilies& operator=(const ScopedSharedFontFamilies&) = delete;
+
+  /// Returns the shared family list currently bound to \p propertyAddr, if any.
+  static std::shared_ptr<const SmallVector<RcString, 1>> find(const void* propertyAddr);
+
+private:
+  const void* propertyAddr_ = nullptr;
+  std::shared_ptr<const SmallVector<RcString, 1>> families_;
+  const ScopedSharedFontFamilies* prev_ = nullptr;
+};
+}  // namespace text_engine_detail
 
 /**
  * Shared SVG text engine.
@@ -129,6 +157,11 @@ public:
     return declaredFamilyListBuilds_;
   }
 
+  /// Times the most recent layout called `ResolveSpanFace` on a cache miss, for CPU-work tests.
+  [[nodiscard]] std::size_t resolvedSpanFaceMissesForTesting() const {
+    return resolvedSpanFaceMisses_;
+  }
+
   /// Run candidates examined by paragraph intersections, including binary-search comparisons.
   [[nodiscard]] std::size_t bidiRunCandidatesForTesting() const { return bidiRunCandidates_; }
 
@@ -161,10 +194,16 @@ public:
   /// Resolve a style owner's face and adjusted used size for declaring-element font metrics.
   ResolvedTextFont resolveUsedFont(EntityHandle styleOwner, const Box2d& viewBox,
                                    const FontMetrics& fontMetrics) const;
+  /// Resolve the used font for an explicit property set (e.g. a text pseudo-element style).
+  ResolvedTextFont resolveUsedFont(const PropertyRegistry& properties, const Box2d& viewBox,
+                                   const FontMetrics& fontMetrics) const;
 
   /// Resolve a style owner's used font as \ref resolveUsedFont does, with the variation
   /// coordinates at which its text is drawn.
   ResolvedTextInstance resolveUsedInstance(EntityHandle styleOwner, const Box2d& viewBox,
+                                           const FontMetrics& fontMetrics) const;
+  /// Resolve the used font and variation coordinates for an explicit property set.
+  ResolvedTextInstance resolveUsedInstance(const PropertyRegistry& properties, const Box2d& viewBox,
                                            const FontMetrics& fontMetrics) const;
 
   /// Compute full CSS Values 4 `FontMetrics` for \p entity, including font-table-derived units
@@ -173,6 +212,10 @@ public:
   /// on \p entity so font refreshes invalidate cached shapes, transforms, and sizing.
   FontMetrics resolveEntityFontMetrics(Entity entity, const Box2d& viewBox,
                                        bool recordDependencies = true) const;
+  /// Compute full CSS Values 4 `FontMetrics` using an explicit \p properties set (for example a
+  /// text pseudo-element's effective font properties) without mutating the registry.
+  FontMetrics resolveFontMetricsForProperties(Entity entity, const PropertyRegistry& properties,
+                                              const Box2d& viewBox) const;
 
   /// Return vertical font metrics for \p font.
   FontVMetrics fontVMetrics(FontHandle font) const;
@@ -269,6 +312,9 @@ public:
     Entity sourceEntity = entt::null;  ///< Span source entity (text/tspan) that owns this glyph.
     std::size_t run = 0;               ///< Layout run (one per text span) that placed the glyph.
     bool startsTextChunk = false;      ///< Whether a text chunk of its run starts here.
+    /// Style that a `::first-line` or `::first-letter` rule gives the run, set by
+    /// \ref referenceGeometry. Null if the run has the style of \ref sourceEntity.
+    std::shared_ptr<const PropertyRegistry> strokeProperties;
   };
 
   /// Visibility-independent reference geometry in text-root local coordinates.
@@ -414,6 +460,8 @@ private:
                             TextOrientation orientation, const FontVariationSettings& variations,
                             double fallback) const;
 
+  void syncPseudoFontCache() const;
+
   FontManager& fontManager_;
   Registry& registry_;
   std::unique_ptr<TextBackend> backend_;
@@ -424,6 +472,7 @@ private:
   std::size_t layoutCallCount_ = 0;
   std::size_t fallbackCoverageEntries_ = 0;
   std::size_t declaredFamilyListBuilds_ = 0;
+  std::size_t resolvedSpanFaceMisses_ = 0;
   std::size_t bidiRunCandidates_ = 0;
   std::optional<std::size_t> bidiRunCandidateLimit_;
   std::size_t variationWorkLimit_ = fonts::kMaximumGlyphOutlineWork;
@@ -432,6 +481,7 @@ private:
   std::size_t elementBoundsVisits_ = 0;
   mutable Mutex faceUnitsCacheMutex_;
   mutable std::unordered_map<FaceUnitsKey, CachedFaceUnits, FaceUnitsKeyHash> faceUnitsCache_;
+  mutable std::unique_ptr<text_engine_detail::PseudoFontCache> pseudoFontCache_;
 };
 
 }  // namespace donner::svg

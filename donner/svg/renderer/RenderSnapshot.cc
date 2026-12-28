@@ -21,6 +21,7 @@
 #include "donner/svg/components/paint/MaskComponent.h"
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/paint/RadialGradientComponent.h"
+#include "donner/svg/components/text/TextCopyBytes.h"
 
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/renderer/PlacedTextGeometry.h"
@@ -288,6 +289,11 @@ public:
     for (auto& span : text.spans) {
       span.sourceEntity = entt::null;
       span.textPathSourceEntity = entt::null;
+      // INVARIANT: Drop the styles of pseudo-elements. The span has the values that a replay needs
+      // from them, and they count against the style limit of the document while they exist.
+      span.pseudoStyle.reset();
+      span.firstLineDecorationStyle = {};
+      span.firstLetterDecorationStyle = {};
       span.resolvedFill = mapPaint(std::move(span.resolvedFill));
       span.resolvedStroke = mapPaint(std::move(span.resolvedStroke));
       if (span.decorations) {
@@ -1126,38 +1132,6 @@ std::size_t EstimatePreparedTextDrawBytes(const TextParams& params) {
 #endif
 }
 
-/// Heap bytes that a copy of \p span owns: its characters, its lists and its path. Members behind a
-/// shared pointer stay shared, and copied decorations have a limit of their own.
-std::size_t EstimateTextSpanHeapBytes(const components::ComputedTextComponent::TextSpan& span) {
-  std::size_t bytes = SumSaturating({
-      span.end > span.start ? span.end - span.start : 0,
-      span.fontVariationSettings.dynamicBytes(),
-      SmallVectorCopyBytes(span.ancestorBaselineShifts),
-      SmallVectorCopyBytes(span.bidiEmbeddings),
-      SmallVectorCopyBytes(span.xList),
-      SmallVectorCopyBytes(span.yList),
-      SmallVectorCopyBytes(span.dxList),
-      SmallVectorCopyBytes(span.dyList),
-      SmallVectorCopyBytes(span.xListOwners),
-      SmallVectorCopyBytes(span.yListOwners),
-      SmallVectorCopyBytes(span.dxListOwners),
-      SmallVectorCopyBytes(span.dyListOwners),
-      SmallVectorCopyBytes(span.rotateList),
-  });
-  if (span.pathSpline) {
-    bytes = SumSaturating(
-        {bytes, MultiplySaturating(span.pathSpline->commands().size(), sizeof(Path::Command)),
-         MultiplySaturating(span.pathSpline->points().size(), sizeof(Vector2d))});
-  }
-  return bytes;
-}
-
-/// Bytes of the nodes that a copy of \p map allocates.
-template <typename Map>
-std::size_t EstimateMapCopyBytes(const Map& map) {
-  return MultiplySaturating(map.size(), SnapshotNodeBytes<typename Map::value_type>);
-}
-
 std::size_t EstimateFontFaceSourceBytes(const std::vector<css::FontFaceSource>& sources) {
   std::size_t bytes = MultiplySaturating(sources.size(), sizeof(css::FontFaceSource));
   for (const css::FontFaceSource& source : sources) {
@@ -1189,15 +1163,14 @@ std::size_t EstimateTextParamsBytes(const TextParams& params) {
   return bytes;
 }
 
+/// Bytes that a captured draw of \p text owns, with the characters. Members behind a shared pointer
+/// stay shared, and copied decorations have a limit of their own.
 std::size_t EstimateCapturedTextPayloadBytes(const components::ComputedTextComponent& text,
                                              const TextParams& params) {
-  std::size_t bytes = SumSaturating(
-      {MultiplySaturating(text.spans.size(), sizeof(components::ComputedTextComponent::TextSpan)),
-       EstimateMapCopyBytes(text.textLengthOwnerFontSizes),
-       EstimateMapCopyBytes(text.textLengthOwnerFontMetrics),
-       EstimateMapCopyBytes(text.ownerSpanRanges), EstimateTextParamsBytes(params)});
+  std::size_t bytes = AddSaturating(components::EstimateComputedTextCopyBytes(text),
+                                    EstimateTextParamsBytes(params));
   for (const components::ComputedTextComponent::TextSpan& span : text.spans) {
-    bytes = AddSaturating(bytes, EstimateTextSpanHeapBytes(span));
+    bytes = AddSaturating(bytes, span.end > span.start ? span.end - span.start : 0);
   }
   return bytes;
 }

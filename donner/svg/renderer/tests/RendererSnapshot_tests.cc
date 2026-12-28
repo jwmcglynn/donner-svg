@@ -1112,6 +1112,43 @@ TEST(RendererSnapshotTests, SnapshotTextPayloadChargesOwnerMapsAndDrawParameters
             emptyBytes + kCount * (sizeof(double) + sizeof(RcString)));
 }
 
+/// The styles of `::first-line` and `::first-letter` count against the style limit of the document
+/// for as long as they exist, so a snapshot that a host keeps must not keep them.
+TEST(RendererSnapshotTests, SnapshotReleasesThePseudoElementStylesOfText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  std::vector<std::weak_ptr<const PropertyRegistry>> styles;
+  {
+    SVGDocument document = MakeDocument(R"svg(
+      <style>
+        text::first-line { fill: red; text-decoration: underline; }
+        text::first-letter { fill: blue; text-decoration: overline; }
+      </style>
+      <text x="1" y="12">AB</text>
+    )svg");
+    RendererDriver driver(renderer);
+    snapshot = driver.captureRenderSnapshot(document);
+
+    const auto view = document.registry().view<components::ComputedTextComponent>();
+    for (const Entity entity : view) {
+      for (const auto& span : view.get<components::ComputedTextComponent>(entity).spans) {
+        for (const auto& style : {span.pseudoStyle, span.firstLineDecorationStyle.style,
+                                  span.firstLetterDecorationStyle.style}) {
+          if (style) {
+            styles.emplace_back(style);
+          }
+        }
+      }
+    }
+  }
+  ASSERT_GT(snapshot.commandCount(), 0u);
+  ASSERT_FALSE(styles.empty());
+  EXPECT_THAT(styles, ::testing::Each(::testing::ResultOf(
+                          "expired", [](const auto& style) { return style.expired(); },
+                          ::testing::IsTrue())));
+}
+
 TEST(RendererSnapshotTests, SnapshotFilterPayloadBudgetFailsClosedWhenExceeded) {
   components::FilterGraph filterGraph;
   components::FilterNode node;

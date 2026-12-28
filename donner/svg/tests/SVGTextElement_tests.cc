@@ -867,6 +867,29 @@ TEST(SVGTextElementPublicApiTests, SpanLengthsUseTheSpansMeasuredLineMetrics) {
                                    ValueOrTestFailure(pathControl.getStartPositionOfChar(0)).y)));
 }
 
+// CSS Inline Layout 3, 5.1: a number multiplies the font size, a percentage is relative to it, and
+// a length is used as is. Each value here is 40px, unlike the font's own line spacing.
+TEST(SVGTextElementPublicApiTests, LineHeightValuesSetTheSpacingOfWrappedLines) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view lineHeight : {"2", "40px", "200%"}) {
+    SCOPED_TRACE(lineHeight);
+    SVGDocument document = instantiateSubtree(
+        std::string(
+            R"svg(<text x="10" y="20" font-size="20" inline-size="40" style="line-height:)svg") +
+        std::string(lineHeight) +
+        R"svg("><tspan id="first">aaa</tspan> <tspan id="second">bbb</tspan> <tspan
+        id="third">ccc</tspan></text>)svg");
+    const auto baseline = [&](std::string_view selector) {
+      return ValueOrTestFailure(
+                 document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(
+                     0))
+          .y;
+    };
+    EXPECT_THAT(baseline("#second") - baseline("#first"), testing::DoubleNear(40.0, 1e-4));
+    EXPECT_THAT(baseline("#third") - baseline("#second"), testing::DoubleNear(40.0, 1e-4));
+  }
+}
+
 TEST(SVGTextElementPublicApiTests, CalculatedBaselineShiftUsesDeclaringFontForPercentages) {
   SVGDocument document = instantiateSubtree(R"svg(
     <svg width="300" height="200" viewBox="0 0 300 200">
