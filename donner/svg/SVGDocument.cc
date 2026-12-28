@@ -2737,8 +2737,8 @@ public:
     std::size_t total = budget.reservedBytes(firstEntity, Budget::Category::Attribute);
     for (const Declarations& entry : declarations_) {
       const std::optional<std::size_t> bytes = AttributePayloadBytes(entry.node, entry.attributes);
-      const std::size_t reserved = budget.reservedBytes(entry.node.entityHandle().entity(),
-                                                        Budget::Category::Attribute);
+      const std::size_t reserved =
+          budget.reservedBytes(entry.node.entityHandle().entity(), Budget::Category::Attribute);
       if (!bytes || !CheckedAddProjectionSize(total, *bytes - std::min(*bytes, reserved))) {
         return false;
       }
@@ -2931,9 +2931,10 @@ private:
 
 /// Insert \p node into the source of \p document and keep its SVG elements in the SVG namespace. A
 /// refused insertion changes nothing.
-xml::ApplySourceEditResult InsertNodeWithSvgNames(
-    xml::XMLDocument document, const xml::XMLNode& parent, const xml::XMLNode& node,
-    const std::optional<xml::XMLNode>& reference) {
+xml::ApplySourceEditResult InsertNodeWithSvgNames(xml::XMLDocument document,
+                                                  const xml::XMLNode& parent,
+                                                  const xml::XMLNode& node,
+                                                  const std::optional<xml::XMLNode>& reference) {
   InsertedSvgNames names(parent, node);
   if (!names.fitsPayloadLimit()) {
     node.entityHandle()

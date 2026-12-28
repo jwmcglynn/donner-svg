@@ -186,9 +186,9 @@ TEST_P(InsertedNamesTests, CreatedElementsStayInTheSvgNamespace) {
 }
 
 TEST(SVGElementCreate, InsertedElementDoesNotKeepAnUndeclaredPrefix) {
-  SVGDocument document = ParseDocument(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="svg"/>)"
-      R"(<metadata><m id="foreign" xmlns="urn:m"/></metadata></svg>)");
+  SVGDocument document =
+      ParseDocument(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="svg"/>)"
+                    R"(<metadata><m id="foreign" xmlns="urn:m"/></metadata></svg>)");
   SVGElement first = SVGElement::CreateElement(document, {"p", "rect"}).value();
   ASSERT_THAT(ElementById(document, "svg").appendChild(first), Succeeds());
   EXPECT_THAT(first, IsElement(ElementType::Rect, "rect"));
@@ -294,9 +294,8 @@ void ExpectRefusedMove(SVGDocument& document) {
 TEST(SVGElementCreate, RefusedMoveKeepsTheSource) {
   parser::SVGParser::Options options;
   options.maximumTreeDepth = 3;
-  for (const std::string_view rect :
-       {R"(<rect id="e"/>)", R"(<rect id="e" />)", "<rect id=\"e\"\n    />",
-        "<rect id=\"e\"\n  ></rect>"}) {
+  for (const std::string_view rect : {R"(<rect id="e"/>)", R"(<rect id="e" />)",
+                                      "<rect id=\"e\"\n    />", "<rect id=\"e\"\n  ></rect>"}) {
     SCOPED_TRACE(rect);
     SVGDocument document = ParseDocument(
         R"(<svg xmlns="http://www.w3.org/2000/svg"><metadata><m id="to" xmlns="urn:m"/></metadata>)"

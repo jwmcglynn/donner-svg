@@ -1083,10 +1083,10 @@ std::optional<std::string> SerializeNewAttributes(std::string_view source,
     if (!escapedValue.has_value()) {
       return std::nullopt;
     }
-    result += result.empty() ? SerializeAttributeInsertion(source, insertionOffset, attribute.name,
-                                                           *escapedValue)
-                             : SerializeAttributeInsertion(result, result.size(), attribute.name,
-                                                           *escapedValue);
+    result +=
+        result.empty()
+            ? SerializeAttributeInsertion(source, insertionOffset, attribute.name, *escapedValue)
+            : SerializeAttributeInsertion(result, result.size(), attribute.name, *escapedValue);
   }
   return result;
 }
@@ -4320,12 +4320,12 @@ bool ApplyMovedNodeSourceDeltas(XMLDocument& document, XMLSourceStore* store, XM
 
   // INVARIANT: The moved text can be longer than the removed text. Check its size before the
   // removal, so that a refused move changes nothing.
-  const std::size_t keptLength = document.source().size() - effectiveRemovalLength -
-                                 appliedInsertionPlan.replacementLength;
+  const std::size_t keptLength =
+      document.source().size() - effectiveRemovalLength - appliedInsertionPlan.replacementLength;
   if (!ProspectiveFragmentFits(keptLength, replacement.size(),
                                store->resourceLimits().maximumSourceSize)) {
-    result.diagnostic = MakeEditDiagnostic(
-        "Structural edit exceeds the document input-size limit", diagnosticRange);
+    result.diagnostic = MakeEditDiagnostic("Structural edit exceeds the document input-size limit",
+                                           diagnosticRange);
     return false;
   }
 
