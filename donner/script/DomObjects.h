@@ -231,7 +231,8 @@ public:
    */
   bool reserveArgumentBytes(std::size_t bytes);
 
-  /// Count the copies of arguments of a call that ends. \p bytes is their size.
+  /// Give back what \ref reserveArgumentBytes counted. \p bytes is the size of all copies of one
+  /// call.
   void releaseArgumentBytes(std::size_t bytes) { argumentBytes_ -= bytes; }
 
   /**
