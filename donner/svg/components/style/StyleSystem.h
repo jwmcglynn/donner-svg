@@ -102,6 +102,8 @@ public:
   static constexpr std::size_t kMaximumComplexPropertyBytes = 64 * 1024 * 1024;
   /// Default maximum path bytes external-use measurement retains in one frame.
   static constexpr std::size_t kMaximumExternalMeasureGeometryBytes = 32 * 1024 * 1024;
+  /// Default maximum bytes of text copied to measure `<use>` occurrences that wrap a first line.
+  static constexpr std::size_t kMaximumOccurrenceTextCopyBytes = 32 * 1024 * 1024;
 
   /// Independent cascade, traversal, and retained-property limits.
   struct Limits {
@@ -121,6 +123,8 @@ public:
     std::size_t externalMeasureEntities = kMaximumRuleElementMatches;
     /// Maximum path bytes retained per frame by external-use content measured for host effects.
     std::size_t externalMeasureGeometryBytes = kMaximumExternalMeasureGeometryBytes;
+    /// Maximum bytes of text copied to measure `<use>` occurrences that wrap a first line.
+    std::size_t occurrenceTextCopyBytes = kMaximumOccurrenceTextCopyBytes;
 
     /// Compare every work and retained-resource ceiling.
     bool operator==(const Limits&) const = default;
@@ -184,6 +188,9 @@ public:
     requested.externalMeasureGeometryBytes =
         std::min(requested.externalMeasureGeometryBytes,
                  limits_.externalMeasureGeometryBytes - externalMeasureGeometryBytes_);
+    requested.occurrenceTextCopyBytes =
+        std::min(requested.occurrenceTextCopyBytes,
+                 limits_.occurrenceTextCopyBytes - occurrenceTextCopyBytes_);
     requested.complexPropertyBytes = limits_.complexPropertyBytes;
     return requested;
   }
@@ -202,6 +209,7 @@ public:
         externalMeasureGeometryBytes_(other.externalMeasureGeometryBytes_),
         externalMeasureGeometryComparisons_(other.externalMeasureGeometryComparisons_),
         externalMeasureGeometryExhausted_(other.externalMeasureGeometryExhausted_),
+        occurrenceTextCopyBytes_(other.occurrenceTextCopyBytes_),
         externalResourceWarning_(other.externalResourceWarning_),
         variableLimitWarning_(other.variableLimitWarning_),
         aggregateWork_(other.aggregateWork_),
@@ -219,6 +227,7 @@ public:
     other.externalMeasureGeometryBytes_ = 0;
     other.externalMeasureGeometryComparisons_ = 0;
     other.externalMeasureGeometryExhausted_ = false;
+    other.occurrenceTextCopyBytes_ = 0;
   }
   StyleResourceBudget& operator=(StyleResourceBudget&&) = delete;
 
@@ -365,6 +374,21 @@ public:
     return externalMeasureGeometryExhausted_;
   }
 
+  /**
+   * Admit the text copy that finding the first line of one `<use>` occurrence needs. A refusal
+   * leaves the counters and all other style work unchanged.
+   * @param bytes Bytes of the copied text.
+   * @return True when the bytes fit the remaining allowance.
+   */
+  [[nodiscard]] bool reserveOccurrenceTextCopy(std::size_t bytes) {
+    if (bytes > limits_.occurrenceTextCopyBytes - occurrenceTextCopyBytes_ ||
+        (aggregateWork_ && !aggregateWork_->reserveOccurrenceTextCopy(bytes))) {
+      return false;
+    }
+    occurrenceTextCopyBytes_ += bytes;
+    return true;
+  }
+
   /// Count one full comparison of a measured path against a retained path copy.
   void noteExternalMeasureGeometryComparison() { ++externalMeasureGeometryComparisons_; }
 
@@ -398,6 +422,7 @@ public:
     externalMeasureGeometryBytes_ = 0;
     externalMeasureGeometryComparisons_ = 0;
     externalMeasureGeometryExhausted_ = false;
+    occurrenceTextCopyBytes_ = 0;
     externalResourceWarning_ = false;
     variableLimitWarning_ = false;
   }
@@ -564,6 +589,7 @@ private:
   std::size_t externalMeasureGeometryBytes_ = 0;
   std::size_t externalMeasureGeometryComparisons_ = 0;
   bool externalMeasureGeometryExhausted_ = false;
+  std::size_t occurrenceTextCopyBytes_ = 0;
   bool externalResourceWarning_ = false;
   bool variableLimitWarning_ = false;
   StyleResourceBudget* aggregateWork_ = nullptr;
@@ -889,6 +915,17 @@ public:
       const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask,
       OccurrencePseudoMetadata* outMeta = nullptr,
       const OccurrenceFontMetricsResolver* metricsResolver = nullptr);
+
+  /**
+   * Charge the text copy that finding the first line of one `<use>` occurrence needs to the same
+   * allowance as \ref tryResolveOccurrencePseudoStyle. If it is refused, measure the occurrence
+   * without its pseudo-element styles.
+   *
+   * @param registry Registry of the measured text.
+   * @param bytes Bytes of the copied text.
+   * @return True when the bytes fit the remaining allowance.
+   */
+  [[nodiscard]] static bool reserveOccurrenceTextCopy(Registry& registry, std::size_t bytes);
 
   /**
    * Computes the style for all entities in the registry.

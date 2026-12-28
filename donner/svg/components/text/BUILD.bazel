@@ -28,6 +28,7 @@ cc_library(
     hdrs = [
         "ComputedTextComponent.h",
         "ComputedTextGeometryComponent.h",
+        "TextCopyBytes.h",
         "TextInvalidation.h",
         "TextPathComponent.h",
         "TextPositioningComponent.h",

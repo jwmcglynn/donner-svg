@@ -7037,6 +7037,10 @@ bool StyleSystem::isHiddenTextPathForFirstLetter(
   return IsHiddenTextPathForFirstLetter(registry, entity, usablePathCache);
 }
 
+bool StyleSystem::reserveOccurrenceTextCopy(Registry& registry, std::size_t bytes) {
+  return GetOccurrencePseudoStyleBudget(registry).reserveOccurrenceTextCopy(bytes);
+}
+
 std::optional<PropertyRegistry> StyleSystem::tryResolveOccurrencePseudoStyle(
     Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
     const PropertyRegistry& occurrenceStyle, bool hasFirstLine, bool hasFirstLetter,

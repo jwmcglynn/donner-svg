@@ -73,6 +73,7 @@
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextCopyBytes.h"
 #include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/core/ImageRendering.h"
@@ -4427,66 +4428,6 @@ bool IsDrawCancelled(const std::function<bool()>& shouldCancel);
 
 constexpr std::size_t kMaxFrameLocalTextCopyBytes = 32 * 1024 * 1024;
 
-std::size_t SaturatingAddCopyBytes(std::size_t lhs, std::size_t rhs) {
-  return lhs > std::numeric_limits<std::size_t>::max() - rhs
-             ? std::numeric_limits<std::size_t>::max()
-             : lhs + rhs;
-}
-
-std::size_t SaturatingMulCopyBytes(std::size_t count, std::size_t elemSize) {
-  if (elemSize == 0 || count <= std::numeric_limits<std::size_t>::max() / elemSize) {
-    return count * elemSize;
-  }
-  return std::numeric_limits<std::size_t>::max();
-}
-
-std::size_t EstimateTextSpanPositionBytes(const components::ComputedTextComponent::TextSpan& span) {
-  const std::size_t lengthCount =
-      SaturatingAddCopyBytes(SaturatingAddCopyBytes(span.xList.size(), span.yList.size()),
-                             SaturatingAddCopyBytes(span.dxList.size(), span.dyList.size()));
-  const std::size_t ownerCount = SaturatingAddCopyBytes(
-      SaturatingAddCopyBytes(span.xListOwners.size(), span.yListOwners.size()),
-      SaturatingAddCopyBytes(span.dxListOwners.size(), span.dyListOwners.size()));
-  std::size_t bytes = SaturatingMulCopyBytes(lengthCount, sizeof(std::optional<Lengthd>));
-  bytes = SaturatingAddCopyBytes(bytes, SaturatingMulCopyBytes(ownerCount, sizeof(Entity)));
-  return SaturatingAddCopyBytes(bytes,
-                                SaturatingMulCopyBytes(span.rotateList.size(), sizeof(double)));
-}
-
-/// Bytes that a copy of \p span allocates outside the span itself.
-std::size_t EstimateTextSpanCopyBytes(const components::ComputedTextComponent::TextSpan& span) {
-  using TextSpan = components::ComputedTextComponent::TextSpan;
-  std::size_t bytes = EstimateTextSpanPositionBytes(span);
-  if (span.pathSpline) {
-    bytes = SaturatingAddCopyBytes(
-        bytes, span.pathSpline->retainedBytes().value_or(std::numeric_limits<std::size_t>::max()));
-  }
-  bytes = SaturatingAddCopyBytes(bytes, span.fontVariationSettings.dynamicBytes());
-  bytes = SaturatingAddCopyBytes(bytes, SaturatingMulCopyBytes(span.ancestorBaselineShifts.size(),
-                                                               sizeof(TextSpan::AncestorShift)));
-  return SaturatingAddCopyBytes(
-      bytes, SaturatingMulCopyBytes(span.bidiEmbeddings.size(), sizeof(TextSpan::BidiEmbedding)));
-}
-
-std::size_t EstimateComputedTextCopyBytes(const components::ComputedTextComponent& text) {
-  std::size_t bytes = sizeof(components::ComputedTextComponent);
-  bytes = SaturatingAddCopyBytes(
-      bytes, SaturatingMulCopyBytes(text.spans.size(),
-                                    sizeof(components::ComputedTextComponent::TextSpan)));
-  for (const auto& span : text.spans) {
-    bytes = SaturatingAddCopyBytes(bytes, EstimateTextSpanCopyBytes(span));
-  }
-  bytes = SaturatingAddCopyBytes(
-      bytes, SaturatingMulCopyBytes(
-                 text.ownerSpanRanges.size(),
-                 sizeof(Entity) + sizeof(components::ComputedTextComponent::OwnerSpanRange)));
-  bytes = SaturatingAddCopyBytes(bytes, SaturatingMulCopyBytes(text.textLengthOwnerFontSizes.size(),
-                                                               sizeof(Entity) + sizeof(Lengthd)));
-  return SaturatingAddCopyBytes(
-      bytes, SaturatingMulCopyBytes(text.textLengthOwnerFontMetrics.size(),
-                                    sizeof(Entity) + sizeof(std::shared_ptr<const FontMetrics>)));
-}
-
 /// Checks cancellation and charges a local \ref components::ComputedTextComponent copy against
 /// the per-frame budget before cloning its positions, paths and other owned storage.
 bool ReserveLocalTextCopy(const components::ComputedTextComponent& text,
@@ -4495,7 +4436,7 @@ bool ReserveLocalTextCopy(const components::ComputedTextComponent& text,
   if (IsDrawCancelled(shouldCancel)) {
     return false;
   }
-  const std::size_t copyBytes = EstimateComputedTextCopyBytes(text);
+  const std::size_t copyBytes = components::EstimateComputedTextCopyBytes(text);
   if (copyBytes > kMaxFrameLocalTextCopyBytes - cache.localTextCopyBytes) {
     return false;
   }

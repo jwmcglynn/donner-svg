@@ -45,6 +45,7 @@
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextCopyBytes.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
@@ -5884,34 +5885,54 @@ size_t CountUtf8Codepoints(std::string_view text) {
   return count;
 }
 
-void SliceSpanPositionLists(components::ComputedTextComponent::TextSpan& original,
-                            components::ComputedTextComponent::TextSpan& right,
-                            size_t splitCodepoints) {
-  auto sliceVec = [splitCodepoints](auto& leftVec, auto& rightVec) {
-    const size_t cut = std::min(splitCodepoints, leftVec.size());
-    rightVec.assign(leftVec.begin() + static_cast<std::ptrdiff_t>(cut), leftVec.end());
-    leftVec.resize(cut);
-  };
-  sliceVec(original.xList, right.xList);
-  sliceVec(original.yList, right.yList);
-  sliceVec(original.dxList, right.dxList);
-  sliceVec(original.dyList, right.dyList);
-  sliceVec(original.xListOwners, right.xListOwners);
-  sliceVec(original.yListOwners, right.yListOwners);
-  sliceVec(original.dxListOwners, right.dxListOwners);
-  sliceVec(original.dyListOwners, right.dyListOwners);
-
-  if (!original.rotateList.empty()) {
-    if (splitCodepoints < original.rotateList.size()) {
-      right.rotateList.assign(
-          original.rotateList.begin() + static_cast<std::ptrdiff_t>(splitCodepoints),
-          original.rotateList.end());
-      original.rotateList.resize(splitCodepoints);
-    } else {
-      right.rotateList.clear();
-      right.rotateList.push_back(original.rotateList.back());
-    }
+/// Moves the entries of \p left from \p cut on into the returned list. The longer part keeps the
+/// storage, so nothing of the size of the whole list is copied.
+template <typename T, std::size_t N>
+SmallVector<T, N> TakeListTail(SmallVector<T, N>& left, std::size_t cut) {
+  cut = std::min(cut, left.size());
+  SmallVector<T, N> right;
+  if (cut > left.size() / 2) {
+    right.assign(left.begin() + static_cast<std::ptrdiff_t>(cut), left.end());
+    left.resize(cut);
+    return right;
   }
+  right = std::move(left);
+  left.assign(right.begin(), right.begin() + static_cast<std::ptrdiff_t>(cut));
+  std::move(right.begin() + static_cast<std::ptrdiff_t>(cut), right.end(), right.begin());
+  right.resize(right.size() - cut);
+  return right;
+}
+
+/// Splits \p original after \p splitCodepoints characters and returns the second part. The caller
+/// divides the text itself.
+components::ComputedTextComponent::TextSpan SplitSpanAfterCharacters(
+    components::ComputedTextComponent::TextSpan& original, size_t splitCodepoints) {
+  auto xList = TakeListTail(original.xList, splitCodepoints);
+  auto yList = TakeListTail(original.yList, splitCodepoints);
+  auto dxList = TakeListTail(original.dxList, splitCodepoints);
+  auto dyList = TakeListTail(original.dyList, splitCodepoints);
+  auto xListOwners = TakeListTail(original.xListOwners, splitCodepoints);
+  auto yListOwners = TakeListTail(original.yListOwners, splitCodepoints);
+  auto dxListOwners = TakeListTail(original.dxListOwners, splitCodepoints);
+  auto dyListOwners = TakeListTail(original.dyListOwners, splitCodepoints);
+  SmallVector<double, 1> rotateList;
+  if (splitCodepoints < original.rotateList.size()) {
+    rotateList = TakeListTail(original.rotateList, splitCodepoints);
+  } else if (!original.rotateList.empty()) {
+    rotateList.push_back(original.rotateList.back());
+  }
+
+  auto right = original;
+  right.xList = std::move(xList);
+  right.yList = std::move(yList);
+  right.dxList = std::move(dxList);
+  right.dyList = std::move(dyList);
+  right.xListOwners = std::move(xListOwners);
+  right.yListOwners = std::move(yListOwners);
+  right.dxListOwners = std::move(dxListOwners);
+  right.dyListOwners = std::move(dyListOwners);
+  right.rotateList = std::move(rotateList);
+  return right;
 }
 
 void SplitComputedTextSpanAtByte(const Registry& registry, components::ComputedTextComponent& text,
@@ -5924,7 +5945,7 @@ void SplitComputedTextSpanAtByte(const Registry& registry, components::ComputedT
   }
 
   const size_t splitCodepoints = CountUtf8Codepoints(slice.substr(0, splitOffsetInSlice));
-  auto right = original;
+  auto right = SplitSpanAfterCharacters(original, splitCodepoints);
 
   original.text = RcString(slice.substr(0, splitOffsetInSlice));
   original.start = 0;
@@ -5933,8 +5954,6 @@ void SplitComputedTextSpanAtByte(const Registry& registry, components::ComputedT
   right.text = RcString(slice.substr(splitOffsetInSlice));
   right.start = 0;
   right.end = right.text.size();
-
-  SliceSpanPositionLists(original, right, splitCodepoints);
 
   const bool isTextPath = registry.all_of<components::TextPathComponent>(original.sourceEntity);
   right.startsNewChunk = !isTextPath && !right.xList.empty() &&
@@ -6323,6 +6342,31 @@ void TrimWrappedFirstLinePseudoStyles(
     ResolvePerSpanLayoutStyles(registry, textRootEntity, text, params.viewBox, params.fontMetrics,
                                styleContext, engineCache, effectiveSpanStyles);
   }
+}
+
+/// Like \ref TrimWrappedFirstLinePseudoStyles, for a text that is measured. Each `<use>` occurrence
+/// repeats this work, so it counts against the allowance of the query. After a refusal the
+/// occurrence has no pseudo-element styles.
+void TrimMeasuredFirstLinePseudoStyles(
+    Registry& registry, Entity textRootEntity, FontManager& fontManager, TextBackend& backend,
+    components::ComputedTextComponent& text, const TextLayoutParams& params,
+    const TextStyleContext* styleContext, std::size_t variationWorkLimit,
+    PseudoFontCache* engineCache,
+    std::vector<std::shared_ptr<const PropertyRegistry>>* effectiveSpanStyles) {
+  if (styleContext != nullptr && text.needsWrappedFirstLineTrim && params.inlineSizePx > 0.0 &&
+      !components::StyleSystem::reserveOccurrenceTextCopy(
+          registry, components::EstimateComputedTextCopyBytes(text))) {
+    text.needsWrappedFirstLineTrim = false;
+    for (auto& span : text.spans) {
+      ResetAllPseudoStyleFields(span);
+    }
+    ResolvePerSpanLayoutStyles(registry, textRootEntity, text, params.viewBox, params.fontMetrics,
+                               styleContext, engineCache, effectiveSpanStyles);
+    return;
+  }
+  TrimWrappedFirstLinePseudoStyles(registry, textRootEntity, fontManager, backend, text, params,
+                                   styleContext, variationWorkLimit, engineCache,
+                                   effectiveSpanStyles);
 }
 
 }  // namespace
@@ -13067,9 +13111,9 @@ std::optional<TextEngine::ReferenceGeometry> TextEngine::referenceGeometry(
     std::vector<std::shared_ptr<const PropertyRegistry>> effectiveSpanStyles;
     ResolvePerSpanLayoutStyles(registry_, root, styled, params.viewBox, params.fontMetrics,
                                styleContext, pseudoFontCache_.get(), &effectiveSpanStyles);
-    TrimWrappedFirstLinePseudoStyles(registry_, root, fontManager_, *backend_, styled, params,
-                                     styleContext, variationWorkLimit_, pseudoFontCache_.get(),
-                                     &effectiveSpanStyles);
+    TrimMeasuredFirstLinePseudoStyles(registry_, root, fontManager_, *backend_, styled, params,
+                                      styleContext, variationWorkLimit_, pseudoFontCache_.get(),
+                                      &effectiveSpanStyles);
     bool layoutResourceRejected = false;
     const auto runs = const_cast<TextEngine*>(this)->layoutWithResourceStatus(
         styled, params, layoutResourceRejected);
@@ -13317,9 +13361,9 @@ components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
   ResolvePerSpanLayoutStyles(registry_, textRootEntity, styledText, params.viewBox,
                              params.fontMetrics, &styleContext, pseudoFontCache_.get(),
                              pseudoStyleByRun);
-  TrimWrappedFirstLinePseudoStyles(registry_, textRootEntity, fontManager_, *backend_, styledText,
-                                   params, &styleContext, variationWorkLimit_,
-                                   pseudoFontCache_.get(), pseudoStyleByRun);
+  TrimMeasuredFirstLinePseudoStyles(registry_, textRootEntity, fontManager_, *backend_, styledText,
+                                    params, &styleContext, variationWorkLimit_,
+                                    pseudoFontCache_.get(), pseudoStyleByRun);
   std::vector<TextRun> runs = const_cast<TextEngine*>(this)->layout(styledText, params);
 
   bool hasInkBounds = false;
