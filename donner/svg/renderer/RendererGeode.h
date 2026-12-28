@@ -684,7 +684,6 @@ public:
   void setTextMaterializationBudgetForTesting(RendererTextMaterializationBudget::Cost limits,
                                               std::size_t maximumGlyphOccurrences);
 
-  /// Inject a sticky device loss so tests can verify renderer recovery and pooled-device disposal.
   /// Enable or disable reuse of filter textures within a frame, so a test can compare against
   /// textures that are each used once per frame.
   void setWithinFrameTextureReuseForTesting(bool enabled);
@@ -694,6 +693,12 @@ public:
   /// @param maximumPasses Passes at which a retire closes the buffer.
   void setMaximumPassesPerFrameCommandBufferForTesting(std::size_t maximumPasses);
 
+  /// Set how many render target pixels, summed over passes, the frame's command buffer holds before
+  /// retiring an encoder closes it, so a small canvas can stand in for a large one.
+  /// @param maximumPixels Pixels at which a retire closes the buffer.
+  void setMaximumPassPixelsPerFrameCommandBufferForTesting(std::uint64_t maximumPixels);
+
+  /// Inject a sticky device loss so tests can verify renderer recovery and pooled-device disposal.
   void injectDeviceLossForTesting();
 
   /// Inject transformed-filter suspension and following encoder-restoration failure once.

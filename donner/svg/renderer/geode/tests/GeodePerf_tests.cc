@@ -1512,7 +1512,7 @@ INSTANTIATE_TEST_SUITE_P(AboveNaturalSize, GeodePerfSiblingSurfacesTest,
 
 /// A frame of twenty-four sibling masks or layers reaches the queue once and never waits for it to
 /// go idle: composited siblings share command buffers, so an ordinary document stays under the most
-/// buffers one submission carries. Neither count depends on the canvas size, so a small one serves.
+/// buffers one submission carries. Canvases up to 2048x1024 record the same command buffers.
 TEST_F(GeodePerfTest, SiblingSurfaces_FrameTakesOneSubmissionAndNoQueueWait) {
   auto device = sharedDevice();
   ASSERT_THAT(device, testing::NotNull()) << "GeodeDevice::CreateHeadless failed";
@@ -1563,6 +1563,32 @@ TEST_F(GeodePerfTest, SiblingSurfaces_LargeCanvasClosesCommandBuffersSooner) {
   printCounters(::testing::UnitTest::GetInstance()->current_test_info()->name(), large);
   EXPECT_THAT(large.commandBuffers, testing::Eq(2u));
   EXPECT_THAT(large.submits, testing::Eq(1u));
+}
+
+/// On a huge canvas the pixel bound closes a buffer every few passes, so a frame of many masks
+/// splits and waits again, though less than with a buffer per retired encoder. The lowered bound
+/// gives this small canvas the two passes a 4096x4096 one reaches the default at.
+TEST_F(GeodePerfTest, SiblingSurfaces_HugeCanvasStillSplitsTheFrame) {
+  auto device = sharedDevice();
+  ASSERT_THAT(device, testing::NotNull()) << "GeodeDevice::CreateHeadless failed";
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto parsed =
+      parser::SVGParser::ParseSVG(SiblingSurfacesSvg(SiblingSurfaceKind::Masks, 24), sink);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(640, 320);
+
+  RendererGeode renderer(device);
+  renderer.setMaximumPassPixelsPerFrameCommandBufferForTesting(uint64_t{2} * 640 * 320);
+  const uint64_t waitsBefore = device->queueIdleWaitCountForTesting();
+  renderer.draw(document);
+  const uint64_t queueIdleWaits = device->queueIdleWaitCountForTesting() - waitsBefore;
+  const geode::GeodeCounters c = renderer.lastFrameTimings().counters;
+  printCounters(::testing::UnitTest::GetInstance()->current_test_info()->name(), c);
+
+  EXPECT_THAT(c.commandBuffers, testing::Eq(25u));
+  EXPECT_THAT(c.submits, testing::Eq(2u));
+  EXPECT_THAT(queueIdleWaits, testing::Eq(device->requiresChunkBoundaryFilterSync() ? 1u : 0u));
 }
 
 /// Three patterns with tiles of one size: two fill rects and the third strokes a rect. The three

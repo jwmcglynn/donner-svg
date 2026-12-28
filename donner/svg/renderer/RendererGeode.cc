@@ -2876,7 +2876,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// as one submission, so every recorded render pass (base + every pushed layer / filter / mask)
   /// runs in program order off one queue handoff. A frame is split across buffers where a filter
   /// execution, which adds the chunks it closes here, interleaves with the frame's own recording,
-  /// and where a GeoEncoder retires with \ref maximumPassesPerFrameCommandBuffer recorded.
+  /// and where a GeoEncoder retires with \ref maximumPassesPerFrameCommandBuffer passes or
+  /// \ref maximumPassPixelsPerFrameCommandBuffer pixels recorded.
   std::vector<gpu::CommandBuffer> frameCommandBuffers;
 
   // Whether a frame is open for recording. Distinct from `frameGpuEncoder`, which is null while
@@ -2907,6 +2908,19 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   static constexpr size_t kMaxPassesPerFrameCommandBuffer = 16;
   /// \ref kMaxPassesPerFrameCommandBuffer, or the bound a test set.
   size_t maximumPassesPerFrameCommandBuffer = kMaxPassesPerFrameCommandBuffer;
+
+  /// Render target pixels, summed over passes, at which retiring a GeoEncoder closes the frame's
+  /// command buffer.
+  ///
+  /// A pass over a larger target takes longer, so on a large canvas the pass count alone would let
+  /// a buffer run past the stall bound on a slow adapter. The value is what
+  /// \ref kMaxPassesPerFrameCommandBuffer passes cover at 2048x1024, so the pass count decides up
+  /// to that size, and larger targets close sooner in proportion to their area. It scales a size,
+  /// not a measured time, and does not see overdraw within a pass.
+  static constexpr uint64_t kMaxPassPixelsPerFrameCommandBuffer =
+      uint64_t{kMaxPassesPerFrameCommandBuffer} * 2048 * 1024;
+  /// \ref kMaxPassPixelsPerFrameCommandBuffer, or the bound a test set.
+  uint64_t maximumPassPixelsPerFrameCommandBuffer = kMaxPassPixelsPerFrameCommandBuffer;
 
   // Runtime command encoder the frame is recording into right now.
   //
@@ -3258,8 +3272,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   /// Ends the active encoder's pass and keeps the encoder alive until the frame ends. Closes the
-  /// frame's command buffer when it holds \ref maximumPassesPerFrameCommandBuffer passes, which
-  /// abandons the frame if the close fails.
+  /// frame's command buffer when it holds \ref maximumPassesPerFrameCommandBuffer passes or
+  /// \ref maximumPassPixelsPerFrameCommandBuffer pixels, which abandons the frame if the close
+  /// fails.
   void retireActiveEncoder() {
     if (!encoder) {
       return;
@@ -3269,10 +3284,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       abandonFrameRecording();
       return;
     }
-    const bool withinPassBound =
+    const bool withinBounds =
         frameGpuEncoder != nullptr &&
-        frameGpuEncoder->recordedPassCount() < maximumPassesPerFrameCommandBuffer;
-    const bool closed = withinPassBound || flushFrameGpuEncoder();
+        frameGpuEncoder->recordedPassCount() < maximumPassesPerFrameCommandBuffer &&
+        frameGpuEncoder->recordedRenderPassPixels() < maximumPassPixelsPerFrameCommandBuffer;
+    const bool closed = withinBounds || flushFrameGpuEncoder();
     retireFinishedEncoder(std::move(encoder));
     if (!closed) {
       // The frame has no encoder to record into any more, and every later push and pop records
@@ -13358,6 +13374,11 @@ void RendererGeode::setWithinFrameTextureReuseForTesting(bool enabled) {
 
 void RendererGeode::setMaximumPassesPerFrameCommandBufferForTesting(std::size_t maximumPasses) {
   impl_->maximumPassesPerFrameCommandBuffer = maximumPasses;
+}
+
+void RendererGeode::setMaximumPassPixelsPerFrameCommandBufferForTesting(
+    std::uint64_t maximumPixels) {
+  impl_->maximumPassPixelsPerFrameCommandBuffer = maximumPixels;
 }
 
 void RendererGeode::injectDeviceLossForTesting() {

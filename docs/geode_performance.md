@@ -626,13 +626,22 @@ A frame records through one runtime command encoder at a time. The renderer clos
 buffer of the frame and opens a fresh one before a filter executes, and when the active `GeoEncoder`
 finishes (`RendererGeode::Impl::retireActiveEncoder`: at layer, filter, mask and pattern-tile
 boundaries and at the end of the frame) with at least `kMaxPassesPerFrameCommandBuffer` (16) passes
-recorded. Layers, masks and pattern tiles below that bound share a command buffer: the barriers
-recorded inside it order the pass that samples a surface after the pass that drew it. A masked group
-records three passes, so a frame of 24 sibling masks stays in one submission
-(`SiblingSurfaces_FrameTakesOneSubmissionAndNoQueueWait`). The bound exists because a bounded queue
-wait sees progress only when a command buffer finishes. A filter execution appends command buffers
-of its own, closing one every `kMaxPassesPerCommandBuffer` (64) passes (`GeodeFilterEngine`), so a
-pathological graph cannot build one unbounded command buffer.
+or `kMaxPassPixelsPerFrameCommandBuffer` render target pixels recorded. Layers, masks and pattern
+tiles below both bounds share a command buffer: the backend orders a pass that samples a surface
+after the pass that drew it. A filter execution appends command buffers of its own, closing one
+every `kMaxPassesPerCommandBuffer` (64) passes (`GeodeFilterEngine`), so a pathological graph cannot
+build one unbounded command buffer.
+
+The bounds exist because a bounded queue wait sees progress only when a command buffer finishes, so
+one that runs past the wait's stall bound is taken for a hang. The pixel bound adds up the target
+area of every pass and equals 16 passes at 2048x1024: the pass bound decides up to that size, and
+larger targets close a buffer sooner. Both are checked only when an encoder finishes, so a buffer can
+pass them by what its last encoder recorded.
+
+A masked group records three passes, so a frame of 24 sibling masks stays in one submission on
+canvases up to 2048x1024 (`SiblingSurfaces_FrameTakesOneSubmissionAndNoQueueWait`). At 4096x4096 a
+buffer closes after two or three passes, and the same frame takes two submissions with one queue
+wait between them on Vulkan (`SiblingSurfaces_HugeCanvasStillSplitsTheFrame`).
 
 `RendererGeode::endFrame` submits all of the frame's command buffers together, in recording order,
 with two exceptions. A frame that already holds `kMaxFrameCommandBuffersPerSubmission` (16)

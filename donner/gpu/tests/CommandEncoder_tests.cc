@@ -218,6 +218,27 @@ TEST_F(CommandEncoderTests, PassCountCoversRenderAndComputePassesOnly) {
   EXPECT_THAT(encoder_->recordedPassCount(), Eq(2u));
 }
 
+TEST_F(CommandEncoderTests, RenderPassPixelsAddEachPassesTargetArea) {
+  EXPECT_THAT(encoder_->recordedRenderPassPixels(), Eq(0u));
+  EXPECT_THAT(beginDrawablePass()->end(), IsOk());
+  EXPECT_THAT(encoder_->recordedRenderPassPixels(), Eq(16u));
+
+  const Texture wideTarget = GetResultOrFail(device_.createTexture(TextureDescriptor{
+      "wideTarget", Extent2d{8, 2}, TextureFormat::RGBA8Unorm, TextureUsage::RenderAttachment}));
+  const TextureView wideView =
+      GetResultOrFail(device_.createTextureView(wideTarget, TextureViewDescriptor{"wideView"}));
+  RenderPassDescriptor widePass = passDescriptor();
+  widePass.colorAttachments[0].view = wideView;
+  EXPECT_THAT(GetResultOrFail(encoder_->beginRenderPass(widePass))->end(), IsOk());
+  EXPECT_THAT(encoder_->recordedRenderPassPixels(), Eq(32u));
+
+  ComputePassEncoder* computePass =
+      GetResultOrFail(encoder_->beginComputePass(ComputePassDescriptor{"computePass"}));
+  EXPECT_THAT(computePass->end(), IsOk());
+  EXPECT_THAT(encoder_->finish(), HasResult());
+  EXPECT_THAT(encoder_->recordedRenderPassPixels(), Eq(32u));
+}
+
 TEST_F(CommandEncoderTests, FinishWithOpenPassFails) {
   beginPass();
   EXPECT_THAT(encoder_->finish(),

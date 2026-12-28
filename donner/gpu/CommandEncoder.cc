@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -356,6 +357,9 @@ Result<RenderPassEncoder*> CommandEncoder::beginRenderPass(const RenderPassDescr
   passAttachmentTextures_ = std::move(seenTextures);
   commands_.push_back(BeginRenderPassCommand{descriptor});
   ++passCount_;
+  constexpr uint64_t kMaxPixels = std::numeric_limits<uint64_t>::max();
+  const uint64_t passPixels = CheckedMul(passExtent.width, passExtent.height).value_or(kMaxPixels);
+  renderPassPixels_ = CheckedAdd(renderPassPixels_, passPixels).value_or(kMaxPixels);
   return &passEncoder_;
 }
 

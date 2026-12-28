@@ -319,6 +319,14 @@ public:
     return passCount_;
   }
 
+  /// Target pixels of the render passes begun so far, each pass adding the area of its target, or
+  /// the largest value the type holds if the sum does not fit. Textures have one sample per texel.
+  /// Still readable once \ref finish has transferred the commands.
+  uint64_t recordedRenderPassPixels() const {
+    const auto exclusiveUseScope = device_->enterExclusiveUse("CommandEncoder", __func__);
+    return renderPassPixels_;
+  }
+
 private:
   friend class Device;
   friend class RenderPassEncoder;
@@ -484,7 +492,8 @@ private:
   RenderPassEncoder passEncoder_;
   ComputePassEncoder computePassEncoder_;
   std::vector<Command> commands_;
-  size_t passCount_ = 0;  //!< Render and compute passes begun.
+  size_t passCount_ = 0;           //!< Render and compute passes begun.
+  uint64_t renderPassPixels_ = 0;  //!< Target pixels of the render passes begun, saturating.
   std::optional<GpuError> firstError_;
   PassKind activePass_ = PassKind::None;
   bool finished_ = false;
