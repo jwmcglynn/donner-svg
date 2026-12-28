@@ -1998,11 +1998,13 @@ TEST(EditorSyncTest, UndoSkipsGracefullyWhenSnapshotTargetNoLongerResolvesAfterR
                                                           /*preserveUndoOnReparse=*/true));
   ASSERT_TRUE(app.flushFrame());
 
-  // Must not crash and must not resurrect `#r` when the byte offset no longer fits.
+  // The step no longer fits the text, so it must not bring `#r` back or change anything else.
   app.undo();
   (void)app.flushFrame();
 
   EXPECT_THAT(app.document().document().querySelector("#r"), testing::Eq(std::nullopt));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(kSvgAfterDelete));
+  EXPECT_THAT(app.document().paneText(), testing::Eq(kSvgAfterDelete));
 }
 
 // An incremental apply commits its source bytes before reparsing, so a failed fragment reparse

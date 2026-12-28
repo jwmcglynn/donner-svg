@@ -389,6 +389,39 @@ TEST(AsyncSVGDocumentTest, ParseDiagnosticsAdvanceAndClearOnNextSuccessfulParse)
   EXPECT_FALSE(doc.lastParseError().has_value());
 }
 
+TEST(AsyncSVGDocumentTest, TypedInvalidValueIsPublishedUntilItIsRepaired) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g/><rect width="5"/></svg>)";
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kSvg));
+  const auto replace = [&doc](std::string_view needle, std::string_view replacement) {
+    const std::size_t start = doc.paneText().find(needle);
+    ASSERT_NE(start, std::string::npos) << needle;
+    const svg::source::SourceEdit edit{
+        .start = start,
+        .end = start + needle.size(),
+        .replacement = std::string(replacement),
+    };
+    EXPECT_TRUE(doc.applySourceEdit(edit).applied);
+  };
+
+  replace("\"5\"", "\"not-a-length\"");
+  EXPECT_FALSE(doc.hasDrafts());
+  ASSERT_THAT(doc.parseDiagnostics(),
+              testing::ElementsAre(
+                  testing::Field(&ParseDiagnostic::reason,
+                                 testing::HasSubstr("Invalid length or percentage"))));
+  const std::string_view attribute = "width=\"not-a-length\"";
+  const std::size_t start = doc.sourceText().find(attribute);
+  EXPECT_THAT(doc.parseDiagnostics().front().range,
+              testing::Eq(SourceRange{FileOffset::Offset(start),
+                                      FileOffset::Offset(start + attribute.size())}));
+
+  replace("\"not-a-length\"", "\"5\"");
+  EXPECT_THAT(doc.parseDiagnostics(), testing::IsEmpty());
+  EXPECT_THAT(doc.sourceText(), testing::Eq(kSvg));
+}
+
 TEST(AsyncSVGDocumentTest, FlushAppliesQueuedSetTransform) {
   AsyncSVGDocument doc;
   ASSERT_TRUE(doc.loadFromString(kTrivialSvg));

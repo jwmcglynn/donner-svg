@@ -502,8 +502,8 @@ struct SplitCase {
   std::string_view replacement;
 };
 
-// The closing tag that the tree knows for `#t` belongs to `#u`, which is not in the tree. Replacing
-// everything up to that tag would remove `#u`.
+// Typing splits `#u` off `#t`. Replacing everything up to the closing tag that `#t` had before
+// would remove `#u`.
 TEST(SVGElementTextContent, SetterKeepsAnElementSplitOffInTheSource) {
   constexpr std::string_view kSplitText = R"(b</text><text id="u">c)";
   constexpr std::string_view kSplitGroup = R"(b</g><g id="u">c)";
@@ -532,13 +532,29 @@ TEST(SVGElementTextContent, SetterKeepsAnElementSplitOffInTheSource) {
           .expectedVersion = view.sourceVersion(),
       });
       ASSERT_THAT(edit.accepted, Eq(true));
-      // With SourceView, well-formed splits update the live DOM tree immediately so #u exists.
-      EXPECT_THAT(document.querySelector("#u"), testing::Ne(std::nullopt));
+      const std::optional<SVGElement> split = document.querySelector("#u");
+      ASSERT_THAT(split, testing::Ne(std::nullopt));
+      const RcString splitText = split->textContent();
       SVGElement element = Get(document, "#t");
-      if (element.type() == ElementType::Text) {
+      const std::string source(view.sourceText());
+      const std::string rest = source.substr(view.nodeRange(element).value().end.offset.value());
+
+      // A `<g>` can only be emptied.
+      const bool takesText = text.empty() || element.type() == ElementType::Text;
+      if (takesText) {
         EXPECT_THAT(element.setTextContent(text), Succeeds());
-        EXPECT_THAT(document.querySelector("#u"), testing::Ne(std::nullopt));
+        EXPECT_THAT(element.textContent(), Eq(text));
+      } else {
+        EXPECT_THAT(element.setTextContent(text), IsDomError(DomErrorType::OperationError));
+        EXPECT_THAT(view.sourceText(), Eq(source));
       }
+
+      EXPECT_THAT(document.querySelector("#u"), Eq(split));
+      EXPECT_THAT(split->textContent(), Eq(splitText));
+      const std::string written(view.sourceText());
+      EXPECT_THAT(written, testing::EndsWith(rest));
+      EXPECT_THAT(ParseSource(written).svgElement().textContent(),
+                  Eq(document.svgElement().textContent()));
     }
   }
 }

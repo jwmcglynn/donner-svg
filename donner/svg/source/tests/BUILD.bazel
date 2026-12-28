@@ -330,6 +330,60 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "unchanged_source_tests",
+    size = "small",
+    srcs = [
+        "UnchangedSource_tests.cc",
+    ],
+    opens_gpu_device = True,
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/renderer/tests:renderer_test_utils",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "element_content_tests",
+    size = "small",
+    srcs = [
+        "ElementContent_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/css:core",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "invalid_value_diagnostics_tests",
+    size = "small",
+    srcs = [
+        "InvalidValueDiagnostics_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "canvas_edit_bytes_tests",
     size = "small",
     srcs = [
