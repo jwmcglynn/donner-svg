@@ -264,99 +264,106 @@ playwright = use_extension(
 )
 playwright.repo(
     name = "playwright",
-    browsers_json = "//donner/editor/wasm/tests:browsers.1.65.2.json",
+    browsers_json = "//donner/editor/wasm/tests:browsers.1.66.1.json",
     integrity_path_map = {
         "builds/ffmpeg/1013/ffmpeg-linux-arm64.zip": "sha256-RXNg6AOn2NX49/Xs9WKy0zj2tPf4YznQwxk4pFHoh4s=",
         "builds/ffmpeg/1013/ffmpeg-linux.zip": "sha256-7phkNNFY90+12cX/EJICbO7bY/Mk/pC1volGCSa3tnk=",
         "builds/ffmpeg/1013/ffmpeg-mac-arm64.zip": "sha256-Y+SM6NSm2dSWOD5axVeyZGbnGfopEmu71fX3AWrJIpw=",
         "builds/ffmpeg/1013/ffmpeg-mac.zip": "sha256-/98IqxPe8rY+ge2XguOd68W9SYIg6OE0+aNumE222ds=",
-        "builds/firefox/1572/firefox-debian-12-arm64.zip": "sha256-hlmQRcp8s6Omg0Z7FtMklY4IlmaOTfBit6dtZyhrERo=",
-        "builds/firefox/1572/firefox-debian-12.zip": "sha256-U+UiPcocvKat/szYroiOhRl/+pq357NybAGas7Sovfc=",
-        "builds/firefox/1572/firefox-mac-arm64.zip": "sha256-lpG0oHQF2Pr4pE9jeNZttIDTYVnZ6cTtHWBmaHaX4fI=",
-        "builds/firefox/1572/firefox-mac.zip": "sha256-8xrEHmRQxckED8cpDz2opqX1ZysAdfGLN8vSj7+VrTY=",
-        "builds/firefox/1572/firefox-ubuntu-22.04-arm64.zip": "sha256-PB6i3gEXJEHJFfev9cN7gLYnjjhBL6E8DFC9Z0jkKhU=",
-        "builds/firefox/1572/firefox-ubuntu-22.04.zip": "sha256-nNlR4YgnPqfwR4oxEWSZ7GADcugisZRkui2KLZdqMxg=",
-        "builds/firefox/1572/firefox-ubuntu-24.04-arm64.zip": "sha256-DGDpTzCV61UD3aSQqwrl0zh4OpRRHtb7QQwtf9y+Kfk=",
-        "builds/firefox/1572/firefox-ubuntu-24.04.zip": "sha256-GJzj4Jxhd2AQq4p8v/qgFrixkU08m1DLWrbQxdtMNo8=",
+        # WORKAROUND: Firefox 160.0 (build 1584) comes from the Playwright 1.66.0 preview packages, a
+        # temporary exception to the release rule in AGENTS.md. Playwright 1.66.1 ships 162.0.1
+        # (build 1589), which can abort when the driver evaluates in a busy worker. Firefox 159 can
+        # abort when a window closes: https://bugzilla.mozilla.org/show_bug.cgi?id=2067602
+        # Remove this when Playwright releases a Firefox without either crash, or when no test
+        # evaluates in a worker: take the Firefox entry of the manifest from the package again and
+        # drop DONNER_FIREFOX_DIRECTORY.
+        "builds/firefox/1584/firefox-debian-12-arm64.zip": "sha256-rzme/GMBPseEQcxJVxc21tFF3iurdUFkGMOZv2UxHPE=",
+        "builds/firefox/1584/firefox-debian-12.zip": "sha256-ng8V+Ea0qAVQ5au4e9T1U2mTZDVRNg5GouqTWYCSLwM=",
+        "builds/firefox/1584/firefox-mac-arm64.zip": "sha256-JFd8lCFB0n2+gRiyNRN20svjLbDLrgydpbFlyqmb94s=",
+        "builds/firefox/1584/firefox-mac.zip": "sha256-0+JdVarAH7DwvNi0wNqwVkZ8ps+Ue/Sz5lHp/pizGxA=",
+        "builds/firefox/1584/firefox-ubuntu-22.04-arm64.zip": "sha256-7ZNcmQ65fesHcpQnfDD4k3bx+M5wMhY7iT+3rOsJFTA=",
+        "builds/firefox/1584/firefox-ubuntu-22.04.zip": "sha256-fiH21QhiGpZSVgsL9SkKhMULoniZTwQCupHxOuyCKHU=",
+        "builds/firefox/1584/firefox-ubuntu-24.04-arm64.zip": "sha256-rrPSVXTNJYPcKtrFhmJl13dFNakJy9VoOM+ngf9m2oU=",
+        "builds/firefox/1584/firefox-ubuntu-24.04.zip": "sha256-rIFx24GbYtDCOtYy1PV9yhIDG7ov94XEFSN0UD+wwGI=",
         "builds/webkit/2251/webkit-mac-14-arm64.zip": "sha256-J1Tspbq4dzprExVSjn2PNCl3rOeZs6kTFOG+DLMk7kk=",
         "builds/webkit/2251/webkit-mac-14.zip": "sha256-UM5dcAQnSwGxBt2lzu5nAwE7e9DQOERXzZOlJM7TQgI=",
-        "builds/webkit/2388/webkit-debian-12-arm64.zip": "sha256-AM8Hz1ssGTiHrfax8VcvGuDG/gYcwobVbcmef8QeN54=",
-        "builds/webkit/2388/webkit-debian-12.zip": "sha256-tL0ErVDem0G3VeTCURKsNOfROop9L9teY/qROqUskLo=",
-        "builds/webkit/2388/webkit-mac-15-arm64.zip": "sha256-ULQjjhRbgBjkiqzvwV6bOkP6/Rju5C7Uyymi5cWi44U=",
-        "builds/webkit/2388/webkit-mac-15.zip": "sha256-wSIMc5otu2RQBZv9Z41fUFfoB9HQBEZO+JDuHmqdtyc=",
-        "builds/webkit/2388/webkit-ubuntu-22.04-arm64.zip": "sha256-2+37Yl1L7plwM9UAyD2aahrx+YUQDSPwhBBy0zZBIdI=",
-        "builds/webkit/2388/webkit-ubuntu-22.04.zip": "sha256-F1H+JYRJsM5MjlQY1V2afyn+znQqhHlY89rr+XF9htE=",
-        "builds/webkit/2388/webkit-ubuntu-24.04-arm64.zip": "sha256-dFsuzhLsSTT9XzwfRUJon6Z2hjZ6xJbmqIOoT8HYrJc=",
-        "builds/webkit/2388/webkit-ubuntu-24.04.zip": "sha256-Q3XKVmINkvS8hxC28M3civ0vUMTMphalA1XWPXFceAM=",
+        "builds/webkit/2413/webkit-debian-12-arm64.zip": "sha256-JytzwssDcXNVr9CuePTIWzw/u94G+8oDYA/CgmCgaRY=",
+        "builds/webkit/2413/webkit-debian-12.zip": "sha256-4KNTINGqFRMi8Nri2LlQ4NpA06c0OL1Y5e2imf5nfr0=",
+        "builds/webkit/2413/webkit-mac-15-arm64.zip": "sha256-L48H7uOkfTLQRjHYwe5utFiXY0VBuzdK7cM6/2e9dws=",
+        "builds/webkit/2413/webkit-mac-15.zip": "sha256-L8jObH21thxCgChIb/GXbGgXSRPWqx3zPln8eplRSLc=",
+        "builds/webkit/2413/webkit-ubuntu-22.04-arm64.zip": "sha256-fssJskUqHSDbssCS0vcVjWylVqCZBipjFErAxck8oH0=",
+        "builds/webkit/2413/webkit-ubuntu-22.04.zip": "sha256-j2HM66BWnq5sz3+d9t4hnCUPu9c25FjMvBYTgE1xU/E=",
+        "builds/webkit/2413/webkit-ubuntu-24.04-arm64.zip": "sha256-AGyoU9wCkHDtYQwvuGb3+3ZRYrGrTKA5pt2QyJriwqU=",
+        "builds/webkit/2413/webkit-ubuntu-24.04.zip": "sha256-FsW2oB0CCLt55VTw0Y1DCZyYUwrQWY87WU5x51nIAeo=",
     },
 )
 
 # rules_playwright 0.5.3 still generates the retired legacy macOS Chromium
-# archive path. Playwright 1.65.2 uses Chrome for Testing for supported macOS
+# archive path. Playwright 1.66.1 uses Chrome for Testing for supported macOS
 # releases, so provide that exact pinned archive to the generated repositories.
 http_file(
     name = "playwright_webkit_mac_arm64",
     dev_dependency = True,
-    integrity = "sha256-08xzACcQWgFNDL9TklvX6rq73428y7SjoXE8X2MdvK8=",
-    urls = ["https://cdn.playwright.dev/builds/webkit/2388/webkit-mac-26-arm64.zip"],
+    integrity = "sha256-MzQnVvvEpSUroNDKOo2Y/W7egvSrrXve9rMZazgyzs8=",
+    urls = ["https://cdn.playwright.dev/builds/webkit/2413/webkit-mac-26-arm64.zip"],
 )
 
 http_file(
     name = "playwright_chromium_mac_arm64",
     dev_dependency = True,
-    integrity = "sha256-Q2CWdqQeKdHHZnk165FKQi7KmLLkncv9bz6XlCAt4So=",
-    urls = ["https://cdn.playwright.dev/builds/cft/159.0.8154.6/mac-arm64/chrome-mac-arm64.zip"],
+    integrity = "sha256-ihnr9PAKDBpFVl1b26jSVtzcomwavEZ1FbAeCtlahb8=",
+    urls = ["https://cdn.playwright.dev/builds/cft/161.0.8219.4/mac-arm64/chrome-mac-arm64.zip"],
 )
 
 # rules_playwright 0.5.3 also uses retired Chromium paths on Linux.
-# Playwright 1.65.2 fetches these Chrome for Testing archives instead.
+# Playwright 1.66.1 fetches these Chrome for Testing archives instead.
 http_file(
     name = "playwright_chromium_linux_x64",
     dev_dependency = True,
-    integrity = "sha256-NwYBEGwbVhmq5fBvej/cYINkhhNZNHeUYeKiCNd39ZY=",
-    urls = ["https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux64/chrome-linux64.zip"],
+    integrity = "sha256-urPTWETk22GjOT/vI0f7bI9B0uil6q+yqofkaWaE2Fk=",
+    urls = ["https://cdn.playwright.dev/builds/cft/161.0.8219.4/linux64/chrome-linux64.zip"],
 )
 
 http_file(
     name = "playwright_chromium_headless_linux_x64",
     dev_dependency = True,
-    integrity = "sha256-d6ZEL9PIrNO++eEGf8JvXvRkJ30i8OjLWNw+QHej5Fg=",
-    urls = ["https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux64/chrome-headless-shell-linux64.zip"],
+    integrity = "sha256-WnK71z+QMerKlaYE2ODCqIKGvzUQnyA2koyijAFSpDA=",
+    urls = ["https://cdn.playwright.dev/builds/cft/161.0.8219.4/linux64/chrome-headless-shell-linux64.zip"],
 )
 
 http_file(
     name = "playwright_chromium_mac_x64",
     dev_dependency = True,
-    integrity = "sha256-aGQQmqQjeF1dXVL9BrwROOArAC/NQAlVogETWMWoMh8=",
-    urls = ["https://cdn.playwright.dev/builds/cft/159.0.8154.6/mac-x64/chrome-mac-x64.zip"],
+    integrity = "sha256-RAkXD/R5AUxkBNNd6buc7pBAbTs0VN+ttaNnmB/CfFs=",
+    urls = ["https://cdn.playwright.dev/builds/cft/161.0.8219.4/mac-x64/chrome-mac-x64.zip"],
 )
 
 http_file(
     name = "playwright_chromium_headless_mac_arm64",
     dev_dependency = True,
-    integrity = "sha256-sI576vAqGeLuXtaVX5w4U6uRds1btXuoevu4Lp+BzCk=",
-    urls = ["https://cdn.playwright.dev/builds/cft/159.0.8154.6/mac-arm64/chrome-headless-shell-mac-arm64.zip"],
+    integrity = "sha256-6D4alAps2kTNxyoHyF2gRSmXcjAYdhz1YN4oy301Ncc=",
+    urls = ["https://cdn.playwright.dev/builds/cft/161.0.8219.4/mac-arm64/chrome-headless-shell-mac-arm64.zip"],
 )
 
 http_file(
     name = "playwright_chromium_headless_mac_x64",
     dev_dependency = True,
-    integrity = "sha256-icVvsICrTpunZlbVZpryst/DE8EUNIcej041HAil/8o=",
-    urls = ["https://cdn.playwright.dev/builds/cft/159.0.8154.6/mac-x64/chrome-headless-shell-mac-x64.zip"],
+    integrity = "sha256-kkYuJDaHC87/+5Ldz8AtP2EyzRIXYdSKqXgZuphLMho=",
+    urls = ["https://cdn.playwright.dev/builds/cft/161.0.8219.4/mac-x64/chrome-headless-shell-mac-x64.zip"],
 )
 
 http_file(
     name = "playwright_chromium_linux_arm64",
     dev_dependency = True,
-    integrity = "sha256-Sp6l+UIuJo//nfGZCDZbbR6S2hVGB9D5DHE4z2xCzjg=",
-    urls = ["https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux-arm64/chrome-linux-arm64.zip"],
+    integrity = "sha256-vwHLfE5QVw6RnVMBfNX1RsZYef58aP+EaY74NrKUQXQ=",
+    urls = ["https://cdn.playwright.dev/builds/cft/161.0.8219.4/linux-arm64/chrome-linux-arm64.zip"],
 )
 
 http_file(
     name = "playwright_chromium_headless_linux_arm64",
     dev_dependency = True,
-    integrity = "sha256-4SYun08kTEQdy1SqDpq+TPeyZqsC3GZv2XW9Vaups9w=",
-    urls = ["https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux-arm64/chrome-headless-shell-linux-arm64.zip"],
+    integrity = "sha256-kmd7l+d/9TrqS0cRsDUhF5rbiA0Zm5C6C4OOFyc+xek=",
+    urls = ["https://cdn.playwright.dev/builds/cft/161.0.8219.4/linux-arm64/chrome-headless-shell-linux-arm64.zip"],
 )
 
 override_repo(

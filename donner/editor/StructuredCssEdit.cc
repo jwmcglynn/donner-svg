@@ -21,16 +21,6 @@
 namespace donner::editor {
 namespace {
 
-bool MatchesDocumentSource(std::string_view editor, std::string_view document) {
-  // TextBuffer omits one final LF when loading text. The two views must still address
-  // identical bytes everywhere before that terminator.
-  if (editor.size() < document.size()) {
-    std::swap(editor, document);
-  }
-  return editor == document ||
-         (editor.ends_with('\n') && editor.substr(0, editor.size() - 1) == document);
-}
-
 std::optional<SourceByteRange> ByteRange(const std::optional<SourceRange>& range,
                                          std::size_t sourceBytes) {
   if (!range || !range->start.offset || !range->end.offset ||
@@ -167,9 +157,9 @@ void PrepareEmbeddedDeclarationInsertion(std::string_view css, std::size_t offse
   const auto finalDeclaration = rule.declarations.empty()
                                     ? std::nullopt
                                     : rule.declarations.back().declaration.sourceOffset.offset;
-  // The declaration parser can discard tokens after the last delimiter. If it retained a
-  // declaration there, finish it at the outer closing brace; otherwise preserve the trailing
-  // tokens by inserting before them.
+  // INVARIANT: The declaration parser can discard tokens after the last semicolon. If it kept a
+  // declaration there, finish it at the closing brace; otherwise insert before the tokens, or the
+  // new declaration joins them.
   target.declarationNeedsSeparator = finalDeclaration && *finalDeclaration >= offset + tail;
   const bool beforeTail =
       !target.declarationNeedsSeparator && !IsCssTrivia(css.substr(tail, closingBrace - tail));
@@ -257,8 +247,8 @@ void PrepareRecoveredDeclarationMove(const css::Declaration& declaration, std::s
   if (!span || span->end != target.rule.end || !Contains(*span, target.selectionOffset)) {
     return;
   }
-  // A recovered value can lack an authored end. The declaration-list parser still supplies
-  // the complete spelling, so the move can consume the recovered tail at its mapped XML range.
+  // INVARIANT: Use the complete spelling from the declaration list parser. A recovered value can
+  // lack an authored end, and a move that stops early leaves its tail behind.
   target.name = map(declaration.authoredNameRange());
   if (closure.removeTrailingEscape) {
     spelling.remove_suffix(1);
@@ -275,11 +265,11 @@ bool PrepareInlineDeclarationInsertion(const css::Declaration& last, std::string
                                        Mapper map) {
   const std::size_t end = *last.sourceOffset.offset + spelling.size();
   if (end < value.size()) {
-    // The retained spelling is bounded by an actual declaration-list semicolon.
+    // INVARIANT: The character at end is the semicolon of the declaration. Insert after it.
     return InsertBeforeDiscardedCss(value, end + 1, target, map);
   }
-  // The final spelling excludes an explicit semicolon. A recovered value may lack a mapped
-  // authored range, so use the parser's terminator instead of the selected declaration's range.
+  // INVARIANT: Use the end from the parser, not the range of the selected declaration. The spelling
+  // has no final semicolon, and a recovered value may have no authored range.
   target.declarationNeedsSeparator = true;
   const auto closure = css::closeStyleDeclarationAtEof(last, spelling);
   if (closure.suffix.empty()) {
@@ -740,7 +730,7 @@ std::optional<StructuredCssTarget> FindStructuredCssTargetInternal(EditorApp& ap
   }
   const auto& document = app.document().document();
   const auto access = document.tryReadAccess();
-  if (!access || !MatchesDocumentSource(source, document.source())) {
+  if (!access || source != document.source()) {
     return std::nullopt;
   }
   const auto generation = app.document().documentGeneration();
@@ -785,7 +775,6 @@ bool ApplyStructuredCssEdit(EditorApp& app, DocumentSyncController& sync, TextEd
     return false;
   }
   if (operation == StructuredCssOperation::InsertDeclaration && !target.inlineStyle) {
-    // Only the add action needs the parsed body. Selection and gutter drag use the cached ranges.
     const auto prepared = PrepareDeclarationInsertion(app, source, target);
     const auto edit = prepared ? MakeReplacement(*prepared, operation, replacement) : std::nullopt;
     return edit && ApplyReplacement(app, sync, editor, source, *edit, target.sourceVersion);
