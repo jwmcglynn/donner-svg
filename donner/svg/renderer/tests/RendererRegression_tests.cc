@@ -18244,6 +18244,60 @@ TEST_F(RendererRegressionTests, CssMaskLayerTooLargeToDrawDoesNotShowWhatItHides
   }
 }
 
+/// A mask layer that lost a shape hides the content for each operator, whether the shape shows or
+/// hides what is below it. A shape with nothing to draw loses nothing. The later frames draw from
+/// what the renderer kept of the first.
+TEST_F(RendererRegressionTests, CssMaskLayerWithAShapeThatCannotBeDrawnDoesNotShowWhatItHides) {
+  struct Case {
+    std::string_view composite;
+    std::string_view layers;
+    std::string_view path;
+    std::string_view stroke;
+    std::array<uint8_t, 4> expected;
+  };
+  constexpr std::string_view kPastIntegers = "M-1e12 -1e12H1e12V1e12H-1e12Z";
+  constexpr std::string_view kPastFloat = "M-1e300 -1e300H1e300V1e300H-1e300Z";
+  constexpr std::string_view kOutside = "M1e12 1e12H2e12V2e12H1e12Z";
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
+  for (const Case& c : {
+           Case{"subtract", "url(#all), url(#white)", kPastIntegers, "0", kHidden},
+           Case{"subtract", "url(#all), url(#white)", kPastFloat, "0", kHidden},
+           Case{"subtract", "url(#all), url(#white)", "M0 32H64", "1e300", kHidden},
+           Case{"subtract", "url(#all), url(#white)", kOutside, "0", kShown},
+           Case{"exclude", "url(#all), url(#white)", kPastIntegers, "0", kHidden},
+           Case{"exclude", "url(#all), url(#white)", kOutside, "0", kShown},
+           Case{"add", "url(#black), url(#left)", kPastIntegers, "0", kHidden},
+           Case{"add", "url(#black), url(#left)", "M0 32H64", "1e300", kHidden},
+           Case{"add", "url(#black), url(#left)", kOutside, "0", kShown},
+       }) {
+    SCOPED_TRACE(testing::Message() << c.composite << ", " << c.path << ", stroke " << c.stroke);
+    const std::string shape = std::string(R"svg(<path stroke-width=")svg") + std::string(c.stroke) +
+                              R"svg(" d=")svg" + std::string(c.path) + R"svg(")svg";
+    SVGDocument document = ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <mask id="all" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <rect width="64" height="64" fill="white"/></mask>
+          <mask id="left" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <rect width="8" height="64" fill="white"/></mask>
+          <mask id="white" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg" +
+        shape + R"svg( fill="white" stroke="white"/></mask>
+          <mask id="black" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <rect width="64" height="64" fill="white"/>)svg" +
+        shape + R"svg( fill="black" stroke="black"/></mask>
+          <rect width="64" height="64" fill="#008000" style="mask-image: )svg" +
+        std::string(c.layers) + "; mask-composite: " + std::string(c.composite) +
+        R"svg("/></svg>)svg");
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    for (int frame = 0; frame < 3; ++frame) {
+      SCOPED_TRACE(testing::Message() << "frame=" << frame);
+      renderer->draw(document);
+      EXPECT_THAT(PixelAt(renderer->takeSnapshot(), 32, 32), testing::ElementsAreArray(c.expected));
+    }
+  }
+}
+
 // Percentages of gradients, patterns and markers with userSpaceOnUse resolve against the viewport
 // around their definition, ignoring any enclosing <symbol> definition.
 TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPatternsAndMarkers) {
