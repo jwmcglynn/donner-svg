@@ -329,13 +329,21 @@ public:
    * @param parent Element node to receive the inserted child.
    * @param node Source-less node to insert, or source-backed element to move.
    * @param referenceNode Optional existing child to insert before.
-   * @param movedNodeAttributes Attributes that a moved \p node gets in the same source change, such
-   *   as namespace declarations for its new place. A source-less \p node ignores them, since they
-   *   can be set on it first.
    */
   ApplySourceEditResult insertNode(XMLNode parent, XMLNode node,
-                                   std::optional<XMLNode> referenceNode = std::nullopt,
-                                   std::span<const XMLNewAttribute> movedNodeAttributes = {});
+                                   std::optional<XMLNode> referenceNode = std::nullopt);
+
+  /**
+   * Move a source-backed element like \ref insertNode does, and add attributes to its opening tag
+   * in the same source change, such as namespace declarations for its new place.
+   *
+   * @param parent Element node to receive \p node as a child.
+   * @param node Source-backed element to move.
+   * @param referenceNode Optional existing child to insert before.
+   * @param newAttributes Attributes that \p node does not have yet.
+   */
+  ApplySourceEditResult moveNode(XMLNode parent, XMLNode node, std::optional<XMLNode> referenceNode,
+                                 std::span<const XMLNewAttribute> newAttributes);
 
   /**
    * Remove a source-backed XML node through this document.

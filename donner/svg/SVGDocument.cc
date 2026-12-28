@@ -2947,8 +2947,10 @@ xml::ApplySourceEditResult InsertNodeWithSvgNames(xml::XMLDocument document,
                                parent.getNodeLocation().value_or(FallbackRange())));
   }
   names.apply();
+  const std::span<const xml::XMLNewAttribute> declarations = names.movedRootDeclarations();
   xml::ApplySourceEditResult result =
-      document.insertNode(parent, node, reference, names.movedRootDeclarations());
+      declarations.empty() ? document.insertNode(parent, node, reference)
+                           : document.moveNode(parent, node, reference, declarations);
   if (!result.applied) {
     names.restore();
   }
