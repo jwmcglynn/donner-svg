@@ -3909,7 +3909,7 @@ TEST_F(RenderingContextTest, QueriesNextToUnrenderedTextLeaveDocumentStyleBudget
       {"instanceReference",
        [&] {
          move();
-         EXPECT_TRUE(use.instanceReference().has_value());
+         EXPECT_THAT(use.instanceReference(), testing::Optional(testing::_));
        }},
       {"sharedInstanceTransforms",
        [&] {
