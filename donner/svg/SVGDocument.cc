@@ -2689,6 +2689,32 @@ std::vector<xml::XMLNode> CollectUntypedElements(EntityHandle root, int rootDept
   return untypedElements;
 }
 
+/// Change an attribute in a document with an observer. A value that cannot be used is accepted and
+/// reported at the place of the attribute in the source.
+xml::ApplySourceEditResult ExecuteAttributeChange(Registry& registry,
+                                                  donner::components::TreeChange change) {
+  auto& context = registry.ctx().get<components::SVGDocumentContext>();
+  context.lastModelHookDiagnostic.reset();
+  const EntityHandle element = change.node;
+  const xml::XMLQualifiedName name = change.attributeName;
+
+  xml::ApplySourceEditResult result;
+  std::vector<donner::components::TreeChange> group{std::move(change)};
+  if (const Expected<void, DomError> ok = donner::components::ExecuteTreeChanges(registry, group);
+      !ok.has_value()) {
+    result.applied = false;
+    result.diagnostic = ParseDiagnostic::Error(ok.error().message, FallbackRange());
+    return result;
+  }
+  result.applied = true;
+  result.diagnostic = std::exchange(context.lastModelHookDiagnostic, std::nullopt);
+  if (const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element);
+      node.has_value() && result.diagnostic.has_value()) {
+    result.diagnostic->range = AttributeRange(ObserverSourceText(registry), *node, name);
+  }
+  return result;
+}
+
 }  // namespace
 
 xml::ApplySourceEditResult SVGDocument::setElementAttribute(const SVGElement& element,
@@ -2712,21 +2738,14 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
     return RefusedAttributeEdit(*std::move(refusal));
   }
 
-  xml::ApplySourceEditResult result;
   if (hasObserver) {
-    std::vector<donner::components::TreeChange> group{donner::components::TreeChange::SetAttribute(
-        element.handle_.resolve(), name, RcString(value), markSettledTransformPaint)};
-    if (const Expected<void, DomError> ok =
-            donner::components::ExecuteTreeChanges(documentState_->registry(), group);
-        !ok.has_value()) {
-      result.applied = false;
-      result.diagnostic = ParseDiagnostic::Error(ok.error().message, FallbackRange());
-      return result;
-    }
-    result.applied = true;
-    return result;
+    return ExecuteAttributeChange(
+        documentState_->registry(),
+        donner::components::TreeChange::SetAttribute(element.handle_.resolve(), name,
+                                                     RcString(value), markSettledTransformPaint));
   }
 
+  xml::ApplySourceEditResult result;
   SVGElement mutableElement(element.handle_);
   result.diagnostic = setAttributeLikeParse(
       mutableElement, name, value, /*reportTypedDiagnostic=*/true, markSettledTransformPaint);
@@ -2745,21 +2764,13 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
 xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
     const SVGElement& element, const xml::XMLQualifiedNameRef& name) {
   DocumentMutationBatch mutation(*documentState_, /*commitOnScopeExit=*/false);
-  xml::ApplySourceEditResult result;
   if (HasTreeObserver(documentState_->registry())) {
-    std::vector<donner::components::TreeChange> group{
-        donner::components::TreeChange::RemoveAttribute(element.handle_.resolve(), name)};
-    if (const Expected<void, DomError> ok =
-            donner::components::ExecuteTreeChanges(documentState_->registry(), group);
-        !ok.has_value()) {
-      result.applied = false;
-      result.diagnostic = ParseDiagnostic::Error(ok.error().message, FallbackRange());
-      return result;
-    }
-    result.applied = true;
-    return result;
+    return ExecuteAttributeChange(
+        documentState_->registry(),
+        donner::components::TreeChange::RemoveAttribute(element.handle_.resolve(), name));
   }
 
+  xml::ApplySourceEditResult result;
   SVGElement mutableElement(element.handle_);
   mutableElement.removeAttributeFromXMLMutation(name);
   result.diagnostic = ApplyEditedTypedAttribute(mutableElement, name);
