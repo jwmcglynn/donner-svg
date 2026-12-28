@@ -5754,6 +5754,9 @@ async function openAnimatedPreview(page: Page, browserName: string, testInfo: Te
   const probedOwner = await findProbedCanvasApplicationWorker(page);
   if (!probedOwner) throw new Error("the application canvas owner is unavailable");
   const gpuDelay = await armAnimationCanvasGpuDelay(probedOwner, testInfo);
+  const presentedDocuments = () =>
+    page.evaluate(() => window.__donnerPresentedDocumentStats?.count ?? 0);
+  const beforeSample = await presentedDocuments();
   await page.mouse.click(box.x + box.width * 0.76, box.y + 390);
   const ownerSlot: { worker: Worker | null } = { worker: null };
   await expect.poll(async () => {
@@ -5769,23 +5772,11 @@ async function openAnimatedPreview(page: Page, browserName: string, testInfo: Te
     browserName,
     testInfo,
   );
-  const documentRegion = { minX: 150, minY: 150, maxX: box.width - 430, maxY: box.height * 0.58 };
-  let initial: PixelBounds | null = null;
-  let mode: PixelBounds | null = null;
-  await expect.poll(async () => {
-    const capture = await captureAnimationRegion(box);
-    initial = capture.read("animation-mint", documentRegion);
-    mode = capture.read("selection-teal", {
-      minX: box.width - 410,
-      minY: 0,
-      maxX: box.width - 10,
-      maxY: 120,
-    });
-    return initial !== null && initial.maxY - initial.minY > 30 && mode !== null;
-  }, { timeout: scaledMs(12000), message: "Animation sample and Edit control are visible" }).toBe(
-    true,
-  );
-  if (!initial || !mode) throw new Error("Animation sample did not become visible");
+  // Wait for the sample and for the work that opening it starts before the first capture. A capture
+  // starts over whenever a new frame arrives, so an early one only costs time.
+  await expect(canvas).toHaveAttribute("data-active-sample-id", "animation");
+  await expect.poll(presentedDocuments, { message: "the animation sample is presented" })
+    .toBeGreaterThan(beforeSample);
   // Selecting the document can reopen thumbnail work when its fonts arrive.
   await expect.poll(async () => {
     const stats = await page.evaluate(() => window.__donnerSampleThumbnailStats);
@@ -5810,6 +5801,23 @@ async function openAnimatedPreview(page: Page, browserName: string, testInfo: Te
     timeout: scaledMs(5000),
     message: "the Edit baseline reaches completed browser presentation",
   }).toEqual(expect.objectContaining({ presented: true, framesInFlight: 0, complete: true }));
+  const documentRegion = { minX: 150, minY: 150, maxX: box.width - 430, maxY: box.height * 0.58 };
+  let initial: PixelBounds | null = null;
+  let mode: PixelBounds | null = null;
+  await expect.poll(async () => {
+    const capture = await captureAnimationRegion(box);
+    initial = capture.read("animation-mint", documentRegion);
+    mode = capture.read("selection-teal", {
+      minX: box.width - 410,
+      minY: 0,
+      maxX: box.width - 10,
+      maxY: 120,
+    });
+    return initial !== null && initial.maxY - initial.minY > 30 && mode !== null;
+  }, { timeout: scaledMs(12000), message: "Animation sample and Edit control are visible" }).toBe(
+    true,
+  );
+  if (!initial || !mode) throw new Error("Animation sample did not become visible");
   const initialOrb: PixelBounds = initial;
   const edit: PixelBounds = mode;
   const scale = (initialOrb.maxY - initialOrb.minY + 1) / 48;
