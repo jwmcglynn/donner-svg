@@ -276,36 +276,48 @@ uint32_t GradientBinding(std::string_view name) {
   return resource->binding;
 }
 
-/// Writes the enclosure of \p encoded that the vertex stage rasterizes. It only chooses which
-/// pixels run, so a path that reaches far beyond the target gets a box around its part near the
-/// target.
+/// Writes the enclosure of \p encoded for a draw whose instances share it under different
+/// transforms.
 /// @param uniforms Uniform block or instance record of the draw.
 /// @param encoded Path to draw.
-/// @param targetFromPath Transform of the draw.
-/// @param targetSize Size of the target in pixels.
 template <typename UniformT>
-void writeBoundingPolygonUniforms(UniformT& uniforms, const EncodedPath& encoded,
-                                  const Transform2d& targetFromPath, const Vector2d& targetSize) {
+void writeSharedBoundingPolygon(UniformT& uniforms, const EncodedPath& encoded) {
   if (encoded.isAxisAlignedRect) {
     uniforms.fillRule |= 2u;
-  }
-  const TargetClip clip = ClipBoxNearTarget(encoded.pathBounds, targetFromPath, targetSize);
-  if (clip.outcome == TargetClip::Outcome::Clipped) {
-    constexpr float kInfinity = std::numeric_limits<float>::infinity();
-    const float left = std::nextafter(static_cast<float>(clip.box.topLeft.x), -kInfinity);
-    const float top = std::nextafter(static_cast<float>(clip.box.topLeft.y), -kInfinity);
-    const float right = std::nextafter(static_cast<float>(clip.box.bottomRight.x), kInfinity);
-    const float bottom = std::nextafter(static_cast<float>(clip.box.bottomRight.y), kInfinity);
-    const std::array corners{left, top, right, top, right, bottom, left, bottom};
-    uniforms.boundingVertexCount = 4u;
-    std::ranges::copy(corners, uniforms.boundingVertices);
-    return;
   }
   uniforms.boundingVertexCount = encoded.boundingVertexCount;
   for (uint32_t i = 0; i < encoded.boundingVertexCount; ++i) {
     uniforms.boundingVertices[i * 2u] = encoded.boundingVertices[i].x;
     uniforms.boundingVertices[i * 2u + 1u] = encoded.boundingVertices[i].y;
   }
+}
+
+/// Writes the enclosure of \p encoded that the vertex stage rasterizes. It only chooses which
+/// pixels run, so a path that reaches far beyond the target gets a box around its part near the
+/// target.
+/// @param uniforms Uniform block or instance record of the draw.
+/// @param encoded Path to draw.
+/// @param targetFromPath Transform that takes the vertices to target pixels.
+/// @param targetSize Size of the target in pixels.
+template <typename UniformT>
+void writeBoundingPolygonUniforms(UniformT& uniforms, const EncodedPath& encoded,
+                                  const Transform2d& targetFromPath, const Vector2d& targetSize) {
+  const TargetClip clip = ClipBoxNearTarget(encoded.pathBounds, targetFromPath, targetSize);
+  if (clip.outcome != TargetClip::Outcome::Clipped) {
+    writeSharedBoundingPolygon(uniforms, encoded);
+    return;
+  }
+  if (encoded.isAxisAlignedRect) {
+    uniforms.fillRule |= 2u;
+  }
+  constexpr float kInfinity = std::numeric_limits<float>::infinity();
+  const float left = std::nextafter(static_cast<float>(clip.box.topLeft.x), -kInfinity);
+  const float top = std::nextafter(static_cast<float>(clip.box.topLeft.y), -kInfinity);
+  const float right = std::nextafter(static_cast<float>(clip.box.bottomRight.x), kInfinity);
+  const float bottom = std::nextafter(static_cast<float>(clip.box.bottomRight.y), kInfinity);
+  const std::array corners{left, top, right, top, right, bottom, left, bottom};
+  uniforms.boundingVertexCount = 4u;
+  std::ranges::copy(corners, uniforms.boundingVertices);
 }
 
 /// Reads one instance transform from its two packed vec4 rows.
@@ -796,12 +808,12 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
   /// transform span does not carry exactly eight floats per instance, which leaves the caller on
   /// the shared identity record.
   ///
-  /// @param record Record shared by every instance, supplying everything but the transform.
+  /// @param record Record shared by every instance, supplying everything but the transform. Its
+  ///   enclosure is the path's own, not clipped to the target.
   /// @param instanceCount Number of instances in the draw.
   /// @param instanceTransforms Packed per-instance affines, eight floats each.
   Allocation packInstanceRecords(const InstanceRecord& record, uint32_t instanceCount,
                                  std::span<const float> instanceTransforms) {
-    // INVARIANT: \p record has the enclosure of the path itself, which `fillPathInstanced` ensures.
     const size_t packedCount = static_cast<size_t>(instanceCount) * 8u;
     if (instanceTransforms.size() != packedCount) {
       return Allocation{};
@@ -865,7 +877,8 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
   Allocation resolveSceneBatchUniform(const SceneBatchBinding& binding, const FillDrawArgs& args);
 
   /// Populate the per-instance InstanceRecord from args + encoded +
-  /// transform. Same sharing contract as populateBatchUniform.
+  /// transform. Same sharing contract as populateBatchUniform. The caller
+  /// writes the enclosure, which depends on how the draw places its vertices.
   void populateInstanceRecord(InstanceRecord& r, const EncodedPath& encoded,
                               const FillDrawArgs& args, const Transform2d& transform,
                               const Transform2d* targetFromPath = nullptr);
@@ -2513,8 +2526,6 @@ void GeoEncoder::Impl::populateInstanceRecord(InstanceRecord& r, const EncodedPa
   r.gridXBase = encoded.xBase;
   r.gridVStride = encoded.vStride;
   r.gridVBandCount = encoded.vBandCount;
-  writeBoundingPolygonUniforms(
-      r, encoded, targetFromPath != nullptr ? *targetFromPath : this->transform, targetSize());
   // Geometry bases are element offsets relative to the bound buffer
   // range's start. Single-draw bind groups bind each arena allocation at
   // its own offset, so every base is zero; batched draws bind whole
@@ -2540,11 +2551,13 @@ void GeoEncoder::Impl::populateResidentRecord(InstanceRecord& r, const EncodedPa
                                               bool bakeTransform) {
   if (bakeTransform) {
     populateInstanceRecord(r, encoded, args, Transform2d());
+    writeBoundingPolygonUniforms(r, encoded, this->transform, targetSize());
     return;
   }
   populateInstanceRecord(r, encoded, args,
                          composeOrthographicMvp(targetWidth, targetHeight, recordTransform),
                          &recordTransform);
+  writeBoundingPolygonUniforms(r, encoded, recordTransform, targetSize());
 }
 
 void GeoEncoder::Impl::uploadResidentGeometry(GeodeResidentSlot& slot, const EncodedPath& encoded,
@@ -3550,6 +3563,13 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
   impl_->populateBatchUniform(u, args, impl_->transform, /*identityMvp=*/instanced);
   InstanceRecord record = {};
   impl_->populateInstanceRecord(record, encoded, args, Transform2d());
+  if (instanced) {
+    // INVARIANT: The encoder's transform is not the one of the instances. `fillPathInstanced` sends
+    // only paths here that need no clip under any instance transform.
+    writeSharedBoundingPolygon(record, encoded);
+  } else {
+    writeBoundingPolygonUniforms(record, encoded, impl_->transform, impl_->targetSize());
+  }
 
   // The four grid classes live in one packed allocation; the record carries
   // each class's element base within it.
