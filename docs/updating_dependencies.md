@@ -4,7 +4,7 @@ Pin third-party dependencies to an upstream release tag or version rather than a
 Renovate follows releases, and for a dependency it tracks, a bare commit pin makes it propose every
 upstream commit instead. Bazel modules take `bazel_dep` versions from the Bazel Central Registry.
 A dependency fetched outside the registry, in `third_party/bazel/non_bcr_deps.bzl` for development
-only or in `MODULE.bazel` for libwebp, HarfBuzz and woff2, names its release tag or release asset,
+only or in `MODULE.bazel` for libwebp, HarfBuzz, woff2 and QuickJS-NG, names its release tag or release asset,
 and is bumped by hand under the same rule. When one also needs a content pin, fetch the release's
 published asset, or its tag source archive if it publishes none, with its `sha256` rather than
 replacing the tag with a commit.
@@ -65,6 +65,27 @@ from that BUILD file. To move to another release:
 3. Check the sizes in `WebpWorkingMemory::LimitForDimensions` against the decoder's allocations,
    and that `webp_animation_tests` still indexes as many frames as `ImageAnimationLimits` admits.
 4. Update the version in `third_party/licenses/BUILD.bazel`.
+
+## QuickJS-NG
+
+Donner builds the engine of QuickJS-NG, without its library for files and processes, from the
+release tag's source archive with `third_party/BUILD.quickjs`. A patch makes the engine check its
+time limit inside built-in functions, which upstream does not do. To move to another release:
+
+1. Update the archive in `MODULE.bazel`, and the source list from upstream's `CMakeLists.txt`. Apply
+   `third_party/patches/quickjs-check-time-in-built-ins.patch` to the new source. If the release has
+   new built-in functions that loop over a length, over text or over large integers, add them to the
+   patch and to `ScriptBuiltInTimeTest`.
+2. Regenerate the names in `donner/script/QuickJsSymbols.h`: compile the listed `.c` files with the
+   defines from `third_party/BUILD.quickjs` but without that header, and list their external symbols
+   with `llvm-nm --defined-only -g -j`, sorted and without duplicates. With the header, every
+   external symbol must start with `donner_quickjs_`.
+3. Check that the functions which the engine calls outside itself, listed with `llvm-nm -u`, are
+   still limited to memory, mathematics, text and threads. The one exception reads random numbers
+   from the system, and `ScriptEngine` replaces it.
+4. Check that `OnlyTheseGlobalsExist` in `donner/script/tests/ScriptEngine_tests.cc` still passes,
+   and read the upstream changes for each global that is new.
+5. Update the version and the text of the license in `third_party/licenses`.
 
 ## clang-format
 

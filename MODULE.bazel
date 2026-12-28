@@ -190,6 +190,18 @@ http_archive(
 )
 bazel_dep(name = "brotli", version = "1.2.1")
 
+# JavaScript, for //donner/script. Bazel fetches it only for a build that needs it. The release tag's
+# source archive, pinned by its SHA-256: the registry's module has only older releases.
+http_archive(
+    name = "quickjs-ng",
+    build_file = "//third_party:BUILD.quickjs",
+    patch_args = ["-p1"],
+    patches = ["//third_party/patches:quickjs-check-time-in-built-ins.patch"],
+    sha256 = "99e20b45dc75293abad3a795957de1a5302e16bdbc707c93550aaf20c9891baf",
+    strip_prefix = "quickjs-0.19.0",
+    urls = ["https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.19.0.tar.gz"],
+)
+
 ##
 ## Test dependencies
 ##

@@ -75,6 +75,11 @@ SANITIZER_VARIANT_PACKAGES = {
         test_names = None,
         shard_count = None,
     ),
+    "donner/script": struct(
+        sanitizers = ("asan",),
+        test_names = None,
+        shard_count = None,
+    ),
     "donner/svg/components/style": struct(
         sanitizers = ("tsan",),
         test_names = ("style_parallel_tests",),

@@ -1,0 +1,57 @@
+load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
+
+# Runs JavaScript that is not trusted, without access to a document. See
+# docs/design_docs/0027-2-scripting.md.
+donner_cc_library(
+    name = "script_engine",
+    srcs = ["ScriptEngine.cc"],
+    hdrs = ["ScriptEngine.h"],
+    implementation_deps = [
+        ":quickjs_symbols",
+        ":script_heap",
+        "@quickjs-ng//:quickjs",
+    ],
+)
+
+# Compiled into @quickjs-ng (third_party/BUILD.quickjs).
+donner_cc_library(
+    name = "quickjs_symbols",
+    hdrs = ["QuickJsSymbols.h"],
+    visibility = ["@quickjs-ng//:__pkg__"],
+)
+
+donner_cc_library(
+    name = "script_heap",
+    srcs = ["ScriptHeap.cc"],
+    hdrs = ["ScriptHeap.h"],
+    visibility = ["//visibility:private"],
+)
+
+donner_cc_test(
+    name = "script_heap_tests",
+    srcs = ["tests/ScriptHeap_tests.cc"],
+    deps = [
+        ":script_heap",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "script_engine_tests",
+    srcs = ["tests/ScriptEngine_tests.cc"],
+    shard_count = 4,
+    deps = [
+        ":script_engine",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "script_engine_fuzzer",
+    srcs = ["tests/ScriptEngine_fuzzer.cc"],
+    corpus = "tests/script_engine_corpus",
+    deps = [
+        ":script_engine",
+        "//donner/base",
+    ],
+)

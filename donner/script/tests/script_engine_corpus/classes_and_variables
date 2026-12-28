@@ -1,0 +1,1 @@
+/[\p{L}--[a-z]]\1(?<n>a+)\k<n>/v.exec('aaaa'); /[\p{L}\w-]/iu.test('a'); function f(a) { var b; return () => () => a + b; }
