@@ -3894,7 +3894,6 @@ TEST(EditorAppRenameTest, RenameDoesNotRemoveChildElementsOfStyleBlock) {
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><style>#grad{fill:red}</style><rect id="grad" width="50" height="50"/></svg>)svg";
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(std::string(kSource)));
-  // The parser refuses a `<style>` with child elements, but scripts can add one.
   svg::SVGDocument& document = app.document().document();
   document.querySelector("style")->appendChild(svg::SVGTitleElement::Create(document));
   const std::string source(document.source());

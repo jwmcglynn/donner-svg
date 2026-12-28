@@ -1077,6 +1077,60 @@ TEST_F(XMLNodeTests, ProjectedTextIgnoresNonXmlTreeEntities) {
   EXPECT_THAT(parent.mapProjectedTextRange("abcd", decoded), Optional(Eq(lastText)));
 }
 
+TEST_F(XMLNodeTests, ElementValueIsEmptyWithoutATextNode) {
+  struct Case {
+    std::string_view name;
+    void (*change)(XMLDocument& document, XMLNode parent, XMLNode text);
+  };
+  constexpr Case kCases[] = {
+      {"remove", [](XMLDocument&, XMLNode, XMLNode text) { text.remove(); }},
+      {"removeChild", [](XMLDocument&, XMLNode parent, XMLNode text) { parent.removeChild(text); }},
+      {"replaceChild",
+       [](XMLDocument& document, XMLNode parent, XMLNode text) {
+         parent.replaceChild(XMLNode::CreateCommentNode(document, "c"), text);
+       }},
+      {"appendChild to another element",
+       [](XMLDocument&, XMLNode parent, XMLNode text) { parent.nextSibling()->appendChild(text); }},
+      {"insertBefore in another element",
+       [](XMLDocument&, XMLNode parent, XMLNode text) {
+         parent.nextSibling()->insertBefore(text, std::nullopt);
+       }},
+      {"replaceChild in another element",
+       [](XMLDocument&, XMLNode parent, XMLNode text) {
+         XMLNode other = parent.nextSibling().value();
+         other.replaceChild(text, other.firstChild().value());
+       }},
+  };
+  for (const Case& test : kCases) {
+    SCOPED_TRACE(test.name);
+    ParseResult<XMLDocument> parsed = XMLParser::Parse("<r><a>text<b/></a><c><d/></c></r>");
+    ASSERT_THAT(parsed, NoParseError());
+    XMLDocument document = std::move(parsed.result());
+    const XMLNode parent = document.root().firstChild()->firstChild().value();
+    ASSERT_THAT(parent.value(), Optional(Eq("text")));
+
+    test.change(document, parent, parent.firstChild().value());
+
+    EXPECT_THAT(parent.value(), Optional(Eq("")));
+  }
+}
+
+TEST_F(XMLNodeTests, ElementValueIsKeptWhileATextNodeIsLeft) {
+  ParseResult<XMLDocument> parsed = XMLParser::Parse("<a>one<b/>two</a>");
+  ASSERT_THAT(parsed, NoParseError());
+  XMLDocument document = std::move(parsed.result());
+  XMLNode parent = document.root().firstChild().value();
+
+  parent.firstChild()->remove();
+  EXPECT_THAT(parent.value(), Optional(Eq("two")));
+
+  parent.insertBefore(parent.lastChild().value(), parent.firstChild());
+  EXPECT_THAT(parent.value(), Optional(Eq("two")));
+
+  parent.firstChild()->remove();
+  EXPECT_THAT(parent.value(), Optional(Eq("")));
+}
+
 TEST_F(XMLNodeTests, ReplaceDirectTextPlacesTextBetweenElements) {
   XMLDocument doc;
   XMLNode text = XMLNode::CreateElementNode(doc, "text");
