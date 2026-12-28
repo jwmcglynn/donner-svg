@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -16,7 +17,6 @@
 #include "donner/base/ParseResult.h"
 #include "donner/base/RcString.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
-#include "donner/base/xml/XMLIncrementalParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/EntityDeclarationsContext.h"
 
@@ -249,43 +249,6 @@ TEST_F(XMLParserTests, MalformedUtf8NamesAreRejected) {
 TEST_F(XMLParserTests, MalformedUtf8EntityNamesAreRejected) {
   EXPECT_THAT(XMLParser::Parse("<node>&\xC3;</node>"), ParseErrorIs("Invalid UTF-8 sequence"));
   EXPECT_THAT(XMLParser::Parse("<node>&a\xCC;</node>"), ParseErrorIs("Invalid UTF-8 sequence"));
-}
-
-TEST_F(XMLParserTests, XMLIncrementalParserParsesLocalFragments) {
-  ParseResult<XMLDocument> maybeAttribute =
-      XMLIncrementalParser::ParseAttribute(R"(fill="a&amp;b")");
-  ASSERT_THAT(maybeAttribute, NoParseError());
-  XMLNode attributeElement = maybeAttribute.result().root().firstChild().value();
-  EXPECT_THAT(attributeElement.getAttribute("fill"), testing::Optional(RcString("a&b")));
-
-  ParseResult<XMLDocument> maybeOpeningTag =
-      XMLIncrementalParser::ParseOpeningTag(R"(<rect fill="red">)");
-  ASSERT_THAT(maybeOpeningTag, NoParseError());
-  XMLDocument openingTagDocument = std::move(maybeOpeningTag.result());
-  XMLNode rect = openingTagDocument.root().firstChild().value();
-  EXPECT_EQ(rect.tagName(), XMLQualifiedName("rect"));
-  EXPECT_THAT(rect.getAttribute("fill"), testing::Optional(RcString("red")));
-
-  ParseResult<XMLDocument> maybePcdata = XMLIncrementalParser::ParsePcdata("a&amp;b");
-  ASSERT_THAT(maybePcdata, NoParseError());
-  XMLNode data = maybePcdata.result().root().firstChild()->firstChild().value();
-  EXPECT_EQ(data.type(), XMLNode::Type::Data);
-  EXPECT_THAT(data.value(), testing::Optional(RcString("a&b")));
-
-  ParseResult<XMLDocument> maybeTextLike =
-      XMLIncrementalParser::ParseTextLikeNode("<![CDATA[x<y]]>");
-  ASSERT_THAT(maybeTextLike, NoParseError());
-  XMLDocument textLikeDocument = std::move(maybeTextLike.result());
-  XMLNode cdata = textLikeDocument.root().firstChild().value();
-  EXPECT_EQ(cdata.type(), XMLNode::Type::CData);
-  EXPECT_THAT(cdata.value(), testing::Optional(RcString("x<y")));
-
-  ParseResult<XMLDocument> maybeElement =
-      XMLIncrementalParser::ParseElement(R"(<g><rect id="r"/></g>)");
-  ASSERT_THAT(maybeElement, NoParseError());
-  XMLNode group = maybeElement.result().root().firstChild().value();
-  EXPECT_EQ(group.tagName(), XMLQualifiedName("g"));
-  EXPECT_THAT(group.firstChild()->getAttribute("id"), testing::Optional(RcString("r")));
 }
 
 TEST_F(XMLParserTests, Simple) {
@@ -1005,6 +968,14 @@ TEST_F(XMLParserTests, RawInputSizeEqualityAndOversizePriority) {
   --options.maximumInputSize;
   EXPECT_THAT(XMLParser::Parse(invalid, options),
               ParseErrorIs("XML source exceeds maximum input size"));
+}
+
+TEST_F(XMLParserTests, LargestInputLimitAcceptsUtf8AndUtf16) {
+  XMLParser::Options options;
+  options.maximumInputSize = std::numeric_limits<std::size_t>::max();
+  EXPECT_THAT(XMLParser::Parse("<root/>", options), NoParseError());
+  EXPECT_THAT(XMLParser::Parse(std::string_view("\xFF\xFE<\0a\0/\0>\0", 10), options),
+              NoParseError());
 }
 
 TEST_F(XMLParserTests, RawInputErrorOffsetCountsBytesAcrossNewlineStyles) {
@@ -1781,6 +1752,8 @@ TEST_F(XMLParserTests, MaxTotalAttributesLimitExceeded) {
   options.maxTotalAttributes = 3;
 
   EXPECT_THAT(XMLParser::Parse(R"(<root><a x="1" y="2"/><b x="1" y="2"/></root>)", options),
+              ParseErrorIs("Maximum total attribute count exceeded"));
+  EXPECT_THAT(XMLParser::Parse(R"(<a x="1" y="2" z="3" w="4"/>)", options),
               ParseErrorIs("Maximum total attribute count exceeded"));
 }
 
@@ -2600,29 +2573,6 @@ TEST(XMLParserOpeningTag, GetOpeningTagLocationFindsTheClose) {
     EXPECT_THAT(location(source, "a"), Eq(std::nullopt)) << source;
   }
   EXPECT_THAT(location("<xml>", "xml", XMLNode::Type::XMLDeclaration), Eq(std::nullopt));
-}
-
-TEST(XMLParserAttribute, GetAttributeValueLocationFindsTheValue) {
-  const auto location = [](std::string_view source, const XMLQualifiedNameRef& name) {
-    return XMLParser::GetAttributeValueLocation(
-        source, SourceRange{FileOffset::Offset(0), FileOffset::Offset(source.size())}, name);
-  };
-  const std::string_view source = R"(n:b = '"1"')";
-  const std::optional<XMLAttributeSourceLocation> found =
-      location(source, XMLQualifiedNameRef("n", "b"));
-  ASSERT_THAT(found, testing::Ne(std::nullopt));
-  EXPECT_THAT(found->valueRange.start.offset, testing::Optional(Eq(7u)));
-  EXPECT_THAT(found->valueRange.end.offset, testing::Optional(Eq(10u)));
-  EXPECT_THAT(found->quote, Eq('\''));
-
-  for (const std::string_view malformed :
-       {"", "b", "b=", "b=1", R"(b=")", R"(b="1)", R"(b="1')", R"(bc="1")", R"(n:b="1")",
-        R"( b="1")", R"(b="1" c="2")"}) {
-    EXPECT_THAT(location(malformed, "b"), Eq(std::nullopt)) << malformed;
-  }
-  EXPECT_THAT(XMLParser::GetAttributeValueLocation(
-                  "b", SourceRange{FileOffset::Offset(0), FileOffset::Offset(2)}, "b"),
-              Eq(std::nullopt));
 }
 
 TEST_F(XMLParserTests, WellFormednessWarningsAndAdversarialSafety) {

@@ -2410,10 +2410,6 @@ bool ConsumeName(std::string_view& text, const XMLQualifiedNameRef& name) {
          ConsumeText(text, name.name);
 }
 
-void SkipWhitespace(std::string_view& text) {
-  text.remove_prefix(std::min(text.find_first_not_of(" \t\r\n"), text.size()));
-}
-
 /// The encoding that the XML declaration of \p source names, if the declaration is well-formed.
 std::optional<RcString> DeclaredEncoding(std::string_view source) {
   std::ignore = ConsumeText(source, "\xEF\xBB\xBF");
@@ -2600,37 +2596,6 @@ std::optional<XMLOpeningTagLocation> XMLParser::GetOpeningTagLocation(
       .closeStart = *end - (selfClosing || tag.ends_with("?>") ? 2 : 1),
       .end = *end,
       .selfClosing = selfClosing,
-  };
-}
-
-std::optional<XMLAttributeSourceLocation> XMLParser::GetAttributeValueLocation(
-    std::string_view source, const SourceRange& attributeRange,
-    const XMLQualifiedNameRef& attributeName) {
-  const std::optional<std::size_t> start = attributeRange.start.offset;
-  const std::optional<std::size_t> end = attributeRange.end.offset;
-  if (!start.has_value() || !end.has_value() || *end < *start || *end > source.size()) {
-    return std::nullopt;
-  }
-
-  std::string_view text = source.substr(*start, *end - *start);
-  if (!ConsumeName(text, attributeName)) {
-    return std::nullopt;
-  }
-  SkipWhitespace(text);
-  if (!ConsumeText(text, "=")) {
-    return std::nullopt;
-  }
-  SkipWhitespace(text);
-
-  const bool isQuoted = text.starts_with('"') || text.starts_with('\'');
-  if (!isQuoted || text.find(text.front(), 1) != text.size() - 1) {
-    return std::nullopt;
-  }
-  return XMLAttributeSourceLocation{
-      .fullRange = attributeRange,
-      .valueRange =
-          SourceRange{FileOffset::Offset(*end - text.size() + 1), FileOffset::Offset(*end - 1)},
-      .quote = text.front(),
   };
 }
 
