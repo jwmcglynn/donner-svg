@@ -154,7 +154,7 @@ std::array<uint32_t, 6> OpenTypeScriptTags(uint32_t script) {
       break;
     }
   }
-  // Myanmar has no version 3 script tag.
+  // SPEC: OpenType script tags: Myanmar has no version 3 tag.
   const uint32_t version3 = version2 != 0 && script != LayoutTag("Mymr") ? version2 + 1 : 0;
   return {version3, version2, legacy, LayoutTag("DFLT"), LayoutTag("dflt"), LayoutTag("latn")};
 }
@@ -255,12 +255,13 @@ public:
         }
         const auto format = reader.u16(subtable);
         if (format == 1) {
-          // deltaGlyphID is added modulo 65536.
+          // SPEC: OpenType `GSUB` single substitution format 1: deltaGlyphID is added modulo 65536.
           glyph = static_cast<uint16_t>(glyph + reader.u16(subtable + 4).value_or(0));
         } else if (format == 2 && *coverageIndex < reader.u16(subtable + 4).value_or(0)) {
           glyph = reader.u16(subtable + 6 + *coverageIndex * 2).value_or(glyph);
         }
-        // Within a lookup, only the first subtable that covers the glyph applies.
+        // SPEC: OpenType `GSUB`: within a lookup, only the first subtable that covers the glyph
+        // applies.
         break;
       }
     }
@@ -360,8 +361,9 @@ private:
       const size_t subtable = lookup + *subtableOffset;
       if (type == requestedType) {
         subtables.push_back(subtable);
-        // Requiring the 32-bit offset to be smaller than the table keeps the sum from wrapping
-        // where size_t has 32 bits; the bounds-checked reads keep every access inside the table.
+        // INVARIANT: Requiring the 32-bit offset to be smaller than the table keeps the sum from
+        // wrapping where size_t has 32 bits; the bounds-checked reads keep every access inside the
+        // table.
       } else if (const auto extension = reader.u32(subtable + 4);
                  extension && *extension < reader.size() &&
                  reader.u16(subtable + 2) == requestedType) {
@@ -376,7 +378,7 @@ private:
                                              int glyph) {
     const auto format = reader.u16(coverage);
     const uint16_t count = reader.u16(coverage + 2).value_or(0);
-    // Glyph arrays and ranges are sorted, so search them by bisection.
+    // SPEC: OpenType coverage tables: glyph arrays and ranges are sorted.
     size_t low = 0;
     size_t high = count;
     while (low < high) {
@@ -483,8 +485,9 @@ const SimpleSmallCapsSubstitution* CachedSmallCaps(Registry& registry, const Fon
   if (found != cached.smallCaps.end()) {
     return &found->second;
   }
-  // Keep cache capacity independent of which scripts have already been requested. Eviction changes
-  // the cost of reusing a language system, but the same bounded parse always selects its result.
+  // INVARIANT: Keep cache capacity independent of which scripts have already been requested.
+  // Eviction changes the cost of reusing a language system, but the same bounded parse always
+  // selects its result.
   cached.smallCaps.erase(cached.smallCapsOrder[cached.smallCapsNext]);
   cached.smallCapsOrder[cached.smallCapsNext] = langSys;
   cached.smallCapsNext = (cached.smallCapsNext + 1) % cached.smallCapsOrder.size();
@@ -512,7 +515,7 @@ Path OutlineFromStbVertices(const stbtt_vertex* vertices, int numVertices, float
   bool hasContour = false;
   for (int i = 0; i < numVertices; ++i) {
     const double x = static_cast<double>(vertices[i].x) * scale;
-    // stb_truetype Y is up, SVG Y is down - flip.
+    // INVARIANT: Font units have Y up, and SVG has Y down.
     const double y = -static_cast<double>(vertices[i].y) * scale;
     switch (vertices[i].type) {
       case STBTT_vmove:
@@ -572,9 +575,9 @@ const stbtt_fontinfo* TextBackendSimple::getFontInfo(FontHandle font) const {
     return nullptr;
   }
 
-  // stb_truetype has no length-aware initialization API and performs unchecked reads within
-  // individual SFNT tables. Never expose document-provided bytes to it, even after outer table
-  // bounds validation. The full backend uses FreeType's length-aware memory-face API instead.
+  // INVARIANT: stb_truetype has no length-aware initialization API and performs unchecked reads
+  // within individual SFNT tables. Never expose document-provided bytes to it, even after outer
+  // table bounds validation. The full backend uses FreeType's length-aware memory-face API instead.
   if (!fontManager_.isTrustedFont(font)) {
     return nullptr;
   }
@@ -718,7 +721,7 @@ std::optional<SubSuperMetrics> TextBackendSimple::subSuperMetrics(FontHandle fon
   }
 
   SubSuperMetrics metrics;
-  // OS/2 table: ySubscriptYOffset at offset 16, ySuperscriptYOffset at offset 24 (int16 BE).
+  // SPEC: OpenType `OS/2`: ySubscriptYOffset is at offset 16 and ySuperscriptYOffset at offset 24.
   metrics.subscriptYOffset = ReadInt16Be(*table, 16);
   metrics.superscriptYOffset = ReadInt16Be(*table, 24);
   return metrics;
@@ -742,8 +745,8 @@ Path TextBackendSimple::glyphOutline(FontHandle font, int glyphIndex, float scal
     return {};
   }
   if (numVertices <= 0) {
-    // CFF glyphs may return an allocated zero-length shape. stb_truetype still
-    // transfers ownership to the caller in that case.
+    // INVARIANT: CFF glyphs may return an allocated zero-length shape. stb_truetype still transfers
+    // ownership to the caller in that case.
     stbtt_FreeShape(info, vertices);
     return {};
   }
@@ -1012,7 +1015,6 @@ double SimplePairAdjustment(const stbtt_fontinfo* info, int previousGlyph, int g
 Vector2d SimplePairKerning(const stbtt_fontinfo* info, int prevGlyph, int glyphIndex, float scale,
                            bool isVertical, TextOrientation textOrientation, uint32_t codepoint,
                            bool enableKerning, VariableShapingAdmission* variations) {
-  // Compute kerning from previous glyph to this one.
   double kernX = 0;
   double kernY = 0;
   if (enableKerning && prevGlyph != 0 && glyphIndex != 0) {
@@ -1057,7 +1059,6 @@ public:
     if (const auto os2 = manager.sfntTable(font, "OS/2"); os2 && os2->size() >= 78) {
       result.cell_ = ReadInt16Be(*os2, 68) - ReadInt16Be(*os2, 70);
     }
-    // An empty typographic cell (zeroed OS/2 fields) falls back to the horizontal header.
     if (result.cell_ <= 0) {
       int ascent = 0;
       int descent = 0;
@@ -1086,18 +1087,19 @@ public:
    */
   int originY(int glyphIndex, int yMin, int yMax) const {
     if (!vmtx_) {
-      // One synthesized origin keeps upright letters with different ink heights on the same
-      // baseline.
+      // INVARIANT: One synthesized origin keeps upright letters with different ink heights on the
+      // same baseline.
       if (fallbackAscent_ > 0) {
         return fallbackAscent_;
       }
-      // FreeType truncates the centered top side bearing to whole font units.
+      // INVARIANT: FreeType truncates the centered top side bearing to whole font units.
       return yMax + (cell_ - (yMax - yMin)) / 2;
     }
     const size_t index = static_cast<size_t>(glyphIndex);
     const size_t offset =
         index < longMetrics_ ? index * 4 + 2 : longMetrics_ * 4 + (index - longMetrics_) * 2;
-    // Like FreeType, a glyph past the end of the bearing array has a zero top side bearing.
+    // INVARIANT: Like FreeType, a glyph past the end of the bearing array has a zero top side
+    // bearing.
     return yMax + (offset + 2 <= vmtx_->size() ? ReadInt16Be(*vmtx_, offset) : 0);
   }
 
@@ -1128,7 +1130,6 @@ void SetSimpleGlyphAdvance(TextBackend::ShapedGlyph& glyph, bool isVertical,
                            double advanceWidth, float glyphScale) {
   const bool sideways = UsesSidewaysMetrics(textOrientation, codepoint);
   if (isVertical && sideways) {
-    // Sideways Latin in vertical mode: horizontal advance becomes vertical.
     glyph.xAdvance = 0;
     glyph.yAdvance = static_cast<double>(advanceWidth) * glyphScale;
   } else if (isVertical) {
@@ -1137,7 +1138,8 @@ void SetSimpleGlyphAdvance(TextBackend::ShapedGlyph& glyph, bool isVertical,
     glyph.xAdvance = 0;
     glyph.yAdvance = advanceWidth == 0 ? 0.0 : cellAdvance;
     if (advanceWidth == 0 && uprightBase) {
-      // A zero-advance mark is drawn in its base glyph's horizontal frame, one cell back.
+      // INVARIANT: A zero-advance mark is drawn in its base glyph's horizontal frame, one cell
+      // back.
       glyph.xOffset = uprightBase->xOffset;
       glyph.yOffset = uprightBase->yOffset - uprightBase->yAdvance;
       return;
@@ -1215,9 +1217,9 @@ private:
   void prepareBackward() {
     std::vector<SimpleScalar> scalars;
     std::vector<std::pair<size_t, size_t>> groups;
-    // Reverse whole graphemes, leaving the components of a joined glyph in logical order.
-    // The joiner itself is not a nonspacing mark. Starting a group there would separate
-    // it from the first pictograph and lose the source cluster used by SVG coordinate lists.
+    // INVARIANT: Reverse whole graphemes, leaving the components of a joined glyph in logical
+    // order. The joiner itself is not a nonspacing mark. Starting a group there would separate it
+    // from the first pictograph and lose the source cluster used by SVG coordinate lists.
     GraphemeBreaker graphemes;
     while (const auto scalar = nextForward()) {
       if (graphemes.breakBefore(scalar->codepoint)) {
@@ -1267,7 +1269,6 @@ struct SimpleShapingMetrics {
                                  const TextBackend::ShapedGlyph* uprightBase,
                                  int replacement = 0) const {
     const bool nativeSmallCaps = smallCaps && !smallCaps->empty();
-    // Without native small caps, lowercase ASCII is synthesized as scaled capitals.
     const bool smallCap = variant == FontVariant::SmallCaps && !nativeSmallCaps &&
                           scalar.codepoint >= 'a' && scalar.codepoint <= 'z';
     if (smallCap) {
@@ -1275,7 +1276,8 @@ struct SimpleShapingMetrics {
     }
     int index = stbtt_FindGlyphIndex(info, static_cast<int>(scalar.codepoint));
     if (nativeSmallCaps) {
-      // stb_truetype does not range-check glyph metrics, so a substitute past the face is ignored.
+      // INVARIANT: stb_truetype does not range-check glyph metrics, so a substitute past the face
+      // is ignored.
       const int substitute = smallCaps->substitute(index);
       index = substitute < info->numGlyphs ? substitute : index;
     }
@@ -1350,7 +1352,8 @@ private:
   using Gsub = SimpleSmallCapsSubstitution;
 
   void appendSubtables(size_t lookup) {
-    // Mark filtering and lookup flags require contextual shaping.
+    // INVARIANT: This backend skips no glyphs while matching, as lookup flags and mark filtering
+    // require.
     if (reader_.u16(lookup + 2) != 0 || steps_ == 0) {
       return;
     }
@@ -1555,7 +1558,7 @@ TextBackend::ShapedRun TextBackendSimple::shapeRunImpl(
   TextBackend::ShapingContext::WorkBudget localVariableWork{0, 0};
   auto& callWork = SelectCallWork(context, localVariableWork);
   std::optional<VariableShapingAdmission> variationAdmission;
-  // A static face has nothing to measure.
+  // INVARIANT: Only a face with `fvar` varies its metrics.
   if (variations && fontManager_.sfntTable(font, "fvar")) {
     variationAdmission.emplace(fontManager_, font, *variations, callWork);
   }

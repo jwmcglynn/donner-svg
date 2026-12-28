@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <bitset>
-#include <entt/entity/entity.hpp>  // entt::entity, entt::null
+#include <entt/entity/entity.hpp>
 #include <memory>
 #include <optional>
 #include <span>
@@ -522,7 +522,7 @@ struct ComputedTextComponent {
     OverflowWrap overflowWrap = OverflowWrap::Normal;
   };
 
-  // Computed spans with positioning data for rendering.
+  /// Computed spans with positioning data for rendering.
   SmallVector<TextSpan, 1> spans;
   /// True when some span holds a \ref TextSpan::fillPatternSlot or \ref
   /// TextSpan::strokePatternSlot, so a draw that stages no span pattern has to clear them.

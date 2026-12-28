@@ -65,26 +65,21 @@ FT_Library getFtLibrary() {
   return lib;
 }
 
-/// Returns true if the codepoint belongs to a cursive/joining script where letter-spacing
-/// should be suppressed (CSS Text §8.1: "cursive scripts ... must not use letter-spacing").
-/// This covers Arabic, Syriac, N'Ko, Mandaic, and similar connecting scripts.
+/// Whether \p cp belongs to a cursive script, between whose letters CSS Text 3 section 7.2.1 adds
+/// no letter spacing. Covers the Arabic blocks (Arabic, Arabic Supplement, Arabic Extended-A and
+/// Presentation Forms-A and -B), then Syriac and Syriac Supplement, N'Ko, and Mandaic.
 bool isCursiveScript(uint32_t cp) {
-  // Arabic (0600-06FF), Arabic Supplement (0750-077F), Arabic Extended-A (08A0-08FF),
-  // Arabic Presentation Forms-A (FB50-FDFF), Arabic Presentation Forms-B (FE70-FEFF).
   if ((cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0x0750 && cp <= 0x077F) ||
       (cp >= 0x08A0 && cp <= 0x08FF) || (cp >= 0xFB50 && cp <= 0xFDFF) ||
       (cp >= 0xFE70 && cp <= 0xFEFF)) {
     return true;
   }
-  // Syriac (0700-074F), Syriac Supplement (0860-086F).
   if ((cp >= 0x0700 && cp <= 0x074F) || (cp >= 0x0860 && cp <= 0x086F)) {
     return true;
   }
-  // N'Ko (07C0-07FF).
   if (cp >= 0x07C0 && cp <= 0x07FF) {
     return true;
   }
-  // Mandaic (0840-085F).
   if (cp >= 0x0840 && cp <= 0x085F) {
     return true;
   }
@@ -140,7 +135,8 @@ int MeasureCapHeight(const GlyphLoadAdmission& admit, hb_font_t* font) {
 /// Checks the exclusive fixed-point bound before converting to FreeType's signed integer type.
 std::optional<FT_F26Dot6> CheckedCharacterSize(float sizePx) {
   const double fixedSize = static_cast<double>(sizePx) * 64.0;
-  // The integer maximum can round upward to an out-of-range power of two in floating point.
+  // INVARIANT: The integer maximum can round upward to an out-of-range power of two in floating
+  // point.
   const double exclusiveLimit = std::ldexp(1.0, std::numeric_limits<FT_F26Dot6>::digits);
   if (!std::isfinite(fixedSize) || sizePx <= 0.0f || fixedSize >= exclusiveLimit) {
     return std::nullopt;
@@ -165,18 +161,18 @@ constexpr double kMaximumOversampledFaceSizePx = 2048.0;
 /// advances to HarfBuzz in signed 16.16 pixels. A wide glyph can reach that limit even below
 /// the normal face-size cap. Round the cap down to whole ppem for faces that grid-fit the size.
 double ScalableFaceOversample(FT_Face face, float textSizePx) {
-  // FT_Face exposes a signed short for max_advance_width. Read the unsigned OpenType metric
-  // directly so that widths above 32767 font units still constrain the scale.
+  // INVARIANT: FT_Face exposes a signed short for max_advance_width. Read the unsigned OpenType
+  // metric directly so that widths above 32767 font units still constrain the scale.
   const auto* hhea = static_cast<const TT_HoriHeader*>(FT_Get_Sfnt_Table(face, FT_SFNT_HHEA));
   unsigned int maxAdvance = std::numeric_limits<uint16_t>::max();
   if (hhea && hhea->advance_Width_Max && !FT_HAS_MULTIPLE_MASTERS(face)) {
-    // Static header maxima need not describe a variation instance.
+    // INVARIANT: Static header maxima need not describe a variation instance.
     const auto* vhea = static_cast<const TT_VertHeader*>(FT_Get_Sfnt_Table(face, FT_SFNT_VHEA));
     unsigned int verticalAdvance;
     if (FT_HAS_VERTICAL(face) && vhea) {
       verticalAdvance = vhea->advance_Height_Max;
     } else {
-      // FreeType synthesizes missing vertical advances from the typographic line height.
+      // INVARIANT: FreeType synthesizes missing vertical advances from the typographic line height.
       const auto* os2 = static_cast<const TT_OS2*>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2));
       verticalAdvance = os2 && os2->version != 0xFFFF
                             ? std::abs(os2->sTypoAscender - os2->sTypoDescender)
@@ -212,7 +208,7 @@ void UpdateHarfBuzzSize(hb_font_t* font, FT_Face face) {
     hb_ft_font_changed(font);
     return;
   }
-  // `hb_ft_font_changed` computes the same scale. When HarfBuzz is built with
+  // INVARIANT: `hb_ft_font_changed` computes the same scale. When HarfBuzz is built with
   // `HAVE_FT_GET_VAR_BLEND_COORDINATES`, it also copies every named instance and replaces
   // HarfBuzz's coordinates.
   const auto scale = [&](FT_Fixed value) {
@@ -318,10 +314,6 @@ double pixelScaleForFaceSize(hb_font_t* hbFont, FT_Face ftFace, float fontSizePx
 
 }  // namespace
 
-// ---------------------------------------------------------------------------
-// HbFontEntry
-// ---------------------------------------------------------------------------
-
 /// Internal storage for a HarfBuzz font object backed by FreeType.
 /// The hb_font_t is created via hb_ft_font_create_referenced(), which holds a reference to the
 /// FT_Face. We also hold our own reference (from FT_Open_Face). Destruction order: destroy
@@ -384,9 +376,9 @@ struct TextBackendFull::HbFontEntry {
     if (!font && !ftFace) {
       return;
     }
-    // Hold FreeTypeLibraryMutex across both hb_font_destroy and FT_Done_Face because HarfBuzz's
-    // hb_ft_font_create_referenced holds a FreeType face reference whose destroy callback calls
-    // FT_Done_Face when the last reference drops.
+    // INVARIANT: Hold FreeTypeLibraryMutex across both hb_font_destroy and FT_Done_Face: the
+    // HarfBuzz font holds a reference to the FreeType face, and dropping the last reference calls
+    // FT_Done_Face.
     std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
     if (font) {
       hb_font_destroy(font);
@@ -570,9 +562,10 @@ bool CanCreateHbFont(const FontManager& fontManager, FontHandle handle) {
          (fontManager.isTrustedFont(handle) || HasCachedOutlineTables(fontManager, handle));
 }
 
-// FreeType exposes an sbix face as fixed-size by default, even when the font supplies
-// scalable outlines. Shape against the scalable face so bitmap strike selection cannot alter
-// advances or anchor placement. The bounded sbix decoder reads the original table separately.
+/// Opens the face to shape with. FreeType exposes an `sbix` face as fixed-size by default, even
+/// when the font supplies scalable outlines. \p useOutlineMetrics selects the scalable face, so
+/// that the choice of a bitmap strike cannot alter advances or anchor placement. The bounded `sbix`
+/// decoder reads the original table separately.
 FT_Error OpenShapingFace(std::span<const uint8_t> data, bool useOutlineMetrics, FT_Face* face) {
   FT_Parameter ignoreSbix{FT_PARAM_TAG_IGNORE_SBIX, nullptr};
   FT_Open_Args args{};
@@ -611,10 +604,6 @@ void SetInitialFaceSize(FT_Face face) {
 }
 
 }  // namespace
-
-// ---------------------------------------------------------------------------
-// Construction / destruction
-// ---------------------------------------------------------------------------
 
 TextBackendFull::TextBackendFull(FontManager& fontManager, Registry& registry)
     : fontManager_(fontManager), registry_(registry) {}
@@ -703,10 +692,6 @@ void ConfigureProviderFace(const FontManager& fontManager, FontHandle handle, FT
 
 }  // namespace
 
-// ---------------------------------------------------------------------------
-// Font cache
-// ---------------------------------------------------------------------------
-
 hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
   HbFontEntry* entry = getOrCreateHbFontEntry(handle);
   return entry ? entry->font : nullptr;
@@ -720,14 +705,14 @@ TextBackendFull::HbFontEntry* TextBackendFull::getOrCreateHbFontEntry(FontHandle
     return entry;
   }
   if (!CanCreateHbFont(fontManager_, handle)) {
-    // Bitmap-only fonts can cause FreeType to decompress embedded PNG strikes from HarfBuzz
-    // metric callbacks. Reject document-provided bitmap fonts before constructing an FT_Face.
+    // INVARIANT: Bitmap-only fonts can cause FreeType to decompress embedded PNG strikes from
+    // HarfBuzz metric callbacks. Reject document-provided bitmap fonts before constructing an
+    // FT_Face.
     return nullptr;
   }
 
-  // Create a FreeType face from the raw font data, then wrap it with HarfBuzz. This exact
-  // whole-font span is also the safe CFF boundary; unlike stb_truetype, FreeType does not invent a
-  // larger CFF table span past the caller-owned allocation.
+  // INVARIANT: The face gets the exact span of the whole font, which also bounds the CFF table.
+  // Unlike stb_truetype, FreeType does not assume a larger CFF table that ends past the allocation.
   HbFontEntry entry;
   entry.variations = fontManager_.variationProfile(handle);
   entry.fontData = CopyWithoutClearedBytes(fontManager_.fontData(handle), entry.variations);
@@ -737,7 +722,8 @@ TextBackendFull::HbFontEntry* TextBackendFull::getOrCreateHbFontEntry(FontHandle
     return nullptr;
   }
 
-  // The memory face borrows its input. FontManager or the entry owns it for the face's lifetime.
+  // INVARIANT: The memory face borrows its input. FontManager or the entry owns it for the face's
+  // lifetime.
   const bool useOutlineMetrics = fontManager_.sfntTable(handle, "sbix").has_value() &&
                                  HasCachedOutlineTables(fontManager_, handle);
   const FT_Error err = OpenShapingFace(data, useOutlineMetrics, &entry.ftFace);
@@ -750,34 +736,25 @@ TextBackendFull::HbFontEntry* TextBackendFull::getOrCreateHbFontEntry(FontHandle
   entry.blended =
       FT_HAS_MULTIPLE_MASTERS(entry.ftFace) && fontManager_.providerFaceRequest(handle).has_value();
 
-  // Set a default size (will be overridden per shaping call).
-  // For bitmap-only fonts (CBDT), use FT_Select_Size to pick the first strike;
-  // FT_Set_Char_Size fails for non-scalable fonts.
   SetInitialFaceSize(entry.ftFace);
 
-  // Create HarfBuzz font backed by FreeType for GSUB/GPOS shaping.
   entry.font = hb_ft_font_create_referenced(entry.ftFace);
   if (!entry.font) {
     return nullptr;
   }
 
-  // Disable hinting for glyph outline extraction so outlines match raw font data
-  // (consistent with stb_truetype and resvg's ttf-parser). Hinting changes glyph
-  // proportions, causing width/height mismatches against reference renderers.
+  // INVARIANT: Glyphs load without hinting, which would change their proportions. The metrics then
+  // match the unhinted outlines, as in stb_truetype and resvg's ttf-parser.
   hb_ft_font_set_load_flags(entry.font, FreeTypeLoadFlags(fontManager_, handle));
   auto& cached = registry_.emplace<HbFontEntry>(handle.entity(), std::move(entry));
   return &cached;
 }
 
-// ---------------------------------------------------------------------------
-// Font metrics
-// ---------------------------------------------------------------------------
-
 namespace {
 
 void PopulateOs2Heights(const FontManager& fontManager, FontHandle font, FontVMetrics& metrics) {
-  // x-height (`sxHeight`, offset 86) and cap-height (`sCapHeight`, offset 88) from the OS/2
-  // table, present in version >= 2.
+  // SPEC: OpenType `OS/2`: versions 2 and later have `sxHeight` at offset 86 and `sCapHeight` at
+  // offset 88.
   const auto os2 = fontManager.sfntTable(font, "OS/2");
   if (!os2 || os2->size() < 88) {
     return;
@@ -808,8 +785,7 @@ void FillMissingXAndCapHeights(const GlyphLoadAdmission& admit, hb_font_t* hbFon
 }  // namespace
 
 FontVMetrics TextBackendFull::fontVMetrics(FontHandle font) const {
-  // Read from the raw font data's hhea table to match stb_truetype's behavior.
-  // FreeType's FT_Face->ascender may come from OS/2 instead of hhea, causing mismatches.
+  // INVARIANT: Both backends read `hhea`. FT_Face::ascender may come from `OS/2` instead.
   if (!fontManager_.isValidatedFont(font)) {
     return {};
   }
@@ -834,7 +810,6 @@ FontVMetrics TextBackendFull::fontVMetrics(FontHandle font) const {
     return metrics;
   }
 
-  // Fallback to FreeType if hhea not found.
   hb_font_t* hbFont = getOrCreateHbFont(font);
   FT_Face ftFace = hbFont ? hb_ft_font_get_ft_face(hbFont) : nullptr;
   if (!ftFace) {
@@ -851,8 +826,6 @@ FontVMetrics TextBackendFull::fontVMetrics(FontHandle font) const {
 }
 
 float TextBackendFull::scaleForPixelHeight(FontHandle font, float pixelHeight) const {
-  // Match FontManager::scaleForPixelHeight semantics: em-based scaling.
-  // pixelHeight / units_per_em maps 1 em to the given pixel height.
   return scaleForEmToPixels(font, pixelHeight);
 }
 
@@ -862,9 +835,8 @@ float TextBackendFull::scaleForEmToPixels(FontHandle font, float pixelHeight) co
     return 0.0f;
   }
 
-  // Use HarfBuzz's upem (from the head table) instead of FreeType's units_per_EM,
-  // because FreeType sets units_per_EM = 0 for non-scalable (bitmap-only) fonts like
-  // CBDT color emoji. HarfBuzz reads the head table independently.
+  // INVARIANT: HarfBuzz reads the em size from `head`. FreeType sets units_per_EM to 0 for fonts
+  // without outlines, such as CBDT color emoji.
   const unsigned int upem = hb_face_get_upem(hb_font_get_face(hbFont));
   if (upem == 0) {
     return 0.0f;
@@ -873,13 +845,9 @@ float TextBackendFull::scaleForEmToPixels(FontHandle font, float pixelHeight) co
   return pixelHeight / static_cast<float>(upem);
 }
 
-// ---------------------------------------------------------------------------
-// Table-derived metrics
-// ---------------------------------------------------------------------------
-
 std::optional<UnderlineMetrics> TextBackendFull::underlineMetrics(FontHandle font) const {
-  // Read from the raw 'post' table to match TextBackendSimple's behavior exactly.
-  // FreeType's FT_Face->underline_position may differ from the raw table values.
+  // INVARIANT: Both backends read `post`. FT_Face::underline_position may differ from the value in
+  // the table.
   if (!fontManager_.isValidatedFont(font)) {
     return std::nullopt;
   }
@@ -938,10 +906,6 @@ std::optional<SubSuperMetrics> TextBackendFull::subSuperMetrics(FontHandle font)
   metrics.superscriptYOffset = os2->ySuperscriptYOffset;
   return metrics;
 }
-
-// ---------------------------------------------------------------------------
-// Glyph outline
-// ---------------------------------------------------------------------------
 
 namespace {
 
@@ -1033,7 +997,7 @@ std::optional<FontManager::GlyphOutlineComplexity> TextBackendFull::variableGlyp
     complexity = glyphLoadComplexity(font, *entry, glyphIndex, variations);
   }
   if (complexity) {
-    // Both this measurement and the outline load may select the instance.
+    // INVARIANT: Both this measurement and the outline load may select the instance.
     complexity->work += 2 * VariationGuard::work(*entry, variations);
   }
   return complexity;
@@ -1054,8 +1018,8 @@ std::size_t TextBackendFull::coordinateChangesForTesting(FontHandle font) const 
 int TextBackendFull::outlineLoadFlags(FontHandle font, bool allowSyntheticOblique) const {
   const auto* entry = registry_.try_get<HbFontEntry>(font.entity());
   const bool suppressOblique = !allowSyntheticOblique && entry && entry->syntheticOblique;
-  // An outline load never wants an embedded bitmap strike that happens to match the face size;
-  // bitmap-only faces take the separate bitmap glyph path.
+  // INVARIANT: An outline load never wants an embedded bitmap strike that happens to match the face
+  // size; bitmap-only faces take the separate bitmap glyph path.
   return FreeTypeLoadFlags(fontManager_, font) | FT_LOAD_NO_BITMAP |
          (suppressOblique ? FT_LOAD_IGNORE_TRANSFORM : 0);
 }
@@ -1087,23 +1051,20 @@ Path TextBackendFull::glyphOutlineWithVariations(FontHandle font, int glyphIndex
   }
   hb_font_t* hbFont = entry->font;
 
-  // The `scale` parameter is fontSizePx / upem (same as stbtt_ScaleForMappingEmToPixels).
-  // Convert back to fontSizePx for FreeType.
   const unsigned int upem = hb_face_get_upem(hb_font_get_face(hbFont));
   const std::optional<float> fontSizePx = CheckedFontSizePx(scale, upem);
   if (!fontSizePx.has_value()) {
     return {};
   }
 
-  // Get the FreeType face and set it to the correct size.
   FT_Face ftFace = hb_ft_font_get_ft_face(hbFont);
   if (!SetScalableFaceSize(hbFont, ftFace, *fontSizePx)) {
     return {};
   }
 
-  // Use NO_HINTING to match the HarfBuzz font configuration (set in getOrCreateHbFont).
-  // Hinted outlines differ from unhinted metrics, causing shape/position mismatches
-  // especially for composite glyphs (precomposed accented characters like e).
+  // INVARIANT: The outline loads without hinting, as the metrics of the HarfBuzz font do. Hinted
+  // outlines would differ in shape and position from the unhinted metrics, above all for composite
+  // glyphs.
   if (FT_Load_Glyph(ftFace, static_cast<FT_UInt>(glyphIndex),
                     outlineLoadFlags(font, allowSyntheticOblique)) != 0) {
     return {};
@@ -1112,15 +1073,14 @@ Path TextBackendFull::glyphOutlineWithVariations(FontHandle font, int glyphIndex
   if (ftFace->glyph->format != FT_GLYPH_FORMAT_OUTLINE) {
     return {};
   }
-  // FreeType outline coordinates are in 26.6 fixed-point pixels at the face size; these scales
-  // convert them to pixels at the requested size.
+  // INVARIANT: FreeType outline coordinates are in 26.6 fixed-point pixels at the face size; these
+  // scales convert them to pixels at the requested size.
   const double ftScaleX = pixelScaleForFaceSize(hbFont, ftFace, *fontSizePx, true);
   const double ftScaleY = pixelScaleForFaceSize(hbFont, ftFace, *fontSizePx, false);
   if (entry->syntheticBold) {
     EmboldenOutline(ftFace, *fontSizePx, ftScaleX);
   }
 
-  // Decompose the outline into a Path via PathBuilder.
   PathBuilder builder;
 
   FT_Outline_Funcs funcs{};
@@ -1162,7 +1122,6 @@ Path TextBackendFull::glyphOutlineWithVariations(FontHandle font, int glyphIndex
     const double cy = -static_cast<double>(ctrl->y) * c->scaleY;
     const double ex = static_cast<double>(to->x) * c->scaleX;
     const double ey = -static_cast<double>(to->y) * c->scaleY;
-    // Use native quadratic curve instead of elevating to cubic.
     c->builder->quadTo(Vector2d(cx, cy), Vector2d(ex, ey));
     c->curX = ex;
     c->curY = ey;
@@ -1192,13 +1151,10 @@ Path TextBackendFull::glyphOutlineWithVariations(FontHandle font, int glyphIndex
   return builder.build();
 }
 
-// ---------------------------------------------------------------------------
-// Bitmap-only / bitmap glyph
-// ---------------------------------------------------------------------------
-
 bool TextBackendFull::isBitmapOnly(FontHandle font) const {
-  // FreeType may decompress embedded PNG bitmap strikes while loading a glyph, before Donner can
-  // inspect the decoded dimensions. Only application-controlled fonts may enter that decoder path.
+  // INVARIANT: FreeType may decompress embedded PNG bitmap strikes while loading a glyph, before
+  // Donner can inspect the decoded dimensions. Only application-controlled fonts may enter that
+  // decoder path.
   return fontManager_.isTrustedFont(font) && fontManager_.isValidatedFont(font) &&
          !HasCachedOutlineTables(fontManager_, font);
 }
@@ -1220,7 +1176,7 @@ bool CanDecodeBitmapGlyph(const FontManager& manager, FontHandle font, int glyph
 }
 
 std::optional<int> SelectBestBitmapStrike(FT_Face face) {
-  // Outline and COLR faces without a fixed strike must stay on the vector path. Asking
+  // INVARIANT: Outline and COLR faces without a fixed strike must stay on the vector path. Asking
   // FreeType to load an arbitrary color glyph can invoke its vector paint machinery here.
   if (face->num_fixed_sizes <= 0) {
     return std::nullopt;
@@ -1378,10 +1334,6 @@ std::optional<TextBackend::BitmapGlyph> TextBackendFull::bitmapGlyph(
   return decodeBitmapGlyph(*current);
 }
 
-// ---------------------------------------------------------------------------
-// Capability queries
-// ---------------------------------------------------------------------------
-
 bool TextBackendFull::isCursive(uint32_t codepoint) const {
   return isCursiveScript(codepoint);
 }
@@ -1463,8 +1415,9 @@ hb_language_t RunLanguage(hb_font_t* font, hb_script_t script, hb_language_t fal
   hb_tag_t selected = HB_TAG_NONE;
   hb_ot_layout_script_get_language_tags(face, HB_OT_TAG_GSUB, scriptIndex, index, &one, &selected);
 
-  // HarfBuzz interprets this private language form as one exact OpenType tag. Values come only
-  // from the finite generated registry, so authored strings never enter HarfBuzz's intern table.
+  // INVARIANT: HarfBuzz interprets this private language form as one exact OpenType tag. Values
+  // come only from the finite generated registry, so authored strings never enter HarfBuzz's intern
+  // table.
   constexpr std::string_view kHex = "0123456789abcdef";
   char exact[] = "x-hbot-00000000";
   for (size_t nibble = 0; nibble < 8; ++nibble) {
@@ -1478,10 +1431,6 @@ hb_language_t RunLanguage(hb_font_t* font, hb_script_t script, hb_language_t fal
 bool TextBackendFull::hasSmallCapsFeature(FontHandle font) const {
   return HasRunSmallCaps(getOrCreateHbFont(font), HB_SCRIPT_LATIN, HB_LANGUAGE_INVALID);
 }
-
-// ---------------------------------------------------------------------------
-// Shaping
-// ---------------------------------------------------------------------------
 
 TextBackend::ShapedRun TextBackendFull::shapeRun(FontHandle font, float fontSizePx,
                                                  std::string_view spanText, size_t byteOffset,
@@ -1659,7 +1608,7 @@ RunScriptProperties DetectRangeScriptInContext(std::string_view spanText,
       DetectContextScript(spanText, context, isVertical, textOrientation, detectedContextBytes);
   RunScriptProperties range =
       DetectRunScript(spanText.data() + byteOffset, byteLength, isVertical, textOrientation);
-  // Guessing leaves the script invalid when every character is common or inherited.
+  // INVARIANT: HarfBuzz leaves the script invalid when every character is common or inherited.
   if (range.script == HB_SCRIPT_INVALID || range.script == HB_SCRIPT_COMMON ||
       range.script == HB_SCRIPT_INHERITED || range.script == HB_SCRIPT_UNKNOWN) {
     RunScriptProperties neutral = contextProperties;
@@ -1751,8 +1700,8 @@ SmallCapsPreparation PrepareSmallCaps(hb_font_t* font, const RunScriptProperties
                                       const TextBackend::ShapingContext* context,
                                       const char* chunkData, size_t byteLength,
                                       FontVariant fontVariant) {
-  // With no explicit language, both tiers use the OpenType default language system for small caps.
-  // Ordinary shaping keeps the backend's existing detected language.
+  // INVARIANT: Without an explicit language, both backends select small caps from the default
+  // language system. Other shaping keeps the detected language.
   const auto fallback =
       fontVariant == FontVariant::SmallCaps ? HB_LANGUAGE_INVALID : properties.language;
   const auto language = fontVariant == FontVariant::SmallCaps
@@ -1765,7 +1714,6 @@ SmallCapsPreparation PrepareSmallCaps(hb_font_t* font, const RunScriptProperties
 
   if (fontVariant == FontVariant::SmallCaps) {
     if (!useSmcpFeature) {
-      // Synthesize: convert lowercase to uppercase and track which bytes changed.
       const std::string_view chunk(chunkData, byteLength);
       smallCapsText.reserve(byteLength);
       isSmallCap.resize(byteLength, false);
@@ -1822,7 +1770,6 @@ TextBackend::ShapedRun ConvertShapedRun(const std::vector<ShapedGlyphInfo>& allG
                                         std::string_view spanText, size_t byteOffset,
                                         bool useVerticalShaping, TextOrientation textOrientation,
                                         bool forceLogicalOrder) {
-  // Convert shaped glyphs to ShapedRun output.
   TextBackend::ShapedRun result;
   result.glyphs.reserve(allGlyphs.size());
   const bool isMixedVertical = useVerticalShaping && textOrientation == TextOrientation::Mixed;
@@ -1834,7 +1781,8 @@ TextBackend::ShapedRun ConvertShapedRun(const std::vector<ShapedGlyphInfo>& allG
     glyph.yAdvance = std::abs(static_cast<double>(sg.pos.y_advance) * pixelScaleY);
     glyph.xOffset = static_cast<double>(sg.pos.x_offset) * pixelScaleX;
     glyph.yOffset = -static_cast<double>(sg.pos.y_offset) * pixelScaleY;
-    glyph.xKern = 0;  // Kerning is baked into advances by GPOS.
+    // INVARIANT: The advances already contain the kerning.
+    glyph.xKern = 0;
     glyph.yKern = 0;
     glyph.cluster = sg.info.cluster + static_cast<uint32_t>(byteOffset);
     glyph.fontSizeScale = sg.isSynthSmallCap ? kSmallCapScale : 1.0f;
@@ -1847,9 +1795,8 @@ TextBackend::ShapedRun ConvertShapedRun(const std::vector<ShapedGlyphInfo>& allG
     result.glyphs.push_back(glyph);
   }
 
-  // When forceLogicalOrder is set, sort glyphs by cluster (DOM order).
-  // HarfBuzz outputs RTL glyphs in visual order (reversed). Sorting to DOM order
-  // allows the engine to process per-character positioning in source text order.
+  // INVARIANT: HarfBuzz returns right-to-left glyphs in visual order. The engine applies
+  // per-character positions in the order of the source text.
   if (forceLogicalOrder && result.glyphs.size() > 1) {
     std::sort(result.glyphs.begin(), result.glyphs.end(),
               [](const TextBackend::ShapedGlyph& a, const TextBackend::ShapedGlyph& b) {
@@ -1890,8 +1837,6 @@ bool ShapeVariantRanges(FT_Face ftFace, hb_font_t* hbFont, float fontSizePx, con
   if (useSmcpFeature) {
     shapeRange(chunkData, 0, byteLength, false, features, numFeatures);
   } else if (!isSmallCap.empty()) {
-    // Synthesized small-caps: split into sub-runs at small-cap boundaries
-    // and shape each at the appropriate font size.
     size_t bi = 0;
     while (bi < byteLength) {
       const bool sc = bi < isSmallCap.size() && isSmallCap[bi];
@@ -1901,14 +1846,12 @@ bool ShapeVariantRanges(FT_Face ftFace, hb_font_t* hbFont, float fontSizePx, con
       }
 
       if (sc) {
-        // Shape small-cap sub-run at reduced font size.
         if (!SetScalableFaceSize(hbFont, ftFace, fontSizePx * kSmallCapScale, fontSizePx)) {
           return false;
         }
 
         shapeRange(shapeText, subStart, bi, true, features, numFeatures);
 
-        // Restore full font size.
         if (!SetScalableFaceSize(hbFont, ftFace, fontSizePx)) {
           return false;
         }
@@ -2083,7 +2026,8 @@ hb_bool_t BoundedVerticalOrigin(hb_font_t* font, void* data, hb_codepoint_t glyp
     *x = (*origin)[0];
     *y = admission.synthesizedOrigin.value_or((*origin)[1]);
   }
-  // Success suppresses HarfBuzz's outline-extents fallback; the entire result is rejected later.
+  // INVARIANT: After a failure HarfBuzz would guess an origin from horizontal metrics. A rejection
+  // discards the whole result later.
   return true;
 }
 
@@ -2204,7 +2148,7 @@ bool ShapeWithMetricAdmission(hb_font_t* parent, hb_buffer_t* buffer, const hb_f
     return false;
   }
   hb_shape(metricFont ? metricFont.get() : parent, buffer, features, numFeatures);
-  // Substitutions can add glyphs.
+  // INVARIANT: Substitutions can add glyphs.
   const std::size_t glyphs = std::max<std::size_t>(hb_buffer_get_length(buffer), characters);
   return admission.admitLayoutVariations(0, glyphs - characters) && !admission.rejected();
 }
@@ -2697,13 +2641,11 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
                                        call.measurements,
                                        AppliedFontVariations(fontManager_, font, call.settings)};
 
-  // With FreeType-backed fonts, HarfBuzz returns positions in 26.6 fixed-point pixels at the
-  // face's current size: a multiple of fontSizePx for scalable fonts, the strike's ppem for
-  // bitmap fonts. Scale accordingly to get document-pixel coordinates.
+  // INVARIANT: HarfBuzz returns positions in 1/64 pixel at the face's current size: a multiple of
+  // fontSizePx for scalable fonts, the ppem of the strike for bitmap fonts.
   const double pixelScaleX = pixelScaleForFaceSize(hbFont, ftFace, fontSizePx, true);
   const double pixelScaleY = pixelScaleForFaceSize(hbFont, ftFace, fontSizePx, false);
 
-  // Detect direction and script from the text chunk.
   const char* chunkData = spanText.data() + byteOffset;
   const auto scriptProperties =
       DetectShapingScript(spanText, context, byteOffset, byteLength, isVertical, textOrientation,
@@ -2715,11 +2657,9 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
                                           byteLength, fontVariant);
   const auto detectedLanguage = smallCaps.language;
   const bool useSmcpFeature = smallCaps.useFeature;
-  // Synthesized small caps shape an uppercased copy of the range, which has no context.
+  // INVARIANT: Synthesized small caps shape an uppercased copy of the range, which has no context.
   const ShapingContext* const shapingContext = smallCaps.text.empty() ? context : nullptr;
 
-  // Lambda to shape a byte range and collect results.
-  // rangeStart/rangeEnd are byte offsets relative to the start of `text`.
   std::vector<ShapedGlyphInfo> allGlyphs;
   ShapingOrder order;
 
@@ -2789,10 +2729,6 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
   result.backward = order.output(forceLogicalOrder);
   return result;
 }
-
-// ---------------------------------------------------------------------------
-// Cross-span kerning
-// ---------------------------------------------------------------------------
 
 double TextBackendFull::crossSpanKern(FontHandle prevFont, float prevSizePx, FontHandle curFont,
                                       float curSizePx, uint32_t prevCodepoint,

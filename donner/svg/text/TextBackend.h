@@ -98,8 +98,6 @@ public:
   /// Whether this backend may consume only fonts whose byte provenance is trusted.
   virtual bool requiresTrustedFontData() const { return false; }
 
-  // ── Font metrics ──────────────────────────────────────────────
-
   /// Vertical metrics (ascent, descent, lineGap) in font design units.
   virtual FontVMetrics fontVMetrics(FontHandle font) const = 0;
 
@@ -110,8 +108,6 @@ public:
   /// Scale factor: em units → pixels. Differs from scaleForPixelHeight when
   /// ascent−descent != unitsPerEm. This is the correct scale for CSS font-size.
   virtual float scaleForEmToPixels(FontHandle font, float pixelHeight) const = 0;
-
-  // ── Table-derived metrics ─────────────────────────────────────
 
   /// Underline position/thickness from the 'post' table, in font design units.
   /// Returns std::nullopt if the table is missing.
@@ -124,8 +120,6 @@ public:
   /// Sub/superscript Y offsets from the OS/2 table, in font design units.
   /// Returns std::nullopt if the table is missing.
   virtual std::optional<SubSuperMetrics> subSuperMetrics(FontHandle font) const = 0;
-
-  // ── Glyph operations ─────────────────────────────────────────
 
   /// Extract a glyph outline as a Path. Coordinates are in font units
   /// scaled by \p scale, with Y flipped for SVG's y-down convention.
@@ -160,8 +154,6 @@ public:
   /// Returns true if the font is bitmap-only (no vector outlines).
   virtual bool isBitmapOnly(FontHandle font) const = 0;
 
-  // ── Capability queries ────────────────────────────────────────
-
   /// Returns true if letter-spacing should be suppressed for this codepoint
   /// (cursive/connected scripts like Arabic). Simple backends return false.
   virtual bool isCursive(uint32_t codepoint) const = 0;
@@ -184,8 +176,6 @@ public:
   virtual uint32_t singleConcreteScript([[maybe_unused]] std::string_view text) const {
     return kNeutralScript;
   }
-
-  // ── Bitmap glyphs (optional) ──────────────────────────────────
 
   /// Bitmap glyph data from supported color-font strikes (sbix or CBDT/CBLC).
   struct BitmapGlyph {
@@ -245,8 +235,6 @@ public:
   /// Returns std::nullopt when no supported bitmap replaces the scalable outline.
   virtual std::optional<BitmapGlyph> bitmapGlyph(FontHandle font, int glyphIndex,
                                                  float scale) const = 0;
-
-  // ── Shaping ───────────────────────────────────────────────────
 
   struct VariationRequest;
 

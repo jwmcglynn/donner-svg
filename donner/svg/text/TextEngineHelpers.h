@@ -85,7 +85,8 @@ struct ChunkBoundary {
   std::optional<double> anchorPosition;  ///< Explicit inline origin, independent of run storage.
   /// First visual glyph used to carry a y-only continuation through textLength adjustment.
   std::optional<std::pair<size_t, size_t>> visualFirstGlyph;
-  // Fields below stay last, so positional initializers of the earlier fields stay valid.
+  // INVARIANT: The fields below stay last, so positional initializers of the earlier fields stay
+  // valid.
   /// The chunk's first span progresses right to left on its line.
   bool rightToLeft = false;
   /// Authored inline shift (`dx` in horizontal text) included in the chunk's origin.

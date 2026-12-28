@@ -957,8 +957,8 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
   if (lineCount == 0) {
     return;
   }
-  // Charge 4 work units per glyph and emitted line, so the beneath and above passes together
-  // charge an origin once for each of its lines.
+  // INVARIANT: Each glyph costs 4 work units for each emitted line, so the passes beneath and above
+  // the text together charge an origin once for each of its lines.
   if (run.glyphs.size() > remainingWork / (4 * lineCount)) {
     remainingWork = 0;
     return;

@@ -728,7 +728,7 @@ ParseResult<MixBlendMode> ParseMixBlendMode(std::span<const css::ComponentValue>
 /// Parse writing-mode: CSS Writing Modes 3/4 values (horizontal-tb, vertical-rl, vertical-lr,
 /// sideways-rl, sideways-lr) and SVG 1.1 aliases (lr-tb, lr, rl-tb, rl, tb-rl, tb, tb-lr).
 constexpr std::pair<std::string_view, WritingMode> kWritingModeKeywords[] = {
-    // CSS Writing Modes values followed by supported SVG 1.1 aliases.
+    // SPEC: CSS Writing Modes 4 section 3.2 values, then the SVG 1.1 aliases.
     {"horizontal-tb", WritingMode::HorizontalTb},
     {"vertical-rl", WritingMode::VerticalRl},
     {"vertical-lr", WritingMode::VerticalLr},
@@ -835,7 +835,7 @@ ParseResult<BaselineShift> ParseBaselineShift(std::span<const css::ComponentValu
         return BaselineShift::Bottom();
       }
     }
-    // Check for percentage: convert to em (percentage of font-size per SVG spec).
+    // SPEC: SVG 1.1 section 10.9.2: a percentage refers to the font size.
     if (const auto* pct = components.front().tryGetToken<css::Token::Percentage>()) {
       return BaselineShift(Lengthd(pct->value / 100.0, Lengthd::Unit::Em));
     }
