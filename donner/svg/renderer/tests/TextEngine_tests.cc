@@ -154,6 +154,17 @@ auto ChunkTextAnchorIs(TextAnchor textAnchor) {
   return Field("textAnchor", &text_engine_detail::ChunkBoundary::textAnchor, textAnchor);
 }
 
+/// Matches a text span whose `::first-line` and `::first-letter` flags match \p firstLine and
+/// \p firstLetter.
+MATCHER_P2(HasPseudoStyles, firstLine, firstLetter, "") {
+  *result_listener << "::first-line "
+                   << (arg.hasFirstLinePseudoStyle ? "applies" : "does not apply")
+                   << ", ::first-letter "
+                   << (arg.hasFirstLetterPseudoStyle ? "applies" : "does not apply");
+  return testing::Matches(firstLine)(arg.hasFirstLinePseudoStyle) &&
+         testing::Matches(firstLetter)(arg.hasFirstLetterPseudoStyle);
+}
+
 MATCHER_P(FirstGlyphMatches, glyphMatcher, "first glyph matches") {
   if (arg.empty()) {
     *result_listener << "glyph list is empty";
@@ -7011,8 +7022,8 @@ TEST(TextEngineTest, FirstLetterFontSizeChUsesFirstLinePseudoFontMetrics) {
 
   const auto* pseudo =
       registry.try_get<components::ComputedTextPseudoStylesComponent>(rootHandle.entity());
-  ASSERT_NE(pseudo, nullptr);
-  ASSERT_NE(pseudo->firstLetter, nullptr);
+  ASSERT_THAT(pseudo, testing::NotNull());
+  ASSERT_THAT(pseudo->firstLetter, testing::NotNull());
   // 1ch at 20px with WideFace (0.9) resolves to 18px via resolveForPropertiesReadOnly.
   EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
               testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
@@ -7356,15 +7367,11 @@ TEST(TextEngineTest, FirstLetterTypographyPreservesTspanBaselineShiftMetrics) {
 
   // Without a pseudo-declared baseline-shift, both A and B use the tspan's 20px * 50% = 10px shift.
   const std::vector<double> inheritedShiftY = runCase("font-size: 40px;");
-  ASSERT_THAT(inheritedShiftY, SizeIs(2));
-  EXPECT_NEAR(inheritedShiftY[0], 40.0, 1e-4);
-  EXPECT_NEAR(inheritedShiftY[1], 40.0, 1e-4);
+  EXPECT_THAT(inheritedShiftY, ElementsAre(DoubleNear(40.0, 1e-4), DoubleNear(40.0, 1e-4)));
 
   // When ::first-letter declares baseline-shift itself, A uses its 40px * 50% = 20px pseudo shift.
   const std::vector<double> pseudoShiftY = runCase("font-size: 40px; baseline-shift: 50%;");
-  ASSERT_THAT(pseudoShiftY, SizeIs(2));
-  EXPECT_NEAR(pseudoShiftY[0], 30.0, 1e-4);
-  EXPECT_NEAR(pseudoShiftY[1], 40.0, 1e-4);
+  EXPECT_THAT(pseudoShiftY, ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(40.0, 1e-4)));
 }
 
 TEST(TextEngineTest, FirstLinePseudoFontFamilyListIsSharedAcrossChunks) {
@@ -7662,10 +7669,8 @@ TEST(TextEngineTest, FirstLineHeightDoesNotReapplyAfterAbsoluteBaselineReset) {
       }
     }
   }
-  ASSERT_THAT(ys, SizeIs(4));
   // C is placed at y=100, and D follows C by the normal 10px line-height (not the 40px first-line).
-  EXPECT_NEAR(ys[2], 100.0, 1e-4);
-  EXPECT_NEAR(ys[3], 110.0, 1e-4);
+  EXPECT_THAT(ys, ElementsAre(_, _, DoubleNear(100.0, 1e-4), DoubleNear(110.0, 1e-4)));
 }
 
 TEST(TextEngineTest, FirstLineWrapBreakUsesLogicalClusterForRtlText) {
@@ -7879,20 +7884,24 @@ TEST(TextEngineTest, WrappedFirstLetterContinuationDropsFirstLineStyle) {
   auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
   engine.resolvePerSpanLayoutStyles(rootHandle, text);
 
-  ASSERT_GE(text.spans.size(), 3u);
+  ASSERT_THAT(text.spans, SizeIs(testing::Ge(3u)));
   // First span remains on the first line with both ::first-line and ::first-letter.
-  EXPECT_TRUE(text.spans[0].hasFirstLinePseudoStyle);
-  EXPECT_TRUE(text.spans[0].hasFirstLetterPseudoStyle);
+  EXPECT_THAT(text.spans[0], HasPseudoStyles(true, true));
   EXPECT_EQ(text.spans[0].fontWeight, 700);
-  EXPECT_TRUE(text.spans[0].pseudoOverridesFill);
+  EXPECT_THAT(
+      text.spans[0],
+      testing::Field("pseudoOverridesFill",
+                     &components::ComputedTextComponent::TextSpan::pseudoOverridesFill, true));
 
   // Wrapped punctuation continuation drops ::first-line (red fill) while keeping ::first-letter
   // (bold weight).
   const auto& continuation = text.spans[1];
-  EXPECT_FALSE(continuation.hasFirstLinePseudoStyle);
-  EXPECT_TRUE(continuation.hasFirstLetterPseudoStyle);
+  EXPECT_THAT(continuation, HasPseudoStyles(false, true));
   EXPECT_EQ(continuation.fontWeight, 700);
-  EXPECT_FALSE(continuation.pseudoOverridesFill);
+  EXPECT_THAT(
+      continuation,
+      testing::Field("pseudoOverridesFill",
+                     &components::ComputedTextComponent::TextSpan::pseudoOverridesFill, false));
   ASSERT_THAT(continuation.pseudoStyle, testing::NotNull());
   EXPECT_THAT(
       continuation.pseudoStyle->fill.get(),
@@ -8485,8 +8494,8 @@ TEST(TextEngineTest, FirstLineMixedCalcLetterSpacingBindsFontMetricsAtPseudoSize
 
   const auto* pseudo =
       registry.try_get<components::ComputedTextPseudoStylesComponent>(rootHandle.entity());
-  ASSERT_NE(pseudo, nullptr);
-  ASSERT_NE(pseudo->firstLine, nullptr);
+  ASSERT_THAT(pseudo, testing::NotNull());
+  ASSERT_THAT(pseudo->firstLine, testing::NotNull());
   const std::optional<Lengthd> letterSpacing = pseudo->firstLine->letterSpacing.get();
   ASSERT_THAT(letterSpacing, testing::Optional(testing::_));
   EXPECT_FALSE(letterSpacing->usesFontMetricUnit());
@@ -8542,8 +8551,7 @@ TEST(TextEngineTest, WrappedFirstLetterContinuationsDeduplicateAndFailClosedUnde
 
   // Build a wrapped continuation run with 8 identical first-letter spans after the break point.
   const components::ComputedTextComponent::TextSpan prototype = baseText->spans.front();
-  ASSERT_TRUE(prototype.hasFirstLinePseudoStyle);
-  ASSERT_TRUE(prototype.hasFirstLetterPseudoStyle);
+  ASSERT_THAT(prototype, HasPseudoStyles(true, true));
 
   components::ComputedTextComponent sharedText;
   sharedText.needsWrappedFirstLineTrim = true;
@@ -8608,8 +8616,7 @@ TEST(TextEngineTest, WrappedFirstLetterContinuationsDeduplicateAndFailClosedUnde
   tightText.spans[0].fontFamilies.reset();
   EXPECT_EQ(tightBudget->retainedBytes(), 0u);
   for (size_t i = 1; i < tightText.spans.size(); ++i) {
-    EXPECT_FALSE(tightText.spans[i].hasFirstLinePseudoStyle);
-    EXPECT_FALSE(tightText.spans[i].hasFirstLetterPseudoStyle);
+    EXPECT_THAT(tightText.spans[i], HasPseudoStyles(false, false));
     EXPECT_THAT(tightText.spans[i].pseudoStyle, testing::IsNull());
   }
   pseudo->retainedStyleBytes = savedBudget;
@@ -8706,7 +8713,7 @@ TEST(TextEngineTest,
   engine.resolvePerSpanLayoutStyles(rootHandle, tightOcc);
   tightOcc.spans[0].fontFamilies.reset();
   EXPECT_EQ(tightBudget->retainedBytes(), 0u);
-  EXPECT_FALSE(tightOcc.spans[1].hasFirstLetterPseudoStyle);
+  EXPECT_THAT(tightOcc.spans[1], HasPseudoStyles(_, false));
   EXPECT_THAT(tightOcc.spans[1].pseudoStyle, testing::IsNull());
 
   pseudo->retainedStyleBytes = savedBudget;

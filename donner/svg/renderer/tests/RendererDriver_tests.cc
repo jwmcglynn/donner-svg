@@ -4056,7 +4056,7 @@ TEST_F(RendererDriverTest, FirstLineWrapTrimmingIsIndependentPerUseOccurrence) {
   const auto textElement = document.querySelector("#t");
   ASSERT_THAT(textElement, testing::Optional(testing::_));
   const auto* sharedText = textElement->entityHandle().try_get<components::ComputedTextComponent>();
-  ASSERT_NE(sharedText, nullptr);
+  ASSERT_THAT(sharedText, testing::NotNull());
   EXPECT_TRUE(sharedText->needsWrappedFirstLineTrim);
 }
 
@@ -4223,14 +4223,12 @@ TEST_F(RendererDriverTest, PseudoOpacityVarsRefreshPerUseOccurrence) {
 
   driver.draw(document);
 
-  ASSERT_THAT(firstLetterOpacities, SizeIs(3));
-  ASSERT_THAT(restOpacities, SizeIs(3));
-  EXPECT_NEAR(firstLetterOpacities[0], 0.0, 1e-6);
-  EXPECT_NEAR(restOpacities[0], 1.0, 1e-6);
-  EXPECT_NEAR(firstLetterOpacities[1], 0.2, 1e-6);
-  EXPECT_NEAR(restOpacities[1], 0.5, 1e-6);
-  EXPECT_NEAR(firstLetterOpacities[2], 1.0, 1e-6);
-  EXPECT_NEAR(restOpacities[2], 1.0, 1e-6);
+  using testing::DoubleNear;
+  EXPECT_THAT(
+      firstLetterOpacities,
+      testing::ElementsAre(DoubleNear(0.0, 1e-6), DoubleNear(0.2, 1e-6), DoubleNear(1.0, 1e-6)));
+  EXPECT_THAT(restOpacities, testing::ElementsAre(DoubleNear(1.0, 1e-6), DoubleNear(0.5, 1e-6),
+                                                  DoubleNear(1.0, 1e-6)));
 }
 
 TEST_F(RendererDriverTest, FirstLineCustomPropertyOnlyLayerFlowsIntoFirstLetterOnUseOccurrence) {
@@ -4332,9 +4330,8 @@ TEST_F(RendererDriverTest, OccurrenceResolvedDecorationCreatesAndClearsOrigins) 
 
   driver.draw(document);
 
-  ASSERT_THAT(firstLetterDecorations, SizeIs(2));
-  EXPECT_EQ(firstLetterDecorations[0], TextDecoration::Overline);
-  EXPECT_EQ(firstLetterDecorations[1], TextDecoration::Underline);
+  EXPECT_THAT(firstLetterDecorations,
+              testing::ElementsAre(TextDecoration::Overline, TextDecoration::Underline));
 }
 
 TEST_F(RendererDriverTest, ZeroSpecificityWhereRulePreservesDescendantPrecedenceOverFirstLine) {
@@ -4774,7 +4771,7 @@ TEST_F(RendererDriverTest, FirstLinePseudoSpansShareResolvedStrokeDashArray) {
 
   driver.draw(document);
 
-  ASSERT_NE(dashA, nullptr);
+  ASSERT_THAT(dashA, testing::NotNull());
   EXPECT_EQ(dashB, dashA);
   EXPECT_EQ(dashC, dashA);
 }
@@ -5562,7 +5559,7 @@ TEST_F(RendererDriverTest, UseOccurrencePseudoStyleChargesPerDrawBudgetAcrossUnc
   EXPECT_EQ(regBudget->declarationByteWork(), afterFirstDraw);
 }
 
-TEST_F(RendererDriverTest, UseOccurrenceTextSkipsPositionCloneAndCapsPositionedCopies) {
+TEST_F(RendererDriverTest, UseOccurrenceTextWithoutPositionsHasNoPositionLists) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const std::string plainChars(20000, 'a');
   const std::string plainSvg = R"svg(
@@ -5588,8 +5585,10 @@ TEST_F(RendererDriverTest, UseOccurrenceTextSkipsPositionCloneAndCapsPositionedC
   ASSERT_THAT(plainComputed, testing::NotNull());
   EXPECT_FALSE(plainComputed->hasAuthoredPositionLists);
   EXPECT_EQ(plainDrawCalls, 4);
+}
 
-  ::testing::Mock::VerifyAndClearExpectations(&renderer);
+TEST_F(RendererDriverTest, UseOccurrenceTextCapsPositionedCopies) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const std::string posChars(100000, 'b');
   const std::string posSvg = R"svg(
     <defs><text id="pos" x="10" font-size="0">)svg" +
@@ -5626,8 +5625,7 @@ TEST_F(RendererDriverTest, UseOccurrenceTextSkipsPositionCloneAndCapsPositionedC
   const auto* posComputed = posElement->entityHandle().try_get<components::ComputedTextComponent>();
   ASSERT_THAT(posComputed, testing::NotNull());
   EXPECT_TRUE(posComputed->hasAuthoredPositionLists);
-  EXPECT_GE(posDrawCalls, 1);
-  EXPECT_LE(posDrawCalls, 2);
+  EXPECT_THAT(posDrawCalls, AllOf(testing::Ge(1), testing::Le(2)));
 }
 
 TEST_F(RendererDriverTest, UseOccurrenceTextChargesTextPathStorage) {
