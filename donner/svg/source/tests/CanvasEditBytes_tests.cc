@@ -634,5 +634,26 @@ INSTANTIATE_TEST_SUITE_P(
       return std::get<0>(info.param).name + "_" + std::get<1>(info.param).name;
     });
 
+class ContentBehindARemovedDoctypeTest : public testing::TestWithParam<std::string> {};
+
+/// The parameter is the comment in front of the DOCTYPE when it is removed.
+TEST_P(ContentBehindARemovedDoctypeTest, CanBeEdited) {
+  SourceView view = OpenView("<!--note-->" + std::string(kDoctype) + InSvg("<g/><rect/>"));
+  xml::XMLDocument tree = view.document().xmlDocument();
+  ChildOfType(tree, xml::XMLNode::Type::Comment).setValue(GetParam());
+  ChildOfType(tree, xml::XMLNode::Type::DocType).remove();
+  EXPECT_THAT(view.sourceText(), Eq("<!--" + GetParam() + "-->" + InSvg("<g/><rect/>")));
+
+  EXPECT_THAT(ApplyToPane(view, {"<g/>", "<g id=\"g\"/>"}), IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, {"<svg ", "<svg id=\"s\" "}), IsAccepted());
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Comments, ContentBehindARemovedDoctypeTest,
+                         testing::Values("note", "n", "a longer note"),
+                         [](const testing::TestParamInfo<std::string>& info) {
+                           return "Size" + std::to_string(info.param.size());
+                         });
+
 }  // namespace
 }  // namespace donner::svg::source
