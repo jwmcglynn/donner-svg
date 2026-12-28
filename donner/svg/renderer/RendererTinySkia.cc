@@ -2311,6 +2311,7 @@ void RendererTinySkia::pushClip(const ResolvedClip& clip) {
   std::optional<tiny_skia::Mask> clipMask = buildClipMask(clip);
   if (!clipMask.has_value()) {
     clipMaskAllocationRejected_ = true;
+    cssMaskWorkBudget_->recordRefusal();
     return;
   }
 

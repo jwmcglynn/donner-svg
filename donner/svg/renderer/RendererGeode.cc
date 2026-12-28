@@ -6403,6 +6403,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         entry.fold.polygon = ActiveClipPolygon{};
       }
     }
+    if (entry.allocationRejected) {
+      cssMaskWorkBudget->recordRefusal();
+    }
     clipStack.push_back(std::move(entry));
   }
 
