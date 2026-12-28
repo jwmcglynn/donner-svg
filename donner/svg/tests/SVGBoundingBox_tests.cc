@@ -23,6 +23,7 @@
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
+#include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
@@ -1480,6 +1481,99 @@ TEST(SVGBoundingBoxTests, ClippedBBoxAppliesObjectBoundingBoxBeforeClipPathSelfT
   // Child [0, 0.5] + translate(0.25) -> [0.25, 0.75] -> OBB * 64 -> [16, 48] -> translate(8) ->
   // [24, 56], width 32.
   EXPECT_THAT(Graphics(document, "#target").getBBox({.clipped = true}), IsBox(24, 0, 32, 64));
+}
+
+TEST(SVGBoundingBoxTests, PseudoElementStrokeOverridesAffectTextStrokeBounds) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <style>
+        #unstrokedPseudo::first-letter { stroke: red; stroke-width: 20px; }
+        #widePseudo::first-line { stroke: red; stroke-width: 24px; }
+        #emPseudo::first-letter { font-size: 40px; stroke: red; stroke-width: 0.5em; }
+        #useTarget::first-letter { stroke: red; stroke-width: 20px; }
+      </style>
+      <defs>
+        <text id="useTarget" x="10" y="100" font-size="24" stroke="none">Ab</text>
+      </defs>
+      <text id="unstrokedPseudo" x="10" y="100" font-size="24" stroke="none">Ab</text>
+      <text id="narrowBase" x="10" y="100" font-size="24" stroke="black" stroke-width="2">Ab</text>
+      <text id="widePseudo" x="10" y="100" font-size="24" stroke="black" stroke-width="2">Ab</text>
+      <text id="emPseudo" x="10" y="100" font-size="24" stroke="none">Ab</text>
+      <text id="emExpected" x="10" y="100" font-size="24" stroke="none"><tspan
+            font-size="40" stroke="red" stroke-width="20px">A</tspan>b</text>
+      <use id="usePseudo" href="#useTarget" />
+    </svg>
+  )svg");
+
+  const Box2d unstrokedPseudoStroke = Graphics(document, "#unstrokedPseudo").getBBox(StrokeOnly());
+  EXPECT_THAT(unstrokedPseudoStroke, IsNonEmptyBox());
+
+  const Box2d narrowBaseStroke = Graphics(document, "#narrowBase").getBBox(StrokeOnly());
+  const Box2d widePseudoStroke = Graphics(document, "#widePseudo").getBBox(StrokeOnly());
+  ASSERT_THAT(narrowBaseStroke, IsNonEmptyBox());
+  ASSERT_THAT(widePseudoStroke, IsNonEmptyBox());
+  EXPECT_THAT(widePseudoStroke.width(), testing::Gt(narrowBaseStroke.width()));
+  EXPECT_THAT(widePseudoStroke.height(), testing::Gt(narrowBaseStroke.height()));
+
+  const Box2d emPseudoStroke = Graphics(document, "#emPseudo").getBBox(StrokeOnly());
+  const Box2d emExpectedStroke = Graphics(document, "#emExpected").getBBox(StrokeOnly());
+  ASSERT_THAT(emPseudoStroke, IsNonEmptyBox());
+  ASSERT_THAT(emExpectedStroke, IsNonEmptyBox());
+  EXPECT_THAT(emPseudoStroke, MatchesBox(emExpectedStroke));
+
+  EXPECT_THAT(Graphics(document, "#usePseudo").getBBox(StrokeOnly()),
+              MatchesBox(unstrokedPseudoStroke));
+}
+
+// Only the first of two lines has the wide stroke, so the second one ends where it does without it.
+TEST(SVGBoundingBoxTests, FirstLineStrokeDoesNotReachWrappedSecondLine) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <style>
+        text { inline-size: 45px; font-size: 24px; stroke: black; stroke-width: 2px;
+               stroke-linejoin: round; }
+        #wide::first-line { stroke-width: 20px; }
+      </style>
+      <text id="plain" x="40" y="60">AB CD</text>
+      <text id="wide" x="40" y="60">AB CD</text>
+    </svg>
+  )svg");
+
+  const Box2d plain = Graphics(document, "#plain").getBBox(StrokeOnly());
+  const Box2d wide = Graphics(document, "#wide").getBBox(StrokeOnly());
+  ASSERT_THAT(plain, IsNonEmptyBox());
+  ASSERT_THAT(plain.bottomRight.y, testing::Gt(75.0)) << "The text did not wrap.";
+  EXPECT_THAT(wide.topLeft.y, testing::DoubleNear(plain.topLeft.y - 9.0, 0.1));
+  EXPECT_THAT(wide.bottomRight.y, testing::DoubleNear(plain.bottomRight.y, 1e-6));
+}
+
+// These bounds are the `stroke-box` reference box of a `clip-path`.
+TEST(SVGBoundingBoxTests, PseudoElementStrokeAffectsShapeSystemStrokeBounds) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <style>
+        #pseudo::first-letter { font-size: 40px; stroke: red; stroke-width: 0.5em; }
+      </style>
+      <text id="pseudo" x="20 60" y="100" font-size="24">AB</text>
+      <text id="expected" x="20 60" y="100" font-size="24"><tspan
+            font-size="40" stroke="red" stroke-width="20">A</tspan>B</text>
+      <use id="use" href="#pseudo"/>
+    </svg>
+  )svg");
+
+  components::ShapeSystem shapes;
+  const auto strokeBounds = [&](std::string_view selector) {
+    return shapes.getShapeWorldBounds(Graphics(document, selector).unsafeEntityHandle(),
+                                      /*includeStroke=*/true);
+  };
+  // The first query prepares the document.
+  ASSERT_THAT(Graphics(document, "#expected").getBBox(StrokeOnly()), IsNonEmptyBox());
+  const std::optional<Box2d> expected = strokeBounds("#expected");
+  ASSERT_THAT(expected, testing::Optional(IsNonEmptyBox()));
+  EXPECT_THAT(strokeBounds("#pseudo"), testing::Optional(MatchesBox(*expected)));
+  EXPECT_THAT(strokeBounds("#use"), testing::Optional(MatchesBox(*expected)));
+  EXPECT_THAT(shapes.getStrokeBounds(Graphics(document, "#pseudo").unsafeEntityHandle()),
+              testing::Optional(MatchesBox(*expected)));
 }
 
 }  // namespace

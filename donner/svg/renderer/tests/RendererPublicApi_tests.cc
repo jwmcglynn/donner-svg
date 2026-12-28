@@ -13105,6 +13105,58 @@ TEST(RendererPublicApiTest, RenderElementPadsUseShadowTextAndNonScalingStroke) {
       "render_element_non_scaling_stroke_text", editor::tests::PixelmatchIdentityParams());
 }
 
+// An image of one element has room for the stroke that a pseudo-element rule gives its text.
+TEST(RendererPublicApiTest, RenderElementPadsTextStrokedByPseudoElement) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  struct TestCase {
+    std::string_view name;
+    std::string_view pseudoStyle;
+    std::string_view equivalentAttributes;
+  };
+  constexpr std::array<TestCase, 2> kCases = {{
+      {"wide", "stroke: rgb(20, 80, 210); stroke-width: 16px",
+       R"svg(stroke="rgb(20, 80, 210)" stroke-width="16")svg"},
+      {"font_relative", "font-size: 48px; stroke: rgb(20, 80, 210); stroke-width: 0.25em",
+       R"svg(font-size="48" stroke="rgb(20, 80, 210)" stroke-width="12")svg"},
+  }};
+  const auto renderTarget = [](const std::string& svg) {
+    SVGDocument document = ParseDocument(svg);
+    Renderer renderer;
+    const std::optional<SVGElement> target = document.querySelector("#target");
+    EXPECT_THAT(target, testing::Optional(testing::_));
+    return target ? NormalizeSnapshot(renderer.renderElement(*target, Vector2i(160, 160)).bitmap())
+                  : RendererBitmap{};
+  };
+
+  for (const TestCase& testCase : kCases) {
+    for (const bool reused : {false, true}) {
+      const std::string label =
+          "pseudo_stroke_" + std::string(testCase.name) + (reused ? "_use" : "_text");
+      SCOPED_TRACE(label);
+      const auto source = [&](std::string_view style, std::string_view text) {
+        const std::string element = std::string("<text id=\"") + (reused ? "glyphs" : "target") +
+                                    R"svg(" x="40 75" y="68" font-family="sans-serif" font-size="32"
+                                       fill="rgb(250, 220, 40)" stroke-linejoin="round">)svg" +
+                                    std::string(text) + "</text>";
+        return R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="140"><style>)" +
+               std::string(style) + "</style>" +
+               (reused ? "<defs>" + element + R"(</defs><use id="target" href="#glyphs" x="15"/>)"
+                       : element) +
+               "</svg>";
+      };
+      const RendererBitmap actual = renderTarget(
+          source("text::first-letter { " + std::string(testCase.pseudoStyle) + " }", "II"));
+      const RendererBitmap expected = renderTarget(
+          source("", "<tspan " + std::string(testCase.equivalentAttributes) + ">I</tspan>I"));
+      ASSERT_THAT(expected.pixels, testing::Contains(Gt(0)));
+      ASSERT_THAT(actual.dimensions, testing::Eq(expected.dimensions));
+      editor::tests::CompareBitmapToBitmap(actual, expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 TEST(RendererPublicApiTest, RenderElementPartitionsSiblingEffectOwningTextSpans) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
 
