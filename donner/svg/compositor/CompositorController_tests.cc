@@ -17,6 +17,7 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/compositor/CompositorControllerInternal.h"
 #include "donner/svg/compositor/ComputedLayerAssignmentComponent.h"
 #include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/renderer/RendererInterface.h"
@@ -4196,6 +4197,45 @@ TEST_F(CompositorControllerTest, SnapshotCompositeTilesPropagatesDeferredLayerOp
   }
   EXPECT_TRUE(sawTranslucentLayer);
   EXPECT_TRUE(sawOpaqueSegment);
+}
+
+/// Each frame of a drag computes the transform of the moved element. It does not restyle the
+/// document, so nothing resets the document's budget for pseudo-element styles between the frames.
+TEST_F(CompositorControllerTest, DragTransformsLeaveDocumentStyleBudgetUnchanged) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>text::first-letter { font-size: 40px; }</style>
+    <defs><text id="t" x="2" y="12" font-size="4">AAAA</text></defs>
+    <g id="moved" style="transform-box: fill-box"><use href="#t"/></g>
+  )svg");
+  configureMockForCaching();
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
+
+  Registry& registry = document.registry();
+  SVGGraphicsElement moved = document.querySelector("#moved")->cast<SVGGraphicsElement>();
+  const Entity entity = moved.unsafeEntityHandle().entity();
+  double offset = 0.0;
+  const auto dragStep = [&] {
+    moved.setTransform(Transform2d::Translate(++offset, 0.0));
+    (void)CurrentWorldFromEntity(registry, entity);
+  };
+
+  dragStep();
+  const auto* documentBudget = registry.ctx().find<components::StyleResourceBudget>();
+  ASSERT_THAT(documentBudget, testing::NotNull());
+  const std::size_t before = documentBudget->declarationByteWork();
+  dragStep();
+  EXPECT_THAT(documentBudget->declarationByteWork(), Eq(before));
+
+  components::StyleResourceBudget stepBudget;
+  {
+    const components::StyleResourceBudget::OwnerScope owner(stepBudget);
+    const components::StyleResourceBudget::ActiveRegistryScope active(stepBudget, registry);
+    dragStep();
+  }
+  EXPECT_THAT(stepBudget.declarationByteWork(), Gt(0u))
+      << "The step resolves no pseudo-element style, so the check above shows nothing.";
 }
 
 }  // namespace donner::svg::compositor

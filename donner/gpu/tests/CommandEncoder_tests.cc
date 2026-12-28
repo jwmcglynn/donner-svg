@@ -158,6 +158,16 @@ protected:
   std::unique_ptr<CommandEncoder> encoder_;
 };
 
+TEST_F(CommandEncoderTests, RecordingErrorIsReadableBeforeFinish) {
+  EXPECT_THAT(encoder_->hasRecordingError(), testing::IsFalse());
+
+  const Status refused = encoder_->copyTextureToTexture(Texture(), Texture(), Extent2d{});
+  EXPECT_THAT(refused.hasError(), testing::IsTrue());
+  EXPECT_THAT(encoder_->recordedCommandCount(), Eq(0u));
+  EXPECT_THAT(encoder_->hasRecordingError(), testing::IsTrue());
+  EXPECT_THAT(encoder_->finish().hasError(), testing::IsTrue());
+}
+
 TEST_F(CommandEncoderTests, FullPassEncodesAndSubmits) {
   RenderPassEncoder* pass = beginPass();
   ASSERT_NE(pass, nullptr);

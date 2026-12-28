@@ -625,6 +625,12 @@ bool IsHiddenTextPath(EntityHandle handle) {
 
 }  // namespace
 
+bool IsFirstLetterPunctuation(char32_t cp) {
+  const auto it =
+      std::ranges::upper_bound(kFirstLetterPunctuationRanges, cp, {}, &CodepointRange::first);
+  return it != kFirstLetterPunctuationRanges.begin() && cp <= (it - 1)->last;
+}
+
 bool IsTextHidden(EntityHandle handle, bool parentHidden,
                   const ConditionalProcessingContext& context) {
   if (parentHidden || IsHiddenByStyle(handle)) {
@@ -827,6 +833,7 @@ public:
     computed_.textLengthOwnerFontSizes.clear();
     computed_.ownerSpanRanges.clear();
     computed_.positioningListProbes = 0;
+    computed_.hasAuthoredPositionLists = false;
 
     collectConditionalProcessingContext();
     collectSpans(rootHandle_, 0, false, InheritedLanguage(registry_, rootHandle_.entity()));
@@ -1028,6 +1035,9 @@ private:
         continue;
       }
       const size_t covered = std::min(charCount, authored.size() - it->charOffset);
+      if (covered > filled) {
+        computed_.hasAuthoredPositionLists = true;
+      }
       for (size_t charIndex = filled; charIndex < covered; ++charIndex) {
         values[charIndex] = authored[it->charOffset + charIndex];
         owners[charIndex] = it->entity;
@@ -1155,15 +1165,6 @@ private:
 
   static bool IsFirstLetterWhitespace(char32_t cp) {
     return cp == U' ' || cp == U'\t' || cp == U'\r' || cp == U'\f' || cp == U'\v';
-  }
-
-  /// Unicode general categories Ps, Pe, Pi, Pf, Po that CSS Pseudo-Elements 4 Section 2.2.1
-  /// attaches to `::first-letter` when immediately preceding or following the first typographic
-  /// letter unit.
-  static bool IsFirstLetterPunctuation(char32_t cp) {
-    const auto it =
-        std::ranges::upper_bound(kFirstLetterPunctuationRanges, cp, {}, &CodepointRange::first);
-    return it != kFirstLetterPunctuationRanges.begin() && cp <= (it - 1)->last;
   }
 
   template <typename Prop>
