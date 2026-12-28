@@ -394,25 +394,25 @@ One line per animatable row of the CR attribute index (156 rows). "yes" means an
 | `shapes_paths.md` | `x2` | line | yes | donner/svg/renderer/AnimationPresentation.cc:38-43, 498-537 |
 | `shapes_paths.md` | `y1` | line | yes | donner/svg/renderer/AnimationPresentation.cc:38-43, 498-537 |
 | `shapes_paths.md` | `y2` | line | yes | donner/svg/renderer/AnimationPresentation.cc:38-43, 498-537 |
-| `text_layout.md` | `dx` | text | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:658-690 |
-| `text_layout.md` | `dx` | tspan | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:658-690 |
-| `text_layout.md` | `dy` | text | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:658-690 |
-| `text_layout.md` | `dy` | tspan | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:658-690 |
+| `text_layout.md` | `dx` | text | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:607-639 |
+| `text_layout.md` | `dx` | tspan | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:607-639 |
+| `text_layout.md` | `dy` | text | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:607-639 |
+| `text_layout.md` | `dy` | tspan | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:607-639 |
 | `text_layout.md` | `href` | textPath | yes | donner/svg/renderer/AnimationReferences.cc:187-195, 236-266, 348-360 (discrete) |
 | `text_layout.md` | `lengthAdjust` | text, textPath, tspan | yes | donner/svg/renderer/AnimationAttributes.cc:771-787 |
 | `text_layout.md` | `method` | textPath | yes | donner/svg/renderer/AnimationAttributes.cc:890-945 |
 | `text_layout.md` | `path` | textPath | yes | donner/svg/renderer/AnimationAttributes.cc:946-966 |
-| `text_layout.md` | `rotate` | text | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:658-690 |
-| `text_layout.md` | `rotate` | tspan | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:658-690 |
+| `text_layout.md` | `rotate` | text | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:607-639 |
+| `text_layout.md` | `rotate` | tspan | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:607-639 |
 | `text_layout.md` | `side` | textPath | yes | donner/svg/renderer/AnimationAttributes.cc:890-945 |
 | `text_layout.md` | `spacing` | textPath | yes | donner/svg/renderer/AnimationAttributes.cc:890-945 |
 | `text_layout.md` | `startOffset` | textPath | yes | donner/svg/renderer/AnimationAttributes.cc:890-945 |
 | `text_layout.md` | `textLength` | text | yes | donner/svg/renderer/AnimationAttributes.cc:711-725 |
 | `text_layout.md` | `textLength` | textPath, tspan | yes | donner/svg/renderer/AnimationAttributes.cc:711-725 |
-| `text_layout.md` | `x` | text | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:658-690 |
-| `text_layout.md` | `x` | tspan | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:658-690 |
-| `text_layout.md` | `y` | text | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:658-690 |
-| `text_layout.md` | `y` | tspan | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:658-690 |
+| `text_layout.md` | `x` | text | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:607-639 |
+| `text_layout.md` | `x` | tspan | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:607-639 |
+| `text_layout.md` | `y` | text | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:607-639 |
+| `text_layout.md` | `y` | tspan | yes | donner/svg/renderer/AnimationAttributes.cc:732-770; donner/svg/text/TextEngine.cc:607-639 |
 | `paint_servers_markers_images.md` | `crossorigin` | image | no | no consumer (grep crossorigin in the animation appliers finds nothing) |
 | `paint_servers_markers_images.md` | `cx` | radialGradient | yes | donner/svg/renderer/AnimationAttributes.cc:205-249 |
 | `paint_servers_markers_images.md` | `cy` | radialGradient | yes | donner/svg/renderer/AnimationAttributes.cc:205-249 |
