@@ -96,17 +96,15 @@ def write_catalog_fixture(root):
     request["codec_sources"] = [{"name": encoder.name, "path": str(encoder)}]
     (root / "request.json").write_text(json.dumps(request), encoding="utf-8")
     (root / "pins.json").write_text(json.dumps(pins), encoding="utf-8")
-    (root / "deps.bzl").write_text(
-        'http_archive(\n name = "woff2",\n sha256 = "' + "a" * 64 +
-        '",\n strip_prefix = "woff2-1.0.3",\n)\n',
-        encoding="utf-8",
-    )
     (root / "MODULE.bazel").write_text(
-        'bazel_dep(name = "brotli", version = "1.2.0")\n', encoding="utf-8",
+        'http_archive(\n name = "woff2",\n sha256 = "' + "a" * 64 +
+        '",\n strip_prefix = "woff2-1.0.3",\n)\n'
+        'bazel_dep(name = "brotli", version = "1.2.0")\n',
+        encoding="utf-8",
     )
     return SimpleNamespace(
         request=root / "request.json", pins=root / "pins.json", encoder="unused",
-        encoder_source=encoder, dependency_pins=root / "deps.bzl", module=root / "MODULE.bazel",
+        encoder_source=encoder, module=root / "MODULE.bazel",
         assets=root / "assets", metadata=root / "catalog.inc", header=root / "fonts.h",
         manifest=root / "manifest.json", notices=root / "notices.txt",
     )
@@ -260,28 +258,27 @@ class CatalogGeneratorTest(unittest.TestCase):
     def test_provenance_reads_authoritative_pins_and_rejects_ambiguity(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            deps = root / "deps.bzl"
             module = root / "MODULE.bazel"
             source = root / "encoder.cc"
             block = ('http_archive(\n name = "woff2",\n sha256 = "' + "a" * 64 +
                      '",\n strip_prefix = "woff2-1.0.3",\n)\n')
-            deps.write_text(block, encoding="utf-8")
-            module.write_text('bazel_dep(name = "brotli", version = "1.2.0")\n', encoding="utf-8")
+            brotli = 'bazel_dep(name = "brotli", version = "1.2.0")\n'
+            module.write_text(block + brotli, encoding="utf-8")
             source.write_text("int main() {}\n", encoding="utf-8")
             sources = [{"name": "encoder.cc", "path": str(source)}]
-            provenance = encoder_provenance(deps, module, source, sources)
+            provenance = encoder_provenance(module, source, sources)
             self.assertEqual(provenance["woff2_version"], "1.0.3")
             self.assertEqual(provenance["woff2_archive_sha256"], "a" * 64)
             module.write_text(
-                'bazel_dep(name = "brotli", version = "1.2.1", dev_dependency = True)\n',
+                block + 'bazel_dep(name = "brotli", version = "1.2.1", dev_dependency = True)\n',
                 encoding="utf-8",
             )
             self.assertEqual(
-                encoder_provenance(deps, module, source, sources)["brotli_module_version"], "1.2.1",
+                encoder_provenance(module, source, sources)["brotli_module_version"], "1.2.1",
             )
-            deps.write_text(block + block, encoding="utf-8")
+            module.write_text(block + block + brotli, encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "one pinned"):
-                encoder_provenance(deps, module, source, sources)
+                encoder_provenance(module, source, sources)
 
     def test_codec_fingerprint_covers_patches_and_is_order_independent(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -137,10 +138,19 @@ bool IsHrefDataUrl(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& nam
   return components::ParsedPayloadResourceBudget::isDataUrlValue(value);
 }
 
-std::optional<std::size_t> AttributePayloadBytes(const xml::XMLNode& node) {
+/// Payload bytes of the attributes of \p node, and of \p added if it gets them.
+std::optional<std::size_t> AttributePayloadBytes(const xml::XMLNode& node,
+                                                 std::span<const xml::XMLNewAttribute> added = {}) {
   std::size_t sourceBytes = 0;
   std::size_t opaqueDataBytes = 0;
-  std::size_t attributeCount = 0;
+  std::size_t attributeCount = added.size();
+  for (const xml::XMLNewAttribute& attribute : added) {
+    if (!CheckedAddProjectionSize(sourceBytes, attribute.name.namespacePrefix.size()) ||
+        !CheckedAddProjectionSize(sourceBytes, attribute.name.name.size()) ||
+        !CheckedAddProjectionSize(sourceBytes, attribute.value.size())) {
+      return std::nullopt;
+    }
+  }
   for (const xml::XMLQualifiedNameRef& name : node.attributes()) {
     const std::optional<RcString> value = node.getAttribute(name);
     if (!value.has_value() || !CheckedAddProjectionSize(sourceBytes, name.namespacePrefix.size()) ||
@@ -225,8 +235,6 @@ std::optional<std::size_t> ProspectiveStylePayloadBytes(const SVGElement& elemen
 std::optional<ParseDiagnostic> CheckAttributePayloadBudget(
     const SVGElement& element, const xml::XMLQualifiedNameRef& name,
     std::optional<std::string_view> newValue) {
-  const std::optional<std::size_t> currentBytes =
-      ProspectiveAttributePayloadBytes(element, xml::XMLQualifiedNameRef(""), std::nullopt);
   const std::optional<std::size_t> prospectiveBytes =
       ProspectiveAttributePayloadBytes(element, name, newValue);
   auto& budget =
@@ -246,17 +254,44 @@ std::optional<ParseDiagnostic> CheckAttributePayloadBudget(
                                   FallbackRange());
   }
   const bool attrFits =
-      (prospectiveBytes.has_value() && currentBytes.has_value() &&
-       *prospectiveBytes <= *currentBytes) ||
-      (prospectiveBytes.has_value() &&
-       budget.canReserve(entity, *prospectiveBytes,
-                         components::ParsedPayloadResourceBudget::Category::Attribute));
+      prospectiveBytes.has_value() &&
+      budget.canReserve(entity, *prospectiveBytes,
+                        components::ParsedPayloadResourceBudget::Category::Attribute);
   if (!attrFits) {
     budget.recordRejection();
     return ParseDiagnostic::Error("Attributes exceed the document parsed-payload budget",
                                   FallbackRange());
   }
   return std::nullopt;
+}
+
+/// Like \ref CheckAttributePayloadBudget, for an element that is not in the source. Its attribute
+/// text is not reserved, so only the values whose parsed form is reserved can be refused.
+std::optional<ParseDiagnostic> CheckStylePayloadBudget(const SVGElement& element,
+                                                       const xml::XMLQualifiedNameRef& name,
+                                                       std::string_view newValue) {
+  if (name != xml::XMLQualifiedNameRef("style") && name != xml::XMLQualifiedNameRef("mask")) {
+    return std::nullopt;
+  }
+  const EntityHandle handle = element.entityHandle();
+  auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+  const std::optional<std::size_t> styleBytes =
+      ProspectiveStylePayloadBytes(element, name, newValue);
+  if (!styleBytes ||
+      FitsCombinedAttributeAndStylePayload(budget, handle.entity(), std::nullopt, *styleBytes)) {
+    return std::nullopt;
+  }
+  budget.recordRejection();
+  return ParseDiagnostic::Error("Style attribute exceeds the document parsed-payload budget",
+                                FallbackRange());
+}
+
+/// The result of an edit that was refused before it changed anything.
+xml::ApplySourceEditResult RefusedEdit(ParseDiagnostic diagnostic) {
+  xml::ApplySourceEditResult result;
+  result.scope = xml::ReparseScope::ElementSubtree;
+  result.diagnostic = std::move(diagnostic);
+  return result;
 }
 
 std::optional<ParseDiagnostic> ReserveProjectedAttributes(EntityHandle handle,
@@ -1143,6 +1178,8 @@ ProjectedStyleContents ReadStyleProjection(const xml::XMLNode& node, std::size_t
 
   if (!foundTextChild) {
     combined = node.value().value_or(RcString(""));
+    // INVARIANT: Keep the source range of the value, or the editor cannot find the rules in the
+    // source.
     AddProjectedSourceSegment(sourceMap, node.getValueLocation(), 0, combined.size());
   }
   sourceMap.setCssLength(combined.size());
@@ -2619,6 +2656,315 @@ std::vector<xml::XMLNode> CollectUntypedElements(EntityHandle root, int rootDept
   return untypedElements;
 }
 
+/// The attribute that declares \p prefix, or the default namespace if it is empty.
+xml::XMLQualifiedName NamespaceDeclarationName(const RcString& prefix) {
+  const RcString xmlns("xmlns");
+  return prefix.empty() ? xml::XMLQualifiedName(xmlns) : xml::XMLQualifiedName(xmlns, prefix);
+}
+
+/// A declaration of \p prefix, or of the default namespace if it is empty.
+xml::XMLNewAttribute NamespaceDeclaration(const RcString& prefix, const RcString& uri) {
+  return {.name = NamespaceDeclarationName(prefix), .value = uri};
+}
+
+/// The prefixes that mean the SVG namespace at \p node. The default namespace has an empty prefix.
+/// Reads each attribute of \p node and its ancestors once.
+std::set<RcString> SvgPrefixesAt(const xml::XMLNode& node) {
+  std::set<RcString> declared;
+  std::set<RcString> svgPrefixes;
+  for (std::optional<xml::XMLNode> element = node; element; element = element->parentElement()) {
+    for (const xml::XMLQualifiedNameRef& attribute : element->attributes()) {
+      if (!IsNamespaceDeclaration(attribute)) {
+        continue;
+      }
+      const RcString prefix =
+          attribute.namespacePrefix.empty() ? RcString() : RcString(attribute.name);
+      if (declared.insert(prefix).second &&
+          element->getAttribute(attribute) == xml::components::kSvgNamespaceUri) {
+        svgPrefixes.insert(prefix);
+      }
+    }
+  }
+  return svgPrefixes;
+}
+
+/**
+ * Keeps the SVG elements of a subtree in the SVG namespace while the subtree is inserted into the
+ * source, where only the names and the declarations in the text decide the namespace.
+ *
+ * An element without source text gets a prefix that means the SVG namespace at the new place. If
+ * there is none, it gets no prefix and declares the default namespace. A subtree that moves within
+ * the source keeps its text, so its root declares the prefixes that lose their meaning.
+ *
+ * The constructor only plans the changes, so that their cost does not grow with the number of
+ * declarations times the size of the document.
+ */
+class InsertedSvgNames {
+public:
+  /**
+   * Plan the changes in \p root.
+   *
+   * @param parent Element in the source that will receive \p root as a child.
+   * @param root Subtree to insert. If it has no source text, it must not have a parent.
+   */
+  InsertedSvgNames(const xml::XMLNode& parent, const xml::XMLNode& root)
+      : root_(root),
+        isMove_(HasSourceLocation(root.entityHandle())),
+        parentPrefixes_(SvgPrefixesAt(parent)) {
+    if (isMove_) {
+      planMove();
+      return;
+    }
+    const RcString& parentPrefix = parent.tagName().namespacePrefix;
+    if (parentPrefixes_.contains(parentPrefix)) {
+      preferredPrefix_ = parentPrefix;
+    } else if (!parentPrefixes_.empty()) {
+      preferredPrefix_ = *parentPrefixes_.begin();
+    }
+    forEachElement([this](const xml::XMLNode& node) { planNewElement(node); });
+  }
+
+  /// Whether the elements that get a declaration fit into the payload limit with it.
+  bool fitsPayloadLimit() const {
+    if (declarations_.empty()) {
+      return true;
+    }
+    using Budget = components::ParsedPayloadResourceBudget;
+    const auto& budget = root_.entityHandle().registry()->ctx().get<Budget>();
+    const Entity firstEntity = declarations_.front().node.entityHandle().entity();
+    std::size_t total = budget.reservedBytes(firstEntity, Budget::Category::Attribute);
+    for (const Declarations& entry : declarations_) {
+      const std::optional<std::size_t> bytes = AttributePayloadBytes(entry.node, entry.attributes);
+      const std::size_t reserved =
+          budget.reservedBytes(entry.node.entityHandle().entity(), Budget::Category::Attribute);
+      if (!bytes || !CheckedAddProjectionSize(total, *bytes - std::min(*bytes, reserved))) {
+        return false;
+      }
+    }
+    return budget.canReserve(firstEntity, total, Budget::Category::Attribute);
+  }
+
+  /// Change the names and declarations of a subtree without source text.
+  void apply() {
+    for (const Rename& rename : renames_) {
+      setTagName(rename.node, rename.newName);
+    }
+    if (!isMove_) {
+      for (Declarations& entry : declarations_) {
+        for (const xml::XMLNewAttribute& attribute : entry.attributes) {
+          entry.node.setAttribute(attribute.name, attribute.value);
+        }
+      }
+    }
+  }
+
+  /// Undo \ref apply.
+  void restore() {
+    for (const Rename& rename : renames_) {
+      setTagName(rename.node, rename.oldName);
+    }
+    if (!isMove_) {
+      for (Declarations& entry : declarations_) {
+        for (const xml::XMLNewAttribute& attribute : entry.attributes) {
+          entry.node.removeAttribute(attribute.name);
+        }
+      }
+    }
+  }
+
+  /// The declarations that the root needs if it moves within the source.
+  std::span<const xml::XMLNewAttribute> movedRootDeclarations() const UTILS_LIFETIME_BOUND {
+    return isMove_ && !declarations_.empty()
+               ? std::span<const xml::XMLNewAttribute>(declarations_.front().attributes)
+               : std::span<const xml::XMLNewAttribute>();
+  }
+
+private:
+  struct Rename {
+    xml::XMLNode node;
+    xml::XMLQualifiedName oldName;
+    xml::XMLQualifiedName newName;
+  };
+
+  struct Declarations {
+    xml::XMLNode node;
+    std::vector<xml::XMLNewAttribute> attributes;
+  };
+
+  /// Visit the elements of the subtree in document order.
+  template <typename Visitor>
+  void forEachElement(const Visitor& visit) const {
+    donner::components::ForAllChildrenRecursive(
+        root_.entityHandle(), [&visit](EntityHandle handle) {
+          const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle);
+          if (node && node->type() == xml::XMLNode::Type::Element) {
+            visit(*node);
+          }
+        });
+  }
+
+  /// Whether \p node is in the SVG namespace, or `std::nullopt` if it has no SVG element.
+  static std::optional<bool> isInSvgNamespace(const xml::XMLNode& node) {
+    const auto* type = node.entityHandle().try_get<components::ElementTypeComponent>();
+    return type != nullptr ? std::make_optional(type->inSvgNamespace()) : std::nullopt;
+  }
+
+  void planMove() {
+    std::set<RcString> lostPrefixes;
+    forEachElement([&](const xml::XMLNode& node) {
+      const RcString& prefix = node.tagName().namespacePrefix;
+      if (isInSvgNamespace(node) == true && !parentPrefixes_.contains(prefix)) {
+        lostPrefixes.insert(prefix);
+      }
+    });
+    if (lostPrefixes.empty()) {
+      return;
+    }
+    const std::set<RcString> rootPrefixes = SvgPrefixesAt(root_);
+    std::vector<xml::XMLNewAttribute> attributes;
+    for (const RcString& prefix : lostPrefixes) {
+      const xml::XMLQualifiedName name = NamespaceDeclarationName(prefix);
+      if (rootPrefixes.contains(prefix) && !root_.hasAttribute(name)) {
+        attributes.push_back(
+            NamespaceDeclaration(prefix, RcString(xml::components::kSvgNamespaceUri)));
+      }
+    }
+    if (!attributes.empty()) {
+      declarations_.push_back({.node = root_, .attributes = std::move(attributes)});
+    }
+  }
+
+  void planNewElement(const xml::XMLNode& node) {
+    std::optional<RcString> defaultUri = node.getAttribute("xmlns");
+    if (!defaultUri) {
+      defaultUri = plannedParentDefault(node);
+    }
+    const std::optional<xml::XMLNewAttribute> added = plannedDeclaration(node, defaultUri);
+    if (added) {
+      declarations_.push_back(
+          {.node = node, .attributes = std::vector<xml::XMLNewAttribute>{*added}});
+      if (added->name.namespacePrefix.empty()) {
+        defaultUri = added->value;
+      }
+    }
+    if (defaultUri) {
+      defaultUris_.emplace(node.entityHandle().entity(), *defaultUri);
+    }
+  }
+
+  /// Default namespace that the parent of \p node will have from a declaration in the subtree.
+  std::optional<RcString> plannedParentDefault(const xml::XMLNode& node) const {
+    const std::optional<xml::XMLNode> parent = node.parentElement();
+    const auto it =
+        parent ? defaultUris_.find(parent->entityHandle().entity()) : defaultUris_.end();
+    return it != defaultUris_.end() ? std::make_optional(it->second) : std::nullopt;
+  }
+
+  /// Whether the default namespace is the SVG namespace after the change, where \p defaultUri is
+  /// the one that the subtree declares, if any.
+  bool isSvgDefault(const std::optional<RcString>& defaultUri) const {
+    return defaultUri ? *defaultUri == xml::components::kSvgNamespaceUri
+                      : parentPrefixes_.contains(RcString());
+  }
+
+  /// Plan the name of \p node, where \p defaultUri is the default namespace if the subtree declares
+  /// one. An element without an SVG element keeps its name, which can mean another namespace at the
+  /// new place.
+  /// @return The namespace that \p node has to declare, if any.
+  std::optional<xml::XMLNewAttribute> plannedDeclaration(
+      const xml::XMLNode& node, const std::optional<RcString>& defaultUri) {
+    const std::optional<bool> inSvgNamespace = isInSvgNamespace(node);
+    if (!inSvgNamespace) {
+      return std::nullopt;
+    }
+    return *inSvgNamespace ? planSvgName(node, defaultUri) : foreignDefault(node, defaultUri);
+  }
+
+  /// Give \p node a prefix that means the SVG namespace, or no prefix if there is none. An element
+  /// that declares another default namespace itself keeps its name and declares its prefix.
+  /// @return The namespace that \p node has to declare, if any.
+  std::optional<xml::XMLNewAttribute> planSvgName(const xml::XMLNode& node,
+                                                  const std::optional<RcString>& defaultUri) {
+    const xml::XMLQualifiedName oldName = node.tagName();
+    for (const RcString& prefix : {oldName.namespacePrefix, RcString(), preferredPrefix_}) {
+      const std::optional<RcString> uri =
+          prefix.empty() ? defaultUri : node.getNamespaceUri(prefix);
+      if (uri ? *uri == xml::components::kSvgNamespaceUri : parentPrefixes_.contains(prefix)) {
+        planRename(node, oldName, prefix);
+        return std::nullopt;
+      }
+    }
+    const RcString prefix = node.hasAttribute("xmlns") ? oldName.namespacePrefix : RcString();
+    if (node.hasAttribute(NamespaceDeclarationName(prefix))) {
+      return std::nullopt;
+    }
+    planRename(node, oldName, prefix);
+    return NamespaceDeclaration(prefix, RcString(xml::components::kSvgNamespaceUri));
+  }
+
+  /// The default namespace that \p node, which is not in the SVG namespace, has to declare because
+  /// the default namespace above it would move it there.
+  std::optional<xml::XMLNewAttribute> foreignDefault(
+      const xml::XMLNode& node, const std::optional<RcString>& defaultUri) const {
+    if (!node.tagName().namespacePrefix.empty() || !isSvgDefault(defaultUri)) {
+      return std::nullopt;
+    }
+    const RcString currentUri = node.getNamespaceUri(RcString()).value_or(RcString());
+    return currentUri != xml::components::kSvgNamespaceUri
+               ? std::make_optional(NamespaceDeclaration(RcString(), currentUri))
+               : std::nullopt;
+  }
+
+  void planRename(const xml::XMLNode& node, const xml::XMLQualifiedName& oldName,
+                  const RcString& prefix) {
+    if (prefix != oldName.namespacePrefix) {
+      renames_.push_back({.node = node,
+                          .oldName = oldName,
+                          .newName = xml::XMLQualifiedName(prefix, oldName.name)});
+    }
+  }
+
+  static void setTagName(const xml::XMLNode& node, const xml::XMLQualifiedName& name) {
+    node.entityHandle().get<donner::components::TreeComponent>().setTagName(name);
+  }
+
+  xml::XMLNode root_;
+  bool isMove_;
+  std::set<RcString> parentPrefixes_;  //!< Prefixes that mean the SVG namespace at the parent.
+  RcString preferredPrefix_;           //!< One of \ref parentPrefixes_, if there is any.
+  std::unordered_map<Entity, RcString> defaultUris_;  //!< Default namespaces after the change.
+  std::vector<Rename> renames_;
+  std::vector<Declarations> declarations_;
+};
+
+/// Insert \p node into the source of \p document and keep its SVG elements in the SVG namespace. A
+/// refused insertion changes nothing.
+xml::ApplySourceEditResult InsertNodeWithSvgNames(xml::XMLDocument document,
+                                                  const xml::XMLNode& parent,
+                                                  const xml::XMLNode& node,
+                                                  const std::optional<xml::XMLNode>& reference) {
+  InsertedSvgNames names(parent, node);
+  if (!names.fitsPayloadLimit()) {
+    node.entityHandle()
+        .registry()
+        ->ctx()
+        .get<components::ParsedPayloadResourceBudget>()
+        .recordRejection();
+    return RefusedEdit(
+        ParseDiagnostic::Error("Namespace declarations exceed the document parsed-payload budget",
+                               parent.getNodeLocation().value_or(FallbackRange())));
+  }
+  names.apply();
+  const std::span<const xml::XMLNewAttribute> declarations = names.movedRootDeclarations();
+  xml::ApplySourceEditResult result =
+      declarations.empty() ? document.insertNode(parent, node, reference)
+                           : document.moveNode(parent, node, reference, declarations);
+  if (!result.applied) {
+    names.restore();
+  }
+  return result;
+}
+
 }  // namespace
 
 bool SVGDocument::IsInSource(EntityHandle handle) {
@@ -2659,11 +3005,7 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
     if (IsInSource(element.handle_)) {
       if (std::optional<ParseDiagnostic> refusal =
               CheckAttributePayloadBudget(element, name, value)) {
-        xml::ApplySourceEditResult result;
-        result.applied = false;
-        result.scope = xml::ReparseScope::ElementSubtree;
-        result.diagnostic = std::move(refusal);
-        return result;
+        return RefusedEdit(*std::move(refusal));
       }
       components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
       xml::ApplySourceEditResult result = xmlDocument().setAttribute(*xmlNode, name, value);
@@ -2672,6 +3014,9 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
     }
   }
 
+  if (std::optional<ParseDiagnostic> refusal = CheckStylePayloadBudget(element, name, value)) {
+    return RefusedEdit(*std::move(refusal));
+  }
   xml::ApplySourceEditResult result;
   SVGElement mutableElement(element.handle_);
   result.diagnostic = setAttributeLikeParse(
@@ -2756,10 +3101,11 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
 xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
     const xml::XMLNode& parent, const xml::XMLNode& node,
     const std::optional<xml::XMLNode>& reference) {
-  // INVARIANT: Insert before the next element that is in the source, which has no position for any
-  // other. The order in the tree is corrected below.
+  // INVARIANT: The source has no position for a reference that is not in it, so this inserts before
+  // the next element that is, and then corrects the order in the tree.
   const std::optional<xml::XMLNode> sourceReference = FirstInSource(reference);
 
+  // INVARIANT: An element that is only in the tree is written to the source as a new element.
   const EntityHandle parentHandle = parent.entityHandle();
   const EntityHandle handle = node.entityHandle();
   const auto& tree = handle.get<donner::components::TreeComponent>();
@@ -2770,15 +3116,13 @@ xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
   if (treeOnlyParent != entt::null) {
     components::TreeMutation::Remove(handle);
   }
-  xml::XMLDocument document = xmlDocument();
   xml::ApplySourceEditResult result;
   {
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
-    result = document.insertNode(parent, node, sourceReference);
+    result = InsertNodeWithSvgNames(xmlDocument(), parent, node, sourceReference);
     applyXMLMutations(result);
   }
-  // INVARIANT: Do not take a diagnostic as a failure. An applied insertion can have one, such as
-  // for an invalid attribute.
+  // INVARIANT: An applied insertion can have a diagnostic, such as for an invalid attribute.
   const bool inserted = result.applied || !result.diagnostic;
   if (!inserted && treeOnlyParent != entt::null) {
     components::TreeMutation::UndoRemove(EntityHandle(*handle.registry(), treeOnlyParent), handle,
@@ -3345,11 +3689,9 @@ std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
     return diagnostic;
   }
 
-  if (std::optional<ParseDiagnostic> diagnostic =
-          ReserveProjectedAttributes(handle, mutation.node)) {
-    diagnostic->range = MutationRange(source(), mutation);
-    return diagnostic;
-  }
+  // INVARIANT: A removal only frees memory, so it is never refused. If the other attributes are
+  // still over the limit, the element keeps the charge that it had.
+  (void)ReserveProjectedAttributes(handle, mutation.node);
   element.removeAttributeFromXMLMutation(mutation.attributeName);
   std::optional<ParseDiagnostic> diagnostic =
       ApplyEditedTypedAttribute(element, mutation.attributeName);

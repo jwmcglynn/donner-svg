@@ -227,6 +227,10 @@ bool VisitCascadeImports(const StylesheetComponent& stylesheet, const DocumentLa
   return true;
 }
 
+struct ActiveRenderStyleWorkContext {
+  StyleResourceBudget* budget = nullptr;
+};
+
 StyleResourceBudget& GetStyleResourceBudget(Registry& registry) {
   if (registry.ctx().contains<StyleResourceBudget>()) {
     auto& budget = registry.ctx().get<StyleResourceBudget>();
@@ -243,6 +247,17 @@ StyleResourceBudget& GetStyleResourceBudget(Registry& registry) {
   const auto* occurrence = registry.ctx().find<ExternalUseStyleContext>();
   budget.setAggregateWorkBudget(occurrence ? occurrence->work.get() : nullptr);
   return budget;
+}
+
+/// Returns the active style work budget when inside an ActiveRegistryScope or ScopedOccurrenceWork,
+/// falling back to the registry's persistent style budget for standalone callers. The reference is
+/// valid while \p registry exists and that scope is open.
+StyleResourceBudget& GetOccurrencePseudoStyleBudget(Registry& registry UTILS_LIFETIME_BOUND) {
+  if (const auto* active = registry.ctx().find<ActiveRenderStyleWorkContext>();
+      active && active->budget) {
+    return *active->budget;
+  }
+  return GetStyleResourceBudget(registry);
 }
 
 StyleCascadeMetrics& GetStyleCascadeMetrics(Registry& registry) {
@@ -1663,11 +1678,26 @@ StyleResourceBudget::ActiveRegistryScope::ActiveRegistryScope(StyleResourceBudge
     animationBudget->resetContextualWork();
     animationBudget->setContextualWorkBudget(boundContextualWork_);
   }
+  auto* renderStyleWork = registry.ctx().find<ActiveRenderStyleWorkContext>();
+  hadRenderStyleWork_ = renderStyleWork != nullptr;
+  if (renderStyleWork) {
+    previousRenderStyleWork_ = std::exchange(renderStyleWork->budget, &budget_);
+  } else {
+    registry.ctx().emplace<ActiveRenderStyleWorkContext>(ActiveRenderStyleWorkContext{&budget_});
+  }
 }
 
 StyleResourceBudget::ActiveRegistryScope::~ActiveRegistryScope() {
   if (!inserted_) {
     return;
+  }
+  if (auto* renderStyleWork = registry_->ctx().find<ActiveRenderStyleWorkContext>();
+      renderStyleWork && renderStyleWork->budget == &budget_) {
+    if (hadRenderStyleWork_) {
+      renderStyleWork->budget = previousRenderStyleWork_;
+    } else {
+      registry_->ctx().erase<ActiveRenderStyleWorkContext>();
+    }
   }
   if (auto* context = registry_->ctx().find<AnimationContextualWorkContext>();
       context && context->budget == boundContextualWork_) {
@@ -1682,6 +1712,39 @@ StyleResourceBudget::ActiveRegistryScope::~ActiveRegistryScope() {
     animationBudget->setContextualWorkBudget(previousBudget_);
   }
   budget_.activeRegistries_.erase(registry_);
+}
+
+StyleResourceBudget::ScopedOccurrenceWork::ScopedOccurrenceWork(Registry& registry)
+    : registry_(&registry) {
+  auto* renderStyleWork = registry.ctx().find<ActiveRenderStyleWorkContext>();
+  if (renderStyleWork && renderStyleWork->budget != nullptr) {
+    return;
+  }
+  const StyleResourceBudget& documentBudget = GetStyleResourceBudget(registry);
+  budget_ = std::make_unique<StyleResourceBudget>(documentBudget.limits());
+  budget_->setAggregateWorkBudget(documentBudget.aggregateWork_);
+  active_ = true;
+  if (renderStyleWork) {
+    hadContext_ = true;
+    renderStyleWork->budget = budget_.get();
+  } else {
+    registry.ctx().emplace<ActiveRenderStyleWorkContext>(
+        ActiveRenderStyleWorkContext{budget_.get()});
+  }
+}
+
+StyleResourceBudget::ScopedOccurrenceWork::~ScopedOccurrenceWork() {
+  if (!active_ || registry_ == nullptr) {
+    return;
+  }
+  if (auto* renderStyleWork = registry_->ctx().find<ActiveRenderStyleWorkContext>();
+      renderStyleWork && renderStyleWork->budget == budget_.get()) {
+    if (hadContext_) {
+      renderStyleWork->budget = nullptr;
+    } else {
+      registry_->ctx().erase<ActiveRenderStyleWorkContext>();
+    }
+  }
 }
 
 namespace {
@@ -2927,7 +2990,7 @@ bool IsTextElement(const Registry& registry, Entity entity) {
 
 bool NeedsLazyTextPseudoStyles(const Registry& registry, Entity entity) {
   return IsTextElement(registry, entity) &&
-         !registry.all_of<ComputedTextPseudoStylesComponent>(entity) &&
+         !registry.any_of<ShadowEntityComponent, ComputedTextPseudoStylesComponent>(entity) &&
          HasAnyPseudoElementRules(registry);
 }
 
@@ -2955,7 +3018,9 @@ const ComputedStyleComponent& StyleSystem::computeStyle(EntityHandle handle,
   if (!alreadyComputed) {
     cascade.compute(handle.entity());
   }
-  if (IsTextElement(registry, handle.entity()) && handle.get<ComputedStyleComponent>().style) {
+  if (IsTextElement(registry, handle.entity()) &&
+      !registry.all_of<ShadowEntityComponent>(handle.entity()) &&
+      handle.get<ComputedStyleComponent>().style) {
     if (HasAnyPseudoElementRules(registry)) {
       ComputeTextSubtreeStyles(registry, handle.entity(),
                                [&](Entity desc) { cascade.compute(desc); });
@@ -5686,12 +5751,37 @@ void ApplyPseudoEffectiveLineHeightMetrics(const Registry& registry, Entity enti
   }
 }
 
+FontMetrics ResolveEffectivePseudoMetrics(
+    const Registry& registry, Entity entity, const PropertyRegistry& effectiveProps,
+    const Box2d& viewportBox, const FontMetrics* resolvedParentMetrics, double parentFontSizePx,
+    const StyleSystem::OccurrenceFontMetricsResolver* metricsResolver,
+    bool& resolvedFromPropertiesProvider) {
+  resolvedFromPropertiesProvider = false;
+  if (const auto* provider = registry.ctx().find<FontMetricsProvider>();
+      provider && provider->resolveForPropertiesReadOnly) {
+    resolvedFromPropertiesProvider = true;
+    if (metricsResolver != nullptr && *metricsResolver) {
+      return (*metricsResolver)(entity, effectiveProps, viewportBox);
+    }
+    return provider->resolveForPropertiesReadOnly(registry, entity, effectiveProps, viewportBox);
+  }
+  if (resolvedParentMetrics != nullptr) {
+    return *resolvedParentMetrics;
+  }
+  if (const auto* fallbackProvider = registry.ctx().find<FontMetricsProvider>();
+      fallbackProvider && fallbackProvider->resolveReadOnly) {
+    return fallbackProvider->resolveReadOnly(registry, entity, viewportBox);
+  }
+  return FontMetrics::DefaultsWithFontSize(parentFontSizePx);
+}
+
 /// Resolves font-metric inherited lengths on a text pseudo-element using the installed
 /// `FontMetricsProvider` against the pseudo-element's effective font properties.
 void ResolvePseudoFontMetricLengths(
     const Registry& registry, Entity entity, const PropertyRegistry& base,
     const RootFontEvalContext& rootCtx, const FontMetrics* resolvedParentMetrics,
-    double parentFontSizePx, std::optional<double> parentLineHeightPx, PropertyRegistry& filtered) {
+    double parentFontSizePx, std::optional<double> parentLineHeightPx, PropertyRegistry& filtered,
+    const StyleSystem::OccurrenceFontMetricsResolver* metricsResolver = nullptr) {
   if (!HasFontMetricInheritedLengths(filtered)) {
     return;
   }
@@ -5699,19 +5789,10 @@ void ResolvePseudoFontMetricLengths(
     fsState->present.store(true, std::memory_order_relaxed);
   }
   const PropertyRegistry effectiveProps = BuildEffectivePseudoFontProperties(base, filtered);
-  FontMetrics effectiveMetrics = FontMetrics::DefaultsWithFontSize(parentFontSizePx);
   bool resolvedFromPropertiesProvider = false;
-  if (const auto* provider = registry.ctx().find<FontMetricsProvider>();
-      provider && provider->resolveForPropertiesReadOnly) {
-    effectiveMetrics = provider->resolveForPropertiesReadOnly(registry, entity, effectiveProps,
-                                                              rootCtx.viewportBox);
-    resolvedFromPropertiesProvider = true;
-  } else if (resolvedParentMetrics != nullptr) {
-    effectiveMetrics = *resolvedParentMetrics;
-  } else if (const auto* fallbackProvider = registry.ctx().find<FontMetricsProvider>();
-             fallbackProvider && fallbackProvider->resolveReadOnly) {
-    effectiveMetrics = fallbackProvider->resolveReadOnly(registry, entity, rootCtx.viewportBox);
-  }
+  FontMetrics effectiveMetrics = ResolveEffectivePseudoMetrics(
+      registry, entity, effectiveProps, rootCtx.viewportBox, resolvedParentMetrics,
+      parentFontSizePx, metricsResolver, resolvedFromPropertiesProvider);
   effectiveMetrics.fontSize = filtered.fontSize.get().value().value;
   effectiveMetrics.rootFontSize = rootCtx.rootFontSizePx;
   ApplyPseudoEffectiveLineHeightMetrics(registry, entity, effectiveProps, rootCtx,
@@ -5723,8 +5804,10 @@ void ResolvePseudoFontMetricLengths(
 /// Resolves relative font properties (`font-size`, `line-height`, `font-weight`, `font-stretch`)
 /// and font-relative stroke/spacing/decoration lengths declared on a text pseudo-element against
 /// its inherited (originating element or `::first-line`) computed font.
-void ResolvePseudoRelativeFontProperties(const Registry& registry, Entity entity,
-                                         const PropertyRegistry& base, PropertyRegistry& filtered) {
+void ResolvePseudoRelativeFontProperties(
+    const Registry& registry, Entity entity, const PropertyRegistry& base,
+    PropertyRegistry& filtered,
+    const StyleSystem::OccurrenceFontMetricsResolver* metricsResolver = nullptr) {
   const bool hadFontSize = filtered.fontSize.isSpecified();
   const bool hadLineHeight = filtered.lineHeight.isSpecified();
   const auto* document = registry.ctx().find<SVGDocumentContext>();
@@ -5750,7 +5833,7 @@ void ResolvePseudoRelativeFontProperties(const Registry& registry, Entity entity
                            rootCtx.rootVertical, resolvedPtr);
   filtered.resolveTextDecorationThickness(rootCtx.rootFontSizePx);
   ResolvePseudoFontMetricLengths(registry, entity, base, rootCtx, resolvedPtr, parentFontSizePx,
-                                 parentLineHeightPx, filtered);
+                                 parentLineHeightPx, filtered, metricsResolver);
   if (!hadFontSize) {
     filtered.fontSize.state = PropertyState::NotSet;
     filtered.fontSize.value.reset();
@@ -6061,7 +6144,8 @@ bool HasUsablePathElementTextPath(EntityHandle handle, const PathComponent& path
   return dValue.has_value() && HasNonEmptyPathDataString(*dValue);
 }
 
-bool HasUsableReferencedTextPath(Registry& registry, const RcString& href) {
+bool HasUsableReferencedTextPath(Registry& registry, const RcString& href,
+                                 std::unordered_map<Entity, bool>* usablePathCache = nullptr) {
   if (href.empty()) {
     return false;
   }
@@ -6069,20 +6153,29 @@ bool HasUsableReferencedTextPath(Registry& registry, const RcString& href) {
   if (!resolved || !resolved->handle) {
     return false;
   }
+  const Entity target = resolved->handle.entity();
+  if (usablePathCache != nullptr) {
+    if (const auto found = usablePathCache->find(target); found != usablePathCache->end()) {
+      return found->second;
+    }
+  }
+  bool usable = false;
   if (const auto* pathComponent = resolved->handle.try_get<PathComponent>()) {
-    return HasUsablePathElementTextPath(resolved->handle, *pathComponent);
+    usable = HasUsablePathElementTextPath(resolved->handle, *pathComponent);
+  } else if (resolved->handle.any_of<RectComponent, CircleComponent, EllipseComponent,
+                                     LineComponent, PolyComponent>()) {
+    usable = HasUsableBasicShapeTextPath(resolved->handle);
+  } else if (const auto* computedPath = resolved->handle.try_get<ComputedPathComponent>()) {
+    usable = !computedPath->spline.empty();
   }
-  if (resolved->handle.any_of<RectComponent, CircleComponent, EllipseComponent, LineComponent,
-                              PolyComponent>()) {
-    return HasUsableBasicShapeTextPath(resolved->handle);
+  if (usablePathCache != nullptr) {
+    usablePathCache->emplace(target, usable);
   }
-  if (const auto* computedPath = resolved->handle.try_get<ComputedPathComponent>()) {
-    return !computedPath->spline.empty();
-  }
-  return false;
+  return usable;
 }
 
-bool IsHiddenTextPathForFirstLetter(Registry& registry, Entity current) {
+bool IsHiddenTextPathForFirstLetter(Registry& registry, Entity current,
+                                    std::unordered_map<Entity, bool>* usablePathCache = nullptr) {
   const auto* textPath = registry.try_get<TextPathComponent>(current);
   if (!textPath) {
     return false;
@@ -6095,7 +6188,7 @@ bool IsHiddenTextPathForFirstLetter(Registry& registry, Entity current) {
   if (textPath->inlinePath && !textPath->inlinePath->empty()) {
     return false;
   }
-  return !HasUsableReferencedTextPath(registry, textPath->href);
+  return !HasUsableReferencedTextPath(registry, textPath->href, usablePathCache);
 }
 
 bool CanCollectFirstLetterSpan(const Registry& registry, Entity current, std::size_t depth) {
@@ -6105,7 +6198,8 @@ bool CanCollectFirstLetterSpan(const Registry& registry, Entity current, std::si
 }
 
 bool IsHiddenSpanForFirstLetter(Registry& registry, Entity current,
-                                const ConditionalProcessingContext& conditionalContext) {
+                                const ConditionalProcessingContext& conditionalContext,
+                                std::unordered_map<Entity, bool>* usablePathCache) {
   if (const auto* style = registry.try_get<ComputedStyleComponent>(current);
       style && style->properties() && style->properties()->display.get().value() == Display::None) {
     return true;
@@ -6114,7 +6208,7 @@ bool IsHiddenSpanForFirstLetter(Registry& registry, Entity current,
       conditional && !EvaluateConditionalProcessing(*conditional, conditionalContext)) {
     return true;
   }
-  return IsHiddenTextPathForFirstLetter(registry, current);
+  return IsHiddenTextPathForFirstLetter(registry, current, usablePathCache);
 }
 
 Entity NextChildSplittingText(Registry& registry, Entity node, bool fromParent) {
@@ -6143,11 +6237,11 @@ struct FirstLetterFrame {
   Entity nextChild = entt::null;
 };
 
-FirstLetterVisitResult EnterFirstLetterFrame(
-    Registry& registry, FirstLetterFrame& frame,
-    const ConditionalProcessingContext& conditionalContext) {
+FirstLetterVisitResult EnterFirstLetterFrame(Registry& registry, FirstLetterFrame& frame,
+                                             const ConditionalProcessingContext& conditionalContext,
+                                             std::unordered_map<Entity, bool>* usablePathCache) {
   if (!CanCollectFirstLetterSpan(registry, frame.entity, frame.depth) ||
-      IsHiddenSpanForFirstLetter(registry, frame.entity, conditionalContext)) {
+      IsHiddenSpanForFirstLetter(registry, frame.entity, conditionalContext, usablePathCache)) {
     return FirstLetterVisitResult::Skip;
   }
   const auto& text = registry.get<TextComponent>(frame.entity);
@@ -6159,7 +6253,8 @@ FirstLetterVisitResult EnterFirstLetterFrame(
 }
 
 Entity FindFirstLetterContainingEntityIterative(
-    Registry& registry, Entity rootEntity, const ConditionalProcessingContext& conditionalContext) {
+    Registry& registry, Entity rootEntity, const ConditionalProcessingContext& conditionalContext,
+    std::unordered_map<Entity, bool>* usablePathCache) {
   std::vector<FirstLetterFrame> stack;
   stack.push_back(FirstLetterFrame{.entity = rootEntity, .depth = 0});
   bool initialized = false;
@@ -6168,7 +6263,7 @@ Entity FindFirstLetterContainingEntityIterative(
     FirstLetterFrame& frame = stack.back();
     if (!initialized) {
       const FirstLetterVisitResult result =
-          EnterFirstLetterFrame(registry, frame, conditionalContext);
+          EnterFirstLetterFrame(registry, frame, conditionalContext, usablePathCache);
       if (result == FirstLetterVisitResult::FoundHere) {
         return frame.entity;
       }
@@ -6205,7 +6300,9 @@ Entity FindFirstLetterContainingEntityIterative(
   return entt::null;
 }
 
-Entity FindFirstLetterContainingEntity(Registry& registry, Entity rootEntity) {
+Entity FindFirstLetterContainingEntity(
+    Registry& registry, Entity rootEntity,
+    std::unordered_map<Entity, bool>* usablePathCache = nullptr) {
   std::vector<RcString> defaultLanguages = {RcString("en")};
   std::vector<RcString> defaultExtensions;
   ConditionalProcessingContext conditionalContext{
@@ -6216,8 +6313,8 @@ Entity FindFirstLetterContainingEntity(Registry& registry, Entity rootEntity) {
     conditionalContext.userLanguages = documentContext->userLanguages;
     conditionalContext.supportedExtensions = documentContext->supportedExtensions;
   }
-  const Entity found =
-      FindFirstLetterContainingEntityIterative(registry, rootEntity, conditionalContext);
+  const Entity found = FindFirstLetterContainingEntityIterative(
+      registry, rootEntity, conditionalContext, usablePathCache);
   return found != entt::null ? found : rootEntity;
 }
 
@@ -6507,7 +6604,7 @@ std::shared_ptr<const CustomPropertyMap> BuildFirstLetterCustomProperties(
 
 void ComputeTextPseudoStylesForEntityWithLayers(
     Registry& registry, Entity entity, const std::shared_ptr<const DocumentLayerOrder>& layersPtr,
-    ParseWarningSink& warningSink) {
+    ParseWarningSink& warningSink, std::unordered_map<Entity, bool>* usablePathCache = nullptr) {
   const DocumentLayerOrder* layers = layersPtr.get();
   const auto* baseStyle = registry.try_get<ComputedStyleComponent>(entity);
   if (!baseStyle || !baseStyle->style) {
@@ -6522,7 +6619,7 @@ void ComputeTextPseudoStylesForEntityWithLayers(
       baseStyle->style->customProperties, layers, warningSink, &firstLineCustomProperties,
       &firstLineRaw);
 
-  const Entity containerEntity = FindFirstLetterContainingEntity(registry, entity);
+  const Entity containerEntity = FindFirstLetterContainingEntity(registry, entity, usablePathCache);
   const auto* containerStyle = registry.try_get<ComputedStyleComponent>(containerEntity);
   const ComputedStyleComponent& effectiveContainerStyle =
       (containerStyle && containerStyle->style) ? *containerStyle : *baseStyle;
@@ -6561,12 +6658,15 @@ void ComputeAllTextPseudoStyles(Registry& registry, ParseWarningSink& warningSin
     return;
   }
   const std::shared_ptr<const DocumentLayerOrder> layers = DocumentLayerOrder::Build(registry);
-  for (auto view = registry.view<const ElementTypeComponent, const ComputedStyleComponent>();
+  std::unordered_map<Entity, bool> usablePathCache;
+  for (auto view = registry.view<const ElementTypeComponent, const ComputedStyleComponent>(
+           entt::exclude<ShadowEntityComponent>);
        const Entity entity : view) {
     if (view.get<const ElementTypeComponent>(entity).type() != ElementType::Text) {
       continue;
     }
-    ComputeTextPseudoStylesForEntityWithLayers(registry, entity, layers, warningSink);
+    ComputeTextPseudoStylesForEntityWithLayers(registry, entity, layers, warningSink,
+                                               &usablePathCache);
   }
 }
 
@@ -6593,7 +6693,7 @@ bool ResolveOccurrencePseudoVariables(
   if (!rawLayer.hasPendingVariableDeclarations() && !HasLocalCustomProperties(rawLayer)) {
     return false;
   }
-  auto& styleBudget = GetStyleResourceBudget(registry);
+  auto& styleBudget = GetOccurrencePseudoStyleBudget(registry);
   if (styleBudget.rejected()) {
     return false;
   }
@@ -6712,17 +6812,106 @@ void ProjectResolvedPseudoLayerToMerged(const Registry& registry, Entity textRoo
   });
 }
 
+const std::bitset<PropertyRegistry::numProperties()>& OccurrencePseudoPaintOnlyMask() {
+  static const std::bitset<PropertyRegistry::numProperties()> kMask = []() {
+    std::bitset<PropertyRegistry::numProperties()> mask;
+    PropertyRegistry proto;
+    const auto tuple = proto.allProperties();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+      const void* ptr = static_cast<const void*>(&std::get<index.value>(tuple));
+      if (ptr == static_cast<const void*>(&proto.fill) ||
+          ptr == static_cast<const void*>(&proto.stroke)) {
+        mask.set(index.value);
+      }
+    });
+    return mask;
+  }();
+  return kMask;
+}
+
+const std::bitset<PropertyRegistry::numProperties()>& OccurrencePseudoFontContextMask() {
+  static const std::bitset<PropertyRegistry::numProperties()> kMask = []() {
+    std::bitset<PropertyRegistry::numProperties()> mask;
+    PropertyRegistry proto;
+    const std::array<const void*, 11> targets = {
+        &proto.fontSize,          &proto.lineHeight,
+        &proto.fontFamily,        &proto.fontWeight,
+        &proto.fontStyle,         &proto.fontStretch,
+        &proto.fontOpticalSizing, &proto.fontVariationSettings,
+        &proto.fontSizeAdjust,    &proto.writingMode,
+        &proto.textOrientation,
+    };
+    const auto tuple = proto.allProperties();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+      const void* ptr = static_cast<const void*>(&std::get<index.value>(tuple));
+      if (std::ranges::find(targets, ptr) != targets.end()) {
+        mask.set(index.value);
+      }
+    });
+    return mask;
+  }();
+  return kMask;
+}
+
+std::size_t SaturatingMulBytes(std::size_t count, std::size_t elemSize) {
+  if (elemSize == 0 || count <= std::numeric_limits<std::size_t>::max() / elemSize) {
+    return count * elemSize;
+  }
+  return std::numeric_limits<std::size_t>::max();
+}
+
+void AccumulateCopiedComplexPropertyWork(const StrokeDasharray& dashes, std::size_t& work,
+                                         std::size_t& bytes) {
+  work = SaturatingAddBytes(work, dashes.size());
+  bytes = SaturatingAddBytes(bytes, SaturatingMulBytes(dashes.size(), sizeof(Lengthd)));
+}
+
+void AccumulateCopiedComplexPropertyWork(const SmallVector<RcString, 1>& families,
+                                         std::size_t& work, std::size_t& bytes) {
+  work = SaturatingAddBytes(work, families.size());
+  bytes = SaturatingAddBytes(bytes, SaturatingMulBytes(families.size(), sizeof(RcString)));
+  for (const RcString& family : families) {
+    bytes = SaturatingAddBytes(bytes, family.size());
+  }
+}
+
+bool ChargeOccurrencePseudoStaticCopy(
+    StyleResourceBudget& budget, const PropertyRegistry& activeLayer,
+    const std::bitset<PropertyRegistry::numProperties()>& copyMask) {
+  std::size_t work = 1;
+  std::size_t bytes = 0;
+  const auto tuple = activeLayer.allProperties();
+  PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+    if (!copyMask.test(index.value)) {
+      return;
+    }
+    const auto& prop = std::get<index.value>(tuple);
+    if (!prop.isSpecified()) {
+      return;
+    }
+    if constexpr (std::is_same_v<std::decay_t<decltype(prop)>,
+                                 decltype(activeLayer.strokeDasharray)> ||
+                  std::is_same_v<std::decay_t<decltype(prop)>, decltype(activeLayer.fontFamily)>) {
+      if (const auto* stored = prop.getStoredValue()) {
+        AccumulateCopiedComplexPropertyWork(*stored, work, bytes);
+      }
+    }
+  });
+  return budget.reserveDeclarationApplication(work, bytes);
+}
+
 void ApplyRawPseudoLayerToOccurrence(
     Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity resolveEntity,
     const PropertyRegistry& resolveBase, const PropertyRegistry& rawLayer,
     const std::bitset<PropertyRegistry::numProperties()>& mask, bool allowAllResolvedVars,
     bool allowInheritedResolvedVars,
     std::shared_ptr<const CustomPropertyMap>& currentCustomProperties, PropertyRegistry& merged,
-    StyleSystem::OccurrencePseudoMetadata* outMeta, TextDecoration* outDecoration) {
+    StyleSystem::OccurrencePseudoMetadata* outMeta, TextDecoration* outDecoration,
+    const StyleSystem::OccurrenceFontMetricsResolver* metricsResolver = nullptr) {
   PropertyRegistry varResolved;
   const bool resolvedVars =
       ResolveOccurrencePseudoVariables(registry, rawLayer, currentCustomProperties, varResolved);
-  if (GetStyleResourceBudget(registry).rejected()) {
+  if (GetOccurrencePseudoStyleBudget(registry).rejected()) {
     return;
   }
   const PropertyRegistry& activeLayer = resolvedVars ? varResolved : rawLayer;
@@ -6733,14 +6922,21 @@ void ApplyRawPseudoLayerToOccurrence(
     RecordOccurrencePseudoDecoration(activeLayer, resolveBase, *outDecoration);
   }
 
+  const bool needsFontContext = (mask & ~OccurrencePseudoPaintOnlyMask()).any();
+  const auto copyMask = AllowedTextPseudoPropertyMask() &
+                        (needsFontContext ? (mask | OccurrencePseudoFontContextMask()) : mask);
+  if (!ChargeOccurrencePseudoStaticCopy(GetOccurrencePseudoStyleBudget(registry), activeLayer,
+                                        copyMask)) {
+    return;
+  }
+
   PropertyRegistry filtered;
   bool anySet = false;
-  const auto& allowedMask = AllowedTextPseudoPropertyMask();
   const auto rawTuple = activeLayer.allProperties();
   const auto baseTuple = resolveBase.allProperties();
   auto dstTuple = filtered.allPropertiesMutable();
   PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
-    if (!allowedMask.test(index.value)) {
+    if (!copyMask.test(index.value)) {
       return;
     }
     CopyAllowedPseudoProperty(std::get<index.value>(rawTuple), std::get<index.value>(baseTuple),
@@ -6749,7 +6945,10 @@ void ApplyRawPseudoLayerToOccurrence(
   if (!anySet) {
     return;
   }
-  ResolvePseudoRelativeFontProperties(registry, resolveEntity, resolveBase, filtered);
+  if (needsFontContext) {
+    ResolvePseudoRelativeFontProperties(registry, resolveEntity, resolveBase, filtered,
+                                        metricsResolver);
+  }
   ProjectResolvedPseudoLayerToMerged(registry, textRootEntity, spanSourceEntity, filtered, mask,
                                      resolvedVars, allowAllResolvedVars, allowInheritedResolvedVars,
                                      merged, outMeta);
@@ -6786,7 +6985,7 @@ std::shared_ptr<const CustomPropertyMap> ReplayOccurrenceCustomPropertyChain(
   if (chain.empty()) {
     return currentMap;
   }
-  auto& styleBudget = GetStyleResourceBudget(registry);
+  auto& styleBudget = GetOccurrencePseudoStyleBudget(registry);
   if (styleBudget.rejected()) {
     return nullptr;
   }
@@ -6835,7 +7034,8 @@ std::shared_ptr<const CustomPropertyMap> ApplyOccurrenceFirstLineLayer(
     const PropertyRegistry& firstLineRaw,
     const std::bitset<PropertyRegistry::numProperties()>& firstLineMask,
     const DocumentLayerOrder* layers, PropertyRegistry& merged,
-    StyleSystem::OccurrencePseudoMetadata* outMeta) {
+    StyleSystem::OccurrencePseudoMetadata* outMeta,
+    const StyleSystem::OccurrenceFontMetricsResolver* metricsResolver = nullptr) {
   const bool isRootSpan = spanSourceEntity == textRootEntity;
   std::vector<Entity> occChain;
   Entity occRootEntity = styleEntity;
@@ -6849,13 +7049,13 @@ std::shared_ptr<const CustomPropertyMap> ApplyOccurrenceFirstLineLayer(
                                                     firstLineRaw.hasPendingVariableDeclarations());
   auto currentCustomProperties =
       EntityCustomProperties(registry, needsRootCustomProps ? occRootEntity : styleEntity);
-  ApplyRawPseudoLayerToOccurrence(registry, textRootEntity, spanSourceEntity, occRootEntity,
-                                  firstLineBase, firstLineRaw, firstLineMask,
-                                  /*allowAllResolvedVars=*/isRootSpan,
-                                  /*allowInheritedResolvedVars=*/!isRootSpan,
-                                  currentCustomProperties, merged, outMeta,
-                                  outMeta ? &outMeta->firstLineDecoration : nullptr);
-  if (GetStyleResourceBudget(registry).rejected()) {
+  ApplyRawPseudoLayerToOccurrence(
+      registry, textRootEntity, spanSourceEntity, occRootEntity, firstLineBase, firstLineRaw,
+      firstLineMask,
+      /*allowAllResolvedVars=*/isRootSpan,
+      /*allowInheritedResolvedVars=*/!isRootSpan, currentCustomProperties, merged, outMeta,
+      outMeta ? &outMeta->firstLineDecoration : nullptr, metricsResolver);
+  if (GetOccurrencePseudoStyleBudget(registry).rejected()) {
     return nullptr;
   }
   if (!needsRootCustomProps) {
@@ -6880,28 +7080,47 @@ void StyleSystem::computeTextPseudoStylesForEntity(Registry& registry, Entity en
   ComputeTextPseudoStylesForEntityWithLayers(registry, entity, layers, warningSink);
 }
 
-PropertyRegistry StyleSystem::resolveOccurrencePseudoStyle(
+bool StyleSystem::isHiddenTextPathForFirstLetter(
+    Registry& registry, Entity entity, std::unordered_map<Entity, bool>* usablePathCache) {
+  return IsHiddenTextPathForFirstLetter(registry, entity, usablePathCache);
+}
+
+bool StyleSystem::reserveOccurrenceTextCopy(Registry& registry, std::size_t bytes) {
+  return GetOccurrencePseudoStyleBudget(registry).reserveOccurrenceTextCopy(bytes);
+}
+
+std::optional<PropertyRegistry> StyleSystem::tryResolveOccurrencePseudoStyle(
     Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
     const PropertyRegistry& occurrenceStyle, bool hasFirstLine, bool hasFirstLetter,
     const std::bitset<PropertyRegistry::numProperties()>& firstLineMask,
     const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask,
-    OccurrencePseudoMetadata* outMeta) {
+    OccurrencePseudoMetadata* outMeta, const OccurrenceFontMetricsResolver* metricsResolver) {
   if (outMeta != nullptr) {
     *outMeta = OccurrencePseudoMetadata{};
   }
-  PropertyRegistry merged = occurrenceStyle;
   if (GetStyleResourceBudget(registry).rejected()) {
-    return merged;
+    return std::nullopt;
+  }
+  auto& styleBudget = GetOccurrencePseudoStyleBudget(registry);
+  if (styleBudget.rejected()) {
+    return std::nullopt;
   }
   const auto* pseudo = registry.try_get<ComputedTextPseudoStylesComponent>(textRootEntity);
   if (!pseudo) {
-    return merged;
+    return std::nullopt;
   }
+  const std::size_t baseCopyBytes =
+      SaturatingAddBytes(sizeof(PropertyRegistry), occurrenceStyle.complexPropertyBytes());
+  if (!styleBudget.reserveGeneratedDeclarationWork(0, baseCopyBytes)) {
+    (void)styleBudget.reserveDeclarationApplication(0, baseCopyBytes);
+    return std::nullopt;
+  }
+  PropertyRegistry merged = occurrenceStyle;
   std::shared_ptr<const CustomPropertyMap> currentCustomProperties;
   if (hasFirstLine && pseudo->firstLineRaw) {
     currentCustomProperties = ApplyOccurrenceFirstLineLayer(
         registry, textRootEntity, spanSourceEntity, styleEntity, *pseudo->firstLineRaw,
-        firstLineMask, pseudo->documentLayerOrder.get(), merged, outMeta);
+        firstLineMask, pseudo->documentLayerOrder.get(), merged, outMeta, metricsResolver);
   } else {
     currentCustomProperties = EntityCustomProperties(registry, styleEntity);
   }
@@ -6910,9 +7129,21 @@ PropertyRegistry StyleSystem::resolveOccurrencePseudoStyle(
         registry, textRootEntity, spanSourceEntity, styleEntity, merged, *pseudo->firstLetterRaw,
         firstLetterMask, /*allowAllResolvedVars=*/true, /*allowInheritedResolvedVars=*/true,
         currentCustomProperties, merged, outMeta,
-        outMeta ? &outMeta->firstLetterDecoration : nullptr);
+        outMeta ? &outMeta->firstLetterDecoration : nullptr, metricsResolver);
   }
   return merged;
+}
+
+PropertyRegistry StyleSystem::resolveOccurrencePseudoStyle(
+    Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
+    const PropertyRegistry& occurrenceStyle, bool hasFirstLine, bool hasFirstLetter,
+    const std::bitset<PropertyRegistry::numProperties()>& firstLineMask,
+    const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask,
+    OccurrencePseudoMetadata* outMeta, const OccurrenceFontMetricsResolver* metricsResolver) {
+  std::optional<PropertyRegistry> resolved = tryResolveOccurrencePseudoStyle(
+      registry, textRootEntity, spanSourceEntity, styleEntity, occurrenceStyle, hasFirstLine,
+      hasFirstLetter, firstLineMask, firstLetterMask, outMeta, metricsResolver);
+  return resolved ? std::move(*resolved) : PropertyRegistry(occurrenceStyle);
 }
 
 void StyleSystem::computeAllStyles(Registry& registry, ParseWarningSink& warningSink,

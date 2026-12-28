@@ -524,8 +524,8 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             "launches-browser,-manual,-perf,-requires_metal_toolchain,-ci-remote-gpu,-editor-wasm-package,-fuzz_soak",
             self._tag_filters(browser, hosted),
         )
-        [command] = self._phase_commands("macos", "browser_test")
-        self.assertEqual(command[-2:], [lanes.BROWSER_STALL[0], "@selected_targets"])
+        for command in self._phase_commands("macos", "browser_test"):
+            self.assertEqual(command[-2:], [lanes.BROWSER_STALL[0], "@selected_targets"])
         # Every step that reacts to a failed test step also reacts to the browser phase.
         for step in ("Upload Bazel test failure artifacts", "Collect browser stall system log",
                      "Upload browser stall system log", "Detect browser GPU acquisition failure"):
@@ -535,6 +535,24 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         # Other jobs keep their own scheduling.
         for job in ("linux", "linux-self-hosted"):
             self.assertNotIn("launches-browser", self._job_body(job), job)
+
+    def test_hosted_browser_tests_find_the_configuration_their_build_analyzed(self):
+        # A `test:` line of .bazelrc does not reach `bazel build`. An option of the configuration
+        # that only one of the two commands gets makes the test command analyze the selection
+        # again, beside its first browser.
+        build, test = self._expanded_commands("macos", "browser_test")
+        self.assertEqual(["bazelisk", "build"], build[:2])
+        self.assertEqual(["tools/ci_bazel_test.sh", "bazelisk", "test"], test[:3])
+        # What is reported and which tests run are not part of the configuration.
+        separate = ("--build_event_json_file=", "--test_output=", "--test_tag_filters=")
+        def configuration(options):
+            return [option for option in options if not option.startswith(separate)]
+        self.assertEqual(configuration(build[2:]), configuration(test[3:]))
+        self.assertIn("--test_env=DONNER_CI_MACOS_LANE=hosted", build)
+        always = [option for line in self.bazelrc.splitlines() if line.startswith("test ")
+                  for option in line.split()[1:]]
+        self.assertTrue(always)
+        self.assertEqual([], configuration(always))
 
     def test_native_browser_roots_join_the_same_iteration_as_the_selected_darwin_build(self):
         step = self._mixed_step()

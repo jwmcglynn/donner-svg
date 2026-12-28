@@ -133,6 +133,7 @@ std::optional<Box2d> SVGImageElement::computedBounds() const {
 
 std::optional<Box2d> SVGImageElement::worldBounds() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle_.registry());
   std::ignore = computedBounds();
   const std::optional<Box2d> bounds = components::ShapeSystem().getShapeWorldBounds(handle_);
   if (!bounds.has_value() || bounds->isEmpty()) {

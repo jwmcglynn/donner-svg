@@ -1143,6 +1143,7 @@ Vector2i LayoutSystem::calculateCanvasScaledDocumentSize(Registry& registry,
 }
 
 Transform2d LayoutSystem::getRawEntityFromParentTransform(EntityHandle entity) {
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*entity.registry());
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   const ComputedStyleComponent& style =
       components::StyleSystem().computeStyle(entity, disabledSink);
@@ -1616,10 +1617,12 @@ bool LayoutSystem::establishesViewport(ElementType type) {
 
 std::optional<Transform2d> LayoutSystem::getNearestViewportFromEntityTransform(
     EntityHandle entity) {
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*entity.registry());
   return ComposeDocumentTreeTransform(*this, entity, /*stopAtNearestViewport=*/true);
 }
 
 std::optional<Transform2d> LayoutSystem::getCanvasFromEntityTransform(EntityHandle entity) {
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*entity.registry());
   return ComposeDocumentTreeTransform(*this, entity, /*stopAtNearestViewport=*/false);
 }
 

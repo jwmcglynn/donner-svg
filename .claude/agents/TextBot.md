@@ -65,8 +65,8 @@ tests that run under plain `bazel test //...` (see the `donner-build-test` skill
 - `WoffParser.{h,cc}` + `WoffFont.h` — WOFF **1.0** (and raw TTF/OTF passthrough). Used in all text
   tiers. Fuzzed (`tests/WoffParser_fuzzer.cc`, owned by ParserBot).
 - `Woff2Parser.{h,cc}` — WOFF2, delegating to the Google woff2 library (decode-only). The target is
-  `text_full`-gated in `BUILD.bazel` so BCR consumers never resolve `@woff2`. **No fuzzer exists for
-  the WOFF2 path** — flag that to ParserBot when it matters.
+  `text_full`-gated in `BUILD.bazel`, so it adds `@woff2` only to builds with full text. **No fuzzer
+  exists for the WOFF2 path** — flag that to ParserBot when it matters.
 - `donner/css/FontFace.h` — `@font-face` rule representation. CSSBot owns the cascade side; you own
   the font-loading semantics.
 

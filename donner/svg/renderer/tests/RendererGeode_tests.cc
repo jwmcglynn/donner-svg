@@ -1118,9 +1118,13 @@ TEST_F(RendererGeodeTest, FilterChunkBoundaryInsideAFrameClosesBuffersWithoutSub
       << "the graph's passes must still be spread across several command buffers";
 }
 
-/// Draws a filter whose chunks pass the most command buffers one submission carries, so the
-/// frame has to split. The graph is ordinary; what multiplies its passes is the small working
-/// tile the caller sets on the engine, which keeps the document (and the case) small.
+/// Command buffers one submission carries in the cases that force a frame to split.
+constexpr std::size_t kSplitCommandBuffers = 16;
+
+/// Draws a filter whose chunks pass \ref kSplitCommandBuffers, so the frame has to split once the
+/// caller sets that as the most command buffers one submission carries. The graph is ordinary; what
+/// multiplies its passes is the small working tile the caller sets on the engine, which keeps the
+/// document (and the case) small.
 /// @param renderer Renderer with an open frame, on a device whose maximum tile extent is small.
 void DrawFilterGraphPastTheSubmissionBound(RendererGeode& renderer) {
   using namespace components;
@@ -1147,6 +1151,7 @@ TEST_F(RendererGeodeTest, AFramePastTheSubmissionBoundSplitsAndStillRenders) {
   ASSERT_THAT(device, testing::NotNull());
   device->filterEngine().setMaximumTileExtentForTesting(16);
   RendererGeode renderer(device);
+  renderer.setMaximumCommandBuffersPerSubmissionForTesting(kSplitCommandBuffers);
   beginFrame(renderer);
   ASSERT_THAT(device->counters(), testing::NotNull());
   const geode::GeodeCounters* counters = device->counters();
@@ -1155,7 +1160,7 @@ TEST_F(RendererGeodeTest, AFramePastTheSubmissionBoundSplitsAndStillRenders) {
   renderer.endFrame();
 
   EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
-  EXPECT_THAT(counters->commandBuffers, testing::Gt(16u))
+  EXPECT_THAT(counters->commandBuffers, testing::Gt(kSplitCommandBuffers))
       << "the fixture must actually pass the bound, or it pins nothing";
   EXPECT_THAT(counters->submits, testing::Gt(1u))
       << "a frame past the bound splits across submissions rather than handing the backend a "
@@ -1222,6 +1227,7 @@ TEST_F(RendererGeodeTest, AFrameSplitTakesTheCrossSubmitCompletionWait) {
   }
   device->filterEngine().setMaximumTileExtentForTesting(16);
   RendererGeode renderer(device);
+  renderer.setMaximumCommandBuffersPerSubmissionForTesting(kSplitCommandBuffers);
   beginFrame(renderer);
   ASSERT_THAT(device->counters(), testing::NotNull());
   const geode::GeodeCounters* counters = device->counters();
@@ -1303,6 +1309,31 @@ INSTANTIATE_TEST_SUITE_P(EveryPopThatRetires, FrameEncoderCloseFailureTest,
                          [](const testing::TestParamInfo<const char*>& info) {
                            return std::string(info.param);
                          });
+
+/// An encoder that refused its first operation holds no command, like one that was never used, but
+/// everything recorded after the refusal is missing. The layer's pop has to abandon the frame.
+TEST_F(RendererGeodeTest, ARefusedFirstOperationAbandonsTheFrame) {
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+  beginFrame(renderer);
+  ASSERT_THAT(device->counters(), testing::NotNull());
+  const geode::GeodeCounters* counters = device->counters();
+  renderer.injectFrameFirstOperationErrorForTesting();
+
+  renderer.pushIsolatedLayer(0.8, MixBlendMode::Normal);
+  renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+  renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
+  renderer.popIsolatedLayer();
+
+  EXPECT_THAT(renderer.deviceLost(), testing::IsTrue());
+  EXPECT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::IsFalse());
+
+  renderer.endFrame();
+
+  EXPECT_THAT(counters->submits, testing::Eq(0u));
+  EXPECT_THAT(renderer.takeSnapshot().empty(), testing::IsTrue());
+}
 
 /// Splitting a frame mid-frame for a memory-limited filter budget has two ways to leave it with
 /// no encoder: the retire it starts with, and its own close. The caller reads a refusal as "no
@@ -12543,6 +12574,68 @@ TEST_F(RendererGeodeTest, SharedSurfacesMatchOneSurfacePerUse) {
       << "the scene's surfaces are not shared, so this compares nothing new";
   editor::tests::CompareBitmapToBitmap(reusing.takeSnapshot(), singleUse.takeSnapshot(),
                                        "shared_surfaces",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// Where a frame splits its submission changes how it reaches the queue, never its pixels. Command
+/// buffers that each go alone, a frame that splits once or twice, and the backend's own limit all
+/// draw the same image. The scene nests masks in masks, layers and a filter, and puts a layer, a
+/// clip, a filter and a pattern in a mask, so a pass often samples what an earlier submission drew.
+TEST_F(RendererGeodeTest, SubmissionBoundariesDoNotChangePixels) {
+  std::string source = SiblingGroupsSource(
+      8, [](int i) { return "<g mask=\"url(#" + std::string(i % 2 == 0 ? "m" : "m2") + ")\">"; });
+  source.erase(source.size() - std::string_view("</svg>").size());
+  source += R"svg(
+      <filter id="f"><feOffset dx="3" dy="2"/></filter>
+      <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse">
+        <rect width="4" height="8" fill="yellow"/>
+      </pattern>
+      <g mask="url(#m)">
+        <g mask="url(#m2)"><rect x="20" y="70" width="60" height="40" fill="orange"/></g>
+        <g opacity="0.5"><rect x="60" y="60" width="60" height="40" fill="cyan"/></g>
+        <g clip-path="url(#c)"><rect x="40" y="80" width="60" height="40" fill="white"/></g>
+        <g filter="url(#f)"><rect x="100" y="90" width="30" height="30" fill="black"/></g>
+        <rect x="140" y="90" width="40" height="30" fill="url(#p)"/>
+      </g>
+      <g filter="url(#f)">
+        <g mask="url(#m)"><rect x="150" y="70" width="50" height="40" fill="purple"/></g>
+      </g>
+      <g opacity="0.8">
+        <g mask="url(#m)"><rect x="190" y="70" width="60" height="40" fill="lime"/></g>
+      </g>
+      <g style="mix-blend-mode: multiply">
+        <g mask="url(#m)"><rect x="200" y="10" width="50" height="80" fill="yellow"/></g>
+      </g>
+    </svg>)svg";
+  SVGDocument document = ParseDocumentOrFail(source);
+
+  RendererGeode eachAlone = createRenderer();
+  eachAlone.setMaximumCommandBuffersPerSubmissionForTesting(1);
+  eachAlone.draw(document);
+  const geode::GeodeCounters aloneCounters = eachAlone.lastFrameTimings().counters;
+  const RendererBitmap expected = eachAlone.takeSnapshot();
+  ASSERT_THAT(expected.empty(), testing::IsFalse());
+
+  RendererGeode split = createRenderer();
+  split.setMaximumCommandBuffersPerSubmissionForTesting(kSplitCommandBuffers);
+  split.draw(document);
+  const geode::GeodeCounters splitCounters = split.lastFrameTimings().counters;
+  EXPECT_THAT(splitCounters.commandBuffers, testing::Eq(aloneCounters.commandBuffers));
+  ASSERT_THAT(splitCounters.submits, testing::Gt(1u));
+  ASSERT_THAT(splitCounters.submits, testing::Lt(aloneCounters.submits));
+  editor::tests::CompareBitmapToBitmap(split.takeSnapshot(), expected, "split_submissions",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  RendererGeode byDefault = createRenderer();
+  byDefault.draw(document);
+  const geode::GeodeCounters defaultCounters = byDefault.lastFrameTimings().counters;
+  EXPECT_THAT(defaultCounters.commandBuffers, testing::Eq(aloneCounters.commandBuffers));
+  if (sharedDevice()->isVulkan()) {
+    ASSERT_THAT(defaultCounters.commandBuffers, testing::Le(64u))
+        << "premise: the scene fits in one submission on Vulkan";
+    EXPECT_THAT(defaultCounters.submits, testing::Eq(1u));
+  }
+  editor::tests::CompareBitmapToBitmap(byDefault.takeSnapshot(), expected, "default_submissions",
                                        editor::tests::PixelmatchIdentityParams());
 }
 

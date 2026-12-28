@@ -1,6 +1,7 @@
 #include "donner/svg/ElementClone.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <numeric>
 #include <optional>
@@ -110,6 +111,14 @@ void CopyComponent(EntityHandle source, EntityHandle target) {
   }
 }
 
+using CopyFunction = void (*)(EntityHandle source, EntityHandle target);
+
+template <typename... Components>
+constexpr std::array<CopyFunction, sizeof...(Components)> CopyFunctions(
+    entt::type_list<Components...>) {
+  return {&CopyComponent<Components>...};
+}
+
 void CopyAttributes(EntityHandle source, EntityHandle target) {
   const auto* attributes = source.try_get<donner::components::AttributesComponent>();
   if (attributes == nullptr) {
@@ -119,6 +128,24 @@ void CopyAttributes(EntityHandle source, EntityHandle target) {
   for (const xml::XMLQualifiedNameRef& name : attributes->attributes()) {
     targetAttributes.setAttribute(*target.registry(), name, attributes->getAttribute(name).value());
   }
+}
+
+/// The text of the `<style>` element \p source. The parser leaves text that is not CSS only in the
+/// tree, not in \p stylesheet.
+RcString StyleText(EntityHandle source, const components::StylesheetComponent& stylesheet) {
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(source);
+  if (stylesheet.isCssType() || !node) {
+    return stylesheet.text;
+  }
+  std::string text;
+  for (std::optional<xml::XMLNode> child = node->firstChild(); child;
+       child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
+      const RcString value = child->value().value_or(RcString());
+      text.append(value.data(), value.size());
+    }
+  }
+  return RcString(text);
 }
 
 /// Parse the contents again, since the source map of the original does not apply to the copy.
@@ -132,9 +159,9 @@ bool CopyStylesheet(EntityHandle source, EntityHandle target, bool copyText) {
   const RcString type = stylesheet->type;
   const RcString media = stylesheet->media;
   const bool disabled = stylesheet->disabled;
-  // Set type before setContents so non-CSS <style> uses the non-CSS budget path.
+  // INVARIANT: The type is set before the contents, since it selects how they are charged.
   components::GetOrCreateStylesheet(target).type = type;
-  const RcString textToCopy = copyText ? stylesheet->text : RcString();
+  const RcString textToCopy = copyText ? StyleText(source, *stylesheet) : RcString();
   style->setContents(textToCopy);
   auto& targetStylesheet = components::GetOrCreateStylesheet(target);
   const bool accepted = textToCopy.empty() || targetStylesheet.text == textToCopy;
@@ -198,12 +225,16 @@ void CloneDirectTextChild(xml::XMLDocument& document, EntityHandle clone, Entity
 }  // namespace
 
 bool CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
-  // A running animation can keep its value in place of the authored one.
+  // INVARIANT: A running animation can keep its value in place of the authored one. Without the
+  // restore, the copy would get the animated value.
   components::RestoreAnimationPresentationForMutation(*source.registry(), source.entity());
 
-  [&]<typename... Components>(entt::type_list<Components...>) {
-    (CopyComponent<Components>(source, target), ...);
-  }(AuthoredComponents{});
+  // INVARIANT: The functions are called through a table. The linker inlines small functions that
+  // have only one direct call, and this function would become too large for the browser package.
+  static constexpr auto kCopyFunctions = CopyFunctions(AuthoredComponents{});
+  for (const CopyFunction copy : kCopyFunctions) {
+    copy(source, target);
+  }
   CopyAttributes(source, target);
   if (target.get<components::ElementTypeComponent>().type() == ElementType::Use) {
     RetargetUseFromAttributes(target);

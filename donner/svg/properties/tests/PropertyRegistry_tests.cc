@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <initializer_list>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -138,6 +139,10 @@ TEST(PropertyRegistryTest, KeywordValuesExposeSupportedSpellings) {
               testing::ElementsAreArray(PropertyRegistry::keywordValues("fill")));
   EXPECT_THAT(PropertyRegistry::keywordValues("white-space"), testing::Contains("pre-wrap"));
   EXPECT_THAT(PropertyRegistry::keywordValues("word-wrap"), testing::Contains("anywhere"));
+  EXPECT_THAT(PropertyRegistry::keywordValues("vertical-align"),
+              testing::UnorderedElementsAre("baseline", "text-bottom", "alphabetic", "ideographic",
+                                            "middle", "central", "mathematical", "text-top", "sub",
+                                            "super", "first", "last"));
   EXPECT_THAT(PropertyRegistry::keywordValues("opacity"), testing::IsEmpty());
   EXPECT_THAT(PropertyRegistry::keywordValues("--custom"), testing::IsEmpty());
   EXPECT_THAT(PropertyRegistry::keywordValues("unknown"), testing::IsEmpty());
@@ -3397,6 +3402,150 @@ TEST(PropertyRegistry, PaintReferenceTransformOriginAndFilterFunctionEdges) {
     registry.parseStyle("filter: url(#a) ");
     EXPECT_THAT(*registry.filter.getStoredValue(), testing::ElementsAre(FilterReferenceIs("#a")));
   }
+}
+
+TEST(PropertyRegistry, VerticalAlignSetsBothLonghands) {
+  struct TestCase {
+    std::string_view value;
+    DominantBaseline alignment;
+    Lengthd shift;
+  };
+  const Lengthd kNoShift(0, Lengthd::Unit::None);
+  const Lengthd kSuper(0.4, Lengthd::Unit::Em);
+  for (const auto& [value, alignment, shift] : std::initializer_list<TestCase>{
+           {"baseline", DominantBaseline::Auto, kNoShift},
+           {"text-bottom", DominantBaseline::TextBottom, kNoShift},
+           {"alphabetic", DominantBaseline::Alphabetic, kNoShift},
+           {"ideographic", DominantBaseline::Ideographic, kNoShift},
+           {"middle", DominantBaseline::Middle, kNoShift},
+           {"central", DominantBaseline::Central, kNoShift},
+           {"mathematical", DominantBaseline::Mathematical, kNoShift},
+           {"text-top", DominantBaseline::TextTop, kNoShift},
+           {"sub", DominantBaseline::Auto, Lengthd(-0.33, Lengthd::Unit::Em)},
+           {"super", DominantBaseline::Auto, kSuper},
+           {"-3px", DominantBaseline::Auto, Lengthd(-3, Lengthd::Unit::Px)},
+           {"25%", DominantBaseline::Auto, Lengthd(0.25, Lengthd::Unit::Em)},
+           {"0", DominantBaseline::Auto, kNoShift},
+           {"calc(1px + 2px)", DominantBaseline::Auto, Lengthd(3, Lengthd::Unit::Px)},
+           {"first", DominantBaseline::Auto, kNoShift},
+           {"last", DominantBaseline::Auto, kNoShift},
+           {"middle super", DominantBaseline::Middle, kSuper},
+           {"2px text-top", DominantBaseline::TextTop, Lengthd(2, Lengthd::Unit::Px)},
+           {"SUPER Last Middle", DominantBaseline::Middle, kSuper},
+       }) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("alignment-baseline: hanging; baseline-shift: 9px");
+    registry.parseStyle("vertical-align: " + std::string(value));
+    EXPECT_THAT(registry.alignmentBaseline.get(), Optional(alignment));
+    EXPECT_THAT(registry.baselineShift.get(), Optional(shift));
+    EXPECT_THAT(SpecifiedProperties(registry),
+                testing::UnorderedElementsAre("alignment-baseline", "baseline-shift"));
+  }
+}
+
+// Legacy SVG keywords belong to the longhands only, and `top`, `center` and `bottom` are not
+// supported by `baseline-shift`. A value with an invalid part must not set the valid part.
+TEST(PropertyRegistry, VerticalAlignDropsInvalidDeclarationsWhole) {
+  for (const std::string_view value : {"text-before-edge",
+                                       "text-after-edge",
+                                       "before-edge",
+                                       "after-edge",
+                                       "hanging",
+                                       "auto",
+                                       "top",
+                                       "center",
+                                       "bottom",
+                                       "middle top",
+                                       "first bottom",
+                                       "first last",
+                                       "last last",
+                                       "middle central",
+                                       "baseline baseline",
+                                       "sub super",
+                                       "2px 3px",
+                                       "super 2px",
+                                       "5",
+                                       "middle 5",
+                                       "2deg",
+                                       "super, middle",
+                                       "super inherit",
+                                       "middle unknown"}) {
+    SCOPED_TRACE(value);
+    const css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("vertical-align: " + std::string(value)).at(0);
+    EXPECT_FALSE(PropertyRegistry::supportsDeclaration(declaration));
+
+    PropertyRegistry registry;
+    registry.parseStyle("alignment-baseline: central; baseline-shift: 9px");
+    EXPECT_THAT(registry.parseProperty(declaration, Specificity::Override()),
+                Optional(testing::Field("reason", &ParseDiagnostic::reason,
+                                        Eq(RcString("Invalid vertical-align value")))));
+    EXPECT_THAT(registry.alignmentBaseline.get(), Optional(DominantBaseline::Central));
+    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(9, Lengthd::Unit::Px)));
+  }
+
+  PropertyRegistry empty;
+  EXPECT_THAT(empty.parseProperty(css::Declaration(RcString("vertical-align")), Specificity()),
+              testing::Ne(std::nullopt));
+  EXPECT_THAT(SpecifiedProperties(empty), testing::IsEmpty());
+}
+
+TEST(PropertyRegistry, VerticalAlignCascadesPerLonghand) {
+  struct TestCase {
+    std::string_view style;
+    DominantBaseline alignment;
+    Lengthd shift;
+  };
+  const Lengthd kTwoPx(2, Lengthd::Unit::Px);
+  const Lengthd kSuper(0.4, Lengthd::Unit::Em);
+  for (const auto& [style, alignment, shift] : std::initializer_list<TestCase>{
+           {"vertical-align: middle super; baseline-shift: 2px", DominantBaseline::Middle, kTwoPx},
+           {"alignment-baseline: middle; baseline-shift: 2px; vertical-align: super",
+            DominantBaseline::Auto, kSuper},
+           {"baseline-shift: 2px !important; vertical-align: middle super",
+            DominantBaseline::Middle, kTwoPx},
+           {"vertical-align: middle super !important; alignment-baseline: central; "
+            "baseline-shift: 2px",
+            DominantBaseline::Middle, kSuper},
+           {"vertical-align: middle super !important; vertical-align: 2px",
+            DominantBaseline::Middle, kSuper},
+       }) {
+    SCOPED_TRACE(style);
+    PropertyRegistry registry;
+    registry.parseStyle(style);
+    EXPECT_THAT(registry.alignmentBaseline.get(), Optional(alignment));
+    EXPECT_THAT(registry.baselineShift.get(), Optional(shift));
+  }
+}
+
+TEST(PropertyRegistry, VerticalAlignCssWideKeywordsApplyToBothLonghands) {
+  PropertyRegistry parent;
+  parent.parseStyle("vertical-align: middle super");
+  for (const std::string_view value : {"inherit", "initial", "unset"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle("vertical-align: central 2px; vertical-align: " + std::string(value));
+    const PropertyRegistry computed = registry.inheritFrom(parent);
+    const bool inherits = value == "inherit";
+    EXPECT_THAT(computed.alignmentBaseline.get(),
+                Optional(inherits ? DominantBaseline::Middle : DominantBaseline::Auto));
+    EXPECT_THAT(computed.baselineShift.get(), Optional(inherits ? Lengthd(0.4, Lengthd::Unit::Em)
+                                                                : Lengthd(0, Lengthd::Unit::None)));
+  }
+
+  const PropertyRegistry undeclared = PropertyRegistry().inheritFrom(parent);
+  EXPECT_THAT(undeclared.alignmentBaseline.get(), Optional(DominantBaseline::Auto));
+  EXPECT_THAT(undeclared.baselineShift.get(), Optional(Lengthd(0, Lengthd::Unit::None)));
+}
+
+// SVG 2 lists both longhands as presentation attributes, but not the shorthand.
+TEST(PropertyRegistry, VerticalAlignIsNotAPresentationAttribute) {
+  PropertyRegistry registry;
+  EXPECT_THAT(registry.parsePresentationAttribute("vertical-align", "super"), ParseResultIs(false));
+  EXPECT_EQ(registry.numPropertiesSet(), 0);
+  EXPECT_FALSE(PropertyRegistry::isPresentationAttributeName("vertical-align"));
+  EXPECT_THAT(PropertyRegistry::propertyNames(), Contains(std::string_view("vertical-align")));
 }
 
 TEST(PropertyRegistry, BaselineShiftSpacingAndDasharray) {

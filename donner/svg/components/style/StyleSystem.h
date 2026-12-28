@@ -8,12 +8,16 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/FileOffset.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/RelativeLengthMetrics.h"
+#include "donner/base/Utils.h"
 #include "donner/base/VectorSet.h"
 #include "donner/css/Color.h"
 #include "donner/css/Declaration.h"
@@ -98,6 +102,8 @@ public:
   static constexpr std::size_t kMaximumComplexPropertyBytes = 64 * 1024 * 1024;
   /// Default maximum path bytes external-use measurement retains in one frame.
   static constexpr std::size_t kMaximumExternalMeasureGeometryBytes = 32 * 1024 * 1024;
+  /// Default maximum bytes of text copied to measure `<use>` occurrences that wrap a first line.
+  static constexpr std::size_t kMaximumOccurrenceTextCopyBytes = 32 * 1024 * 1024;
 
   /// Independent cascade, traversal, and retained-property limits.
   struct Limits {
@@ -117,6 +123,8 @@ public:
     std::size_t externalMeasureEntities = kMaximumRuleElementMatches;
     /// Maximum path bytes retained per frame by external-use content measured for host effects.
     std::size_t externalMeasureGeometryBytes = kMaximumExternalMeasureGeometryBytes;
+    /// Maximum bytes of text copied to measure `<use>` occurrences that wrap a first line.
+    std::size_t occurrenceTextCopyBytes = kMaximumOccurrenceTextCopyBytes;
 
     /// Compare every work and retained-resource ceiling.
     bool operator==(const Limits&) const = default;
@@ -180,6 +188,9 @@ public:
     requested.externalMeasureGeometryBytes =
         std::min(requested.externalMeasureGeometryBytes,
                  limits_.externalMeasureGeometryBytes - externalMeasureGeometryBytes_);
+    requested.occurrenceTextCopyBytes =
+        std::min(requested.occurrenceTextCopyBytes,
+                 limits_.occurrenceTextCopyBytes - occurrenceTextCopyBytes_);
     requested.complexPropertyBytes = limits_.complexPropertyBytes;
     return requested;
   }
@@ -198,6 +209,7 @@ public:
         externalMeasureGeometryBytes_(other.externalMeasureGeometryBytes_),
         externalMeasureGeometryComparisons_(other.externalMeasureGeometryComparisons_),
         externalMeasureGeometryExhausted_(other.externalMeasureGeometryExhausted_),
+        occurrenceTextCopyBytes_(other.occurrenceTextCopyBytes_),
         externalResourceWarning_(other.externalResourceWarning_),
         variableLimitWarning_(other.variableLimitWarning_),
         aggregateWork_(other.aggregateWork_),
@@ -215,6 +227,7 @@ public:
     other.externalMeasureGeometryBytes_ = 0;
     other.externalMeasureGeometryComparisons_ = 0;
     other.externalMeasureGeometryExhausted_ = false;
+    other.occurrenceTextCopyBytes_ = 0;
   }
   StyleResourceBudget& operator=(StyleResourceBudget&&) = delete;
 
@@ -262,6 +275,37 @@ public:
     std::shared_ptr<AnimationContextualWorkBudget> boundContextualWork_;
     std::shared_ptr<AnimationContextualWorkBudget> previousContext_;
     std::shared_ptr<AnimationContextualWorkBudget> previousBudget_;
+    bool hadRenderStyleWork_ = false;
+    StyleResourceBudget* previousRenderStyleWork_ = nullptr;
+  };
+
+  /**
+   * One allowance for the pseudo-element styles that a whole query or preparation resolves for
+   * `<use>` occurrences, and for the text that it copies to find their first lines. Open it once,
+   * where the query starts, and not in code that runs for each text or element: every outermost
+   * scope starts a new allowance. Inside an enclosing scope or
+   * \ref ActiveRegistryScope it does nothing, so the work counts against the outer one.
+   *
+   * Work outside any scope is charged to the document's own budget. When an allowance is used up,
+   * the remaining occurrences are measured without their pseudo-element styles, as in a draw.
+   */
+  class ScopedOccurrenceWork {
+  public:
+    /**
+     * Begin an allowance with the limits of the document's budget, if none is active.
+     * @param registry Mutable storage protected by the caller's document access. Must outlive
+     *   this scope.
+     */
+    explicit ScopedOccurrenceWork(Registry& registry UTILS_LIFETIME_BOUND);
+    ~ScopedOccurrenceWork();
+    ScopedOccurrenceWork(const ScopedOccurrenceWork&) = delete;
+    ScopedOccurrenceWork& operator=(const ScopedOccurrenceWork&) = delete;
+
+  private:
+    Registry* registry_ = nullptr;
+    std::unique_ptr<StyleResourceBudget> budget_;
+    bool active_ = false;
+    bool hadContext_ = false;
   };
 
   /**
@@ -331,6 +375,21 @@ public:
     return externalMeasureGeometryExhausted_;
   }
 
+  /**
+   * Admit the text copy that finding the first line of one `<use>` occurrence needs. A refusal
+   * leaves the counters and all other style work unchanged.
+   * @param bytes Bytes of the copied text.
+   * @return True when the bytes fit the remaining allowance.
+   */
+  [[nodiscard]] bool reserveOccurrenceTextCopy(std::size_t bytes) {
+    if (bytes > limits_.occurrenceTextCopyBytes - occurrenceTextCopyBytes_ ||
+        (aggregateWork_ && !aggregateWork_->reserveOccurrenceTextCopy(bytes))) {
+      return false;
+    }
+    occurrenceTextCopyBytes_ += bytes;
+    return true;
+  }
+
   /// Count one full comparison of a measured path against a retained path copy.
   void noteExternalMeasureGeometryComparison() { ++externalMeasureGeometryComparisons_; }
 
@@ -390,6 +449,7 @@ public:
     externalMeasureGeometryBytes_ = 0;
     externalMeasureGeometryComparisons_ = 0;
     externalMeasureGeometryExhausted_ = false;
+    occurrenceTextCopyBytes_ = 0;
     externalResourceWarning_ = false;
     variableLimitWarning_ = false;
   }
@@ -556,6 +616,7 @@ private:
   std::size_t externalMeasureGeometryBytes_ = 0;
   std::size_t externalMeasureGeometryComparisons_ = 0;
   bool externalMeasureGeometryExhausted_ = false;
+  std::size_t occurrenceTextCopyBytes_ = 0;
   bool externalResourceWarning_ = false;
   bool variableLimitWarning_ = false;
   StyleResourceBudget* aggregateWork_ = nullptr;
@@ -835,6 +896,11 @@ public:
     TextDecoration firstLetterDecoration = TextDecoration::None;  ///< `::first-letter` decoration.
   };
 
+  /// Optional caller-supplied font-metric lookup for occurrence pseudo-style resolution so
+  /// repeated spans and `<use>` occurrences reuse the caller's font-metric cache.
+  using OccurrenceFontMetricsResolver =
+      std::function<FontMetrics(Entity, const PropertyRegistry&, const Box2d&)>;
+
   /**
    * Re-resolves `::first-line` and/or `::first-letter` pseudo-element overrides against a `<use>`
    * occurrence's style so relative font sizes, font-relative lengths, and `inherit` values evaluate
@@ -850,6 +916,7 @@ public:
    * @param firstLineMask Properties overridden by `::first-line` on this span.
    * @param firstLetterMask Properties overridden by `::first-letter` on this span.
    * @param outMeta Optional output for occurrence-resolved opacity and paint override flags.
+   * @param metricsResolver Optional cached font-metric resolver for effective pseudo properties.
    * @return Merged PropertyRegistry with pseudo overrides resolved against \p occurrenceStyle.
    */
   static PropertyRegistry resolveOccurrencePseudoStyle(
@@ -857,7 +924,35 @@ public:
       const PropertyRegistry& occurrenceStyle, bool hasFirstLine, bool hasFirstLetter,
       const std::bitset<PropertyRegistry::numProperties()>& firstLineMask,
       const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask,
-      OccurrencePseudoMetadata* outMeta = nullptr);
+      OccurrencePseudoMetadata* outMeta = nullptr,
+      const OccurrenceFontMetricsResolver* metricsResolver = nullptr);
+
+  /**
+   * Same as \ref resolveOccurrencePseudoStyle, except it charges the base registry copy against
+   * the active render operation's \ref StyleResourceBudget when inside an
+   * \ref StyleResourceBudget::ActiveRegistryScope or \ref StyleResourceBudget::ScopedOccurrenceWork
+   * (falling back to the document's budget for standalone callers) before copying \p
+   * occurrenceStyle, and returns `std::nullopt` without copying when rejected or when no pseudo
+   * styles exist.
+   */
+  static std::optional<PropertyRegistry> tryResolveOccurrencePseudoStyle(
+      Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
+      const PropertyRegistry& occurrenceStyle, bool hasFirstLine, bool hasFirstLetter,
+      const std::bitset<PropertyRegistry::numProperties()>& firstLineMask,
+      const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask,
+      OccurrencePseudoMetadata* outMeta = nullptr,
+      const OccurrenceFontMetricsResolver* metricsResolver = nullptr);
+
+  /**
+   * Charge the text copy that finding the first line of one `<use>` occurrence needs to the same
+   * allowance as \ref tryResolveOccurrencePseudoStyle. If it is refused, measure the occurrence
+   * without its pseudo-element styles.
+   *
+   * @param registry Registry of the measured text.
+   * @param bytes Bytes of the copied text.
+   * @return True when the bytes fit the remaining allowance.
+   */
+  [[nodiscard]] static bool reserveOccurrenceTextCopy(Registry& registry, std::size_t bytes);
 
   /**
    * Computes the style for all entities in the registry.
@@ -1106,6 +1201,12 @@ public:
 
   /// Comparable order inputs for local geometry and paint, or nullopt for a nonlocal style.
   static std::optional<uint32_t> retainedStyleOrder(const Registry& registry, Entity entity);
+
+  /// Returns true if \p entity is a `<textPath>` whose subtree cannot participate in
+  /// `::first-letter` (invalid nesting, missing source, or unresolved/empty target geometry).
+  static bool isHiddenTextPathForFirstLetter(
+      Registry& registry, Entity entity,
+      std::unordered_map<Entity, bool>* usablePathCache = nullptr);
 
   /**
    * Invalidate the full style and reparse attributes.

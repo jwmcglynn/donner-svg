@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -72,7 +73,9 @@
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextCopyBytes.h"
 #include "donner/svg/components/text/TextRootComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/core/Overflow.h"
@@ -97,6 +100,267 @@ namespace donner::svg {
 using renderer_detail::RendererFilterImageCacheKey;
 using renderer_detail::RendererFilterImageDocumentRevision;
 using renderer_detail::RendererFilterPreparedImage;
+
+/// Normalizes `-0.0` to `+0.0` for cache-key equality and hashing.
+double NormalizeCacheZero(double value) {
+  return value == 0.0 ? 0.0 : value;
+}
+
+/// Returns whether every value in \p values is finite (rejecting NaN and infinity).
+bool AreAllFinite(std::initializer_list<double> values) {
+  return std::ranges::all_of(values, [](double value) { return std::isfinite(value); });
+}
+
+/// Frame-scoped cache of resolved decoration font metrics and used fonts, keyed canonically
+/// across spans and `<use>` occurrences so repeated decorated spans avoid rescanning font lists.
+struct DecorationFontCache {
+  static constexpr std::size_t kMaxEntries = 2048;
+
+  struct ResolvedEntry {
+    FontMetrics metrics;
+    std::optional<ResolvedTextFont> font;
+    bool hasMetrics = false;
+    bool hasFont = false;
+  };
+
+  struct BaseMetricsKey {
+    double fontSize = 12.0;
+    double rootFontSize = 12.0;
+    bool hasLhPx = false;
+    double lhPx = 0.0;
+    bool hasRootLhPx = false;
+    double rootLhPx = 0.0;
+    double exUnitInEm = 0.5;
+    double capUnitInEm = 0.7;
+    double chUnitInEm = 0.5;
+    double icUnitInEm = 1.0;
+    double rootExUnitInEm = 0.5;
+    double rootCapUnitInEm = 0.7;
+    double rootChUnitInEm = 0.5;
+    double rootIcUnitInEm = 1.0;
+    bool rootVerticalWritingMode = false;
+    bool hasViewport = false;
+    double viewportW = 0.0;
+    double viewportH = 0.0;
+    bool operator==(const BaseMetricsKey&) const = default;
+  };
+
+  struct DocumentContextKey {
+    const components::ComputedStyle* rootStyle = nullptr;
+    bool hasAutoViewport = false;
+    double autoViewportW = 0.0;
+    double autoViewportH = 0.0;
+    bool operator==(const DocumentContextKey&) const = default;
+  };
+
+  struct CanonicalKey {
+    const Registry* registry = nullptr;
+    DocumentContextKey docContext;
+    const SmallVector<RcString, 1>* fontFamilies = nullptr;
+    Entity parentRelativeProvider = entt::null;
+    double fontSizeValue = 0.0;
+    Lengthd::Unit fontSizeUnit = Lengthd::Unit::None;
+    LineHeight::Kind lineHeightKind = LineHeight::Kind::Normal;
+    double lineHeightValue = 0.0;
+    Lengthd::Unit lineHeightUnit = Lengthd::Unit::None;
+    int fontWeight = 400;
+    FontStyle fontStyle = FontStyle::Normal;
+    int fontStretch = 100;
+    bool fontOpticalSizing = true;
+    bool hasFontSizeAdjust = false;
+    double fontSizeAdjust = 0.0;
+    WritingMode writingMode = WritingMode::HorizontalTb;
+    TextOrientation textOrientation = TextOrientation::Mixed;
+    double viewBoxMinX = 0.0;
+    double viewBoxMinY = 0.0;
+    double viewBoxMaxX = 0.0;
+    double viewBoxMaxY = 0.0;
+    BaseMetricsKey baseMetrics;
+    bool operator==(const CanonicalKey&) const = default;
+  };
+
+  struct EntityKey {
+    const Registry* registry = nullptr;
+    DocumentContextKey docContext;
+    Entity provider = entt::null;
+    double viewBoxMinX = 0.0;
+    double viewBoxMinY = 0.0;
+    double viewBoxMaxX = 0.0;
+    double viewBoxMaxY = 0.0;
+    BaseMetricsKey baseMetrics;
+    bool operator==(const EntityKey&) const = default;
+  };
+
+  static void combineHash(std::size_t& seed, std::size_t value) noexcept {
+    seed ^= value + 0x9e3779b9u + (seed << 6) + (seed >> 2);
+  }
+
+  static void combineBaseMetricsHash(std::size_t& h, const BaseMetricsKey& key) noexcept {
+    combineHash(h, std::hash<double>()(key.fontSize));
+    combineHash(h, std::hash<double>()(key.rootFontSize));
+    combineHash(h, std::hash<double>()(key.lhPx));
+    combineHash(h, std::hash<double>()(key.rootLhPx));
+    combineHash(h, std::hash<double>()(key.exUnitInEm));
+    combineHash(h, std::hash<double>()(key.capUnitInEm));
+    combineHash(h, std::hash<double>()(key.chUnitInEm));
+    combineHash(h, std::hash<double>()(key.icUnitInEm));
+    combineHash(h, std::hash<double>()(key.rootExUnitInEm));
+    combineHash(h, std::hash<double>()(key.rootCapUnitInEm));
+    combineHash(h, std::hash<double>()(key.rootChUnitInEm));
+    combineHash(h, std::hash<double>()(key.rootIcUnitInEm));
+    combineHash(h, static_cast<std::size_t>(key.rootVerticalWritingMode) |
+                       (static_cast<std::size_t>(key.hasViewport) << 1) |
+                       (static_cast<std::size_t>(key.hasLhPx) << 2) |
+                       (static_cast<std::size_t>(key.hasRootLhPx) << 3));
+    combineHash(h, std::hash<double>()(key.viewportW));
+    combineHash(h, std::hash<double>()(key.viewportH));
+  }
+
+  static void combineDocContextHash(std::size_t& h, const DocumentContextKey& key) noexcept {
+    combineHash(h, std::hash<const components::ComputedStyle*>()(key.rootStyle));
+    combineHash(h, static_cast<std::size_t>(key.hasAutoViewport));
+    combineHash(h, std::hash<double>()(key.autoViewportW));
+    combineHash(h, std::hash<double>()(key.autoViewportH));
+  }
+
+  struct CanonicalKeyHash {
+    std::size_t operator()(const CanonicalKey& key) const noexcept {
+      std::size_t h = std::hash<const Registry*>()(key.registry);
+      combineDocContextHash(h, key.docContext);
+      combineHash(h, std::hash<const SmallVector<RcString, 1>*>()(key.fontFamilies));
+      combineHash(h, std::hash<Entity>()(key.parentRelativeProvider));
+      combineHash(h, std::hash<double>()(key.fontSizeValue));
+      combineHash(h, static_cast<std::size_t>(key.fontSizeUnit));
+      combineHash(h, static_cast<std::size_t>(key.lineHeightKind));
+      combineHash(h, std::hash<double>()(key.lineHeightValue));
+      combineHash(h, static_cast<std::size_t>(key.lineHeightUnit));
+      combineHash(h, std::hash<int>()(key.fontWeight));
+      combineHash(h, static_cast<std::size_t>(key.fontStyle));
+      combineHash(h, std::hash<int>()(key.fontStretch));
+      combineHash(h, static_cast<std::size_t>(key.fontOpticalSizing) |
+                         (static_cast<std::size_t>(key.hasFontSizeAdjust) << 1));
+      combineHash(h, std::hash<double>()(key.fontSizeAdjust));
+      combineHash(h, static_cast<std::size_t>(key.writingMode));
+      combineHash(h, static_cast<std::size_t>(key.textOrientation));
+      combineHash(h, std::hash<double>()(key.viewBoxMinX));
+      combineHash(h, std::hash<double>()(key.viewBoxMinY));
+      combineHash(h, std::hash<double>()(key.viewBoxMaxX));
+      combineHash(h, std::hash<double>()(key.viewBoxMaxY));
+      combineBaseMetricsHash(h, key.baseMetrics);
+      return h;
+    }
+  };
+
+  struct EntityKeyHash {
+    std::size_t operator()(const EntityKey& key) const noexcept {
+      std::size_t h = std::hash<const Registry*>()(key.registry);
+      combineDocContextHash(h, key.docContext);
+      combineHash(h, std::hash<Entity>()(key.provider));
+      combineHash(h, std::hash<double>()(key.viewBoxMinX));
+      combineHash(h, std::hash<double>()(key.viewBoxMinY));
+      combineHash(h, std::hash<double>()(key.viewBoxMaxX));
+      combineHash(h, std::hash<double>()(key.viewBoxMaxY));
+      combineBaseMetricsHash(h, key.baseMetrics);
+      return h;
+    }
+  };
+
+  struct CanonicalEntry {
+    std::weak_ptr<const SmallVector<RcString, 1>> familiesGuard;
+    std::weak_ptr<const components::ComputedStyle> rootStyleGuard;
+    ResolvedEntry value;
+  };
+
+  struct EntityEntry {
+    std::weak_ptr<const components::ComputedStyle> rootStyleGuard;
+    ResolvedEntry value;
+  };
+
+  std::unordered_map<CanonicalKey, CanonicalEntry, CanonicalKeyHash> canonical;
+  std::unordered_map<EntityKey, EntityEntry, EntityKeyHash> entities;
+  /// Searches of a full map for expired entries, over the lifetime of the cache.
+  std::size_t sweeps = 0;
+  bool canonicalSwept = false;  ///< Whether \ref hasRoom searched \ref canonical.
+  bool entitiesSwept = false;   ///< Whether \ref hasRoom searched \ref entities.
+
+  /// Returns whether \p map can take another entry. A full map first drops the entries that
+  /// \p isExpired selects, but only once until \ref eraseRegistry or \ref clear: text with more
+  /// elements than entries would otherwise search the whole map for each of them.
+  template <typename Map, typename IsExpired>
+  bool hasRoom(Map& map, bool& swept, const IsExpired& isExpired) {
+    if (map.size() >= kMaxEntries && !swept) {
+      swept = true;
+      ++sweeps;
+      std::erase_if(map, isExpired);
+    }
+    return map.size() < kMaxEntries;
+  }
+
+  /// Looks up or inserts a bounded canonical entry guarded by \p families and \p rootStyle, or
+  /// returns null if the cache is full. The entry belongs to this cache and is valid until the next
+  /// call, \ref eraseRegistry or \ref clear.
+  ResolvedEntry* getOrInsertCanonical(
+      const CanonicalKey& key, const std::shared_ptr<const SmallVector<RcString, 1>>& families,
+      const std::shared_ptr<const components::ComputedStyle>& rootStyle) UTILS_LIFETIME_BOUND {
+    if (const auto it = canonical.find(key); it != canonical.end()) {
+      if (it->second.familiesGuard.lock() == families &&
+          it->second.rootStyleGuard.lock() == rootStyle) {
+        return &it->second.value;
+      }
+      canonical.erase(it);
+    }
+    if (!hasRoom(canonical, canonicalSwept, [](const auto& item) {
+          return item.second.familiesGuard.expired() ||
+                 (item.first.docContext.rootStyle != nullptr &&
+                  item.second.rootStyleGuard.expired());
+        })) {
+      return nullptr;
+    }
+    auto [it, inserted] = canonical.emplace(key, CanonicalEntry{families, rootStyle, {}});
+    (void)inserted;
+    return &it->second.value;
+  }
+
+  /// Looks up or inserts a bounded entity-keyed entry guarded by \p rootStyle, or returns null if
+  /// the cache is full. The entry belongs to this cache and is valid until the next call, \ref
+  /// eraseRegistry or \ref clear.
+  ResolvedEntry* getOrInsertEntity(
+      const EntityKey& key,
+      const std::shared_ptr<const components::ComputedStyle>& rootStyle) UTILS_LIFETIME_BOUND {
+    if (const auto it = entities.find(key); it != entities.end()) {
+      if (it->second.rootStyleGuard.lock() == rootStyle) {
+        return &it->second.value;
+      }
+      entities.erase(it);
+    }
+    if (!hasRoom(entities, entitiesSwept, [](const auto& item) {
+          return item.first.docContext.rootStyle != nullptr && item.second.rootStyleGuard.expired();
+        })) {
+      return nullptr;
+    }
+    auto [it, inserted] = entities.emplace(key, EntityEntry{rootStyle, {}});
+    (void)inserted;
+    return &it->second.value;
+  }
+
+  /// Drops cached decoration entries belonging to \p registry.
+  void eraseRegistry(const Registry* registry) {
+    std::erase_if(canonical,
+                  [registry](const auto& item) { return item.first.registry == registry; });
+    std::erase_if(entities,
+                  [registry](const auto& item) { return item.first.registry == registry; });
+    canonicalSwept = false;
+    entitiesSwept = false;
+  }
+
+  /// Clears all cached decoration entries for a new frame.
+  void clear() {
+    canonical.clear();
+    entities.clear();
+    canonicalSwept = false;
+    entitiesSwept = false;
+  }
+};
 
 struct RendererDriverTextFrameCache {
   struct Group {
@@ -127,6 +391,10 @@ struct RendererDriverTextFrameCache {
   /// The number of each document whose text this driver drew, for \ref
   /// components::SpanPatternSlotId.
   std::unordered_map<const Registry*, std::uint32_t> spanPatternDocuments;
+  /// Resolved decoration font metrics and used fonts reused across spans and occurrences.
+  DecorationFontCache decorationFonts;
+  /// Bytes reserved for local \ref components::ComputedTextComponent copies in this frame.
+  std::size_t localTextCopyBytes = 0;
 
   /// Forget what the previous frame prepared and numbered.
   void clearFrame() {
@@ -134,6 +402,8 @@ struct RendererDriverTextFrameCache {
     shadowStyles.clear();
     hostFonts.clear();
     spanPatternDocuments.clear();
+    decorationFonts.clear();
+    localTextCopyBytes = 0;
   }
 
   /// The first span pattern slot of \p instance in \p registry's document. An instance that
@@ -647,12 +917,16 @@ components::ResolvedPaintServer ResolveExternalSpanPaint(Registry& registry, boo
 
 /// Resolve decoration metrics only when the text engine is available for this draw.
 std::optional<ResolvedTextFont> ResolveDecorationFont(Registry& registry, Entity source,
+                                                      const PropertyRegistry* fontOverride,
                                                       const Box2d& viewBox,
                                                       const FontMetrics& fontMetrics) {
   const auto* engine = registry.ctx().find<TextEngine>();
-  return engine ? std::optional(
-                      engine->resolveUsedFont(EntityHandle(registry, source), viewBox, fontMetrics))
-                : std::nullopt;
+  if (!engine) {
+    return std::nullopt;
+  }
+  return fontOverride != nullptr
+             ? engine->resolveUsedFont(*fontOverride, viewBox, fontMetrics)
+             : engine->resolveUsedFont(EntityHandle(registry, source), viewBox, fontMetrics);
 }
 
 /// How a span's ancestors, up to its text root, decide which instance paints it and how much
@@ -774,64 +1048,593 @@ std::optional<std::uint64_t> ResolveDecorationPatternSlot(
   return SpanPatternSlot(patternSlots, resolved, forStroke, SpanPatternSourceForPaint(localPaint));
 }
 
+std::size_t DecorationFontFamilyPropertyIndex() {
+  static const std::size_t kIndex = []() {
+    PropertyRegistry proto;
+    std::size_t found = 0;
+    const auto tuple = proto.allProperties();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+      if (static_cast<const void*>(&std::get<index.value>(tuple)) ==
+          static_cast<const void*>(&proto.fontFamily)) {
+        found = index.value;
+      }
+    });
+    return found;
+  }();
+  return kIndex;
+}
+
+bool HasStaticPseudoFontFamilyLayer(const std::shared_ptr<const PropertyRegistry>& rawLayer,
+                                    const std::shared_ptr<const PropertyRegistry>& resolvedLayer) {
+  return resolvedLayer && resolvedLayer->fontFamily.isSpecified() && rawLayer &&
+         rawLayer->fontFamily.state == PropertyState::Set &&
+         !rawLayer->unparsedProperties.contains("font-family");
+}
+
+std::shared_ptr<const SmallVector<RcString, 1>> AliasStoredFontFamilies(
+    const std::shared_ptr<const PropertyRegistry>& owner) {
+  if (!owner) {
+    return nullptr;
+  }
+  const auto* stored = owner->fontFamily.getStoredValue();
+  return stored ? std::shared_ptr<const SmallVector<RcString, 1>>(owner, stored) : nullptr;
+}
+
+std::shared_ptr<const SmallVector<RcString, 1>> AliasProviderFontFamilies(
+    const components::ComputedStyleComponent* providerStyle) {
+  if (!providerStyle || !providerStyle->style) {
+    return nullptr;
+  }
+  const auto* stored = providerStyle->style->properties.fontFamily.getStoredValue();
+  return stored ? std::shared_ptr<const SmallVector<RcString, 1>>(providerStyle->style, stored)
+                : nullptr;
+}
+
+std::shared_ptr<const SmallVector<RcString, 1>> SelectPseudoFamilyOwner(
+    bool isOccurrence, const std::shared_ptr<const PropertyRegistry>& rawLayer,
+    const std::shared_ptr<const PropertyRegistry>& resolvedLayer) {
+  if (!isOccurrence || HasStaticPseudoFontFamilyLayer(rawLayer, resolvedLayer)) {
+    return AliasStoredFontFamilies(resolvedLayer);
+  }
+  return nullptr;
+}
+
+/// Per-`resolvePerSpanStyles` cache of occurrence pseudo-decoration merges and pointer fast paths,
+/// backed by the frame-scoped \ref DecorationFontCache.
+struct SpanDecorationDrawCache {
+  using PseudoPropertyMask = components::ComputedTextComponent::TextSpan::PseudoPropertyMask;
+
+  /// Constructor. \p frame must outlive this cache.
+  explicit SpanDecorationDrawCache(DecorationFontCache& frame UTILS_LIFETIME_BOUND)
+      : frameCache(frame) {}
+
+  struct OverrideKey {
+    Entity provider = entt::null;
+    const PropertyRegistry* overrideProps = nullptr;
+    bool operator==(const OverrideKey&) const = default;
+  };
+
+  struct OverrideKeyHash {
+    std::size_t operator()(const OverrideKey& key) const noexcept {
+      std::size_t h = std::hash<Entity>()(key.provider);
+      DecorationFontCache::combineHash(h, std::hash<const PropertyRegistry*>()(key.overrideProps));
+      return h;
+    }
+  };
+
+  struct OccurrenceKey {
+    Entity styleEntity = entt::null;
+    Entity sourceEntity = entt::null;
+    Entity provider = entt::null;
+    bool isFirstLine = false;
+    bool applyFirstLine = false;
+    PseudoPropertyMask firstLineMask;
+    PseudoPropertyMask firstLetterMask;
+    bool operator==(const OccurrenceKey&) const = default;
+  };
+
+  struct OccurrenceKeyHash {
+    std::size_t operator()(const OccurrenceKey& key) const noexcept {
+      std::size_t h = std::hash<Entity>()(key.styleEntity);
+      DecorationFontCache::combineHash(h, std::hash<Entity>()(key.sourceEntity));
+      DecorationFontCache::combineHash(h, std::hash<Entity>()(key.provider));
+      DecorationFontCache::combineHash(h, static_cast<std::size_t>(key.isFirstLine) |
+                                              (static_cast<std::size_t>(key.applyFirstLine) << 1));
+      DecorationFontCache::combineHash(h, std::hash<PseudoPropertyMask>()(key.firstLineMask));
+      DecorationFontCache::combineHash(h, std::hash<PseudoPropertyMask>()(key.firstLetterMask));
+      return h;
+    }
+  };
+
+  struct OccurrenceEntry {
+    std::optional<PropertyRegistry> mergedStyle;
+    Entity provider = entt::null;
+    bool overridesFill = false;
+    bool overridesStroke = false;
+    bool valid = false;
+  };
+
+  struct PaintStyleKey {
+    Entity sourceEntity = entt::null;
+    Entity styleEntity = entt::null;
+    bool hasFirstLine = false;
+    bool hasFirstLetter = false;
+    PseudoPropertyMask firstLineMask;
+    PseudoPropertyMask firstLetterMask;
+    bool operator==(const PaintStyleKey&) const = default;
+  };
+
+  struct PaintStyleKeyHash {
+    std::size_t operator()(const PaintStyleKey& key) const noexcept {
+      std::size_t h = std::hash<Entity>()(key.sourceEntity);
+      DecorationFontCache::combineHash(h, std::hash<Entity>()(key.styleEntity));
+      DecorationFontCache::combineHash(h, static_cast<std::size_t>(key.hasFirstLine) |
+                                              (static_cast<std::size_t>(key.hasFirstLetter) << 1));
+      DecorationFontCache::combineHash(h, std::hash<PseudoPropertyMask>()(key.firstLineMask));
+      DecorationFontCache::combineHash(h, std::hash<PseudoPropertyMask>()(key.firstLetterMask));
+      return h;
+    }
+  };
+
+  struct PaintStyleEntry {
+    std::optional<PropertyRegistry> mergedStyle;
+    std::optional<double> pseudoOpacity;
+    bool overridesFill = false;
+    bool overridesStroke = false;
+  };
+
+  DecorationFontCache& frameCache;
+  std::unordered_map<OverrideKey, DecorationFontCache::ResolvedEntry, OverrideKeyHash> byOverride;
+  std::unordered_map<OccurrenceKey, OccurrenceEntry, OccurrenceKeyHash> occurrenceDecorations;
+  std::unordered_map<PaintStyleKey, PaintStyleEntry, PaintStyleKeyHash> occurrencePaintStyles;
+
+  /// Looks up or inserts the entry for \p provider with \p overrideProps, or returns null if the
+  /// cache is full. The entry belongs to this cache and is valid while the cache exists.
+  DecorationFontCache::ResolvedEntry* getOrInsertOverride(
+      Entity provider, const PropertyRegistry* overrideProps) UTILS_LIFETIME_BOUND {
+    const OverrideKey key{provider, overrideProps};
+    if (const auto it = byOverride.find(key); it != byOverride.end()) {
+      return &it->second;
+    }
+    if (byOverride.size() >= DecorationFontCache::kMaxEntries) {
+      return nullptr;
+    }
+    auto [it, inserted] = byOverride.emplace(key, DecorationFontCache::ResolvedEntry{});
+    (void)inserted;
+    return &it->second;
+  }
+};
+
+struct DecorationCacheContext {
+  SpanDecorationDrawCache* cache = nullptr;
+  Entity textRootEntity = entt::null;
+  const components::ComputedTextComponent::TextSpan* span = nullptr;
+  bool isPseudo = false;
+  bool isFirstLine = false;
+  bool isOccurrence = false;
+  components::ComputedTextComponent::TextSpan::PseudoPropertyMask overrideMask;
+  bool isTransientOverride = false;
+};
+
+std::shared_ptr<const SmallVector<RcString, 1>> SelectPseudoDecorationFamilyOwner(
+    const components::ComputedTextPseudoStylesComponent* pseudoStyles,
+    const components::ComputedTextComponent::TextSpan& span, bool isFirstLine, bool isOccurrence,
+    const components::ComputedTextComponent::TextSpan::PseudoPropertyMask& overrideMask) {
+  if (!pseudoStyles) {
+    return nullptr;
+  }
+  const std::size_t fontFamilyIdx = DecorationFontFamilyPropertyIndex();
+  if (overrideMask.test(fontFamilyIdx)) {
+    return isFirstLine ? SelectPseudoFamilyOwner(isOccurrence, pseudoStyles->firstLineRaw,
+                                                 pseudoStyles->firstLine)
+                       : SelectPseudoFamilyOwner(isOccurrence, pseudoStyles->firstLetterRaw,
+                                                 pseudoStyles->firstLetter);
+  }
+  if (!isFirstLine && span.hasFirstLinePseudoStyle &&
+      span.firstLineOverrideMask.test(fontFamilyIdx)) {
+    return SelectPseudoFamilyOwner(isOccurrence, pseudoStyles->firstLineRaw,
+                                   pseudoStyles->firstLine);
+  }
+  return nullptr;
+}
+
+bool PseudoOverridesDecorationFamily(const DecorationCacheContext& cacheCtx) {
+  const std::size_t fontFamilyIdx = DecorationFontFamilyPropertyIndex();
+  if (cacheCtx.overrideMask.test(fontFamilyIdx)) {
+    return true;
+  }
+  return !cacheCtx.isFirstLine && cacheCtx.span->hasFirstLinePseudoStyle &&
+         cacheCtx.span->firstLineOverrideMask.test(fontFamilyIdx);
+}
+
+std::shared_ptr<const SmallVector<RcString, 1>> ResolveDecorationSharedFamilies(
+    const Registry& registry, Entity provider, const DecorationCacheContext* cacheCtx) {
+  const auto* providerStyle = registry.try_get<components::ComputedStyleComponent>(provider);
+  if (cacheCtx == nullptr || !cacheCtx->isPseudo || cacheCtx->span == nullptr) {
+    return AliasProviderFontFamilies(providerStyle);
+  }
+  const auto* pseudoStyles =
+      registry.try_get<components::ComputedTextPseudoStylesComponent>(cacheCtx->textRootEntity);
+  if (auto pseudoOwner =
+          SelectPseudoDecorationFamilyOwner(pseudoStyles, *cacheCtx->span, cacheCtx->isFirstLine,
+                                            cacheCtx->isOccurrence, cacheCtx->overrideMask)) {
+    return pseudoOwner;
+  }
+  return PseudoOverridesDecorationFamily(*cacheCtx) ? nullptr
+                                                    : AliasProviderFontFamilies(providerStyle);
+}
+
+std::optional<DecorationFontCache::BaseMetricsKey> TryBuildBaseMetricsKey(const FontMetrics& fm) {
+  const bool hasLhPx = fm.lhPx.has_value();
+  const double lhPx = hasLhPx ? *fm.lhPx : 0.0;
+  const bool hasRootLhPx = fm.rootLhPx.has_value();
+  const double rootLhPx = hasRootLhPx ? *fm.rootLhPx : 0.0;
+  const bool hasViewport = fm.viewportSize.has_value();
+  const double vw = hasViewport ? fm.viewportSize->x : 0.0;
+  const double vh = hasViewport ? fm.viewportSize->y : 0.0;
+  if (!AreAllFinite({fm.fontSize, fm.rootFontSize, lhPx, rootLhPx, fm.exUnitInEm, fm.capUnitInEm,
+                     fm.chUnitInEm, fm.icUnitInEm, fm.rootExUnitInEm, fm.rootCapUnitInEm,
+                     fm.rootChUnitInEm, fm.rootIcUnitInEm, vw, vh})) {
+    return std::nullopt;
+  }
+  return DecorationFontCache::BaseMetricsKey{
+      .fontSize = NormalizeCacheZero(fm.fontSize),
+      .rootFontSize = NormalizeCacheZero(fm.rootFontSize),
+      .hasLhPx = hasLhPx,
+      .lhPx = NormalizeCacheZero(lhPx),
+      .hasRootLhPx = hasRootLhPx,
+      .rootLhPx = NormalizeCacheZero(rootLhPx),
+      .exUnitInEm = NormalizeCacheZero(fm.exUnitInEm),
+      .capUnitInEm = NormalizeCacheZero(fm.capUnitInEm),
+      .chUnitInEm = NormalizeCacheZero(fm.chUnitInEm),
+      .icUnitInEm = NormalizeCacheZero(fm.icUnitInEm),
+      .rootExUnitInEm = NormalizeCacheZero(fm.rootExUnitInEm),
+      .rootCapUnitInEm = NormalizeCacheZero(fm.rootCapUnitInEm),
+      .rootChUnitInEm = NormalizeCacheZero(fm.rootChUnitInEm),
+      .rootIcUnitInEm = NormalizeCacheZero(fm.rootIcUnitInEm),
+      .rootVerticalWritingMode = fm.rootVerticalWritingMode,
+      .hasViewport = hasViewport,
+      .viewportW = NormalizeCacheZero(vw),
+      .viewportH = NormalizeCacheZero(vh),
+  };
+}
+
+struct DecorationDocumentContext {
+  DecorationFontCache::DocumentContextKey key;
+  std::shared_ptr<const components::ComputedStyle> rootStyle;
+};
+
+std::optional<DecorationDocumentContext> TryResolveDecorationDocumentContext(
+    const Registry& registry) {
+  DecorationDocumentContext result;
+  if (const auto* docCtx = registry.ctx().find<components::SVGDocumentContext>();
+      docCtx && registry.valid(docCtx->rootEntity)) {
+    if (const auto* styleComp =
+            registry.try_get<components::ComputedStyleComponent>(docCtx->rootEntity)) {
+      result.rootStyle = styleComp->style;
+      result.key.rootStyle = styleComp->style.get();
+    }
+  }
+  if (const auto autoViewport = components::StyleSystem::resolveAutomaticViewportSize(registry)) {
+    if (!AreAllFinite({autoViewport->x, autoViewport->y})) {
+      return std::nullopt;
+    }
+    result.key.hasAutoViewport = true;
+    result.key.autoViewportW = NormalizeCacheZero(autoViewport->x);
+    result.key.autoViewportH = NormalizeCacheZero(autoViewport->y);
+  }
+  return result;
+}
+
+bool IsIndependentDecorationLineHeight(const LineHeight& lh) {
+  if (lh.isNormal()) {
+    return true;
+  }
+  if (lh.isNumber()) {
+    return lh.number.isConstant() && std::isfinite(lh.number.constantValue);
+  }
+  return lh.isLength() && lh.ancestorHops == 0 && !lh.length.hasMathExpr() &&
+         std::isfinite(lh.length.value) && lh.length.unit != Lengthd::Unit::Lh;
+}
+
+bool HasCanonicalDecorationInputs(const PropertyRegistry& props, const Lengthd& fontSize,
+                                  const LineHeight& lineHeight,
+                                  const std::shared_ptr<const SmallVector<RcString, 1>>& families) {
+  if (!families || families->empty() || fontSize.hasMathExpr() || !std::isfinite(fontSize.value)) {
+    return false;
+  }
+  if (lineHeight.isLength() && lineHeight.length.hasMathExpr()) {
+    return false;
+  }
+  if (lineHeight.isNumber() && !lineHeight.number.isConstant()) {
+    return false;
+  }
+  return props.fontVariationSettings.get().value().empty();
+}
+
+std::pair<double, Lengthd::Unit> LineHeightCacheFields(const LineHeight& lineHeight) {
+  if (lineHeight.isLength()) {
+    return {lineHeight.length.value, lineHeight.length.unit};
+  }
+  if (lineHeight.isNumber()) {
+    return {lineHeight.number.constantValue, Lengthd::Unit::None};
+  }
+  return {0.0, Lengthd::Unit::None};
+}
+
+std::optional<DecorationFontCache::CanonicalKey> TryBuildCanonicalDecorationKey(
+    const Registry& registry, const DecorationDocumentContext& docContext, Entity provider,
+    const PropertyRegistry& props, const Box2d& viewBox,
+    const DecorationFontCache::BaseMetricsKey& baseMetrics,
+    const std::shared_ptr<const SmallVector<RcString, 1>>& families) {
+  const Lengthd fontSize = props.fontSize.get().value();
+  const LineHeight lineHeight = props.lineHeight.get().value();
+  if (!HasCanonicalDecorationInputs(props, fontSize, lineHeight, families)) {
+    return std::nullopt;
+  }
+  const auto [lhValue, lhUnit] = LineHeightCacheFields(lineHeight);
+  const std::optional<double> sizeAdjust = props.fontSizeAdjust.get().value();
+  const double sizeAdjustValue = sizeAdjust.value_or(0.0);
+  if (!AreAllFinite({fontSize.value, lhValue, sizeAdjustValue})) {
+    return std::nullopt;
+  }
+  DecorationFontCache::CanonicalKey key;
+  key.registry = &registry;
+  key.docContext = docContext.key;
+  key.fontFamilies = families.get();
+  key.parentRelativeProvider =
+      IsIndependentDecorationLineHeight(lineHeight) ? entt::null : provider;
+  key.fontSizeValue = NormalizeCacheZero(fontSize.value);
+  key.fontSizeUnit = fontSize.unit;
+  key.lineHeightKind = lineHeight.kind;
+  key.lineHeightValue = NormalizeCacheZero(lhValue);
+  key.lineHeightUnit = lhUnit;
+  key.fontWeight = props.fontWeight.get().value();
+  key.fontStyle = props.fontStyle.get().value();
+  key.fontStretch = props.fontStretch.get().value();
+  key.fontOpticalSizing = props.fontOpticalSizing.get().value();
+  key.hasFontSizeAdjust = sizeAdjust.has_value();
+  key.fontSizeAdjust = NormalizeCacheZero(sizeAdjustValue);
+  key.writingMode = props.writingMode.get().value();
+  key.textOrientation = props.textOrientation.get().value();
+  key.viewBoxMinX = NormalizeCacheZero(viewBox.topLeft.x);
+  key.viewBoxMinY = NormalizeCacheZero(viewBox.topLeft.y);
+  key.viewBoxMaxX = NormalizeCacheZero(viewBox.bottomRight.x);
+  key.viewBoxMaxY = NormalizeCacheZero(viewBox.bottomRight.y);
+  key.baseMetrics = baseMetrics;
+  return key;
+}
+
+FontMetrics ComputeDecorationMetricsUncached(
+    Registry& registry, Entity provider, const Box2d& viewBox,
+    const PropertyRegistry* paintAndFontOverride,
+    const std::shared_ptr<const SmallVector<RcString, 1>>& sharedFamilies) {
+  if (paintAndFontOverride != nullptr) {
+    if (const auto* metricsProvider = registry.ctx().find<FontMetricsProvider>();
+        metricsProvider && metricsProvider->resolveForPropertiesReadOnly) {
+      std::optional<text_engine_detail::ScopedSharedFontFamilies> guard;
+      if (sharedFamilies != nullptr) {
+        guard.emplace(&paintAndFontOverride->fontFamily, sharedFamilies);
+      }
+      FontMetrics decMetrics = metricsProvider->resolveForPropertiesReadOnly(
+          registry, provider, *paintAndFontOverride, viewBox);
+      decMetrics.fontSize = paintAndFontOverride->fontSize.get().value().toPixels(
+          viewBox, decMetrics, Lengthd::Extent::Mixed);
+      return decMetrics;
+    }
+  }
+  FontMetrics decMetrics =
+      components::LayoutSystem::resolveFontMetrics(registry, provider, viewBox);
+  if (paintAndFontOverride != nullptr) {
+    decMetrics.fontSize = paintAndFontOverride->fontSize.get().value().toPixels(
+        viewBox, decMetrics, Lengthd::Extent::Mixed);
+  }
+  return decMetrics;
+}
+
+/// Looks up or inserts the entry of \p frameCache that elements with the same font inputs share, or
+/// returns null if the inputs cannot be cached or the cache is full. The entry belongs to \p
+/// frameCache; \ref DecorationFontCache::getOrInsertCanonical says how long it is valid.
+DecorationFontCache::ResolvedEntry* LookupCanonicalDecorationEntry(
+    const Registry& registry, const DecorationDocumentContext& docContext, Entity provider,
+    const PropertyRegistry& paintAndFontOverride, const Box2d& viewBox,
+    const DecorationFontCache::BaseMetricsKey& baseMetrics,
+    const std::shared_ptr<const SmallVector<RcString, 1>>& sharedFamilies,
+    DecorationFontCache& frameCache UTILS_LIFETIME_BOUND) {
+  const auto* metricsProvider = registry.ctx().find<FontMetricsProvider>();
+  if (!metricsProvider || !metricsProvider->resolveForPropertiesReadOnly) {
+    return nullptr;
+  }
+  const auto canonicalKey = TryBuildCanonicalDecorationKey(
+      registry, docContext, provider, paintAndFontOverride, viewBox, baseMetrics, sharedFamilies);
+  if (!canonicalKey) {
+    return nullptr;
+  }
+  return frameCache.getOrInsertCanonical(*canonicalKey, sharedFamilies, docContext.rootStyle);
+}
+
+/// Looks up or inserts the entry for \p paintAndFontOverride, or returns null if the override is
+/// absent or temporary, or the cache is full. The entry belongs to the cache that \p cacheCtx
+/// points to.
+DecorationFontCache::ResolvedEntry* FallbackOverrideCacheEntry(
+    const DecorationCacheContext* cacheCtx, Entity provider,
+    const PropertyRegistry* paintAndFontOverride) {
+  if (paintAndFontOverride == nullptr || cacheCtx->isTransientOverride) {
+    return nullptr;
+  }
+  return cacheCtx->cache->getOrInsertOverride(provider, paintAndFontOverride);
+}
+
+/// Finds the cache entry for the decoration metrics of \p provider, or returns null if they cannot
+/// be cached. The entry belongs to the cache that \p cacheCtx points to, or to its frame cache. Use
+/// it only until the next lookup.
+DecorationFontCache::ResolvedEntry* FindDecorationCacheEntry(
+    const Registry& registry, Entity provider, const Box2d& viewBox,
+    const PropertyRegistry* paintAndFontOverride, const FontMetrics& baseFm,
+    const DecorationCacheContext* cacheCtx,
+    const std::shared_ptr<const SmallVector<RcString, 1>>& sharedFamilies) {
+  if (cacheCtx == nullptr || cacheCtx->cache == nullptr ||
+      !AreAllFinite(
+          {viewBox.topLeft.x, viewBox.topLeft.y, viewBox.bottomRight.x, viewBox.bottomRight.y})) {
+    return nullptr;
+  }
+  const auto baseMetrics = TryBuildBaseMetricsKey(baseFm);
+  const auto docContext = TryResolveDecorationDocumentContext(registry);
+  if (!baseMetrics || !docContext) {
+    return FallbackOverrideCacheEntry(cacheCtx, provider, paintAndFontOverride);
+  }
+  if (paintAndFontOverride == nullptr) {
+    return cacheCtx->cache->frameCache.getOrInsertEntity(
+        DecorationFontCache::EntityKey{
+            &registry, docContext->key, provider, NormalizeCacheZero(viewBox.topLeft.x),
+            NormalizeCacheZero(viewBox.topLeft.y), NormalizeCacheZero(viewBox.bottomRight.x),
+            NormalizeCacheZero(viewBox.bottomRight.y), *baseMetrics},
+        docContext->rootStyle);
+  }
+  if (auto* entry = LookupCanonicalDecorationEntry(registry, *docContext, provider,
+                                                   *paintAndFontOverride, viewBox, *baseMetrics,
+                                                   sharedFamilies, cacheCtx->cache->frameCache)) {
+    return entry;
+  }
+  return FallbackOverrideCacheEntry(cacheCtx, provider, paintAndFontOverride);
+}
+
+FontMetrics ResolveDecorationMetrics(
+    Registry& registry, Entity provider, const Box2d& viewBox,
+    const PropertyRegistry* paintAndFontOverride,
+    DecorationFontCache::ResolvedEntry* cacheEntry = nullptr,
+    const std::shared_ptr<const SmallVector<RcString, 1>>& sharedFamilies = nullptr) {
+  if (cacheEntry != nullptr && cacheEntry->hasMetrics) {
+    return cacheEntry->metrics;
+  }
+  const FontMetrics decMetrics = ComputeDecorationMetricsUncached(
+      registry, provider, viewBox, paintAndFontOverride, sharedFamilies);
+  if (cacheEntry != nullptr) {
+    cacheEntry->metrics = decMetrics;
+    cacheEntry->hasMetrics = true;
+  }
+  return decMetrics;
+}
+
+std::optional<ResolvedTextFont> ResolveCachedDecorationFont(
+    Registry& registry, Entity provider, const PropertyRegistry* fontOverride, const Box2d& viewBox,
+    const FontMetrics& baseFm, DecorationFontCache::ResolvedEntry* cacheEntry,
+    const std::shared_ptr<const SmallVector<RcString, 1>>& sharedFamilies) {
+  if (cacheEntry != nullptr && cacheEntry->hasFont) {
+    return cacheEntry->font;
+  }
+  std::optional<text_engine_detail::ScopedSharedFontFamilies> guard;
+  if (fontOverride != nullptr && sharedFamilies != nullptr) {
+    guard.emplace(&fontOverride->fontFamily, sharedFamilies);
+  }
+  const std::optional<ResolvedTextFont> resolved =
+      ResolveDecorationFont(registry, provider, fontOverride, viewBox, baseFm);
+  if (cacheEntry != nullptr) {
+    cacheEntry->font = resolved;
+    cacheEntry->hasFont = true;
+  }
+  return resolved;
+}
+
+double ResolveDecorationStrokeWidth(Registry& registry, Entity provider, const Box2d& viewBox,
+                                    double strokeScale, const FontMetrics& decMetrics,
+                                    const Lengthd& strokeWidth,
+                                    const PropertyRegistry* paintAndFontOverride) {
+  if (paintAndFontOverride != nullptr) {
+    return strokeWidth.toPixels(viewBox, decMetrics, Lengthd::Extent::Mixed) * strokeScale;
+  }
+  return StrokeLengthResolver(EntityHandle(registry, provider), viewBox, strokeScale)(strokeWidth);
+}
+
+void ResolveDecorationThicknessLength(components::TextDecorationOrigin& origin,
+                                      const PropertyRegistry& props, const Box2d& viewBox,
+                                      const FontMetrics& decMetrics) {
+  if (origin.thickness.kind != TextDecorationThickness::Kind::Length) {
+    return;
+  }
+  const double usedSize =
+      origin.font ? origin.font->usedSizePx : props.fontSize.get().value().value;
+  double value = 0.0;
+  if (origin.thickness.value.hasMathExpr()) {
+    const CssMathExprPtr bound = origin.thickness.value.mathExpr->bindDeclaringLengths(
+        decMetrics.fontSize, decMetrics.rootFontSize, usedSize);
+    value = bound->evaluate(viewBox, decMetrics, LengthExtent::Mixed);
+  } else if (origin.thickness.value.unit == Lengthd::Unit::Percent) {
+    value = origin.thickness.value.value * usedSize / 100.0;
+  } else {
+    value = origin.thickness.value.toPixels(viewBox, decMetrics);
+  }
+  origin.thickness.value = Lengthd(value, Lengthd::Unit::Px);
+}
+
+components::ResolvedPaintServer ResolveCurrentColorInPaint(components::ResolvedPaintServer paint,
+                                                           const css::RGBA& currentColor) {
+  if (auto* solid = std::get_if<PaintServer::Solid>(&paint);
+      solid != nullptr && solid->color.isCurrentColor()) {
+    solid->color = css::Color(currentColor);
+  } else if (auto* ref = std::get_if<components::PaintResolvedReference>(&paint);
+             ref != nullptr && ref->fallback.has_value() && ref->fallback->isCurrentColor()) {
+    ref->fallback = css::Color(currentColor);
+  }
+  return paint;
+}
+
 template <typename ResolvePaint>
 std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
     Registry& registry, Entity provider, const PropertyRegistry& declaringProperties,
     const Box2d& viewBox, const FontMetrics& baseFm, double strokeScale,
     const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
-    const ResolvePaint& resolveSpanPaint) {
+    const ResolvePaint& resolveSpanPaint, const PropertyRegistry* paintAndFontOverride = nullptr,
+    bool overrideExternalFill = false, bool overrideExternalStroke = false,
+    const DecorationCacheContext* cacheCtx = nullptr) {
   const auto* providerStyle = registry.try_get<components::ComputedStyleComponent>(provider);
   if (!providerStyle || !providerStyle->properties()) {
     return std::nullopt;
   }
   {
-    const auto& props = *providerStyle->properties();
+    const auto& props =
+        paintAndFontOverride != nullptr ? *paintAndFontOverride : *providerStyle->properties();
+    const bool externalFill = !overrideExternalFill && providerStyle->externalFill;
+    const bool externalStroke = !overrideExternalStroke && providerStyle->externalStroke;
     const PaintServer fillPaint = props.fill.get().value();
     const PaintServer strokePaint = props.stroke.get().value();
+    const auto sharedFamilies = ResolveDecorationSharedFamilies(registry, provider, cacheCtx);
+    DecorationFontCache::ResolvedEntry* cacheEntry = FindDecorationCacheEntry(
+        registry, provider, viewBox, paintAndFontOverride, baseFm, cacheCtx, sharedFamilies);
+    const FontMetrics decMetrics = ResolveDecorationMetrics(
+        registry, provider, viewBox, paintAndFontOverride, cacheEntry, sharedFamilies);
+    const css::RGBA decorationCurrentColor = ResolvedCurrentColor(props);
     components::TextDecorationOrigin origin;
     origin.lines = declaringProperties.textDecoration.get().value();
-    origin.fill = resolveSpanPaint(fillPaint, providerStyle->externalFill, false);
-    origin.stroke = resolveSpanPaint(strokePaint, providerStyle->externalStroke, true);
+    origin.fill = ResolveCurrentColorInPaint(resolveSpanPaint(fillPaint, externalFill, false),
+                                             decorationCurrentColor);
+    origin.stroke = ResolveCurrentColorInPaint(resolveSpanPaint(strokePaint, externalStroke, true),
+                                               decorationCurrentColor);
     origin.fillOpacity = props.fillOpacity.get().value();
     origin.strokeOpacity = props.strokeOpacity.get().value();
-    origin.strokeWidth = StrokeLengthResolver(EntityHandle(registry, provider), viewBox,
-                                              strokeScale)(props.strokeWidth.get().value());
+    origin.strokeWidth =
+        ResolveDecorationStrokeWidth(registry, provider, viewBox, strokeScale, decMetrics,
+                                     props.strokeWidth.get().value(), paintAndFontOverride);
     origin.paintOrder = props.paintOrder.get().value();
     origin.style =
         declaringProperties.textDecorationStyle.get().value_or(TextDecorationStyle::Solid);
-    // SVG 2 section 11.11 paints the decoration with the fill and stroke where it is declared; an
-    // author-specified text-decoration-color (CSS Text Decoration 3) replaces that fill paint.
-    // currentcolor resolves against the declaring element's color.
+    // SPEC: SVG 2, section 11.11, paints the decoration with the fill and stroke where it is
+    // declared. An author-specified text-decoration-color (CSS Text Decoration 3) replaces that
+    // fill paint, and its currentcolor is the color of the declaring element.
     if (const auto color = declaringProperties.textDecorationColor.get()) {
       const css::RGBA currentColor = declaringProperties.color.get()
                                          .value_or(css::Color(css::RGBA(0, 0, 0, 0xFF)))
                                          .resolve(css::RGBA(0, 0, 0, 0xFF), 1.0f);
       origin.fill = PaintServer::Solid(css::Color(color->resolve(currentColor, 1.0f)));
     }
-    origin.fillPatternSlot = ResolveDecorationPatternSlot(
-        patternSlots, origin.fill, fillPaint, providerStyle->externalFill, /*forStroke=*/false);
-    origin.strokePatternSlot =
-        ResolveDecorationPatternSlot(patternSlots, origin.stroke, strokePaint,
-                                     providerStyle->externalStroke, /*forStroke=*/true);
-    origin.font = ResolveDecorationFont(registry, provider, viewBox, baseFm);
+    origin.fillPatternSlot = ResolveDecorationPatternSlot(patternSlots, origin.fill, fillPaint,
+                                                          externalFill, /*forStroke=*/false);
+    origin.strokePatternSlot = ResolveDecorationPatternSlot(
+        patternSlots, origin.stroke, strokePaint, externalStroke, /*forStroke=*/true);
+    origin.font = ResolveCachedDecorationFont(registry, provider, paintAndFontOverride, viewBox,
+                                              baseFm, cacheEntry, sharedFamilies);
     origin.thickness = declaringProperties.textDecorationThickness.get().value();
-    if (origin.thickness.kind == TextDecorationThickness::Kind::Length) {
-      const double usedSize =
-          origin.font ? origin.font->usedSizePx : props.fontSize.get().value().value;
-      FontMetrics decMetrics =
-          components::LayoutSystem::resolveFontMetrics(registry, provider, viewBox);
-      double value = 0.0;
-      if (origin.thickness.value.hasMathExpr()) {
-        const CssMathExprPtr bound = origin.thickness.value.mathExpr->bindDeclaringLengths(
-            decMetrics.fontSize, decMetrics.rootFontSize, usedSize);
-        value = bound->evaluate(viewBox, decMetrics, LengthExtent::Mixed);
-      } else if (origin.thickness.value.unit == Lengthd::Unit::Percent) {
-        value = origin.thickness.value.value * usedSize / 100.0;
-      } else {
-        value = origin.thickness.value.toPixels(viewBox, decMetrics);
-      }
-      origin.thickness.value = Lengthd(value, Lengthd::Unit::Px);
-    }
+    ResolveDecorationThicknessLength(origin, props, viewBox, decMetrics);
     return origin;
   }
 }
@@ -846,7 +1649,6 @@ void RetainSpanDecorations(Registry& registry, components::ComputedTextComponent
     if (!family.budget) {
       family.budget = std::make_shared<components::DocumentResourceFamilyBudget>();
     }
-    std::reverse(origins.begin(), origins.begin() + count);
     span.decorations =
         components::TextDecorationData::Create(family.budget, std::span(origins).first(count));
     if (span.decorations) {
@@ -864,12 +1666,277 @@ Entity DecorationProvider(Registry& registry, Entity origin, Entity nearestText)
   return nearestText == entt::null ? origin : nearestText;
 }
 
+struct ResolvedPseudoDecoration {
+  /// Style of the decoration, or null if there is none. It belongs to the span, to the
+  /// \ref SpanDecorationDrawCache or to the storage that the caller passed.
+  const PropertyRegistry* properties = nullptr;
+  Entity provider = entt::null;
+  bool overridesFill = false;
+  bool overridesStroke = false;
+};
+
+Entity OccurrenceTextRootEntity(const Registry& registry, Entity textRootEntity,
+                                Entity spanSourceEntity, Entity styleEntity) {
+  std::size_t depth = 0;
+  for (Entity cur = spanSourceEntity; cur != entt::null && cur != textRootEntity;) {
+    ++depth;
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(cur);
+    cur = tree ? tree->parent() : entt::null;
+  }
+  Entity occCur = styleEntity;
+  for (std::size_t i = 0; i < depth && occCur != entt::null; ++i) {
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(occCur);
+    occCur = tree ? tree->parent() : entt::null;
+  }
+  return occCur != entt::null ? occCur : styleEntity;
+}
+
+ResolvedPseudoDecoration ResolveLightTreePseudoDecoration(
+    const components::ComputedTextComponent::TextSpan::PseudoDecorationStyle& decStyle,
+    Entity provider) {
+  if (!decStyle.style || decStyle.style->textDecoration.get().value() == TextDecoration::None) {
+    return {};
+  }
+  return {decStyle.style.get(), provider, decStyle.overridesFill, decStyle.overridesStroke};
+}
+
+struct OccurrenceDecorationTarget {
+  Entity styleEntity = entt::null;
+  Entity sourceEntity = entt::null;
+  Entity provider = entt::null;
+  bool hasLayer = false;
+  bool applyFirstLine = false;
+};
+
+OccurrenceDecorationTarget ResolveOccurrenceDecorationTarget(
+    const Registry& registry, Entity textRootEntity, Entity styleEntity, Entity provider,
+    const components::ComputedTextComponent::TextSpan& span, bool isFirstLine) {
+  if (isFirstLine) {
+    const Entity occRoot =
+        OccurrenceTextRootEntity(registry, textRootEntity, span.sourceEntity, styleEntity);
+    return {occRoot, textRootEntity, occRoot, span.hasFirstLinePseudoStyle, true};
+  }
+  return {styleEntity, span.sourceEntity, provider, span.hasFirstLetterPseudoStyle,
+          span.hasFirstLinePseudoStyle};
+}
+
+std::pair<components::ComputedTextComponent::TextSpan::PseudoPropertyMask,
+          components::ComputedTextComponent::TextSpan::PseudoPropertyMask>
+PseudoDecorationMasks(
+    const components::ComputedTextComponent::TextSpan& span,
+    const components::ComputedTextComponent::TextSpan::PseudoDecorationStyle& decStyle,
+    bool isFirstLine) {
+  if (isFirstLine) {
+    return {decStyle.style ? decStyle.overrideMask : span.firstLineOverrideMask, {}};
+  }
+  return {span.firstLineOverrideMask,
+          decStyle.style ? decStyle.overrideMask : span.firstLetterOverrideMask};
+}
+
+ResolvedPseudoDecoration ResolvedPseudoFromEntry(
+    const SpanDecorationDrawCache::OccurrenceEntry& entry) {
+  if (!entry.valid || !entry.mergedStyle) {
+    return {};
+  }
+  return {&*entry.mergedStyle, entry.provider, entry.overridesFill, entry.overridesStroke};
+}
+
+std::shared_ptr<const SmallVector<RcString, 1>> MatchDecorationFamilyOwner(
+    const std::shared_ptr<const PropertyRegistry>& owner, const SmallVector<RcString, 1>& target) {
+  if (!owner) {
+    return nullptr;
+  }
+  const auto* stored = owner->fontFamily.getStoredValue();
+  if (!stored || !std::ranges::equal(*stored, target)) {
+    return nullptr;
+  }
+  return std::shared_ptr<const SmallVector<RcString, 1>>(owner, stored);
+}
+
+std::shared_ptr<const SmallVector<RcString, 1>> ResolveOccurrenceMetricsSharedFamilies(
+    const Registry& registry, Entity textRootEntity, Entity resolveEntity,
+    const PropertyRegistry& effectiveProps) {
+  const auto* target = effectiveProps.fontFamily.getStoredValue();
+  if (!target) {
+    return nullptr;
+  }
+  if (const auto* pseudoStyles =
+          registry.try_get<components::ComputedTextPseudoStylesComponent>(textRootEntity)) {
+    if (auto match = MatchDecorationFamilyOwner(pseudoStyles->firstLetter, *target)) {
+      return match;
+    }
+    if (auto match = MatchDecorationFamilyOwner(pseudoStyles->firstLine, *target)) {
+      return match;
+    }
+  }
+  if (const auto* style = registry.try_get<components::ComputedStyleComponent>(resolveEntity);
+      style && style->style) {
+    if (const auto* stored = style->style->properties.fontFamily.getStoredValue();
+        stored && std::ranges::equal(*stored, *target)) {
+      return std::shared_ptr<const SmallVector<RcString, 1>>(style->style, stored);
+    }
+  }
+  return nullptr;
+}
+
+components::StyleSystem::OccurrenceFontMetricsResolver MakeOccurrenceDecorationMetricsResolver(
+    Registry& registry, Entity textRootEntity, SpanDecorationDrawCache& cache) {
+  return [&registry, textRootEntity, &cache](Entity resolveEntity,
+                                             const PropertyRegistry& effectiveProps,
+                                             const Box2d& viewBox) -> FontMetrics {
+    const auto sharedFamilies = ResolveOccurrenceMetricsSharedFamilies(
+        registry, textRootEntity, resolveEntity, effectiveProps);
+    const FontMetrics baseFm = FontMetrics::DefaultsWithFontSize(12.0);
+    const DecorationCacheContext cacheCtx{&cache, textRootEntity, nullptr, false,
+                                          false,  true,           {},      true};
+    DecorationFontCache::ResolvedEntry* entry = FindDecorationCacheEntry(
+        registry, resolveEntity, viewBox, &effectiveProps, baseFm, &cacheCtx, sharedFamilies);
+    return ResolveDecorationMetrics(registry, resolveEntity, viewBox, &effectiveProps, entry,
+                                    sharedFamilies);
+  };
+}
+
+ResolvedPseudoDecoration ComputeOccurrencePseudoDecoration(
+    Registry& registry, Entity textRootEntity, const OccurrenceDecorationTarget& target,
+    const PropertyRegistry& occProps, bool isFirstLine,
+    const components::ComputedTextComponent::TextSpan::PseudoPropertyMask& firstLineMask,
+    const components::ComputedTextComponent::TextSpan::PseudoPropertyMask& firstLetterMask,
+    SpanDecorationDrawCache& cache, SpanDecorationDrawCache::OccurrenceEntry& outEntry) {
+  const auto metricsResolver =
+      MakeOccurrenceDecorationMetricsResolver(registry, textRootEntity, cache);
+  components::StyleSystem::OccurrencePseudoMetadata occMeta;
+  outEntry.mergedStyle = components::StyleSystem::tryResolveOccurrencePseudoStyle(
+      registry, textRootEntity, target.sourceEntity, target.styleEntity, occProps,
+      target.applyFirstLine, !isFirstLine, firstLineMask, firstLetterMask, &occMeta,
+      &metricsResolver);
+  if (!outEntry.mergedStyle.has_value()) {
+    outEntry.valid = false;
+    return {};
+  }
+  const TextDecoration layerDec =
+      isFirstLine ? occMeta.firstLineDecoration : occMeta.firstLetterDecoration;
+  if (layerDec == TextDecoration::None) {
+    outEntry.mergedStyle.reset();
+    outEntry.valid = false;
+    return {};
+  }
+  outEntry.mergedStyle->textDecoration.set(layerDec, css::Specificity::FromABC(0, 0, 0));
+  outEntry.provider = target.provider;
+  outEntry.overridesFill = occMeta.overridesFill;
+  outEntry.overridesStroke = occMeta.overridesStroke;
+  outEntry.valid = true;
+  return ResolvedPseudoFromEntry(outEntry);
+}
+
+ResolvedPseudoDecoration ResolvePseudoDecorationForOrigin(
+    Registry& registry, Entity textRootEntity, Entity styleEntity, Entity provider,
+    const components::ComputedTextComponent::TextSpan& span,
+    const components::ComputedTextComponent::TextSpan::PseudoDecorationStyle& decStyle,
+    bool isFirstLine, SpanDecorationDrawCache& cache,
+    std::optional<PropertyRegistry>& mergedStorage) {
+  if (styleEntity == span.sourceEntity) {
+    return ResolveLightTreePseudoDecoration(decStyle, provider);
+  }
+  const OccurrenceDecorationTarget target = ResolveOccurrenceDecorationTarget(
+      registry, textRootEntity, styleEntity, provider, span, isFirstLine);
+  const auto* occStyle = registry.try_get<components::ComputedStyleComponent>(target.styleEntity);
+  if (!target.hasLayer || !occStyle || !occStyle->properties()) {
+    return {};
+  }
+  const auto [firstLineMask, firstLetterMask] = PseudoDecorationMasks(span, decStyle, isFirstLine);
+  const SpanDecorationDrawCache::OccurrenceKey key{
+      target.styleEntity,    target.sourceEntity, target.provider, isFirstLine,
+      target.applyFirstLine, firstLineMask,       firstLetterMask};
+  if (const auto it = cache.occurrenceDecorations.find(key);
+      it != cache.occurrenceDecorations.end()) {
+    return ResolvedPseudoFromEntry(it->second);
+  }
+  if (cache.occurrenceDecorations.size() < DecorationFontCache::kMaxEntries) {
+    auto& entry = cache.occurrenceDecorations[key];
+    return ComputeOccurrencePseudoDecoration(registry, textRootEntity, target,
+                                             *occStyle->properties(), isFirstLine, firstLineMask,
+                                             firstLetterMask, cache, entry);
+  }
+  SpanDecorationDrawCache::OccurrenceEntry temp;
+  const ResolvedPseudoDecoration resolved =
+      ComputeOccurrencePseudoDecoration(registry, textRootEntity, target, *occStyle->properties(),
+                                        isFirstLine, firstLineMask, firstLetterMask, cache, temp);
+  if (!resolved.properties) {
+    return {};
+  }
+  mergedStorage.emplace(std::move(*temp.mergedStyle));
+  return {&*mergedStorage, resolved.provider, resolved.overridesFill, resolved.overridesStroke};
+}
+
 template <typename ResolvePaint>
-void ResolveSpanDecorations(Registry& registry, Entity styleEntity,
+void AppendPseudoDecorationOrigin(
+    Registry& registry, Entity textRootEntity, Entity styleEntity, Entity provider,
+    const components::ComputedTextComponent::TextSpan& span,
+    const components::ComputedTextComponent::TextSpan::PseudoDecorationStyle& decStyle,
+    bool isFirstLine, const Box2d& viewBox, const FontMetrics& baseFm, double strokeScale,
+    const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
+    const ResolvePaint& resolveSpanPaint, SpanDecorationDrawCache& cache,
+    std::array<components::TextDecorationOrigin, components::TextDecorationData::kMaximumOrigins>&
+        origins,
+    std::size_t& count) {
+  if (count >= origins.size()) {
+    return;
+  }
+  std::optional<PropertyRegistry> mergedDecStyle;
+  const ResolvedPseudoDecoration resolved =
+      ResolvePseudoDecorationForOrigin(registry, textRootEntity, styleEntity, provider, span,
+                                       decStyle, isFirstLine, cache, mergedDecStyle);
+  if (!resolved.properties) {
+    return;
+  }
+  const auto [firstLineMask, firstLetterMask] = PseudoDecorationMasks(span, decStyle, isFirstLine);
+  const DecorationCacheContext cacheCtx{&cache,
+                                        textRootEntity,
+                                        &span,
+                                        true,
+                                        isFirstLine,
+                                        styleEntity != span.sourceEntity,
+                                        isFirstLine ? firstLineMask : firstLetterMask,
+                                        mergedDecStyle.has_value()};
+  if (const auto origin =
+          BuildDecorationOrigin(registry, resolved.provider, *resolved.properties, viewBox, baseFm,
+                                strokeScale, patternSlots, resolveSpanPaint, resolved.properties,
+                                resolved.overridesFill, resolved.overridesStroke, &cacheCtx)) {
+    origins[count++] = *origin;
+  }
+}
+
+template <typename ResolvePaint>
+void AppendPseudoSpanDecorations(
+    Registry& registry, Entity textRootEntity, Entity styleEntity, Entity nearestTextStyleEntity,
+    const components::ComputedTextComponent::TextSpan& span, const Box2d& viewBox,
+    const FontMetrics& baseFm, double strokeScale,
+    const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
+    const ResolvePaint& resolveSpanPaint, SpanDecorationDrawCache& cache,
+    std::array<components::TextDecorationOrigin, components::TextDecorationData::kMaximumOrigins>&
+        origins,
+    std::size_t& count) {
+  const bool hasAnyPseudo = span.hasFirstLinePseudoStyle || span.hasFirstLetterPseudoStyle;
+  if (!span.firstLineDecorationStyle.style && !span.firstLetterDecorationStyle.style &&
+      (!hasAnyPseudo || styleEntity == span.sourceEntity)) {
+    return;
+  }
+  const Entity provider = DecorationProvider(registry, styleEntity, nearestTextStyleEntity);
+  AppendPseudoDecorationOrigin(registry, textRootEntity, styleEntity, provider, span,
+                               span.firstLineDecorationStyle, /*isFirstLine=*/true, viewBox, baseFm,
+                               strokeScale, patternSlots, resolveSpanPaint, cache, origins, count);
+  AppendPseudoDecorationOrigin(registry, textRootEntity, styleEntity, provider, span,
+                               span.firstLetterDecorationStyle, /*isFirstLine=*/false, viewBox,
+                               baseFm, strokeScale, patternSlots, resolveSpanPaint, cache, origins,
+                               count);
+}
+
+template <typename ResolvePaint>
+void ResolveSpanDecorations(Registry& registry, Entity textRootEntity, Entity styleEntity,
                             components::ComputedTextComponent::TextSpan& span, const Box2d& viewBox,
                             const FontMetrics& baseFm, double strokeScale,
                             const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
-                            const ResolvePaint& resolveSpanPaint) {
+                            const ResolvePaint& resolveSpanPaint, SpanDecorationDrawCache& cache) {
   span.textDecoration = TextDecoration::None;
   span.decorations.reset();
   std::array<components::TextDecorationOrigin, components::TextDecorationData::kMaximumOrigins>
@@ -879,6 +1946,8 @@ void ResolveSpanDecorations(Registry& registry, Entity styleEntity,
       registry.all_of<components::TextComponent>(AuthoredTextEntity(registry, styleEntity))
           ? styleEntity
           : entt::null;
+  const DecorationCacheContext entityCacheCtx{&cache, textRootEntity, &span, false,
+                                              false,  false,          {}};
   for (Entity walkEntity = styleEntity; walkEntity != entt::null;) {
     if (registry.all_of<components::TextComponent>(AuthoredTextEntity(registry, walkEntity))) {
       nearestTextStyleEntity = walkEntity;
@@ -890,15 +1959,19 @@ void ResolveSpanDecorations(Registry& registry, Entity styleEntity,
         return;
       }
       const Entity provider = DecorationProvider(registry, walkEntity, nearestTextStyleEntity);
-      if (const auto origin =
-              BuildDecorationOrigin(registry, provider, *walkStyle->properties(), viewBox, baseFm,
-                                    strokeScale, patternSlots, resolveSpanPaint)) {
+      if (const auto origin = BuildDecorationOrigin(
+              registry, provider, *walkStyle->properties(), viewBox, baseFm, strokeScale,
+              patternSlots, resolveSpanPaint, nullptr, false, false, &entityCacheCtx)) {
         origins[count++] = *origin;
       }
     }
     const auto* tree = registry.try_get<donner::components::TreeComponent>(walkEntity);
     walkEntity = tree ? tree->parent() : entt::null;
   }
+  std::reverse(origins.begin(), origins.begin() + count);
+  AppendPseudoSpanDecorations(registry, textRootEntity, styleEntity, nearestTextStyleEntity, span,
+                              viewBox, baseFm, strokeScale, patternSlots, resolveSpanPaint, cache,
+                              origins, count);
   RetainSpanDecorations(registry, span, origins, count);
 }
 
@@ -909,13 +1982,40 @@ struct SpanStrokeLengths {
   double dashOffset = 0.0;                               ///< `stroke-dashoffset`.
 };
 
+/// Resolves one stroke length to user units, lazily fetching font metrics from \p style (or from
+/// \p fontMetricsOverride when resolving a pseudo-element's stroke lengths).
+double ResolveSpanStrokeLength(const Lengthd& length, EntityHandle style,
+                               const PropertyRegistry* fontMetricsOverride, const Box2d& viewBox,
+                               double strokeScale, std::optional<FontMetrics>& metrics,
+                               const DecorationCacheContext* cacheCtx = nullptr) {
+  if (length.isAbsoluteSize() || (!length.hasMathExpr() && length.unit == Lengthd::Unit::Percent)) {
+    return length.toPixels(viewBox, FontMetrics{}, Lengthd::Extent::Mixed) * strokeScale;
+  }
+  if (!metrics) {
+    const FontMetrics baseFm = FontMetrics::DefaultsWithFontSize(12.0);
+    const auto sharedFamilies =
+        ResolveDecorationSharedFamilies(*style.registry(), style.entity(), cacheCtx);
+    DecorationFontCache::ResolvedEntry* cacheEntry =
+        FindDecorationCacheEntry(*style.registry(), style.entity(), viewBox, fontMetricsOverride,
+                                 baseFm, cacheCtx, sharedFamilies);
+    metrics = ResolveDecorationMetrics(*style.registry(), style.entity(), viewBox,
+                                       fontMetricsOverride, cacheEntry, sharedFamilies);
+  }
+  return length.toPixels(viewBox, *metrics, Lengthd::Extent::Mixed) * strokeScale;
+}
+
 /// Resolves the stroke lengths of the spans styled by \p properties, as `toStrokeParams` resolves
 /// the text root's (\ref StrokeLengthResolver), multiplied by \p strokeScale, the text's
 /// `non-scaling-stroke` adjustment. The dash lengths are returned apart, for the caller to share.
 std::pair<SpanStrokeLengths, std::vector<double>> ResolveSpanStrokeLengths(
     EntityHandle style, const PropertyRegistry& properties, const Box2d& viewBox,
-    double strokeScale) {
-  StrokeLengthResolver toPixels(style, viewBox, strokeScale);
+    double strokeScale, const PropertyRegistry* fontMetricsOverride = nullptr,
+    const DecorationCacheContext* cacheCtx = nullptr) {
+  std::optional<FontMetrics> metrics;
+  const auto toPixels = [&](const Lengthd& length) {
+    return ResolveSpanStrokeLength(length, style, fontMetricsOverride, viewBox, strokeScale,
+                                   metrics, cacheCtx);
+  };
 
   SpanStrokeLengths lengths;
   lengths.width = toPixels(properties.strokeWidth.get().value());
@@ -941,13 +2041,21 @@ std::pair<SpanStrokeLengths, std::vector<double>> ResolveSpanStrokeLengths(
  */
 class SpanStrokeLengthCache {
 public:
-  explicit SpanStrokeLengthCache(Registry& registry) : registry_(registry) {}
+  /// Constructor. \p registry must outlive the cache.
+  explicit SpanStrokeLengthCache(Registry& registry UTILS_LIFETIME_BOUND) : registry_(registry) {}
+
+  /// The registry that the constructor received.
+  Registry& registry() const UTILS_LIFETIME_BOUND { return registry_; }
+
+  /// Number of styles whose stroke lengths were converted, with repeats.
+  std::size_t resolutions() const { return resolutions_; }
 
   /// The stroke lengths of the spans styled by \p styleEntity, whose style is \p properties.
   const SpanStrokeLengths& lengthsFor(Entity styleEntity, const PropertyRegistry& properties,
                                       const Box2d& viewBox, double strokeScale) {
     auto [found, inserted] = byStyle_.try_emplace(styleEntity);
     if (inserted) {
+      ++resolutions_;
       auto [lengths, dashes] = ResolveSpanStrokeLengths(EntityHandle(registry_, styleEntity),
                                                         properties, viewBox, strokeScale);
       lengths.dashArray = share(std::move(dashes));
@@ -956,7 +2064,38 @@ public:
     return found->second;
   }
 
+  /// The stroke lengths of a span styled by \p properties, a pseudo-element style merged for
+  /// \p styleEntity. The cache identifies the style by its address, so it must stay in place while
+  /// the cache exists.
+  const SpanStrokeLengths& lengthsForPseudo(
+      Entity styleEntity, const PropertyRegistry& properties, const Box2d& viewBox,
+      double strokeScale, const DecorationCacheContext& cacheCtx) UTILS_LIFETIME_BOUND {
+    auto [found, inserted] = byPseudoStyle_.try_emplace(PseudoKey{styleEntity, &properties});
+    if (inserted) {
+      ++resolutions_;
+      auto [lengths, dashes] =
+          ResolveSpanStrokeLengths(EntityHandle(registry_, styleEntity), properties, viewBox,
+                                   strokeScale, &properties, &cacheCtx);
+      lengths.dashArray = share(std::move(dashes));
+      found->second = std::move(lengths);
+    }
+    return found->second;
+  }
+
 private:
+  struct PseudoKey {
+    Entity styleEntity = entt::null;
+    const PropertyRegistry* properties = nullptr;
+    bool operator==(const PseudoKey&) const = default;
+  };
+
+  struct PseudoKeyHash {
+    std::size_t operator()(const PseudoKey& key) const {
+      const std::size_t h1 = std::hash<Entity>()(key.styleEntity);
+      const std::size_t h2 = std::hash<const PropertyRegistry*>()(key.properties);
+      return h1 ^ (h2 + 0x9e3779b9u + (h1 << 6) + (h1 >> 2));
+    }
+  };
   /// The kept copy of \p dashes, or null for a solid stroke.
   std::shared_ptr<const std::vector<double>> share(std::vector<double> dashes) {
     if (dashes.empty()) {
@@ -978,7 +2117,9 @@ private:
   }
 
   Registry& registry_;
+  std::size_t resolutions_ = 0;
   std::unordered_map<Entity, SpanStrokeLengths> byStyle_;
+  std::unordered_map<PseudoKey, SpanStrokeLengths, PseudoKeyHash> byPseudoStyle_;
   std::unordered_multimap<std::size_t, std::shared_ptr<const std::vector<double>>> distinctDashes_;
 };
 
@@ -994,15 +2135,34 @@ Box2d SpanStyleViewBox(Registry& registry, EntityHandle textRootHandle,
 }
 
 /// Sets \p span's stroke from \p properties, the style of \p styleEntity, with its stroke lengths
-/// from \p strokeLengths.
-void ResolveSpanStroke(const PropertyRegistry& properties, Entity styleEntity, const Box2d& viewBox,
+/// from \p strokeLengths. \p hasPseudoStyle says whether \p properties include pseudo-element
+/// styles.
+void ResolveSpanStroke(const PropertyRegistry& properties, bool hasPseudoStyle,
+                       Entity textRootEntity, Entity styleEntity, const Box2d& viewBox,
                        double strokeScale, SpanStrokeLengthCache& strokeLengths,
+                       SpanDecorationDrawCache& decorationCache,
                        components::ComputedTextComponent::TextSpan& span) {
-  const SpanStrokeLengths& lengths =
-      strokeLengths.lengthsFor(styleEntity, properties, viewBox, strokeScale);
-  span.strokeWidth = lengths.width;
-  span.strokeDashArray = lengths.dashArray;
-  span.strokeDashOffset = lengths.dashOffset;
+  if (hasPseudoStyle) {
+    const DecorationCacheContext cacheCtx{
+        &decorationCache,
+        textRootEntity,
+        &span,
+        true,
+        !span.hasFirstLetterPseudoStyle,
+        styleEntity != span.sourceEntity,
+        span.hasFirstLetterPseudoStyle ? span.firstLetterOverrideMask : span.firstLineOverrideMask};
+    const SpanStrokeLengths& lengths =
+        strokeLengths.lengthsForPseudo(styleEntity, properties, viewBox, strokeScale, cacheCtx);
+    span.strokeWidth = lengths.width;
+    span.strokeDashArray = lengths.dashArray;
+    span.strokeDashOffset = lengths.dashOffset;
+  } else {
+    const SpanStrokeLengths& lengths =
+        strokeLengths.lengthsFor(styleEntity, properties, viewBox, strokeScale);
+    span.strokeWidth = lengths.width;
+    span.strokeDashArray = lengths.dashArray;
+    span.strokeDashOffset = lengths.dashOffset;
+  }
   span.strokeLinecap = properties.strokeLinecap.get().value();
   span.strokeLinejoin = properties.strokeLinejoin.get().value();
   span.strokeMiterLimit = properties.strokeMiterlimit.get().value();
@@ -1051,18 +2211,17 @@ void ClearSpanPatternSlotPair(components::ComputedTextComponent::TextSpan& span)
 
 /// Points \p span's fill and stroke pattern slots at their staged entries in \p patternSlots.
 void AssignSpanPatternSlotPair(
-    components::ComputedTextComponent::TextSpan& span,
-    const components::ComputedStyleComponent& style, const PaintServer& fillPaint,
-    const PaintServer& strokePaint,
+    components::ComputedTextComponent::TextSpan& span, bool externalFill, bool externalStroke,
+    const PaintServer& fillPaint, const PaintServer& strokePaint,
     const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots) {
-  span.fillPatternSlot = !style.externalFill
+  span.fillPatternSlot = !externalFill
                              ? SpanPatternSlot(patternSlots, span.resolvedFill, /*forStroke=*/false,
                                                SpanPatternSourceForPaint(fillPaint))
                              : std::nullopt;
   span.strokePatternSlot =
-      !style.externalStroke ? SpanPatternSlot(patternSlots, span.resolvedStroke, /*forStroke=*/true,
-                                              SpanPatternSourceForPaint(strokePaint))
-                            : std::nullopt;
+      !externalStroke ? SpanPatternSlot(patternSlots, span.resolvedStroke, /*forStroke=*/true,
+                                        SpanPatternSourceForPaint(strokePaint))
+                      : std::nullopt;
 }
 
 /// Resolves one span paint property against external-host and `context-fill` / `context-stroke`.
@@ -1082,33 +2241,123 @@ components::ResolvedPaintServer ResolveSpanPaintWithContext(
   return resolvePaintServer(registry, paint);
 }
 
+struct ResolvedSpanPaintContext {
+  /// Style that paints the span, or null if there is none. It belongs to the element's computed
+  /// style, to the span or to the \ref SpanDecorationDrawCache.
+  const PropertyRegistry* properties = nullptr;
+  bool externalFill = false;
+  bool externalStroke = false;
+  std::optional<double> pseudoOpacity;
+};
+
+/// Returns the cached paint-style override entry for one occurrence text span. The returned
+/// reference aliases an entry stored in \p decorationCache and must not outlive \p decorationCache.
+const SpanDecorationDrawCache::PaintStyleEntry& LookupOrResolveOccurrencePaintStyle(
+    Registry& registry, Entity textRootEntity,
+    const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
+    const PropertyRegistry& occurrenceProperties,
+    SpanDecorationDrawCache& decorationCache UTILS_LIFETIME_BOUND) {
+  const SpanDecorationDrawCache::PaintStyleKey key{span.sourceEntity,
+                                                   styleEntity,
+                                                   span.hasFirstLinePseudoStyle,
+                                                   span.hasFirstLetterPseudoStyle,
+                                                   span.firstLineOverrideMask,
+                                                   span.firstLetterOverrideMask};
+  if (const auto found = decorationCache.occurrencePaintStyles.find(key);
+      found != decorationCache.occurrencePaintStyles.end()) {
+    return found->second;
+  }
+  const auto metricsResolver =
+      MakeOccurrenceDecorationMetricsResolver(registry, textRootEntity, decorationCache);
+  components::StyleSystem::OccurrencePseudoMetadata occMeta;
+  std::optional<PropertyRegistry> merged = components::StyleSystem::tryResolveOccurrencePseudoStyle(
+      registry, textRootEntity, span.sourceEntity, styleEntity, occurrenceProperties,
+      span.hasFirstLinePseudoStyle, span.hasFirstLetterPseudoStyle, span.firstLineOverrideMask,
+      span.firstLetterOverrideMask, &occMeta, &metricsResolver);
+  SpanDecorationDrawCache::PaintStyleEntry entry;
+  if (merged.has_value()) {
+    entry.mergedStyle = std::move(merged);
+    entry.pseudoOpacity = occMeta.pseudoOpacity;
+    entry.overridesFill = occMeta.overridesFill;
+    entry.overridesStroke = occMeta.overridesStroke;
+  }
+  auto [inserted, ok] = decorationCache.occurrencePaintStyles.emplace(key, std::move(entry));
+  (void)ok;
+  return inserted->second;
+}
+
+ResolvedSpanPaintContext ResolveSpanPaintContext(
+    Registry& registry, Entity textRootEntity,
+    const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
+    const components::ComputedStyleComponent* style, SpanDecorationDrawCache& decorationCache) {
+  ResolvedSpanPaintContext result;
+  result.pseudoOpacity = span.pseudoOpacity;
+  const PropertyRegistry* occurrenceProperties = style ? style->properties() : nullptr;
+  bool overridesFill = span.pseudoOverridesFill;
+  bool overridesStroke = span.pseudoOverridesStroke;
+  if (!span.pseudoStyle) {
+    result.properties = occurrenceProperties;
+  } else if (styleEntity != span.sourceEntity && occurrenceProperties != nullptr) {
+    const SpanDecorationDrawCache::PaintStyleEntry& entry = LookupOrResolveOccurrencePaintStyle(
+        registry, textRootEntity, span, styleEntity, *occurrenceProperties, decorationCache);
+    if (entry.mergedStyle.has_value()) {
+      result.properties = &*entry.mergedStyle;
+      result.pseudoOpacity = entry.pseudoOpacity;
+      overridesFill = entry.overridesFill;
+      overridesStroke = entry.overridesStroke;
+    } else {
+      result.properties = occurrenceProperties;
+      result.pseudoOpacity.reset();
+      overridesFill = false;
+      overridesStroke = false;
+    }
+  } else {
+    result.properties = span.pseudoStyle.get();
+  }
+  result.externalFill = !overridesFill && style && style->externalFill;
+  result.externalStroke = !overridesStroke && style && style->externalStroke;
+  return result;
+}
+
 /// Applies computed paint, stroke, and span pattern slots from \p style onto \p span.
 template <typename ResolvePaintFn>
-void ApplySpanComputedStyle(components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
-                            const components::ComputedStyleComponent* style, const Box2d& viewBox,
-                            double strokeScale, SpanStrokeLengthCache& strokeLengths,
-                            bool updatePatternSlots,
-                            const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
-                            const ResolvePaintFn& resolveSpanPaint) {
-  if (style == nullptr || !style->properties()) {
+std::optional<double> ApplySpanComputedStyle(
+    Registry& registry, Entity textRootEntity, components::ComputedTextComponent::TextSpan& span,
+    Entity styleEntity, const components::ComputedStyleComponent* style, const Box2d& viewBox,
+    double strokeScale, SpanStrokeLengthCache& strokeLengths,
+    SpanDecorationDrawCache& decorationCache, bool updatePatternSlots,
+    const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
+    const ResolvePaintFn& resolveSpanPaint) {
+  const ResolvedSpanPaintContext paintContext =
+      ResolveSpanPaintContext(registry, textRootEntity, span, styleEntity, style, decorationCache);
+  if (paintContext.properties == nullptr) {
     if (updatePatternSlots) {
       ClearSpanPatternSlotPair(span);
     }
-    return;
+    return paintContext.pseudoOpacity;
   }
-  const PaintServer fillPaint = style->properties()->fill.get().value();
-  const PaintServer strokePaint = style->properties()->stroke.get().value();
-  span.resolvedFill = resolveSpanPaint(fillPaint, style->externalFill, false);
-  span.resolvedStroke = resolveSpanPaint(strokePaint, style->externalStroke, true);
-  span.currentColor = ResolvedCurrentColor(*style->properties());
+  const PropertyRegistry& properties = *paintContext.properties;
+  const PaintServer fillPaint = properties.fill.get().value();
+  const PaintServer strokePaint = properties.stroke.get().value();
+  span.currentColor = ResolvedCurrentColor(properties);
+  span.resolvedFill = ResolveCurrentColorInPaint(
+      resolveSpanPaint(fillPaint, paintContext.externalFill, false), span.currentColor);
+  span.resolvedStroke = ResolveCurrentColorInPaint(
+      resolveSpanPaint(strokePaint, paintContext.externalStroke, true), span.currentColor);
   span.hasComputedPaint = true;
-  span.fillOpacity = style->properties()->fillOpacity.get().value();
-  span.strokeOpacity = style->properties()->strokeOpacity.get().value();
-  ResolveSpanStroke(*style->properties(), styleEntity, viewBox, strokeScale, strokeLengths, span);
-  span.paintOrder = style->properties()->paintOrder.get().value();
+  span.fillOpacity = properties.fillOpacity.get().value();
+  span.strokeOpacity = properties.strokeOpacity.get().value();
+  // INVARIANT: After a refusal by the style budget the span is painted with only the style of its
+  // element. Its stroke lengths then must not use the fonts of the pseudo-element.
+  const bool hasPseudoStyle = span.pseudoStyle && !(style && style->properties() == &properties);
+  ResolveSpanStroke(properties, hasPseudoStyle, textRootEntity, styleEntity, viewBox, strokeScale,
+                    strokeLengths, decorationCache, span);
+  span.paintOrder = properties.paintOrder.get().value();
   if (updatePatternSlots) {
-    AssignSpanPatternSlotPair(span, *style, fillPaint, strokePaint, patternSlots);
+    AssignSpanPatternSlotPair(span, paintContext.externalFill, paintContext.externalStroke,
+                              fillPaint, strokePaint, patternSlots);
   }
+  return paintContext.pseudoOpacity;
 }
 
 /// Resolves renderer-facing per-span style properties from each span's sourceEntity.
@@ -1138,6 +2387,9 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
                           bool spansHaveOwnEffectInstances, bool refreshLayoutAndOwnership,
                           std::span<const components::SpanPatternPaint> spanPatterns,
                           std::uint64_t spanPatternSlotBase,
+                          DecorationFontCache& decorationFontCache,
+                          RendererDriver::TextPreparationStats& textPreparationStats,
+                          const std::function<bool()>& shouldCancel = {},
                           const TextStyleContext* styleContext = nullptr) {
   if (refreshLayoutAndOwnership) {
     if (auto* textEngine = registry.ctx().find<TextEngine>()) {
@@ -1153,12 +2405,17 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
 
   const Box2d viewBox = SpanStyleViewBox(registry, textRootHandle, styleContext);
   SpanStrokeLengthCache strokeLengths(registry);
+  SpanDecorationDrawCache decorationCache(decorationFontCache);
+  const std::size_t sweepsBefore = decorationFontCache.sweeps;
   const bool updatePatternSlots = !spanPatterns.empty() || text.spanPatternSlotsAssigned;
   const std::unordered_map<std::uint64_t, std::uint64_t> patternSlots =
       spanPatterns.empty() ? std::unordered_map<std::uint64_t, std::uint64_t>{}
                            : BuildSpanPatternSlots(spanPatterns, spanPatternSlotBase);
 
   for (auto& span : text.spans) {
+    if (shouldCancel && shouldCancel()) {
+      return;
+    }
     if (span.sourceEntity == entt::null) {
       if (updatePatternSlots) {
         ClearSpanPatternSlotPair(span);
@@ -1166,20 +2423,25 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
       continue;
     }
 
+    const FontMetrics baseFm = FontMetrics::DefaultsWithFontSize(12.0);
+    const auto [styleEntity, style] = SpanStyleSource(registry, styleContext, span.sourceEntity);
+    const std::optional<double> effectivePseudoOpacity = ApplySpanComputedStyle(
+        registry, textRootHandle.entity(), span, styleEntity, style, viewBox, strokeScale,
+        strokeLengths, decorationCache, updatePatternSlots, patternSlots, resolveSpanPaint);
     if (refreshLayoutAndOwnership) {
       const SpanLayerOwnership ownership = ResolveSpanLayerOwnership(
           registry, textRootHandle.entity(), span.sourceEntity, spansHaveOwnEffectInstances);
       span.effectOwner = ownership.effectOwner;
       span.opacity = ownership.opacity;
+      if (effectivePseudoOpacity.has_value()) {
+        span.opacity *= *effectivePseudoOpacity;
+      }
     }
-
-    const FontMetrics baseFm = FontMetrics::DefaultsWithFontSize(12.0);
-    const auto [styleEntity, style] = SpanStyleSource(registry, styleContext, span.sourceEntity);
-    ApplySpanComputedStyle(span, styleEntity, style, viewBox, strokeScale, strokeLengths,
-                           updatePatternSlots, patternSlots, resolveSpanPaint);
-    ResolveSpanDecorations(registry, styleEntity, span, viewBox, baseFm, strokeScale, patternSlots,
-                           resolveSpanPaint);
+    ResolveSpanDecorations(registry, textRootHandle.entity(), styleEntity, span, viewBox, baseFm,
+                           strokeScale, patternSlots, resolveSpanPaint, decorationCache);
   }
+  textPreparationStats.strokeLengthResolutions += strokeLengths.resolutions();
+  textPreparationStats.decorationCacheSweeps += decorationFontCache.sweeps - sweepsBefore;
   if (updatePatternSlots) {
     text.spanPatternSlotsAssigned = !spanPatterns.empty();
   }
@@ -3206,6 +4468,26 @@ Entity InstanceTextRootEntity(Registry& registry,
              : entt::null;
 }
 
+bool IsDrawCancelled(const std::function<bool()>& shouldCancel);
+
+constexpr std::size_t kMaxFrameLocalTextCopyBytes = 32 * 1024 * 1024;
+
+/// Checks cancellation and charges a local \ref components::ComputedTextComponent copy against
+/// the per-frame budget before cloning its positions, paths and other owned storage.
+bool ReserveLocalTextCopy(const components::ComputedTextComponent& text,
+                          RendererDriverTextFrameCache& cache,
+                          const std::function<bool()>& shouldCancel) {
+  if (IsDrawCancelled(shouldCancel)) {
+    return false;
+  }
+  const std::size_t copyBytes = components::EstimateComputedTextCopyBytes(text);
+  if (copyBytes > kMaxFrameLocalTextCopyBytes - cache.localTextCopyBytes) {
+    return false;
+  }
+  cache.localTextCopyBytes += copyBytes;
+  return true;
+}
+
 #ifdef DONNER_TEXT_ENABLED
 /// The laid-out runs for @p textRootHandle: its cached geometry when that is current for the fonts
 /// lent now, otherwise a fresh layout.
@@ -3272,36 +4554,51 @@ std::shared_ptr<OpenTypeSvgGlyphSelector> SelectTextRootSvgGlyphs(
 
 void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
                      components::ComputedTextComponent& text, const TextParams& params,
+                     RendererDriverTextFrameCache& textFrameCache,
                      RendererDriverTextFrameCache::Root& preparedRoot,
                      RendererDriver::TextPreparationStats& stats) {
   ++stats.fullElementStylePasses;
+  std::optional<components::ComputedTextComponent> localTextCopy;
+  components::ComputedTextComponent* workingText = &text;
+  if (text.needsWrappedFirstLineTrim) {
+    if (!ReserveLocalTextCopy(text, textFrameCache, params.shouldCancel)) {
+      preparedRoot.prepared = !IsDrawCancelled(params.shouldCancel);
+      return;
+    }
+    localTextCopy.emplace(text);
+    workingText = &*localTextCopy;
+  }
   TextEngine& textEngine = registry.ctx().get<TextEngine>();
-  textEngine.resolvePerSpanLayoutStyles(textRootHandle, text);
+  textEngine.resolvePerSpanLayoutStyles(textRootHandle, *workingText);
   const std::vector<TextRun> runs =
-      TextRootRuns(registry, textEngine, textRootHandle, text, params);
+      TextRootRuns(registry, textEngine, textRootHandle, *workingText, params);
   preparedRoot.elementBounds = ComputeTextBounds(textEngine, runs);
   preparedRoot.svgGlyphs =
-      SelectTextRootSvgGlyphs(registry, textEngine, text, runs, params.shouldCancel);
+      SelectTextRootSvgGlyphs(registry, textEngine, *workingText, runs, params.shouldCancel);
 
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     Entity owner = entt::null;
-    if (runIndex < text.spans.size() && text.spans[runIndex].sourceEntity != entt::null) {
-      auto& span = text.spans[runIndex];
+    if (runIndex < workingText->spans.size() &&
+        workingText->spans[runIndex].sourceEntity != entt::null) {
+      auto& span = workingText->spans[runIndex];
       const SpanLayerOwnership ownership =
           ResolveSpanLayerOwnership(registry, textRootHandle.entity(), span.sourceEntity,
                                     /*spansHaveOwnEffectInstances=*/true);
       span.effectOwner = ownership.effectOwner;
       span.opacity = ownership.opacity;
+      if (span.pseudoOpacity.has_value()) {
+        span.opacity *= *span.pseudoOpacity;
+      }
       owner = span.effectOwner;
     }
     auto& group = preparedRoot.groups[owner];
     if (!group.prepared) {
       group.prepared = std::make_shared<PreparedTextDraw>();
       group.prepared->elementBounds = preparedRoot.elementBounds;
-      group.text.spanPatternSlotsAssigned = text.spanPatternSlotsAssigned;
+      group.text.spanPatternSlotsAssigned = workingText->spanPatternSlotsAssigned;
     }
-    if (runIndex < text.spans.size()) {
-      group.text.spans.push_back(text.spans[runIndex]);
+    if (runIndex < workingText->spans.size()) {
+      group.text.spans.push_back(workingText->spans[runIndex]);
     }
     group.prepared->runs.push_back(std::move(runs[runIndex]));
   }
@@ -3321,7 +4618,8 @@ bool DrawPreparedInstanceText(RendererInterface& renderer, Registry& registry,
 
   auto& preparedRoot = textFrameCache.roots[&registry][textRootEntity];
   if (!preparedRoot.prepared) {
-    PrepareTextRoot(registry, textRootHandle, text, textParams, preparedRoot, textPreparationStats);
+    PrepareTextRoot(registry, textRootHandle, text, textParams, textFrameCache, preparedRoot,
+                    textPreparationStats);
   }
   auto& group = preparedRoot.groups[textParams.spanEffectOwner];
   if (!group.prepared) {
@@ -3334,7 +4632,12 @@ bool DrawPreparedInstanceText(RendererInterface& renderer, Registry& registry,
                          paint.spanContextStroke, strokeLengthScale,
                          /*spansHaveOwnEffectInstances=*/true,
                          /*refreshLayoutAndOwnership=*/false, instance.spanPatternPaints,
-                         textFrameCache.spanPatternSlotBase(registry, instance));
+                         textFrameCache.spanPatternSlotBase(registry, instance),
+                         textFrameCache.decorationFonts, textPreparationStats,
+                         textParams.shouldCancel);
+    if (textParams.shouldCancel && textParams.shouldCancel()) {
+      return true;
+    }
     group.stylesResolved = true;
   }
   textParams.preparedTextDraw = group.prepared;
@@ -3343,6 +4646,27 @@ bool DrawPreparedInstanceText(RendererInterface& renderer, Registry& registry,
   return true;
 }
 #endif
+
+bool IsDrawCancelled(const std::function<bool()>& shouldCancel) {
+  return shouldCancel && shouldCancel();
+}
+
+/// The computed style of the text root, or null if it has none or it has no properties. The result
+/// is \p style or the component of \p textRootHandle, and must not outlive it.
+const components::ComputedStyleComponent* ResolveTextRootStyle(
+    EntityHandle textRootHandle, const components::RenderingInstanceComponent& instance,
+    const components::ComputedStyleComponent& style UTILS_LIFETIME_BOUND) {
+  const auto* textRootStyle = instance.textSpanRoot != entt::null
+                                  ? textRootHandle.try_get<components::ComputedStyleComponent>()
+                                  : &style;
+  return (textRootStyle != nullptr && textRootStyle->properties()) ? textRootStyle : nullptr;
+}
+
+bool NeedsLocalTextCopy(const components::ComputedTextComponent& text,
+                        const TextStyleContext* styleContext) {
+  return text.needsWrappedFirstLineTrim ||
+         (styleContext != nullptr && text.hasAuthoredPositionLists);
+}
 
 /**
  * @brief Draw the spans of \p textRootEntity that \p instance is responsible for.
@@ -3370,12 +4694,10 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
     return;
   }
 
-  // A span instance carries the span's own style, which is what its effects and paint resolve
-  // against, but the element-level layout parameters belong to the text root.
-  const auto* textRootStyle = instance.textSpanRoot != entt::null
-                                  ? textRootHandle.try_get<components::ComputedStyleComponent>()
-                                  : &style;
-  if (textRootStyle == nullptr || !textRootStyle->properties()) {
+  // INVARIANT: Take the layout parameters from the text root. A span instance carries the span's
+  // own style, which only its effects and paint resolve against.
+  const auto* textRootStyle = ResolveTextRootStyle(textRootHandle, instance, style);
+  if (textRootStyle == nullptr) {
     return;
   }
 
@@ -3387,10 +4709,9 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
   textParams.shouldCancel = shouldCancel;
   const double strokeLengthScale = TextStrokeLengthScale(instance, *textRootStyle);
 
-  // A shadow instance (from `<use>`) paints the light tree's text, but the span instances that
-  // carry `clip-path` / `mask` / `filter` were only created for the light tree, so this draw is the
-  // only one that paints the copy. Claiming spans for instances that do not exist in this copy
-  // would drop them entirely, so the copy paints every span, without the span-level effects.
+  // INVARIANT: A `<use>` copy paints every span, without the span-level effects. The span instances
+  // that carry `clip-path`, `mask` or `filter` exist only for the light tree, so leaving those
+  // spans to them would drop the spans from the copy.
   const bool spansHaveOwnEffectInstances = !instance.isShadow(registry);
 #ifdef DONNER_TEXT_ENABLED
   if (DrawPreparedInstanceText(renderer, registry, instance, textRootEntity, textRootHandle, *text,
@@ -3415,17 +4736,32 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
     }
     styleContext = &*found->second;
     textParams.viewBox = components::LayoutSystem().getViewBox(EntityHandle(registry, entity));
-    // Each instance can shape differently from the original text's cached geometry.
+    // INVARIANT: Do not look up the original text's cached geometry; each copy can shape
+    // differently.
     textParams.textRootEntity = entt::null;
 #endif
   }
+  std::optional<components::ComputedTextComponent> localTextCopy;
+  components::ComputedTextComponent* workingText = text;
+  if (NeedsLocalTextCopy(*text, styleContext)) {
+    if (!ReserveLocalTextCopy(*text, textFrameCache, shouldCancel)) {
+      return;
+    }
+    localTextCopy.emplace(*text);
+    workingText = &*localTextCopy;
+  }
   ++textPreparationStats.fullElementStylePasses;
-  textPreparationStats.spanStyleVisits += text->spans.size();
-  resolvePerSpanStyles(registry, *text, textRootHandle, paint.spanContextFill,
+  textPreparationStats.spanStyleVisits += workingText->spans.size();
+  resolvePerSpanStyles(registry, *workingText, textRootHandle, paint.spanContextFill,
                        paint.spanContextStroke, strokeLengthScale, spansHaveOwnEffectInstances,
                        /*refreshLayoutAndOwnership=*/true, instance.spanPatternPaints,
-                       textFrameCache.spanPatternSlotBase(registry, instance), styleContext);
-  renderer.drawText(registry, *text, textParams);
+                       textFrameCache.spanPatternSlotBase(registry, instance),
+                       textFrameCache.decorationFonts, textPreparationStats, shouldCancel,
+                       styleContext);
+  if (IsDrawCancelled(shouldCancel)) {
+    return;
+  }
+  renderer.drawText(registry, *workingText, textParams);
 }
 
 const components::ComputedSizedElementComponent* ResolveInstanceSizedElement(
@@ -7469,20 +8805,21 @@ components::FontResourceGraphCache& RendererDriver::fontCollectionCache() {
 
 void RendererDriver::prepareSubDocument(SVGDocument& document) {
   Registry& registry = document.registry();
-  // One child registry can be traversed by several external uses with different context paints.
+  // INVARIANT: Drop the text prepared for this registry, because several external uses with
+  // different context paints can traverse it.
   textFrameCache_->roots.erase(&registry);
   textFrameCache_->shadowStyles.erase(&registry);
+  textFrameCache_->decorationFonts.eraseRegistry(&registry);
   details::DropStaleSubDocumentWarnings(registry);
   const auto* state = registry.ctx().find<components::RenderTreeState>();
   if (!state || !state->hasBeenBuilt || document.hasPendingRenderInvalidation()) {
     components::InvalidateFontResourcePreparation(registry);
   }
-  // Warnings from preparing the referenced subtree, such as an unresolved `<use>` inside it, reach
-  // the host sink once. A warning dropped by a resource limit, here or in the collecting sink,
-  // marks the host sink truncated so it does not look complete; as with any sink limit, the host
-  // sink then drops the rest of this draw's warnings. Without a collecting host sink the warnings
-  // are held for a later draw with one, and not printed even when verbose, since printing would
-  // repeat them for every traversal.
+  // INVARIANT: The host sink gets each warning about the referenced subtree once, however often it
+  // is traversed. A warning dropped by a resource limit, here or in the collecting sink, marks the
+  // host sink truncated, so that it does not look complete. Without a collecting host sink, hold
+  // the warnings for a later draw that has one, and do not print them even when verbose, because
+  // every traversal would repeat them.
   const bool collecting = warningSink_ != nullptr && warningSink_->isEnabled();
   if (collecting) {
     details::DeliverHeldSubDocumentWarnings(registry, *warningSink_);
@@ -7890,6 +9227,7 @@ void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view 
   }
   textFrameCache_->roots.erase(&child);
   textFrameCache_->shadowStyles.erase(&child);
+  textFrameCache_->decorationFonts.eraseRegistry(&child);
   setSubDocumentContextPaint(subDocument, instance.resolvedFill, instance.resolvedStroke);
   const Transform2d surfaceFromHost =
       instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
@@ -7908,6 +9246,7 @@ void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view 
   }
   textFrameCache_->roots.erase(&child);
   textFrameCache_->shadowStyles.erase(&child);
+  textFrameCache_->decorationFonts.eraseRegistry(&child);
 }
 
 void RendererDriver::drawSubDocument(SVGDocument& subDocument, const Box2d& viewportBounds,
