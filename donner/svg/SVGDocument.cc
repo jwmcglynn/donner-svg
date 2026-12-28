@@ -2669,6 +2669,11 @@ xml::XMLQualifiedName NamespaceDeclarationName(const RcString& prefix) {
   return prefix.empty() ? xml::XMLQualifiedName(xmlns) : xml::XMLQualifiedName(xmlns, prefix);
 }
 
+/// A declaration of \p prefix, or of the default namespace if it is empty.
+xml::XMLNewAttribute NamespaceDeclaration(const RcString& prefix, const RcString& uri) {
+  return {.name = NamespaceDeclarationName(prefix), .value = uri};
+}
+
 /// The prefixes that mean the SVG namespace at \p node. The default namespace has an empty prefix.
 /// Reads each attribute of \p node and its ancestors once.
 std::set<RcString> SvgPrefixesAt(const xml::XMLNode& node) {
@@ -2827,7 +2832,8 @@ private:
     for (const RcString& prefix : lostPrefixes) {
       const xml::XMLQualifiedName name = NamespaceDeclarationName(prefix);
       if (rootPrefixes.contains(prefix) && !root_.hasAttribute(name)) {
-        attributes.push_back({.name = name, .value = RcString(xml::components::kSvgNamespaceUri)});
+        attributes.push_back(
+            NamespaceDeclaration(prefix, RcString(xml::components::kSvgNamespaceUri)));
       }
     }
     if (!attributes.empty()) {
@@ -2840,13 +2846,13 @@ private:
     if (!defaultUri) {
       defaultUri = plannedParentDefault(node);
     }
-    const std::optional<RcString> addedDefault = plannedDefault(node, defaultUri);
-    if (addedDefault) {
-      defaultUri = addedDefault;
-      const xml::XMLNewAttribute attribute{.name = NamespaceDeclarationName(RcString()),
-                                           .value = *addedDefault};
+    const std::optional<xml::XMLNewAttribute> added = plannedDeclaration(node, defaultUri);
+    if (added) {
       declarations_.push_back(
-          {.node = node, .attributes = std::vector<xml::XMLNewAttribute>{attribute}});
+          {.node = node, .attributes = std::vector<xml::XMLNewAttribute>{*added}});
+      if (added->name.namespacePrefix.empty()) {
+        defaultUri = added->value;
+      }
     }
     if (defaultUri) {
       defaultUris_.emplace(node.entityHandle().entity(), *defaultUri);
@@ -2861,11 +2867,19 @@ private:
     return it != defaultUris_.end() ? std::make_optional(it->second) : std::nullopt;
   }
 
+  /// Whether the default namespace is the SVG namespace after the change, where \p defaultUri is
+  /// the one that the subtree declares, if any.
+  bool isSvgDefault(const std::optional<RcString>& defaultUri) const {
+    return defaultUri ? *defaultUri == xml::components::kSvgNamespaceUri
+                      : parentPrefixes_.contains(RcString());
+  }
+
   /// Plan the name of \p node, where \p defaultUri is the default namespace if the subtree declares
-  /// one. An element without an SVG element follows its parent.
-  /// @return The default namespace that \p node has to declare, if any.
-  std::optional<RcString> plannedDefault(const xml::XMLNode& node,
-                                         const std::optional<RcString>& defaultUri) {
+  /// one. An element without an SVG element keeps its name, which can mean another namespace at the
+  /// new place.
+  /// @return The namespace that \p node has to declare, if any.
+  std::optional<xml::XMLNewAttribute> plannedDeclaration(
+      const xml::XMLNode& node, const std::optional<RcString>& defaultUri) {
     const std::optional<bool> inSvgNamespace = isInSvgNamespace(node);
     if (!inSvgNamespace) {
       return std::nullopt;
@@ -2874,10 +2888,10 @@ private:
   }
 
   /// Give \p node a prefix that means the SVG namespace, or no prefix if there is none. An element
-  /// that declares another default namespace itself keeps its name.
-  /// @return The default namespace that \p node has to declare, if any.
-  std::optional<RcString> planSvgName(const xml::XMLNode& node,
-                                      const std::optional<RcString>& defaultUri) {
+  /// that declares another default namespace itself keeps its name and declares its prefix.
+  /// @return The namespace that \p node has to declare, if any.
+  std::optional<xml::XMLNewAttribute> planSvgName(const xml::XMLNode& node,
+                                                  const std::optional<RcString>& defaultUri) {
     const xml::XMLQualifiedName oldName = node.tagName();
     for (const RcString& prefix : {oldName.namespacePrefix, RcString(), preferredPrefix_}) {
       const std::optional<RcString> uri =
@@ -2887,24 +2901,25 @@ private:
         return std::nullopt;
       }
     }
-    if (node.hasAttribute("xmlns")) {
+    const RcString prefix = node.hasAttribute("xmlns") ? oldName.namespacePrefix : RcString();
+    if (node.hasAttribute(NamespaceDeclarationName(prefix))) {
       return std::nullopt;
     }
-    planRename(node, oldName, RcString());
-    return RcString(xml::components::kSvgNamespaceUri);
+    planRename(node, oldName, prefix);
+    return NamespaceDeclaration(prefix, RcString(xml::components::kSvgNamespaceUri));
   }
 
   /// The default namespace that \p node, which is not in the SVG namespace, has to declare because
-  /// a new declaration above it would move it there.
-  static std::optional<RcString> foreignDefault(const xml::XMLNode& node,
-                                                const std::optional<RcString>& defaultUri) {
-    if (!node.tagName().namespacePrefix.empty() ||
-        defaultUri != RcString(xml::components::kSvgNamespaceUri)) {
+  /// the default namespace above it would move it there.
+  std::optional<xml::XMLNewAttribute> foreignDefault(
+      const xml::XMLNode& node, const std::optional<RcString>& defaultUri) const {
+    if (!node.tagName().namespacePrefix.empty() || !isSvgDefault(defaultUri)) {
       return std::nullopt;
     }
     const RcString currentUri = node.getNamespaceUri(RcString()).value_or(RcString());
-    return currentUri != xml::components::kSvgNamespaceUri ? std::make_optional(currentUri)
-                                                           : std::nullopt;
+    return currentUri != xml::components::kSvgNamespaceUri
+               ? std::make_optional(NamespaceDeclaration(RcString(), currentUri))
+               : std::nullopt;
   }
 
   void planRename(const xml::XMLNode& node, const xml::XMLQualifiedName& oldName,

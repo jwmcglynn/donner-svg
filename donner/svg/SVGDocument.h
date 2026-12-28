@@ -429,6 +429,9 @@ public:
    * the names of SVG elements in it need. Prefixes that only other names use, such as that of an
    * `xlink:href` attribute, must be declared at the new place.
    *
+   * An element without a prefix that is outside of the SVG namespace stays outside if it is new in
+   * the source. If it moves within the source, the default namespace at the new place applies.
+   *
    * @param parent Element that receives \p element as a child.
    * @param element Element to insert.
    * @param referenceElement Optional existing child to insert before.

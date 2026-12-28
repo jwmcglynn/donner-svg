@@ -1735,7 +1735,8 @@ std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
     svg::SVGDocument& document, std::span<const svg::SVGElement> originals,
     const DependentScanLimits& referenceScanLimits, std::string* refusalReason) {
   [[maybe_unused]] svg::DocumentWriteAccess writeAccess = document.writeAccess();
-  // Check every original before creating anything, so a refusal leaves no detached copies.
+  // INVARIANT: Check every original before creating anything, so a refusal leaves no detached
+  // copies.
   if (!SelectionBelongsToDocument(document, originals) ||
       !std::ranges::all_of(originals, CanCloneElement)) {
     return {};
@@ -1751,8 +1752,8 @@ std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
     sourceNodes.push_back(xml::XMLNode::TryCast(original.entityHandle()));
   }
 
-  // An id that a reference or selector names would capture the copy, so those are reserved; an
-  // unscanned reference could name any new id, so an incomplete scan refuses.
+  // INVARIANT: An id that a reference or selector names would capture the copy, so those are
+  // reserved; an unscanned reference could name any new id, so an incomplete scan refuses.
   const ReferencedIds reserved = CollectReferencedIds(document, referenceScanLimits);
   if (!reserved.complete) {
     if (refusalReason != nullptr) {
@@ -1762,24 +1763,31 @@ std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
   }
   IdSet existingIds;
   collectIds(document.svgElement(), existingIds);
-  // One taken set across every copy, so two copies made together never pick the same new id.
+  // INVARIANT: One taken set across every copy, so two copies made together never pick the same new
+  // id.
   IdSet taken = existingIds;
   xml::XMLDocument destXml = document.xmlDocument();
   std::vector<svg::SVGElement> clones;
   clones.reserve(sourceNodes.size());
-  for (const std::optional<xml::XMLNode>& sourceNode : sourceNodes) {
+  for (std::size_t i = 0; i < sourceNodes.size(); ++i) {
+    const std::optional<xml::XMLNode>& sourceNode = sourceNodes[i];
     std::vector<std::string> definedIds;
     VectorSet<std::string> referencedIds;
     collectFragmentIdsAndRefs(*sourceNode, definedIds, referencedIds);
     const VectorMap<std::string, std::string> renames =
         buildPasteIdRenames(definedIds, existingIds, taken, kDuplicatedIdSuffix, &reserved);
-    // The copy's root is an element with its XML node created on its entity, so it can be inserted
-    // with SVGDocument::insertElement. It starts as an unknown element with the source's tag:
-    // inserting it builds it in place as its SVG type and parses its attributes the way a full
-    // parse does (an image's href, a polygon's points, a viewBox), like the descendants, which
-    // stay raw XML until then. A typed root would only get the generic attribute pass.
+    // INVARIANT: The copy's root is an element with its XML node created on its entity, so it can
+    // be inserted with SVGDocument::insertElement. It starts as an unknown element with the
+    // source's tag: inserting it builds it in place as its SVG type and parses its attributes the
+    // way a full parse does (an image's href, a polygon's points, a viewBox), like the descendants,
+    // which stay raw XML until then. A typed root would only get the generic attribute pass. An
+    // original outside of the SVG namespace has an unknown type, and cloneNode keeps the copy
+    // outside too.
     const xml::XMLQualifiedNameRef tagName = sourceNode->tagName();
-    const svg::SVGElement clone = svg::SVGUnknownElement::Create(document, tagName);
+    const svg::SVGElement clone =
+        originals[i].type() == svg::ElementType::Unknown
+            ? originals[i].cloneNode()
+            : svg::SVGElement(svg::SVGUnknownElement::Create(document, tagName));
     xml::XMLNode cloneNode =
         xml::XMLNode::CreateElementNodeOn(destXml, clone.entityHandle(), tagName);
     copyElementContentsWithRenames(destXml, *sourceNode, cloneNode, renames, &*styleSnapshots);
