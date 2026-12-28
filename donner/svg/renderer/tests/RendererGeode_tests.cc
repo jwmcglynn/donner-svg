@@ -8743,6 +8743,33 @@ TEST_F(RendererGeodeTest, DiscardedStrokeOutlinesShareThePointsOfTheFrame) {
               testing::AllOf(testing::Gt(1u), testing::Lt(kStrokes)));
 }
 
+/// A stroke that is all in one dash gap has an empty outline, which is not cached. Its path is
+/// still flattened and measured for each draw, so those points are taken from the frame too.
+TEST_F(RendererGeodeTest, EmptyStrokeOutlinesShareThePointsOfTheFrame) {
+  constexpr int kSegments = 100000;
+  constexpr std::uint64_t kStrokes = 200;
+  PathBuilder builder;
+  builder.moveTo({0, 24});
+  for (int i = 1; i <= kSegments; ++i) {
+    builder.lineTo({static_cast<double>(i), 24});
+  }
+  const Path path = builder.build();
+  const StrokeParams inOneGap{.strokeWidth = 8.0, .dashArray = {1.0, 1e9}, .dashOffset = 2.0};
+  RendererGeode renderer = createRenderer();
+  beginFrame(renderer);
+  renderer.setPaint(solidStroke(css::RGBA(255, 0, 0, 255)));
+  renderer.drawPath(PathShape{.path = &path}, inOneGap);
+  EXPECT_THAT(renderer.resourceStats(), testing::Not(DrawBudgetRefused())) << "a single stroke";
+  for (std::uint64_t i = 1; i < kStrokes; ++i) {
+    renderer.drawPath(PathShape{.path = &path}, inOneGap);
+  }
+  EXPECT_THAT(renderer.resourceStats(), DrawBudgetRefused());
+  renderer.endFrame();
+  EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlinesEmpty,
+              testing::AllOf(testing::Gt(1u), testing::Lt(kStrokes)));
+  EXPECT_EQ(renderer.lastFrameTimings().counters.strokeOutlinesRefused, 0u);
+}
+
 /// Dashed strokes charge the same work to the frame as on the CPU renderer, so a cap refuses the
 /// same frames. The second frame draws from cached outlines and is charged like the first.
 TEST_F(RendererGeodeTest, DashWorkBudgetMatchesTinySkia) {

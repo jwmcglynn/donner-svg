@@ -6469,7 +6469,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
           !drawBudget->reserveStrokeOutputPoints(refusal.points)) {
         refuseStroke();
       }
-    } else if (!outline.empty()) {
+    } else if (outline.empty()) {
+      ++counters.strokeOutlinesEmpty;
+    } else {
       ++counters.strokeOutlineFlattens;
       counters.strokeOutlinePoints += outline.points().size();
     }
