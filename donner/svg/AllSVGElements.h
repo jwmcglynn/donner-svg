@@ -9,6 +9,7 @@
  */
 
 #include <entt/entity/fwd.hpp>  // entt::type_list
+#include <type_traits>
 
 #include "donner/svg/SVGAElement.h"                    // IWYU pragma: export
 #include "donner/svg/SVGAnimateElement.h"              // IWYU pragma: export
@@ -167,6 +168,18 @@ constexpr bool IsExperimentalElement() {
     return false;
   }
 }
+
+/// The element types in a list for which \ref IsFilterElementFamily is \p FilterElements.
+template <bool FilterElements, typename... Types>
+auto SelectSVGElements(entt::type_list<Types...>) -> entt::type_list_cat_t<
+    std::conditional_t<IsFilterElementFamily(Types::Type) == FilterElements, entt::type_list<Types>,
+                       entt::type_list<>>...>;
+
+/// The types of \ref AllSVGElements that every build has.
+using CoreSVGElements = decltype(SelectSVGElements<false>(AllSVGElements()));
+
+/// The types of \ref AllSVGElements that only a build with filters has.
+using FilterSVGElements = decltype(SelectSVGElements<true>(AllSVGElements()));
 
 }  // namespace details
 

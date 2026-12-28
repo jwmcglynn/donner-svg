@@ -10,6 +10,7 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/svg/AllSVGElements.h"
+#include "donner/svg/FilterElements.h"
 
 namespace donner::svg::details {
 
@@ -21,8 +22,24 @@ namespace donner::svg::details {
 class ElementFactory {
 public:
   /**
+   * Get the function that creates the element type that an SVG-namespace tag names. The entity that
+   * it gets must meet the conditions of \ref CreateOn.
+   *
+   * @param tagName Local name of the element.
+   * @param experimentalElementsEnabled Whether experimental element types are enabled.
+   * @return The function, or null when no enabled element type claims \p tagName, or when the build
+   *   leaves that element type out.
+   */
+  static ElementCreator FindCreator(std::string_view tagName, bool experimentalElementsEnabled);
+
+  /// Whether \p element is an unknown element because the build leaves out the type that its tag
+  /// names in the SVG namespace.
+  static bool IsOmittedElement(const SVGElement& element);
+
+  /**
    * Call `visitor.template operator()<ElementT>()` with the element type that an SVG-namespace tag
-   * names.
+   * names. The visitor also gets a type that the build leaves out, so it must not create elements;
+   * use \ref FindCreator for that.
    *
    * Lookup is exact and case-sensitive. An experimental element type is found only when
    * \p experimentalElementsEnabled is set, as with

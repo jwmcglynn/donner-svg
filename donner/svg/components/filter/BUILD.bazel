@@ -51,7 +51,7 @@ donner_cc_library(
 donner_cc_library(
     name = "filter_support_headers",
     hdrs = ["FilterSupport.h"],
-    visibility = ["//visibility:private"],
+    visibility = ["//donner/svg:__pkg__"],
     deps = [
         ":filter_effect",
         "//donner/base",

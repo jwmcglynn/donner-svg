@@ -24,7 +24,7 @@
 #include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/ElementText.h"
-#include "donner/svg/FilterAttributes.h"
+#include "donner/svg/FilterElements.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/SVGSVGElement.h"
@@ -56,8 +56,6 @@
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/SetAnimationComponent.h"
 #include "donner/svg/components/events/EventListeners.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
@@ -545,21 +543,13 @@ void ReconcileImageComponentHref(EntityHandle handle, const std::optional<RcStri
   }
 }
 
-void ReconcilePaintOrFilterHref(EntityHandle handle, ElementType type,
-                                const std::optional<RcString>& nonEmptyHref) {
+void ReconcilePaintHref(EntityHandle handle, ElementType type,
+                        const std::optional<RcString>& nonEmptyHref) {
   if (type == ElementType::LinearGradient || type == ElementType::RadialGradient) {
     if (auto* gradient = handle.try_get<components::GradientComponent>()) {
       gradient->href = nonEmptyHref;
       components::ShadowTreeSystem().teardownInstances(handle);
       handle.remove<components::ComputedShadowTreeComponent>();
-    }
-    return;
-  }
-  if (type == ElementType::Filter) {
-    if (auto* filter = handle.try_get<components::FilterComponent>()) {
-      filter->href =
-          nonEmptyHref ? std::optional<Reference>(Reference(*nonEmptyHref)) : std::nullopt;
-      details::InvalidateComputedFilters(ElementAnchor(handle));
     }
     return;
   }
@@ -608,19 +598,18 @@ void ReconcileElementNamespaceHref(EntityHandle handle, std::string_view prefix)
     ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/false);
     return;
   }
-  if (elementType == ElementType::FeImage) {
-    if (auto* feImage = handle.try_get<components::FEImageComponent>()) {
-      feImage->href = href.value_or(RcString());
+  if (IsFilterElementFamily(elementType)) {
+    if (elementType == ElementType::FeImage) {
+      ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/true);
     }
-    ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/true);
-    details::InvalidateComputedFilters(ElementAnchor(handle));
+    details::ReconcileFilterElementHref(handle, href);
     return;
   }
   if (elementType == ElementType::Use) {
     RetargetUseFromAttributes(handle);
     return;
   }
-  ReconcilePaintOrFilterHref(handle, elementType, nonEmptyHref);
+  ReconcilePaintHref(handle, elementType, nonEmptyHref);
   ReconcileLinkOrTextHref(handle, elementType, href, nonEmptyHref);
 }
 
@@ -663,18 +652,17 @@ ProjectedElement BuildProjectedElement(EntityHandle handle, const xml::XMLNode& 
   }
 
   if (isSvgNamespace) {
-    ProjectedElement built;
     const bool experimentalElementsEnabled =
         handle.registry()->ctx().get<components::SVGDocumentContext>().experimentalElementsEnabled;
-    if (details::ElementFactory::VisitType(
-            std::string_view(tagName.name), experimentalElementsEnabled, [&]<typename ElementT>() {
-              // Remove the unknown element's own components; the factory adds what its type needs.
-              handle.remove<components::ElementTypeComponent, components::TransformComponent,
-                            components::RenderingBehaviorComponent>();
-              (void)details::ElementFactory::CreateOn<ElementT>(handle);
-              built = {.type = ElementT::Type, .builtTypedElement = true};
-            })) {
-      return built;
+    if (const details::ElementCreator create = details::ElementFactory::FindCreator(
+            std::string_view(tagName.name), experimentalElementsEnabled)) {
+      // INVARIANT: The unknown element's own components are gone when the factory adds the ones
+      // that its type needs.
+      handle.remove<components::ElementTypeComponent, components::TransformComponent,
+                    components::RenderingBehaviorComponent>();
+      (void)create(handle);
+      return {.type = handle.get<components::ElementTypeComponent>().type(),
+              .builtTypedElement = true};
     }
   }
 

@@ -232,6 +232,7 @@ void ReportOmittedFilters(Registry& /*registry*/, ParseWarningSink& /*warningSin
 
 void ClearComputedFilters(Registry& registry) {
   registry.clear<ComputedFilterComponent>();
+  registry.clear<FilterPrimitiveLimitExceededComponent>();
 }
 
 bool AnyFilterReadsBackdrop(const Registry& registry, const std::function<bool(Entity)>& include) {

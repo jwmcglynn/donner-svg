@@ -26,6 +26,7 @@
 #include "donner/svg/ElementClone.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/ElementText.h"
+#include "donner/svg/FilterElements.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/UseReference.h"
@@ -43,8 +44,7 @@
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/events/EventListeners.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
@@ -253,19 +253,13 @@ bool RemoveLineCoordinateAttribute(EntityHandle handle, const xml::XMLQualifiedN
   return true;
 }
 
-/// Restores an feConvolveMatrix `order` to its default when the attribute is removed, including
-/// clearing an over-limit rejection.
-bool RemoveConvolveOrderAttribute(EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
+/// Restores the default of a parsed filter attribute that is removed.
+bool RemoveFilterAttribute(EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
   const auto* type = handle.try_get<components::ElementTypeComponent>();
-  if (!type || type->type() != ElementType::FeConvolveMatrix ||
-      name != xml::XMLQualifiedNameRef("order")) {
+  if (!type || !IsFilterElementFamily(type->type()) ||
+      !details::ResetRemovedFilterAttribute(handle, name)) {
     return false;
   }
-  auto& convolve = handle.get_or_emplace<components::FEConvolveMatrixComponent>();
-  const components::FEConvolveMatrixComponent defaults;
-  convolve.orderX = defaults.orderX;
-  convolve.orderY = defaults.orderY;
-  convolve.orderExceedsLimit = defaults.orderExceedsLimit;
   markNeedsFullStyleRecompute(handle);
   return true;
 }
@@ -554,8 +548,7 @@ void MarkPresentationAttributeDirty(EntityHandle handle, ElementType elementType
                                     bool commonProperty, TryStyleEdit route,
                                     bool markSettledTransformPaint = true) {
   if (IsFilterElementFamily(elementType)) {
-    handle.registry()->clear<components::ComputedFilterComponent>();
-    handle.registry()->clear<components::FilterPrimitiveLimitExceededComponent>();
+    components::ClearComputedFilters(*handle.registry());
   }
   if (TryMarkFastPathPresentationAttributeDirty(handle, elementType, name, actualName,
                                                 commonProperty, route, markSettledTransformPaint)) {
@@ -970,16 +963,13 @@ Expected<SVGElement, DomError> SVGElement::CreateElement(SVGDocument& document,
   // The factory keeps an existing tag name, which can have a prefix.
   handle.emplace<donner::components::TreeComponent>(tagName);
 
-  std::optional<SVGElement> result;
   const bool experimentalElementsEnabled =
       handle.registry()->ctx().get<components::SVGDocumentContext>().experimentalElementsEnabled;
-  if (!details::ElementFactory::VisitType(
-          std::string_view(tagName.name), experimentalElementsEnabled, [&]<typename ElementT>() {
-            result = details::ElementFactory::CreateOn<ElementT>(handle);
-          })) {
-    result = details::ElementFactory::CreateUnknownOn(handle, tagName);
+  if (const details::ElementCreator create = details::ElementFactory::FindCreator(
+          std::string_view(tagName.name), experimentalElementsEnabled)) {
+    return create(handle);
   }
-  return *result;
+  return details::ElementFactory::CreateUnknownOn(handle, tagName);
 }
 
 ElementType SVGElement::type() const {
@@ -1745,7 +1735,7 @@ namespace {
 }
 
 bool RemoveTypedPresentationAttribute(EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
-  return RemoveLineCoordinateAttribute(handle, name) || RemoveConvolveOrderAttribute(handle, name);
+  return RemoveLineCoordinateAttribute(handle, name) || RemoveFilterAttribute(handle, name);
 }
 
 void RemoveConditionalAttribute(const ElementAnchor& handle, DocumentWriteAccess& access,

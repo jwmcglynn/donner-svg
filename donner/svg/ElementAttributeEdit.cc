@@ -10,14 +10,14 @@
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/ElementAttributeApply.h"
+#include "donner/svg/FilterElements.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
@@ -113,7 +113,7 @@ bool IsSeparatedViewportOrGeometryAttribute(ElementType type, EntityHandle handl
   }
   return IsSeparatedBoxLengthName(name) &&
          handle.any_of<components::SizedElementComponent, components::PatternComponent,
-                       components::MaskComponent, components::FilterComponent>();
+                       components::MaskComponent>();
 }
 
 bool IsSeparatedGradientOrPaintAttribute(EntityHandle handle, std::string_view name) {
@@ -138,63 +138,6 @@ bool IsSeparatedContainerOrMarkerAttribute(EntityHandle handle, std::string_view
          HasNamedParameter<components::MarkerComponent>(handle, name, kMarker);
 }
 
-bool IsSeparatedColorFilterParameter(EntityHandle handle, std::string_view name) {
-  constexpr std::array<std::string_view, 1> kBlend{"mode"};
-  constexpr std::array<std::string_view, 5> kComposite{"operator", "k1", "k2", "k3", "k4"};
-  constexpr std::array<std::string_view, 2> kColorMatrix{"type", "values"};
-  constexpr std::array<std::string_view, 7> kFunc{"type",      "tableValues", "slope", "intercept",
-                                                  "amplitude", "exponent",    "offset"};
-  constexpr std::array<std::string_view, 1> kMergeNode{"in"};
-  return HasNamedParameter<components::FEBlendComponent>(handle, name, kBlend) ||
-         HasNamedParameter<components::FECompositeComponent>(handle, name, kComposite) ||
-         HasNamedParameter<components::FEColorMatrixComponent>(handle, name, kColorMatrix) ||
-         HasNamedParameter<components::FEFuncComponent>(handle, name, kFunc) ||
-         HasNamedParameter<components::FEMergeNodeComponent>(handle, name, kMergeNode);
-}
-
-bool IsSeparatedSamplingFilterParameter(EntityHandle handle, std::string_view name) {
-  constexpr std::array<std::string_view, 2> kBlur{"stdDeviation", "edgeMode"};
-  constexpr std::array<std::string_view, 2> kOffset{"dx", "dy"};
-  constexpr std::array<std::string_view, 8> kConvolve{"order",    "kernelMatrix", "divisor",
-                                                      "bias",     "targetX",      "targetY",
-                                                      "edgeMode", "preserveAlpha"};
-  constexpr std::array<std::string_view, 3> kDisplace{"scale", "xChannelSelector",
-                                                      "yChannelSelector"};
-  constexpr std::array<std::string_view, 3> kDropShadow{"dx", "dy", "stdDeviation"};
-  constexpr std::array<std::string_view, 2> kMorph{"operator", "radius"};
-  constexpr std::array<std::string_view, 5> kTurb{"type", "baseFrequency", "numOctaves", "seed",
-                                                  "stitchTiles"};
-  return HasNamedParameter<components::FEGaussianBlurComponent>(handle, name, kBlur) ||
-         HasNamedParameter<components::FEOffsetComponent>(handle, name, kOffset) ||
-         HasNamedParameter<components::FEConvolveMatrixComponent>(handle, name, kConvolve) ||
-         HasNamedParameter<components::FEDisplacementMapComponent>(handle, name, kDisplace) ||
-         HasNamedParameter<components::FEDropShadowComponent>(handle, name, kDropShadow) ||
-         HasNamedParameter<components::FEMorphologyComponent>(handle, name, kMorph) ||
-         HasNamedParameter<components::FETurbulenceComponent>(handle, name, kTurb);
-}
-
-bool IsSeparatedLightingFilterParameter(EntityHandle handle, std::string_view name) {
-  constexpr std::array<std::string_view, 2> kDiffuse{"surfaceScale", "diffuseConstant"};
-  constexpr std::array<std::string_view, 3> kSpecular{"surfaceScale", "specularConstant",
-                                                      "specularExponent"};
-  constexpr std::array<std::string_view, 10> kLight{
-      "azimuth",          "elevation",        "x", "y", "z", "pointsAtX", "pointsAtY", "pointsAtZ",
-      "specularExponent", "limitingConeAngle"};
-  return HasNamedParameter<components::FEDiffuseLightingComponent>(handle, name, kDiffuse) ||
-         HasNamedParameter<components::FESpecularLightingComponent>(handle, name, kSpecular) ||
-         HasNamedParameter<components::LightSourceComponent>(handle, name, kLight);
-}
-
-bool IsSeparatedFilterAttribute(EntityHandle handle, std::string_view name) {
-  constexpr std::array<std::string_view, 2> kFilter{"filterUnits", "primitiveUnits"};
-  constexpr std::array<std::string_view, 3> kPrim{"result", "in", "in2"};
-  return HasNamedParameter<components::FilterComponent>(handle, name, kFilter) ||
-         HasNamedParameter<components::FilterPrimitiveComponent>(handle, name, kPrim) ||
-         IsSeparatedColorFilterParameter(handle, name) ||
-         IsSeparatedSamplingFilterParameter(handle, name) ||
-         IsSeparatedLightingFilterParameter(handle, name);
-}
-
 bool IsSeparatedTextAttribute(EntityHandle handle, std::string_view name) {
   constexpr std::array<std::string_view, 2> kText{"textLength", "lengthAdjust"};
   constexpr std::array<std::string_view, 5> kTextPos{"x", "y", "dx", "dy", "rotate"};
@@ -212,7 +155,7 @@ bool UsesSeparatedAnimationGeometry(const SVGElement& element, const XMLQualifie
   return IsSeparatedViewportOrGeometryAttribute(element.type(), handle, name.name) ||
          IsSeparatedGradientOrPaintAttribute(handle, name.name) ||
          IsSeparatedContainerOrMarkerAttribute(handle, name.name) ||
-         IsSeparatedFilterAttribute(handle, name.name) ||
+         details::IsSeparatedFilterAttribute(handle, name.name) ||
          IsSeparatedTextAttribute(handle, name.name);
 }
 
@@ -236,8 +179,7 @@ bool HasTypedStateToReapply(const SVGElement& element, const XMLQualifiedNameRef
 }
 
 void DropComputedFilterGraph(Registry& registry, const SVGElement& /*element*/) {
-  registry.clear<components::ComputedFilterComponent>();
-  registry.clear<components::FilterPrimitiveLimitExceededComponent>();
+  components::ClearComputedFilters(registry);
   components::RenderingContext(registry).invalidateRenderTree();
 }
 

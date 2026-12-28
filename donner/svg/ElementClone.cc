@@ -7,7 +7,6 @@
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -15,7 +14,9 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/ComponentCopy.h"
 #include "donner/svg/ElementFactory.h"
+#include "donner/svg/FilterElements.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/UseReference.h"
 #include "donner/svg/components/ClassComponent.h"
@@ -36,8 +37,6 @@
 #include "donner/svg/components/animation/AnimateValueComponent.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/SetAnimationComponent.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
@@ -70,45 +69,24 @@ namespace donner::svg::details {
 
 namespace {
 
-/// Components that hold what the author wrote. Attributes and stylesheets are copied separately.
+/// Components that hold what the author wrote. Attributes, stylesheets and the components of filter
+/// elements are copied separately.
 using AuthoredComponents = entt::type_list<
     components::AnimateMotionComponent, components::AnimateTransformComponent,
     components::AnimateValueComponent, components::AnimationTimingComponent,
     components::CircleComponent, components::ClassComponent, components::ClipPathComponent,
     components::ConditionalProcessingComponent, components::DescriptiveTextComponent,
-    components::ElementTypeComponent, components::EllipseComponent, components::FEBlendComponent,
-    components::FEColorMatrixComponent, components::FEComponentTransferComponent,
-    components::FECompositeComponent, components::FEConvolveMatrixComponent,
-    components::FEDiffuseLightingComponent, components::FEDisplacementMapComponent,
-    components::FEDropShadowComponent, components::FEFloodComponent, components::FEFuncComponent,
-    components::FEGaussianBlurComponent, components::FEImageComponent, components::FEMergeComponent,
-    components::FEMergeNodeComponent, components::FEMorphologyComponent,
-    components::FEOffsetComponent, components::FESpecularLightingComponent,
-    components::FETileComponent, components::FETurbulenceComponent, components::FilterComponent,
-    components::FilterPrimitiveComponent, components::GradientComponent,
+    components::ElementTypeComponent, components::EllipseComponent, components::GradientComponent,
     components::HyperlinkComponent, components::IdComponent, components::ImageComponent,
-    components::LightSourceComponent, components::LineComponent,
-    components::LinearGradientComponent, components::MPathComponent, components::MarkerComponent,
-    components::MaskComponent, components::PathComponent, components::PathLengthComponent,
-    components::PatternComponent, components::PolyComponent,
+    components::LineComponent, components::LinearGradientComponent, components::MPathComponent,
+    components::MarkerComponent, components::MaskComponent, components::PathComponent,
+    components::PathLengthComponent, components::PatternComponent, components::PolyComponent,
     components::PreserveAspectRatioComponent, components::RadialGradientComponent,
     components::RectComponent, components::RenderingBehaviorComponent,
     components::SetAnimationComponent, components::SizedElementComponent, components::StopComponent,
     components::StyleComponent, components::SymbolComponent, components::TextChunkPositionComponent,
     components::TextComponent, components::TextPathComponent, components::TextPositioningComponent,
     components::TextRootComponent, components::TransformComponent, components::ViewBoxComponent>;
-
-template <typename Component>
-void CopyComponent(EntityHandle source, EntityHandle target) {
-  if (!source.all_of<Component>()) {
-    target.remove<Component>();
-  } else if constexpr (std::is_empty_v<Component>) {
-    target.emplace_or_replace<Component>();
-  } else {
-    Component copy = source.get<Component>();
-    target.emplace_or_replace<Component>(std::move(copy));
-  }
-}
 
 void CopyAttributes(EntityHandle source, EntityHandle target) {
   const auto* attributes = source.try_get<donner::components::AttributesComponent>();
@@ -204,6 +182,7 @@ bool CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
   [&]<typename... Components>(entt::type_list<Components...>) {
     (CopyComponent<Components>(source, target), ...);
   }(AuthoredComponents{});
+  CopyFilterElementState(source, target);
   CopyAttributes(source, target);
   if (target.get<components::ElementTypeComponent>().type() == ElementType::Use) {
     RetargetUseFromAttributes(target);
