@@ -203,6 +203,8 @@ public:
                 ColorInterpolation colorInterpolation) override;
   void transitionMaskToContent() override;
   void popMask() override;
+  void pushMaskCompositeLayer(MaskComposite mode) override;
+  void popMaskCompositeLayer() override;
   [[nodiscard]] bool beginPatternTile(const Box2d& tileRect,
                                       const Transform2d& targetFromPattern) override;
   [[nodiscard]] bool beginPatternWindow(const Box2d& windowRect,
@@ -218,6 +220,7 @@ public:
                 const TextParams& params) override;
   [[nodiscard]] RendererBitmap takeSnapshot() const override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
+  [[nodiscard]] RendererCssMaskWorkBudget* cssMaskWorkBudget() override;
   [[nodiscard]] std::unique_ptr<RendererInterface> createOffscreenInstance() const override;
 
 private:

@@ -201,6 +201,8 @@ public:
 
   /// Pops the current mask and composites the masked content.
   void popMask() override;
+  void pushMaskCompositeLayer(MaskComposite mode) override;
+  void popMaskCompositeLayer() override;
 
   /**
    * Begins pattern tile recording.
@@ -304,6 +306,7 @@ public:
   [[nodiscard]] RendererResourceStats resourceStats() const override;
   [[nodiscard]] RendererSurfaceBudget* surfaceBudget() override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
+  [[nodiscard]] RendererCssMaskWorkBudget* cssMaskWorkBudget() override;
   void setMaximumGlyphs(std::size_t maximumGlyphs) override;
   [[nodiscard]] std::size_t maximumGlyphs() const override;
 
@@ -420,6 +423,7 @@ private:
     FilterLayer,
     MaskCapture,
     MaskContent,
+    MaskCompositeLayer,
     PatternTile,
   };
 
@@ -439,6 +443,7 @@ private:
     std::optional<tiny_skia::Pixmap> backdropPixmap;
     double opacity = 1.0;
     MixBlendMode blendMode = MixBlendMode::Normal;
+    MaskComposite maskCompositeMode = MaskComposite::Add;
     components::FilterGraph filterGraph;
     components::FilterExecutionBudget::Reservation filterReservation;
     std::optional<Box2d> filterRegion;
@@ -711,6 +716,9 @@ private:
   std::shared_ptr<RendererFilterPreparationBudget> filterPreparationBudget_ =
       std::make_shared<RendererFilterPreparationBudget>();
   bool ownsFilterPreparationBudget_ = true;
+  std::shared_ptr<RendererCssMaskWorkBudget> cssMaskWorkBudget_ =
+      std::make_shared<RendererCssMaskWorkBudget>();
+  bool ownsCssMaskWorkBudget_ = true;
   std::shared_ptr<RendererDrawBudget> drawBudget_ = std::make_shared<RendererDrawBudget>();
   bool ownsDrawBudget_ = true;
   std::shared_ptr<RendererSurfaceBudget> surfaceBudget_ = std::make_shared<RendererSurfaceBudget>();

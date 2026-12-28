@@ -378,6 +378,94 @@ struct RendererFilterPreparedImage {
 
 }  // namespace renderer_detail
 
+/// Per-frame limits on the work of CSS mask layers, shared across nested sub-documents and
+/// compositor tile drivers within one renderer family.
+struct RendererCssMaskWorkBudget {
+  /// Gradient stops that CSS image layers may draw in a frame. This is below
+  /// \ref RendererDrawBudget::kMaximumGradientStops, which the gradients of the document share, so
+  /// that masks alone do not make the renderer drop gradient draws.
+  static constexpr std::uint64_t kMaxGradientStopsPerFrame = 128ULL * 1024;
+  /// Default aggregate replayed `<mask>` subtree instance ceiling per frame across multi-layer
+  /// mask stacks, bounding `hosts * layers * maskShapes` amplification (including snapshot
+  /// capture).
+  static constexpr std::uint64_t kMaxMaskReplayInstancesPerFrame = 64ULL * 1024;
+  /// Default aggregate multi-layer mask composite pass ceiling per frame, bounding
+  /// `pushMaskCompositeLayer`/`popMaskCompositeLayer` passes (including `none` layers under
+  /// `subtract`/`intersect` and backend filter-budget exhaustion).
+  static constexpr std::uint64_t kMaxMaskCompositePassesPerFrame = 1024;
+
+  /// Remaining gradient stops permitted in this frame.
+  std::uint64_t remainingGradientStops = kMaxGradientStopsPerFrame;
+  /// Latched true after a rejected gradient stop reservation.
+  bool gradientStopsExhausted = false;
+  /// Remaining `<mask>` subtree instance replays permitted in this frame.
+  std::uint64_t remainingMaskReplayInstances = kMaxMaskReplayInstancesPerFrame;
+  /// Latched true after a rejected mask-replay reservation.
+  bool maskReplayExhausted = false;
+  /// Remaining multi-layer mask composite passes permitted in this frame.
+  std::uint64_t remainingMaskCompositePasses = kMaxMaskCompositePassesPerFrame;
+  /// Latched true after a rejected mask-composite pass or backend filter-budget rejection.
+  bool maskCompositeExhausted = false;
+
+  /// Reset the budget for a new top-level frame.
+  void reset() {
+    remainingGradientStops = kMaxGradientStopsPerFrame;
+    gradientStopsExhausted = false;
+    remainingMaskReplayInstances = kMaxMaskReplayInstancesPerFrame;
+    maskReplayExhausted = false;
+    remainingMaskCompositePasses = kMaxMaskCompositePassesPerFrame;
+    maskCompositeExhausted = false;
+  }
+
+  /// Reserve \p stopCount gradient stops, returning false and latching exhaustion if the frame
+  /// limit would be exceeded.
+  bool reserveGradientStops(std::uint64_t stopCount) {
+    if (gradientStopsExhausted || stopCount > remainingGradientStops) {
+      gradientStopsExhausted = true;
+      remainingGradientStops = 0;
+      return false;
+    }
+    remainingGradientStops -= stopCount;
+    return true;
+  }
+
+  /// Reserve \p instanceCount replayed `<mask>` subtree instances, returning false and latching
+  /// exhaustion if the frame replay budget would be exceeded.
+  bool reserveMaskReplay(std::uint64_t instanceCount) {
+    if (maskReplayExhausted || instanceCount > remainingMaskReplayInstances) {
+      maskReplayExhausted = true;
+      remainingMaskReplayInstances = 0;
+      return false;
+    }
+    remainingMaskReplayInstances -= instanceCount;
+    return true;
+  }
+
+  /// Reserve one multi-layer mask composite pass, returning false and latching exhaustion if the
+  /// frame composite ceiling would be exceeded.
+  bool reserveMaskCompositePass() {
+    if (maskCompositeExhausted || remainingMaskCompositePasses == 0) {
+      maskCompositeExhausted = true;
+      remainingMaskCompositePasses = 0;
+      return false;
+    }
+    --remainingMaskCompositePasses;
+    return true;
+  }
+
+  /// Latch mask-composite exhaustion (for example after a backend filter-budget rejection) so
+  /// remaining layers and subsequent elements fail closed without opening more composite passes.
+  void rejectMaskComposites() {
+    maskCompositeExhausted = true;
+    remainingMaskCompositePasses = 0;
+  }
+
+  /// True if any gradient, replay, or composite limit was reached in this frame.
+  [[nodiscard]] bool anyRejected() const {
+    return gradientStopsExhausted || maskReplayExhausted || maskCompositeExhausted;
+  }
+};
+
 /**
  * Aggregate filter preparation budget and bounded prepared-image cache for one renderer family.
  *
@@ -1639,6 +1727,9 @@ public:
     return nullptr;
   }
 
+  /// Shared per-frame CSS mask rasterization work budget for this renderer family, when supported.
+  [[nodiscard]] virtual RendererCssMaskWorkBudget* cssMaskWorkBudget() { return nullptr; }
+
   /// Cause the next local filter raster allocation to fail in a boundary test.
   virtual void injectFilterLocalRasterAllocationFailureForTesting() {}
 
@@ -1771,6 +1862,18 @@ public:
     (void)colorInterpolation;
     pushMask(maskBounds, maskType);
   }
+
+  /**
+   * Begin capturing an isolated alpha mask layer to be composited onto the active surface
+   * when \ref popMaskCompositeLayer is called.
+   *
+   * @param mode Porter-Duff operator combining the captured layer (source) with the existing
+   *   target surface (destination), replacing the target pixels.
+   */
+  virtual void pushMaskCompositeLayer(MaskComposite mode) { (void)mode; }
+
+  /// Composite the layer captured since \ref pushMaskCompositeLayer onto the previous surface.
+  virtual void popMaskCompositeLayer() {}
 
   /**
    * Renders the given SVG document and reports the warnings found while preparing it.

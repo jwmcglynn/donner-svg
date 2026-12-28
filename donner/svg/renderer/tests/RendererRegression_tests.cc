@@ -16088,6 +16088,113 @@ TEST_F(RendererRegressionTests, ConcurrentDocumentOverTheSnapshotLimitDrawsDirec
   }
 }
 
+TEST_F(RendererRegressionTests, CssMaskTinySkiaRejectedCompositeLayerFailsClosed) {
+  RendererTinySkia renderer;
+  // Admit frame target + outer mask + bottom composite layer (3 surfaces), then reject the 2nd
+  // composite layer (`Subtract`) so `popMaskCompositeLayer` must fail closed and clear the mask.
+  renderer.replaceSurfaceBudgetLimitsForTesting(
+      {.bytes = RendererSurfaceBudget::kMaximumBytes, .surfaces = 3});
+  renderer.beginFrame(RenderViewport{.size = Vector2d(16.0, 16.0), .devicePixelRatio = 1.0});
+  renderer.pushMask(std::nullopt, MaskType::Alpha);
+
+  PaintParams whiteFill;
+  whiteFill.fill = PaintServer::Solid{css::Color(css::RGBA(255, 255, 255, 255))};
+  whiteFill.stroke = PaintServer::None{};
+  whiteFill.opacity = 1.0;
+  whiteFill.fillOpacity = 1.0;
+
+  renderer.pushMaskCompositeLayer(MaskComposite::Add);
+  renderer.setPaint(whiteFill);
+  renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 16.0, 16.0), StrokeParams{});
+  renderer.popMaskCompositeLayer();
+
+  renderer.pushMaskCompositeLayer(MaskComposite::Subtract);
+  renderer.setPaint(whiteFill);
+  renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 16.0, 16.0), StrokeParams{});
+  renderer.popMaskCompositeLayer();
+  ASSERT_TRUE(renderer.resourceStats().surfaceBudgetRejected);
+  ASSERT_NE(renderer.cssMaskWorkBudget(), nullptr);
+  EXPECT_TRUE(renderer.cssMaskWorkBudget()->maskCompositeExhausted);
+
+  renderer.transitionMaskToContent();
+  PaintParams greenFill;
+  greenFill.fill = PaintServer::Solid{css::Color(css::RGBA(0, 128, 0, 255))};
+  greenFill.stroke = PaintServer::None{};
+  greenFill.opacity = 1.0;
+  greenFill.fillOpacity = 1.0;
+  renderer.setPaint(greenFill);
+  renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 16.0, 16.0), StrokeParams{});
+  renderer.popMask();
+  renderer.endFrame();
+
+  const RendererBitmap actual = renderer.takeSnapshot();
+  ASSERT_EQ(actual.dimensions, Vector2i(16, 16));
+  EXPECT_THAT(PixelAt(actual, 8, 8), testing::ElementsAre(0, 0, 0, 0));
+}
+
+/// Each operator combines the layer with the coverage below it, drawn directly and from a snapshot.
+TEST_F(RendererRegressionTests, MaskCompositeLayersCombineWithTheCoverageBelow) {
+  const auto solid = [](const css::RGBA& color) {
+    PaintParams paint;
+    paint.fill = PaintServer::Solid{css::Color(color)};
+    paint.stroke = PaintServer::None{};
+    return paint;
+  };
+  // The lower layer covers x = [20, 64), and the upper layer covers x = [0, 44).
+  const auto draw = [&solid](RendererInterface& renderer, MaskComposite mode) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    renderer.pushMask(std::nullopt, MaskType::Alpha);
+    renderer.setPaint(solid(css::RGBA(255, 255, 255, 255)));
+    renderer.pushMaskCompositeLayer(MaskComposite::Add);
+    renderer.drawRect(Box2d::FromXYWH(20.0, 0.0, 44.0, 64.0), StrokeParams{});
+    renderer.popMaskCompositeLayer();
+    renderer.pushMaskCompositeLayer(mode);
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 44.0, 64.0), StrokeParams{});
+    renderer.popMaskCompositeLayer();
+    renderer.transitionMaskToContent();
+    renderer.setPaint(solid(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMask();
+    renderer.endFrame();
+  };
+
+  struct Case {
+    const char* name;
+    MaskComposite mode;
+    bool upperOnly;
+    bool both;
+    bool lowerOnly;
+  };
+  for (const Case& c : {Case{"add", MaskComposite::Add, true, true, true},
+                        Case{"subtract", MaskComposite::Subtract, true, false, false},
+                        Case{"intersect", MaskComposite::Intersect, false, true, false},
+                        Case{"exclude", MaskComposite::Exclude, true, false, true}}) {
+    for (const bool throughSnapshot : {false, true}) {
+      SCOPED_TRACE(testing::Message() << c.name << " throughSnapshot=" << throughSnapshot);
+      const std::unique_ptr<RendererInterface> renderer =
+          CreateRendererInstance(ActiveRendererBackend());
+      if (throughSnapshot) {
+        RenderSnapshot snapshot;
+        RenderSnapshotRecorder recorder(snapshot, *renderer);
+        draw(recorder, c.mode);
+        snapshot.replay(*renderer);
+      } else {
+        draw(*renderer, c.mode);
+      }
+
+      const RendererBitmap actual = renderer->takeSnapshot();
+      ASSERT_EQ(actual.dimensions, Vector2i(64, 64));
+      const auto expected = [](bool visible) {
+        return visible ? std::array<std::uint8_t, 4>{0, 128, 0, 255}
+                       : std::array<std::uint8_t, 4>{0, 0, 0, 0};
+      };
+      EXPECT_THAT(PixelAt(actual, 10, 32), testing::ElementsAreArray(expected(c.upperOnly)));
+      EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAreArray(expected(c.both)));
+      EXPECT_THAT(PixelAt(actual, 54, 32), testing::ElementsAreArray(expected(c.lowerOnly)));
+    }
+  }
+}
+
 // Percentages of gradients, patterns and markers with userSpaceOnUse resolve against the viewport
 // around their definition, ignoring any enclosing <symbol> definition.
 TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPatternsAndMarkers) {

@@ -430,6 +430,8 @@ public:
                 ColorInterpolation colorInterpolation) override;
   void transitionMaskToContent() override;
   void popMask() override;
+  void pushMaskCompositeLayer(MaskComposite mode) override;
+  void popMaskCompositeLayer() override;
 
   [[nodiscard]] bool beginPatternTile(const Box2d& tileRect,
                                       const Transform2d& targetFromPattern) override;
@@ -454,6 +456,7 @@ public:
 
   [[nodiscard]] RendererSurfaceBudget* surfaceBudget() override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
+  [[nodiscard]] RendererCssMaskWorkBudget* cssMaskWorkBudget() override;
   [[nodiscard]] std::unique_ptr<RendererInterface> createOffscreenInstance() const override;
 
   /// Install a zero-default hook entered after the new renderer owns its device.
