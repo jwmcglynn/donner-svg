@@ -341,8 +341,11 @@ JSValue ParentNode(DomCall& call) {
   if (!element) {
     return JS_EXCEPTION;
   }
-  return *element == call.document().svgElement() ? call.objects().documentObject(call.context())
-                                                  : call.result(element->parentElement());
+  // INVARIANT: A script can move the root element of the document into another element.
+  const std::optional<SVGElement> parent = element->parentElement();
+  return !parent && *element == call.document().svgElement()
+             ? call.objects().documentObject(call.context())
+             : call.result(parent);
 }
 
 JSValue OwnerDocument(DomCall& call) {
@@ -555,7 +558,8 @@ JSValue SetTextContent(DomCall& call) {
   if (!text) {
     return JS_EXCEPTION;
   }
-  const std::size_t nodes = text->empty() ? 0 : 1;
+  // INVARIANT: The new text takes the place of the old one, so only the first text is a new node.
+  const std::size_t nodes = text->empty() || element->directTextSize().nodes > 0 ? 0 : 1;
   return call.countWritten(text->size()) &&
                  call.objects().reserveNodes(call.context(), call.document(), nodes)
              ? call.result(element->setTextContent(*text))

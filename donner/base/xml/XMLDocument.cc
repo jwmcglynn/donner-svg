@@ -586,7 +586,7 @@ SourceEditRange MapSpanThroughDelta(SourceEditRange span, const XMLSourceDelta& 
   if (span.end <= editStart) {
     return span;
   }
-  // Shifted offsets stay at or past editEnd, so the subtraction cannot underflow.
+  // INVARIANT: Only shift offsets that are not before `editEnd`, or the subtraction underflows.
   const auto shift = [&](std::size_t offset) {
     return offset - delta.removedLength + delta.insertedLength;
   };
@@ -632,9 +632,8 @@ void TranslateUnreparsedSpans(XMLDocument& document, const XMLSourceDelta& delta
       [](const XMLDocumentContext::UnreparsedSpan& lhs,
          const XMLDocumentContext::UnreparsedSpan& rhs) { return lhs.start < rhs.start; });
   std::vector<XMLDocumentContext::UnreparsedSpan> merged;
-  // Merge only on true overlap or exact equality. Touching spans stay separate so later
-  // narrow successes can clear each side independently; merging them would stick the gate
-  // until an unlikely covering reparse.
+  // INVARIANT: Do not merge spans that only touch. A reparse that repairs one of them could then
+  // not clear it until one that covers both succeeds.
   for (auto& span : spans) {
     const bool overlaps =
         !merged.empty() && (span.start < merged.back().end ||
@@ -652,17 +651,15 @@ void TranslateUnreparsedSpans(XMLDocument& document, const XMLSourceDelta& delta
   spans = std::move(merged);
 }
 
-/// Record a failed span in current source coordinates, merging whatever it touches.
+/// Record a failed span in current source coordinates, merging every span that it overlaps.
 void AddUnreparsedSpan(XMLDocument& document, std::size_t start, std::size_t end,
                        ParseDiagnostic diagnostic) {
   auto& context = document.registry().ctx().get<XMLDocumentContext>();
   auto& spans = context.unreparsedSpans;
   std::size_t mergedStart = start;
   std::size_t mergedEnd = end;
-  // The set holds pairwise non-overlapping spans (touching allowed), so one pass suffices:
-  // nothing skipped early can overlap the final union without overlapping an
-  // already-merged member. Touching spans stay separate so each side can clear
-  // independently; exact duplicates still merge.
+  // INVARIANT: Pending spans never overlap each other, or one pass here would miss some. Do not
+  // merge spans that only touch, see TranslateUnreparsedSpans().
   spans.erase(
       std::remove_if(spans.begin(), spans.end(),
                      [&](const XMLDocumentContext::UnreparsedSpan& span) {
@@ -677,9 +674,8 @@ void AddUnreparsedSpan(XMLDocument& document, std::size_t start, std::size_t end
       spans.end());
   spans.push_back(
       {mergedStart, mergedEnd, std::move(diagnostic), ++context.unreparsedSpanSequence});
-  // Bound the set: past the cap, coalesce to the whole document with the newest failure.
-  // Clearing then needs a covering reparse (or a fresh parse for degenerate empty-source
-  // states), which trades precision for bounded memory in pathological failure loops.
+  // INVARIANT: Cap the spans, or failed edits can grow the list without bound. Past the cap, one
+  // span for the whole document keeps the newest failure until a reparse covers all of it.
   constexpr std::size_t kMaxUnreparsedSpans = 64;
   if (spans.size() > kMaxUnreparsedSpans) {
     auto newest = std::max_element(
@@ -917,9 +913,9 @@ bool IsDocumentNode(const XMLDocument& document, const XMLNode& node) {
   return node.entityHandle().registry() == document.sharedRegistry().get();
 }
 
-// Walks raw tree links rather than XMLNode::parentElement: this is the cycle guard for the shared
-// entity tree, which does not detect cycles itself, so it has to see ancestors that hold no XML
-// node data and that the authored-tree accessors step over.
+/// Returns true if \p ancestor is above \p node in the entity tree. \ref XMLDocument::insertNode
+/// uses this to refuse a move into a descendant. This also passes through entities that are not XML
+/// nodes, where XMLNode::parentElement() stops.
 bool IsAncestorOf(const XMLNode& ancestor, const XMLNode& node) {
   const Registry& registry = *node.entityHandle().registry();
   const Entity target = ancestor.entityHandle().entity();
@@ -1140,7 +1136,8 @@ bool HasUnknownTagBefore(const XMLDocument& document, const XMLNode& parent,
 
 /**
  * Whether the recorded tags of an element still enclose its own content. They do not if an edit
- * split the opening tag, because the closing tag then belongs to the second of the two elements.
+ * split the opening tag, because the closing tag then belongs to the second of the two elements. A
+ * tag between the opening tag and the first child shows this, because it is not in the tree.
  */
 bool HasUsableContentPosition(const XMLDocument& document, const XMLNode& element) {
   if (!element.getOpeningTagLocation().has_value()) {
@@ -1155,7 +1152,6 @@ bool HasUsableContentPosition(const XMLDocument& document, const XMLNode& elemen
     return nodeLocation.has_value() && nodeLocation->end.offset == tag->end;
   }
 
-  // A tag before the first child is not in the tree.
   return !HasTagBetween(document.source(), tag->end, FindContentStart(element));
 }
 
@@ -1234,21 +1230,18 @@ bool SourceHasClosingTagAt(std::string_view source, std::size_t offset,
          source.substr(offset, closingTag.size()) == closingTag;
 }
 
-// How a structural mutation should format the whitespace around a newly serialized node.
+/// How a structural mutation should format the whitespace around a newly serialized node.
 enum class InsertionFormatting {
-  // Text content: keep it inline (e.g. `<text>hello</text>`). Never introduces newlines,
-  // matching how a human authors a text run.
+  /// Text content: keep it inline, as in `<text>hello</text>`, and never add a newline.
   kInline,
-  // Structural child (element inserted/moved via the layer tree): lay the child out on its
-  // own indented line when the surrounding source is already spread across multiple lines,
-  // and stay compact when the author wrote it on a single line.
+  /// Child node: put it on its own indented line if the source around it already has several lines,
+  /// and keep it compact if that is on a single line.
   kStructural,
 };
 
-// The indentation (a run of spaces/tabs) of the line that `offset` begins on: the
-// whitespace between the newline preceding `offset` and `offset` itself. Returns nullopt
-// when `offset` is not at the start of its line (an inline / single-line context), which
-// signals that structural insertion should stay compact and synthesize no whitespace.
+/// The indentation (spaces and tabs) in front of \p offset. Returns nullopt if anything else comes
+/// before \p offset on its line, or if it is on the first line; a structural insertion then stays
+/// compact.
 std::optional<std::string_view> LineIndentBefore(std::string_view source, std::size_t offset) {
   if (offset > source.size()) {
     return std::nullopt;
@@ -1263,8 +1256,8 @@ std::optional<std::string_view> LineIndentBefore(std::string_view source, std::s
   return source.substr(indentStart, offset - indentStart);
 }
 
-// The leading indentation (run of spaces/tabs at the start of the line) of the line that
-// contains `pos`. Unlike LineIndentBefore, `pos` may sit anywhere on the line.
+/// The indentation (spaces and tabs) at the start of the line that contains \p pos. Unlike
+/// LineIndentBefore(), \p pos can be anywhere on the line.
 std::string_view LineIndentContaining(std::string_view source, std::size_t pos) {
   if (pos > source.size()) {
     pos = source.size();
@@ -1280,10 +1273,8 @@ std::string_view LineIndentContaining(std::string_view source, std::size_t pos) 
   return source.substr(lineStart, indentEnd - lineStart);
 }
 
-// Detect the document's indentation unit (a tab, or a run of N spaces) from the first
-// indented, non-blank line. Falls back to two spaces when there is no indentation to learn
-// from. This keeps synthesized indentation faithful to the author's chosen style (tabs vs
-// spaces, and width) instead of imposing a global default.
+/// Detect one unit of indentation from the first line after a newline that is indented and not
+/// blank, so that new lines follow the style of the document. Returns two spaces if there is none.
 std::string DetectIndentUnit(std::string_view source) {
   const std::size_t size = source.size();
   std::size_t i = 0;
@@ -1292,7 +1283,7 @@ std::string DetectIndentUnit(std::string_view source) {
       ++i;
       continue;
     }
-    ++i;  // Move past the newline to the start of the next line.
+    ++i;
     std::size_t j = i;
     while (j < size && (source[j] == ' ' || source[j] == '\t')) {
       ++j;
@@ -1323,7 +1314,8 @@ std::optional<std::size_t> FindParentClosingTagInsertionOffset(const XMLDocument
     return std::nullopt;
   }
 
-  // A matching closing tag before the end of the last child belongs to a descendant.
+  // INVARIANT: Look for the closing tag only behind the last child. A matching tag before that
+  // belongs to a descendant, and the new node would be written into it.
   std::size_t contentEnd = *nodeLocation->start.offset;
   if (const std::optional<XMLNode> child = parent.lastChild(); child.has_value()) {
     const std::optional<SourceRange> childLocation = child->getNodeLocation();
@@ -1385,12 +1377,13 @@ std::optional<NodeInsertionPlan> PlanInsertionBeforeSibling(const XMLDocument& d
 }
 
 /// Plans an insertion as the last child, immediately before the parent's closing tag at \p offset.
+/// If the closing tag is on its own line, a structural child gets its own line after the last
+/// sibling, with the same indentation, or one unit more than the closing tag if there is none.
 NodeInsertionPlan PlanInsertionBeforeClosingTag(std::string_view source, std::size_t offset,
                                                 InsertionFormatting formatting) {
   if (formatting == InsertionFormatting::kStructural) {
-    // Append the child on its own line right after the last existing sibling, leaving the
-    // whitespace that already indents the closing tag untouched. This stays a pure
-    // insertion (nothing removed), which the text-mirror's echo-suppression relies on.
+    // INVARIANT: Remove no source here, not even whitespace. XMLDocument::revertNodeInsertions()
+    // refuses an insertion that also removed bytes.
     std::size_t wsStart = offset;
     while (wsStart > 0 && IsXmlSpace(source[wsStart - 1])) {
       --wsStart;
@@ -1401,8 +1394,6 @@ NodeInsertionPlan PlanInsertionBeforeClosingTag(std::string_view source, std::si
       std::string_view childIndent = LineIndentContaining(source, wsStart);
       std::string childIndentStorage;
       if (childIndent.size() <= closingIndent.size()) {
-        // No deeper existing sibling to match (an empty but multi-line parent): indent one
-        // detected unit past the closing tag.
         childIndentStorage = std::string(closingIndent) + DetectIndentUnit(source);
         childIndent = childIndentStorage;
       }
@@ -1462,7 +1453,7 @@ std::optional<NodeInsertionPlan> PlanInsertionIntoSelfClosingTag(std::string_vie
     }
   }
 
-  const std::size_t openingTagEnd = replacementStart + 1;  // Just past the emitted '>'.
+  const std::size_t openingTagEnd = replacementStart + 1;
   const std::size_t insertedOffset = replacementStart + prefix.size();
   const std::size_t closingTagStart =
       insertedOffset + serializedNode.size() + (suffix.size() - closingTag.size());
@@ -1490,8 +1481,8 @@ std::optional<NodeInsertionPlan> GetNodeInsertionPlan(const XMLDocument& documen
     return PlanInsertionBeforeSibling(document, parent, *referenceNode, formatting);
   }
 
-  // Replacing all of the parent's text leaves it with an empty or reversed range, and its recorded
-  // tags may be on a neighbor.
+  // INVARIANT: Refuse a parent with an empty or reversed range, which is what replacing all of its
+  // source leaves. Its recorded tags can be on a neighbor, and the node would be written there.
   const std::optional<SourceRange> nodeLocation = parent.getNodeLocation();
   if (nodeLocation.has_value() && nodeLocation->end.offset <= nodeLocation->start.offset) {
     return std::nullopt;
@@ -1671,7 +1662,8 @@ UntouchedNodeRanges CollectUntouchedNodes(const XMLNode& root, SourceEditRange r
     for (std::optional<XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
       pending.push_back(*child);
       const std::optional<SourceEditRange> span = NodeSpanInCurrentCoords(*child);
-      // A node deleted while its parent did not parse is left with an empty range.
+      // INVARIANT: Skip an empty range. A node that was deleted while its parent did not parse
+      // still has one, and would count as untouched.
       if (!span || span->start == span->end) {
         continue;
       }
@@ -2086,7 +2078,8 @@ std::optional<ParseDiagnostic> ValidateIncrementalTreeLimits(
 XMLParser::Options IncrementalReparseOptions(XMLDocument& document, std::size_t maximumInputSize) {
   const auto& context = document.registry().ctx().get<XMLDocumentContext>();
   XMLParser::Options options = XMLParser::SourceOptions(document).value_or(XMLParser::Options());
-  // Source-backed edits retain authored nodes even when the initial parse filtered them.
+  // INVARIANT: Parse comments and processing instructions even if the first parse left them out.
+  // The edit would otherwise remove those that are already in the tree.
   options.parseComments = true;
   options.parseProcessingInstructions = true;
   options.maximumInputSize = maximumInputSize;
@@ -2277,8 +2270,14 @@ void ReplaceChildrenFromParsedNode(XMLDocument& document, XMLNode& target,
                                    std::vector<XMLMutation>* mutations, ReparseScope mutationScope,
                                    const UntouchedNodeRanges& untouched) {
   const ChildMatches matches = MatchChildren(target, parsedTarget, sourceOffsetBase, untouched);
+  const std::optional<RcString> previousValue = target.value();
   for (const XMLNode& child : matches.oldChildren) {
     target.removeChild(child);
+  }
+  // INVARIANT: SyncValueFromParsed compares the value from before the edit with the parsed one.
+  // Removing the text nodes empties it, and unchanged text would then be reported as changed.
+  if (previousValue.has_value()) {
+    target.setValue(*previousValue);
   }
 
   std::size_t position = 0;
@@ -2704,7 +2703,9 @@ std::optional<LimitRefusal> PreflightOpeningTagEdit(XMLDocument& document, XMLSo
     return PreflightOpeningTagRename(document, store, edit, range, intent);
   }
   if (edit.elementParses) {
-    return std::nullopt;  // The limits are checked for the whole element.
+    // INVARIANT: Return early only if `elementSubtree` is set too, whose own check counts the whole
+    // element.
+    return std::nullopt;
   }
   TreeChange change;
   CountReplacedAttributes(change, edit.node, *parsedNode);
@@ -2783,7 +2784,8 @@ bool ParsesAsElement(XMLDocument& document, const XMLSourceStore& store, SourceE
       node->nextSibling().has_value()) {
     return false;
   }
-  // The parser skips whitespace behind the element.
+  // INVARIANT: Compare the end of the element. The parser also accepts whitespace behind it, which
+  // is not part of it.
   const std::optional<SourceRange> location = node->getNodeLocation();
   return location.has_value() && location->end.offset == fragment->size();
 }
@@ -2878,8 +2880,9 @@ std::optional<LimitRefusal> PreflightSourceEdit(XMLDocument& document, XMLSource
     if (!refusal.has_value() || !classification.replacedTextNode.has_value()) {
       return refusal;
     }
-    // Edit only the text, which reports the markup that it cannot hold, so that the source keeps
-    // what the user typed.
+    // INVARIANT: Do not refuse an edit in a text node because the element would exceed a limit.
+    // Editing only the text reports the markup that it cannot hold, but the source keeps what the
+    // user typed.
     classification = SourceEditClassification{.textNode = classification.replacedTextNode,
                                               .scope = ReparseScope::TextNode};
   }
@@ -2944,8 +2947,8 @@ ApplySourceEditResult ApplyOpeningTagRename(XMLDocument& document, const XMLEdit
       parsedChild = parsedChild->nextSibling();
     }
   } else {
-    // Children differ in shape, for example when the reparse keeps a comment the initial parse
-    // dropped: reconcile them by source range, then by id.
+    // INVARIANT: Move the old children first. ReplaceChildrenFromParsedNode() reuses only children
+    // of its target, and they would lose their identity.
     while (std::optional<XMLNode> child = oldNode.firstChild()) {
       renamed.appendChildWithoutReport(*child);
     }
@@ -2974,8 +2977,9 @@ ApplySourceEditResult ApplyOpeningTagRename(XMLDocument& document, const XMLEdit
   return result;
 }
 
+/// Whether \p node can be in the source but not in the tree. The parser options can leave out
+/// comments and processing instructions, and SVG projection removes text nodes.
 bool MayBeOmittedFromLiveTree(const XMLNode& node) {
-  // XML options omit comments/instructions; SVG projection also removes text nodes after capture.
   return node.type() == XMLNode::Type::Comment ||
          node.type() == XMLNode::Type::ProcessingInstruction ||
          node.type() == XMLNode::Type::Data || node.type() == XMLNode::Type::CData;
@@ -3047,7 +3051,8 @@ bool QueueComparableChildren(const XMLNode& live, const XMLNode& parsed,
   std::optional<XMLNode> liveChild = live.firstChild();
   std::optional<SourceEditRange> liveSpan = spanOf(liveChild);
   std::optional<XMLNode> parsedChild = parsed.firstChild();
-  // Nothing here changes the source or the tree, so the span stays valid for its child.
+  // INVARIANT: Do not change the source or the tree in this loop, or `liveSpan` no longer matches
+  // its child.
   while (liveChild || parsedChild) {
     if (parsedChild && CanSkipFilteredParsedNode(*parsedChild, liveChild, liveSpan,
                                                  sourceOffsetBase, projectedText)) {
@@ -3165,7 +3170,8 @@ void SetOpeningTagPosition(XMLNode node, SourceEditRange tag, std::size_t nodeEn
   if (!nodeLocation.has_value() || nodeLocation->start.offset != tag.start) {
     node.setSourceStartOffset(FileOffset::Offset(tag.start));
   }
-  // Replacing the end of a self-closing tag leaves the end of the node inside the tag.
+  // INVARIANT: Move the end too. After the end of a self-closing tag is replaced, the recorded end
+  // of the node is inside the tag.
   if (nodeLocation.has_value() && nodeLocation->end.offset < nodeEnd) {
     node.setSourceEndOffset(FileOffset::Offset(nodeEnd));
   }
@@ -3183,7 +3189,6 @@ ApplySourceEditResult ApplyOpeningTagSourceEdit(XMLDocument& document, const XML
     return result;
   }
 
-  // The source before the edit is unchanged, so the tag still starts where it did.
   const std::size_t tagStart = edit.tagStart;
   const std::optional<std::size_t> tagEnd = FindOpeningTagEnd(document.source(), tagStart);
   if (!tagEnd.has_value()) {
@@ -3196,8 +3201,8 @@ ApplySourceEditResult ApplyOpeningTagSourceEdit(XMLDocument& document, const XML
         MakeEditDiagnostic("Opening tag edit left the opening tag malformed", dirtyRange);
     return result;
   }
-  // An earlier edit may have ended the tag early, for example with an extra `>`. Undoing it moves
-  // the end past the recorded one, which is correct up to where the content starts.
+  // INVARIANT: Accept an end behind the expected one, up to where the content starts. An earlier
+  // edit can have ended the tag early, for example with an extra `>`, and undoing it must work.
   const XMLSourceDelta& delta = result.sourceDeltas.back();
   const std::size_t expectedEnd = edit.tagEnd - delta.removedLength + delta.insertedLength;
   if (!edit.elementEnd.has_value() &&
@@ -3298,7 +3303,8 @@ bool TrimAdjacentText(XMLNode& sibling, SourceEditRange text, bool before) {
   if (!range.has_value()) {
     return true;
   }
-  // Siblings that were reordered only in the tree can be on the wrong side.
+  // INVARIANT: Siblings that were reordered only in the tree can be on the wrong side. Do not trim
+  // those, or their range would be reversed.
   const SourceEditRange& first = before ? *range : text;
   const SourceEditRange& second = before ? text : *range;
   if (sibling.type() != XMLNode::Type::Data || first.start > second.start ||
@@ -3341,7 +3347,8 @@ ApplySourceEditResult ApplyParsedTextSourceEdit(XMLDocument& document, const XML
     return result;
   }
 
-  // Also if the text does not parse, so that the edit that repairs it finds the same node.
+  // INVARIANT: Do this even if the text does not parse, or the edit that repairs it finds another
+  // node.
   if (!edit.elementTextContent) {
     KeepAdjacentTextOutOfRange(edit.node, *updatedRange);
   }
@@ -3375,9 +3382,9 @@ ApplySourceEditResult ApplyParsedTextSourceEdit(XMLDocument& document, const XML
   const SourceRange updatedValueLocation{FileOffset::Offset(updatedRange->start),
                                          FileOffset::Offset(updatedRange->end)};
   if (!edit.elementTextContent) {
-    // A replacement invalidates the old text-node anchors. Rebind both the node and its value
-    // to the reparsed source span so subsequent keystrokes and stylesheet source maps can still
-    // resolve this same text node without a whole-document reparse.
+    // INVARIANT: Set the ranges of the node and of its value again. The replacement can have moved
+    // or removed their anchors, and later edits and stylesheet source maps could not find this
+    // text.
     target.setSourceStartOffset(updatedValueLocation.start);
     target.setSourceEndOffset(updatedValueLocation.end);
   }
@@ -3549,7 +3556,8 @@ ApplySourceEditResult ApplyOpeningTagAndContentEdit(XMLDocument& document,
                                                     ApplySourceEditResult result) {
   const OpeningTagEdit& edit = *classification.openingTag;
   result = ApplyOpeningTagSourceEdit(document, intent, edit, std::move(result));
-  // A renamed element was replaced as a whole, together with its content.
+  // INVARIANT: Do not apply the content edit after a rename. The element was replaced together with
+  // its content, and `edit.node` is no longer in the tree.
   const bool renamed = !edit.node.parentElement().has_value();
   if (!classification.elementSubtree.has_value() || result.diagnostic.has_value() || renamed) {
     return result;
@@ -3614,7 +3622,8 @@ ElementTextReplacement GetElementTextReplacement(const XMLNode& element, bool re
   if (opening && closing) {
     return {.location = SourceRange{opening->end, closing->start}, .allText = true};
   }
-  // Only a source-validated insertion plan may expand a self-closing element below.
+  // INVARIANT: Refuse an element that has a content range or a closing tag but not both tags. Only
+  // one with neither can be a self-closing tag, which InsertElementText() expands.
   return {.allText = true,
           .invalid = element.getValueLocation().has_value() || closing.has_value()};
 }
@@ -3708,20 +3717,20 @@ ApplySourceEditResult ReplaceExistingElementText(XMLDocument& document, XMLNode 
   return result;
 }
 
+/// Write \p text into an element that has no range for it in the source: before its closing tag, or
+/// by expanding a self-closing tag. Does nothing if \p text is empty and replaces nothing.
+/// @param escaped \p text as it is written to the source.
+/// @param allText Whether \p text replaces all children.
 ApplySourceEditResult InsertElementText(XMLDocument& document, XMLNode element,
                                         std::string_view text, std::string_view escaped,
                                         bool allText) {
   ApplySourceEditResult result;
   result.scope = ReparseScope::TextNode;
   const SourceRange diagnosticRange = MakeNodeDiagnosticRange(element);
-  // No existing text. Clearing is a no-op; otherwise insert before the closing
-  // tag, expanding a self-closing tag when needed.
   if (text.empty() && (!allText || !element.firstChild())) {
     return result;
   }
 
-  // Text content stays inline (`<text>hello</text>`) regardless of the surrounding layout;
-  // that is how a human authors a text run, so no block indentation is synthesized here.
   std::optional<NodeInsertionPlan> plan =
       GetNodeInsertionPlan(document, element, std::nullopt, escaped, InsertionFormatting::kInline);
   if (!plan.has_value()) {
@@ -3781,10 +3790,6 @@ std::ostream& operator<<(std::ostream& os, ReparseScope scope) {
 }
 
 XMLDocument::XMLDocument() : registry_(std::make_shared<Registry>()) {
-  // Tree mutations always go through TreeMutationContext; install the basic XML defaults so
-  // higher-level models (SVGDocument) can just override individual callbacks. Done before
-  // XMLDocumentContext / XMLNamespaceContext so `XMLNode::CreateDocumentNode` below sees a
-  // fully-installed mutation context.
   registry_->ctx().emplace<donner::components::TreeMutationContext>();
 
   auto& ctx = registry_->ctx().emplace<XMLDocumentContext>(XMLDocumentContext::InternalCtorTag{});
@@ -3794,8 +3799,6 @@ XMLDocument::XMLDocument() : registry_(std::make_shared<Registry>()) {
 }
 
 XMLDocument::XMLDocument(std::shared_ptr<Registry> registry) : registry_(std::move(registry)) {
-  // A shared registry may already have a TreeMutationContext installed (e.g. by a higher-level
-  // document model that owns the registry); install the basic XML defaults only if not.
   if (!registry_->ctx().contains<donner::components::TreeMutationContext>()) {
     registry_->ctx().emplace<donner::components::TreeMutationContext>();
   }
@@ -4000,7 +4003,8 @@ ApplySourceEditResult XMLDocument::applySourceEdit(const XMLEditIntent& intent) 
     return result;
   }
 
-  // The edit removes children before it reuses or reads them.
+  // INVARIANT: Keep the removed nodes until the edit is done. It removes children before it reuses
+  // or reads them, and the document model could free them in between.
   auto& treeMutations = registry_->ctx().get<donner::components::TreeMutationContext>();
   treeMutations.freeRemovedNodes();
   const std::shared_ptr<void> removedNodes = treeMutations.retainRemovedNodes();
@@ -4015,8 +4019,8 @@ ApplySourceEditResult XMLDocument::applySourceEdit(const XMLEditIntent& intent) 
     return result;
   }
 
-  // Capture the validated fragment span before the replacement; node locations resolve
-  // against current bytes, so capturing after would silently shift the span.
+  // INVARIANT: Read these ranges before the replacement. Node locations follow the source, so they
+  // would already be shifted after it.
   const bool requiresDocumentContext =
       SourceEditNeedsDocumentContext(*this, classification, *range);
   const ClassificationTarget classified = ClassifiedEditTarget(*this, classification, *range);
@@ -4034,14 +4038,14 @@ ApplySourceEditResult XMLDocument::applySourceEdit(const XMLEditIntent& intent) 
   result.applied = true;
   result.sourceDeltas.push_back(*delta);
 
-  // A no-op replacement changes no bytes, so prior spans keep their coordinates and a
-  // failure adds nothing; a success still revalidates its fragment and may clear spans.
+  // INVARIANT: Do not record a failure of an edit that changes nothing. It cannot have broken the
+  // source.
   const bool isNoOp = delta->removedLength == 0 && delta->insertedLength == 0;
   if (!isNoOp) {
     TranslateUnreparsedSpans(*this, *delta);
   }
-  // The reparse validated the post-edit fragment: the mapped classification span plus the
-  // replacement bytes (which a boundary edit places outside the mapped span).
+  // INVARIANT: Include the replacement. An edit at the border of the mapped span puts the new bytes
+  // outside it, and a failure in them would be recorded in the wrong place.
   const SourceEditRange mappedSpan = MapSpanThroughDelta(fragmentSpan, *delta);
   const SourceEditRange validatedSpan{
       std::min(mappedSpan.start, delta->offset),
@@ -4238,6 +4242,8 @@ ApplySourceEditResult XMLDocument::removeAttribute(XMLNode node, const XMLQualif
 
 namespace {
 
+/// \p removalRange with the newline and indentation in front of it, if the node starts its line, so
+/// that moving the node does not leave a blank line behind.
 SourceEditRange ComputeEffectiveRemovalRange(std::string_view source,
                                              const SourceEditRange& removalRange) {
   SourceEditRange effectiveRemoval = removalRange;
@@ -4341,8 +4347,9 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
     return result;
   }
 
-  // Rebuilding the children of the node removes them before it reuses or reads them. Nodes that an
-  // earlier edit removed stay until the end, because an argument can be one of them.
+  // INVARIANT: Keep the removed nodes until the end. Rebuilding the children of the node removes
+  // them before it reuses or reads them. Do not free nodes that an earlier edit removed, because an
+  // argument can be one of them.
   auto& treeMutations = registry_->ctx().get<donner::components::TreeMutationContext>();
   std::shared_ptr<void> removedNodes = treeMutations.retainRemovedNodes();
 
@@ -4388,9 +4395,6 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
     const std::string serialized(
         source().substr(removalRange->start, removalRange->end - removalRange->start));
 
-    // Absorb the newline and indentation that put the node on its own line so moving it out
-    // does not leave an orphaned, over-indented blank line behind. The serialized bytes above
-    // are the node itself; the expanded range is only what gets deleted from the old spot.
     const SourceEditRange effectiveRemoval = ComputeEffectiveRemovalRange(source(), *removalRange);
 
     std::optional<NodeInsertionPlan> insertionPlan = GetNodeInsertionPlan(
@@ -4831,8 +4835,8 @@ ApplySourceEditResult XMLDocument::revertNodeInsertions(std::span<const NodeInse
     return result;
   }
 
-  // Newest first: each revert returns the source to the state its insertion was applied to, so
-  // every older delta's offset is valid again when its turn comes.
+  // INVARIANT: Revert the newest insertion first. The offsets of each one are only valid in the
+  // source that it was applied to.
   for (std::size_t i = insertions.size(); i-- > 0;) {
     if (!RevertNodeInsertion(*this, *store, insertions[i], result)) {
       break;
@@ -5103,9 +5107,9 @@ void XMLDocument::setSource(std::string source, std::size_t maximumSourceSize) {
   std::shared_ptr<XMLSourceStore> nextStore =
       std::make_shared<XMLSourceStore>(std::move(source), maximumSourceSize, nextVersion);
 
-  // The existing tree has not been reparsed against these bytes. Drop source
-  // locations from attached and detached nodes while the old store still owns
-  // their anchors, so reused anchor ids cannot resolve into the new source.
+  // INVARIANT: Clear the source locations while the old store still owns their anchors. The new
+  // store reuses anchor ids, so an old one would give a position in unrelated text. This includes
+  // nodes that are not attached to the tree.
   for (Entity entity : registry_->view<donner::components::TreeComponent>()) {
     if (std::optional<XMLNode> node = XMLNode::TryCast(EntityHandle(*registry_, entity))) {
       node->clearSourceLocation();

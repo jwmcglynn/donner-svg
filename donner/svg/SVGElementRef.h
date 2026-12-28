@@ -2,6 +2,8 @@
 /// @file
 
 #include <cstddef>
+#include <span>
+#include <vector>
 
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -52,22 +54,16 @@ public:
   void release(const SVGDocument& document);
 
   /**
-   * Get the root of the removed tree that contains the element. An element that was never inserted
-   * counts as removed.
+   * Find the removed trees that nothing but \p refs keeps, neither an \ref SVGElement nor another
+   * reference. An element that was never inserted counts as removed. A tree that contains the root
+   * element of the document is never part of the result, because the document keeps it.
    *
-   * @param document Document of the element.
-   * @return The root, or null if the element is in the document.
+   * @param document Document of the elements.
+   * @param refs References that were not released.
+   * @return For each tree, the indexes in \p refs of the references to its elements.
    */
-  Entity removedRoot(const SVGDocument& document) const;
-
-  /**
-   * Count the \ref SVGElement and \ref SVGElementRef objects that refer to a node of a removed
-   * tree.
-   *
-   * @param document Document of the tree.
-   * @param removedRoot Result of \ref removedRoot.
-   */
-  static std::size_t CountInTree(const SVGDocument& document, Entity removedRoot);
+  static std::vector<std::vector<std::size_t>> RemovedTreesKeptOnlyBy(
+      const SVGDocument& document, std::span<const SVGElementRef* const> refs);
 
 private:
   components::NodeExternalRefState* state_ = nullptr;

@@ -1,12 +1,33 @@
 #include "donner/svg/SVGElementRef.h"
 
+#include <map>
 #include <utility>
 
 #include "donner/base/Utils.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 
 namespace donner::svg {
+
+namespace {
+
+/// Whether \p refCount references are the only thing that keeps the removed tree of \p root.
+bool IsKeptOnlyBy(EntityHandle root, std::size_t refCount) {
+  const Entity documentRoot =
+      root.registry()->ctx().get<components::SVGDocumentContext>().rootEntity;
+  std::size_t count = 0;
+  bool containsDocumentRoot = false;
+  donner::components::ForAllChildrenRecursive(root, [&](EntityHandle node) {
+    containsDocumentRoot |= node.entity() == documentRoot;
+    if (const auto* lifetime = node.try_get<components::NodeLifetimeComponent>()) {
+      count += lifetime->externalRefCount();
+    }
+  });
+  return count == refCount && !containsDocumentRoot;
+}
+
+}  // namespace
 
 SVGElementRef::SVGElementRef(const SVGElement& element) : entity_(element.entity()) {
   element.withReadAccess([this](const DocumentReadAccess&, EntityHandle handle) {
@@ -43,26 +64,26 @@ void SVGElementRef::release(const SVGDocument& document) {
   const SVGElementRef released = std::move(*this);
 }
 
-Entity SVGElementRef::removedRoot(const SVGDocument& document) const {
+std::vector<std::vector<std::size_t>> SVGElementRef::RemovedTreesKeptOnlyBy(
+    const SVGDocument& document, std::span<const SVGElementRef* const> refs) {
   const DocumentReadAccess access = document.readAccess();
-  const auto& lifetime =
-      document.handle()->registry().get<components::NodeLifetimeComponent>(entity_);
-  if (lifetime.isAttached()) {
-    return entt::null;
+  Registry& registry = document.handle()->registry();
+  std::map<Entity, std::vector<std::size_t>> refsByRoot;
+  for (std::size_t i = 0; i < refs.size(); ++i) {
+    const Entity entity = refs[i]->entity_;
+    const auto& lifetime = registry.get<components::NodeLifetimeComponent>(entity);
+    if (!lifetime.isAttached()) {
+      refsByRoot[lifetime.detachedRoot != entt::null ? lifetime.detachedRoot : entity].push_back(i);
+    }
   }
-  return lifetime.detachedRoot != entt::null ? lifetime.detachedRoot : entity_;
-}
 
-std::size_t SVGElementRef::CountInTree(const SVGDocument& document, Entity removedRoot) {
-  const DocumentReadAccess access = document.readAccess();
-  std::size_t count = 0;
-  donner::components::ForAllChildrenRecursive(
-      EntityHandle(document.handle()->registry(), removedRoot), [&count](EntityHandle node) {
-        if (const auto* lifetime = node.try_get<components::NodeLifetimeComponent>()) {
-          count += lifetime->externalRefCount();
-        }
-      });
-  return count;
+  std::vector<std::vector<std::size_t>> result;
+  for (auto& [root, tree] : refsByRoot) {
+    if (IsKeptOnlyBy(EntityHandle(registry, root), tree.size())) {
+      result.push_back(std::move(tree));
+    }
+  }
+  return result;
 }
 
 }  // namespace donner::svg

@@ -105,7 +105,9 @@ JSValue SetProperty(DomCall& call) {
     return JS_EXCEPTION;
   }
   const bool isImportant = StringUtils::EqualsLowercase(*priority, std::string_view("important"));
-  if (!isImportant && !priority->empty()) {
+  // SPEC: CSSOM, section 6.6.1, setProperty(): the empty value comes before the check of the
+  // priority.
+  if (!value->empty() && !isImportant && !priority->empty()) {
     return JS_UNDEFINED;
   }
   return ChangeProperty(call, *element, *name, *value, isImportant);

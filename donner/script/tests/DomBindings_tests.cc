@@ -214,6 +214,14 @@ INSTANTIATE_TEST_SUITE_P(
                        "a.style.fill)",
                        "TypeErrorred"},
         ExpressionCase{"InvalidValue", "(a.style.fill = '!!', a.hasAttribute('style'))", "false"},
+        ExpressionCase{"BlankValue",
+                       "(a.style.fill = 'red', a.style.fill = ' ',"
+                       " a.style.setProperty('fill', '\\t'), a.style.fill)",
+                       "red"},
+        ExpressionCase{"EmptyValueWithInvalidPriority",
+                       "(a.style.fill = 'red', a.style.setProperty('fill', '', 'x'),"
+                       " a.style.length)",
+                       "0"},
         ExpressionCase{"Functions",
                        "(a.style.setProperty('fill', 'red', 'important'),"
                        " [a.style.getPropertyValue('fill'), a.style.getPropertyPriority('fill'),"
@@ -310,6 +318,33 @@ TEST_F(DomBindingsTest, PropertiesOfAScriptStayOnTheElement) {
   EXPECT_THAT(run("document.getElementById('a').data = { value: 5 }"), Eq(std::nullopt));
   bindings->collectRemovedElements();
   EXPECT_THAT(evaluate("document.getElementById('a').data.value"), Eq("5"));
+}
+
+TEST_F(DomBindingsTest, PropertiesStayInATreeWithTheRootElement) {
+  load("<g/>");
+  EXPECT_THAT(run("(() => {"
+                  "  const root = document.documentElement;"
+                  "  const parent = document.createElementNS(root.namespaceURI, 'g');"
+                  "  parent.appendChild(root);"
+                  "  root.data = 'root'; parent.data = 'parent';"
+                  "})()"),
+              Eq(std::nullopt));
+  bindings->collectRemovedElements();
+  EXPECT_THAT(evaluate("[document.documentElement.data,"
+                       " document.documentElement.parentNode.data].join()"),
+              Eq("root,parent"));
+}
+
+TEST_F(DomBindingsTest, ReplacingATextNeedsNoNewNode) {
+  ScriptOptions options = TestOptions();
+  options.limits.nodes = 0;
+  load("<text>old</text><desc/>", std::move(options));
+  EXPECT_THAT(run("const text = document.querySelector('text');"
+                  "text.textContent = 'old'; text.textContent = 'new';"),
+              Eq(std::nullopt));
+  EXPECT_THAT(document->source(), HasSubstr("<text>new</text>"));
+  EXPECT_THAT(run("document.querySelector('desc').textContent = 'more'"),
+              IsError(ScriptErrorType::NodeLimit));
 }
 
 TEST_F(DomBindingsTest, NodeLimitCountsOnlyExistingElements) {

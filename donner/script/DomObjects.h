@@ -241,8 +241,8 @@ private:
     bool isAlive = true;                    ///< Whether \ref object exists.
   };
 
-  /// The objects of each removed tree, by the root of the tree.
-  using RemovedTrees = std::unordered_map<Entity, std::vector<Node*>>;
+  /// The objects of each removed tree.
+  using RemovedTrees = std::vector<std::vector<Node*>>;
 
   /// Get the removed trees to which only the objects in \ref nodes_ refer.
   RemovedTrees removedTrees(const svg::SVGDocument& document) const;
