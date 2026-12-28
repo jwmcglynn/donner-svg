@@ -786,9 +786,9 @@ private:
 
   /**
    * Render the pattern tiles \p instance paints with before its draw: those of its own fill and
-   * stroke, and, when \p drawsElement, those of its text spans' own patterns. A pattern that cannot
-   * be seen is skipped instead, so the view stays in step with the instances and no tile is left
-   * staged for a later draw.
+   * stroke, and, when \p drawsElement, those of its text spans' own patterns. A pattern that a
+   * shape does not show is skipped instead, so the view stays in step with the instances and no
+   * tile is left staged for a later draw.
    *
    * Call this and set the paint before pushing the filter stages of \p instance. The `FillPaint`
    * and `StrokePaint` inputs of a filter then rasterize the resolved paint across the filter
