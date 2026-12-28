@@ -1376,6 +1376,19 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
   std::size_t patternGpuPreparations = 0;
   std::optional<std::size_t> scenePreparationFailureCountdown;
 
+  /// Writes the enclosure of \p encoded into the record of a fill draw.
+  /// @param instanced Whether the draw places the path with instance transforms.
+  void writeFillBoundingPolygon(InstanceRecord& record, const EncodedPath& encoded,
+                                bool instanced) const {
+    if (instanced) {
+      // INVARIANT: The encoder's transform is not the one of the instances. `fillPathInstanced`
+      // sends only paths here that need no clip under any instance transform.
+      writeSharedBoundingPolygon(record, encoded);
+      return;
+    }
+    writeBoundingPolygonUniforms(record, encoded, transform, targetSize());
+  }
+
   bool admitGeometry(const EncodedPath& encoded, std::size_t logicalDraws) {
     if (geometryAdmission == nullptr) {
       return !encoded.rejected();
@@ -3563,13 +3576,7 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
   impl_->populateBatchUniform(u, args, impl_->transform, /*identityMvp=*/instanced);
   InstanceRecord record = {};
   impl_->populateInstanceRecord(record, encoded, args, Transform2d());
-  if (instanced) {
-    // INVARIANT: The encoder's transform is not the one of the instances. `fillPathInstanced` sends
-    // only paths here that need no clip under any instance transform.
-    writeSharedBoundingPolygon(record, encoded);
-  } else {
-    writeBoundingPolygonUniforms(record, encoded, impl_->transform, impl_->targetSize());
-  }
+  impl_->writeFillBoundingPolygon(record, encoded, instanced);
 
   // The four grid classes live in one packed allocation; the record carries
   // each class's element base within it.

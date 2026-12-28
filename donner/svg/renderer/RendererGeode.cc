@@ -1187,6 +1187,17 @@ bool FitsGradientShader(const geode::RadialGradientParams& gradient, const Box2d
          FitsShaderFloat(growthSquared * reachSquared);
 }
 
+/// Whether the gradient that \p charge and \p paint describe has something to paint, but its
+/// numbers cannot be evaluated for a shape with \p geometryBounds.
+bool IsGradientLost(const GradientStopCharge& charge, const ResolvedGradientPaint& paint,
+                    const Box2d& geometryBounds) {
+  return charge.lost ||
+         (paint.linearParams() != nullptr &&
+          !FitsGradientShader(*paint.linearParams(), geometryBounds)) ||
+         (paint.radialParams() != nullptr &&
+          !FitsGradientShader(*paint.radialParams(), geometryBounds));
+}
+
 struct RendererGeodeTextureKey {
   uint32_t width = 0;
   uint32_t height = 0;
@@ -6664,6 +6675,15 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     geometryBudget->reject();
   }
 
+  /// Records a refusal for a stroke whose caller left out dashes, or whose outline is not drawn.
+  /// @param outlineBounds Bounds of the outline in local space.
+  void refuseLostStroke(const StrokeParams& stroke, const Box2d& outlineBounds) {
+    if (stroke.leftOutDashes) {
+      cssMaskWorkBudget->recordRefusal();
+    }
+    refuseShapeBeyondFloat(outlineBounds, deviceFromLocalTransform);
+  }
+
   /// Charges the dash work of one stroke to the frame before its outline is built, as the CPU
   /// renderer does. Past the frame's cap the stroke is refused.
   /// @param units Result of \ref EstimateDashWorkUnits.
@@ -9891,6 +9911,16 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return replaceable;
   }
 
+  /// Charges the frame for the dashes of a cached stroke outline and records a refusal for the
+  /// dashes that it leaves out, as when the outline was built.
+  /// @return Whether the draw may proceed.
+  bool admitCachedStroke(const geode::GeodePathCacheComponent::StrokeVariant& variant) {
+    if (variant.leftOutDashes) {
+      cssMaskWorkBudget->recordRefusal();
+    }
+    return reserveDashWork(variant.dashWorkUnits);
+  }
+
   /// Stroke-side of the cache. Builds (or reuses) the `strokeToFill` output and its encode in
   /// one of `source`'s `GeodePathCacheComponent::strokeVariants`, keyed by the stroke style, the
   /// device-derived flattening tolerance, the host transform of a `non-scaling-stroke` centerline,
@@ -9925,11 +9955,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       const auto visibleBounds = [this] { return localTargetBounds(/*padding=*/0.0); };
       if (const std::optional<std::size_t> hit =
               cache.strokeVariantFor(strokeStyle, flattenTolerance, hostFromLocal, visibleBounds)) {
-        const geode::GeodePathCacheComponent::StrokeVariant& variant = *cache.strokeVariants[*hit];
-        if (variant.leftOutDashes) {
-          cssMaskWorkBudget->recordRefusal();
-        }
-        return reserveDashWork(variant.dashWorkUnits) ? fromVariant(cache, *hit) : result;
+        return admitCachedStroke(*cache.strokeVariants[*hit]) ? fromVariant(cache, *hit) : result;
       }
 
       const std::optional<std::size_t> dashWorkUnits = reserveDashWork(geometry, strokeStyle);
@@ -10060,13 +10086,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                                paint.currentColor, opacity, stops, charge);
     }
     out.refused = charge.refused;
-
-    const bool lost =
-        charge.lost ||
-        (out.linearParams() != nullptr &&
-         !FitsGradientShader(*out.linearParams(), geometryBounds)) ||
-        (out.radialParams() != nullptr && !FitsGradientShader(*out.radialParams(), geometryBounds));
-    if (lost && opacity > 0.0f && isVisibleOnTarget(paintedPath)) {
+    if (IsGradientLost(charge, out, geometryBounds) && opacity > 0.0f &&
+        isVisibleOnTarget(paintedPath)) {
       cssMaskWorkBudget->recordRefusal();
     }
   }
@@ -12568,11 +12589,8 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   if (!strokeDerived.strokedPath) {
     return;
   }
-  if (stroke.leftOutDashes) {
-    impl_->cssMaskWorkBudget->recordRefusal();
-  }
   const Path& strokedOutline = *strokeDerived.strokedPath;
-  impl_->refuseShapeBeyondFloat(strokeDerived.encoded->pathBounds, impl_->deviceFromLocalTransform);
+  impl_->refuseLostStroke(stroke, strokeDerived.encoded->pathBounds);
 
   // Pattern dispatch comes first: a stroke pattern slot was populated by the
   // driver via `endPatternTile(forStroke=true)` and consumed here.
