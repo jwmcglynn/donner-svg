@@ -10,10 +10,13 @@
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <sstream>
+#include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -9028,5 +9031,62 @@ TEST(TextEngineTest,
 }
 
 }  // namespace
+
+namespace {
+
+/// Lays out the text `#t` of \p svg with the scripted backend. Returns the x and y position of each
+/// letter.
+std::map<char, Vector2d> ScriptedLetterPositions(const std::string& svg, TextLayoutParams params) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  const EntityHandle root = document.querySelector("#t")->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(root, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(root.entity());
+  engine.resolvePerSpanLayoutStyles(root, text);
+
+  std::map<char, Vector2d> result;
+  const auto runs = engine.layout(text, params);
+  for (size_t i = 0; i < runs.size(); ++i) {
+    for (const auto& glyph : runs[i].glyphs) {
+      const auto& span = text.spans[i];
+      const char letter = std::string_view(span.text)[span.start + glyph.cluster];
+      result.emplace(letter, Vector2d(glyph.xPosition, glyph.yPosition));
+    }
+  }
+  return result;
+}
+
+}  // namespace
+
+// A `::first-letter` that declares its own alignment is a box of its own inside the tspan.
+TEST(TextEngineTest, FirstLetterAlignsApartFromItsElement) {
+  const auto layoutY = [](std::string_view firstLetterRule) {
+    const std::string svg = std::string(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><style>
+        text { font-size: 40px; }
+        tspan { font-size: 10px; vertical-align: top; }
+        text::first-letter { )") +
+                            std::string(firstLetterRule) + R"( }
+      </style><text id="t" y="50"><tspan>AB</tspan></text></svg>)";
+    const auto positions = ScriptedLetterPositions(svg, MakeTextParams(40.0));
+    return std::vector<double>{positions.at('A').y, positions.at('B').y};
+  };
+
+  // The line extends from 40px above to 8px below the baseline at y = 50.
+  EXPECT_THAT(layoutY("vertical-align: bottom;"),
+              ElementsAre(DoubleNear(56.0, 1e-4), DoubleNear(20.0, 1e-4)));
+  EXPECT_THAT(layoutY("font-size: 20px; vertical-align: top;"),
+              ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(20.0, 1e-4)));
+
+  // Without its own alignment the letter shares the tspan's baseline.
+  EXPECT_THAT(layoutY("font-size: 20px;"),
+              ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(30.0, 1e-4)));
+}
 
 }  // namespace donner::svg
