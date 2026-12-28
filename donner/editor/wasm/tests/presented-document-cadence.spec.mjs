@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { dispatchedInputVersion, presentedInput } from "./animation-pulse-observation.mjs";
 
 const source = readFileSync(new URL("../../WholeAppWorkerBridge.cc", import.meta.url), "utf8");
 
@@ -98,4 +99,68 @@ test("offscreen completion does not count as surface presentation", () => {
   r.publish(1, 2, 1120, false);
   assert.equal(r.stats().count, 1);
   assert.equal(r.stats().lastPresentedAtMs, 110);
+});
+
+// Play an animation whose results are published every 16 ms while the GPU finishes each frame
+// `gpuDelayMs` later, and poll the page every 16 ms as the browser cases do. A mouse move that
+// changes the document is dispatched at 1000 ms.
+function playWithSlowGpu({ gpuDelayMs, presentsVersion = () => true }) {
+  const r = recorder();
+  const kDocument = 1;
+  const kTimeOrigin = 1000;
+  const inputVersion = 63;
+  const entries = [[kTimeOrigin + 1000, 2, 7, 32, 1, true, inputVersion]];
+  const polls = [];
+  for (let at = 0; at <= 5000; at += 8) {
+    const version = Math.floor(at / 16);
+    if (at % 16 === 0) {
+      r.window.__donnerWorkerStats = {
+        completedResults: version,
+        publishReason: "render-result",
+        documentGeneration: kDocument,
+        frameVersion: version,
+        captureId: version,
+        presentationBoundaryKnown: true,
+        presentationProducerGeneration: 1,
+        presentationAdmissionSequence: version,
+      };
+      const finished = Math.floor((at - gpuDelayMs) / 16);
+      if (finished > 0 && presentsVersion(finished)) {
+        r.publish(kDocument, finished, kTimeOrigin + at, true, finished + 1, 1, finished);
+      }
+    } else if (at >= 1000) {
+      const observedVersion = dispatchedInputVersion(entries, 7, kTimeOrigin + 1000);
+      polls.push({
+        at,
+        newestResultPresented: r.window.__donnerWorkerStats.resultFramePresented === true,
+        presentedVersion: r.stats()?.frameVersion ?? 0,
+        inputPresented: presentedInput(r.stats(), kDocument, observedVersion),
+      });
+    }
+  }
+  return { polls, inputVersion };
+}
+
+test("a slow GPU cannot hide the presented input of a playing animation", () => {
+  const { polls, inputVersion } = playWithSlowGpu({ gpuDelayMs: 400 });
+  // A newer result always replaces the one whose frame finishes, so waiting for the newest result
+  // to be the presented one never ends.
+  assert.ok(polls.every((poll) => !poll.newestResultPresented));
+  const first = polls.find((poll) => poll.inputPresented);
+  assert.ok(first, "the frame that shows the input is observed");
+  assert.equal(first.presentedVersion, inputVersion);
+  assert.ok(first.at - 1000 < 450, `observed after ${first.at - 1000} ms`);
+  assert.ok(polls.filter((poll) => poll.at >= first.at).every((poll) => poll.inputPresented));
+});
+
+test("newer frames from before the input never count as presenting it", () => {
+  // Frames keep being presented after the dispatch, but none that shows it.
+  const { polls, inputVersion } = playWithSlowGpu({
+    gpuDelayMs: 400,
+    presentsVersion: (version) => version < 63,
+  });
+  const versions = polls.map((poll) => poll.presentedVersion);
+  assert.equal(versions.at(-1), inputVersion - 1);
+  assert.ok(versions.at(-1) > versions[0], "frames are presented after the dispatch");
+  assert.ok(polls.every((poll) => !poll.inputPresented));
 });

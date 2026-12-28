@@ -10,12 +10,15 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -26,7 +29,9 @@
 #include "donner/editor/repro/ReplayResourceBudget.h"
 #include "donner/editor/repro/ReproFile.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/RendererImageIO.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
@@ -54,6 +59,13 @@ struct EditorControlSessionTestAccess {
   static RenderWorker& renderWorker(EditorControlSession& session) { return session.renderWorker_; }
   static void setLayerScanLimits(EditorControlSession& session, const DependentScanLimits& limits) {
     session.layerScanLimits_ = limits;
+  }
+  static std::optional<svg::RendererBitmap> displayedBitmap(EditorControlSession& session) {
+    return session.composeDisplayFrameBitmap(session.currentDisplayFrame());
+  }
+  static const std::vector<EditorControlSession::DisplayTileView>& displayedTiles(
+      const EditorControlSession& session) {
+    return session.displayTextures_.tiles();
   }
 };
 
@@ -1554,7 +1566,13 @@ TEST(EditorControlSessionTest, SourcePaneMalformedEditKeepsPreviewStale) {
 TEST(EditorControlSessionTest, SourcePaneSvgProjectionFailureKeepsPreviewStale) {
   constexpr std::string_view kScene =
       "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 20'><g/></svg>";
-  constexpr std::string_view kInvalidStyle = "<style><rect/></style>";
+  // This is well-formed XML, but the SVG document refuses a stylesheet in so many pieces.
+  std::string refusedStyle = "<style>";
+  for (std::size_t i = 0; i <= svg::parser::SVGParser::kDefaultMaximumContentProjectionChunks;
+       ++i) {
+    refusedStyle += "<![CDATA[ ]]>";
+  }
+  refusedStyle += "</style>";
   EditorControlSession session;
   const ToolCallResult loaded = session.handleToolCall(
       "load_svg", json{{"svg_source", std::string(kScene)}, {"render_after_load", false}});
@@ -1570,16 +1588,18 @@ TEST(EditorControlSessionTest, SourcePaneSvgProjectionFailureKeepsPreviewStale) 
              {"render_after_edit", false}});
   };
 
-  const ToolCallResult broken = edit(4, kInvalidStyle);
+  const ToolCallResult broken = edit(4, refusedStyle);
   ASSERT_FALSE(broken.isError) << broken.body.dump(2);
   EXPECT_TRUE(broken.body["source_diagnostic"].is_null()) << broken.body.dump(2);
   ASSERT_TRUE(broken.body["parse_diagnostic"].is_string()) << broken.body.dump(2);
+  EXPECT_THAT(broken.body["parse_diagnostic"].get<std::string>(),
+              testing::HasSubstr("too many content chunks"));
   EXPECT_TRUE(broken.body["source"].value("preview_stale", false)) << broken.body.dump(2);
   EXPECT_EQ(broken.body["source"]["last_parse_error"], broken.body["parse_diagnostic"]);
   EXPECT_EQ(broken.body["source"]["loaded_source_revision"],
             loaded.body["source"]["loaded_source_revision"]);
 
-  const ToolCallResult repaired = edit(kInvalidStyle.size(), "<g/>");
+  const ToolCallResult repaired = edit(refusedStyle.size(), "<g/>");
   ASSERT_FALSE(repaired.isError) << repaired.body.dump(2);
   EXPECT_TRUE(repaired.body["parse_diagnostic"].is_null()) << repaired.body.dump(2);
   EXPECT_FALSE(repaired.body["source"].value("preview_stale", true)) << repaired.body.dump(2);
@@ -4126,6 +4146,433 @@ TEST(EditorControlAgentToolsTest, MutateEndsAnOpenPenDraftAsItsOwnUndoStep) {
       session.handleToolCall("document", json{{"op", "undo"}, {"render_after", false}}).isError);
   EXPECT_THAT(SessionSource(session),
               testing::AllOf(testing::HasSubstr("<path"), testing::HasSubstr("#2563eb")));
+}
+
+/// Loads \p source at a canvas of \p canvasSize without rendering it.
+void LoadComparisonScene(EditorControlSession& session, std::string_view source,
+                         const Vector2i& canvasSize) {
+  const ToolCallResult loaded =
+      session.handleToolCall("document", json{{"op", "load_svg"},
+                                              {"svg_source", source},
+                                              {"canvas_width", canvasSize.x},
+                                              {"canvas_height", canvasSize.y},
+                                              {"render_after_load", false}});
+  ASSERT_THAT(loaded.isError, testing::IsFalse()) << loaded.body.dump(2);
+}
+
+/// Renders \p source at \p canvasSize in its own session and returns the path of the saved PNG.
+std::string WriteReferencePng(std::string_view source, const Vector2i& canvasSize,
+                              std::string_view name) {
+  EditorControlSession session;
+  LoadComparisonScene(session, source, canvasSize);
+  const std::string path = (TestTempDir() / name).string();
+  const ToolCallResult rendered = session.handleToolCall("render", json{{"output_png_path", path}});
+  EXPECT_THAT(rendered.isError, testing::IsFalse()) << rendered.body.dump(2);
+  return path;
+}
+
+/// The viewBox is centered in a wider canvas, so document x = 0 is raster x = 50.
+TEST(EditorControlAgentToolsTest, RenderComparisonAttributesTilesInLetterboxedCanvas) {
+  constexpr std::string_view kReference =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 100 100">
+        <rect id="target" width="20" height="20" fill="#16a34a"/>
+        <rect id="decoy" x="26" width="6" height="20" fill="#2563eb"/></svg>)svg";
+  constexpr std::string_view kEdited =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 100 100">
+        <rect id="target" width="20" height="20" fill="#dc2626"/>
+        <rect id="decoy" x="26" width="6" height="20" fill="#2563eb"/></svg>)svg";
+  const Vector2i canvasSize(200, 100);
+  const std::string referencePath = WriteReferencePng(kReference, canvasSize, "letterbox.png");
+
+  EditorControlSession session;
+  LoadComparisonScene(session, kEdited, canvasSize);
+  const ToolCallResult result = session.handleToolCall(
+      "render", json{{"reference_png_path", referencePath}, {"tile_size", 16}, {"top_tiles", 1}});
+  ASSERT_THAT(result.isError, testing::IsFalse()) << result.body.dump(2);
+
+  const json& worstTiles = result.body.at("frames").at(0).at("comparison").at("worst_tiles");
+  ASSERT_THAT(worstTiles, testing::SizeIs(1));
+  EXPECT_THAT(worstTiles.at(0).at("x").get<int>(), testing::Eq(48));
+  EXPECT_THAT(worstTiles.at(0).at("contributors").get<std::vector<std::string>>(),
+              testing::ElementsAre("#target", "svg"));
+}
+
+/// Compares \p document with \p referencePath using \p arguments and returns the comparison.
+json CompareWithReference(std::string_view document, const Vector2i& canvasSize,
+                          const std::string& referencePath, json arguments) {
+  EditorControlSession session;
+  LoadComparisonScene(session, document, canvasSize);
+  arguments["reference_png_path"] = referencePath;
+  const ToolCallResult result = session.handleToolCall("render", arguments);
+  EXPECT_THAT(result.isError, testing::IsFalse()) << result.body.dump(2);
+  return result.isError ? json::object() : result.body.at("frames").at(0).at("comparison");
+}
+
+std::vector<std::string> KeysOf(const json& object) {
+  std::vector<std::string> keys;
+  for (const auto& [key, value] : object.items()) {
+    keys.push_back(key);
+  }
+  return keys;
+}
+
+/// Encodes \p value as four big-endian bytes, as PNG chunk fields are.
+std::string BigEndianBytes(std::uint32_t value) {
+  return {static_cast<char>(value >> 24), static_cast<char>(value >> 16),
+          static_cast<char>(value >> 8), static_cast<char>(value)};
+}
+
+/// Writes a PNG that declares \p size and holds no compressed pixels. Bytes after its end keep the
+/// file large enough that the decoder's limit relative to the file size allows 256 MiB of pixels.
+std::string WritePngWithoutPixels(const Vector2i& size, std::string_view name) {
+  const std::string path = (TestTempDir() / name).string();
+  const std::string checksum = BigEndianBytes(0);
+  std::ofstream(path, std::ios::binary)
+      << "\x89PNG\r\n\x1a\n"
+      << BigEndianBytes(13) << "IHDR" << BigEndianBytes(static_cast<std::uint32_t>(size.x))
+      << BigEndianBytes(static_cast<std::uint32_t>(size.y))
+      << std::string({'\x08', '\x06', '\0', '\0', '\0'}) << checksum << BigEndianBytes(0) << "IDAT"
+      << checksum << BigEndianBytes(0) << "IEND" << checksum << std::string(64u * 1024u, '\0');
+  return path;
+}
+
+/// Creates a sparse file of \p byteCount zero bytes.
+std::string WriteSparseFile(std::uintmax_t byteCount, std::string_view name) {
+  const std::filesystem::path path = TestTempDir() / name;
+  std::ofstream(path, std::ios::binary).flush();
+  std::error_code ec;
+  std::filesystem::resize_file(path, byteCount, ec);
+  EXPECT_THAT(ec.value(), testing::Eq(0)) << ec.message();
+  return path.string();
+}
+
+/// Writes an opaque white PNG of \p size.
+std::string WriteWhitePng(const Vector2i& size, std::string_view name) {
+  const std::string path = (TestTempDir() / name).string();
+  const std::vector<std::uint8_t> pixels(
+      static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y) * 4u, 255);
+  EXPECT_THAT(svg::RendererImageIO::writeRgbaPixelsToPngFile(path.c_str(), pixels, size.x, size.y),
+              testing::IsTrue());
+  return path;
+}
+
+constexpr std::string_view kPlacedDocument =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <rect id="background" width="100" height="100" fill="#ffffff"/>
+      <rect id="shape" x="30" y="20" width="10" height="15" fill="#16a34a"/></svg>)svg";
+
+/// Shows the document rectangle (20, 10) to (60, 50) of \ref kPlacedDocument at 80x40 pixels.
+constexpr std::string_view kPlacedReference =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40">
+      <rect width="80" height="40" fill="#ffffff"/>
+      <rect x="20" y="10" width="20" height="15" fill="#16a34a"/></svg>)svg";
+
+json PlacedReferenceRect() {
+  return json{{"x", 20}, {"y", 10}, {"width", 40}, {"height", 40}};
+}
+
+TEST(EditorControlAgentToolsTest, RenderReferenceRectMapsOffsetAndUnequalScale) {
+  const std::string referencePath =
+      WriteReferencePng(kPlacedReference, Vector2i(80, 40), "placed.png");
+  const json comparison =
+      CompareWithReference(kPlacedDocument, Vector2i(100, 100), referencePath,
+                           json{{"reference_rect", PlacedReferenceRect()}, {"threshold", 0.0}});
+  ASSERT_THAT(comparison, testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(comparison.at("differing_pixels").get<int>(), testing::Eq(0)) << comparison.dump(2);
+  EXPECT_THAT(comparison.at("total_pixels").get<int>(), testing::Eq(80 * 40));
+  EXPECT_THAT(comparison.at("region").at("pixel_rect"),
+              testing::Eq(json{{"x", 0}, {"y", 0}, {"width", 80}, {"height", 40}}));
+  EXPECT_THAT(comparison.at("region").at("document_rect"),
+              testing::Eq(json{{"x", 20.0}, {"y", 10.0}, {"width", 40.0}, {"height", 40.0}}));
+}
+
+TEST(EditorControlAgentToolsTest, RenderReferenceRectReportsDifferencesInBothSpaces) {
+  constexpr std::string_view kEdited =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <rect id="background" width="100" height="100" fill="#ffffff"/>
+        <rect id="shape" x="30" y="20" width="10" height="15" fill="#dc2626"/></svg>)svg";
+  const std::string referencePath =
+      WriteReferencePng(kPlacedReference, Vector2i(80, 40), "placed_edited.png");
+  const json comparison = CompareWithReference(
+      kEdited, Vector2i(100, 100), referencePath,
+      json{{"reference_rect", PlacedReferenceRect()}, {"tile_size", 40}, {"top_tiles", 1}});
+  ASSERT_THAT(comparison, testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(comparison.at("differing_pixels").get<int>(), testing::Eq(20 * 15));
+
+  ASSERT_THAT(comparison.at("worst_tiles"), testing::SizeIs(1));
+  const json& tile = comparison.at("worst_tiles").at(0);
+  EXPECT_THAT(tile.at("x").get<int>(), testing::Eq(0));
+  EXPECT_THAT(tile.at("document_rect"),
+              testing::Eq(json{{"x", 20.0}, {"y", 10.0}, {"width", 20.0}, {"height", 40.0}}));
+  EXPECT_THAT(tile.at("contributors").get<std::vector<std::string>>(),
+              testing::UnorderedElementsAre("#background", "#shape", "svg"));
+  EXPECT_THAT(tile.at("contributors_truncated").get<bool>(), testing::IsFalse());
+}
+
+TEST(EditorControlAgentToolsTest, RenderRegionScoresOnlyItsPixels) {
+  constexpr std::string_view kReference =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 50">
+        <rect id="left" x="5" y="5" width="10" height="10" fill="#16a34a"/>
+        <rect id="right" x="30" y="10" width="10" height="10" fill="#16a34a"/></svg>)svg";
+  constexpr std::string_view kEdited =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 50">
+        <rect id="left" x="5" y="5" width="10" height="10" fill="#16a34a"/>
+        <rect id="right" x="30" y="10" width="10" height="10" fill="#dc2626"/></svg>)svg";
+  const Vector2i canvasSize(100, 100);
+  const std::string referencePath = WriteReferencePng(kReference, canvasSize, "region.png");
+
+  const json unchanged = CompareWithReference(
+      kEdited, canvasSize, referencePath,
+      json{{"region", {{"x", 0}, {"y", 0}, {"width", 25}, {"height", 25}}}, {"threshold", 0.0}});
+  ASSERT_THAT(unchanged, testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(unchanged.at("differing_pixels").get<int>(), testing::Eq(0)) << unchanged.dump(2);
+  EXPECT_THAT(unchanged.at("total_pixels").get<int>(), testing::Eq(50 * 50));
+
+  const json changed = CompareWithReference(
+      kEdited, canvasSize, referencePath,
+      json{{"region", {{"x", 27.25}, {"y", 8}, {"width", 15}, {"height", 15}}}});
+  ASSERT_THAT(changed, testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(changed.at("differing_pixels").get<int>(), testing::Eq(20 * 20));
+  EXPECT_THAT(changed.at("region").at("pixel_rect"),
+              testing::Eq(json{{"x", 54}, {"y", 16}, {"width", 31}, {"height", 30}}));
+  ASSERT_THAT(changed.at("worst_tiles"), testing::SizeIs(1));
+  EXPECT_THAT(changed.at("worst_tiles").at(0).at("x").get<int>(), testing::Eq(54));
+  EXPECT_THAT(changed.at("worst_tiles").at(0).at("contributors").get<std::vector<std::string>>(),
+              testing::ElementsAre("#right", "svg"));
+}
+
+TEST(EditorControlAgentToolsTest, RenderRegionImagesCoverTheRegion) {
+  const std::string referencePath =
+      WriteReferencePng(kPlacedReference, Vector2i(80, 40), "region_image.png");
+  EditorControlSession session;
+  LoadComparisonScene(session, kPlacedDocument, Vector2i(100, 100));
+  const ToolCallResult result = session.handleToolCall(
+      "render", json{{"reference_png_path", referencePath},
+                     {"reference_rect", PlacedReferenceRect()},
+                     {"region", {{"x", 30}, {"y", 20}, {"width", 10}, {"height", 15}}},
+                     {"include_image", true}});
+  ASSERT_THAT(result.isError, testing::IsFalse()) << result.body.dump(2);
+  EXPECT_THAT(result.images, testing::SizeIs(1));
+  const json& frame = result.body.at("frames").at(0);
+  EXPECT_THAT(frame.at("bitmap").at("dimensions"), testing::Eq(json{{"x", 20}, {"y", 15}}));
+  EXPECT_THAT(frame.at("comparison").at("total_pixels").get<int>(), testing::Eq(20 * 15));
+}
+
+/// A comparison at the reference size leaves the canvas of later renders alone.
+TEST(EditorControlAgentToolsTest, RenderAfterReferenceRectUsesTheDocumentCanvas) {
+  const Vector2i canvasSize(100, 100);
+  const std::string referencePath =
+      WriteReferencePng(kPlacedReference, Vector2i(80, 40), "placed_then_canvas.png");
+  const std::string canvasPath = WriteReferencePng(kPlacedDocument, canvasSize, "canvas.png");
+  EditorControlSession session;
+  LoadComparisonScene(session, kPlacedDocument, canvasSize);
+  const ToolCallResult placed = session.handleToolCall(
+      "render",
+      json{{"reference_png_path", referencePath}, {"reference_rect", PlacedReferenceRect()}});
+  ASSERT_THAT(placed.isError, testing::IsFalse()) << placed.body.dump(2);
+
+  const ToolCallResult result = session.handleToolCall(
+      "render", json{{"reference_png_path", canvasPath}, {"threshold", 0.0}});
+  ASSERT_THAT(result.isError, testing::IsFalse()) << result.body.dump(2);
+  const json& comparison = result.body.at("frames").at(0).at("comparison");
+  EXPECT_THAT(comparison.at("differing_pixels").get<int>(), testing::Eq(0)) << comparison.dump(2);
+}
+
+constexpr std::string_view kDisplayedDocument =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">
+      <rect id="background" width="40" height="20" fill="#dc2626"/>
+      <rect id="foreground" x="12" y="4" width="16" height="12" fill="#2563eb"/></svg>)svg";
+
+/// \ref kDisplayedDocument with a filter, which gives the foreground a cached layer. Without a
+/// layer, every render makes new tiles and the worker always sends their pixels.
+constexpr std::string_view kDisplayedLayerDocument =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">
+      <filter id="shift"><feOffset dx="2"/></filter>
+      <rect id="background" width="40" height="20" fill="#dc2626"/>
+      <rect id="foreground" x="12" y="4" width="16" height="12" fill="#2563eb"
+            filter="url(#shift)"/></svg>)svg";
+
+/// Loads \p source, calls `render` once for each entry of \p renders, then returns the image that
+/// `click_layer_button` shows from before its own render.
+svg::RendererBitmap ImageBeforeClick(const std::vector<json>& renders,
+                                     std::string_view source = kDisplayedDocument) {
+  EditorControlSession session;
+  LoadComparisonScene(session, source, Vector2i(40, 20));
+  for (const json& arguments : renders) {
+    const ToolCallResult rendered = session.handleToolCall("render", arguments);
+    EXPECT_THAT(rendered.isError, testing::IsFalse()) << rendered.body.dump(2);
+  }
+  const ToolCallResult click = session.handleToolCall(
+      "click_layer_button", json{{"selector", "#foreground"}, {"render_after_click", false}});
+  EXPECT_THAT(click.isError, testing::IsFalse()) << click.body.dump(2);
+
+  const std::optional<svg::RendererBitmap> displayed =
+      EditorControlSessionTestAccess::displayedBitmap(session);
+  if (click.isError || !displayed.has_value()) {
+    ADD_FAILURE() << "no image from before the click: " << click.body.dump(2);
+    return {};
+  }
+  // Ties the bitmap to the one that the tool reports.
+  EXPECT_THAT(click.body.at("display_before_render_bitmap").value("content_hash", ""),
+              testing::Eq(BitmapContentHash(*displayed).value_or("no hash")));
+  return *displayed;
+}
+
+/// A render onto the pixel grid of a reference is not what the editor displays.
+TEST(EditorControlAgentToolsTest, RenderReferenceRectKeepsTheDisplayedFrame) {
+  const json canvasRender = json::object();
+  const json placedRender{
+      {"reference_png_path", WriteWhitePng(Vector2i(40, 40), "displayed_part.png")},
+      {"reference_rect", {{"x", 10}, {"y", 0}, {"width", 20}, {"height", 20}}}};
+  tests::CompareBitmapToBitmap(ImageBeforeClick({canvasRender, placedRender}),
+                               ImageBeforeClick({canvasRender}), "displayed_after_reference_rect",
+                               tests::PixelmatchIdentityParams());
+}
+
+/// The worker can only leave out pixels for tiles that it reuses. This keeps
+/// `RenderAfterMatchingReferenceRectDisplaysEveryTile` on a scene where it does.
+TEST(EditorControlAgentToolsTest, RenderReusesTheTilesOfALayerDocument) {
+  EditorControlSession session;
+  LoadComparisonScene(session, kDisplayedLayerDocument, Vector2i(40, 20));
+  for (int i = 0; i < 2; ++i) {
+    const ToolCallResult rendered = session.handleToolCall("render", json::object());
+    ASSERT_THAT(rendered.isError, testing::IsFalse()) << rendered.body.dump(2);
+  }
+  using Tile = EditorControlSession::DisplayTileView;
+  EXPECT_THAT(EditorControlSessionTestAccess::displayedTiles(session),
+              testing::AllOf(
+                  testing::SizeIs(2),
+                  testing::Each(testing::Field("reusedPreviousTexture",
+                                               &Tile::reusedPreviousTexture, testing::IsTrue()))));
+}
+
+/// A reference that covers the document at the canvas size gets the same tiles as the canvas. The
+/// next canvas render must still deliver their pixels, because the display never received them.
+TEST(EditorControlAgentToolsTest, RenderAfterMatchingReferenceRectDisplaysEveryTile) {
+  const json canvasRender = json::object();
+  const json placedRender{
+      {"reference_png_path", WriteWhitePng(Vector2i(40, 20), "displayed_whole.png")},
+      {"reference_rect", {{"x", 0}, {"y", 0}, {"width", 40}, {"height", 20}}}};
+  tests::CompareBitmapToBitmap(
+      ImageBeforeClick({placedRender, canvasRender}, kDisplayedLayerDocument),
+      ImageBeforeClick({canvasRender}, kDisplayedLayerDocument),
+      "displayed_after_matching_reference_rect", tests::PixelmatchIdentityParams());
+}
+
+TEST(EditorControlAgentToolsTest, RenderComparisonWithoutRectsKeepsItsKeys) {
+  constexpr std::string_view kEdited =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40">
+        <rect width="80" height="40" fill="#dc2626"/></svg>)svg";
+  const std::string referencePath =
+      WriteReferencePng(kPlacedReference, Vector2i(80, 40), "keys.png");
+  const json comparison =
+      CompareWithReference(kEdited, Vector2i(80, 40), referencePath, json::object());
+  EXPECT_THAT(KeysOf(comparison),
+              testing::UnorderedElementsAre("diff_pixel_percent", "differing_pixels", "threshold",
+                                            "total_pixels", "worst_tiles"));
+  ASSERT_THAT(comparison.at("worst_tiles"), testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(KeysOf(comparison.at("worst_tiles").at(0)),
+              testing::UnorderedElementsAre("contributors", "diff_pixel_percent",
+                                            "differing_pixels", "h", "tx", "ty", "w", "x", "y"));
+}
+
+TEST(EditorControlAgentToolsTest, RenderReportsTruncatedContributors) {
+  std::string document = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40">)svg";
+  for (int i = 0; i < 9; ++i) {
+    document += "<rect id=\"layer" + std::to_string(i) + "\" width=\"80\" height=\"40\"/>";
+  }
+  document += "</svg>";
+  const std::string referencePath =
+      WriteReferencePng(kPlacedReference, Vector2i(80, 40), "truncated.png");
+  const json comparison = CompareWithReference(
+      document, Vector2i(80, 40), referencePath,
+      json{{"region", {{"x", 0}, {"y", 0}, {"width", 8}, {"height", 8}}}, {"tile_size", 8}});
+  ASSERT_THAT(comparison.at("worst_tiles"), testing::SizeIs(1));
+  EXPECT_THAT(comparison.at("worst_tiles").at(0).at("contributors"), testing::SizeIs(8));
+  EXPECT_THAT(comparison.at("worst_tiles").at(0).at("contributors_truncated").get<bool>(),
+              testing::IsTrue());
+}
+
+TEST(EditorControlAgentToolsTest, RenderRejectsUnusableComparisonRects) {
+  const std::string referencePath =
+      WriteReferencePng(kPlacedReference, Vector2i(80, 40), "rejected_rects.png");
+  const json rect = PlacedReferenceRect();
+  const auto rectWith = [&rect](const char* member, const json& value) {
+    json changed = rect;
+    changed[member] = value;
+    return changed;
+  };
+  struct Case {
+    json arguments;
+    std::string error;
+  };
+  const std::vector<Case> cases{
+      {json{{"reference_rect", "20 10 40 40"}}, "only numeric x, y, width and height"},
+      {json{{"region", {{"x", 0}, {"y", 0}, {"width", 5}}}}, "only numeric x, y, width and height"},
+      {json{{"region", rectWith("width", "40")}}, "only numeric x, y, width and height"},
+      {json{{"reference_rect", rectWith("rotation", 45)}}, "only numeric x, y, width and height"},
+      {json{{"reference_rect", rectWith("skew_x", 5)}}, "only numeric x, y, width and height"},
+      {json{{"reference_rect", rectWith("width", 0)}}, "must be finite, non-empty"},
+      {json{{"region", rectWith("height", -4)}}, "must be finite, non-empty"},
+      {json{{"region", rectWith("x", std::numeric_limits<double>::infinity())}},
+       "must be finite, non-empty"},
+      {json{{"reference_rect", rectWith("width", 2e9)}}, "within 1e9 document units"},
+      {json{{"reference_rect", rectWith("width", 1e-6)}}, "pixels per document unit"},
+      {json{{"reference_rect", rect}, {"canvas_width", 80}, {"canvas_height", 40}},
+       "omit canvas_width and canvas_height"},
+      {json{{"region", rect}, {"times_seconds", json::array({0.0, 1.0})}}, "a single timestamp"},
+      {json{{"region", rect}, {"reference_png_path", ""}}, "need reference_png_path"},
+      {json{{"reference_rect", rect}, {"region", rectWith("x", 70)}}, "does not overlap"},
+  };
+  EditorControlSession session;
+  LoadComparisonScene(session, kPlacedDocument, Vector2i(100, 100));
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.arguments.dump());
+    json arguments{{"reference_png_path", referencePath}};
+    arguments.update(testCase.arguments);
+    const ToolCallResult result = session.handleToolCall("render", arguments);
+    EXPECT_THAT(result.isError, testing::IsTrue());
+    EXPECT_THAT(result.body.dump(), testing::HasSubstr(testCase.error));
+  }
+}
+
+TEST(EditorControlAgentToolsTest, RenderRegionRejectsRotatedRootWithoutReferenceRect) {
+  constexpr std::string_view kRotated =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40" transform="rotate(30)">
+        <rect width="80" height="40"/></svg>)svg";
+  const std::string referencePath =
+      WriteReferencePng(kPlacedReference, Vector2i(80, 40), "rotated_root.png");
+  EditorControlSession session;
+  LoadComparisonScene(session, kRotated, Vector2i(80, 40));
+  const ToolCallResult result = session.handleToolCall(
+      "render", json{{"reference_png_path", referencePath},
+                     {"region", {{"x", 0}, {"y", 0}, {"width", 8}, {"height", 8}}}});
+  EXPECT_THAT(result.isError, testing::IsTrue());
+  EXPECT_THAT(result.body.dump(), testing::HasSubstr("rotates or skews"));
+}
+
+TEST(EditorControlAgentToolsTest, RenderLimitsTheReferenceImage) {
+  struct Case {
+    std::string path;
+    std::string error;
+  };
+  const std::vector<Case> cases{
+      {TestTempDir().string(), "not a readable file"},
+      {WriteSparseFile(256u * 1024u * 1024u + 1u, "large_file.png"), "file is larger than 256 MiB"},
+      {WritePngWithoutPixels(Vector2i(8192, 8192), "largest_canvas.png"), "failed to decode"},
+      {WritePngWithoutPixels(Vector2i(8192, 8193), "over_largest_canvas.png"),
+       "decodes to more than 256 MiB"},
+      {WriteWhitePng(Vector2i(8193, 1), "wide.png"), "at most 8192 pixels"},
+  };
+  EditorControlSession session;
+  LoadComparisonScene(session, kPlacedDocument, Vector2i(100, 100));
+  for (const Case& testCase : cases) {
+    const ToolCallResult result = session.handleToolCall(
+        "render",
+        json{{"reference_png_path", testCase.path}, {"reference_rect", PlacedReferenceRect()}});
+    EXPECT_THAT(result.isError, testing::IsTrue()) << testCase.path;
+    EXPECT_THAT(result.body.dump(), testing::HasSubstr(testCase.error));
+  }
 }
 
 }  // namespace

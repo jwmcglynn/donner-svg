@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -15,6 +16,7 @@
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/css/MediaEnvironment.h"
+#include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/StylePassScheduler.h"
@@ -123,6 +125,31 @@ private:
  */
 class RenderingContext {
 public:
+  /// Immutable clip constraint from one element (self or ancestor), safe to retain across
+  /// captured snapshots that outlive the registry.
+  struct HitClip {
+    /// Viewport overflow clip in the clip owner's local coordinate space, if set.
+    std::optional<Box2d> clipRect;
+    /// Maps document-space points into the clip owner's local coordinate space.
+    Transform2d ownerFromDocument;
+    /// Maps normalized `objectBoundingBox` clip coordinates into the clip owner's local space.
+    Transform2d userFromObjectBox;
+    /// The referenced `<clipPath>` element's own transform in user space.
+    Transform2d userFromClipPath;
+    /// Direct CSS basic-shape clip on the clip owner, when set.
+    std::optional<ComputedClipPathsComponent::ClipPath> basicShape;
+    /// Shared `<clipPath>` DAG when `clip-path: url(#...)` resolves to a valid `<clipPath>`.
+    std::shared_ptr<const ComputedClipPathsComponent::ClipPathList> clipPathList;
+    /// True when this clip hides all content (for example an empty `<clipPath>` or empty
+    /// `objectBoundingBox` units box).
+    bool emptyClip = false;
+  };
+  /// Immutable node in a shared ancestor clip chain, safe to retain across captured snapshots.
+  struct HitClipNode {
+    HitClip clip;
+    /// Enclosing ancestor clip node, or null at the top of the chain.
+    std::shared_ptr<const HitClipNode> parent;
+  };
   /// Evaluated pointer-event geometry shared by live queries and immutable frame captures.
   struct HitGeometry {
     Box2d documentBounds;  ///< Shape bounds in document space, inflated by the stroke width.
@@ -136,6 +163,9 @@ public:
     bool testFill = false;             ///< Whether the fill area is hit-testable.
     bool testStroke = false;           ///< Whether the stroke area is hit-testable.
     bool boundsOnly = false;  ///< Whether `pointer-events: bounding-box` hits the whole bounds.
+    /// Shared chain of clips from the element itself up through its ancestors, evaluated as an
+    /// intersection.
+    std::shared_ptr<const HitClipNode> clipChain;
 
     /// Test a point using an optional prepared path borrowed for the duration of this call.
     /// @param point Document-space point. @param path Prepared shape path, or null for bounds.

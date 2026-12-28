@@ -110,6 +110,27 @@ bool ReadGraphicControl(ByteReader& reader, GraphicControl& control) {
   return reader.skipSubBlocks();
 }
 
+/// Reads the sub-blocks of a Netscape loop extension, after its identifier, recording the loop
+/// count. The sub-block that starts with 1 holds the count. Others, such as the buffer size after a
+/// 2, can come before or after it.
+/// @return False when truncated.
+bool ReadLoopSubBlocks(ByteReader& reader, std::optional<std::uint16_t>& loopCount) {
+  while (true) {
+    const std::optional<std::uint8_t> length = reader.u8();
+    if (!length || !reader.has(*length)) {
+      return false;
+    }
+    if (*length == 0) {
+      return true;
+    }
+    const std::span<const std::uint8_t> sub = reader.view(*length);
+    if (*length >= 3 && sub[0] == 1) {
+      loopCount = static_cast<std::uint16_t>(sub[1] | (sub[2] << 8));
+    }
+    reader.skip(*length);
+  }
+}
+
 /// Reads an application extension's body, after its label, recording a Netscape loop count.
 /// @return False when truncated.
 bool ReadApplication(ByteReader& reader, std::optional<std::uint16_t>& loopCount) {
@@ -121,23 +142,7 @@ bool ReadApplication(ByteReader& reader, std::optional<std::uint16_t>& loopCount
   const bool isLoop = *length == 11 && (std::memcmp(identifier.data(), "NETSCAPE2.0", 11) == 0 ||
                                         std::memcmp(identifier.data(), "ANIMEXTS1.0", 11) == 0);
   reader.skip(*length);
-  if (!isLoop) {
-    return reader.skipSubBlocks();
-  }
-  // The loop sub-block: identifier 1, then the repetition count.
-  const std::optional<std::uint8_t> subLength = reader.u8();
-  if (!subLength || !reader.has(*subLength)) {
-    return false;
-  }
-  if (*subLength == 0) {
-    return true;
-  }
-  const std::span<const std::uint8_t> sub = reader.view(*subLength);
-  if (*subLength >= 3 && sub[0] == 1) {
-    loopCount = static_cast<std::uint16_t>(sub[1] | (sub[2] << 8));
-  }
-  reader.skip(*subLength);
-  return reader.skipSubBlocks();
+  return isLoop ? ReadLoopSubBlocks(reader, loopCount) : reader.skipSubBlocks();
 }
 
 /// Reads an extension block, after its introducer. @return False when truncated.

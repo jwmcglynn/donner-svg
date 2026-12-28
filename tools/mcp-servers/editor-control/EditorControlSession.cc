@@ -81,6 +81,19 @@ EditorControlSession::~EditorControlSession() = default;
 
 namespace {
 
+/// Schema of a rectangle in document (viewBox) units.
+json DocumentRectSchema(std::string_view description) {
+  const json number{{"type", "number"}};
+  const json extent{{"type", "number"}, {"exclusiveMinimum", 0}};
+  return json{
+      {"type", "object"},
+      {"description", description},
+      {"properties", {{"x", number}, {"y", number}, {"width", extent}, {"height", extent}}},
+      {"required", json::array({"x", "y", "width", "height"})},
+      {"additionalProperties", false},
+  };
+}
+
 json AgentToolList() {
   return json::array({
       {
@@ -214,7 +227,7 @@ json AgentToolList() {
           {"name", "render"},
           {"description",
            "Render one frame or a multi-timestamp strip, optionally saving PNGs and computing "
-           "pixelmatch reference diffs with worst-tile SVG element attribution."},
+           "pixelmatch reference diffs, listing the elements that overlap each worst tile."},
           {"inputSchema",
            {
                {"type", "object"},
@@ -229,6 +242,17 @@ json AgentToolList() {
                     {"output_png_path", {{"type", "string"}}},
                     {"reference_png_path", {{"type", "string"}}},
                     {"diff_png_path", {{"type", "string"}}},
+                    {"reference_rect",
+                     DocumentRectSchema(
+                         "Document rectangle that the whole reference image covers. Renders onto "
+                         "the reference's pixel grid, scaling each axis separately. Needs "
+                         "reference_png_path and one timestamp; excludes canvas_width and "
+                         "canvas_height.")},
+                    {"region",
+                     DocumentRectSchema(
+                         "Document rectangle to score, widened to whole pixels and clipped to the "
+                         "raster. Images are cropped to it; tile x and y still count from the "
+                         "whole raster. Needs reference_png_path and one timestamp.")},
                     {"tile_size", {{"type", "integer"}, {"minimum", 8}, {"maximum", 512}}},
                     {"top_tiles", {{"type", "integer"}, {"minimum", 1}, {"maximum", 32}}},
                     {"threshold", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},

@@ -53,6 +53,7 @@ cc_library(
     deps = [
         "@donner//donner/svg",
         "@donner//donner/svg/renderer",
+        "@donner//tools/svg_suite:image_compare_stb",
         "@pixelmatch-cpp17",
     ],
 )

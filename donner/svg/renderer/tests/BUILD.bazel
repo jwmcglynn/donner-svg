@@ -151,8 +151,8 @@ donner_cc_test(
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/resources:gif_animation",
         "@com_google_gtest//:gtest_main",
-        "@stb//:image",
     ],
 )
 
@@ -470,6 +470,16 @@ donner_cc_test(
     srcs = ["HeadlessDevicePool_tests.cc"],
     deps = [
         "//donner/svg/renderer:headless_device_pool",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "dash_work_tests",
+    srcs = ["DashWork_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/svg/renderer:dash_work",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -2519,6 +2529,29 @@ donner_cc_test(
         ":computed_style_snapshot",
         ":svg_corpus",
         "//donner/svg/renderer:rendering_context",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# Every SVG of the same corpora: where the font collection answers a target without building the
+# font dependency graph, the graph gives the same answer. Nothing is drawn to pixels and the
+# shortcut reads no text tier or backend state, so the default configuration alone covers it.
+donner_cc_test(
+    name = "font_independence_corpus_tests",
+    srcs = ["FontIndependenceCorpus_tests.cc"],
+    shard_count = 8,
+    deps = [
+        ":mock_renderer_interface",
+        ":svg_corpus",
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/components:components_core",
+        "//donner/svg/components:element_type_component",
+        "//donner/svg/components:font_resource_graph",
+        "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/resources:font_catalog_types",
+        "//donner/svg/resources:font_manager",
+        "//donner/svg/resources:sandboxed_file_resource_loader",
         "@com_google_gtest//:gtest_main",
     ],
 )

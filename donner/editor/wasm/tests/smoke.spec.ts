@@ -14,7 +14,9 @@ import { readFile, writeFile } from "node:fs/promises";
 import { arch, cpus, loadavg, platform, release, totalmem } from "node:os";
 import { join } from "node:path";
 import {
+  dispatchedInputVersion,
   gatedPulseFrame,
+  presentedInput,
   presentedPulseCompletion,
   queuedDispatchCaughtUp,
 } from "./animation-pulse-observation.mjs";
@@ -1140,19 +1142,28 @@ test("WGPU diagnostics do not block the first carousel interaction", async ({ pa
     });
   await expect
     .poll(async () => {
-      const before = await page.evaluate(() => window.__donnerMainLoopRenderedFrames || 0);
+      const readActivity = () =>
+        page.evaluate(() => ({
+          frames: window.__donnerMainLoopRenderedFrames || 0,
+          framesInFlight: window.__donnerPresentationQueueStats?.framesInFlight ?? null,
+        }));
+      const before = await readActivity();
       // This exceeds the old 400-500 ms recurring cadence, so continuous rendering never reaches
       // the quiescent state. The state barrier above prevents a quiet gap between thumbnail
-      // completions from being mistaken for final startup quiescence.
+      // completions from being mistaken for final startup quiescence. A frame that the GPU has not
+      // finished can still wake the loop, so none may be left at either end of the gap.
       await page.waitForTimeout(550);
-      const after = await page.evaluate(() => window.__donnerMainLoopRenderedFrames || 0);
-      return after - before;
+      const after = await readActivity();
+      return {
+        frames: after.frames - before.frames,
+        framesInFlight: [before.framesInFlight, after.framesInFlight],
+      };
     }, {
       message: "expected the Wasm main loop to become event-driven after startup",
       timeout: scaledMs(5000),
       intervals: [0, 50, 100],
     })
-    .toBe(0);
+    .toEqual({ frames: 0, framesInFlight: [0, 0] });
   const initialActivity = await page.evaluate(() => ({
     completions: window.__donnerWgpuReadbackCaptureCompletions || 0,
     frame: window.__donnerWgpuReadbackStats?.frame || 0,
@@ -1277,7 +1288,8 @@ test("Firefox hands a blocked thumbnail renderer to a foreground sample load", a
   const fatalMessages = await openEditor(page, {
     postInitializationDwellMs: 0,
     sampleThumbnailRendererCreationRequest: 2,
-    sampleThumbnailRendererCreationDelayMs: 5000,
+    // The click's render request ends the hold. This limit only bounds a handoff that never comes.
+    sampleThumbnailRendererCreationDelayMs: 15_000,
   });
   const canvas = page.locator("canvas#canvas");
   const bounds = await canvas.boundingBox();
@@ -1307,6 +1319,10 @@ test("Firefox hands a blocked thumbnail renderer to a foreground sample load", a
   const completedBefore = await page.evaluate(
     () => window.__donnerWorkerStats?.completedResults ?? 0,
   );
+  expect(
+    await page.evaluate(() => window.__donnerSampleThumbnailStats?.foregroundHandoffWaits),
+    "no foreground request may end the hold before the click",
+  ).toBe(0);
   await page.mouse.click(bounds.x + bounds.width * 0.24, bounds.y + 282);
   await expect(canvas).toHaveAttribute("data-active-sample-id", "donner-splash", {
     timeout: scaledMs(1000),
@@ -1600,18 +1616,19 @@ async function gateRasterTaskYields(raster: Worker, leaseMs: number) {
 
 type RasterGate = Awaited<ReturnType<typeof gateRasterTaskYields>>;
 
+function snapshotPreviewPointerTrace(owner: Worker) {
+  return owner.evaluate(() => {
+    const trace = (globalThis as unknown as Record<string, unknown>)
+      .__donnerPreviewPointerTrace as (unknown[] & { generation?: number }) | undefined;
+    return {
+      generation: trace?.generation,
+      entries: Array.isArray(trace) ? [...trace] : [],
+    };
+  });
+}
+
 async function readPreviewPointerTrace(owner: Worker, deadlineAtMs: number) {
-  return awaitBefore(
-    owner.evaluate(() => {
-      const trace = (globalThis as unknown as Record<string, unknown>)
-        .__donnerPreviewPointerTrace as (unknown[] & { generation?: number }) | undefined;
-      return {
-        generation: trace?.generation,
-        entries: Array.isArray(trace) ? [...trace] : [],
-      };
-    }),
-    deadlineAtMs,
-  );
+  return awaitBefore(snapshotPreviewPointerTrace(owner), deadlineAtMs);
 }
 
 // Step a gated raster worker until its newest rasterized frame shows the expanded pulse of this
@@ -4935,6 +4952,68 @@ async function finishAnimationPreview({
   }
 }
 
+// Finish `work` within the stall guard, or fail with `message`. Unlike `awaitBefore`, a poll also
+// ends before the case's own timeout, so a wait that starts late in a case still names itself.
+async function withinStallGuard<T>(work: () => Promise<T>, message: string): Promise<T> {
+  const outcome: { value?: T } = {};
+  await expect.poll(async () => {
+    outcome.value = await work();
+    return true;
+  }, { timeout: stallGuardFor(test.info().timeout), message }).toBe(true);
+  return outcome.value as T;
+}
+
+// Start a new pointer trace and return the previous one. Only the canvas owner runs the editor
+// shell, which writes the trace.
+async function replacePreviewPointerTrace(owner: Worker, generation: number | null) {
+  return withinStallGuard(() =>
+    owner.evaluate((next) => {
+      const scope = globalThis as unknown as Record<string, unknown>;
+      const previous = scope.__donnerPreviewPointerTrace;
+      scope.__donnerPreviewPointerTrace = Object.assign(
+        [],
+        next === null ? {} : { generation: next },
+      );
+      return previous;
+    }, generation), "the canvas owner starts a new preview pointer trace");
+}
+
+// End a pulse probe on every path: stop its instruments and keep what they recorded.
+async function writePulseEvidence({
+  testInfo,
+  owner,
+  orbProbe,
+  removeRasterYieldDelay,
+  evidence,
+}: {
+  testInfo: TestInfo;
+  owner: Worker | null;
+  orbProbe: ReturnType<typeof createAnimationOrbProbe>;
+  removeRasterYieldDelay: (() => Promise<unknown>) | null;
+  evidence: Record<string, unknown>;
+}) {
+  orbProbe.setTraceScreenshots(false);
+  await removeRasterYieldDelay?.();
+  const pointerTrace = owner === null ? null : await boundBrowserDiagnostic(
+    owner.evaluate(() => {
+      const scope = globalThis as unknown as Record<string, unknown>;
+      const trace = scope.__donnerPreviewPointerTrace;
+      delete scope.__donnerPreviewPointerTrace;
+      return trace;
+    }),
+    1000,
+  );
+  const pulsePath = testInfo.outputPath("animation-pulse-input.json");
+  await writeFile(
+    pulsePath,
+    JSON.stringify({ ...evidence, pulseScreenshots: orbProbe.screenshots, pointerTrace }, null, 2),
+  );
+  await testInfo.attach("animation-pulse-input", {
+    contentType: "application/json",
+    path: pulsePath,
+  });
+}
+
 async function exerciseAnimationPointerPulse({
   page,
   testInfo,
@@ -4960,31 +5039,15 @@ async function exerciseAnimationPointerPulse({
   orb: (deadlineAtMs?: number) => Promise<PixelBounds>;
   start: PixelBounds;
 }) {
-  let preQueuedPointerTrace: unknown;
   let initialPulseObservation: unknown = null;
-  let queuedPulseObservation: unknown = null;
   let pulseCompletionTrace: unknown = null;
   let pulseClickStartedEpochMs: number | null = null;
   let pulseClickFinishedEpochMs: number | null = null;
-  let delayedPulseClickStartedEpochMs: number | null = null;
-  let delayedPulseClickFinishedEpochMs: number | null = null;
-  let queuedPulseSteppingEpochMs: number | null = null;
-  let heldPulseHeight: number | null = null;
-  let queuedPulseCatchUp: unknown = null;
   let removeRasterYieldDelay: (() => Promise<unknown>) | null = null;
   const initialPulseDecisions: unknown[] = [];
-  const queuedPulseDecisions: unknown[] = [];
   try {
-    await Promise.all(
-      page.workers().map((worker) =>
-        boundBrowserDiagnostic(
-          worker.evaluate(() => {
-            (globalThis as unknown as Record<string, unknown>).__donnerPreviewPointerTrace = [];
-          }),
-          1000,
-        )
-      ),
-    );
+    if (interactionCaptureOwner === null) throw new Error("animation owner is unavailable");
+    await replacePreviewPointerTrace(interactionCaptureOwner, null);
     const pad = { x: box.x + originX + 184 * scale, y: box.y + originY + 314 * scale };
     const padRegion = {
       x: box.x + originX + 80 * scale,
@@ -5013,47 +5076,46 @@ async function exerciseAnimationPointerPulse({
       action: () => Promise<void>,
     ) => {
       if (interactionCaptureOwner === null) throw new Error("animation owner is unavailable");
+      const owner = interactionCaptureOwner;
       const deadline = performance.now() + scaledMs(5000);
+      const readPresentedFrame = () =>
+        awaitBefore(
+          page.evaluate(() => {
+            const stats = window.__donnerPresentedDocumentStats;
+            return {
+              documentGeneration: stats?.documentGeneration ?? null,
+              frameVersion: stats?.frameVersion ?? null,
+            };
+          }),
+          deadline,
+        );
+      const { documentGeneration } = await readPresentedFrame();
       const notBefore = Date.now();
       await awaitBefore(action(), deadline);
-      // Screenshot capture can stall Firefox's worker progress. Let the actual input
-      // dispatch and its following document presentation finish before asking for pixels.
-      await expect.poll(
-        () =>
-          awaitBefore(
-            interactionCaptureOwner.evaluate(({ eventType, notBefore }) => {
-              const trace =
-                (globalThis as unknown as Record<string, unknown>).__donnerPreviewPointerTrace;
-              return Array.isArray(trace) && trace.some((row) =>
-                Array.isArray(row)
-                && row[0] >= notBefore && row[1] === 2 && row[2] === eventType && row[5] === true
-              );
-            }, { eventType, notBefore }),
-            deadline,
-          ),
-        {
-          timeout: Math.max(1, deadline - performance.now()),
-          intervals: [16],
-          message: "the pointer event reaches the preview document",
-        },
-      ).toBe(true);
-      const previous = await awaitBefore(
-        page.evaluate(() => window.__donnerWorkerStats?.completedResults ?? 0),
-        deadline,
-      );
-      await expect.poll(() =>
-        awaitBefore(
-          page.evaluate((before) => {
-            const stats = window.__donnerWorkerStats;
-            return (stats?.completedResults ?? 0) > before
-              && stats?.resultFramePresented === true;
-          }, previous),
-          deadline,
-        ), {
+      // Screenshot capture can stall Firefox's worker progress. Let the actual input dispatch and
+      // the presentation of a frame that shows it finish before asking for pixels.
+      let inputVersion: number | null = null;
+      await expect.poll(async () => {
+        const { entries } = await readPreviewPointerTrace(owner, deadline);
+        inputVersion = dispatchedInputVersion(entries, eventType, notBefore);
+        return inputVersion !== null;
+      }, {
         timeout: Math.max(1, deadline - performance.now()),
         intervals: [16],
-        message: "a document frame after input dispatch is presented",
+        message: "the pointer event reaches the preview document",
       }).toBe(true);
+      await expect.poll(async () => {
+        const presented = await readPresentedFrame();
+        return {
+          ...presented,
+          inputVersion,
+          showsInput: presentedInput(presented, documentGeneration, inputVersion),
+        };
+      }, {
+        timeout: Math.max(1, deadline - performance.now()),
+        intervals: [16],
+        message: "a document frame that shows the dispatched input is presented",
+      }).toEqual(expect.objectContaining({ showsInput: true }));
       await expect.poll(() => padPixels(target, deadline), {
         timeout: Math.max(1, deadline - performance.now()),
         intervals: [50],
@@ -5081,7 +5143,7 @@ async function exerciseAnimationPointerPulse({
     pulseClickStartedEpochMs = pulseClickNotBefore;
     let initialPulseTarget: number | null = null;
     // Gate raster progress before the click; the click is dispatched at the next stepped frame,
-    // without the long stall of the queued probe below. The frame retained for capture is the one
+    // without the long stall of the queued click case. The frame retained for capture is the one
     // whose document time the raster trace names, not a later frame rasterized while a hold
     // installs.
     // Capture may take seconds in Firefox, so the gate holds that frame until pixels are read.
@@ -5151,21 +5213,98 @@ async function exerciseAnimationPointerPulse({
       intervals: [50],
       message: "First pulse returns to its base diameter",
     }).toBeLessThanOrEqual(2 * scale);
+  } finally {
+    await writePulseEvidence({
+      testInfo,
+      owner: interactionCaptureOwner,
+      orbProbe,
+      removeRasterYieldDelay,
+      evidence: {
+        pulseClickStartedEpochMs,
+        pulseClickFinishedEpochMs,
+        initialPulseObservation,
+        pulseCompletionTrace,
+        initialPulseDecisions,
+      },
+    });
+  }
+}
+
+async function exerciseQueuedAnimationPulse({
+  page,
+  testInfo,
+  pulseButton,
+  scale,
+  owner,
+  orbProbe,
+  orb,
+  start,
+}: {
+  page: Page;
+  testInfo: TestInfo;
+  pulseButton: { x: number; y: number };
+  scale: number;
+  owner: Worker;
+  orbProbe: ReturnType<typeof createAnimationOrbProbe>;
+  orb: (deadlineAtMs?: number) => Promise<PixelBounds>;
+  start: PixelBounds;
+}) {
+  let firstPulseTrace: unknown = null;
+  let queuedPulseObservation: unknown = null;
+  let delayedPulseClickStartedEpochMs: number | null = null;
+  let delayedPulseClickFinishedEpochMs: number | null = null;
+  let queuedPulseSteppingEpochMs: number | null = null;
+  let heldPulseHeight: number | null = null;
+  let queuedPulseCatchUp: unknown = null;
+  let removeRasterYieldDelay: (() => Promise<unknown>) | null = null;
+  const queuedPulseDecisions: unknown[] = [];
+  try {
+    orbProbe.setTraceScreenshots(true);
+    const raster = await findRasterTaskWorker(page);
+    if (kPulseRasterYieldDelayMs > 0 && kPulseRasterYieldDelayPhase === "all") {
+      removeRasterYieldDelay = await delayRasterTaskYields(raster, kPulseRasterYieldDelayMs);
+    }
+    // An ordinary click names the element that the queued click must reach. Its pulse must end
+    // before the stall, so that the held frame shows the base orb.
+    const firstTraceGeneration = Date.now();
+    await replacePreviewPointerTrace(owner, firstTraceGeneration);
+    const firstClickNotBefore = Date.now();
+    await withinStallGuard(
+      () => page.mouse.click(pulseButton.x, pulseButton.y),
+      "the first click is delivered to the page",
+    );
+    const kClickEvent = 0;
+    await expect.poll(async () => {
+      const { entries } = await snapshotPreviewPointerTrace(owner);
+      return dispatchedInputVersion(entries, kClickEvent, firstClickNotBefore) !== null;
+    }, {
+      timeout: stallGuardFor(testInfo.timeout),
+      intervals: [16],
+      message: "the first click reaches the preview document",
+    }).toBe(true);
+    await expect.poll(async () => {
+      const snapshot = await snapshotPreviewPointerTrace(owner);
+      firstPulseTrace = snapshot;
+      return presentedPulseCompletion(
+        snapshot,
+        firstTraceGeneration,
+        null,
+        firstClickNotBefore,
+      ) !== null;
+    }, {
+      timeout: stallGuardFor(testInfo.timeout),
+      intervals: [16],
+      message: "a frame after the first pulse is presented before the raster stall",
+    }).toBe(true);
     if (kPulseRasterYieldDelayMs > 0 && kPulseRasterYieldDelayPhase === "queued") {
       removeRasterYieldDelay = await delayRasterTaskYields(raster, kPulseRasterYieldDelayMs);
     }
     // Hold raster progress longer than the pulse before delivering another click. Its target
     // remains the displayed pad, but its begin time must use the dispatch-time preview clock.
     const pulseTraceGeneration = Date.now();
-    if (interactionCaptureOwner === null) throw new Error("animation owner is unavailable");
-    preQueuedPointerTrace = await interactionCaptureOwner.evaluate((generation) => {
-      const scope = globalThis as unknown as Record<string, unknown>;
-      const previous = scope.__donnerPreviewPointerTrace;
-      scope.__donnerPreviewPointerTrace = Object.assign([], { generation });
-      return previous;
-    }, pulseTraceGeneration);
-    const firstClick = Array.isArray(preQueuedPointerTrace)
-      ? preQueuedPointerTrace.find((row) => row[1] === 2 && row[2] === 0 && row[5] === true)
+    const previousTrace = await replacePreviewPointerTrace(owner, pulseTraceGeneration);
+    const firstClick = Array.isArray(previousTrace)
+      ? previousTrace.find((row) => row[1] === 2 && row[2] === 0 && row[5] === true)
       : undefined;
     if (!firstClick) throw new Error("the normal pulse dispatch trace is unavailable");
     // The gate holds one yield for the stall, then releases yields one at a time after the click.
@@ -5189,7 +5328,7 @@ async function exerciseAnimationPointerPulse({
           message: "raster stall exceeds the short pulse duration",
         }).toBeGreaterThanOrEqual(1000);
         delayedPulseClickStartedEpochMs = Date.now();
-        await page.mouse.click(box.x + originX + 456 * scale, pad.y);
+        await page.mouse.click(pulseButton.x, pulseButton.y);
         delayedPulseClickFinishedEpochMs = Date.now();
         const queuedPulseDeadline = performance.now() + scaledMs(5000);
         queuedPulseSteppingEpochMs = Date.now();
@@ -5230,49 +5369,21 @@ async function exerciseAnimationPointerPulse({
         }
       }), "queued pulse observation failed");
   } finally {
-    orbProbe.setTraceScreenshots(false);
-    await removeRasterYieldDelay?.();
-    const pointerTraces = await Promise.all(
-      page.workers().map((worker) =>
-        boundBrowserDiagnostic(
-          worker.evaluate(() => {
-            const scope = globalThis as unknown as Record<string, unknown>;
-            const trace = scope.__donnerPreviewPointerTrace;
-            delete scope.__donnerPreviewPointerTrace;
-            return trace;
-          }),
-          1000,
-        )
-      ),
-    );
-    const pulsePath = testInfo.outputPath("animation-pulse-input.json");
-    await writeFile(
-      pulsePath,
-      JSON.stringify(
-        {
-          pulseClickStartedEpochMs,
-          pulseClickFinishedEpochMs,
-          delayedPulseClickStartedEpochMs,
-          delayedPulseClickFinishedEpochMs,
-          queuedPulseSteppingEpochMs,
-          heldPulseHeight,
-          queuedPulseCatchUp,
-          initialPulseObservation,
-          preQueuedPointerTrace,
-          queuedPulseObservation,
-          pulseCompletionTrace,
-          initialPulseDecisions,
-          queuedPulseDecisions,
-          pulseScreenshots: orbProbe.screenshots,
-          pointerTraces,
-        },
-        null,
-        2,
-      ),
-    );
-    await testInfo.attach("animation-pulse-input", {
-      contentType: "application/json",
-      path: pulsePath,
+    await writePulseEvidence({
+      testInfo,
+      owner,
+      orbProbe,
+      removeRasterYieldDelay,
+      evidence: {
+        firstPulseTrace,
+        delayedPulseClickStartedEpochMs,
+        delayedPulseClickFinishedEpochMs,
+        queuedPulseSteppingEpochMs,
+        heldPulseHeight,
+        queuedPulseCatchUp,
+        queuedPulseObservation,
+        queuedPulseDecisions,
+      },
     });
   }
 }
@@ -5652,6 +5763,9 @@ async function openAnimatedPreview(page: Page, browserName: string, testInfo: Te
   const probedOwner = await findProbedCanvasApplicationWorker(page);
   if (!probedOwner) throw new Error("the application canvas owner is unavailable");
   const gpuDelay = await armAnimationCanvasGpuDelay(probedOwner, testInfo);
+  const presentedDocuments = () =>
+    page.evaluate(() => window.__donnerPresentedDocumentStats?.count ?? 0);
+  const beforeSample = await presentedDocuments();
   await page.mouse.click(box.x + box.width * 0.76, box.y + 390);
   const ownerSlot: { worker: Worker | null } = { worker: null };
   await expect.poll(async () => {
@@ -5667,23 +5781,11 @@ async function openAnimatedPreview(page: Page, browserName: string, testInfo: Te
     browserName,
     testInfo,
   );
-  const documentRegion = { minX: 150, minY: 150, maxX: box.width - 430, maxY: box.height * 0.58 };
-  let initial: PixelBounds | null = null;
-  let mode: PixelBounds | null = null;
-  await expect.poll(async () => {
-    const capture = await captureAnimationRegion(box);
-    initial = capture.read("animation-mint", documentRegion);
-    mode = capture.read("selection-teal", {
-      minX: box.width - 410,
-      minY: 0,
-      maxX: box.width - 10,
-      maxY: 120,
-    });
-    return initial !== null && initial.maxY - initial.minY > 30 && mode !== null;
-  }, { timeout: scaledMs(12000), message: "Animation sample and Edit control are visible" }).toBe(
-    true,
-  );
-  if (!initial || !mode) throw new Error("Animation sample did not become visible");
+  // Wait for the sample and for the work that opening it starts before the first capture. A capture
+  // starts over whenever a new frame arrives, so an early one only costs time.
+  await expect(canvas).toHaveAttribute("data-active-sample-id", "animation");
+  await expect.poll(presentedDocuments, { message: "the animation sample is presented" })
+    .toBeGreaterThan(beforeSample);
   // Selecting the document can reopen thumbnail work when its fonts arrive.
   await expect.poll(async () => {
     const stats = await page.evaluate(() => window.__donnerSampleThumbnailStats);
@@ -5708,6 +5810,23 @@ async function openAnimatedPreview(page: Page, browserName: string, testInfo: Te
     timeout: scaledMs(5000),
     message: "the Edit baseline reaches completed browser presentation",
   }).toEqual(expect.objectContaining({ presented: true, framesInFlight: 0, complete: true }));
+  const documentRegion = { minX: 150, minY: 150, maxX: box.width - 430, maxY: box.height * 0.58 };
+  let initial: PixelBounds | null = null;
+  let mode: PixelBounds | null = null;
+  await expect.poll(async () => {
+    const capture = await captureAnimationRegion(box);
+    initial = capture.read("animation-mint", documentRegion);
+    mode = capture.read("selection-teal", {
+      minX: box.width - 410,
+      minY: 0,
+      maxX: box.width - 10,
+      maxY: 120,
+    });
+    return initial !== null && initial.maxY - initial.minY > 30 && mode !== null;
+  }, { timeout: scaledMs(12000), message: "Animation sample and Edit control are visible" }).toBe(
+    true,
+  );
+  if (!initial || !mode) throw new Error("Animation sample did not become visible");
   const initialOrb: PixelBounds = initial;
   const edit: PixelBounds = mode;
   const scale = (initialOrb.maxY - initialOrb.minY + 1) / 48;
@@ -5856,9 +5975,6 @@ test(
       scale,
       start,
     } = await openAnimatedPreview(page, browserName, testInfo);
-    const previewCapture = await captureAnimationRegion(box);
-    await writeFile(testInfo.outputPath("animation-preview.png"), previewCapture.png);
-
     await exerciseAnimationPointerPulse({
       page,
       testInfo,
@@ -5878,6 +5994,36 @@ test(
       start.minX,
       0,
     );
+    expect(fatalMessages).toEqual([]);
+  },
+);
+
+// The queued click has its own Preview and budget, because its captures wait for the GPU as the
+// input checks above do.
+test(
+  "animation preview plays a click queued behind a raster stall",
+  async ({ page, browserName }, testInfo) => {
+    const {
+      box,
+      canvasOwner,
+      fatalMessages,
+      orb,
+      orbProbe,
+      originX,
+      originY,
+      scale,
+      start,
+    } = await openAnimatedPreview(page, browserName, testInfo);
+    await exerciseQueuedAnimationPulse({
+      page,
+      testInfo,
+      pulseButton: { x: box.x + originX + 456 * scale, y: box.y + originY + 314 * scale },
+      scale,
+      owner: canvasOwner,
+      orbProbe,
+      orb,
+      start,
+    });
     expect(fatalMessages).toEqual([]);
   },
 );

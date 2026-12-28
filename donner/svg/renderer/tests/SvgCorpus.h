@@ -31,8 +31,11 @@ std::vector<CorpusDocument> CorpusDocuments();
  * Read and parse \p document with default options and warnings disabled.
  *
  * @param document Corpus document.
+ * @param settings Document settings. By default the document has no resource loader, so its
+ *   references to other files stay unresolved.
  * @return The parsed document, or nullopt when it does not parse.
  */
-std::optional<SVGDocument> ParseCorpusDocument(const CorpusDocument& document);
+std::optional<SVGDocument> ParseCorpusDocument(const CorpusDocument& document,
+                                               SVGDocument::Settings settings = {});
 
 }  // namespace donner::svg::tests

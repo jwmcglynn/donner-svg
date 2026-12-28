@@ -229,8 +229,21 @@ public:
   };
 
 private:
+  /// Renders the document as it is now, together with any active gesture.
+  ///
+  /// @param results Receives the captured frame.
+  /// @param error Receives the reason for a failure.
+  /// @param rasterViewport Document window and raster size to render. By default, the document
+  ///   canvas. Any other viewport leaves the displayed frame as it was.
+  /// @return True if a frame was captured.
   [[nodiscard]] bool renderCurrentFrame(std::vector<CapturedRenderResult>* results,
-                                        std::string* error);
+                                        std::string* error,
+                                        const EditorRasterViewport& rasterViewport = {});
+  /// Captures a result that was just polled from the render worker.
+  ///
+  /// @param result Polled result.
+  /// @param isDisplayed True to make the result the displayed frame. False to keep the current one.
+  [[nodiscard]] CapturedRenderResult captureRenderResult(RenderResult result, bool isDisplayed);
   [[nodiscard]] std::optional<svg::RendererBitmap> composeDisplayFrameBitmap(
       const DisplayFrameSnapshot& display) const;
   DisplayFrameSnapshot recordDisplayFrame(const RenderResult& result);

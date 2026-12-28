@@ -7226,6 +7226,38 @@ TEST_F(RendererGeodeTest, PathClipMaskClipsIsolatedLayerCompositeForTriangle) {
   EXPECT_THAT(outside, IsTransparent()) << "Outside clip should be transparent";
 }
 
+/// A clip path covers the edge pixels of an isolated layer once. Clipping both the layer's draws
+/// and its composite would make these pixels too light. Each reference draws the same picture
+/// without a layer. An opacity of 0.8 keeps every product with an 8-bit coverage away from the
+/// middle between two levels, so both ways to draw round to the same value.
+TEST_F(RendererGeodeTest, PathClipCoversTheEdgesOfAnIsolatedLayerOnce) {
+  struct LayerCase {
+    std::string_view label;
+    std::string_view layerAttributes;
+    std::string_view referenceAttributes;
+  };
+  constexpr std::array<LayerCase, 2> kCases = {{
+      {"layer_edges_opacity", R"svg(opacity="0.8")svg", R"svg(fill-opacity="0.8")svg"},
+      {"layer_edges_blend_mode", R"svg(style="mix-blend-mode: multiply")svg", ""},
+  }};
+  const auto render = [](std::string_view attributes) {
+    return RenderOnFreshDevice(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><clipPath id="c"><circle cx="32" cy="32" r="20.3"/></clipPath><g clip-path="url(#c)"><rect width="64" height="64" fill="blue" )svg" +
+        std::string(attributes) + "/></g></svg>");
+  };
+  for (const LayerCase& layerCase : kCases) {
+    SCOPED_TRACE(layerCase.label);
+    const RendererBitmap layer = render(layerCase.layerAttributes);
+    const RendererBitmap reference = render(layerCase.referenceAttributes);
+    ASSERT_FALSE(reference.empty());
+    EXPECT_THAT(PixelAt(reference, 52, 32)[3],
+                testing::AllOf(testing::Gt(0), testing::Lt(PixelAt(reference, 32, 32)[3])))
+        << "Premise: the circle covers a part of this pixel";
+    editor::tests::CompareBitmapToBitmap(layer, reference, layerCase.label,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(RendererGeodeTest, PathClipMaskClipsFilterLayerCompositeForTriangle) {
   RendererGeode renderer = createRenderer();
   beginFrame(renderer);
@@ -8032,6 +8064,300 @@ RendererBitmap RenderFreshGeode(const std::shared_ptr<geode::GeodeDevice>& devic
   return reference.takeSnapshot();
 }
 
+/// A picture in which a clip path and a layer meet, and the picture it must equal.
+struct LayerClipCase {
+  std::string label;      //!< Unique, because it names the images that a failed comparison writes.
+  std::string content;    //!< Markup under test, for \ref LayerClipSvg.
+  std::string reference;  //!< Markup of the same picture without a layer in the clipped group.
+};
+
+/// A 64 by 64 document of \p content after the definitions that the \ref LayerClipCase tests share.
+///
+/// The clip `disc` is a circle. The clip `hole` is the whole canvas without a small circle that
+/// lies well inside `disc`, so no pixel is partly covered by both.
+std::string LayerClipSvg(std::string_view content) {
+  std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+        <clipPath id="disc"><circle cx="32" cy="32" r="20.3"/></clipPath>
+        <clipPath id="hole"><path clip-rule="evenodd" d="M0 0 H64 V64 H0 Z
+            M37.7 32 a6.3 6.3 0 1 0 12.6 0 a6.3 6.3 0 1 0 -12.6 0 Z"/></clipPath>
+        <mask id="m"><rect width="40" height="64" fill="white"/></mask>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <feOffset dx="3" dy="2"/>
+        </filter>
+        <pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">
+          <rect width="8" height="8" fill="blue"/>
+        </pattern></defs>)svg";
+  source += content;
+  source += "</svg>";
+  return source;
+}
+
+/// \p content in a group that the clip path \p clip of \ref LayerClipSvg covers.
+std::string ClippedGroup(std::string_view clip, std::string_view content) {
+  std::string group = "<g clip-path=\"url(#";
+  group += clip;
+  group += ")\">";
+  group += content;
+  group += "</g>";
+  return group;
+}
+
+/// A rectangle over the whole canvas of \ref LayerClipSvg.
+std::string CanvasRect(std::string_view fill, std::string_view attributes = "") {
+  std::string rect = "<rect width=\"64\" height=\"64\" fill=\"";
+  rect += fill;
+  rect += "\" ";
+  rect += attributes;
+  rect += "/>";
+  return rect;
+}
+
+/// The clips of \ref LayerClipSvg cover some pixels in part. Without such pixels, a clip that
+/// applies twice would look the same as one that applies once.
+TEST_F(RendererGeodeTest, LayerClipCasesHavePartlyCoveredPixels) {
+  ASSERT_THAT(sharedDevice(), testing::NotNull());
+  const auto partial = testing::AllOf(testing::Gt(0), testing::Lt(255));
+  const RendererBitmap disc =
+      RenderFreshGeode(sharedDevice(), LayerClipSvg(ClippedGroup("disc", CanvasRect("blue"))));
+  ASSERT_FALSE(disc.empty());
+  EXPECT_THAT(PixelAt(disc, 32, 32), RgbaEq(0, 0, 255, 255));
+  EXPECT_THAT(PixelAt(disc, 52, 32)[3], partial);
+  const RendererBitmap hole =
+      RenderFreshGeode(sharedDevice(), LayerClipSvg(ClippedGroup("hole", CanvasRect("blue"))));
+  ASSERT_FALSE(hole.empty());
+  EXPECT_THAT(PixelAt(hole, 44, 32), IsTransparent());
+  EXPECT_THAT(PixelAt(hole, 50, 32)[3], partial);
+}
+
+/// A path clip around an isolated layer covers it once, for every blend mode, for layers and clips
+/// that nest in either order, and for everything a layer can hold.
+///
+/// The colors have only channels of 0 and 255, the opacity is 0.8, alone or inside 0.5, and no
+/// pixel is partly covered both inside a layer and by a clip around it. No step then rounds a value
+/// from the middle between two levels, so each picture equals its reference in every pixel.
+TEST_F(RendererGeodeTest, PathClipCoversIsolatedLayerContentsOnce) {
+  ASSERT_THAT(sharedDevice(), testing::NotNull());
+  const std::string cover = CanvasRect("blue");
+  const std::string cover80 = CanvasRect("blue", R"svg(fill-opacity="0.8")svg");
+  std::vector<LayerClipCase> cases;
+
+  // Over a transparent page every blend mode shows the color of the layer.
+  for (const std::string_view mode :
+       {"multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn",
+        "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color",
+        "luminosity", "plus-lighter"}) {
+    cases.push_back({"layer_clip_transparent_" + std::string(mode),
+                     ClippedGroup("disc", "<g style=\"mix-blend-mode: " + std::string(mode) +
+                                              "\">" + CanvasRect("cyan") + "</g>"),
+                     ClippedGroup("disc", CanvasRect("cyan"))});
+  }
+
+  // CSS Masking 1 makes the clipped group a stacking context, so a blend mode inside it must not
+  // see the page. Donner does not isolate that group today. The group of each blend mode case
+  // therefore starts with a rectangle in the color of the page, which gives the blend the same
+  // backdrop either way: these cases stay right when the group becomes isolated.
+  const std::string page = CanvasRect("yellow");
+  struct BlendResult {
+    std::string_view mode;
+    std::string_view source;
+    std::string_view blended;  //!< The source blended with yellow.
+  };
+  // The modes that are missing here leave yellow as it is, or give other channels than 0 and 255.
+  constexpr std::array<BlendResult, 9> kBlendResults = {{
+      {"multiply", "cyan", "lime"},
+      {"screen", "cyan", "white"},
+      {"darken", "cyan", "lime"},
+      {"lighten", "cyan", "white"},
+      {"hard-light", "cyan", "cyan"},
+      {"difference", "cyan", "magenta"},
+      {"exclusion", "cyan", "magenta"},
+      {"luminosity", "white", "white"},
+      {"plus-lighter", "cyan", "white"},
+  }};
+  for (const BlendResult& blend : kBlendResults) {
+    cases.push_back({"layer_clip_over_page_" + std::string(blend.mode),
+                     page + ClippedGroup("disc", page + "<g style=\"mix-blend-mode: " +
+                                                     std::string(blend.mode) + "\">" +
+                                                     CanvasRect(blend.source) + "</g>"),
+                     page + ClippedGroup("disc", CanvasRect(blend.blended))});
+  }
+  cases.push_back(
+      {"layer_clip_blend_mode_with_opacity",
+       page + ClippedGroup("disc",
+                           page + R"svg(<g opacity="0.8" style="mix-blend-mode: multiply">)svg" +
+                               CanvasRect("cyan") + "</g>"),
+       page + ClippedGroup("disc", CanvasRect("lime", R"svg(fill-opacity="0.8")svg"))});
+
+  const auto add = [&cases](std::string_view label, std::string_view clip, std::string_view content,
+                            std::string_view reference) {
+    cases.push_back({"layer_clip_" + std::string(label), ClippedGroup(clip, content),
+                     ClippedGroup(clip, reference)});
+  };
+  add("opacity", "disc", R"svg(<g opacity="0.8">)svg" + cover + "</g>", cover80);
+  add("layer_in_a_layer", "disc",
+      R"svg(<g opacity="0.5"><g opacity="0.8">)svg" + cover + "</g></g>",
+      CanvasRect("blue", R"svg(fill-opacity="0.4")svg"));
+  add("overlapping_shapes_in_a_layer", "disc",
+      R"svg(<g opacity="0.8"><rect width="40" height="64" fill="lime"/>)svg"
+      R"svg(<rect x="24" width="40" height="64" fill="blue"/></g>)svg",
+      R"svg(<rect width="24" height="64" fill="lime" fill-opacity="0.8"/>)svg"
+      R"svg(<rect x="24" width="40" height="64" fill="blue" fill-opacity="0.8"/>)svg");
+  add("blend_mode_in_an_isolated_group", "disc",
+      R"svg(<g style="isolation: isolate">)svg" + page +
+          CanvasRect("cyan", R"svg(style="mix-blend-mode: multiply")svg") + "</g>",
+      CanvasRect("lime"));
+  add("clip_in_a_layer", "disc",
+      R"svg(<g opacity="0.8">)svg" + ClippedGroup("hole", cover) + "</g>",
+      ClippedGroup("hole", cover80));
+  add("clip_around_a_layer", "disc",
+      ClippedGroup("hole", R"svg(<g opacity="0.8">)svg" + cover + "</g>"),
+      ClippedGroup("hole", cover80));
+  add("clip_between_two_layers", "disc",
+      R"svg(<g style="isolation: isolate">)svg" +
+          ClippedGroup("hole", R"svg(<g opacity="0.8">)svg" + cover + "</g>") + "</g>",
+      ClippedGroup("hole", cover80));
+  add("clip_that_ends_inside_a_layer", "disc",
+      R"svg(<g opacity="0.8"><rect x="32" width="32" height="64" fill="blue")svg"
+      R"svg( clip-path="url(#hole)"/><rect width="32" height="64" fill="lime"/></g>)svg",
+      R"svg(<rect x="32" width="32" height="64" fill="blue" fill-opacity="0.8")svg"
+      R"svg( clip-path="url(#hole)"/><rect width="32" height="64" fill="lime")svg"
+      R"svg( fill-opacity="0.8"/>)svg");
+
+  // The edges of these viewports cross no partly covered pixel of the clip `hole`.
+  const std::string largeCover =
+      R"svg(<rect x="-99" y="-99" width="300" height="300" fill="blue"/>)svg";
+  const std::string isolatedLargeCover =
+      R"svg(<g style="isolation: isolate">)svg" + largeCover + "</g>";
+  const std::string fractional = R"svg(<svg x="20.25" y="20.25" width="60" height="60">)svg";
+  add("viewport_with_edges_between_pixels", "hole", fractional + isolatedLargeCover + "</svg>",
+      fractional + largeCover + "</svg>");
+  const std::string turned =
+      R"svg(<g transform="rotate(20 32 32)"><svg x="32" y="-40" width="140" height="140">)svg";
+  add("turned_viewport", "hole", turned + isolatedLargeCover + "</svg></g>",
+      turned + largeCover + "</svg></g>");
+
+  add("image_in_a_layer", "disc",
+      R"svg(<g opacity="0.8"><image width="64" height="64" preserveAspectRatio="none")svg"
+      R"svg( href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4)svg"
+      R"svg(2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/></g>)svg",
+      cover80);
+  add("pattern_in_a_layer", "disc", R"svg(<g opacity="0.8">)svg" + CanvasRect("url(#p)") + "</g>",
+      cover80);
+  add("filter_in_a_layer", "disc",
+      R"svg(<g opacity="0.8"><g filter="url(#f)">)svg" + cover + "</g></g>",
+      R"svg(<rect x="3" y="2" width="61" height="62" fill="blue" fill-opacity="0.8"/>)svg");
+  add("mask_in_a_layer", "disc",
+      R"svg(<g opacity="0.8"><g mask="url(#m)">)svg" + cover + "</g></g>",
+      R"svg(<rect width="40" height="64" fill="blue" fill-opacity="0.8"/>)svg");
+
+  for (const LayerClipCase& layerCase : cases) {
+    SCOPED_TRACE(layerCase.label);
+    const RendererBitmap expected =
+        RenderFreshGeode(sharedDevice(), LayerClipSvg(layerCase.reference));
+    ASSERT_FALSE(expected.empty());
+    editor::tests::CompareBitmapToBitmap(
+        RenderFreshGeode(sharedDevice(), LayerClipSvg(layerCase.content)), expected,
+        layerCase.label, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A filter that reads `BackgroundImage` inside an isolated layer sees what the layer already
+/// holds, also outside a clip path around the layer, and the clip applies once to the finished
+/// layer.
+///
+/// The green bar lies outside the clip. The filter copies it 20 pixels to the left, which Filter
+/// Effects 1 defines for `BackgroundImage`, and only then do the opacity of the group and the clip,
+/// which ends in the middle of column 32, apply. The reference draws the bar and its copy as one
+/// rectangle, without a filter and without a layer.
+TEST_F(RendererGeodeTest, BackgroundImageInAnIsolatedLayerIgnoresTheClipAroundTheLayer) {
+  ASSERT_THAT(sharedDevice(), testing::NotNull());
+  const auto render = [](std::string_view content) {
+    // The extra point on the lower side keeps the clip in a mask.
+    std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+          <clipPath id="c"><path d="M0 0 H32.5 V64 H16 H0 Z"/></clipPath>
+          <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"
+              color-interpolation-filters="sRGB">
+            <feOffset in="BackgroundImage" dx="-20"/>
+          </filter></defs>
+        <rect width="64" height="64" fill="white"/><g clip-path="url(#c)">)svg";
+    source += content;
+    source += "</g></svg>";
+    return RenderFreshGeode(sharedDevice(), source);
+  };
+  const RendererBitmap actual = render(R"svg(<g opacity="0.8">
+          <rect x="40" width="24" height="64" fill="lime"/>
+          <rect width="64" height="64" fill="red" filter="url(#f)"/></g>)svg");
+  const RendererBitmap expected =
+      render(R"svg(<rect x="20" width="44" height="64" fill="lime" fill-opacity="0.8"/>)svg");
+  ASSERT_FALSE(expected.empty());
+  EXPECT_THAT(PixelAt(expected, 26, 32), RgbaEq(51, 255, 51, 255))
+      << "Premise: the copy of the bar shows inside the clip";
+  EXPECT_THAT(PixelAt(expected, 32, 32)[0], testing::AllOf(testing::Gt(51), testing::Lt(255)))
+      << "Premise: the clip covers a part of this column";
+  editor::tests::CompareBitmapToBitmap(actual, expected, "background_image_in_a_clipped_layer",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// Turned viewports whose intersection has more than four edges clip through a mask, as a path
+/// does, and that mask covers an isolated layer once. The reference draws without a layer.
+TEST_F(RendererGeodeTest, OverflowPolygonMaskCoversAnIsolatedLayerOnce) {
+  ASSERT_THAT(sharedDevice(), testing::NotNull());
+  const auto render = [](std::string_view attributes) {
+    return RenderFreshGeode(
+        sharedDevice(),
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+        R"svg(<g transform="rotate(30 32 32)"><svg x="12" y="12" width="40" height="40">)svg"
+        R"svg(<g transform="rotate(45 20 20)"><svg x="2" y="2" width="36" height="36">)svg"
+        R"svg(<rect x="-20" y="-20" width="100" height="100" fill="blue" )svg" +
+            std::string(attributes) + "/></svg></g></svg></g></svg>");
+  };
+  const RendererBitmap layer = render(R"svg(opacity="0.8")svg");
+  const RendererBitmap reference = render(R"svg(fill-opacity="0.8")svg");
+  ASSERT_FALSE(reference.empty());
+  EXPECT_THAT(PixelAt(reference, 49, 41)[3],
+              testing::AllOf(testing::Gt(0), testing::Lt(PixelAt(reference, 32, 32)[3])))
+      << "Premise: an edge of the octagon crosses this pixel";
+  editor::tests::CompareBitmapToBitmap(layer, reference, "overflow_polygon_layer",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// A path clip covers its content once where the clip belongs to the layer's own element, which
+/// applies it inside the layer, and around filter and mask layers, whose captures are not clipped.
+TEST_F(RendererGeodeTest, PathClipCoversItsOwnLayerAndFilterAndMaskLayersOnce) {
+  ASSERT_THAT(sharedDevice(), testing::NotNull());
+  const std::string page = CanvasRect("yellow");
+  const std::string content = ">" + CanvasRect("blue") + "</g>";
+  const std::string clippedElement = R"svg(<g clip-path="url(#disc)" )svg";
+  const std::string filtered =
+      ClippedGroup("disc", R"svg(<rect x="3" y="2" width="61" height="62" fill="blue"/>)svg");
+  const std::string masked =
+      ClippedGroup("disc", R"svg(<rect width="40" height="64" fill="blue"/>)svg");
+  const LayerClipCase cases[] = {
+      {"own_clip_opacity", clippedElement + R"svg(opacity="0.8")svg" + content,
+       ClippedGroup("disc", CanvasRect("blue", R"svg(fill-opacity="0.8")svg"))},
+      {"own_clip_blend_mode",
+       page + clippedElement + R"svg(style="mix-blend-mode: multiply">)svg" + CanvasRect("cyan") +
+           "</g>",
+       page + ClippedGroup("disc", CanvasRect("lime"))},
+      {"own_clip_filter", clippedElement + R"svg(filter="url(#f)")svg" + content, filtered},
+      {"filter_in_a_clipped_group", ClippedGroup("disc", R"svg(<g filter="url(#f)")svg" + content),
+       filtered},
+      {"own_clip_mask", clippedElement + R"svg(mask="url(#m)")svg" + content, masked},
+      {"mask_in_a_clipped_group", ClippedGroup("disc", R"svg(<g mask="url(#m)")svg" + content),
+       masked},
+  };
+  for (const LayerClipCase& layerCase : cases) {
+    SCOPED_TRACE(layerCase.label);
+    const RendererBitmap expected =
+        RenderFreshGeode(sharedDevice(), LayerClipSvg(layerCase.reference));
+    ASSERT_FALSE(expected.empty());
+    editor::tests::CompareBitmapToBitmap(
+        RenderFreshGeode(sharedDevice(), LayerClipSvg(layerCase.content)), expected,
+        layerCase.label, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// A warm renderer that keeps an image's texture draws an edited image's new pixels on the next
 /// frame: after the image's `href` changes, and after its decoded pixels are rewritten in place,
 /// which marks a new revision without an update signal.
@@ -8589,6 +8915,341 @@ TEST_F(RendererGeodeTest, DrawsBeforeAGradientStopRefusalAreKept) {
                                          "stop_refusal_matches_cpu_" + std::string(orderCase.label),
                                          editor::tests::PixelmatchIdentityParams());
   }
+}
+
+/// Matches the resource stats of a frame whose draw budget refused work.
+MATCHER(DrawBudgetRefused, "a frame whose draw budget refused work") {
+  *result_listener << "drawBudgetRejected " << arg.drawBudgetRejected << ", geometryBudgetRejected "
+                   << arg.geometryBudgetRejected << ", dashWorkUnits " << arg.dashWorkUnits
+                   << ", strokeOutputPoints " << arg.strokeOutputPoints;
+  return arg.drawBudgetRejected;
+}
+
+/// A stroke past a work limit, or with dashes that cannot be counted, ends the frame as on the CPU
+/// renderer: what was drawn before it stays, its own fill included, and nothing after it is drawn.
+TEST_F(RendererGeodeTest, RefusedStrokeEndsTheFrameLikeTinySkia) {
+  struct StrokeCase {
+    std::string_view label;
+    /// What the refused element draws before its stroke.
+    std::string_view fill;
+    std::string_view element;
+  };
+  const std::array<StrokeCase, 6> cases = {{
+      {"many_dashes", "",
+       R"svg(<path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.05"/>)svg"},
+      {"many_dashes_of_a_filled_shape",
+       R"svg(<rect x="40" y="8" width="32" height="32" fill="#20a020"/>)svg",
+       R"svg(<rect x="40" y="8" width="32" height="32" fill="#20a020" stroke="red" stroke-width="4" stroke-dasharray="0.00001"/>)svg"},
+      {"many_dashes_by_path_length", "",
+       R"svg(<path d="M4 24H124" pathLength="1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/>)svg"},
+      {"many_dashes_in_a_layer", "",
+       R"svg(<g opacity="0.5"><path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.05"/></g>)svg"},
+      {"dash_length_is_not_finite", "",
+       R"svg(<path d="M-1e308 24H1e308" fill="none" stroke="red" stroke-width="8" stroke-dasharray="5"/>)svg"},
+      {"many_outline_points", "",
+       R"svg(<path d="M0 24H60000" stroke="red" stroke-width="40" stroke-linecap="round" stroke-dasharray="1"/>)svg"},
+  }};
+  constexpr std::string_view kBefore = R"svg(<rect width="32" height="48" fill="#2020d0"/>)svg";
+  constexpr std::string_view kAfter =
+      R"svg(<rect x="96" width="32" height="48" fill="#d0d020"/>)svg";
+  for (const StrokeCase& strokeCase : cases) {
+    SCOPED_TRACE(strokeCase.label);
+    const std::string source = GradientTestDocument(
+        "", std::string(kBefore) + std::string(strokeCase.element) + std::string(kAfter));
+    const std::string prefix =
+        GradientTestDocument("", std::string(kBefore) + std::string(strokeCase.fill));
+
+    std::optional<SVGDocument> document;
+    std::optional<SVGDocument> referenceDocument;
+    std::optional<SVGDocument> prefixDocument;
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, referenceDocument));
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(prefix, prefixDocument));
+
+    RendererTinySkia reference;
+    reference.draw(*referenceDocument);
+    RendererGeode renderer = createRenderer();
+    renderer.draw(*document);
+    EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
+    EXPECT_THAT(reference.resourceStats(), DrawBudgetRefused());
+    EXPECT_THAT(renderer.resourceStats(), DrawBudgetRefused());
+
+    const RendererBitmap actual = renderer.takeSnapshot();
+    editor::tests::CompareBitmapToBitmap(actual, RenderWithTinySkia(*prefixDocument),
+                                         "refused_stroke_keeps_" + std::string(strokeCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(
+        actual, reference.takeSnapshot(),
+        "refused_stroke_matches_cpu_" + std::string(strokeCase.label),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A path drawn without a document entity has no cached outline. Its stroke is refused as well.
+TEST_F(RendererGeodeTest, RefusedStrokeWithoutAnEntityEndsTheFrame) {
+  RendererGeode renderer = createRenderer();
+  beginFrame(renderer);
+  renderer.setPaint(solidStroke(css::RGBA(255, 0, 0, 255)));
+  const Path path = PathBuilder().moveTo({-1000000, 24}).lineTo({1000000, 24}).build();
+  renderer.drawPath(PathShape{.path = &path},
+                    StrokeParams{.strokeWidth = 8.0, .dashArray = {0.05}});
+  EXPECT_THAT(renderer.resourceStats(), DrawBudgetRefused());
+  renderer.setPaint(solidFill(css::RGBA(0, 0, 255, 255)));
+  renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
+  renderer.endFrame();
+  EXPECT_EQ(renderer.lastFrameTimings().counters.strokeOutlinesRefused, 0u);
+  EXPECT_THAT(renderer.takeSnapshot().pixels, testing::Each(0));
+}
+
+/// A stroke whose outline cannot be represented is skipped alone, because no limit was reached. The
+/// shapes after it are drawn.
+TEST_F(RendererGeodeTest, StrokeWithoutARepresentableOutlineIsSkippedAlone) {
+  struct StrokeCase {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr std::array<StrokeCase, 2> kCases = {{
+      {"round_cap_overflows",
+       R"svg(<path d="M10 10H20" fill="none" stroke="red" stroke-width="1e300" stroke-linecap="round"/>)svg"},
+      {"dash_does_not_advance",
+       R"svg(<path d="M0 24H2e16" fill="none" stroke="red" stroke-width="8" stroke-dasharray="1e16 1"/>)svg"},
+  }};
+  constexpr std::string_view kBefore = R"svg(<rect width="32" height="48" fill="#2020d0"/>)svg";
+  constexpr std::string_view kAfter =
+      R"svg(<rect x="96" width="32" height="48" fill="#d0d020"/>)svg";
+  std::optional<SVGDocument> withoutStroke;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+      GradientTestDocument("", std::string(kBefore) + std::string(kAfter)), withoutStroke));
+  RendererGeode expected = createRenderer();
+  expected.draw(*withoutStroke);
+  const RendererBitmap expectedBitmap = expected.takeSnapshot();
+  for (const StrokeCase& strokeCase : kCases) {
+    SCOPED_TRACE(strokeCase.label);
+    std::optional<SVGDocument> document;
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+        GradientTestDocument(
+            "", std::string(kBefore) + std::string(strokeCase.element) + std::string(kAfter)),
+        document));
+    RendererGeode renderer = createRenderer();
+    renderer.draw(*document);
+    EXPECT_GT(renderer.lastFrameTimings().counters.strokeOutlinesRefused, 0u);
+    EXPECT_THAT(renderer.resourceStats(), testing::Not(DrawBudgetRefused()));
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expectedBitmap,
+                                         "skipped_stroke_" + std::string(strokeCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// Outlines that are built and then discarded because they cannot be represented take their points
+/// from the frame, so many of them end it too. Here all segments are outlined before the cap
+/// overflows.
+TEST_F(RendererGeodeTest, DiscardedStrokeOutlinesShareThePointsOfTheFrame) {
+  constexpr int kSegments = 40000;
+  constexpr std::uint64_t kStrokes = 100;
+  PathBuilder builder;
+  builder.moveTo({0, 24});
+  for (int i = 1; i <= kSegments; ++i) {
+    builder.lineTo({static_cast<double>(i), 24});
+  }
+  const Path path = builder.build();
+  RendererGeode renderer = createRenderer();
+  beginFrame(renderer);
+  renderer.setPaint(solidStroke(css::RGBA(255, 0, 0, 255)));
+  for (std::uint64_t i = 0; i < kStrokes; ++i) {
+    renderer.drawPath(PathShape{.path = &path},
+                      StrokeParams{.strokeWidth = 1e160, .lineCap = StrokeLinecap::Round});
+  }
+  EXPECT_THAT(renderer.resourceStats(), DrawBudgetRefused());
+  renderer.endFrame();
+  EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlinesRefused,
+              testing::AllOf(testing::Gt(1u), testing::Lt(kStrokes)));
+}
+
+/// A stroke that is all in one dash gap has an empty outline, which is not cached. Its path is
+/// still flattened and measured for each draw, so those points are taken from the frame too.
+TEST_F(RendererGeodeTest, EmptyStrokeOutlinesShareThePointsOfTheFrame) {
+  constexpr int kSegments = 100000;
+  constexpr std::uint64_t kStrokes = 200;
+  PathBuilder builder;
+  builder.moveTo({0, 24});
+  for (int i = 1; i <= kSegments; ++i) {
+    builder.lineTo({static_cast<double>(i), 24});
+  }
+  const Path path = builder.build();
+  const StrokeParams inOneGap{.strokeWidth = 8.0, .dashArray = {1.0, 1e9}, .dashOffset = 2.0};
+  RendererGeode renderer = createRenderer();
+  beginFrame(renderer);
+  renderer.setPaint(solidStroke(css::RGBA(255, 0, 0, 255)));
+  renderer.drawPath(PathShape{.path = &path}, inOneGap);
+  EXPECT_THAT(renderer.resourceStats(), testing::Not(DrawBudgetRefused())) << "a single stroke";
+  for (std::uint64_t i = 1; i < kStrokes; ++i) {
+    renderer.drawPath(PathShape{.path = &path}, inOneGap);
+  }
+  EXPECT_THAT(renderer.resourceStats(), DrawBudgetRefused());
+  renderer.endFrame();
+  EXPECT_THAT(renderer.lastFrameTimings().counters.strokeOutlinesEmpty,
+              testing::AllOf(testing::Gt(1u), testing::Lt(kStrokes)));
+  EXPECT_EQ(renderer.lastFrameTimings().counters.strokeOutlinesRefused, 0u);
+}
+
+/// Dashed strokes charge the same work to the frame as on the CPU renderer, so a cap refuses the
+/// same frames. The second frame draws from cached outlines and is charged like the first.
+TEST_F(RendererGeodeTest, DashWorkBudgetMatchesTinySkia) {
+  const std::string source = GradientTestDocument(
+      R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16"><path d="M0 8H16" stroke="red" stroke-width="4" stroke-dasharray="2 1"/></pattern>)svg",
+      R"svg(<g fill="none" stroke="red" stroke-width="3">)svg"
+      R"svg(<path id="a" d="M4 4H60" stroke-dasharray="3"/><use href="#a" y="6"/><use href="#a" y="12"/>)svg"
+      R"svg(<rect x="70" y="4" width="20" height="20" stroke-dasharray="5 2 1"/>)svg"
+      R"svg(<path d="M4 24H60M4 30H30" pathLength="50" stroke-dasharray="2 1"/>)svg"
+      R"svg(<g opacity="0.5"><path d="M4 40H60" stroke-dasharray="4 2" stroke-linecap="round"/></g>)svg"
+      R"svg(</g><rect x="70" y="28" width="16" height="16" fill="url(#p)"/>)svg");
+  std::optional<SVGDocument> uncapped;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, uncapped));
+  RendererTinySkia uncappedRenderer;
+  uncappedRenderer.draw(*uncapped);
+  const std::size_t work = uncappedRenderer.resourceStats().dashWorkUnits;
+  ASSERT_GT(work, 0u);
+  for (const std::size_t limit : {RendererDrawBudget::kMaximumDashWorkUnits, work, work - 1u}) {
+    SCOPED_TRACE(limit);
+    std::optional<SVGDocument> document;
+    std::optional<SVGDocument> referenceDocument;
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, referenceDocument));
+    RendererTinySkia reference;
+    reference.setDashWorkBudgetForTesting(limit);
+    RendererGeode renderer = createRenderer();
+    renderer.setDashWorkBudgetForTesting(limit);
+    for (int frame = 0; frame < 2; ++frame) {
+      SCOPED_TRACE(frame);
+      reference.draw(*referenceDocument);
+      renderer.draw(*document);
+      EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
+      const RendererResourceStats cpu = reference.resourceStats();
+      const RendererResourceStats gpu = renderer.resourceStats();
+      EXPECT_EQ(cpu.drawBudgetRejected, limit < work);
+      EXPECT_EQ(gpu.drawBudgetRejected, cpu.drawBudgetRejected);
+      EXPECT_EQ(gpu.dashWorkUnits, cpu.dashWorkUnits);
+    }
+  }
+}
+
+/// Wraps \p body in a 100 by 100 user unit document drawn at two pixels per unit, whose shapes have
+/// a red stroke 2 wide and no fill. A blue rect follows, which is missing if \p body ends the
+/// frame.
+std::string LongDashTestDocument(std::string_view body) {
+  return std::string(
+             R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="200" height="200" fill="none" stroke="red" stroke-width="2">)svg") +
+         std::string(body) +
+         R"svg(<rect x="88" y="2" width="8" height="8" fill="blue" stroke="none"/></svg>)svg";
+}
+
+/// A stroke draws the dashes in view, however many dashes the path has before and after them, and
+/// the frame goes on after it. Each reference is a short path whose dashes have the same positions
+/// in view. Dash edges are on whole pixels.
+TEST_F(RendererGeodeTest, LongDashedStrokesDrawTheDashesInView) {
+  struct LongDashCase {
+    std::string_view label;
+    std::string_view body;
+    std::string_view reference;
+  };
+  const std::array<LongDashCase, 10> cases = {{
+      {"dash_limit_in_view", R"svg(<path d="M-655310 50H100" stroke-dasharray="5"/>)svg",
+       R"svg(<path d="M-20 50H100" stroke-dasharray="5"/>)svg"},
+      {"dash_limit_before_the_view",
+       R"svg(<path d="M-1000000 50H1000000" stroke-dasharray="5"/>)svg",
+       R"svg(<path d="M-20 50H120" stroke-dasharray="5"/>)svg"},
+      {"several_lines",
+       R"svg(<path d="M-500003 40H500003M-500003 50H500003M-500003 60H500003" stroke-dasharray="8"/>)svg",
+       R"svg(<path d="M-19 40H121M-19 50H121M-19 60H121" stroke-dasharray="8"/>)svg"},
+      {"path_length_and_offset",
+       R"svg(<path d="M-1000000 50H1000000" pathLength="200000" stroke-dasharray="0.5" stroke-dashoffset="0.25"/>)svg",
+       R"svg(<path d="M-20 50H120" stroke-dasharray="5" stroke-dashoffset="2.5"/>)svg"},
+      {"cap_reaches_into_view",
+       R"svg(<path d="M-1000000 50H1000000" stroke-linecap="square" stroke-dasharray="1 9"/>)svg",
+       R"svg(<path d="M-20 50H120" stroke-linecap="square" stroke-dasharray="1 9"/>)svg"},
+      {"rotated",
+       R"svg(<path d="M-1000000 50H1000000" transform="rotate(90 50 50)" stroke-dasharray="5"/>)svg",
+       R"svg(<path d="M-20 50H120" transform="rotate(90 50 50)" stroke-dasharray="5"/>)svg"},
+      {"closed_subpath",
+       R"svg(<rect x="-400000" y="20" width="800000" height="60" stroke-dasharray="5"/>)svg",
+       R"svg(<path d="M-20 20H120M120 80H-20" stroke-dasharray="5"/>)svg"},
+      {"two_uses_show_different_dashes",
+       R"svg(<defs><path id="l" d="M-1000000 0H1000000" stroke-dasharray="5"/></defs><use href="#l" y="30"/><use href="#l" x="205" y="60"/>)svg",
+       R"svg(<path d="M-20 30H120" stroke-dasharray="5"/><path d="M-20 60H120" stroke-dasharray="5" stroke-dashoffset="5"/>)svg"},
+      {"moved_into_view_by_a_filter",
+       R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-40" y="0" width="140" height="100" color-interpolation-filters="sRGB"><feOffset dx="20"/></filter>
+             <g filter="url(#f)"><path d="M-1000000 50H1000000" stroke-dasharray="5"/></g>)svg",
+       R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-40" y="0" width="140" height="100" color-interpolation-filters="sRGB"><feOffset dx="20"/></filter>
+             <g filter="url(#f)"><path d="M-60 50H120" stroke-dasharray="5"/></g>)svg"},
+      {"in_a_pattern_tile",
+       R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="20" height="20"><path d="M-1000000 10H1000000" stroke-dasharray="5"/></pattern>
+             <rect width="100" height="100" fill="url(#p)" stroke="none"/>)svg",
+       R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="20" height="20"><path d="M-20 10H40" stroke-dasharray="5"/></pattern>
+             <rect width="100" height="100" fill="url(#p)" stroke="none"/>)svg"},
+  }};
+  for (const LongDashCase& dashCase : cases) {
+    SCOPED_TRACE(dashCase.label);
+    std::optional<SVGDocument> document;
+    std::optional<SVGDocument> referenceDocument;
+    ASSERT_NO_FATAL_FAILURE(
+        ParseDocumentWithoutWarnings(LongDashTestDocument(dashCase.body), document));
+    ASSERT_NO_FATAL_FAILURE(
+        ParseDocumentWithoutWarnings(LongDashTestDocument(dashCase.reference), referenceDocument));
+    RendererGeode renderer = createRenderer();
+    renderer.draw(*document);
+    EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(),
+                                         RenderWithTinySkia(*referenceDocument),
+                                         "long_dashed_stroke_" + std::string(dashCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// The outline of a long dashed stroke holds only the dashes near the view it was built for. A
+/// small pan reuses it, and a view that shows other dashes gets an outline of its own.
+TEST_F(RendererGeodeTest, LongDashedStrokeOutlineFollowsTheView) {
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><path id="line" d="M-1000000 50H1000000" fill="none" stroke="red" stroke-width="2" stroke-dasharray="5"/></svg>)svg",
+      document));
+  const std::optional<SVGElement> line = document->querySelector("#line");
+  ASSERT_THAT(line.has_value(), testing::IsTrue());
+  const Entity lineEntity = line->unsafeEntityHandle().entity();
+  ParseWarningSink warningSink;
+  RendererUtils::prepareDocumentForRendering(*document, /*verbose=*/false, warningSink);
+
+  RendererGeode renderer = createRenderer();
+  const auto flattensInView = [&](const Transform2d& surfaceFromCanvas) {
+    RenderViewport viewport;
+    viewport.size = Vector2d(100.0, 100.0);
+    viewport.devicePixelRatio = 1.0;
+    RendererDriver driver(renderer);
+    driver.drawEntityRange(document->registry(), lineEntity, lineEntity, viewport,
+                           surfaceFromCanvas);
+    return renderer.lastFrameTimings().counters.strokeOutlineFlattens;
+  };
+
+  EXPECT_EQ(flattensInView(Transform2d()), 1u) << "the first view";
+  const RendererBitmap first = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(first, 62, 50), RgbaEq(255, 0, 0, 255)) << "on the dash over [60, 65]";
+  EXPECT_THAT(PixelAt(first, 57, 50), IsTransparent()) << "in the gap over [55, 60]";
+  EXPECT_EQ(flattensInView(Transform2d()), 0u) << "the same view";
+  EXPECT_EQ(flattensInView(Transform2d::Translate(Vector2d(-20.0, 0.0))), 0u) << "a small pan";
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), first, "long_dash_small_pan",
+                                       editor::tests::PixelmatchIdentityParams());
+  const Vector2d center(50.0, 50.0);
+  EXPECT_EQ(flattensInView(Transform2d::Translate(-center) *
+                           Transform2d::Rotate(MathConstants<double>::kHalfPi) *
+                           Transform2d::Translate(center)),
+            0u)
+      << "a view turned around its center";
+  const RendererBitmap turned = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(turned, 50, 62), RgbaEq(255, 0, 0, 255)) << "on the dash over [60, 65]";
+  EXPECT_THAT(PixelAt(turned, 50, 57), IsTransparent()) << "in the gap over [55, 60]";
+  EXPECT_EQ(flattensInView(Transform2d::Translate(Vector2d(-500000.0, 0.0))), 1u) << "a far pan";
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), first, "long_dash_far_pan",
+                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_EQ(flattensInView(Transform2d::Scale(0.1)), 1u) << "a view ten times as wide";
 }
 
 /// A draw the frame's geometry budget refuses keeps the draws before it too: a solid rect, then a
@@ -12204,35 +12865,30 @@ TEST_F(RendererGeodeTest, LargeBlursInOnePassKeepTheNextNestedFilterDrawn) {
 }
 
 // Submitting part of a frame returns that part's textures to the pool, still allocated. The rest of
-// the frame must not charge the whole limit again beside them. The second case lowers the surface
-// limit to the filter byte limit of WebAssembly builds.
+// the frame must not charge the whole limit again beside them. The frame and its limit are small so
+// that a software driver draws it quickly. Scaled down to a 16 MiB limit, the frame passes even
+// without the eviction this tests.
 TEST_F(RendererGeodeTest, LiveTexturesStayWithinTheLimitAfterAFrameSplits) {
-  struct Case {
-    uint64_t limitBytes;
-    FilterLayerFrame frame;
-  };
-  constexpr uint64_t kMiB = 1024 * 1024;
-  for (const Case& test : {Case{256 * kMiB, {"sk)k)s))w)", 1884, 1196, 102}},
-                           Case{128 * kMiB, {"sk)k)s))w)", 1332, 846, 72}}}) {
-    SCOPED_TRACE(testing::Message() << "limit " << test.limitBytes / kMiB << " MiB");
-    std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
-    ASSERT_THAT(device, testing::NotNull());
-    RendererGeode renderer(device);
-    renderer.setSurfaceBudgetForTesting(RendererSurfaceBudget::kMaximumSurfaces, test.limitBytes);
-    uint64_t peakLive = 0;
-    uint64_t peakCharged = 0;
-    DrawFilterLayerFrame(renderer, test.frame, [&] {
-      const uint64_t charged = renderer.resourceStats().surfaceBytes;
-      peakCharged = std::max(peakCharged, charged);
-      peakLive = std::max(peakLive, charged + renderer.texturePoolStats().bytes);
-    });
-    ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
-    ASSERT_THAT(renderer.filterBudgetChunksForTesting(), testing::Gt(0u))
-        << "the frame must split for its earlier textures to be free";
-    EXPECT_THAT(peakCharged, testing::Le(test.limitBytes));
-    EXPECT_THAT(peakLive, testing::Le(test.limitBytes));
-    EXPECT_FALSE(renderer.resourceStats().surfaceBudgetRejected);
-  }
+  constexpr uint64_t kLimitBytes = 32 * 1024 * 1024;
+  constexpr FilterLayerFrame kFrame{"sk)k)s))w)", 666, 423, 36};
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  geode::ConfigureTestGeodeDeviceBudgets(*device);
+  RendererGeode renderer(device);
+  renderer.setSurfaceBudgetForTesting(RendererSurfaceBudget::kMaximumSurfaces, kLimitBytes);
+  uint64_t peakLive = 0;
+  uint64_t peakCharged = 0;
+  DrawFilterLayerFrame(renderer, kFrame, [&] {
+    const uint64_t charged = renderer.resourceStats().surfaceBytes;
+    peakCharged = std::max(peakCharged, charged);
+    peakLive = std::max(peakLive, charged + renderer.texturePoolStats().bytes);
+  });
+  ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+  ASSERT_THAT(renderer.filterBudgetChunksForTesting(), testing::Gt(0u))
+      << "the frame must split for its earlier textures to be free";
+  EXPECT_THAT(peakCharged, testing::Le(kLimitBytes));
+  EXPECT_THAT(peakLive, testing::Le(kLimitBytes));
+  EXPECT_FALSE(renderer.resourceStats().surfaceBudgetRejected);
 }
 
 // The pool still holds the textures of the frame before. A frame that follows a different document
