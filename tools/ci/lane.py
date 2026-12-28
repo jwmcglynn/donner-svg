@@ -10,8 +10,8 @@ of the BuildBuddy action (BUILDBUDDY_FLAGS) and the runner's own variables. Noth
 interpolated into a script.
 
 Each action runs as the step script ran it under `set -euo pipefail`: the first failing command
-ends the phase with its exit status (128 + N for a command killed by signal N), apart from the
-deferred commands of an advisory phase, which run to the end and report the first failure.
+ends the phase with its exit status (128 + N for a command killed by signal N), apart from a
+deferred failure, after which the phase runs on and reports the first failure at its end.
 `--dry-run` prints the phase's actions with every run-time value filled in, as JSON, and runs
 nothing: a run-time variable that is unset prints as written (`$NAME` or `${NAME}`), an unset
 selection as
@@ -180,9 +180,11 @@ class _Done(Exception):
 
 
 def _settle(action, status, deferred):
-    if status and getattr(action, "defer", False):
+    if not status:
+        return
+    if action.defer is True or (action.defer and status in action.defer):
         deferred.append(status)
-    elif status:
+    else:
         raise PhaseFailed(status)
 
 
@@ -307,7 +309,7 @@ def _run_require_executed(context, action, deferred):
 
 def _described(entry, action):
     if action.defer:
-        entry["defer"] = True
+        entry["defer"] = action.defer
     return entry
 
 
