@@ -6864,6 +6864,10 @@ void RendererDriver::renderMaskContents(RenderingInstanceView& view, Registry& r
       if (replayView.seek(mask.subtreeInfo->firstRenderedEntity)) {
         traverseRange(replayView, registry, mask.subtreeInfo->firstRenderedEntity,
                       mask.subtreeInfo->lastRenderedEntity);
+      } else {
+        // INVARIANT: A mask without its content must hide the element. Inside another mask, content
+        // that is only left out could reveal something.
+        recordRefusedMaskWork();
       }
       replayView.restore(savedPosition);
     }
