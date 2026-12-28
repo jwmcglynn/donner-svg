@@ -74,7 +74,8 @@ public:
    *
    * @param current Override of the glyph before. Receives the override of this glyph.
    * @param source Element that the glyph comes from.
-   * @param properties Style of the glyph's run, or null if it has the style of \p source.
+   * @param properties Style of the glyph's run, or null if it has the style of \p source. Must
+   *   outlive \p current.
    * @return Pointer to \p current, or null if \p properties is null.
    */
   static StrokeStyleOverride* ForGlyph(std::optional<StrokeStyleOverride>& current

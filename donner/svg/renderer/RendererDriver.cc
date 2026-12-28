@@ -4430,13 +4430,28 @@ std::size_t EstimateTextSpanPositionBytes(const components::ComputedTextComponen
                                 SaturatingMulCopyBytes(span.rotateList.size(), sizeof(double)));
 }
 
+/// Bytes that a copy of \p span allocates outside the span itself.
+std::size_t EstimateTextSpanCopyBytes(const components::ComputedTextComponent::TextSpan& span) {
+  using TextSpan = components::ComputedTextComponent::TextSpan;
+  std::size_t bytes = EstimateTextSpanPositionBytes(span);
+  if (span.pathSpline) {
+    bytes = SaturatingAddCopyBytes(
+        bytes, span.pathSpline->retainedBytes().value_or(std::numeric_limits<std::size_t>::max()));
+  }
+  bytes = SaturatingAddCopyBytes(bytes, span.fontVariationSettings.dynamicBytes());
+  bytes = SaturatingAddCopyBytes(bytes, SaturatingMulCopyBytes(span.ancestorBaselineShifts.size(),
+                                                               sizeof(TextSpan::AncestorShift)));
+  return SaturatingAddCopyBytes(
+      bytes, SaturatingMulCopyBytes(span.bidiEmbeddings.size(), sizeof(TextSpan::BidiEmbedding)));
+}
+
 std::size_t EstimateComputedTextCopyBytes(const components::ComputedTextComponent& text) {
   std::size_t bytes = sizeof(components::ComputedTextComponent);
   bytes = SaturatingAddCopyBytes(
       bytes, SaturatingMulCopyBytes(text.spans.size(),
                                     sizeof(components::ComputedTextComponent::TextSpan)));
   for (const auto& span : text.spans) {
-    bytes = SaturatingAddCopyBytes(bytes, EstimateTextSpanPositionBytes(span));
+    bytes = SaturatingAddCopyBytes(bytes, EstimateTextSpanCopyBytes(span));
   }
   bytes = SaturatingAddCopyBytes(
       bytes, SaturatingMulCopyBytes(
@@ -4447,7 +4462,7 @@ std::size_t EstimateComputedTextCopyBytes(const components::ComputedTextComponen
 }
 
 /// Checks cancellation and charges a local \ref components::ComputedTextComponent copy against
-/// the per-frame budget before cloning per-character positioning vectors.
+/// the per-frame budget before cloning its positions, paths and other owned storage.
 bool ReserveLocalTextCopy(const components::ComputedTextComponent& text,
                           RendererDriverTextFrameCache& cache,
                           const std::function<bool()>& shouldCancel) {
