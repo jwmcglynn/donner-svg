@@ -22,6 +22,7 @@
 #include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/FilterAttributes.h"
+#include "donner/svg/InsertedSvgNames.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/SVGSVGElement.h"
@@ -2791,21 +2792,25 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
     (void)EnsureXMLSubtreeForSVGElement(document, element);
-    if (HasTreeObserver(documentState_->registry())) {
-      std::vector<donner::components::TreeChange> group{donner::components::TreeChange::InsertNode(
-          parent.handle_.resolve(), element.handle_.resolve(),
-          referenceElement ? referenceElement->handle_.resolve() : EntityHandle())};
-      if (const Expected<void, DomError> ok =
-              donner::components::ExecuteTreeChanges(documentState_->registry(), group);
-          !ok.has_value()) {
-        result.applied = false;
-        result.diagnostic = ParseDiagnostic::Error(ok.error().message, FallbackRange());
-        return result;
-      }
-    } else {
-      components::TreeMutation::InsertBefore(
-          parent.handle_, element.handle_,
-          referenceElement ? referenceElement->handle_ : EntityHandle());
+    const Expected<void, DomError> inserted = internal::InsertWithSvgNames(
+        {.parent = parent.handle_.resolve(), .root = element.handle_.resolve()},
+        [&]() -> Expected<void, DomError> {
+          if (HasTreeObserver(documentState_->registry())) {
+            std::vector<donner::components::TreeChange> group{
+                donner::components::TreeChange::InsertNode(
+                    parent.handle_.resolve(), element.handle_.resolve(),
+                    referenceElement ? referenceElement->handle_.resolve() : EntityHandle())};
+            return donner::components::ExecuteTreeChanges(documentState_->registry(), group);
+          }
+          components::TreeMutation::InsertBefore(
+              parent.handle_, element.handle_,
+              referenceElement ? referenceElement->handle_ : EntityHandle());
+          return {};
+        });
+    if (!inserted) {
+      result.applied = false;
+      result.diagnostic = ParseDiagnostic::Error(inserted.error().message, FallbackRange());
+      return result;
     }
     if (const std::optional<xml::XMLNode> insertedNode =
             xml::XMLNode::TryCast(element.unsafeEntityHandle())) {

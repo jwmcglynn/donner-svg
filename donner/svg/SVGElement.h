@@ -318,8 +318,10 @@ public:
    * Names follow the XML rules, so that the element can be written to a file. The DOM also accepts
    * some names that XML does not, such as `a=b`.
    *
-   * In a document that was parsed from source, inserting the element writes its tag name to the
-   * source as it is, so a prefix must be declared at that place.
+   * In a document that was parsed, the element also stays in the SVG namespace when it is inserted
+   * at a place where its prefix, or a name without a prefix, has another meaning. Its
+   * \ref tagName then gets a prefix that means the SVG namespace there. If there is none, it gets
+   * no prefix, and the element gets an `xmlns` attribute.
    *
    * @param document Containing document.
    * @param tagName Tag name, with an optional namespace prefix.
@@ -709,9 +711,10 @@ public:
    * \ref donner::svg::SVGAnimationElement::beginElement are not copied, and neither is a frame that
    * is bound with \ref donner::svg::SVGForeignObjectElement::setRenderTarget.
    *
-   * Inserting the copy below an element that is in the source writes its tag names as they are, so
-   * their prefixes must be declared at that place. A \ref xml_style element of any type whose text
-   * would exceed the resource limits of the document is copied without its text.
+   * Copied SVG elements stay in the SVG namespace when the copy is inserted, as \ref CreateElement
+   * describes. The prefixes of other elements must be declared at that place. A \ref xml_style
+   * element of any type whose text would exceed the resource limits of the document is copied
+   * without its text.
    *
    * Comments and processing instructions are not copied. The text of elements that never render it,
    * such as \ref xml_g, is copied and written when the copy is inserted below an element that is in

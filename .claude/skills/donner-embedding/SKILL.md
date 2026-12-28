@@ -157,8 +157,9 @@ donner.configure(
 use_repo(donner, "donner_config")
 ```
 
-All options default sensibly; omitting `donner.configure()` entirely is fine. Non-BCR deps
-(harfbuzz, wgpu-native, tracy, …) live behind a `dev_dependency = True` extension in Donner's
+All options default sensibly; omitting `donner.configure()` entirely is fine. Donner's libraries
+use HarfBuzz, woff2 and brotli only when `text_full` is enabled. Development-only repos
+(wgpu-native, tracy, …) live behind a `dev_dependency = True` extension in Donner's
 own `MODULE.bazel` — external consumers **never fetch them at all** (dev extensions only run
 when donner is the root module, regardless of feature flags); targets needing those repos are
 skipped via `target_compatible_with` guards (see `third_party/bazel/non_bcr_deps.bzl`).

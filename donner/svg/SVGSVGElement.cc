@@ -19,6 +19,7 @@
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
+#include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/UserAgentStylesheet.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
@@ -115,7 +116,7 @@ SVGSVGElement SVGSVGElement::CreateOn(EntityHandle handle, std::string_view user
   auto& stylesheetComponent = handle.emplace<components::StylesheetComponent>();
   stylesheetComponent.isUserAgentStylesheet = true;
 
-  // From https://www.w3.org/TR/SVG2/styling.html#UAStyleSheet
+  // SPEC: SVG 2, section 6.8 (User agent style sheet).
   stylesheetComponent.parseStylesheet(userAgentStylesheet.empty() ? kUserAgentStylesheet
                                                                   : userAgentStylesheet);
   return SVGSVGElement(handle);
@@ -251,7 +252,8 @@ void SVGSVGElement::setZoomAndPan(std::optional<double> scale, std::optional<Vec
 
   const double newScale = scale.value_or(context.currentScale);
   const Vector2d newTranslate = translate.value_or(context.currentTranslate);
-  // `Vector2d` compares with a tolerance, which would drop a small pan.
+  // INVARIANT: Compare each coordinate exactly. `Vector2d` compares with a tolerance, which would
+  // drop a small pan.
   if (newScale == context.currentScale && newTranslate.x == context.currentTranslate.x &&
       newTranslate.y == context.currentTranslate.y) {
     mutation.cancel();
@@ -261,7 +263,8 @@ void SVGSVGElement::setZoomAndPan(std::optional<double> scale, std::optional<Vec
   context.currentScale = newScale;
   context.currentTranslate = newTranslate;
   components::LayoutSystem().invalidate(handle_, /*viewportChanged=*/false);
-  // Everything on the canvas moves or scales, which the dirty flags of the root do not say.
+  // INVARIANT: Everything on the canvas moves or scales, which the dirty flags of the root do not
+  // say. Without a full rebuild, the compositor keeps cached layers with the old transform.
   if (auto* renderState = handle_.registry()->ctx().find<components::RenderTreeState>()) {
     renderState->needsFullRebuild = true;
   }
@@ -296,7 +299,8 @@ std::vector<SVGGraphicsElement> SVGSVGElement::elementsMatchingRect(
   [[maybe_unused]] const auto access = handle_.writeAccess();
   std::vector<SVGGraphicsElement> result;
 
-  // Descendants of both this element and the reference element are below whichever is deeper.
+  // INVARIANT: Walk only below the deeper of the two, so that every result descends from this
+  // element and from the reference element.
   SVGElement root = *this;
   if (referenceElement && !IsInclusiveAncestor(*referenceElement, *this)) {
     if (!IsInclusiveAncestor(*this, *referenceElement)) {
@@ -310,6 +314,7 @@ std::vector<SVGGraphicsElement> SVGSVGElement::elementsMatchingRect(
     return result;
   }
   components::RenderingContext context(*handle_.registry());
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle_.registry());
   components::StrokeHitBudget budget = components::StrokeHitBudget::ForRectQuery();
   VisitRectQueryElements(root.unsafeEntityHandle(), [&](EntityHandle handle) {
     if (handle.entity() != root.unsafeEntityHandle().entity() &&
@@ -332,6 +337,7 @@ bool SVGSVGElement::allContentMatchesRect(const SVGElement& element, const Box2d
     return false;
   }
   components::RenderingContext context(*handle_.registry());
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle_.registry());
   components::StrokeHitBudget budget = components::StrokeHitBudget::ForRectQuery();
   bool foundAny = false;
   bool allMatch = true;
@@ -354,6 +360,7 @@ std::optional<Transform2d> SVGSVGElement::prepareRectQuery(const Box2d& rect) co
   ParseWarningSink sink = ParseWarningSink::Disabled();
   components::RenderingContext(registry).instantiateRenderTree(/*verbose=*/false, sink);
 
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry);
   components::LayoutSystem layoutSystem;
   if (handle_.entity() == registry.ctx().get<components::SVGDocumentContext>().rootEntity) {
     return layoutSystem.getRootViewBoxTransform(registry);
