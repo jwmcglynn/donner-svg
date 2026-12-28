@@ -136,7 +136,7 @@ struct Line : public std::vector<Glyph> {
 
 namespace details {
 
-// Counts leading whitespace (in character positions, tabs counted as tabSize)
+/// Width of the leading whitespace in columns, counting a tab as \p tabSize.
 inline int CountLeadingWhitespace(const Line& line, int tabSize) {
   int indent = 0;
   for (const auto& glyph : line) {
@@ -166,35 +166,26 @@ public:
    * Create an empty text buffer.
    */
   TextBuffer() {
-    lines_.emplace_back();  // Always keep at least one line
+    // INVARIANT: The buffer always has at least one line.
+    lines_.emplace_back();
   }
 
   /**
    * Replace the entire buffer with new text.
    *
+   * \ref getText returns the same bytes. A text that ends with a newline has an empty last line.
+   *
    * @param text The new text to load into the buffer.
    */
   void setText(std::string_view text) {
-    // Clear existing state
-
     lines_.clear();
-
-    // Split on newline and create lines
-    size_t start = 0;
-    while (start < text.size()) {
-      const auto newlinePos = text.find_first_of('\n', start);
-      if (newlinePos == std::string_view::npos) {
-        lines_.push_back(makeLine(text.substr(start)));
-        break;
-      } else {
-        lines_.push_back(makeLine(text.substr(start, newlinePos - start)));
-        start = newlinePos + 1;  // skip the '\n'
-      }
+    std::size_t newline = text.find('\n');
+    while (newline != std::string_view::npos) {
+      lines_.push_back(makeLine(text.substr(0, newline)));
+      text.remove_prefix(newline + 1);
+      newline = text.find('\n');
     }
-
-    if (lines_.empty()) {
-      lines_.emplace_back();  // Always keep at least one line
-    }
+    lines_.push_back(makeLine(text));
     invalidateLineOffsets(/*clearBorrowed=*/true);
   }
 
@@ -244,7 +235,6 @@ public:
     const int endIndex = getCharacterIndex(end);
 
     std::string result;
-    // If start.line == end.line, just grab the substring
     if (start.line == end.line) {
       auto& line = lines_[start.line];
       const int beginIndex = std::min(startIndex, endIndex);
@@ -254,14 +244,12 @@ public:
       }
       return result;
     }
-    // Otherwise, grab partial from the first line
     {
       auto& line = lines_[start.line];
       for (int c = startIndex; c < (int)line.size(); ++c) {
         result.push_back(line[c].character);
       }
     }
-    // Middle lines
     for (int l = start.line + 1; l < end.line; ++l) {
       auto& line = lines_[l];
       result.push_back('\n');
@@ -269,7 +257,6 @@ public:
         result.push_back(g.character);
       }
     }
-    // Last line partial
     if (start.line < end.line && end.line < (int)lines_.size()) {
       result.push_back('\n');
       auto& line = lines_[end.line];
@@ -330,7 +317,7 @@ public:
   }
 
   /**
-   * Insert text at a given position. Splits lines, handles newlines, etc.
+   * Insert text at a given position. Splits lines at newlines and keeps every other byte.
    *
    * @param where Coordinates where the text should be inserted.
    * @param text The text to insert (can include newlines).
@@ -341,7 +328,6 @@ public:
     UTILS_RELEASE_ASSERT(!lines_.empty());
     invalidateLineOffsets();
 
-    // Calculate initial indentation
     int autoIndentStart =
         indent ? details::CountLeadingWhitespace(lines_[where.line], tabSize_) : 0;
     int charIndex = getCharacterIndex(where);
@@ -351,10 +337,6 @@ public:
     for (size_t i = 0; i < text.length(); ++i) {
       UTILS_RELEASE_ASSERT(!lines_.empty());
 
-      if (text[i] == '\r') {
-        continue;
-      }
-
       if (text[i] == '\n') {
         insertLineAfterSplit(where.line, charIndex);
         ++where.line;
@@ -363,12 +345,10 @@ public:
         ++totalLines;
 
         if (indent) {
-          // Check if the next line is already indented
           bool lineIsAlreadyIndented =
               (i + 1 < text.length() && StringUtils::IsAsciiWhitespace(text[i + 1]) &&
                text[i + 1] != '\n' && text[i + 1] != '\r');
 
-          // Check for unindent on closing brace
           auto nextNonSpace = text.find_first_not_of(" \t", i + 1);
           if (nextNonSpace != std::string_view::npos && text[nextNonSpace] == '}') {
             autoIndent = std::max(0, autoIndent - tabSize_);
@@ -386,7 +366,6 @@ public:
             }
           }
 
-          // Calculate indentation characters
           int tabCount = actualAutoIndent / tabSize_;
           int spaceCount = actualAutoIndent - tabCount * tabSize_;
           if (expandTabsToSpaces_) {
@@ -397,7 +376,6 @@ public:
           charIndex = tabCount + spaceCount;
           where.column = actualAutoIndent;
 
-          // Insert indentation characters
           while (spaceCount-- > 0) {
             lines_[where.line].insert(lines_[where.line].begin(), Glyph(' ', ColorIndex::Default));
           }
@@ -418,7 +396,7 @@ public:
         while (charLen-- > 0 && i < text.length()) {
           line.insert(line.begin() + charIndex++, Glyph(text[i++], ColorIndex::Default));
         }
-        --i;  // Adjust for outer loop increment
+        --i;
 
         where.column += (isTab ? tabSize_ : 1);
       }
@@ -455,7 +433,8 @@ public:
 
     Coordinates actualEnd = end;
     if (end.column == getLineMaxColumn(end.line) + 1) {
-      // One past the end includes the line's newline. The last line has none, so stop at its end.
+      // INVARIANT: One column past the end of a line includes its newline. The last line has none,
+      // so stop at its end.
       if (end.line + 1 < static_cast<int>(lines_.size())) {
         actualEnd.line++;
         actualEnd.column = 0;
@@ -467,26 +446,21 @@ public:
     const int startIndex = getCharacterIndex(start);
     const int endIndex = getCharacterIndex(actualEnd);
 
-    // If single-line
     if (start.line == actualEnd.line) {
       Line& line = lines_[start.line];
       line.erase(line.begin() + startIndex, line.begin() + endIndex);
 
     } else {
-      // Delete across multiple lines
       Line& firstLine = lines_[start.line];
-      // Handle first partial line
       firstLine.erase(firstLine.begin() + startIndex, firstLine.end());
 
       if (actualEnd.line < lines_.size() && !lines_[actualEnd.line].empty()) {
         Line& lastLine = lines_[actualEnd.line];
 
         lastLine.erase(lastLine.begin(), lastLine.begin() + endIndex);
-        // Merge first and last line
         firstLine.insert(firstLine.end(), lastLine.begin(), lastLine.end());
       }
 
-      // Remove everything between
       removeLine(start.line + 1, actualEnd.line + 1);
     }
     invalidateLineOffsets();
@@ -505,7 +479,6 @@ public:
       index = (int)lines_.size();
     }
     if (column > 0 && index < (int)lines_.size()) {
-      // Split existing line at column
       auto& oldLine = lines_[index];
       if (column > (int)oldLine.size()) {
         column = (int)oldLine.size();
@@ -517,7 +490,6 @@ public:
       trackBorrowedLine(index + 1);
       return lines_[index + 1];
     } else {
-      // Insert a fresh blank line
       Line blankLine;
       lines_.insert(lines_.begin() + index, blankLine);
       trackBorrowedLine(index);
@@ -653,11 +625,11 @@ public:
 
   /**
    * Convert (line, column) to the internal character index within its line.
+   *
+   * @param coords Position to convert. Its line must exist. A column past the end of the line gives
+   *   the end of the line.
    */
   int getCharacterIndex(const Coordinates& coords) const {
-    // TODO: Debug issues with coordinate conversion
-    // UTILS_RELEASE_ASSERT(isValidCoord(coords, /*exclusiveEnd=*/true));
-
     const auto& line = lines_[coords.line];
     int col = 0;
     int index = 0;
@@ -671,7 +643,7 @@ public:
       index += glyphByteLength(line, index);
     }
 
-    // A truncated UTF-8 sequence at the end of the line must not step past the last glyph.
+    // INVARIANT: A cut-off UTF-8 sequence at the end of the line must not step past the last glyph.
     return std::min(index, static_cast<int>(line.size()));
   }
 
@@ -778,7 +750,6 @@ private:
   int tabSize_ = 2;
 
   /// Whether or not tabs are converted to spaces on insert.
-  // TODO: Make this settable from the public API.
   bool expandTabsToSpaces_ = true;
 
   void invalidateLineOffsets(bool clearBorrowed = false) {
@@ -863,7 +834,7 @@ private:
   size_t estimatedSize() const {
     size_t result = 0;
     for (auto& l : lines_) {
-      result += l.size() + 1;  // plus a newline
+      result += l.size() + 1;
     }
     return result;
   }
@@ -896,9 +867,7 @@ private:
   void insertSubstr(Coordinates& where, std::string_view text, bool /*indent*/) {
     invalidateLineOffsets();
     auto& line = lines_[where.line];
-    // Bound the column
     where.column = std::min(where.column, (int)line.size());
-    // Insert each character
     for (char c : text) {
       line.emplace(line.begin() + where.column, c, ColorIndex::Default);
       where.column++;
@@ -911,12 +880,10 @@ private:
   void newLine(Coordinates& where) {
     invalidateLineOffsets();
     auto& oldLine = lines_[where.line];
-    // Everything after 'where.column' goes to the new line
     Line newLine;
     newLine.insert(newLine.end(), oldLine.begin() + where.column, oldLine.end());
     oldLine.erase(oldLine.begin() + where.column, oldLine.end());
 
-    // Insert the new line after the current one
     lines_.insert(lines_.begin() + where.line + 1, std::move(newLine));
     where.line++;
     where.column = 0;
