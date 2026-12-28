@@ -349,6 +349,22 @@ void EditorControlSession::recordSourcePanePreviewState(
   }
 }
 
+namespace {
+
+std::optional<ParseDiagnostic> XmlSourceDiagnostic(const AsyncSVGDocument& document) {
+  if (!document.hasSourceView()) {
+    return std::nullopt;
+  }
+  std::optional<ParseDiagnostic> diagnostic = document.sourceView().latestDiagnostic();
+  if (diagnostic.has_value() &&
+      std::string_view(diagnostic->reason).starts_with("Unexpected <style>")) {
+    return std::nullopt;
+  }
+  return diagnostic;
+}
+
+}  // namespace
+
 ToolCallResult EditorControlSession::dispatchSourcePaneEdits(
     const std::vector<SourceEditIntent>& intents, const LoadOptions& options) {
   std::string error;
@@ -385,9 +401,7 @@ ToolCallResult EditorControlSession::dispatchSourcePaneEdits(
 
   const bool documentMatchesDraft =
       app_.document().hasSourceView() && app_.document().paneText() == currentSourceText_;
-  const std::optional<ParseDiagnostic> sourceDiagnostic =
-      app_.document().hasSourceView() ? app_.document().sourceView().latestDiagnostic()
-                                      : std::nullopt;
+  const std::optional<ParseDiagnostic> sourceDiagnostic = XmlSourceDiagnostic(app_.document());
   const std::optional<ParseDiagnostic> parseDiagnostic = app_.document().lastParseError();
   recordSourcePanePreviewState(documentMatchesDraft, sourceDiagnostic, parseDiagnostic);
   ToolCallResult out;

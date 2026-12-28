@@ -383,10 +383,12 @@ bool EditorControlSession::drainPendingWritebacks() {
   if (!app_.hasDocument()) {
     return false;
   }
-  const bool hadUnmirroredDeltas = !app_.document()
-                                        .takeUnmirroredSourceDeltas()
-                                        .value_or(std::vector<xml::XMLSourceDelta>{})
-                                        .empty();
+  const std::optional<std::vector<xml::XMLSourceDelta>> unmirrored =
+      app_.document().takeUnmirroredSourceDeltas();
+  const bool hadUnmirroredDeltas = !unmirrored.has_value() || !unmirrored->empty();
+  if (!hadDragWriteback && !hadUnmirroredDeltas) {
+    return false;
+  }
   const std::string before = currentSourceText_;
   syncSourceTextFromDocumentIfChanged();
   return hadDragWriteback || hadUnmirroredDeltas || currentSourceText_ != before;

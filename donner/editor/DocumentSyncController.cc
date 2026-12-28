@@ -675,9 +675,14 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
 }
 
 void DocumentSyncController::flushPendingTextEdits(EditorApp& app, TextEditor& textEditor) {
-  if (app.hasDocument() &&
-      (app.document().hasPendingMutations() || app.hasPendingDocumentSourceUndo() ||
-       app.document().hasUnmirroredSourceDeltas())) {
+  if (!textEditor.isTextChanged() && !textChangePending_) {
+    textDispatchThrottled_ = false;
+    stylesheetEditBurst_ = false;
+    textChangeIdleTimer_ = 0.0f;
+    activeTypingUndoRevision_.reset();
+    return;
+  }
+  if (HasPendingCanvasOrUnmirroredDeltas(app)) {
     (void)app.flushFrame();
     const std::vector<xml::XMLSourceDelta> pendingDeltas =
         takeSourceDeltasOrMirrorWholeSource(app, textEditor);
@@ -685,24 +690,18 @@ void DocumentSyncController::flushPendingTextEdits(EditorApp& app, TextEditor& t
       (void)mirrorSourceDeltas(app, textEditor, pendingDeltas);
     }
   }
+  const std::string newSource = textEditor.getText();
   if (textEditor.isTextChanged()) {
-    const std::string newSource = textEditor.getText();
     std::vector<SourceEditIntent> editIntents = textEditor.takePendingSourceEditIntents();
     pendingSourceEditIntents_.insert(pendingSourceEditIntents_.end(),
                                      std::make_move_iterator(editIntents.begin()),
                                      std::make_move_iterator(editIntents.end()));
-    const std::size_t cursorOffset =
-        textEditor.getByteOffsetAtCoordinates(textEditor.getCursorPosition());
-    app.syncDirtyFromSource(newSource);
     textEditor.resetTextChanged();
-    dispatchTextChange(app, newSource, cursorOffset);
-  } else if (textChangePending_) {
-    const std::string newSource = textEditor.getText();
-    const std::size_t cursorOffset =
-        textEditor.getByteOffsetAtCoordinates(textEditor.getCursorPosition());
-    app.syncDirtyFromSource(newSource);
-    dispatchTextChange(app, newSource, cursorOffset);
   }
+  const std::size_t cursorOffset =
+      textEditor.getByteOffsetAtCoordinates(textEditor.getCursorPosition());
+  app.syncDirtyFromSource(newSource);
+  dispatchTextChange(app, newSource, cursorOffset);
   textChangePending_ = false;
   textDispatchThrottled_ = false;
   stylesheetEditBurst_ = false;
