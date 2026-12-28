@@ -205,6 +205,7 @@ if (element.isa<SVGCircleElement>()) {
 | \ref donner::svg::SVGPolylineElement       | \ref xml_polyline       |
 | \ref donner::svg::SVGRadialGradientElement | \ref xml_radialGradient |
 | \ref donner::svg::SVGRectElement           | \ref xml_rect           |
+| \ref donner::svg::SVGScriptElement         | \ref xml_script         |
 | \ref donner::svg::SVGSetElement            | \ref xml_set            |
 | \ref donner::svg::SVGStopElement           | \ref xml_stop           |
 | \ref donner::svg::SVGStyleElement          | \ref xml_style          |

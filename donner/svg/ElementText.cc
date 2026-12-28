@@ -31,6 +31,7 @@ enum class TextStorage {
   Direct,       //!< In a \ref components::TextComponent, split at the child elements.
   Descriptive,  //!< As one string, for `<title>`, `<desc>` and `<metadata>`.
   Stylesheet,   //!< As CSS.
+  TreeOnly,     //!< Only in the XML tree, for `<script>`.
 };
 
 TextStorage StorageOf(EntityHandle element) {
@@ -43,6 +44,7 @@ TextStorage StorageOf(EntityHandle element) {
     case ElementType::Desc:
     case ElementType::Metadata: return TextStorage::Descriptive;
     case ElementType::Style: return TextStorage::Stylesheet;
+    case ElementType::Script: return TextStorage::TreeOnly;
     default: return TextStorage::None;
   }
 }
@@ -97,6 +99,7 @@ void ApplyElementContents(EntityHandle element, const RcString& text) {
       }
       break;
     }
+    case TextStorage::TreeOnly:
     case TextStorage::None: break;
   }
 }

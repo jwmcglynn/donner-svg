@@ -219,6 +219,8 @@ INSTANTIATE_TEST_SUITE_P(
                     ContentCase{"Metadata", "metadata", "<x:a xmlns:x='urn:x'>b</x:a>"},
                     ContentCase{"Style", "style", "<![CDATA[rect{}]]>"},
                     ContentCase{"EmptyStyle", "style", ""},
+                    ContentCase{"Script", "script", "a<![CDATA[<b]]>"},
+                    ContentCase{"EmptyScript", "script", ""},
                     ContentCase{"EmptyCDataStyle", "style", "<![CDATA[]]>"}),
     [](const testing::TestParamInfo<ContentCase>& info) { return std::string(info.param.name); });
 

@@ -58,6 +58,7 @@ TEST(ElementTypeTest, OstreamOutput) {
   EXPECT_THAT(ElementType::Polyline, ToStringIs("Polyline"));
   EXPECT_THAT(ElementType::RadialGradient, ToStringIs("RadialGradient"));
   EXPECT_THAT(ElementType::Rect, ToStringIs("Rect"));
+  EXPECT_THAT(ElementType::Script, ToStringIs("Script"));
   EXPECT_THAT(ElementType::Stop, ToStringIs("Stop"));
   EXPECT_THAT(ElementType::Style, ToStringIs("Style"));
   EXPECT_THAT(ElementType::SVG, ToStringIs("SVG"));

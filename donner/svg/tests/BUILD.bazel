@@ -360,6 +360,7 @@ donner_cc_test(
         "SVGMetadataElement_tests.cc",
         "SVGQuerySelector_tests.cc",
         "SVGSVGElement_tests.cc",
+        "SVGScriptElement_tests.cc",
         "SVGStyleCascade_tests.cc",
         "SVGSwitchElement_tests.cc",
         "SVGSymbolElement_tests.cc",

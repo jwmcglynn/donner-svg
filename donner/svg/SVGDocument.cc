@@ -494,6 +494,11 @@ std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
   if (targetHandle->all_of<components::TextComponent>()) {
     return ApplyTextValueChanged(*targetHandle, source, mutation);
   }
+  const auto* type = targetHandle->try_get<components::ElementTypeComponent>();
+  if (type != nullptr && type->type() == ElementType::Script) {
+    // INVARIANT: The text of a script is stored only in the XML tree, which already has the edit.
+    return std::nullopt;
+  }
   std::optional<xml::XMLNode> targetNode = ResolveStyleNodeForValueMutation(mutation.node);
   if (EnsureStylesheet(*targetHandle) && targetNode.has_value()) {
     return ApplyStylesheetValueChanged(*targetHandle, *targetNode, deltas);

@@ -56,6 +56,7 @@ std::ostream& operator<<(std::ostream& os, ElementType type) {
     case ElementType::Polyline: return os << "Polyline";
     case ElementType::RadialGradient: return os << "RadialGradient";
     case ElementType::Rect: return os << "Rect";
+    case ElementType::Script: return os << "Script";
     case ElementType::Set: return os << "Set";
     case ElementType::Stop: return os << "Stop";
     case ElementType::Style: return os << "Style";

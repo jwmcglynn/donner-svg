@@ -64,6 +64,7 @@ enum class ElementType : uint8_t {
   Polyline,             //!< \ref xml_polyline
   RadialGradient,       //!< \ref xml_radialGradient
   Rect,                 //!< \ref xml_rect
+  Script,               //!< \ref xml_script
   Set,                  //!< \ref xml_set, discrete animation element.
   Stop,                 //!< \ref xml_stop, for gradient stops.
   Style,                //!< \ref xml_style

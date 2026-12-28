@@ -59,7 +59,6 @@ error inside the engine itself.** See [Security](#security-and-privacy).
 
 ## Next Steps
 
-- Complete Milestone 3. It does not depend on the engine.
 - Complete Milestone 4, starting with nested calls into the engine.
 
 ## Implementation Plan
@@ -71,9 +70,9 @@ error inside the engine itself.** See [Security](#security-and-privacy).
   - [x] QuickJS-NG from its release archive, pinned by SHA-256, with its license in the notices
   - [x] `ScriptEngine`, a C++ wrapper that owns the runtime and enforces the limits of one run, with
         `script_engine_tests` and `script_engine_fuzzer`
-- [ ] Milestone 3: `<script>` in the DOM
-  - [ ] `SVGScriptElement` in every build. It keeps its text and is never rendered:
-        `svg_script_element_tests`
+- [x] Milestone 3: `<script>` in the DOM
+  - [x] `SVGScriptElement` in every build. It keeps its text and is never rendered:
+        `SVGScriptElement_tests.cc` in `svg_core_render_tests`
 - [ ] Milestone 4: Reading and changing the document from a script
   - [ ] Calls into the engine from inside a call, and the lifetime and threading rules:
         `script_lifetime_tests` and `script_concurrency_tests`

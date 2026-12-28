@@ -87,6 +87,7 @@ constexpr std::string_view kAllElements = R"svg(
     </filter>
   </defs>
   <style type="text/css">rect { stroke: blue }</style>
+  <script type="text/javascript" href="a.js">run()</script>
   <title>A title</title><desc>A description</desc><metadata>Some data</metadata>
   <view viewBox="0 0 1 1" preserveAspectRatio="none"/>
   <g class="a b" style="opacity: 0.5" requiredExtensions="" systemLanguage="en">

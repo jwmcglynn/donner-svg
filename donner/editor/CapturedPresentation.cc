@@ -56,6 +56,7 @@ bool IsNonPaintedElement(svg::ElementType type) {
   switch (type) {
     case svg::ElementType::Defs:
     case svg::ElementType::Style:
+    case svg::ElementType::Script:
     case svg::ElementType::Metadata:
     case svg::ElementType::Title:
     case svg::ElementType::Desc: return true;
