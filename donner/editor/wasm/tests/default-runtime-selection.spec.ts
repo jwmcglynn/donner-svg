@@ -29,6 +29,20 @@ test.describe("default editor runtime selection", () => {
             }
           };
         });
+      } else {
+        // INVARIANT: The browser's own probe worker decides, not the speed of the machine. The page
+        // uses Asyncify if there is no answer in time, so this holds only that page's deadline.
+        await page.addInitScript(() => {
+          const browserSetTimeout = window.setTimeout;
+          window.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+            const script = document.currentScript as HTMLScriptElement | null;
+            if (!script?.src || !new URL(script.src).pathname.endsWith("/editor-jspi.js")) {
+              return browserSetTimeout.call(window, handler, delay, ...args);
+            }
+            document.documentElement.dataset.probeDeadlineHeld = "true";
+            return 0;
+          }) as typeof window.setTimeout;
+        });
       }
 
       const requested = new Set<string>();
@@ -49,7 +63,8 @@ test.describe("default editor runtime selection", () => {
       });
       await expect.poll(pixels, { timeout: 60000, message: "the selected runtime presents artwork" })
         .toBeGreaterThan(0);
-      if (fallback) await expect(page.locator("html")).toHaveAttribute("data-probe-worker-without-jspi", "true");
+      await expect(page.locator("html")).toHaveAttribute(
+        fallback ? "data-probe-worker-without-jspi" : "data-probe-deadline-held", "true");
       const runtime = fallback ? "editor-asyncify" : "editor";
       const expected = [runtime + ".js", runtime + ".wasm"];
       const transfers = await page.evaluate(() => performance.getEntriesByType("resource")

@@ -835,7 +835,10 @@ js_test(
     name = "presented_document_cadence_tests",
     size = "small",
     copy_data_to_bin = False,
-    data = ["//donner/editor:WholeAppWorkerBridge.cc"],
+    data = [
+        "animation-pulse-observation.mjs",
+        "//donner/editor:WholeAppWorkerBridge.cc",
+    ],
     entry_point = "presented-document-cadence.spec.mjs",
     node_options = ["--test"],
 )

@@ -56,6 +56,7 @@ TEST(SVGWriterTests, RoundTripsDiverseSvgDocuments) {
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="40" height="40" fill="url(#g)"/></svg>)svg",
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><filter id="f"><feGaussianBlur stdDeviation="2"/></filter></defs><rect width="20" height="20" filter="url(#f)"/></svg>)svg",
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><style>/* keep */ rect { fill: green; }</style><rect width="12" height="12"/></svg>)",
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><style>rect { fill: green; }<g>rect { fill: red; }</g></style><rect width="12" height="12"/></svg>)",
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><text x="4" y="16">Hello <tspan font-weight="bold">world</tspan><![CDATA[ & !]]></text></svg>)",
       R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64"><defs><rect id="s" width="10" height="10"/></defs><use xlink:href="#s" x="5" y="6"/></svg>)",
   };

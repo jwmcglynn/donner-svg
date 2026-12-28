@@ -40,7 +40,8 @@ using donner::components::TreeComponent;
 
 namespace {
 
-// TODO: Move to its own header
+/// Where a node and its parts are in the source. The offsets hold until the source changes. After
+/// that, the anchors give the position.
 struct SourceOffsetComponent {
   std::optional<FileOffset> startOffset;
   std::optional<FileOffset> endOffset;
@@ -410,7 +411,7 @@ std::optional<ResolvedSourceSpan> SiblingInTextSpan(EntityHandle text,
 }
 
 /// Characters inserted at an edge of a text node belong to it, so its anchors move outwards. Leave
-/// a sibling that was inserted there out of \p range.
+/// a sibling that was inserted there out of \p range. A position that changes has no line number.
 SourceRange TextRangeWithoutSiblings(EntityHandle text, const SourceRange& range) {
   if (!range.start.offset || !range.end.offset || *range.start.offset >= *range.end.offset) {
     return range;
@@ -418,11 +419,11 @@ SourceRange TextRangeWithoutSiblings(EntityHandle text, const SourceRange& range
   const ResolvedSourceSpan span{*range.start.offset, *range.end.offset};
   const auto before = SiblingInTextSpan(text, span, false);
   const auto after = SiblingInTextSpan(text, span, true);
-  // Siblings that were reordered only in the tree can be on the wrong side.
+  // INVARIANT: Siblings that were reordered only in the tree can be on the wrong side. Keep the
+  // range then, or it would be reversed.
   if (before && after && before->end > after->start) {
     return range;
   }
-  // Only a position that changes loses its line information.
   return SourceRange{before ? FileOffset::Offset(before->end) : range.start,
                      after ? FileOffset::Offset(after->start) : range.end};
 }
@@ -572,7 +573,8 @@ void CaptureProjectedText(EntityHandle child, EntityHandle parent) {
   if (budget->liveBytes > maximumBytes || value.size() > maximumBytes - budget->liveBytes) {
     return;
   }
-  // The record takes ownership before clearing the child's source metadata.
+  // INVARIANT: Move the anchors out of the child. clearSourceLocation() releases those that are
+  // left, and the record would lose its place in the source.
   const SourceAnchorSpan anchors = *std::exchange(source->anchorSpan, std::nullopt);
   const auto type = child.get<XMLNodeTypeComponent>().type();
   const auto valueAnchors =
@@ -1233,9 +1235,7 @@ void XMLNode::setAttributeSourceLocation(const XMLQualifiedNameRef& name, Source
   const EntityHandle handle = liveHandle();
   auto& attributes = handle.get_or_emplace<AttributesComponent>();
 
-  // Every step below - the existence check, the read of the previous anchors, the write of the new
-  // ones, and the clear on each failure path - concerns the same attribute. Resolve it once; the
-  // attribute set is not modified in between, so the slot stays valid for the whole function.
+  // INVARIANT: Do not add or remove attributes in this function, or `anchorSlot` dangles.
   std::optional<AttributesComponent::AttributeSourceAnchors>* anchorSlot =
       attributes.attributeSourceAnchorsSlot(name);
   if (anchorSlot == nullptr) {
@@ -1244,7 +1244,6 @@ void XMLNode::setAttributeSourceLocation(const XMLQualifiedNameRef& name, Source
 
   XMLSourceStore* sourceStore = GetSourceStore(handle);
 
-  // Drop whatever anchors the attribute currently has, releasing them from the source store.
   const auto clearAnchors = [sourceStore, anchorSlot]() {
     if (sourceStore != nullptr && anchorSlot->has_value()) {
       InvalidateAttributeAnchors(*sourceStore, **anchorSlot);
@@ -1427,12 +1426,37 @@ bool CanInsertXmlChild(EntityHandle parent, EntityHandle newNode, EntityHandle r
   return true;
 }
 
+bool IsText(const XMLNode& node) {
+  return node.type() == XMLNode::Type::Data || node.type() == XMLNode::Type::CData;
+}
+
+/// Empty the value of the parent of \p node if \p node is the last text in it and is about to
+/// leave. The value is a copy of the text, and a reader would take it for text that is still there.
+///
+/// @param node Node that is about to be removed or moved.
+/// @param newParent Parent that \p node moves to, or null if it is removed.
+void EmptyValueOfParentLeftByText(const XMLNode& node, Entity newParent = entt::null) {
+  const std::optional<XMLNode> parent = node.parentElement();
+  if (!IsText(node) || !parent || parent->entityHandle().entity() == newParent ||
+      parent->value().value_or(RcString()).empty()) {
+    return;
+  }
+  for (auto sibling = node.nextSibling(); sibling; sibling = sibling->nextSibling()) {
+    if (IsText(*sibling)) {
+      return;
+    }
+  }
+  for (auto sibling = node.previousSibling(); sibling; sibling = sibling->previousSibling()) {
+    if (IsText(*sibling)) {
+      return;
+    }
+  }
+  const EntityHandle handle = parent->entityHandle();
+  handle.registry()->ctx().get<donner::components::TreeMutationContext>().setValue(handle, "");
+}
+
 }  // namespace
 
-// `TreeMutationContext` is an invariant of any registry created through the document facades
-// (XMLDocument's ctor installs the basic XML defaults; a document model built on top may override
-// them). We can therefore call through the context unconditionally instead of
-// gating on `find<TreeMutationContext>()` + falling back to a direct TreeComponent path.
 void XMLNode::insertBeforeWithoutReport(const XMLNode& newNode,
                                         std::optional<XMLNode> referenceNode) {
   const EntityHandle handle = liveHandle();
@@ -1444,6 +1468,7 @@ void XMLNode::insertBeforeWithoutReport(const XMLNode& newNode,
   }
   ClearTextProjectionProvenance(newHandle);
   ClearOverlappingTextProjection(newHandle, handle.entity());
+  EmptyValueOfParentLeftByText(newNode, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.insertBefore(handle, newHandle, refHandle);
 }
@@ -1456,6 +1481,7 @@ void XMLNode::appendChildWithoutReport(const XMLNode& child) {
   }
   ClearTextProjectionProvenance(childHandle);
   ClearOverlappingTextProjection(childHandle, handle.entity());
+  EmptyValueOfParentLeftByText(child, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.appendChild(handle, childHandle);
 }
@@ -1472,6 +1498,8 @@ void XMLNode::replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& 
   ClearTextProjectionProvenance(oldHandle);
   ClearOverlappingTextProjection(newHandle, handle.entity());
   ClearOverlappingTextProjection(oldHandle, handle.entity());
+  EmptyValueOfParentLeftByText(newChild, handle.entity());
+  EmptyValueOfParentLeftByText(oldChild);
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.replaceChild(handle, newHandle, oldHandle);
 }
@@ -1483,7 +1511,6 @@ namespace {
 /// still exist, because the callback can lock the document first.
 void ReportInsertion(const XMLNode& inserted, const std::function<void()>& change) {
   const Registry* registry = inserted.entityHandle().registry();
-  // An XMLNode that was moved from has no registry.
   const auto* mutations =
       registry ? &registry->ctx().get<donner::components::TreeMutationContext>() : nullptr;
   if (mutations && mutations->directChange) {
@@ -1530,6 +1557,7 @@ void XMLNode::removeChild(const XMLNode& child) {
   }
   ClearTextProjectionProvenance(childHandle);
   ClearOverlappingTextProjection(childHandle, handle.entity());
+  EmptyValueOfParentLeftByText(child);
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.removeChild(handle, childHandle);
 }
@@ -1538,6 +1566,7 @@ void XMLNode::remove() {
   const EntityHandle handle = liveHandle();
   ClearTextProjectionProvenance(handle);
   ClearOverlappingTextProjection(handle, handle.get<TreeComponent>().parent());
+  EmptyValueOfParentLeftByText(*this);
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.remove(handle);
 }
@@ -1551,7 +1580,7 @@ void XMLNode::removeForProjection() {
   if (isText && parent.has_value()) {
     CaptureProjectedText(handle, parent->liveHandle());
   }
-  // The SVG mutation callback can collect this node synchronously. Do not access it afterward.
+  // INVARIANT: Finish with the node before the remove() callback below, which can destroy it.
   clearSourceLocation();
   if (isText && parent.has_value()) {
     handle.emplace_or_replace<ProjectedTextParentComponent>(parent->liveHandle().entity());
