@@ -381,7 +381,29 @@ bool ApplyReference(Registry& registry, Entity entity, ElementType type, const s
   return true;
 }
 
+/// Get the animated value of the reference of an element, or null if it is not animated.
+const std::string* AnimatedReference(Registry& registry, Entity entity,
+                                     const AnimatedValuesComponent& values) {
+  auto it = values.overrides.find("href");
+  if (it == values.overrides.end() && !RawHref(registry, entity)) {
+    it = values.overrides.find("xlink:href");
+  }
+  return it != values.overrides.end() ? &it->second : nullptr;
+}
+
 }  // namespace
+
+Entity PresentedUseContent(Registry& registry, Entity use) {
+  const auto* values = registry.try_get<AnimatedValuesComponent>(use);
+  const std::string* animated = values ? AnimatedReference(registry, use, *values) : nullptr;
+  std::optional<ResolvedReference> content;
+  if (animated && Reference(RcString(*animated)).hasSafeRepresentation()) {
+    content = Reference(RcString(*animated)).resolve(registry);
+  } else if (const auto* shadow = registry.try_get<ShadowTreeComponent>(use)) {
+    content = shadow->mainTargetEntity(registry);
+  }
+  return content ? content->handle.entity() : Entity(entt::null);
+}
 
 std::optional<RcString> AuthoredReferenceValue(EntityHandle handle) {
   if (const auto* backup = handle.try_get<AnimationReferenceBackup>()) {
@@ -426,11 +448,8 @@ bool ApplyAnimationReferences(Registry& registry) {
     if (!type) {
       continue;
     }
-    auto it = values.overrides.find("href");
-    if (it == values.overrides.end() && !RawHref(registry, entity)) {
-      it = values.overrides.find("xlink:href");
-    }
-    if (it != values.overrides.end() && !ApplyReference(registry, entity, *type, it->second)) {
+    const std::string* animated = AnimatedReference(registry, entity, values);
+    if (animated && !ApplyReference(registry, entity, *type, *animated)) {
       return false;
     }
   }
