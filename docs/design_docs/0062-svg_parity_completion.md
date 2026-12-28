@@ -188,8 +188,8 @@ Reducing the raw totals is useful, but correctness and classification are the ac
         `//donner/svg/renderer/tests:renderer_driver_tests`, `:renderer_error_paths_tests`,
         `:filter_graph_executor_tests`, `:renderer_geode_golden_tests`, and `:resvg_test_suite`.
 - [ ] Milestone 9: Complete modern vertical text
-  - [ ] Replace the `codepoint < 0x2E80` vertical-orientation heuristic with Unicode Vertical
-        Orientation data and per-span itemization.
+  - [x] Choose vertical orientation from Unicode Vertical Orientation data, with per-span
+        itemization.
   - [ ] Add typed `text-orientation` and `font-size-adjust` behavior, including fallback-font metric
         adjustment.
   - [x] Preserve the existing normalization of obsolete writing-mode aliases into modern computed
@@ -276,8 +276,8 @@ requires a feature flag to make the next slice possible.
 - The bidi dependency is added only in the slice that calls it from the live paragraph analyzer and
   includes native, Wasm, fuzz, and malformed-input tests. Reverting that slice removes the caller,
   dependency, lock state, and build edges together.
-- Unicode vertical orientation replaces the `codepoint < 0x2E80` branches in both text backends in
-  one slice. The generated table and generator are removed by the same revert.
+- Both text backends read vertical orientation from one generated Unicode table. Reverting that
+  slice removes the table and its generator together.
 - TextPath features land as separate side, spacing, inline-path, shape-reference, and stretch
   slices. Decoration layers land afterward and remove the final backend-local decoration geometry
   callers in the same slice that activates shared geometry.

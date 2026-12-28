@@ -453,7 +453,7 @@ text_layout	feat:svg2/text-white-space-characters	conformant	-	-	yes
 text_layout	feat:svg2/text-typographic-character-clusters	conformant	-	-	yes
 text_layout	feat:svg2/text-ligature-not-across-text-nodes	divergent	low	S	yes
 text_layout	feat:svg2/text-ligature-not-across-chunks	conformant	-	-	yes
-text_layout	feat:svg2/text-ligature-letter-spacing	missing	low	S	no
+text_layout	feat:svg2/text-ligature-letter-spacing	conformant	-	-	yes
 text_layout	feat:svg2/text-ligature-dx-textlength-keep	conformant-untested	-	-	no
 text_layout	feat:svg2/text-initial-position-default-zero	conformant	-	-	yes
 text_layout	feat:svg2/text-advance-fallback-vertical-em	conformant-untested	-	-	no
@@ -2344,7 +2344,7 @@ text_font_properties	val:writing-mode/tb	conformant	low	-	yes
 text_font_properties	val:writing-mode/tb-rl	conformant	low	-	yes
 text_font_properties	val:writing-mode/tb-lr	legacy	low	-	no
 text_font_properties	prop:text-orientation	partial	low	S	yes
-text_font_properties	val:text-orientation/mixed	conformant	-	-	yes
+text_font_properties	val:text-orientation/mixed	partial	low	S	yes
 text_font_properties	val:text-orientation/upright	partial	low	S	yes
 text_font_properties	val:text-orientation/sideways	conformant	low	-	yes
 text_font_properties	val:text-orientation/sideways-right	missing	low	S	no
