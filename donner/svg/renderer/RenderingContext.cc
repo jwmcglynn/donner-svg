@@ -4546,6 +4546,53 @@ bool TextReceivesPointerEvents(Registry& registry, Entity entity) {
   return geometry.testFill || geometry.testStroke;
 }
 
+/// Decides for one point which of the elements that have a character cell there are hit.
+class TextHitFilter {
+public:
+  /// Creates a filter for \p point, in document coordinates, in the text rendered by \p textRoot.
+  TextHitFilter(Registry& registry, Entity textRoot, const Vector2d& point)
+      : registry_(registry), textRoot_(textRoot), point_(point) {}
+
+  /// Whether text owned by \p content receives pointer events and is not clipped away.
+  bool accepts(Entity content) {
+    return content != entt::null && TextReceivesPointerEvents(registry_, content) &&
+           isInsideClips(content);
+  }
+
+private:
+  /// Whether the point is inside the clips of \p content and its ancestors below the text root.
+  bool isInsideClips(Entity content) {
+    bool inside = true;
+    std::vector<Entity> pending;
+    for (Entity current = content; current != entt::null && current != textRoot_;) {
+      if (const auto known = insideClips_.find(current); known != insideClips_.end()) {
+        inside = known->second;
+        break;
+      }
+      pending.push_back(current);
+      const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
+      current = tree != nullptr ? tree->parent() : Entity(entt::null);
+    }
+    for (const Entity entity : pending | std::views::reverse) {
+      inside = inside && isInsideOwnClip(entity);
+      insideClips_.emplace(entity, inside);
+    }
+    return inside;
+  }
+
+  bool isInsideOwnClip(Entity entity) const {
+    const std::optional<RenderingContext::HitClip> clip = BuildHitClipForEntity(registry_, entity);
+    return !clip || HitClipContainsPoint(*clip, point_);
+  }
+
+  Registry& registry_;
+  Entity textRoot_;
+  Vector2d point_;
+  /// INVARIANT: Holds the result for every element visited so far, its ancestors' clips included,
+  /// so that one query tests each clip at most once.
+  std::unordered_map<Entity, bool> insideClips_;
+};
+
 }  // namespace
 #endif
 
@@ -4573,11 +4620,12 @@ Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector
   // basis, and each text content element's own value decides whether its cells receive events.
   const Transform2d entityFromDocumentTransform =
       LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry_, hit)).inverse();
+  TextHitFilter filter(registry_, hit, point);
   for (const Entity source : textEngine->textSourcesAtPosition(
            textRoot, entityFromDocumentTransform.transformPosition(point),
            instanceStyles ? &*instanceStyles : nullptr)) {
     const Entity content = instanceStyles ? instanceStyles->styleEntityFor(source) : source;
-    if (content != entt::null && TextReceivesPointerEvents(registry_, content)) {
+    if (filter.accepts(content)) {
       return content;
     }
   }

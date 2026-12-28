@@ -1201,4 +1201,20 @@ TEST_F(DonnerControllerTest, ClippedSpanDoesNotCoverTheLinkBelowIt) {
   EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#below", 1)), Optional(Eq("below")));
 }
 
+/// @test Where spans with different clips overlap, each character follows the clip of its own span.
+TEST_F(DonnerControllerTest, OverlappingSpansFollowTheirOwnClips) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <clipPath id="left"><rect width="80" height="100"/></clipPath>
+      <clipPath id="right"><rect x="80" width="320" height="100"/></clipPath>
+      <text y="40" font-size="20"><a id="below" href="#x" clip-path="url(#right)"><tspan x="40 120"
+        >HH</tspan></a><a id="above" href="#x" clip-path="url(#left)"><tspan x="40 120">HH</tspan
+        ><tspan x="40 120">HH</tspan></a></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#above", 0)), Optional(Eq("above")));
+  EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#above", 1)), Optional(Eq("below")));
+}
+
 }  // namespace donner::svg

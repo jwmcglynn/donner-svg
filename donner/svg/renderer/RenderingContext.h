@@ -269,7 +269,8 @@ public:
    * Find the text content element whose own text is under a point inside a hit `<text>`.
    *
    * \ref findIntersecting tests text on one box for the whole `<text>`. This narrows such a hit to
-   * the topmost character cell at the point whose element receives pointer events.
+   * the topmost character cell at the point whose element receives pointer events and is not
+   * clipped away there.
    *
    * @param hit Rendered entity returned by \ref findIntersecting for \p point.
    * @param point Point that was hit-tested, in document coordinates.
