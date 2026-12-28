@@ -393,6 +393,14 @@ struct ComputedTextComponent {
     BaselineShiftKeyword baselineShiftKeyword = BaselineShiftKeyword::Length;
     /// Element whose style supplies \ref baselineShift; null until resolved.
     entt::entity baselineShiftElement = entt::null;
+    /// A box of \ref baselineShiftElement that can declare a `baseline-shift`.
+    enum class BaselineShiftBox : uint8_t {
+      Element,      ///< The element's own box.
+      FirstLine,    ///< Its `::first-line` pseudo-element.
+      FirstLetter,  ///< Its `::first-letter` pseudo-element.
+    };
+    /// Box that declares \ref baselineShift.
+    BaselineShiftBox baselineShiftBox = BaselineShiftBox::Element;
 
     /// Unresolved baseline-shift values from ancestor tspan elements. Each entry is the ancestor's
     /// (baseline-shift keyword, baseline-shift Lengthd, font metrics). Layout engines

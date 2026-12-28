@@ -1983,17 +1983,21 @@ bool IsLineRelativeBaselineShift(SpanBaselineKeyword keyword) {
          keyword == SpanBaselineKeyword::Bottom;
 }
 
-/// A line-relative `baseline-shift` and the element that declares it.
+using BaselineShiftBox = components::ComputedTextComponent::TextSpan::BaselineShiftBox;
+
+/// A line-relative `baseline-shift` and the element and box that declare it.
 struct LineRelativeShift {
   SpanBaselineKeyword keyword;
   Entity element = entt::null;
+  BaselineShiftBox box = BaselineShiftBox::Element;
 };
 
 /// The line-relative shift that positions a span: its own, or its nearest ancestor's.
 std::optional<LineRelativeShift> FindLineRelativeShift(
     const components::ComputedTextComponent::TextSpan& span) {
   if (IsLineRelativeBaselineShift(span.baselineShiftKeyword)) {
-    return LineRelativeShift{span.baselineShiftKeyword, span.baselineShiftElement};
+    return LineRelativeShift{span.baselineShiftKeyword, span.baselineShiftElement,
+                             span.baselineShiftBox};
   }
   for (const auto& ancestor : span.ancestorBaselineShifts) {
     if (IsLineRelativeBaselineShift(ancestor.keyword)) {
@@ -2233,6 +2237,19 @@ std::size_t BaselineShiftPropertyIndex() {
   return kIndex;
 }
 
+/// The box of a span's element whose `baseline-shift` applies to the span.
+BaselineShiftBox FindBaselineShiftBox(const components::ComputedTextComponent::TextSpan& span,
+                                      bool pseudoOverridesBaselineShift) {
+  if (!pseudoOverridesBaselineShift) {
+    return BaselineShiftBox::Element;
+  }
+  const bool firstLetterDeclares =
+      span.hasFirstLetterPseudoStyle &&
+      (!span.hasFirstLinePseudoStyle ||
+       span.firstLetterOverrideMask.test(BaselineShiftPropertyIndex()));
+  return firstLetterDeclares ? BaselineShiftBox::FirstLetter : BaselineShiftBox::FirstLine;
+}
+
 void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::TextSpan& span,
                          Entity styleEntity, const PropertyRegistry& properties,
                          const TextStyleContext* styleContext, SpanMetricsCache& metrics,
@@ -2240,6 +2257,7 @@ void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::
   const BaselineShift shift = properties.baselineShift.get().value();
   span.baselineShift = shift.length;
   span.baselineShiftElement = styleEntity;
+  span.baselineShiftBox = FindBaselineShiftBox(span, pseudoOverridesBaselineShift);
   span.alignmentBaseline = ResolveAlignmentBaseline(registry, styleEntity, properties);
   span.baselineShiftKeyword = SpanBaselineKeyword::Length;
   span.ancestorBaselineShifts.clear();
@@ -11396,14 +11414,16 @@ private:
     LineExtent extent;
   };
 
-  /// Line index, then the line-relative element. An element without an identity is its own subtree.
-  using AlignedSubtreeKey = std::pair<size_t, uint64_t>;
+  /// Line index, then the line-relative element and its box. An element without an identity is its
+  /// own subtree.
+  using AlignedSubtreeKey = std::tuple<size_t, uint64_t, BaselineShiftBox>;
 
   static AlignedSubtreeKey alignedSubtreeKey(size_t line, const LineRelativeShift& shift,
                                              size_t spanIndex) {
-    return {line, shift.element != entt::null
-                      ? static_cast<uint64_t>(entt::to_integral(shift.element))
-                      : (uint64_t{1} << 32) + spanIndex};
+    return {line,
+            shift.element != entt::null ? static_cast<uint64_t>(entt::to_integral(shift.element))
+                                        : (uint64_t{1} << 32) + spanIndex,
+            shift.box};
   }
 
   /// Layout bounds of an inline box: the ascent and descent of its font, with leading.
@@ -11476,7 +11496,7 @@ private:
     for (const auto keyword :
          {SpanBaselineKeyword::Top, SpanBaselineKeyword::Bottom, SpanBaselineKeyword::Center}) {
       for (const auto& [key, subtree] : subtrees) {
-        LineExtent& line = lines.at(key.first);
+        LineExtent& line = lines.at(std::get<0>(key));
         const double excess =
             (subtree.extent.over - subtree.extent.under) - (line.over - line.under);
         if (subtree.keyword != keyword || !(excess > 0.0)) {
