@@ -8,12 +8,15 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/FileOffset.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/RelativeLengthMetrics.h"
 #include "donner/base/VectorSet.h"
 #include "donner/css/Color.h"
 #include "donner/css/Declaration.h"
@@ -262,6 +265,8 @@ public:
     std::shared_ptr<AnimationContextualWorkBudget> boundContextualWork_;
     std::shared_ptr<AnimationContextualWorkBudget> previousContext_;
     std::shared_ptr<AnimationContextualWorkBudget> previousBudget_;
+    bool hadRenderStyleWork_ = false;
+    StyleResourceBudget* previousRenderStyleWork_ = nullptr;
   };
 
   /**
@@ -809,6 +814,11 @@ public:
     TextDecoration firstLetterDecoration = TextDecoration::None;  ///< `::first-letter` decoration.
   };
 
+  /// Optional caller-supplied font-metric lookup for occurrence pseudo-style resolution so
+  /// repeated spans and `<use>` occurrences reuse the caller's font-metric cache.
+  using OccurrenceFontMetricsResolver =
+      std::function<FontMetrics(Entity, const PropertyRegistry&, const Box2d&)>;
+
   /**
    * Re-resolves `::first-line` and/or `::first-letter` pseudo-element overrides against a `<use>`
    * occurrence's style so relative font sizes, font-relative lengths, and `inherit` values evaluate
@@ -824,6 +834,7 @@ public:
    * @param firstLineMask Properties overridden by `::first-line` on this span.
    * @param firstLetterMask Properties overridden by `::first-letter` on this span.
    * @param outMeta Optional output for occurrence-resolved opacity and paint override flags.
+   * @param metricsResolver Optional cached font-metric resolver for effective pseudo properties.
    * @return Merged PropertyRegistry with pseudo overrides resolved against \p occurrenceStyle.
    */
   static PropertyRegistry resolveOccurrencePseudoStyle(
@@ -831,7 +842,23 @@ public:
       const PropertyRegistry& occurrenceStyle, bool hasFirstLine, bool hasFirstLetter,
       const std::bitset<PropertyRegistry::numProperties()>& firstLineMask,
       const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask,
-      OccurrencePseudoMetadata* outMeta = nullptr);
+      OccurrencePseudoMetadata* outMeta = nullptr,
+      const OccurrenceFontMetricsResolver* metricsResolver = nullptr);
+
+  /**
+   * Same as \ref resolveOccurrencePseudoStyle, except it charges the base registry copy against
+   * the active render operation's \ref StyleResourceBudget when inside an
+   * \ref StyleResourceBudget::ActiveRegistryScope (falling back to the document's budget for
+   * standalone callers) before copying \p occurrenceStyle, and returns `std::nullopt` without
+   * copying when rejected or when no pseudo styles exist.
+   */
+  static std::optional<PropertyRegistry> tryResolveOccurrencePseudoStyle(
+      Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
+      const PropertyRegistry& occurrenceStyle, bool hasFirstLine, bool hasFirstLetter,
+      const std::bitset<PropertyRegistry::numProperties()>& firstLineMask,
+      const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask,
+      OccurrencePseudoMetadata* outMeta = nullptr,
+      const OccurrenceFontMetricsResolver* metricsResolver = nullptr);
 
   /**
    * Computes the style for all entities in the registry.
@@ -1080,6 +1107,12 @@ public:
 
   /// Comparable order inputs for local geometry and paint, or nullopt for a nonlocal style.
   static std::optional<uint32_t> retainedStyleOrder(const Registry& registry, Entity entity);
+
+  /// Returns true if \p entity is a `<textPath>` whose subtree cannot participate in
+  /// `::first-letter` (invalid nesting, missing source, or unresolved/empty target geometry).
+  static bool isHiddenTextPathForFirstLetter(
+      Registry& registry, Entity entity,
+      std::unordered_map<Entity, bool>* usablePathCache = nullptr);
 
   /**
    * Invalidate the full style and reparse attributes.

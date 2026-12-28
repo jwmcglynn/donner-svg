@@ -17,6 +17,7 @@
 
 #include "donner/base/PathOps.h"
 #include "donner/base/RcString.h"
+#include "donner/base/Utf8.h"
 #include "donner/base/Utils.h"
 #include "donner/base/parser/LengthParser.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -80,7 +81,10 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
+#include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextInvalidation.h"
+#include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/components/text/TextSystem.h"
 #include "donner/svg/core/CssTransform.h"
@@ -90,6 +94,7 @@
 #include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/RetainedRenderTreeUpdate.h"
+#include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg::components {
@@ -241,6 +246,42 @@ void ClearComputedClipPaths(Registry& registry) {
   registry.clear<ComputedClipPathsComponent>();
   registry.clear<SharedClipGeometryComponent>();
   registry.clear<SharedClipPathsComponent>();
+}
+
+bool PaintMayReferencePattern(const Property<PaintServer, PropertyCascade::PaintInherit>& prop) {
+  if (!prop.isSpecified()) {
+    return false;
+  }
+  if (prop.state == PropertyState::Inherit || prop.state == PropertyState::ExplicitUnset ||
+      prop.state == PropertyState::PendingSubstitution) {
+    return true;
+  }
+  const auto paint = prop.get();
+  return paint &&
+         (paint->is<PaintServer::ElementReference>() || paint->is<PaintServer::ContextFill>() ||
+          paint->is<PaintServer::ContextStroke>());
+}
+
+bool HasPotentialPseudoPatternPaint(const PropertyRegistry& raw) {
+  return PaintMayReferencePattern(raw.fill) || PaintMayReferencePattern(raw.stroke) ||
+         raw.unparsedProperties.contains("fill") || raw.unparsedProperties.contains("stroke");
+}
+
+const ComputedTextComponent::TextSpan::PseudoPropertyMask& PseudoPaintOnlyMask() {
+  static const ComputedTextComponent::TextSpan::PseudoPropertyMask kMask = []() {
+    ComputedTextComponent::TextSpan::PseudoPropertyMask mask;
+    PropertyRegistry proto;
+    const auto tuple = proto.allProperties();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+      const void* ptr = static_cast<const void*>(&std::get<index.value>(tuple));
+      if (ptr == static_cast<const void*>(&proto.fill) ||
+          ptr == static_cast<const void*>(&proto.stroke)) {
+        mask.set(index.value);
+      }
+    });
+    return mask;
+  }();
+  return kMask;
 }
 
 class RenderingContextImpl {
@@ -825,6 +866,7 @@ public:
 
   /// Records a direct `url(#...)` pattern reference on a text span.
   void collectDirectSpanPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
+                                ShadowBranchType branch,
                                 const PaintServer::ElementReference& elementRef,
                                 TextSpanWalk& walk) {
     const auto resolved = elementRef.reference.resolve(registry_);
@@ -840,8 +882,6 @@ public:
                            SpanPatternKey(pattern, forStroke, SpanPatternSource::OwnReference))) {
       return;
     }
-    const ShadowBranchType branch =
-        forStroke ? ShadowBranchType::OffscreenStroke : ShadowBranchType::OffscreenFill;
     walk.patterns.push_back(SpanPatternPaint{
         PaintResolvedReference{*resolved, elementRef.fallback,
                                instantiateSpanPatternSubtree(styleEntity, dataEntity, branch),
@@ -867,6 +907,185 @@ public:
     walk.patterns.push_back(SpanPatternPaint{*contextRef, forStroke, source});
   }
 
+  void collectSpanPaintPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
+                               ShadowBranchType branch, const PaintServer& paint,
+                               TextSpanWalk& walk) {
+    if (paint.is<PaintServer::ElementReference>()) {
+      collectDirectSpanPattern(styleEntity, dataEntity, forStroke, branch,
+                               paint.get<PaintServer::ElementReference>(), walk);
+      return;
+    }
+    if (paint.is<PaintServer::ContextFill>()) {
+      collectContextSpanPattern(forStroke, SpanPatternSource::ContextFill, walk.spanContextFill,
+                                walk);
+      return;
+    }
+    if (paint.is<PaintServer::ContextStroke>()) {
+      collectContextSpanPattern(forStroke, SpanPatternSource::ContextStroke, walk.spanContextStroke,
+                                walk);
+    }
+  }
+
+  void collectPseudoPaintPair(Entity styleRootEntity, Entity textRootDataEntity,
+                              const PropertyRegistry& props, bool checkFill, bool checkStroke,
+                              ShadowBranchType fillBranch, ShadowBranchType strokeBranch,
+                              TextSpanWalk& walk) {
+    if (checkFill) {
+      if (const auto fill = props.fill.get()) {
+        collectSpanPaintPattern(styleRootEntity, textRootDataEntity, /*forStroke=*/false,
+                                fillBranch, *fill, walk);
+      }
+    }
+    if (checkStroke) {
+      if (const auto stroke = props.stroke.get()) {
+        collectSpanPaintPattern(styleRootEntity, textRootDataEntity, /*forStroke=*/true,
+                                strokeBranch, *stroke, walk);
+      }
+    }
+  }
+
+  /// Returns the cached set of participating `::first-letter` source entities for
+  /// \p textRootDataEntity, or null if no `ComputedTextComponent` exists yet. The returned pointer
+  /// aliases `firstLetterSourceCache_` and must not outlive this instantiator.
+  const std::unordered_set<Entity>* firstLetterSourcesForRoot(Entity textRootDataEntity)
+      UTILS_LIFETIME_BOUND {
+    const auto* computed = registry_.try_get<ComputedTextComponent>(textRootDataEntity);
+    if (computed == nullptr) {
+      return nullptr;
+    }
+    auto [it, inserted] = firstLetterSourceCache_.try_emplace(textRootDataEntity);
+    if (inserted) {
+      for (const auto& span : computed->spans) {
+        if (span.hasFirstLetterPseudoStyle) {
+          it->second.insert(span.sourceEntity);
+        }
+      }
+    }
+    return &it->second;
+  }
+
+  void collectOccurrenceDescendantFirstLetterPatterns(
+      Entity parent, Entity styleRootEntity, Entity textRootDataEntity,
+      const ComputedTextPseudoStylesComponent& pseudo,
+      const ComputedTextComponent::TextSpan::PseudoPropertyMask& allMask,
+      const std::unordered_set<Entity>* participatingSources, TextSpanWalk& walk) {
+    if (walk.patterns.size() >= kMaxSpanPatternPaints) {
+      return;
+    }
+    for (Entity cur = registry_.get<donner::components::TreeComponent>(parent).firstChild();
+         cur != entt::null;
+         cur = registry_.get<donner::components::TreeComponent>(cur).nextSibling()) {
+      const auto* shadow = registry_.try_get<ShadowEntityComponent>(cur);
+      const Entity dataCur = shadow != nullptr ? shadow->lightEntity : cur;
+      const auto* occStyle = registry_.try_get<ComputedStyleComponent>(cur);
+      if (occStyle != nullptr && occStyle->properties() &&
+          occStyle->properties()->display.get().value() != Display::None &&
+          (participatingSources == nullptr || participatingSources->contains(dataCur))) {
+        StyleSystem::OccurrencePseudoMetadata letterMeta;
+        const std::optional<PropertyRegistry> occFirstLetter =
+            StyleSystem::tryResolveOccurrencePseudoStyle(
+                registry_, textRootDataEntity, dataCur, cur, *occStyle->properties(),
+                /*hasFirstLine=*/pseudo.firstLineRaw != nullptr, /*hasFirstLetter=*/true, allMask,
+                allMask, &letterMeta);
+        if (occFirstLetter.has_value()) {
+          collectPseudoPaintPair(cur, dataCur, *occFirstLetter, letterMeta.overridesFill,
+                                 letterMeta.overridesStroke,
+                                 ShadowBranchType::OffscreenFirstLetterFill,
+                                 ShadowBranchType::OffscreenFirstLetterStroke, walk);
+        }
+      }
+      collectOccurrenceDescendantFirstLetterPatterns(cur, styleRootEntity, textRootDataEntity,
+                                                     pseudo, allMask, participatingSources, walk);
+    }
+  }
+
+  void collectOccurrenceFirstLetterPatterns(
+      Entity styleRootEntity, Entity textRootDataEntity, const PropertyRegistry& occProperties,
+      const ComputedTextPseudoStylesComponent& pseudo,
+      const ComputedTextComponent::TextSpan::PseudoPropertyMask& allMask, TextSpanWalk& walk) {
+    const std::unordered_set<Entity>* participatingSources =
+        firstLetterSourcesForRoot(textRootDataEntity);
+    if (participatingSources == nullptr || participatingSources->contains(textRootDataEntity)) {
+      StyleSystem::OccurrencePseudoMetadata letterMeta;
+      const std::optional<PropertyRegistry> occFirstLetter =
+          StyleSystem::tryResolveOccurrencePseudoStyle(
+              registry_, textRootDataEntity, textRootDataEntity, styleRootEntity, occProperties,
+              /*hasFirstLine=*/pseudo.firstLineRaw != nullptr, /*hasFirstLetter=*/true, allMask,
+              allMask, &letterMeta);
+      if (occFirstLetter.has_value()) {
+        collectPseudoPaintPair(styleRootEntity, textRootDataEntity, *occFirstLetter,
+                               letterMeta.overridesFill, letterMeta.overridesStroke,
+                               ShadowBranchType::OffscreenFirstLetterFill,
+                               ShadowBranchType::OffscreenFirstLetterStroke, walk);
+      }
+    }
+    if (participatingSources == nullptr || !participatingSources->empty()) {
+      collectOccurrenceDescendantFirstLetterPatterns(styleRootEntity, styleRootEntity,
+                                                     textRootDataEntity, pseudo, allMask,
+                                                     participatingSources, walk);
+    }
+  }
+
+  void collectOccurrencePseudoPatterns(Entity styleRootEntity, Entity textRootDataEntity,
+                                       const ComputedTextPseudoStylesComponent& pseudo,
+                                       TextSpanWalk& walk) {
+    const auto* occStyle = registry_.try_get<ComputedStyleComponent>(styleRootEntity);
+    if (occStyle == nullptr || !occStyle->properties()) {
+      return;
+    }
+    const ComputedTextComponent::TextSpan::PseudoPropertyMask& paintMask = PseudoPaintOnlyMask();
+    const ComputedTextComponent::TextSpan::PseudoPropertyMask emptyMask;
+    const bool lineMayUsePattern =
+        pseudo.firstLineRaw && HasPotentialPseudoPatternPaint(*pseudo.firstLineRaw);
+    if (lineMayUsePattern) {
+      StyleSystem::OccurrencePseudoMetadata lineMeta;
+      const std::optional<PropertyRegistry> occFirstLine =
+          StyleSystem::tryResolveOccurrencePseudoStyle(
+              registry_, textRootDataEntity, textRootDataEntity, styleRootEntity,
+              *occStyle->properties(), /*hasFirstLine=*/true, /*hasFirstLetter=*/false, paintMask,
+              emptyMask, &lineMeta);
+      if (occFirstLine.has_value()) {
+        collectPseudoPaintPair(styleRootEntity, textRootDataEntity, *occFirstLine,
+                               lineMeta.overridesFill, lineMeta.overridesStroke,
+                               ShadowBranchType::OffscreenFirstLineFill,
+                               ShadowBranchType::OffscreenFirstLineStroke, walk);
+      }
+    }
+    if (pseudo.firstLetterRaw &&
+        (lineMayUsePattern || HasPotentialPseudoPatternPaint(*pseudo.firstLetterRaw))) {
+      collectOccurrenceFirstLetterPatterns(styleRootEntity, textRootDataEntity,
+                                           *occStyle->properties(), pseudo, paintMask, walk);
+    }
+  }
+
+  /// Records any pattern referenced by `::first-line` or `::first-letter` pseudo-element paints
+  /// for the text root owning \p walkRoot so its tile is staged before drawing.
+  void collectPseudoSpanPatterns(Entity walkRoot, Entity textSpanRoot, TextSpanWalk& walk) {
+    const Entity textRootStyle = textSpanRoot != entt::null ? textSpanRoot : walkRoot;
+    const auto* rootShadow = registry_.try_get<ShadowEntityComponent>(textRootStyle);
+    const Entity textRootData = rootShadow != nullptr ? rootShadow->lightEntity : textRootStyle;
+    const auto* pseudo = registry_.try_get<ComputedTextPseudoStylesComponent>(textRootData);
+    if (pseudo == nullptr) {
+      return;
+    }
+    if (rootShadow != nullptr) {
+      collectOccurrencePseudoPatterns(textRootStyle, textRootData, *pseudo, walk);
+      return;
+    }
+    if (pseudo->firstLine) {
+      collectPseudoPaintPair(
+          textRootData, textRootData, *pseudo->firstLine, pseudo->firstLine->fill.isSpecified(),
+          pseudo->firstLine->stroke.isSpecified(), ShadowBranchType::OffscreenFirstLineFill,
+          ShadowBranchType::OffscreenFirstLineStroke, walk);
+    }
+    if (pseudo->firstLetter) {
+      collectPseudoPaintPair(
+          textRootData, textRootData, *pseudo->firstLetter, pseudo->firstLetter->fill.isSpecified(),
+          pseudo->firstLetter->stroke.isSpecified(), ShadowBranchType::OffscreenFirstLetterFill,
+          ShadowBranchType::OffscreenFirstLetterStroke, walk);
+    }
+  }
+
   /// Records the pattern that \p styleEntity's own fill or stroke references (directly or via
   /// `context-fill` / `context-stroke`) in \p walk, and instantiates its tile content if needed,
   /// unless the instance's own paint or an earlier span of the walk already stages that exact
@@ -882,20 +1101,9 @@ public:
     if (!paint.has_value()) {
       return;
     }
-    if (paint->is<PaintServer::ElementReference>()) {
-      collectDirectSpanPattern(styleEntity, dataEntity, forStroke,
-                               paint->get<PaintServer::ElementReference>(), walk);
-      return;
-    }
-    if (paint->is<PaintServer::ContextFill>()) {
-      collectContextSpanPattern(forStroke, SpanPatternSource::ContextFill, walk.spanContextFill,
-                                walk);
-      return;
-    }
-    if (paint->is<PaintServer::ContextStroke>()) {
-      collectContextSpanPattern(forStroke, SpanPatternSource::ContextStroke, walk.spanContextStroke,
-                                walk);
-    }
+    const ShadowBranchType branch =
+        forStroke ? ShadowBranchType::OffscreenStroke : ShadowBranchType::OffscreenFill;
+    collectSpanPaintPattern(styleEntity, dataEntity, forStroke, branch, *paint, walk);
   }
 
   bool isSpanOccurrenceHidden(Entity cur, Entity dataCur, bool parentHidden) const {
@@ -984,6 +1192,9 @@ public:
     walk.spanContextStroke = instance->spanContextStroke;
     const Entity walkRoot =
         registry_.all_of<ShadowEntityComponent>(treeEntity) ? treeEntity : dataHandle.entity();
+    if (walk.collectsPatterns) {
+      collectPseudoSpanPatterns(walkRoot, instance->textSpanRoot, walk);
+    }
     walkTextSpans(walkRoot, walk);
 
     if (!walk.patterns.empty()) {
@@ -2421,6 +2632,8 @@ private:
   Entity currentTextSpanRoot_ = entt::null;
   /// The last entity rendered in the tree being traversed, not counting its offscreen content.
   Entity lastRenderedEntity_ = entt::null;
+  /// Cached participating `::first-letter` source entities per text root for this pass.
+  std::unordered_map<Entity, std::unordered_set<Entity>> firstLetterSourceCache_;
   /// Root of the offscreen subtree, such as pattern or marker content, being instantiated.
   Entity offscreenRoot_ = entt::null;
   /// Holds the current paint servers for resolving the `context-fill` and `context-stroke` paint
@@ -4022,7 +4235,337 @@ bool RenderingContext::setMedia(const css::MediaSettings& settings,
 // 8. Resolve filter references
 namespace {
 
+std::optional<PaintServer> PseudoLayerPaint(const std::shared_ptr<const PropertyRegistry>& props,
+                                            bool forStroke) {
+  if (!props) {
+    return std::nullopt;
+  }
+  const auto& prop = forStroke ? props->stroke : props->fill;
+  return prop.isSpecified() ? prop.get() : std::nullopt;
+}
+
+Entity FindAncestorTextWithPseudoStyles(const Registry& registry, Entity lightEntity) {
+  for (Entity cur = lightEntity; cur != entt::null;) {
+    if (registry.all_of<ComputedTextPseudoStylesComponent>(cur)) {
+      return cur;
+    }
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(cur);
+    cur = tree ? tree->parent() : entt::null;
+  }
+  return entt::null;
+}
+
+bool HasNonWhitespaceChars(std::string_view text) {
+  return std::any_of(text.begin(), text.end(), [](unsigned char ch) {
+    return ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' && ch != '\f' && ch != '\v';
+  });
+}
+
+bool IsHiddenByConditionalForFirstLetterScan(const Registry& registry, Entity cur) {
+  const auto* conditional = registry.try_get<ConditionalProcessingComponent>(cur);
+  if (!conditional) {
+    return false;
+  }
+  const auto* documentContext = registry.ctx().find<SVGDocumentContext>();
+  const ConditionalProcessingContext context =
+      documentContext
+          ? ConditionalProcessingContext{.userLanguages = documentContext->userLanguages,
+                                         .supportedExtensions =
+                                             documentContext->supportedExtensions}
+          : ConditionalProcessingContext{};
+  return !EvaluateConditionalProcessing(*conditional, context);
+}
+
+/// Per-pass cache sharing first-letter candidates and referenced `<textPath>` usability.
+struct FirstLetterScanCache {
+  std::unordered_map<Entity, std::unordered_set<Entity>> candidates;
+  std::unordered_map<Entity, bool> usablePaths;
+};
+
+bool IsHiddenForFirstLetterScan(Registry& registry, Entity cur, bool isRoot,
+                                FirstLetterScanCache& cache) {
+  if ((!isRoot && registry.all_of<TextRootComponent>(cur)) ||
+      IsHiddenByConditionalForFirstLetterScan(registry, cur) ||
+      StyleSystem::isHiddenTextPathForFirstLetter(registry, cur, &cache.usablePaths)) {
+    return true;
+  }
+  const auto* style = registry.try_get<ComputedStyleComponent>(cur);
+  return style && style->properties() &&
+         style->properties()->display.get().value() == Display::None;
+}
+
+struct FirstLetterCandidateState {
+  bool foundStart = false;
+  bool foundLetter = false;
+  bool inLeadingPunctuation = false;
+  bool done = false;
+  GraphemeBreaker graphemeBreaker;
+};
+
+bool IsFirstLetterScanWhitespace(char32_t cp) {
+  return cp == U' ' || cp == U'\t' || cp == U'\r' || cp == U'\n' || cp == U'\f' || cp == U'\v' ||
+         cp == 0x00A0;
+}
+
+bool IsFirstLetterScanBidiControl(char32_t cp) {
+  return cp == 0x061C || cp == 0x200E || cp == 0x200F || (cp >= 0x202A && cp <= 0x202E) ||
+         (cp >= 0x2066 && cp <= 0x2069);
+}
+
+bool PreservesNewlinesForFirstLetterScan(const Registry& registry, Entity cur) {
+  const auto* style = registry.try_get<ComputedStyleComponent>(cur);
+  if (!style || !style->properties()) {
+    return false;
+  }
+  const auto& prop = style->properties()->whiteSpace;
+  return prop.isSpecified() && PreservesSegmentBreaks(prop.getOr(WhiteSpace::Normal));
+}
+
+bool StepFirstLetterCandidateBeforeLetter(char32_t cp, FirstLetterCandidateState& state) {
+  if (IsFirstLetterScanWhitespace(cp)) {
+    if (state.foundStart) {
+      state.done = true;
+    }
+    return false;
+  }
+  state.foundStart = true;
+  const bool breaks = state.graphemeBreaker.breakBefore(cp);
+  if (state.inLeadingPunctuation && !breaks) {
+    return true;
+  }
+  if (IsFirstLetterPunctuation(cp)) {
+    state.inLeadingPunctuation = true;
+    return true;
+  }
+  state.inLeadingPunctuation = false;
+  state.foundLetter = true;
+  return true;
+}
+
+bool StepFirstLetterCandidateAfterLetter(char32_t cp, FirstLetterCandidateState& state) {
+  if (IsFirstLetterScanWhitespace(cp)) {
+    state.done = true;
+    return false;
+  }
+  if (!state.graphemeBreaker.breakBefore(cp)) {
+    return true;
+  }
+  if (IsFirstLetterPunctuation(cp)) {
+    return true;
+  }
+  state.done = true;
+  return false;
+}
+
+bool StepFirstLetterCandidateCodepoint(char32_t cp, bool preservesNewlines,
+                                       FirstLetterCandidateState& state) {
+  if (preservesNewlines && (cp == U'\n' || cp == U'\r')) {
+    state.done = true;
+    return false;
+  }
+  if (IsFirstLetterScanBidiControl(cp)) {
+    return false;
+  }
+  return state.foundLetter ? StepFirstLetterCandidateAfterLetter(cp, state)
+                           : StepFirstLetterCandidateBeforeLetter(cp, state);
+}
+
+void ScanDirectTextForFirstLetter(const Registry& registry, Entity cur, std::string_view slice,
+                                  std::unordered_set<Entity>& out,
+                                  FirstLetterCandidateState& state) {
+  if (state.done || slice.empty()) {
+    return;
+  }
+  if (registry.all_of<TextPathComponent>(cur)) {
+    if (HasNonWhitespaceChars(slice)) {
+      out.insert(cur);
+    }
+    return;
+  }
+  const bool preservesNewlines = PreservesNewlinesForFirstLetterScan(registry, cur);
+  bool matched = false;
+  for (std::size_t offset = 0; offset < slice.size() && !state.done;) {
+    const auto [cp, len] = Utf8::NextCodepoint(slice.substr(offset));
+    if (StepFirstLetterCandidateCodepoint(cp, preservesNewlines, state)) {
+      matched = true;
+    }
+    offset += static_cast<std::size_t>(len);
+  }
+  if (matched) {
+    out.insert(cur);
+  }
+}
+
+void ScanTextChunkRange(const Registry& registry, Entity cur, const TextComponent& text,
+                        std::size_t begin, std::size_t end, std::unordered_set<Entity>& out,
+                        FirstLetterCandidateState& state) {
+  for (std::size_t i = begin; i < end && !state.done; ++i) {
+    ScanDirectTextForFirstLetter(registry, cur, text.textChunks[i], out, state);
+  }
+}
+
+void CollectFirstLetterCandidatesRecursive(Registry& registry, Entity cur, bool isRoot,
+                                           std::unordered_set<Entity>& out,
+                                           FirstLetterCandidateState& state,
+                                           FirstLetterScanCache& cache) {
+  if (state.done || IsHiddenForFirstLetterScan(registry, cur, isRoot, cache)) {
+    return;
+  }
+  const auto* text = registry.try_get<TextComponent>(cur);
+  if (!text) {
+    return;
+  }
+  if (text->textChunks.empty()) {
+    ScanDirectTextForFirstLetter(registry, cur, text->text, out, state);
+  }
+  std::size_t chunkBegin = 0;
+  ForAllChildrenSplittingText(EntityHandle(registry, cur), [&](EntityHandle child) {
+    if (state.done) {
+      return;
+    }
+    const std::size_t chunkEnd = FirstChunkAfterChild(*text, child, chunkBegin);
+    ScanTextChunkRange(registry, cur, *text, chunkBegin, chunkEnd, out, state);
+    CollectFirstLetterCandidatesRecursive(registry, child.entity(), /*isRoot=*/false, out, state,
+                                          cache);
+    chunkBegin = chunkEnd;
+  });
+  ScanTextChunkRange(registry, cur, *text, chunkBegin, text->textChunks.size(), out, state);
+}
+
+/// Returns the cached set of light-tree entities that may participate in `::first-letter` for
+/// \p textRootEntity. The returned reference aliases an entry stored in \p cache and must not
+/// outlive \p cache or survive rehashes of \p cache.
+const std::unordered_set<Entity>& GetFirstLetterCandidateEntities(
+    Registry& registry, Entity textRootEntity, FirstLetterScanCache& cache UTILS_LIFETIME_BOUND) {
+  auto [it, inserted] = cache.candidates.try_emplace(textRootEntity);
+  if (!inserted) {
+    return it->second;
+  }
+  if (const auto* computed = registry.try_get<ComputedTextComponent>(textRootEntity)) {
+    for (const auto& span : computed->spans) {
+      if (span.hasFirstLetterPseudoStyle) {
+        it->second.insert(span.sourceEntity);
+      }
+    }
+    return it->second;
+  }
+  FirstLetterCandidateState state;
+  CollectFirstLetterCandidatesRecursive(registry, textRootEntity, /*isRoot=*/true, it->second,
+                                        state, cache);
+  return it->second;
+}
+
+bool SpanSourceParticipatesInFirstLetter(Registry& registry, Entity textRootEntity,
+                                         Entity spanSourceEntity, FirstLetterScanCache& cache) {
+  return GetFirstLetterCandidateEntities(registry, textRootEntity, cache)
+      .contains(spanSourceEntity);
+}
+
+void InstantiateOccurrenceFirstLinePaintTrees(Registry& registry, Entity entity,
+                                              Entity spanSourceEntity, Entity textRootEntity,
+                                              const PropertyRegistry& properties,
+                                              const ComputedTextPseudoStylesComponent& pseudo,
+                                              bool lineMayUsePattern,
+                                              ParseWarningSink& warningSink) {
+  if (spanSourceEntity != textRootEntity || !lineMayUsePattern) {
+    InstantiatePaintShadowTree(registry, entity, ShadowBranchType::OffscreenFirstLineFill,
+                               std::nullopt, warningSink);
+    InstantiatePaintShadowTree(registry, entity, ShadowBranchType::OffscreenFirstLineStroke,
+                               std::nullopt, warningSink);
+    return;
+  }
+  const ComputedTextComponent::TextSpan::PseudoPropertyMask emptyMask;
+  StyleSystem::OccurrencePseudoMetadata lineMeta;
+  const std::optional<PropertyRegistry> occFirstLine = StyleSystem::tryResolveOccurrencePseudoStyle(
+      registry, textRootEntity, textRootEntity, entity, properties, /*hasFirstLine=*/true,
+      /*hasFirstLetter=*/false, PseudoPaintOnlyMask(), emptyMask, &lineMeta);
+  InstantiatePaintShadowTree(
+      registry, entity, ShadowBranchType::OffscreenFirstLineFill,
+      occFirstLine && lineMeta.overridesFill ? occFirstLine->fill.get() : std::nullopt,
+      warningSink);
+  InstantiatePaintShadowTree(
+      registry, entity, ShadowBranchType::OffscreenFirstLineStroke,
+      occFirstLine && lineMeta.overridesStroke ? occFirstLine->stroke.get() : std::nullopt,
+      warningSink);
+}
+
+void InstantiateOccurrenceFirstLetterPaintTrees(
+    Registry& registry, Entity entity, Entity spanSourceEntity, Entity textRootEntity,
+    const PropertyRegistry& properties, const ComputedTextPseudoStylesComponent& pseudo,
+    bool lineMayUsePattern, FirstLetterScanCache& firstLetterCache, ParseWarningSink& warningSink) {
+  const bool letterMayUsePattern =
+      pseudo.firstLetterRaw &&
+      (lineMayUsePattern || HasPotentialPseudoPatternPaint(*pseudo.firstLetterRaw));
+  if (!letterMayUsePattern || !SpanSourceParticipatesInFirstLetter(
+                                  registry, textRootEntity, spanSourceEntity, firstLetterCache)) {
+    InstantiatePaintShadowTree(registry, entity, ShadowBranchType::OffscreenFirstLetterFill,
+                               std::nullopt, warningSink);
+    InstantiatePaintShadowTree(registry, entity, ShadowBranchType::OffscreenFirstLetterStroke,
+                               std::nullopt, warningSink);
+    return;
+  }
+  const ComputedTextComponent::TextSpan::PseudoPropertyMask& paintMask = PseudoPaintOnlyMask();
+  StyleSystem::OccurrencePseudoMetadata letterMeta;
+  const std::optional<PropertyRegistry> occFirstLetter =
+      StyleSystem::tryResolveOccurrencePseudoStyle(
+          registry, textRootEntity, spanSourceEntity, entity, properties,
+          /*hasFirstLine=*/pseudo.firstLineRaw != nullptr, /*hasFirstLetter=*/true, paintMask,
+          paintMask, &letterMeta);
+  InstantiatePaintShadowTree(
+      registry, entity, ShadowBranchType::OffscreenFirstLetterFill,
+      occFirstLetter && letterMeta.overridesFill ? occFirstLetter->fill.get() : std::nullopt,
+      warningSink);
+  InstantiatePaintShadowTree(
+      registry, entity, ShadowBranchType::OffscreenFirstLetterStroke,
+      occFirstLetter && letterMeta.overridesStroke ? occFirstLetter->stroke.get() : std::nullopt,
+      warningSink);
+}
+
+void InstantiateOccurrencePseudoPaintTrees(Registry& registry, Entity entity,
+                                           Entity spanSourceEntity, Entity textRootEntity,
+                                           const PropertyRegistry& properties,
+                                           FirstLetterScanCache& firstLetterCache,
+                                           ParseWarningSink& warningSink) {
+  const auto& pseudo = registry.get<ComputedTextPseudoStylesComponent>(textRootEntity);
+  const bool lineMayUsePattern =
+      pseudo.firstLineRaw && HasPotentialPseudoPatternPaint(*pseudo.firstLineRaw);
+  InstantiateOccurrenceFirstLinePaintTrees(registry, entity, spanSourceEntity, textRootEntity,
+                                           properties, pseudo, lineMayUsePattern, warningSink);
+  InstantiateOccurrenceFirstLetterPaintTrees(registry, entity, spanSourceEntity, textRootEntity,
+                                             properties, pseudo, lineMayUsePattern,
+                                             firstLetterCache, warningSink);
+}
+
+void InstantiateTextPseudoPaintTrees(Registry& registry, Entity entity,
+                                     const PropertyRegistry& properties,
+                                     FirstLetterScanCache& firstLetterCache,
+                                     ParseWarningSink& warningSink) {
+  if (const auto* shadow = registry.try_get<ShadowEntityComponent>(entity)) {
+    const Entity textRoot = FindAncestorTextWithPseudoStyles(registry, shadow->lightEntity);
+    if (textRoot != entt::null) {
+      InstantiateOccurrencePseudoPaintTrees(registry, entity, shadow->lightEntity, textRoot,
+                                            properties, firstLetterCache, warningSink);
+    }
+    return;
+  }
+  const auto* pseudoStyles = registry.try_get<ComputedTextPseudoStylesComponent>(entity);
+  InstantiatePaintShadowTree(
+      registry, entity, ShadowBranchType::OffscreenFirstLineFill,
+      pseudoStyles ? PseudoLayerPaint(pseudoStyles->firstLine, false) : std::nullopt, warningSink);
+  InstantiatePaintShadowTree(
+      registry, entity, ShadowBranchType::OffscreenFirstLineStroke,
+      pseudoStyles ? PseudoLayerPaint(pseudoStyles->firstLine, true) : std::nullopt, warningSink);
+  InstantiatePaintShadowTree(
+      registry, entity, ShadowBranchType::OffscreenFirstLetterFill,
+      pseudoStyles ? PseudoLayerPaint(pseudoStyles->firstLetter, false) : std::nullopt,
+      warningSink);
+  InstantiatePaintShadowTree(
+      registry, entity, ShadowBranchType::OffscreenFirstLetterStroke,
+      pseudoStyles ? PseudoLayerPaint(pseudoStyles->firstLetter, true) : std::nullopt, warningSink);
+}
+
 void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSink) {
+  FirstLetterScanCache firstLetterCache;
   for (auto view = registry.view<ComputedStyleComponent>(); auto entity : view) {
     auto [styleComponent] = view.get(entity);
 
@@ -4034,6 +4577,7 @@ void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSi
     InstantiatePaintShadowTree(registry, entity, ShadowBranchType::OffscreenStroke,
                                StyleSystem::localPaintForInstantiation(styleComponent, true),
                                warningSink);
+    InstantiateTextPseudoPaintTrees(registry, entity, properties, firstLetterCache, warningSink);
     InstantiateMaskShadowTree(registry, entity, properties.firstMaskUrlReference(), warningSink);
     InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerStart,
                                 properties.markerStart.get(), warningSink);

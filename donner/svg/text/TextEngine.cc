@@ -1045,40 +1045,552 @@ void ResolveBidiEmbeddings(Registry& registry, Entity styleEntity,
  * rather than one per span. This bounds the spans only: each element's computed style still holds
  * its own copy of an inherited list, and the sharing does not reach across text elements.
  */
+std::size_t SaturatingAddSize(std::size_t a, std::size_t b) {
+  return a > std::numeric_limits<std::size_t>::max() - b ? std::numeric_limits<std::size_t>::max()
+                                                         : a + b;
+}
+
+std::size_t FontFamilyListBytes(const SmallVector<RcString, 1>& families) {
+  std::size_t bytes = sizeof(SmallVector<RcString, 1>);
+  const std::size_t maxItems = std::numeric_limits<std::size_t>::max() / sizeof(RcString);
+  const std::size_t arrayBytes = families.capacity() > maxItems
+                                     ? std::numeric_limits<std::size_t>::max()
+                                     : families.capacity() * sizeof(RcString);
+  bytes = SaturatingAddSize(bytes, arrayBytes);
+  for (const RcString& family : families) {
+    bytes = SaturatingAddSize(bytes, family.size());
+  }
+  return bytes;
+}
+
+}  // namespace
+
+/// Bounded per-engine cache of immutable pseudo font-family lists, canonical measured font metrics,
+/// and resolved span faces shared across `<use>` occurrences and repeated layouts.
+struct text_engine_detail::PseudoFontCache {
+  static constexpr std::size_t kMaxEntries = 2048;
+
+  struct ResolvedPseudoMetrics {
+    std::shared_ptr<const FontMetrics> fontMetrics;
+    Lengthd resolvedFontSize;
+    std::optional<double> pseudoLineHeightPx;
+  };
+
+  struct CanonicalMetricsKey {
+    const SmallVector<RcString, 1>* fontFamilies = nullptr;
+    double fontSizeValue = 0.0;
+    Lengthd::Unit fontSizeUnit = Lengthd::Unit::None;
+    double authoredFontSizeValue = 0.0;
+    Lengthd::Unit authoredFontSizeUnit = Lengthd::Unit::None;
+    LineHeight::Kind lineHeightKind = LineHeight::Kind::Normal;
+    double lineHeightValue = 0.0;
+    Lengthd::Unit lineHeightUnit = Lengthd::Unit::None;
+    int fontWeight = 400;
+    FontStyle fontStyle = FontStyle::Normal;
+    int fontStretch = 100;
+    bool fontOpticalSizing = true;
+    bool hasFontSizeAdjust = false;
+    double fontSizeAdjust = 0.0;
+    WritingMode writingMode = WritingMode::HorizontalTb;
+    TextOrientation textOrientation = TextOrientation::Mixed;
+    bool measured = true;
+    bool operator==(const CanonicalMetricsKey&) const = default;
+  };
+
+  struct EngineMetricsKey {
+    CanonicalMetricsKey canonical;
+    const components::ComputedStyle* rootStyle = nullptr;
+    double viewBoxMinX = 0.0;
+    double viewBoxMinY = 0.0;
+    double viewBoxMaxX = 0.0;
+    double viewBoxMaxY = 0.0;
+    bool hasAutoViewport = false;
+    double autoViewportW = 0.0;
+    double autoViewportH = 0.0;
+    bool hasFallbackViewport = false;
+    double fallbackViewportW = 0.0;
+    double fallbackViewportH = 0.0;
+    bool operator==(const EngineMetricsKey&) const = default;
+  };
+
+  struct ResolvedFaceKey {
+    const SmallVector<RcString, 1>* families = nullptr;
+    int fontWeight = 400;
+    FontStyle fontStyle = FontStyle::Normal;
+    FontStretch fontStretch = FontStretch::Normal;
+    FontHandle fallback;
+    bool operator==(const ResolvedFaceKey&) const = default;
+  };
+
+  static void combineHash(std::size_t& seed, std::size_t value) noexcept {
+    seed ^= value + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+  }
+
+  struct CanonicalMetricsKeyHash {
+    std::size_t operator()(const CanonicalMetricsKey& key) const noexcept {
+      std::size_t h = std::hash<const SmallVector<RcString, 1>*>()(key.fontFamilies);
+      combineHash(h, std::hash<double>()(key.fontSizeValue));
+      combineHash(h, static_cast<std::size_t>(key.fontSizeUnit));
+      combineHash(h, std::hash<double>()(key.authoredFontSizeValue));
+      combineHash(h, static_cast<std::size_t>(key.authoredFontSizeUnit));
+      combineHash(h, static_cast<std::size_t>(key.lineHeightKind));
+      combineHash(h, std::hash<double>()(key.lineHeightValue));
+      combineHash(h, static_cast<std::size_t>(key.lineHeightUnit));
+      combineHash(h, std::hash<int>()(key.fontWeight));
+      combineHash(h, static_cast<std::size_t>(key.fontStyle));
+      combineHash(h, std::hash<int>()(key.fontStretch));
+      combineHash(h, static_cast<std::size_t>(key.fontOpticalSizing) |
+                         (static_cast<std::size_t>(key.hasFontSizeAdjust) << 1) |
+                         (static_cast<std::size_t>(key.measured) << 2));
+      combineHash(h, std::hash<double>()(key.fontSizeAdjust));
+      combineHash(h, static_cast<std::size_t>(key.writingMode));
+      combineHash(h, static_cast<std::size_t>(key.textOrientation));
+      return h;
+    }
+  };
+
+  struct EngineMetricsKeyHash {
+    std::size_t operator()(const EngineMetricsKey& key) const noexcept {
+      std::size_t h = CanonicalMetricsKeyHash()(key.canonical);
+      combineHash(h, std::hash<const components::ComputedStyle*>()(key.rootStyle));
+      combineHash(h, std::hash<double>()(key.viewBoxMinX));
+      combineHash(h, std::hash<double>()(key.viewBoxMinY));
+      combineHash(h, std::hash<double>()(key.viewBoxMaxX));
+      combineHash(h, std::hash<double>()(key.viewBoxMaxY));
+      combineHash(h, static_cast<std::size_t>(key.hasAutoViewport) |
+                         (static_cast<std::size_t>(key.hasFallbackViewport) << 1));
+      combineHash(h, std::hash<double>()(key.autoViewportW));
+      combineHash(h, std::hash<double>()(key.autoViewportH));
+      combineHash(h, std::hash<double>()(key.fallbackViewportW));
+      combineHash(h, std::hash<double>()(key.fallbackViewportH));
+      return h;
+    }
+  };
+
+  struct ResolvedFaceKeyHash {
+    std::size_t operator()(const ResolvedFaceKey& key) const noexcept {
+      std::size_t h = std::hash<const SmallVector<RcString, 1>*>()(key.families);
+      combineHash(h, std::hash<int>()(key.fontWeight));
+      combineHash(h, static_cast<std::size_t>(key.fontStyle));
+      combineHash(h, static_cast<std::size_t>(key.fontStretch));
+      combineHash(h, std::hash<FontHandle>()(key.fallback));
+      return h;
+    }
+  };
+
+  struct MetricsEntry {
+    std::weak_ptr<const SmallVector<RcString, 1>> familiesGuard;
+    std::weak_ptr<const components::ComputedStyle> rootStyleGuard;
+    ResolvedPseudoMetrics metrics;
+  };
+
+  struct CachedResolvedFace {
+    FontHandle font;
+    std::vector<FontFaceDependency> dependencies;
+  };
+
+  struct FaceEntry {
+    std::weak_ptr<const SmallVector<RcString, 1>> familiesGuard;
+    CachedResolvedFace resolved;
+  };
+
+  struct CompositeFallbackEntry {
+    std::weak_ptr<const SmallVector<RcString, 1>> familiesGuard;
+    bool composite = false;
+  };
+
+  struct WrappedFirstLetterKey {
+    const components::ComputedStyle* baseStyle = nullptr;
+    const PropertyRegistry* firstLetterProps = nullptr;
+    const components::RetainedStyleBytes* retainedAccount = nullptr;
+    components::ComputedTextComponent::TextSpan::PseudoPropertyMask mask;
+    bool operator==(const WrappedFirstLetterKey&) const = default;
+  };
+
+  struct WrappedFirstLetterKeyHash {
+    std::size_t operator()(const WrappedFirstLetterKey& key) const noexcept {
+      std::size_t h = std::hash<const components::ComputedStyle*>()(key.baseStyle);
+      combineHash(h, std::hash<const PropertyRegistry*>()(key.firstLetterProps));
+      combineHash(h, std::hash<const components::RetainedStyleBytes*>()(key.retainedAccount));
+      combineHash(h, std::hash<components::ComputedTextComponent::TextSpan::PseudoPropertyMask>()(
+                         key.mask));
+      return h;
+    }
+  };
+
+  struct WrappedFirstLetterEntry {
+    std::weak_ptr<const components::ComputedStyle> baseStyleGuard;
+    std::weak_ptr<const PropertyRegistry> firstLetterPropsGuard;
+    std::weak_ptr<const components::RetainedStyleBytes> retainedAccountGuard;
+    std::shared_ptr<const PropertyRegistry> style;
+    bool overridesFill = false;
+    bool overridesStroke = false;
+    std::size_t requiredBytes = 0;
+  };
+
+  void syncFontRevision(const FontManager& fontManager) {
+    const uint64_t rev = fontManager.fontResourceRevision();
+    const uint64_t famRev = fontManager.familySelectionRevision();
+    const uint64_t hostKey = fontManager.hostFontKey();
+    LockGuard lock(mutex_);
+    if (rev != fontResourceRevision || famRev != familySelectionRevision ||
+        hostKey != hostFontKey) {
+      fontResourceRevision = rev;
+      familySelectionRevision = famRev;
+      hostFontKey = hostKey;
+      canonicalPseudoMetrics.clear();
+      resolvedFaces.clear();
+      compositeFallbacks.clear();
+    }
+    purgeExpiredLocked();
+  }
+
+  void clearMetrics() {
+    LockGuard lock(mutex_);
+    canonicalPseudoMetrics.clear();
+  }
+
+  void clearFontCaches() {
+    LockGuard lock(mutex_);
+    canonicalPseudoMetrics.clear();
+    resolvedFaces.clear();
+    compositeFallbacks.clear();
+    purgeExpiredLocked();
+  }
+
+  std::optional<ResolvedPseudoMetrics> findCanonicalMetrics(
+      const EngineMetricsKey& key, const std::shared_ptr<const SmallVector<RcString, 1>>& families,
+      const std::shared_ptr<const components::ComputedStyle>& rootStyle) {
+    if (!families || !rootStyle) {
+      return std::nullopt;
+    }
+    LockGuard lock(mutex_);
+    const auto it = canonicalPseudoMetrics.find(key);
+    if (it == canonicalPseudoMetrics.end()) {
+      return std::nullopt;
+    }
+    if (it->second.familiesGuard.lock().get() != families.get() ||
+        it->second.rootStyleGuard.lock().get() != rootStyle.get()) {
+      canonicalPseudoMetrics.erase(it);
+      return std::nullopt;
+    }
+    return it->second.metrics;
+  }
+
+  void storeCanonicalMetrics(const EngineMetricsKey& key,
+                             const std::shared_ptr<const SmallVector<RcString, 1>>& families,
+                             const std::shared_ptr<const components::ComputedStyle>& rootStyle,
+                             const ResolvedPseudoMetrics& metrics) {
+    if (!families || !rootStyle) {
+      return;
+    }
+    LockGuard lock(mutex_);
+    if (canonicalPseudoMetrics.size() >= kMaxEntries) {
+      purgeExpiredLocked();
+      if (canonicalPseudoMetrics.size() >= kMaxEntries) {
+        canonicalPseudoMetrics.clear();
+      }
+    }
+    canonicalPseudoMetrics[key] = MetricsEntry{families, rootStyle, metrics};
+  }
+
+  std::optional<CachedResolvedFace> findResolvedFace(
+      const ResolvedFaceKey& key, const std::shared_ptr<const SmallVector<RcString, 1>>& families) {
+    if (!families) {
+      return std::nullopt;
+    }
+    LockGuard lock(mutex_);
+    const auto it = resolvedFaces.find(key);
+    if (it == resolvedFaces.end()) {
+      return std::nullopt;
+    }
+    if (it->second.familiesGuard.lock().get() != families.get()) {
+      resolvedFaces.erase(it);
+      return std::nullopt;
+    }
+    return it->second.resolved;
+  }
+
+  void storeResolvedFace(const ResolvedFaceKey& key,
+                         const std::shared_ptr<const SmallVector<RcString, 1>>& families,
+                         FontHandle font, std::vector<FontFaceDependency> dependencies) {
+    if (!families) {
+      return;
+    }
+    LockGuard lock(mutex_);
+    if (resolvedFaces.size() >= kMaxEntries) {
+      purgeExpiredLocked();
+      if (resolvedFaces.size() >= kMaxEntries) {
+        resolvedFaces.clear();
+      }
+    }
+    resolvedFaces[key] = FaceEntry{families, CachedResolvedFace{font, std::move(dependencies)}};
+  }
+
+  std::optional<bool> findCompositeFallback(
+      const ResolvedFaceKey& key, const std::shared_ptr<const SmallVector<RcString, 1>>& families) {
+    if (!families) {
+      return std::nullopt;
+    }
+    LockGuard lock(mutex_);
+    const auto it = compositeFallbacks.find(key);
+    if (it == compositeFallbacks.end()) {
+      return std::nullopt;
+    }
+    if (it->second.familiesGuard.lock().get() != families.get()) {
+      compositeFallbacks.erase(it);
+      return std::nullopt;
+    }
+    return it->second.composite;
+  }
+
+  void storeCompositeFallback(const ResolvedFaceKey& key,
+                              const std::shared_ptr<const SmallVector<RcString, 1>>& families,
+                              bool composite) {
+    if (!families) {
+      return;
+    }
+    LockGuard lock(mutex_);
+    if (compositeFallbacks.size() >= kMaxEntries) {
+      purgeExpiredLocked();
+      if (compositeFallbacks.size() >= kMaxEntries) {
+        compositeFallbacks.clear();
+      }
+    }
+    compositeFallbacks[key] = CompositeFallbackEntry{families, composite};
+  }
+
+  std::optional<WrappedFirstLetterEntry> findWrappedFirstLetter(
+      const std::shared_ptr<const components::ComputedStyle>& baseStyle,
+      const std::shared_ptr<const PropertyRegistry>& firstLetterProps,
+      const std::shared_ptr<components::RetainedStyleBytes>& retainedAccount,
+      const components::ComputedTextComponent::TextSpan::PseudoPropertyMask& mask) {
+    if (!baseStyle || !firstLetterProps) {
+      return std::nullopt;
+    }
+    const WrappedFirstLetterKey key{baseStyle.get(), firstLetterProps.get(), retainedAccount.get(),
+                                    mask};
+    LockGuard lock(mutex_);
+    const auto it = wrappedFirstLetterStyles.find(key);
+    if (it == wrappedFirstLetterStyles.end()) {
+      return std::nullopt;
+    }
+    const bool retainedExpired =
+        retainedAccount && it->second.retainedAccountGuard.lock().get() != retainedAccount.get();
+    if (it->second.baseStyleGuard.lock().get() != baseStyle.get() ||
+        it->second.firstLetterPropsGuard.lock().get() != firstLetterProps.get() ||
+        retainedExpired) {
+      wrappedFirstLetterStyles.erase(it);
+      return std::nullopt;
+    }
+    return it->second;
+  }
+
+  void storeWrappedFirstLetter(
+      const std::shared_ptr<const components::ComputedStyle>& baseStyle,
+      const std::shared_ptr<const PropertyRegistry>& firstLetterProps,
+      const std::shared_ptr<components::RetainedStyleBytes>& retainedAccount,
+      const components::ComputedTextComponent::TextSpan::PseudoPropertyMask& mask,
+      std::shared_ptr<const PropertyRegistry> style, bool overridesFill, bool overridesStroke,
+      std::size_t requiredBytes) {
+    if (!baseStyle || !firstLetterProps) {
+      return;
+    }
+    const WrappedFirstLetterKey key{baseStyle.get(), firstLetterProps.get(), retainedAccount.get(),
+                                    mask};
+    LockGuard lock(mutex_);
+    if (wrappedFirstLetterStyles.size() >= kMaxEntries) {
+      purgeExpiredLocked();
+      if (wrappedFirstLetterStyles.size() >= kMaxEntries) {
+        wrappedFirstLetterStyles.clear();
+      }
+    }
+    wrappedFirstLetterStyles[key] =
+        WrappedFirstLetterEntry{baseStyle,     firstLetterProps, retainedAccount, std::move(style),
+                                overridesFill, overridesStroke,  requiredBytes};
+  }
+
+  void purgeExpiredLocked() {
+    std::erase_if(canonicalPseudoMetrics, [](const auto& entry) {
+      return entry.second.familiesGuard.expired() || entry.second.rootStyleGuard.expired();
+    });
+    std::erase_if(resolvedFaces,
+                  [](const auto& entry) { return entry.second.familiesGuard.expired(); });
+    std::erase_if(compositeFallbacks,
+                  [](const auto& entry) { return entry.second.familiesGuard.expired(); });
+    std::erase_if(wrappedFirstLetterStyles, [](const auto& entry) {
+      return entry.second.baseStyleGuard.expired() ||
+             entry.second.firstLetterPropsGuard.expired() ||
+             (entry.first.retainedAccount != nullptr &&
+              entry.second.retainedAccountGuard.expired());
+    });
+  }
+
+  Mutex mutex_;
+  uint64_t fontResourceRevision = 0;
+  uint64_t familySelectionRevision = 0;
+  uint64_t hostFontKey = 0;
+  std::unordered_map<EngineMetricsKey, MetricsEntry, EngineMetricsKeyHash> canonicalPseudoMetrics;
+  std::unordered_map<ResolvedFaceKey, FaceEntry, ResolvedFaceKeyHash> resolvedFaces;
+  std::unordered_map<ResolvedFaceKey, CompositeFallbackEntry, ResolvedFaceKeyHash>
+      compositeFallbacks;
+  std::unordered_map<WrappedFirstLetterKey, WrappedFirstLetterEntry, WrappedFirstLetterKeyHash>
+      wrappedFirstLetterStyles;
+};
+
+namespace {
+
+using PseudoFontCache = text_engine_detail::PseudoFontCache;
+
 class SpanFontFamilyLists {
 public:
+  explicit SpanFontFamilyLists(
+      std::shared_ptr<components::RetainedStyleBytes> retainedStyleBytes = nullptr)
+      : retainedStyleBytes_(std::move(retainedStyleBytes)) {}
+
   /// The font-family list of the spans styled by \p styleEntity, whose style is \p properties.
   std::shared_ptr<const SmallVector<RcString, 1>> listFor(Entity styleEntity,
                                                           const PropertyRegistry& properties) {
     auto [found, inserted] = byStyle_.try_emplace(styleEntity);
     if (inserted) {
-      found->second = share(properties.fontFamily.get().value());
+      found->second = share(properties.fontFamily.get().value(), /*chargeBudget=*/false);
     }
     return found->second;
   }
 
+  /// The font-family list for a pseudo-styled span. When \p fontFamilyOwner is an immutable
+  /// pseudo-property owner with a stored list, aliases that list directly (zero copies, zero
+  /// retained-budget pinning, identical pointer across draws and `<use>` occurrences). Otherwise
+  /// caches by immutable pseudo owner across `<tspan>`s or by
+  /// `(styleEntity, pseudoStylePtr, pseudo flags)`, reusing \p existing when unchanged and
+  /// charging genuinely new lists to \ref retainedStyleBytes_.
+  std::shared_ptr<const SmallVector<RcString, 1>> listForPseudo(
+      Entity styleEntity, const PropertyRegistry* pseudoStylePtr,
+      const std::shared_ptr<const PropertyRegistry>& fontFamilyOwner, bool hasFirstLine,
+      bool hasFirstLetter, const PropertyRegistry& properties,
+      const std::shared_ptr<const SmallVector<RcString, 1>>& existing = nullptr) {
+    if (fontFamilyOwner != nullptr) {
+      if (const SmallVector<RcString, 1>* stored = fontFamilyOwner->fontFamily.getStoredValue()) {
+        return std::shared_ptr<const SmallVector<RcString, 1>>(fontFamilyOwner, stored);
+      }
+      if (const auto it = byPseudoSource_.find(fontFamilyOwner.get());
+          it != byPseudoSource_.end()) {
+        return it->second;
+      }
+      auto result =
+          share(fontFamilyOwner->fontFamily.get().value(), /*chargeBudget=*/true, existing);
+      byPseudoSource_.emplace(fontFamilyOwner.get(), result);
+      return result;
+    }
+    if (pseudoStylePtr != nullptr) {
+      const PseudoKey key{styleEntity, pseudoStylePtr, hasFirstLine, hasFirstLetter};
+      if (const auto it = byPseudoStyle_.find(key); it != byPseudoStyle_.end()) {
+        return it->second;
+      }
+      auto result = share(properties.fontFamily.get().value(), /*chargeBudget=*/true, existing);
+      byPseudoStyle_.emplace(key, result);
+      return result;
+    }
+    return share(properties.fontFamily.get().value(), /*chargeBudget=*/true, existing);
+  }
+
 private:
-  /// The kept copy of \p families.
-  std::shared_ptr<const SmallVector<RcString, 1>> share(SmallVector<RcString, 1> families) {
+  struct PseudoKey {
+    Entity entity = entt::null;
+    const PropertyRegistry* pseudoStyle = nullptr;
+    bool hasFirstLine = false;
+    bool hasFirstLetter = false;
+    bool operator==(const PseudoKey&) const = default;
+  };
+
+  struct PseudoKeyHash {
+    std::size_t operator()(const PseudoKey& key) const noexcept {
+      std::size_t h = std::hash<Entity>()(key.entity);
+      h ^= std::hash<const PropertyRegistry*>()(key.pseudoStyle) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      h ^= (static_cast<std::size_t>(key.hasFirstLine) |
+            (static_cast<std::size_t>(key.hasFirstLetter) << 1)) +
+           0x9e3779b9 + (h << 6) + (h >> 2);
+      return h;
+    }
+  };
+  std::shared_ptr<const SmallVector<RcString, 1>> allocateList(SmallVector<RcString, 1> families,
+                                                               bool chargeBudget) {
+    if (!chargeBudget || !retainedStyleBytes_) {
+      return std::make_shared<const SmallVector<RcString, 1>>(std::move(families));
+    }
+    const std::size_t bytes = FontFamilyListBytes(families);
+    if (!retainedStyleBytes_->reserve(bytes)) {
+      return nullptr;
+    }
+    auto* heapList = new SmallVector<RcString, 1>(std::move(families));
+    std::shared_ptr<components::RetainedStyleBytes> account = retainedStyleBytes_;
+    auto deleter = [account, bytes](const SmallVector<RcString, 1>* ptr) {
+      delete ptr;
+      if (account) {
+        account->release(bytes);
+      }
+    };
+    return std::shared_ptr<const SmallVector<RcString, 1>>(heapList, std::move(deleter));
+  }
+
+  /// The kept copy of \p families, keeping unbudgeted lists separate so non-pseudo spans never
+  /// pin allocations charged to \ref retainedStyleBytes_.
+  std::shared_ptr<const SmallVector<RcString, 1>> share(
+      const SmallVector<RcString, 1>& families, bool chargeBudget,
+      const std::shared_ptr<const SmallVector<RcString, 1>>& existing = nullptr) {
     std::size_t hash = families.size();
     for (const RcString& family : families) {
       hash = hash * 31 + std::hash<std::string_view>()(std::string_view(family));
     }
     const std::span<const RcString> list(families.data(), families.size());
-    auto [first, last] = distinct_.equal_range(hash);
+    if (auto found = findDistinct(distinct_, hash, list)) {
+      return found;
+    }
+    if (!chargeBudget) {
+      auto shared = allocateList(families, /*chargeBudget=*/false);
+      if (shared) {
+        distinct_.emplace(hash, shared);
+      }
+      return shared;
+    }
+    if (existing != nullptr &&
+        std::ranges::equal(std::span<const RcString>(existing->data(), existing->size()), list)) {
+      distinctBudgeted_.emplace(hash, existing);
+      return existing;
+    }
+    if (auto found = findDistinct(distinctBudgeted_, hash, list)) {
+      return found;
+    }
+    auto shared = allocateList(families, /*chargeBudget=*/true);
+    if (shared) {
+      distinctBudgeted_.emplace(hash, shared);
+    }
+    return shared;
+  }
+
+  static std::shared_ptr<const SmallVector<RcString, 1>> findDistinct(
+      const std::unordered_multimap<std::size_t, std::shared_ptr<const SmallVector<RcString, 1>>>&
+          map,
+      std::size_t hash, std::span<const RcString> list) {
+    auto [first, last] = map.equal_range(hash);
     for (; first != last; ++first) {
       const std::span<const RcString> kept(first->second->data(), first->second->size());
       if (std::ranges::equal(kept, list)) {
         return first->second;
       }
     }
-    auto shared = std::make_shared<const SmallVector<RcString, 1>>(std::move(families));
-    distinct_.emplace(hash, shared);
-    return shared;
+    return nullptr;
   }
 
+  std::shared_ptr<components::RetainedStyleBytes> retainedStyleBytes_;
   std::unordered_map<Entity, std::shared_ptr<const SmallVector<RcString, 1>>> byStyle_;
+  std::unordered_map<const PropertyRegistry*, std::shared_ptr<const SmallVector<RcString, 1>>>
+      byPseudoSource_;
+  std::unordered_map<PseudoKey, std::shared_ptr<const SmallVector<RcString, 1>>, PseudoKeyHash>
+      byPseudoStyle_;
   std::unordered_multimap<std::size_t, std::shared_ptr<const SmallVector<RcString, 1>>> distinct_;
+  std::unordered_multimap<std::size_t, std::shared_ptr<const SmallVector<RcString, 1>>>
+      distinctBudgeted_;
 };
 
 bool LengthNeedsMeasuredFont(const Lengthd& length) {
@@ -1098,7 +1610,9 @@ bool PositionListsNeedMeasuredFont(const components::ComputedTextComponent::Text
 bool StyleLengthsNeedMeasuredFont(const PropertyRegistry& properties) {
   const LineHeight lineHeight = properties.lineHeight.get().value();
   const bool measuredLineHeight =
-      !lineHeight.isNormal() && LengthNeedsMeasuredFont(lineHeight.length);
+      (lineHeight.isLength() && LengthNeedsMeasuredFont(lineHeight.length)) ||
+      (lineHeight.isNumber() && lineHeight.number.expr &&
+       lineHeight.number.expr->usesFontMetricUnit());
   return LengthNeedsMeasuredFont(properties.fontSize.get().value()) ||
          LengthNeedsMeasuredFont(properties.letterSpacing.get().value()) ||
          LengthNeedsMeasuredFont(properties.wordSpacing.get().value()) ||
@@ -1112,10 +1626,194 @@ bool SpanNeedsMeasuredFont(const components::ComputedTextComponent::TextSpan& sp
          PositionListsNeedMeasuredFont(span);
 }
 
+std::optional<double> ResolvePseudoSpanLineHeight(const PropertyRegistry& properties,
+                                                  const Box2d& viewBox, FontMetrics& fm) {
+  const LineHeight lh = properties.lineHeight.get().value();
+  if (lh.isLength()) {
+    const double px = lh.length.toPixels(viewBox, fm, Lengthd::Extent::Y);
+    if (std::isfinite(px) && px >= 0.0) {
+      fm.lhPx = px;
+      return px;
+    }
+  } else if (lh.isNumber()) {
+    const double mult = lh.number.evaluate(viewBox, fm, LengthExtent::Y);
+    const double px = mult * fm.fontSize;
+    if (std::isfinite(mult) && mult >= 0.0 && std::isfinite(px)) {
+      fm.lhPx = px;
+      return px;
+    }
+  }
+  return std::nullopt;
+}
+
+using CanonicalPseudoMetricsKey = PseudoFontCache::CanonicalMetricsKey;
+using CanonicalPseudoMetricsKeyHash = PseudoFontCache::CanonicalMetricsKeyHash;
+
+double NormalizeZero(double value) noexcept {
+  return value == 0.0 ? 0.0 : value;
+}
+
+bool HasCanonicalPseudoMetricsContext(const Registry& registry,
+                                      const SmallVector<RcString, 1>* fontFamilies, bool measured) {
+  if (fontFamilies == nullptr) {
+    return false;
+  }
+  if (measured) {
+    const auto* provider = registry.ctx().find<FontMetricsProvider>();
+    if (!provider || !provider->resolveForPropertiesReadOnly) {
+      return false;
+    }
+  }
+  const auto* docCtx = registry.ctx().find<components::SVGDocumentContext>();
+  return docCtx && registry.valid(docCtx->rootEntity);
+}
+
+}  // namespace
+
+namespace text_engine_detail {
+namespace {
+thread_local const ScopedSharedFontFamilies* gCurrentSharedFontFamilies = nullptr;
+}  // namespace
+
+ScopedSharedFontFamilies::ScopedSharedFontFamilies(
+    const void* propertyAddr, std::shared_ptr<const SmallVector<RcString, 1>> families)
+    : propertyAddr_(propertyAddr),
+      families_(std::move(families)),
+      prev_(gCurrentSharedFontFamilies) {
+  gCurrentSharedFontFamilies = this;
+}
+
+ScopedSharedFontFamilies::~ScopedSharedFontFamilies() {
+  gCurrentSharedFontFamilies = prev_;
+}
+
+std::shared_ptr<const SmallVector<RcString, 1>> ScopedSharedFontFamilies::find(
+    const void* propertyAddr) {
+  for (const ScopedSharedFontFamilies* cur = gCurrentSharedFontFamilies; cur != nullptr;
+       cur = cur->prev_) {
+    if (cur->propertyAddr_ == propertyAddr) {
+      return cur->families_;
+    }
+  }
+  return nullptr;
+}
+}  // namespace text_engine_detail
+
+namespace {
+
+using text_engine_detail::ScopedSharedFontFamilies;
+
+bool IsCanonicalPseudoLineHeight(const LineHeight& lh) {
+  if (lh.isNormal()) {
+    return true;
+  }
+  if (lh.isNumber()) {
+    return lh.number.isConstant() && std::isfinite(lh.number.constantValue);
+  }
+  return lh.isLength() && lh.ancestorHops == 0 && !lh.length.hasMathExpr() &&
+         std::isfinite(lh.length.value) && lh.length.unit != Lengthd::Unit::Lh;
+}
+
+bool HasCanonicalPseudoMetricProperties(const PropertyRegistry& properties,
+                                        const Lengthd& authoredFontSize) {
+  const Lengthd fontSize = properties.fontSize.get().value();
+  if (fontSize.hasMathExpr() || authoredFontSize.hasMathExpr()) {
+    return false;
+  }
+  if (!std::isfinite(fontSize.value) || !std::isfinite(authoredFontSize.value)) {
+    return false;
+  }
+  if (!IsCanonicalPseudoLineHeight(properties.lineHeight.get().value()) ||
+      !properties.fontVariationSettings.get().value().empty()) {
+    return false;
+  }
+  const std::optional<double> sizeAdjust = properties.fontSizeAdjust.get().value();
+  return !sizeAdjust.has_value() || std::isfinite(*sizeAdjust);
+}
+
+std::optional<CanonicalPseudoMetricsKey> TryBuildCanonicalPseudoMetricsKey(
+    const Registry& registry, const SmallVector<RcString, 1>* fontFamilies,
+    const PropertyRegistry& properties, const Lengthd& authoredFontSize, bool measured) {
+  if (!HasCanonicalPseudoMetricsContext(registry, fontFamilies, measured) ||
+      !HasCanonicalPseudoMetricProperties(properties, authoredFontSize)) {
+    return std::nullopt;
+  }
+  const Lengthd fontSize = properties.fontSize.get().value();
+  const LineHeight lh = properties.lineHeight.get().value();
+  const double lhValue = lh.isNumber()   ? lh.number.constantValue
+                         : lh.isLength() ? lh.length.value
+                                         : 0.0;
+  const std::optional<double> sizeAdjust = properties.fontSizeAdjust.get().value();
+  return CanonicalPseudoMetricsKey{
+      .fontFamilies = fontFamilies,
+      .fontSizeValue = NormalizeZero(fontSize.value),
+      .fontSizeUnit = fontSize.unit,
+      .authoredFontSizeValue = NormalizeZero(authoredFontSize.value),
+      .authoredFontSizeUnit = authoredFontSize.unit,
+      .lineHeightKind = lh.kind,
+      .lineHeightValue = NormalizeZero(lhValue),
+      .lineHeightUnit = lh.isLength() ? lh.length.unit : Lengthd::Unit::None,
+      .fontWeight = properties.fontWeight.get().value(),
+      .fontStyle = properties.fontStyle.get().value(),
+      .fontStretch = properties.fontStretch.get().value(),
+      .fontOpticalSizing = properties.fontOpticalSizing.get().value(),
+      .hasFontSizeAdjust = sizeAdjust.has_value(),
+      .fontSizeAdjust = sizeAdjust ? NormalizeZero(*sizeAdjust) : 0.0,
+      .writingMode = properties.writingMode.get().value(),
+      .textOrientation = properties.textOrientation.get().value(),
+      .measured = measured,
+  };
+}
+
+struct EngineMetricsLookup {
+  PseudoFontCache::EngineMetricsKey key;
+  std::shared_ptr<const components::ComputedStyle> rootStyle;
+};
+
+std::optional<EngineMetricsLookup> TryBuildEngineMetricsLookup(
+    const Registry& registry, const CanonicalPseudoMetricsKey& canonical, const Box2d& viewBox,
+    const FontMetrics& fallback) {
+  const auto* docCtx = registry.ctx().find<components::SVGDocumentContext>();
+  if (!docCtx || !registry.valid(docCtx->rootEntity)) {
+    return std::nullopt;
+  }
+  const auto* rootStyleComp =
+      registry.try_get<components::ComputedStyleComponent>(docCtx->rootEntity);
+  if (!rootStyleComp || !rootStyleComp->style) {
+    return std::nullopt;
+  }
+  const std::optional<Vector2d> autoViewport =
+      components::StyleSystem::resolveAutomaticViewportSize(registry);
+  const Vector2d autoSize = autoViewport.value_or(Vector2d::Zero());
+  const bool hasFallbackViewport = fallback.viewportSize.has_value();
+  const Vector2d fallbackSize = hasFallbackViewport ? *fallback.viewportSize : Vector2d::Zero();
+  return EngineMetricsLookup{
+      .key =
+          PseudoFontCache::EngineMetricsKey{
+              .canonical = canonical,
+              .rootStyle = rootStyleComp->style.get(),
+              .viewBoxMinX = NormalizeZero(viewBox.topLeft.x),
+              .viewBoxMinY = NormalizeZero(viewBox.topLeft.y),
+              .viewBoxMaxX = NormalizeZero(viewBox.bottomRight.x),
+              .viewBoxMaxY = NormalizeZero(viewBox.bottomRight.y),
+              .hasAutoViewport = autoViewport.has_value(),
+              .autoViewportW = NormalizeZero(autoSize.x),
+              .autoViewportH = NormalizeZero(autoSize.y),
+              .hasFallbackViewport = hasFallbackViewport,
+              .fallbackViewportW = NormalizeZero(fallbackSize.x),
+              .fallbackViewportH = NormalizeZero(fallbackSize.y),
+          },
+      .rootStyle = rootStyleComp->style,
+  };
+}
+
 class SpanMetricsCache {
 public:
-  SpanMetricsCache(Registry& registry, const Box2d& viewBox, const FontMetrics& fallback)
-      : registry_(registry), viewBox_(viewBox), fallback_(fallback) {}
+  using ResolvedPseudoMetrics = PseudoFontCache::ResolvedPseudoMetrics;
+
+  SpanMetricsCache(Registry& registry, const Box2d& viewBox, const FontMetrics& fallback,
+                   PseudoFontCache* engineCache = nullptr)
+      : registry_(registry), viewBox_(viewBox), fallback_(fallback), engineCache_(engineCache) {}
 
   std::shared_ptr<const FontMetrics> get(Entity entity, bool measured) {
     auto& cache = measured ? measured_ : cheap_;
@@ -1132,12 +1830,145 @@ public:
     return found->second;
   }
 
+  /// Returns cached font metrics, resolved pixel `font-size`, and pseudo `line-height` for a
+  /// pseudo-styled span, keyed by `(entity, pseudoStyle, flags, measured)` and deduplicated across
+  /// spans and `<use>` occurrences with identical canonical font-metric inputs so repeated chunks,
+  /// `<tspan>`s, and `<use>` occurrences measure fonts only once.
+  const ResolvedPseudoMetrics& getPseudo(
+      Entity entity, const PropertyRegistry* pseudoStyle,
+      const std::shared_ptr<const SmallVector<RcString, 1>>& fontFamilies, bool hasFirstLine,
+      bool hasFirstLetter, const PropertyRegistry& properties, bool measured,
+      const Lengthd& authoredFontSize) UTILS_LIFETIME_BOUND {
+    const PseudoMetricsKey key{entity, pseudoStyle, hasFirstLine, hasFirstLetter, measured};
+    auto [found, inserted] = pseudoMetrics_.try_emplace(key);
+    if (!inserted) {
+      return found->second;
+    }
+    if (const auto canonicalKey = TryBuildCanonicalPseudoMetricsKey(
+            registry_, fontFamilies.get(), properties, authoredFontSize, measured)) {
+      found->second = getOrComputeCanonical(entity, *canonicalKey, fontFamilies, properties,
+                                            measured, authoredFontSize);
+      return found->second;
+    }
+    found->second =
+        computePseudoMetrics(entity, fontFamilies, properties, measured, authoredFontSize);
+    return found->second;
+  }
+
+  std::shared_ptr<const FontMetrics> getForEffectiveProperties(
+      Entity entity, const std::shared_ptr<const SmallVector<RcString, 1>>& fontFamilies,
+      const PropertyRegistry& properties) {
+    const Lengthd fontSize = properties.fontSize.get().value();
+    if (const auto canonicalKey = TryBuildCanonicalPseudoMetricsKey(
+            registry_, fontFamilies.get(), properties, fontSize, /*measured=*/true)) {
+      return getOrComputeCanonical(entity, *canonicalKey, fontFamilies, properties,
+                                   /*measured=*/true, fontSize)
+          .fontMetrics;
+    }
+    return computePseudoMetrics(entity, fontFamilies, properties, /*measured=*/true, fontSize)
+        .fontMetrics;
+  }
+
+  FontMetrics resolveForProperties(
+      Entity entity, const std::shared_ptr<const SmallVector<RcString, 1>>& fontFamilies,
+      const PropertyRegistry& properties, bool measured, bool& resolvedFromPropertiesProvider) {
+    resolvedFromPropertiesProvider = false;
+    if (measured) {
+      if (const auto* provider = registry_.ctx().find<FontMetricsProvider>();
+          provider && provider->resolveForPropertiesReadOnly) {
+        const ScopedSharedFontFamilies sharedGuard(&properties.fontFamily, fontFamilies);
+        FontMetrics resolved =
+            provider->resolveForPropertiesReadOnly(registry_, entity, properties, viewBox_);
+        if (!resolved.viewportSize.has_value()) {
+          resolved.viewportSize = fallback_.viewportSize;
+        }
+        resolvedFromPropertiesProvider = true;
+        return resolved;
+      }
+    }
+    return *get(entity, measured);
+  }
+
 private:
+  ResolvedPseudoMetrics getOrComputeCanonical(
+      Entity entity, const CanonicalPseudoMetricsKey& canonicalKey,
+      const std::shared_ptr<const SmallVector<RcString, 1>>& fontFamilies,
+      const PropertyRegistry& properties, bool measured, const Lengthd& authoredFontSize) {
+    auto [canonFound, canonInserted] = canonicalPseudoMetrics_.try_emplace(canonicalKey);
+    if (!canonInserted) {
+      return canonFound->second;
+    }
+    const auto engineLookup =
+        engineCache_ ? TryBuildEngineMetricsLookup(registry_, canonicalKey, viewBox_, fallback_)
+                     : std::nullopt;
+    if (engineLookup) {
+      if (const auto cached = engineCache_->findCanonicalMetrics(engineLookup->key, fontFamilies,
+                                                                 engineLookup->rootStyle)) {
+        canonFound->second = *cached;
+        return canonFound->second;
+      }
+    }
+    canonFound->second =
+        computePseudoMetrics(entity, fontFamilies, properties, measured, authoredFontSize);
+    if (engineLookup) {
+      engineCache_->storeCanonicalMetrics(engineLookup->key, fontFamilies, engineLookup->rootStyle,
+                                          canonFound->second);
+    }
+    return canonFound->second;
+  }
+
+  ResolvedPseudoMetrics computePseudoMetrics(
+      Entity entity, const std::shared_ptr<const SmallVector<RcString, 1>>& fontFamilies,
+      const PropertyRegistry& properties, bool measured, const Lengthd& authoredFontSize) {
+    ResolvedPseudoMetrics result;
+    bool resolvedFromPropertiesProvider = false;
+    FontMetrics fm = resolveForProperties(entity, fontFamilies, properties, measured,
+                                          resolvedFromPropertiesProvider);
+    fm.fontSize = authoredFontSize.toPixels(viewBox_, fm, Lengthd::Extent::Mixed);
+    result.resolvedFontSize = Lengthd(fm.fontSize, Lengthd::Unit::Px);
+    if (resolvedFromPropertiesProvider) {
+      const LineHeight lh = properties.lineHeight.get().value();
+      if (!lh.isNormal() && fm.lhPx.has_value() && std::isfinite(*fm.lhPx) && *fm.lhPx >= 0.0) {
+        result.pseudoLineHeightPx = *fm.lhPx;
+      }
+    } else {
+      result.pseudoLineHeightPx = ResolvePseudoSpanLineHeight(properties, viewBox_, fm);
+    }
+    result.fontMetrics = std::make_shared<const FontMetrics>(std::move(fm));
+    return result;
+  }
+
+  struct PseudoMetricsKey {
+    Entity entity = entt::null;
+    const PropertyRegistry* pseudoStyle = nullptr;
+    bool hasFirstLine = false;
+    bool hasFirstLetter = false;
+    bool measured = false;
+    bool operator==(const PseudoMetricsKey&) const = default;
+  };
+
+  struct PseudoMetricsKeyHash {
+    std::size_t operator()(const PseudoMetricsKey& key) const noexcept {
+      std::size_t h = std::hash<Entity>()(key.entity);
+      h ^= std::hash<const PropertyRegistry*>()(key.pseudoStyle) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      const std::size_t flags = static_cast<std::size_t>(key.hasFirstLine) |
+                                (static_cast<std::size_t>(key.hasFirstLetter) << 1) |
+                                (static_cast<std::size_t>(key.measured) << 2);
+      h ^= flags + 0x9e3779b9 + (h << 6) + (h >> 2);
+      return h;
+    }
+  };
+
   Registry& registry_;
   const Box2d& viewBox_;
   const FontMetrics& fallback_;
+  PseudoFontCache* engineCache_ = nullptr;
   std::unordered_map<Entity, std::shared_ptr<const FontMetrics>> cheap_;
   std::unordered_map<Entity, std::shared_ptr<const FontMetrics>> measured_;
+  std::unordered_map<PseudoMetricsKey, ResolvedPseudoMetrics, PseudoMetricsKeyHash> pseudoMetrics_;
+  std::unordered_map<CanonicalPseudoMetricsKey, ResolvedPseudoMetrics,
+                     CanonicalPseudoMetricsKeyHash>
+      canonicalPseudoMetrics_;
 };
 
 struct ResolvedSpanStyle {
@@ -1244,8 +2075,89 @@ void ResolveSpanTextLength(Registry& registry, components::ComputedTextComponent
   span.lengthAdjust = components::PresentedLengthAdjust(registry, span.sourceEntity);
 }
 
+std::size_t FontFamilyPropertyIndex() {
+  static const std::size_t kIndex = []() {
+    PropertyRegistry proto;
+    std::size_t found = 0;
+    const auto tuple = proto.allProperties();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+      if (static_cast<const void*>(&std::get<index.value>(tuple)) ==
+          static_cast<const void*>(&proto.fontFamily)) {
+        found = index.value;
+      }
+    });
+    return found;
+  }();
+  return kIndex;
+}
+
+bool HasStaticPseudoFontFamily(const std::shared_ptr<const PropertyRegistry>& rawLayer,
+                               const std::shared_ptr<const PropertyRegistry>& resolvedLayer) {
+  if (!resolvedLayer || !resolvedLayer->fontFamily.isSpecified() || !rawLayer) {
+    return false;
+  }
+  return rawLayer->fontFamily.state == PropertyState::Set &&
+         !rawLayer->unparsedProperties.contains("font-family");
+}
+
+bool HasUnparsedPseudoFontFamily(const std::shared_ptr<const PropertyRegistry>& rawLayer) {
+  return rawLayer != nullptr && rawLayer->unparsedProperties.contains("font-family");
+}
+
+std::shared_ptr<const PropertyRegistry> SelectStaticPseudoFontFamilyLayer(
+    bool isOccurrence, const std::shared_ptr<const PropertyRegistry>& rawLayer,
+    const std::shared_ptr<const PropertyRegistry>& resolvedLayer) {
+  if (!resolvedLayer) {
+    return nullptr;
+  }
+  return (!isOccurrence || HasStaticPseudoFontFamily(rawLayer, resolvedLayer)) ? resolvedLayer
+                                                                               : nullptr;
+}
+
+std::shared_ptr<const PropertyRegistry> PseudoFontFamilyOwner(
+    const components::ComputedTextPseudoStylesComponent* pseudoStyles,
+    const components::ComputedTextComponent::TextSpan& span, Entity styleEntity) {
+  if (pseudoStyles == nullptr) {
+    return nullptr;
+  }
+  const bool isOccurrence = styleEntity != span.sourceEntity;
+  const std::size_t fontFamilyIdx = FontFamilyPropertyIndex();
+  if (span.hasFirstLetterPseudoStyle && span.firstLetterOverrideMask.test(fontFamilyIdx)) {
+    return SelectStaticPseudoFontFamilyLayer(isOccurrence, pseudoStyles->firstLetterRaw,
+                                             pseudoStyles->firstLetter);
+  }
+  if (isOccurrence && span.hasFirstLetterPseudoStyle &&
+      HasUnparsedPseudoFontFamily(pseudoStyles->firstLetterRaw)) {
+    return nullptr;
+  }
+  if (span.hasFirstLinePseudoStyle && span.firstLineOverrideMask.test(fontFamilyIdx)) {
+    return SelectStaticPseudoFontFamilyLayer(isOccurrence, pseudoStyles->firstLineRaw,
+                                             pseudoStyles->firstLine);
+  }
+  return nullptr;
+}
+
+bool PseudoOverridesFontFamily(const components::ComputedTextPseudoStylesComponent* pseudoStyles,
+                               const components::ComputedTextComponent::TextSpan& span,
+                               Entity styleEntity) {
+  if (pseudoStyles == nullptr) {
+    return false;
+  }
+  const bool isOccurrence = styleEntity != span.sourceEntity;
+  const std::size_t fontFamilyIdx = FontFamilyPropertyIndex();
+  if (span.hasFirstLetterPseudoStyle &&
+      (span.firstLetterOverrideMask.test(fontFamilyIdx) ||
+       (isOccurrence && HasUnparsedPseudoFontFamily(pseudoStyles->firstLetterRaw)))) {
+    return true;
+  }
+  return span.hasFirstLinePseudoStyle &&
+         (span.firstLineOverrideMask.test(fontFamilyIdx) ||
+          (isOccurrence && HasUnparsedPseudoFontFamily(pseudoStyles->firstLineRaw)));
+}
+
 void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent::TextSpan& span,
                            Entity styleEntity, const PropertyRegistry& properties,
+                           const components::ComputedTextPseudoStylesComponent* pseudoStyles,
                            const Box2d& viewBox, SpanFontFamilyLists& fontFamilyLists,
                            SpanMetricsCache& metrics) {
   span.fontWeight = properties.fontWeight.get().value();
@@ -1263,8 +2175,28 @@ void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent
   span.fontSize = properties.fontSize.get().value();
   span.hasResolvedFontSize = true;
   ResolveSpanTextLength(registry, span);
-  span.fontMetrics = metrics.get(styleEntity, SpanNeedsMeasuredFont(span, properties));
-  span.fontFamilies = fontFamilyLists.listFor(styleEntity, properties);
+  if (span.pseudoStyle) {
+    if (!PseudoOverridesFontFamily(pseudoStyles, span, styleEntity)) {
+      span.fontFamilies = fontFamilyLists.listFor(styleEntity, properties);
+    } else {
+      const std::shared_ptr<const PropertyRegistry> fontFamilyOwner =
+          PseudoFontFamilyOwner(pseudoStyles, span, styleEntity);
+      span.fontFamilies = fontFamilyLists.listForPseudo(
+          styleEntity, span.pseudoStyle.get(), fontFamilyOwner, span.hasFirstLinePseudoStyle,
+          span.hasFirstLetterPseudoStyle, properties, span.fontFamilies);
+    }
+    const bool needsMeasured = SpanNeedsMeasuredFont(span, properties);
+    const auto& resolved = metrics.getPseudo(
+        styleEntity, span.pseudoStyle.get(), span.fontFamilies, span.hasFirstLinePseudoStyle,
+        span.hasFirstLetterPseudoStyle, properties, needsMeasured, span.fontSize);
+    span.fontSize = resolved.resolvedFontSize;
+    span.pseudoLineHeightPx = resolved.pseudoLineHeightPx;
+    span.fontMetrics = resolved.fontMetrics;
+  } else {
+    span.pseudoLineHeightPx.reset();
+    span.fontMetrics = metrics.get(styleEntity, SpanNeedsMeasuredFont(span, properties));
+    span.fontFamilies = fontFamilyLists.listFor(styleEntity, properties);
+  }
   span.visibility = properties.visibility.get().value();
   span.letterSpacingPx = properties.letterSpacing.get().value().toPixels(viewBox, *span.fontMetrics,
                                                                          Lengthd::Extent::X);
@@ -1272,9 +2204,26 @@ void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent
       properties.wordSpacing.get().value().toPixels(viewBox, *span.fontMetrics, Lengthd::Extent::X);
 }
 
+std::size_t BaselineShiftPropertyIndex() {
+  static const std::size_t kIndex = []() {
+    PropertyRegistry proto;
+    std::size_t found = 0;
+    const auto tuple = proto.allProperties();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+      if (static_cast<const void*>(&std::get<index.value>(tuple)) ==
+          static_cast<const void*>(&proto.baselineShift)) {
+        found = index.value;
+      }
+    });
+    return found;
+  }();
+  return kIndex;
+}
+
 void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::TextSpan& span,
                          Entity styleEntity, const PropertyRegistry& properties,
-                         const TextStyleContext* styleContext, SpanMetricsCache& metrics) {
+                         const TextStyleContext* styleContext, SpanMetricsCache& metrics,
+                         bool pseudoOverridesBaselineShift) {
   span.baselineShift = properties.baselineShift.get().value();
   const DominantBaseline alignment = properties.alignmentBaseline.get().value();
   const DominantBaseline dominant = ResolveSpanDominantBaseline(registry, styleEntity, properties);
@@ -1282,10 +2231,27 @@ void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::
   span.baselineShiftKeyword = SpanBaselineKeyword::Length;
   span.ancestorBaselineShifts.clear();
   if (IsTextRoot(registry, styleEntity, styleContext)) {
-    span.baselineShift = Lengthd(0, Lengthd::Unit::None);
+    if (pseudoOverridesBaselineShift) {
+      span.baselineShiftKeyword = SpanBaselineKeywordFor(span.baselineShift);
+    } else {
+      span.baselineShift = Lengthd(0, Lengthd::Unit::None);
+    }
     return;
   }
-  span.baselineShiftKeyword = SpanBaselineKeywordFor(span.baselineShift);
+  if (span.pseudoStyle && !pseudoOverridesBaselineShift) {
+    const auto* baseStyle = registry.try_get<components::ComputedStyleComponent>(styleEntity);
+    if (baseStyle && baseStyle->properties()) {
+      const PropertyRegistry& baseProps = *baseStyle->properties();
+      const Lengthd shift = baseProps.baselineShift.get().value();
+      span.ancestorBaselineShifts.push_back(
+          {SpanBaselineKeywordFor(shift), shift,
+           metrics.get(styleEntity,
+                       LengthNeedsMeasuredFont(shift) || StyleLengthsNeedMeasuredFont(baseProps))});
+    }
+    span.baselineShift = Lengthd(0, Lengthd::Unit::None);
+  } else {
+    span.baselineShiftKeyword = SpanBaselineKeywordFor(span.baselineShift);
+  }
   ResolveSpanAncestorShifts(registry, span, styleEntity, styleContext, metrics);
 }
 
@@ -1305,18 +2271,17 @@ void ResolveSpanPositioningStyle(Registry& registry,
 void BindOwnedPositionList(Registry& registry, SmallVector<std::optional<Lengthd>, 1>& values,
                            const SmallVector<Entity, 1>& owners, Lengthd::Extent extent,
                            const Box2d& viewBox, const TextStyleContext* styleContext,
-                           Entity spanSource, const FontMetrics& spanMetrics,
+                           Entity spanSource, const FontMetrics& spanMetrics, bool hasPseudoStyle,
                            SpanMetricsCache& metrics) {
   const size_t count = std::min(values.size(), owners.size());
   for (size_t index = 0; index < count; ++index) {
     if (!values[index] || owners[index] == entt::null) {
       continue;
     }
-    if (owners[index] == spanSource && styleContext) {
-      continue;
-    }
-    if (owners[index] == spanSource) {
-      values[index] = Lengthd(values[index]->toPixels(viewBox, spanMetrics, extent));
+    if (!hasPseudoStyle && owners[index] == spanSource) {
+      if (!styleContext) {
+        values[index] = Lengthd(values[index]->toPixels(viewBox, spanMetrics, extent));
+      }
       continue;
     }
     const ResolvedSpanStyle owner = FindSpanStyle(registry, owners[index], styleContext);
@@ -1336,21 +2301,188 @@ void BindOwnedPositionLists(Registry& registry, components::ComputedTextComponen
   if (!styleContext && span.hasResolvedFontSize) {
     localMetrics.fontSize = span.fontSize.toPixels(viewBox, rootMetrics, Lengthd::Extent::Mixed);
   }
+  const bool hasPseudoStyle = span.pseudoStyle != nullptr;
   BindOwnedPositionList(registry, span.xList, span.xListOwners, Lengthd::Extent::X, viewBox,
-                        styleContext, span.sourceEntity, localMetrics, metrics);
+                        styleContext, span.sourceEntity, localMetrics, hasPseudoStyle, metrics);
   BindOwnedPositionList(registry, span.yList, span.yListOwners, Lengthd::Extent::Y, viewBox,
-                        styleContext, span.sourceEntity, localMetrics, metrics);
+                        styleContext, span.sourceEntity, localMetrics, hasPseudoStyle, metrics);
   BindOwnedPositionList(registry, span.dxList, span.dxListOwners, Lengthd::Extent::X, viewBox,
-                        styleContext, span.sourceEntity, localMetrics, metrics);
+                        styleContext, span.sourceEntity, localMetrics, hasPseudoStyle, metrics);
   BindOwnedPositionList(registry, span.dyList, span.dyListOwners, Lengthd::Extent::Y, viewBox,
-                        styleContext, span.sourceEntity, localMetrics, metrics);
+                        styleContext, span.sourceEntity, localMetrics, hasPseudoStyle, metrics);
 }
 
-void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComponent& text,
-                                const Box2d& viewBox, const FontMetrics& fontMetrics,
-                                const TextStyleContext* styleContext = nullptr) {
-  SpanFontFamilyLists fontFamilyLists;
-  SpanMetricsCache metrics(registry, viewBox, fontMetrics);
+std::size_t StrokeDasharrayPropertyIndex() {
+  static const std::size_t kIndex = []() {
+    PropertyRegistry proto;
+    std::size_t found = 0;
+    const auto tuple = proto.allProperties();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+      if (static_cast<const void*>(&std::get<index.value>(tuple)) ==
+          static_cast<const void*>(&proto.strokeDasharray)) {
+        found = index.value;
+      }
+    });
+    return found;
+  }();
+  return kIndex;
+}
+
+std::shared_ptr<const SmallVector<RcString, 1>> MatchStoredFontFamilies(
+    const std::shared_ptr<const PropertyRegistry>& owner, const SmallVector<RcString, 1>& target) {
+  if (!owner) {
+    return nullptr;
+  }
+  const auto* stored = owner->fontFamily.getStoredValue();
+  if (!stored || !std::ranges::equal(*stored, target)) {
+    return nullptr;
+  }
+  return std::shared_ptr<const SmallVector<RcString, 1>>(owner, stored);
+}
+
+std::shared_ptr<const SmallVector<RcString, 1>> ResolveOccurrenceEffectiveSharedFamilies(
+    const Registry& registry, const components::ComputedTextPseudoStylesComponent* pseudoStyles,
+    Entity resolveEntity, const PropertyRegistry& effectiveProps) {
+  const auto* target = effectiveProps.fontFamily.getStoredValue();
+  if (!target) {
+    return nullptr;
+  }
+  if (pseudoStyles != nullptr) {
+    if (auto match = MatchStoredFontFamilies(pseudoStyles->firstLetter, *target)) {
+      return match;
+    }
+    if (auto match = MatchStoredFontFamilies(pseudoStyles->firstLine, *target)) {
+      return match;
+    }
+  }
+  if (const auto* style = registry.try_get<components::ComputedStyleComponent>(resolveEntity);
+      style && style->style) {
+    if (const auto* stored = style->style->properties.fontFamily.getStoredValue();
+        stored && std::ranges::equal(*stored, *target)) {
+      return std::shared_ptr<const SmallVector<RcString, 1>>(style->style, stored);
+    }
+  }
+  return nullptr;
+}
+
+struct OccurrenceLayoutStyleKey {
+  using PseudoPropertyMask = components::ComputedTextComponent::TextSpan::PseudoPropertyMask;
+
+  Entity sourceEntity = entt::null;
+  Entity styleEntity = entt::null;
+  bool hasFirstLine = false;
+  bool hasFirstLetter = false;
+  PseudoPropertyMask firstLineMask;
+  PseudoPropertyMask firstLetterMask;
+  bool operator==(const OccurrenceLayoutStyleKey&) const = default;
+};
+
+struct OccurrenceLayoutStyleKeyHash {
+  using PseudoPropertyMask = components::ComputedTextComponent::TextSpan::PseudoPropertyMask;
+
+  std::size_t operator()(const OccurrenceLayoutStyleKey& key) const noexcept {
+    std::size_t h = std::hash<Entity>()(key.sourceEntity);
+    h ^= std::hash<Entity>()(key.styleEntity) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    h ^= (static_cast<std::size_t>(key.hasFirstLine) |
+          (static_cast<std::size_t>(key.hasFirstLetter) << 1)) +
+         0x9e3779b9 + (h << 6) + (h >> 2);
+    h ^= std::hash<PseudoPropertyMask>()(key.firstLineMask) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    h ^= std::hash<PseudoPropertyMask>()(key.firstLetterMask) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    return h;
+  }
+};
+
+struct CachedOccurrenceLayoutStyle {
+  std::optional<PropertyRegistry> merged;
+  bool overridesBaselineShift = false;
+};
+
+using OccurrenceLayoutStyleCache =
+    std::unordered_map<OccurrenceLayoutStyleKey, CachedOccurrenceLayoutStyle,
+                       OccurrenceLayoutStyleKeyHash>;
+
+const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
+    Registry& registry, Entity textRootEntity,
+    const components::ComputedTextPseudoStylesComponent* pseudoStyles,
+    const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
+    const PropertyRegistry* occurrenceProperties, SpanMetricsCache& metrics,
+    OccurrenceLayoutStyleCache& occurrenceStyleCache, bool& overridesBaselineShift) {
+  auto firstLineMask = span.firstLineOverrideMask;
+  auto firstLetterMask = span.firstLetterOverrideMask;
+  const std::size_t dashIdx = StrokeDasharrayPropertyIndex();
+  firstLineMask.reset(dashIdx);
+  firstLetterMask.reset(dashIdx);
+  const OccurrenceLayoutStyleKey key{span.sourceEntity,
+                                     styleEntity,
+                                     span.hasFirstLinePseudoStyle,
+                                     span.hasFirstLetterPseudoStyle,
+                                     firstLineMask,
+                                     firstLetterMask};
+  if (const auto found = occurrenceStyleCache.find(key); found != occurrenceStyleCache.end()) {
+    overridesBaselineShift = found->second.overridesBaselineShift;
+    return found->second.merged ? &*found->second.merged : occurrenceProperties;
+  }
+  const components::StyleSystem::OccurrenceFontMetricsResolver metricsResolver =
+      [&](Entity resolveEntity, const PropertyRegistry& effectiveProps,
+          const Box2d&) -> FontMetrics {
+    const auto sharedFamilies = ResolveOccurrenceEffectiveSharedFamilies(
+        registry, pseudoStyles, resolveEntity, effectiveProps);
+    if (sharedFamilies != nullptr) {
+      return *metrics.getForEffectiveProperties(resolveEntity, sharedFamilies, effectiveProps);
+    }
+    bool resolvedFromProvider = false;
+    return metrics.resolveForProperties(resolveEntity, nullptr, effectiveProps,
+                                        /*measured=*/true, resolvedFromProvider);
+  };
+  components::StyleSystem::OccurrencePseudoMetadata occMeta;
+  std::optional<PropertyRegistry> merged = components::StyleSystem::tryResolveOccurrencePseudoStyle(
+      registry, textRootEntity, span.sourceEntity, styleEntity, *occurrenceProperties,
+      span.hasFirstLinePseudoStyle, span.hasFirstLetterPseudoStyle, firstLineMask, firstLetterMask,
+      &occMeta, &metricsResolver);
+  const bool overridesBaseline = merged.has_value() && occMeta.overridesBaselineShift;
+  auto [inserted, ok] = occurrenceStyleCache.emplace(
+      key, CachedOccurrenceLayoutStyle{std::move(merged), overridesBaseline});
+  (void)ok;
+  overridesBaselineShift = inserted->second.overridesBaselineShift;
+  return inserted->second.merged ? &*inserted->second.merged : occurrenceProperties;
+}
+
+const PropertyRegistry* ResolveSpanLayoutProperties(
+    Registry& registry, Entity textRootEntity,
+    const components::ComputedTextPseudoStylesComponent* pseudoStyles,
+    const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
+    const PropertyRegistry* occurrenceProperties, SpanMetricsCache& metrics,
+    OccurrenceLayoutStyleCache& occurrenceStyleCache, bool& overridesBaselineShift) {
+  overridesBaselineShift = false;
+  if (styleEntity == entt::null) {
+    return nullptr;
+  }
+  if (!span.pseudoStyle) {
+    return occurrenceProperties;
+  }
+  if (styleEntity != span.sourceEntity && occurrenceProperties != nullptr) {
+    return LookupOrResolveOccurrenceLayoutStyle(registry, textRootEntity, pseudoStyles, span,
+                                                styleEntity, occurrenceProperties, metrics,
+                                                occurrenceStyleCache, overridesBaselineShift);
+  }
+  const std::size_t baselineIdx = BaselineShiftPropertyIndex();
+  overridesBaselineShift = span.firstLineOverrideMask.test(baselineIdx) ||
+                           span.firstLetterOverrideMask.test(baselineIdx);
+  return span.pseudoStyle.get();
+}
+
+void ResolvePerSpanLayoutStyles(Registry& registry, Entity textRootEntity,
+                                components::ComputedTextComponent& text, const Box2d& viewBox,
+                                const FontMetrics& fontMetrics,
+                                const TextStyleContext* styleContext = nullptr,
+                                PseudoFontCache* engineCache = nullptr) {
+  const auto* pseudoStyles =
+      registry.try_get<components::ComputedTextPseudoStylesComponent>(textRootEntity);
+  std::shared_ptr<components::RetainedStyleBytes> retainedStyleBytes =
+      pseudoStyles ? pseudoStyles->retainedStyleBytes : nullptr;
+  SpanFontFamilyLists fontFamilyLists(std::move(retainedStyleBytes));
+  SpanMetricsCache metrics(registry, viewBox, fontMetrics, engineCache);
+  OccurrenceLayoutStyleCache occurrenceStyleCache;
   ResolveTextLengthOwnerStyles(registry, text, styleContext, metrics);
 
   for (auto& span : text.spans) {
@@ -1359,16 +2491,22 @@ void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComp
     }
 
     const ResolvedSpanStyle resolved = FindSpanStyle(registry, span.sourceEntity, styleContext);
-    if (!resolved.style || !resolved.style->properties()) {
+    bool pseudoOverridesBaselineShift = false;
+    const PropertyRegistry* propertiesPtr =
+        ResolveSpanLayoutProperties(registry, textRootEntity, pseudoStyles, span, resolved.entity,
+                                    resolved.style ? resolved.style->properties() : nullptr,
+                                    metrics, occurrenceStyleCache, pseudoOverridesBaselineShift);
+    if (!propertiesPtr) {
       continue;
     }
-    const PropertyRegistry& properties = *resolved.style->properties();
+    const PropertyRegistry& properties = *propertiesPtr;
     ResolveSpanPositioningStyle(registry, span, resolved.entity, properties, styleContext);
 
-    ResolveSpanTypography(registry, span, resolved.entity, properties, viewBox, fontFamilyLists,
-                          metrics);
+    ResolveSpanTypography(registry, span, resolved.entity, properties, pseudoStyles, viewBox,
+                          fontFamilyLists, metrics);
 
-    ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics);
+    ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics,
+                        pseudoOverridesBaselineShift);
   }
 
   const auto resolveOwnerMetrics = [&](Entity owner) {
@@ -2444,11 +3582,12 @@ private:
 
   void initializeScope(OrdinaryLengthScope& scope, Entity owner, const Span& span) {
     scope.owner = owner;
-    if (owner == span.sourceEntity) {
-      scope.metrics = SpanFontMetrics(span, params_);
-    } else if (const auto found = text_.textLengthOwnerFontMetrics.find(owner);
-               found != text_.textLengthOwnerFontMetrics.end() && found->second) {
+    if (const auto found = text_.textLengthOwnerFontMetrics.find(owner);
+        found != text_.textLengthOwnerFontMetrics.end() && found->second) {
       scope.metrics = *found->second;
+    } else if (owner == span.sourceEntity && !span.hasFirstLetterPseudoStyle &&
+               !span.hasFirstLinePseudoStyle) {
+      scope.metrics = SpanFontMetrics(span, params_);
     } else {
       scope.metrics = params_.fontMetrics;
     }
@@ -3445,8 +4584,10 @@ struct WrappingGlyph {
   size_t block = 0;
   size_t line = 0;
   size_t lineOffset = 0;
+  bool blockStartsAtFirstLine = false;
   double origin = 0;
   double inlineDisplacement = 0;
+  bool forceBreakBefore = false;
 
   double x = 0;
 
@@ -3551,6 +4692,7 @@ std::vector<WrappingGlyph> CollectWrappingGlyphs(const std::vector<TextRun>& run
                                             : span.whiteSpace,
            halfCh, span.textAnchor, resetsInline, resetsBlock, flags.boundary, flags.lineStart,
            flags.hanging, chunk, 0, block});
+      flat.back().forceBreakBefore = gi == 0 && span.forceWrapBreakBefore;
     }
   }
   return flat;
@@ -3662,6 +4804,18 @@ bool IsEmergencyLineStart(const std::vector<WrappingGlyph>& flat, size_t index, 
   return flat[index].emergencyLineStart && AllowsEmergencyBoundary(flat, index, start);
 }
 
+bool IsForcedOrEmergencyLineStart(const std::vector<WrappingGlyph>& flat, size_t index,
+                                  size_t start) {
+  return (flat[index].forceBreakBefore && index > start) ||
+         IsEmergencyLineStart(flat, index, start);
+}
+
+void TrimForcedLineBreakSpaces(std::vector<WrappingGlyph>& flat, size_t start, size_t index) {
+  if (flat[index].forceBreakBefore) {
+    TrimSoftBreakSpaces(flat, start, index);
+  }
+}
+
 bool IsEmergencyCandidate(const std::vector<WrappingGlyph>& flat, size_t index, size_t start,
                           double width, double measure, std::optional<size_t> previous) {
   return flat[index].emergencyBreakBefore && AllowsEmergencyBoundary(flat, index, start) &&
@@ -3701,7 +4855,8 @@ size_t AssignWrappingLines(std::vector<WrappingGlyph>& flat, double measurePx,
       lastBreak.reset();
       emergencyBreak.reset();
     }
-    if (IsEmergencyLineStart(flat, index, start)) {
+    if (IsForcedOrEmergencyLineStart(flat, index, start)) {
+      TrimForcedLineBreakSpaces(flat, start, index);
       start = index;
       ++line;
       width = 0.0;
@@ -3723,6 +4878,7 @@ size_t AssignWrappingLines(std::vector<WrappingGlyph>& flat, double measurePx,
     }
     width = PlaceWrappingGlyph(flat, index, start, width, line);
     item.lineOffset = line - blockLine;
+    item.blockStartsAtFirstLine = (blockLine == 0);
     if (item.isBreak()) {
       start = ++index;
       ++line;
@@ -3864,9 +5020,19 @@ std::vector<double> WrappingAnchorShifts(std::vector<WrappingGlyph>& flat,
   return shifts;
 }
 
+double WrappedLineOffset(const WrappingGlyph& item, double lineHeightPx, double firstLineHeightPx) {
+  if (item.lineOffset == 0) {
+    return 0.0;
+  }
+  if (item.blockStartsAtFirstLine) {
+    return firstLineHeightPx + static_cast<double>(item.lineOffset - 1) * lineHeightPx;
+  }
+  return static_cast<double>(item.lineOffset) * lineHeightPx;
+}
+
 void PlaceWrappedGlyph(TextGlyph& glyph, const WrappingGlyph& item, const TextLayoutParams& params,
-                       double shift, double lineHeightPx) {
-  const double lineOffset = static_cast<double>(item.lineOffset) * lineHeightPx;
+                       double shift, double lineHeightPx, double firstLineHeightPx) {
+  const double lineOffset = WrappedLineOffset(item, lineHeightPx, firstLineHeightPx);
   if (isVertical(params.writingMode)) {
     glyph.yPosition = item.origin + item.x + shift +
                       glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
@@ -3883,11 +5049,13 @@ void PlaceWrappedGlyph(TextGlyph& glyph, const WrappingGlyph& item, const TextLa
 std::vector<bool> FiniteWrappingGroups(const std::vector<TextRun>& runs,
                                        const std::vector<WrappingGlyph>& flat,
                                        const TextLayoutParams& params,
-                                       const std::vector<double>& shifts, double lineHeightPx) {
+                                       const std::vector<double>& shifts, double lineHeightPx,
+                                       double firstLineHeightPx) {
   std::vector<bool> finite(shifts.size(), true);
   for (const auto& item : flat) {
     auto translated = runs[item.run].glyphs[item.glyph];
-    PlaceWrappedGlyph(translated, item, params, shifts[item.anchorGroup], lineHeightPx);
+    PlaceWrappedGlyph(translated, item, params, shifts[item.anchorGroup], lineHeightPx,
+                      firstLineHeightPx);
     finite[item.anchorGroup] = finite[item.anchorGroup] && HasFiniteFlatGlyphGeometry(translated);
   }
   return finite;
@@ -3940,13 +5108,14 @@ bool HasWrappingLines(const std::vector<WrappingGlyph>& flat) {
 /// Preflights anchored groups before committing positions and compacting rejected geometry.
 void ApplyWrappingPositions(std::vector<TextRun>& runs, const std::vector<WrappingGlyph>& flat,
                             const TextLayoutParams& params, const std::vector<double>& shifts,
-                            double lineHeightPx, bool wrapped) {
-  const auto finite = wrapped ? FiniteWrappingGroups(runs, flat, params, shifts, lineHeightPx)
-                              : std::vector<bool>(shifts.size(), true);
+                            double lineHeightPx, double firstLineHeightPx, bool wrapped) {
+  const auto finite =
+      wrapped ? FiniteWrappingGroups(runs, flat, params, shifts, lineHeightPx, firstLineHeightPx)
+              : std::vector<bool>(shifts.size(), true);
   for (const auto& item : flat) {
     if (finite[item.anchorGroup]) {
       PlaceWrappedGlyph(runs[item.run].glyphs[item.glyph], item, params,
-                        wrapped ? shifts[item.anchorGroup] : 0.0, lineHeightPx);
+                        wrapped ? shifts[item.anchorGroup] : 0.0, lineHeightPx, firstLineHeightPx);
     }
   }
   if (wrapped) {
@@ -3954,12 +5123,70 @@ void ApplyWrappingPositions(std::vector<TextRun>& runs, const std::vector<Wrappi
   }
 }
 
-bool applyInlineSizeWrap(std::vector<TextRun>& runs, const components::ComputedTextComponent& text,
-                         const TextLayoutParams& params, double measurePx, double lineHeightPx,
-                         TextBackend::VariationWork& variationWork, const TextBackend* backend,
-                         std::span<const ChunkBoundary> chunks,
-                         std::span<const InlineDisplacement> displacements,
-                         AnchorExclusions* exclusions) {
+struct FirstWrapBreak {
+  size_t spanIndex = 0;
+  size_t byteOffset = 0;
+};
+
+bool IsEarlierWrapBreak(const std::optional<FirstWrapBreak>& current, size_t spanIndex,
+                        size_t byteOffset) {
+  return !current || spanIndex < current->spanIndex ||
+         (spanIndex == current->spanIndex && byteOffset < current->byteOffset);
+}
+
+void RecordFirstWrapBreak(const std::vector<TextRun>& runs, const std::vector<WrappingGlyph>& flat,
+                          std::optional<FirstWrapBreak>* firstWrapBreak) {
+  if (firstWrapBreak == nullptr || flat.empty()) {
+    return;
+  }
+  const size_t firstBlock = flat.front().block;
+  const size_t firstLine = flat.front().line;
+  std::optional<size_t> secondLine;
+  std::optional<FirstWrapBreak> earliest;
+  for (const auto& item : flat) {
+    if (item.block != firstBlock || item.line == firstLine) {
+      continue;
+    }
+    if (!secondLine) {
+      secondLine = item.line;
+    } else if (item.line != *secondLine) {
+      break;
+    }
+    const size_t cluster = GetPositioningCluster(runs[item.run].glyphs[item.glyph]);
+    if (IsEarlierWrapBreak(earliest, item.run, cluster)) {
+      earliest = FirstWrapBreak{.spanIndex = item.run, .byteOffset = cluster};
+    }
+  }
+  if (earliest) {
+    *firstWrapBreak = *earliest;
+  }
+}
+
+std::vector<size_t> FirstWrappedLineRuns(const std::vector<WrappingGlyph>& flat, size_t runCount) {
+  std::vector<size_t> result;
+  if (flat.empty() || runCount == 0) {
+    return result;
+  }
+  std::vector<uint8_t> seen(runCount, 0);
+  const size_t firstBlock = flat.front().block;
+  const size_t firstLine = flat.front().line;
+  for (const auto& item : flat) {
+    if (item.block == firstBlock && item.line == firstLine && !item.isBreak() &&
+        item.run < runCount && !seen[item.run]) {
+      seen[item.run] = 1;
+      result.push_back(item.run);
+    }
+  }
+  return result;
+}
+
+bool applyInlineSizeWrapWithFirstBreak(
+    std::vector<TextRun>& runs, const components::ComputedTextComponent& text,
+    const TextLayoutParams& params, double measurePx, double lineHeightPx,
+    TextBackend::VariationWork& variationWork, const TextBackend* backend,
+    std::span<const ChunkBoundary> chunks, std::span<const InlineDisplacement> displacements,
+    AnchorExclusions* exclusions, std::optional<FirstWrapBreak>* firstWrapBreak,
+    const std::function<double(std::span<const size_t>)>& resolveFirstLineHeight = {}) {
   auto flat = CollectWrappingGlyphs(runs, text, isVertical(params.writingMode), backend, chunks,
                                     variationWork);
   if (flat.empty()) {
@@ -3968,6 +5195,7 @@ bool applyInlineSizeWrap(std::vector<TextRun>& runs, const components::ComputedT
   ResolveWrappingOrigins(flat, displacements);
   const double indent = TextAreaIndent(params);
   const size_t numLines = AssignWrappingLines(flat, measurePx, indent);
+  RecordFirstWrapBreak(runs, flat, firstWrapBreak);
   const bool hasControls = std::any_of(flat.begin(), flat.end(), [](const WrappingGlyph& item) {
     return item.isBreak() || item.codepoint == '\t';
   });
@@ -3980,8 +5208,23 @@ bool applyInlineSizeWrap(std::vector<TextRun>& runs, const components::ComputedT
     return false;
   }
   const auto shifts = WrappingAnchorShifts(flat, excluded, indent);
-  ApplyWrappingPositions(runs, flat, params, shifts, lineHeightPx, wrapped);
+  const double effectiveFirstLineHeight =
+      resolveFirstLineHeight ? resolveFirstLineHeight(FirstWrappedLineRuns(flat, runs.size()))
+                             : lineHeightPx;
+  ApplyWrappingPositions(runs, flat, params, shifts, lineHeightPx, effectiveFirstLineHeight,
+                         wrapped);
   return wrapped;
+}
+
+bool applyInlineSizeWrap(std::vector<TextRun>& runs, const components::ComputedTextComponent& text,
+                         const TextLayoutParams& params, double measurePx, double lineHeightPx,
+                         TextBackend::VariationWork& variationWork, const TextBackend* backend,
+                         std::span<const ChunkBoundary> chunks,
+                         std::span<const InlineDisplacement> displacements,
+                         AnchorExclusions* exclusions) {
+  return applyInlineSizeWrapWithFirstBreak(runs, text, params, measurePx, lineHeightPx,
+                                           variationWork, backend, chunks, displacements,
+                                           exclusions, nullptr);
 }
 
 }  // namespace text_engine_detail
@@ -4348,13 +5591,23 @@ TextEngine::TextEngine(FontManager& fontManager, Registry& registry,
     : fontManager_(fontManager),
       registry_(registry),
       backend_(std::move(backend)),
-      observedFontResourceRevision_(fontManager.fontResourceRevision()) {}
+      observedFontResourceRevision_(fontManager.fontResourceRevision()),
+      pseudoFontCache_(std::make_unique<text_engine_detail::PseudoFontCache>()) {}
 
 TextEngine::~TextEngine() {
   *alive_ = false;
 }
 
+void TextEngine::syncPseudoFontCache() const {
+  if (pseudoFontCache_) {
+    pseudoFontCache_->syncFontRevision(fontManager_);
+  }
+}
+
 void TextEngine::installFontMetricsProvider(Registry& registry, TextEngine& engine) {
+  if (engine.pseudoFontCache_) {
+    engine.pseudoFontCache_->clearMetrics();
+  }
   if (!registry.ctx().contains<FontMetricsProvider>()) {
     // Layout computed without fonts can hold sizes in font units from fallback metrics.
     components::LayoutSystem::discardComputedLayout(registry);
@@ -4374,6 +5627,11 @@ void TextEngine::installFontMetricsProvider(Registry& registry, TextEngine& engi
         return *alive
                    ? engine.resolveEntityFontMetrics(entity, viewBox, /*recordDependencies=*/false)
                    : FontMetrics();
+      },
+      [&engine, alive = engine.alive_](const Registry&, Entity entity,
+                                       const PropertyRegistry& properties, const Box2d& viewBox) {
+        return *alive ? engine.resolveFontMetricsForProperties(entity, properties, viewBox)
+                      : FontMetrics();
       }});
 }
 
@@ -4386,6 +5644,9 @@ std::vector<Entity> TextEngine::refreshFontResources() {
   {
     LockGuard lock(faceUnitsCacheMutex_);
     faceUnitsCache_.clear();
+  }
+  if (pseudoFontCache_) {
+    pseudoFontCache_->clearFontCaches();
   }
   fontManager_.refreshPendingFonts();
   const auto resolved = fontManager_.faceDependencies();
@@ -4496,14 +5757,24 @@ void TextEngine::ensureDocumentFontsPrepared(Registry& registry) {
 
 namespace {
 
-void ComputeTextSubtreeStyles(EntityHandle textRootHandle, ParseWarningSink& outWarnings) {
+void PrepareTextRootStyles(Registry& registry, Entity textRootEntity,
+                           ParseWarningSink& outWarnings) {
   components::StyleSystem styleSystem;
+  const EntityHandle textRootHandle(registry, textRootEntity);
+  bool needsPseudoStyles = !textRootHandle.all_of<components::ComputedStyleComponent>() ||
+                           !textRootHandle.all_of<components::ComputedTextComponent>();
   styleSystem.computeStyle(textRootHandle, outWarnings);
   donner::components::ForAllChildrenRecursive(textRootHandle, [&](EntityHandle child) {
     if (child.any_of<components::ElementTypeComponent, components::ShadowEntityComponent>()) {
+      if (!child.all_of<components::ComputedStyleComponent>()) {
+        needsPseudoStyles = true;
+      }
       styleSystem.computeStyle(child, outWarnings);
     }
   });
+  if (needsPseudoStyles) {
+    styleSystem.computeTextPseudoStylesForEntity(registry, textRootEntity, outWarnings);
+  }
 }
 
 }  // namespace
@@ -4548,14 +5819,469 @@ void TextEngine::prepareForElement(EntityHandle handle, ParseWarningSink& outWar
   }
 
   const EntityHandle textRootHandle(registry_, textRootEntity);
-  ComputeTextSubtreeStyles(textRootHandle, outWarnings);
+  PrepareTextRootStyles(registry_, textRootEntity, outWarnings);
 
   components::TextSystem().instantiateComputedComponent(textRootHandle, outWarnings);
 }
 
+namespace {
+
+std::optional<FirstWrapBreak> FindFirstWrappedLineBreak(
+    Registry& registry, FontManager& fontManager, TextBackend& backend,
+    const components::ComputedTextComponent& text, const TextLayoutParams& params,
+    std::size_t variationWorkLimit, PseudoFontCache* engineCache = nullptr);
+
+bool IsBidiControlCodepoint(char32_t cp) {
+  return cp == 0x061C || (cp >= 0x200E && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) ||
+         (cp >= 0x2066 && cp <= 0x2069);
+}
+
+size_t CountUtf8Codepoints(std::string_view text) {
+  size_t count = 0;
+  for (size_t offset = 0; offset < text.size();) {
+    const auto [cp, length] = Utf8::NextCodepoint(text.substr(offset));
+    offset += static_cast<size_t>(length);
+    count += !IsBidiControlCodepoint(cp);
+  }
+  return count;
+}
+
+void SliceSpanPositionLists(components::ComputedTextComponent::TextSpan& original,
+                            components::ComputedTextComponent::TextSpan& right,
+                            size_t splitCodepoints) {
+  auto sliceVec = [splitCodepoints](auto& leftVec, auto& rightVec) {
+    const size_t cut = std::min(splitCodepoints, leftVec.size());
+    rightVec.assign(leftVec.begin() + static_cast<std::ptrdiff_t>(cut), leftVec.end());
+    leftVec.resize(cut);
+  };
+  sliceVec(original.xList, right.xList);
+  sliceVec(original.yList, right.yList);
+  sliceVec(original.dxList, right.dxList);
+  sliceVec(original.dyList, right.dyList);
+  sliceVec(original.xListOwners, right.xListOwners);
+  sliceVec(original.yListOwners, right.yListOwners);
+  sliceVec(original.dxListOwners, right.dxListOwners);
+  sliceVec(original.dyListOwners, right.dyListOwners);
+
+  if (!original.rotateList.empty()) {
+    if (splitCodepoints < original.rotateList.size()) {
+      right.rotateList.assign(
+          original.rotateList.begin() + static_cast<std::ptrdiff_t>(splitCodepoints),
+          original.rotateList.end());
+      original.rotateList.resize(splitCodepoints);
+    } else {
+      right.rotateList.clear();
+      right.rotateList.push_back(original.rotateList.back());
+    }
+  }
+}
+
+void SplitComputedTextSpanAtByte(const Registry& registry, components::ComputedTextComponent& text,
+                                 size_t spanIndex, size_t splitOffsetInSlice) {
+  auto& original = text.spans[spanIndex];
+  const RcString savedText = original.text;
+  const std::string_view slice(savedText.data() + original.start, original.end - original.start);
+  if (splitOffsetInSlice == 0 || splitOffsetInSlice >= slice.size()) {
+    return;
+  }
+
+  const size_t splitCodepoints = CountUtf8Codepoints(slice.substr(0, splitOffsetInSlice));
+  auto right = original;
+
+  original.text = RcString(slice.substr(0, splitOffsetInSlice));
+  original.start = 0;
+  original.end = original.text.size();
+
+  right.text = RcString(slice.substr(splitOffsetInSlice));
+  right.start = 0;
+  right.end = right.text.size();
+
+  SliceSpanPositionLists(original, right, splitCodepoints);
+
+  const bool isTextPath = registry.all_of<components::TextPathComponent>(original.sourceEntity);
+  right.startsNewChunk = !isTextPath && !right.xList.empty() &&
+                         (right.xList.front().has_value() || right.yList.front().has_value());
+
+  text.spans.insert(text.spans.begin() + static_cast<std::ptrdiff_t>(spanIndex + 1),
+                    std::move(right));
+  for (auto& [owner, range] : text.ownerSpanRanges) {
+    (void)owner;
+    if (range.begin > spanIndex) {
+      ++range.begin;
+    }
+    if (range.end > spanIndex) {
+      ++range.end;
+    }
+  }
+}
+
+std::size_t OpacityPropertyIndex() {
+  static const std::size_t kIndex = []() {
+    PropertyRegistry proto;
+    std::size_t found = 0;
+    const auto tuple = proto.allProperties();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+      if (static_cast<const void*>(&std::get<index.value>(tuple)) ==
+          static_cast<const void*>(&proto.opacity)) {
+        found = index.value;
+      }
+    });
+    return found;
+  }();
+  return kIndex;
+}
+
+std::shared_ptr<const PropertyRegistry> AllocateRebuiltPseudoStyle(
+    PropertyRegistry merged,
+    const std::shared_ptr<components::RetainedStyleBytes>& retainedStyleBytes) {
+  if (!retainedStyleBytes) {
+    return std::make_shared<const PropertyRegistry>(std::move(merged));
+  }
+  const std::size_t bytes = sizeof(PropertyRegistry) + merged.complexPropertyBytes();
+  if (!retainedStyleBytes->reserve(bytes)) {
+    return nullptr;
+  }
+  auto* heapProps = new PropertyRegistry(std::move(merged));
+  std::shared_ptr<components::RetainedStyleBytes> account = retainedStyleBytes;
+  return std::shared_ptr<const PropertyRegistry>(heapProps,
+                                                 [account, bytes](const PropertyRegistry* ptr) {
+                                                   delete ptr;
+                                                   if (account) {
+                                                     account->release(bytes);
+                                                   }
+                                                 });
+}
+
+void ResetAllPseudoStyleFields(components::ComputedTextComponent::TextSpan& target) {
+  target.pseudoStyle.reset();
+  target.fontFamilies.reset();
+  target.firstLineOverrideMask.reset();
+  target.firstLetterOverrideMask.reset();
+  target.pseudoOpacity.reset();
+  target.pseudoLineHeightPx.reset();
+  target.firstLineDecorationStyle = {};
+  target.firstLetterDecorationStyle = {};
+  target.pseudoOverridesFill = false;
+  target.pseudoOverridesStroke = false;
+  target.hasFirstLinePseudoStyle = false;
+  target.hasFirstLetterPseudoStyle = false;
+}
+
+PropertyRegistry MergeFirstLetterProperties(
+    const PropertyRegistry& baseProps, const PropertyRegistry& firstLetterProps,
+    const components::ComputedTextComponent::TextSpan::PseudoPropertyMask& mask,
+    bool& overridesFill, bool& overridesStroke) {
+  PropertyRegistry merged = baseProps;
+  const auto srcTuple = firstLetterProps.allProperties();
+  auto dstTuple = merged.allPropertiesMutable();
+  PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+    if (!mask.test(index.value)) {
+      return;
+    }
+    const auto& src = std::get<index.value>(srcTuple);
+    std::get<index.value>(dstTuple) = src;
+    using PropType = std::decay_t<decltype(src)>;
+    if constexpr (std::is_same_v<PropType, decltype(firstLetterProps.fill)>) {
+      if (&src == &firstLetterProps.fill) {
+        overridesFill = true;
+      } else if (&src == &firstLetterProps.stroke) {
+        overridesStroke = true;
+      }
+    }
+  });
+  return merged;
+}
+
+std::size_t DasharrayStorageBytes(const StrokeDasharray* dashes) {
+  if (dashes == nullptr) {
+    return 0;
+  }
+  const std::size_t maxItems = std::numeric_limits<std::size_t>::max() / sizeof(Lengthd);
+  return dashes->size() > maxItems ? std::numeric_limits<std::size_t>::max()
+                                   : dashes->size() * sizeof(Lengthd);
+}
+
+std::size_t FontFamilyMinBytes(const SmallVector<RcString, 1>* families) {
+  if (families == nullptr) {
+    return 0;
+  }
+  const std::size_t maxItems = std::numeric_limits<std::size_t>::max() / sizeof(RcString);
+  std::size_t bytes = sizeof(SmallVector<RcString, 1>);
+  const std::size_t arrayBytes = families->size() > maxItems
+                                     ? std::numeric_limits<std::size_t>::max()
+                                     : families->size() * sizeof(RcString);
+  bytes = SaturatingAddSize(bytes, arrayBytes);
+  for (const RcString& family : *families) {
+    bytes = SaturatingAddSize(bytes, family.size());
+  }
+  return bytes;
+}
+
+/// Conservative lower bound on the deep copy performed by MergeFirstLetterProperties before
+/// cloning \p baseProps, including complex properties such as mask-image gradient stops plus any
+/// masked stroke-dasharray or font-family storage copied from \p firstLetterProps.
+std::size_t MinimumMergedFirstLetterBytes(
+    const PropertyRegistry& baseProps, const PropertyRegistry& firstLetterProps,
+    const components::ComputedTextComponent::TextSpan::PseudoPropertyMask& mask) {
+  std::size_t bytes = SaturatingAddSize(sizeof(PropertyRegistry), baseProps.complexPropertyBytes());
+  const std::size_t dashIdx = StrokeDasharrayPropertyIndex();
+  if (mask.test(dashIdx)) {
+    bytes = SaturatingAddSize(
+        bytes, DasharrayStorageBytes(firstLetterProps.strokeDasharray.getStoredValue()));
+  }
+  const std::size_t familyIdx = FontFamilyPropertyIndex();
+  if (mask.test(familyIdx)) {
+    bytes =
+        SaturatingAddSize(bytes, FontFamilyMinBytes(firstLetterProps.fontFamily.getStoredValue()));
+  }
+  return bytes;
+}
+
+struct WrappedFirstLetterCache {
+  struct Key {
+    const PropertyRegistry* baseProps = nullptr;
+    components::ComputedTextComponent::TextSpan::PseudoPropertyMask mask;
+    bool operator==(const Key&) const = default;
+  };
+
+  struct KeyHash {
+    std::size_t operator()(const Key& key) const noexcept {
+      std::size_t h = std::hash<const PropertyRegistry*>()(key.baseProps);
+      h ^= std::hash<components::ComputedTextComponent::TextSpan::PseudoPropertyMask>()(key.mask) +
+           0x9e3779b9u + (h << 6) + (h >> 2);
+      return h;
+    }
+  };
+
+  struct Entry {
+    std::shared_ptr<const PropertyRegistry> style;
+    bool overridesFill = false;
+    bool overridesStroke = false;
+  };
+
+  std::unordered_map<Key, Entry, KeyHash> entries;
+  bool budgetRejected = false;
+};
+
+void ApplyRebuiltFirstLetterEntry(components::ComputedTextComponent::TextSpan& target,
+                                  const PropertyRegistry& firstLetterProps,
+                                  const WrappedFirstLetterCache::Entry& entry,
+                                  bool hadFirstLetterDecoration) {
+  target.pseudoStyle = entry.style;
+  target.pseudoOverridesFill = entry.overridesFill;
+  target.pseudoOverridesStroke = entry.overridesStroke;
+  const bool overridesOpacity = target.firstLetterOverrideMask.test(OpacityPropertyIndex()) &&
+                                firstLetterProps.opacity.isSpecified();
+  target.pseudoOpacity = overridesOpacity
+                             ? std::optional<double>(firstLetterProps.opacity.get().value())
+                             : std::nullopt;
+  if (hadFirstLetterDecoration) {
+    target.firstLetterDecorationStyle = {target.pseudoStyle, target.firstLetterOverrideMask,
+                                         entry.overridesFill, entry.overridesStroke};
+  }
+}
+
+void ClearFirstLineMetadataFromSpan(components::ComputedTextComponent::TextSpan& target) {
+  target.hasFirstLinePseudoStyle = false;
+  target.firstLineOverrideMask.reset();
+  target.firstLineDecorationStyle = {};
+  target.pseudoLineHeightPx.reset();
+  target.fontFamilies.reset();
+}
+
+bool TryApplyCachedWrappedFirstLetter(
+    const components::ComputedTextPseudoStylesComponent& pseudoStyles,
+    const std::shared_ptr<const components::ComputedStyle>& baseStyle,
+    components::ComputedTextComponent::TextSpan& target, bool hadFirstLetterDecoration,
+    WrappedFirstLetterCache& cache, PseudoFontCache* engineCache,
+    std::optional<std::size_t>& outCachedRequiredBytes) {
+  const PropertyRegistry& firstLetterProps = *pseudoStyles.firstLetter;
+  const WrappedFirstLetterCache::Key key{&baseStyle->properties, target.firstLetterOverrideMask};
+  if (const auto cached = cache.entries.find(key); cached != cache.entries.end()) {
+    ApplyRebuiltFirstLetterEntry(target, firstLetterProps, cached->second,
+                                 hadFirstLetterDecoration);
+    return true;
+  }
+  if (engineCache == nullptr) {
+    return false;
+  }
+  const auto shared = engineCache->findWrappedFirstLetter(baseStyle, pseudoStyles.firstLetter,
+                                                          pseudoStyles.retainedStyleBytes,
+                                                          target.firstLetterOverrideMask);
+  if (!shared) {
+    return false;
+  }
+  if (shared->style) {
+    const WrappedFirstLetterCache::Entry entry{shared->style, shared->overridesFill,
+                                               shared->overridesStroke};
+    cache.entries.emplace(key, entry);
+    ApplyRebuiltFirstLetterEntry(target, firstLetterProps, entry, hadFirstLetterDecoration);
+    return true;
+  }
+  outCachedRequiredBytes = shared->requiredBytes;
+  return false;
+}
+
+void StoreWrappedFirstLetterRejection(
+    const components::ComputedTextPseudoStylesComponent& pseudoStyles,
+    const std::shared_ptr<const components::ComputedStyle>& baseStyle,
+    components::ComputedTextComponent::TextSpan& target, WrappedFirstLetterCache& cache,
+    PseudoFontCache* engineCache, std::size_t requiredBytes) {
+  if (engineCache != nullptr) {
+    engineCache->storeWrappedFirstLetter(
+        baseStyle, pseudoStyles.firstLetter, pseudoStyles.retainedStyleBytes,
+        target.firstLetterOverrideMask, nullptr, false, false, requiredBytes);
+  }
+  cache.budgetRejected = true;
+  ResetAllPseudoStyleFields(target);
+}
+
+bool HasValidWrappedFirstLetterInputs(
+    const components::ComputedTextPseudoStylesComponent* pseudoStyles,
+    const ResolvedSpanStyle& base) {
+  return pseudoStyles != nullptr && pseudoStyles->firstLetter != nullptr && base.style != nullptr &&
+         base.style->style != nullptr;
+}
+
+void StoreWrappedFirstLetterSuccess(
+    const components::ComputedTextPseudoStylesComponent& pseudoStyles,
+    const std::shared_ptr<const components::ComputedStyle>& baseStyle,
+    const components::ComputedTextComponent::TextSpan& target,
+    const std::shared_ptr<const PropertyRegistry>& rebuilt, bool overridesFill,
+    bool overridesStroke, std::size_t actualBytes, PseudoFontCache* engineCache) {
+  if (engineCache != nullptr) {
+    engineCache->storeWrappedFirstLetter(
+        baseStyle, pseudoStyles.firstLetter, pseudoStyles.retainedStyleBytes,
+        target.firstLetterOverrideMask, rebuilt, overridesFill, overridesStroke, actualBytes);
+  }
+}
+
+void RebuildWrappedFirstLetterContinuation(Registry& registry, Entity textRootEntity,
+                                           components::ComputedTextComponent::TextSpan& target,
+                                           WrappedFirstLetterCache& cache,
+                                           PseudoFontCache* engineCache) {
+  const bool hadFirstLetterDecoration = target.firstLetterDecorationStyle.style != nullptr;
+  ClearFirstLineMetadataFromSpan(target);
+  if (cache.budgetRejected) {
+    ResetAllPseudoStyleFields(target);
+    return;
+  }
+
+  const auto* pseudoStyles =
+      registry.try_get<components::ComputedTextPseudoStylesComponent>(textRootEntity);
+  const ResolvedSpanStyle base = FindSpanStyle(registry, target.sourceEntity, nullptr);
+  if (!HasValidWrappedFirstLetterInputs(pseudoStyles, base)) {
+    ResetAllPseudoStyleFields(target);
+    return;
+  }
+
+  const std::shared_ptr<const components::ComputedStyle>& baseStyle = base.style->style;
+  std::optional<std::size_t> cachedRequiredBytes;
+  if (TryApplyCachedWrappedFirstLetter(*pseudoStyles, baseStyle, target, hadFirstLetterDecoration,
+                                       cache, engineCache, cachedRequiredBytes)) {
+    return;
+  }
+
+  target.pseudoStyle.reset();
+  target.firstLetterDecorationStyle = {};
+  const PropertyRegistry& firstLetterProps = *pseudoStyles->firstLetter;
+  const std::size_t minBytes =
+      cachedRequiredBytes.has_value()
+          ? *cachedRequiredBytes
+          : MinimumMergedFirstLetterBytes(baseStyle->properties, firstLetterProps,
+                                          target.firstLetterOverrideMask);
+  if (pseudoStyles->retainedStyleBytes && !pseudoStyles->retainedStyleBytes->canReserve(minBytes)) {
+    StoreWrappedFirstLetterRejection(*pseudoStyles, baseStyle, target, cache, engineCache,
+                                     minBytes);
+    return;
+  }
+
+  bool overridesFill = false;
+  bool overridesStroke = false;
+  PropertyRegistry merged =
+      MergeFirstLetterProperties(baseStyle->properties, firstLetterProps,
+                                 target.firstLetterOverrideMask, overridesFill, overridesStroke);
+  const std::size_t actualBytes =
+      SaturatingAddSize(sizeof(PropertyRegistry), merged.complexPropertyBytes());
+  auto rebuilt = AllocateRebuiltPseudoStyle(std::move(merged), pseudoStyles->retainedStyleBytes);
+  if (!rebuilt) {
+    StoreWrappedFirstLetterRejection(*pseudoStyles, baseStyle, target, cache, engineCache,
+                                     std::max(minBytes, actualBytes));
+    return;
+  }
+  StoreWrappedFirstLetterSuccess(*pseudoStyles, baseStyle, target, rebuilt, overridesFill,
+                                 overridesStroke, actualBytes, engineCache);
+  const WrappedFirstLetterCache::Key key{&baseStyle->properties, target.firstLetterOverrideMask};
+  const WrappedFirstLetterCache::Entry entry{std::move(rebuilt), overridesFill, overridesStroke};
+  cache.entries.emplace(key, entry);
+  ApplyRebuiltFirstLetterEntry(target, firstLetterProps, entry, hadFirstLetterDecoration);
+}
+
+bool ClearFirstLinePseudoStylesFrom(Registry& registry, Entity textRootEntity,
+                                    components::ComputedTextComponent& text, size_t clearStartSpan,
+                                    PseudoFontCache* engineCache) {
+  WrappedFirstLetterCache cache;
+  bool clearedAny = false;
+  for (size_t i = clearStartSpan; i < text.spans.size(); ++i) {
+    auto& target = text.spans[i];
+    if (!target.hasFirstLinePseudoStyle) {
+      continue;
+    }
+    if (!target.hasFirstLetterPseudoStyle) {
+      ResetAllPseudoStyleFields(target);
+    } else {
+      RebuildWrappedFirstLetterContinuation(registry, textRootEntity, target, cache, engineCache);
+    }
+    clearedAny = true;
+  }
+  return clearedAny;
+}
+
+void TrimWrappedFirstLinePseudoStyles(Registry& registry, Entity textRootEntity,
+                                      FontManager& fontManager, TextBackend& backend,
+                                      components::ComputedTextComponent& text,
+                                      const TextLayoutParams& params,
+                                      const TextStyleContext* styleContext,
+                                      std::size_t variationWorkLimit,
+                                      PseudoFontCache* engineCache = nullptr) {
+  if (!text.needsWrappedFirstLineTrim) {
+    return;
+  }
+  text.needsWrappedFirstLineTrim = false;
+  if (!(params.inlineSizePx > 0.0)) {
+    return;
+  }
+  const auto breakPoint = FindFirstWrappedLineBreak(registry, fontManager, backend, text, params,
+                                                    variationWorkLimit, engineCache);
+  if (!breakPoint.has_value() || breakPoint->spanIndex >= text.spans.size()) {
+    return;
+  }
+
+  size_t clearStartSpan = breakPoint->spanIndex;
+  const auto& span = text.spans[breakPoint->spanIndex];
+  const size_t sliceSize = span.end - span.start;
+  if (breakPoint->byteOffset > 0 && breakPoint->byteOffset < sliceSize) {
+    SplitComputedTextSpanAtByte(registry, text, breakPoint->spanIndex, breakPoint->byteOffset);
+    clearStartSpan = breakPoint->spanIndex + 1;
+  } else if (breakPoint->byteOffset >= sliceSize) {
+    clearStartSpan = breakPoint->spanIndex + 1;
+  }
+
+  if (ClearFirstLinePseudoStylesFrom(registry, textRootEntity, text, clearStartSpan, engineCache)) {
+    if (clearStartSpan < text.spans.size()) {
+      text.spans[clearStartSpan].forceWrapBreakBefore = true;
+    }
+    ResolvePerSpanLayoutStyles(registry, textRootEntity, text, params.viewBox, params.fontMetrics,
+                               styleContext, engineCache);
+  }
+}
+
+}  // namespace
+
 void TextEngine::resolvePerSpanLayoutStyles(EntityHandle textRootHandle,
                                             components::ComputedTextComponent& text,
                                             const TextStyleContext* styleContext) const {
+  syncPseudoFontCache();
   const auto* textComp = registry_.try_get<components::TextComponent>(textRootHandle.entity());
   const EntityHandle styleRoot(registry_,
                                styleContext ? styleContext->rootEntity : textRootHandle.entity());
@@ -4565,7 +6291,11 @@ void TextEngine::resolvePerSpanLayoutStyles(EntityHandle textRootHandle,
   }
 
   const TextLayoutParams params = buildTextLayoutParams(registry_, styleRoot, *style, *textComp);
-  ResolvePerSpanLayoutStyles(registry_, text, params.viewBox, params.fontMetrics, styleContext);
+  ResolvePerSpanLayoutStyles(registry_, textRootHandle.entity(), text, params.viewBox,
+                             params.fontMetrics, styleContext, pseudoFontCache_.get());
+  TrimWrappedFirstLinePseudoStyles(registry_, textRootHandle.entity(), fontManager_, *backend_,
+                                   text, params, styleContext, variationWorkLimit_,
+                                   pseudoFontCache_.get());
 }
 
 void TextEngine::addFontFace(const css::FontFace& face) {
@@ -4850,6 +6580,8 @@ struct ClusterFallback {
   int weight = 400;
   int style = 0;
   int stretch = 5;
+  text_engine_detail::PseudoFontCache* engineCache = nullptr;
+  std::shared_ptr<const SmallVector<RcString, 1>> sharedFamilies;
 };
 
 struct LengthOwnerRange {
@@ -5904,8 +7636,26 @@ public:
         bidi_(bidi),
         sourceSpan_(sourceSpan),
         languageTags_(languageTags),
-        composite_(fallback.fontManager.hasCompositeFamily(fallback.families) ||
-                   hasEarlierRestrictedFamily(fallback, run.font)) {}
+        composite_(resolveCompositeFallback(fallback, run.font)) {}
+
+  /// Resolves and caches whether \p fallback requires composite or restricted-range fallback.
+  static bool resolveCompositeFallback(const ClusterFallback& fallback, FontHandle primaryFont) {
+    if (fallback.engineCache != nullptr && fallback.sharedFamilies != nullptr) {
+      const PseudoFontCache::ResolvedFaceKey key{
+          fallback.sharedFamilies.get(), fallback.weight, static_cast<FontStyle>(fallback.style),
+          static_cast<FontStretch>(fallback.stretch), primaryFont};
+      if (const std::optional<bool> cached =
+              fallback.engineCache->findCompositeFallback(key, fallback.sharedFamilies)) {
+        return *cached;
+      }
+      const bool composite = fallback.fontManager.hasCompositeFamily(fallback.families) ||
+                             hasEarlierRestrictedFamily(fallback, primaryFont);
+      fallback.engineCache->storeCompositeFallback(key, fallback.sharedFamilies, composite);
+      return composite;
+    }
+    return fallback.fontManager.hasCompositeFamily(fallback.families) ||
+           hasEarlierRestrictedFamily(fallback, primaryFont);
+  }
 
   /// Whether an earlier family in \c fallback.families has a restricted `unicode-range` face that
   /// \c FindFirstAvailableFont skipped in favor of a later unrestricted space-covering face.
@@ -7389,6 +9139,12 @@ ResolvedTextFont TextEngine::resolveUsedFont(EntityHandle styleOwner, const Box2
   return resolveUsedInstance(styleOwner, viewBox, fontMetrics).font;
 }
 
+ResolvedTextFont TextEngine::resolveUsedFont(const PropertyRegistry& properties,
+                                             const Box2d& viewBox,
+                                             const FontMetrics& fontMetrics) const {
+  return resolveUsedInstance(properties, viewBox, fontMetrics).font;
+}
+
 ResolvedTextInstance TextEngine::resolveUsedInstance(EntityHandle styleOwner, const Box2d& viewBox,
                                                      const FontMetrics& fontMetrics) const {
   UTILS_RELEASE_ASSERT(styleOwner.registry() == &registry_);
@@ -7396,15 +9152,57 @@ ResolvedTextInstance TextEngine::resolveUsedInstance(EntityHandle styleOwner, co
   if (!style || !style->properties()) {
     return {};
   }
-  const auto& properties = *style->properties();
-  components::ComputedTextComponent::TextSpan span;
+  return resolveUsedInstance(*style->properties(), viewBox, fontMetrics);
+}
+
+namespace {
+
+FontHandle ResolveFaceWithSharedCache(
+    FontManager& fontManager, PseudoFontCache* engineCache,
+    const components::ComputedTextComponent::TextSpan& span,
+    const std::shared_ptr<const SmallVector<RcString, 1>>& sharedFamilies,
+    const PropertyRegistry& properties) {
+  const FontHandle fallback = fontManager.fallbackFont();
+  if (engineCache != nullptr && sharedFamilies != nullptr && !sharedFamilies->empty()) {
+    const PseudoFontCache::ResolvedFaceKey key{sharedFamilies.get(), span.fontWeight,
+                                               span.fontStyle, span.fontStretch, fallback};
+    if (const auto cached = engineCache->findResolvedFace(key, sharedFamilies)) {
+      fontManager.recordDependencies(cached->dependencies);
+      return cached->font;
+    }
+    std::vector<FontFaceDependency> dependencies;
+    FontHandle font;
+    {
+      const auto capture = fontManager.captureDependencies(dependencies);
+      font = ResolveSpanFace(fontManager, span, *sharedFamilies, fallback);
+    }
+    engineCache->storeResolvedFace(key, sharedFamilies, font, std::move(dependencies));
+    return font;
+  }
+  if (const SmallVector<RcString, 1>* stored = properties.fontFamily.getStoredValue()) {
+    return ResolveSpanFace(fontManager, span, *stored, fallback);
+  }
   const SmallVector<RcString, 1> families = properties.fontFamily.get().value();
+  return ResolveSpanFace(fontManager, span, families, fallback);
+}
+
+}  // namespace
+
+ResolvedTextInstance TextEngine::resolveUsedInstance(const PropertyRegistry& properties,
+                                                     const Box2d& viewBox,
+                                                     const FontMetrics& fontMetrics) const {
+  components::ComputedTextComponent::TextSpan span;
   span.fontWeight = properties.fontWeight.get().value();
   span.fontStyle = properties.fontStyle.get().value();
   span.fontStretch = static_cast<FontStretch>(properties.fontStretch.get().value());
   span.fontOpticalSizing = properties.fontOpticalSizing.get().value();
   span.fontVariationSettings = properties.fontVariationSettings.get().value();
-  FontHandle font = ResolveSpanFace(fontManager_, span, families, fontManager_.fallbackFont());
+  const auto sharedFamilies = ScopedSharedFontFamilies::find(&properties.fontFamily);
+  if (sharedFamilies != nullptr) {
+    syncPseudoFontCache();
+  }
+  FontHandle font = ResolveFaceWithSharedCache(fontManager_, pseudoFontCache_.get(), span,
+                                               sharedFamilies, properties);
   font = selectBackendSafeFont(*backend_, fontManager_, font);
   const float size = CheckedFontSizePx(
       properties.fontSize.get().value().toPixels(viewBox, fontMetrics, Lengthd::Extent::Mixed));
@@ -7436,19 +9234,18 @@ const PropertyRegistry* TryEntityStyleProperties(const Registry& registry, Entit
   return (style && style->properties()) ? &*style->properties() : nullptr;
 }
 
-ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Registry& registry,
-                                   Entity target, const Box2d& viewBox, double fontSizePx,
-                                   bool vertical) {
-  const PropertyRegistry* properties = TryEntityStyleProperties(registry, target);
-  const TextOrientation orientation =
-      properties ? properties->textOrientation.get().value() : TextOrientation::Mixed;
+ResolvedFaceUnits MeasureFaceUnitsForProperties(const TextEngine& engine,
+                                                const PropertyRegistry& properties,
+                                                const Box2d& viewBox, double fontSizePx,
+                                                bool vertical) {
+  const TextOrientation orientation = properties.textOrientation.get().value();
   ResolvedFaceUnits units;
   units.chInEm = FallbackChInEm(vertical, orientation);
-  if (target == entt::null || !registry.valid(target) || !(fontSizePx > 0.0)) {
+  if (!(fontSizePx > 0.0)) {
     return units;
   }
   const auto [resolved, variations] = engine.resolveUsedInstance(
-      EntityHandle(registry, target), viewBox, FontMetrics::DefaultsWithFontSize(fontSizePx));
+      properties, viewBox, FontMetrics::DefaultsWithFontSize(fontSizePx));
   if (!resolved.font) {
     return units;
   }
@@ -7462,6 +9259,31 @@ ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Regis
   units.icInEm = cached.icInEm;
   units.normalLhInEm = cached.normalLhInEm;
   return units;
+}
+
+ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Registry& registry,
+                                   Entity target, const Box2d& viewBox, double fontSizePx,
+                                   bool vertical) {
+  if (target == entt::null || !registry.valid(target)) {
+    ResolvedFaceUnits units;
+    units.chInEm = FallbackChInEm(vertical, TextOrientation::Mixed);
+    return units;
+  }
+  const auto* style = registry.try_get<components::ComputedStyleComponent>(target);
+  if (style == nullptr || !style->properties()) {
+    ResolvedFaceUnits units;
+    units.chInEm = FallbackChInEm(vertical, TextOrientation::Mixed);
+    return units;
+  }
+  const PropertyRegistry& properties = *style->properties();
+  if (style->style != nullptr) {
+    if (const auto* stored = properties.fontFamily.getStoredValue()) {
+      const std::shared_ptr<const SmallVector<RcString, 1>> shared(style->style, stored);
+      const ScopedSharedFontFamilies guard(&properties.fontFamily, shared);
+      return MeasureFaceUnitsForProperties(engine, properties, viewBox, fontSizePx, vertical);
+    }
+  }
+  return MeasureFaceUnitsForProperties(engine, properties, viewBox, fontSizePx, vertical);
 }
 
 bool IsEntityVerticalWritingMode(const Registry& registry, Entity target) {
@@ -7781,6 +9603,69 @@ FontMetrics TextEngine::resolveEntityFontMetrics(Entity entity, const Box2d& vie
 
 namespace {
 
+double ResolvePropertiesLineHeightPx(const LineHeightResolveContext& ctx, Entity entity,
+                                     const PropertyRegistry& properties, double fontSizePx,
+                                     const ResolvedFaceUnits& faceUnits, double normalLhPx) {
+  const LineHeight lh = properties.lineHeight.get().value();
+  if (lh.isNormal()) {
+    return normalLhPx;
+  }
+  const auto* tree = ctx.registry.try_get<donner::components::TreeComponent>(entity);
+  const Entity parent = tree ? tree->parent() : entt::null;
+  if (lh.isLength()) {
+    return ResolveLengthLineHeightPx(ctx, lh, entity, parent, fontSizePx, faceUnits, 0);
+  }
+  const double mult =
+      ResolveNumberLineHeightMultiplier(ctx, lh, entity, parent, fontSizePx, faceUnits, 0);
+  const double px = mult * fontSizePx;
+  return (std::isfinite(mult) && mult >= 0.0 && std::isfinite(px)) ? px : normalLhPx;
+}
+
+}  // namespace
+
+FontMetrics TextEngine::resolveFontMetricsForProperties(Entity entity,
+                                                        const PropertyRegistry& properties,
+                                                        const Box2d& viewBox) const {
+  const auto* docCtx = registry_.ctx().find<components::SVGDocumentContext>();
+  const Entity rootEntity =
+      (docCtx && registry_.valid(docCtx->rootEntity)) ? docCtx->rootEntity : entity;
+  std::optional<Vector2d> viewportSize =
+      components::StyleSystem::resolveAutomaticViewportSize(registry_);
+  if (!viewportSize && !viewBox.isEmpty()) {
+    viewportSize = viewBox.size();
+  }
+
+  const double rootFontSizePx = GetEntityFontSizePx(registry_, rootEntity);
+  const bool rootVertical = IsEntityVerticalWritingMode(registry_, rootEntity);
+  const ResolvedFaceUnits rootUnits = MeasureFaceUnits(*backend_, *this, registry_, rootEntity,
+                                                       viewBox, rootFontSizePx, rootVertical);
+  LineHeightResolveContext lhCtx{*backend_,      *this,
+                                 registry_,      rootEntity,
+                                 viewBox,        viewportSize,
+                                 rootFontSizePx, rootUnits,
+                                 rootVertical,   rootUnits.normalLhInEm * rootFontSizePx};
+  const double rootLhPx = ResolveEntityLineHeightPx(lhCtx, rootEntity, 0);
+  lhCtx.rootLhPx = rootLhPx;
+  lhCtx.hasResolvedRootLh = true;
+
+  const double rawFontSizePx = properties.fontSize.get().value().value;
+  const double fontSizePx =
+      (std::isfinite(rawFontSizePx) && rawFontSizePx >= 0.0) ? rawFontSizePx : 12.0;
+  const WritingMode wm = properties.writingMode.get().value();
+  const bool vertical = (wm == WritingMode::VerticalRl || wm == WritingMode::VerticalLr);
+  const ResolvedFaceUnits faceUnits =
+      MeasureFaceUnitsForProperties(*this, properties, viewBox, fontSizePx, vertical);
+  const double normalLhPx = faceUnits.normalLhInEm * fontSizePx;
+
+  FontMetrics result = BuildLineHeightEvalMetrics(fontSizePx, rootFontSizePx, faceUnits, rootUnits,
+                                                  rootVertical, normalLhPx, rootLhPx, viewportSize);
+  result.lhPx =
+      ResolvePropertiesLineHeightPx(lhCtx, entity, properties, fontSizePx, faceUnits, normalLhPx);
+  return result;
+}
+
+namespace {
+
 bool HasInitialTextPosition(const SmallVector<std::optional<Lengthd>, 1>& positions) {
   return !positions.empty() && positions.front().has_value();
 }
@@ -7795,7 +9680,10 @@ public:
                        bool* bidiNestedOwnersPreserved = nullptr,
                        std::optional<size_t> bidiRunCandidateLimit = std::nullopt,
                        std::size_t* declaredFamilyListBuilds = nullptr,
-                       std::size_t variationWorkLimit = fonts::kMaximumGlyphOutlineWork)
+                       std::size_t variationWorkLimit = fonts::kMaximumGlyphOutlineWork,
+                       std::optional<FirstWrapBreak>* firstWrapBreak = nullptr,
+                       PseudoFontCache* engineCache = nullptr,
+                       std::size_t* resolvedSpanFaceMisses = nullptr)
       : registry_(registry),
         fontManager_(fontManager),
         backend_(backend),
@@ -7804,6 +9692,9 @@ public:
         resourceRejected_(resourceRejected),
         fallbackCoverageEntries_(fallbackCoverageEntries),
         declaredFamilyListBuilds_(declaredFamilyListBuilds),
+        firstWrapBreak_(firstWrapBreak),
+        engineCache_(engineCache),
+        resolvedSpanFaceMisses_(resolvedSpanFaceMisses),
         normalBidi_(registry, bidiRunCandidates, bidiNestedOwnersPreserved, bidiRunCandidateLimit) {
     variationWork_.budget.glyphOutlineWork = variationWorkLimit;
   }
@@ -7966,7 +9857,7 @@ private:
 
   void prepareSpanFont(SpanState& state) {
     const TextSpan& span = *state.span;
-    state.font = ResolveSpanFace(fontManager_, span, params_.fontFamilies, baseFont_);
+    state.font = resolveSpanFaceCached(span);
     state.specifiedFontSizePx = ResolvedSpanFontSizePx(span, params_);
     state.fontSizePx = CheckedFontSizePx(state.specifiedFontSizePx);
     state.font = selectBackendSafeFont(backend_, fontManager_, state.font);
@@ -8249,6 +10140,23 @@ private:
     return LastWrappingLine(flat);
   }
 
+  ClusterFallback makeClusterFallback(const TextSpan& span) {
+    const std::span<const RcString> families = span.fontFamilyList().empty()
+                                                   ? std::span<const RcString>(params_.fontFamilies)
+                                                   : span.fontFamilyList();
+    const std::shared_ptr<const SmallVector<RcString, 1>> shared =
+        span.fontFamilyList().empty() ? nullptr : span.fontFamilies;
+    return ClusterFallback{fontManager_,
+                           fallbackCoverage_,
+                           declaredFamilies_,
+                           families,
+                           span.fontWeight,
+                           static_cast<int>(span.fontStyle),
+                           static_cast<int>(span.fontStretch),
+                           engineCache_,
+                           shared};
+  }
+
   bool prepareShaping(SpanState& state) {
     if (!prepareFullWidthShapingText(state)) {
       return false;
@@ -8266,15 +10174,7 @@ private:
     const TextSpan& span = *state.span;
     const size_t spanIndex = static_cast<size_t>(state.span - text_.spans.data());
     std::optional<PreparedSpanChunk> cachedHead = takeCachedCrossSpanChunk(spanIndex, state.text);
-    const ClusterFallback fallback{fontManager_,
-                                   fallbackCoverage_,
-                                   declaredFamilies_,
-                                   span.fontFamilyList().empty()
-                                       ? std::span<const RcString>(params_.fontFamilies)
-                                       : span.fontFamilyList(),
-                                   span.fontWeight,
-                                   static_cast<int>(span.fontStyle),
-                                   static_cast<int>(span.fontStretch)};
+    const ClusterFallback fallback = makeClusterFallback(span);
     const ChunkShaper shaper(backend_, variationWork_, state.run, state.text, state.vertical,
                              state.orientation, span.fontVariant, span.fontSynthesisSmallCaps,
                              state.fontKerning, fallback,
@@ -9138,6 +11038,61 @@ private:
     }
   }
 
+  double computeNormalLineHeight(FontHandle font, float fontSizePx) const {
+    const FontVMetrics metrics = backend_.fontVMetrics(font);
+    const float pixelHeightScale = backend_.scaleForPixelHeight(font, fontSizePx);
+    const double lineHeight =
+        static_cast<double>(metrics.ascent - metrics.descent + metrics.lineGap) *
+        static_cast<double>(pixelHeightScale);
+    return lineHeight > 0.0 ? lineHeight : static_cast<double>(fontSizePx) * 1.2;
+  }
+
+  void accumulateFirstLineSpanHeight(size_t ri, double baseLineHeight,
+                                     std::optional<double>& explicitHeight, double& maxNormalHeight,
+                                     bool& hasNormalContribution, bool& anyPseudo) const {
+    const TextSpan& span = text_.spans[ri];
+    const bool isPseudoSpan = span.hasFirstLinePseudoStyle || span.hasFirstLetterPseudoStyle;
+    anyPseudo |= isPseudoSpan;
+    if (span.pseudoLineHeightPx.has_value()) {
+      explicitHeight =
+          std::max(explicitHeight.value_or(0.0), std::max(0.0, *span.pseudoLineHeightPx));
+      return;
+    }
+    hasNormalContribution = true;
+    const FontHandle runFont = runs_[ri].font ? runs_[ri].font : baseFont_;
+    if (isPseudoSpan) {
+      maxNormalHeight =
+          std::max(maxNormalHeight, computeNormalLineHeight(runFont, runs_[ri].usedFontSizePx));
+      return;
+    }
+    maxNormalHeight = std::max(maxNormalHeight, baseLineHeight);
+    if (!params_.lineHeightPx.has_value() && runs_[ri].usedFontSizePx > baseFontSizePx_) {
+      maxNormalHeight =
+          std::max(maxNormalHeight, computeNormalLineHeight(runFont, runs_[ri].usedFontSizePx));
+    }
+  }
+
+  double resolveFirstLineHeight(double baseLineHeight,
+                                std::span<const size_t> firstLineRuns) const {
+    std::optional<double> explicitHeight;
+    double maxNormalHeight = 0.0;
+    bool hasNormalContribution = false;
+    bool anyPseudo = false;
+    for (const size_t ri : firstLineRuns) {
+      if (ri < runs_.size() && ri < text_.spans.size()) {
+        accumulateFirstLineSpanHeight(ri, baseLineHeight, explicitHeight, maxNormalHeight,
+                                      hasNormalContribution, anyPseudo);
+      }
+    }
+    if (!anyPseudo) {
+      return baseLineHeight;
+    }
+    if (!explicitHeight.has_value()) {
+      return hasNormalContribution ? maxNormalHeight : baseLineHeight;
+    }
+    return hasNormalContribution ? std::max(*explicitHeight, maxNormalHeight) : *explicitHeight;
+  }
+
   void applyInlineWrap() {
     if (runs_.empty()) {
       return;
@@ -9150,22 +11105,16 @@ private:
         })) {
       return;
     }
-    double lineHeight = 0.0;
-    if (params_.lineHeightPx.has_value()) {
-      lineHeight = std::max(0.0, *params_.lineHeightPx);
-    } else {
-      const FontVMetrics metrics = backend_.fontVMetrics(baseFont_);
-      const float pixelHeightScale = backend_.scaleForPixelHeight(baseFont_, baseFontSizePx_);
-      lineHeight = static_cast<double>(metrics.ascent - metrics.descent + metrics.lineGap) *
-                   static_cast<double>(pixelHeightScale);
-      if (!(lineHeight > 0.0)) {
-        lineHeight = static_cast<double>(baseFontSizePx_) * 1.2;
-      }
-    }
+    const double lineHeight = params_.lineHeightPx.has_value()
+                                  ? std::max(0.0, *params_.lineHeightPx)
+                                  : computeNormalLineHeight(baseFont_, baseFontSizePx_);
     const auto before = flatGlyphExtents();
-    wrapped_ =
-        applyInlineSizeWrap(runs_, text_, params_, params_.inlineSizePx, lineHeight, variationWork_,
-                            &backend_, chunkBoundaries_, inlineDisplacements_, &anchorExclusions_);
+    wrapped_ = applyInlineSizeWrapWithFirstBreak(
+        runs_, text_, params_, params_.inlineSizePx, lineHeight, variationWork_, &backend_,
+        chunkBoundaries_, inlineDisplacements_, &anchorExclusions_, firstWrapBreak_,
+        [this, lineHeight](std::span<const size_t> firstLineRuns) {
+          return resolveFirstLineHeight(lineHeight, firstLineRuns);
+        });
     if (!wrapped_) {
       updateControlOnlyExtents(before);
     }
@@ -9598,6 +11547,9 @@ private:
                                                : a.fontFamilyList();
     const auto fb = b.fontFamilyList().empty() ? std::span<const RcString>(params_.fontFamilies)
                                                : b.fontFamilyList();
+    if (fa.data() == fb.data() && fa.size() == fb.size()) {
+      return true;
+    }
     return std::equal(fa.begin(), fa.end(), fb.begin(), fb.end());
   }
 
@@ -9638,7 +11590,7 @@ private:
         styleTuple(nextSpan) != styleTuple(span) || !sameDeclaredFamilies(span, nextSpan)) {
       return false;
     }
-    FontHandle nextFont = ResolveSpanFace(fontManager_, nextSpan, params_.fontFamilies, baseFont_);
+    FontHandle nextFont = resolveSpanFaceCached(nextSpan);
     const double nextSpecifiedSize = ResolvedSpanFontSizePx(nextSpan, params_);
     float nextFontSizePx = CheckedFontSizePx(nextSpecifiedSize);
     nextFont = selectBackendSafeFont(backend_, fontManager_, nextFont);
@@ -10029,8 +11981,65 @@ private:
   bool* resourceRejected_ = nullptr;
   std::size_t* fallbackCoverageEntries_ = nullptr;
   std::size_t* declaredFamilyListBuilds_ = nullptr;
+  std::optional<FirstWrapBreak>* firstWrapBreak_ = nullptr;
+  struct ResolvedFaceKey {
+    const SmallVector<RcString, 1>* families = nullptr;
+    int fontWeight = 400;
+    FontStyle fontStyle = FontStyle::Normal;
+    FontStretch fontStretch = FontStretch::Normal;
+    bool operator==(const ResolvedFaceKey&) const = default;
+  };
+
+  struct ResolvedFaceKeyHash {
+    std::size_t operator()(const ResolvedFaceKey& key) const noexcept {
+      std::size_t h = std::hash<const SmallVector<RcString, 1>*>()(key.families);
+      h ^= std::hash<int>()(key.fontWeight) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      h ^= static_cast<std::size_t>(key.fontStyle) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      h ^= static_cast<std::size_t>(key.fontStretch) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      return h;
+    }
+  };
+
+  FontHandle resolveSpanFaceCached(const TextSpan& span) const {
+    const SmallVector<RcString, 1>* familiesPtr =
+        span.fontFamilyList().empty() ? nullptr : span.fontFamilies.get();
+    const ResolvedFaceKey key{familiesPtr, span.fontWeight, span.fontStyle, span.fontStretch};
+    auto [found, inserted] = resolvedSpanFaces_.try_emplace(key);
+    if (!inserted) {
+      return found->second;
+    }
+    if (engineCache_ != nullptr && familiesPtr != nullptr) {
+      const PseudoFontCache::ResolvedFaceKey engineKey{familiesPtr, span.fontWeight, span.fontStyle,
+                                                       span.fontStretch, baseFont_};
+      if (const auto cached = engineCache_->findResolvedFace(engineKey, span.fontFamilies)) {
+        fontManager_.recordDependencies(cached->dependencies);
+        found->second = cached->font;
+        return found->second;
+      }
+      if (resolvedSpanFaceMisses_ != nullptr) {
+        ++(*resolvedSpanFaceMisses_);
+      }
+      std::vector<FontFaceDependency> dependencies;
+      {
+        const auto capture = fontManager_.captureDependencies(dependencies);
+        found->second = ResolveSpanFace(fontManager_, span, params_.fontFamilies, baseFont_);
+      }
+      engineCache_->storeResolvedFace(engineKey, span.fontFamilies, found->second,
+                                      std::move(dependencies));
+      return found->second;
+    }
+    if (resolvedSpanFaceMisses_ != nullptr) {
+      ++(*resolvedSpanFaceMisses_);
+    }
+    found->second = ResolveSpanFace(fontManager_, span, params_.fontFamilies, baseFont_);
+    return found->second;
+  }
+
+  PseudoFontCache* engineCache_ = nullptr;
+  std::size_t* resolvedSpanFaceMisses_ = nullptr;
   FallbackCoverage fallbackCoverage_;
   DeclaredFaceFamilies declaredFamilies_{fontManager_};
+  mutable std::unordered_map<ResolvedFaceKey, FontHandle, ResolvedFaceKeyHash> resolvedSpanFaces_;
   NormalBidiPlan normalBidi_;
   std::vector<BidiPlacement> bidiPlacements_;
   std::vector<PreparedSpanChunk> crossSpanShapedChunks_;
@@ -10038,6 +12047,23 @@ private:
   size_t crossSpanNextOffset_ = 0;
   size_t crossSpanRejectedUntil_ = 0;
 };
+
+std::optional<FirstWrapBreak> FindFirstWrappedLineBreak(
+    Registry& registry, FontManager& fontManager, TextBackend& backend,
+    const components::ComputedTextComponent& text, const TextLayoutParams& params,
+    std::size_t variationWorkLimit, PseudoFontCache* engineCache) {
+  std::optional<FirstWrapBreak> firstBreak;
+  TextLayoutInvocation(registry, fontManager, backend, text, params,
+                       /*resourceRejected=*/nullptr,
+                       /*fallbackCoverageEntries=*/nullptr,
+                       /*bidiRunCandidates=*/nullptr,
+                       /*bidiNestedOwnersPreserved=*/nullptr,
+                       /*bidiRunCandidateLimit=*/std::nullopt,
+                       /*declaredFamilyListBuilds=*/nullptr, variationWorkLimit, &firstBreak,
+                       engineCache)
+      .run();
+  return firstBreak;
+}
 
 }  // namespace
 
@@ -10053,12 +12079,15 @@ std::vector<TextRun> TextEngine::layoutWithResourceStatus(
   ++layoutCallCount_;
   resourceRejected = false;
   declaredFamilyListBuilds_ = 0;
+  resolvedSpanFaceMisses_ = 0;
   bidiRunCandidates_ = 0;
   bidiNestedOwnersPreserved_ = false;
+  syncPseudoFontCache();
   auto runs = TextLayoutInvocation(
                   registry_, fontManager_, *backend_, text, params, &resourceRejected,
                   &fallbackCoverageEntries_, &bidiRunCandidates_, &bidiNestedOwnersPreserved_,
-                  bidiRunCandidateLimit_, &declaredFamilyListBuilds_, variationWorkLimit_)
+                  bidiRunCandidateLimit_, &declaredFamilyListBuilds_, variationWorkLimit_,
+                  /*firstWrapBreak=*/nullptr, pseudoFontCache_.get(), &resolvedSpanFaceMisses_)
                   .run();
   for (size_t index = 0; index < runs.size() && index < text.spans.size(); ++index) {
     const auto& span = text.spans[index];
@@ -10968,10 +12997,8 @@ std::optional<TextEngine::ReferenceGeometry> TextEngine::referenceGeometry(
   if (!computed || !text || !style || !style->properties()) {
     return ReferenceGeometry();
   }
-  if (!AdmitTextReferenceInput(*computed, *style, work)) {
-    return std::nullopt;
-  }
-  if (!ReserveTextStyleContextExpansion(registry_, *computed, styleContext, work)) {
+  if (!AdmitTextReferenceInput(*computed, *style, work) ||
+      !ReserveTextStyleContextExpansion(registry_, *computed, styleContext, work)) {
     return std::nullopt;
   }
   ReferenceGeometry result;
@@ -10980,7 +13007,11 @@ std::optional<TextEngine::ReferenceGeometry> TextEngine::referenceGeometry(
     auto styled = *computed;
     const TextLayoutParams params =
         buildTextLayoutParams(registry_, EntityHandle(registry_, styleRootEntity), *style, *text);
-    ResolvePerSpanLayoutStyles(registry_, styled, params.viewBox, params.fontMetrics, styleContext);
+    syncPseudoFontCache();
+    ResolvePerSpanLayoutStyles(registry_, root, styled, params.viewBox, params.fontMetrics,
+                               styleContext, pseudoFontCache_.get());
+    TrimWrappedFirstLinePseudoStyles(registry_, root, fontManager_, *backend_, styled, params,
+                                     styleContext, variationWorkLimit_, pseudoFontCache_.get());
     bool layoutResourceRejected = false;
     const auto runs = const_cast<TextEngine*>(this)->layoutWithResourceStatus(
         styled, params, layoutResourceRejected);
@@ -11046,7 +13077,12 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
   components::ComputedTextComponent styledText = *computedText;
   const EntityHandle rootHandle(registry_, textRootEntity);
   const TextLayoutParams params = buildTextLayoutParams(registry_, rootHandle, *style, *textComp);
-  ResolvePerSpanLayoutStyles(registry_, styledText, params.viewBox, params.fontMetrics);
+  syncPseudoFontCache();
+  ResolvePerSpanLayoutStyles(registry_, textRootEntity, styledText, params.viewBox,
+                             params.fontMetrics, /*styleContext=*/nullptr, pseudoFontCache_.get());
+  TrimWrappedFirstLinePseudoStyles(registry_, textRootEntity, fontManager_, *backend_, styledText,
+                                   params, /*styleContext=*/nullptr, variationWorkLimit_,
+                                   pseudoFontCache_.get());
 
   components::ComputedTextGeometryComponent cache;
   std::vector<TextRun> runs;
@@ -11205,8 +13241,12 @@ components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
 
   components::ComputedTextComponent styledText = *computedText;
   const TextLayoutParams params = buildTextLayoutParams(registry_, styleRoot, *style, *textComp);
-  ResolvePerSpanLayoutStyles(registry_, styledText, params.viewBox, params.fontMetrics,
-                             &styleContext);
+  syncPseudoFontCache();
+  ResolvePerSpanLayoutStyles(registry_, textRootEntity, styledText, params.viewBox,
+                             params.fontMetrics, &styleContext, pseudoFontCache_.get());
+  TrimWrappedFirstLinePseudoStyles(registry_, textRootEntity, fontManager_, *backend_, styledText,
+                                   params, &styleContext, variationWorkLimit_,
+                                   pseudoFontCache_.get());
   std::vector<TextRun> runs = const_cast<TextEngine*>(this)->layout(styledText, params);
 
   components::ComputedTextGeometryComponent geometry;
