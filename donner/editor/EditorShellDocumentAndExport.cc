@@ -125,6 +125,148 @@ SamplePickerThumbnail PresentSampleThumbnail(const GlTextureCache::ThumbnailText
 
 }  // namespace
 
+bool EditorShell::hasUnsavedEdits() const {
+  return app_.isDirty() || textEditor_.isTextChanged();
+}
+
+bool EditorShell::readyToClose() {
+  if (!window_.shouldClose()) {
+    return false;
+  }
+  GLFWwindow* const handle = window_.rawHandle();
+  if (handle == nullptr || closeDiscardConfirmed_ || !hasUnsavedEdits()) {
+#ifdef __EMSCRIPTEN__
+    WarnBeforeLeavingPage(false);
+#endif
+    return true;
+  }
+  glfwSetWindowShouldClose(handle, GLFW_FALSE);
+  cancelPendingSampleLoad();
+  cancelPendingFileOpen();
+  closeNeedsConfirmation_ = true;
+#ifndef __EMSCRIPTEN__
+  // INVARIANT: Restore a minimized window, or the question that blocks closing stays unseen.
+  if (glfwGetWindowAttrib(handle, GLFW_ICONIFIED) == GLFW_TRUE) {
+    glfwRestoreWindow(handle);
+  }
+#endif
+  window_.wakeEventLoop();
+  return false;
+}
+
+bool EditorShell::openPathUnlessUnsaved(std::string_view path, std::string* error) {
+  if (!hasUnsavedEdits()) {
+    return tryOpenPath(path, error);
+  }
+  askBeforeOpening({.name = std::string(path), .browserSource = std::nullopt});
+  return true;
+}
+
+void EditorShell::openChosenFile(const PendingFileOpen& file) {
+  std::string error;
+  if (file.browserSource.has_value()) {
+    cancelPendingSampleLoad();
+    const bool accepted = tryLoadSource(*file.browserSource, file.name, &error);
+    browserDialogs_.acceptOpen(accepted);
+    if (!accepted) {
+      BrowserFileDialog::reportError(error);
+    }
+    updateWindowTitle();
+  } else if (!tryOpenPath(file.name, &error)) {
+    dialogPresenter_.requestOpenFile(std::make_optional(file.name));
+    dialogPresenter_.setOpenFileError(std::move(error));
+  }
+}
+
+void EditorShell::askBeforeOpening(PendingFileOpen file) {
+  cancelPendingSampleLoad();
+  closeNeedsConfirmation_ = false;
+  pendingFileOpen_ = std::move(file);
+  window_.wakeEventLoop();
+}
+
+void EditorShell::cancelPendingFileOpen() {
+  if (pendingFileOpen_.has_value() && pendingFileOpen_->browserSource.has_value()) {
+    browserDialogs_.acceptOpen(false);
+  }
+  pendingFileOpen_.reset();
+}
+
+void EditorShell::cancelDiscardChangesPrompt() {
+  cancelPendingSampleLoad();
+  cancelPendingFileOpen();
+  closeNeedsConfirmation_ = false;
+}
+
+void EditorShell::confirmDiscardChangesPrompt() {
+  if (closeNeedsConfirmation_) {
+    closeNeedsConfirmation_ = false;
+    closeDiscardConfirmed_ = true;
+    glfwSetWindowShouldClose(window_.rawHandle(), GLFW_TRUE);
+    window_.wakeEventLoop();
+  } else if (pendingFileOpen_.has_value()) {
+    const PendingFileOpen file = *std::exchange(pendingFileOpen_, std::nullopt);
+    openChosenFile(file);
+    window_.wakeEventLoop();
+  } else {
+    confirmPendingSampleLoadDiscard();
+  }
+}
+
+bool EditorShell::discardChangesPromptPending() const {
+  return closeNeedsConfirmation_ || pendingFileOpen_.has_value() ||
+         pendingSampleLoadNeedsConfirmation_;
+}
+
+std::optional<float> EditorShell::nextDiscardChangesPromptWake() const {
+  // INVARIANT: Wake after another dialog closes and after the first, hidden frame of this one, or
+  // the question appears only at the next input.
+  const bool canOpen = ImGui::GetTopMostPopupModal() == nullptr;
+  return discardChangesPromptPending() && (canOpen || discardChangesPromptAppearing_)
+             ? std::optional(0.0f)
+             : std::nullopt;
+}
+
+bool EditorShell::renderDiscardChangesPrompt() {
+  constexpr const char* kPopup = "Discard changes?";
+  const bool pending = discardChangesPromptPending();
+  // INVARIANT: Wait for other dialogs, because opening a popup closes them unanswered.
+  if (pending && ImGui::GetTopMostPopupModal() == nullptr) {
+    ImGui::OpenPopup(kPopup);
+  }
+  discardChangesPromptAppearing_ = false;
+  if (!ImGui::BeginPopupModal(kPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    return false;
+  }
+  discardChangesPromptAppearing_ = ImGui::IsWindowAppearing();
+
+  const char* confirmLabel = "Discard & Load";
+  if (closeNeedsConfirmation_) {
+    confirmLabel = "Discard & Quit";
+  } else if (pendingFileOpen_.has_value()) {
+    confirmLabel = "Discard & Open";
+  } else if (pendingNewDocument_) {
+    confirmLabel = "Discard & New";
+  }
+  ImGui::TextUnformatted(closeNeedsConfirmation_ ? "This closes the current document."
+                                                 : "This replaces the current document.");
+  ImGui::Spacing();
+  const bool cancelled = ImGui::Button("Cancel", ImVec2(112.0f, 40.0f));
+  ImGui::SameLine();
+  const bool confirmed = ImGui::Button(confirmLabel, ImVec2(148.0f, 40.0f));
+  if (cancelled || confirmed || !pending) {
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+
+  if (cancelled) {
+    cancelDiscardChangesPrompt();
+  } else if (confirmed) {
+    confirmDiscardChangesPrompt();
+  }
+  return true;
+}
+
 bool EditorShell::tryOpenPath(std::string_view path, std::string* error) {
   if (!options_.allowFileSystemActions) {
     *error = "File operations are disabled for this session.";
@@ -168,6 +310,8 @@ bool EditorShell::tryLoadSource(std::string_view source, std::optional<std::stri
 }
 
 void EditorShell::requestNewDocument() {
+  cancelPendingFileOpen();
+  closeNeedsConfirmation_ = false;
   pendingNewDocument_ = true;
   pendingSampleLoadNeedsConfirmation_ = false;
   pendingSampleLoadDiscardConfirmed_ = false;
@@ -180,6 +324,8 @@ void EditorShell::requestNewDocument() {
 }
 
 void EditorShell::queuePendingSampleLoad(std::string sampleId) {
+  cancelPendingFileOpen();
+  closeNeedsConfirmation_ = false;
   pendingSampleLoadId_ = std::move(sampleId);
   sampleLoadError_.clear();
   pendingNewDocument_ = false;
@@ -1192,14 +1338,12 @@ void EditorShell::consumeBrowserFileResult(BrowserFileDialog::Result result) {
     return;
   }
   if (result.operation == BrowserFileDialog::Operation::Open) {
-    std::string error;
-    cancelPendingSampleLoad();
-    const bool accepted = tryLoadSource(result.source, result.name, &error);
-    browserDialogs_.acceptOpen(accepted);
-    if (!accepted) {
-      BrowserFileDialog::reportError(error);
+    PendingFileOpen file{.name = std::move(result.name), .browserSource = std::move(result.source)};
+    if (hasUnsavedEdits()) {
+      askBeforeOpening(std::move(file));
+    } else {
+      openChosenFile(file);
     }
-    updateWindowTitle();
   } else if (result.operation == BrowserFileDialog::Operation::ChooseSaveTarget ||
              result.operation == BrowserFileDialog::Operation::ChooseExportTarget) {
     browserSavePending_ = true;
@@ -1378,10 +1522,11 @@ void EditorShell::serviceNativeDialogs() {
         nativeDialogs_.openFile(window_.rawHandle(), app_.currentFilePath());
     resetFileDialogInput();
     if (chosen.has_value()) {
-      std::string error;
-      if (!tryOpenPath(*chosen, &error)) {
-        dialogPresenter_.requestOpenFile(std::make_optional(*chosen));
-        dialogPresenter_.setOpenFileError(std::move(error));
+      PendingFileOpen file{.name = *chosen, .browserSource = std::nullopt};
+      if (hasUnsavedEdits()) {
+        askBeforeOpening(std::move(file));
+      } else {
+        openChosenFile(file);
       }
     }
     window_.wakeEventLoop();

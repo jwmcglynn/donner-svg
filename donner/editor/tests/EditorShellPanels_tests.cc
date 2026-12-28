@@ -1750,6 +1750,283 @@ INSTANTIATE_TEST_SUITE_P(
                                     }}),
     [](const auto& info) { return std::string(info.param.testName); });
 
+constexpr const char* kDiscardDialog = "Discard changes?";
+constexpr std::string_view kOtherSvg =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect id="other"/></svg>)svg";
+
+/// Delete `#target` from \ref kInitialSvg, which leaves one unsaved edit.
+void MakeUnsavedEdit(EditorShell& shell) {
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  app.setSelection(*target);
+  std::ignore = app.deleteSelectionWithUndo();
+  ASSERT_TRUE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
+  ASSERT_TRUE(app.isDirty());
+}
+
+/// Click the confirm button of the question about unsaved edits, right of Cancel.
+void ClickDiscardButton(gui::EditorWindow& window, EditorShell& shell) {
+  const ImGuiWindow* dialog = ImGui::FindWindowByName(kDiscardDialog);
+  ASSERT_THAT(dialog, testing::NotNull());
+  ClickAt(window, shell,
+          ImVec2(dialog->Pos.x + dialog->Size.x - dialog->WindowPadding.x - 8.0f,
+                 dialog->Pos.y + dialog->Size.y - dialog->WindowPadding.y - 8.0f));
+}
+
+struct CloseRequestCase {
+  std::string_view testName;
+  void (*request)(gui::EditorWindow& window, EditorShell& shell);
+
+  friend std::ostream& operator<<(std::ostream& os, const CloseRequestCase& test) {
+    return os << test.testName;
+  }
+};
+
+class CloseWithUnsavedEditsTest : public testing::TestWithParam<CloseRequestCase> {
+protected:
+  // The window is shared by all tests, so do not leave a close request on it.
+  void TearDown() override {
+    if (GLFWwindow* const handle = AcquireReusableHiddenWindow().rawHandle(); handle != nullptr) {
+      glfwSetWindowShouldClose(handle, GLFW_FALSE);
+    }
+  }
+};
+
+TEST_P(CloseWithUnsavedEditsTest, AsksAndKeepsTheDocumentOnCancel) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  ASSERT_NO_FATAL_FAILURE(MakeUnsavedEdit(shell));
+
+  GetParam().request(window, shell);
+  ASSERT_TRUE(window.shouldClose());
+  ASSERT_FALSE(shell.readyToClose()) << "The editor closed without asking about unsaved edits.";
+  EXPECT_FALSE(window.shouldClose());
+  ASSERT_TRUE(RunFramesUntilDialogShown(window, shell, kDiscardDialog));
+
+  ASSERT_NO_FATAL_FAILURE(ClickFirstDialogButton(window, shell, kDiscardDialog));
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_FALSE(IsDialogShown(kDiscardDialog));
+  EXPECT_FALSE(shell.readyToClose());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  EXPECT_TRUE(app.isDirty());
+  EXPECT_TRUE(app.canUndo());
+  EXPECT_THAT(app.document().document().querySelector("#label"), testing::Ne(std::nullopt));
+
+  GetParam().request(window, shell);
+  ASSERT_FALSE(shell.readyToClose());
+  ASSERT_TRUE(RunFramesUntilDialogShown(window, shell, kDiscardDialog));
+  ASSERT_NO_FATAL_FAILURE(ClickDiscardButton(window, shell));
+  EXPECT_TRUE(shell.readyToClose());
+}
+
+TEST_P(CloseWithUnsavedEditsTest, ClosesWithoutAskingWhenNothingIsUnsaved) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_FALSE(shell.readyToClose());
+
+  GetParam().request(window, shell);
+  EXPECT_TRUE(shell.readyToClose());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Requests, CloseWithUnsavedEditsTest,
+    testing::Values(CloseRequestCase{"Window",
+                                     [](gui::EditorWindow& window, EditorShell&) {
+                                       glfwSetWindowShouldClose(window.rawHandle(), GLFW_TRUE);
+                                     }},
+                    CloseRequestCase{"QuitMenuItem",
+                                     [](gui::EditorWindow&, EditorShell& shell) {
+                                       MenuBarActions actions;
+                                       actions.quit = true;
+                                       EditorShellTestAccess::ApplyMenuActions(shell, actions);
+                                     }},
+                    CloseRequestCase{"QuitShortcut",
+                                     [](gui::EditorWindow&, EditorShell& shell) {
+                                       DriveGlobalShortcut(shell, {ImGuiKey_Q}, /*ctrl=*/true);
+                                     }}),
+    [](const auto& info) { return std::string(info.param.testName); });
+
+TEST(EditorShellTest, CloseAsksAboutTypedSourceTextThatIsNotAppliedYet) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorShellTestAccess::Source(shell).setText("<svg>unsaved</svg>");
+  ASSERT_FALSE(EditorShellTestAccess::App(shell).isDirty());
+
+  glfwSetWindowShouldClose(window.rawHandle(), GLFW_TRUE);
+  EXPECT_FALSE(shell.readyToClose());
+  EXPECT_FALSE(window.shouldClose());
+}
+
+TEST(EditorShellTest, CloseQuestionWaitsForTheDeleteQuestion) {
+  gui::EditorWindow window(LayersPanelWindowOptions("Close question after delete question"));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  constexpr std::string_view kReferencedSvg = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
+  <rect id="target" width="40" height="24"/>
+  <use id="copy" href="#target" x="50"/>
+</svg>
+)svg";
+  EditorShell shell(window, OptionsWithSource(kReferencedSvg, "referenced.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  app.markDirty();
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  app.setSelection(*target);
+  LayersPanel& layers = EditorShellTestAccess::Layers(shell);
+  ASSERT_EQ(layers.requestDeleteSelection(app),
+            LayersPanel::DeleteRequestResult::NeedsConfirmation);
+  for (int frame = 0; frame < 3; ++frame) {
+    RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  }
+  const ImGuiWindow* const deleteQuestion = ImGui::GetTopMostPopupModal();
+  ASSERT_THAT(deleteQuestion, testing::NotNull());
+
+  glfwSetWindowShouldClose(window.rawHandle(), GLFW_TRUE);
+  ASSERT_FALSE(shell.readyToClose());
+  for (int frame = 0; frame < 3; ++frame) {
+    RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+    EXPECT_EQ(ImGui::GetTopMostPopupModal(), deleteQuestion);
+  }
+  EXPECT_FALSE(IsDialogShown(kDiscardDialog));
+
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+  EXPECT_THAT(layers.pendingDeletePrompt(), testing::Eq(std::nullopt));
+  EXPECT_TRUE(RunFramesUntilDialogShown(window, shell, kDiscardDialog));
+}
+
+struct OpenFileCase {
+  std::string_view testName;
+  void (*open)(EditorShell& shell, std::string_view source);
+
+  friend std::ostream& operator<<(std::ostream& os, const OpenFileCase& test) {
+    return os << test.testName;
+  }
+};
+
+class OpenWithUnsavedEditsTest : public testing::TestWithParam<OpenFileCase> {};
+
+TEST_P(OpenWithUnsavedEditsTest, AsksAndKeepsTheDocumentOnCancel) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  ASSERT_NO_FATAL_FAILURE(MakeUnsavedEdit(shell));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+
+  GetParam().open(shell, kOtherSvg);
+  ASSERT_THAT(app.document().document().querySelector("#other"), testing::Eq(std::nullopt))
+      << "The file replaced the document without asking about unsaved edits.";
+  ASSERT_TRUE(RunFramesUntilDialogShown(window, shell, kDiscardDialog));
+
+  ASSERT_NO_FATAL_FAILURE(ClickFirstDialogButton(window, shell, kDiscardDialog));
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_FALSE(IsDialogShown(kDiscardDialog));
+  EXPECT_THAT(app.document().document().querySelector("#label"), testing::Ne(std::nullopt));
+  EXPECT_TRUE(app.isDirty());
+  EXPECT_TRUE(app.canUndo());
+
+  GetParam().open(shell, kOtherSvg);
+  ASSERT_TRUE(RunFramesUntilDialogShown(window, shell, kDiscardDialog));
+  ASSERT_NO_FATAL_FAILURE(ClickDiscardButton(window, shell));
+  EXPECT_THAT(app.document().document().querySelector("#other"), testing::Ne(std::nullopt));
+  EXPECT_FALSE(app.isDirty());
+}
+
+TEST_P(OpenWithUnsavedEditsTest, OpensWithoutAskingWhenNothingIsUnsaved) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+  ASSERT_TRUE(shell.valid());
+
+  GetParam().open(shell, kOtherSvg);
+  EXPECT_THAT(EditorShellTestAccess::App(shell).document().document().querySelector("#other"),
+              testing::Ne(std::nullopt));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Dialogs, OpenWithUnsavedEditsTest,
+    testing::Values(OpenFileCase{"EditorDialog",
+                                 [](EditorShell& shell, std::string_view source) {
+                                   const std::filesystem::path path =
+                                       TempPathForTest("unsaved-edits-open.svg");
+                                   WriteTextFile(path, source);
+                                   std::string error;
+                                   EXPECT_TRUE(EditorShellTestAccess::OpenPathFromDialog(
+                                       shell, path.string(), &error))
+                                       << error;
+                                 }},
+                    OpenFileCase{"BrowserPicker",
+                                 [](EditorShell& shell, std::string_view source) {
+                                   EditorShellTestAccess::DeliverBrowserFile(shell, "other.svg",
+                                                                             std::string(source));
+                                 }}),
+    [](const auto& info) { return std::string(info.param.testName); });
+
+TEST(EditorShellTest, DiscardingForAFileThatDoesNotLoadKeepsTheUnsavedEdits) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  ASSERT_NO_FATAL_FAILURE(MakeUnsavedEdit(shell));
+
+  EditorShellTestAccess::DeliverBrowserFile(shell, "broken.svg", "<svg");
+  ASSERT_TRUE(RunFramesUntilDialogShown(window, shell, kDiscardDialog));
+  ASSERT_NO_FATAL_FAILURE(ClickDiscardButton(window, shell));
+
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  EXPECT_THAT(app.document().document().querySelector("#label"), testing::Ne(std::nullopt));
+  EXPECT_TRUE(app.isDirty());
+}
+
+TEST(EditorShellTest, CancellingNewDocumentLeavesTheSamplePickerClosed) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  ASSERT_NO_FATAL_FAILURE(MakeUnsavedEdit(shell));
+  ASSERT_FALSE(EditorShellTestAccess::ShowSamplePicker(shell));
+
+  EditorShellTestAccess::RequestNewDocument(shell);
+  ASSERT_TRUE(RunFramesUntilDialogShown(window, shell, kDiscardDialog));
+  ASSERT_NO_FATAL_FAILURE(ClickFirstDialogButton(window, shell, kDiscardDialog));
+
+  EXPECT_FALSE(EditorShellTestAccess::ShowSamplePicker(shell));
+  EXPECT_THAT(EditorShellTestAccess::App(shell).document().document().querySelector("#label"),
+              testing::Ne(std::nullopt));
+}
+
 TEST(EditorShellTest, DeferredHistoryPreservesRepeatedCommands) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {

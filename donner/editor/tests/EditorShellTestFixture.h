@@ -532,6 +532,21 @@ public:
     return shell.tryOpenPath(path, error);
   }
 
+  /// Choose \p path in the editor's own "Open SVG" dialog.
+  static bool OpenPathFromDialog(EditorShell& shell, std::string_view path, std::string* error) {
+    return shell.openPathUnlessUnsaved(path, error);
+  }
+
+  /// Deliver a file that the browser's file picker read.
+  static void DeliverBrowserFile(EditorShell& shell, std::string name, std::string source) {
+    shell.consumeBrowserFileResult(BrowserFileDialog::Result{
+        .operation = BrowserFileDialog::Operation::Open,
+        .status = BrowserFileDialog::Status::Success,
+        .name = std::move(name),
+        .source = std::move(source),
+    });
+  }
+
   static void SetShowSamplePicker(EditorShell& shell, bool visible) {
     shell.showSamplePicker_ = visible;
   }

@@ -359,6 +359,10 @@ enum class TransportIcon { Play, Pause, Record, Stop, Save, Close };
 /// Publish the active sample id to the browser host in Wasm builds.
 void PublishActiveSampleId(const char* sampleId);
 
+/// Ask the browser to warn before the page is closed, reloaded or left. Wasm builds only.
+/// @param warn Whether the document has edits that leaving would lose.
+void WarnBeforeLeavingPage(bool warn);
+
 /// Convert the text tool's drag-to-create preview into the overlay snapshot's pushed-state form.
 [[nodiscard]] std::optional<SelectionChromeSnapshot::TextBoxDragPreview> TextBoxDragPreviewFromTool(
     const std::optional<TextTool::DragPreviewChrome>& preview);

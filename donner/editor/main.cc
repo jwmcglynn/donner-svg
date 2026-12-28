@@ -405,7 +405,7 @@ void RunWasmEditorFrame(void* userdata, bool forceFrame) {
           donner::gpu::browser::IsBrowserGpuOwnerDispatchActive())) {
     return;
   }
-  if (state->window->shouldClose()) {
+  if (state->shell->readyToClose()) {
 #ifdef DONNER_EDITOR_WHOLE_APP_WORKER
     donner::editor::whole_app_worker::StopFrameDriver();
 #else
@@ -616,7 +616,7 @@ int main(int argc, char** argv) {
   donner::editor::whole_app_worker::InstallFrameDriver(
       &RunWasmEditorFrame, loopState, &CanRunWasmEditorFrame, &PollWasmPresentationProgress);
 #else
-  while (!window->shouldClose()) {
+  while (!shell->readyToClose()) {
     RunEditorFrame(*window, *shell);
   }
 #endif

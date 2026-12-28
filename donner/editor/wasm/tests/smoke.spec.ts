@@ -6114,6 +6114,31 @@ test("browser File Open uses the native file picker", async ({ page }) => {
   await expect(page).toHaveTitle(/picked-art\.svg/);
 });
 
+test("leaving the page asks only while there are unsaved edits", async ({ page }) => {
+  const questions: string[] = [];
+  page.on("dialog", async (dialog) => {
+    questions.push(dialog.type());
+    await dialog.dismiss();
+  });
+  await openEditor(page, { postInitializationDwellMs: 0 });
+  await page.locator("canvas#canvas").focus();
+  const asksBeforeLeaving = () =>
+    page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  expect(await asksBeforeLeaving()).toBe(false);
+
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Delete");
+  await expect(page).toHaveTitle(/^\u25cf /);
+  await expect.poll(asksBeforeLeaving).toBe(true);
+  await page.close({ runBeforeUnload: true });
+  await expect.poll(() => questions).toEqual(["beforeunload"]);
+  expect(page.isClosed()).toBe(false);
+
+  await page.keyboard.press("Control+z");
+  await expect(page).not.toHaveTitle(/^\u25cf /);
+  await expect.poll(asksBeforeLeaving).toBe(false);
+});
+
 test("browser Save As writes through the native save picker", async ({ page }) => {
   await page.addInitScript(() => {
     const state = window as Window & {
