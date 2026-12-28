@@ -8478,6 +8478,94 @@ TEST(TextEngineTest, MeasuringUseOccurrencesOfWrappedFirstLineTextIsBounded) {
       << "A new query starts with a new allowance";
 }
 
+namespace {
+
+/// Distances between the lines of `#t`, which has the tspan `#s`, in an occurrence that takes its
+/// styles from `#u` and `#v`. The style sheet is \p rules, and \p limits bound the style work.
+std::vector<double> OccurrenceLineDistances(
+    std::string_view rules, std::string_view content,
+    const components::StyleResourceBudget::Limits& limits = {}) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300"><style>)" +
+          std::string(rules) + R"(</style><defs><text id="t">)" + std::string(content) +
+          R"(</text></defs><g id="u"><g id="v"/></g></svg>)",
+      warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  const auto entityOf = [&](std::string_view selector) {
+    return document.querySelector(selector)->entityHandle().entity();
+  };
+  const EntityHandle text = document.querySelector("#t")->entityHandle();
+  engine.prepareForElement(text, warnings);
+  components::StyleSystem().computeAllStyles(registry, warnings);
+  TextStyleContext context;
+  context.rootEntity = entityOf("#u");
+  context.entities = {{entityOf("#t"), entityOf("#u")}, {entityOf("#s"), entityOf("#v")}};
+
+  components::StyleResourceBudget budget(limits);
+  const components::StyleResourceBudget::OwnerScope owner(budget);
+  const components::StyleResourceBudget::ActiveRegistryScope active(budget, registry);
+  const components::ComputedTextGeometryComponent geometry =
+      engine.occurrenceGeometry(text, context);
+  std::vector<double> lines;
+  for (const auto& character : geometry.characters) {
+    if (character.rendered) {
+      lines.push_back(character.startPosition.y);
+    }
+  }
+  std::sort(lines.begin(), lines.end());
+  std::vector<double> distances;
+  for (size_t index = 1; index < lines.size(); ++index) {
+    if (const double distance = lines[index] - lines[index - 1]; distance > 1.0) {
+      distances.push_back(distance);
+    }
+  }
+  return distances;
+}
+
+/// Limits under which an occurrence has none of its pseudo-element styles.
+components::StyleResourceBudget::Limits NoStyleCopies() {
+  components::StyleResourceBudget::Limits limits;
+  limits.declarationByteWork = 1;
+  return limits;
+}
+
+/// Limits under which an occurrence has a style of its own, but no pseudo-element rule applies.
+components::StyleResourceBudget::Limits NoRuleApplications() {
+  components::StyleResourceBudget::Limits limits;
+  limits.declarationApplications = 0;
+  return limits;
+}
+
+}  // namespace
+
+TEST(TextEngineTest, RefusedFirstLetterStyleOfAUseOccurrenceDoesNotSetTheLineHeight) {
+  constexpr std::string_view kRules =
+      "#t, #u { font-size: 10px; line-height: 1.2; inline-size: 100px; }"
+      "#s, #v { font-size: 80px; }"
+      "#t::first-letter { font-size: 20px; }";
+  constexpr std::string_view kContent =
+      R"(<tspan id="s">A</tspan> several words that wrap onto lines)";
+  using testing::DoubleNear;
+  const std::vector<double> styled = OccurrenceLineDistances(kRules, kContent);
+  ASSERT_THAT(styled, testing::SizeIs(testing::Ge(2u)));
+  EXPECT_THAT(styled[0], DoubleNear(24.0, 1e-3)) << "the rule applies without a refusal";
+  EXPECT_THAT(styled[1], DoubleNear(12.0, 1e-3));
+
+  EXPECT_THAT(
+      OccurrenceLineDistances(kRules, kContent, NoStyleCopies()),
+      testing::AllOf(testing::SizeIs(testing::Ge(2u)), testing::Each(DoubleNear(12.0, 1e-3))))
+      << "the tspan's own size does not count";
+  EXPECT_THAT(
+      OccurrenceLineDistances(kRules, kContent, NoRuleApplications()),
+      testing::AllOf(testing::SizeIs(testing::Ge(2u)), testing::Each(DoubleNear(12.0, 1e-3))))
+      << "the tspan's own size does not count";
+}
+
 TEST(TextEngineTest, FirstLineMixedCalcLetterSpacingBindsFontMetricsAtPseudoSize) {
   ParseWarningSink warnings;
   const std::string svg = R"(
