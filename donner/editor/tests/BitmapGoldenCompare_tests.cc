@@ -131,6 +131,26 @@ TEST(BitmapGoldenCompareTest, BitmapToBitmapFailsForARowStrideShorterThanTheWidt
                        "[short_stride] actual rowBytes is shorter than its width");
 }
 
+// A test that requires a difference must not pass because one side cannot be compared.
+TEST(BitmapGoldenCompareTest, IdentityMismatchCountFailsForBitmapsItCannotCompare) {
+  int count = 0;
+  EXPECT_NONFATAL_FAILURE(
+      count = IdentityMismatchCount(TruncatedBitmap(), OpaqueWhiteBitmap(), "truncated"),
+      "[truncated] actual bitmap size is inconsistent with rowBytes");
+  EXPECT_THAT(count, testing::Eq(-1));
+
+  EXPECT_NONFATAL_FAILURE(
+      count = IdentityMismatchCount(OpaqueWhiteBitmap(), svg::RendererBitmap(), "empty"),
+      "[empty] expected bitmap is empty");
+  EXPECT_THAT(count, testing::Eq(-1));
+
+  svg::RendererBitmap shorter = TruncatedBitmap();
+  shorter.dimensions.y = 3;
+  EXPECT_NONFATAL_FAILURE(count = IdentityMismatchCount(OpaqueWhiteBitmap(), shorter, "sizes"),
+                          "[sizes] dimensions mismatch (actual=4x4, expected=4x3)");
+  EXPECT_THAT(count, testing::Eq(-1));
+}
+
 TEST(BitmapGoldenCompareTest, FlattenSanitizesDisallowedArtifactCharactersAndCapsLength) {
   EXPECT_EQ(detail::Flatten(""), "");
   EXPECT_EQ(detail::Flatten("dir/sub\\case.png"), "dir_sub_case.png");

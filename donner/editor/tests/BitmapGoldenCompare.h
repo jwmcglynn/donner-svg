@@ -87,7 +87,7 @@ void CompareBitmapToBitmap(const svg::RendererBitmap& actual, const svg::Rendere
 
 /// Counts the pixels in which \p actual and \p expected differ, by the comparison and parameters of
 /// \ref PixelmatchIdentityParams. Use to require a difference, for example that an edit changes the
-/// rendering: a difference is not a failure here.
+/// rendering: a difference is not a failure here, and no images are written for it.
 ///
 /// Bitmaps that cannot be compared, because one is empty or inconsistent or their sizes differ,
 /// add a gtest failure and return -1.
