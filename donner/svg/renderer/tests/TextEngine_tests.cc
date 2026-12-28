@@ -8440,24 +8440,24 @@ TEST(TextEngineTest, MeasuringUseOccurrencesOfWrappedFirstLineTextIsBounded) {
   context.rootEntity = use->entityHandle().entity();
   context.entities[text->entityHandle().entity()] = use->entityHandle().entity();
 
-  const auto firstCharacterHeights = [&](int count) {
+  // The em box of the first line reaches above the baseline in proportion to its font size.
+  const auto firstLineAscents = [&](int count) {
     const components::StyleResourceBudget::ScopedOccurrenceWork work(registry);
-    std::vector<double> heights;
+    std::vector<double> ascents;
     for (int i = 0; i < count; ++i) {
-      const auto geometry = engine.occurrenceGeometry(text->entityHandle(), context);
-      heights.push_back(geometry.characters.empty() ? 0.0
-                                                    : geometry.characters.front().extent.size().y);
+      ascents.push_back(
+          -engine.occurrenceGeometry(text->entityHandle(), context).emBoxBounds.topLeft.y);
     }
-    return heights;
+    return ascents;
   };
 
-  const std::vector<double> heights = firstCharacterHeights(kOccurrences);
-  ASSERT_THAT(heights, testing::SizeIs(kOccurrences));
-  const double styled = heights.front();
+  const std::vector<double> ascents = firstLineAscents(kOccurrences);
+  ASSERT_THAT(ascents, testing::SizeIs(kOccurrences));
+  const double styled = ascents.front();
   ASSERT_GT(styled, 0.0);
-  EXPECT_THAT(heights.back(), testing::DoubleNear(styled / 4.0, 1e-6))
+  EXPECT_THAT(ascents.back(), testing::DoubleNear(styled / 4.0, 1e-6))
       << "The last occurrence must be measured without its `::first-line` style";
-  EXPECT_THAT(firstCharacterHeights(1), testing::ElementsAre(testing::DoubleNear(styled, 1e-6)))
+  EXPECT_THAT(firstLineAscents(1), testing::ElementsAre(testing::DoubleNear(styled, 1e-6)))
       << "A new query starts with a new allowance";
 }
 
