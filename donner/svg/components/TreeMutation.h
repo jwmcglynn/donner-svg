@@ -89,6 +89,14 @@ public:
    *   child.
    */
   static void UndoRemove(EntityHandle parent, EntityHandle node, EntityHandle nextSibling);
+
+  /**
+   * Whether white space directly in \p element is part of a text that the document draws or keeps,
+   * such as in a `<text>`, in an `<a>` inside of one, or in a `<title>`.
+   *
+   * @param element Entity of the element.
+   */
+  static bool IsWhitespaceText(EntityHandle element);
 };
 
 }  // namespace donner::svg::components

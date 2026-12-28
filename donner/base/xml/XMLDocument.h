@@ -324,6 +324,10 @@ public:
    * immediately before it; otherwise the node is appended before \p parent 's closing tag, and a
    * self-closing \p parent is expanded into an opening and closing tag pair.
    *
+   * The node gets its own indented line if the source around it has several lines, and a moved node
+   * takes its line break along. Neither happens where white space is text, for example in an SVG
+   * `<text>` element.
+   *
    * @param parent Element node to receive the inserted child.
    * @param node Source-less node to insert, or source-backed element to move.
    * @param referenceNode Optional existing child to insert before.

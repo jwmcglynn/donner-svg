@@ -1516,6 +1516,7 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
   treeMutations.setValue = components::TreeMutation::SetValue;
   InstallRemovedNodeCallbacks(treeMutations, documentState_);
   treeMutations.isRetainedWhenDetached = components::NodeLifetimeCollector::IsRetained;
+  treeMutations.isWhitespaceText = components::TreeMutation::IsWhitespaceText;
   // INVARIANT: Capture a weak pointer. The registry owns this callback, so a strong one would keep
   // the document alive forever.
   treeMutations.directChange = [weakState = std::weak_ptr<DocumentState>(documentState_)](

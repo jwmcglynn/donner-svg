@@ -4233,11 +4233,25 @@ ApplySourceEditResult XMLDocument::removeAttribute(XMLNode node, const XMLQualif
 
 namespace {
 
+/// How to format the source around a child of \p parent that is added or removed.
+InsertionFormatting ChildFormatting(const XMLNode& parent) {
+  const EntityHandle handle = parent.entityHandle();
+  const auto& isWhitespaceText =
+      handle.registry()->ctx().get<donner::components::TreeMutationContext>().isWhitespaceText;
+  return isWhitespaceText && isWhitespaceText(handle) ? InsertionFormatting::kInline
+                                                      : InsertionFormatting::kStructural;
+}
+
 /// \p removalRange with the newline and indentation in front of it, if the node starts its line, so
-/// that moving the node does not leave a blank line behind.
+/// that moving the node does not leave a blank line behind. For \ref InsertionFormatting::kInline,
+/// \p removalRange itself.
 SourceEditRange ComputeEffectiveRemovalRange(std::string_view source,
-                                             const SourceEditRange& removalRange) {
+                                             const SourceEditRange& removalRange,
+                                             InsertionFormatting formatting) {
   SourceEditRange effectiveRemoval = removalRange;
+  if (formatting == InsertionFormatting::kInline) {
+    return effectiveRemoval;
+  }
   if (std::optional<std::string_view> nodeIndent = LineIndentBefore(source, removalRange.start);
       nodeIndent.has_value()) {
     const std::size_t lineStart = removalRange.start - nodeIndent->size();
@@ -4386,10 +4400,11 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
     const std::string serialized(
         source().substr(removalRange->start, removalRange->end - removalRange->start));
 
-    const SourceEditRange effectiveRemoval = ComputeEffectiveRemovalRange(source(), *removalRange);
+    const SourceEditRange effectiveRemoval =
+        ComputeEffectiveRemovalRange(source(), *removalRange, ChildFormatting(*currentParent));
 
-    std::optional<NodeInsertionPlan> insertionPlan = GetNodeInsertionPlan(
-        *this, parent, referenceNode, serialized, InsertionFormatting::kStructural);
+    std::optional<NodeInsertionPlan> insertionPlan =
+        GetNodeInsertionPlan(*this, parent, referenceNode, serialized, ChildFormatting(parent));
     if (!insertionPlan.has_value()) {
       result.diagnostic =
           MakeEditDiagnostic("Cannot move node without a source insertion point", diagnosticRange);
@@ -4458,8 +4473,8 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
     return result;
   }
   const std::string& serialized = written.value();
-  std::optional<NodeInsertionPlan> insertionPlan = GetNodeInsertionPlan(
-      *this, parent, referenceNode, serialized, InsertionFormatting::kStructural);
+  std::optional<NodeInsertionPlan> insertionPlan =
+      GetNodeInsertionPlan(*this, parent, referenceNode, serialized, ChildFormatting(parent));
   if (!insertionPlan.has_value()) {
     result.diagnostic =
         MakeEditDiagnostic("Cannot insert node without a source insertion point", diagnosticRange);
