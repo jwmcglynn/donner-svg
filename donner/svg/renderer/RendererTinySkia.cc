@@ -1514,6 +1514,16 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
   return shader;
 }
 
+/// Bounds of \p path, or an empty box if \p paint has no reference to a paint server, which is all
+/// that needs them. A path does not cache its bounds.
+Box2d PaintServerBounds(const Path& path, const PaintParams& paint) {
+  const bool forFill = paint.drawFillComponent &&
+                       std::holds_alternative<components::PaintResolvedReference>(paint.fill);
+  const bool forStroke = paint.drawStrokeComponent &&
+                         std::holds_alternative<components::PaintResolvedReference>(paint.stroke);
+  return forFill || forStroke ? path.bounds() : Box2d();
+}
+
 /// Furthest box that a stroke of \p bounds can reach.
 Box2d StrokeBounds(const Box2d& bounds, const StrokeParams& stroke) {
   return bounds.inflatedBy(stroke.strokeWidth * std::max(1.0, stroke.miterLimit));
@@ -3390,11 +3400,10 @@ bool RendererTinySkia::applyPathLengthAdjustment(const Path& path, StrokeParams&
   return true;
 }
 
-void RendererTinySkia::drawPathFill(const PathShape& path,
+void RendererTinySkia::drawPathFill(const PathShape& path, const Box2d& pathBounds,
                                     const std::function<const tiny_skia::Path&()>& tinyPath,
                                     const RetainedTarget& retained) {
   const bool usedPatternFill = patternFillPaint_.has_value();
-  const Box2d pathBounds = path.pathOrEmpty().bounds();
   std::optional<tiny_skia::Paint> fillPaint =
       paint_.drawFillComponent ? makeFillPaint(pathBounds, pathBounds) : std::nullopt;
   if (fillPaint) {
@@ -3456,7 +3465,8 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
 
   const RetainedTarget retained = retainedTargetFor(path.sourceEntity);
 
-  drawPathFill(path, tinyPath, retained);
+  const Box2d pathBounds = PaintServerBounds(pathGeometry, paint_);
+  drawPathFill(path, pathBounds, tinyPath, retained);
 
   StrokeParams adjustedStroke = stroke;
   if (!applyPathLengthAdjustment(pathGeometry, adjustedStroke)) {
@@ -3466,8 +3476,7 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
   const bool usedPatternStroke = patternStrokePaint_.has_value();
   std::optional<tiny_skia::Paint> strokePaint =
       paint_.drawStrokeComponent
-          ? makeStrokePaint(pathGeometry.bounds(), adjustedStroke,
-                            StrokeBounds(pathGeometry.bounds(), adjustedStroke))
+          ? makeStrokePaint(pathBounds, adjustedStroke, StrokeBounds(pathBounds, adjustedStroke))
           : std::nullopt;
   if (strokePaint) {
     tiny_skia::Stroke tinyStroke;
