@@ -11981,14 +11981,20 @@ TEST(RendererPublicApiTest, MultiLayerMaskCompositeWorksThroughRendererFacade) {
     </svg>
   )svg");
 
+  // Left-only [0, 20) and right-only [44, 64) are visible; overlap [20, 44) is excluded.
+  SVGDocument expectedDocument = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <path d="M0 0H20V64H0ZM44 0H64V64H44Z" fill="#008000"/>
+    </svg>
+  )svg");
+
   Renderer renderer;
   renderer.draw(document);
-  const RendererBitmap bitmap = renderer.takeSnapshot();
-  ASSERT_EQ(bitmap.dimensions, Vector2i(64, 64));
-  // Left-only [0, 20) and right-only [44, 64) are visible; overlap [20, 44) is excluded.
-  EXPECT_THAT(PixelAt(bitmap, 10, 32), ElementsAre(0, 128, 0, 255));
-  EXPECT_THAT(PixelAt(bitmap, 32, 32), ElementsAre(0, 0, 0, 0));
-  EXPECT_THAT(PixelAt(bitmap, 54, 32), ElementsAre(0, 128, 0, 255));
+  Renderer expected;
+  expected.draw(expectedDocument);
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected.takeSnapshot(),
+                                       "css_mask_layers_through_renderer",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

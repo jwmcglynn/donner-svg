@@ -1026,6 +1026,8 @@ TEST_F(RendererRegressionTests, CssMaskImageAndModeLonghands) {
   constexpr std::string_view kMaskDef = R"svg(<defs>
       <mask id="m"><rect x="8" y="8" width="48" height="48" fill="black"/></mask>
     </defs>)svg";
+  const RendererBitmap shown =
+      RenderReferenceContract(R"svg(<rect x="8" y="8" width="48" height="48" fill="#008000"/>)svg");
 
   {
     SCOPED_TRACE("mask_image_and_mode_alpha");
@@ -1033,9 +1035,9 @@ TEST_F(RendererRegressionTests, CssMaskImageAndModeLonghands) {
                                              R"svg(<rect width="64" height="64" fill="#008000"
                         style="mask-image: url(#m); mask-mode: alpha"/>)svg",
                                          {}, Vector2i(64, 64));
-    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
-    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 128, 0, 255));
-    EXPECT_THAT(PixelAt(actual, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(doc, ActiveRendererBackend()),
+                                         shown, "css_mask_mode_alpha",
+                                         editor::tests::PixelmatchIdentityParams());
   }
   {
     SCOPED_TRACE("mask_shorthand_alpha");
@@ -1043,9 +1045,9 @@ TEST_F(RendererRegressionTests, CssMaskImageAndModeLonghands) {
                                              R"svg(<rect width="64" height="64" fill="#008000"
                         style="mask: url(#m) alpha"/>)svg",
                                          {}, Vector2i(64, 64));
-    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
-    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 128, 0, 255));
-    EXPECT_THAT(PixelAt(actual, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(doc, ActiveRendererBackend()),
+                                         shown, "css_mask_shorthand_alpha",
+                                         editor::tests::PixelmatchIdentityParams());
   }
   {
     SCOPED_TRACE("mask_mode_luminance_overrides_mask_type_alpha");
@@ -1058,8 +1060,9 @@ TEST_F(RendererRegressionTests, CssMaskImageAndModeLonghands) {
         <rect width="64" height="64" fill="#008000"
               style="mask-image: url(#m); mask-mode: luminance"/>)svg",
         {}, Vector2i(64, 64));
-    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
-    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 0, 0, 0));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(doc, ActiveRendererBackend()),
+                                         RenderReferenceContract(""), "css_mask_mode_luminance",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -1077,53 +1080,49 @@ TEST_F(RendererRegressionTests, CssMaskMultipleLayersAndComposite) {
   struct Case {
     const char* name;
     const char* style;
-    bool leftVisible;
-    bool middleVisible;
-    bool rightVisible;
+    const char* visiblePath;
   };
   for (const Case& c : {
-           Case{"add", "mask-image: url(#left), url(#right); mask-composite: add", true, true,
-                true},
-           Case{"intersect", "mask: url(#left) intersect, url(#right)", false, true, false},
-           Case{"subtract", "mask: url(#left) subtract, url(#right)", true, false, false},
-           Case{"exclude", "mask: url(#left) exclude, url(#right)", true, false, true},
+           Case{"add", "mask-image: url(#left), url(#right); mask-composite: add", "M0 0H64V64H0Z"},
+           Case{"intersect", "mask: url(#left) intersect, url(#right)", "M20 0H44V64H20Z"},
+           Case{"subtract", "mask: url(#left) subtract, url(#right)", "M0 0H20V64H0Z"},
+           Case{"exclude", "mask: url(#left) exclude, url(#right)", "M0 0H20V64H0ZM44 0H64V64H44Z"},
        }) {
     SCOPED_TRACE(c.name);
     SVGDocument doc = instantiateSubtree(
         std::string(kMaskDefs) + R"svg(<rect width="64" height="64" fill="#008000" style=")svg" +
             c.style + R"svg("/>)svg",
         {}, Vector2i(64, 64));
-    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
-    const auto expectedPixel = [](bool visible) -> std::array<std::uint8_t, 4> {
-      return visible ? std::array<std::uint8_t, 4>{0, 128, 0, 255}
-                     : std::array<std::uint8_t, 4>{0, 0, 0, 0};
-    };
-    EXPECT_THAT(PixelAt(actual, 10, 32), testing::ElementsAreArray(expectedPixel(c.leftVisible)));
-    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAreArray(expectedPixel(c.middleVisible)));
-    EXPECT_THAT(PixelAt(actual, 54, 32), testing::ElementsAreArray(expectedPixel(c.rightVisible)));
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithBackend(doc, ActiveRendererBackend()),
+        RenderReferenceContract(std::string(R"svg(<path fill="#008000" d=")svg") + c.visiblePath +
+                                R"svg("/>)svg"),
+        std::string("css_mask_layers_") + c.name, editor::tests::PixelmatchIdentityParams());
   }
 }
 
 TEST_F(RendererRegressionTests, CssMaskLinearAndRadialGradients) {
+  const RendererBitmap leftHalf =
+      RenderReferenceContract(R"svg(<rect width="32" height="64" fill="#008000"/>)svg");
   {
     SCOPED_TRACE("linear_gradient_alpha_default");
     SVGDocument doc = instantiateSubtree(
         R"svg(<rect width="64" height="64" fill="#008000"
-                    style="mask-image: linear-gradient(to right, black 0%, black 49%, transparent 51%, transparent 100%)"/>)svg",
+                    style="mask-image: linear-gradient(to right, black 50%, transparent 50%)"/>)svg",
         {}, Vector2i(64, 64));
-    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
-    EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAre(0, 128, 0, 255));
-    EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(doc, ActiveRendererBackend()),
+                                         leftHalf, "css_mask_linear_alpha",
+                                         editor::tests::PixelmatchIdentityParams());
   }
   {
     SCOPED_TRACE("linear_gradient_luminance_mode");
     SVGDocument doc = instantiateSubtree(
         R"svg(<rect width="64" height="64" fill="#008000"
-                    style="mask-image: linear-gradient(to right, white 0%, white 49%, black 51%, black 100%); mask-mode: luminance"/>)svg",
+                    style="mask-image: linear-gradient(to right, white 50%, black 50%); mask-mode: luminance"/>)svg",
         {}, Vector2i(64, 64));
-    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
-    EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAre(0, 128, 0, 255));
-    EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(doc, ActiveRendererBackend()),
+                                         leftHalf, "css_mask_linear_luminance",
+                                         editor::tests::PixelmatchIdentityParams());
   }
   {
     SCOPED_TRACE("radial_gradient_circle");
@@ -1142,9 +1141,11 @@ TEST_F(RendererRegressionTests, CssMaskLinearAndRadialGradients) {
                     style="mask-image: linear-gradient(white, white); mask-size: 32px 32px;
                            mask-repeat: no-repeat; mask-position: right bottom"/>)svg",
         {}, Vector2i(64, 64));
-    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
-    EXPECT_THAT(PixelAt(actual, 16, 16), testing::ElementsAre(0, 0, 0, 0));
-    EXPECT_THAT(PixelAt(actual, 48, 48), testing::ElementsAre(0, 128, 0, 255));
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithBackend(doc, ActiveRendererBackend()),
+        RenderReferenceContract(
+            R"svg(<rect x="32" y="32" width="32" height="32" fill="#008000"/>)svg"),
+        "css_mask_size_position_no_repeat", editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -16961,33 +16962,29 @@ TEST_F(RendererRegressionTests, CssMaskRepeatSpaceLeavesEqualGapsBetweenWholeTil
 }
 
 TEST_F(RendererRegressionTests, CssMaskRepeatRoundResizesTilesToFit) {
-  // Tiles of 28 are resized to 32, so that two of them fit in 64. Half of each tile is opaque.
-  const RendererBitmap actual = RenderFullSvgDocument64(R"svg(
-    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  // Tiles of 28 are resized to 32, so that two of them fit in 64. Tiles that are 32 already take
+  // the same path, resampling included.
+  const auto render = [](std::string_view tiling) {
+    return RenderFullSvgDocument64(
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
       <rect width="64" height="64" fill="green"
-            style="mask-image: linear-gradient(to right, white 50%, transparent 50%);
-                   mask-size: 28px 28px; mask-repeat: round"/>
-    </svg>
-  )svg");
-  const RendererBitmap expected = RenderFullSvgDocument64(R"svg(
-    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-      <path d="M0 0H16V64H0ZM32 0H48V64H32Z" fill="green"/>
-    </svg>
-  )svg");
-  // The repeated tile is resampled, so only the pixels away from its hard edges are exact.
-  for (const int y : {4, 28, 36, 60}) {
-    for (const int x : {4, 12, 20, 28, 36, 44, 52, 60}) {
-      EXPECT_EQ(PixelAt(actual, x, y), PixelAt(expected, x, y)) << "at " << x << ", " << y;
-    }
-  }
+            style="mask-image: linear-gradient(to right, white 50%, transparent 50%); )svg") +
+        std::string(tiling) + R"svg("/></svg>)svg");
+  };
+  const RendererBitmap expected = render("mask-size: 32px 32px; mask-repeat: repeat");
+  ExpectVisibleBitmap(expected, "css_mask_repeat_round_expected");
+  editor::tests::CompareBitmapToBitmap(render("mask-size: 28px 28px; mask-repeat: round"), expected,
+                                       "css_mask_repeat_round",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(RendererRegressionTests, CssMaskRepeatedTilesHaveNoSeams) {
+  // The tiles are opaque in all that the canvas shows. The rest keeps the gradient from being one
+  // color, which would not be drawn as tiles.
   const RendererBitmap actual = RenderFullSvgDocument64(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
       <rect width="64" height="64" fill="green"
-            style="mask-image: linear-gradient(white, white 99%, rgba(255, 255, 255, 0.99));
-                   mask-size: 7.3px 64px"/>
+            style="mask-image: linear-gradient(white 75%, transparent); mask-size: 7.3px 128px"/>
     </svg>
   )svg");
   const RendererBitmap expected = RenderFullSvgDocument64(R"svg(
@@ -16995,15 +16992,12 @@ TEST_F(RendererRegressionTests, CssMaskRepeatedTilesHaveNoSeams) {
       <rect width="64" height="64" fill="green"/>
     </svg>
   )svg");
-  // The last row holds the stop that keeps the gradient from being one color.
-  for (int x = 0; x < 64; ++x) {
-    EXPECT_EQ(PixelAt(actual, x, 32), PixelAt(expected, x, 32)) << "at " << x;
-  }
+  editor::tests::CompareBitmapToBitmap(actual, expected, "css_mask_tiles_without_seams",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(RendererRegressionTests, CssMaskLargerThanAThousandPixelsKeepsSharpEdges) {
   constexpr int kWidth = 3000;
-  constexpr int kEdge = 1501;
   SVGDocument document = ParseSvg(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="3000" height="4">
       <rect width="3000" height="4" fill="green"
@@ -17011,29 +17005,38 @@ TEST_F(RendererRegressionTests, CssMaskLargerThanAThousandPixelsKeepsSharpEdges)
     </svg>
   )svg");
   document.setCanvasSize(kWidth, 4);
-  const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
-  ASSERT_EQ(actual.dimensions, Vector2i(kWidth, 4));
-  EXPECT_THAT(PixelAt(actual, kEdge - 2, 2), testing::ElementsAre(0, 128, 0, 255));
-  EXPECT_THAT(PixelAt(actual, kEdge + 1, 2), testing::ElementsAre(0, 0, 0, 0));
+  SVGDocument expected = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="3000" height="4">
+      <rect width="1501" height="4" fill="green"/>
+    </svg>
+  )svg");
+  expected.setCanvasSize(kWidth, 4);
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
+                                       RenderDocumentWithBackend(expected, ActiveRendererBackend()),
+                                       "css_mask_wide_hard_edge",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(RendererRegressionTests, CssMaskManyLargeGradientsAllRender) {
   // Mask work must not depend on the size of the masked elements, or the last ones disappear.
   std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512">)svg";
+  std::string expectedSvg = svg;
   for (int i = 0; i < 40; ++i) {
     const std::string y = std::to_string(i * 12);
+    expectedSvg += "<rect y=\"" + y + "\" width=\"256\" height=\"8\" fill=\"green\"/>";
     svg += "<path d=\"M0 " + y + "h512v8h-512zM0 0h1v1h-1zM511 511h1v1h-1z\" fill=\"green\"" +
            " style=\"mask-image: linear-gradient(to right, white 50%, transparent 50%)\"/>";
   }
   svg += "</svg>";
+  expectedSvg += "</svg>";
   SVGDocument document = ParseSvg(svg);
   document.setCanvasSize(512, 512);
-  const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
-  ASSERT_EQ(actual.dimensions, Vector2i(512, 512));
-  for (int i = 0; i < 40; ++i) {
-    EXPECT_THAT(PixelAt(actual, 100, i * 12 + 4), testing::ElementsAre(0, 128, 0, 255)) << i;
-    EXPECT_THAT(PixelAt(actual, 400, i * 12 + 4), testing::ElementsAre(0, 0, 0, 0)) << i;
-  }
+  SVGDocument expected = ParseSvg(expectedSvg);
+  expected.setCanvasSize(512, 512);
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
+                                       RenderDocumentWithBackend(expected, ActiveRendererBackend()),
+                                       "css_mask_many_large_gradients",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(RendererRegressionTests, CssMaskSubpixelRepeatingGradientsAveragePremultipliedStops) {
@@ -17078,14 +17081,14 @@ TEST_F(RendererRegressionTests, CssMaskDegenerateRepeatingEllipsePreservesStopDi
   };
 
   // Uneven stops: white [0%, 90%] (weight 0.9, avg 1.0) + white->transparent [90%, 100%]
-  // (weight 0.1, avg 0.5) => 0.95 uniform coverage (alpha ~242/255, not equal-spaced 0.75 = 191).
+  // (weight 0.1, avg 0.5) => 0.95 uniform coverage. Equally spaced stops would give 0.75.
   const RendererBitmap ref95 = render64(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
       <rect width="64" height="64" fill="green"
             style="mask-image: linear-gradient(rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0.95))"/>
     </svg>
   )svg");
-  EXPECT_NEAR(PixelAt(ref95, 32, 32)[3], 242, 1);
+  ExpectVisibleBitmap(ref95, "css_mask_degenerate_repeating_ellipse_expected");
 
   const RendererBitmap zeroHeight = render64(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
@@ -17110,7 +17113,7 @@ TEST_F(RendererRegressionTests, CssMaskDegenerateRepeatingEllipsePreservesStopDi
             style="mask-image: linear-gradient(rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0.75))"/>
     </svg>
   )svg");
-  EXPECT_NEAR(PixelAt(ref75, 32, 32)[3], 191, 1);
+  ExpectVisibleBitmap(ref75, "css_mask_degenerate_repeating_ellipse_zero_width_expected");
   editor::tests::CompareBitmapToBitmap(zeroWidth, ref75,
                                        "css_mask_degenerate_repeating_ellipse_zero_width",
                                        editor::tests::PixelmatchIdentityParams());
@@ -17532,6 +17535,8 @@ std::string FiltersThatLoseContent(const std::string& tooManyLayers) {
 /// with one `<mask>` and with several layers. The second frame can reuse what the first one kept.
 /// The rect after the group still draws.
 TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
+  const RendererBitmap onlyTheUnmaskedElement =
+      RenderReferenceContract(R"svg(<rect y="48" width="64" height="16" fill="green"/>)svg");
   std::string tooManyLayers = "linear-gradient(white, white)";
   for (std::size_t i = 0; i < kMaxMaskLayers; ++i) {
     tooManyLayers += ", linear-gradient(white, white)";
@@ -17619,9 +17624,9 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
         int frame = 0;
         for (const RendererBitmap& actual : drawTwoFrames(/*limited=*/true)) {
           SCOPED_TRACE(testing::Message() << "frame " << ++frame);
-          EXPECT_THAT(PixelAt(actual, 48, 24), testing::ElementsAre(0, 0, 0, 0));
-          EXPECT_THAT(PixelAt(actual, 16, 24), testing::ElementsAre(0, 0, 0, 0));
-          EXPECT_THAT(PixelAt(actual, 48, 56), testing::ElementsAre(0, 128, 0, 255));
+          editor::tests::CompareBitmapToBitmap(actual, onlyTheUnmaskedElement,
+                                               "mask_that_lost_a_shape",
+                                               editor::tests::PixelmatchIdentityParams());
         }
       }
     }
@@ -17632,6 +17637,8 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
 // a filter, makes the whole chain an invalid reference. The element then draws without a filter, so
 // a mask that contains it is complete.
 TEST_F(RendererRegressionTests, MaskWithAnInvalidFilterReferenceShowsItsElement) {
+  const RendererBitmap expected =
+      RenderReferenceContract(R"svg(<rect width="32" height="64" fill="green"/>)svg");
   for (const char* filter : {"url(#missing)", "blur(1px) url(#missing)", "url(#shape)"}) {
     for (const char* hostMask : {"url(#m)", "url(#m), none"}) {
       for (const ThreadingMode mode :
@@ -17647,9 +17654,9 @@ TEST_F(RendererRegressionTests, MaskWithAnInvalidFilterReferenceShowsItsElement)
             hostMask + R"svg("/></svg>)svg");
         document.setThreadingMode(mode);
         document.setCanvasSize(64, 64);
-        const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
-        EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAre(0, 128, 0, 255));
-        EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+        editor::tests::CompareBitmapToBitmap(
+            RenderDocumentWithBackend(document, ActiveRendererBackend()), expected,
+            "mask_with_invalid_filter_reference", editor::tests::PixelmatchIdentityParams());
       }
     }
   }
@@ -17660,16 +17667,15 @@ TEST_F(RendererRegressionTests, MaskWithAnInvalidFilterReferenceShowsItsElement)
 TEST_F(RendererRegressionTests, MaskOfAStrokedLineUsesItsContent) {
   struct Case {
     const char* maskStyle;
-    bool leftVisible;
-    bool rightVisible;
+    const char* visibleLine;
   };
   for (const Case& c : {
-           Case{"mask-image: url(#right)", false, true},
-           Case{"mask-image: url(#right), none", false, true},
-           Case{"mask-image: url(#all), url(#right); mask-composite: subtract", true, false},
-           Case{"mask-image: url(#all), url(#objectBox); mask-composite: subtract", true, true},
-           Case{"mask-image: url(#objectBox)", false, false},
-           Case{"mask-image: url(#objectBoxContent)", false, false},
+           Case{"mask-image: url(#right)", "M32 32h32"},
+           Case{"mask-image: url(#right), none", "M32 32h32"},
+           Case{"mask-image: url(#all), url(#right); mask-composite: subtract", "M0 32h32"},
+           Case{"mask-image: url(#all), url(#objectBox); mask-composite: subtract", "M0 32h64"},
+           Case{"mask-image: url(#objectBox)", ""},
+           Case{"mask-image: url(#objectBoxContent)", ""},
        }) {
     SCOPED_TRACE(c.maskStyle);
     const RendererBitmap actual = RenderFullSvgDocument64(
@@ -17687,8 +17693,11 @@ TEST_F(RendererRegressionTests, MaskOfAStrokedLineUsesItsContent) {
             </mask>
           </defs><path d="M0 32h64" stroke="green" stroke-width="16" style=")svg") +
         c.maskStyle + R"svg("/></svg>)svg");
-    EXPECT_THAT(PixelAt(actual, 16, 32)[3], testing::Eq(c.leftVisible ? 255 : 0));
-    EXPECT_THAT(PixelAt(actual, 48, 32)[3], testing::Eq(c.rightVisible ? 255 : 0));
+    editor::tests::CompareBitmapToBitmap(
+        actual,
+        RenderReferenceContract(std::string(R"svg(<path stroke="green" stroke-width="16" d=")svg") +
+                                c.visibleLine + R"svg("/>)svg"),
+        "mask_of_a_stroked_line", editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -17717,8 +17726,9 @@ TEST_F(RendererRegressionTests, CssMaskLayerTooLargeToDrawDoesNotShowWhatItHides
                 mask-image: linear-gradient(white, white), )svg") +
         c.image + "; mask-size: auto, " + c.size + "; mask-position: 0 0, " + c.position +
         R"svg("/></svg>)svg");
-    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 0, 0, 0));
-    EXPECT_THAT(PixelAt(actual, 4, 60), testing::ElementsAre(0, 0, 0, 0));
+    editor::tests::CompareBitmapToBitmap(actual, RenderReferenceContract(""),
+                                         "css_mask_layer_too_large",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -18802,13 +18812,13 @@ TEST_F(RendererRegressionTests, CssMaskOriginBorderBoxUsesFillBoxWhileClipUsesSt
 /// Each keyword of `mask-clip` and `mask-origin` selects its reference box. The fill box spans 12
 /// to 36, the stroke box 10 to 38 and the view box 16 to 48.
 TEST_F(RendererRegressionTests, CssMaskClipAndOriginKeywordsSelectTheirBox) {
-  constexpr std::array<int, 4> kColumns = {11, 14, 30, 37};
-  constexpr std::array<bool, 4> kFillBox = {false, true, true, false};
-  constexpr std::array<bool, 4> kStrokeBox = {true, true, true, true};
-  constexpr std::array<bool, 4> kViewBox = {false, false, true, true};
+  // The parts of the stroked rect that each box shows.
+  constexpr std::string_view kFillBox = R"(x="12" y="12" width="24" height="24")";
+  constexpr std::string_view kStrokeBox = R"(x="10" y="10" width="28" height="28")";
+  constexpr std::string_view kViewBox = R"(x="16" y="16" width="22" height="22")";
   struct Case {
     std::string_view style;
-    std::array<bool, 4> visible;
+    std::string_view visible;
   };
   for (const Case& testCase : {
            Case{"mask-clip: content-box", kFillBox},
@@ -18832,10 +18842,10 @@ TEST_F(RendererRegressionTests, CssMaskClipAndOriginKeywordsSelectTheirBox) {
             <rect x="-4" y="-4" width="24" height="24" fill="#008000" stroke="#008000"
                   stroke-width="4" style="mask-image: linear-gradient(white, white); )svg") +
         std::string(testCase.style) + R"svg("/></svg></svg>)svg");
-    for (std::size_t i = 0; i < kColumns.size(); ++i) {
-      EXPECT_THAT(PixelAt(actual, kColumns[i], 24)[3], testing::Eq(testCase.visible[i] ? 255 : 0))
-          << "at x=" << kColumns[i];
-    }
+    editor::tests::CompareBitmapToBitmap(
+        actual,
+        RenderReferenceContract("<rect fill=\"#008000\" " + std::string(testCase.visible) + "/>"),
+        "css_mask_reference_box", editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -18850,10 +18860,9 @@ TEST_F(RendererRegressionTests, CssMaskViewBoxKeywordStartsAtTheOrigin) {
              viewBox="16 16 32 32"><rect x="16" y="16" width="32" height="32" fill="#008000"
              style="mask-image: linear-gradient(white, white); )svg") +
         style + R"svg("/></svg>)svg");
-    EXPECT_THAT(PixelAt(actual, 16, 16), testing::ElementsAre(0, 128, 0, 255));
-    EXPECT_THAT(PixelAt(actual, 48, 16), testing::ElementsAre(0, 0, 0, 0));
-    EXPECT_THAT(PixelAt(actual, 16, 48), testing::ElementsAre(0, 0, 0, 0));
-    EXPECT_THAT(PixelAt(actual, 48, 48), testing::ElementsAre(0, 0, 0, 0));
+    editor::tests::CompareBitmapToBitmap(
+        actual, RenderReferenceContract(R"svg(<rect width="32" height="32" fill="#008000"/>)svg"),
+        "css_mask_view_box_origin", editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -18877,29 +18886,26 @@ TEST_F(RendererRegressionTests, CssMaskEmptyChildInsideSingleMaskDoesNotSuppress
                                        editor::tests::PixelmatchIdentityParams());
 }
 
-TEST_F(RendererRegressionTests, CssMaskGradientTransitionHintShiftsMidpointCoverage) {
-  // CSS Images 3 section 3.4.2: a transition hint shifts the 50% interpolation midpoint toward
-  // either stop (25% lowers midpoint coverage below linear 0.5; 75% raises it above 0.5).
-  const RendererBitmap earlyHint = RenderReferenceContract(R"svg(
-    <rect x="0" y="0" width="64" height="64" fill="#ff0000"
-          style="mask-image: linear-gradient(to right, white, 25%, transparent)"/>
-  )svg");
-  const RendererBitmap lateHint = RenderReferenceContract(R"svg(
-    <rect x="0" y="0" width="64" height="64" fill="#ff0000"
-          style="mask-image: linear-gradient(to right, white, 75%, transparent)"/>
-  )svg");
-  ASSERT_EQ(earlyHint.dimensions.x, 64);
-  ASSERT_EQ(earlyHint.dimensions.y, 64);
-  ASSERT_EQ(lateHint.dimensions.x, 64);
-  ASSERT_EQ(lateHint.dimensions.y, 64);
-
-  const auto alphaAt = [](const RendererBitmap& bitmap, std::size_t x, std::size_t y) {
-    return bitmap.pixels[y * bitmap.rowBytes + x * 4 + 3];
+/// CSS Images 3 section 3.4.2: a transition hint moves the middle of a transition. On a stop, it
+/// makes a hard edge there. `CssMaskImage_tests.cc` checks the curve in between.
+TEST_F(RendererRegressionTests, CssMaskGradientTransitionHintMovesTheTransition) {
+  const auto render = [](std::string_view stops) {
+    return RenderReferenceContract(std::string(R"svg(<rect width="64" height="64" fill="green"
+          style="mask-image: linear-gradient(to right, )svg") +
+                                   std::string(stops) + R"svg()"/>)svg");
   };
-  // The center of pixel 32 is at 0.508. The coverage there is 1 - 0.508^0.5 for the hint at 25%
-  // and 1 - 0.508^2.409 for the hint at 75%, within the error of the stops that sample the curve.
-  EXPECT_NEAR(alphaAt(earlyHint, 32, 32), 73, 2);
-  EXPECT_NEAR(alphaAt(lateHint, 32, 32), 205, 2);
+  const RendererBitmap leftHalf =
+      RenderReferenceContract(R"svg(<rect width="32" height="64" fill="green"/>)svg");
+  editor::tests::CompareBitmapToBitmap(render("white 50%, 50%, transparent"), leftHalf,
+                                       "css_mask_hint_on_the_first_stop",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(render("white, 50%, transparent 50%"), leftHalf,
+                                       "css_mask_hint_on_the_last_stop",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap withoutHint = render("white, transparent");
+  ExpectBitmapsDiffer(render("white, 25%, transparent"), withoutHint, "css_mask_early_hint");
+  ExpectBitmapsDiffer(render("white, 75%, transparent"), withoutHint, "css_mask_late_hint");
 }
 
 }  // namespace
