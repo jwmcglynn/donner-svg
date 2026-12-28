@@ -1,9 +1,6 @@
 /// @file
 /// PNG files whose compressed data holds more bytes than the image needs. The image still decodes,
 /// and the memory for it depends on its dimensions and format, not on the extra bytes.
-///
-/// This file compiles the decoder a second time, with an allocator that records the largest
-/// request. The decoder itself is the one that Donner uses.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -11,7 +8,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -20,55 +16,17 @@
 #include <vector>
 
 #include "donner/base/Vector2.h"
+#include "donner/base/encoding/PngDecoder.h"
+#include "donner/base/encoding/tests/PngTestFile.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
-#include "donner/svg/renderer/RendererImage.h"
 
-namespace donner::svg {
+namespace donner {
 namespace {
 
-std::size_t gLargestRequest = 0;
-
-void* AllocateRecorded(std::size_t size) {
-  gLargestRequest = std::max(gLargestRequest, size);
-  return std::malloc(size);
-}
-
-void* ReallocateRecorded(void* memory, std::size_t size) {
-  gLargestRequest = std::max(gLargestRequest, size);
-  return std::realloc(memory, size);
-}
-
-}  // namespace
-}  // namespace donner::svg
-
-// The same decoders as in third_party/BUILD.stb.
-#define STB_IMAGE_IMPLEMENTATION
-#define STB_IMAGE_STATIC
-#define STBI_ONLY_PNG
-#define STBI_ONLY_JPEG
-#define STBI_ONLY_GIF
-#define STBI_MALLOC(size) donner::svg::AllocateRecorded(size)
-#define STBI_REALLOC(memory, size) donner::svg::ReallocateRecorded(memory, size)
-#define STBI_FREE(memory) std::free(memory)
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-function"
-#pragma clang diagnostic ignored "-Wself-assign"
-#elif defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#endif
-#include <stb/stb_image.h>
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#elif defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
-
-namespace donner::svg {
-namespace {
-
-using Bytes = std::vector<std::uint8_t>;
+using tests::AppendUint32;
+using tests::Bytes;
+using tests::DecodedPng;
+using tests::DecodePng;
 
 /// Writes DEFLATE data, whose bits start at the least significant bit of each byte.
 class DeflateWriter {
@@ -143,38 +101,21 @@ struct ImageFormat {
   }
 };
 
-void AppendUint32(Bytes& bytes, std::uint32_t value) {
-  for (int shift = 24; shift >= 0; shift -= 8) {
-    bytes.push_back(static_cast<std::uint8_t>(value >> shift));
-  }
-}
-
-/// Adds a chunk with a checksum of 0, which the decoder does not verify.
-void AppendChunk(Bytes& file, std::string_view type, const Bytes& data) {
-  AppendUint32(file, static_cast<std::uint32_t>(data.size()));
-  file.insert(file.end(), type.begin(), type.end());
-  file.insert(file.end(), data.begin(), data.end());
-  AppendUint32(file, 0);
-}
-
-Bytes MakePng(const ImageFormat& format, const Bytes& deflateData) {
-  Bytes header;
-  AppendUint32(header, static_cast<std::uint32_t>(format.size.x));
-  AppendUint32(header, static_cast<std::uint32_t>(format.size.y));
-  header.insert(header.end(), {format.bitDepth, format.colorType, 0, 0,
-                               static_cast<std::uint8_t>(format.interlaced ? 1 : 0)});
-
-  Bytes file = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-  AppendChunk(file, "IHDR", header);
+Bytes MakeFile(const ImageFormat& format, const Bytes& deflateData) {
+  std::vector<tests::PngTestChunk> chunks;
   if (format.colorType == 3) {
-    AppendChunk(file, "PLTE", {0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255});
+    chunks.push_back({"PLTE", {0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255}});
   }
   Bytes compressed = {0x78, 0x01};
   compressed.insert(compressed.end(), deflateData.begin(), deflateData.end());
   AppendUint32(compressed, 0);
-  AppendChunk(file, "IDAT", compressed);
-  AppendChunk(file, "IEND", {});
-  return file;
+  chunks.push_back({"IDAT", std::move(compressed)});
+  return tests::MakePng({.width = static_cast<std::uint32_t>(format.size.x),
+                         .height = static_cast<std::uint32_t>(format.size.y),
+                         .bitDepth = format.bitDepth,
+                         .colorType = format.colorType,
+                         .interlaced = format.interlaced},
+                        std::move(chunks));
 }
 
 /// Row data for \p format. Every value is a valid filter type, and the last four, or all of fewer,
@@ -194,50 +135,27 @@ Bytes RowDataStart(const ImageFormat& format) {
   return result;
 }
 
-struct Decoded {
-  std::optional<RendererBitmap> bitmap;
-  std::size_t largestRequest = 0;
-};
-
-/// Decodes to RGBA like ImageLoader.
-Decoded Decode(const Bytes& file) {
-  gLargestRequest = 0;
-  int width = 0;
-  int height = 0;
-  int channels = 0;
-  stbi_uc* data = stbi_load_from_memory(file.data(), static_cast<int>(file.size()), &width, &height,
-                                        &channels, 4);
-  Decoded result{.largestRequest = gLargestRequest};
-  if (data != nullptr) {
-    const std::size_t rowBytes = static_cast<std::size_t>(width) * 4u;
-    result.bitmap = RendererBitmap{.dimensions = Vector2i(width, height),
-                                   .pixels = Bytes(data, data + rowBytes * height),
-                                   .rowBytes = rowBytes,
-                                   .alphaType = AlphaType::Unpremultiplied};
-    stbi_image_free(data);
-  }
-  return result;
-}
+/// More than two rows of these small images and the state of zlib, which includes the last 32 KiB
+/// of its output, but far less than the extra bytes.
+constexpr std::size_t kMaxWorkingBytes = 65536;
 
 class PngExtraDataTest : public testing::TestWithParam<ImageFormat> {
 protected:
   /// Expects that \p deflateData, which holds more than the row data, gives the same image as the
-  /// row data alone, and that no request exceeds what the file's own size explains.
+  /// row data alone, and that decoding allocates no memory for the extra bytes.
   void expectSameImageInBoundedMemory(const Bytes& deflateData, std::string_view label) {
     DeflateWriter exactWriter;
     exactWriter.storedBlock(RowData(GetParam()), /*last=*/true);
-    const Decoded exact = Decode(MakePng(GetParam(), exactWriter.finish()));
-    ASSERT_THAT(exact.bitmap, testing::Ne(std::nullopt)) << stbi_failure_reason();
+    const DecodedPng exact = DecodePng(MakeFile(GetParam(), exactWriter.finish()));
+    ASSERT_THAT(exact.error, testing::Eq(std::nullopt));
 
-    const Bytes file = MakePng(GetParam(), deflateData);
-    const Decoded actual = Decode(file);
-    // The decoder copies the compressed data to a buffer of at least 4096 bytes. All other buffers
-    // for these small images are smaller.
-    EXPECT_THAT(actual.largestRequest, testing::Le(std::max<std::size_t>(4096, file.size())));
-    ASSERT_THAT(actual.bitmap, testing::Ne(std::nullopt)) << stbi_failure_reason();
-    EXPECT_THAT(actual.bitmap->dimensions, testing::Eq(GetParam().size));
+    const DecodedPng actual = DecodePng(MakeFile(GetParam(), deflateData));
+    ASSERT_THAT(actual.error, testing::Eq(std::nullopt));
+    EXPECT_THAT(actual.workingBytes,
+                testing::AllOf(testing::Gt(0u), testing::Le(kMaxWorkingBytes)));
+    EXPECT_THAT(actual.bitmap.dimensions, testing::Eq(GetParam().size));
     editor::tests::CompareBitmapToBitmap(
-        *actual.bitmap, *exact.bitmap,
+        actual.bitmap, exact.bitmap,
         "png_extra_data_" + std::string(GetParam().name) + "_" + std::string(label),
         editor::tests::PixelmatchIdentityParams());
   }
@@ -282,7 +200,8 @@ TEST_P(PngExtraDataTest, OneMissingByteIsAnError) {
   data.pop_back();
   DeflateWriter writer;
   writer.storedBlock(data, /*last=*/true);
-  EXPECT_THAT(Decode(MakePng(GetParam(), writer.finish())).bitmap, testing::Eq(std::nullopt));
+  EXPECT_THAT(DecodePng(MakeFile(GetParam(), writer.finish())).error,
+              testing::Optional(PngDecoder::Error::InvalidImageData));
 }
 
 // The sizes are the sum over the rows, and for interlaced images over the rows of each pass, of one
@@ -303,4 +222,4 @@ INSTANTIATE_TEST_SUITE_P(Formats, PngExtraDataTest,
                          });
 
 }  // namespace
-}  // namespace donner::svg
+}  // namespace donner
