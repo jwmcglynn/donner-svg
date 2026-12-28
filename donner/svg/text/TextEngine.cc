@@ -5281,8 +5281,8 @@ public:
     if (!enabled) {
       return true;
     }
-    // INVARIANT: The allowance covers one-byte characters that are each shaped alone, twice: as
-    // vertical and then as rotated text.
+    // INVARIANT: The allowance covers three-byte characters that are each shaped alone with two
+    // faces, as vertical and then as rotated text, and kerned with their neighbors.
     work.bytes = input->bytes * 128u + 4096u;
     work.calls = input->count * 8u + 16u;
     resolveShifts(text, params);
