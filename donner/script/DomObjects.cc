@@ -153,15 +153,20 @@ bool DomObjects::reserveNodes(JSContext* context, const svg::SVGDocument& docume
 }
 
 DomObjects::RemovedTrees DomObjects::removedTrees(const svg::SVGDocument& document) const {
-  RemovedTrees result;
+  std::vector<Node*> nodes;
+  std::vector<const svg::SVGElementRef*> elements;
   for (const auto& [entity, node] : nodes_) {
-    if (const Entity root = node->element.removedRoot(document); root != entt::null) {
-      result[root].push_back(node.get());
+    nodes.push_back(node.get());
+    elements.push_back(&node->element);
+  }
+  RemovedTrees result;
+  for (const std::vector<std::size_t>& indexes :
+       svg::SVGElementRef::RemovedTreesKeptOnlyBy(document, elements)) {
+    std::vector<Node*>& tree = result.emplace_back();
+    for (const std::size_t index : indexes) {
+      tree.push_back(nodes[index]);
     }
   }
-  std::erase_if(result, [&document](const auto& tree) {
-    return svg::SVGElementRef::CountInTree(document, tree.first) != tree.second.size();
-  });
   return result;
 }
 
@@ -207,11 +212,11 @@ void DomObjects::collect(JSContext* context, const svg::SVGDocument& document) {
     // an element of a tree after the references were counted.
     const svg::DocumentWriteAccess access = document.writeAccess();
     const RemovedTrees trees = removedTrees(document);
-    for (const auto& [root, tree] : trees) {
+    for (const std::vector<Node*>& tree : trees) {
       OfferToEngine(context, tree);
     }
     JS_RunGC(JS_GetRuntime(context));
-    for (const auto& [root, tree] : trees) {
+    for (const std::vector<Node*>& tree : trees) {
       TakeBack(context, tree);
     }
     released = takeDeadNodes();
