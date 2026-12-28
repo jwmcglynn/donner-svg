@@ -95,7 +95,7 @@ def main() -> None:
     parser.add_argument("--check", action="store_true", help="compare the data and notice on disk")
     args = parser.parse_args()
     output = Path(__file__).resolve().parent
-    pin = output.parent / "bazel" / "non_bcr_deps.bzl"
+    pin = output.parent.parent / "MODULE.bazel"
     match = re.search(r'strip_prefix = "harfbuzz-([0-9.]+)"', pin.read_text())
     if match is None:
         parser.error("could not identify the pinned HarfBuzz release")

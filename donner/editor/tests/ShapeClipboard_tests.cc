@@ -1315,6 +1315,23 @@ TEST(ShapeClipboardTest, OnlyResolvedSvgTimingIsRewrittenWithoutDefaultNamespace
   EXPECT_THAT(animation->getAttribute("begin"), Optional(RcString("r_copy.click")));
 }
 
+TEST(ShapeClipboardTest, CopyOfAForeignElementStaysOutsideOfTheSvgNamespace) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <metadata><n xmlns=""><rect id="r" width="4" height="4"/></n></metadata>
+</svg>)svg");
+  const std::vector<svg::SVGElement> originals = Select(document, {"r"});
+  const std::vector<svg::SVGElement> copies = CloneElementsWithUniqueIds(document, originals);
+  ASSERT_THAT(copies, ::testing::SizeIs(1u));
+  ASSERT_TRUE(
+      document.insertElement(originals.front().parentElement().value(), copies.front()).applied);
+
+  const std::optional<svg::SVGElement> copy = document.querySelector("#r_copy");
+  ASSERT_THAT(copy, Not(std::nullopt));
+  EXPECT_EQ(copy->type(), svg::ElementType::Unknown);
+  EXPECT_THAT(copy->getAttribute("width"), Optional(RcString("4")));
+  EXPECT_THAT(copy->getAttribute("xmlns"), ::testing::Eq(std::nullopt));
+}
+
 TEST(ShapeClipboardTest, DuplicateKeepsStylesFromRenamedAncestorSelectors) {
   svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>#art > rect { fill: inherit; } [id="art"] > rect { stroke: blue; }</style>

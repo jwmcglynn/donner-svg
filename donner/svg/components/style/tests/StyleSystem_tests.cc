@@ -2951,7 +2951,6 @@ TEST_F(StyleSystemTest, PreparedElementCanOnlyWriteItsOwnSlot) {
 TEST_F(StyleSystemTest, PaintBarrierBlocksExternalPaintOnMissAndHit) {
   auto doc = ParseSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="p"><rect id="a"/><rect id="b"/></g></svg>)");
-  auto& registry = doc.registry();
   ParseWarningSink warnings;
   auto parent = doc.querySelector("#p")->entityHandle();
   styleSystem.computeStyle(parent, warnings);
@@ -6289,6 +6288,72 @@ TEST_F(StyleSystemTest, OccurrenceCustomPropertyReplayReusesLayerOrderAndRespect
       /*hasFirstLine=*/true, /*hasFirstLetter=*/true, allMask, allMask, &rejectedMeta);
   EXPECT_TRUE(budget.rejected());
   EXPECT_THAT(rejected.fill.get(), testing::Eq(tspanStyle->properties()->fill.get()));
+}
+
+TEST_F(StyleSystemTest, OccurrencePseudoStyleRefusesHeavyBaseCopyWhenByteBudgetTight) {
+  std::string stops;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      stops += ", ";
+    }
+    stops += "red";
+  }
+  auto document = ParseAndComputeStyles(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><style>)"
+      R"(text { mask-image: linear-gradient(to right, )" +
+      stops + R"(); } text::first-line { fill: blue; }</style><text id="t">Hello</text></svg>)");
+
+  Registry& registry = document.registry();
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const Entity textEntity = text->entityHandle().entity();
+  const auto* baseStyle = registry.try_get<ComputedStyleComponent>(textEntity);
+  ASSERT_THAT(baseStyle, NotNull());
+  ASSERT_THAT(baseStyle->properties(), NotNull());
+  const std::size_t complexBytes = baseStyle->properties()->complexPropertyBytes();
+  ASSERT_GT(complexBytes, 0u);
+
+  StyleResourceBudget::Limits tightLimits;
+  tightLimits.declarationByteWork = complexBytes / 2;
+  registry.ctx().erase<StyleResourceBudget>();
+  auto& budget = registry.ctx().emplace<StyleResourceBudget>(tightLimits);
+
+  std::bitset<PropertyRegistry::numProperties()> allMask;
+  allMask.set();
+  const std::bitset<PropertyRegistry::numProperties()> emptyMask;
+  StyleSystem::OccurrencePseudoMetadata meta;
+  const std::optional<PropertyRegistry> resolved = StyleSystem::tryResolveOccurrencePseudoStyle(
+      registry, textEntity, textEntity, textEntity, *baseStyle->properties(),
+      /*hasFirstLine=*/true, /*hasFirstLetter=*/false, allMask, emptyMask, &meta);
+  EXPECT_THAT(resolved, testing::Eq(std::nullopt));
+  EXPECT_TRUE(budget.rejected());
+}
+
+TEST_F(StyleSystemTest, IsHiddenTextPathForFirstLetterCachesReferencedPathUsability) {
+  const std::string spaces(64, ' ');
+  auto document = ParseAndComputeStyles(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><defs>)"
+      R"(<path id="p" d=")" +
+      spaces + R"(M 0 0 L 100 0"/><path id="empty" d=")" + spaces +
+      R"("/></defs><text><textPath id="tp1" href="#p">A</textPath></text>)"
+      R"(<text><textPath id="tp2" href="#p">B</textPath></text>)"
+      R"(<text><textPath id="tpEmpty1" href="#empty">C</textPath></text>)"
+      R"(<text><textPath id="tpEmpty2" href="#empty">D</textPath></text></svg>)");
+
+  Registry& registry = document.registry();
+  const Entity tp1 = document.querySelector("#tp1")->entityHandle().entity();
+  const Entity tp2 = document.querySelector("#tp2")->entityHandle().entity();
+  const Entity tpEmpty1 = document.querySelector("#tpEmpty1")->entityHandle().entity();
+  const Entity tpEmpty2 = document.querySelector("#tpEmpty2")->entityHandle().entity();
+
+  std::unordered_map<Entity, bool> usablePathCache;
+  EXPECT_FALSE(StyleSystem::isHiddenTextPathForFirstLetter(registry, tp1, &usablePathCache));
+  EXPECT_FALSE(StyleSystem::isHiddenTextPathForFirstLetter(registry, tp2, &usablePathCache));
+  EXPECT_EQ(usablePathCache.size(), 1u);
+
+  EXPECT_TRUE(StyleSystem::isHiddenTextPathForFirstLetter(registry, tpEmpty1, &usablePathCache));
+  EXPECT_TRUE(StyleSystem::isHiddenTextPathForFirstLetter(registry, tpEmpty2, &usablePathCache));
+  EXPECT_EQ(usablePathCache.size(), 2u);
 }
 
 TEST_F(StyleSystemTest, TextPseudoStylesHonorImportProvenanceRefusal) {

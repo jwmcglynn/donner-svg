@@ -45,6 +45,21 @@ cc_binary(
 )
 ```
 
+Donner shapes simple text by default. For ligatures, complex scripts, vertical text and WOFF2 fonts,
+select full text in `MODULE.bazel`, which adds FreeType, HarfBuzz, woff2 and brotli to the build:
+
+```py
+donner = use_extension("@donner//config:extensions.bzl", "donner")
+donner.configure(text_full = True)
+use_repo(donner, "donner_config")
+```
+
+The current source tree supports this in modules that depend on Donner; v0.8.1 does not. Donner's
+patches to FreeType do not apply in a module that depends on it, so its FreeType cannot decode PNG
+images inside a font. Donner reads the common color emoji formats (`sbix`, and `CBDT` with index
+formats 1 to 3) without FreeType. If your program also links its own copy of HarfBuzz or woff2, the
+two copies can conflict.
+
 Set C++20 in your `.bazelrc`, as the checked-in consumer does:
 
 ```text
@@ -279,15 +294,12 @@ ships a `donner_notice_file` rule that aggregates every required license into a 
 
 Pick the variant that matches your build configuration:
 
-| Variant                          | Bazel target                                                     |
-| -------------------------------- | ---------------------------------------------------------------- |
-| Default (tiny-skia)              | `@donner//third_party/licenses:notice_default`                   |
-| tiny-skia + `--config=text-full` | `//third_party/licenses:notice_text_full` (Donner checkout only) |
+| Variant                           | Bazel target                                     |
+| --------------------------------- | ------------------------------------------------ |
+| Default (tiny-skia)               | `@donner//third_party/licenses:notice_default`   |
+| tiny-skia with `text_full = True` | `@donner//third_party/licenses:notice_text_full` |
 
-`notice_text_full` depends on `woff2`, `harfbuzz`, and `brotli`, which are declared with
-`dev_dependency = True` in Donner's `MODULE.bazel` and are unavailable when Donner is consumed as
-a dependency of another Bazel module. Use `notice_default` in dependent projects, or build
-`//third_party/licenses:notice_text_full` inside a Donner checkout.
+In a module that depends on Donner, `notice_text_full` does not build with v0.8.1.
 
 ### Previewing the aggregated notice
 
