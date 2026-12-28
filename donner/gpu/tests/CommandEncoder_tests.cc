@@ -218,6 +218,17 @@ TEST_F(CommandEncoderTests, PassCountCoversRenderAndComputePassesOnly) {
   EXPECT_THAT(encoder_->recordedPassCount(), Eq(2u));
 }
 
+TEST_F(CommandEncoderTests, RecordingErrorIsReadableBeforeFinish) {
+  EXPECT_THAT(encoder_->hasRecordingError(), testing::IsFalse());
+  EXPECT_THAT(beginDrawablePass()->end(), IsOk());
+  EXPECT_THAT(encoder_->hasRecordingError(), testing::IsFalse());
+
+  const Status refused = encoder_->copyTextureToTexture(Texture(), Texture(), Extent2d{});
+  EXPECT_THAT(refused.hasError(), testing::IsTrue());
+  EXPECT_THAT(encoder_->hasRecordingError(), testing::IsTrue());
+  EXPECT_THAT(encoder_->finish().hasError(), testing::IsTrue());
+}
+
 TEST_F(CommandEncoderTests, RenderPassPixelsAddEachPassesTargetArea) {
   EXPECT_THAT(encoder_->recordedRenderPassPixels(), Eq(0u));
   EXPECT_THAT(beginDrawablePass()->end(), IsOk());

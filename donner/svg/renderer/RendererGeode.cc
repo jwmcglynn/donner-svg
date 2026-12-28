@@ -3274,7 +3274,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// Ends the active encoder's pass and keeps the encoder alive until the frame ends. Closes the
   /// frame's command buffer when it holds \ref maximumPassesPerFrameCommandBuffer passes or
   /// \ref maximumPassPixelsPerFrameCommandBuffer pixels, which abandons the frame if the close
-  /// fails.
+  /// fails. An encoder with a recording error is always closed, so that the error ends the frame
+  /// here and not at the next operation that requires its status to be good.
   void retireActiveEncoder() {
     if (!encoder) {
       return;
@@ -3285,7 +3286,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return;
     }
     const bool withinBounds =
-        frameGpuEncoder != nullptr &&
+        frameGpuEncoder != nullptr && !frameGpuEncoder->hasRecordingError() &&
         frameGpuEncoder->recordedPassCount() < maximumPassesPerFrameCommandBuffer &&
         frameGpuEncoder->recordedRenderPassPixels() < maximumPassPixelsPerFrameCommandBuffer;
     const bool closed = withinBounds || flushFrameGpuEncoder();

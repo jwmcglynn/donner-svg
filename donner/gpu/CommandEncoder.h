@@ -311,6 +311,13 @@ public:
     return commands_.size();
   }
 
+  /// Whether an operation has failed, so that \ref finish will return that error. A caller that
+  /// ignores the status of single operations reads it to notice before it records anything else.
+  bool hasRecordingError() const {
+    const auto exclusiveUseScope = device_->enterExclusiveUse("CommandEncoder", __func__);
+    return firstError_.has_value();
+  }
+
   /// Number of render and compute passes begun so far, still readable once \ref finish has
   /// transferred the commands. A caller that bounds the size of its command buffers reads it to
   /// decide when to finish one.
