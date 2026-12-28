@@ -4224,14 +4224,12 @@ void AddCursorBytes(std::size_t& result, const Cursor* cursor) {
   if (!cursor) {
     return;
   }
+  // INVARIANT: Copies of a style share the text of URLs and types with the parsed declaration.
+  // ParsedPayloadResourceBudget charges the attribute or stylesheet that holds it. Charging it here
+  // too would reject ordinary documents, because each inheriting element would pay for all of it.
   SaturatingAddArrayBytes(result, cursor->images.capacity(), sizeof(CursorImage));
   for (const CursorImage& image : cursor->images) {
-    SaturatingAdd(result, image.url.size());
     SaturatingAddArrayBytes(result, image.imageSet.capacity(), sizeof(CursorImageSetOption));
-    for (const CursorImageSetOption& option : image.imageSet) {
-      SaturatingAdd(result, option.url.size());
-      SaturatingAdd(result, option.type ? option.type->size() : 0);
-    }
   }
 }
 

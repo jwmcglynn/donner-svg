@@ -2482,10 +2482,9 @@ TEST(PropertyRegistry, ComplexPropertyBytesChargesCursorImages) {
   const std::size_t optionCapacity = cursor.images[1].imageSet.capacity();
   registry.cursor.set(std::move(cursor), Specificity());
 
-  const std::size_t textBytes = std::string_view("a.pngb.pngimage/png").size();
-  EXPECT_EQ(registry.complexPropertyBytes(), imageCapacity * sizeof(CursorImage) +
-                                                 optionCapacity * sizeof(CursorImageSetOption) +
-                                                 textBytes);
+  // Text is shared by every copy of the style, so it is not included.
+  EXPECT_EQ(registry.complexPropertyBytes(),
+            imageCapacity * sizeof(CursorImage) + optionCapacity * sizeof(CursorImageSetOption));
 }
 
 TEST(PropertyRegistry, EmptyComponentDeclarationsReportPropertySpecificErrors) {
@@ -2591,7 +2590,7 @@ TEST(PropertyRegistry, PaintOrderGrammar) {
 
 /// Checks the `none | <url>` grammar of the reference property \p name, stored in \p member.
 template <typename PropertyT>
-void ExpectReferenceGrammar(std::string_view name, PropertyT PropertyRegistry::* member) {
+void ExpectReferenceGrammar(std::string_view name, PropertyT PropertyRegistry::*member) {
   SCOPED_TRACE(name);
   const std::string property(name);
   for (const std::string value : {"url(#m)", "url(\"#m\")", "url('#m')", "url( \"#m\" )"}) {
