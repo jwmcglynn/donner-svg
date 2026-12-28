@@ -11,6 +11,7 @@
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/accessibility/AccessibilitySystem.h"
+#include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
@@ -42,8 +43,48 @@ bool IsFocusable(const SVGElement& element) {
   });
 }
 
-bool IsAttachedAndFocusable(const SVGElement& element) {
-  return IsAttached(element) && IsFocusable(element);
+/// Get the path from an element to the root of the content that a `<use>` element has now, from the
+/// inside out. Empty if the element is not in that content.
+std::vector<SVGElement> PathInContent(const SVGElement& element, const SVGElement& use) {
+  const Entity root = use.withReadAccess([](DocumentReadAccess& access, EntityHandle handle) {
+    const auto* tree = handle.try_get<components::ShadowTreeComponent>();
+    const auto content = tree ? tree->mainTargetEntity(access.registry()) : std::nullopt;
+    return content ? content->handle.entity() : Entity(entt::null);
+  });
+  const std::vector<SVGElement> path = InclusiveAncestors(element);
+  const auto it = std::ranges::find(path, root, &SVGElement::entity);
+  return it != path.end() ? std::vector<SVGElement>(path.begin(), std::next(it))
+                          : std::vector<SVGElement>();
+}
+
+/// Get what is left of a path in the instance of a `<use>` element, after the document changed.
+/// @param use The outermost `<use>` element.
+/// @param saved The path, as in \ref DonnerController::PointerTarget::instancePath.
+/// @return The current path to the innermost element that is still in the instance.
+std::vector<SVGElement> CurrentInstances(const SVGElement& use, std::span<const SVGElement> saved) {
+  std::vector<SVGElement> result;
+  SVGElement host = use;
+  while (!saved.empty()) {
+    // INVARIANT: Start with the outermost content. If the next `<use>` element is no longer in it,
+    // everything inside of that element is gone too, even if it is still in the document.
+    std::size_t begin = saved.size() - 1;
+    while (begin > 0 && saved[begin].type() != ElementType::Use) {
+      --begin;
+    }
+    const std::span<const SVGElement> content = saved.subspan(begin);
+    std::vector<SVGElement> path;
+    const auto innermost = std::ranges::find_if(content, [&](const SVGElement& element) {
+      path = PathInContent(element, host);
+      return !path.empty();
+    });
+    result.insert(result.begin(), path.begin(), path.end());
+    if (innermost != content.begin()) {
+      break;
+    }
+    host = content.front();
+    saved = saved.first(begin);
+  }
+  return result;
 }
 
 bool IsButtonAction(DonnerController::PointerAction action) {
@@ -158,18 +199,15 @@ DonnerController::EventTarget DonnerController::PointerPath::target() const {
   if (it != elements.end()) {
     result.element = *it;
     if (it == elements.begin()) {
-      // INVARIANT: What is inside of a removed element is not kept, even if it is still attached.
-      // The content of a removed `<use>` would otherwise count as content of the next one.
-      const auto removed = std::ranges::find_if_not(instances | std::views::reverse, IsAttached);
-      result.instances.assign(removed.base(), instances.end());
+      result.instances = CurrentInstances(*it, instances);
     }
   }
   return result;
 }
 
 bool DonnerController::PointerPath::hasLostTarget(const EventTarget& current) const {
-  return (!elements.empty() && current.element != elements.front()) ||
-         current.instances.size() != instances.size();
+  const std::vector<SVGElement>& innermost = instances.empty() ? elements : instances;
+  return !innermost.empty() && current.innermost() != innermost.front();
 }
 
 std::vector<DonnerController::EventTarget> DonnerController::PointerPath::targetsOutside(
@@ -192,25 +230,25 @@ std::vector<DonnerController::EventTarget> DonnerController::PointerPath::target
 }
 
 DonnerController::PointerPath DonnerController::pathAt(const Vector2d& point) {
+  // INVARIANT: Keep the access until the path is complete. Another thread could otherwise remove
+  // what was hit in between, and no element would get the events.
+  const DocumentWriteAccess access = document_.writeAccess();
+  Registry& registry = access.registry();
+  components::RenderingContext context(registry);
   std::optional<SVGElement> target;
   std::vector<SVGElement> instances;
-  {
-    const DocumentWriteAccess access = document_.writeAccess();
-    Registry& registry = access.registry();
-    components::RenderingContext context(registry);
-    const auto resolve = [&](Entity hit) {
-      target = HitTarget(registry, hit);
-      if (target) {
-        instances = AttachedInstancePath(registry, hit);
-      }
-      return target.has_value();
-    };
-    const Entity hit = context.findIntersecting(point);
-    if (hit != entt::null && !resolve(hit)) {
-      // INVARIANT: A hit without a graphics target does not hide the content below it, the same as
-      // in findIntersecting().
-      std::ignore = std::ranges::any_of(context.findAllIntersecting(point), resolve);
+  const auto resolve = [&](Entity hit) {
+    target = HitTarget(registry, hit);
+    if (target) {
+      instances = AttachedInstancePath(registry, hit);
     }
+    return target.has_value();
+  };
+  const Entity hit = context.findIntersecting(point);
+  if (hit != entt::null && !resolve(hit)) {
+    // INVARIANT: A hit without a graphics target does not hide the content below it, the same as in
+    // findIntersecting().
+    std::ignore = std::ranges::any_of(context.findAllIntersecting(point), resolve);
   }
   return PointerPath{.instances = std::move(instances),
                      .elements = InclusiveAncestors(target ? *target : document_.svgElement())};
@@ -268,8 +306,13 @@ void DonnerController::sendMoveToEach(std::string_view type,
                                       const std::vector<EventTarget>& targets,
                                       const EventTarget& related, const DomEventInit& init) {
   for (const EventTarget& target : targets) {
-    if (IsAttached(target.element.value()) && std::ranges::all_of(target.instances, IsAttached)) {
-      sendMove(type, target, related, init);
+    if (!IsAttached(target.element.value())) {
+      continue;
+    }
+    const EventTarget current{.element = target.element,
+                              .instances = CurrentInstances(*target.element, target.instances)};
+    if (current.innermost() == target.innermost()) {
+      sendMove(type, current, related, init);
     }
   }
 }
@@ -302,10 +345,13 @@ void DonnerController::sendBoundaryEvents(std::string_view prefix, const Pointer
   }
   sendMoveToEach(name("leave"), fromPath.targetsOutside(toPath, from.instances, common), to,
                  notBubbling);
-  if (isSameTarget) {
-    send(name("over"), to, BubblingInit(pointer, from.element));
+  // INVARIANT: Find the target again, because the listeners above can remove it. The pointer is
+  // then in the nearest ancestor that is left, which can also be the element that it came from.
+  const EventTarget over = toPath.target();
+  if (over.element == from.element && over.instances == from.instances) {
+    send(name("over"), over, BubblingInit(pointer, from.element));
   } else {
-    sendMove(name("over"), to, from, bubbling);
+    sendMove(name("over"), over, from, bubbling);
   }
   sendMoveToEach(name("enter"), entered, from, notBubbling);
 }
@@ -365,8 +411,11 @@ bool DonnerController::sendActionEvents(PointerAction action, const PointerInput
   if (action == PointerAction::Down && sendsMouseEvents && mouseAllowed) {
     // INVARIANT: A press on content that cannot take the focus takes the focus away. It does not
     // give it to the root element, although a call to focus() can.
-    const auto it = std::ranges::find_if(change.to.elements, IsAttachedAndFocusable);
-    moveFocus(it != change.to.elements.end() ? std::make_optional(*it) : std::nullopt);
+    std::optional<SVGElement> next = change.to.target().element;
+    while (next && !IsFocusable(*next)) {
+      next = next->parentElement();
+    }
+    moveFocus(next);
   }
   return pointerAllowed && mouseAllowed;
 }
@@ -422,22 +471,22 @@ void DonnerController::sendEventsAfterRelease(const Vector2d& point, const Point
 
 DonnerController::PointerPath DonnerController::PointerPath::commonWith(
     const PointerPath& pressed) const {
+  // SPEC: Pointer Events, section "The click, auxclick, and contextmenu events": the ancestors are
+  // those at the time of the click, and an element that was removed has none in common.
+  const EventTarget from = pressed.target();
+  const EventTarget to = target();
   PointerPath common;
-  // INVARIANT: Something that was removed after the press gets no click. For an instance this is
-  // the pressed shape or a `<use>` around it, because the outermost `<use>` is still there.
-  if (pressed.elements.empty() || !IsAttached(pressed.elements.front()) ||
-      !std::ranges::all_of(pressed.instances, IsAttached)) {
+  if (!from.element || !to.element || pressed.hasLostTarget(from) || hasLostTarget(to)) {
     return common;
   }
-  const std::unordered_set<Entity> pressedElements =
-      EntitiesOf(InclusiveAncestors(pressed.elements.front()));
-  std::ranges::copy_if(elements, std::back_inserter(common.elements),
-                       [&](const SVGElement& element) {
-                         return pressedElements.contains(element.entity()) && IsAttached(element);
-                       });
-  if (!common.elements.empty() && pressed.elements.front() == elements.front()) {
-    const std::size_t count = CommonInstances(pressed.instances, instances);
-    common.instances.assign(instances.end() - static_cast<std::ptrdiff_t>(count), instances.end());
+  const std::unordered_set<Entity> pressedElements = EntitiesOf(InclusiveAncestors(*from.element));
+  std::ranges::copy_if(
+      InclusiveAncestors(*to.element), std::back_inserter(common.elements),
+      [&](const SVGElement& element) { return pressedElements.contains(element.entity()); });
+  if (from.element == to.element) {
+    const std::size_t count = CommonInstances(from.instances, to.instances);
+    common.instances.assign(to.instances.end() - static_cast<std::ptrdiff_t>(count),
+                            to.instances.end());
   }
   return common;
 }
@@ -507,9 +556,13 @@ bool DonnerController::dispatchWheelEvent(const Vector2d& point, const Vector2d&
   return send("wheel", pathAt(point).target(), BubblingInit(data));
 }
 
+bool DonnerController::canFocus(const SVGElement& element) const {
+  return element.belongsToRegistry(&document_.handle()->registry()) && IsAttached(element) &&
+         (IsFocusable(element) || element == document_.svgElement());
+}
+
 bool DonnerController::focus(const SVGElement& element) {
-  if (!element.belongsToRegistry(&document_.handle()->registry()) || !IsAttached(element) ||
-      (!IsFocusable(element) && element != document_.svgElement())) {
+  if (!canFocus(element)) {
     return false;
   }
   moveFocus(element);
@@ -548,7 +601,7 @@ void DonnerController::moveFocus(const std::optional<SVGElement>& next) {
     sendTo("blur", *previous, /*bubbles=*/false, next);
     sendTo("focusout", *previous, /*bubbles=*/true, next);
   }
-  if (!next || focused_ || !IsAttached(*next)) {
+  if (!next || focusedElement() || !canFocus(*next)) {
     return;
   }
   focused_ = next;

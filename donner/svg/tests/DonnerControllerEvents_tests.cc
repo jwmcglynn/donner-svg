@@ -181,6 +181,26 @@ TEST_P(DonnerControllerEventsTest, PressedElementThatWasRemovedIsNotClicked) {
   EXPECT_THAT(takeLog(), IsEmpty());
 }
 
+/// The click goes to an ancestor that both elements have when it is sent.
+TEST_P(DonnerControllerEventsTest, ListenerForMouseupCanMoveTheReleasedElement) {
+  record({"click"});
+  element("b").addEventListener("mouseup", [this](DomEvent&) {
+    EXPECT_THAT(element("root").appendChild(element("b")).has_value(), Eq(true));
+  });
+  controller.dispatchPointerEvent(Action::Down, kInA);
+  controller.dispatchPointerEvent(Action::Up, kInB);
+  EXPECT_THAT(takeLog(), ElementsAre("click root"));
+}
+
+TEST_P(DonnerControllerEventsTest, ReleasedElementThatWasRemovedIsNotClicked) {
+  record({"click"});
+  element("b").addEventListener("mouseup",
+                                [](DomEvent& event) { event.currentTarget()->remove(); });
+  controller.dispatchPointerEvent(Action::Down, kInA);
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kInB).clicked, Eq(std::nullopt));
+  EXPECT_THAT(takeLog(), IsEmpty());
+}
+
 TEST_P(DonnerControllerEventsTest, ClickReportsTheLink) {
   controller.dispatchPointerEvent(Action::Down, kInB);
   const auto result = controller.dispatchPointerEvent(Action::Up, kInB);
@@ -375,6 +395,14 @@ TEST_P(DonnerControllerEventsTest, MoveFromARemovedElement) {
   EXPECT_THAT(takeLog(), ElementsAre("mouseover root"));
 }
 
+TEST_P(DonnerControllerEventsTest, ListenerForMouseoutCanRemoveTheNextElement) {
+  controller.dispatchPointerEvent(Action::Move, kInA);
+  record({"mouseover", "mouseenter", "mousemove"});
+  element("a").addEventListener("mouseout", [this](DomEvent&) { element("b").remove(); });
+  controller.dispatchPointerEvent(Action::Move, kInB);
+  EXPECT_THAT(takeLog(), ElementsAre("mouseover link", "mouseenter link", "mousemove link"));
+}
+
 TEST_P(DonnerControllerEventsTest, LeaveAfterTheElementWasRemoved) {
   record({"mouseout", "mouseleave", "pointercancel", "pointerout", "pointerleave"});
   controller.dispatchPointerEvent(Action::Move, kInA);
@@ -484,6 +512,15 @@ TEST_P(DonnerControllerEventsTest, PressMovesTheFocusToAnAncestorOrTakesItAway) 
   EXPECT_THAT(controller.focusedElement(), Eq(std::nullopt));
 }
 
+TEST_P(DonnerControllerEventsTest, ListenerForMousedownCanMoveTheTargetToAnotherAncestor) {
+  element("g").setAttribute("tabindex", "0");
+  element("a").addEventListener("mousedown", [this](DomEvent&) {
+    EXPECT_THAT(element("link").appendChild(element("a")).has_value(), Eq(true));
+  });
+  controller.dispatchPointerEvent(Action::Down, kInA);
+  EXPECT_THAT(controller.focusedElement(), Optional(element("link")));
+}
+
 TEST_P(DonnerControllerEventsTest, ListenerForBlurCanMoveTheFocus) {
   controller.focus(element("c"));
   record({"focus", "focusin", "blur", "focusout"});
@@ -516,6 +553,30 @@ TEST_P(DonnerControllerEventsTest, ListenerForBlurCanRemoveTheNextElement) {
 
   EXPECT_THAT(takeLog(), ElementsAre("blur c", "focusout c"));
   EXPECT_THAT(controller.focusedElement(), Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerEventsTest, ListenerForBlurCanMakeTheNextElementNotFocusable) {
+  controller.focus(element("c"));
+  record({"focus", "focusin"});
+  element("c").addEventListener("blur",
+                                [this](DomEvent&) { element("link").removeAttribute("href"); });
+
+  EXPECT_FALSE(controller.focus(element("link")));
+
+  EXPECT_THAT(takeLog(), IsEmpty());
+  EXPECT_THAT(controller.focusedElement(), Eq(std::nullopt));
+}
+
+/// The element that the listener gave the focus to lost it again when it was removed.
+TEST_P(DonnerControllerEventsTest, ListenerForBlurCanRemoveTheElementItFocused) {
+  controller.focus(element("c"));
+  element("c").addEventListener("blur", [this](DomEvent&) {
+    controller.focus(element("link"));
+    element("link").remove();
+  });
+
+  EXPECT_TRUE(controller.focus(element("root")));
+  EXPECT_THAT(controller.focusedElement(), Optional(element("root")));
 }
 
 TEST_P(DonnerControllerEventsTest, RemovedElementLosesTheFocus) {
@@ -628,6 +689,7 @@ protected:
           <rect id="left" width="10" height="10"/>
           <a id="inner" href="#inside"><rect id="right" x="10" width="10" height="10"/></a>
         </g>
+        <rect id="other" width="20" height="10"/>
       </defs>
       <use id="first" href="#pair"/>
       <use id="second" href="#pair" y="50"/>
@@ -729,6 +791,68 @@ TEST_P(DonnerControllerUseEventsTest, PressedShapeThatWasRemovedIsNotClicked) {
   element("left").remove();
   EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kFirstRight).clicked, Eq(std::nullopt));
   EXPECT_THAT(takeLog(), IsEmpty());
+}
+
+TEST_P(DonnerControllerUseEventsTest, PressedShapeThatMovedInsideTheInstanceIsClicked) {
+  for (const std::string_view id : {"left", "inner", "pair", "first"}) {
+    recordAt(id, {"click"});
+  }
+  element("left").addEventListener("mousedown", [this](DomEvent&) {
+    EXPECT_THAT(element("inner").appendChild(element("left")).has_value(), Eq(true));
+  });
+  controller.dispatchPointerEvent(Action::Down, kFirstLeft);
+  const auto result = controller.dispatchPointerEvent(Action::Up, kFirstLeft);
+
+  EXPECT_THAT(takeLog(), ElementsAre("click at left for left", "click at inner for left",
+                                     "click at pair for left", "click at first for first"));
+  ASSERT_TRUE(result.clickedLink.has_value());
+  EXPECT_THAT(result.clickedLink->linkElement, Eq(element("inner")));
+}
+
+TEST_P(DonnerControllerUseEventsTest, PressedShapeThatMovedOutOfTheInstanceIsNotClicked) {
+  recordAt("root", {"click"});
+  controller.dispatchPointerEvent(Action::Down, kFirstLeft);
+  EXPECT_THAT(element("root").appendChild(element("left")).has_value(), Eq(true));
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kFirstRight).clicked, Eq(std::nullopt));
+  EXPECT_THAT(takeLog(), IsEmpty());
+}
+
+TEST_P(DonnerControllerUseEventsTest, PressedInstanceThatWasReplacedIsNotClicked) {
+  recordAt("root", {"click"});
+  controller.dispatchPointerEvent(Action::Down, kFirstLeft);
+  element("first").setAttribute("href", "#other");
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kFirstLeft).clicked, Eq(std::nullopt));
+  EXPECT_THAT(takeLog(), IsEmpty());
+}
+
+TEST_P(DonnerControllerUseEventsTest, ReleasedShapeThatWasRemovedIsNotClicked) {
+  recordAt("root", {"click"});
+  element("right").addEventListener("mouseup", [this](DomEvent&) { element("right").remove(); });
+  controller.dispatchPointerEvent(Action::Down, kFirstLeft);
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kFirstRight).clicked, Eq(std::nullopt));
+  EXPECT_THAT(takeLog(), IsEmpty());
+}
+
+/// The mouse event goes to the `<use>` element, because its earlier content is gone.
+TEST_P(DonnerControllerUseEventsTest, ListenerCanReplaceTheInstanceDuringAPress) {
+  for (const std::string_view id : {"left", "pair", "other", "first"}) {
+    recordAt(id, {"mousedown"});
+  }
+  element("left").addEventListener(
+      "pointerdown", [this](DomEvent&) { element("first").setAttribute("href", "#other"); });
+  controller.dispatchPointerEvent(Action::Down, kFirstLeft);
+  EXPECT_THAT(takeLog(), ElementsAre("mousedown at first for first"));
+}
+
+TEST_P(DonnerControllerUseEventsTest, MoveAfterTheInstanceWasReplacedOnlyEntersTheNewContent) {
+  controller.dispatchPointerEvent(Action::Move, kFirstLeft);
+  for (const std::string_view id : {"left", "pair", "other", "first"}) {
+    recordAt(id, {"mouseout", "mouseleave", "mouseover", "mouseenter"});
+  }
+  element("first").setAttribute("href", "#other");
+  controller.dispatchPointerEvent(Action::Move, kFirstLeft);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mouseover at other for other", "mouseenter at other for other"));
 }
 
 TEST_P(DonnerControllerUseEventsTest, ClickReportsALinkInTheInstance) {

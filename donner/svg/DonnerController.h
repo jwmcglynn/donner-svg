@@ -301,7 +301,8 @@ public:
    *
    * The events go to the element at \p point, as for \ref findIntersecting, or to the root element
    * if nothing is there. The controller remembers where each pointer was and which buttons are
-   * down, so keep one controller per document. A listener must not destroy it.
+   * down, so keep one controller per document. A listener must not destroy it or assign another
+   * controller to it.
    *
    * For an instance of a `<use>` element, the events reach the listeners of the referenced elements
    * first, then the `<use>` element and its ancestors. \ref DomEvent::currentTarget is then the
@@ -324,6 +325,10 @@ public:
    * not receive that event. If an element in an instance is removed and the pointer is then over
    * its parent, the `<use>` receives another `mouseover`.
    * - \ref DomEvent::stopPropagation does not stop declarative animations that wait for the event.
+   * - An element that was removed and inserted again before the next action counts as if it had
+   *   stayed.
+   * - If a listener sends an action of the same pointer, the remaining events of the first action
+   *   follow afterwards, also after \ref PointerAction::Leave or \ref PointerAction::Cancel.
    *
    * @pre In \ref donner::svg::ThreadingMode::ConcurrentDom, this thread does not hold access to the
    * document. This applies to every function here that sends events.
@@ -436,11 +441,12 @@ private:
     /// The element that was hit and its ancestors, from the inside out.
     std::vector<SVGElement> elements;
 
-    /// Get the innermost elements that are still in the document.
+    /// Get the innermost element that is still there, with its current path inside of an instance.
     EventTarget target() const;
 
-    /// Return whether an element was removed from the document since the pointer reached it, so
-    /// that \p current, the result of \ref target, is not what was hit.
+    /// Return whether what was hit is gone, so that \p current, the result of \ref target, is an
+    /// ancestor of it. The content of an instance is also gone if the `<use>` element got another
+    /// reference, or if it was moved out of the referenced element.
     bool hasLostTarget(const EventTarget& current) const;
 
     /**
@@ -454,8 +460,9 @@ private:
                                             const std::vector<SVGElement>& attachedInstances,
                                             std::size_t commonInstances) const;
 
-    /// Get the part of this path that was also below the pointer when the button was pressed, so
-    /// that a click goes there. Empty if there is none, or if what was pressed was removed since.
+    /// Get the current path of the nearest ancestor that this target and the pressed one have in
+    /// common, so that a click goes there. Empty if there is none, or if one of the targets is
+    /// gone.
     PointerPath commonWith(const PointerPath& pressed) const;
   };
 
@@ -532,7 +539,7 @@ private:
   void sendMove(std::string_view type, const EventTarget& target, const EventTarget& related,
                 DomEventInit init);
 
-  /// Call \ref sendMove for each target that is still in the document.
+  /// Call \ref sendMove for each target that is still there.
   void sendMoveToEach(std::string_view type, const std::vector<EventTarget>& targets,
                       const EventTarget& related, const DomEventInit& init);
 
@@ -563,6 +570,9 @@ private:
 
   /// Move the focus to \p next, or take it away if empty, and send the events for it.
   void moveFocus(const std::optional<SVGElement>& next);
+
+  /// Return whether \ref focus can give the focus to an element now.
+  bool canFocus(const SVGElement& element) const;
 
   class InputScope;
 
