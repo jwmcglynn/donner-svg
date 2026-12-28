@@ -4819,7 +4819,7 @@ TEST_F(RendererDriverTest, FirstLineStrokeLengthsOfUseOccurrenceAreResolvedOnceP
               AllOf(SizeIs(kPieces), testing::Each(testing::ElementsAre(4.0, 2.0))));
   // One style for the root and one for each child element.
   EXPECT_THAT(driver.textPreparationStatsForTesting().strokeLengthResolutions,
-              testing::Le(static_cast<std::size_t>(kPieces) + 1u));
+              testing::Eq(static_cast<std::size_t>(kPieces) + 1u));
 }
 
 TEST_F(RendererDriverTest, FirstLetterDeferredStrokeWidthUsesPseudoFontMetrics) {

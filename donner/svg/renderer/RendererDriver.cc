@@ -2024,31 +2024,22 @@ public:
     return found->second;
   }
 
-  /// The stroke lengths of a pseudo-styled span. When \p stablePseudoKey is non-null, results are
-  /// cached by `(styleEntity, stablePseudoKey)`; dash arrays are always shared via \ref share.
-  SpanStrokeLengths lengthsForPseudo(Entity styleEntity, const PropertyRegistry& properties,
-                                     const PropertyRegistry* stablePseudoKey, const Box2d& viewBox,
-                                     double strokeScale,
-                                     const DecorationCacheContext* cacheCtx = nullptr) {
-    if (stablePseudoKey != nullptr) {
-      const PseudoKey key{styleEntity, stablePseudoKey};
-      auto [found, inserted] = byPseudoStyle_.try_emplace(key);
-      if (inserted) {
-        ++resolutions_;
-        auto [lengths, dashes] =
-            ResolveSpanStrokeLengths(EntityHandle(registry_, styleEntity), properties, viewBox,
-                                     strokeScale, &properties, cacheCtx);
-        lengths.dashArray = share(std::move(dashes));
-        found->second = std::move(lengths);
-      }
-      return found->second;
+  /// The stroke lengths of a span styled by \p properties, a pseudo-element style merged for
+  /// \p styleEntity. The cache identifies the style by its address, so it must stay in place while
+  /// the cache exists.
+  const SpanStrokeLengths& lengthsForPseudo(
+      Entity styleEntity, const PropertyRegistry& properties, const Box2d& viewBox,
+      double strokeScale, const DecorationCacheContext& cacheCtx) UTILS_LIFETIME_BOUND {
+    auto [found, inserted] = byPseudoStyle_.try_emplace(PseudoKey{styleEntity, &properties});
+    if (inserted) {
+      ++resolutions_;
+      auto [lengths, dashes] =
+          ResolveSpanStrokeLengths(EntityHandle(registry_, styleEntity), properties, viewBox,
+                                   strokeScale, &properties, &cacheCtx);
+      lengths.dashArray = share(std::move(dashes));
+      found->second = std::move(lengths);
     }
-    ++resolutions_;
-    auto [lengths, dashes] =
-        ResolveSpanStrokeLengths(EntityHandle(registry_, styleEntity), properties, viewBox,
-                                 strokeScale, &properties, cacheCtx);
-    lengths.dashArray = share(std::move(dashes));
-    return lengths;
+    return found->second;
   }
 
 private:
@@ -2104,15 +2095,14 @@ Box2d SpanStyleViewBox(Registry& registry, EntityHandle textRootHandle,
 }
 
 /// Sets \p span's stroke from \p properties, the style of \p styleEntity, with its stroke lengths
-/// from \p strokeLengths.
-void ResolveSpanStroke(const PropertyRegistry& properties, Entity textRootEntity,
-                       Entity styleEntity, const Box2d& viewBox, double strokeScale,
-                       SpanStrokeLengthCache& strokeLengths,
+/// from \p strokeLengths. \p hasPseudoStyle says whether \p properties include pseudo-element
+/// styles.
+void ResolveSpanStroke(const PropertyRegistry& properties, bool hasPseudoStyle,
+                       Entity textRootEntity, Entity styleEntity, const Box2d& viewBox,
+                       double strokeScale, SpanStrokeLengthCache& strokeLengths,
                        SpanDecorationDrawCache& decorationCache,
                        components::ComputedTextComponent::TextSpan& span) {
-  if (span.pseudoStyle) {
-    const PropertyRegistry* stableKey =
-        (&properties == span.pseudoStyle.get()) ? span.pseudoStyle.get() : nullptr;
+  if (hasPseudoStyle) {
     const DecorationCacheContext cacheCtx{
         &decorationCache,
         textRootEntity,
@@ -2121,8 +2111,8 @@ void ResolveSpanStroke(const PropertyRegistry& properties, Entity textRootEntity
         !span.hasFirstLetterPseudoStyle,
         styleEntity != span.sourceEntity,
         span.hasFirstLetterPseudoStyle ? span.firstLetterOverrideMask : span.firstLineOverrideMask};
-    const SpanStrokeLengths lengths = strokeLengths.lengthsForPseudo(
-        styleEntity, properties, stableKey, viewBox, strokeScale, &cacheCtx);
+    const SpanStrokeLengths& lengths =
+        strokeLengths.lengthsForPseudo(styleEntity, properties, viewBox, strokeScale, cacheCtx);
     span.strokeWidth = lengths.width;
     span.strokeDashArray = lengths.dashArray;
     span.strokeDashOffset = lengths.dashOffset;
@@ -2317,8 +2307,11 @@ std::optional<double> ApplySpanComputedStyle(
   span.hasComputedPaint = true;
   span.fillOpacity = properties.fillOpacity.get().value();
   span.strokeOpacity = properties.strokeOpacity.get().value();
-  ResolveSpanStroke(properties, textRootEntity, styleEntity, viewBox, strokeScale, strokeLengths,
-                    decorationCache, span);
+  // INVARIANT: After a refusal by the style budget the span is painted with only the style of its
+  // element. Its stroke lengths then must not use the fonts of the pseudo-element.
+  const bool hasPseudoStyle = span.pseudoStyle && !(style && style->properties() == &properties);
+  ResolveSpanStroke(properties, hasPseudoStyle, textRootEntity, styleEntity, viewBox, strokeScale,
+                    strokeLengths, decorationCache, span);
   span.paintOrder = properties.paintOrder.get().value();
   if (updatePatternSlots) {
     AssignSpanPatternSlotPair(span, paintContext.externalFill, paintContext.externalStroke,
