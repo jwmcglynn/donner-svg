@@ -389,16 +389,225 @@ TEST(DocumentParityTests, CareCase_AdjacentTextNodesEqualSingleCoalescedTextNode
 }
 
 TEST(DocumentParityTests, CareCase_OpenedCommentSwallowsFollowingElements) {
-  ExpectKnownFailure(3708, "CareCase_OpenedCommentSwallowsFollowingElements", []() {
-    SVGDocument doc = MustParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="a" width="4" height="4"/><rect id="b" width="4" height="4"/></svg>)");
-    (void)ReplaceFirstInSource(doc, R"(<rect id="a")", R"(<!--<rect id="a")");
-    const std::uint64_t beforeCloseRev = doc.handle()->revision();
-    const auto res = ReplaceFirstInSource(doc, R"(</svg>)", R"(--></svg>)");
-    EXPECT_TRUE(res.applied);
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeCloseRev));
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="a" width="4" height="4"/><rect id="b" width="4" height="4"/></svg>)");
+  (void)ReplaceFirstInSource(doc, R"(<rect id="a")", R"(<!--<rect id="a")");
+  const std::uint64_t beforeCloseRev = doc.handle()->revision();
+  const auto res = ReplaceFirstInSource(doc, R"(</svg>)", R"(--></svg>)");
+  EXPECT_TRUE(res.applied);
+  EXPECT_THAT(doc.querySelector("rect"), Eq(std::nullopt));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeCloseRev));
+}
+
+/// How much of the source an edit replaces, besides what it changes.
+enum class EditExtent {
+  Smallest,       //!< Nothing. Text that is the same on both sides counts as in front of the edit.
+  SmallestAtEnd,  //!< Nothing. Text that is the same on both sides counts as behind the edit.
+  StartOfTags,    //!< From the start of the tag in front to the end of the next tag name.
+  WholeTags,      //!< The tags around the change.
+  WholeSource,    //!< All of the source.
+};
+
+void PrintTo(EditExtent extent, std::ostream* os) {
+  switch (extent) {
+    case EditExtent::Smallest: *os << "Smallest"; return;
+    case EditExtent::SmallestAtEnd: *os << "SmallestAtEnd"; return;
+    case EditExtent::StartOfTags: *os << "StartOfTags"; return;
+    case EditExtent::WholeTags: *os << "WholeTags"; return;
+    case EditExtent::WholeSource: *os << "WholeSource"; return;
+  }
+}
+
+/// Change the source of \p doc to \p newSource with one edit.
+xml::ApplySourceEditResult ChangeSource(SVGDocument& doc, std::string_view newSource,
+                                        EditExtent extent) {
+  const std::string old(doc.source());
+  const std::size_t shorter = std::min(old.size(), newSource.size());
+  const auto commonPrefix = [&](std::size_t limit) {
+    std::size_t length = 0;
+    while (length < limit && old[length] == newSource[length]) {
+      ++length;
+    }
+    return length;
+  };
+  const auto commonSuffix = [&](std::size_t limit) {
+    std::size_t length = 0;
+    while (length < limit &&
+           old[old.size() - length - 1] == newSource[newSource.size() - length - 1]) {
+      ++length;
+    }
+    return length;
+  };
+
+  std::size_t suffix = extent == EditExtent::SmallestAtEnd ? commonSuffix(shorter) : 0;
+  std::size_t start = commonPrefix(shorter - suffix);
+  if (extent != EditExtent::SmallestAtEnd) {
+    suffix = commonSuffix(shorter - start);
+  }
+  std::size_t end = old.size() - suffix;
+  if (extent == EditExtent::StartOfTags || extent == EditExtent::WholeTags) {
+    start = old.rfind('<', start);
+    end = extent == EditExtent::WholeTags ? old.find('>', end) + 1 : old.find_first_of(" >", end);
+  } else if (extent == EditExtent::WholeSource) {
+    start = 0;
+    end = old.size();
+  }
+
+  const std::size_t newEnd = newSource.size() - (old.size() - end);
+  return doc.applySourceEdit(xml::XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(end)},
+      .replacement = newSource.substr(start, newEnd - start),
+      .sourceVersion = doc.sourceVersion(),
   });
 }
+
+/// Edits of the content of the root element that add, remove or move the ends of a comment.
+struct CommentEditCase {
+  std::string_view name;
+  std::vector<std::string_view> contents;  //!< The content at first, and after each edit.
+  std::vector<std::string_view> kept;      //!< Elements that stay the same object.
+};
+
+void PrintTo(const CommentEditCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+class CommentEditTests : public testing::TestWithParam<std::tuple<CommentEditCase, EditExtent>> {};
+
+TEST_P(CommentEditTests, Issue3708_MatchesFreshParse) {
+  const auto& [editCase, extent] = GetParam();
+  const auto withRoot = [](std::string_view content) {
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\">" + std::string(content) + "</svg>";
+  };
+  SVGDocument doc = MustParseSVG(withRoot(editCase.contents.front()));
+  std::vector<std::optional<SVGElement>> kept;
+  for (const std::string_view selector : editCase.kept) {
+    kept.push_back(doc.querySelector(selector));
+    ASSERT_THAT(kept.back(), Not(Eq(std::nullopt))) << selector;
+  }
+
+  for (std::size_t i = 1; i < editCase.contents.size(); ++i) {
+    const std::string source = withRoot(editCase.contents[i]);
+    SCOPED_TRACE(source);
+    const std::uint64_t beforeRev = doc.handle()->revision();
+    const xml::ApplySourceEditResult result = ChangeSource(doc, source, extent);
+    ASSERT_TRUE(result.applied);
+    ASSERT_THAT(std::string(doc.source()), Eq(source));
+    EXPECT_THAT(result.scope, Not(Eq(xml::ReparseScope::Document)));
+
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    if (!parser::SVGParser::ParseSVG(source, disabled).hasError()) {
+      EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+      EXPECT_THAT(doc.xmlDocument().sourceDiagnostic(), Eq(std::nullopt));
+      ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
+    } else {
+      EXPECT_THAT(doc.xmlDocument().sourceDiagnostic(), Not(Eq(std::nullopt)));
+    }
+  }
+
+  for (std::size_t i = 0; i < kept.size(); ++i) {
+    EXPECT_TRUE(doc.querySelector(editCase.kept[i]) == kept[i])
+        << editCase.kept[i] << " was replaced";
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    CommentEdits, CommentEditTests,
+    testing::Combine(
+        testing::Values(
+            CommentEditCase{"OpenThenClose",
+                            {R"(<rect id="a"/><rect id="b"/><rect id="c"/>)",
+                             R"(<!--<rect id="a"/><rect id="b"/><rect id="c"/>)",
+                             R"(<!--<rect id="a"/><rect id="b"/>--><rect id="c"/>)"},
+                            {"#c"}},
+            CommentEditCase{
+                "OpenThenCloseAtEndOfRoot",
+                {R"(<rect id="a"/><rect id="b"/>)", R"(<rect id="a"/><!--<rect id="b"/>)",
+                 R"(<rect id="a"/><!--<rect id="b"/>-->)"},
+                {"#a"}},
+            CommentEditCase{"CloseThenOpen",
+                            {R"(<rect id="a"/><rect id="b"/><rect id="c"/>)",
+                             R"(<rect id="a"/><rect id="b"/>--><rect id="c"/>)",
+                             R"(<!--<rect id="a"/><rect id="b"/>--><rect id="c"/>)"},
+                            {"#c"}},
+            CommentEditCase{"RemoveStartThenEnd",
+                            {R"(<!--<rect id="a"/><rect id="b"/>--><rect id="c"/>)",
+                             R"(<rect id="a"/><rect id="b"/>--><rect id="c"/>)",
+                             R"(<rect id="a"/><rect id="b"/><rect id="c"/>)"},
+                            {"#c"}},
+            CommentEditCase{
+                "RemoveStartThenEndAtEndOfRoot",
+                {R"(<rect id="a"/><!--<rect id="b"/>-->)", R"(<rect id="a"/><rect id="b"/>-->)",
+                 R"(<rect id="a"/><rect id="b"/>)"},
+                {"#a"}},
+            CommentEditCase{"RemoveEndThenStart",
+                            {R"(<!--<rect id="a"/><rect id="b"/>--><rect id="c"/>)",
+                             R"(<!--<rect id="a"/><rect id="b"/><rect id="c"/>)",
+                             R"(<rect id="a"/><rect id="b"/><rect id="c"/>)"},
+                            {"#c"}},
+            CommentEditCase{"OpenAndUndo",
+                            {R"(<rect id="a"/><rect id="b"/><rect id="c"/>)",
+                             R"(<!--<rect id="a"/><rect id="b"/><rect id="c"/>)",
+                             R"(<rect id="a"/><rect id="b"/><rect id="c"/>)"},
+                            {"#a", "#b", "#c"}},
+            CommentEditCase{"BothEndsAtOnce",
+                            {R"(<rect id="a"/><rect id="b"/><rect id="c"/>)",
+                             R"(<rect id="a"/><!--<rect id="b"/>--><rect id="c"/>)",
+                             R"(<rect id="a"/><rect id="b"/><rect id="c"/>)"},
+                            {"#a", "#c"}},
+            CommentEditCase{"OnSeparateLines",
+                            {"\n  <rect id='a'/>\n  <rect id='b'/>\n  <rect id='c'/>\n",
+                             "\n  <!--<rect id='a'/>\n  <rect id='b'/>\n  <rect id='c'/>\n",
+                             "\n  <!--<rect id='a'/>\n  <rect id='b'/>-->\n  <rect id='c'/>\n",
+                             "\n  <rect id='a'/>\n  <rect id='b'/>-->\n  <rect id='c'/>\n",
+                             "\n  <rect id='a'/>\n  <rect id='b'/>\n  <rect id='c'/>\n"},
+                            {"#c"}},
+            CommentEditCase{
+                "TypedOneCharacterAtATime",
+                {"\n<rect id='a'/>\n<rect id='b'/>\n", "\n<<rect id='a'/>\n<rect id='b'/>\n",
+                 "\n<!<rect id='a'/>\n<rect id='b'/>\n", "\n<!-<rect id='a'/>\n<rect id='b'/>\n",
+                 "\n<!--<rect id='a'/>\n<rect id='b'/>\n",
+                 "\n<!--<rect id='a'/>-\n<rect id='b'/>\n",
+                 "\n<!--<rect id='a'/>--\n<rect id='b'/>\n",
+                 "\n<!--<rect id='a'/>-->\n<rect id='b'/>\n"},
+                {"#b"}},
+            CommentEditCase{"InsideGroup",
+                            {R"(<g id="g"><rect id="a"/><rect id="b"/></g><rect id="c"/>)",
+                             R"(<g id="g"><rect id="a"/><!--<rect id="b"/></g><rect id="c"/>)",
+                             R"(<g id="g"><rect id="a"/><!--<rect id="b"/>--></g><rect id="c"/>)",
+                             R"(<g id="g"><rect id="a"/><rect id="b"/>--></g><rect id="c"/>)",
+                             R"(<g id="g"><rect id="a"/><rect id="b"/></g><rect id="c"/>)"},
+                            {"#g", "#a", "#c"}},
+            CommentEditCase{"AroundGroup",
+                            {R"(<g id="g"><rect id="a"/></g><rect id="c"/>)",
+                             R"(<!--<g id="g"><rect id="a"/></g><rect id="c"/>)",
+                             R"(<!--<g id="g"><rect id="a"/></g>--><rect id="c"/>)",
+                             R"(<!--<g id="g"><rect id="a"/></g><rect id="c"/>)",
+                             R"(<g id="g"><rect id="a"/></g><rect id="c"/>)"},
+                            {"#c"}},
+            CommentEditCase{"AroundTspan",
+                            {R"(<text id="t">a<tspan id="s">b</tspan>c</text>)",
+                             R"(<text id="t">a<!--<tspan id="s">b</tspan>c</text>)",
+                             R"(<text id="t">a<!--<tspan id="s">b</tspan>-->c</text>)",
+                             R"(<text id="t">a<tspan id="s">b</tspan>-->c</text>)",
+                             R"(<text id="t">a<tspan id="s">b</tspan>c</text>)"},
+                            {"#t"}},
+            CommentEditCase{"MoveEnd",
+                            {R"(<!--<rect id="a"/><rect id="b"/>--><rect id="c"/>)",
+                             R"(<!--<rect id="a"/>--><rect id="b"/>--><rect id="c"/>)",
+                             R"(<!--<rect id="a"/>--><rect id="b"/><rect id="c"/>)"},
+                            {"#c"}},
+            CommentEditCase{"OpenBeforeOtherComment",
+                            {R"(<rect id="a"/><!--note--><rect id="c"/>)",
+                             R"(<!--<rect id="a"/><!--note--><rect id="c"/>)",
+                             R"(<rect id="a"/><!--note--><rect id="c"/>)"},
+                            {"#c"}}),
+        testing::Values(EditExtent::Smallest, EditExtent::SmallestAtEnd, EditExtent::StartOfTags,
+                        EditExtent::WholeTags, EditExtent::WholeSource)),
+    [](const testing::TestParamInfo<CommentEditTests::ParamType>& info) {
+      return std::string(std::get<0>(info.param).name) + "_" +
+             testing::PrintToString(std::get<1>(info.param));
+    });
 
 TEST(DocumentParityTests, CareCase_OutsideRootElementCommentsAndWhitespace) {
   SVGDocument doc = MustParseSVG(

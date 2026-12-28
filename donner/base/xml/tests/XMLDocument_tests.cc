@@ -2849,7 +2849,7 @@ TEST_F(XMLDocumentTests, ApplySourceEditCommentTextNodeScopeUpdatesRawText) {
   EXPECT_EQ(doc.source(), R"(<svg><!--goodbye--></svg>)");
 }
 
-TEST_F(XMLDocumentTests, ApplySourceEditParsedCommentRejectsSplitCommentStructure) {
+TEST_F(XMLDocumentTests, ApplySourceEditSplitsParsedComment) {
   ParseResult<XMLDocument> maybeDocument =
       XMLParser::Parse(R"(<svg><!--hello--></svg>)", XMLParser::Options::ParseAll());
   ASSERT_THAT(maybeDocument, NoParseError());
@@ -2866,9 +2866,11 @@ TEST_F(XMLDocumentTests, ApplySourceEditParsedCommentRejectsSplitCommentStructur
   });
 
   EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, ReparseScope::TextNode);
-  EXPECT_THAT(result, DiagnosticReasonContains("changed the local XML structure"));
-  EXPECT_THAT(comment.value(), Optional(Eq("hello")));
+  EXPECT_EQ(result.scope, ReparseScope::ElementSubtree);
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  const XMLNode first = doc.root().firstChild()->firstChild().value();
+  EXPECT_THAT(first.value(), Optional(Eq("goodbye")));
+  EXPECT_THAT(first.nextSibling()->value(), Optional(Eq("again")));
   EXPECT_EQ(doc.source(), R"(<svg><!--goodbye--><!--again--></svg>)");
 }
 
