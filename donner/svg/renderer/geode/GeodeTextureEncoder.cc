@@ -55,8 +55,11 @@ gpu::Texture GeodeTextureEncoder::uploadRgba8Texture(const GeodeGpuContext& cont
   if (unpaddedBytesPerRow == paddedBytesPerRow) {
     // Fast path - source rows already carry the required pitch. Upload directly.
     const size_t byteCount = static_cast<size_t>(unpaddedBytesPerRow) * height;
-    (void)context.gpuDevice->writeTexture(texture, std::span<const uint8_t>(rgbaPixels, byteCount),
-                                          layout, writeSize);
+    const gpu::Status written = context.gpuDevice->writeTexture(
+        texture, std::span<const uint8_t>(rgbaPixels, byteCount), layout, writeSize);
+    if (written.hasError()) {
+      return gpu::Texture();
+    }
   } else {
     // Slow path - copy into a padded staging buffer. `std::vector` is the
     // allowed allocation path (stdlib, not raw malloc/free). We size-cap on
@@ -67,7 +70,11 @@ gpu::Texture GeodeTextureEncoder::uploadRgba8Texture(const GeodeGpuContext& cont
       std::memcpy(staging.data() + static_cast<size_t>(y) * paddedBytesPerRow,
                   rgbaPixels + static_cast<size_t>(y) * unpaddedBytesPerRow, unpaddedBytesPerRow);
     }
-    (void)context.gpuDevice->writeTexture(texture, staging, layout, writeSize);
+    const gpu::Status written =
+        context.gpuDevice->writeTexture(texture, staging, layout, writeSize);
+    if (written.hasError()) {
+      return gpu::Texture();
+    }
   }
 
   return texture;

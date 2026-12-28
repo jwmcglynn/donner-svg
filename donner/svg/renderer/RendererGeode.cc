@@ -7522,9 +7522,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     // No specification governs resampling a glyph strike: `image-rendering` applies to images,
     // not glyphs. Strikes use the kernel of an `<image>` with the default `image-rendering:
     // auto`, as the software renderer does.
-    encoder->drawPremultipliedImage(
-        ImageResource{std::move(bitmap.rgbaPixels), bitmap.width, bitmap.height}, bitmapRect,
-        opacity, ImageRendering::Auto);
+    if (!encoder->drawPremultipliedImage(
+            ImageResource{std::move(bitmap.rgbaPixels), bitmap.width, bitmap.height}, bitmapRect,
+            opacity, ImageRendering::Auto)) {
+      cssMaskWorkBudget->recordRefusal();
+    }
     encoder->setTransform(deviceFromLocalTransform);
   }
 #endif  // DONNER_TEXT_ENABLED
@@ -12305,17 +12307,19 @@ void RendererGeode::drawImage(const ImageResource& image, const ImageParams& par
   if (imageRendering == ImageRendering::Auto && params.imageRenderingPixelated) {
     imageRendering = ImageRendering::Pixelated;
   }
-  if (!impl_->encoder->acceptsImage(image, params.targetRect)) {
-    return;
-  }
   const double clampedOpacity = std::min(params.opacity, 1.0);
-  if (const gpu::Texture* texture = impl_->residentImageTexture(params.sourceEntity, image)) {
+  const gpu::Texture* texture = impl_->encoder->acceptsImage(image, params.targetRect)
+                                    ? impl_->residentImageTexture(params.sourceEntity, image)
+                                    : nullptr;
+  if (texture != nullptr) {
     impl_->encoder->drawImageTexture(
         *texture, Vector2i(image.width, image.height), params.targetRect, clampedOpacity,
         imageRendering, impl_->imageBlits.binding(impl_->imageBlits.claim(), *texture));
     return;
   }
-  impl_->encoder->drawImage(image, params.targetRect, clampedOpacity, imageRendering);
+  if (!impl_->encoder->drawImage(image, params.targetRect, clampedOpacity, imageRendering)) {
+    impl_->cssMaskWorkBudget->recordRefusal();
+  }
 }
 
 bool RendererGeodeTextureSnapshot::canSampleWith(const geode::GeodeDevice& device) const {

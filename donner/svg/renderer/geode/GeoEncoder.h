@@ -616,8 +616,10 @@ public:
    * @param opacity Overall opacity in [0, 1], combined with the sampled
    *   texel's alpha in the fragment shader.
    * @param imageRendering Resolved smooth, crisp, or two-stage pixelated sampling policy.
+   * @return False when the image has content that this device could not draw: the image is larger
+   *   than its largest texture, or the device refused the upload.
    */
-  void drawImage(const svg::ImageResource& image, const Box2d& destRect, double opacity,
+  bool drawImage(const svg::ImageResource& image, const Box2d& destRect, double opacity,
                  svg::ImageRendering imageRendering);
 
   /**
@@ -629,8 +631,9 @@ public:
    * @param destRect Destination rectangle in local (pre-transform) space.
    * @param opacity Overall opacity in [0, 1].
    * @param imageRendering Resolved smooth, crisp, or two-stage pixelated sampling policy.
+   * @return False in the cases of \ref drawImage.
    */
-  void drawPremultipliedImage(const svg::ImageResource& image, const Box2d& destRect,
+  bool drawPremultipliedImage(const svg::ImageResource& image, const Box2d& destRect,
                               double opacity, svg::ImageRendering imageRendering);
 
   /**

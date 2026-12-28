@@ -4201,23 +4201,23 @@ void GeoEncoder::blitFullTargetBlended(const gpu::Texture& layer, const gpu::Tex
 
 namespace {
 
-/// Returns whether an image draw has a valid destination and upload-safe RGBA payload.
+/// Returns whether an image has an upload-safe RGBA payload and a box to draw it in.
+bool HasImageContent(const svg::ImageResource& image, const Box2d& destRect) {
+  return !image.data.empty() && image.width > 0 && image.height > 0 && !destRect.isEmpty() &&
+         svg::HasExactRgbaPayload(image.data, image.width, image.height);
+}
+
+/// Returns whether an image that has content fits in a texture of \p device.
+bool FitsInTexture(const svg::ImageResource& image, const GeodeDevice& device) {
+  const uint32_t maxTextureDimension = device.maxTextureDimension2D();
+  return static_cast<uint32_t>(image.width) <= maxTextureDimension &&
+         static_cast<uint32_t>(image.height) <= maxTextureDimension;
+}
+
+/// Returns whether an image draw has a valid destination and a payload that \p device can hold.
 bool IsValidImageDraw(const svg::ImageResource& image, const Box2d& destRect,
                       const GeodeDevice& device) {
-  if (image.data.empty() || image.width <= 0 || image.height <= 0) {
-    return false;
-  }
-  if (destRect.isEmpty()) {
-    return false;
-  }
-
-  const uint32_t maxTextureDimension = device.maxTextureDimension2D();
-  if (static_cast<uint32_t>(image.width) > maxTextureDimension ||
-      static_cast<uint32_t>(image.height) > maxTextureDimension) {
-    return false;
-  }
-
-  return svg::HasExactRgbaPayload(image.data, image.width, image.height);
+  return HasImageContent(image, destRect) && FitsInTexture(image, device);
 }
 
 /// Maps a resampling kernel to the Geode sampler policy.
@@ -4349,33 +4349,37 @@ GeodeTextureEncoder::QuadParams MakeImageQuadParams(const Vector2i& imageSize,
 
 }  // namespace
 
-void GeoEncoder::drawImage(const svg::ImageResource& image, const Box2d& destRect, double opacity,
+bool GeoEncoder::drawImage(const svg::ImageResource& image, const Box2d& destRect, double opacity,
                            svg::ImageRendering imageRendering) {
   if (!IsValidImageDraw(image, destRect, *impl_->device)) {
-    return;
+    return !HasImageContent(image, destRect);
   }
 
   // Interpolation happens in premultiplied space so transparent colored texels cannot fringe.
-  drawPremultipliedImage(
+  return drawPremultipliedImage(
       svg::ImageResource{svg::PremultiplyRgba(image.data), image.width, image.height}, destRect,
       opacity, imageRendering);
 }
 
-void GeoEncoder::drawPremultipliedImage(const svg::ImageResource& image, const Box2d& destRect,
+bool GeoEncoder::drawPremultipliedImage(const svg::ImageResource& image, const Box2d& destRect,
                                         double opacity, svg::ImageRendering imageRendering) {
   if (!IsValidImageDraw(image, destRect, *impl_->device)) {
-    return;
+    return !HasImageContent(image, destRect);
   }
 
   if (!impl_->ensurePassOpen()) {
-    return;
+    return false;
   }
 
-  const gpu::Texture& texture =
-      impl_->transientResources.retain(GeodeTextureEncoder::uploadRgba8Texture(
-          *impl_->gpuContext, image.data.data(), static_cast<uint32_t>(image.width),
-          static_cast<uint32_t>(image.height)));
+  gpu::Texture uploaded = GeodeTextureEncoder::uploadRgba8Texture(
+      *impl_->gpuContext, image.data.data(), static_cast<uint32_t>(image.width),
+      static_cast<uint32_t>(image.height));
+  if (!uploaded.isValid()) {
+    return false;
+  }
+  const gpu::Texture& texture = impl_->transientResources.retain(std::move(uploaded));
   drawImageTexture(texture, Vector2i(image.width, image.height), destRect, opacity, imageRendering);
+  return true;
 }
 
 bool GeoEncoder::acceptsImage(const svg::ImageResource& image, const Box2d& destRect) const {
