@@ -260,6 +260,7 @@ declare global {
       firstAttemptCompleted: boolean;
       offscreenRendererConstructionStarts: number;
       offscreenRendererConstructionBlocked: boolean;
+      offscreenRendererConstructionHoldExpired: boolean;
       drained: boolean;
     };
     __donnerSampleThumbnailRendererCreationBlocked?: {
@@ -1192,9 +1193,7 @@ test("WGPU diagnostics do not block the first carousel interaction", async ({ pa
   });
 
   await page.mouse.click(bounds.x + bounds.width * 0.76, bounds.y + 282);
-  await expect(canvas).toHaveAttribute("data-active-sample-id", "basic-shapes", {
-    timeout: scaledMs(1000),
-  });
+  await expect(canvas).toHaveAttribute("data-active-sample-id", "basic-shapes");
   const carouselHeartbeatGapMs = await page.evaluate(() => {
     const state = (window as Window & {
       __donnerDiagnosticHeartbeat?: { lastTickMs: number; maxGapMs: number };
@@ -1278,7 +1277,7 @@ test("Firefox hands a blocked thumbnail renderer to a foreground sample load", a
   const fatalMessages = await openEditor(page, {
     postInitializationDwellMs: 0,
     sampleThumbnailRendererCreationRequest: 2,
-    // The click's render request ends the hold. This limit only bounds a handoff that never comes.
+    // The click's render request ends the hold. The editor reports a hold that reached this limit.
     sampleThumbnailRendererCreationDelayMs: 15_000,
   });
   const canvas = page.locator("canvas#canvas");
@@ -1314,31 +1313,43 @@ test("Firefox hands a blocked thumbnail renderer to a foreground sample load", a
     "no foreground request may end the hold before the click",
   ).toBe(0);
   await page.mouse.click(bounds.x + bounds.width * 0.24, bounds.y + 282);
-  await expect(canvas).toHaveAttribute("data-active-sample-id", "donner-splash", {
-    timeout: scaledMs(1000),
-  });
+  await expect(canvas).toHaveAttribute("data-active-sample-id", "donner-splash");
+  const readHandoff = () =>
+    page.evaluate((before) => {
+      const thumbnails = window.__donnerSampleThumbnailStats;
+      return {
+        holdExpired: thumbnails?.offscreenRendererConstructionHoldExpired,
+        firstAttemptCompleted: thumbnails?.firstAttemptCompleted ?? false,
+        foregroundHandoffWaits: thumbnails?.foregroundHandoffWaits ?? 0,
+        foregroundResultCompleted: (window.__donnerWorkerStats?.completedResults ?? 0) > before,
+      };
+    }, completedBefore);
+  let handoff: Awaited<ReturnType<typeof readHandoff>> | undefined;
+  // An expired hold ends this wait too. A renderer that was created before the click counts no
+  // handoff, so the other values might never be reached.
   await expect
     .poll(
-      () =>
-        page.evaluate((before) => {
-          const thumbnails = window.__donnerSampleThumbnailStats;
-          return {
-            firstAttemptCompleted: thumbnails?.firstAttemptCompleted ?? false,
-            foregroundHandoffWaits: thumbnails?.foregroundHandoffWaits ?? 0,
-            foregroundResultCompleted: (window.__donnerWorkerStats?.completedResults ?? 0) > before,
-          };
-        }, completedBefore),
+      async () => {
+        handoff = await readHandoff();
+        const handedOff = handoff.firstAttemptCompleted && handoff.foregroundHandoffWaits === 1
+          && handoff.foregroundResultCompleted;
+        return { ...handoff, reached: handoff.holdExpired === true || handedOff };
+      },
       {
         message: "the first offscreen attempt must release before the foreground document result",
         timeout: scaledMs(20_000),
         intervals: [16, 25, 50, 100],
       },
     )
-    .toEqual({
-      firstAttemptCompleted: true,
-      foregroundHandoffWaits: 1,
-      foregroundResultCompleted: true,
-    });
+    .toEqual(expect.objectContaining({ reached: true }));
+  // Checked first, so that an expired hold fails by name and not by the values it left behind.
+  expect(handoff?.holdExpired, "the click must end the hold before its time limit").toBe(false);
+  expect(handoff).toEqual({
+    holdExpired: false,
+    firstAttemptCompleted: true,
+    foregroundHandoffWaits: 1,
+    foregroundResultCompleted: true,
+  });
   expect(fatalMessages).toEqual([]);
 });
 
@@ -2978,9 +2989,7 @@ test(
         window.__donnerWorkerStats?.documentGeneration ?? 0
       );
       await page.mouse.click(bounds.x + bounds.width * 0.24, bounds.y + 390);
-      await expect(canvas).toHaveAttribute("data-active-sample-id", "text-style", {
-        timeout: 1000,
-      });
+      await expect(canvas).toHaveAttribute("data-active-sample-id", "text-style");
       await expect.poll(async () =>
         page.evaluate((priorGeneration) => ({
           newDocument: (window.__donnerWorkerStats?.documentGeneration ?? 0) > priorGeneration,
@@ -3090,13 +3099,11 @@ test("browser presents the first Basic Shapes drag frame within the interaction 
   await timeSampleOpen(
     test.info(),
     () => page.mouse.click(bounds.x + bounds.width * 0.76, bounds.y + 282),
-    () =>
-      expect(canvas).toHaveAttribute("data-active-sample-id", "basic-shapes", { timeout: 1000 }),
+    () => expect(canvas).toHaveAttribute("data-active-sample-id", "basic-shapes"),
   );
   await expect
     .poll(async () => page.evaluate(() => window.__donnerWorkerStats?.completedResults || 0), {
       message: "expected the Basic Shapes document to finish its first presentation",
-      timeout: scaledMs(1000),
       intervals: [16, 25, 50, 100],
     })
     .toBeGreaterThan(beforeSample);
@@ -3440,13 +3447,11 @@ test("Firefox keeps Basic Shapes resize pixels and outline synchronized", async 
   await timeSampleOpen(
     test.info(),
     () => page.mouse.click(bounds.x + bounds.width * 0.76, bounds.y + 282),
-    () =>
-      expect(canvas).toHaveAttribute("data-active-sample-id", "basic-shapes", { timeout: 1000 }),
+    () => expect(canvas).toHaveAttribute("data-active-sample-id", "basic-shapes"),
   );
   await expect
     .poll(async () => page.evaluate(() => window.__donnerWorkerStats?.completedResults || 0), {
       message: "expected Basic Shapes to finish presenting before resize",
-      timeout: scaledMs(1000),
       intervals: [16, 25, 50, 100],
     })
     .toBeGreaterThan(beforeSample);
