@@ -255,11 +255,13 @@ test("graph browser targets declare each project and all imports used by its spe
     .map(([, name, body]) => [name, body]));
   const targets = [...build.matchAll(/editor_browser_test\(\n([\s\S]*?)\n\)/g)].map(([, body]) => body);
   const projects = new Map();
+  const specsOf = new Map();
   const remoteOnly = [];
   for (const body of targets) {
     const name = /name = "([^"]+)"/.exec(body)[1];
     const project = /project = "([^"]+)"/.exec(body)[1];
     const specs = [.../specs = \[([^\]]+)\]/.exec(body)[1].matchAll(/"([^"]+)"/g)].map(([, file]) => file);
+    specsOf.set(name, specs);
     if (/^ {4}remote_only = True,/m.test(body)) {
       remoteOnly.push({ name, project, specs });
       assert.match(body, /package = "\/\/donner\/editor\/wasm:_wasm_web_package_for_jspi_startup"/);
@@ -295,6 +297,9 @@ test("graph browser targets declare each project and all imports used by its spe
     "browser-backend-selection.spec.ts", "browser-presentation-regression.spec.ts",
     "browser-surface-recovery.spec.ts", "default-runtime-selection.spec.ts", "smoke.spec.ts",
   ]);
+  // A browser crash in the runtime selection cases must not fail the other Firefox cases.
+  assert.deepEqual(specsOf.get("firefox_editor_runtime_selection_test"), ["default-runtime-selection.spec.ts"]);
+  assert.ok(!specsOf.get("firefox_editor_compatibility_test").includes("default-runtime-selection.spec.ts"));
   const regular = readdirSync(testDirectory).filter((file) => file.endsWith(".spec.ts")
     && !require("./playwright.config.js").testIgnore.includes(file)
     && ![

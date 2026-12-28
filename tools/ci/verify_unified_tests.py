@@ -186,7 +186,8 @@ ARCHIVE = BROWSER_PACKAGE + "mac_browser_archive_tests"
 HEADED = {BROWSER_PACKAGE + "animation_preview_browser_test", BROWSER_PACKAGE + "canvas_snapshot_browser_test"}
 HOSTED_EDITOR_BROWSER_NAMES = (
     "chromium_editor_smoke_test", "chromium_editor_presentation_test", "chromium_editor_startup_test",
-    "firefox_editor_compatibility_test", "webkit_editor_carousel_test",
+    "firefox_editor_compatibility_test", "firefox_editor_runtime_selection_test",
+    "webkit_editor_carousel_test",
     "chromium_composited_invariants_test", "firefox_composited_invariants_test",
 )
 EDITOR_BROWSER = {BROWSER_PACKAGE + name for name in HOSTED_EDITOR_BROWSER_NAMES}

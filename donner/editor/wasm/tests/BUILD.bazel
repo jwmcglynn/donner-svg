@@ -552,7 +552,6 @@ editor_browser_test(
     sources = [
         ":editor_browser_firefox_surface_sources",
         ":editor_browser_presentation_sources",
-        ":editor_browser_runtime_selection_sources",
         ":editor_browser_smoke_sources",
         ":editor_browser_startup_sources",
     ],
@@ -560,9 +559,15 @@ editor_browser_test(
         "browser-backend-selection.spec.ts",
         "browser-presentation-regression.spec.ts",
         "browser-surface-recovery.spec.ts",
-        "default-runtime-selection.spec.ts",
         "smoke.spec.ts",
     ],
+)
+
+editor_browser_test(
+    name = "firefox_editor_runtime_selection_test",
+    project = "firefox-geode-resize",
+    sources = [":editor_browser_runtime_selection_sources"],
+    specs = ["default-runtime-selection.spec.ts"],
 )
 
 editor_browser_test(

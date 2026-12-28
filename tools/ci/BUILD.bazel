@@ -169,6 +169,7 @@ test_suite(
         "//donner/editor/wasm/tests:hosted_chromium_editor_startup_test",
         "//donner/editor/wasm/tests:hosted_firefox_composited_invariants_test",
         "//donner/editor/wasm/tests:hosted_firefox_editor_compatibility_test",
+        "//donner/editor/wasm/tests:hosted_firefox_editor_runtime_selection_test",
         "//donner/editor/wasm/tests:hosted_webkit_editor_carousel_test",
         "//donner/editor/wasm/tests:selector_tests",
         "//donner/editor/wasm/tests:static_javascript_package_tests",

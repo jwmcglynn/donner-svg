@@ -35,7 +35,7 @@ _HOSTED_BROWSER_NAMES = (
     "chromium_composited_invariants_test", "chromium_editor_presentation_test",
     "chromium_editor_smoke_test", "chromium_editor_startup_test",
     "firefox_composited_invariants_test", "firefox_editor_compatibility_test",
-    "webkit_editor_carousel_test",
+    "firefox_editor_runtime_selection_test", "webkit_editor_carousel_test",
 )
 _HOSTED_BROWSERS = ["//donner/editor/wasm/tests:hosted_" + test for test in _HOSTED_BROWSER_NAMES]
 _HOSTED_PACKAGE = "//tools/ci:hosted_editor_wasm_package"

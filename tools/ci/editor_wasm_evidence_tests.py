@@ -36,8 +36,8 @@ class HostedEvidenceTest(unittest.TestCase):
     def test_all_projects_have_separate_outputs_and_case_counts(self):
         stream = (json.dumps(self.event(label)) for label in HOSTED)
         stage(stream, self.root, self.destination)
-        self.assertEqual(len(list(self.destination.glob("*/outputs.zip"))), 7)
-        self.assertEqual([p.read_text() for p in self.destination.glob("*/case-count.txt")], ["3\n"] * 7)
+        self.assertEqual(len(list(self.destination.glob("*/outputs.zip"))), 8)
+        self.assertEqual([p.read_text() for p in self.destination.glob("*/case-count.txt")], ["3\n"] * 8)
         with self.assertRaisesRegex(ValueError, "Missing hosted browser evidence"):
             stage([], self.root, self.destination)
 
