@@ -493,22 +493,23 @@ private:
 
 #endif
 
-  // Shape clipboard. These run when the canvas selection - not the source pane -
-  // owns Cut/Copy/Paste. Cut copies, then deletes the selection as one undo step;
-  // Paste routes a single PasteShapes reparse so it is one undo step and the
-  // source pane stays coherent.
+  /// Copy the canvas selection. The shape clipboard runs when the canvas selection, not the source
+  /// pane, owns Cut/Copy/Paste.
   void copySelectedShapesToClipboard();
+  /// Copy the canvas selection, then delete it as one undo step.
   void cutSelectedShapesToClipboard();
+  /// Paste through a single PasteShapes reparse, so it is one undo step and the source pane stays
+  /// coherent.
   void pasteShapesFromClipboard(bool inFront);
-  // Convert Text to Outlines. Runs
-  // when the selection is exactly one or more `<text>` elements. Builds the
-  // outline group via `convertTextToOutlines`, applies it as structural DOM
-  // edits (insert group + paths, delete the `<text>`), records one undo step,
-  // and selects the new outline group(s). Abandoned without mutating if any
-  // selected `<text>` fails outline generation.
+  /// Convert Text to Outlines. Runs
+  /// when the selection is exactly one or more `<text>` elements. Builds the
+  /// outline group via `convertTextToOutlines`, applies it as structural DOM
+  /// edits (insert group + paths, delete the `<text>`), records one undo step,
+  /// and selects the new outline group(s). Abandoned without mutating if any
+  /// selected `<text>` fails outline generation.
   void convertSelectedTextToOutlines();
-  // True when the canvas selection is non-empty and every selected element is a
-  // `<text>` element - the precondition for "Convert Text to Outlines".
+  /// True when the canvas selection is non-empty and every selected element is a
+  /// `<text>` element - the precondition for "Convert Text to Outlines".
   [[nodiscard]] bool selectionIsAllText() const;
   void resetPresentationForLoadedDocument(std::string_view canonicalSource);
   void requestRevert();
@@ -649,7 +650,8 @@ private:
                         ImFont* codeFont);
   void requestRenderForAcceptedSourceEdit(std::uint64_t documentVersionBeforeTextSync);
   void renderRenderPane(ImGuiWindowFlags paneFlags);
-  // Frame stages split out of `runFrame` and `renderRenderPane`, deliberately kept out of line.
+  // INVARIANT: Frame stages split out of `runFrame` and `renderRenderPane`, deliberately kept out
+  // of line.
   //
   // Those two are the editor's frame-sized functions: everything the shell does in a frame is
   // reachable from them. Folded together they compile to a single Wasm function body large enough

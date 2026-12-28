@@ -325,9 +325,7 @@ void PublishEyedropperShortcutProbe(bool wantTextInput, bool popupOpen, bool sou
 namespace internal {
 
 void PublishActiveSampleId(const char* sampleId) {
-  // clang-format off: EM_JS and EM_ASM bodies are JavaScript, which clang-format rewrites
-  // as C++ - it has already split a `===` into `== =` elsewhere in the editor, a SyntaxError
-  // the browser reports only once that arm is built.
+  // clang-format off: EM_JS and EM_ASM bodies are JavaScript, which clang-format rewrites as C++.
   MAIN_THREAD_ASYNC_EM_ASM(
       {
         const id = UTF8ToString($0);
