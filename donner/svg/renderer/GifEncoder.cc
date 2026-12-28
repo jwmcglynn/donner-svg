@@ -569,19 +569,20 @@ GifEncoder::GifEncoder(const Options& options) : options_(options) {
   const std::string_view header = "GIF89a";
   out_.insert(out_.end(), header.begin(), header.end());
 
-  // Every frame has a local table; transparent output also defines a minimal global clear table.
+  // SPEC: GIF89a, section 18 (Logical Screen Descriptor): the size is followed by flags, the
+  // background color index and the pixel aspect ratio, where 0 means that no ratio is given. The
+  // flags 0x80 announce a global color table with two entries.
   WriteU16(out_, static_cast<uint32_t>(options.width));
   WriteU16(out_, static_cast<uint32_t>(options.height));
-  out_.push_back(options.background ? 0x00 : 0x80);  // Transparent GIFs define a 2-entry GCT.
-  out_.push_back(0x00);                              // Background color index.
-  out_.push_back(0x00);                              // Pixel aspect ratio: unspecified (square).
+  out_.push_back(options.background ? 0x00 : 0x80);
+  out_.push_back(0x00);
+  out_.push_back(0x00);
   if (!options.background) {
-    // Compatibility convention: global and local index 0 are consistently reserved for clearing
-    // transparent frames. Independent stb_image coverage verifies multi-frame alpha behavior.
+    // INVARIANT: Reserve index 0 of the global and the local color tables for cleared pixels. It is
+    // the background and the transparent index, so a color stored there would not be drawn.
     out_.insert(out_.end(), 6, 0);
   }
 
-  // NETSCAPE2.0 application extension: repeat count.
   const std::string_view netscape = "NETSCAPE2.0";
   out_.push_back(0x21);
   out_.push_back(0xFF);
