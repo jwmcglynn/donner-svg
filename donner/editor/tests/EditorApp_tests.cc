@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <future>
 #include <optional>
 #include <ostream>
@@ -33,6 +34,7 @@
 #include "donner/svg/SVGTitleElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/text/TextTier.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -4118,6 +4120,37 @@ TEST(EditorAppRenameTest, RenameLeavesUnterminatedInlineStyleStringUntouched) {
   ASSERT_TRUE(app.flushFrame());
 
   EXPECT_THAT(AttrOf(app, "r", "style"), ::testing::Optional(std::string("--a: 'url(#grad)")));
+}
+
+// The pane is longer than the document while it has broken text, so positions in the two differ.
+TEST(EditorAppRenameTest, RenameKeepsBrokenTextOfTheSourcePane) {
+  for (const std::string_view broken : {"first", "last"}) {
+    SCOPED_TRACE(broken);
+    const auto pane = [](std::string_view id) {
+      return "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle id=\"first\"/>"
+             "<style>#" +
+             std::string(id) + "{fill:red}</style><rect id=\"" + std::string(id) +
+             "\"/><circle id=\"last\"/></svg>";
+    };
+    const auto breakTag = [&broken](std::string text) {
+      const std::string tag = "<circle id=\"" + std::string(broken) + "\"";
+      return text.insert(text.find(tag) + tag.size(), " broken");
+    };
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(pane("r")));
+    const std::size_t offset = breakTag(pane("r")).find(" broken");
+    (void)app.document().applySourceEdit(
+        svg::source::SourceEdit{.start = offset, .end = offset, .replacement = " broken"});
+    ASSERT_THAT(app.document().paneText(), testing::Eq(breakTag(pane("r"))));
+    ASSERT_THAT(app.document().sourceText(), testing::Eq(pane("r")));
+
+    SelectById(app, "r");
+    EXPECT_TRUE(app.renameSelectedElement("new"));
+    ASSERT_TRUE(app.flushFrame());
+
+    EXPECT_THAT(app.document().paneText(), testing::Eq(breakTag(pane("new"))));
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(pane("new")));
+  }
 }
 
 // Every attribute value is read as CSS tokens, so a prefixed `foo:style` skips comments too.

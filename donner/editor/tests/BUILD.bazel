@@ -1375,6 +1375,7 @@ donner_cc_test(
         "//donner/editor:editor_app",
         "//donner/editor:source_sync",
         "//donner/svg",
+        "//donner/svg/source:source_view",
         "//donner/svg/text:text_tier",
         "@com_google_gtest//:gtest_main",
     ],
