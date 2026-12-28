@@ -1310,10 +1310,9 @@ TEST_F(TextEditorCoreTests, InsertTextWithIndentUnindentsClosingBrace) {
 
   EXPECT_THAT(editor_.getText(), Eq("    {\n  }tail"));
   const std::vector<SourceEditIntent> intents = editor_.takePendingSourceEditIntents();
-  EXPECT_THAT(
-      intents,
-      ElementsAre(AllOf(SourceEditIntentKindIs(SourceEditIntentKind::Insert),
-                        Field("replacement", &SourceEditIntent::replacement, Eq("\n  }")))));
+  EXPECT_THAT(intents, ElementsAre(AllOf(
+                           SourceEditIntentKindIs(SourceEditIntentKind::Insert),
+                           Field("replacement", &SourceEditIntent::replacement, Eq("\n  }")))));
 }
 
 TEST_F(TextEditorCoreTests, InsertTextDropsCarriageReturnsFromTheTextAndItsIntent) {
@@ -1710,8 +1709,7 @@ TEST(TextEditorCoreRecordedEdits, MatchTheTextThroughUndoAndRedo) {
       {"new line after a tab", "\tab\n", Coordinates(0, 3),
        [](TextEditorCore& editor) { editor.enterCharacter('\n', /*shift=*/false); }, "\ta\n\tb\n"},
       {"new line after mixed indentation", " \tab", Coordinates(0, 3),
-       [](TextEditorCore& editor) { editor.enterCharacter('\n', /*shift=*/false); },
-       " \ta\n \tb"},
+       [](TextEditorCore& editor) { editor.enterCharacter('\n', /*shift=*/false); }, " \ta\n \tb"},
       {"new line after a non-ASCII character", "\xC3\xA9\xC3\xA9", Coordinates(0, 1),
        [](TextEditorCore& editor) { editor.enterCharacter('\n', /*shift=*/false); },
        "\xC3\xA9\n\xC3\xA9"},

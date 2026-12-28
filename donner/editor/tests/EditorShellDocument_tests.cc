@@ -930,9 +930,9 @@ TEST(EditorShellTest, SaveRefusesADeclarationOfAnotherEncoding) {
   }
   const std::string utf8 =
       "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + std::string(kRedRectSvg);
-  const std::string utf16 = AsciiAsUtf16(
-      "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n" + std::string(kRedRectSvg),
-      /*littleEndian=*/true, /*withBom=*/true);
+  const std::string utf16 =
+      AsciiAsUtf16("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n" + std::string(kRedRectSvg),
+                   /*littleEndian=*/true, /*withBom=*/true);
   const std::filesystem::path path = TempPathForTest("encoding.svg");
   EditorShell shell(window, OptionsWithSource(kRedRectSvg));
   ASSERT_THAT(shell.valid(), testing::IsTrue());

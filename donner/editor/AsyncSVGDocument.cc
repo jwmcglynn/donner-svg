@@ -629,9 +629,8 @@ xml::XMLSourceEncoding AsyncSVGDocument::sourceEncoding() const {
   if (!document_.has_value()) {
     return xml::XMLSourceEncoding::Utf8;
   }
-  return document_->withReadAccess([this](svg::DocumentReadAccess&) {
-    return document_->xmlDocument().sourceEncoding();
-  });
+  return document_->withReadAccess(
+      [this](svg::DocumentReadAccess&) { return document_->xmlDocument().sourceEncoding(); });
 }
 
 ParseResult<std::string> AsyncSVGDocument::encodeSource(std::string_view sourceText) const {

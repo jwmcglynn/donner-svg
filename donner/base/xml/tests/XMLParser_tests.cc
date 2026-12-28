@@ -2769,9 +2769,9 @@ TEST_F(XMLParserTests, EncodeSourceRestoresTheBytesOfAFile) {
     SCOPED_TRACE(testing::PrintToString(file));
     ParseResult<XMLDocument> document = XMLParser::Parse(file);
     ASSERT_THAT(document, NoParseError());
-    EXPECT_THAT(XMLParser::EncodeSource(document.result().source(),
-                                        document.result().sourceEncoding()),
-                ParseResultIs(file));
+    EXPECT_THAT(
+        XMLParser::EncodeSource(document.result().source(), document.result().sourceEncoding()),
+        ParseResultIs(file));
   }
 }
 
