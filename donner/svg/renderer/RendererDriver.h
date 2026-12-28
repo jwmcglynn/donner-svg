@@ -656,10 +656,11 @@ private:
                   const components::ResolvedMarker& marker, const Vector2d& vertexPosition,
                   const Vector2d& direction, MarkerOrient::MarkerType markerOrientType,
                   const components::ComputedStyleComponent& style);
-  /// Render one mask occurrence while preserving the caller's cursor for shared content.
+  /// Render one mask occurrence while preserving the caller's cursor for shared content. Skips the
+  /// content when \p drawsContent is false.
   void renderMaskContents(RenderingInstanceView& view, Registry& registry,
                           const components::RenderingInstanceComponent& instance,
-                          const components::ResolvedMask& mask, const Box2d& shapeLocalBounds);
+                          const components::ResolvedMask& mask, bool drawsContent);
   int renderMask(RenderingInstanceView& view, Registry& registry,
                  const components::RenderingInstanceComponent& instance,
                  const components::ResolvedMask& mask);

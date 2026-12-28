@@ -5171,7 +5171,7 @@ private:
     }
     const Box2d shapeLocalBounds =
         measuredBox ? *measuredBox : objectBounds(instance).value_or(Box2d());
-    if (shapeLocalBounds.isEmpty()) {
+    if (measuredBox && measuredBox->isEmpty()) {
       return {};
     }
     const std::optional<Box2d> localMaskRegion =
@@ -6844,12 +6844,11 @@ bool RendererDriver::skipOpaqueDamageMask(RenderingInstanceView& view, Registry&
 
 void RendererDriver::renderMaskContents(RenderingInstanceView& view, Registry& registry,
                                         const components::RenderingInstanceComponent& instance,
-                                        const components::ResolvedMask& mask,
-                                        const Box2d& shapeLocalBounds) {
+                                        const components::ResolvedMask& mask, bool drawsContent) {
   const bool subtreeAhead =
       registry.get<components::RenderingInstanceComponent>(mask.subtreeInfo->firstRenderedEntity)
           .drawOrder > instance.drawOrder;
-  if (!shapeLocalBounds.isEmpty()) {
+  if (drawsContent) {
     const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
     const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
     RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_,
@@ -6989,6 +6988,13 @@ struct RendererDriver::MaskElementPlacement {
   MaskType type = MaskType::Luminance;    ///< Source of the coverage.
   ColorInterpolation colorInterpolation;  ///< Color space of luminance.
   MaskContentUnits contentUnits;          ///< Units of the mask content.
+
+  /// Whether the content can cover anything. A stroked line has an object bounding box without an
+  /// area, which only matters to a region or content that is measured in units of that box.
+  [[nodiscard]] bool drawsContent() const {
+    return !(region && region->isEmpty()) &&
+           !(contentUnits == MaskContentUnits::ObjectBoundingBox && objectBounds.isEmpty());
+  }
 };
 
 std::optional<RendererDriver::MaskElementPlacement> RendererDriver::resolveMaskElement(
@@ -7043,7 +7049,7 @@ int RendererDriver::renderSingleMaskElement(RenderingInstanceView& view, Registr
       std::exchange(maskRefusalsBefore_, cssMaskWorkBudget_->refusals);
   const Transform2d savedSurfaceFromCanvas = pushMaskElement(*placement, surfaceFromEntity);
   if (mask.subtreeInfo.has_value()) {
-    renderMaskContents(view, registry, instance, mask, placement->objectBounds);
+    renderMaskContents(view, registry, instance, mask, placement->drawsContent());
   }
 
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
@@ -7101,7 +7107,7 @@ bool RendererDriver::drawMaskElementLayer(RenderingInstanceView& replayView, Reg
   renderer_.setTransform(context.surfaceFromEntity);
   const Transform2d savedSurfaceFromCanvas = pushMaskElement(*placement, context.surfaceFromEntity);
   bool replayed = true;
-  if (layer.subtreeInfo.has_value() && !placement->objectBounds.isEmpty()) {
+  if (layer.subtreeInfo.has_value() && placement->drawsContent()) {
     replayed = replayMaskSubtree(replayView, registry, *layer.subtreeInfo);
   }
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
