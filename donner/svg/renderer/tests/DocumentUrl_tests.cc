@@ -521,6 +521,65 @@ TEST_F(DocumentUrlTest, UrlOfAnOpenDocumentCanChange) {
                         PixelmatchIdentityParams());
 }
 
+// Whether a `url()` in an imported style sheet names the document is decided again when the URL of
+// the document changes.
+TEST_F(DocumentUrlTest, ImportedStyleSheetsFollowTheUrlOfAnOpenDocument) {
+  constexpr std::string_view kMovedUrl = "https://example.test/icons/moved.svg";
+  constexpr std::string_view kDrawing = R"svg(
+      <linearGradient id="g"><stop stop-color="lime"/></linearGradient>
+      <rect id="old" width="10" height="3"/>
+      <rect id="new" y="3" width="10" height="3"/>
+      <rect id="beside" y="6" width="10" height="4"/>)svg";
+  files_ = {{"css/theme.css", R"css(@import "more/old.css";
+                #new { fill: url(../moved.svg#g) blue }
+                #beside { fill: url(moved.svg#g) blue })css"},
+            {"css/more/old.css", "#old { fill: url(../../drawing.svg#g) blue }"}};
+  // A data: sheet needs no loader. It can only name the document through a URL with a scheme.
+  const std::string dataImport = "@import \"data:text/css,%23old{fill:url(" +
+                                 std::string(kDocumentUrl) + "%23g) blue}%23new{fill:url(" +
+                                 std::string(kMovedUrl) +
+                                 "%23g) blue}%23beside{fill:url(moved.svg%23g) blue}\";";
+  struct ImportCase {
+    const char* name;
+    std::string import;
+    ProcessingMode mode;
+    std::vector<std::string> requests;
+  };
+  const ImportCase kCases[] = {
+      {"file",
+       R"css(@import "css/theme.css";)css",
+       ProcessingMode::DynamicInteractive,
+       {"css/theme.css", "css/more/old.css"}},
+      {"data", dataImport, ProcessingMode::DynamicInteractive, {}},
+      {"secure",
+       R"css(@import "css/theme.css";)css" + dataImport,
+       ProcessingMode::SecureStatic,
+       {}},
+  };
+  for (const ImportCase& test : kCases) {
+    SCOPED_TRACE(test.name);
+    requests_.clear();
+    SVGDocument document = parse("<style>" + test.import + "</style>" + std::string(kDrawing),
+                                 kDocumentUrl, test.mode);
+    const RendererBitmap before = RenderDocumentWithActiveBackend(document);
+    EXPECT_THAT(PixelAt(before, 5, 1), IsLime());
+    EXPECT_THAT(PixelAt(before, 5, 4), IsBlue());
+    EXPECT_THAT(PixelAt(before, 5, 8), IsBlue());
+
+    EXPECT_TRUE(internal::SetDocumentUrl(document, kMovedUrl));
+    const RendererBitmap moved = RenderDocumentWithActiveBackend(document);
+    EXPECT_THAT(PixelAt(moved, 5, 1), IsBlue()) << "local to external";
+    EXPECT_THAT(PixelAt(moved, 5, 4), IsLime()) << "external to local";
+    EXPECT_THAT(PixelAt(moved, 5, 8), IsBlue()) << "local only for the text of the reference";
+
+    EXPECT_TRUE(internal::SetDocumentUrl(document, kDocumentUrl));
+    CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document), before,
+                          std::string("document_url_import_restored_") + test.name,
+                          PixelmatchIdentityParams());
+    EXPECT_EQ(requests_, test.requests) << "each file is loaded once";
+  }
+}
+
 TEST_F(DocumentUrlTest, TextPathFollowsTheUrlOfAnOpenDocument) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   constexpr std::string_view kBody =
