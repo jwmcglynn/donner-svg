@@ -26,6 +26,14 @@ public:
    * @return Values that do not refer to \p registry.
    */
   AccessibilityTree createTree(Registry& registry) const;
+
+  /**
+   * Whether an element can take the focus, because it is a link or has a `tabindex`.
+   *
+   * @param element Element of the document tree.
+   * @see https://www.w3.org/TR/SVG2/interact.html#Focus
+   */
+  bool isFocusable(EntityHandle element) const;
 };
 
 }  // namespace donner::svg::components

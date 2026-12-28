@@ -19,6 +19,7 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
+#include "donner/svg/DomEvent.h"
 #include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementFactory.h"
@@ -54,6 +55,7 @@
 #include "donner/svg/components/animation/AnimationTimeline.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/SetAnimationComponent.h"
+#include "donner/svg/components/events/EventListeners.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -1712,19 +1714,36 @@ void SVGDocument::setTime(double seconds) {
   }
 }
 
+ListenerHandle SVGDocument::addEventListener(std::string_view type, EventCallback callback,
+                                             const EventListenerOptions& options) {
+  if (!callback) {
+    return ListenerHandle();
+  }
+  const DocumentWriteAccess access = documentState_->write();
+  return components::AddEventListener(access.registry(), entt::null, type, std::move(callback),
+                                      options);
+}
+
+bool SVGDocument::removeEventListener(ListenerHandle listener) {
+  std::shared_ptr<const components::EventListener> removed;
+  {
+    const DocumentWriteAccess access = documentState_->write();
+    removed = components::TakeEventListener(access.registry(), entt::null, listener);
+  }
+  return removed != nullptr;
+}
+
+Expected<bool, DomError> SVGDocument::dispatchEvent(DomEvent& event) const {
+  return event.dispatch(documentState_, std::nullopt);
+}
+
 bool SVGDocument::dispatchMouseEvent(EventType type, const SVGElement& target,
                                      std::span<const SVGElement> instancePath) {
-  return dispatchAnimationEventImpl(EventTypeName(type), target, eventBubbles(type), instancePath);
+  return dispatchAnimationEvent(EventTypeName(type), target, eventBubbles(type), instancePath);
 }
 
 bool SVGDocument::dispatchAnimationEvent(std::string_view name, const SVGElement& target,
-                                         bool bubbles) {
-  return dispatchAnimationEventImpl(name, target, bubbles, {});
-}
-
-bool SVGDocument::dispatchAnimationEventImpl(std::string_view name, const SVGElement& target,
-                                             bool bubbles,
-                                             std::span<const SVGElement> instancePath) {
+                                         bool bubbles, std::span<const SVGElement> instancePath) {
   DocumentMutationBatch mutation(*documentState_, true);
   Registry& registry = mutation.access().registry();
   if (target.handle_.unsafeRegistry() != &registry || instancePath.size() > 128) {

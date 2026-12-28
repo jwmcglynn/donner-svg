@@ -1,13 +1,18 @@
 #pragma once
 /// @file
 
+#include <array>
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "donner/base/Path.h"
 #include "donner/base/RcString.h"
+#include "donner/svg/DomEvent.h"
 #include "donner/svg/SVGAElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGeometryElement.h"
@@ -250,6 +255,118 @@ public:
   static std::optional<LinkHit> LinkForTarget(const SVGGraphicsElement& target,
                                               std::span<const SVGElement> instancePath);
 
+  /// What a pointer did, see \ref dispatchPointerEvent.
+  enum class PointerAction : std::uint8_t {
+    Move,    ///< It moved, or the content below it changed.
+    Down,    ///< A button was pressed, or a finger touched the screen.
+    Up,      ///< A button was released, or a finger left the screen.
+    Cancel,  ///< The system took over the pointer, for example to scroll. No click follows.
+    Leave,   ///< It left the area in which the document is shown.
+  };
+
+  /// A pointer and the keys that are held. The defaults are those of a mouse.
+  struct PointerInput {
+    int pointerId = 1;               ///< Identifies the pointer among those in use.
+    RcString pointerType = "mouse";  ///< `mouse`, `pen` or `touch`.
+    bool isPrimary = true;           ///< False for the second finger and later ones.
+    int button = 0;         ///< Button that was pressed or released: 0 left, 1 middle, 2 right,
+                            ///< 3 back, 4 forward.
+    int clickCount = 1;     ///< Number of clicks in a row that this is part of, as the system
+                            ///< counts them. 2 sends `dblclick`.
+    bool ctrlKey = false;   ///< Whether the Ctrl key is down.
+    bool shiftKey = false;  ///< Whether the Shift key is down.
+    bool altKey = false;    ///< Whether the Alt or Option key is down.
+    bool metaKey = false;   ///< Whether the Windows or Command key is down.
+  };
+
+  /// What happened to the events of a pointer.
+  struct PointerEventResult {
+    /// Element below the pointer. Empty after \ref PointerAction::Leave and
+    /// \ref PointerAction::Cancel, and if nothing was sent.
+    std::optional<SVGElement> target;
+    /// Element that was clicked, if a listener did not prevent the default action.
+    std::optional<SVGElement> clicked;
+    /// The link that \ref clicked is or belongs to. An application that opens links can do so now.
+    std::optional<LinkHit> clickedLink;
+    /// Whether a listener prevented the default action of pressing or releasing the button.
+    bool defaultPrevented = false;
+  };
+
+  /**
+   * Send the DOM events for an action of a pointer: `pointerdown`, `mousedown`, `click` and so on,
+   * and the events for entering and leaving elements. They reach the listeners from
+   * \ref donner::svg::SVGElement::addEventListener, and start or end declarative animations. Use
+   * this instead of \ref donner::svg::SVGDocument::dispatchMouseEvent.
+   *
+   * The events go to the element at \p point, as for \ref findIntersecting, or to the root element
+   * if nothing is there. The controller remembers where each pointer was and which buttons are
+   * down, so keep one controller per document. A listener must not destroy it.
+   *
+   * For an instance of a `<use>` element, the events reach the listeners of the referenced elements
+   * first, then the `<use>` element and its ancestors. \ref DomEvent::currentTarget is then the
+   * referenced element itself, so changing it changes every instance.
+   *
+   * Pressing a button moves the focus as \ref focus does, to the nearest element that can take it.
+   * A listener prevents this through `mousedown` or `pointerdown`. Preventing `pointerdown` also
+   * prevents the `mousedown`, `mousemove` and `mouseup` events until all buttons are up, but not
+   * the click.
+   *
+   * Differences from a browser:
+   * - There is no pointer capture. A finger that moves off an element sends its next events to the
+   *   element below it.
+   * - `contextmenu`, the events of drag and drop, and the extra `mousemove` before a tap are not
+   *   sent. After \ref PointerAction::Cancel there is no `mouseup`.
+   * - A button that is held during \ref PointerAction::Leave counts as released, without an event.
+   * - Each primary pointer has its own position for the mouse events.
+   * - Inside an instance of a `<use>` element, only the `<use>` and its ancestors can take the
+   * focus. A listener that is added to such an instance, or to the document, during an event might
+   * not receive that event. If an element in an instance is removed and the pointer is then over
+   * its parent, the `<use>` receives another `mouseover`.
+   * - \ref DomEvent::stopPropagation does not stop declarative animations that wait for the event.
+   *
+   * @pre In \ref donner::svg::ThreadingMode::ConcurrentDom, this thread does not hold access to the
+   * document. This applies to every function here that sends events.
+   *
+   * @param action What the pointer did.
+   * @param point Position in document coordinates, as for \ref findIntersecting. Not used for
+   *   \ref PointerAction::Leave.
+   * @param input The pointer and the keys that are held.
+   * @return What happened. Nothing is sent for a button that the DOM does not know.
+   * @see https://www.w3.org/TR/pointerevents3/
+   */
+  PointerEventResult dispatchPointerEvent(PointerAction action, const Vector2d& point,
+                                          const PointerInput& input);
+
+  /// \overload For a mouse, without any key.
+  PointerEventResult dispatchPointerEvent(PointerAction action, const Vector2d& point) {
+    return dispatchPointerEvent(action, point, PointerInput());
+  }
+
+  /**
+   * Send a `wheel` event to the element at a position, or to the root element if nothing is there.
+   *
+   * @param point Position in document coordinates, as for \ref findIntersecting.
+   * @param delta Distance to scroll, in pixels.
+   * @param input The pointer and the keys that are held. The button is not used.
+   * @return False if a listener prevented the default action, which is to scroll.
+   */
+  bool dispatchWheelEvent(const Vector2d& point, const Vector2d& delta, const PointerInput& input);
+
+  /**
+   * Move the focus to an element, and send `blur` and `focusout` to the element that had it and
+   * `focus` and `focusin` to the new one. Does nothing if the element already has the focus.
+   *
+   * @param element Element of the document that is the root element, a link, or has a `tabindex`.
+   * @return False if the element cannot take the focus, or if a listener moved the focus on.
+   */
+  bool focus(const SVGElement& element);
+
+  /// Take the focus from the element that has it, if any, and send `blur` and `focusout` to it.
+  void blur();
+
+  /// Element that has the focus. Empty if there is none, or while it is not in the document.
+  std::optional<SVGElement> focusedElement() const;
+
   /// Find the shadow hit path for one particular instance, ignoring other canvas objects.
   /// @param point Document-space pointer position.
   /// @param use The authored instance to hit-test.
@@ -306,7 +423,140 @@ private:
   static std::vector<SVGGraphicsElement> ScopedInstanceTargets(Registry& registry,
                                                                std::span<const Entity> hits,
                                                                const SVGElement& scope);
+  static constexpr int kButtonCount = 5;  //!< Mouse buttons that the DOM knows.
+
+  /// Where to send an event. Without an element, nothing is sent.
+  using EventTarget = DomEvent::Destination;
+
+  /// What was below a pointer. Empty if nothing was.
+  struct PointerPath {
+    /// See \ref PointerTarget::instancePath.
+    std::vector<SVGElement> instances;
+    /// The element that was hit and its ancestors, from the inside out.
+    std::vector<SVGElement> elements;
+
+    /// Get the innermost elements that are still in the document.
+    EventTarget target() const;
+
+    /// Return whether an element was removed from the document since the pointer reached it, so
+    /// that \p current, the result of \ref target, is not what was hit.
+    bool hasLostTarget(const EventTarget& current) const;
+
+    /**
+     * Get what this path has and another one does not, from the inside out.
+     *
+     * @param other Path to compare with.
+     * @param attachedInstances The \ref instances that \ref target kept.
+     * @param commonInstances Number of outer instances that both paths have.
+     */
+    std::vector<EventTarget> targetsOutside(const PointerPath& other,
+                                            const std::vector<SVGElement>& attachedInstances,
+                                            std::size_t commonInstances) const;
+
+    /// Get the part of this path that was also below the pointer when the button was pressed, so
+    /// that a click goes there. Empty if there is none.
+    PointerPath commonWith(const PointerPath& pressed) const;
+  };
+
+  /// What is known about a pointer from its last action.
+  struct PointerState {
+    PointerPath hoverPath;  ///< What was below the pointer.
+    /// For each button that is down, what was below the pointer when it was pressed.
+    std::array<PointerPath, kButtonCount> pressPaths;
+    int buttons = 0;  ///< Buttons that are down, as in \ref DomPointerData::buttons.
+    /// Whether a listener prevented the mouse events until all buttons are up.
+    bool mouseEventsPrevented = false;
+  };
+
+  /// What one action of a pointer changes, and the events for it.
+  struct PointerChange {
+    PointerPath from;  ///< What was below the pointer before.
+    PointerPath to;    ///< What is below it now.
+    PointerPath
+        pressed;  ///< For a released button, what was below the pointer when it was pressed.
+    DomPointerData pointer;         ///< Data for the pointer events.
+    DomPointerData mouse;           ///< Data for the mouse events and clicks.
+    std::string_view pointerEvent;  ///< Name of the pointer event.
+    bool sendsMouseEvents = false;  ///< Whether mouse events follow the pointer event.
+  };
+
+  /// Get what is at a position: the frontmost element, or the root element if there is none.
+  PointerPath pathAt(const Vector2d& point);
+
+  /**
+   * Send one event to listeners and to the declarative animations that wait for it.
+   *
+   * @param type Name of the event.
+   * @param target Where to send it. If it is empty, nothing is sent.
+   * @param init Properties of the event.
+   * @return False if a listener prevented the default action.
+   */
+  bool send(std::string_view type, const EventTarget& target, DomEventInit init);
+
+  /// \overload
+  /// @param type Name of the event.
+  /// @param scopes Its way. If it is empty, nothing is sent.
+  /// @param init Properties of the event.
+  bool send(std::string_view type, std::span<const DomEvent::Scope> scopes, DomEventInit init);
+
+  /**
+   * Send the events for leaving and entering elements.
+   *
+   * @param prefix `pointer` or `mouse`, the start of the names of the events.
+   * @param fromPath What was below the pointer before.
+   * @param toPath What is below it now.
+   * @param pointer State of the pointer.
+   */
+  void sendBoundaryEvents(std::string_view prefix, const PointerPath& fromPath,
+                          const PointerPath& toPath, const DomPointerData& pointer);
+
+  /**
+   * Send one of the events for entering and leaving elements.
+   *
+   * @param type Name of the event.
+   * @param target Where to send it.
+   * @param related The other end of the move.
+   * @param init Properties of the event. Only `pointerover`, `pointerout` and so on bubble, and
+   *   only they leave the content of a `<use>` element.
+   */
+  void sendMove(std::string_view type, const EventTarget& target, const EventTarget& related,
+                DomEventInit init);
+
+  /// Call \ref sendMove for each target that is still in the document.
+  void sendMoveToEach(std::string_view type, const std::vector<EventTarget>& targets,
+                      const EventTarget& related, const DomEventInit& init);
+
+  /// Update the state of a pointer for an action, without sending events.
+  PointerChange updatePointer(PointerAction action, const Vector2d& point,
+                              const PointerInput& input);
+
+  /// Send the pointer event and the mouse event of an action, and move the focus after a press.
+  /// @return False if a listener prevented a default action.
+  bool sendActionEvents(PointerAction action, const PointerInput& input,
+                        const PointerChange& change);
+
+  /// Send the events that follow when a button was released, and add what was clicked to
+  /// \p result.
+  void sendEventsAfterRelease(const Vector2d& point, const PointerInput& input,
+                              const PointerChange& change, PointerEventResult& result);
+
+  /// Send `click` or `auxclick`, and `dblclick`, and add what was clicked to \p result.
+  void sendClick(const PointerChange& change, const PointerInput& input,
+                 PointerEventResult& result);
+
+  /// Get the link that a click on a path activates, if any.
+  std::optional<LinkHit> linkOfPath(const PointerPath& path,
+                                    std::span<const SVGElement> instances) const;
+
+  /// Read again where a link goes. Empty if it is no longer a link.
+  std::optional<LinkHit> updateLink(std::optional<LinkHit> link) const;
+
+  /// Move the focus to \p next, or take it away if empty, and send the events for it.
+  void moveFocus(const std::optional<SVGElement>& next);
+
   SVGDocument document_;
+  std::map<int, PointerState> pointers_;  ///< By \ref PointerInput::pointerId.
+  std::optional<SVGElement> focused_;     ///< Can be an element that is no longer in the document.
 };
 
 }  // namespace donner::svg

@@ -43,7 +43,9 @@ donner_cc_library(
     srcs = [
         "ComputedGeometryQuery.cc",
         "ComputedGeometryQuery.h",
+        "DomEvent.cc",
         "DonnerController.cc",
+        "DonnerControllerEvents.cc",
         "ElementAttributeApply.cc",
         "ElementAttributeApply.h",
         "ElementAttributeEdit.cc",
@@ -140,6 +142,7 @@ donner_cc_library(
     hdrs = [
         "AllSVGElements.h",
         "DocumentState.h",
+        "DomEvent.h",
         "DonnerController.h",
         "ElementFactory.h",
         "SVGAElement.h",
@@ -242,6 +245,7 @@ donner_cc_library(
         "//donner/svg/components/accessibility:accessibility_system_headers",
         "//donner/svg/components/animation:animation_system_headers",
         "//donner/svg/components/animation:components",
+        "//donner/svg/components/events:event_listeners",
         "//donner/svg/components/filter:components",
         "//donner/svg/components/layout:layout_system_headers",
         "//donner/svg/components/paint:paint_system_headers",

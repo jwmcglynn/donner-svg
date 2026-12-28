@@ -109,6 +109,7 @@ SANITIZER_VARIANT_PACKAGES = {
     "donner/svg/tests": struct(
         sanitizers = ("tsan",),
         test_names = (
+            "event_dispatch_tests",
             "svg_document_concurrency_tests",
             "svg_element_lifetime_tests",
         ),
