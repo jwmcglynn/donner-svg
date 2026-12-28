@@ -26,6 +26,7 @@ void PrintTo(const ScriptError& error, std::ostream* os) {
 namespace {
 
 using testing::AllOf;
+using testing::AnyOf;
 using testing::Eq;
 using testing::Field;
 using testing::HasSubstr;
@@ -188,6 +189,32 @@ INSTANTIATE_TEST_SUITE_P(
                     "eval('for (const key in all) break;'.repeat(4e3));",
                     "String.raw({raw: {length: 2 ** 53 - 1}});"));
 
+/// These get one value after another from a built-in iterator, without a call of a script function.
+INSTANTIATE_TEST_SUITE_P(
+    Iterators, ScriptBuiltInTimeTest,
+    testing::Values("[].keys.call({length: 2 ** 32 - 1}).drop(Infinity).next();",
+                    "[].keys.call({length: 2 ** 32 - 1}).includes(0, Infinity);",
+                    "Math.sumPrecise([].keys.call({length: 2 ** 32 - 1}));",
+                    "const all = {length: 2 ** 32 - 1, [Symbol.iterator]: [].keys};"
+                    "Iterator.concat(all, all).drop(Infinity).next();",
+                    "new Set([-1]).intersection({size: 0, has: () => true, "
+                    "keys: () => [].keys.call({length: 2 ** 32 - 1})});",
+                    "new Set([-1]).difference({size: 0, has: () => true, "
+                    "keys: () => [].keys.call({length: 2 ** 32 - 1})});",
+                    "new Set([-1]).isDisjointFrom({size: 0, has: () => true, "
+                    "keys: () => [].keys.call({length: 2 ** 32 - 1})});"));
+
+/// A match counts as a call, and each of its steps counts too. The patterns are short, because the
+/// compiler for patterns also checks the limit.
+INSTANTIATE_TEST_SUITE_P(
+    ShortMatches, ScriptBuiltInTimeTest,
+    testing::Values("'a'.repeat(2e5).replace(/(?=a+)a/g, '');",
+                    "'a'.repeat(4e6).replace(/a{900}b|a/g, '');",
+                    "'a'.repeat(4e6).replace(/a/g, '');",
+                    "const short = /a{900}b/y; short.exec = 0; const all = /a/;"
+                    "all.constructor = {[Symbol.species]: function () { return short; }};"
+                    "all[Symbol.split]('a'.repeat(4e6));"));
+
 INSTANTIATE_TEST_SUITE_P(
     TextAndNumbers, ScriptBuiltInTimeTest,
     testing::Values("'a'.repeat(4e6).includes('a'.repeat(2e6) + 'b');",
@@ -295,6 +322,70 @@ TEST(ScriptEngine, SortsCombiningMarksByClassAndKeepsTheirOrder) {
                        "(c) => c.charCodeAt(0).toString(16)).join()"),
               Eq("61,316,301,300,62,300,301"));
 }
+
+TEST(ScriptEngine, ManySetsWithTheSameWeakKeyAreFreed) {
+  const auto engine = ScriptEngine::Create({.limits = {.runTime = std::chrono::hours(1)}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(engine->run({.code = R"(
+      let key = {};
+      let sets = Array.from({length: 5}, () => new WeakSet([key]));
+      const map = new WeakMap([[key, 'value']]);
+      sets[2].delete(key);
+      sets[0].delete(key);
+      map.delete(key);
+      sets[4].delete(key);
+      map.set(key, 'again');
+      sets[2].add(key);)"}),
+              Eq(std::nullopt));
+  EXPECT_THAT(Evaluate(*engine, "sets.map(set => set.has(key)).join() + ' ' + map.get(key)"),
+              Eq("false,true,true,true,false again"));
+  // The sets are freed before the key, and the key before the map.
+  EXPECT_THAT(engine->run({.code = "sets = null; map.set({}, 'other'); key = null;"}),
+              Eq(std::nullopt));
+  EXPECT_THAT(engine->run({.code = "sets = Array.from({length: 20000}, () => new WeakSet([map]));"
+                                   "sets = null;"}),
+              Eq(std::nullopt));
+}
+
+/// Each script makes a long chain of objects, and then the engine follows it. With a level of
+/// recursion for each link, it would need more than the stack of any thread. Whether the script
+/// gets an exception depends on the compiler, which can turn some recursions into loops.
+class ScriptLongChainTest : public testing::TestWithParam<std::string_view> {};
+
+TEST_P(ScriptLongChainTest, DoesNotOverflowTheStack) {
+  const auto engine = ScriptEngine::Create(
+      {.limits = {.memoryBytes = 256 * 1024 * 1024, .runTime = std::chrono::hours(1)}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(engine->run({.code = GetParam()}),
+              AnyOf(Eq(std::nullopt), IsException(HasSubstr("call stack size exceeded"))));
+  EXPECT_FALSE(engine->stopped());
+  EXPECT_THAT(Evaluate(*engine, "[1, 2, 3].values().map(x => 2 * x).drop(1).toArray()"), Eq("4,6"));
+}
+
+INSTANTIATE_TEST_SUITE_P(WeakKeys, ScriptLongChainTest,
+                         testing::Values("const map = new WeakMap(); let last = Symbol();"
+                                         "for (let i = 0; i < 300000; ++i) {"
+                                         "  const key = Symbol(); map.set(key, last); last = key;"
+                                         "}"
+                                         "last = null;"));
+
+INSTANTIATE_TEST_SUITE_P(
+    IteratorHelpers, ScriptLongChainTest,
+    testing::Values("let it = [1].values(); for (let i = 0; i < 200000; ++i) it = it.take(1);"
+                    "it.next();",
+                    "let it = [1].values(); for (let i = 0; i < 200000; ++i) it = it.map(x => x);"
+                    "it.next();"));
+
+INSTANTIATE_TEST_SUITE_P(
+    BoundFunctions, ScriptLongChainTest,
+    testing::Values("const bind = Function.prototype.bind;"
+                    "let f = Object.setPrototypeOf(function () {}, null);"
+                    "for (let i = 0; i < 200000; ++i) { delete f.name; f = bind.call(f, null); }"
+                    "({}) instanceof f;",
+                    "const bind = Function.prototype.bind;"
+                    "let f = Object.setPrototypeOf(function () {}, null);"
+                    "for (let i = 0; i < 200000; ++i) { delete f.name; f = bind.call(f, null); }"
+                    "Reflect.construct(Map, [], f);"));
 
 TEST_F(ScriptEngineTest, ErrorTextThatHandlesItsOwnPromiseIsReported) {
   EXPECT_THAT(engine->run({.code = "let done = false; const promise = Promise.reject({toString() {"
