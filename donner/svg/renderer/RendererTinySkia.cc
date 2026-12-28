@@ -1542,16 +1542,27 @@ std::optional<tiny_skia::Mask> createMaskForSize(std::uint32_t width, std::uint3
   return tiny_skia::Mask::fromSize(width, height);
 }
 
-void intersectMaskInPlace(tiny_skia::Mask& dst, const tiny_skia::Mask& src) {
+void intersectMaskPixels(tiny_skia::Mask& dst, const tiny_skia::Mask& src, const Box2d& pixels) {
   if (dst.size() != src.size()) {
     return;
   }
 
   std::span<std::uint8_t> dstData = dst.data();
   std::span<const std::uint8_t> srcData = src.data();
-  for (std::size_t i = 0; i < dstData.size(); ++i) {
-    dstData[i] = std::min(dstData[i], srcData[i]);
+  const auto left = static_cast<std::size_t>(pixels.topLeft.x);
+  const auto right = static_cast<std::size_t>(pixels.bottomRight.x);
+  for (auto y = static_cast<std::size_t>(pixels.topLeft.y);
+       y < static_cast<std::size_t>(pixels.bottomRight.y); ++y) {
+    for (std::size_t i = y * dst.width() + left; i < y * dst.width() + right; ++i) {
+      dstData[i] = std::min(dstData[i], srcData[i]);
+    }
   }
+}
+
+void intersectMaskInPlace(tiny_skia::Mask& dst, const tiny_skia::Mask& src) {
+  intersectMaskPixels(
+      dst, src,
+      Box2d({0.0, 0.0}, {static_cast<double>(dst.width()), static_cast<double>(dst.height())}));
 }
 
 const tiny_skia::Mask* mergeMaskBoundsWithOuterClip(tiny_skia::Mask& maskAlpha,
@@ -1608,6 +1619,54 @@ Transform2d scaleTransformOutput(const Transform2d& transform, const Vector2d& s
   return result;
 }
 
+Box2d WholeMask(const tiny_skia::Mask& mask) {
+  return Box2d({0.0, 0.0}, {static_cast<double>(mask.width()), static_cast<double>(mask.height())});
+}
+
+Box2d MaskPixelsOfRect(const tiny_skia::Mask& mask, const Box2d& rect,
+                       const Transform2d& deviceFromRect) {
+  const Box2d whole = WholeMask(mask);
+  const std::optional<tiny_skia::Rect> tinyRect = toTinyRect(rect);
+  if (!tinyRect.has_value()) {
+    return whole;
+  }
+  std::array<tiny_skia::Point, 4> corners{{{tinyRect->left(), tinyRect->top()},
+                                           {tinyRect->right(), tinyRect->top()},
+                                           {tinyRect->right(), tinyRect->bottom()},
+                                           {tinyRect->left(), tinyRect->bottom()}}};
+  toTinyTransform(deviceFromRect).mapPoints(corners);
+
+  constexpr float kMaximumCoordinate = 1u << 20;
+  Box2d pixels = Box2d::CreateEmpty(Vector2d(corners[0].x, corners[0].y));
+  for (const tiny_skia::Point& corner : corners) {
+    if (!(std::abs(corner.x) < kMaximumCoordinate) || !(std::abs(corner.y) < kMaximumCoordinate)) {
+      return whole;
+    }
+    pixels.addPoint(Vector2d(corner.x, corner.y));
+  }
+  const auto clampTo = [&](double x, double y) {
+    return Vector2d(std::clamp(x, 0.0, whole.width()), std::clamp(y, 0.0, whole.height()));
+  };
+  constexpr double kMargin = 2.0;
+  return Box2d(
+      clampTo(std::floor(pixels.topLeft.x) - kMargin, std::floor(pixels.topLeft.y) - kMargin),
+      clampTo(std::ceil(pixels.bottomRight.x) + kMargin,
+              std::ceil(pixels.bottomRight.y) + kMargin));
+}
+
+std::span<std::uint8_t> MaskRow(tiny_skia::Mask& mask, const Box2d& pixels, std::size_t row) {
+  const std::size_t begin = (static_cast<std::size_t>(pixels.topLeft.y) + row) * mask.width() +
+                            static_cast<std::size_t>(pixels.topLeft.x);
+  return mask.data().subspan(begin, static_cast<std::size_t>(pixels.width()));
+}
+
+void ClearMaskPixels(tiny_skia::Mask& mask, const Box2d& pixels) {
+  for (std::size_t row = 0; row < static_cast<std::size_t>(pixels.height()); ++row) {
+    std::ranges::fill(MaskRow(mask, pixels, row), 0);
+  }
+}
+
+// INVARIANT: The mask is zero everywhere before the call.
 void drawRectIntoMask(tiny_skia::Mask& mask, const Box2d& rect, const Transform2d& deviceFromRect,
                       bool antialias, tiny_skia::LinearPathBudget& polygonBudget) {
   const std::optional<tiny_skia::Rect> tinyRect = toTinyRect(rect);
@@ -1615,9 +1674,21 @@ void drawRectIntoMask(tiny_skia::Mask& mask, const Box2d& rect, const Transform2
     return;
   }
 
-  const tiny_skia::Path path = tiny_skia::Path::fromRect(*tinyRect);
-  mask.fillPath(path, tiny_skia::FillRule::Winding, antialias, toTinyTransform(deviceFromRect),
-                &polygonBudget);
+  const Box2d pixels = MaskPixelsOfRect(mask, rect, deviceFromRect);
+  std::optional<tiny_skia::Mask> drawn = tiny_skia::Mask::fromSize(
+      static_cast<std::uint32_t>(pixels.width()), static_cast<std::uint32_t>(pixels.height()));
+  const std::optional<tiny_skia::Path> path =
+      tiny_skia::Path::fromRect(*tinyRect).transform(toTinyTransform(deviceFromRect));
+  if (!drawn.has_value() || !path.has_value()) {
+    return;
+  }
+  drawn->fillPath(*path, tiny_skia::FillRule::Winding, antialias,
+                  tiny_skia::Transform::fromTranslate(NarrowToFloat(-pixels.topLeft.x),
+                                                      NarrowToFloat(-pixels.topLeft.y)),
+                  &polygonBudget);
+  for (std::size_t row = 0; row < drawn->height(); ++row) {
+    std::ranges::copy(MaskRow(*drawn, WholeMask(*drawn), row), MaskRow(mask, pixels, row).begin());
+  }
 }
 
 // Exact rectangle recognition is limited to one simple contour and its actual segment order.
@@ -2115,6 +2186,7 @@ void RendererTinySkia::beginFrame(const RenderViewport& viewport) {
   currentClipMask_.reset();
   clipStack_.clear();
   clipRestoreStack_.clear();
+  reusableClipMasks_.clear();
   clipMaskAllocationRejected_ = false;
   surfaceStack_.clear();
   filterLayerStack_.clear();
@@ -2156,6 +2228,7 @@ void RendererTinySkia::endFrame() {
   currentClipMask_.reset();
   clipStack_.clear();
   clipRestoreStack_.clear();
+  reusableClipMasks_.clear();
   clipMaskAllocationRejected_ = false;
   cacheWiringCheckedRegistry_ = nullptr;
 }
@@ -2211,21 +2284,27 @@ void RendererTinySkia::pushClip(const ResolvedClip& clip) {
     return;
   }
 
+  std::optional<Box2d> reusablePixels;
+  if (clip.clipRect.has_value() && clip.clipPaths.empty()) {
+    reusablePixels = MaskPixelsOfRect(*clipMask, *clip.clipRect, deviceFromLocalTransform_);
+  }
+  const Box2d pixels = reusablePixels.value_or(WholeMask(*clipMask));
+
   std::optional<Box2d> deviceRect = RectangularClipInDevice(clip, deviceFromLocalTransform_);
   if (const auto& outer = clipStack_.back()) {
     if (deviceRect && outer->deviceRect) {
       deviceRect = IntersectClipRects(*deviceRect, *outer->deviceRect);
     } else {
-      intersectMaskInPlace(*clipMask, outer->coverage);
+      intersectMaskPixels(*clipMask, outer->coverage, pixels);
       deviceRect.reset();
     }
   }
   if (deviceRect && (clip.clipRect.has_value() && !clip.clipPaths.empty() || clipStack_.back())) {
-    std::fill(clipMask->data().begin(), clipMask->data().end(), 0);
+    ClearMaskPixels(*clipMask, pixels);
     drawRectIntoMask(*clipMask, *deviceRect, Transform2d(), antialias_, *polygonBudget_);
   }
 
-  currentClipMask_ = ClipMask{std::move(*clipMask), deviceRect};
+  currentClipMask_ = ClipMask{std::move(*clipMask), deviceRect, reusablePixels};
   // `clipEpochStack_` already holds the epoch this clip replaced, so the clip's own depth is
   // one below the stack's size, and the outermost clip is depth zero.
   clipEpoch_ = assignClipEpoch(clipEpochStack_.size() - 1);
@@ -2239,6 +2318,10 @@ void RendererTinySkia::popClip() {
   }
 
   if (clipRestoreStack_.back()) {
+    if (currentClipMask_ && currentClipMask_->reusablePixels) {
+      ClearMaskPixels(currentClipMask_->coverage, *currentClipMask_->reusablePixels);
+      reusableClipMasks_.push_back(std::move(currentClipMask_->coverage));
+    }
     currentClipMask_ = std::move(clipStack_.back());
   }
   clipStack_.pop_back();
@@ -4423,6 +4506,19 @@ std::optional<Box2d> RendererTinySkia::intersectRectangularFill(const Box2d& bou
   return IntersectClipRects(bounds, localClip);
 }
 
+std::optional<tiny_skia::Mask> RendererTinySkia::takeReusableClipMask(std::uint32_t width,
+                                                                      std::uint32_t height) {
+  const auto found = std::ranges::find_if(reusableClipMasks_, [&](const tiny_skia::Mask& mask) {
+    return mask.width() == width && mask.height() == height;
+  });
+  if (found == reusableClipMasks_.end()) {
+    return std::nullopt;
+  }
+  tiny_skia::Mask mask = std::move(*found);
+  reusableClipMasks_.erase(found);
+  return mask;
+}
+
 std::optional<tiny_skia::Mask> RendererTinySkia::buildClipMask(const ResolvedClip& clip) {
   if (clip.empty()) {
     return std::nullopt;
@@ -4434,6 +4530,14 @@ std::optional<tiny_skia::Mask> RendererTinySkia::buildClipMask(const ResolvedCli
 
   const int maskWidth = static_cast<int>(currentPixmap().width());
   const int maskHeight = static_cast<int>(currentPixmap().height());
+  if (clip.clipRect.has_value() && clip.clipPaths.empty()) {
+    if (std::optional<tiny_skia::Mask> mask = takeReusableClipMask(
+            static_cast<std::uint32_t>(maskWidth), static_cast<std::uint32_t>(maskHeight))) {
+      drawRectIntoMask(*mask, *clip.clipRect, deviceFromLocalTransform_, antialias_,
+                       *polygonBudget_);
+      return mask;
+    }
+  }
   ClipMaskBuilder builder(*surfaceBudget_, *polygonBudget_, maskWidth, maskHeight,
                           clip.clipPathUnitsTransform, deviceFromLocalTransform_, antialias_,
                           verbose_);
