@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -653,6 +654,28 @@ std::vector<Entity> ChangedPaintServers(Registry& registry, const ChangedContent
   return reached;
 }
 
+/// Whether \p matches accepts the fill or stroke of the `::first-line` or `::first-letter` style of
+/// a text element in the document. These paints are not in the \ref ComputedStyleComponent of any
+/// element.
+template <typename Matches>
+bool AnyPseudoElementPaint(const ComputedTextPseudoStylesComponent& styles,
+                           const Matches& matches) {
+  const auto layerMatches = [&](const std::shared_ptr<const PropertyRegistry>& layer) {
+    return layer && (matches(layer->fill.get()) || matches(layer->stroke.get()));
+  };
+  return layerMatches(styles.firstLine) || layerMatches(styles.firstLetter);
+}
+
+/// Whether a `::first-line` or `::first-letter` rule sets the fill or stroke with `var()`. Each
+/// `<use>` copy of the text can then have another paint, which is not stored.
+bool HasVariablePseudoElementPaint(const ComputedTextPseudoStylesComponent& styles) {
+  const auto isPending = [](const std::shared_ptr<const PropertyRegistry>& layer) {
+    return layer && (layer->fill.state == PropertyState::PendingSubstitution ||
+                     layer->stroke.state == PropertyState::PendingSubstitution);
+  };
+  return isPending(styles.firstLineRaw) || isPending(styles.firstLetterRaw);
+}
+
 bool ResolvedPaintUsesAny(const ResolvedPaintServer& paint,
                           const std::unordered_set<Entity>& paintServers) {
   const auto* reference = std::get_if<PaintResolvedReference>(&paint);
@@ -690,6 +713,38 @@ bool TextSpansUseAnyPaintServer(Registry& registry, Entity root,
   return found;
 }
 
+/// Whether the `::first-line` or `::first-letter` style of \p textRoot, a text element or a `<use>`
+/// copy of one, may paint with one of \p paintServers.
+bool PseudoElementsMayUseAnyPaintServer(Registry& registry, Entity textRoot,
+                                        const std::unordered_set<Entity>& paintServers) {
+  const auto* shadow = registry.try_get<ShadowEntityComponent>(textRoot);
+  const auto* styles = registry.try_get<ComputedTextPseudoStylesComponent>(
+      shadow != nullptr ? shadow->lightEntity : textRoot);
+  if (styles == nullptr) {
+    return false;
+  }
+  return (shadow != nullptr && HasVariablePseudoElementPaint(*styles)) ||
+         AnyPseudoElementPaint(*styles, [&](const std::optional<PaintServer>& paint) {
+           return PaintServerPropertyUsesAny(registry, paint, paintServers);
+         });
+}
+
+/// Whether \p entity draws text of which a span or a pseudo-element may paint with one of
+/// \p paintServers.
+bool TextInstanceUsesAnyPaintServer(Registry& registry, Entity entity,
+                                    const RenderingInstanceComponent& instance,
+                                    const std::unordered_set<Entity>& paintServers) {
+  const Entity dataEntity = instance.dataHandle(registry).entity();
+  if (instance.textSpanRoot == entt::null && !registry.all_of<TextRootComponent>(entity) &&
+      !registry.all_of<ComputedTextComponent>(dataEntity)) {
+    return false;
+  }
+  const Entity walkRoot = registry.all_of<ShadowEntityComponent>(entity) ? entity : dataEntity;
+  const Entity textRoot = instance.textSpanRoot != entt::null ? instance.textSpanRoot : walkRoot;
+  return TextSpansUseAnyPaintServer(registry, walkRoot, paintServers) ||
+         PseudoElementsMayUseAnyPaintServer(registry, textRoot, paintServers);
+}
+
 bool InstanceUsesAnyPaintServer(Registry& registry, Entity entity,
                                 const RenderingInstanceComponent& instance,
                                 const std::unordered_set<Entity>& paintServers) {
@@ -704,13 +759,7 @@ bool InstanceUsesAnyPaintServer(Registry& registry, Entity entity,
       return true;
     }
   }
-  const Entity dataEntity = instance.dataHandle(registry).entity();
-  if (instance.textSpanRoot != entt::null || registry.all_of<TextRootComponent>(entity) ||
-      registry.all_of<ComputedTextComponent>(dataEntity)) {
-    const Entity walkRoot = registry.all_of<ShadowEntityComponent>(entity) ? entity : dataEntity;
-    return TextSpansUseAnyPaintServer(registry, walkRoot, paintServers);
-  }
-  return false;
+  return TextInstanceUsesAnyPaintServer(registry, entity, instance, paintServers);
 }
 
 std::vector<Entity> PaintServerHosts(Registry& registry,
@@ -1005,6 +1054,32 @@ void MarkRetargetedStyleHolders(Registry& registry,
   }
 }
 
+/// Mark the texts whose `::first-line` or `::first-letter` style names one of \p changedIds, and
+/// their `<use>` copies.
+void MarkRetargetedPseudoElementHolders(Registry& registry,
+                                        const std::unordered_set<RcString>& changedIds) {
+  std::unordered_set<Entity> copiedTexts;
+  for (const auto& [entity, styles] :
+       registry.view<const ComputedTextPseudoStylesComponent>().each()) {
+    if (AnyPseudoElementPaint(styles, [&](const std::optional<PaintServer>& paint) {
+          return PaintServerReferencesChangedId(paint, changedIds);
+        })) {
+      MarkRetargetedEntity(registry, entity);
+      copiedTexts.insert(entity);
+    } else if (HasVariablePseudoElementPaint(styles)) {
+      copiedTexts.insert(entity);
+    }
+  }
+  if (copiedTexts.empty()) {
+    return;
+  }
+  for (const auto& [entity, shadow] : registry.view<const ShadowEntityComponent>().each()) {
+    if (copiedTexts.contains(shadow.lightEntity)) {
+      MarkRetargetedEntity(registry, entity);
+    }
+  }
+}
+
 void MarkRetargetedUseAndTextPathHolders(Registry& registry,
                                          const std::unordered_set<RcString>& changedIds) {
   for (const auto& [entity, shadowTree] : registry.view<const ShadowTreeComponent>().each()) {
@@ -1029,6 +1104,7 @@ void InvalidateIdRetargetedReferences(Registry& registry,
     return;
   }
   MarkRetargetedStyleHolders(registry, changedIds);
+  MarkRetargetedPseudoElementHolders(registry, changedIds);
   MarkRetargetedUseAndTextPathHolders(registry, changedIds);
   MarkRetargetedPaintServerInheritors(registry, changedIds);
   MarkRetargetedFilterHosts(registry, changedIds);

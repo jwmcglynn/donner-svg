@@ -866,8 +866,8 @@ public:
     bool overridesFill = false;           ///< True if a pseudo layer overrode `fill`.
     bool overridesStroke = false;         ///< True if a pseudo layer overrode `stroke`.
     bool overridesBaselineShift = false;  ///< True if a pseudo layer overrode `baseline-shift`.
-    /// True if the `::first-letter` layer overrode a font family, a font size or `line-height`, on
-    /// which the height of its box depends.
+    /// True if the `::first-letter` layer overrode a font family, a font size, `font-size-adjust`
+    /// or `line-height`, on which the height of its box depends.
     bool firstLetterOverridesLineHeight = false;
     TextDecoration firstLineDecoration = TextDecoration::None;    ///< `::first-line` decoration.
     TextDecoration firstLetterDecoration = TextDecoration::None;  ///< `::first-letter` decoration.
