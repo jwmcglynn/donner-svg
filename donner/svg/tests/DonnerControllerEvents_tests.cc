@@ -757,6 +757,18 @@ TEST_P(DonnerControllerUseEventsTest, MoveInsideAnInstanceIsNotVisibleOutside) {
                           "mouseenter at inner for inner", "mouseenter at right for right"));
 }
 
+/// An element that was not entered when the pointer was in its new content is entered later.
+TEST_P(DonnerControllerUseEventsTest, MoveAfterTheShapeMovedEntersItsNewParent) {
+  controller.dispatchPointerEvent(Action::Move, kFirstLeft);
+  EXPECT_THAT(element("inner").appendChild(element("left")).has_value(), Eq(true));
+  for (const std::string_view id : {"left", "right", "inner", "pair", "first"}) {
+    recordAt(id, {"mouseenter", "mouseleave"});
+  }
+  controller.dispatchPointerEvent(Action::Move, kFirstRight);
+  EXPECT_THAT(takeLog(), ElementsAre("mouseleave at left for left", "mouseenter at inner for inner",
+                                     "mouseenter at right for right"));
+}
+
 TEST_P(DonnerControllerUseEventsTest, MoveBetweenInstancesLeavesTheFirst) {
   controller.dispatchPointerEvent(Action::Move, kFirstLeft);
   for (const std::string_view id : {"left", "pair", "first", "second", "root"}) {
@@ -823,6 +835,33 @@ TEST_P(DonnerControllerUseEventsTest, PressedInstanceThatWasReplacedIsNotClicked
   element("first").setAttribute("href", "#other");
   EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kFirstLeft).clicked, Eq(std::nullopt));
   EXPECT_THAT(takeLog(), IsEmpty());
+}
+
+/// The change puts the authored reference back until the document is rendered again.
+TEST_P(DonnerControllerUseEventsTest, ListenerCanChangeAUseElementWithAnAnimatedReference) {
+  document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <rect id="left" width="10" height="10"/>
+        <rect id="other" width="10" height="10"/>
+      </defs>
+      <use id="first" href="#left">
+        <set attributeName="href" to="#other" dur="indefinite"/>
+      </use>
+    </svg>)svg");
+  document.setThreadingMode(GetParam());
+  document.setTime(1);
+  controller = DonnerController(document);
+  for (const std::string_view id : {"left", "other", "first"}) {
+    recordAt(id, {"mouseup", "click"});
+  }
+  element("first").addEventListener(
+      "pointerup", [this](DomEvent&) { element("first").setAttribute("class", "pressed"); });
+  controller.dispatchPointerEvent(Action::Down, kFirstLeft);
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kFirstLeft).clicked,
+              Optional(element("first")));
+  EXPECT_THAT(takeLog(), ElementsAre("mouseup at other for other", "mouseup at first for first",
+                                     "click at other for other", "click at first for first"));
 }
 
 TEST_P(DonnerControllerUseEventsTest, ReleasedShapeThatWasRemovedIsNotClicked) {
