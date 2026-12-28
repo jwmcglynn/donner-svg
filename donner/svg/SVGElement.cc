@@ -1687,8 +1687,9 @@ Expected<void, DomError> SVGElement::setAttribute(const xml::XMLQualifiedNameRef
   SVGDocument document = ownerDocument();
   const xml::ApplySourceEditResult result =
       document.setElementAttributeImpl(*this, name, value, /*markSettledTransformPaint=*/true);
-  // Only an edit of the source text selects a smaller scope than the document. Without one, the
-  // value is stored, and a diagnostic means that it does not parse, which is not an error.
+  // INVARIANT: Only a source edit or a refused edit selects a smaller scope than the document. With
+  // the document scope the value is stored, and a diagnostic means that it does not parse, which is
+  // not an error.
   if (result.diagnostic && !result.applied && result.scope != xml::ReparseScope::Document) {
     return Unexpected(DomError{DomErrorType::OperationError, result.diagnostic->reason});
   }

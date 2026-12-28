@@ -593,8 +593,11 @@ public:
    * @return `InvalidCharacterError` if \p name cannot be written as an attribute name in XML, such
    *   as `""`, `"a b"` or `"1a"`. The DOM accepts some of these names, such as `"1a"`.
    *   `OperationError` if the element is in the source text of the document and the source cannot
-   *   be updated, for example because \p value contains a control character. The DOM has no such
-   *   limit. After an error, the element and the source are unchanged.
+   *   be updated, for example because \p value contains a control character. Also
+   *   `OperationError` if the document would exceed its limit for parsed values, \ref
+   *   parser::SVGParser::Options::maximumParsedPayloadSize. For an element that is not in the
+   *   source text, only the "style" and "mask" attributes count toward that limit. The DOM has no
+   *   such limits. After an error, the element and the source are unchanged.
    */
   Expected<void, DomError> setAttribute(const xml::XMLQualifiedNameRef& name,
                                         std::string_view value);
