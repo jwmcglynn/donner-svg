@@ -3823,12 +3823,14 @@ TEST_F(RenderingContextTest, TransformQueriesAfterMovesLeaveDocumentStyleBudgetU
       {"localTransformForDocumentPose",
        [&] {
          move();
-         EXPECT_TRUE(inner.localTransformForDocumentPose(Transform2d()).has_value());
+         EXPECT_THAT(inner.localTransformForDocumentPose(Transform2d()),
+                     testing::Optional(testing::_));
        }},
       {"resolvedSimpleClipPathOutline",
        [&] {
          move();
-         EXPECT_TRUE(moved.resolvedSimpleClipPathOutline(128, 256, 16384).has_value());
+         EXPECT_THAT(moved.resolvedSimpleClipPathOutline(128, 256, 16384),
+                     testing::Optional(testing::_));
        }},
   };
   for (const Query& query : queries) {

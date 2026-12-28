@@ -6328,7 +6328,7 @@ TEST(TextEngineTest, FirstLinePseudoStyleTrimsToFirstWrappedLineWithInlineSize) 
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -6371,7 +6371,7 @@ TEST(TextEngineTest, FirstLineLargerFontSizePreservesWrapBoundaryAfterTrim) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -6416,7 +6416,7 @@ TEST(TextEngineTest, FirstLetterRelativeFontSizeUsesInheritedFontSizeInLayout) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -6459,7 +6459,7 @@ Line3</text>
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -6517,7 +6517,7 @@ B</text>
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -6558,7 +6558,7 @@ TEST(TextEngineTest, LazyPrepareResolvesFirstLetterRelativeFontSizeAfterDescenda
 
   ParseWarningSink lazyWarnings;
   auto lazyParsed = parser::SVGParser::ParseSVG(kSvg, lazyWarnings);
-  ASSERT_TRUE(lazyParsed.hasResult());
+  ASSERT_THAT(lazyParsed, NoParseError());
   SVGDocument lazyDoc = std::move(lazyParsed.result());
   Registry& lazyRegistry = lazyDoc.registry();
   const auto lazyElem = lazyDoc.querySelector("#t");
@@ -6585,7 +6585,7 @@ TEST(TextEngineTest, LazyPrepareResolvesFirstLetterRelativeFontSizeAfterDescenda
       )";
   ParseWarningSink expectedWarnings;
   auto expectedParsed = parser::SVGParser::ParseSVG(kExpectedSvg, expectedWarnings);
-  ASSERT_TRUE(expectedParsed.hasResult());
+  ASSERT_THAT(expectedParsed, NoParseError());
   SVGDocument expectedDoc = std::move(expectedParsed.result());
   Registry& expectedRegistry = expectedDoc.registry();
   const auto expectedElem = expectedDoc.querySelector("#t");
@@ -6614,7 +6614,7 @@ TEST(TextEngineTest, FirstLineLargerFontSizeExpandsFirstLineHeight) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -6650,7 +6650,7 @@ TEST(TextEngineTest, FirstLetterDistinctFontFamilyMeasuresPseudoFaceForChUnit) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -6717,7 +6717,7 @@ TEST(TextEngineTest, FirstLetterFontSizeDoesNotAlterOriginatingPositionAttribute
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -6754,7 +6754,7 @@ TEST(TextEngineTest, FirstLinePseudoStyleTrimsWithCalcInlineSize) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -6792,7 +6792,7 @@ TEST(TextEngineTest, FirstLetterPseudoBaselineShiftUsesPseudoFontMetrics) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -6850,7 +6850,7 @@ TEST(TextEngineTest, FirstLineHeightCombinesExplicitAndNormalPseudoSpans) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -6885,7 +6885,7 @@ TEST(TextEngineTest, RepeatedPrepareForElementQueriesDoNotExhaustStyleBudget) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -6927,7 +6927,7 @@ TEST(TextEngineTest, FirstLineHeightIncludesOrdinarySpansOnFirstLine) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -6965,7 +6965,7 @@ TEST(TextEngineTest, FirstLetterFontSizeChUsesFirstLinePseudoFontMetrics) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7032,7 +7032,7 @@ TEST(TextEngineTest, FirstLineHeightExpandsForTallerPseudoFontAtSameSize) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7096,7 +7096,7 @@ TEST(TextEngineTest, SoftWrapExcludesLaterLinesFromFirstLineHeight) {
         </svg>
         )",
         warnings);
-    ASSERT_TRUE(parsed.hasResult());
+    ASSERT_THAT(parsed, NoParseError());
     SVGDocument document = std::move(parsed.result());
     Registry& registry = document.registry();
     const auto textElement = document.querySelector("#t");
@@ -7134,7 +7134,7 @@ TEST(TextEngineTest, SoftWrapExcludesLaterLinesFromFirstLineHeight) {
         </svg>
         )",
         warnings);
-    ASSERT_TRUE(parsed.hasResult());
+    ASSERT_THAT(parsed, NoParseError());
     SVGDocument document = std::move(parsed.result());
     Registry& registry = document.registry();
     const auto textElement = document.querySelector("#t");
@@ -7173,7 +7173,7 @@ TEST(TextEngineTest, FirstLinePreservesInheritedLhLineHeightContext) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7213,7 +7213,7 @@ TEST(TextEngineTest, FirstLineNormalLineHeightOverridesExplicitRootLineHeight) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7250,7 +7250,7 @@ TEST(TextEngineTest, FirstLetterPseudoFontDoesNotAlterTspanTextLengthChTarget) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7330,7 +7330,7 @@ TEST(TextEngineTest, FirstLetterTypographyPreservesTspanBaselineShiftMetrics) {
       </svg>
       )";
     auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-    EXPECT_TRUE(parsed.hasResult());
+    EXPECT_THAT(parsed, NoParseError());
     SVGDocument document = std::move(parsed.result());
     Registry& registry = document.registry();
 
@@ -7379,7 +7379,7 @@ TEST(TextEngineTest, FirstLinePseudoFontFamilyListIsSharedAcrossChunks) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7424,7 +7424,7 @@ TEST(TextEngineTest, FirstLinePseudoFontFamilyListChargesAndFailsClosedOnRetaine
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7493,7 +7493,7 @@ TEST(TextEngineTest, FirstLinePseudoFontFamilyListReusesRetainedCopyAcrossResolv
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7581,7 +7581,7 @@ TEST(TextEngineTest, ResolvePerSpanLayoutStylesCachesOccurrencePseudoStyleAcross
           stops + R"(); } text::first-line { fill: blue; }</style><text id="t">)" + chunks +
           R"(</text><g id="u"/></svg>)",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7637,7 +7637,7 @@ TEST(TextEngineTest, FirstLineHeightDoesNotReapplyAfterAbsoluteBaselineReset) {
       </svg>
       )",
       warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7682,7 +7682,7 @@ TEST(TextEngineTest, FirstLineWrapBreakUsesLogicalClusterForRtlText) {
       std::string("\xD9\x86\xD9\x88\xD8\xB4\xD8\xAA\xD9\x86") + R"(</text>
       </svg>)";
   auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7737,7 +7737,7 @@ TEST(TextEngineTest, FirstLinePseudoFontMetricsAreCachedAcrossChunks) {
       chunks + R"(</text>
       </svg>)";
   auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7806,7 +7806,7 @@ TEST(TextEngineTest, FirstLinePseudoFontFamiliesAreCachedAcrossTspans) {
       tspans + R"(</text>
       </svg>)";
   auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7864,7 +7864,7 @@ TEST(TextEngineTest, WrappedFirstLetterContinuationDropsFirstLineStyle) {
         <text id="t">A!!!!Z</text>
       </svg>)";
   auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -7933,7 +7933,7 @@ TEST(TextEngineTest, UseOccurrencesCachePseudoFamiliesMetricsAndFaces) {
         <use id="uvar" href="#tvar" style="--fam: serif"/>
       </svg>)";
   auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -8040,7 +8040,7 @@ TEST(TextEngineTest, CachedPseudoSpanFaceReplaysPendingFontDependencies) {
         <text id="t">A</text>
       </svg>)";
   auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -8084,7 +8084,7 @@ TEST(TextEngineTest, FirstLineNeutralStylePreservesInheritedTwoLhLineHeight) {
         <g><text id="t" y="20">A&#10;B</text></g>
       </svg>)";
   auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -8129,7 +8129,7 @@ TEST(TextEngineTest, FirstLinePreservesNumberCalcLineHeightWithLhUnit) {
         <g><text id="t" y="20">A&#10;B</text></g>
       </svg>)";
   auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -8231,7 +8231,7 @@ TEST(TextEngineTest, UseOccurrencesCacheExplicitLineHeightAndTwoLhAndWrapPreflig
       usesFixed + R"(<g class="lhparent">)" + usesTwoLh + R"(</g>)" + usesWrap + R"(
       </svg>)";
   auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -8345,7 +8345,7 @@ TEST(TextEngineTest, FirstLineMixedCalcLetterSpacingBindsFontMetricsAtPseudoSize
         <text id="t"><tspan font-size="40px">AB</tspan></text>
       </svg>)";
   auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -8394,7 +8394,7 @@ TEST(TextEngineTest, WrappedFirstLetterContinuationsDeduplicateAndFailClosedUnde
         <text id="t">AB</text>
       </svg>)";
   auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
@@ -8508,7 +8508,7 @@ TEST(TextEngineTest,
   )svg";
 
   auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-  ASSERT_TRUE(parsed.hasResult());
+  ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed.result());
   Registry& registry = document.registry();
 
