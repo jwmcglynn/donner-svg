@@ -1029,6 +1029,28 @@ TEST(RendererPublicApiTest, SecureDataImagesRenderThroughNestedSvgDocuments) {
   }
 }
 
+/// Other spellings of the URL that the Fetch Standard allows draw the same image.
+TEST(RendererPublicApiTest, Base64DataImageRendersInEveryAllowedForm) {
+  const std::string data(
+      kAnalyticRedPngDataUrl.substr(std::string_view("data:image/png;base64,").size()));
+  ASSERT_THAT(data, testing::StartsWith("iVBOR"));
+  const std::pair<std::string_view, std::string> kForms[] = {
+      {"percent-encoded-character", "data:image/png;base64,%69" + data.substr(1)},
+      {"percent-encoded-newline", "data:image/png;base64,iVBOR%0A" + data.substr(5)},
+      {"uppercase-marker", "data:image/png;BASE64," + data},
+      {"space-in-marker", "data:image/png; base64," + data},
+  };
+  for (const auto& [label, href] : kForms) {
+    SCOPED_TRACE(label);
+    SVGDocument document = ParseDocument(SvgImageDocument(href));
+    Renderer renderer;
+    renderer.draw(document);
+    editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()),
+                                         AnalyticRedImage(), "base64-image-" + std::string(label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(RendererPublicApiTest, PngIntrinsicDimensionsPlaceWidthHeightAndAutoImages) {
   const std::string source =
       "<svg xmlns='http://www.w3.org/2000/svg' width='48' height='24'>"

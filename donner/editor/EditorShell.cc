@@ -324,6 +324,19 @@ void PublishEyedropperShortcutProbe(bool wantTextInput, bool popupOpen, bool sou
 // publishes asynchronously so a simultaneous canvas readback cannot deadlock it.
 namespace internal {
 
+void WarnBeforeLeavingPage(bool warn) {
+  // clang-format off: EM_ASM bodies are JavaScript, which clang-format rewrites as C++.
+  MAIN_THREAD_ASYNC_EM_ASM(
+      {
+        const setWarning = window['__donnerWarnBeforeLeaving'];
+        if (setWarning) {
+          setWarning(Boolean($0));
+        }
+      },
+      warn);
+  // clang-format on
+}
+
 void PublishActiveSampleId(const char* sampleId) {
   // clang-format off: EM_JS and EM_ASM bodies are JavaScript, which clang-format rewrites as C++.
   MAIN_THREAD_ASYNC_EM_ASM(
@@ -1157,6 +1170,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
   }
   includeWake(nextSessionRecordingWake());
   includeWake(nextPasteErrorWake());
+  includeWake(nextDiscardChangesPromptWake());
   includeWake(nextSessionCountdownWake());
   includeWake(selectionFlyoutWakeSeconds_);
   includeWake(nextAnimationPreviewWakeSeconds());
@@ -2497,9 +2511,8 @@ void EditorShell::processPendingSampleLoad() {
     return;
   }
 
-  if (!pendingSampleLoadDiscardConfirmed_ && (app_.isDirty() || textEditor_.isTextChanged())) {
+  if (!pendingSampleLoadDiscardConfirmed_ && hasUnsavedEdits()) {
     pendingSampleLoadNeedsConfirmation_ = true;
-    showSamplePicker_ = true;
     return;
   }
 
@@ -2546,26 +2559,6 @@ void EditorShell::renderSamplePicker(const ImVec2& paneOrigin, const ImVec2& con
                         [this](std::size_t index) { visibleSamplePreviewIndices_.insert(index); });
   ImGui::EndChild();
 
-  if (pendingSampleLoadNeedsConfirmation_) {
-    if (!ImGui::IsPopupOpen("Discard changes?")) {
-      ImGui::OpenPopup("Discard changes?");
-    }
-    if (ImGui::BeginPopupModal("Discard changes?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-      ImGui::TextUnformatted("This replaces the current document.");
-      ImGui::Spacing();
-      if (ImGui::Button("Cancel", ImVec2(112.0f, 40.0f))) {
-        cancelPendingSampleLoad();
-        ImGui::CloseCurrentPopup();
-      }
-      ImGui::SameLine();
-      const char* confirmLabel = pendingNewDocument_ ? "Discard & New" : "Discard & Load";
-      if (ImGui::Button(confirmLabel, ImVec2(148.0f, 40.0f))) {
-        confirmPendingSampleLoadDiscard();
-        ImGui::CloseCurrentPopup();
-      }
-      ImGui::EndPopup();
-    }
-  }
   ImGui::End();
   ImGui::PopStyleVar(2);
   ImGui::PopStyleColor();
@@ -3814,9 +3807,14 @@ void EditorShell::renderMenuBarAndDialogs(bool compactUi) {
 
   serviceNativeDialogs();
   dialogPresenter_.render(
-      [this](std::string_view path, std::string* error) { return tryOpenPath(path, error); },
+      [this](std::string_view path, std::string* error) {
+        return openPathUnlessUnsaved(path, error);
+      },
       [this](std::string_view path, std::string* error) { return trySaveDialogPath(path, error); });
-  renderSessionRecordingNotice();
+  if (!renderDiscardChangesPrompt()) {
+    // INVARIANT: The notice opens its popup in every frame, which would close the question.
+    renderSessionRecordingNotice();
+  }
   renderPasteError();
 }
 
@@ -4252,6 +4250,12 @@ void EditorShell::applyWorkspacePanelActions(const MenuBarActions& menuActions) 
 }
 
 void EditorShell::runFrameEndOfFrameTasks(EditorFrameKind frameKind) {
+#ifdef __EMSCRIPTEN__
+  if (const bool unsaved = closingLosesWork(); unsaved != pageWarnsBeforeLeaving_) {
+    pageWarnsBeforeLeaving_ = unsaved;
+    WarnBeforeLeavingPage(unsaved);
+  }
+#endif
   requestSessionFrame();
   updateVisiblePreviewTasks();
   adoptCatalogFontResources();
